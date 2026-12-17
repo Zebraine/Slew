@@ -11,7 +11,6 @@ mod memory_import;
 mod plugins;
 mod preferences;
 mod recovery;
-mod restart;
 mod runtime_rates;
 mod simulation;
 mod storage;
@@ -46,7 +45,6 @@ fn main() -> std::io::Result<()> {
         return Ok(());
     }
 
-    restart::wait_for_previous_process()?;
     let mut model = Workspace::default();
     let preferences = preferences::Preferences::load(&mut model);
     let initial = preferences.initial_window(&model);
@@ -85,8 +83,6 @@ struct DesktopApp {
     previous_window: Option<window::WindowState>,
     title: String,
     wake: async_channel::Sender<()>,
-    // The restart pipe is released after worker shutdown and recovery unlock.
-    replacement: Option<std::process::Child>,
 }
 
 fn wake(sender: &async_channel::Sender<()>) -> impl Fn() + Send + 'static {
@@ -167,7 +163,6 @@ impl DesktopApp {
             previous_window: None,
             title: String::new(),
             wake: sender,
-            replacement: None,
         };
         app.update(Trigger::Startup, w, cx);
         app
@@ -350,9 +345,6 @@ impl DesktopApp {
                 self.files.request(action, m, &mut self.simulator);
             }
             let completed = self.files.receive_load(m, &mut self.simulator);
-            self.replacement =
-                self.files
-                    .restart_if_pending(m, &mut self.preferences, restart::spawn);
             if self.files.allow_close {
                 self.preferences.flush_layout()
             }

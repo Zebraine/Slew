@@ -120,9 +120,7 @@ impl Dialog {
                 picker: picker.clone(),
                 target: target.clone(),
             },
-            Self::Unsaved(target) => H::Unsaved {
-                restart: matches!(target, super::NextDocument::Restart),
-            },
+            Self::Unsaved(_) => H::Unsaved,
             Self::ReplaceCopy { path, .. } => H::ReplaceCopy(path.clone()),
             Self::ConfirmLegacy(path) => H::ConfirmLegacy(path.clone()),
             Self::Replace { path, .. } => H::Replace(path.clone()),
@@ -137,10 +135,7 @@ impl Dialog {
                 body: body.clone(),
             },
             Self::ReplaceSettings { path, .. } => H::ReplaceSettings(path.clone()),
-            Self::ImportSettings { path, settings } => H::ImportSettings {
-                path: path.clone(),
-                requests_wasmtime: settings.requests_wasmtime(),
-            },
+            Self::ImportSettings { path, .. } => H::ImportSettings { path: path.clone() },
             Self::SettingsMessage { title, body } => H::SettingsMessage {
                 title,
                 body: body.clone(),

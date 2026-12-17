@@ -484,7 +484,7 @@ impl GpuiWorkspace {
             Event::Settings(op) => self.setting(op, w, cx),
             Event::File(f) => {
                 if matches!(self.panels.page, Some(Dialog::ProjectOptions))
-                    || matches!(f, FileAction::Restart | FileAction::OpenRecent(_))
+                    || matches!(f, FileAction::OpenRecent(_))
                 {
                     self.close_page(w, cx)
                 }

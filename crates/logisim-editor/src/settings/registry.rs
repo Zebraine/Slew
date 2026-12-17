@@ -49,7 +49,6 @@ pub enum Control {
     SignalPalette,
     Toggle(fn(&mut Settings) -> &mut bool),
     Zoom,
-    WasmEngine,
     Frequency,
     RecentLimit,
     AutosaveMinutes,
@@ -280,13 +279,6 @@ registry![
         Control::Toggle(|s| &mut s.remember_last_properties)
     ),
     (
-        "plugins.wasm_engine",
-        Simulation,
-        "Wasm plugin engine",
-        "ABI 1–3 plugins and the Agent use wasmi. Wasmtime can take about 0.5 s on first load with an empty cache. Fuel pause points can differ.",
-        Control::WasmEngine
-    ),
-    (
         "simulation.tick_hz",
         Simulation,
         "Tick frequency",
@@ -362,7 +354,6 @@ impl Entry {
             Control::FontSize => target.default_font_size = source.default_font_size,
             Control::GateSize => target.default_gate_size = source.default_gate_size,
             Control::Zoom => target.default_zoom = source.default_zoom,
-            Control::WasmEngine => target.wasm_engine = source.wasm_engine,
             Control::AutosaveMinutes => {
                 target.files.autosave_minutes = source.files.autosave_minutes
             }

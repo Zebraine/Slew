@@ -45,11 +45,6 @@ impl SnapshotSender {
 impl CanvasModel {
     pub fn new(project: Project, settings: Settings) -> Self {
         Self {
-            host: crate::dialogs::HostInfo {
-                requested_engine: settings.wasm_engine,
-                active_engine: settings.wasm_engine,
-                ..Default::default()
-            },
             editor: Editor::new(project, settings),
             settings,
             ..Default::default()
@@ -61,7 +56,6 @@ impl CanvasModel {
             .simulation
             .set_tick_rate(&mut self.settings.tick_hz, s.tick_hz);
         self.settings = s.normalized();
-        self.host.requested_engine = self.settings.wasm_engine;
         self.editor.display = self.settings.editor_display();
         self.editor.configure_placement(
             self.settings.placement_defaults(),

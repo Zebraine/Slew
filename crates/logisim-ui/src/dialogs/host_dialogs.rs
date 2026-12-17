@@ -61,9 +61,7 @@ pub enum HostDialog {
         picker: Picker,
         target: Box<PluginImportTarget>,
     },
-    Unsaved {
-        restart: bool,
-    },
+    Unsaved,
     ReplaceCopy(PathBuf),
     ConfirmLegacy(PathBuf),
     Replace(PathBuf),
@@ -80,7 +78,6 @@ pub enum HostDialog {
     ReplaceSettings(PathBuf),
     ImportSettings {
         path: PathBuf,
-        requests_wasmtime: bool,
     },
     SettingsMessage {
         title: &'static str,
@@ -422,7 +419,7 @@ impl Ui<'_> {
                     .child(confirm("Confirm", Response::ConfirmPlugins));
                 tr("Locate circuit plugins")
             }
-            Unsaved { restart } => {
+            Unsaved => {
                 b = b
                     .child(if let Some(path) = &self.ws.document.path {
                         path_card(path)
@@ -430,9 +427,6 @@ impl Ui<'_> {
                         label(&self.ws.document.title)
                     })
                     .child(tr("This project has unsaved changes."));
-                if *restart {
-                    b = b.child(tr("Takes effect after restart."))
-                }
                 footer = footer
                     .child(self.button(
                         tr("Discard changes"),
@@ -509,20 +503,13 @@ impl Ui<'_> {
                 ));
                 tr("Print")
             }
-            ImportSettings {
-                path,
-                requests_wasmtime,
-            } => {
+            ImportSettings { path } => {
                 b = b.child(path_card(path));
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 b = b.child(tf!(
                     "Replace your current preferences with the settings in {}? Your circuit, recent projects, window and panel layout are preserved.",
                     name
                 ));
-                if *requests_wasmtime {
-                    let help = "After restart, Wasmtime may take about 0.5 s to compile the course plugin on an empty cache. Fuel pause points can differ. Legacy plugins and builds without Wasmtime use wasmi.";
-                    b = b.child(tr(help))
-                }
                 footer = footer
                     .child(cancel("Cancel"))
                     .child(confirm("Import settings", Response::Import));
@@ -549,7 +536,7 @@ mod tests {
     #[test]
     fn escape_never_confirms_or_discards_and_cancel_print_is_one_shot() {
         for d in [
-            HostDialog::Unsaved { restart: true },
+            HostDialog::Unsaved,
             HostDialog::ConfirmLegacy("target.circ".into()),
             HostDialog::external_conflict(),
             HostDialog::partial_import("test"),

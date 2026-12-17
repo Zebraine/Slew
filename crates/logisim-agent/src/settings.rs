@@ -22,10 +22,7 @@ fn decode(bytes: &[u8]) -> Result<(Value, Value)> {
         .as_object()
         .ok_or_else(|| invalid("Expected a configuration object."))?;
     for section in settings.as_object().unwrap().keys() {
-        if object
-            .get(section)
-            .is_some_and(|v| !v.is_object() && !(section == "plugins" && v.is_null()))
-        {
+        if object.get(section).is_some_and(|v| !v.is_object()) {
             return Err(invalid(format!("Expected an object for {section}.")));
         }
     }
@@ -56,10 +53,6 @@ pub fn catalog() -> Value {
                 }
                 "editor.default_gate_size" => choices(json!(["narrow", "medium", "wide"])),
                 "editor.default_font_family" => choices(json!(["dialog", "monospace", "serif"])),
-                "plugins.wasm_engine" => {
-                    json!({"type":"enum", "values":["wasmi","wasmtime"], "scope":"desktop","requires_restart":true,"agent_wasm_engine":"wasmtime"})
-                }
-                "simulation.mode" => choices(json!(["stable", "event"])),
                 "simulation.tick_hz" => range(1, MAX_TICK_HZ),
                 "editor.default_gate_inputs" => range(2, 32),
                 "editor.default_pin_bits" | "editor.default_tunnel_width" => range(1, 32),
@@ -89,7 +82,7 @@ fn range(min: u32, max: u32) -> Value {
 pub fn get(path: &Path) -> Result<Value> {
     let bytes = io::read(path)?;
     Ok(
-        json!({"path":path,"version":CONFIG_VERSION,"source_sha256":sha256(&bytes),"agent_wasm_engine":"wasmtime","settings":decode(&bytes)?.1,"warnings":[]}),
+        json!({"path":path,"version":CONFIG_VERSION,"source_sha256":sha256(&bytes),"settings":decode(&bytes)?.1,"warnings":[]}),
     )
 }
 
@@ -137,6 +130,13 @@ pub fn patch(
         }
         document[section][field] = op.value;
     }
+    // A settings patch retains local-only values verbatim, but a save retires
+    // obsolete v17 fields just like the desktop encoder.
+    for (section, field) in [("plugins", "wasm_engine"), ("simulation", "mode")] {
+        if let Some(fields) = document.get_mut(section).and_then(Value::as_object_mut) {
+            fields.remove(field);
+        }
+    }
     document["version"] = CONFIG_VERSION.into();
     let mut encoded = serde_json::to_vec_pretty(&document).map_err(invalid)?;
     encoded.push(b'\n');
@@ -163,6 +163,6 @@ pub fn patch(
     };
     Ok(
         json!({"path":path,"version":CONFIG_VERSION,"dry_run":dry_run,"changed":changed,
-        "source_sha256":if dry_run {&before_hash}else{&result_hash},"previous_sha256":before_hash,"result_sha256":result_hash,"agent_wasm_engine":"wasmtime","settings":after,"warnings":[]}),
+        "source_sha256":if dry_run {&before_hash}else{&result_hash},"previous_sha256":before_hash,"result_sha256":result_hash,"settings":after,"warnings":[]}),
     )
 }

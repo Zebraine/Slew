@@ -26,7 +26,6 @@ pub(super) enum NextDocument {
     BrowseNative,
     Recent(PathBuf),
     Close,
-    Restart,
 }
 
 pub(crate) struct Files {
@@ -40,7 +39,6 @@ pub(crate) struct Files {
     after_save: Option<NextDocument>,
     directory: PathBuf,
     pub allow_close: bool,
-    restart_pending: bool,
     recovery_page_open: bool,
     replaced: bool,
 }
@@ -57,7 +55,6 @@ impl Default for Files {
             after_save: None,
             directory: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             allow_close: false,
-            restart_pending: false,
             recovery_page_open: false,
             replaced: false,
         }
@@ -97,7 +94,7 @@ impl Files {
         self.autosave.publish(w);
     }
     pub fn busy(&self) -> bool {
-        self.loading() || self.dialog.is_some() || self.capture.is_some() || self.restart_pending
+        self.loading() || self.dialog.is_some() || self.capture.is_some()
     }
     #[cfg(test)]
     pub fn capturing_image(&self) -> bool {
@@ -188,7 +185,6 @@ impl Files {
                     | FileAction::OpenRecent(_)
                     | FileAction::Close
                     | FileAction::New
-                    | FileAction::Restart
             )
         {
             self.cancel_load();
@@ -219,7 +215,6 @@ impl Files {
             FileAction::ConvertNative => self.picker(Mode::Copy(Format::Lrs)),
             FileAction::ExportCirc => self.picker(Mode::Copy(Format::Circ)),
             FileAction::Open => self.navigate(NextDocument::Browse, workspace, sim),
-            FileAction::Restart => self.navigate(NextDocument::Restart, workspace, sim),
             FileAction::Close => self.navigate(NextDocument::Close, workspace, sim),
             FileAction::OpenRecent(i) => {
                 if let Some(path) = workspace.recent().get(i).map(PathBuf::from) {
@@ -319,7 +314,6 @@ impl Files {
             NextDocument::Recent(path) => {
                 self.load(&path, workspace, sim);
             }
-            NextDocument::Restart => self.restart_pending = true,
             NextDocument::Close => self.close(),
         }
     }
@@ -327,34 +321,6 @@ impl Files {
     fn close(&mut self) {
         self.autosave.finish_document();
         self.allow_close = true;
-    }
-
-    /// Called after observing this frame's layout. Only approved navigation reaches here.
-    pub fn restart_if_pending<T>(
-        &mut self,
-        workspace: &mut Workspace,
-        preferences: &mut crate::preferences::Preferences,
-        spawn: impl FnOnce() -> std::io::Result<T>,
-    ) -> Option<T> {
-        if !std::mem::take(&mut self.restart_pending) {
-            return None;
-        }
-        let result = preferences
-            .flush_for_restart(workspace)
-            .and_then(|()| spawn().map_err(|err| tf!("Could not start the application: {}", err)));
-        match result {
-            Ok(replacement) => {
-                self.close();
-                Some(replacement)
-            }
-            Err(body) => {
-                self.dialog = Some(Dialog::Message {
-                    title: "Restart failed".into(),
-                    body,
-                });
-                None
-            }
-        }
     }
 
     fn picker(&mut self, mode: Mode) {

@@ -4,7 +4,7 @@ use crate::workspace::{Item, Trigger, WorkspaceLayout};
 use logisim_core::{GateSize, Radix, plugin::PluginSource};
 use logisim_editor::{
     Accent, DefaultZoom, Density, FontPreset, Language, RecoveryView, Settings, SettingsFileAction,
-    SignalPalette, SignalTone, SnapshotState, ThemeMode, TickHz, UiScale, WasmEnginePreference,
+    SignalPalette, SignalTone, SnapshotState, ThemeMode, TickHz, UiScale,
     settings::{
         recovery::utc_time,
         registry::{Category, Control, Entry, REGISTRY},
@@ -50,7 +50,6 @@ fn visible(entry: &Entry, category: Category, q: &str, settings: Settings) -> bo
                 Control::GateSize => tr(settings.default_gate_size.name()),
                 Control::ProbeRadix => tr(settings.default_probe_radix.name()),
                 Control::FontFamily => tr(settings.default_font_family.family()),
-                Control::WasmEngine => engine(settings.wasm_engine),
                 Control::Scale => return format!("{}%", settings.ui_scale.percent()).contains(q),
                 _ => "",
             };
@@ -81,40 +80,13 @@ fn recovery_visible(category: Category, q: &str) -> bool {
 }
 
 /// Host-local status. Never written to the project or undo history.
+#[derive(Default)]
 pub struct HostInfo {
     pub recovery: RecoveryView,
     pub config_path: Option<String>,
     pub config_error: Option<String>,
     pub fallback_directory: Option<PathBuf>,
     pub fallback_sources: Vec<PluginSource>,
-    pub requested_engine: WasmEnginePreference,
-    pub active_engine: WasmEnginePreference,
-    pub wasmtime_available: bool,
-}
-impl Default for HostInfo {
-    fn default() -> Self {
-        Self {
-            recovery: Default::default(),
-            config_path: None,
-            config_error: None,
-            fallback_directory: None,
-            fallback_sources: vec![],
-            requested_engine: Default::default(),
-            active_engine: Default::default(),
-            wasmtime_available: true,
-        }
-    }
-}
-impl HostInfo {
-    fn restart(&self, s: Settings) -> bool {
-        self.wasmtime_available && self.active_engine != s.wasm_engine
-    }
-}
-pub(super) fn engine(e: WasmEnginePreference) -> &'static str {
-    match e {
-        WasmEnginePreference::Wasmi => "wasmi",
-        WasmEnginePreference::Wasmtime => "wasmtime",
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -709,25 +681,6 @@ impl Ui<'_> {
                     .when(s.default_font_italic, |l| l.italic()),
             );
         }
-        if matches!(entry.control, Control::WasmEngine) {
-            let h = &self.model.host;
-            b = b.child(tf!(
-                "Requested: {} · Active: {}",
-                engine(h.requested_engine),
-                engine(h.active_engine)
-            ));
-            if !h.wasmtime_available {
-                b = b.child(tr(
-                    "Using wasmi because this build does not include Wasmtime.",
-                ))
-            } else if h.restart(s) {
-                b = b.child(
-                    self.line()
-                        .child(keycap(skin, tr("Restart required").into()))
-                        .child(self.primary("Restart now", true, Event::File(FileAction::Restart))),
-                )
-            }
-        }
         b
     }
     fn setting_control(&self, i: usize, e: &Entry, mut s: Settings, enabled: bool) -> Div {
@@ -1008,28 +961,6 @@ impl Ui<'_> {
                     tr(v.family())
                 )
             }
-            Control::WasmEngine => {
-                use WasmEnginePreference::{Wasmi, Wasmtime};
-                for v in [Wasmtime, Wasmi] {
-                    line = line.child(self.button(
-                        if v == Wasmi {
-                            "wasmi"
-                        } else {
-                            tr("Wasmtime (default)")
-                        },
-                        if s.wasm_engine == v {
-                            Button::Selected
-                        } else {
-                            Button::Secondary
-                        },
-                        v == Wasmi || self.model.host.wasmtime_available,
-                        set(Settings {
-                            wasm_engine: v,
-                            ..s
-                        }),
-                    ))
-                }
-            }
             Control::Toggle(f) => {
                 let on = *f(&mut s);
                 *f(&mut s) = !on;
@@ -1293,14 +1224,14 @@ mod tests {
     fn live_search_crosses_categories_and_escapes_in_order() {
         let mut page = Page::at(Category::Files);
         page.bindings.capture = Some(Command::New);
-        page.search("plugins.wasm_engine");
+        page.search("simulation.tick_hz");
         assert!(page.bindings.capture.is_none());
         let keys: Vec<_> = REGISTRY
             .iter()
             .filter(|e| e.visible(page.category, &page.query))
             .map(|e| e.key)
             .collect();
-        assert_eq!(keys, ["plugins.wasm_engine"]);
+        assert_eq!(keys, ["simulation.tick_hz"]);
         page.confirm = Some(Confirm::Defaults);
         assert!(page.escape());
         assert!(!page.query.is_empty());
@@ -1323,18 +1254,5 @@ mod tests {
                 assert_eq!(s, Settings::default())
             }
         }
-    }
-    #[test]
-    fn restart_is_relative_to_the_active_engine_and_build() {
-        let mut h = HostInfo::default();
-        let mut s = Settings::default();
-        assert!(!h.restart(s));
-        s.wasm_engine = WasmEnginePreference::Wasmi;
-        assert!(h.restart(s));
-        assert_eq!(engine(h.active_engine), "wasmtime");
-        h.active_engine = WasmEnginePreference::Wasmi;
-        h.wasmtime_available = false;
-        assert!(!h.restart(Settings::default()));
-        assert_eq!(engine(h.active_engine), "wasmi")
     }
 }

@@ -28,22 +28,18 @@ fn preferences_persist_in_both_directions_without_dirtying_or_reserializing_the_
     assert!(!workspace.settings.truth_table);
     assert!(!path.exists());
     let before = logisim_file::serialize(workspace.project()).unwrap();
-    for (language, mode, truth_table) in [
-        (Language::English, SimulationMode::Stable, true),
-        (Language::English, SimulationMode::Stable, false),
-        (Language::SimplifiedChinese, SimulationMode::Stable, true),
-        (Language::SimplifiedChinese, SimulationMode::Event, true),
-        (Language::English, SimulationMode::Event, false),
-        (Language::English, SimulationMode::Stable, false),
+    for (language, truth_table) in [
+        (Language::English, true),
+        (Language::English, false),
+        (Language::SimplifiedChinese, true),
+        (Language::English, false),
     ] {
         workspace.settings.language = language;
-        workspace.settings.simulation_mode = mode;
         workspace.settings.truth_table = truth_table;
         prefs.synchronize(&mut workspace);
         let mut restarted = Workspace::default();
         Preferences::at(Some(path.clone()), &mut restarted);
         assert_eq!(restarted.language(), language);
-        assert_eq!(restarted.settings.simulation_mode, mode);
         assert_eq!(restarted.settings.truth_table, truth_table);
         assert_eq!(
             before,
@@ -58,18 +54,16 @@ fn migrates_legacy_only_on_edit_and_always_prefers_json() {
     let old = temp.0.join("preferences");
     let json = old.with_extension("json");
     let mut workspace = Workspace::default();
-    for (text, truth, mode) in [
-        ("language=zh-CN\n", false, SimulationMode::Stable),
+    for (text, truth) in [
+        ("language=zh-CN\n", false),
         (
             "language=zh-CN\nsimulation_mode=event\ntruth_table_generation=true\n",
             true,
-            SimulationMode::Event,
         ),
     ] {
         fs::write(&old, text).unwrap();
         let mut prefs = Preferences::at(Some(json.clone()), &mut workspace);
         assert_eq!(workspace.language(), Language::SimplifiedChinese);
-        assert_eq!(workspace.settings.simulation_mode, mode);
         assert_eq!(workspace.settings.truth_table, truth);
         prefs.synchronize(&mut workspace);
         assert!(!json.exists());
@@ -104,7 +98,7 @@ fn rejects_invalid_legacy_without_creating_a_replacement() {
         let mut workspace = Workspace::default();
         let mut prefs = Preferences::at(Some(json.clone()), &mut workspace);
         assert_eq!(workspace.preferences(), Settings::default());
-        workspace.settings.simulation_mode = SimulationMode::Event;
+        workspace.settings.show_grid = false;
         prefs.synchronize(&mut workspace);
         assert!(!json.exists());
         assert_eq!(fs::read_to_string(&old).unwrap(), text);
@@ -211,7 +205,6 @@ fn all_fields_restart_reset_and_atomic_conflict_protection() {
         )
         .unwrap();
     let alternative = Settings {
-        wasm_engine: logisim_editor::WasmEnginePreference::Wasmi,
         shortcuts,
         files: logisim_editor::FileSettings {
             autosave: false,
@@ -250,7 +243,6 @@ fn all_fields_restart_reset_and_atomic_conflict_protection() {
         default_gate_inputs: 4,
         default_tunnel_width: 32,
         remember_last_properties: true,
-        simulation_mode: SimulationMode::Event,
         tick_hz: TickHz::new(32768).unwrap(),
         truth_table: true,
     };
@@ -262,7 +254,7 @@ fn all_fields_restart_reset_and_atomic_conflict_protection() {
         let bytes = schema::encode_settings(desired);
         assert_eq!(schema::decode_settings(&bytes).unwrap(), desired);
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(json.as_object().unwrap().len(), 10);
+        assert_eq!(json.as_object().unwrap().len(), 9);
         for key in [
             "version",
             "general",
@@ -273,7 +265,6 @@ fn all_fields_restart_reset_and_atomic_conflict_protection() {
             "shortcuts",
             "simulation",
             "generation",
-            "plugins",
         ] {
             assert!(json.get(key).is_some(), "{key}");
         }
@@ -873,7 +864,7 @@ fn fallback_directory_is_validated_local_state_and_survives_portable_transfers()
     );
     let portable: serde_json::Value =
         serde_json::from_slice(&Preferences::export_settings(&ws)).unwrap();
-    assert!(portable["plugins"] == serde_json::json!({"wasm_engine":"wasmtime"}));
+    assert!(portable.get("plugins").is_none());
     let local = dir.canonicalize().unwrap();
     for version in [13, 14, 15] {
         let mut other = serde_json::json!({
@@ -900,7 +891,7 @@ fn fallback_directory_is_validated_local_state_and_survives_portable_transfers()
             exported["appearance"]["dark_artwork_contrast"],
             version < 15
         );
-        assert!(exported["plugins"] == serde_json::json!({"wasm_engine":"wasmtime"}));
+        assert!(exported.get("plugins").is_none());
     }
     ws.host.fallback_directory = None;
     prefs.synchronize(&mut ws);
@@ -975,17 +966,18 @@ fn dark_artwork_contrast_round_trips_in_local_and_portable_settings() {
 }
 
 #[test]
-fn unrelated_desktop_and_agent_edits_preserve_v17_event_mode() {
+fn desktop_and_agent_edits_drop_retired_v17_fields() {
     use logisim_agent::{Operation, Request, Service};
     use serde_json::{Value, json};
 
     let temp = Temp::new();
     let path = temp.0.join("preferences.json");
-    fs::write(&path, br#"{"version":17,"simulation":{"mode":"event"}}"#).unwrap();
+    let old = br#"{"version":17,"simulation":{"mode":"event","tick_hz":16},"plugins":{"wasm_engine":"wasmtime"}}"#;
+    fs::write(&path, old).unwrap();
     let mut workspace = Workspace::default();
     let mut prefs = Preferences::at(Some(path.clone()), &mut workspace);
     assert!(workspace.host.config_error.is_none());
-    assert_eq!(workspace.settings.simulation_mode, SimulationMode::Event);
+    assert_eq!(workspace.settings.tick_hz.get(), 16);
     workspace.settings.show_grid = false;
     prefs.synchronize(&mut workspace);
     let mut service = Service::default();
@@ -994,7 +986,8 @@ fn unrelated_desktop_and_agent_edits_preserve_v17_event_mode() {
             config: path.clone(),
         })
         .unwrap();
-    assert_eq!(current["settings"]["simulation"]["mode"], "event");
+    assert!(current["settings"]["simulation"].get("mode").is_none());
+    assert!(current["settings"].get("plugins").is_none());
     assert_eq!(current["settings"]["editor"]["show_grid"], false);
     let patched = service
         .call(Request::SettingsPatch {
@@ -1007,14 +1000,16 @@ fn unrelated_desktop_and_agent_edits_preserve_v17_event_mode() {
             expected_sha256: current["source_sha256"].as_str().map(str::to_owned),
         })
         .unwrap();
-    assert_eq!(patched["settings"]["simulation"]["mode"], "event");
+    assert!(patched["settings"]["simulation"].get("mode").is_none());
+    assert!(patched["settings"].get("plugins").is_none());
     let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["version"], 17);
-    assert_eq!(saved["simulation"]["mode"], "event");
+    assert!(saved["simulation"].get("mode").is_none());
+    assert!(saved["plugins"].get("wasm_engine").is_none());
     let mut reopened = Workspace::default();
     Preferences::at(Some(path), &mut reopened);
     assert!(reopened.host.config_error.is_none());
-    assert_eq!(reopened.settings.simulation_mode, SimulationMode::Event);
+    assert_eq!(reopened.settings.tick_hz.get(), 16);
     assert_eq!(reopened.settings.theme, logisim_editor::ThemeMode::Dark);
     assert!(!reopened.settings.show_grid);
 }
@@ -1120,18 +1115,45 @@ fn agent_catalog_and_atomic_patch_round_trip_every_desktop_preference() {
 }
 
 #[test]
-fn engine_preference_is_portable_and_validated_before_import() {
-    use logisim_editor::WasmEnginePreference;
-    let config =
-        schema::decode(br#"{"version":16,"plugins":{"fallback_directory":null}}"#).unwrap();
-    assert_eq!(config.settings.wasm_engine, WasmEnginePreference::Wasmtime);
-    let settings = Settings {
-        wasm_engine: WasmEnginePreference::Wasmi,
-        ..config.settings
-    };
-    let bytes = schema::encode_settings(settings);
-    assert_eq!(schema::decode_settings(&bytes).unwrap(), settings);
-    let bad = br#"{"version":17,"plugins":{"wasm_engine":"auto"}}"#;
-    assert!(schema::decode_settings(bad).is_err());
-    assert!(schema::decode(bad).is_err());
+fn agent_upgrades_old_fields_and_preserves_local_directory() {
+    use logisim_agent::{Operation, Request, Service};
+    use serde_json::{Value, json};
+    let temp = Temp::new();
+    let path = temp.0.join("preferences.json");
+    let old = json!({"version":17,"plugins":{"wasm_engine":"retired","fallback_directory":temp.0},"simulation":{"mode":"stable"}});
+    fs::write(&path, old.to_string()).unwrap();
+    let mut service = Service::default();
+    for key in ["plugins.wasm_engine", "simulation.mode"] {
+        assert!(
+            service
+                .call(Request::SettingsPatch {
+                    config: path.clone(),
+                    dry_run: false,
+                    ops: vec![Operation {
+                        key: key.into(),
+                        value: json!("event")
+                    }],
+                    expected_sha256: None
+                })
+                .is_err()
+        );
+    }
+    service
+        .call(Request::SettingsPatch {
+            config: path.clone(),
+            dry_run: false,
+            ops: vec![Operation {
+                key: "simulation.tick_hz".into(),
+                value: json!(8),
+            }],
+            expected_sha256: None,
+        })
+        .unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let saved: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(saved["plugins"], json!({"fallback_directory":temp.0}));
+    assert_eq!(saved["simulation"], json!({"tick_hz":8}));
+    let decoded = schema::decode(&bytes).unwrap();
+    assert_eq!(decoded.settings.tick_hz.get(), 8);
+    assert_eq!(decoded.plugins.directory(), Some(temp.0.as_path()));
 }

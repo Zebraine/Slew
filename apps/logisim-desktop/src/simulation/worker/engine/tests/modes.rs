@@ -85,10 +85,6 @@ fn v17_event_preference_still_uses_compiled_sampling_on_open_and_reset() {
     let mut workspace = Workspace::default();
     let _preferences = Preferences::at(Some(path), &mut workspace);
     assert!(workspace.host.config_error.is_none());
-    assert_eq!(
-        workspace.settings.simulation_mode,
-        logisim_editor::SimulationMode::Event
-    );
     let (project, data, clock, ff) = sampling_project();
     workspace.replace_project(project);
     let mut worker = Worker::new(|| {});

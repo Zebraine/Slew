@@ -1,7 +1,5 @@
 //! Versioned disk representation. The UI owns the validated preference types.
-use logisim_editor::{
-    Accent, Density, Language, Settings, SignalPalette, SimulationMode, ThemeMode,
-};
+use logisim_editor::{Accent, Density, Language, Settings, SignalPalette, ThemeMode};
 
 use crate::window::WindowGeometry as _;
 use crate::window::WindowState;
@@ -9,7 +7,7 @@ use logisim_editor::CONFIG_VERSION;
 use logisim_preferences::host::WorkspaceLayout;
 use logisim_preferences::schema::{
     self as wire, AccentCode, Appearance, DensityCode, Editor, General, Generation, LanguageCode,
-    ModeCode, SignalPaletteCode, Simulation, ThemeCode,
+    SignalPaletteCode, Simulation, ThemeCode,
 };
 type File<R = Vec<String>, W = WindowState, P = WorkspaceLayout> = wire::File<R, W, P>;
 
@@ -24,7 +22,6 @@ bridge!(theme_from_disk,theme_to_disk,ThemeMode,ThemeCode; Light,Dark);
 bridge!(accent_from_disk,accent_to_disk,Accent,AccentCode; Indigo,Blue,Teal);
 bridge!(density_from_disk,density_to_disk,Density,DensityCode; Comfortable,Compact);
 bridge!(signal_palette_from_disk,signal_palette_to_disk,SignalPalette,SignalPaletteCode; Default,HighContrast,ColorblindSafe);
-bridge!(mode_from_disk,mode_to_disk,SimulationMode,ModeCode; Stable,Event);
 #[derive(Default, Clone)]
 pub(super) struct PluginSettings {
     pub fallback_directory: Option<String>,
@@ -99,11 +96,6 @@ fn validated<R, W, P>(file: &File<R, W, P>) -> Result<Settings, &'static str> {
     let (ui_scale, tick_hz) = file.validate()?;
     let workspace = file.workspace.unwrap_or_default();
     Ok(Settings {
-        wasm_engine: file
-            .plugins
-            .as_ref()
-            .map(|p| p.wasm_engine)
-            .unwrap_or_default(),
         shortcuts: file.shortcuts,
         files: file.files,
         workspace,
@@ -133,7 +125,6 @@ fn validated<R, W, P>(file: &File<R, W, P>) -> Result<Settings, &'static str> {
         default_gate_inputs: file.editor.default_gate_inputs,
         default_tunnel_width: file.editor.default_tunnel_width,
         remember_last_properties: file.editor.remember_last_properties,
-        simulation_mode: mode_from_disk(file.simulation.mode),
         tick_hz,
         truth_table: file.generation.truth_table,
     })
@@ -141,7 +132,6 @@ fn validated<R, W, P>(file: &File<R, W, P>) -> Result<Settings, &'static str> {
 pub(super) fn encode(config: &Config) -> Vec<u8> {
     bytes(&File {
         plugins: Some(wire::PluginFields {
-            wasm_engine: config.settings.wasm_engine,
             fallback_directory: serde_json::Value::from(config.plugins.fallback_directory.clone()),
         }),
         panels: Some(config.panels),
@@ -157,10 +147,7 @@ pub(super) fn encode_settings(settings: Settings) -> Vec<u8> {
 
 fn portable(s: Settings) -> File {
     File {
-        plugins: Some(wire::PluginFields {
-            wasm_engine: s.wasm_engine,
-            ..Default::default()
-        }),
+        plugins: None,
         recent: None,
         window: None,
         panels: None,
@@ -201,7 +188,6 @@ fn portable(s: Settings) -> File {
             remember_last_properties: s.remember_last_properties,
         },
         simulation: Simulation {
-            mode: mode_to_disk(s.simulation_mode),
             tick_hz: s.tick_hz.get(),
         },
         generation: Generation {

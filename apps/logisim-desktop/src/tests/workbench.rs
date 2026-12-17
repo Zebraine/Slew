@@ -503,25 +503,14 @@ fn catalogue_drag_and_splitter_double_click() {
 }
 
 #[test]
-fn simulation_settings_keep_live_controls_and_omit_mode_even_with_stored_event() {
-    use logisim_editor::{SimulationAction, SimulationMode};
-
+fn simulation_settings_keep_live_controls_without_runtime_selectors() {
+    use logisim_editor::SimulationAction;
     let mut h = Workbench::new();
-    h.window
-        .update(&mut h.ui, |v, _, cx| {
-            let mut settings = v.settings(cx);
-            settings.simulation_mode = SimulationMode::Event;
-            v.set_settings(settings, cx);
-        })
-        .unwrap();
     h.with_editor(|e| e.simulation.view.enabled = true);
     h.click("File");
     h.click("Settings");
     h.click("Simulation");
     for label in [
-        "Wasm plugin engine",
-        "Wasmtime (default)",
-        "wasmi",
         "Tick frequency",
         "Presets",
         "Live",
@@ -531,7 +520,13 @@ fn simulation_settings_keep_live_controls_and_omit_mode_even_with_stored_event()
     ] {
         h.bounds(label);
     }
-    for label in ["Simulation mode", "Stable state", "Event propagation"] {
+    for label in [
+        "Wasm plugin engine",
+        "Restart now",
+        "Simulation mode",
+        "Stable state",
+        "Event propagation",
+    ] {
         assert!(h.ui.debug_bounds(label).is_none());
     }
     h.click("Automatic ticks");
@@ -542,10 +537,8 @@ fn simulation_settings_keep_live_controls_and_omit_mode_even_with_stored_event()
     assert!(h.ui.debug_bounds("No clock in this circuit").is_none());
     h.click("Automatic ticks");
     h.with_editor(|e| assert_eq!(e.simulation.actions, [SimulationAction::ToggleTicks]));
-    h.click("wasmi");
-    h.bounds("Restart now");
-    assert_eq!(h.settings().simulation_mode, SimulationMode::Event);
     for term in [
+        "plugins.wasm_engine",
         "simulation.mode",
         "Simulation mode",
         "Event propagation",
@@ -809,7 +802,7 @@ fn recovery_and_host_keys_never_discard_implicitly() {
     assert!(h.responses().is_empty());
     h.ui.simulate_keystrokes("right space");
     assert_eq!(h.responses(), [Response::Discard]);
-    h.present(HostDialog::Unsaved { restart: false });
+    h.present(HostDialog::Unsaved);
     h.ui.simulate_keystrokes("left right enter");
     assert_eq!(h.responses(), [Response::Cancel]);
     h.present(HostDialog::Replace("dir/file.lrs".into()));

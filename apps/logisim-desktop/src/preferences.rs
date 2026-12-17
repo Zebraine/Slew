@@ -3,7 +3,7 @@ pub(crate) mod recent;
 mod schema;
 use crate::window::WindowState;
 use crate::workspace::{Workspace, WorkspaceExt};
-use logisim_editor::{Language, Settings, SimulationMode};
+use logisim_editor::{Language, Settings};
 use logisim_preferences::host::WorkspaceLayout;
 use schema::{Config, PluginSettings};
 use std::time::{Duration, Instant};
@@ -111,12 +111,6 @@ impl Loaded {
 /// A portable settings file that passed the same schema validation as local preferences.
 pub(crate) struct ValidatedSettings(Settings);
 
-impl ValidatedSettings {
-    pub(crate) fn requests_wasmtime(&self) -> bool {
-        self.0.wasm_engine == logisim_editor::WasmEnginePreference::Wasmtime
-    }
-}
-
 pub(crate) struct Preferences {
     path: Option<PathBuf>,
     loaded: Loaded,
@@ -221,18 +215,6 @@ impl Preferences {
     pub fn flush_layout(&mut self) {
         self.layout_due = Some(Instant::now());
     }
-    pub fn flush_for_restart(&mut self, workspace: &mut Workspace) -> Result<(), String> {
-        // Verify the disk baseline even when the engine choice was saved on an earlier frame.
-        self.write_changes(workspace, true);
-        if self.blocked || !workspace.preferences().files.valid_interval() {
-            return Err(logisim_editor::i18n::tr(
-                "Could not save preferences before restarting. Check Settings and retry.",
-            )
-            .into());
-        }
-        Ok(())
-    }
-
     fn read_settings(&mut self, workspace: &mut Workspace) -> Option<Loaded> {
         let Some(path) = self.path.as_ref() else {
             self.blocked = true;
@@ -298,10 +280,6 @@ impl Preferences {
         self.loaded = loaded;
     }
     pub fn synchronize(&mut self, workspace: &mut Workspace) {
-        self.write_changes(workspace, false);
-    }
-
-    fn write_changes(&mut self, workspace: &mut Workspace, flush_all: bool) {
         if std::mem::take(&mut workspace.retry_settings) {
             self.retry(workspace);
         }
@@ -311,11 +289,10 @@ impl Preferences {
         {
             recent::truncate(workspace);
         }
-        let layout_due = flush_all || self.layout_due.is_some_and(|at| Instant::now() >= at);
+        let layout_due = self.layout_due.is_some_and(|at| Instant::now() >= at);
         if self.blocked
             || !values.files.valid_interval()
-            || (!flush_all
-                && values == self.loaded.config.settings
+            || (values == self.loaded.config.settings
                 && workspace.host.fallback_directory.as_deref()
                     == self.loaded.config.plugins.directory()
                 && workspace.recent() == self.loaded.config.recent
@@ -371,14 +348,14 @@ impl Preferences {
 }
 fn legacy(text: &str) -> Option<Settings> {
     let mut language = None;
-    let mut mode = None;
+    let mut has_mode = false;
     let mut truth_table_generation = None;
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
         let (key, value) = line.split_once('=')?;
         match key.trim() {
             "language" if language.is_none() => language = Some(Language::from_code(value.trim())?),
-            "simulation_mode" if mode.is_none() => {
-                mode = Some(SimulationMode::from_code(value.trim())?)
+            "simulation_mode" if !has_mode && matches!(value.trim(), "stable" | "event") => {
+                has_mode = true;
             }
             "truth_table_generation" if truth_table_generation.is_none() => {
                 truth_table_generation = Some(value.trim().parse::<bool>().ok()?)
@@ -388,7 +365,6 @@ fn legacy(text: &str) -> Option<Settings> {
     }
     Some(Settings {
         language: language?,
-        simulation_mode: mode.unwrap_or_default(),
         truth_table: truth_table_generation.unwrap_or_default(),
         ..Settings::default()
     })

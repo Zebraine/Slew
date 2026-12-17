@@ -1,14 +1,13 @@
 //! Application preferences, independent of documents, cameras and runtime snapshots.
 use super::SignalPalette;
-use crate::{Accent, Density, Language, SimulationMode};
+use crate::{Accent, Density, Language};
 use logisim_core::{GateSize, Radix};
 
 pub use logisim_preferences::model::{
-    DefaultZoom, FileSettings, FontPreset, TickHz, UiScale, WasmEnginePreference, WorkspaceSettings,
+    DefaultZoom, FileSettings, FontPreset, TickHz, UiScale, WorkspaceSettings,
 };
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
-    pub wasm_engine: WasmEnginePreference,
     pub shortcuts: crate::shortcuts::Shortcuts,
     pub files: FileSettings,
     pub workspace: WorkspaceSettings,
@@ -38,14 +37,12 @@ pub struct Settings {
     pub default_gate_inputs: u8,
     pub default_tunnel_width: u8,
     pub remember_last_properties: bool,
-    pub simulation_mode: SimulationMode,
     pub tick_hz: TickHz,
     pub truth_table: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            wasm_engine: Default::default(),
             shortcuts: Default::default(),
             files: FileSettings::default(),
             workspace: WorkspaceSettings::default(),
@@ -75,7 +72,6 @@ impl Default for Settings {
             default_gate_inputs: 2,
             default_tunnel_width: 1,
             remember_last_properties: false,
-            simulation_mode: SimulationMode::default(),
             tick_hz: TickHz::default(),
             truth_table: false,
         }
@@ -153,10 +149,6 @@ impl Settings {
         before: Self,
         after: Self,
     ) -> Result<Self, crate::shortcuts::Conflict> {
-        // The compatibility field has no registry row, but Reset all can change it.
-        if before.simulation_mode != after.simulation_mode {
-            self.simulation_mode = after.simulation_mode;
-        }
         if before.shortcuts != after.shortcuts {
             self.shortcuts = self
                 .shortcuts

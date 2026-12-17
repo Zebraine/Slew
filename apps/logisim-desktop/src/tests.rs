@@ -43,10 +43,7 @@ fn desktop_close_and_rebound_exit_share_the_dirty_document_guard() {
             .update(cx, |app, _, cx| {
                 (
                     app.title.clone(),
-                    matches!(
-                        app.view.read(cx).host_dialog(),
-                        Some(HostDialog::Unsaved { restart: false })
-                    ),
+                    matches!(app.view.read(cx).host_dialog(), Some(HostDialog::Unsaved)),
                 )
             })
             .unwrap()

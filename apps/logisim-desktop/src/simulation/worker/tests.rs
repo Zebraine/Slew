@@ -278,7 +278,7 @@ fn final_settled_snapshot_arrives_without_automatic_ticks_or_further_input() {
 }
 
 #[test]
-fn stored_mode_changes_keep_the_worker_revision_view_and_memory_target() {
+fn display_preference_changes_keep_the_worker_revision_view_and_memory_target() {
     let (mut workspace, _, ram) = workspace();
     let mut worker = Worker::new(|| {});
     worker.synchronize(&mut workspace, true);
@@ -295,7 +295,7 @@ fn stored_mode_changes_keep_the_worker_revision_view_and_memory_target() {
         v.memories[&ram].get(0) == 0x42
     });
     let old = worker.revision;
-    workspace.settings.simulation_mode = logisim_editor::SimulationMode::Event;
+    workspace.settings.show_grid = !workspace.settings.show_grid;
     worker.synchronize(&mut workspace, true);
     assert_eq!(worker.revision, old);
     assert_eq!(workspace.simulation_mut().memories[&ram].get(0), 0x42);

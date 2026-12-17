@@ -5,7 +5,6 @@ use crate::{Language, settings::*};
 fn registry_restores_each_field_without_changing_other_preferences() {
     let defaults = Settings::default();
     let alternative = Settings {
-        wasm_engine: WasmEnginePreference::Wasmi,
         shortcuts: Default::default(),
         files: FileSettings {
             autosave: false,
@@ -44,7 +43,6 @@ fn registry_restores_each_field_without_changing_other_preferences() {
         default_gate_inputs: 4,
         default_tunnel_width: 13,
         remember_last_properties: true,
-        simulation_mode: SimulationMode::Event,
         tick_hz: TickHz::new(1).unwrap(),
         truth_table: true,
     };
@@ -66,15 +64,9 @@ fn registry_restores_each_field_without_changing_other_preferences() {
         assert_eq!(changed, defaults);
         e.copy(&mut restored, defaults);
     }
-    // Per-row resets leave the hidden v17 field intact.
     assert!(!keys.contains("simulation.mode"));
-    assert_eq!(
-        restored,
-        Settings {
-            simulation_mode: SimulationMode::Event,
-            ..defaults
-        }
-    );
+    assert!(!keys.contains("plugins.wasm_engine"));
+    assert_eq!(restored, defaults);
     assert_eq!(
         restored.with_changes(defaults, alternative).unwrap(),
         alternative

@@ -198,25 +198,37 @@ enum ZoomCode {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(from = "SimulationInput")]
 pub struct Simulation {
-    pub mode: ModeCode,
     pub tick_hz: u32,
 }
 impl Default for Simulation {
     fn default() -> Self {
         Self {
-            mode: ModeCode::default(),
-            tick_hz: TickHz::default().get(),
+            tick_hz: default_tick_hz(),
         }
     }
 }
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ModeCode {
-    #[default]
-    Stable,
-    Event,
+// Accept the retired v17 keys only on input. Keep rejecting unrelated unknown fields.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SimulationInput {
+    #[serde(default, rename = "mode")]
+    _mode: serde::de::IgnoredAny,
+    #[serde(default = "default_tick_hz")]
+    tick_hz: u32,
+}
+
+fn default_tick_hz() -> u32 {
+    TickHz::default().get()
+}
+
+impl From<SimulationInput> for Simulation {
+    fn from(input: SimulationInput) -> Self {
+        Self {
+            tick_hz: input.tick_hz,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -233,12 +245,27 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 #[derive(Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(from = "PluginInput")]
 pub struct PluginFields {
-    pub wasm_engine: WasmEnginePreference,
     #[serde(skip_serializing_if = "serde_json::Value::is_null")]
     pub fallback_directory: serde_json::Value,
 }
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct PluginInput {
+    #[serde(rename = "wasm_engine")]
+    _engine: serde::de::IgnoredAny,
+    fallback_directory: serde_json::Value,
+}
+
+impl From<PluginInput> for PluginFields {
+    fn from(input: PluginInput) -> Self {
+        Self {
+            fallback_directory: input.fallback_directory,
+        }
+    }
+}
+
 impl<R, W, P> File<R, W, P> {
     pub fn validate(&self) -> Result<(UiScale, TickHz), &'static str> {
         if !matches!(self.version, 1..=CONFIG_VERSION) {
@@ -297,9 +324,7 @@ impl File {
         self.recent = None;
         self.window = None;
         self.panels = None;
-        self.plugins
-            .get_or_insert_with(Default::default)
-            .fallback_directory = serde_json::Value::Null;
+        self.plugins = None;
         self
     }
 }
