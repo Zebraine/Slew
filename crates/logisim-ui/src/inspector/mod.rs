@@ -253,7 +253,6 @@ impl Form {
                 s.circuit.wires.len()
             ));
             f.label(&mut s.circuit.label.clone());
-            f.overview(m)
         } else {
             f.header(tf!("Selection: {} item(s)", s.selection.len()));
             f.button(

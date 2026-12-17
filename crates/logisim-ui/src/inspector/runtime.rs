@@ -1,26 +1,7 @@
 use super::*;
-use logisim_editor::{FileAction, SimulationAction as Sim, simulation::frequency::format_target};
+use logisim_editor::{FileAction, SimulationAction as Sim};
 
 impl Form {
-    pub(super) fn overview(&mut self, m: &CanvasModel) {
-        let v = &m.editor.simulation.view;
-        self.rows.push(Row::Section(0, tr("Live").into()));
-        self.note(v.status());
-        let steps = v.steps.saturating_sub(v.initial_steps);
-        if steps > 0 {
-            self.note(tf!("{} propagation steps", steps))
-        }
-        if v.has_clocks && (v.ticks > 0 || v.clock_running()) {
-            self.note(tf!(
-                "{} clock ticks · target {} Hz",
-                v.ticks,
-                format_target(v.tick_hz)
-            ))
-        }
-        if !v.enabled && v.pending > 0 {
-            self.note(tr("Inputs have pending changes. Step or Run to propagate."))
-        }
-    }
     pub(super) fn runtime(&mut self, m: &CanvasModel, c: &Component) {
         let sim = &m.editor.simulation;
         let v = &sim.view;
