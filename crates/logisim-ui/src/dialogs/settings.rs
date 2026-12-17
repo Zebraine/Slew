@@ -109,6 +109,18 @@ pub(crate) enum Op {
 fn setting(op: Op) -> Action {
     Action::Panel(Event::Settings(op))
 }
+pub(crate) fn spin(i: usize, s: Settings) -> Option<crate::inspector::Number> {
+    number(&REGISTRY[i], s).map(|(value, min, max)| crate::inspector::Number {
+        value: value.into(),
+        min: min.into(),
+        max: max.into(),
+        hex: false,
+        step: 1,
+    })
+}
+pub(crate) fn unit(i: usize) -> Option<&'static str> {
+    matches!(REGISTRY[i].control, Control::Frequency).then_some("Hz")
+}
 fn number(entry: &Entry, mut s: Settings) -> Option<(u32, u32, u32)> {
     Some(match &entry.control {
         Control::Integer(field, r) => (*field(&mut s) as u32, *r.start() as u32, *r.end() as u32),
@@ -403,7 +415,7 @@ impl Ui<'_> {
             .stack()
             .pt(self.skin.gap())
             .border_t_1()
-            .border_color(color(self.skin.p.border))
+            .border_color(color(self.skin.p.hairline))
             .child(heading)
             .child(self.setting_control(i, entry, s, enabled))
             .child(self.note(tr(entry.help)));
@@ -485,7 +497,23 @@ impl Ui<'_> {
             }
             Control::Density => choices!(density, Density::ALL, v, v.label()),
             Control::Accent => choices!(accent, Accent::ALL, v, v.label()),
-            Control::Scale => choices!(ui_scale, UiScale::ALL, v, format!("{}%", v.percent())),
+            Control::Scale => {
+                let items = UiScale::ALL
+                    .into_iter()
+                    .map(|v| {
+                        crate::workspace::Item::new(
+                            format!("{}%", v.percent()),
+                            set(Settings { ui_scale: v, ..s }),
+                        )
+                        .selected(s.ui_scale == v)
+                    })
+                    .collect();
+                line = line.child(row().w(self.skin.px(120.)).child(self.select(
+                    crate::workspace::Trigger::Setting(i),
+                    format!("{}%", s.ui_scale.percent()),
+                    items,
+                )));
+            }
             Control::SignalPalette => {
                 choices!(signal_palette, SignalPalette::ALL, v, v.name());
                 use SignalTone::*;
@@ -502,13 +530,10 @@ impl Ui<'_> {
                 // In v17 stable mode selects propagation automatically during preflight.
                 choices!(simulation_mode, SimulationMode::ALL, v, v.name());
                 let view = &self.model.editor.simulation.view;
-                line = line.child(self.button(
+                line = line.child(self.switch(
+                    i,
                     tr("Automatic ticks"),
-                    if view.automatic_ticks {
-                        Button::Selected
-                    } else {
-                        Button::Secondary
-                    },
+                    view.automatic_ticks,
                     view.has_clocks,
                     setting(Op::ToggleTicks),
                 ))
@@ -567,7 +592,13 @@ impl Ui<'_> {
             Control::Toggle(f) => {
                 let on = *f(&mut s);
                 *f(&mut s) = !on;
-                line = line.child(self.checkbox(tr(if on { "On" } else { "Off" }), on, set(s)))
+                line = line.child(self.switch(
+                    i,
+                    tr(if on { "On" } else { "Off" }),
+                    on,
+                    enabled,
+                    set(s),
+                ))
             }
             Control::FontStyle => {
                 line = line

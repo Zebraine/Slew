@@ -8,7 +8,7 @@ mod memory;
 mod picker;
 mod pla;
 mod project_options;
-mod settings;
+pub(crate) mod settings;
 pub use generation::AnalysisRequest;
 pub use host_dialogs::{HostDialog, PluginRow, Preview, Response};
 pub use picker::{Format, Mode, Picker};
@@ -242,7 +242,7 @@ impl GpuiWorkspace {
         {
             return false;
         }
-        let k = e.keystroke.key.as_str();
+        let k = crate::input::control_key(&e.keystroke.key);
         let cmd =
             crate::input::modifiers(e.keystroke.modifiers, cx.platform_info().is_mac()).command;
         if self.panels.host.is_none() && self.panels.page == Some(Dialog::Settings) {
@@ -263,6 +263,18 @@ impl GpuiWorkspace {
             }
         }
         if k == "tab" || k == "iso_left_tab" {
+            if self.edit.as_ref().is_some_and(|(_, d)| d.invalid()) {
+                return true;
+            }
+            let backwards = e.keystroke.modifiers.shift || k == "iso_left_tab";
+            if self.edit.is_none() && !self.focus.is_focused(w) {
+                if backwards {
+                    w.focus_prev(cx)
+                } else {
+                    w.focus_next(cx)
+                }
+                return true;
+            }
             let current = self.edit.as_ref().map(|(f, _)| f.clone());
             self.finish_text(Edit::Commit, w, cx);
             let fields = self.panels.fields.borrow();
@@ -271,7 +283,19 @@ impl GpuiWorkspace {
                 let index = fields
                     .iter()
                     .position(|(key, ..)| Some(Field::Panel(*key)) == current);
-                let next = if e.keystroke.modifiers.shift || k == "iso_left_tab" {
+                if self.panels.page == Some(Dialog::Settings)
+                    && self.panels.host.is_none()
+                    && index.is_some_and(|i| if backwards { i == 0 } else { i + 1 == n })
+                {
+                    drop(fields);
+                    if backwards {
+                        w.focus_prev(cx)
+                    } else {
+                        w.focus_next(cx)
+                    }
+                    return true;
+                }
+                let next = if backwards {
                     (index.unwrap_or_default() + n - 1) % n
                 } else {
                     index.map_or(0, |i| (i + 1) % n)
@@ -323,7 +347,10 @@ impl GpuiWorkspace {
             );
             return true;
         }
-        if self.edit.is_some() {
+        if self.edit.is_some()
+            || !self.focus.is_focused(w)
+                && matches!(k, "space" | "left" | "right" | "up" | "down" | "enter")
+        {
             return false;
         }
         if k == "enter"
@@ -412,7 +439,7 @@ impl Ui<'_> {
         self.stack()
             .bg(color(self.skin.p.sunken))
             .p(self.skin.gap())
-            .rounded_md()
+            .rounded(self.skin.medium())
             .child(label(t).font_weight(gpui::FontWeight::SEMIBOLD))
     }
     fn field(&self, key: Input, value: impl Into<String>, limit: usize) -> Div {
@@ -464,7 +491,7 @@ impl Ui<'_> {
             .inset_0()
             .justify_center()
             .occlude()
-            .bg(gpui::rgba(0x02061780))
+            .bg(color(s.p.scrim))
             .child(div().absolute().inset_0().on_mouse_down(
                 gpui::MouseButton::Left,
                 move |_, w, cx| {
@@ -488,11 +515,11 @@ impl Ui<'_> {
                     .max_h(s.px(self.panel_height()))
                     .p(s.px(16.))
                     .gap(s.px(12.))
-                    .rounded(s.px(10.))
+                    .rounded(s.dialog_radius())
                     .shadow_lg()
-                    .bg(color(s.p.surface))
+                    .bg(color(s.p.elevated))
                     .border_1()
-                    .border_color(color(s.p.border))
+                    .border_color(color(s.p.hairline))
                     .child(
                         label(title)
                             .flex_shrink_0()

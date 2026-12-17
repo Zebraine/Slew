@@ -22,6 +22,8 @@ mod ime;
 use hover::Hover;
 use ime::Composition;
 
+pub(crate) struct SecondaryClick(pub gpui::Point<Pixels>);
+impl<const ART: bool> gpui::EventEmitter<SecondaryClick> for CanvasView<ART> {}
 pub type CircuitCanvasView = CanvasView<false>;
 pub type AppearanceCanvasView = CanvasView<true>;
 
@@ -176,7 +178,11 @@ impl<const ART: bool> CanvasView<ART> {
             v.rect,
         ) {
             self.viewport.set(v);
+            let secondary = sample.secondary_clicked;
             self.send(sample, cx);
+            if secondary {
+                cx.emit(SecondaryClick(e.position))
+            }
         }
     }
 

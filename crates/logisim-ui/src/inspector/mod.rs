@@ -39,7 +39,7 @@ impl Number {
     pub fn parse(self, s: &str) -> Option<i64> {
         i64::from_str_radix(s.trim(), if self.hex { 16 } else { 10 })
             .ok()
-            .map(|n| n.clamp(self.min, self.max))
+            .filter(|n| (self.min..=self.max).contains(n))
     }
     pub fn offset(self, steps: i64) -> i64 {
         self.value

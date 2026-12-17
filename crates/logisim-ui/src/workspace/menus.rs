@@ -36,67 +36,10 @@ impl Item {
 fn item(label: &str, action: Action) -> Item {
     Item::new(tr(label), action)
 }
-pub(super) struct Popup {
-    pub at: Point<Pixels>,
-    items: Vec<Item>,
-    parents: Vec<Vec<Item>>,
-    cursor: Option<usize>,
-    scroll: gpui::ScrollHandle,
-}
-impl Popup {
-    pub fn new(items: Vec<Item>, at: Point<Pixels>) -> Self {
-        Self {
-            at,
-            items,
-            parents: vec![],
-            cursor: None,
-            scroll: gpui::ScrollHandle::new(),
-        }
-    }
-    pub fn push(&mut self, mut items: Vec<Item>) {
-        items.insert(0, item("Back", Action::Back));
-        self.parents.push(std::mem::replace(&mut self.items, items));
-        self.scroll = gpui::ScrollHandle::new();
-        self.cursor = None
-    }
-    pub fn back(&mut self) -> bool {
-        if let Some(items) = self.parents.pop() {
-            self.items = items;
-            self.cursor = None;
-            self.scroll = gpui::ScrollHandle::new();
-            true
-        } else {
-            false
-        }
-    }
-    pub fn key(&mut self, key: &str) -> Option<Action> {
-        let len = self.items.len();
-        match key {
-            "escape" | "left" => return Some(Action::Back),
-            "up" | "down" if len > 0 => {
-                let mut i = self
-                    .cursor
-                    .unwrap_or(if key == "down" { len - 1 } else { 0 });
-                for _ in 0..len {
-                    i = (if key == "up" { i + len - 1 } else { i + 1 }) % len;
-                    if self.items[i].enabled {
-                        self.cursor = Some(i);
-                        self.scroll.scroll_to_item(i);
-                        break;
-                    }
-                }
-            }
-            "enter" | "right" => {
-                return self
-                    .cursor
-                    .map(|i| self.items[i].action.clone())
-                    .filter(|action| key == "enter" || matches!(action, Action::Popup(_)));
-            }
-            _ => {}
-        }
-        None
-    }
-}
+mod popup;
+pub(crate) use popup::Trigger;
+pub(super) use popup::{Anchors, Popup};
+
 impl GpuiWorkspace {
     pub(super) fn context_menu(
         &mut self,
@@ -124,7 +67,7 @@ impl GpuiWorkspace {
                 }
                 menu.push(command(m, Command::ToolRotate, mac));
                 menu.push(Item::separator());
-                menu.extend(view(m));
+                menu.extend(view(m, mac));
             }
             menu
         });
@@ -185,11 +128,14 @@ fn edit(m: &CanvasModel, mac: bool) -> Vec<Item> {
         ]
     }
 }
-fn view(m: &CanvasModel) -> Vec<Item> {
+fn view(m: &CanvasModel, mac: bool) -> Vec<Item> {
     vec![
         item("Zoom out", Action::Zoom(Zoom::Factor(1. / 1.1))),
         item("Zoom in", Action::Zoom(Zoom::Factor(1.1))),
-        item("Reset canvas · Ctrl+0", Action::Zoom(Zoom::Reset)),
+        Item {
+            hint: reset_chord(mac).into(),
+            ..item("Reset canvas", Action::Zoom(Zoom::Reset))
+        },
         item("Actual size · 100%", Action::Zoom(Zoom::Set(1.))),
         item("Fit to canvas", Action::Zoom(Zoom::Fit)),
         item("Show grid", Action::Grid).selected(m.settings.show_grid),
@@ -351,138 +297,41 @@ impl Ui<'_> {
             ("Edit", edit(self.model, self.mac)),
             ("Project", self.project_menu(self.ws.context.active, false)),
             ("Simulate", self.simulation_menu()),
-            ("View", view(self.model)),
+            ("View", view(self.model, self.mac)),
             ("Window", window),
             ("Help", vec![item("About logisim-rs", Action::About)]),
         ];
+        let owner = self.owner.clone();
         row()
+            .on_any_mouse_down(move |e, w, cx| {
+                let _ = owner.update(cx, |v, cx| v.dismiss_bar_outside(e.position, w, cx));
+            })
             .flex_shrink_0()
             .h(s.px(s.m.menu))
             .px(s.px(6.))
             .border_b_1()
-            .border_color(color(s.p.border))
-            .children(menus.into_iter().map(|(k, list)| {
-                self.button(tr(k), Button::Ghost, true, Action::Popup(list))
-                    .h(s.px(s.m.menu - 2.))
-                    .px(s.px(if self.width < 440. { 2. } else { 7. }))
+            .border_color(color(s.p.hairline))
+            .children(menus.into_iter().enumerate().map(|(i, (k, list))| {
+                self.ws.anchors.bar.borrow_mut()[i] = list.clone();
+                let owner = self.owner.clone();
+                self.button(
+                    tr(k),
+                    Button::Ghost,
+                    true,
+                    Action::Menu(Trigger::Bar(i), list),
+                )
+                .on_mouse_move(move |_, _, cx| {
+                    if let Some(v) = owner.upgrade()
+                        && v.read(cx).scrubs_to(i)
+                    {
+                        v.update(cx, |v, cx| v.switch_bar(i, cx));
+                    }
+                })
+                .h(s.px(s.m.menu))
+                .px(s.px(if self.width < 440. { 2. } else { 7. }))
             }))
     }
-    pub(super) fn popup_menu(&self, p: &Popup) -> Div {
-        let s = self.skin;
-        let width: f32 = if p.items.iter().any(|i| i.label.len() > 40) {
-            410.
-        } else {
-            294.
-        };
-        let width = width.min(self.width);
-        let height = p
-            .items
-            .iter()
-            .map(|i| if i.label.is_empty() { 7. } else { s.m.control })
-            .sum::<f32>()
-            + 12.;
-        let x = f32::from(p.at.x)
-            .min((self.width - width) * s.scale)
-            .max(0.);
-        let y = f32::from(p.at.y)
-            .min((self.height - height) * s.scale)
-            .max(0.);
-        let mut list = column()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w(s.px(width))
-            .max_h(s.px(self.height))
-            .p(s.px(4.))
-            .shadow_lg()
-            .rounded(s.px(7.))
-            .bg(color(s.p.surface))
-            .border_1()
-            .border_color(color(s.p.border_strong))
-            .id(("menu", p.parents.len()))
-            .track_scroll(&p.scroll)
-            .overflow_y_scroll();
-        for (n, it) in p.items.iter().enumerate() {
-            if it.label.is_empty() {
-                list = list.child(
-                    div()
-                        .flex_shrink_0()
-                        .h(px(1.))
-                        .my(s.px(3.))
-                        .bg(color(s.p.border)),
-                );
-                continue;
-            }
-            let key = if matches!(it.action, Action::Popup(_)) {
-                "▸".into()
-            } else {
-                it.hint.clone()
-            };
-            let style = if p.cursor == Some(n) {
-                Button::Selected
-            } else {
-                Button::Ghost
-            };
-            list = list.child(
-                self.button("", style, it.enabled, it.action.clone())
-                    .w_full()
-                    .justify_start()
-                    .child(label(if it.checked { "✓" } else { "" }).w(s.px(12.)))
-                    .child(label(it.label.clone()).flex_1())
-                    .child(label(key).text_size(s.px(11.)).text_color(color(s.p.muted))),
-            );
-        }
-        let owner = self.owner.clone();
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .on_any_mouse_down(move |e, w, cx| {
-                        let _ = owner.update(cx, |v, cx| v.act(Action::Close, e.position, w, cx));
-                        cx.stop_propagation()
-                    }),
-            )
-            .child(list.occlude())
-    }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn popup_keyboard_skips_disabled_commands_and_escape_returns_to_parent() {
-        let model = CanvasModel::default();
-        let mut popup = Popup::new(
-            vec![
-                command(&model, Command::Undo, false),
-                Item::separator(),
-                item(
-                    "Recent Projects",
-                    Action::Popup(vec![Item::new(
-                        "one",
-                        Action::File(FileAction::OpenRecent(0)),
-                    )]),
-                ),
-            ],
-            Default::default(),
-        );
-        assert!(popup.key("down").is_none());
-        assert_eq!(popup.cursor, Some(2));
-        let Some(Action::Popup(items)) = popup.key("right") else {
-            panic!("submenu")
-        };
-        popup.push(items);
-        popup.key("up");
-        assert!(matches!(
-            popup.key("enter"),
-            Some(Action::File(FileAction::OpenRecent(0)))
-        ));
-        assert!(matches!(popup.key("escape"), Some(Action::Back)));
-        assert!(popup.back());
-        assert!(!popup.back());
-    }
+pub(super) fn reset_chord(mac: bool) -> &'static str {
+    if mac { "Cmd+0" } else { "Ctrl+0" }
 }

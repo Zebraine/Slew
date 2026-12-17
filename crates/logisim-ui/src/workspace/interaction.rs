@@ -1,4 +1,21 @@
 use super::*;
+#[derive(PartialEq, Debug)]
+enum Layer {
+    Host,
+    Popup,
+    Modal,
+    Panel,
+}
+fn top_layer(blocked: bool, popup: bool, modal: bool, panel: bool) -> Option<Layer> {
+    [
+        (blocked, Layer::Host),
+        (popup, Layer::Popup),
+        (modal, Layer::Modal),
+        (panel, Layer::Panel),
+    ]
+    .into_iter()
+    .find_map(|(on, layer)| on.then_some(layer))
+}
 pub(super) enum Modal {
     Color(usize, Vec<u8>),
     Name(NameDialog),
@@ -20,6 +37,21 @@ fn parse_color(text: &str, len: usize) -> Option<Vec<u8>> {
         .map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok())
         .collect()
 }
+impl Field {
+    pub(crate) fn spin(&self, s: Settings) -> Option<Number> {
+        match self {
+            Field::Number(_, n) => Some(*n),
+            Field::Panel(dialogs::Input::Number(i)) => dialogs::settings::spin(*i, s),
+            _ => None,
+        }
+    }
+    pub(crate) fn unit(&self) -> Option<&'static str> {
+        match self {
+            Field::Panel(dialogs::Input::Number(i)) => dialogs::settings::unit(*i),
+            _ => None,
+        }
+    }
+}
 impl GpuiWorkspace {
     pub(super) fn capturing(&self) -> bool {
         self.drag.is_some() || self.edit.as_ref().is_some_and(|(_, d)| d.selecting)
@@ -34,7 +66,9 @@ impl GpuiWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.panels.stop_capture();
-        self.edit = Some((field, Draft::new(value, limit, multi)));
+        let mut draft = Draft::new(value, limit, multi);
+        draft.spin = field.spin(self.settings(cx));
+        self.edit = Some((field, draft));
         w.focus(&self.focus, cx);
         cx.notify()
     }
@@ -49,6 +83,10 @@ impl GpuiWorkspace {
         cx.notify()
     }
     pub(crate) fn finish_text(&mut self, result: Edit, w: &mut Window, cx: &mut Context<Self>) {
+        if result == Edit::Commit && self.edit.as_ref().is_some_and(|(_, d)| d.invalid()) {
+            cx.notify();
+            return;
+        }
         let Some((field, d)) = self.edit.take() else {
             return;
         };
@@ -135,12 +173,36 @@ impl GpuiWorkspace {
         cx.notify()
     }
     pub(super) fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        let key = e.keystroke.key.as_str();
-        if self.host_blocked() {
+        let key = crate::input::control_key(&e.keystroke.key);
+        let layer = top_layer(
+            self.host_blocked(),
+            self.popup.is_some(),
+            self.modal.is_some(),
+            self.panels.open(),
+        );
+        if matches!(layer, Some(Layer::Host | Layer::Popup)) {
+            if layer == Some(Layer::Popup) {
+                self.popup_key(key, w, cx)
+            }
+            w.prevent_default();
             cx.stop_propagation();
             return;
         }
-        if self.modal.is_none() && self.panels.open() && self.panel_key(e, w, cx) {
+        if layer.is_none()
+            && self.edit.is_none()
+            && !self.model.read(cx).editor.simulation.typing()
+            && matches!(key, "tab" | "iso_left_tab")
+        {
+            if e.keystroke.modifiers.shift || key == "iso_left_tab" {
+                w.focus_prev(cx)
+            } else {
+                w.focus_next(cx)
+            }
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
+        if layer == Some(Layer::Panel) && self.panel_key(e, w, cx) {
             cx.stop_propagation();
             w.prevent_default();
             return;
@@ -161,14 +223,6 @@ impl GpuiWorkspace {
                 }
                 Edit::Handled => cx.notify(),
             }
-        } else if let Some(menu) = &mut self.popup {
-            let action = menu.key(key);
-            if let Some(action) = action {
-                let pos = menu.at;
-                self.act(action, pos, w, cx)
-            } else {
-                cx.notify()
-            }
         } else if self.modal.is_some() {
             match key {
                 "escape" => self.close(w, cx),
@@ -178,7 +232,26 @@ impl GpuiWorkspace {
             }
         } else {
             let m = self.model.read(cx);
-            let mods = crate::input::modifiers(e.keystroke.modifiers, cx.platform_info().is_mac());
+            let mac = cx.platform_info().is_mac();
+            let mods = crate::input::modifiers(e.keystroke.modifiers, mac);
+            let scope = if self.context.appearance_mode {
+                logisim_preferences::shortcuts::Scope::Appearance
+            } else {
+                logisim_preferences::shortcuts::Scope::Canvas
+            };
+            // Preserve a configured F10 chord and keyboard input to the circuit.
+            if key == "f10"
+                && mods == Default::default()
+                && !e.prefer_character_input
+                && !m.editor.simulation.typing()
+                && crate::input::chord(&e.keystroke, mac)
+                    .is_some_and(|c| m.settings.shortcuts.command(c, scope, mac).is_none())
+            {
+                self.focus_menu_bar(w, cx);
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
             if !m.editor.simulation.typing()
                 && !e.prefer_character_input
                 && mods.command
@@ -259,8 +332,11 @@ impl GpuiWorkspace {
         }
     }
     pub(super) fn end_drag(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, d)) = &mut self.edit {
-            d.selecting = false
+        if let Some((_, d)) = &mut self.edit
+            && d.selecting
+        {
+            d.selecting = false;
+            cx.notify()
         }
         if let Some(drag) = self.drag.take() {
             self.model.update(cx, |m, cx| {
@@ -349,20 +425,11 @@ impl GpuiWorkspace {
         if self.host_blocked() {
             return;
         }
-        if let Action::Popup(items) = a {
-            let language = self.settings(cx).language;
-            if let Some(p) = &mut self.popup {
-                i18n::with_language(language, || p.push(items))
-            } else {
-                self.popup = Some(Popup::new(items, at))
-            }
-            w.focus(&self.focus, cx);
-            cx.notify();
-            return;
-        }
-        if matches!(a, Action::Back) && self.popup.as_mut().is_some_and(Popup::back) {
-            cx.notify();
-            return;
+        match a {
+            Action::Popup(items) => return self.open_popup(None, at, items, w, cx),
+            Action::Menu(id, items) => return self.open_popup(Some(id), at, items, w, cx),
+            Action::MenuRow(depth, n) => return self.activate_row(depth, n, w, cx),
+            _ => {}
         }
         self.popup = None;
         match a {
@@ -371,7 +438,7 @@ impl GpuiWorkspace {
                 return i18n::with_language(lang, || self.panel_event(event, w, cx));
             }
             Action::Dialog(dialog) => return self.open_dialog(dialog, w, cx),
-            Action::Close | Action::Back => return self.close(w, cx),
+            Action::Close => return self.close(w, cx),
             Action::Accept => return self.accept(w, cx),
             Action::About => return self.show_modal(Modal::About, w, cx),
             Action::PickColor(slot, bytes) => {
@@ -516,7 +583,9 @@ impl GpuiWorkspace {
                 }
             }
         }
-        self.focus_canvas(w, cx);
+        if !self.busy() {
+            self.focus_canvas(w, cx);
+        }
         cx.notify()
     }
 }
@@ -531,7 +600,7 @@ impl Ui<'_> {
                 body = body.child(
                     div()
                         .h(s.px(42.))
-                        .rounded_sm()
+                        .rounded(s.small())
                         .bg(gpui::rgba(u32::from_be_bytes([r, g, b, a]))),
                 );
                 for (i, byte) in bytes.iter().enumerate() {
@@ -620,6 +689,14 @@ impl Ui<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn host_then_popup_then_modal_then_panel_own_key_dispatch() {
+        assert_eq!(top_layer(true, true, true, true), Some(Layer::Host));
+        assert_eq!(top_layer(false, true, true, true), Some(Layer::Popup));
+        assert_eq!(top_layer(false, true, false, true), Some(Layer::Popup));
+        assert_eq!(top_layer(false, false, true, true), Some(Layer::Modal));
+        assert_eq!(top_layer(false, false, false, true), Some(Layer::Panel));
+    }
     #[test]
     fn color_and_frequency_validation_respect_channel_count_and_limits() {
         assert_eq!(parse_color("#12aB3499", 4), Some(vec![18, 171, 52, 153]));

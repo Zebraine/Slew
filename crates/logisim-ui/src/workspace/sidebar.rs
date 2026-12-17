@@ -98,7 +98,7 @@ impl Ui<'_> {
                 Row::Header(title) => label(title)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .py(s.gap())
-                    .text_color(color(s.a.base)),
+                    .text_color(color(s.a.selected_fg)),
                 Row::Note(note) => div().text_color(color(s.p.muted)).child(note),
                 Row::Error(error) => div().text_color(color(s.p.danger)).child(error),
                 Row::Button(title, a, on) => {
@@ -142,7 +142,7 @@ impl Ui<'_> {
                     let owner = self.owner.clone();
                     row()
                         .justify_center()
-                        .rounded_sm()
+                        .rounded(s.small())
                         .bg(color(s.a.soft))
                         .cursor_pointer()
                         .h(s.height())
@@ -162,6 +162,7 @@ impl Ui<'_> {
         }
         column()
             .flex_shrink_0()
+            .bg(color(s.p.panel))
             .w(s.px(width))
             .h_full()
             .overflow_hidden()
@@ -226,7 +227,10 @@ impl Ui<'_> {
                     "…",
                     Button::Icon,
                     true,
-                    Action::Popup(self.project_menu(self.ws.context.active, false)),
+                    Action::Menu(
+                        Trigger::Project,
+                        self.project_menu(self.ws.context.active, false),
+                    ),
                 )),
         );
         if !self.ws.context.path.is_empty() {
@@ -244,6 +248,7 @@ impl Ui<'_> {
         header = header
             .child(
                 self.segmented(
+                    "catalogue-tabs",
                     [
                         (LayoutTab::Circuits, "Circuits"),
                         (LayoutTab::Components, "Components"),
@@ -268,7 +273,6 @@ impl Ui<'_> {
                     ),
             );
         let panel = column()
-            .bg(color(s.p.surface))
             .flex_shrink_0()
             .h(s.px(size))
             .gap(s.gap())
@@ -296,10 +300,16 @@ impl Ui<'_> {
     fn zoom_bar(&self) -> Div {
         let s = self.skin;
         let btn = |label, k, z| {
-            hint(
+            tooltip(
                 self.button(label, Button::Icon, true, Action::Zoom(z)),
                 s,
                 tr(k).into(),
+                None,
+                if matches!(z, Zoom::Reset) {
+                    menus::reset_chord(self.mac).into()
+                } else {
+                    String::new()
+                },
             )
         };
         row()
@@ -307,7 +317,7 @@ impl Ui<'_> {
             .h(s.px(s.m.zoom_bar))
             .px(s.gap())
             .border_t_1()
-            .border_color(color(s.p.border))
+            .border_color(color(s.p.hairline))
             .child(btn("−", "Zoom out", Zoom::Factor(1. / 1.1)))
             .child(self.text_field(
                 Field::Zoom,
@@ -317,7 +327,7 @@ impl Ui<'_> {
                 "",
             ))
             .child(btn("+", "Zoom in", Zoom::Factor(1.1)))
-            .child(btn("⌂", "Reset canvas · Ctrl+0", Zoom::Reset))
+            .child(btn("⌂", "Reset canvas", Zoom::Reset))
             .child(btn("⊡", "Fit to canvas", Zoom::Fit))
             .child(self.checkbox(tr("Grid"), self.model.settings.show_grid, Action::Grid))
     }

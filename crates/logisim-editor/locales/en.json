@@ -1,6 +1,10 @@
 {
   "name": "English",
   "messages": {
+    "Limit reached ({} characters)": "Limit reached ({} characters)",
+    "Invalid number · Esc to cancel": "Invalid number · Esc to cancel",
+    "Process one propagation event": "Process one propagation event",
+    "Advance one clock tick": "Advance one clock tick",
     "Open .lrs…": "Open .lrs…",
     "Convert to .lrs…": "Convert to .lrs…",
     "Export .circ…": "Export .circ…",

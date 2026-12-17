@@ -1,6 +1,10 @@
 {
   "name": "简体中文",
   "messages": {
+    "Limit reached ({} characters)": "已达到 {} 字符上限",
+    "Invalid number · Esc to cancel": "数字无效，按 Esc 取消",
+    "Process one propagation event": "处理一次传播事件",
+    "Advance one clock tick": "推进一次时钟节拍",
     "Open .lrs…": "打开 .lrs…",
     "Convert to .lrs…": "转换为 .lrs…",
     "Export .circ…": "导出 .circ…",

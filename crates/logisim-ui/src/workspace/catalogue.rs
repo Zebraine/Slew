@@ -338,13 +338,13 @@ impl Ui<'_> {
                     .h(s.px(SIZE.y + 4.))
                     .gap(s.gap())
                     .px(s.gap())
-                    .rounded(s.px(5.))
+                    .rounded(s.small())
                     .cursor_pointer()
                     .hover(move |d| d.bg(color(s.a.soft)))
                     .child(self.symbol(Symbol::Circuit(id), active))
                     .child(label(&d.name).flex_1());
                 if active {
-                    b = b.bg(color(s.a.selected)).text_color(color(s.a.base))
+                    b = b.bg(color(s.a.selected)).text_color(color(s.a.selected_fg))
                 }
                 if p.main == id {
                     b = b.child(label(tr("Main circuit")).text_size(s.px(11.)))

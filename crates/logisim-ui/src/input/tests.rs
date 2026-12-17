@@ -265,3 +265,30 @@ fn appearance_drag_and_undo_emit_the_editor_preview_and_handles() {
     assert!(m.key(key_event(&undo, false, true, false).unwrap(), false));
     assert!(m.editor.session.circuit.appearance.is_none());
 }
+
+#[test]
+fn secondary_click_requires_a_matching_press_without_drag_or_pan() {
+    let mut camera = Camera::default();
+    let rect = RectF::from_min_size(PointF::new(0., 0.), Vec2F::splat(500.));
+    let right = MouseButton::Right;
+    let at = PointF::new(12., 16.);
+    let mut p = Pointer::default();
+    assert!(p.release(right, 1, at, &mut camera, rect).is_none());
+    for (space, drag, expected) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        p.space = space;
+        p.press(right, at, camera, rect);
+        if drag {
+            p.motion(PointF::new(20., 20.), &mut camera, rect);
+        }
+        assert_eq!(
+            p.release(right, 1, at, &mut camera, rect)
+                .unwrap()
+                .secondary_clicked,
+            expected
+        );
+    }
+}

@@ -32,8 +32,8 @@ use logisim_editor::{
 };
 use logisim_plugin_api::presentation::Library;
 pub use logisim_preferences::host::{LayoutTab, WorkspaceLayout};
-pub(crate) use menus::Item;
 use menus::Popup;
+pub(crate) use menus::{Item, Trigger};
 use std::{cell::Cell, collections::BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,7 +98,8 @@ pub(crate) enum Action {
     Dialog(Dialog),
     Sim(SimulationAction),
     Popup(Vec<Item>),
-    Back,
+    Menu(Trigger, Vec<Item>),
+    MenuRow(usize, usize),
     Close,
     Accept,
     About,
@@ -143,6 +144,7 @@ pub struct GpuiWorkspace {
     chrome: std::rc::Rc<GpuiCanvasSink>,
     context: editor::Context,
     popup: Option<Popup>,
+    anchors: menus::Anchors,
     modal: Option<Modal>,
     dialogs: Vec<Dialog>,
     pub(crate) panels: State,
@@ -155,19 +157,39 @@ impl GpuiWorkspace {
     pub fn new(model: Entity<CanvasModel>, w: &mut Window, cx: &mut Context<Self>) -> Self {
         let circuit = cx.new(|cx| CircuitCanvasView::new(model.clone(), w, cx));
         let appearance = cx.new(|cx| AppearanceCanvasView::new(model.clone(), w, cx));
+        cx.subscribe_in(
+            &circuit,
+            w,
+            |v, _, hit: &crate::view::SecondaryClick, w, cx| v.context_menu(hit.0, w, cx),
+        )
+        .detach();
+        cx.subscribe_in(
+            &appearance,
+            w,
+            |v, _, hit: &crate::view::SecondaryClick, w, cx| v.context_menu(hit.0, w, cx),
+        )
+        .detach();
         let focus = cx.focus_handle();
         let context = model.read(cx).editor.session.context.clone();
         let layout = model.read(cx).layout;
         cx.observe_in(&model, w, |v, _, w, cx| v.synchronize(w, cx))
             .detach();
+        cx.on_blur(&focus, w, |v, _, _| {
+            if let Some((_, d)) = &mut v.edit {
+                d.wake()
+            }
+        })
+        .detach();
         cx.observe_window_activation(w, |v, w, cx| {
+            if let Some((_, d)) = &mut v.edit {
+                d.wake();
+                cx.notify()
+            }
             if !w.is_window_active() {
                 v.panels.stop_capture();
                 v.end_drag(cx);
                 v.finish_text(Edit::Commit, w, cx);
-                if v.popup.take().is_some() && !v.busy() {
-                    v.focus_canvas(w, cx)
-                }
+                v.dismiss_popup(w, cx);
                 cx.notify()
             }
         })
@@ -184,6 +206,7 @@ impl GpuiWorkspace {
             drag: None,
             context,
             popup: None,
+            anchors: Default::default(),
             modal: None,
             dialogs: vec![],
             panels: State::default(),
@@ -274,6 +297,7 @@ impl GpuiWorkspace {
     /// Use at host boundaries such as a native close request. This resolves
     /// the in-progress field and cancels uncommitted canvas gestures.
     pub fn finish_edit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_popup(w, cx);
         self.finish_text(Edit::Commit, w, cx);
         self.end_drag(cx);
         self.model.update(cx, |m, cx| {
@@ -505,13 +529,16 @@ pub(crate) struct Ui<'a> {
     pub(crate) owner: WeakEntity<GpuiWorkspace>,
     pub(crate) skin: Skin,
     pub(crate) ids: Cell<usize>,
+    pub(crate) control_scope: Cell<bool>,
+    pub(crate) visible_draft: Cell<bool>,
+    has_trigger: Cell<bool>,
     pub(crate) width: f32,
     pub(crate) height: f32,
     zoom: f32,
     pub(crate) mac: bool,
 }
 impl Ui<'_> {
-    fn shell(&self) -> Div {
+    fn shell(&self, w: &Window) -> Div {
         let s = self.skin;
         let art = self.ws.context.appearance_mode;
         let center = if art {
@@ -519,13 +546,7 @@ impl Ui<'_> {
         } else {
             self.ws.circuit.clone().into_any_element()
         };
-        let owner = self.owner.clone();
-        let host = div().flex_1().min_w_0().h_full().child(center).on_mouse_up(
-            MouseButton::Right,
-            move |e, w, cx| {
-                let _ = owner.update(cx, |v, cx| v.context_menu(e.position, w, cx));
-            },
-        );
+        let host = div().flex_1().min_w_0().h_full().child(center);
         let mut base = column()
             .size_full()
             .overflow_hidden()
@@ -553,14 +574,16 @@ impl Ui<'_> {
                     ))
                     .child(host),
             );
-        if let Some(p) = &self.ws.popup {
-            base = base.child(self.popup_menu(p))
-        }
+        self.control_scope.set(self.ws.modal.is_none());
         if let Some(panel) = self.panel() {
             base = base.child(panel)
         }
         if let Some(modal) = &self.ws.modal {
+            self.control_scope.set(true);
             base = base.child(self.modal(modal))
+        }
+        if let Some(p) = &self.ws.popup {
+            base = base.child(self.popup_menu(p, w))
         }
         if self.ws.host_blocked() {
             base = base.child(div().absolute().inset_0().occlude())
@@ -570,7 +593,13 @@ impl Ui<'_> {
 }
 impl Render for GpuiWorkspace {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let s = Skin::new(&self.settings(cx));
+        let settings = self.settings(cx);
+        let blink = w.is_window_active()
+            && self.focus.is_focused(w)
+            && !settings.reduce_motion
+            && !self.host_blocked()
+            && self.popup.is_none();
+        let s = Skin::new(&settings);
         let size = w.viewport_size();
         let ui = Ui {
             ws: self,
@@ -578,15 +607,23 @@ impl Render for GpuiWorkspace {
             owner: cx.weak_entity(),
             skin: s,
             ids: Cell::new(0),
+            control_scope: Cell::new(!self.busy()),
+            visible_draft: Cell::new(false),
+            has_trigger: Cell::new(false),
             width: f32::from(size.width) / s.scale,
             height: f32::from(size.height) / s.scale,
             zoom: self.viewport(cx).camera.zoom,
             mac: cx.platform_info().is_mac(),
         };
-        let root = i18n::with_language(ui.model.settings.language, || ui.shell());
+        let root = i18n::with_language(ui.model.settings.language, || ui.shell(w));
         // Fit is computed by the child during layout, after the sidebar has
         // already read its zoom. Invalidate once if that read went stale.
         let displayed = ui.zoom;
+        // An invalid draft can outlive its field while a host panel covers it.
+        let visible = ui.visible_draft.get();
+        if let Some((_, d)) = &mut self.edit {
+            d.blink(visible && blink, cx)
+        }
         let active_fit = if self.context.appearance_mode {
             self.appearance.read(cx).fit_pending()
         } else {

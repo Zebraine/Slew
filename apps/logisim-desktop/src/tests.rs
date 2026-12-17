@@ -1,5 +1,6 @@
 mod storage;
 pub(crate) mod support;
+mod workbench;
 
 #[test]
 fn desktop_close_and_rebound_exit_share_the_dirty_document_guard() {

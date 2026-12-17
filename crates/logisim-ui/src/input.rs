@@ -17,19 +17,24 @@ pub fn modifiers(m: gpui::Modifiers, mac: bool) -> Modifiers {
     }
 }
 
+pub(crate) fn control_key(key: &str) -> &str {
+    match key {
+        "return" | "kp_enter" => "enter",
+        "esc" => "escape",
+        "arrowup" => "up",
+        "arrowdown" => "down",
+        "arrowleft" => "left",
+        "arrowright" => "right",
+        other => other,
+    }
+}
 pub fn key_event(stroke: &Keystroke, mac: bool, pressed: bool, repeat: bool) -> Option<KeyEvent> {
     let m = stroke.modifiers;
     if pressed && (m.function || (!mac && m.platform)) {
         return None;
     }
-    let name = match stroke.key.as_str() {
-        "return" | "kp_enter" => "Enter",
+    let name = match control_key(&stroke.key) {
         "iso_left_tab" => "Tab",
-        "esc" => "Escape",
-        "arrowup" => "Up",
-        "arrowdown" => "Down",
-        "arrowleft" => "Left",
-        "arrowright" => "Right",
         "page_up" => "PageUp",
         "page_down" => "PageDown",
         other => other,

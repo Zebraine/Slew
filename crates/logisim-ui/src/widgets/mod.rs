@@ -4,11 +4,11 @@ mod text_input;
 use crate::{
     GpuiWorkspace,
     inspector::{Control, Number, Value},
-    workspace::{Action, Drag, Field, Item, Slider, Ui},
+    workspace::{Action, Drag, Field, Item, Slider, Trigger, Ui},
 };
 use gpui::{
-    App, Bounds, Context, CursorStyle, Div, MouseButton, Pixels, Point, Rgba, Stateful, WeakEntity,
-    Window, canvas, div, prelude::*, px, rgba,
+    App, Bounds, Context, CursorStyle, Div, MouseButton, Pixels, Point, Rgba, Stateful, Window,
+    canvas, div, prelude::*, px, rgba,
 };
 use logisim_editor::{
     Rgba8, Settings,
@@ -58,19 +58,34 @@ impl Skin {
     pub fn height(self) -> Pixels {
         self.px(self.m.control)
     }
+    pub fn small(self) -> Pixels {
+        self.px(3.)
+    }
+    pub fn medium(self) -> Pixels {
+        self.px(4.)
+    }
+    pub fn dialog_radius(self) -> Pixels {
+        self.px(6.)
+    }
+    // Two solid, zero-blur strokes. The inner stroke separates the focus
+    // indicator from any fill (including the primary action).
+    pub fn ring(self) -> Vec<gpui::BoxShadow> {
+        [(2., self.a.focus_ring), (1., self.p.panel)]
+            .map(|(width, ink)| {
+                gpui::BoxShadow::new(px(0.), px(0.), color(ink).into()).spread_radius(px(width))
+            })
+            .to_vec()
+    }
     fn input_frame(self, active: bool, multi: bool) -> Div {
         row()
             .flex_1()
             .h(if multi { self.px(64.) } else { self.height() })
             .px(self.px(5.))
-            .rounded(self.px(4.))
+            .rounded(self.medium())
             .border_1()
-            .border_color(color(if active {
-                self.a.base
-            } else {
-                self.p.border_strong
-            }))
-            .bg(color(self.p.surface))
+            .border_color(color(if active { self.a.base } else { self.p.outline }))
+            .bg(color(self.p.inset))
+            .when(active, |d| d.shadow(self.ring()))
             .cursor(CursorStyle::IBeam)
             .overflow_hidden()
     }
@@ -80,7 +95,7 @@ impl Skin {
             .inset_0()
             .justify_center()
             .occlude()
-            .bg(rgba(0x02061780))
+            .bg(color(self.p.scrim))
             .child(
                 column()
                     .w(self.px(420.))
@@ -88,11 +103,11 @@ impl Skin {
                     .max_h_full()
                     .p(self.px(16.))
                     .gap(self.px(12.))
-                    .rounded(self.px(10.))
+                    .rounded(self.dialog_radius())
                     .shadow_lg()
-                    .bg(color(self.p.surface))
+                    .bg(color(self.p.elevated))
                     .border_1()
-                    .border_color(color(self.p.border))
+                    .border_color(color(self.p.hairline))
                     .child(label(title).font_weight(gpui::FontWeight::BOLD))
                     .child(body)
                     .child(footer),
@@ -109,23 +124,106 @@ pub(crate) enum Button {
     Selected,
 }
 pub(crate) type ControlDiv = Stateful<Div>;
-pub(crate) struct Hint(pub Skin, pub String);
+pub(crate) fn mono() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Menlo"
+    } else if cfg!(windows) {
+        "Consolas"
+    } else {
+        "monospace"
+    }
+}
+pub(crate) fn keycap(s: Skin, text: String) -> Div {
+    label(text)
+        .font_family(mono())
+        .text_size(s.px(11.))
+        .line_height(s.px(16.))
+        .flex_shrink_0()
+        .px(s.px(4.))
+        .rounded(s.small())
+        .border_1()
+        .border_color(color(s.p.hairline))
+        .text_color(color(s.p.ink))
+        .bg(color(s.p.inset))
+}
+#[derive(Clone)]
+struct Hint {
+    skin: Skin,
+    title: String,
+    detail: Option<String>,
+    chord: String,
+}
 impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let s = self.0;
-        div()
+        let s = self.skin;
+        column()
             .max_w(s.px(360.))
-            .rounded(s.px(5.))
+            .rounded(s.small())
             .shadow_md()
             .p(s.px(7.))
-            .bg(color(s.p.ink))
-            .text_color(color(s.p.surface))
+            .border_1()
+            .border_color(color(s.p.hairline))
+            .bg(color(s.p.elevated))
+            .text_color(color(s.p.ink))
             .text_size(s.px(12.))
-            .child(self.1.clone())
+            .gap(s.gap())
+            .child(
+                row()
+                    .gap(s.px(10.))
+                    .child(div().child(self.title.clone()))
+                    .when(!self.chord.is_empty(), |r| {
+                        r.child(keycap(s, self.chord.clone()))
+                    }),
+            )
+            .when_some(self.detail.clone(), |d, t| {
+                d.child(div().text_color(color(s.p.muted)).child(t))
+            })
     }
 }
 pub(crate) fn hint(button: ControlDiv, s: Skin, text: String) -> ControlDiv {
-    button.tooltip(move |_, cx| cx.new(|_| Hint(s, text.clone())).into())
+    tooltip(button, s, text, None, String::new())
+}
+pub(crate) fn tooltip(
+    button: ControlDiv,
+    skin: Skin,
+    title: String,
+    detail: Option<String>,
+    chord: String,
+) -> ControlDiv {
+    let tip = Hint {
+        skin,
+        title,
+        detail,
+        chord,
+    };
+    button.tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+}
+pub(crate) fn rail(s: Skin) -> Div {
+    div()
+        .absolute()
+        .bottom_0()
+        .left(s.small())
+        .right(s.small())
+        .h(px(2.))
+        .bg(color(s.a.base))
+}
+fn binary_colors(s: Skin, on: bool) -> (Rgba8, Rgba8) {
+    if on {
+        (s.a.base, s.a.on_primary)
+    } else {
+        (s.p.outline, s.p.inset)
+    }
+}
+fn segment_index(key: &str, current: usize, n: usize) -> Option<usize> {
+    if n == 0 {
+        return None;
+    }
+    Some(match key {
+        "left" | "up" => (current + n - 1) % n,
+        "right" | "down" => (current + 1) % n,
+        "space" | "enter" => current,
+        _ => return None,
+    })
 }
 impl Ui<'_> {
     pub(crate) fn id(&self) -> usize {
@@ -140,32 +238,60 @@ impl Ui<'_> {
         enabled: bool,
         action: Action,
     ) -> ControlDiv {
+        let id: gpui::ElementId = match &action {
+            Action::Menu(id, _) => format!("trigger-{id:?}").into(),
+            Action::Grid => "show-grid".into(),
+            Action::Snap => "snap".into(),
+            Action::Property(i, Value::Check(_)) => ("check", *i).into(),
+            _ => ("button", self.id()).into(),
+        };
+        self.button_at(id, title.into(), style, enabled, action)
+    }
+    fn button_at(
+        &self,
+        id: gpui::ElementId,
+        title: String,
+        style: Button,
+        enabled: bool,
+        action: Action,
+    ) -> ControlDiv {
         let s = self.skin;
         let owner = self.owner.clone();
-        let title = title.into();
+        let trigger = if let Action::Menu(id, _) = &action {
+            Some(*id)
+        } else {
+            None
+        };
+        let active = trigger.is_some_and(|id| self.ws.is_open(id));
         let mut b = row()
-            .id(("button", self.id()))
+            .id(id)
             .h(s.height())
             .flex_shrink_0()
             .justify_center()
             .gap(s.gap())
-            .rounded(s.px(5.))
+            .rounded(s.small())
             .px(s.px(6.))
             .text_color(color(s.p.ink));
         b = match style {
-            Button::Primary => b.bg(color(s.a.base)).text_color(color(s.p.surface)),
+            Button::Primary => b.bg(color(s.a.base)).text_color(color(s.a.on_primary)),
             Button::Secondary => b
                 .bg(color(s.p.surface))
                 .border_1()
-                .border_color(color(s.p.border_strong)),
+                .border_color(color(s.p.outline)),
             Button::Selected => b
                 .bg(color(s.a.selected))
-                .text_color(color(s.a.base))
+                .text_color(color(s.a.selected_fg))
                 .font_weight(gpui::FontWeight::SEMIBOLD),
             Button::Danger => b.text_color(color(s.p.danger)).bg(color(s.p.sunken)),
             Button::Icon => b.w(s.px(s.m.icon_button)).px_0(),
             Button::Ghost => b,
         };
+        if let Some(id) = trigger {
+            b = self.measured(b, id);
+        }
+        if active {
+            b = b.bg(color(s.a.selected)).text_color(color(s.a.selected_fg))
+        }
         if !title.is_empty() {
             b = b.child(label(title))
         }
@@ -176,13 +302,27 @@ impl Ui<'_> {
             .hover(move |d| {
                 d.bg(color(if matches!(style, Button::Primary) {
                     s.a.hover
+                } else if active || matches!(style, Button::Selected) {
+                    s.a.selected
                 } else {
                     s.a.soft
                 }))
             })
-            .active(move |d| d.bg(color(s.a.selected)))
+            .active(move |d| {
+                d.bg(color(if matches!(style, Button::Primary) {
+                    s.a.primary_pressed
+                } else {
+                    s.a.selected
+                }))
+            })
             .on_click(move |e, w, cx| {
+                let restore = matches!(e, gpui::ClickEvent::Keyboard(_))
+                    && matches!(action, Action::Grid | Action::Snap | Action::Property(..));
+                let focus = if restore { w.focused(cx) } else { None };
                 let _ = owner.update(cx, |v, cx| v.act(action.clone(), e.position(), w, cx));
+                if let Some(focus) = focus {
+                    w.focus(&focus, cx)
+                }
                 cx.stop_propagation();
             })
     }
@@ -194,48 +334,123 @@ impl Ui<'_> {
             a,
         )
     }
-    pub(crate) fn checkbox(&self, title: &str, on: bool, a: Action) -> ControlDiv {
-        self.toggle(format!("{} {title}", if on { "☑" } else { "☐" }), on, a)
-    }
-    pub(crate) fn segmented(&self, items: impl IntoIterator<Item = (String, bool, Action)>) -> Div {
+    fn interactive(&self, b: ControlDiv, enabled: bool) -> ControlDiv {
         let s = self.skin;
-        row()
-            .w_full()
-            .bg(color(s.p.sunken))
-            .rounded(s.px(5.))
-            .children(
-                items
-                    .into_iter()
-                    .map(|(name, on, a)| self.toggle(name, on, a).flex_1().min_w_0()),
-            )
+        b.when(enabled && self.control_scope.get(), |d| {
+            d.tab_index(0).focus_visible(move |d| d.shadow(s.ring()))
+        })
     }
-    pub(crate) fn text_field(
+    pub(crate) fn switch(
         &self,
-        field: Field,
-        value: String,
-        limit: usize,
-        multi: bool,
-        placeholder: &str,
+        slot: usize,
+        title: &str,
+        on: bool,
+        enabled: bool,
+        action: Action,
+    ) -> ControlDiv {
+        let s = self.skin;
+        let (track, thumb) = binary_colors(s, on);
+        let rail = row()
+            .w(s.px(28.))
+            .h(s.px(16.))
+            .rounded_full()
+            .bg(color(track))
+            .px(s.px(2.))
+            .when(on, |d| d.justify_end())
+            .child(div().size(s.px(12.)).rounded_full().bg(color(thumb)));
+        self.interactive(
+            self.button_at(
+                ("switch", slot).into(),
+                String::new(),
+                Button::Ghost,
+                enabled,
+                action,
+            ),
+            enabled,
+        )
+        .child(rail)
+        .child(label(title))
+    }
+    pub(crate) fn checkbox(&self, title: &str, on: bool, a: Action) -> ControlDiv {
+        let s = self.skin;
+        let (stroke, ink) = binary_colors(s, on);
+        let square = div()
+            .size(s.px(15.))
+            .rounded(s.small())
+            .border_1()
+            .border_color(color(stroke))
+            .bg(color(if on { stroke } else { s.p.inset }))
+            .when(on, |d| {
+                d.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |b, _, w, _| {
+                            let mut path = gpui::PathBuilder::stroke(s.px(1.8));
+                            let at =
+                                |x, y| b.origin + gpui::point(b.size.width * x, b.size.height * y);
+                            path.move_to(at(0.12, 0.5));
+                            path.line_to(at(0.4, 0.78));
+                            path.line_to(at(0.89, 0.21));
+                            if let Ok(p) = path.build() {
+                                w.paint_path(p, color(ink))
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
+            });
+        self.interactive(self.button("", Button::Ghost, true, a), true)
+            .child(square)
+            .when(!title.is_empty(), |r| r.child(label(title)))
+    }
+    pub(crate) fn select(&self, id: Trigger, title: String, items: Vec<Item>) -> ControlDiv {
+        self.interactive(
+            self.button(title, Button::Secondary, true, Action::Menu(id, items)),
+            true,
+        )
+        .flex_1()
+        .min_w_0()
+        .justify_between()
+        .child("▾")
+    }
+    pub(crate) fn segmented(
+        &self,
+        id: &'static str,
+        items: impl IntoIterator<Item = (String, bool, Action)>,
     ) -> Div {
         let s = self.skin;
-        if self.ws.edit.as_ref().is_some_and(|(key, _)| *key == field) {
-            return text_input::text_input(s, self.owner.clone(), multi).debug_selector(|| value);
-        }
+        let items: Vec<_> = items.into_iter().collect();
+        let current = items.iter().position(|(_, on, _)| *on).unwrap_or_default();
         let owner = self.owner.clone();
-        let empty = value.is_empty();
-        s.input_frame(false, multi)
-            .text_color(color(if empty { s.p.muted } else { s.p.ink }))
-            .child(label(if empty {
-                placeholder.into()
-            } else {
-                value.clone()
+        let children = items.iter().map(|(name, on, a)| {
+            self.toggle(name, *on, a.clone())
+                .flex_1()
+                .min_w_0()
+                .when(*on, |b| b.child(rail(s)))
+        });
+        let group = row()
+            .id(id)
+            .w_full()
+            .p(px(2.))
+            .gap(px(1.))
+            .bg(color(s.p.inset))
+            .rounded(s.medium())
+            .children(children);
+        row()
+            .w_full()
+            .child(self.interactive(group, true).on_key_down(move |e, w, cx| {
+                if let Some(i) = segment_index(&e.keystroke.key, current, items.len()) {
+                    let focus = w.focused(cx);
+                    let _ = owner.update(cx, |v, cx| {
+                        v.act(items[i].2.clone(), Default::default(), w, cx)
+                    });
+                    if let Some(handle) = focus {
+                        w.focus(&handle, cx)
+                    }
+                    cx.stop_propagation();
+                    w.prevent_default();
+                }
             }))
-            .on_mouse_down(MouseButton::Left, move |_, w, cx| {
-                let _ = owner.update(cx, |v, cx| {
-                    v.start_text(field.clone(), value.clone(), limit, multi, w, cx)
-                });
-                cx.stop_propagation();
-            })
     }
     pub(crate) fn split_pane(
         &self,
@@ -246,14 +461,21 @@ impl Ui<'_> {
         let s = self.skin;
         let bar = div()
             .flex_shrink_0()
-            .bg(color(s.p.border))
+            .flex()
+            .items_center()
+            .justify_center()
             .hover(move |d| d.bg(color(s.a.base)));
+        let seam = div().bg(color(s.p.hairline));
         let bar = if horizontal {
             bar.h_full()
                 .w(s.px(5.))
+                .child(seam.h_full().w(px(1.)))
                 .cursor(CursorStyle::ResizeLeftRight)
         } else {
-            bar.w_full().h(s.px(5.)).cursor(CursorStyle::ResizeUpDown)
+            bar.w_full()
+                .h(s.px(5.))
+                .child(seam.w_full().h(px(1.)))
+                .cursor(CursorStyle::ResizeUpDown)
         };
         bar.on_mouse_down(MouseButton::Left, move |e, _, cx| {
             let _ = owner.update(cx, |v, cx| {
@@ -301,7 +523,9 @@ impl Ui<'_> {
             } else {
                 6.
             }))
-            .bg(color(s.p.border))
+            .bg(color(s.p.inset))
+            .border_1()
+            .border_color(color(s.p.outline))
             .cursor(CursorStyle::ResizeLeftRight)
             .child(
                 canvas(move |b, _, _| measure.set(b), |_, _, _, _| {})
@@ -328,7 +552,7 @@ impl Ui<'_> {
             .child(
                 self.button("", Button::Secondary, true, Action::PickColor(i, c.clone()))
                     .size(self.skin.px(18.))
-                    .rounded_sm()
+                    .rounded(self.skin.small())
                     .bg(rgba(u32::from_be_bytes([
                         c[0],
                         c[1],
@@ -354,13 +578,9 @@ impl Ui<'_> {
                         Item::new(s, Action::Property(i, Value::Index(j))).selected(j == selected)
                     })
                     .collect();
-                row().flex_1().child(
-                    self.button(name, Button::Secondary, true, Action::Popup(menu))
-                        .flex_1()
-                        .min_w_0()
-                        .justify_between()
-                        .child("▾"),
-                )
+                row()
+                    .flex_1()
+                    .child(self.select(Trigger::Property(i), name, menu))
             }
             Control::Text(v, limit, multi) => {
                 self.text_field(Field::Property(i), v, limit, multi, "")
@@ -398,6 +618,23 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn switch_and_checkbox_marks_and_segmented_navigation_follow_state() {
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let s = Skin::new(&Settings {
+                theme,
+                ..Default::default()
+            });
+            assert_eq!(binary_colors(s, true), (s.a.base, s.a.on_primary));
+            assert_eq!(binary_colors(s, false), (s.p.outline, s.p.inset));
+            assert_ne!(binary_colors(s, true), binary_colors(s, false));
+        }
+        assert_eq!(segment_index("left", 0, 3), Some(2));
+        assert_eq!(segment_index("right", 2, 3), Some(0));
+        assert_eq!(segment_index("space", 1, 3), Some(1));
+        assert_eq!(segment_index("down", 1, 3), Some(2));
+        assert_eq!(segment_index("enter", 0, 0), None);
     }
     #[test]
     fn slider_stepper_and_typed_hex_share_bounds() {
