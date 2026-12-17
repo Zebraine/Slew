@@ -114,7 +114,10 @@ def package(target, plugins):
         (staging / "desktop-engines.json").write_text(
             json.dumps(desktop_engines(executable, target), indent=2) + "\n", encoding="utf-8",
         )
-        for document in ("README.md", "README.zh-CN.md", "LICENSE"):
+        (staging / "docs").mkdir()
+        for document in (
+            "README.md", "README.zh-CN.md", "LICENSE", "docs/agent.md", "docs/agent.zh-CN.md",
+        ):
             shutil.copyfile(ROOT / document, staging / document)
         shutil.copytree(ROOT / "assets", staging / "assets")
         plugin_paths = {f"../../plugins/{name}/{name}.wasm" for name in plugins}
