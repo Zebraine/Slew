@@ -55,13 +55,17 @@ impl<O: ProjectObserver> Editor<O> {
         if let Some(id) = self.wire_at(world, tolerance)
             && let Some(w) = self.session.circuit.wires.iter().find(|w| w.id == id)
         {
-            // Imported wires need not lie on the grid. Keep the anchor on the actual wire.
-            if w.horizontal() {
-                return Point::new(grid.x.clamp(w.a.x.min(w.b.x), w.a.x.max(w.b.x)), w.a.y);
-            }
-            return Point::new(w.a.x, grid.y.clamp(w.a.y.min(w.b.y), w.a.y.max(w.b.y)));
+            return Self::wire_anchor(*w, grid);
         }
         grid
+    }
+
+    pub(crate) fn wire_anchor(w: logisim_core::Wire, grid: Point) -> Point {
+        // Imported wires need not lie on the grid. Keep the anchor on the actual wire.
+        if w.horizontal() {
+            return Point::new(grid.x.clamp(w.a.x.min(w.b.x), w.a.x.max(w.b.x)), w.a.y);
+        }
+        Point::new(w.a.x, grid.y.clamp(w.a.y.min(w.b.y), w.a.y.max(w.b.y)))
     }
 
     pub fn focus_plugin_keyboard(&mut self, id: Id, libraries: &[Library]) -> bool {

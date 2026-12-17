@@ -1,15 +1,95 @@
 //! Value inspection at the pointer. Prefer the nearest terminal over a wire below it.
 use super::{Editor, ProjectObserver};
-use crate::{SignalView, Vec2F, bounds, i18n::tr, plugins, tf};
+use crate::{RectF, SignalView, Vec2F, bounds, i18n::tr, plugins, tf};
 use logisim_core::{
-    Arithmetic, Component, FlipFlop, Kind, LatchRole, MatrixInput, MemoryInterface, MemoryRole,
-    Plexer, PlexerRole, TransistorType, plugin::api::presentation::Library,
+    Arithmetic, Component, FlipFlop, Id, Kind, LatchRole, MatrixInput, MemoryInterface, MemoryRole,
+    Plexer, PlexerRole, Point, TransistorType, Wire, plugin::api::presentation::Library,
 };
 
 pub struct SignalHover<'a> {
     pub label: Option<String>,
     pub signal: Option<&'a SignalView>,
 }
+/// World geometry reused between uncaptured pointer samples. Preserve the
+/// editor's ordering (nearest terminal, topmost body, then topmost wire).
+#[derive(Default)]
+pub struct HoverIndex {
+    source: Option<(u64, Id)>,
+    extent: RectF,
+    ports: Vec<(Point, Id, usize)>,
+    bodies: Vec<(RectF, Id)>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct HoverHit {
+    pub port: Option<(Point, Id, usize)>,
+    pub body: Option<Id>,
+    pub wire: Option<Wire>,
+}
+
+impl HoverIndex {
+    pub fn pick(
+        &mut self,
+        editor: &Editor<impl ProjectObserver>,
+        world: Vec2F,
+        tolerance: f32,
+    ) -> HoverHit {
+        let session = &editor.session;
+        let key = (session.revision(), session.context.active);
+        if self.source != Some(key) {
+            self.ports.clear();
+            self.bodies.clear();
+            for c in &session.circuit.components {
+                self.bodies.push((bounds::bounds(c), c.id));
+                self.ports
+                    .extend(c.ports().into_iter().enumerate().map(|(i, p)| (p, c.id, i)));
+            }
+            let mut extent = RectF::EMPTY;
+            for (r, _) in &self.bodies {
+                extent.extend_with(r.min);
+                extent.extend_with(r.max);
+            }
+            for &(p, _, _) in &self.ports {
+                extent.extend_with(bounds::pos(p));
+            }
+            for w in &session.circuit.wires {
+                extent.extend_with(bounds::pos(w.a));
+                extent.extend_with(bounds::pos(w.b));
+            }
+            self.extent = extent;
+            self.source = Some(key);
+        }
+        if !self.extent.expand(tolerance).contains(world.to_point()) {
+            return HoverHit::default();
+        }
+        let distance = |p| (bounds::pos(p).to_vec() - world).length_sq();
+        let port = self
+            .ports
+            .iter()
+            .copied()
+            .filter(|&(p, _, _)| distance(p) <= tolerance * tolerance)
+            .min_by(|a, b| distance(a.0).total_cmp(&distance(b.0)));
+        let body = self
+            .bodies
+            .iter()
+            .rev()
+            .find(|(r, _)| r.expand(tolerance * 0.3).contains(world.to_point()))
+            .map(|&(_, id)| id);
+        let wire = session
+            .circuit
+            .wires
+            .iter()
+            .rev()
+            .find(|w| {
+                let r = RectF::from_points(bounds::pos(w.a), bounds::pos(w.b));
+                r.expand(tolerance).contains(world.to_point())
+                    && bounds::wire_distance(**w, world) <= tolerance
+            })
+            .copied();
+        HoverHit { port, body, wire }
+    }
+}
+
 impl<O: ProjectObserver> Editor<O> {
     pub fn signal_hover(
         &self,
@@ -17,20 +97,15 @@ impl<O: ProjectObserver> Editor<O> {
         tolerance: f32,
         libraries: &[Library],
     ) -> Option<SignalHover<'_>> {
-        let nearest = self
-            .session
-            .circuit
-            .components
-            .iter()
-            .flat_map(|c| {
-                c.ports().into_iter().enumerate().map(move |(index, p)| {
-                    let distance = (bounds::pos(p).to_vec() - world).length_sq();
-                    (distance, c, index)
-                })
-            })
-            .filter(|(d, _, _)| *d <= tolerance * tolerance)
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, c, index)) = nearest {
+        self.hover_value(
+            HoverIndex::default().pick(self, world, tolerance),
+            libraries,
+        )
+    }
+
+    pub fn hover_value(&self, hit: HoverHit, libraries: &[Library]) -> Option<SignalHover<'_>> {
+        if let Some((_, id, index)) = hit.port {
+            let c = self.session.circuit.component(id)?;
             let name = port_name(c, index, libraries);
             let signal = self
                 .simulation
@@ -50,7 +125,7 @@ impl<O: ProjectObserver> Editor<O> {
                 signal,
             })
         } else {
-            let id = self.hit(world, tolerance)?;
+            let id = hit.body.or_else(|| hit.wire.map(|w| w.id))?;
             let signal = self
                 .simulation
                 .view

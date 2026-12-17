@@ -195,6 +195,9 @@ impl GpuiWorkspace {
         view.focus_canvas(w, cx);
         view
     }
+    pub fn painted_frames(&self, cx: &App) -> u64 {
+        self.circuit.read(cx).painted_frames() + self.appearance.read(cx).painted_frames()
+    }
     pub fn layout(&self) -> WorkspaceLayout {
         self.layout
     }

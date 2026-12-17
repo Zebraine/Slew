@@ -8,6 +8,7 @@ pub(crate) use logisim_ui::CanvasModel as Workspace;
 
 pub(crate) trait WorkspaceExt {
     fn project(&self) -> &Project;
+    fn document_revision(&self) -> u64;
     fn active_circuit(&self) -> Id;
     fn circuit_name(&self) -> &str;
     fn simulation_root(&self) -> Id;
@@ -41,6 +42,9 @@ pub(crate) trait WorkspaceExt {
 impl WorkspaceExt for Workspace {
     fn project(&self) -> &Project {
         &self.editor.session.project
+    }
+    fn document_revision(&self) -> u64 {
+        self.editor.session.revision()
     }
     fn active_circuit(&self) -> Id {
         self.editor.session.context.active

@@ -18,6 +18,7 @@ pub(crate) struct Storage {
     pub path: Option<PathBuf>,
     pub protected: Option<PathBuf>,
     baseline: Project,
+    saved_checkpoint: Option<u64>,
     partial_warnings: Vec<String>,
     format: ProjectFormat,
     identities: std::cell::RefCell<IdentityAssignments>,
@@ -40,6 +41,15 @@ impl Storage {
     }
     pub fn dirty(&self, project: &Project) -> bool {
         self.recovered || *project != self.baseline
+    }
+    /// Bind the working copy only after a successful load or save. An
+    /// unbound storage (e.g. recovery) has no shared editor history.
+    pub fn bind(&mut self, checkpoint: u64) {
+        self.saved_checkpoint = Some(checkpoint);
+    }
+    pub fn dirty_at(&self, checkpoint: u64, project: &Project) -> bool {
+        self.saved_checkpoint
+            .map_or_else(|| self.dirty(project), |saved| saved != checkpoint)
     }
     pub fn recovered(
         source: Option<&Path>,
@@ -88,6 +98,7 @@ impl Storage {
         crate::plugins::absolutize(&mut import.document, &crate::plugins::base(Some(&path)));
         self.recovered = false;
         self.conflicting_source = None;
+        self.saved_checkpoint = None;
         self.baseline = import.document.clone();
         self.protected = (!import.warnings.is_empty()).then(|| path.clone());
         self.path = Some(path);
@@ -217,6 +228,7 @@ impl Storage {
         self.disk = bytes;
         self.recovered = false;
         self.conflicting_source = None;
+        self.saved_checkpoint = None;
         self.baseline = project.clone();
         self.protected = None;
         Ok(())

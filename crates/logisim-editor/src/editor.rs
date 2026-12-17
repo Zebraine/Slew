@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 
 mod interaction;
 mod signals;
-pub use signals::SignalHover;
+pub use signals::{HoverHit, HoverIndex, SignalHover};
 
 /// Optional transaction observer for frontend caches. No callbacks for drag previews.
 pub trait ProjectObserver: Default {
@@ -209,7 +209,12 @@ impl<O: ProjectObserver> Editor<O> {
         self.session.normalize_wires_since(&before);
         self.observer
             .advance(&before.project, &self.session.project);
-        self.history.record(before, &self.session);
+        let original = before.checkpoint;
+        self.session.changed();
+        if !self.history.record(before, &self.session) {
+            // A grouped property edit may have returned to its original value.
+            self.session.checkpoint = original;
+        }
     }
     pub fn sync_after_frame(&mut self) {
         // The working circuit previews connected geometry. Only release publishes it via
@@ -227,6 +232,7 @@ impl<O: ProjectObserver> Editor<O> {
             let before = self.snapshot();
             self.session.project.main = id;
             // Only project metadata changed. The active working copy needs no wire normalization.
+            self.session.changed();
             self.history.record(before, &self.session);
         }
     }

@@ -17,6 +17,9 @@ pub(crate) struct Service {
     jobs: LatestJob<Request, Result<Analysis, Error>>,
 }
 impl Service {
+    pub fn active(&self) -> bool {
+        !self.jobs.is_idle()
+    }
     pub fn update(
         &mut self,
         project: &Project,

@@ -34,15 +34,9 @@ pub struct Preview {
 impl Preview {
     pub fn from_pixmap(map: tiny_skia::Pixmap) -> Result<Self, String> {
         let png = map.encode_png().map_err(|e| e.to_string())?;
-        let (w, h) = (map.width(), map.height());
-        let step = w.max(h).div_ceil(4096);
-        let display = image::RgbaImage::from_fn(w.div_ceil(step), h.div_ceil(step), |x, y| {
-            let p = map.pixels()[((y * step) * w + x * step) as usize].demultiply();
-            image::Rgba([p.blue(), p.green(), p.red(), p.alpha()])
-        });
         Ok(Self {
             png: png.into(),
-            image: Arc::new(RenderImage::new(vec![image::Frame::new(display)])),
+            image: crate::raster::texture(&map),
         })
     }
 }

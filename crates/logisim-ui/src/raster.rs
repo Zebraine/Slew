@@ -8,6 +8,17 @@ use logisim_editor::{
 };
 use std::{cell::OnceCell, collections::HashMap, hash::Hash, rc::Rc, sync::Arc};
 
+/// GPUI samples straight BGRA. tiny-skia stores premultiplied RGBA.
+pub(crate) fn texture(map: &tiny_skia::Pixmap) -> Arc<RenderImage> {
+    let (w, h) = (map.width(), map.height());
+    let step = w.max(h).div_ceil(4096);
+    let display = RgbaImage::from_fn(w.div_ceil(step), h.div_ceil(step), |x, y| {
+        let p = map.pixels()[((y * step) * w + x * step) as usize].demultiply();
+        Rgba([p.blue(), p.green(), p.red(), p.alpha()])
+    });
+    Arc::new(RenderImage::new(vec![Frame::new(display)]))
+}
+
 #[derive(Default)]
 pub(crate) struct Bitmap {
     pub rgba: RgbaImage,
@@ -48,13 +59,14 @@ struct Entry<V> {
 
 /// Bound both retained bytes and lookup metadata. GPUI tracks weak image
 /// references and reaps dropped textures after the last frame using them.
-pub(crate) struct Cache<K, V> {
+pub(crate) struct Cache<K, V, const COUNT: usize = 2048, const LIMIT: usize = { 32 * 1024 * 1024 }>
+{
     entries: HashMap<K, Entry<V>>,
     bytes: usize,
     clock: u64,
 }
 
-impl<K, V> Default for Cache<K, V> {
+impl<K, V, const COUNT: usize, const LIMIT: usize> Default for Cache<K, V, COUNT, LIMIT> {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
@@ -64,7 +76,7 @@ impl<K, V> Default for Cache<K, V> {
     }
 }
 
-impl<K: Eq + Hash + Clone, V> Cache<K, V> {
+impl<K: Eq + Hash + Clone, V, const COUNT: usize, const LIMIT: usize> Cache<K, V, COUNT, LIMIT> {
     pub fn get(&mut self, key: &K) -> Option<Rc<V>> {
         let entry = self.entries.get_mut(key)?;
         self.clock += 1;
@@ -73,10 +85,9 @@ impl<K: Eq + Hash + Clone, V> Cache<K, V> {
     }
 
     pub fn insert(&mut self, key: K, value: V, cost: usize) -> Rc<V> {
-        const LIMIT: usize = 32 * 1024 * 1024;
         let value = Rc::new(value);
-        if cost <= LIMIT {
-            while self.bytes + cost > LIMIT || self.entries.len() >= 2048 {
+        if cost <= LIMIT && COUNT != 0 {
+            while self.bytes + cost > LIMIT || self.entries.len() >= COUNT {
                 let key = self
                     .entries
                     .iter()

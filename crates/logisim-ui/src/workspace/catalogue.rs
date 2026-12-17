@@ -1,20 +1,20 @@
 use super::*;
 use logisim_editor::{
-    RectF, Vec2F,
+    RectF, Rgba8, Vec2F,
     drawing::{
         icons::{self, ComponentIcon, Icon},
         thumbnails::{SIZE, Thumbnail},
     },
     plugins,
-    scene::DrawOp,
+    scene::{CanvasSink, DrawOp},
     workspace::library::groups,
 };
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{cell::RefCell, sync::Arc};
 #[derive(Default)]
 pub(super) struct Navigation {
     queries: [String; 2],
     toggled: BTreeSet<String>,
-    thumbnails: RefCell<BTreeMap<Id, (logisim_core::Circuit, Thumbnail)>>,
+    symbols: RefCell<crate::raster::Cache<Key, Arc<gpui::RenderImage>, 256, { 8 * 1024 * 1024 }>>,
 }
 impl Navigation {
     pub fn query(&self, tab: LayoutTab) -> &str {
@@ -38,11 +38,100 @@ fn builtin(k: Kind, group: &str, q: &str) -> bool {
         .into_iter()
         .any(|name| matches(name, q))
 }
+#[derive(Clone, Hash, PartialEq, Eq)]
+enum Source {
+    Circuit(Id, u64),
+    Icon(Icon),
+    Builtin(&'static str),
+}
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct Key {
+    source: Source,
+    theme: u8,
+    ink: [u8; 4],
+    dimensions: [u32; 2],
+    scale: u32,
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Symbol {
     Icon(Icon),
     Component(Kind),
     Plugin(usize, usize),
     Circuit(Id),
+}
+impl Navigation {
+    fn image(
+        &self,
+        m: &CanvasModel,
+        sink: &GpuiCanvasSink,
+        symbol: Symbol,
+        ink: Rgba8,
+        size: Vec2F,
+    ) -> Result<Arc<gpui::RenderImage>, String> {
+        let scale = sink.scale();
+        let pixels = size * scale;
+        let dimensions = [pixels.x.ceil() as u32, pixels.y.ceil() as u32];
+        let source = match symbol {
+            Symbol::Circuit(id) => Source::Circuit(id, m.editor.session.revision()),
+            Symbol::Icon(icon) => Source::Icon(icon),
+            Symbol::Component(k) => Source::Builtin(k.name()),
+            Symbol::Plugin(..) => unreachable!("plugin packages are dynamic"),
+        };
+        let key = Key {
+            source,
+            theme: m.settings.theme as u8,
+            ink: if matches!(symbol, Symbol::Circuit(_)) {
+                [0; 4]
+            } else {
+                [ink.r, ink.g, ink.b, ink.a]
+            },
+            dimensions,
+            scale: scale.to_bits(),
+        };
+        if let Some(image) = self.symbols.borrow_mut().get(&key) {
+            return Ok(Arc::clone(&image));
+        }
+        let r = RectF::from_min_size(logisim_editor::PointF::default(), size);
+        let painter = sink.painter(r, &m.settings);
+        match symbol {
+            Symbol::Circuit(id) => {
+                let c = m
+                    .editor
+                    .session
+                    .project
+                    .circuit(id)
+                    .ok_or("Missing circuit")?;
+                let thumb = Thumbnail::new(&c.circuit);
+                for op in thumb.lines(m.settings.theme) {
+                    if let DrawOp::Line { points, stroke } = op {
+                        sink.emit(DrawOp::Line {
+                            points: points.map(|p| (p.to_vec() * (size.x / SIZE.x)).to_point()),
+                            stroke,
+                        });
+                    }
+                }
+                if thumb.missing {
+                    icons::paint(
+                        &painter,
+                        RectF::from_center_size(r.center(), Vec2F::splat(16.)),
+                        Icon::Chip,
+                        m.settings.theme.palette().warning,
+                    );
+                }
+            }
+            Symbol::Icon(icon) => icons::paint(&painter, r, icon, ink),
+            Symbol::Component(k) => ComponentIcon::Builtin(k).paint(&painter, r, ink),
+            Symbol::Plugin(..) => unreachable!(),
+        }
+        let map = export::render(sink, r, &sink.take())?;
+        let image = crate::raster::texture(&map);
+        self.symbols
+            .borrow_mut()
+            .insert(key, image.clone(), map.data().len());
+        Ok(image)
+    }
 }
 impl Ui<'_> {
     pub(super) fn symbol(&self, symbol: Symbol, on: bool) -> impl IntoElement + use<> {
@@ -65,47 +154,20 @@ impl Ui<'_> {
                 let m = ws.model.read(cx);
                 let sink = &ws.chrome;
                 sink.set_scale(w.scale_factor());
-                let origin = crate::input::logical(b.origin);
-                let r = RectF::from_min_size(origin, sz * s.scale);
-                let painter = sink.painter(r, &m.settings);
-                match symbol {
-                    Symbol::Icon(icon) => icons::paint(&painter, r, icon, ink),
-                    Symbol::Component(k) => ComponentIcon::Builtin(k).paint(&painter, r, ink),
-                    Symbol::Plugin(i, j) => {
-                        if let Some(t) = m.libraries.get(i).and_then(|l| l.manifest.tools.get(j)) {
-                            ComponentIcon::Plugin(t).paint(&painter, r, ink)
-                        }
+                if let Symbol::Plugin(i, j) = symbol {
+                    let r = RectF::from_min_size(crate::input::logical(b.origin), sz * s.scale);
+                    if let Some(t) = m.libraries.get(i).and_then(|l| l.manifest.tools.get(j)) {
+                        ComponentIcon::Plugin(t).paint(&sink.painter(r, &m.settings), r, ink);
+                        let _ = sink.paint(w, r, &sink.take());
                     }
-                    Symbol::Circuit(id) => {
-                        if let Some(c) = m.editor.session.project.circuit(id) {
-                            let mut cache = ws.navigation.thumbnails.borrow_mut();
-                            if cache.get(&id).is_none_or(|(old, _)| old != &c.circuit) {
-                                cache.insert(id, (c.circuit.clone(), Thumbnail::new(&c.circuit)));
-                            }
-                            let thumb = &cache[&id].1;
-                            let lines = thumb
-                                .lines(m.settings.theme)
-                                .map(|op| match op {
-                                    DrawOp::Line { points, stroke } => DrawOp::Line {
-                                        points: points.map(|p| origin + p.to_vec() * s.scale),
-                                        stroke,
-                                    },
-                                    other => other,
-                                })
-                                .collect::<Vec<_>>();
-                            let _ = sink.paint(w, r, &lines);
-                            if thumb.missing {
-                                icons::paint(
-                                    &painter,
-                                    RectF::from_center_size(r.center(), Vec2F::new(16., 16.)),
-                                    Icon::Chip,
-                                    s.p.warning,
-                                )
-                            }
-                        }
-                    }
+                    return;
                 }
-                let _ = sink.paint(w, r, &sink.take());
+                match ws.navigation.image(m, sink, symbol, ink, sz * s.scale) {
+                    Ok(image) => {
+                        let _ = w.paint_image(b, b, Default::default(), image, 0, false);
+                    }
+                    Err(e) => eprintln!("Catalogue paint failed: {e}"),
+                }
             },
         )
         .w(s.px(sz.x))
@@ -339,5 +401,48 @@ mod tests {
             assert!(!builtin(Kind::Text, "Base", q));
             assert!(builtin(Kind::Pin, "Wiring", "pin"))
         })
+    }
+
+    #[test]
+    fn thumbnails_reuse_pixels_until_revision_theme_or_physical_size_changes() {
+        use logisim_core::Point;
+        let mut m = CanvasModel::default();
+        let id = m.editor.session.context.active;
+        let sink = GpuiCanvasSink::new(1.);
+        let nav = Navigation::default();
+        let image = |m: &CanvasModel, size| {
+            nav.image(m, &sink, Symbol::Circuit(id), Rgba8::WHITE, size)
+                .unwrap()
+        };
+        let blank = image(&m, SIZE);
+        assert!(blank.as_bytes(0).unwrap().iter().all(|&b| b == 0));
+        m.editor
+            .session
+            .circuit
+            .add_wire(Point::ZERO, Point::new(100, 0));
+        m.editor.sync_project();
+        let first = image(&m, SIZE);
+        assert!(!Arc::ptr_eq(&blank, &first));
+        assert!(
+            first
+                .as_bytes(0)
+                .unwrap()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[3] > 0)
+        );
+        m.editor.simulation.view.ticks += 1;
+        assert!(Arc::ptr_eq(&first, &image(&m, SIZE)));
+        m.settings.theme = logisim_editor::ThemeMode::Dark;
+        let dark = image(&m, SIZE);
+        assert_ne!(dark.as_bytes(0), first.as_bytes(0));
+        sink.set_scale(1.25);
+        let scaled = image(&m, SIZE);
+        assert_eq!(scaled.as_bytes(0).unwrap().len(), 70 * 48 * 4);
+        assert!(Arc::ptr_eq(&scaled, &image(&m, SIZE)));
+        assert!(!Arc::ptr_eq(&scaled, &image(&m, SIZE * 1.5)));
+        m.replace_project(Project::default());
+        assert!(!Arc::ptr_eq(&scaled, &image(&m, SIZE)));
     }
 }

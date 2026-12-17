@@ -66,7 +66,6 @@ impl<R, T> LatestJob<R, T> {
         (!running.cancellation.is_cancelled()).then_some((running.request, result))
     }
 
-    #[cfg(test)]
     pub fn is_idle(&self) -> bool {
         self.running.is_none() && self.waiting.is_none()
     }

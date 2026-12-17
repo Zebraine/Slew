@@ -19,9 +19,9 @@ pub struct History {
 impl History {
     /// The session must be synchronized and normalized before recording.
     /// Navigation and selection alone do not create edits or invalidate Redo.
-    pub fn record(&mut self, before: Snapshot, session: &EditSession) {
+    pub fn record(&mut self, before: Snapshot, session: &EditSession) -> bool {
         if before.project == session.project {
-            return;
+            return false;
         }
         self.undo.push_back(Edit {
             before,
@@ -31,6 +31,7 @@ impl History {
             self.undo.pop_front();
         }
         self.redo.clear();
+        true
     }
 
     pub fn begin_properties(&mut self, session: &EditSession) {

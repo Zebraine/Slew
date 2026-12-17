@@ -17,7 +17,9 @@ use logisim_editor::{
 };
 use std::cell::Cell;
 
+mod hover;
 mod ime;
+use hover::Hover;
 use ime::Composition;
 
 pub type CircuitCanvasView = CanvasView<false>;
@@ -28,6 +30,7 @@ pub struct CanvasView<const ART: bool> {
     focus: FocusHandle,
     sink: GpuiCanvasSink,
     pointer: Pointer,
+    hover: Hover,
     viewport: Cell<Viewport>,
     fit: Cell<bool>,
     ime: Composition,
@@ -71,6 +74,7 @@ impl<const ART: bool> CanvasView<ART> {
             focus,
             sink: GpuiCanvasSink::new(window.scale_factor()),
             pointer: Pointer::default(),
+            hover: Hover::default(),
             viewport: Cell::default(),
             fit: Cell::new(fit),
             ime: Composition::default(),
@@ -149,6 +153,14 @@ impl<const ART: bool> CanvasView<ART> {
         if self.pointer.captured() {
             self.send(sample, cx)
         } else {
+            self.update_hover(cx)
+        }
+    }
+
+    fn update_hover(&mut self, cx: &mut Context<Self>) {
+        let next = self.hover_state(cx);
+        if self.hover != next {
+            self.hover = next;
             cx.notify()
         }
     }
@@ -255,50 +267,15 @@ impl<const ART: bool> CanvasView<ART> {
         }
     }
 
-    fn hover_text(&self, cx: &App) -> Option<String> {
-        use logisim_editor::{
-            appearance::{AppearanceEditor, Target},
-            i18n::{self, tr},
-            tf,
-        };
+    fn hover_state(&self, cx: &App) -> Hover {
         let m = self.model.read(cx);
         if self.pointer.captured() || m.disabled() {
-            return None;
+            return Hover::default();
         }
         let v = self.viewport();
-        let world = v.world(self.pointer.at?);
-        i18n::with_language(m.settings.language, || {
-            if ART {
-                let Target::Port(id) = AppearanceEditor::hit(
-                    &m.appearance.preview(&m.editor),
-                    world,
-                    4. / v.camera.zoom,
-                )?
-                else {
-                    return None;
-                };
-                let pin = m.editor.session.circuit.component(id)?;
-                Some(tf!(
-                    "{} · {} · {} bit(s) · Pin ({}, {})",
-                    pin.label,
-                    tr(if pin.output { "Output" } else { "Input" }),
-                    pin.bits,
-                    pin.position.x,
-                    pin.position.y
-                ))
-            } else {
-                let hover = m
-                    .editor
-                    .signal_hover(world, 7. / v.camera.zoom, &m.libraries)?;
-                let mut lines = hover.label.into_iter().collect::<Vec<_>>();
-                if let Some(s) = hover.signal {
-                    lines.push(format!("{} · {}", s.text, tf!("{} bit", s.binary.len())));
-                    if s.binary != s.text {
-                        lines.push(s.binary.clone())
-                    }
-                }
-                Some(lines.join("\n"))
-            }
+        let sample = self.pointer.sample(v.camera, v.rect);
+        logisim_editor::i18n::with_language(m.settings.language, || {
+            Hover::at::<ART>(m, &mut self.sink.hover.borrow_mut(), &sample)
         })
     }
 
@@ -347,6 +324,7 @@ impl<const ART: bool> CanvasView<ART> {
 
 impl<const ART: bool> Render for CanvasView<ART> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.hover = self.hover_state(cx);
         let prepare = cx.entity();
         let entity = cx.entity();
         let skin = crate::widgets::Skin::new(&self.model.read(cx).settings);
@@ -359,7 +337,9 @@ impl<const ART: bool> Render for CanvasView<ART> {
             .size_full()
             .overflow_hidden()
             .track_focus(&self.focus)
-            .when_some(self.hover_text(cx), |d, h| crate::widgets::hint(d, skin, h))
+            .when_some(self.hover.tooltip.clone(), |d, h| {
+                crate::widgets::hint(d, skin, h)
+            })
             .on_any_mouse_down(cx.listener(Self::press))
             .on_mouse_move(cx.listener(|v, e, _, cx| {
                 if !v.pointer.captured() {
@@ -369,7 +349,7 @@ impl<const ART: bool> Render for CanvasView<ART> {
             .on_hover(cx.listener(|v, hover: &bool, _, cx| {
                 if !*hover && !v.pointer.captured() {
                     v.pointer.at = None;
-                    cx.notify()
+                    v.update_hover(cx)
                 }
             }))
             .on_scroll(cx.listener(|v, e: &gpui::ScrollEvent, _, cx| {
@@ -380,7 +360,11 @@ impl<const ART: bool> Render for CanvasView<ART> {
             }))
             .on_modifiers_changed(cx.listener(|v, e: &gpui::ModifiersChangedEvent, _, cx| {
                 v.pointer.mods = input::modifiers(e.modifiers, cx.platform_info().is_mac());
-                cx.notify();
+                if v.pointer.captured() {
+                    cx.notify();
+                } else {
+                    v.update_hover(cx);
+                }
             }))
             .on_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
                 if !e.prefer_character_input && v.ime.text.is_empty() {

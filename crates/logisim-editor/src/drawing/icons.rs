@@ -4,7 +4,7 @@ mod components;
 pub use components::ComponentIcon;
 
 use super::*;
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
     Poke,
     Select,

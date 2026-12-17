@@ -109,10 +109,12 @@ impl Autosave {
             error: self.error.clone(),
         }
     }
-    pub fn publish(&mut self, w: &mut crate::workspace::Workspace) {
-        if std::mem::take(&mut self.changed) {
+    pub fn publish(&mut self, w: &mut crate::workspace::Workspace) -> bool {
+        let changed = std::mem::take(&mut self.changed);
+        if changed {
             w.host.recovery = self.view();
         }
+        changed
     }
     pub fn recover(&mut self, storage: &mut Storage) -> Result<Project, String> {
         self.recover_with_lease(storage)

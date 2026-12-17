@@ -312,7 +312,7 @@ fn vectors_and_grid_keep_straight_alpha_and_scene_order() {
 
 #[test]
 fn cache_evicts_least_recently_used_by_cost_and_bounds_metadata() {
-    let mut cache = raster::Cache::default();
+    let mut cache = raster::Cache::<_, _>::default();
     let mib = 1024 * 1024;
     cache.insert(1, 1, 16 * mib);
     cache.insert(2, 2, 16 * mib);

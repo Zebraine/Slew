@@ -76,7 +76,7 @@ fn main() -> std::io::Result<()> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Trigger {
     Workspace,
-    Refresh,
+    Startup,
     Close,
 }
 
@@ -137,9 +137,9 @@ impl DesktopApp {
         });
         cx.spawn_in(w, async move |weak, cx| {
             while receiver.recv().await.is_ok() {
-                let Ok(Ok(())) = cx
-                    .update(|w, cx| weak.update(cx, |app, cx| app.update(Trigger::Refresh, w, cx)))
-                else {
+                let Ok(Ok(())) = cx.update(|w, cx| {
+                    weak.update(cx, |app, cx| app.refresh(false, Instant::now(), w, cx))
+                }) else {
                     break;
                 };
             }
@@ -148,11 +148,11 @@ impl DesktopApp {
         cx.spawn_in(w, async move |weak, cx| {
             loop {
                 cx.background_executor()
-                    .timer(runtime_rates::REFRESH_INTERVAL)
+                    .timer(runtime_rates::MAINTENANCE_INTERVAL)
                     .await;
-                let Ok(Ok(())) = cx
-                    .update(|w, cx| weak.update(cx, |app, cx| app.update(Trigger::Refresh, w, cx)))
-                else {
+                let Ok(Ok(())) = cx.update(|w, cx| {
+                    weak.update(cx, |app, cx| app.refresh(true, Instant::now(), w, cx))
+                }) else {
                     break;
                 };
             }
@@ -171,7 +171,7 @@ impl DesktopApp {
             wake: sender,
             replacement: None,
         };
-        app.update(Trigger::Refresh, w, cx);
+        app.update(Trigger::Startup, w, cx);
         app
     }
 
@@ -195,8 +195,63 @@ impl DesktopApp {
         if !printing && self.files.printing() {
             Self::poll_print(w, cx);
         }
-        if trigger == Trigger::Refresh {
-            cx.notify()
+    }
+
+    /// The bounded wake carries no commands. Taking its latest snapshot
+    /// must not notify the workspace observer and re-enter synchronization.
+    fn refresh(&mut self, maintenance: bool, now: Instant, w: &mut Window, cx: &mut Context<Self>) {
+        if self.files.allow_close {
+            return;
+        }
+        let changed = self.view.clone().update(cx, |view, cx| {
+            let frames = view.painted_frames(cx);
+            let changed = view.model.update(cx, |m, cx| {
+                with_language(m.language(), || {
+                    let mut changed = false;
+                    if maintenance {
+                        let before = self.window;
+                        window::update(&mut self.window, false, w, cx);
+                        if m.settings.workspace.restore_window && before != self.window {
+                            self.preferences
+                                .observe_layout(Some(self.window), None, now);
+                        }
+                        if self.preferences.layout_due(now) {
+                            let error = m.host.config_error.clone();
+                            self.preferences.synchronize(m);
+                            changed |= m.host.config_error != error;
+                        }
+                        self.files.autosave.update(
+                            now,
+                            m.settings.files,
+                            view.document.dirty,
+                            &self.files.storage,
+                            m.project(),
+                        );
+                        changed |= self.files.autosave.publish(m);
+                    }
+                    let delivery = self.simulator.receive(m);
+                    if delivery.changed && !m.editor.simulation.actions.is_empty() {
+                        // Focus loss can queue ReleaseAll. Route it through
+                        // the normal ordered command and context boundary.
+                        cx.notify();
+                    }
+                    let telemetry =
+                        self.rates
+                            .update(now, frames, delivery.ticks, m.simulation_mut());
+                    changed || delivery.changed || (m.settings.show_telemetry && telemetry)
+                })
+            });
+            // The completion wake can race JoinHandle::is_finished. Retry
+            // pending work on maintenance, including a panicked worker.
+            if self.analysis.active() || self.generation.active() {
+                with_language(view.settings(cx).language, || {
+                    self.update_jobs(None, view, w, cx)
+                });
+            }
+            changed
+        });
+        if changed {
+            cx.notify();
         }
     }
 
@@ -231,7 +286,7 @@ impl DesktopApp {
         cx: &mut Context<GpuiWorkspace>,
     ) {
         let close = trigger == Trigger::Close;
-        let refresh = trigger == Trigger::Refresh;
+        let startup = trigger == Trigger::Startup;
         if close {
             view.finish_edit(w, cx);
         }
@@ -246,8 +301,6 @@ impl DesktopApp {
             || !requests.files.is_empty()
             || !requests.responses.is_empty()
             || !requests.preferences.is_empty();
-        let frames =
-            view.circuit.read(cx).painted_frames() + view.appearance.read(cx).painted_frames();
         let (doc, replaced) = view.model.update(cx, |m, cx| {
             let options = m.settings.workspace;
             self.preferences.observe_layout(
@@ -302,11 +355,7 @@ impl DesktopApp {
                         self.simulator.action(action)
                     }
                 }
-                if refresh {
-                    self.rates.record_ticks(self.simulator.receive(m));
-                    self.rates.present(now, frames, m.simulation_mut());
-                }
-                if changed || refresh {
+                if changed || startup {
                     cx.notify()
                 }
             }
@@ -351,21 +400,25 @@ impl DesktopApp {
         w: &mut Window,
         cx: &mut Context<GpuiWorkspace>,
     ) {
-        if let Some((serial, result)) = self.analysis.update(
-            view.model.read(cx).project(),
-            analysis.map(Into::into),
-            |s| view.analysis_pending(s),
-            wake(&self.wake),
-        ) {
+        if (analysis.is_some() || self.analysis.active())
+            && let Some((serial, result)) = self.analysis.update(
+                view.model.read(cx).project(),
+                analysis.map(Into::into),
+                |s| view.analysis_pending(s),
+                wake(&self.wake),
+            )
+        {
             view.receive_analysis(serial, result, w, cx);
         }
         let task = view.take_generation_request();
-        if let Some((serial, result)) = self.generation.update(
-            view.model.read(cx),
-            task,
-            |s| view.generation_pending(s),
-            wake(&self.wake),
-        ) {
+        if (task.is_some() || self.generation.active())
+            && let Some((serial, result)) = self.generation.update(
+                view.model.read(cx),
+                task,
+                |s| view.generation_pending(s),
+                wake(&self.wake),
+            )
+        {
             view.receive_generation(serial, result, w, cx);
         }
     }

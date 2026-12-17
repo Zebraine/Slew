@@ -219,11 +219,13 @@ fn stale_snapshot_is_discarded_but_accepted_ticks_are_counted_once() {
         total_ticks: 7,
     };
     *worker.shared.latest.lock().unwrap() = Some(snapshot());
-    assert_eq!(worker.receive(&mut workspace), 7);
+    let stale = worker.receive(&mut workspace);
+    assert!(!stale.changed);
+    assert_eq!(stale.ticks, 7);
     assert!(workspace.simulation_mut().memories.is_empty());
     assert!(worker.ready_memories.is_empty());
     *worker.shared.latest.lock().unwrap() = Some(snapshot());
-    assert_eq!(worker.receive(&mut workspace), 0);
+    assert_eq!(worker.receive(&mut workspace).ticks, 0);
 }
 
 #[test]
@@ -236,7 +238,10 @@ fn unexpected_worker_exit_is_reported_and_does_not_accept_more_commands() {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(1));
     }
-    worker.receive(&mut workspace);
+    workspace.simulation_mut().awaiting_snapshot = true;
+    assert!(worker.receive(&mut workspace).changed);
+    assert!(!workspace.simulation_mut().awaiting_snapshot);
+    assert!(!worker.receive(&mut workspace).changed);
     assert!(!workspace.simulation_mut().enabled);
     assert_eq!(
         workspace.simulation_mut().issues[0].message,

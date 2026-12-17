@@ -73,6 +73,12 @@ impl Shared {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Delivery {
+    pub ticks: u64,
+    pub changed: bool,
+}
+
 pub(crate) struct Worker {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
@@ -82,6 +88,7 @@ pub(crate) struct Worker {
     suspended: bool,
     ready_memories: BTreeSet<Id>,
     reported_ticks: u64,
+    document_revision: Option<u64>,
 }
 impl Worker {
     pub fn new(wake: impl Fn() + Send + 'static) -> Self {
@@ -100,6 +107,7 @@ impl Worker {
             suspended: false,
             ready_memories: BTreeSet::new(),
             reported_ticks: 0,
+            document_revision: None,
         }
     }
     /// Clone a document only on edits, not at the render or simulation frequency.
@@ -112,7 +120,7 @@ impl Worker {
             self.shared.send(Command::Suspend(suspended));
         }
         let previous = self.context.as_ref();
-        let same_project = previous.is_some_and(|c| *c.project == *workspace.project());
+        let same_project = self.document_revision == Some(workspace.document_revision());
         let same_instance = previous.is_some_and(|c| {
             c.root == workspace.simulation_root()
                 && c.circuit == workspace.active_circuit()
@@ -120,13 +128,8 @@ impl Worker {
                 && c.plugins.same(&self.plugins)
         });
         let same_view = same_project
-            && previous.is_some_and(|c| {
-                c.root == workspace.simulation_root()
-                    && c.circuit == workspace.active_circuit()
-                    && c.path == workspace.simulation_path()
-                    && c.language == workspace.language()
-                    && c.plugins.same(&self.plugins)
-            });
+            && same_instance
+            && previous.is_some_and(|c| c.language == workspace.language());
         if same_view && previous.is_some_and(|c| c.mode == workspace.simulation_mode()) {
             return;
         }
@@ -176,6 +179,7 @@ impl Worker {
             });
         }
         self.shared.send(Command::Configure(context.clone()));
+        self.document_revision = Some(workspace.document_revision());
         self.context = Some(context);
     }
     pub fn action(&self, action: SimulationAction) {
@@ -187,13 +191,20 @@ impl Worker {
         self.thread.as_ref().is_none_or(JoinHandle::is_finished)
     }
     /// Consumes at most one snapshot; a slow frame never drains a render backlog.
-    pub fn receive(&mut self, workspace: &mut Workspace) -> u64 {
+    pub fn receive(&mut self, workspace: &mut Workspace) -> Delivery {
         if self.stopped() {
             let message = logisim_editor::i18n::with_language(workspace.language(), || {
                 logisim_editor::i18n::tr("Simulation worker stopped. Restart the application.")
                     .to_owned()
             });
             let view = workspace.simulation_mut();
+            if !view.awaiting_snapshot
+                && !view.enabled
+                && matches!(view.issues.as_slice(), [issue] if issue.message == message)
+            {
+                return Delivery::default();
+            }
+            view.awaiting_snapshot = false;
             view.enabled = false;
             view.automatic_ticks = false;
             view.pending = 0;
@@ -202,23 +213,30 @@ impl Worker {
                 message,
                 targets: Default::default(),
             });
-            return 0;
+            return Delivery {
+                ticks: 0,
+                changed: true,
+            };
         }
         let snapshot = self.shared.latest.lock().unwrap().take();
-        let Some(snapshot) = snapshot else { return 0 };
+        let Some(snapshot) = snapshot else {
+            return Delivery::default();
+        };
         let ticks = snapshot.total_ticks.saturating_sub(self.reported_ticks);
         self.reported_ticks = snapshot.total_ticks;
-        if snapshot.revision == self.revision && self.context.is_some() {
+        let changed = snapshot.revision == self.revision && self.context.is_some();
+        if changed {
             self.ready_memories = snapshot.view.memories.keys().copied().collect();
             workspace.set_simulation(snapshot.view);
         }
-        ticks
+        Delivery { ticks, changed }
     }
 }
 impl Host for Worker {
     fn new_document(&mut self) {
         self.revision += 1;
         self.context = None;
+        self.document_revision = None;
         self.ready_memories.clear();
         self.plugins = Registry::default();
         if !self.stopped() {

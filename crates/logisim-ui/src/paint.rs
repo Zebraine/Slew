@@ -6,12 +6,19 @@ use crate::{
 };
 use logisim_editor::{
     PointF, RectF, Rgba8, Vec2F,
-    scene::{DashPattern, DrawOp, Placement, Stroke},
+    scene::{DashPattern, DrawOp, GridDots, Placement, Stroke},
 };
 use tiny_skia::{Path, PathBuilder, Rect};
 
 pub(crate) trait Target {
     fn clip(&mut self, rect: RectF);
+    // CPU export keeps the original path replay, including antialiasing.
+    fn solid(&mut self, _bounds: RectF, _fill: Rgba8, _stroke: Stroke, _offset: f32) -> bool {
+        false
+    }
+    fn grid(&mut self, _dots: GridDots) -> bool {
+        false
+    }
     fn path(&mut self, path: &Path, color: Rgba8, stroke: Option<Stroke>);
     fn bitmap(&mut self, origin: PointF, bitmap: &Bitmap);
 }
@@ -76,6 +83,33 @@ fn shape(out: &mut impl Target, path: Option<Path>, fill: Rgba8, s: Stroke) {
     }
 }
 
+/// GPUI strokes use butt caps. Expand across the axis only, so two
+/// adjoining segments still meet at their exact shared endpoint.
+pub(crate) fn segment([a, b]: [PointF; 2], stroke: Stroke) -> Option<RectF> {
+    if stroke.dash.is_some() || a == b || (a.x != b.x && a.y != b.y) || stroke.width <= 0. {
+        return None;
+    }
+    let half = stroke.width * 0.5;
+    let offset = if a.x == b.x {
+        Vec2F::new(half, 0.)
+    } else {
+        Vec2F::new(0., half)
+    };
+    let r = RectF::from_points(a, b);
+    Some(RectF::from_min_max(r.min - offset, r.max + offset))
+}
+
+fn polyline(out: &mut impl Target, points: &[PointF], closed: bool, stroke: Stroke) {
+    if !closed
+        && let [a, b] = points
+        && let Some(r) = segment([*a, *b], stroke)
+        && out.solid(r, stroke.color, Stroke::default(), 0.)
+    {
+        return;
+    }
+    shape(out, line(points, closed), Rgba8::TRANSPARENT, stroke)
+}
+
 fn oval(out: &mut impl Target, center: PointF, radii: Vec2F, fill: Rgba8, stroke: Stroke) {
     let path = rect(RectF::from_center_size(center, radii * 2.)).and_then(PathBuilder::from_oval);
     shape(out, path, fill, stroke);
@@ -105,14 +139,12 @@ pub(crate) fn replay(
                 out.clip(clip);
             }
             _ if clip.width() <= 0. || clip.height() <= 0. => continue,
-            DrawOp::Line { points, stroke } => {
-                shape(out, line(points, false), Rgba8::TRANSPARENT, *stroke)
-            }
+            DrawOp::Line { points, stroke } => polyline(out, points, false, *stroke),
             DrawOp::Path {
                 points,
                 closed,
                 stroke,
-            } => shape(out, line(points, *closed), Rgba8::TRANSPARENT, *stroke),
+            } => polyline(out, points, *closed, *stroke),
             DrawOp::Convex {
                 points,
                 fill,
@@ -146,6 +178,12 @@ pub(crate) fn replay(
                     Placement::Middle => 0.,
                     Placement::Outside => 0.5 * stroke.width,
                 };
+                if *radius == 0.
+                    && stroke.dash.is_none()
+                    && out.solid(*rect, *fill, *stroke, offset)
+                {
+                    continue;
+                }
                 if fill.a > 0 {
                     shape(out, rounded(*rect, *radius), *fill, Stroke::default());
                 }
@@ -183,6 +221,9 @@ pub(crate) fn replay(
             DrawOp::Grid(grid) => {
                 if !grid.spacing.is_finite() || grid.spacing < 1. {
                     return Err("Invalid grid spacing");
+                }
+                if out.grid(*grid) {
+                    continue;
                 }
                 let mut batch = PathBuilder::new();
                 for (i, p) in grid.centers().enumerate() {

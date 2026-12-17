@@ -2,7 +2,7 @@
 use logisim_editor::SimulationView;
 use std::time::{Duration, Instant};
 
-pub const REFRESH_INTERVAL: Duration = Duration::from_millis(250);
+pub const MAINTENANCE_INTERVAL: Duration = Duration::from_millis(250);
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
@@ -20,7 +20,29 @@ impl RuntimeRates {
         self.ticks = self.ticks.saturating_add(ticks);
     }
 
-    pub fn present(&mut self, now: Instant, completed_frames: u64, view: &mut SimulationView) {
+    /// Reapply the last sample to fresh snapshots. On a maintenance tick
+    /// only a change to the formatted display warrants another frame.
+    pub fn update(
+        &mut self,
+        now: Instant,
+        frames: u64,
+        ticks: u64,
+        view: &mut SimulationView,
+    ) -> bool {
+        if !view.clock_running() {
+            *self = Self::default();
+            return false;
+        }
+        let sampling = self
+            .baseline
+            .is_some_and(|(start, _)| now.saturating_duration_since(start) >= SAMPLE_INTERVAL);
+        let before = sampling.then(|| view.telemetry());
+        self.record_ticks(ticks);
+        self.present(now, frames, view);
+        before.is_some_and(|old| old != view.telemetry())
+    }
+
+    fn present(&mut self, now: Instant, completed_frames: u64, view: &mut SimulationView) {
         let (started, frames) = *self.baseline.get_or_insert((now, completed_frames));
         let elapsed = now.saturating_duration_since(started);
         if elapsed >= SAMPLE_INTERVAL {

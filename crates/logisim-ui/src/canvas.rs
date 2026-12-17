@@ -10,9 +10,9 @@ use logisim_editor::{
     Editor, PointF, RectF, Rgba8, Settings, Vec2F,
     appearance::AppearanceEditor,
     drawing::{self, CanvasCursor, CircuitCache, Painter, Viewport},
-    editor::ProjectObserver,
+    editor::{HoverIndex, ProjectObserver},
     input::CanvasInput,
-    scene::{CanvasSink, DrawOp, Stroke, TextMetrics, TextOp},
+    scene::{CanvasSink, DrawOp, GridDots, Stroke, TextMetrics, TextOp},
 };
 use std::cell::{Cell, RefCell};
 use tiny_skia::{Path, PathSegment};
@@ -23,6 +23,8 @@ pub struct GpuiCanvasSink {
     rasters: RefCell<RasterCache>,
     ops: RefCell<Vec<DrawOp>>,
     cache: RefCell<CircuitCache>,
+    grid: RefCell<Option<GridCache>>,
+    pub(crate) hover: RefCell<HoverIndex>,
 }
 
 impl GpuiCanvasSink {
@@ -34,6 +36,8 @@ impl GpuiCanvasSink {
             rasters: RefCell::default(),
             ops: RefCell::default(),
             cache: RefCell::default(),
+            grid: RefCell::default(),
+            hover: RefCell::default(),
         }
     }
 
@@ -85,7 +89,14 @@ impl GpuiCanvasSink {
             &mut self.cache.borrow_mut(),
             editor.display,
         );
-        input.and_then(|i| drawing::overlays(&p, editor, i))
+        input.and_then(|i| {
+            if i.down || i.dragging {
+                // In-progress geometry has not been published to the document.
+                drawing::overlays(&p, editor, i)
+            } else {
+                drawing::overlays_indexed(&p, editor, i, &mut self.hover.borrow_mut())
+            }
+        })
     }
 
     pub fn appearance(
@@ -141,6 +152,7 @@ impl GpuiCanvasSink {
         let mut out = Live {
             window,
             mask: None,
+            grid: &mut self.grid.borrow_mut(),
             error: None,
         };
         self.replay(&mut out, scene, rect)?;
@@ -170,15 +182,80 @@ fn bounds(r: RectF) -> Bounds<Pixels> {
     )
 }
 
+struct GridCache {
+    dots: GridDots,
+    scale: f32,
+    quads: Vec<gpui::PaintQuad>,
+}
+
 struct Live<'a> {
     window: &'a mut Window,
     mask: Option<ContentMask<Pixels>>,
+    grid: &'a mut Option<GridCache>,
     error: Option<String>,
 }
 
 impl Target for Live<'_> {
     fn clip(&mut self, r: RectF) {
         self.mask = Some(ContentMask { bounds: bounds(r) })
+    }
+
+    fn grid(&mut self, dots: GridDots) -> bool {
+        let scale = self.window.scale_factor();
+        let cache = &mut self.grid;
+        self.window.with_content_mask(self.mask, |w| {
+            if let Some(old) = cache
+                && old.dots == dots
+                && old.scale == scale
+            {
+                for q in &old.quads {
+                    w.paint_quad(q.clone());
+                }
+                return;
+            }
+            // Retain at most one viewport, even while zooming and panning.
+            const MAX_QUADS: usize = 8 * 1024 * 1024 / size_of::<gpui::PaintQuad>();
+            let mut quads = Vec::new();
+            for p in dots.centers() {
+                let r = RectF::from_center_size(p, Vec2F::splat(1.));
+                coverage(r, scale, 0., |r, alpha| {
+                    let q = gpui::fill(bounds(r), crate::widgets::color(dots.color.opacity(alpha)));
+                    if quads.len() < MAX_QUADS {
+                        quads.push(q.clone());
+                    }
+                    w.paint_quad(q);
+                });
+            }
+            **cache = (quads.len() < MAX_QUADS).then_some(GridCache { dots, scale, quads });
+        });
+        true
+    }
+
+    fn solid(&mut self, r: RectF, fill: Rgba8, stroke: Stroke, offset: f32) -> bool {
+        if !r.is_finite() || r.width() <= 0. || r.height() <= 0. {
+            return false;
+        }
+        self.window.with_content_mask(self.mask, |w| {
+            let mut paint = |r, color: Rgba8, border| {
+                coverage(r, w.scale_factor(), border, |rect, alpha| {
+                    w.paint_quad(gpui::fill(
+                        bounds(rect),
+                        crate::widgets::color(color.opacity(alpha)),
+                    ));
+                });
+            };
+            if fill.a > 0 {
+                paint(r, fill, 0.);
+            }
+            if stroke.width > 0. && stroke.color.a > 0 {
+                paint(
+                    r.expand(offset + stroke.width * 0.5),
+                    stroke.color,
+                    stroke.width,
+                );
+            }
+        });
+        true
     }
 
     fn path(&mut self, path: &Path, color: Rgba8, stroke: Option<Stroke>) {
@@ -220,3 +297,58 @@ impl Target for Live<'_> {
         }
     }
 }
+
+// GPUI snaps both edges independently. Split off partial physical pixels
+// before submission so narrow wires keep their width at fractional scales.
+fn coverage(r: RectF, scale: f32, border: f32, mut emit: impl FnMut(RectF, f32)) {
+    // Split each axis at the pixels containing the outer and inner
+    // edges. Subtract the hole before blending, including at corners.
+    fn spans(a: f32, b: f32, border: f32) -> impl Iterator<Item = (f32, f32, f32, f32)> {
+        let c = a + border;
+        let d = b - border;
+        let mut edges = [a.floor(), a.ceil(), b.floor(), b.ceil(), 0., 0., 0., 0.];
+        // A one-pixel dot centered on an integer coordinate covers two
+        // equal halves. Submit one uniform span instead of two neighbors.
+        let count = if border == 0. && b - a == 1. && a.fract().abs() == 0.5 {
+            edges[1] = b.ceil();
+            2
+        } else if border > 0. && c < d {
+            edges[4..].copy_from_slice(&[c.floor(), c.ceil(), d.floor(), d.ceil()]);
+            8
+        } else {
+            4
+        };
+        edges[..count].sort_unstable_by(f32::total_cmp);
+        (1..count).filter_map(move |i| {
+            let (lo, hi) = (edges[i - 1], edges[i]);
+            if lo >= hi {
+                return None;
+            }
+            let amount = |a: f32, b: f32| (b.min(hi) - a.max(lo)).max(0.) / (hi - lo);
+            Some((
+                lo,
+                hi,
+                amount(a, b),
+                if border > 0. { amount(c, d) } else { 0. },
+            ))
+        })
+    }
+    let border = border * scale;
+    for (x0, x1, ax, hx) in spans(r.left() * scale, r.right() * scale, border) {
+        for (y0, y1, ay, hy) in spans(r.top() * scale, r.bottom() * scale, border) {
+            let alpha = ax * ay - hx * hy;
+            if alpha > 0. {
+                emit(
+                    RectF::from_min_max(
+                        PointF::new(x0 / scale, y0 / scale),
+                        PointF::new(x1 / scale, y1 / scale),
+                    ),
+                    alpha,
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

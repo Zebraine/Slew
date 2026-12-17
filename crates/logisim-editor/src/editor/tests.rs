@@ -582,3 +582,41 @@ fn momentary_inputs_release_once_on_focus_loss_tool_change_or_appearance_entry()
         }
     }
 }
+
+#[test]
+fn edit_revisions_advance_but_save_points_follow_history_across_navigation() {
+    let mut project = Project::default();
+    let main = project.main;
+    let other = project.add("second".into()).unwrap();
+    let mut e: Editor = Editor::new(project, Default::default());
+    let original = e.session.checkpoint();
+    let start = e.session.revision();
+    e.switch_circuit(other);
+    e.sync_after_frame();
+    assert_eq!(e.session.revision(), start);
+    e.set_main_circuit(other);
+    let saved = e.session.checkpoint();
+    assert_ne!(saved, original);
+    let changed = e.session.revision();
+    assert!(changed > start);
+    e.undo();
+    assert_eq!(e.session.project.main, main);
+    assert_eq!(e.session.checkpoint(), original);
+    assert!(e.session.revision() > changed);
+    let undone = e.session.revision();
+    e.redo();
+    assert_eq!(e.session.checkpoint(), saved);
+    assert!(e.session.revision() > undone);
+    let label = e.session.circuit.label.clone();
+    let mut draft = label.clone();
+    draft.text = "preview".into();
+    e.update_circuit_label(draft);
+    e.sync_after_frame();
+    assert_ne!(e.session.checkpoint(), saved);
+    e.update_circuit_label(label);
+    e.commit_properties();
+    assert_eq!(e.session.checkpoint(), saved);
+    e.replace_document(Project::default(), Default::default());
+    assert_ne!(e.session.checkpoint(), original);
+    assert!(e.session.revision() > undone);
+}

@@ -92,10 +92,14 @@ impl Files {
             }
             _ => loader,
         };
-        Self {
+        let mut files = Self {
             loader,
             ..Self::with_recovery(directory)
+        };
+        if !files.storage.dirty(workspace.project()) {
+            files.storage.bind(workspace.editor.session.checkpoint());
         }
+        files
     }
 
     pub fn with_recovery(directory: Option<PathBuf>) -> Self {
@@ -135,7 +139,9 @@ impl Files {
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "Untitled".into()),
             circuit_name: workspace.circuit_name().to_owned(),
-            dirty: self.storage.dirty(workspace.project()),
+            dirty: self
+                .storage
+                .dirty_at(workspace.editor.session.checkpoint(), workspace.project()),
             partial: self.storage.protected.is_some(),
         }
     }
@@ -253,6 +259,7 @@ impl Files {
                     .unwrap_or(Path::new("."))
                     .to_path_buf();
                 workspace.replace_project(circuit);
+                self.storage.bind(workspace.editor.session.checkpoint());
                 sim.new_document();
                 self.replaced = true;
                 self.resolve_plugins(workspace, sim, ResolutionReason::Document(warnings));
@@ -385,6 +392,7 @@ impl Files {
                 self.plugins = Default::default();
                 self.storage = Storage::new();
                 workspace.replace_project(Default::default());
+                self.storage.bind(workspace.editor.session.checkpoint());
                 sim.new_document();
                 self.replaced = true;
             }
@@ -500,6 +508,7 @@ impl Files {
             workspace.preferences().files.backup_before_save,
         ) {
             Ok(()) => {
+                self.storage.bind(workspace.editor.session.checkpoint());
                 self.autosave.finish_document();
                 if save_as {
                     crate::preferences::recent::record(

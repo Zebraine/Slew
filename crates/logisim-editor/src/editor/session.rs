@@ -14,6 +14,7 @@ pub struct Context {
 /// read that circuit through `circuit()` instead of keeping a second copy.
 #[derive(Clone)]
 pub struct Snapshot {
+    pub(super) checkpoint: u64,
     pub project: Project,
     pub context: Context,
     pub selection: BTreeSet<Id>,
@@ -25,7 +26,16 @@ impl Snapshot {
     }
 }
 
+// Shared by caches that can outlive a document replacement, even when IDs repeat.
+fn next_revision() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 pub struct EditSession {
+    revision: u64,
+    pub(super) checkpoint: u64,
     pub project: Project,
     /// Independent working copy for gestures and grouped property edits. Publish
     /// it with `synchronize`; reload it after replacing project definitions.
@@ -42,7 +52,10 @@ impl Default for EditSession {
 
 impl EditSession {
     pub fn new(project: Project) -> Self {
+        let revision = next_revision();
         Self {
+            revision,
+            checkpoint: revision,
             circuit: project.main_circuit().circuit.clone(),
             context: Context {
                 active: project.main,
@@ -55,10 +68,34 @@ impl EditSession {
         }
     }
 
+    /// Identity of the published document. Navigation, simulation and
+    /// unpublished drag previews leave this unchanged.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Save-point identity follows undo and redo. Unlike the monotonic
+    /// revision used by renderers and workers, it can return to a prior value.
+    pub fn checkpoint(&self) -> u64 {
+        self.checkpoint
+    }
+
+    pub(super) fn changed(&mut self) {
+        self.revision = next_revision();
+        self.checkpoint = self.revision;
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         let mut project = self.project.clone();
-        project.circuit_mut(self.context.active).unwrap().circuit = self.circuit.clone();
+        let working = &mut project.circuit_mut(self.context.active).unwrap().circuit;
+        let checkpoint = if *working != self.circuit {
+            *working = self.circuit.clone();
+            next_revision()
+        } else {
+            self.checkpoint
+        };
         Snapshot {
+            checkpoint,
             project,
             context: self.context.clone(),
             selection: self.selection.clone(),
@@ -70,12 +107,14 @@ impl EditSession {
         self.context = snapshot.context;
         self.selection = snapshot.selection;
         self.replace_project(snapshot.project);
+        self.checkpoint = snapshot.checkpoint;
     }
 
     /// Install prepared definitions while keeping the current editing context.
     /// Refresh the working copy before it can overwrite the replacement.
     pub fn replace_project(&mut self, project: Project) {
         self.project = project;
+        self.changed();
         self.reload();
     }
 
@@ -93,6 +132,7 @@ impl EditSession {
         if definition.circuit != self.circuit {
             definition.circuit = self.circuit.clone();
             self.project.refresh_interfaces(true);
+            self.changed();
             self.reload();
         }
     }

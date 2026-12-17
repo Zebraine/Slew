@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     Editor,
     appearance::{AppearanceEditor, Target},
-    editor::{ProjectObserver, Tool},
+    editor::{HoverHit, HoverIndex, ProjectObserver, Tool},
     input::CanvasInput,
 };
 use logisim_core::{Appearance, Artwork};
@@ -51,6 +51,15 @@ pub fn overlays(
     editor: &Editor<impl ProjectObserver>,
     input: &CanvasInput,
 ) -> Option<CanvasCursor> {
+    overlays_indexed(p, editor, input, &mut HoverIndex::default())
+}
+
+pub fn overlays_indexed(
+    p: &Painter,
+    editor: &Editor<impl ProjectObserver>,
+    input: &CanvasInput,
+    index: &mut HoverIndex,
+) -> Option<CanvasCursor> {
     let canvas = Viewport {
         camera: input.camera,
         rect: input.rect,
@@ -76,29 +85,58 @@ pub fn overlays(
         return None;
     }
     let world = input.world(input.pointer?);
-    let tolerance = input.tolerance();
-    if let Tool::Place(_) = editor.tool {
+    let hit = index.pick(editor, world, input.tolerance());
+    let hover = feedback(editor, input, hit);
+    if let Some(position) = hover.ghost {
         let mut ghost = editor.template.clone();
-        ghost.position = editor.snap(world, tolerance);
+        ghost.position = position;
         component(p, &canvas, &ghost, false, true, None, None);
-    } else if editor.tool == Tool::Poke {
-        return editor
-            .hit(world, tolerance)
-            .map(|_| CanvasCursor::PointingHand);
-    } else if editor.tool == Tool::Select
-        && input.modifiers.ctrl
-        && editor.hit(world, tolerance).is_some()
-    {
-        return Some(CanvasCursor::Grab);
-    } else if editor.port_at(world, tolerance).is_some()
-        || editor.wire_at(world, tolerance).is_some()
-    {
-        let port = editor.connection_point(world, tolerance);
-        p.circle_stroke(canvas.screen(port), 6., Stroke::new(1.5, accent));
-    } else if editor.tool != Tool::Wire {
-        return None;
     }
-    Some(CanvasCursor::Crosshair)
+    if let Some(port) = hover.connection {
+        p.circle_stroke(canvas.screen(port), 6., Stroke::new(1.5, accent));
+    }
+    hover.cursor
+}
+
+#[derive(Default, PartialEq, Eq)]
+pub struct HoverFeedback {
+    pub cursor: Option<CanvasCursor>,
+    pub ghost: Option<Point>,
+    pub connection: Option<Point>,
+}
+
+/// The same observable state drives pointer invalidation and painting.
+pub fn feedback<O: ProjectObserver>(
+    editor: &Editor<O>,
+    input: &CanvasInput,
+    hit: HoverHit,
+) -> HoverFeedback {
+    let mut result = HoverFeedback::default();
+    let Some(pointer) = input
+        .pointer
+        .filter(|_| input.hovered && !input.panning && !input.blocked)
+    else {
+        return result;
+    };
+    let world = input.world(pointer);
+    let grid = Point::snapped(world.x, world.y);
+    let port = hit.port.map(|(p, _, _)| p);
+    let over = hit.body.is_some() || hit.wire.is_some();
+    match editor.tool {
+        Tool::Place(_) => {
+            result.ghost = Some(port.unwrap_or(grid));
+            result.cursor = Some(CanvasCursor::Crosshair);
+        }
+        Tool::Poke => result.cursor = over.then_some(CanvasCursor::PointingHand),
+        Tool::Select if input.modifiers.ctrl && over => result.cursor = Some(CanvasCursor::Grab),
+        _ => {
+            result.connection =
+                port.or_else(|| hit.wire.map(|w| Editor::<O>::wire_anchor(w, grid)));
+            result.cursor = (result.connection.is_some() || editor.tool == Tool::Wire)
+                .then_some(CanvasCursor::Crosshair);
+        }
+    }
+    result
 }
 
 pub fn appearance(

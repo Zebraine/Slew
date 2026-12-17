@@ -46,3 +46,22 @@ fn resets_and_restored_counters_do_not_become_measured_ticks() {
     rates.present(start + Duration::from_secs(2), 20, &mut view);
     assert_eq!(view.actual_tick_hz, 4.0);
 }
+
+#[test]
+fn maintenance_samples_only_running_clocks_and_notifies_on_display_change() {
+    let mut rates = RuntimeRates::default();
+    let mut view = SimulationView::default();
+    let t = Instant::now();
+    assert!(!rates.update(t, 0, 0, &mut view));
+    assert!(rates.baseline.is_none());
+    view.enabled = true;
+    view.has_clocks = true;
+    view.automatic_ticks = true;
+    assert!(!rates.update(t, 0, 0, &mut view));
+    assert!(rates.update(t + Duration::from_secs(1), 4, 4, &mut view));
+    assert!(!rates.update(t + Duration::from_millis(2001), 8, 4, &mut view));
+    assert!(rates.update(t + Duration::from_millis(3001), 8, 0, &mut view));
+    view.automatic_ticks = false;
+    assert!(!rates.update(t + Duration::from_secs(6), 12, 2, &mut view));
+    assert!(rates.baseline.is_none());
+}

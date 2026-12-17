@@ -215,6 +215,9 @@ impl Preferences {
             self.layout_due = Some(now + Duration::from_millis(500));
         }
     }
+    pub fn layout_due(&self, now: Instant) -> bool {
+        !self.blocked && self.layout_due.is_some_and(|at| now >= at)
+    }
     pub fn flush_layout(&mut self) {
         self.layout_due = Some(Instant::now());
     }

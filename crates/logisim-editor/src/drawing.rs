@@ -28,7 +28,9 @@ use crate::{
 };
 pub use cache::CircuitCache;
 use logisim_core::{Circuit, Component, Extension, Facing, Gate, Id, Kind, Point, Radix};
-pub use overlays::{CanvasCursor, appearance, background, overlays};
+pub use overlays::{
+    CanvasCursor, HoverFeedback, appearance, background, feedback, overlays, overlays_indexed,
+};
 use painter::Label;
 pub use painter::{ArtworkContrast, Painter, Viewport};
 pub use plugins::image_op;
