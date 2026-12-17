@@ -198,7 +198,6 @@ impl DesktopApp {
         if self.files.allow_close {
             return;
         }
-        let printing = self.files.printing();
         self.view.clone().update(cx, |view, cx| {
             with_language(view.settings(cx).language, || {
                 self.synchronize(trigger, view, w, cx)
@@ -213,9 +212,6 @@ impl DesktopApp {
             return;
         }
         self.presentation(w, cx);
-        if !printing && self.files.printing() {
-            Self::poll_print(w, cx);
-        }
     }
 
     /// The bounded wake carries no commands. Taking its latest snapshot
@@ -286,29 +282,6 @@ impl DesktopApp {
         if changed {
             cx.notify();
         }
-    }
-
-    fn poll_print(w: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(w, async move |weak, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
-                let Ok(Ok(true)) = cx.update(|w, cx| {
-                    weak.update(cx, |app, cx| {
-                        if !app.files.printing() {
-                            return false;
-                        }
-                        app.view
-                            .update(cx, |view, cx| app.files.present_dialog(view, w, cx));
-                        true
-                    })
-                }) else {
-                    break;
-                };
-            }
-        })
-        .detach();
     }
 
     fn synchronize(
@@ -425,7 +398,6 @@ impl DesktopApp {
         }
         self.set_title(&doc, w);
         view.set_document(doc, cx);
-        self.files.capture_canvas(view, cx);
         self.files.present_dialog(view, w, cx);
         self.update_jobs(requests.analysis, view, w, cx);
     }

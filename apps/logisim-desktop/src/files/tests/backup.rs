@@ -89,7 +89,7 @@ fn blocked_backup_reports_failure_and_keeps_target_baseline_and_pending_edits() 
 }
 
 #[test]
-fn project_copy_cancel_conflict_and_open_native_preserve_binding_and_recent() {
+fn native_save_as_protects_source_and_rebinds_only_after_confirmed_replace() {
     let dir = Temp::new();
     let circ = dir.path("original.circ");
     let lrs = dir.path("converted.lrs");
@@ -106,10 +106,9 @@ fn project_copy_cancel_conflict_and_open_native_preserve_binding_and_recent() {
         h.files.respond(dialog, answer, &mut h.ws, &mut h.sim);
     }
     let choose = |h: &mut super::Harness| {
-        h.files
-            .request(FileAction::ConvertNative, &mut h.ws, &mut h.sim);
+        h.files.request(FileAction::SaveAs, &mut h.ws, &mut h.sim);
         respond(h, Response::Pick(lrs.clone()));
-        assert!(matches!(h.files.dialog, Some(Dialog::ReplaceCopy { .. })));
+        assert!(matches!(h.files.dialog, Some(Dialog::Replace { .. })));
     };
     choose(&mut h);
     respond(&mut h, Response::Cancel);
@@ -127,13 +126,14 @@ fn project_copy_cancel_conflict_and_open_native_preserve_binding_and_recent() {
     );
     let bytes = fs::read(&lrs).unwrap();
     let native = logisim_file::parse_native(&bytes).unwrap();
-    assert_eq!(h.files.storage.path.as_ref(), Some(&circ));
-    assert_eq!(h.ws.recent(), &[circ.to_str().unwrap()]);
+    assert_eq!(h.files.storage.path.as_ref(), Some(&lrs));
+    assert_eq!(
+        h.ws.recent(),
+        &[lrs.to_str().unwrap(), circ.to_str().unwrap()]
+    );
     assert!(!h.files.present(&h.ws).dirty);
     assert_eq!(fs::read(&circ).unwrap(), xml.as_bytes());
-    respond(&mut h, Response::Cancel);
-    h.files
-        .request(FileAction::OpenNative, &mut h.ws, &mut h.sim);
+    h.files.request(FileAction::Open, &mut h.ws, &mut h.sim);
     respond(&mut h, Response::Pick(lrs.clone()));
     assert_eq!(h.ws.project(), &native);
     assert_eq!(h.ws.recent()[0], lrs.to_str().unwrap());

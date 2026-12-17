@@ -23,7 +23,7 @@ The desktop uses standalone **GPUI 0.3** for the workbench, circuit canvas and l
 - Simulate four-state signals and inspect wire values and signal colors as they change.
 - Import editable legacy `.circ` libraries and Logisim `v2.0 raw` `.hex` images for ROM or RAM. Extend the catalogue with Wasm plugins.
 - Choose English or Simplified Chinese, light or dark mode, three accent colors, two interface densities and custom shortcuts.
-- Protect projects with autosave, crash recovery and optional single-generation `.bak` backups. Export the current canvas view as PNG.
+- Protect projects with autosave, crash recovery and optional single-generation `.bak` backups. Frame a circuit or its appearance and export a PNG at a custom scale.
 
 ## Quick start
 
@@ -46,7 +46,7 @@ The Ubuntu 24.04 build needs a Vulkan driver, Wayland or X11, xkbcommon and Font
 3. Choose **Poke** (`P`) and press and hold the button. The LED lights up until you release it.
 4. Save with `Ctrl+S`. Choose a name ending in `.lrs`. The title bar indicates unsaved changes.
 
-To try a clock, use **File → Open .lrs…** to open the [counter](examples/agent/counter.lrs). Choose **Simulate → Tick once** (`Ctrl+T`) six times. The `Count` probe should read **3**.
+To try a clock, use **File → Open…** to open the [counter](examples/agent/counter.lrs). Choose **Simulate → Tick once** (`Ctrl+T`) six times. The `Count` probe should read **3**.
 
 - **Automatic ticks** (`Ctrl+K`) starts the clock. The toolbar shows the target (4 Hz by default) and measured rate.
 - **Ready** means propagation is enabled and settled. Choose **Pause**, then **Step Simulation** (`Ctrl+I`) to propagate one event batch. Select a component to see its live values and controls.
@@ -89,14 +89,21 @@ Release packages ship all circuit examples as native `.lrs` projects. The source
 
 Keep `examples/` and `plugins/` in their relative locations when moving projects, or locate the plugins again in Project Options.
 
+## Export an image
+
+1. Choose **File → Export Image…** in the circuit or appearance editor. The preview starts with the active camera and theme. Drag with the left or middle mouse button to pan. Scroll or pinch to zoom around the pointer.
+2. Enter a **View zoom** percentage, use **Fit** or **100%**, or return to the canvas camera with **Match view**. **Show grid** affects only the export.
+3. Pick **1×** through **4×** or enter an **Export scale** from `0.25` to `8`. The pixel dimensions update as you type. Each side is limited to 32,768 pixels and the total to 33,554,432 pixels.
+4. Click **Choose Path…** to capture the frame on the CPU, then save the suggested `<circuit>.png` or enter a new name. **Cancel** in the picker returns to your framing and scale. Replacing an existing image requires confirmation.
+
 ## Project formats
 
-New features and performance benchmarks target native **`.lrs` only**. You can still open, save, convert, export and recover existing `.circ` projects.
+**File → Open…** and **Recent Projects** open both `.lrs` and legacy `.circ` files. New features and performance benchmarks target native **`.lrs` only**.
 
 - **Native `.lrs` v1** uses binary CBOR and persistent circuit, component and wire IDs. Subcircuit instances and custom appearance ports reference these IDs. Wire endpoints retain their coordinates. New projects and **Save As…** default to this format. Wasm modules stay external.
 - **Legacy `.circ`** support covers a frozen subset of Logisim-ITA v2.16.2.2 XML for reading and writing. Incomplete imports report omissions and protect the original from overwrite. Libraries become editable snapshots. Other editors may discard extensions such as `agent-id`.
 - **Save** and crash recovery retain the opened format. **Save As…** changes the working file. For XML choose **Legacy Logisim (*.circ)**, confirm and match the extension to the format.
-- **File → Convert to .lrs…** and **Export .circ…** write a separate copy after a complete import. Legacy export reads back the result and reports any properties XML would lose. The original stays open.
+- Legacy Save As checks that the XML can preserve the project and reports any loss before writing. To convert a separate copy while keeping the original binding, use the [Agent](docs/agent.md) command `project_convert`.
 
 ## Headless Agent
 
@@ -147,8 +154,7 @@ The desktop host connects the `logisim-ui` workbench to the GUI-free `logisim-ed
 
 - **Settings → Editor** sets the font family (Dialog, Monospace or Serif), size, bold and italic for new labels. Remembered templates keep edited fonts. If no system serif face is available, Serif falls back to the proportional font with a warning.
 - Dark mode outlines custom subcircuit artwork and plugin boundaries. Plugin authors control interior contrast.
-- PNG export and **File → Print…** preview render a snapshot of the canvas on the CPU. Printing uses the default printer and page settings via `lp` on Linux/macOS or the PNG print handler through PowerShell on Windows. You can cancel the command before its 20-second timeout. Cancel accepted jobs in the system queue.
-- Manual checks covered the Linux desktop on Wayland and X11 and the Agent on Linux x86-64. The Windows and macOS interfaces, printing on those platforms and physical print output remain unverified.
+- Manual checks covered the Linux desktop on Wayland and X11 and the Agent on Linux x86-64. The Windows and macOS interfaces remain unverified.
 
 ## License
 

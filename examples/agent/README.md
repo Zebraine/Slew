@@ -36,8 +36,9 @@ separate XML file. Choose a fresh output name.
 ```
 
 In the desktop, new projects and **Save As** default to `.lrs`. Direct **Save**
-on an opened `.circ` keeps its XML binding. Use **File → Export .circ…** for
-a separate legacy copy. The converter reports properties XML cannot preserve.
+on an opened `.circ` keeps its XML binding. Use **Save As… → Legacy Logisim (*.circ)**
+to switch the working file. Use the Agent’s `project_convert` command above
+for a separate copy. Both paths report properties XML cannot preserve.
 
 ## Verify the showcase
 

@@ -87,7 +87,8 @@ impl GpuiWorkspace {
         }
     }
     pub(super) fn capturing(&self) -> bool {
-        self.catalogue_drag.is_some()
+        self.panels.pan.captured()
+            || self.catalogue_drag.is_some()
             || self.drag.is_some()
             || self.edit.as_ref().is_some_and(|(_, d)| d.selecting)
     }
@@ -459,6 +460,10 @@ impl GpuiWorkspace {
         w.prevent_default()
     }
     pub(super) fn motion(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.panels.pan.captured() {
+            self.move_preview_pan(e, cx);
+            return;
+        }
         if let Some((_, d)) = &mut self.edit
             && d.selecting
             && e.pressed_button == Some(MouseButton::Left)
@@ -534,6 +539,7 @@ impl GpuiWorkspace {
         }
     }
     pub(super) fn end_drag(&mut self, cx: &mut Context<Self>) {
+        self.panels.pan = Default::default();
         self.catalogue_drag = None;
         if let Some((_, d)) = &mut self.edit
             && d.selecting

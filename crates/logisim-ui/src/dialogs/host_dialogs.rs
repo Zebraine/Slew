@@ -1,10 +1,9 @@
 //! Dialogs carry display data and immutable targets. The host retains any
-//! pending transaction (validated bytes, write guard, plugin store, job).
+//! pending transaction (validated bytes, write guard, plugin store).
 use super::*;
-use gpui::RenderImage;
 use logisim_core::plugin::PluginSource;
 use logisim_editor::{PluginImportTarget, RecoveryView, SnapshotState, memory::MemoryImportTarget};
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 
 pub struct PluginRow {
     pub source: PluginSource,
@@ -24,26 +23,6 @@ impl PluginRow {
     }
 }
 
-/// A print response returns both the exact spool bytes and a bounded
-/// display texture. It never consults a newer simulation frame.
-#[derive(Clone)]
-pub struct Preview {
-    pub png: Arc<[u8]>,
-    pub(super) width: u32,
-    pub(super) height: u32,
-    pub image: Arc<RenderImage>,
-}
-impl Preview {
-    pub fn from_pixmap(map: tiny_skia::Pixmap) -> Result<Self, String> {
-        let png = map.encode_png().map_err(|e| e.to_string())?;
-        Ok(Self {
-            png: png.into(),
-            width: map.width(),
-            height: map.height(),
-            image: crate::raster::texture(&map),
-        })
-    }
-}
 pub enum HostDialog {
     Recovery(RecoveryView),
     Plugins(Vec<PluginRow>),
@@ -62,14 +41,9 @@ pub enum HostDialog {
         target: Box<PluginImportTarget>,
     },
     Unsaved,
-    ReplaceCopy(PathBuf),
     ConfirmLegacy(PathBuf),
     Replace(PathBuf),
-    PrintPreview(Preview),
-    Printing {
-        progress: u8,
-        cancelling: bool,
-    },
+    ExportPreview(ExportPreview),
     ReplaceImage(PathBuf),
     ImageMessage {
         title: &'static str,
@@ -90,8 +64,7 @@ pub enum HostDialog {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Response {
-    Print,
-    Printed,
+    Captured(Result<Vec<u8>, String>),
     Import,
     Recover,
     ConfirmPlugins,
@@ -143,8 +116,7 @@ impl HostDialog {
     pub fn suspends_simulation(&self) -> bool {
         !matches!(
             self,
-            Self::PrintPreview(_)
-                | Self::Printing { .. }
+            Self::ExportPreview(_)
                 | Self::ReplaceImage(_)
                 | Self::ImageMessage { .. }
                 | Self::ReplaceSettings(_)
@@ -160,15 +132,7 @@ impl HostDialog {
     pub fn escape(&self) -> Option<Response> {
         // Startup must wait for an explicit choice. Do not lose the
         // recovery slot or release the close guard on a repeated Escape.
-        (!matches!(
-            self,
-            Self::Recovery(_)
-                | Self::Printing {
-                    cancelling: true,
-                    ..
-                }
-        ))
-        .then_some(Response::Cancel)
+        (!matches!(self, Self::Recovery(_))).then_some(Response::Cancel)
     }
 }
 impl GpuiWorkspace {
@@ -183,14 +147,8 @@ impl GpuiWorkspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let dialog = if action == FileAction::Print {
-            match self.canvas_pixmap(1., cx).and_then(Preview::from_pixmap) {
-                Ok(p) => HostDialog::PrintPreview(p),
-                Err(body) => HostDialog::ImageMessage {
-                    title: "Print failed",
-                    body,
-                },
-            }
+        let dialog = if action == FileAction::ExportImage {
+            HostDialog::ExportPreview(self.export_preview(cx))
         } else {
             let Some(mode) = Mode::from_action(action) else {
                 return false;
@@ -228,16 +186,12 @@ impl GpuiWorkspace {
         self.present_host(dialog, w, cx);
         true
     }
-    pub(crate) fn release_preview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(HostDialog::PrintPreview(p)) = &self.panels.host {
-            cx.drop_image(p.image.clone(), Some(w));
-        }
-        self.panels.preview.clear(w, cx);
-    }
     pub fn present_host(&mut self, dialog: HostDialog, w: &mut Window, cx: &mut Context<Self>) {
         self.finish_edit(w, cx);
         self.panels.stop_capture();
-        self.release_preview(w, cx);
+        self.panels.preview = matches!(dialog, HostDialog::ExportPreview(_))
+            .then(|| Box::new(crate::view::LiveCanvas::new(self.preview_sink(w))));
+        self.panels.pan = Default::default();
         self.panels.ring = logisim_editor::i18n::with_language(self.settings(cx).language, || {
             host_controls::Ring::new(&dialog)
         });
@@ -250,21 +204,6 @@ impl GpuiWorkspace {
             self.picker_action(picker::Op::Refresh, w, cx)
         }
     }
-    pub fn print_progress(
-        &mut self,
-        progress: u8,
-        finished: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(HostDialog::Printing { progress: p, .. }) = &mut self.panels.host {
-            *p = progress.min(100);
-            if finished {
-                self.respond(Response::Printed, w, cx)
-            }
-            cx.notify()
-        }
-    }
     pub(super) fn respond(&mut self, r: Response, w: &mut Window, cx: &mut Context<Self>) {
         if r == Response::Wait {
             return;
@@ -272,18 +211,8 @@ impl GpuiWorkspace {
         let Some(dialog) = self.panels.host.take() else {
             return;
         };
-        if let HostDialog::Printing { progress, .. } = dialog
-            && r == Response::Cancel
-        {
-            self.panels.host = Some(HostDialog::Printing {
-                progress,
-                cancelling: true,
-            })
-        }
-        if let HostDialog::PrintPreview(preview) = &dialog {
-            self.panels.preview.clear(w, cx);
-            cx.drop_image(preview.image.clone(), Some(w));
-        }
+        self.panels.preview = None;
+        self.panels.pan = Default::default();
         self.panels.responses.push((dialog, r));
         self.edit = None;
         self.restore_focus(w, cx)
@@ -448,7 +377,7 @@ impl Ui<'_> {
                     .child(confirm("Save", Response::Save));
                 tr("Save as Legacy .circ?")
             }
-            Replace(path) | ReplaceSettings(path) | ReplaceImage(path) | ReplaceCopy(path) => {
+            Replace(path) | ReplaceSettings(path) | ReplaceImage(path) => {
                 b = b.child(path_card(path));
                 footer = footer
                     .child(self.button(
@@ -461,48 +390,7 @@ impl Ui<'_> {
                     .child(cancel("Cancel"));
                 tr("Replace existing file?")
             }
-            PrintPreview(p) => {
-                b = self.print_preview(p);
-                footer = footer
-                    .child(cancel("Cancel"))
-                    .child(confirm("Print", Response::Print));
-                tr("Print Preview")
-            }
-            Printing { cancelling, .. } => {
-                let status = if *cancelling {
-                    "Cancelling…"
-                } else {
-                    "Sending to the default printer…"
-                };
-                let bar = div()
-                    .absolute()
-                    .h_full()
-                    .w(gpui::relative(0.3))
-                    .bg(color(s.a.base));
-                let track = div()
-                    .relative()
-                    .h(s.px(5.))
-                    .bg(color(s.p.sunken))
-                    .overflow_hidden();
-                b = b
-                    .child(tr(status))
-                    .child(if self.model.settings.reduce_motion {
-                        track.child(bar.left(gpui::relative(0.35)))
-                    } else {
-                        use gpui::AnimationExt;
-                        track.child(bar.with_animation(
-                            "printing",
-                            gpui::Animation::new(std::time::Duration::from_secs(2)).repeat(),
-                            |d, t| d.left(gpui::relative((2. * t - 1.).abs() * 0.7)),
-                        ))
-                    });
-                footer = footer.child(self.btn(
-                    "Cancel",
-                    !*cancelling,
-                    Event::Respond(Response::Cancel),
-                ));
-                tr("Print")
-            }
+            ExportPreview(p) => return self.preview_view(p),
             ImportSettings { path } => {
                 b = b.child(path_card(path));
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -534,7 +422,7 @@ impl Ui<'_> {
 mod tests {
     use super::*;
     #[test]
-    fn escape_never_confirms_or_discards_and_cancel_print_is_one_shot() {
+    fn escape_never_confirms_or_discards() {
         for d in [
             HostDialog::Unsaved,
             HostDialog::ConfirmLegacy("target.circ".into()),
@@ -548,10 +436,6 @@ mod tests {
         let recovery = HostDialog::Recovery(RecoveryView::default());
         assert_eq!(recovery.escape(), None);
         for d in [
-            HostDialog::Printing {
-                progress: 2,
-                cancelling: false,
-            },
             HostDialog::Picker(Picker::new(Mode::Directory, PathBuf::new(), "")),
             HostDialog::ReplaceSettings("settings.json".into()),
             HostDialog::ReplaceImage("view.png".into()),
@@ -559,22 +443,5 @@ mod tests {
             assert!(!d.suspends_simulation());
             assert_eq!(d.escape(), Some(Response::Cancel))
         }
-        assert_eq!(
-            HostDialog::Printing {
-                progress: 40,
-                cancelling: true
-            }
-            .escape(),
-            None
-        )
-    }
-    #[test]
-    fn preview_retains_original_png_and_uses_straight_bgra_pixels() {
-        let mut map = tiny_skia::Pixmap::new(4, 2).unwrap();
-        map.fill(tiny_skia::Color::from_rgba8(255, 0, 0, 128));
-        let original = map.encode_png().unwrap();
-        let preview = Preview::from_pixmap(map).unwrap();
-        assert_eq!(preview.png.as_ref(), original);
-        assert_eq!(&preview.image.as_bytes(0).unwrap()[..4], &[0, 0, 255, 128])
     }
 }

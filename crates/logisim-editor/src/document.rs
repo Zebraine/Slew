@@ -9,9 +9,6 @@ pub enum SettingsFileAction {
 pub enum FileAction {
     New,
     Open,
-    OpenNative,
-    ConvertNative,
-    ExportCirc,
     OpenRecent(usize),
     ClearRecent,
     ClearRecovery {
@@ -20,7 +17,6 @@ pub enum FileAction {
     Save,
     SaveAs,
     ExportImage,
-    Print,
     Settings(SettingsFileAction),
     ChoosePluginFallback,
     ImportMemory,

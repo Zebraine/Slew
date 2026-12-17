@@ -73,7 +73,6 @@ impl Harness {
                 if self.files.take_replacement() {
                     v.document_replaced(w, cx)
                 }
-                self.files.capture_canvas(v, cx);
                 self.files.present_dialog(v, w, cx);
             })
             .unwrap();
@@ -99,7 +98,6 @@ impl Harness {
                     });
                     cx.notify()
                 });
-                self.files.capture_canvas(v, cx);
                 self.files.present_dialog(v, w, cx);
             })
             .unwrap();

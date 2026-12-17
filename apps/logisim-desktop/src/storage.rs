@@ -137,34 +137,6 @@ impl Storage {
         }
         Ok(())
     }
-    pub fn export(
-        &self,
-        project: &Project,
-        path: &Path,
-        format: ProjectFormat,
-        expected: Option<&[u8]>,
-        backup: bool,
-    ) -> Result<()> {
-        self.require_complete()?;
-        let path = destination(path)?;
-        if self.path.as_ref() == Some(&path) || ProjectFormat::from_extension(&path) != Some(format)
-        {
-            return Err("Choose a separate file with the requested extension.".into());
-        }
-        let mut portable = project.clone();
-        crate::plugins::rebase(
-            &mut portable,
-            &crate::plugins::base(self.path.as_deref()),
-            &crate::plugins::base(Some(&path)),
-        );
-        self.identities
-            .borrow_mut()
-            .complete(&mut portable)
-            .map_err(|e| e.to_string())?;
-        let bytes = format.export(&portable).map_err(|e| e.to_string())?;
-        logisim_preferences::storage::write_project_copy(&path, &bytes, expected, backup, MAX_BYTES)
-            .map_err(|e| e.to_string())
-    }
     pub fn save(
         &mut self,
         project: &Project,

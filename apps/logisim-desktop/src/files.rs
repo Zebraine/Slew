@@ -1,9 +1,7 @@
 //! File workflow: unsaved actions, protected imports and transactional saves.
-mod capture;
 mod dialog;
 mod image;
 mod loading;
-mod print;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -23,7 +21,6 @@ use std::path::{Path, PathBuf};
 pub(super) enum NextDocument {
     New,
     Browse,
-    BrowseNative,
     Recent(PathBuf),
     Close,
 }
@@ -35,7 +32,6 @@ pub(crate) struct Files {
     pub storage: Storage,
     pub autosave: crate::recovery::Autosave,
     dialog: Option<Dialog>,
-    capture: Option<capture::Target>,
     after_save: Option<NextDocument>,
     directory: PathBuf,
     pub allow_close: bool,
@@ -51,7 +47,6 @@ impl Default for Files {
             storage: Storage::new(),
             autosave: Default::default(),
             dialog: None,
-            capture: None,
             after_save: None,
             directory: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             allow_close: false,
@@ -94,11 +89,7 @@ impl Files {
         self.autosave.publish(w);
     }
     pub fn busy(&self) -> bool {
-        self.loading() || self.dialog.is_some() || self.capture.is_some()
-    }
-    #[cfg(test)]
-    pub fn capturing_image(&self) -> bool {
-        self.capture.is_some()
+        self.loading() || self.dialog.is_some()
     }
     pub fn suspends_simulation(&self) -> bool {
         self.dialog
@@ -180,11 +171,7 @@ impl Files {
         if self.loading()
             && matches!(
                 action,
-                FileAction::Open
-                    | FileAction::OpenNative
-                    | FileAction::OpenRecent(_)
-                    | FileAction::Close
-                    | FileAction::New
+                FileAction::Open | FileAction::OpenRecent(_) | FileAction::Close | FileAction::New
             )
         {
             self.cancel_load();
@@ -203,7 +190,6 @@ impl Files {
                 FileAction::ClearRecent
                     | FileAction::Settings(_)
                     | FileAction::ChoosePluginFallback
-                    | FileAction::Print
                     | FileAction::ExportImage
             )
         {
@@ -211,9 +197,6 @@ impl Files {
         }
         match action {
             FileAction::New => self.navigate(NextDocument::New, workspace, sim),
-            FileAction::OpenNative => self.navigate(NextDocument::BrowseNative, workspace, sim),
-            FileAction::ConvertNative => self.picker(Mode::Copy(Format::Lrs)),
-            FileAction::ExportCirc => self.picker(Mode::Copy(Format::Circ)),
             FileAction::Open => self.navigate(NextDocument::Browse, workspace, sim),
             FileAction::Close => self.navigate(NextDocument::Close, workspace, sim),
             FileAction::OpenRecent(i) => {
@@ -257,8 +240,7 @@ impl Files {
                 )));
             }
             FileAction::Settings(action) => self.picker(Mode::Settings(action)),
-            FileAction::Print => self.capture = Some(capture::Target::Print),
-            FileAction::ExportImage => self.picker(Mode::ExportImage),
+            FileAction::ExportImage => self.dialog = Some(Dialog::ExportPreview(None)),
             FileAction::SaveAs => self.picker(Mode::Save(Format::Lrs)),
             FileAction::ClearRecovery { disabled_autosave } => {
                 let result = if self.busy() {
@@ -309,7 +291,6 @@ impl Files {
                 sim.new_document();
                 self.replaced = true;
             }
-            NextDocument::BrowseNative => self.picker(Mode::OpenNative),
             NextDocument::Browse => self.picker(Mode::Open),
             NextDocument::Recent(path) => {
                 self.load(&path, workspace, sim);
@@ -324,7 +305,7 @@ impl Files {
     }
 
     fn picker(&mut self, mode: Mode) {
-        let suggested = if let Mode::Save(format) | Mode::Copy(format) = mode {
+        let suggested = if let Mode::Save(format) = mode {
             let stem = self
                 .storage
                 .path
@@ -333,12 +314,6 @@ impl Files {
                 .unwrap_or(std::ffi::OsStr::new("Untitled"));
             let ext = project_format(format).extension();
             format!("{}.{ext}", stem.to_string_lossy())
-        } else if mode == Mode::ExportImage {
-            let stem = self.storage.path.as_deref().and_then(Path::file_stem);
-            format!(
-                "{}.png",
-                stem.unwrap_or("circuit".as_ref()).to_string_lossy()
-            )
         } else if mode == Mode::Settings(logisim_editor::SettingsFileAction::Export) {
             "logisim-settings.json".into()
         } else {
@@ -349,29 +324,6 @@ impl Files {
             self.directory.clone(),
             &suggested,
         )));
-    }
-    fn export_copy(
-        &mut self,
-        path: &Path,
-        format: logisim_file::ProjectFormat,
-        expected: Option<&[u8]>,
-        workspace: &Workspace,
-    ) {
-        match self.storage.export(
-            workspace.project(),
-            path,
-            format,
-            expected,
-            workspace.preferences().files.backup_before_save,
-        ) {
-            Ok(()) => {
-                self.dialog = Some(Dialog::Message {
-                    title: "Project copy saved".into(),
-                    body: path.display().to_string(),
-                })
-            }
-            Err(e) => self.error(format!("{}\n\n{}", path.display(), tr(&e))),
-        }
     }
     fn save(
         &mut self,
@@ -413,10 +365,6 @@ impl Files {
     pub fn take_replacement(&mut self) -> bool {
         std::mem::take(&mut self.replaced)
     }
-    pub fn printing(&self) -> bool {
-        matches!(self.dialog, Some(Dialog::Printing(_)))
-    }
-
     pub fn present_dialog(
         &self,
         view: &mut logisim_ui::GpuiWorkspace,
@@ -426,12 +374,7 @@ impl Files {
         if view.host_dialog().is_none()
             && let Some(dialog) = &self.dialog
         {
-            view.present_host(dialog.presentation(), w, cx);
-        }
-        if let Some(Dialog::Printing(job)) = &self.dialog
-            && job.is_finished()
-        {
-            view.print_progress(100, true, w, cx);
+            view.present_host(dialog.presentation(view, cx), w, cx);
         }
     }
     pub fn answer(
@@ -445,10 +388,8 @@ impl Files {
             return;
         };
         dialog.accept_edits(view);
-        if matches!(dialog, Dialog::PrintPreview(_) | Dialog::Printing(_)) {
-            self.respond_to_print(dialog, response, workspace.language());
-        } else if dialog.is_image() {
-            self.respond_to_image(dialog, response, preferences);
+        if dialog.is_image() {
+            self.respond_to_image(dialog, response, preferences, workspace.circuit_name());
         } else if dialog.is_settings() {
             self.respond_to_settings(dialog, response, preferences, workspace);
         } else {
@@ -517,14 +458,6 @@ impl Files {
             }
             (Dialog::Unsaved(action), Response::Discard) => self.proceed(action, workspace, sim),
             (
-                Dialog::ReplaceCopy {
-                    path,
-                    bytes,
-                    format,
-                },
-                Response::Replace,
-            ) => self.export_copy(&path, format, Some(&bytes), workspace),
-            (
                 Dialog::Replace {
                     path,
                     bytes,
@@ -568,33 +501,7 @@ impl Files {
                     self.load_plugin(path, workspace, sim);
                 } else if picker.mode == Mode::Library {
                     self.import_library(path, workspace, sim);
-                } else if let Mode::Copy(format) = picker.mode {
-                    let format = project_format(format);
-                    match storage::destination(&path) {
-                        Ok(path)
-                            if self.autosave.reserved(&path)
-                                || self.storage.path.as_ref() == Some(&path)
-                                || logisim_file::ProjectFormat::from_extension(&path)
-                                    != Some(format) =>
-                        {
-                            self.error(
-                                tr("Choose a separate file with the requested extension.").into(),
-                            )
-                        }
-                        Ok(path) if path.exists() => match storage::read(&path) {
-                            Ok(bytes) => {
-                                self.dialog = Some(Dialog::ReplaceCopy {
-                                    path,
-                                    format,
-                                    bytes,
-                                })
-                            }
-                            Err(e) => self.error(e),
-                        },
-                        Ok(path) => self.export_copy(&path, format, None, workspace),
-                        Err(e) => self.error(e),
-                    }
-                } else if matches!(picker.mode, Mode::Open | Mode::OpenNative) {
+                } else if picker.mode == Mode::Open {
                     self.load(&path, workspace, sim);
                 } else if let Mode::Save(format) = picker.mode {
                     let format = project_format(format);

@@ -422,7 +422,7 @@ fn exercise(w: &mut Window, cx: &mut Context<GpuiWorkspace>, done: mpsc::Sender<
                                     Response::Cancel
                                 );
                                 assert!(v.present_file(
-                                    FileAction::Print,
+                                    FileAction::ExportImage,
                                     PathBuf::new(),
                                     "",
                                     w,
@@ -432,33 +432,18 @@ fn exercise(w: &mut Window, cx: &mut Context<GpuiWorkspace>, done: mpsc::Sender<
                             });
                         }
                         24 => {
-                            let Some(HostDialog::PrintPreview(p)) = v.host_dialog() else {
+                            let Some(HostDialog::ExportPreview(p)) = v.host_dialog() else {
                                 panic!("no preview")
                             };
-                            println!(
-                                "Print Preview {:?} PNG={} bytes",
-                                p.image.size(0),
-                                p.png.len()
-                            );
+                            assert!(p.viewport().rect.width() > 0.);
+                            println!("Export Image {:?}", p.viewport());
                             key(w, cx, "escape");
-                            view.update(cx, |v, cx| {
-                                v.present_host(
-                                    HostDialog::Printing {
-                                        progress: 42,
-                                        cancelling: false,
-                                    },
-                                    w,
-                                    cx,
-                                )
-                            });
                         }
                         25 => {
-                            key(w, cx, "escape");
                             view.update(cx, |v, cx| {
-                                v.print_progress(100, true, w, cx);
                                 assert_eq!(
                                     v.take_requests(cx).responses.pop().unwrap().1,
-                                    Response::Printed
+                                    Response::Cancel
                                 );
                                 let mut a = Analysis::expressions();
                                 for i in 0..12 {

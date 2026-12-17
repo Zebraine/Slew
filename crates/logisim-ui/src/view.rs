@@ -30,19 +30,101 @@ pub type AppearanceCanvasView = CanvasView<true>;
 pub struct CanvasView<const ART: bool> {
     pub model: Entity<CanvasModel>,
     focus: FocusHandle,
-    sink: GpuiCanvasSink,
+    live: LiveCanvas,
     pointer: Pointer,
     hover: Hover,
     viewport: Cell<Viewport>,
     fit: Cell<bool>,
     ime: Composition,
     paints: Cell<u64>,
+}
+
+/// Camera pacing and cache refinement shared by the workbench and export frame.
+pub(crate) struct LiveCanvas {
+    pub sink: GpuiCanvasSink,
     settle: Option<gpui::Task<()>>,
     motion_frame: Option<gpui::Task<()>>,
     motion_pending: Cell<bool>,
     motion_deadline: Option<std::time::Instant>,
 }
 
+impl LiveCanvas {
+    pub fn new(sink: GpuiCanvasSink) -> Self {
+        Self {
+            sink,
+            settle: None,
+            motion_frame: None,
+            motion_pending: Cell::new(false),
+            motion_deadline: None,
+        }
+    }
+
+    pub fn begin(&self, w: &Window, retain: bool) {
+        self.motion_pending.set(false);
+        self.sink.set_scale(w.scale_factor());
+        self.sink.enable_retention(retain);
+    }
+
+    pub fn motion<T: 'static>(
+        &mut self,
+        model: &Entity<CanvasModel>,
+        cx: &mut Context<T>,
+        canvas: fn(&mut T) -> Option<&mut Self>,
+    ) {
+        use std::time::{Duration, Instant};
+        self.sink.moving(true);
+        self.settle = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(95))
+                .await;
+            let _ = weak.update(cx, |v, cx| {
+                let Some(v) = canvas(v) else { return };
+                v.sink.moving(false);
+                v.motion_frame = None;
+                v.motion_pending.set(false);
+                v.motion_deadline = None;
+                cx.notify()
+            });
+        }));
+        let m = model.read(cx);
+        // With no reported period GPUI coalesces input invalidations until
+        // its next native frame opportunity (e.g. the X11 platform timer).
+        if m.settings.max_frame_rate == logisim_editor::MaxFrameRate::Vsync
+            && m.display_interval.is_none()
+        {
+            self.motion_frame = None;
+            self.motion_deadline = None;
+            cx.notify();
+            return;
+        }
+        let cadence =
+            logisim_editor::pacing::Cadence::new(m.settings.max_frame_rate, m.display_interval);
+        let now = Instant::now();
+        let origin = m.presentation_origin.unwrap_or(now);
+        self.motion_pending.set(true);
+        let due = self.motion_deadline.unwrap_or(now);
+        if now + Duration::from_micros(350) >= due {
+            self.motion_frame = None;
+            self.motion_deadline = Some(cadence.next(origin, now.max(due)));
+            cx.notify();
+        } else if self.motion_frame.is_none() {
+            self.motion_frame = Some(cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(due.saturating_duration_since(Instant::now()))
+                    .await;
+                let _ = weak.update(cx, |v, cx| {
+                    let Some(v) = canvas(v) else { return };
+                    v.motion_frame = None;
+                    v.motion_deadline = Some(cadence.next(origin, Instant::now().max(due)));
+                    // A live snapshot may have already painted this exact camera.
+                    if v.motion_pending.get() {
+                        cx.notify()
+                    }
+                });
+            }));
+        }
+    }
+}
 impl<const ART: bool> Focusable for CanvasView<ART> {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -68,7 +150,7 @@ impl<const ART: bool> CanvasView<ART> {
         })
         .detach();
         cx.observe(&model, |v, model, cx| {
-            v.sink.hover.borrow_mut().invalidate();
+            v.live.sink.hover.borrow_mut().invalidate();
             let m = model.read(cx);
             if m.disabled() || m.editor.session.context.appearance_mode != ART {
                 v.pointer = Pointer::default();
@@ -87,17 +169,13 @@ impl<const ART: bool> CanvasView<ART> {
         Self {
             model,
             focus,
-            sink: GpuiCanvasSink::with_fonts(window.scale_factor(), fonts),
+            live: LiveCanvas::new(GpuiCanvasSink::with_fonts(window.scale_factor(), fonts)),
             pointer: Pointer::default(),
             hover: Hover::default(),
             viewport: Cell::default(),
             fit: Cell::new(fit),
             ime: Composition::default(),
             paints: Cell::new(0),
-            settle: None,
-            motion_frame: None,
-            motion_pending: Cell::new(false),
-            motion_deadline: None,
         }
     }
 
@@ -170,7 +248,7 @@ impl<const ART: bool> CanvasView<ART> {
             .motion(logical(e.position), &mut v.camera, v.rect);
         self.viewport.set(v);
         if self.pointer.captured() && sample.panning {
-            self.camera_motion(cx)
+            self.live.motion(&self.model, cx, |v| Some(&mut v.live))
         } else if self.pointer.captured() {
             self.send(sample, cx)
         } else {
@@ -205,59 +283,6 @@ impl<const ART: bool> CanvasView<ART> {
         }
     }
 
-    fn camera_motion(&mut self, cx: &mut Context<Self>) {
-        use std::time::{Duration, Instant};
-        self.sink.moving(true);
-        self.settle = Some(cx.spawn(async move |weak, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(95))
-                .await;
-            let _ = weak.update(cx, |v, cx| {
-                v.sink.moving(false);
-                v.motion_frame = None;
-                v.motion_pending.set(false);
-                v.motion_deadline = None;
-                cx.notify()
-            });
-        }));
-        let m = self.model.read(cx);
-        // With no reported period GPUI coalesces input invalidations until
-        // its next native frame opportunity (e.g. the X11 platform timer).
-        if m.settings.max_frame_rate == logisim_editor::MaxFrameRate::Vsync
-            && m.display_interval.is_none()
-        {
-            self.motion_frame = None;
-            self.motion_deadline = None;
-            cx.notify();
-            return;
-        }
-        let cadence =
-            logisim_editor::pacing::Cadence::new(m.settings.max_frame_rate, m.display_interval);
-        let now = Instant::now();
-        let origin = m.presentation_origin.unwrap_or(now);
-        self.motion_pending.set(true);
-        let due = self.motion_deadline.unwrap_or(now);
-        if now + Duration::from_micros(350) >= due {
-            self.motion_frame = None;
-            self.motion_deadline = Some(cadence.next(origin, now.max(due)));
-            cx.notify();
-        } else if self.motion_frame.is_none() {
-            self.motion_frame = Some(cx.spawn(async move |weak, cx| {
-                cx.background_executor()
-                    .timer(due.saturating_duration_since(Instant::now()))
-                    .await;
-                let _ = weak.update(cx, |v, cx| {
-                    v.motion_frame = None;
-                    v.motion_deadline = Some(cadence.next(origin, Instant::now().max(due)));
-                    // A live snapshot may have already painted this exact camera.
-                    if v.motion_pending.get() {
-                        cx.notify()
-                    }
-                });
-            }));
-        }
-    }
-
     fn zoom(&mut self, at: PointF, event: ZoomEvent, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
         if m.disabled() {
@@ -269,7 +294,7 @@ impl<const ART: bool> CanvasView<ART> {
             .scroll(event, at - v.rect.min, m.settings.invert_wheel_zoom);
         self.fit.set(false);
         self.viewport.set(v);
-        self.camera_motion(cx);
+        self.live.motion(&self.model, cx, |v| Some(&mut v.live));
         cx.stop_propagation();
     }
 
@@ -355,7 +380,7 @@ impl<const ART: bool> CanvasView<ART> {
         let v = self.viewport();
         let sample = self.pointer.sample(v.camera, v.rect);
         logisim_editor::i18n::with_language(m.settings.language, || {
-            Hover::at::<ART>(m, &mut self.sink.hover.borrow_mut(), &sample)
+            Hover::at::<ART>(m, &mut self.live.sink.hover.borrow_mut(), &sample)
         })
     }
 
@@ -374,19 +399,19 @@ impl<const ART: bool> CanvasView<ART> {
         if v.rect.width() > 0. && v.rect.height() > 0. && self.fit.replace(false) {
             m.editor.fit(&mut v.camera, v.rect.size());
         }
-        self.motion_pending.set(false);
         self.viewport.set(v);
         let mut sample = self.pointer.sample(v.camera, v.rect);
         sample.blocked = m.disabled();
-        self.sink.set_scale(w.scale_factor());
-        self.sink.enable_retention(!ART);
+        self.live.begin(w, !ART);
         let cursor = logisim_editor::i18n::with_language(m.settings.language, || {
             if ART {
-                self.sink
+                self.live
+                    .sink
                     .appearance(&m.editor, &m.appearance, &m.display_settings(), &sample);
                 None
             } else {
-                self.sink
+                self.live
+                    .sink
                     .circuit(&m.editor, &m.display_settings(), v, Some(&sample))
             }
         });
@@ -403,7 +428,7 @@ impl<const ART: bool> CanvasView<ART> {
                 })
             })
         };
-        (self.sink.take(), style)
+        (self.live.sink.take(), style)
     }
 }
 
@@ -464,12 +489,12 @@ impl<const ART: bool> Render for CanvasView<ART> {
                     move |bounds, w, cx| prepare.read(cx).scene(bounds, w, cx),
                     move |bounds, (ops, cursor), w, cx| {
                         let v = entity.read(cx);
-                        if let Err(e) = v.sink.paint(w, v.viewport().rect, &ops) {
+                        if let Err(e) = v.live.sink.paint(w, v.viewport().rect, &ops) {
                             eprintln!("Canvas paint failed: {e}")
                         } else {
                             v.paints.set(v.paints.get() + 1)
                         }
-                        v.sink.recycle(ops);
+                        v.live.sink.recycle(ops);
                         if let Some(style) = cursor {
                             w.set_window_cursor_style(style)
                         }

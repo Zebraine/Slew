@@ -1,5 +1,5 @@
 //! Save a viewport image without entering the circuit save/recovery transaction.
-use super::{Dialog, Files, Mode, Response};
+use super::{Dialog, Files, Mode, Picker, Response};
 use crate::{preferences::Preferences, storage};
 
 use logisim_editor::i18n::tr;
@@ -13,7 +13,6 @@ use std::{
 pub(super) struct ImageTarget {
     pub(super) path: PathBuf,
     existing: Option<(u64, SystemTime)>,
-    pub(super) scale: u8,
 }
 
 impl ImageTarget {
@@ -79,7 +78,6 @@ impl Files {
         }
         Ok(ImageTarget {
             existing: ImageTarget::inspect(&path)?,
-            scale: 1,
             path,
         })
     }
@@ -89,36 +87,63 @@ impl Files {
         dialog: Dialog,
         response: Response,
         preferences: &Preferences,
+        circuit_name: &str,
     ) {
-        let target = match (dialog, response) {
+        let (target, png) = match (dialog, response) {
             (dialog, Response::Wait) => {
                 self.dialog = Some(dialog);
                 return;
             }
+            (Dialog::ImagePicker { preview, .. }, Response::Cancel) => {
+                self.dialog = Some(Dialog::ExportPreview(Some(preview)));
+                return;
+            }
             (_, Response::Cancel) => return,
-            (Dialog::Picker(picker), Response::Pick(path)) if picker.mode == Mode::ExportImage => {
-                match self.image_target(&path, preferences).map(|mut t| {
-                    t.scale = picker.scale;
-                    t
-                }) {
+            (Dialog::ExportPreview(Some(preview)), Response::Captured(Ok(png))) => {
+                // Circuit names are user content. Never allow a suggested name to
+                // redirect the picker outside its current directory.
+                let stem = circuit_name
+                    .trim()
+                    .replace(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c), "_");
+                let stem = if stem.is_empty() { "circuit" } else { &stem };
+                self.dialog = Some(Dialog::ImagePicker {
+                    picker: Picker::new(
+                        Mode::ExportImage,
+                        self.directory.clone(),
+                        format!("{stem}.png"),
+                    ),
+                    preview,
+                    png,
+                });
+                return;
+            }
+            (Dialog::ExportPreview(_), Response::Captured(Err(error))) => {
+                self.dialog = Some(Dialog::ImageMessage {
+                    title: "Image export failed",
+                    body: tr(&error).into(),
+                });
+                return;
+            }
+            (Dialog::ImagePicker { png, .. }, Response::Pick(path)) => {
+                match self.image_target(&path, preferences) {
                     Ok(target) if target.existing.is_some() => {
-                        self.dialog = Some(Dialog::ReplaceImage(target));
+                        self.dialog = Some(Dialog::ReplaceImage { target, png });
                         return;
                     }
-                    Ok(target) => target,
+                    Ok(target) => (target, png),
                     Err(e) => {
                         self.image_result(&path, Err(e));
                         return;
                     }
                 }
             }
-            (Dialog::ReplaceImage(target), Response::Replace) => target,
+            (Dialog::ReplaceImage { target, png }, Response::Replace) => (target, png),
             _ => unreachable!("image export dialog returned an unrelated response"),
         };
-        self.capture = Some(super::capture::Target::Export(target));
+        self.image_result(&target.path, target.write(&png));
     }
 
-    pub(super) fn image_result(&mut self, path: &Path, result: Result<(), String>) {
+    fn image_result(&mut self, path: &Path, result: Result<(), String>) {
         let (title, body) = match result {
             Ok(()) => ("Image exported", path.display().to_string()),
             Err(error) => (
@@ -130,5 +155,7 @@ impl Files {
     }
 }
 
+#[cfg(test)]
+mod pixels;
 #[cfg(test)]
 mod tests;

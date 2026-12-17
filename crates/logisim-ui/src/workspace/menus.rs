@@ -169,29 +169,18 @@ impl Ui<'_> {
             item("Clear recent", Action::File(FileAction::ClearRecent))
                 .enabled(!self.model.recent.is_empty()),
         );
-        let mut menu = vec![
+        vec![
             self.command(New),
             self.command(Open),
             self.command(Save),
             self.command(SaveAs),
             item("Recent Projects", Action::Popup(recent)),
             Item::separator(),
-        ];
-        for (k, f) in [
-            ("Open .lrs…", FileAction::OpenNative),
-            ("Convert to .lrs…", FileAction::ConvertNative),
-            ("Export .circ…", FileAction::ExportCirc),
-            ("Export Image…", FileAction::ExportImage),
-            ("Print…", FileAction::Print),
-        ] {
-            menu.push(item(k, Action::File(f)))
-        }
-        menu.extend([
+            item("Export Image…", Action::File(FileAction::ExportImage)),
             Item::separator(),
             item("Settings", Action::Dialog(Dialog::Settings)),
             self.command(Exit),
-        ]);
-        menu
+        ]
     }
     pub(super) fn project_menu(&self, id: Id, context: bool) -> Vec<Item> {
         let e = &self.model.editor;

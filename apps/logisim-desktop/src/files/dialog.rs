@@ -1,6 +1,6 @@
 use super::{Mode, Picker};
 use logisim_editor::memory::MemoryImportTarget;
-use logisim_ui::dialogs::{HostDialog, PluginRow, Preview};
+use logisim_ui::dialogs::{ExportPreview, HostDialog, PluginRow};
 use std::path::PathBuf;
 pub(super) enum Dialog {
     Recovery {
@@ -23,20 +23,22 @@ pub(super) enum Dialog {
         target: Box<logisim_editor::PluginImportTarget>,
     },
     Unsaved(super::NextDocument),
-    ReplaceCopy {
-        path: PathBuf,
-        bytes: Vec<u8>,
-        format: logisim_file::ProjectFormat,
-    },
     ConfirmLegacy(PathBuf),
     Replace {
         format: logisim_file::ProjectFormat,
         path: PathBuf,
         bytes: Vec<u8>,
     },
-    PrintPreview(Preview),
-    Printing(super::print::Job),
-    ReplaceImage(super::image::ImageTarget),
+    ExportPreview(Option<ExportPreview>),
+    ImagePicker {
+        picker: Picker,
+        preview: ExportPreview,
+        png: Vec<u8>,
+    },
+    ReplaceImage {
+        target: super::image::ImageTarget,
+        png: Vec<u8>,
+    },
     ImageMessage {
         title: &'static str,
         body: String,
@@ -62,14 +64,11 @@ impl Dialog {
     pub(super) fn is_image(&self) -> bool {
         matches!(
             self,
-            Self::Picker(p) if p.mode== Mode::ExportImage)
-            || matches!(
-                self,
-                Self::PrintPreview(_)
-                    | Self::Printing(_)
-                    | Self::ReplaceImage(_)
-                    | Self::ImageMessage { .. }
-            )
+            Self::ExportPreview(_)
+                | Self::ImagePicker { .. }
+                | Self::ReplaceImage { .. }
+                | Self::ImageMessage { .. }
+        )
     }
     pub(super) fn is_settings(&self) -> bool {
         matches!(
@@ -83,8 +82,12 @@ impl Dialog {
             )
     }
 
-    // The view edits a copy. Validated bytes, job handles and continuations stay here.
-    pub(super) fn presentation(&self) -> HostDialog {
+    // The view edits a copy. Validated bytes and continuations stay here.
+    pub(super) fn presentation(
+        &self,
+        view: &logisim_ui::GpuiWorkspace,
+        cx: &gpui::App,
+    ) -> HostDialog {
         use HostDialog as H;
         fn rows(resolution: &crate::plugins::Resolution) -> Vec<PluginRow> {
             resolution
@@ -121,15 +124,13 @@ impl Dialog {
                 target: target.clone(),
             },
             Self::Unsaved(_) => H::Unsaved,
-            Self::ReplaceCopy { path, .. } => H::ReplaceCopy(path.clone()),
             Self::ConfirmLegacy(path) => H::ConfirmLegacy(path.clone()),
             Self::Replace { path, .. } => H::Replace(path.clone()),
-            Self::PrintPreview(preview) => H::PrintPreview(preview.clone()),
-            Self::Printing(_) => H::Printing {
-                progress: 0,
-                cancelling: false,
-            },
-            Self::ReplaceImage(t) => H::ReplaceImage(t.path.clone()),
+            Self::ExportPreview(saved) => {
+                H::ExportPreview(saved.clone().unwrap_or_else(|| view.export_preview(cx)))
+            }
+            Self::ImagePicker { picker, .. } => H::Picker(picker.clone()),
+            Self::ReplaceImage { target, .. } => H::ReplaceImage(target.path.clone()),
             Self::ImageMessage { title, body } => H::ImageMessage {
                 title,
                 body: body.clone(),
@@ -149,6 +150,9 @@ impl Dialog {
 
     pub(super) fn accept_edits(&mut self, view: HostDialog) {
         match (self, view) {
+            (Self::ExportPreview(saved), HostDialog::ExportPreview(edited)) => {
+                *saved = Some(edited)
+            }
             (Self::Picker(p), HostDialog::Picker(edited)) => *p = edited,
             (Self::Plugins(resolution), HostDialog::Plugins(rows)) => {
                 for (row, edit) in resolution.rows.iter_mut().zip(rows) {

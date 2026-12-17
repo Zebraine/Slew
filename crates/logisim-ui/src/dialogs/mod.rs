@@ -1,5 +1,5 @@
 //! Modal pages owned by the workbench. The host owns file transactions,
-//! analysis against the simulator, and the lifetime of print jobs.
+//! analysis against the simulator, and image writes.
 mod bindings;
 pub(crate) mod frequency;
 mod generation;
@@ -13,8 +13,9 @@ mod preview;
 mod project_options;
 pub(crate) mod settings;
 pub use generation::AnalysisRequest;
-pub use host_dialogs::{HostDialog, PluginRow, Preview, Response};
+pub use host_dialogs::{HostDialog, PluginRow, Response};
 pub use picker::{Format, Mode, Picker};
+pub use preview::ExportPreview;
 pub use settings::{HostInfo, PreferenceRequest};
 
 use crate::{
@@ -55,7 +56,8 @@ pub(crate) struct State {
     scan: u64,
     picker_list: gpui::UniformListScrollHandle,
     ring: host_controls::Ring,
-    preview: preview::Viewport,
+    preview: Option<Box<crate::view::LiveCanvas>>,
+    pub(crate) pan: crate::input::Pointer,
     page_scroll: gpui::ScrollHandle,
     crumbs: gpui::ScrollHandle,
 }
@@ -63,6 +65,8 @@ pub(crate) struct State {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Input {
     Query,
+    ViewZoom,
+    ExportScale,
     ThemeColor(logisim_editor::theme::ColorSlot),
     Number(usize),
     Variable(bool),
@@ -86,7 +90,7 @@ pub(crate) enum Event {
     Settings(settings::Op),
     Project(Id, bool),
     Respond(Response),
-    Preview(bool),
+    Preview(preview::Op),
     NextError,
     JumpIssues,
     Picker(picker::Op),
@@ -123,6 +127,11 @@ impl State {
     pub fn typing(&mut self, model: &mut crate::CanvasModel, field: Input, text: &str) {
         match field {
             Input::Query => self.settings.search(text),
+            Input::ViewZoom | Input::ExportScale => {
+                if let Some(HostDialog::ExportPreview(p)) = &mut self.host {
+                    p.edit(field, text)
+                }
+            }
             Input::Variable(input) => {
                 generation::variable(&mut self.generator, input).name = text.into()
             }
@@ -454,9 +463,7 @@ impl GpuiWorkspace {
         match event {
             Event::Close => self.request_close(w, cx),
             Event::Shift(i, right) => self.panels.grid.shift(i, right),
-            Event::Preview(zoom) => {
-                self.panels.preview.zoom(zoom, w, cx, &self.panels.host);
-            }
+            Event::Preview(op) => self.preview_action(op, w, cx),
             Event::NextError => self.next_error(w, cx),
             Event::JumpIssues => self.panels.page_scroll.scroll_to_top_of_item(1),
             Event::Respond(r) => self.respond(r, w, cx),
@@ -604,7 +611,7 @@ impl Ui<'_> {
         let settings = host.is_none() && self.ws.panels.page == Some(Dialog::Settings);
         let width = if host.is_some_and(|h| {
             h.picker().is_none()
-                && !matches!(h, HostDialog::PrintPreview(_) | HostDialog::Plugins(_))
+                && !matches!(h, HostDialog::ExportPreview(_) | HostDialog::Plugins(_))
         }) {
             self.panel_width().min(480.)
         } else {

@@ -30,8 +30,6 @@ impl Format {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Open,
-    OpenNative,
-    Copy(Format),
     Save(Format),
     Memory,
     Library,
@@ -45,14 +43,10 @@ impl Mode {
         use FileAction::*;
         Some(match f {
             Open => Self::Open,
-            OpenNative => Self::OpenNative,
             Save | SaveAs => Self::Save(Format::Lrs),
-            ConvertNative => Self::Copy(Format::Lrs),
-            ExportCirc => Self::Copy(Format::Circ),
             ImportMemory | ImportPlugin { .. } => Self::Memory,
             ImportLibrary => Self::Library,
             LoadPlugin => Self::Plugin,
-            ExportImage => Self::ExportImage,
             ChoosePluginFallback => Self::Directory,
             Settings(a) => Self::Settings(a),
             _ => return None,
@@ -61,9 +55,6 @@ impl Mode {
     fn text(self) -> (&'static str, &'static str) {
         match self {
             Self::Open => ("Open circuit", "Project files (.circ, .lrs)"),
-            Self::OpenNative => ("Open .lrs…", "Native project (.lrs)"),
-            Self::Copy(Format::Lrs) => ("Convert to .lrs…", "Native project (.lrs)"),
-            Self::Copy(Format::Circ) => ("Export .circ…", "Legacy Logisim (*.circ)"),
             Self::Save(_) => ("Save circuit as", "Save as type"),
             Self::Library => (
                 "Load .circ Library…",
@@ -77,7 +68,7 @@ impl Mode {
                 "Import memory image",
                 "Logisim .hex · v2.0 raw · replaces all words",
             ),
-            Self::ExportImage => ("Export Image…", "Current canvas viewport (.png)"),
+            Self::ExportImage => ("Export Image…", "PNG image (*.png)"),
             Self::Directory => (
                 "Plugin fallback directory",
                 "Choose the folder containing the plugin files.",
@@ -95,9 +86,8 @@ impl Mode {
     fn extension(self) -> Option<&'static str> {
         Some(match self {
             Self::Directory => return None,
-            Self::Save(f) | Self::Copy(f) => f.extension(),
+            Self::Save(f) => f.extension(),
             Self::Open | Self::Library => "circ",
-            Self::OpenNative => "lrs",
             Self::Plugin => "wasm",
             Self::Memory => "hex",
             Self::ExportImage => "png",
@@ -107,10 +97,7 @@ impl Mode {
     fn saving(self) -> bool {
         matches!(
             self,
-            Self::Copy(_)
-                | Self::Save(_)
-                | Self::ExportImage
-                | Self::Settings(SettingsFileAction::Export)
+            Self::Save(_) | Self::ExportImage | Self::Settings(SettingsFileAction::Export)
         )
     }
     fn accepts(self, path: &Path) -> bool {
@@ -159,7 +146,6 @@ pub struct Picker {
     pub mode: Mode,
     pub directory: PathBuf,
     pub filename: String,
-    pub scale: u8,
     pub(super) path: String,
     pub(super) error: Option<String>,
     entries: Vec<(PathBuf, bool)>,
@@ -180,7 +166,6 @@ impl Picker {
             path: directory.to_string_lossy().into(),
             directory,
             filename: suggested.into(),
-            scale: 1,
             error: None,
             entries: vec![],
             pending: false,
@@ -333,7 +318,6 @@ pub(crate) enum Op {
     Raw,
     Visit(PathBuf),
     Format(Format),
-    Scale(u8),
     Select(usize, bool),
     Submit,
 }
@@ -449,11 +433,6 @@ impl GpuiWorkspace {
                 }
             }
             Op::Format(f) => p.select_format(*f),
-            Op::Scale(n) => {
-                p.scale = *n;
-                cx.notify();
-                return;
-            }
             Op::Select(i, double) => {
                 if p.raw || !p.select(*i) {
                     return;
@@ -574,22 +553,8 @@ impl Ui<'_> {
                 ))
             }
         }
-        if mode == Mode::ExportImage {
-            for scale in [1, 2, 3, 4] {
-                top = top.child(self.button(
-                    format!("{scale}×"),
-                    if p.scale == scale {
-                        Button::Selected
-                    } else {
-                        Button::Secondary
-                    },
-                    !p.pending && !p.raw,
-                    Action::Panel(Event::Picker(Op::Scale(scale))),
-                ))
-            }
-        }
         let mut b = column().gap(s.gap()).child(top);
-        if matches!(mode, Mode::Copy(Format::Circ) | Mode::Save(Format::Circ)) {
+        if matches!(mode, Mode::Save(Format::Circ)) {
             b = b.child(self.note(tr(LEGACY_WARNING)))
         }
         let mut route = row().gap(s.small()).flex_shrink_0();
@@ -843,9 +808,6 @@ mod tests {
         for (mode, valid) in [
             (Mode::Open, "a.CiRC"),
             (Mode::Open, "a.LRS"),
-            (Mode::OpenNative, "a.lrs"),
-            (Mode::Copy(Format::Circ), "a.circ"),
-            (Mode::Copy(Format::Lrs), "a.lrs"),
             (Mode::Save(Format::Circ), "a.circ"),
             (Mode::Memory, "a.HEX"),
             (Mode::Plugin, "a.WASM"),

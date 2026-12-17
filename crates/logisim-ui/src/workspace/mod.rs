@@ -163,6 +163,7 @@ pub struct GpuiWorkspace {
     reveal: Cell<bool>,
     reveal_issues: Cell<bool>,
     chrome: std::rc::Rc<GpuiCanvasSink>,
+    fonts: crate::text::Fonts,
     context: editor::Context,
     popup: Option<Popup>,
     anchors: menus::Anchors,
@@ -251,7 +252,8 @@ impl GpuiWorkspace {
             ports: String::new(),
             reveal: Cell::new(false),
             reveal_issues: Cell::new(false),
-            chrome: std::rc::Rc::new(GpuiCanvasSink::with_fonts(w.scale_factor(), fonts)),
+            chrome: std::rc::Rc::new(GpuiCanvasSink::with_fonts(w.scale_factor(), fonts.clone())),
+            fonts,
             model: model.clone(),
             circuit,
             appearance,
@@ -277,6 +279,9 @@ impl GpuiWorkspace {
         };
         view.focus_canvas(w, cx);
         view
+    }
+    pub(crate) fn preview_sink(&self, w: &Window) -> GpuiCanvasSink {
+        GpuiCanvasSink::with_fonts(w.scale_factor(), self.fonts.clone())
     }
     pub fn painted_frames(&self, cx: &App) -> u64 {
         self.circuit.read(cx).painted_frames() + self.appearance.read(cx).painted_frames()
@@ -339,7 +344,6 @@ impl GpuiWorkspace {
         self.modal = None;
         self.popup = None;
         self.dialogs.clear();
-        self.release_preview(w, cx);
         self.panels.reset();
         self.navigation = Default::default();
         self.catalogue_drag = None;
@@ -446,37 +450,58 @@ impl GpuiWorkspace {
             self.circuit.read(cx).viewport()
         }
     }
-    /// Capture the current logical viewport for PNG export or private print
-    /// spooling. This uses the same scene and scale-independent CPU renderer.
+    /// Capture the current logical viewport independently of the window caches.
     pub fn canvas_png(&self, scale: f32, cx: &App) -> Result<Vec<u8>, String> {
         self.canvas_pixmap(scale, cx)?
             .encode_png()
             .map_err(|e| e.to_string())
     }
     pub fn canvas_pixmap(&self, scale: f32, cx: &App) -> Result<tiny_skia::Pixmap, String> {
+        self.render_frame(self.viewport(cx), self.settings(cx).show_grid, scale, cx)
+    }
+
+    pub(crate) fn render_frame(
+        &self,
+        viewport: Viewport,
+        grid: bool,
+        scale: f32,
+        cx: &App,
+    ) -> Result<tiny_skia::Pixmap, String> {
         if !scale.is_finite() || scale <= 0. {
             return Err("Invalid scale".into());
         }
-        let v = self.viewport(cx);
+        let sink = GpuiCanvasSink::new(scale);
+        self.draw_frame(&sink, viewport, grid, cx);
+        export::render(&sink, viewport.rect, &sink.take())
+    }
+
+    /// Record the same scene for live preview and CPU export without tool overlays.
+    pub(crate) fn draw_frame(
+        &self,
+        sink: &GpuiCanvasSink,
+        viewport: Viewport,
+        grid: bool,
+        cx: &App,
+    ) {
         let m = self.model.read(cx);
-        i18n::with_language(m.settings.language, || {
-            let sink = GpuiCanvasSink::new(scale);
+        let mut settings = m.display_settings();
+        settings.show_grid = grid;
+        i18n::with_language(settings.language, || {
             if self.context.appearance_mode {
                 sink.appearance(
                     &m.editor,
                     &m.appearance,
-                    &m.display_settings(),
+                    &settings,
                     &logisim_editor::input::CanvasInput {
-                        camera: v.camera,
-                        rect: v.rect,
+                        camera: viewport.camera,
+                        rect: viewport.rect,
                         blocked: true,
                         ..Default::default()
                     },
                 );
             } else {
-                sink.circuit(&m.editor, &m.display_settings(), v, None);
+                sink.circuit(&m.editor, &settings, viewport, None);
             }
-            export::render(&sink, v.rect, &sink.take())
         })
     }
     pub(crate) fn update_block(&self, cx: &mut Context<Self>) {
@@ -887,13 +912,16 @@ impl Render for GpuiWorkspace {
                 });
                 w.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {
                     if phase == gpui::DispatchPhase::Capture
-                        && e.button == MouseButton::Left
                         && let Some(view) = owner.upgrade()
                         && view.read(cx).capturing()
                     {
                         view.update(cx, |v, cx| {
-                            v.drop_catalogue(e.position, w, cx);
-                            v.end_drag(cx)
+                            if v.panels.pan.captured() {
+                                v.release_preview_pan(e, cx);
+                            } else if e.button == MouseButton::Left {
+                                v.drop_catalogue(e.position, w, cx);
+                                v.end_drag(cx)
+                            }
                         });
                     }
                 });

@@ -1,5 +1,4 @@
-//! PNG export, print preview and private spooling share these bytes. No
-//! application, window or GPU is created, including for font measurement.
+//! Bounded CPU rendering of the framed scene, independent of the live window.
 use crate::{
     GpuiCanvasSink,
     paint::{self, Target},
@@ -16,6 +15,17 @@ use tiny_skia::{
 /// 128 MiB of premultiplied RGBA, plus at most one byte per pixel for
 /// clipping. Nested clips use rectangle intersections, not a stack of masks.
 pub const MAX_PIXELS: u64 = 32 * 1024 * 1024;
+
+const MAX_SIDE: u32 = 32_768;
+
+pub(crate) fn dimensions(viewport: RectF, scale: f32) -> (u32, u32) {
+    let size = viewport.size() * scale;
+    (size.x.ceil() as u32, size.y.ceil() as u32)
+}
+
+pub(crate) fn supported(w: u32, h: u32) -> bool {
+    w > 0 && h > 0 && w.max(h) <= MAX_SIDE && u64::from(w) * u64::from(h) <= MAX_PIXELS
+}
 
 struct Cpu {
     buffer: Pixmap,
@@ -88,9 +98,7 @@ impl Target for Cpu {
 /// Render a display list recorded for the sink's device scale. The scene may
 /// start at any logical origin, including negative viewport coordinates.
 pub fn render(sink: &GpuiCanvasSink, viewport: RectF, scene: &[DrawOp]) -> Result<Pixmap, String> {
-    let scale = sink.scale();
-    let size = viewport.size() * scale;
-    let (w, h) = (size.x.ceil() as u32, size.y.ceil() as u32);
+    let (w, h) = dimensions(viewport, sink.scale());
     render_sized(sink, viewport, scene, w, h)
 }
 
@@ -104,12 +112,7 @@ pub(crate) fn render_sized(
     h: u32,
 ) -> Result<Pixmap, String> {
     let scale = sink.scale();
-    if !viewport.is_finite()
-        || w == 0
-        || h == 0
-        || w.max(h) > 32768
-        || u64::from(w) * u64::from(h) > MAX_PIXELS
-    {
+    if !viewport.is_finite() || !supported(w, h) {
         return Err("Invalid or oversized export viewport".into());
     }
     let mut target = Cpu {

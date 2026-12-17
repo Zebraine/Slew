@@ -11,9 +11,9 @@
 //! Pass approved file actions to [GpuiWorkspace::present_file] after dirty
 //! checks. Use [GpuiWorkspace::present_host] for confirmations or plugin
 //! resolution. [Requests::responses] returns the dialog together with the
-//! choice, including the final format, import target or frozen print bytes.
-//! Encode PNG with [GpuiWorkspace::canvas_png] at the picked scale. Report
-//! print job progress with [GpuiWorkspace::print_progress] until completion.
+//! choice, including the final format, import target or framed image. On
+//! [dialogs::Response::Captured], keep the PNG bytes for the lifetime of the
+//! export picker and any overwrite prompt.
 //!
 //! Evaluate [Requests::analysis] off-thread and deliver the result through
 //! [GpuiWorkspace::receive_analysis]. Generation runs on the GPUI background

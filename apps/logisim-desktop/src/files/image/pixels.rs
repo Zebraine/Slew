@@ -2,7 +2,7 @@ use logisim_editor::{
     PointF, RectF, Rgba8, Vec2F,
     scene::{DrawOp, Stroke},
 };
-use logisim_ui::{GpuiCanvasSink, dialogs::Preview, export};
+use logisim_ui::{GpuiCanvasSink, export};
 #[test]
 fn export_scissors_the_scene_at_the_scaled_viewport_origin_without_resampling() {
     let rect = |x, y, w, h| RectF::from_min_size(PointF::new(x, y), Vec2F::new(w, h));
@@ -16,8 +16,6 @@ fn export_scissors_the_scene_at_the_scaled_viewport_origin_without_resampling() 
         let sink = GpuiCanvasSink::new(scale);
         let viewport = rect(5., 6., 6., 4.);
         let png = export::png(&sink, viewport, &ops).unwrap();
-        let preview = Preview::from_pixmap(export::render(&sink, viewport, &ops).unwrap()).unwrap();
-        assert_eq!(preview.png.as_ref(), png);
         let pixels = image::load_from_memory(&png).unwrap().into_rgba8();
         assert_eq!(
             pixels.dimensions(),

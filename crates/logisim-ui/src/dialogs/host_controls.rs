@@ -11,7 +11,7 @@ pub(super) struct Ring {
 pub(super) enum Stop {
     Respond(Response),
     Field(Input),
-    Preview(bool),
+    Preview(preview::Op),
     NextError,
     Keep,
     Discard,

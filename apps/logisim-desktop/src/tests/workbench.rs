@@ -791,7 +791,7 @@ fn expression_chord_applies_the_active_field() {
         .unwrap();
 }
 
-use logisim_ui::dialogs::{Format, HostDialog, Mode, Picker, Preview, Response};
+use logisim_ui::dialogs::{Format, HostDialog, Mode, Picker, Response};
 impl Workbench {
     fn present(&mut self, dialog: HostDialog) {
         self.window
@@ -847,29 +847,138 @@ fn recovery_and_host_keys_never_discard_implicitly() {
     assert_eq!(h.responses(), [Response::Replace]);
 }
 #[test]
-fn preview_zoom_and_pan_keep_frozen_png() {
+fn file_menu_exposes_the_project_and_image_workflows() {
     let mut h = Workbench::new();
-    let preview = Preview::from_pixmap(tiny_skia::Pixmap::new(4097, 103).unwrap()).unwrap();
-    let original = preview.png.clone();
-    h.present(HostDialog::PrintPreview(preview));
-    h.bounds("preview-fit");
-    h.ui.simulate_keystrokes("left enter");
-    let center = h.bounds("preview-actual").center();
-    h.drag(center, center + point(px(100.), px(10.)));
-    h.ui.simulate_keystrokes("left space");
-    h.bounds("preview-fit");
-    h.click("Print");
-    let (HostDialog::PrintPreview(p), Response::Print) = h
-        .window
-        .update(&mut h.ui, |v, _, cx| {
-            v.take_requests(cx).responses.pop().unwrap()
-        })
-        .unwrap()
-    else {
-        panic!()
-    };
-    assert!(std::sync::Arc::ptr_eq(&original, &p.png));
+    h.click("File");
+    let menu = h.bounds("menu-0");
+    for label in [
+        "New",
+        "Open…",
+        "Save",
+        "Save As…",
+        "Recent Projects",
+        "Export Image…",
+        "Settings",
+        "Exit",
+    ] {
+        assert!(menu.contains(&h.bounds(label).center()), "{label}");
+    }
+    for retired in ["Open .lrs…", "Convert to .lrs…", "Export .circ…", "Print…"] {
+        assert!(h.ui.debug_bounds(retired).is_none(), "{retired}");
+    }
 }
+
+#[test]
+fn export_camera_matches_canvas_drag_wheel_pinch_and_appearance() {
+    use logisim_editor::{Camera, FileAction, Vec2F, geometry::ZoomEvent};
+    let mut h = Workbench::new();
+    h.ui.simulate_keystrokes(&format!("{}-shift-e", primary()));
+    let initial = Camera {
+        zoom: 1.5,
+        offset: Vec2F::new(120., 110.),
+    };
+    h.window
+        .update(&mut h.ui, |v, w, cx| {
+            assert!(v.model.read(cx).editor.session.context.appearance_mode);
+            v.appearance.update(cx, |a, cx| a.set_camera(initial, cx));
+            let mut settings = v.settings(cx);
+            settings.invert_wheel_zoom = true;
+            settings.show_grid = false;
+            settings.show_origin_marker = false;
+            v.set_settings(settings, cx);
+            assert!(v.present_file(FileAction::ExportImage, Default::default(), "", w, cx));
+        })
+        .unwrap();
+    h.ui.run_until_parked();
+    let camera = |h: &mut Workbench| {
+        h.window
+            .update(&mut h.ui, |v, _, cx| {
+                let Some(HostDialog::ExportPreview(p)) = v.host_dialog() else {
+                    panic!("expected preview")
+                };
+                assert_eq!(v.viewport(cx).camera.offset, initial.offset);
+                assert_eq!(v.viewport(cx).camera.zoom, initial.zoom);
+                p.viewport().camera
+            })
+            .unwrap()
+    };
+    assert_eq!(camera(&mut h).offset, initial.offset);
+    let frame = h.bounds("export-frame");
+    let anchor = Vec2F::new(85., 75.);
+    let at = frame.origin + point(px(anchor.x), px(anchor.y));
+    let mut expected = initial;
+    for button in [gpui::MouseButton::Middle, gpui::MouseButton::Left] {
+        let to = at + point(px(23.), px(-12.));
+        h.ui.simulate_mouse_down(at, button, Modifiers::none());
+        h.ui.simulate_mouse_move(to, Some(button), Modifiers::none());
+        h.ui.simulate_mouse_up(to, button, Modifiers::none());
+        expected.pan(Vec2F::new(23., -12.));
+        assert_eq!(camera(&mut h).offset, expected.offset);
+    }
+    h.ui.simulate_mouse_move(at, None, Modifiers::none());
+    h.ui.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(40.))),
+        ..Default::default()
+    });
+    expected.scroll(ZoomEvent::Points(40.), anchor, true);
+    assert_eq!(camera(&mut h).zoom, expected.zoom);
+    h.ui.simulate_event(gpui::PinchEvent {
+        position: at,
+        delta: 0.5,
+        ..Default::default()
+    });
+    expected.scroll(ZoomEvent::Pinch(1.5), anchor, true);
+    assert_eq!(camera(&mut h).offset, expected.offset);
+    h.click("100%");
+    assert_eq!(camera(&mut h).zoom, 1.);
+    h.click("Fit");
+    h.click("Match view");
+    assert_eq!(camera(&mut h).offset, initial.offset);
+    assert_eq!(camera(&mut h).zoom, initial.zoom);
+    h.click("Choose Path…");
+    let Response::Captured(Ok(png)) = h.responses().pop().unwrap() else {
+        panic!("missing PNG")
+    };
+    let image = image::load_from_memory(&png).unwrap().into_rgba8();
+    let background = image[(0, 0)];
+    assert!(
+        image.pixels().any(|p| *p != background),
+        "appearance artwork"
+    );
+}
+
+#[test]
+fn oversized_or_invalid_export_disables_path_selection() {
+    let mut h = Workbench::new();
+    h.ui.simulate_resize(size(px(1550.), px(1200.)));
+    h.window
+        .update(&mut h.ui, |v, w, cx| {
+            let mut settings = v.settings(cx);
+            settings.ui_scale = logisim_editor::UiScale::P150;
+            v.set_settings(settings, cx);
+            v.present_host(HostDialog::ExportPreview(v.export_preview(cx)), w, cx);
+        })
+        .unwrap();
+    h.ui.run_until_parked();
+    h.click("export-scale");
+    h.replace_text("8");
+    h.bounds("Reduce the scale. Limit of 32,768 px per side and 33,554,432 pixels total.");
+    h.click("Choose Path…");
+    assert!(h.responses().is_empty());
+    h.click("export-scale");
+    h.replace_text("NaN");
+    h.bounds("Enter an export scale from 0.25 to 8.");
+    h.click("Choose Path…");
+    assert!(h.responses().is_empty());
+    h.click("1×");
+    h.click("export-zoom");
+    h.replace_text("0");
+    h.bounds("Enter a view zoom from 20% to 400%.");
+    h.click("Choose Path…");
+    assert!(h.responses().is_empty());
+}
+
 #[test]
 fn picker_folder_double_click_history_and_raw_path_guard() {
     let mut h = Workbench::new();

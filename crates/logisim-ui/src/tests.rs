@@ -21,7 +21,7 @@ fn hash(bytes: &[u8]) -> u64 {
 }
 
 #[test]
-fn repository_circuits_replay_deterministically_for_export_and_print() {
+fn repository_circuits_replay_deterministically_for_png_export() {
     let sink = GpuiCanvasSink::new(1.25);
     for name in [
         "agent/counter.lrs",
@@ -71,10 +71,10 @@ fn repository_circuits_replay_deterministically_for_export_and_print() {
                     .count()
                     > 500
             );
-            // Re-emit with a warm CircuitCache, including culling, for print.
+            // Re-emit with a warm CircuitCache, including culling.
             sink.circuit(&editor, &settings, viewport, None);
-            let print = export::png(&sink, viewport.rect, &sink.take()).unwrap();
-            assert_eq!(hash(&png), hash(&print), "{name}");
+            let repeated = export::png(&sink, viewport.rect, &sink.take()).unwrap();
+            assert_eq!(hash(&png), hash(&repeated), "{name}");
             assert!(
                 previous
                     .replace(hash(&png))
@@ -246,6 +246,9 @@ fn oversized_exports_and_unbalanced_clips_are_rejected() {
     for side in [0., -1., 8000., f32::INFINITY, f32::NAN] {
         assert!(export::render(&sink, rect(0., 0., side, side), &[]).is_err());
     }
+    assert!(export::supported(32_768, 1_024));
+    assert!(!export::supported(32_769, 1));
+    assert!(!export::supported(32_768, 1_025));
     let area = rect(0., 0., 1., 1.);
     assert!(export::render(&sink, area, &[DrawOp::PopClip]).is_err());
     assert!(export::render(&sink, area, &[DrawOp::PushClip(area)]).is_err());
