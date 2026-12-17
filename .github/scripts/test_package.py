@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import zipfile
 
 
 def check_archive_metadata(archive):
@@ -20,6 +21,11 @@ def check_archive_metadata(archive):
             raise ValueError("Unexpected gzip flags or timestamp")
     if Path(str(archive) + ".sha256").read_text().split() != [digest, archive.name]:
         raise ValueError(f"Checksum mismatch for {archive.name}")
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as bundle:
+            for entry in bundle.infolist():
+                if entry.date_time != (1980, 1, 1, 0, 0, 0) or entry.external_attr != 0x20:
+                    raise ValueError(f"Unexpected archive metadata for {entry.filename}")
     if archive.name.endswith(".tar.gz"):
         with tarfile.open(archive, "r:gz") as bundle:
             for entry in bundle:
@@ -45,11 +51,10 @@ def check_inventory(root, package, names):
         if (package / rel).read_bytes() != (root / rel).read_bytes():
             raise ValueError(f"Packaged file differs from its source: {rel}")
     for plugin in ("course", "ttl", "ttl-combinational", "ttl-sequential", "input", "display"):
-        expected.add(Path("plugins") / plugin / f"{plugin}.wasm")
-        legacy = Path("plugins/abi3") / f"{plugin}.wasm"
-        expected.add(legacy)
-        if (package / legacy).read_bytes() != (root / legacy).read_bytes():
-            raise ValueError(f"Packaged ABI 3 module differs from original: {legacy}")
+        module = Path("plugins") / plugin / f"{plugin}.wasm"
+        expected.add(module)
+        if (package / module).read_bytes() != (root / module).read_bytes():
+            raise ValueError(f"Packaged plugin differs from its source: {module}")
     if package.name.endswith("-apple-darwin"):
         contents = Path("Logisim rs.app/Contents")
         desktop = contents / "MacOS/logisim-rs"
@@ -58,12 +63,14 @@ def check_inventory(root, package, names):
         suffix = ".exe" if os.name == "nt" else ""
         desktop = Path("logisim-rs" + suffix)
         expected.update({desktop, Path("logisim-agent" + suffix)})
-    report = Path("desktop-engines.json")
+    report = Path("desktop-runtime.json")
     expected.add(report)
-    actual_engines = json.loads(subprocess.check_output(
-        [package / desktop, "--print-plugin-engines"], text=True, encoding="utf-8", timeout=15,
+    runtime = json.loads(subprocess.check_output(
+        [package / desktop, "--print-plugin-runtime"], text=True, encoding="utf-8", timeout=15,
     ))
-    if actual_engines != json.loads((package / report).read_bytes()):
+    if runtime != {"engine": "wasmtime", "abi": 4, "private_disk_cache": package.name.endswith("-linux-gnu")}:
+        raise ValueError(f"Unexpected desktop runtime: {runtime}")
+    if runtime != json.loads((package / report).read_bytes()):
         raise ValueError("Packaged desktop engine record differs from the executable")
     directories = {parent for rel in expected for parent in rel.parents if parent != Path(".")}
     actual = {p.relative_to(package) for p in package.rglob("*")}
@@ -73,7 +80,7 @@ def check_inventory(root, package, names):
         raise ValueError("Expected regular files in the package")
 
 
-def check_archive(archive, engine_check=None):
+def check_archive(archive, plugin_check=None):
     root = Path(__file__).resolve().parents[2]
     # Use the same probe/input trajectories as the generator, with the Agent in the archive.
     showcase = runpy.run_path(str(root / "examples/agent/build_showcase.py"))
@@ -84,15 +91,15 @@ def check_archive(archive, engine_check=None):
         shutil.unpack_archive(archive, tmp)
         package, = Path(tmp).iterdir()
         check_inventory(root, package, names)
-        if engine_check:
-            for old in sorted((package / "plugins/abi3").glob("*.wasm")):
-                current = package / "plugins" / old.stem / old.name
-                subprocess.run([engine_check, "--compare-abi3", old, current], check=True)
         examples = package / "examples/agent"
 
         binary = package / ("logisim-agent.exe" if os.name == "nt" else "logisim-agent")
         with subprocess.Popen([binary, "cli"], cwd=package, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True, encoding="utf-8") as process:
+            for module in sorted((package / "plugins").glob("*/*.wasm")):
+                call(process, "plugin_catalog", path=str(module))
+                if plugin_check:
+                    subprocess.run([plugin_check, module], check=True)
             for name in names:
                 native = examples / f"{name}.lrs"
                 legacy_source = native.with_suffix(".circ")
@@ -102,8 +109,8 @@ def check_archive(archive, engine_check=None):
                     summary = verify(process, sid, name)
                     if name == "register-file":
                         state = call(process, "simulation_state", session=sid)
-                        if state["wasm_engine"] != "wasmi" or state["plugins"][0]["status"] != "loaded":
-                            raise ValueError("Packaged Agent failed to run the bundled ABI 4 module with wasmi")
+                        if state["wasm_engine"] != "wasmtime" or state["plugins"][0]["status"] != "loaded":
+                            raise ValueError("Packaged Agent failed to run the bundled ABI 4 module with wasmtime")
                     call(process, "project_convert", session=sid, output=str(returned))
                 for legacy in (legacy_source, returned):
                     with session(process, legacy) as sid:
@@ -121,13 +128,6 @@ def check_archive(archive, engine_check=None):
                     if path.read_bytes() != (root / "examples/agent" / path.name).read_bytes():
                         raise ValueError(f"Regeneration changed {path.name}")
                 print(f"{name}: both formats and explicit legacy export passed, {summary}")
-            # Replay the unchanged legacy document against the archived module at its recorded path.
-            shutil.copyfile(package / "plugins/abi3/course.wasm", package / "plugins/course/course.wasm")
-            with session(process, examples / "register-file.circ") as sid:
-                verify(process, sid, "register-file")
-                state = call(process, "simulation_state", session=sid)
-                if state["wasm_engine"] != "wasmi" or state["plugins"][0]["status"] != "loaded":
-                    raise ValueError("Legacy project failed to load its original module with wasmi")
             process.stdin.close()
             if process.wait():
                 raise RuntimeError("Packaged Agent exited unsuccessfully")
@@ -136,6 +136,6 @@ def check_archive(archive, engine_check=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
-    parser.add_argument("--engine-check", type=Path, help="Dual-engine logisim-plugin-check executable")
+    parser.add_argument("--plugin-check", type=Path, help="Native logisim-plugin-check executable")
     args = parser.parse_args()
-    check_archive(args.archive.resolve(), args.engine_check.resolve() if args.engine_check else None)
+    check_archive(args.archive.resolve(), args.plugin_check.resolve() if args.plugin_check else None)

@@ -13,7 +13,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    # Keep multiple engine and test builds within the runner's disk budget.
+    # Keep workspace and isolated builds within the runner's disk budget.
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
@@ -43,15 +43,15 @@ jobs:
       # Keep GPUI's serde_json/preserve_order out of the Agent's JSON contract.
       - name: Test Agent and file codecs in isolation
         run: cargo test -p logisim-agent -p logisim-file --locked --offline
-      - name: Verify Linux desktop engine capabilities
+      - name: Verify Linux desktop runtime
         shell: bash
         run: |
-          cargo run -p logisim-rs --locked --offline -- --print-plugin-engines |
-            jq -e '. == {"available":["wasmi","wasmtime"],"default":"wasmtime","cache_feature":true,"private_disk_cache":true}'
-          cargo run -p logisim-rs --no-default-features --locked --offline -- --print-plugin-engines |
-            jq -e '. == {"available":["wasmi"],"default":"wasmi","cache_feature":false,"private_disk_cache":false}'
+          cargo run -p logisim-rs --locked --offline -- --print-plugin-runtime |
+            jq -e '. == {"engine":"wasmtime","abi":4,"private_disk_cache":true}'
       - name: Build and verify dynamic plugins
         run: |
+          # Keep dependency panic locations independent of the builder's home directory.
+          export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
           cargo build -p logisim-course-plugin -p logisim-ttl-plugin -p logisim-ttl-combinational-plugin -p logisim-ttl-sequential-plugin -p logisim-input-plugin -p logisim-display-plugin --release --target wasm32-unknown-unknown --locked --offline
           cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_course_plugin.wasm
           cargo run -p logisim-course-plugin --features host-check --bin course-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_course_plugin.wasm
@@ -65,12 +65,10 @@ jobs:
           cargo run -p logisim-input-plugin --features host-check --bin input-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_input_plugin.wasm
           cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_display_plugin.wasm
           cargo run -p logisim-display-plugin --features host-check --bin display-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_display_plugin.wasm
-      - name: Compare ABI 3 and ABI 4 modules with both engines
+      - name: Check committed plugin bytes
         run: |
-          cargo build -p logisim-plugin --bin logisim-plugin-check --features wasmtime-abi4 --locked --offline
           for plugin in course ttl ttl-combinational ttl-sequential input display; do
-            target/debug/logisim-plugin-check --compare-abi3 "plugins/abi3/$plugin.wasm" \
-              "target/wasm32-unknown-unknown/release/logisim_${plugin//-/_}_plugin.wasm"
+            cmp "plugins/$plugin/$plugin.wasm" "target/wasm32-unknown-unknown/release/logisim_${plugin//-/_}_plugin.wasm"
           done
       - name: Verify programmable G16 circuit with built plugins
         run: |
@@ -117,4 +115,6 @@ jobs:
           cargo fetch --locked
       # Check only. Shipped Agent binaries always use their own build invocation.
       - name: Check native desktop and Agent
-        run: cargo check -p logisim-rs -p logisim-agent --locked --offline
+        run: |
+          cargo check -p logisim-rs --locked --offline
+          cargo check -p logisim-agent --locked --offline

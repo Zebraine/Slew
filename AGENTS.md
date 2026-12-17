@@ -30,7 +30,7 @@
 
 ## 插件
 
-- 遵循 `logisim-plugin-api` 的版本化 Wasm32 协议。图形、端口、属性、动作和行为由插件定义，宿主通用处理，不暴露宿主 Rust 或 GUI 框架内部类型。
+- 桌面、Agent 与工具仅使用 Wasmtime，遵循 `logisim-plugin-api` 的 Wasm32 ABI 4 协议。图形、端口、属性、动作和行为由插件定义，宿主通用处理，不暴露宿主 Rust 或 GUI 框架内部类型。
 - 无 Java/JAR 执行、WASI 或主机导入；资源、输入输出、图形与状态均须有界校验。宿主指针不得跨界，线性内存引用不得跨 guest 调用。
 - 按 ABI 能力显式协商稳定态与缓存。缺少或未知线性内存扩展可用 JSON，已识别扩展出错必须报错，不静默回退。
 - 打开电路按持久路径加载，相对电路目录优先、绝对路径备用，不借用其他电路模块掩盖缺失。缺失或身份/版本/定义不匹配时集中补选；确认后未修复项仅显示静态图形、属性报错、输出 E。
@@ -42,6 +42,6 @@
 
 - 英语/简体中文词条集中于 `crates/logisim-editor/locales/`；只翻译应用文案，不翻译用户内容或 `.circ` 标识；插件文案仅使用插件自带词典，缺失时保留原文，控件 ID 不依赖语言。
 - 宿主将偏好保存到用户配置目录，不进入文档、撤销历史或 Git。切换语言保留实例状态、暂停状态与时钟统计。中文使用系统字体。
-- v17 `preferences.json` 保留 `simulation.mode`（`stable` / `event`）以兼容旧配置，桌面端执行时忽略该字段。`logisim-agent` 会话通过 `--mode auto|stable|event` 独立选择模式。
+- v17 `preferences.json` 中已停用的 `simulation.mode` 和 `plugins.wasm_engine` 仅读取时接受，保存时移除。`logisim-agent` 会话通过 `--mode auto|stable|event` 独立选择模式。
 - 用户当次指令优先。遵守 [Git 分支与提交规范](CONTRIBUTING.md#git-分支与提交规范)和白名单，不用 `git add -f`。默认每步验证后按最小范围提交并推送 origin，不强制推送或覆盖远端改动。
 - 按改动运行必要检查，只报告实际完成的验证；不把编译通过当成功能验收，不添加占位测试。

@@ -8,6 +8,7 @@ Record major architectural changes here. Number each record in sequence and use 
 | [0002](0002-editor-core-extraction.md) | Accepted, implemented | Extract a GUI-free editor before replacing the desktop shell |
 | [0003](0003-gpui-rendering-and-platform-architecture.md) | Accepted, implemented | Pin GPUI 0.3.0, CPU export, Rust 1.100.0 and native platform crates |
 | [0004](0004-desktop-project-preparation.md) | Accepted, implemented | Prepare project loads on a cancellable desktop worker |
+| [0005](0005-wasmtime-only-abi4-plugin-runtime.md) | Accepted | Use Wasmtime and ABI 4 for all plugin hosts |
 
 Acceptance records a design choice. The [project README](../../README.md) describes the desktop users can run today.
 

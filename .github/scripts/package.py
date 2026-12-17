@@ -77,14 +77,26 @@ def archive_member(info):
     return info
 
 
-def desktop_engines(executable, target):
+def write_zip(staging, archive):
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for file in sorted(staging.rglob("*")):
+            if file.is_file():
+                # ZipInfo defaults to the ZIP epoch, independent of the staging file's mtime.
+                entry = zipfile.ZipInfo(file.relative_to(staging.parent).as_posix())
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                entry.create_system = 0
+                entry.external_attr = 0x20  # Windows archive bit
+                with file.open("rb") as source, bundle.open(entry, "w") as target:
+                    shutil.copyfileobj(source, target)
+
+
+def desktop_runtime(executable, target):
     info = json.loads(subprocess.check_output(
-        [executable, "--print-plugin-engines"], text=True, encoding="utf-8", timeout=15,
+        [executable, "--print-plugin-runtime"], text=True, encoding="utf-8", timeout=15,
     ))
-    required = {"available": ["wasmi", "wasmtime"], "default": "wasmtime",
-                "cache_feature": True, "private_disk_cache": target == TARGETS[0]}
+    required = {"engine": "wasmtime", "abi": 4, "private_disk_cache": target == TARGETS[0]}
     if info != required:
-        raise ValueError(f"Official desktop package requires both engines and the cache feature: {info}")
+        raise ValueError(f"Unexpected desktop plugin runtime: {info}")
     return info
 
 
@@ -102,17 +114,21 @@ def package(target, plugins):
         raise FileNotFoundError(agent_executable)
     if set(plugins) != {"course", "ttl", "ttl-combinational", "ttl-sequential", "input", "display"}:
         raise ValueError("Provide the course, ttl, ttl-combinational, ttl-sequential, input and display plugins")
-    for plugin in plugins.values():
-        if not plugin.read_bytes().startswith(b"\0asm\x01\0\0\0"):
-            raise ValueError("Expected a built WebAssembly module")
+    for plugin, module in plugins.items():
+        source = ROOT / "plugins" / plugin / f"{plugin}.wasm"
+        if module.read_bytes() != source.read_bytes():
+            raise ValueError(f"Built module differs from committed bytes: {plugin}")
+        # The isolated Agent performs the same ABI and manifest validation as the desktop.
+        subprocess.run([agent_executable, "plugin", "catalog", "--wasm", module.resolve()],
+                       check=True, stdout=subprocess.DEVNULL, timeout=60)
     name = f"logisim-rs-v{release}-{target}"
     destination = ROOT / "dist"
     destination.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="logisim-package-") as temporary:
         staging = Path(temporary) / name
         staging.mkdir()
-        (staging / "desktop-engines.json").write_text(
-            json.dumps(desktop_engines(executable, target), indent=2) + "\n", encoding="utf-8",
+        (staging / "desktop-runtime.json").write_text(
+            json.dumps(desktop_runtime(executable, target), indent=2) + "\n", encoding="utf-8",
         )
         (staging / "docs").mkdir()
         for document in (
@@ -155,10 +171,7 @@ def package(target, plugins):
                     raise ValueError("Game programs require matching .asm and .hex files")
                 for program in sources + images:
                     shutil.copyfile(program, examples / program.name)
-        legacy = staging / "plugins" / "abi3"
-        legacy.mkdir(parents=True)
         for plugin_name, module in plugins.items():
-            shutil.copyfile(ROOT / "plugins" / "abi3" / f"{plugin_name}.wasm", legacy / f"{plugin_name}.wasm")
             directory = staging / "plugins" / plugin_name
             directory.mkdir(parents=True)
             shutil.copyfile(module, directory / f"{plugin_name}.wasm")
@@ -186,10 +199,7 @@ def package(target, plugins):
         agent_output.chmod(0o755)
         if windows:
             archive = destination / f"{name}.zip"
-            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
-                for file in sorted(staging.rglob("*")):
-                    if file.is_file():
-                        bundle.write(file, file.relative_to(staging.parent))
+            write_zip(staging, archive)
         else:
             archive = destination / f"{name}.tar.gz"
             with archive.open("wb") as raw, gzip.GzipFile(

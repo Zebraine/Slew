@@ -35,14 +35,10 @@
 !/apps/**/Cargo.toml
 !/apps/**/build.rs
 !/apps/**/src/**/*.rs
-!/apps/logisim-bench/comparisons/wasmtime-36.patch
-!/apps/logisim-bench/comparisons/engine-contract.md
 !/apps/logisim-bench/comparisons/evaluator-hotpath.md
 !/apps/logisim-bench/comparisons/wire-editing.md
 !/apps/logisim-bench/comparisons/wire-editing.py
 !/apps/logisim-bench/comparisons/module-cache.py
-!/apps/logisim-bench/comparisons/abi4.py
-!/apps/logisim-bench/comparisons/engine-study.py
 !/apps/logisim-bench/comparisons/agent-sessions.py
 !/crates/
 !/crates/**/
@@ -58,7 +54,6 @@
 !/plugins/**/src/**/*.rs
 !/plugins/course/locales/zh-CN.json
 !/plugins/ttl/locales/zh-CN.json
-!/plugins/abi3/*.wasm
 !/plugins/course/course.wasm
 !/plugins/ttl/ttl.wasm
 !/plugins/ttl-combinational/ttl-combinational.wasm

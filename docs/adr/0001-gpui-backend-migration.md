@@ -22,7 +22,7 @@ Extract the [GUI-free editor](0002-editor-core-extraction.md) before building th
 
 - Keep all 17 existing GUI-free packages independent of both frameworks, including transitive dependencies. These are `logisim-core`, `logisim-sim`, `logisim-file`, `logisim-preferences`, `logisim-agent`, `logisim-bench`, `logisim-examples`, `logisim-plugin-api`, `logisim-plugin`, `logisim-plugin-sdk`, `logisim-course` and the six bundled plugin crates (course, TTL, combinational TTL, sequential TTL, input and display).
 - Preserve v17 preferences, shortcut identifiers, both languages, host-local settings, recovery and the Agent's settings contract. Continue to read and write native `.lrs` v1 and the frozen legacy `.circ` subset.
-- Retain the versioned Wasm plugin ABI and external modules. Preserve ABI 4 engine negotiation, the archived ABI 3 modules, wasmi for ABI 1–3 and the Agent, and the desktop's Wasmtime default, saved wasmi preference and private Linux cache. No GUI types cross the plugin boundary.
+- [ADR 0005](0005-wasmtime-only-abi4-plugin-runtime.md) supersedes the original two-runtime and archived-module retention requirements and retires two preference keys. Keep external modules, private Linux caching and the GUI-free boundary.
 - Keep simulation on its own thread with ordered commands and versioned snapshots at up to 60 Hz. Reject stale snapshots, preserve every step and clock edge, and join the worker at shutdown. Preserve per-instance state and the existing propagation, fault and reset semantics.
 
 ### Roadmap

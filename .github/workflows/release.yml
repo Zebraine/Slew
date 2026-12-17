@@ -35,6 +35,8 @@ jobs:
           cargo fetch --locked
       - name: Build and verify bundled plugins
         run: |
+          # Keep dependency panic locations independent of the builder's home directory.
+          export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
           cargo build -p logisim-course-plugin -p logisim-ttl-plugin -p logisim-ttl-combinational-plugin -p logisim-ttl-sequential-plugin -p logisim-input-plugin -p logisim-display-plugin --release --target wasm32-unknown-unknown --locked --offline
           cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_course_plugin.wasm
           cargo run -p logisim-course-plugin --features host-check --bin course-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_course_plugin.wasm
@@ -105,7 +107,7 @@ jobs:
           rustup target add "$BUILD_TARGET"
           cargo fetch --locked
       - name: Build desktop
-        run: cargo build -p logisim-rs --features wasmtime-abi4,wasmtime-cache --release --target "$BUILD_TARGET" --locked --offline
+        run: cargo build -p logisim-rs --release --target "$BUILD_TARGET" --locked --offline
       # Avoid unifying serde_json/preserve_order with the desktop.
       - name: Build Agent separately
         run: cargo build -p logisim-agent --release --target "$BUILD_TARGET" --locked --offline
@@ -115,9 +117,16 @@ jobs:
           path: target/release-plugin
       - name: Package desktop and examples
         run: |
-          python .github/scripts/package.py "$BUILD_TARGET" --plugin course=target/release-plugin/logisim_course_plugin.wasm --plugin ttl=target/release-plugin/logisim_ttl_plugin.wasm --plugin ttl-combinational=target/release-plugin/logisim_ttl_combinational_plugin.wasm --plugin ttl-sequential=target/release-plugin/logisim_ttl_sequential_plugin.wasm --plugin input=target/release-plugin/logisim_input_plugin.wasm --plugin display=target/release-plugin/logisim_display_plugin.wasm
-          cargo build -p logisim-plugin --bin logisim-plugin-check --release --target "$BUILD_TARGET" --features wasmtime-abi4 --locked --offline
-          python .github/scripts/test_package.py --engine-check "target/$BUILD_TARGET/release/logisim-plugin-check${{ runner.os == 'Windows' && '.exe' || '' }}" dist/*.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
+          for pass in 1 2; do
+            python .github/scripts/package.py "$BUILD_TARGET" --plugin course=target/release-plugin/logisim_course_plugin.wasm --plugin ttl=target/release-plugin/logisim_ttl_plugin.wasm --plugin ttl-combinational=target/release-plugin/logisim_ttl_combinational_plugin.wasm --plugin ttl-sequential=target/release-plugin/logisim_ttl_sequential_plugin.wasm --plugin input=target/release-plugin/logisim_input_plugin.wasm --plugin display=target/release-plugin/logisim_display_plugin.wasm
+            if [[ "$pass" == 1 ]]; then
+              cp dist/*.sha256 target/first.sha256
+            else
+              diff -u target/first.sha256 dist/*.sha256
+            fi
+          done
+          cargo build -p logisim-plugin --bin logisim-plugin-check --release --target "$BUILD_TARGET" --locked --offline
+          python .github/scripts/test_package.py --plugin-check "target/$BUILD_TARGET/release/logisim-plugin-check${{ runner.os == 'Windows' && '.exe' || '' }}" dist/*.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: package-${{ matrix.target }}

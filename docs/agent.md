@@ -26,9 +26,9 @@ MCP negotiates `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. It ret
 
 An edits file such as `{"ops":[{"key":"appearance.theme","value":"dark"}]}` changes portable v17 preferences. Set `expected_sha256` to the `source_sha256` from the get response to require that exact revision. Use `--apply` to commit. The desktop and agent coordinate atomic updates using a sibling `.lock` file. Recent files, window geometry, panel layout and the local plugin directory stay in the host configuration.
 
-The v17 `preferences.json` field `simulation.mode` accepts and preserves `stable` and `event` for compatibility. The desktop always uses Stable, with event propagation for circuits that fail preflight and for paused single steps. Choose the Agent session mode independently with `simulation open --mode auto|stable|event` or the `mode` parameter of MCP `simulation_open`.
+The desktop and Agent accept the retired `simulation.mode` and `plugins.wasm_engine` keys in v17 files and omit them on save. Neither is available in the settings catalog or for patching. The desktop uses Stable, with event propagation for circuits that fail preflight and for paused single steps. Choose the Agent session mode independently with `simulation open --mode auto|stable|event` or the `mode` parameter of MCP `simulation_open`.
 
-`plugins.wasm_engine` stores the desktop preference (`wasmi` or `wasmtime`). The Agent always executes plugins using wasmi. `simulation_state.wasm_engine` identifies the plugin runtime, and `engine` identifies circuit propagation. Settings responses also report `agent_wasm_engine`.
+The Agent accepts only Wasmtime ABI 4 plugins. In `simulation_state`, `wasm_engine` is `wasmtime` and `engine` identifies circuit propagation. Sessions reuse compiled code while keeping their simulation and plugin state separate.
 
 ## Project sessions
 

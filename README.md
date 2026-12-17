@@ -55,7 +55,7 @@ To try a clock, use **File → Open .lrs…** to open the [counter](examples/age
 
 The desktop always uses **Stable** simulation. It settles combinational logic before sampling state. If you previously selected Event, a flip-flop may now capture a different value when data and clock inputs change together. Circuits that fail preflight fall back to event propagation.
 
-For compatibility, v17 `preferences.json` retains `simulation.mode` (`stable` or `event`). This field has no effect on desktop execution. [Agent sessions](docs/agent.md) select their own mode with `--mode auto|stable|event`.
+Desktop and Agent read v17 preferences and drop the retired runtime and simulation mode fields on save. [Agent sessions](docs/agent.md) select their own mode with `--mode auto|stable|event`.
 
 ## Plugins
 
@@ -63,25 +63,15 @@ Choose **Project → Load Wasm Plugin…** to load a separate `.wasm` file. Plug
 
 - Projects resolve relative paths from the circuit directory first, then try the absolute fallback. **Settings → Advanced → Plugin fallback directory** adds one directory for same-name modules.
 - Use **Project → Project Options… → Resolve missing…** to locate dependencies. Missing or mismatched modules stay visibly unavailable until resolved.
-- All six bundled libraries support both engines via **ABI 4**. They retain the original paths, plugin IDs, version 1.0.0 and tool definitions. [Original ABI 3 modules](plugins/abi3/) remain available for older hosts and projects that need their execution contract.
+- The desktop, Agent and command-line tools use **Wasmtime with ABI 4 only**. All six bundled modules retain their paths, IDs, version 1.0.0 and tool definitions. Replace incompatible modules with builds from the current SDK.
 
-### Choosing an engine
-
-Official packages and default desktop builds include both engines. Fresh installs use **Wasmtime** and existing wasmi preferences are respected. Change **Settings → Simulation → Wasm plugin engine**. The desktop saves the preference immediately. Select **Restart now** to apply it. **Project Options** shows the requested and active engine per dependency.
-
-| Case | Behavior |
-| --- | --- |
-| ABI 1–3 or headless Agent | Always uses wasmi. |
-| Desktop built with `--no-default-features` | Falls back to wasmi and explains why in Simulation settings. |
-| ABI 4 excludes the selected engine | The host rejects the module and reports the reason. |
-
-ABI 4 allows 10 million engine-specific fuel units per request. A computation may exhaust fuel on only one engine. A stable execution fault pauses simulation and discards the pending transition. **Reset Simulation** recreates the instance.
+Each instance has at most 16 MiB of linear memory. Each request gets 10 million Wasmtime fuel units. A stable execution fault pauses simulation and discards the pending transition. **Reset Simulation** recreates the instance.
 
 ### Wasmtime cache
 
-The Linux desktop checks ownership and permissions before caching compiled code in `wasmtime-cache-v1/` beside the preferences file. Keep this private directory on a trusted local filesystem. With an empty cache, the course module took about half a second to compile on the tested Linux machine.
+The desktop and Agent each reuse up to 16 compiled modules in memory. Every load checks the selected file and saved definitions. Each component has its own runtime state.
 
-If the directory is unavailable or a record is damaged, Wasmtime compiles from source and the desktop reports the reason on stderr. Close the desktop before deleting the cache. Windows and macOS compile from source on each load.
+The Linux desktop checks ownership and permissions before caching compiled code in `wasmtime-cache-v1/` beside the preferences file. Keep this private directory on a trusted local filesystem. If storage is unavailable or a record is damaged, Wasmtime compiles from source and the desktop reports the reason on stderr. Close the desktop before deleting the cache. Windows and macOS compile from source on a memory cache miss.
 
 ## Examples
 
