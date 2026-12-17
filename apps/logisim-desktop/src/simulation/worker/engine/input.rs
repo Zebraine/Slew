@@ -1,7 +1,7 @@
 //! Capture survives ordinary snapshots, but cannot cross instance or module changes.
 use super::*;
 use logisim_core::plugin::api::interaction::InputEvent;
-use logisim_ui::PluginInputTarget;
+use logisim_editor::PluginInputTarget;
 #[cfg(test)]
 mod tests;
 impl Engine {

@@ -1,6 +1,6 @@
 //! Wall-clock pacing belongs to the host. The simulator accepts deterministic integer ticks.
+use logisim_editor::{DEFAULT_TICK_HZ, MAX_TICK_HZ, SimulationAction, SimulationView};
 use logisim_sim::ProjectSimulator;
-use logisim_ui::{DEFAULT_TICK_HZ, MAX_TICK_HZ, SimulationAction, SimulationView};
 use std::time::{Duration, Instant};
 
 pub struct Clocks {

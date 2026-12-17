@@ -1,13 +1,16 @@
 //! Versioned disk representation. The UI owns the validated preference types.
-use logisim_ui::{Accent, Density, Language, Settings, SignalPalette, SimulationMode, ThemeMode};
+use logisim_editor::{
+    Accent, Density, Language, Settings, SignalPalette, SimulationMode, ThemeMode,
+};
 
 use crate::window::WindowGeometry as _;
 use crate::window::WindowState;
+use logisim_editor::CONFIG_VERSION;
+use logisim_preferences::host::WorkspaceLayout;
 use logisim_preferences::schema::{
     self as wire, AccentCode, Appearance, DensityCode, Editor, General, Generation, LanguageCode,
     ModeCode, SignalPaletteCode, Simulation, ThemeCode,
 };
-use logisim_ui::{CONFIG_VERSION, WorkspaceLayout};
 type File<R = Vec<String>, W = WindowState, P = WorkspaceLayout> = wire::File<R, W, P>;
 
 macro_rules! bridge {
@@ -84,8 +87,10 @@ pub(super) fn decode_settings(bytes: &[u8]) -> Result<Settings, String> {
     // Deserialize only the portable sections, retaining serde's strict field checks.
     let file: File<IgnoredAny, IgnoredAny, IgnoredAny> =
         serde_json::from_slice(bytes).map_err(|error| match error.classify() {
-            serde_json::error::Category::Data => logisim_ui::tf!("Invalid preference: {}", error),
-            _ => logisim_ui::tf!("Invalid settings JSON: {}", error),
+            serde_json::error::Category::Data => {
+                logisim_editor::tf!("Invalid preference: {}", error)
+            }
+            _ => logisim_editor::tf!("Invalid settings JSON: {}", error),
         })?;
     validated(&file).map_err(str::to_owned)
 }

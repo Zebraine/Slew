@@ -25,7 +25,7 @@ fn preferences_persist_in_both_directions_without_dirtying_or_reserializing_the_
     let mut workspace = Workspace::default();
     let mut prefs = Preferences::at(Some(path.clone()), &mut workspace);
     assert_eq!(workspace.language(), Language::English);
-    assert!(!workspace.truth_table_generation());
+    assert!(!workspace.settings.truth_table);
     assert!(!path.exists());
     let before = logisim_file::serialize(workspace.project()).unwrap();
     for (language, mode, truth_table) in [
@@ -36,15 +36,15 @@ fn preferences_persist_in_both_directions_without_dirtying_or_reserializing_the_
         (Language::English, SimulationMode::Event, false),
         (Language::English, SimulationMode::Stable, false),
     ] {
-        workspace.set_language(language);
-        workspace.set_simulation_mode(mode);
-        workspace.set_truth_table_generation(truth_table);
+        workspace.settings.language = language;
+        workspace.settings.simulation_mode = mode;
+        workspace.settings.truth_table = truth_table;
         prefs.synchronize(&mut workspace);
         let mut restarted = Workspace::default();
         Preferences::at(Some(path.clone()), &mut restarted);
         assert_eq!(restarted.language(), language);
         assert_eq!(restarted.simulation_mode(), mode);
-        assert_eq!(restarted.truth_table_generation(), truth_table);
+        assert_eq!(restarted.settings.truth_table, truth_table);
         assert_eq!(
             before,
             logisim_file::serialize(workspace.project()).unwrap()
@@ -70,18 +70,18 @@ fn migrates_legacy_only_on_edit_and_always_prefers_json() {
         let mut prefs = Preferences::at(Some(json.clone()), &mut workspace);
         assert_eq!(workspace.language(), Language::SimplifiedChinese);
         assert_eq!(workspace.simulation_mode(), mode);
-        assert_eq!(workspace.truth_table_generation(), truth);
+        assert_eq!(workspace.settings.truth_table, truth);
         prefs.synchronize(&mut workspace);
         assert!(!json.exists());
         assert_eq!(fs::read_to_string(&old).unwrap(), text);
     }
     let mut prefs = Preferences::at(Some(json.clone()), &mut workspace);
-    workspace.set_language(Language::English);
+    workspace.settings.language = Language::English;
     prefs.synchronize(&mut workspace);
     let mut restarted = Workspace::default();
     Preferences::at(Some(json.clone()), &mut restarted);
     assert_eq!(restarted.preferences(), workspace.preferences());
-    assert!(restarted.truth_table_generation());
+    assert!(restarted.settings.truth_table);
     assert!(
         fs::read_to_string(old)
             .unwrap()
@@ -104,7 +104,7 @@ fn rejects_invalid_legacy_without_creating_a_replacement() {
         let mut workspace = Workspace::default();
         let mut prefs = Preferences::at(Some(json.clone()), &mut workspace);
         assert_eq!(workspace.preferences(), Settings::default());
-        workspace.set_simulation_mode(SimulationMode::Event);
+        workspace.settings.simulation_mode = SimulationMode::Event;
         prefs.synchronize(&mut workspace);
         assert!(!json.exists());
         assert_eq!(fs::read_to_string(&old).unwrap(), text);
@@ -195,41 +195,44 @@ fn missing_fields_default_and_invalid_json_stays_intact_after_edits() {
         let mut workspace = Workspace::default();
         let mut prefs = Preferences::at(Some(path.clone()), &mut workspace);
         assert_eq!(workspace.preferences(), defaults);
-        workspace.set_truth_table_generation(true);
+        workspace.settings.truth_table = true;
         prefs.synchronize(&mut workspace);
         assert_eq!(fs::read_to_string(&path).unwrap(), json);
     }
 }
 #[test]
 fn all_fields_restart_reset_and_atomic_conflict_protection() {
-    use logisim_ui::{DefaultZoom, TickHz, UiScale};
-    let mut shortcuts = logisim_ui::shortcuts::Shortcuts::default();
+    use logisim_editor::{DefaultZoom, TickHz, UiScale};
+    let mut shortcuts = logisim_editor::shortcuts::Shortcuts::default();
     shortcuts
-        .bind(logisim_ui::shortcuts::Command::Save, "f5".parse().unwrap())
+        .bind(
+            logisim_editor::shortcuts::Command::Save,
+            "f5".parse().unwrap(),
+        )
         .unwrap();
     let alternative = Settings {
-        wasm_engine: logisim_ui::WasmEnginePreference::Wasmi,
+        wasm_engine: logisim_editor::WasmEnginePreference::Wasmi,
         shortcuts,
-        files: logisim_ui::FileSettings {
+        files: logisim_editor::FileSettings {
             autosave: false,
             autosave_minutes: 30,
             backup_before_save: true,
         },
-        workspace: logisim_ui::WorkspaceSettings {
+        workspace: logisim_editor::WorkspaceSettings {
             recent_limit: 3,
             restore_window: false,
             restore_panels: false,
             reopen_last: true,
         },
         language: Language::SimplifiedChinese,
-        density: logisim_ui::Density::Compact,
-        theme: logisim_ui::ThemeMode::Dark,
-        accent: logisim_ui::Accent::Teal,
+        density: logisim_editor::Density::Compact,
+        theme: logisim_editor::ThemeMode::Dark,
+        accent: logisim_editor::Accent::Teal,
         dark_artwork_contrast: false,
         ui_scale: UiScale::P125,
         reduce_motion: true,
         show_telemetry: false,
-        signal_palette: logisim_ui::SignalPalette::ColorblindSafe,
+        signal_palette: logisim_editor::SignalPalette::ColorblindSafe,
         show_wire_values: false,
         show_origin_marker: false,
         show_grid: false,
@@ -240,7 +243,7 @@ fn all_fields_restart_reset_and_atomic_conflict_protection() {
         default_probe_radix: logisim_core::Radix::Hex,
         default_pin_bits: 8,
         default_gate_size: logisim_core::GateSize::Wide,
-        default_font_family: logisim_ui::FontPreset::Monospace,
+        default_font_family: logisim_editor::FontPreset::Monospace,
         default_font_bold: true,
         default_font_italic: true,
         default_font_size: Some(24),
@@ -297,12 +300,12 @@ fn retry_after_write_failure_replays_only_local_changes_on_repaired_file() {
     let mut prefs = Preferences::at(Some(path.clone()), &mut w);
     fs::write(&directory, b"blocks directory creation").unwrap();
     w.apply_settings(Settings {
-        files: logisim_ui::FileSettings {
+        files: logisim_editor::FileSettings {
             backup_before_save: true,
             ..w.preferences().files
         },
         truth_table: true,
-        default_font_family: logisim_ui::FontPreset::Monospace,
+        default_font_family: logisim_editor::FontPreset::Monospace,
         default_font_bold: true,
         default_font_italic: true,
         default_font_size: Some(24),
@@ -314,7 +317,7 @@ fn retry_after_write_failure_replays_only_local_changes_on_repaired_file() {
     });
     prefs.synchronize(&mut w);
     assert!(prefs.blocked);
-    assert!(w.truth_table_generation());
+    assert!(w.settings.truth_table);
     assert_eq!(fs::read(&directory).unwrap(), b"blocks directory creation");
     fs::remove_file(&directory).unwrap();
     fs::create_dir(&directory).unwrap();
@@ -329,7 +332,7 @@ fn retry_after_write_failure_replays_only_local_changes_on_repaired_file() {
     assert!(!prefs.blocked);
     let mut restarted = Workspace::default();
     Preferences::at(Some(path), &mut restarted);
-    assert!(restarted.truth_table_generation());
+    assert!(restarted.settings.truth_table);
     assert!(restarted.preferences().files.backup_before_save);
     assert_eq!(
         restarted.preferences().default_gate_size,
@@ -365,7 +368,7 @@ fn v1_migrates_and_v2_history_is_validated_and_limited_on_edit() {
     let bytes = fs::read(&path).unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["version"],
-        logisim_ui::CONFIG_VERSION
+        logisim_editor::CONFIG_VERSION
     );
     let saved = schema::decode(&bytes).unwrap();
     assert_eq!(saved.recent, [a.to_str().unwrap()]);
@@ -391,7 +394,7 @@ fn layout_waits_for_idle_or_close_and_restores_only_when_enabled() {
     let panels = WorkspaceLayout {
         sidebar_width: 367.,
         split: 0.67,
-        tab: logisim_ui::LayoutTab::Components,
+        tab: logisim_preferences::host::LayoutTab::Components,
     };
     let now = Instant::now();
     prefs.observe_layout(None, Some(panels), now);
@@ -401,14 +404,14 @@ fn layout_waits_for_idle_or_close_and_restores_only_when_enabled() {
     prefs.synchronize(&mut ui);
     let mut restarted = Workspace::default();
     let mut opened = Preferences::at(Some(path.clone()), &mut restarted);
-    assert_eq!(restarted.layout(), panels);
+    assert_eq!(restarted.layout, panels);
     let mut options = restarted.preferences();
     options.workspace.restore_panels = false;
     restarted.apply_settings(options);
     opened.synchronize(&mut restarted);
     let mut fresh = Workspace::default();
     Preferences::at(Some(path.clone()), &mut fresh);
-    assert_eq!(fresh.layout(), WorkspaceLayout::default());
+    assert_eq!(fresh.layout, WorkspaceLayout::default());
     assert_eq!(
         schema::decode(&fs::read(path).unwrap()).unwrap().panels,
         panels
@@ -428,7 +431,7 @@ fn earlier_preferences_migrate_to_v17_and_editor_defaults_round_trip() {
             }
         );
         let encoded: serde_json::Value = serde_json::from_slice(&schema::encode(&config)).unwrap();
-        assert_eq!(encoded["version"], logisim_ui::CONFIG_VERSION);
+        assert_eq!(encoded["version"], logisim_editor::CONFIG_VERSION);
         assert_eq!(encoded["editor"]["default_font_family"], "dialog");
         assert_eq!(encoded["editor"]["default_font_bold"], false);
         assert_eq!(encoded["editor"]["default_font_italic"], false);
@@ -456,9 +459,9 @@ fn earlier_preferences_migrate_to_v17_and_editor_defaults_round_trip() {
         assert_eq!(encoded["editor"]["remember_last_properties"], false);
     }
     for preset in [
-        logisim_ui::FontPreset::Dialog,
-        logisim_ui::FontPreset::Monospace,
-        logisim_ui::FontPreset::Serif,
+        logisim_editor::FontPreset::Dialog,
+        logisim_editor::FontPreset::Monospace,
+        logisim_editor::FontPreset::Serif,
     ] {
         let settings = Settings {
             default_font_family: preset,
@@ -511,7 +514,7 @@ fn earlier_preferences_migrate_to_v17_and_editor_defaults_round_trip() {
 fn appearance_codes_round_trip_without_changing_other_preferences() {
     for (code, palette) in ["default", "high-contrast", "colorblind-safe"]
         .into_iter()
-        .zip(logisim_ui::SignalPalette::ALL)
+        .zip(logisim_editor::SignalPalette::ALL)
     {
         let appearance = serde_json::json!({"signal_palette":code,"show_wire_values":false,"show_origin_marker":false});
         let json = serde_json::json!({"version":4,"appearance":appearance});
@@ -542,7 +545,7 @@ fn individual_file_preferences_default_independently() {
         let config = schema::decode(json.as_bytes()).unwrap();
         assert_eq!(
             config.settings.files,
-            logisim_ui::FileSettings {
+            logisim_editor::FileSettings {
                 autosave: enabled,
                 autosave_minutes: minutes,
                 backup_before_save: false,
@@ -582,10 +585,10 @@ fn programmatic_limits_bound_history_and_never_persist_an_invalid_interval() {
         let entries: Vec<_> = (0..25)
             .map(|i| temp.0.join(format!("{i}.circ")).display().to_string())
             .collect();
-        ws.set_recent(entries.clone());
+        ws.recent = entries.clone();
         recent::record(&mut ws, Path::new(&entries[0]));
         assert_eq!(ws.recent(), &entries[..expected]);
-        ws.set_recent(entries.clone());
+        ws.recent = entries.clone();
         prefs.synchronize(&mut ws);
         let bytes = fs::read(&path).unwrap();
         let config = schema::decode(&bytes).unwrap();
@@ -612,7 +615,7 @@ fn programmatic_limits_bound_history_and_never_persist_an_invalid_interval() {
 
 #[test]
 fn partial_shortcut_bindings_round_trip_and_survive_retry() {
-    use logisim_ui::shortcuts::Command;
+    use logisim_editor::shortcuts::Command;
     let bytes = br#"{"version":7,"shortcuts":{"file.save":"primary+shift+f8"}}"#;
     let mut shortcuts = schema::decode(bytes).unwrap().settings.shortcuts;
     shortcuts
@@ -653,7 +656,7 @@ fn partial_shortcut_bindings_round_trip_and_survive_retry() {
     assert_eq!(schema::decode(&saved).unwrap().settings.shortcuts, expected);
     assert_eq!(w.language(), Language::SimplifiedChinese);
     let json: serde_json::Value = serde_json::from_slice(&saved).unwrap();
-    assert_eq!(json["version"], logisim_ui::CONFIG_VERSION);
+    assert_eq!(json["version"], logisim_editor::CONFIG_VERSION);
     assert_eq!(json["shortcuts"].as_object().unwrap().len(), Command::COUNT);
 }
 
@@ -661,7 +664,7 @@ fn partial_shortcut_bindings_round_trip_and_survive_retry() {
 fn v9_shift_arrow_save_migrates_alongside_restored_layer_defaults() {
     let config = schema::decode(br#"{"version":9,"shortcuts":{"file.save":"shift+up"}}"#).unwrap();
     let saved: serde_json::Value = serde_json::from_slice(&schema::encode(&config)).unwrap();
-    assert_eq!(saved["version"], logisim_ui::CONFIG_VERSION);
+    assert_eq!(saved["version"], logisim_editor::CONFIG_VERSION);
     let bindings = saved["shortcuts"].as_object().unwrap();
     assert_eq!(bindings.len(), 37);
     assert_eq!(bindings["file.save"], "shift+up");
@@ -682,7 +685,7 @@ fn explicit_v10_layer_bindings_survive_the_default_correction() {
 
 #[test]
 fn complete_v8_and_v9_shortcuts_keep_custom_keys_and_gain_missing_defaults() {
-    use logisim_ui::shortcuts::{Command, Group};
+    use logisim_editor::shortcuts::{Command, Group};
     for version in [8, 9] {
         let mut legacy = serde_json::Map::new();
         for c in Command::ALL.into_iter().filter(|c| {
@@ -698,7 +701,7 @@ fn complete_v8_and_v9_shortcuts_keep_custom_keys_and_gain_missing_defaults() {
         let file = serde_json::json!({"version":version,"shortcuts":legacy});
         let config = schema::decode(file.to_string().as_bytes()).unwrap();
         let saved: serde_json::Value = serde_json::from_slice(&schema::encode(&config)).unwrap();
-        assert_eq!(saved["version"], logisim_ui::CONFIG_VERSION);
+        assert_eq!(saved["version"], logisim_editor::CONFIG_VERSION);
         for (id, chord) in file["shortcuts"].as_object().unwrap() {
             assert_eq!(&saved["shortcuts"][id], chord, "{id}");
         }
@@ -724,14 +727,14 @@ fn complete_v8_and_v9_shortcuts_keep_custom_keys_and_gain_missing_defaults() {
 
 #[test]
 fn portable_files_migrate_validate_bindings_and_ignore_host_metadata() {
-    for version in 1..=logisim_ui::CONFIG_VERSION {
+    for version in 1..=logisim_editor::CONFIG_VERSION {
         let json = serde_json::json!({"version":version, "recent":["private path"], "window":null, "panels":{}});
         let settings = schema::decode_settings(&serde_json::to_vec(&json).unwrap()).unwrap();
         assert_eq!(settings, Settings::default());
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&schema::encode_settings(settings))
                 .unwrap()["version"],
-            logisim_ui::CONFIG_VERSION
+            logisim_editor::CONFIG_VERSION
         );
     }
     for json in [
@@ -763,7 +766,7 @@ fn importing_commits_only_validated_preferences_and_keeps_local_history_and_geom
     let recent: Vec<_> = ["one.circ", "two.circ"]
         .map(|name| temp.0.join(name).display().to_string())
         .into();
-    ws.set_recent(recent.clone());
+    ws.recent = recent.clone();
     let window: WindowState =
         serde_json::from_str(r#"{"width":1080,"height":640,"x":41,"y":29}"#).unwrap();
     let panels = WorkspaceLayout {
@@ -771,7 +774,7 @@ fn importing_commits_only_validated_preferences_and_keeps_local_history_and_geom
         split: 0.61,
         ..Default::default()
     };
-    ws.set_layout(panels);
+    ws.layout = panels;
     prefs.observe_layout(Some(window), Some(panels), Instant::now());
     prefs.synchronize(&mut ws);
     let project = ws.project().clone();
@@ -795,7 +798,7 @@ fn importing_commits_only_validated_preferences_and_keeps_local_history_and_geom
     assert_eq!(ws.preferences(), expected);
     assert_eq!(ws.project(), &project);
     assert_eq!((ws.active_circuit(), ws.simulation_root()), (active, root));
-    assert_eq!(ws.layout(), panels);
+    assert_eq!(ws.layout, panels);
     assert_eq!(ws.recent(), recent);
     let exported = Preferences::export_settings(&ws);
     assert_eq!(schema::decode_settings(&exported).unwrap(), expected);
@@ -817,7 +820,7 @@ fn refused_import_preserves_live_settings_and_conflicting_or_protected_config() 
     let path = temp.0.join("preferences.json");
     let mut ws = Workspace::default();
     let settings = Settings {
-        theme: logisim_ui::ThemeMode::Dark,
+        theme: logisim_editor::ThemeMode::Dark,
         ..Default::default()
     };
     let mut prefs = Preferences::at(Some(path.clone()), &mut ws);
@@ -865,7 +868,7 @@ fn fallback_directory_is_validated_local_state_and_survives_portable_transfers()
     let mut ws = Workspace::default();
     let mut prefs = Preferences::at(Some(conf.clone()), &mut ws);
     assert_eq!(
-        ws.plugin_fallback_directory,
+        ws.host.fallback_directory,
         Some(dir.canonicalize().unwrap())
     );
     let portable: serde_json::Value =
@@ -885,12 +888,12 @@ fn fallback_directory_is_validated_local_state_and_survives_portable_transfers()
         }
         let settings = Preferences::validate_import(&serde_json::to_vec(&other).unwrap()).unwrap();
         prefs.import_settings(settings, &mut ws).unwrap();
-        assert_eq!(ws.plugin_fallback_directory.as_ref(), Some(&local));
+        assert_eq!(ws.host.fallback_directory.as_ref(), Some(&local));
         let saved = schema::decode(&fs::read(&conf).unwrap()).unwrap();
         assert_eq!(saved.plugins.directory(), Some(local.as_path()));
         let exported: serde_json::Value =
             serde_json::from_slice(&Preferences::export_settings(&ws)).unwrap();
-        assert_eq!(exported["version"], logisim_ui::CONFIG_VERSION);
+        assert_eq!(exported["version"], logisim_editor::CONFIG_VERSION);
         assert_eq!(exported["general"]["language"], "zh-CN");
         assert_eq!(exported["appearance"]["theme"], "dark");
         assert_eq!(
@@ -899,7 +902,7 @@ fn fallback_directory_is_validated_local_state_and_survives_portable_transfers()
         );
         assert!(exported["plugins"] == serde_json::json!({"wasm_engine":"wasmtime"}));
     }
-    ws.plugin_fallback_directory = None;
+    ws.host.fallback_directory = None;
     prefs.synchronize(&mut ws);
     assert!(
         schema::decode(&fs::read(conf).unwrap())
@@ -919,12 +922,12 @@ fn failed_local_directory_write_preserves_the_previous_path_on_disk() {
     let mut ws = Workspace::default();
     let mut prefs = Preferences::at(Some(path.clone()), &mut ws);
     let previous = previous.canonicalize().unwrap();
-    ws.plugin_fallback_directory = Some(previous.clone());
+    ws.host.fallback_directory = Some(previous.clone());
     prefs.synchronize(&mut ws);
     let mut external = fs::read(&path).unwrap();
     external.push(b' ');
     fs::write(&path, &external).unwrap();
-    ws.plugin_fallback_directory = None;
+    ws.host.fallback_directory = None;
     prefs.synchronize(&mut ws);
     assert!(prefs.blocked);
     assert_eq!(fs::read(&path).unwrap(), external);
@@ -1057,7 +1060,7 @@ fn agent_catalog_and_atomic_patch_round_trip_every_desktop_preference() {
         serde_json::from_slice(&schema::encode_settings(decoded.settings)).unwrap();
     assert_eq!(
         desktop.as_object_mut().unwrap().remove("version"),
-        Some(json!(logisim_ui::CONFIG_VERSION))
+        Some(json!(logisim_editor::CONFIG_VERSION))
     );
     assert_eq!(desktop, expected);
     let old: Value = serde_json::from_slice(&original).unwrap();
@@ -1073,7 +1076,7 @@ fn agent_catalog_and_atomic_patch_round_trip_every_desktop_preference() {
 
 #[test]
 fn engine_preference_is_portable_and_validated_before_import() {
-    use logisim_ui::WasmEnginePreference;
+    use logisim_editor::WasmEnginePreference;
     let config =
         schema::decode(br#"{"version":16,"plugins":{"fallback_directory":null}}"#).unwrap();
     assert_eq!(config.settings.wasm_engine, WasmEnginePreference::Wasmtime);

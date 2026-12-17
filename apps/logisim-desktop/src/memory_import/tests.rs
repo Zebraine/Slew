@@ -1,6 +1,6 @@
 use super::*;
 use crate::tests::support::Temp;
-use logisim_ui::{Language, i18n::with_language};
+use logisim_editor::{Language, i18n::with_language};
 
 #[test]
 fn reading_images_is_bounded_translated_and_never_writes_the_source() {
@@ -91,12 +91,12 @@ fn plugin_images_dispatch_once_only_after_file_and_target_validation() {
         ));
     let mut workspace = Workspace::default();
     workspace.replace_project(project.clone());
-    workspace.set_plugin_catalogue(vec![Library {
+    workspace.libraries = vec![Library {
         active_engine: None,
         interaction: Default::default(),
         manifest,
         presentation,
-    }]);
+    }];
     let target = workspace.plugin_import_target(id, 0).unwrap();
     let dir = Temp::new();
     let path = dir.path("registers.hex");
@@ -108,15 +108,15 @@ fn plugin_images_dispatch_once_only_after_file_and_target_validation() {
     ] {
         std::fs::write(&path, bytes).unwrap();
         assert!(load_plugin(&path, &target, &mut workspace).is_err());
-        assert!(workspace.take_simulation_actions().is_empty());
+        assert!(std::mem::take(&mut workspace.editor.simulation.actions).is_empty());
         assert_eq!(workspace.project(), &project);
     }
     assert!(load_plugin(&dir.path("absent.hex"), &target, &mut workspace).is_err());
     std::fs::write(&path, b"v2.0 raw\nffffffff 12345678 2*abcd").unwrap();
     load_plugin(&path, &target, &mut workspace).unwrap();
-    let actions = workspace.take_simulation_actions();
+    let actions = std::mem::take(&mut workspace.editor.simulation.actions);
     let [
-        logisim_ui::SimulationAction::PluginAction {
+        logisim_editor::SimulationAction::PluginAction {
             id: actual,
             action,
             argument,
@@ -135,7 +135,7 @@ fn plugin_images_dispatch_once_only_after_file_and_target_validation() {
     assert_eq!(words.len(), 32);
     assert_eq!(&words[..5], &["ffffffff", "12345678", "abcd", "abcd", "0"]);
     assert_eq!(workspace.project(), &project);
-    workspace.set_plugin_catalogue(vec![]);
+    workspace.libraries = vec![];
     assert!(load_plugin(&path, &target, &mut workspace).is_err());
-    assert!(workspace.take_simulation_actions().is_empty());
+    assert!(std::mem::take(&mut workspace.editor.simulation.actions).is_empty());
 }

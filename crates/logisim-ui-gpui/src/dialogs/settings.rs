@@ -185,14 +185,15 @@ impl GpuiWorkspace {
                 .bind(&mut s.shortcuts, c, Some(c.default_chord())),
             Op::Confirm(c) => {
                 page.confirm = c;
-                page.recovery = (c == Some(Confirm::Recovery)).then(|| self.host.recovery.clone())
+                page.recovery = (c == Some(Confirm::Recovery))
+                    .then(|| self.model.read(cx).host.recovery.clone())
             }
             Op::Apply(c) if page.confirm.take() == Some(c) => match c {
                 Confirm::Defaults => s = Settings::default(),
                 Confirm::Shortcuts => s.shortcuts = Default::default(),
                 Confirm::Recovery => {
-                    if self.host.recovery.can_clear()
-                        && page.recovery.as_ref() == Some(&self.host.recovery)
+                    if self.model.read(cx).host.recovery.can_clear()
+                        && page.recovery.as_ref() == Some(&self.model.read(cx).host.recovery)
                     {
                         let disabled_autosave = self.document.dirty && s.files.autosave;
                         if disabled_autosave {
@@ -209,7 +210,9 @@ impl GpuiWorkspace {
             Op::Host(request) => {
                 match request {
                     PreferenceRequest::ResetLayout => self.set_layout(Default::default(), cx),
-                    PreferenceRequest::ClearPluginFallback => self.host.fallback_directory = None,
+                    PreferenceRequest::ClearPluginFallback => self
+                        .model
+                        .update(cx, |m, _| m.host.fallback_directory = None),
                     PreferenceRequest::Retry => {}
                 }
                 self.panels.preferences.push(request)
@@ -222,7 +225,7 @@ impl GpuiWorkspace {
 impl Ui<'_> {
     pub(super) fn settings_view(&self) -> Div {
         let page = &self.ws.panels.settings;
-        let h = &self.ws.host;
+        let h = &self.model.host;
         let q = page.query.trim().to_lowercase();
         let s = self.skin;
         let compact = self.panel_width() < 660.;
@@ -405,7 +408,7 @@ impl Ui<'_> {
             .child(self.setting_control(i, entry, s, enabled))
             .child(self.note(tr(entry.help)));
         if matches!(entry.control, Control::WasmEngine) {
-            let h = &self.ws.host;
+            let h = &self.model.host;
             b = b.child(tf!(
                 "Requested: {} · Active: {}",
                 engine(h.requested_engine),
@@ -553,7 +556,7 @@ impl Ui<'_> {
                         } else {
                             Button::Secondary
                         },
-                        v == Wasmi || self.ws.host.wasmtime_available,
+                        v == Wasmi || self.model.host.wasmtime_available,
                         set(Settings {
                             wasm_engine: v,
                             ..s
@@ -605,7 +608,7 @@ impl Ui<'_> {
             "Configuration version {}",
             logisim_editor::CONFIG_VERSION
         ));
-        if let Some(p) = &self.ws.host.config_path {
+        if let Some(p) = &self.model.host.config_path {
             b = b.child(self.copy_line(p))
         } else {
             b = b.child(tr("User configuration directory is unavailable."))
@@ -636,11 +639,11 @@ impl Ui<'_> {
     }
     fn recent_projects(&self) -> Div {
         let mut b = self.section(tr("Recent Projects"));
-        if self.ws.recent.is_empty() {
+        if self.model.recent.is_empty() {
             b = b.child(tr("No recent projects"))
         }
         for (i, path) in self
-            .ws
+            .model
             .recent
             .iter()
             .take(self.model.settings.workspace.recent_limit)
@@ -663,7 +666,7 @@ impl Ui<'_> {
             self.line()
                 .child(self.btn(
                     "Clear recent",
-                    !self.ws.recent.is_empty(),
+                    !self.model.recent.is_empty(),
                     Event::File(FileAction::ClearRecent),
                 ))
                 .child(self.btn(
@@ -692,7 +695,7 @@ impl Ui<'_> {
         b
     }
     fn recovery_card(&self) -> Div {
-        let r = &self.ws.host.recovery;
+        let r = &self.model.host.recovery;
         let mut b = self
             .section(tr("Recovery snapshot"))
             .child(self.recovery_details(r));
@@ -711,7 +714,7 @@ impl Ui<'_> {
     pub(super) fn confirm(&self, c: Confirm, label: &str, question: &str) -> Div {
         let p = &self.ws.panels.settings;
         if p.confirm != Some(c)
-            || (c == Confirm::Recovery && p.recovery.as_ref() != Some(&self.ws.host.recovery))
+            || (c == Confirm::Recovery && p.recovery.as_ref() != Some(&self.model.host.recovery))
         {
             return self
                 .line()

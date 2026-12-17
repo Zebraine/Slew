@@ -1,6 +1,6 @@
 //! Keep the last visible values during an edit, without attaching them to replaced objects.
 use logisim_core::{Circuit, Kind};
-use logisim_ui::SimulationView;
+use logisim_editor::SimulationView;
 use std::collections::BTreeSet;
 
 pub(super) fn retain(view: &mut SimulationView, before: &Circuit, after: &Circuit) {

@@ -154,6 +154,7 @@ impl Mode {
         Ok(path)
     }
 }
+#[derive(Clone)]
 pub struct Picker {
     pub mode: Mode,
     pub directory: PathBuf,
@@ -406,6 +407,7 @@ impl Ui<'_> {
                         let owner = owner.clone();
                         let mut cell = row()
                             .id(("entry", i))
+                            .debug_selector(|| format!("entry/{name}"))
                             .w_full()
                             .h(s.height())
                             .px(s.gap())

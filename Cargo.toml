@@ -45,16 +45,9 @@ zerocopy = { version = "=0.8.63", features = ["derive"] }
 logisim-sim = { path = "crates/logisim-sim" }
 logisim-file = { path = "crates/logisim-file" }
 logisim-editor = { path = "crates/logisim-editor" }
-logisim-ui = { path = "crates/logisim-ui" }
+logisim-ui-gpui = { path = "crates/logisim-ui-gpui" }
 
 egui = { version = "=0.37.0", default-features = false }
-eframe = { version = "=0.37.0", default-features = false, features = [
-    "default_fonts",
-    "system_fonts",
-    "wgpu",
-    "wayland",
-    "x11",
-] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

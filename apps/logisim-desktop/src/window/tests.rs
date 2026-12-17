@@ -1,9 +1,8 @@
 use super::*;
-use eframe::egui::Rect;
 
 #[test]
 fn bounds_center_missing_or_unreachable_positions_and_keep_valid_positions() {
-    let monitor = vec2(1024., 768.);
+    let monitor = Bounds::new(Point::default(), size(px(1024.), px(768.)));
     let centered = WindowState {
         width: 20.,
         height: -2.,
@@ -12,11 +11,11 @@ fn bounds_center_missing_or_unreachable_positions_and_keep_valid_positions() {
         ..Default::default()
     }
     .bounded(Some(monitor));
-    assert_eq!(centered.size(), MIN);
-    assert_eq!(centered.position(), Some(pos2(152., 144.)));
+    assert_eq!(centered.size(), minimum());
+    assert_eq!(centered.position(), Some(point(px(152.), px(144.))));
     assert_eq!(
         WindowState::default().bounded(Some(monitor)).size(),
-        monitor
+        monitor.size
     );
     let visible = WindowState {
         x: Some(56.),
@@ -30,15 +29,13 @@ fn bounds_center_missing_or_unreachable_positions_and_keep_valid_positions() {
 #[test]
 fn maximized_keeps_normal_rectangle_and_positionless_backend_captures_size() {
     let mut normal = WindowState::default();
-    let mut info = ViewportInfo {
-        outer_rect: Some(Rect::from_min_size(pos2(32., 56.), MIN)),
-        ..Default::default()
-    };
-    normal.observe(&info, vec2(840., 520.), 1.25);
+
+    let normal_bounds = Bounds::new(point(px(40.), px(70.)), size(px(1050.), px(650.)));
+    normal.observe(WindowBounds::Windowed(normal_bounds), true);
     let original = normal;
-    assert_eq!(normal.size(), vec2(1050., 650.));
-    info.maximized = Some(true);
-    normal.observe(&info, vec2(1600., 900.), 1.);
+    assert_eq!(normal.size(), normal_bounds.size);
+    assert_eq!(normal.position(), Some(normal_bounds.origin));
+    normal.observe(WindowBounds::Maximized(Bounds::default()), true);
     assert_eq!(
         normal,
         WindowState {
@@ -46,14 +43,12 @@ fn maximized_keeps_normal_rectangle_and_positionless_backend_captures_size() {
             ..original
         }
     );
+    normal.observe(WindowBounds::Fullscreen(Bounds::default()), false);
+    assert!(normal.maximized);
     normal.observe(
-        &ViewportInfo {
-            maximized: Some(false),
-            ..Default::default()
-        },
-        MIN,
-        1.,
+        WindowBounds::Windowed(Bounds::new(Point::default(), minimum())),
+        false,
     );
-    assert_eq!(normal.size(), MIN);
+    assert_eq!(normal.size(), minimum());
     assert_eq!(normal.position(), None);
 }

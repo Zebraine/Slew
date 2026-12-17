@@ -1,8 +1,9 @@
 //! The host owns file access; decoded data is committed only after full validation.
 use crate::simulation::Host;
+use crate::workspace::{Workspace, WorkspaceExt};
 use logisim_core::{Kind, MemoryContents};
+use logisim_editor::{i18n::tr, memory::MemoryImportTarget, tf};
 use logisim_file::HexError;
-use logisim_ui::{MemoryImportTarget, Workspace, i18n::tr, tf};
 use std::path::Path;
 
 fn read(path: &Path, address_bits: u8, data_bits: u8) -> Result<MemoryContents, String> {
@@ -36,7 +37,7 @@ pub(crate) fn load(
 ) -> Result<(), String> {
     let c = target.component();
     let contents = read(path, c.memory.address_bits, c.bits)?;
-    if !workspace.memory_import_is_current(target) {
+    if !workspace.editor.memory_import_is_current(target) {
         return Err(
             tr("The memory target changed. Open its contents editor and try again.").into(),
         );
@@ -44,13 +45,16 @@ pub(crate) fn load(
     if c.kind == Kind::Ram && !sim.replace_memory(target.path(), c.id, contents.clone()) {
         return Err(tr("The RAM simulation instance is no longer available.").into());
     }
-    workspace.complete_memory_import(target, contents);
+    workspace
+        .memory
+        .complete_memory_import(&mut workspace.editor, target, contents);
+    workspace.memory.prepare(&mut workspace.editor);
     Ok(())
 }
 
 pub(crate) fn load_plugin(
     path: &Path,
-    target: &logisim_ui::PluginImportTarget,
+    target: &logisim_editor::PluginImportTarget,
     workspace: &mut Workspace,
 ) -> Result<(), String> {
     let import = target.import();

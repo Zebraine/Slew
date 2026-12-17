@@ -1,18 +1,19 @@
 use super::*;
 use crate::background::support::{block, wait_until};
-use crate::tests::support::workspace_shows;
+use crate::tests::support::Draft;
+use crate::workspace::WorkspaceExt as _;
 use logisim_core::{Component, Kind, Point, generation::Cell};
-fn workspace() -> Workspace {
+fn workspace() -> Draft {
     let mut a = Analysis::default();
     a.add_output("Y".into()).unwrap();
     a.set_cell(0, 0, Cell::One).unwrap();
-    let mut w = Workspace::default();
+    let mut w = Draft::default();
     w.replace_circuit(a.generate().unwrap());
     w
 }
-fn wait(service: &mut Service, w: &mut Workspace) {
+fn wait(service: &mut Service, w: &mut Draft) {
     wait_until(|| {
-        service.update(w, || {});
+        poll(service, w);
         service.jobs.is_idle()
     });
 }
@@ -22,12 +23,12 @@ fn isolated_worker_delivers_without_changing_document_and_shutdown_joins() {
     let before = w.project().clone();
     let mut service = Service::default();
     w.request_analysis();
-    service.update(&mut w, || {});
+    poll(&mut service, &mut w);
     assert!(!service.jobs.is_idle());
     wait(&mut service, &mut w);
     assert_eq!(w.project(), &before);
     w.request_analysis();
-    service.update(&mut w, || {});
+    poll(&mut service, &mut w);
     drop(service);
 }
 
@@ -45,7 +46,7 @@ fn worker_analyzes_the_explicit_target_while_a_stateful_parent_is_open() {
     w.replace_project(project.clone());
     let mut service = Service::default();
     w.request_circuit_analysis(child);
-    service.update(&mut w, || {});
+    poll(&mut service, &mut w);
     wait(&mut service, &mut w);
     // A successful result opens the generator and requests its initial expression.
     assert!(w.take_generation_request().is_some());
@@ -72,7 +73,7 @@ fn stale_and_replaced_requests_are_discarded_without_blocking_the_gui() {
         .add_component(Component::new(Kind::Register, Point::ZERO));
     w.replace_project(project);
     w.request_analysis();
-    service.update(&mut w, || {});
+    poll(&mut service, &mut w);
     assert!(!service.jobs.is_idle());
     assert!(blocked.cancellation.is_cancelled());
     drop(blocked);
@@ -103,10 +104,7 @@ fn changed_snapshot_is_rejected_even_while_the_request_is_pending() {
     wait(&mut service, &mut w);
     assert!(!w.analysis_pending(serial));
     assert!(w.take_generation_request().is_none());
-    assert!(workspace_shows(
-        &mut w,
-        "The circuit changed during analysis. Please analyze it again."
-    ));
+    assert!(w.error() == Some("The circuit changed during analysis. Please analyze it again."));
 }
 
 #[test]
@@ -128,5 +126,18 @@ fn worker_panic_is_reported_without_replacing_the_document() {
     drop(blocked);
     wait(&mut service, &mut w);
     assert_eq!(w.project(), &before);
-    assert!(workspace_shows(&mut w, "Circuit analysis worker stopped."));
+    assert!(w.error() == Some("Circuit analysis worker stopped."));
+}
+
+fn poll(service: &mut Service, w: &mut Draft) {
+    let request = w.take_analysis_request().map(|(serial, root)| Request {
+        serial,
+        root,
+        project: Arc::new(w.project().clone()),
+    });
+    if let Some((serial, result)) =
+        service.update(w.project(), request, |s| w.analysis_pending(s), || {})
+    {
+        w.receive_analysis(serial, result)
+    }
 }

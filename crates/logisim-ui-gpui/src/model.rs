@@ -15,6 +15,12 @@ use std::time::Duration;
 
 #[derive(Default)]
 pub struct CanvasModel {
+    pub host: crate::dialogs::HostInfo,
+    pub retry_settings: bool,
+    pub recent: Vec<String>,
+    pub groups: Vec<logisim_editor::libraries::LibraryGroup>,
+    pub layout: crate::workspace::WorkspaceLayout,
+    pub memory: logisim_editor::memory::MemoryEditor,
     pub editor: Editor,
     pub appearance: AppearanceEditor,
     pub settings: Settings,
@@ -39,10 +45,41 @@ impl SnapshotSender {
 impl CanvasModel {
     pub fn new(project: Project, settings: Settings) -> Self {
         Self {
+            host: crate::dialogs::HostInfo {
+                requested_engine: settings.wasm_engine,
+                active_engine: settings.wasm_engine,
+                ..Default::default()
+            },
             editor: Editor::new(project, settings),
             settings,
             ..Default::default()
         }
+    }
+
+    pub fn apply_settings(&mut self, s: Settings) {
+        self.editor
+            .simulation
+            .set_tick_rate(&mut self.settings.tick_hz, s.tick_hz);
+        self.settings = s.normalized();
+        self.host.requested_engine = self.settings.wasm_engine;
+        self.editor.display = self.settings.editor_display();
+        self.editor.configure_placement(
+            self.settings.placement_defaults(),
+            s.remember_last_properties,
+        );
+    }
+    pub fn replace_project(&mut self, mut project: Project) {
+        project.refresh_interfaces(false);
+        self.editor.replace_document(project, self.settings);
+        self.appearance = Default::default();
+        self.name_dialog = None;
+        self.libraries.clear();
+        self.file_actions.clear();
+        self.host.fallback_sources.clear();
+        self.groups.clear();
+        self.memory = Default::default();
+        self.snapshots = None;
+        self.version += 1;
     }
 
     /// Call on every document, runtime or instance replacement, including
@@ -125,7 +162,7 @@ impl CanvasModel {
         self.refresh_focus();
     }
 
-    pub(crate) fn commands(&mut self) -> Commands<'_> {
+    pub fn commands(&mut self) -> Commands<'_> {
         Commands {
             editor: &mut self.editor,
             appearance: &mut self.appearance,

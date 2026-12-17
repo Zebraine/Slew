@@ -1,15 +1,14 @@
 //! Lifetime of a single confirmed print submission and its private spool files.
-use super::{encode_png, printer_command};
+use super::printer_command;
 use crate::background::Cancellation;
-use eframe::egui::{ColorImage, Context};
-use logisim_ui::{
+use logisim_editor::{
     Language,
     i18n::{tr, with_language},
     tf,
 };
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -49,23 +48,17 @@ pub(in crate::files) struct Job {
 }
 
 impl Job {
-    pub(super) fn start(
-        image: Arc<ColorImage>,
-        ctx: Context,
-        language: Language,
-    ) -> io::Result<Self> {
+    pub(super) fn start(png: Arc<[u8]>, language: Language) -> io::Result<Self> {
         let cancellation = Cancellation::default();
         let flag = cancellation.clone();
         let worker = thread::Builder::new()
             .name("print-canvas".into())
             .spawn(move || {
-                let report = with_language(language, || {
-                    submit(&std::env::temp_dir(), &image, |path| {
+                with_language(language, || {
+                    submit(&std::env::temp_dir(), &png, |path| {
                         run(printer_command(path, cfg!(windows)), path, &flag, TIMEOUT)
                     })
-                });
-                ctx.request_repaint();
-                report
+                })
             })?;
         Ok(Self {
             cancellation,
@@ -143,7 +136,7 @@ impl Drop for Spool {
 
 pub(super) fn submit(
     directory: &Path,
-    image: &ColorImage,
+    png: &[u8],
     send: impl FnOnce(&Path) -> Result<Delivery, String>,
 ) -> Report {
     let mut spool = match Spool::create(directory) {
@@ -158,7 +151,7 @@ pub(super) fn submit(
     let status = options
         .open(&path)
         .map_err(|e| format!("{}: {e}", path.display()))
-        .and_then(|file| encode_png(file, image))
+        .and_then(|mut file| file.write_all(png).map_err(|e| e.to_string()))
         .and_then(|()| send(&path));
     let cleanup_warning = spool
         .clean()

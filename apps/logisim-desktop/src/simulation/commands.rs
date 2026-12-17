@@ -1,5 +1,5 @@
 //! Translate UI intents into the same hierarchical commands used by the desktop.
-use logisim_ui::SimulationAction;
+use logisim_editor::SimulationAction;
 
 pub fn apply_project(
     sim: &mut logisim_sim::ProjectSimulator,

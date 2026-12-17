@@ -8,16 +8,22 @@ mod restart;
 mod settings;
 
 use super::*;
-use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape};
+
+use gpui::{
+    Modifiers, Pixels, Point, TestAppContext, VisualTestContext, WindowHandle, point, prelude::*,
+    px, size,
+};
 use logisim_sim::ProjectSimulator as Simulator;
+use logisim_ui_gpui::GpuiWorkspace;
 
 struct Harness {
     config_dir: crate::tests::support::Temp,
     preferences: crate::preferences::Preferences,
-    ctx: egui::Context,
     ws: Workspace,
     files: Files,
     sim: Simulator,
+    window: Option<(TestAppContext, WindowHandle<GpuiWorkspace>)>,
+    size: (f32, f32),
 }
 impl Default for Harness {
     fn default() -> Self {
@@ -29,17 +35,25 @@ impl Default for Harness {
             config_dir: config,
             preferences,
             ws,
-            ctx: Default::default(),
             files: Default::default(),
             sim: Default::default(),
+            window: None,
+            size: (1200., 820.),
         }
     }
 }
 impl Harness {
-    fn frame(&mut self, events: Vec<Event>) -> Vec<(String, Pos2)> {
-        self.frame_at(events, egui::vec2(1200., 820.))
-    }
-    fn frame_at(&mut self, events: Vec<Event>, size: egui::Vec2) -> Vec<(String, Pos2)> {
+    // Lend the test's actual model to the window for input, background picker
+    // completion and paint. This keeps direct transaction assertions headless.
+    fn interact<R>(&mut self, input: impl FnOnce(&mut VisualTestContext) -> R) -> R {
+        let (cx, handle) = self.window.get_or_insert_with(|| {
+            let mut cx = TestAppContext::single();
+            let handle = cx.open_window(size(px(self.size.0), px(self.size.1)), |w, cx| {
+                let m = cx.new(|_| Workspace::default());
+                GpuiWorkspace::new(m, w, cx)
+            });
+            (cx, handle)
+        });
         self.sim
             .synchronize(self.ws.project(), self.ws.simulation_root());
         self.sim.advance(64);
@@ -48,106 +62,112 @@ impl Harness {
             &self.sim,
             self.ws.simulation_path(),
         ));
-        let mut out = self.ctx.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                ui.add_enabled_ui(!self.files.busy(), |ui| self.ws.show(ui));
-                for action in self.ws.take_file_actions() {
-                    self.files
-                        .request(action, &self.ctx, &mut self.ws, &mut self.sim);
-                }
-                logisim_ui::i18n::with_language(self.ws.language(), || {
-                    self.files.show(
-                        &self.ctx,
-                        &mut self.ws,
-                        &mut self.sim,
-                        &mut self.preferences,
-                    )
+        handle
+            .update(cx, |v, w, cx| {
+                v.set_document(self.files.present(&self.ws), cx);
+                v.model.update(cx, |m, cx| {
+                    std::mem::swap(m, &mut self.ws);
+                    cx.notify()
                 });
-            },
-        );
-        fn collect(shape: Shape, text: &mut Vec<(String, Pos2)>) {
-            match shape {
-                Shape::Text(t) => {
-                    text.push((t.galley.job.text.clone(), t.pos + t.galley.size() / 2.0))
+                if self.files.take_replacement() {
+                    v.document_replaced(w, cx)
                 }
-                Shape::Vec(v) => v.into_iter().for_each(|s| collect(s, text)),
-                _ => (),
-            }
-        }
-        out.textures_delta.clear();
-        let mut text = vec![];
-        for shape in out.shapes {
-            collect(shape.shape, &mut text);
-        }
-        text
+                self.files.capture_canvas(v, cx);
+                self.files.present_dialog(v, w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window((*handle).into(), cx);
+        let result = input(&mut visual);
+        cx.run_until_parked();
+        handle
+            .update(cx, |v, w, cx| {
+                let req = v.take_requests(cx);
+                v.model.update(cx, |m, cx| {
+                    logisim_editor::i18n::with_language(m.language(), || {
+                        for response in req.responses {
+                            self.files
+                                .answer(response, m, &mut self.sim, &mut self.preferences)
+                        }
+                        for action in req.files {
+                            self.files.request(action, m, &mut self.sim);
+                        }
+                    });
+                    cx.notify()
+                });
+                self.files.capture_canvas(v, cx);
+                self.files.present_dialog(v, w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        handle
+            .update(cx, |v, _, cx| {
+                v.model.update(cx, |m, _| std::mem::swap(m, &mut self.ws));
+            })
+            .unwrap();
+        result
     }
-    fn click(&mut self, label: &str) {
-        for _ in 0..2 {
-            self.frame(vec![]);
-        }
-        let labels = self.frame(vec![]);
-        let pos = labels
-            .iter()
-            .find(|(s, _)| s == label)
-            .unwrap_or_else(|| panic!("Missing {label}: {labels:?}"))
-            .1;
-        self.click_at(pos);
+    fn frame(&mut self) {
+        self.interact(|_| {})
     }
-    fn click_at(&mut self, pos: Pos2) {
-        for pressed in [true, false] {
-            self.frame(vec![
-                Event::PointerMoved(pos),
-                Event::PointerButton {
-                    pos,
-                    button: PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                },
-            ]);
-        }
+    fn visible(&mut self, label: &'static str) -> bool {
+        self.interact(|cx| cx.debug_bounds(label).is_some())
     }
-}
-
-fn click_in(h: &mut Harness, size: egui::Vec2, label: &str) {
-    let labels = h.frame_at(vec![], size);
-    let pos = labels
-        .iter()
-        .rev()
-        .find(|(s, _)| s == label)
-        .unwrap_or_else(|| panic!("missing {label}"))
-        .1;
-    for pressed in [true, false] {
-        h.frame_at(
-            vec![
-                Event::PointerMoved(pos),
-                Event::PointerButton {
-                    pos,
-                    pressed,
-                    button: PointerButton::Primary,
-                    modifiers: Modifiers::NONE,
-                },
-            ],
-            size,
-        );
+    fn position(&mut self, label: &'static str) -> Point<Pixels> {
+        self.interact(|cx| {
+            cx.debug_bounds(label)
+                .unwrap_or_else(|| panic!("missing {label}"))
+                .center()
+        })
+    }
+    fn click(&mut self, label: &'static str) {
+        let at = self.position(label);
+        self.click_at(at)
+    }
+    fn click_at(&mut self, at: Point<Pixels>) {
+        self.interact(|cx| {
+            cx.simulate_mouse_move(at, None, Modifiers::none());
+            cx.simulate_click(at, Modifiers::none());
+        })
+    }
+    fn key(&mut self, key: &str) {
+        self.interact(|cx| cx.simulate_keystrokes(key))
+    }
+    fn text(&mut self, text: &str) {
+        self.interact(|cx| cx.simulate_input(text))
+    }
+    fn primary(&mut self, key: &str) {
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        self.key(&format!("{modifier}-{key}"));
+    }
+    fn filename(&mut self, text: &str) {
+        self.primary("a");
+        self.text(text)
+    }
+    fn in_window(&mut self, label: &'static str) -> bool {
+        let p = self.position(label);
+        p.x >= px(0.) && p.y >= px(0.) && p.x < px(self.size.0) && p.y < px(self.size.1)
     }
 }
 
 #[test]
 fn file_picker_scrolls_independently_of_its_path_and_footer() {
-    use logisim_ui::{Density, Language, Settings, i18n::with_language};
+    use logisim_editor::{Density, Language, Settings, i18n::with_language};
     let dir = crate::tests::support::Temp::new();
     for i in 0..40 {
         std::fs::write(dir.path(&format!("circuit-{i:02}.circ")), "").unwrap();
     }
     for language in Language::ALL {
         for density in [Density::Comfortable, Density::Compact] {
-            for size in [egui::vec2(720., 480.), egui::vec2(1200., 820.)] {
-                let mut h = Harness::default();
+            for size in [(720., 480.), (1200., 820.)] {
+                let mut h = Harness {
+                    size,
+                    ..Default::default()
+                };
                 h.ws.apply_settings(Settings {
                     language,
                     density,
@@ -155,42 +175,27 @@ fn file_picker_scrolls_independently_of_its_path_and_footer() {
                 });
                 h.files.directory.clone_from(&dir.0);
                 h.files.picker(Mode::Open);
-                for _ in 0..3 {
-                    h.frame_at(vec![], size);
-                }
-                let labels = h.frame_at(vec![], size);
-                let bounds = h
-                    .ctx
-                    .memory(|m| m.area_rect(egui::Id::unique("open-circuit")))
-                    .unwrap();
-                assert!(
-                    bounds.width() <= size.x * 0.9 + 1. && bounds.height() <= size.y * 0.9 + 1.
-                );
-                let at = |labels: &[(String, Pos2)], key: &str| {
-                    labels.iter().rfind(|(s, _)| s == key).unwrap().1
-                };
-                let first = at(&labels, "circuit-00.circ");
+                let first = h.position("circuit-00.circ");
                 let footer = with_language(language, || tr("Cancel"));
-                let cancel = at(&labels, footer);
-                assert!(bounds.contains(cancel) && cancel.y > first.y);
+                let cancel = h.position(footer);
+                let bounds = h.interact(|cx| cx.debug_bounds("dialog").unwrap());
+                assert!(
+                    bounds.size.width <= px(size.0 * 0.94 + 1.)
+                        && bounds.size.height <= px(size.1 * 0.92 + 1.)
+                );
+                assert!(bounds.contains(&cancel) && cancel.y > first.y);
                 for _ in 0..5 {
-                    h.frame_at(
-                        vec![
-                            Event::PointerMoved(first),
-                            Event::MouseWheel {
-                                unit: egui::MouseWheelUnit::Point,
-                                delta: egui::vec2(0., -550.),
-                                modifiers: Modifiers::NONE,
-                                phase: egui::TouchPhase::Move,
-                                source: egui::MouseWheelSource::Unknown,
-                            },
-                        ],
-                        size,
-                    );
+                    h.interact(|cx| {
+                        cx.simulate_mouse_move(first, None, Modifiers::none());
+                        cx.simulate_event(gpui::ScrollEvent {
+                            position: first,
+                            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-550.))),
+                            ..Default::default()
+                        });
+                    });
                 }
-                let labels = h.frame_at(vec![], size);
-                assert!(at(&labels, "circuit-39.circ").y < cancel.y);
-                assert_eq!(at(&labels, footer), cancel);
+                assert!(h.position("circuit-39.circ").y < cancel.y);
+                assert_eq!(h.position(footer), cancel);
             }
         }
     }
@@ -198,25 +203,23 @@ fn file_picker_scrolls_independently_of_its_path_and_footer() {
 
 #[test]
 fn save_picker_filters_by_selected_type_and_rejects_a_conflicting_extension() {
-    use logisim_ui::{Language, Settings, i18n::with_language};
+    use logisim_editor::{Language, Settings, i18n::with_language};
     let dir = crate::tests::support::Temp::new();
     std::fs::write(dir.path("shown.LRS"), []).unwrap();
     std::fs::write(dir.path("other.circ"), b"original").unwrap();
     for language in Language::ALL {
-        for size in [egui::vec2(720., 480.), egui::vec2(1200., 820.)] {
-            let mut h = Harness::default();
+        for size in [(720., 480.), (1200., 820.)] {
+            let mut h = Harness {
+                size,
+                ..Default::default()
+            };
             h.files.directory.clone_from(&dir.0);
             h.ws.apply_settings(Settings {
                 language,
                 ..Default::default()
             });
-            h.files
-                .request(FileAction::SaveAs, &h.ctx, &mut h.ws, &mut h.sim);
+            h.files.request(FileAction::SaveAs, &mut h.ws, &mut h.sim);
             let t = |key| with_language(language, || tr(key));
-            for _ in 0..3 {
-                h.frame_at(vec![], size);
-            }
-            let labels = h.frame_at(vec![], size);
             for key in [
                 t("Logisim-rs Project (*.lrs)"),
                 "Untitled.lrs",
@@ -224,40 +227,16 @@ fn save_picker_filters_by_selected_type_and_rejects_a_conflicting_extension() {
                 t("Save"),
                 t("Cancel"),
             ] {
-                assert!(
-                    labels
-                        .iter()
-                        .any(|(s, pos)| s == key
-                            && Rect::from_min_size(Pos2::ZERO, size).contains(*pos)),
-                    "{key}: {labels:?}"
-                );
+                assert!(h.in_window(key), "{key}");
             }
-            assert!(!labels.iter().any(|(s, _)| s == "other.circ"));
-            h.frame_at(
-                vec![
-                    Event::Key {
-                        key: egui::Key::A,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: Modifiers::COMMAND,
-                    },
-                    Event::Text("other.circ".into()),
-                ],
-                size,
-            );
-            click_in(&mut h, size, t("Save"));
-            assert!(
-                h.frame_at(vec![], size)
-                    .iter()
-                    .any(|(s, _)| s == t("Choose a project file with the indicated extension."))
-            );
-            click_in(&mut h, size, t("Logisim-rs Project (*.lrs)"));
-            click_in(&mut h, size, t("Legacy Logisim (*.circ)"));
-            let labels = h.frame_at(vec![], size);
-            assert!(labels.iter().any(|(s,_)| s == t("For older tools. Saving stops and lists any data the legacy format cannot preserve.")));
-            assert!(!labels.iter().any(|(s, _)| s == "shown.LRS"));
-            click_in(&mut h, size, t("Cancel"));
+            assert!(!h.visible("other.circ"));
+            h.filename("other.circ");
+            h.click(t("Save"));
+            assert!(h.visible(t("Choose a project file with the indicated extension.")));
+            h.click(t("Legacy Logisim (*.circ)"));
+            assert!(h.visible(t("For older tools. Saving stops and lists any data the legacy format cannot preserve.")));
+            assert!(!h.visible("shown.LRS"));
+            h.click(t("Cancel"));
             assert!(h.files.storage.path.is_none() && h.ws.recent().is_empty());
             assert_eq!(std::fs::read(dir.path("other.circ")).unwrap(), b"original");
         }

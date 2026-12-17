@@ -1,6 +1,6 @@
 //! Strict, transactional .circ library snapshots. Never execute an external library.
 use logisim_core::{LibraryImport, Project};
-use logisim_ui::{i18n::tr, tf};
+use logisim_editor::{i18n::tr, tf};
 use std::path::Path;
 #[cfg(test)]
 mod tests;

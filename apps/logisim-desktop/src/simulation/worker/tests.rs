@@ -291,7 +291,7 @@ fn mode_changes_version_commands_without_clearing_the_current_view_or_memory_tar
         v.memories[&ram].get(0) == 0x42
     });
     let old = worker.revision;
-    workspace.set_simulation_mode(SimulationMode::Event);
+    workspace.settings.simulation_mode = SimulationMode::Event;
     worker.synchronize(&mut workspace, true);
     assert_eq!(worker.revision, old + 1);
     assert_eq!(worker.context.as_ref().unwrap().mode, SimulationMode::Event);

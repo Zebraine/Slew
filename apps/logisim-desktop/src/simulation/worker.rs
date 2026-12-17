@@ -6,9 +6,10 @@ mod propagation;
 #[cfg(test)]
 mod tests;
 use super::Host;
+use crate::workspace::{Workspace, WorkspaceExt};
 use logisim_core::{Id, MemoryContents, Project};
+use logisim_editor::{Language, SimulationAction, SimulationMode, SimulationView};
 use logisim_plugin::Registry;
-use logisim_ui::{Language, SimulationAction, SimulationMode, SimulationView, Workspace};
 use std::{
     collections::{BTreeSet, VecDeque},
     sync::{Arc, Condvar, Mutex},
@@ -167,7 +168,7 @@ impl Worker {
                 enabled: previous_view.enabled,
                 automatic_ticks: previous_view.automatic_ticks,
                 tick_hz: if previous_view.tick_hz == 0 {
-                    logisim_ui::DEFAULT_TICK_HZ
+                    logisim_editor::DEFAULT_TICK_HZ
                 } else {
                     previous_view.tick_hz
                 },
@@ -188,8 +189,8 @@ impl Worker {
     /// Consumes at most one snapshot; a slow frame never drains a render backlog.
     pub fn receive(&mut self, workspace: &mut Workspace) -> u64 {
         if self.stopped() {
-            let message = logisim_ui::i18n::with_language(workspace.language(), || {
-                logisim_ui::i18n::tr("Simulation worker stopped. Restart the application.")
+            let message = logisim_editor::i18n::with_language(workspace.language(), || {
+                logisim_editor::i18n::tr("Simulation worker stopped. Restart the application.")
                     .to_owned()
             });
             let view = workspace.simulation_mut();
@@ -197,7 +198,7 @@ impl Worker {
             view.automatic_ticks = false;
             view.pending = 0;
             view.issues.clear();
-            view.issues.push(logisim_ui::SimulationIssue {
+            view.issues.push(logisim_editor::SimulationIssue {
                 message,
                 targets: Default::default(),
             });
@@ -239,12 +240,18 @@ impl Host for Worker {
         true
     }
 }
-impl Drop for Worker {
-    fn drop(&mut self) {
+impl Worker {
+    pub fn stop(&mut self) {
         self.shared.inbox.lock().unwrap().stop = true;
         self.shared.wake.notify_one();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop();
     }
 }

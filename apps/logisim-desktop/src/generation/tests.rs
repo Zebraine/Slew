@@ -1,9 +1,9 @@
 use super::*;
 use crate::background::support::{block, wait_until};
-use crate::tests::support::workspace_shows;
+use crate::tests::support::Draft;
 use logisim_core::generation::Analysis;
-fn workspace() -> Workspace {
-    let mut w = Workspace::default();
+fn workspace() -> Draft {
+    let mut w = Draft::default();
     let mut a = Analysis::default();
     a.add_output("Y".into()).unwrap();
     let mut project = Project::single("main", a.generate().unwrap());
@@ -14,9 +14,9 @@ fn workspace() -> Workspace {
     w.receive_analysis(serial, Ok(a));
     w
 }
-fn wait(service: &mut Service, w: &mut Workspace) {
+fn wait(service: &mut Service, w: &mut Draft) {
     wait_until(|| {
-        service.update(w, || {});
+        poll(service, w);
         service.jobs.is_idle()
     });
 }
@@ -25,7 +25,7 @@ fn worker_delivers_readonly_and_replaced_document_cancels_without_joining() {
     let mut w = workspace();
     let before = w.project().clone();
     let mut service = Service::default();
-    service.update(&mut w, || {});
+    poll(&mut service, &mut w);
     assert!(!service.jobs.is_idle());
     wait(&mut service, &mut w);
     assert_eq!(w.project(), &before);
@@ -40,13 +40,13 @@ fn worker_delivers_readonly_and_replaced_document_cancels_without_joining() {
         request.task.execute(|| false)
     });
     w.replace_project(Project::default());
-    service.update(&mut w, || {});
+    poll(&mut service, &mut w);
     assert!(blocked.cancellation.is_cancelled());
     drop(blocked);
     wait(&mut service, &mut w);
     assert_eq!(w.project(), &Project::default());
     let mut w = workspace();
-    service.update(&mut w, || {});
+    poll(&mut service, &mut w);
     drop(service); // Cancels and joins an outstanding task.
 }
 
@@ -87,10 +87,7 @@ fn generation_validates_both_document_snapshot_and_active_circuit() {
         assert!(!w.generation_pending(serial));
         assert_eq!(w.project(), &before);
         assert_eq!(
-            workspace_shows(
-                &mut w,
-                "The circuit changed during analysis. Please analyze it again."
-            ),
+            w.error() == Some("The circuit changed during analysis. Please analyze it again."),
             stale != "neither",
             "{stale}"
         );
@@ -114,5 +111,13 @@ fn worker_panic_is_reported_without_replacing_the_document() {
     drop(blocked);
     wait(&mut service, &mut w);
     assert_eq!(w.project(), &before);
-    assert!(workspace_shows(&mut w, "Computation worker stopped."));
+    assert!(w.error() == Some("Computation worker stopped."));
+}
+fn poll(service: &mut Service, w: &mut Draft) {
+    let request = w.take_generation_request();
+    if let Some((serial, result)) =
+        service.update(&w.model, request, |s| w.generation_pending(s), || {})
+    {
+        w.receive_generation(serial, result)
+    }
 }

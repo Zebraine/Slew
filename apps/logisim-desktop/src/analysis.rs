@@ -4,11 +4,10 @@ use logisim_core::{
     Id, Project,
     generation::{Analysis, Error},
 };
-use logisim_ui::Workspace;
 use std::sync::Arc;
 
 #[derive(Clone)]
-struct Request {
+pub(crate) struct Request {
     serial: u64,
     root: Id,
     project: Arc<Project>,
@@ -18,49 +17,49 @@ pub(crate) struct Service {
     jobs: LatestJob<Request, Result<Analysis, Error>>,
 }
 impl Service {
-    pub fn update(&mut self, workspace: &mut Workspace, repaint: impl FnOnce() + Send + 'static) {
-        if let Some((serial, root)) = workspace.take_analysis_request() {
-            self.jobs.submit(Request {
-                serial,
-                root,
-                project: Arc::new(workspace.project().clone()),
-            });
+    pub fn update(
+        &mut self,
+        project: &Project,
+        incoming: Option<Request>,
+        pending: impl Fn(u64) -> bool,
+        repaint: impl FnOnce() + Send + 'static,
+    ) -> Option<(u64, Result<Analysis, Error>)> {
+        if let Some(request) = incoming {
+            self.jobs.submit(request);
         }
-        if let Some((request, result)) = self
-            .jobs
-            .poll(|request| workspace.analysis_pending(request.serial))
-        {
+        if let Some((request, result)) = self.jobs.poll(|r| pending(r.serial)) {
             let result = result.unwrap_or_else(|_| Err(error("Circuit analysis worker stopped.")));
-            let current = workspace.project() == request.project.as_ref();
-            workspace.receive_analysis(
+            return Some((
                 request.serial,
-                if current {
+                if project == request.project.as_ref() {
                     result
                 } else {
                     Err(error(
                         "The circuit changed during analysis. Please analyze it again.",
                     ))
                 },
-            );
+            ));
         }
-        if let Some((request, error)) = self.jobs.start(
-            "logisim-analysis",
-            |request| workspace.analysis_pending(request.serial),
-            |request, cancellation| {
-                logisim_sim::analysis::analyze_cancellable(&request.project, request.root, || {
-                    cancellation.is_cancelled()
-                })
-            },
-            repaint,
-        ) {
-            workspace.receive_analysis(
-                request.serial,
-                Err(Error {
-                    message: "Could not start circuit analysis:",
-                    detail: error.to_string(),
-                }),
-            );
-        }
+        self.jobs
+            .start(
+                "logisim-analysis",
+                |r| pending(r.serial),
+                |r, cancel| {
+                    logisim_sim::analysis::analyze_cancellable(&r.project, r.root, || {
+                        cancel.is_cancelled()
+                    })
+                },
+                repaint,
+            )
+            .map(|(r, e)| {
+                (
+                    r.serial,
+                    Err(Error {
+                        message: "Could not start circuit analysis:",
+                        detail: e.to_string(),
+                    }),
+                )
+            })
     }
 }
 fn error(message: &'static str) -> Error {
@@ -71,3 +70,13 @@ fn error(message: &'static str) -> Error {
 }
 #[cfg(test)]
 mod tests;
+
+impl From<logisim_ui_gpui::dialogs::AnalysisRequest> for Request {
+    fn from(r: logisim_ui_gpui::dialogs::AnalysisRequest) -> Self {
+        Self {
+            serial: r.serial,
+            root: r.root,
+            project: r.project,
+        }
+    }
+}

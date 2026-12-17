@@ -110,7 +110,7 @@ impl Storage {
         if !self.partial_warnings.is_empty() {
             return Err(format!(
                 "{}\n{}",
-                logisim_ui::i18n::tr("Cannot convert a partial project."),
+                logisim_editor::i18n::tr("Cannot convert a partial project."),
                 self.partial_warnings.join("\n")
             ));
         }
@@ -203,10 +203,10 @@ impl Storage {
             |error| match error {
                 CopyError::Destination(WriteError::Conflict) => CHANGED.into(),
                 CopyError::Destination(e) => e.to_string(),
-                CopyError::Backup(path, e) => logisim_ui::tf!(
+                CopyError::Backup(path, e) => logisim_editor::tf!(
                     "Could not write backup {}. Save stopped.\n{}",
                     path.display(),
-                    logisim_ui::i18n::tr(&e.to_string())
+                    logisim_editor::i18n::tr(&e.to_string())
                 ),
             },
         )?;

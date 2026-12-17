@@ -25,7 +25,6 @@ use logisim_editor::{
     analysis::AnalysisController,
     generation::{Generator, Memory},
     i18n::tr,
-    memory::MemoryEditor,
     pla::PlaEditor,
     tf,
 };
@@ -43,7 +42,6 @@ pub(crate) struct State {
     pub generator: Generator,
     expressions: Memory,
     computation: Option<generation::Job>,
-    memory: MemoryEditor,
     pla: PlaEditor,
     settings: settings::Page,
     scan: u64,
@@ -82,17 +80,20 @@ impl State {
     pub fn reset(&mut self) {
         // Keep serials monotonic across document replacements.
         self.analysis.cancel();
+        self.generator.cancel_computation();
+        let serial = self.generator.serial;
         *self = Self {
             analysis: std::mem::take(&mut self.analysis),
             scan: self.scan.wrapping_add(1),
             settings: settings::Page::at(self.settings.category),
             ..Default::default()
         };
+        self.generator.serial = serial;
     }
     pub fn stop_capture(&mut self) {
         self.settings.bindings = Default::default()
     }
-    pub fn typing(&mut self, field: Input, text: &str) {
+    pub fn typing(&mut self, model: &mut crate::CanvasModel, field: Input, text: &str) {
         match field {
             Input::Query => self.settings.search(text),
             Input::Variable(input) => {
@@ -103,7 +104,7 @@ impl State {
                 self.generator.draft = text.into();
                 self.generator.error = None;
             }
-            Input::Word => self.memory.value = text.into(),
+            Input::Word => model.memory.value = text.into(),
             Input::Path => {
                 if let Some(p) = self.picker_mut() {
                     if p.filename != text {
@@ -148,7 +149,7 @@ impl GpuiWorkspace {
             match d {
                 Dialog::Memory { placing, id } => {
                     e.memory_target = Some((placing, id));
-                    state.memory.prepare(e).is_some()
+                    m.memory.prepare(e).is_some()
                 }
                 Dialog::Pla { placing, id } => {
                     e.pla_target = Some((placing, id));
@@ -193,7 +194,7 @@ impl GpuiWorkspace {
         self.edit = None;
         let state = &mut self.panels;
         self.model.update(cx, |m, _| match state.page.take() {
-            Some(Dialog::Memory { .. }) => state.memory.close(&mut m.editor),
+            Some(Dialog::Memory { .. }) => m.memory.close(&mut m.editor),
             Some(Dialog::Pla { .. }) => state.pla.close(&mut m.editor),
             Some(Dialog::Analysis(_) | Dialog::Generator) => {
                 state.analysis.cancel();
@@ -225,7 +226,9 @@ impl GpuiWorkspace {
         match input {
             Input::Number(i) => self.set_number(i, &value, cx),
             Input::Address | Input::Last => self.set_address(input, &value, cx),
-            _ => self.panels.typing(input, &value),
+            _ => self
+                .model
+                .update(cx, |m, _| self.panels.typing(m, input, &value)),
         }
     }
     pub(crate) fn panel_key(
@@ -392,10 +395,18 @@ impl Ui<'_> {
         column().gap(self.skin.gap()).flex_shrink_0()
     }
     fn note(&self, t: impl Into<String>) -> Div {
-        div().text_color(color(self.skin.p.muted)).child(t.into())
+        let t = t.into();
+        div()
+            .debug_selector(|| t.clone())
+            .text_color(color(self.skin.p.muted))
+            .child(t)
     }
     fn warning(&self, t: impl Into<String>) -> Div {
-        div().text_color(color(self.skin.p.danger)).child(t.into())
+        let t = t.into();
+        div()
+            .debug_selector(|| t.clone())
+            .text_color(color(self.skin.p.danger))
+            .child(t)
     }
     fn section(&self, t: impl Into<String>) -> Div {
         self.stack()
@@ -472,6 +483,7 @@ impl Ui<'_> {
             .child(
                 column()
                     .occlude()
+                    .debug_selector(|| "dialog".into())
                     .w(s.px(width))
                     .max_h(s.px(self.panel_height()))
                     .p(s.px(16.))
@@ -513,18 +525,19 @@ mod tests {
             let (mut e, id) = fixture(kind);
             let before = e.session.project.clone();
             e.memory_target = Some((false, id));
+            let mut m = crate::CanvasModel::default();
             let mut s = State::default();
-            let (c, data) = s.memory.prepare(&mut e).unwrap();
+            let (c, data) = m.memory.prepare(&mut e).unwrap();
             let capacity = c.memory_capacity();
-            s.memory.set_page(2, capacity);
-            assert_eq!(s.memory.addresses(capacity), 64..96);
-            s.memory.select_address(126, &data);
-            assert_eq!(s.memory.page(), 3);
-            s.typing(Input::Word, "40");
-            assert!(!s.memory.apply(&mut e, Write::Word));
-            s.typing(Input::Word, "2F");
-            s.memory.last = 130;
-            assert!(s.memory.apply(&mut e, Write::Range));
+            m.memory.set_page(2, capacity);
+            assert_eq!(m.memory.addresses(capacity), 64..96);
+            m.memory.select_address(126, &data);
+            assert_eq!(m.memory.page(), 3);
+            s.typing(&mut m, Input::Word, "40");
+            assert!(!m.memory.apply(&mut e, Write::Word));
+            s.typing(&mut m, Input::Word, "2F");
+            m.memory.last = 130;
+            assert!(m.memory.apply(&mut e, Write::Range));
             if kind == Kind::Ram {
                 assert_eq!(
                     e.simulation.actions,

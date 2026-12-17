@@ -2,22 +2,20 @@
 mod capture;
 mod dialog;
 mod image;
-mod picker;
 mod print;
 mod settings;
 #[cfg(test)]
 mod tests;
 
-use dialog::{Dialog, Response};
-use picker::{Mode, Picker};
-
 use crate::plugins::{PluginLoader, Resolution};
 use crate::simulation::Host;
 use crate::storage::{self, SaveMode, Storage};
-use eframe::egui;
+use crate::workspace::{Workspace, WorkspaceExt};
+use dialog::Dialog;
+use logisim_editor::{DocumentView, FileAction};
+use logisim_editor::{i18n::tr, tf};
 use logisim_file::ProjectFormat;
-use logisim_ui::{DocumentView, FileAction, Workspace};
-use logisim_ui::{i18n::tr, tf};
+use logisim_ui_gpui::dialogs::{Format, Mode, Picker, Response};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -41,12 +39,13 @@ pub(crate) struct Files {
     pub storage: Storage,
     pub autosave: crate::recovery::Autosave,
     dialog: Option<Dialog>,
-    capture: Option<capture::Capture>,
+    capture: Option<capture::Target>,
     after_save: Option<NextDocument>,
     directory: PathBuf,
     pub allow_close: bool,
     restart_pending: bool,
     recovery_page_open: bool,
+    replaced: bool,
 }
 impl Default for Files {
     fn default() -> Self {
@@ -62,23 +61,22 @@ impl Default for Files {
             allow_close: false,
             restart_pending: false,
             recovery_page_open: false,
+            replaced: false,
         }
     }
 }
 impl Files {
     pub fn for_desktop(directory: Option<PathBuf>, workspace: &mut Workspace) -> Self {
+        use logisim_editor::WasmEnginePreference;
         use logisim_plugin::WasmEngine;
-        use logisim_ui::WasmEnginePreference;
         let requested = workspace.preferences().wasm_engine;
         let available = WasmEngine::Wasmtime.available();
         let engine = crate::plugins::desktop_engine(requested);
-        workspace.set_plugin_runtime(
-            match engine {
-                WasmEngine::Wasmi => WasmEnginePreference::Wasmi,
-                WasmEngine::Wasmtime => WasmEnginePreference::Wasmtime,
-            },
-            available,
-        );
+        workspace.host.wasmtime_available = available;
+        workspace.host.active_engine = match engine {
+            WasmEngine::Wasmi => WasmEnginePreference::Wasmi,
+            WasmEngine::Wasmtime => WasmEnginePreference::Wasmtime,
+        };
         let loader = PluginLoader::Direct(engine);
         #[cfg(feature = "wasmtime-cache")]
         let loader = match (engine, directory.as_deref()) {
@@ -106,8 +104,7 @@ impl Files {
             ..Default::default()
         }
     }
-    pub fn present_recovery(&mut self, w: &mut Workspace) {
-        let open = w.recovery_settings_open();
+    pub fn present_recovery(&mut self, w: &mut Workspace, open: bool) {
         if open && !self.recovery_page_open {
             self.autosave.refresh();
         }
@@ -117,6 +114,7 @@ impl Files {
     pub fn busy(&self) -> bool {
         self.dialog.is_some() || self.capture.is_some() || self.restart_pending
     }
+    #[cfg(test)]
     pub fn capturing_image(&self) -> bool {
         self.capture.is_some()
     }
@@ -174,7 +172,7 @@ impl Files {
             self.loader.clone(),
             workspace.project(),
             crate::plugins::base(self.storage.path.as_deref()),
-            workspace.plugin_fallback_directory.as_deref(),
+            workspace.host.fallback_directory.as_deref(),
             warnings,
         );
         let needs_confirmation =
@@ -196,15 +194,13 @@ impl Files {
         sim: &mut impl Host,
     ) {
         self.plugins = resolution.registry();
-        workspace.set_fallback_plugin_sources(
-            resolution
-                .rows
-                .iter()
-                .filter(|row| row.from_directory)
-                .map(|row| row.source.clone())
-                .collect(),
-        );
-        workspace.set_plugin_catalogue(self.plugins.libraries().collect());
+        workspace.host.fallback_sources = resolution
+            .rows
+            .iter()
+            .filter(|row| row.from_directory)
+            .map(|row| row.source.clone())
+            .collect();
+        workspace.libraries = self.plugins.libraries().collect();
         sim.set_plugins(self.plugins.clone());
     }
     pub fn startup(
@@ -258,6 +254,7 @@ impl Files {
                     .to_path_buf();
                 workspace.replace_project(circuit);
                 sim.new_document();
+                self.replaced = true;
                 self.resolve_plugins(workspace, sim, ResolutionReason::Document(warnings));
                 true
             }
@@ -270,16 +267,9 @@ impl Files {
             }
         }
     }
-    pub fn request(
-        &mut self,
-        action: FileAction,
-        ctx: &egui::Context,
-        workspace: &mut Workspace,
-        sim: &mut impl Host,
-    ) {
+    pub fn request(&mut self, action: FileAction, workspace: &mut Workspace, sim: &mut impl Host) {
         if action == FileAction::Close && matches!(self.dialog, Some(Dialog::Recovery { .. })) {
-            self.allow_close = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.proceed(NextDocument::Close, workspace, sim);
             return;
         }
         let clear_recovery = matches!(action, FileAction::ClearRecovery { .. });
@@ -296,21 +286,19 @@ impl Files {
                     | FileAction::ExportImage
             )
         {
-            workspace.finish_edit();
+            workspace.commands().finish_edit();
         }
         match action {
-            FileAction::New => self.navigate(NextDocument::New, ctx, workspace, sim),
-            FileAction::OpenNative => {
-                self.navigate(NextDocument::BrowseNative, ctx, workspace, sim)
-            }
-            FileAction::ConvertNative => self.picker(Mode::Copy(logisim_file::ProjectFormat::Lrs)),
-            FileAction::ExportCirc => self.picker(Mode::Copy(logisim_file::ProjectFormat::Circ)),
-            FileAction::Open => self.navigate(NextDocument::Browse, ctx, workspace, sim),
-            FileAction::Restart => self.navigate(NextDocument::Restart, ctx, workspace, sim),
-            FileAction::Close => self.navigate(NextDocument::Close, ctx, workspace, sim),
+            FileAction::New => self.navigate(NextDocument::New, workspace, sim),
+            FileAction::OpenNative => self.navigate(NextDocument::BrowseNative, workspace, sim),
+            FileAction::ConvertNative => self.picker(Mode::Copy(Format::Lrs)),
+            FileAction::ExportCirc => self.picker(Mode::Copy(Format::Circ)),
+            FileAction::Open => self.navigate(NextDocument::Browse, workspace, sim),
+            FileAction::Restart => self.navigate(NextDocument::Restart, workspace, sim),
+            FileAction::Close => self.navigate(NextDocument::Close, workspace, sim),
             FileAction::OpenRecent(i) => {
                 if let Some(path) = workspace.recent().get(i).map(PathBuf::from) {
-                    self.navigate(NextDocument::Recent(path), ctx, workspace, sim);
+                    self.navigate(NextDocument::Recent(path), workspace, sim);
                 }
             }
             FileAction::ImportLibrary => self.picker(Mode::Library),
@@ -329,7 +317,7 @@ impl Files {
                 }
             }
             FileAction::ImportMemory => {
-                if let Some(target) = workspace.memory_import_target() {
+                if let Some(target) = workspace.editor.memory_import_target() {
                     self.dialog = Some(Dialog::MemoryPicker {
                         picker: Picker::new(Mode::Memory, self.directory.clone(), ""),
                         target: Box::new(target),
@@ -338,7 +326,8 @@ impl Files {
             }
             FileAction::ChoosePluginFallback => {
                 let dir = workspace
-                    .plugin_fallback_directory
+                    .host
+                    .fallback_directory
                     .as_ref()
                     .unwrap_or(&self.directory);
                 self.dialog = Some(Dialog::Picker(Picker::new(
@@ -348,11 +337,9 @@ impl Files {
                 )));
             }
             FileAction::Settings(action) => self.picker(Mode::Settings(action)),
-            FileAction::Print => {
-                self.capture = Some(capture::Capture::new(capture::Target::Print, ctx))
-            }
+            FileAction::Print => self.capture = Some(capture::Target::Print),
             FileAction::ExportImage => self.picker(Mode::ExportImage),
-            FileAction::SaveAs => self.picker(Mode::Save(ProjectFormat::Lrs)),
+            FileAction::SaveAs => self.picker(Mode::Save(Format::Lrs)),
             FileAction::ClearRecovery { disabled_autosave } => {
                 let result = if self.busy() {
                     Err("Recovery storage is busy.".into())
@@ -368,9 +355,8 @@ impl Files {
                     self.autosave.report(error);
                 }
                 self.autosave.publish(workspace);
-                ctx.request_repaint();
             }
-            FileAction::ClearRecent => workspace.set_recent(Vec::new()),
+            FileAction::ClearRecent => workspace.recent.clear(),
             FileAction::Save => {
                 if let Some(path) = self
                     .storage
@@ -378,41 +364,29 @@ impl Files {
                     .clone()
                     .filter(|_| self.storage.protected.is_none())
                 {
-                    self.save(&path, SaveMode::Current, ctx, workspace, sim);
+                    self.save(&path, SaveMode::Current, workspace, sim);
                 } else {
-                    self.picker(Mode::Save(ProjectFormat::Lrs));
+                    self.picker(Mode::Save(Format::Lrs));
                 }
             }
         }
     }
-    fn navigate(
-        &mut self,
-        target: NextDocument,
-        ctx: &egui::Context,
-        workspace: &mut Workspace,
-        sim: &mut impl Host,
-    ) {
+    fn navigate(&mut self, target: NextDocument, workspace: &mut Workspace, sim: &mut impl Host) {
         if self.storage.dirty(workspace.project()) {
             self.dialog = Some(Dialog::Unsaved(target));
         } else {
-            self.proceed(target, ctx, workspace, sim);
+            self.proceed(target, workspace, sim);
         }
     }
-    fn proceed(
-        &mut self,
-        target: NextDocument,
-        ctx: &egui::Context,
-        workspace: &mut Workspace,
-        sim: &mut impl Host,
-    ) {
+    fn proceed(&mut self, target: NextDocument, workspace: &mut Workspace, sim: &mut impl Host) {
         match target {
             NextDocument::New => {
                 self.autosave.finish_document();
                 self.plugins = Default::default();
-                workspace.set_plugin_catalogue(vec![]);
                 self.storage = Storage::new();
                 workspace.replace_project(Default::default());
                 sim.new_document();
+                self.replaced = true;
             }
             NextDocument::BrowseNative => self.picker(Mode::OpenNative),
             NextDocument::Browse => self.picker(Mode::Open),
@@ -420,20 +394,18 @@ impl Files {
                 self.load(&path, workspace, sim);
             }
             NextDocument::Restart => self.restart_pending = true,
-            NextDocument::Close => self.close(ctx),
+            NextDocument::Close => self.close(),
         }
     }
 
-    fn close(&mut self, ctx: &egui::Context) {
+    fn close(&mut self) {
         self.autosave.finish_document();
         self.allow_close = true;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     /// Called after observing this frame's layout. Only approved navigation reaches here.
     pub fn restart_if_pending<T>(
         &mut self,
-        ctx: &egui::Context,
         workspace: &mut Workspace,
         preferences: &mut crate::preferences::Preferences,
         spawn: impl FnOnce() -> std::io::Result<T>,
@@ -446,7 +418,7 @@ impl Files {
             .and_then(|()| spawn().map_err(|err| tf!("Could not start the application: {}", err)));
         match result {
             Ok(replacement) => {
-                self.close(ctx);
+                self.close();
                 Some(replacement)
             }
             Err(body) => {
@@ -467,7 +439,7 @@ impl Files {
                 .as_deref()
                 .and_then(Path::file_stem)
                 .unwrap_or(std::ffi::OsStr::new("Untitled"));
-            let ext = format.extension();
+            let ext = project_format(format).extension();
             format!("{}.{ext}", stem.to_string_lossy())
         } else if mode == Mode::ExportImage {
             let stem = self.storage.path.as_deref().and_then(Path::file_stem);
@@ -475,7 +447,7 @@ impl Files {
                 "{}.png",
                 stem.unwrap_or("circuit".as_ref()).to_string_lossy()
             )
-        } else if mode == Mode::Settings(logisim_ui::SettingsFileAction::Export) {
+        } else if mode == Mode::Settings(logisim_editor::SettingsFileAction::Export) {
             "logisim-settings.json".into()
         } else {
             String::new()
@@ -513,7 +485,6 @@ impl Files {
         &mut self,
         path: &Path,
         mode: SaveMode<'_>,
-        ctx: &egui::Context,
         workspace: &mut Workspace,
         sim: &mut impl Host,
     ) {
@@ -540,70 +511,61 @@ impl Files {
                     self.directory = parent.to_path_buf();
                 }
                 if let Some(action) = self.after_save.take() {
-                    self.proceed(action, ctx, workspace, sim);
+                    self.proceed(action, workspace, sim);
                 }
             }
             Err(e) => self.error(format!("{}\n\n{}", path.display(), tr(&e))),
         }
     }
-    pub fn show(
+    pub fn take_replacement(&mut self) -> bool {
+        std::mem::take(&mut self.replaced)
+    }
+    pub fn printing(&self) -> bool {
+        matches!(self.dialog, Some(Dialog::Printing(_)))
+    }
+
+    pub fn present_dialog(
+        &self,
+        view: &mut logisim_ui_gpui::GpuiWorkspace,
+        w: &mut gpui::Window,
+        cx: &mut gpui::Context<logisim_ui_gpui::GpuiWorkspace>,
+    ) {
+        if view.host_dialog().is_none()
+            && let Some(dialog) = &self.dialog
+        {
+            view.present_host(dialog.presentation(), w, cx);
+        }
+        if let Some(Dialog::Printing(job)) = &self.dialog
+            && job.is_finished()
+        {
+            view.print_progress(100, true, w, cx);
+        }
+    }
+    pub fn answer(
         &mut self,
-        ctx: &egui::Context,
+        (view, response): (logisim_ui_gpui::dialogs::HostDialog, Response),
         workspace: &mut Workspace,
         sim: &mut impl Host,
         preferences: &mut crate::preferences::Preferences,
     ) {
-        if let Some(mut capture) = self.capture.take() {
-            if matches!(capture.target, capture::Target::Print)
-                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-            {
-                return;
-            }
-            if let Some(result) = capture.poll(ctx, workspace.canvas_rect()) {
-                self.captured(ctx, capture.target, result);
-            } else {
-                self.capture = Some(capture);
-            }
-            return;
-        }
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
-        let response = dialog.show(ctx);
+        dialog.accept_edits(view);
         if matches!(dialog, Dialog::PrintPreview(_) | Dialog::Printing(_)) {
-            self.respond_to_print(dialog, response, ctx, workspace.language());
+            self.respond_to_print(dialog, response, workspace.language());
         } else if dialog.is_image() {
-            self.respond_to_image(dialog, response, preferences, ctx);
+            self.respond_to_image(dialog, response, preferences);
         } else if dialog.is_settings() {
             self.respond_to_settings(dialog, response, preferences, workspace);
         } else {
-            self.respond(dialog, response, ctx, workspace, sim);
+            self.respond(dialog, response, workspace, sim);
         }
-    }
-    fn captured(
-        &mut self,
-        ctx: &egui::Context,
-        target: capture::Target,
-        pixels: Result<egui::ColorImage, String>,
-    ) {
-        match target {
-            capture::Target::Export(target) => {
-                self.image_result(&target.path, pixels.and_then(|image| target.write(&image)))
-            }
-            capture::Target::Print => match pixels {
-                Ok(image) => {
-                    self.dialog = Some(Dialog::PrintPreview(print::Preview::new(ctx, image)))
-                }
-                Err(error) => self.print_result(Err(tr(&error).to_owned()).into()),
-            },
-        }
-        ctx.request_repaint();
     }
     fn respond(
         &mut self,
         dialog: Dialog,
         response: Response,
-        ctx: &egui::Context,
         workspace: &mut Workspace,
         sim: &mut impl Host,
     ) {
@@ -628,6 +590,7 @@ impl Files {
                         }
                         workspace.replace_project(project);
                         sim.new_document();
+                        self.replaced = true;
                         self.resolve_plugins(
                             workspace,
                             sim,
@@ -682,11 +645,9 @@ impl Files {
             }
             (Dialog::Unsaved(action), Response::Save) => {
                 self.after_save = Some(action);
-                self.request(FileAction::Save, ctx, workspace, sim);
+                self.request(FileAction::Save, workspace, sim);
             }
-            (Dialog::Unsaved(action), Response::Discard) => {
-                self.proceed(action, ctx, workspace, sim)
-            }
+            (Dialog::Unsaved(action), Response::Discard) => self.proceed(action, workspace, sim),
             (
                 Dialog::ReplaceCopy {
                     path,
@@ -705,14 +666,12 @@ impl Files {
             ) => self.save(
                 &path,
                 SaveMode::Selected(format, Some(&bytes)),
-                ctx,
                 workspace,
                 sim,
             ),
             (Dialog::ConfirmLegacy(path), Response::Save) => self.save(
                 &path,
                 SaveMode::Selected(ProjectFormat::Circ, None),
-                ctx,
                 workspace,
                 sim,
             ),
@@ -773,7 +732,7 @@ impl Files {
                         },
                     ) {
                         Ok(()) => {
-                            workspace.set_plugin_catalogue(self.plugins.libraries().collect());
+                            workspace.libraries = self.plugins.libraries().collect();
                             sim.set_plugins(self.plugins.clone());
                             if let Some(parent) = path.parent() {
                                 self.directory = parent.to_path_buf();
@@ -797,6 +756,7 @@ impl Files {
                         Err(error) => self.error(format!("{}\n\n{error}", path.display())),
                     }
                 } else if let Mode::Copy(format) = picker.mode {
+                    let format = project_format(format);
                     match storage::destination(&path) {
                         Ok(path)
                             if self.autosave.reserved(&path)
@@ -824,6 +784,7 @@ impl Files {
                 } else if matches!(picker.mode, Mode::Open | Mode::OpenNative) {
                     self.load(&path, workspace, sim);
                 } else if let Mode::Save(format) = picker.mode {
+                    let format = project_format(format);
                     match storage::destination(&path) {
                         Ok(target) if ProjectFormat::from_extension(&path) != Some(format) || ProjectFormat::from_extension(&target) != Some(format) => self.error(tr("Choose a project file with the indicated extension.").into()),
                         Ok(path) if self.storage.protected.as_ref() == Some(&path) => self.error(
@@ -835,13 +796,19 @@ impl Files {
                             Err(e) => self.error(e),
                         },
                         Ok(path) if format == ProjectFormat::Circ => self.dialog = Some(Dialog::ConfirmLegacy(path)),
-                        Ok(path) => self.save(&path, SaveMode::Selected(format, None), ctx, workspace, sim),
+                        Ok(path) => self.save(&path, SaveMode::Selected(format, None), workspace, sim),
                         Err(e) => self.error(e),
                     }
                 }
             }
             (dialog, _) => self.dialog = Some(dialog),
         }
-        ctx.request_repaint();
+    }
+}
+
+fn project_format(format: Format) -> ProjectFormat {
+    match format {
+        Format::Lrs => ProjectFormat::Lrs,
+        Format::Circ => ProjectFormat::Circ,
     }
 }

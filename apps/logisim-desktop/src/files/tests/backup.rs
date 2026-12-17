@@ -16,16 +16,10 @@ fn save_as_backs_up_only_the_confirmed_destination_and_records_only_the_project(
     h.ws.apply_settings(settings);
     h.ws.replace_project(Project::single("new project", Circuit::default()));
     let choose = |h: &mut super::Harness, target: &Path| {
-        h.files
-            .request(FileAction::SaveAs, &h.ctx, &mut h.ws, &mut h.sim);
+        h.files.request(FileAction::SaveAs, &mut h.ws, &mut h.sim);
         let picker = h.files.dialog.take().unwrap();
-        h.files.respond(
-            picker,
-            Response::Pick(target.into()),
-            &h.ctx,
-            &mut h.ws,
-            &mut h.sim,
-        );
+        h.files
+            .respond(picker, Response::Pick(target.into()), &mut h.ws, &mut h.sim);
     };
     choose(&mut h, &fresh);
     assert!(!h.files.busy() && !temp.path("new.lrs.bak").exists());
@@ -36,12 +30,12 @@ fn save_as_backs_up_only_the_confirmed_destination_and_records_only_the_project(
     assert!(!backup.exists());
     let prompt = h.files.dialog.take().unwrap();
     h.files
-        .respond(prompt, Response::Cancel, &h.ctx, &mut h.ws, &mut h.sim);
+        .respond(prompt, Response::Cancel, &mut h.ws, &mut h.sim);
     assert!(!backup.exists());
     choose(&mut h, &existing);
     let prompt = h.files.dialog.take().unwrap();
     h.files
-        .respond(prompt, Response::Replace, &h.ctx, &mut h.ws, &mut h.sim);
+        .respond(prompt, Response::Replace, &mut h.ws, &mut h.sim);
     assert_eq!(fs::read(&backup).unwrap(), old);
     assert_eq!(fs::read(&existing).unwrap(), fs::read(&fresh).unwrap());
     assert_eq!(
@@ -57,7 +51,6 @@ fn blocked_backup_reports_failure_and_keeps_target_baseline_and_pending_edits() 
     let backup = temp.path("layout.circ.bak");
     let mut files = Files::default();
     let mut ws = Workspace::default();
-    let ctx = egui::Context::default();
     let mut sim = ProjectSimulator::default();
     fs::write(&path, logisim_file::serialize(ws.project()).unwrap()).unwrap();
     assert!(files.load(&path, &mut ws, &mut sim));
@@ -68,7 +61,7 @@ fn blocked_backup_reports_failure_and_keeps_target_baseline_and_pending_edits() 
     ws.replace_project(Project::single("unsaved", Circuit::default()));
     fs::create_dir(&backup).unwrap();
     for directory in [true, false] {
-        files.request(FileAction::Save, &ctx, &mut ws, &mut sim);
+        files.request(FileAction::Save, &mut ws, &mut sim);
         let Some(Dialog::Message { body, .. }) = files.dialog.take() else {
             panic!("expected a visible save error")
         };
@@ -89,7 +82,7 @@ fn blocked_backup_reports_failure_and_keeps_target_baseline_and_pending_edits() 
         }
     }
     fs::set_permissions(&backup, fs::metadata(&path).unwrap().permissions()).unwrap();
-    files.request(FileAction::Save, &ctx, &mut ws, &mut sim);
+    files.request(FileAction::Save, &mut ws, &mut sim);
     assert!(!files.busy() && !files.present(&ws).dirty);
     assert_eq!(fs::read(&backup).unwrap(), original);
     assert_ne!(fs::read(&path).unwrap(), original);
@@ -110,12 +103,11 @@ fn project_copy_cancel_conflict_and_open_native_preserve_binding_and_recent() {
     assert!(h.files.load(&circ, &mut h.ws, &mut h.sim));
     fn respond(h: &mut super::Harness, answer: Response) {
         let dialog = h.files.dialog.take().unwrap();
-        h.files
-            .respond(dialog, answer, &h.ctx, &mut h.ws, &mut h.sim);
+        h.files.respond(dialog, answer, &mut h.ws, &mut h.sim);
     }
     let choose = |h: &mut super::Harness| {
         h.files
-            .request(FileAction::ConvertNative, &h.ctx, &mut h.ws, &mut h.sim);
+            .request(FileAction::ConvertNative, &mut h.ws, &mut h.sim);
         respond(h, Response::Pick(lrs.clone()));
         assert!(matches!(h.files.dialog, Some(Dialog::ReplaceCopy { .. })));
     };
@@ -141,7 +133,7 @@ fn project_copy_cancel_conflict_and_open_native_preserve_binding_and_recent() {
     assert_eq!(fs::read(&circ).unwrap(), xml.as_bytes());
     respond(&mut h, Response::Cancel);
     h.files
-        .request(FileAction::OpenNative, &h.ctx, &mut h.ws, &mut h.sim);
+        .request(FileAction::OpenNative, &mut h.ws, &mut h.sim);
     respond(&mut h, Response::Pick(lrs.clone()));
     assert_eq!(h.ws.project(), &native);
     assert_eq!(h.ws.recent()[0], lrs.to_str().unwrap());
@@ -149,15 +141,13 @@ fn project_copy_cancel_conflict_and_open_native_preserve_binding_and_recent() {
     edit.main_circuit_mut().circuit.label.text = "native edit".into();
     h.ws.replace_project(edit);
     let lock = logisim_preferences::storage::lock_target(&lrs).unwrap();
-    h.files
-        .request(FileAction::Save, &h.ctx, &mut h.ws, &mut h.sim);
+    h.files.request(FileAction::Save, &mut h.ws, &mut h.sim);
     assert!(matches!(h.files.dialog, Some(Dialog::Message { .. })));
     assert!(h.files.present(&h.ws).dirty);
     assert_eq!(fs::read(&lrs).unwrap(), bytes);
     drop(lock);
     respond(&mut h, Response::Cancel);
-    h.files
-        .request(FileAction::Save, &h.ctx, &mut h.ws, &mut h.sim);
+    h.files.request(FileAction::Save, &mut h.ws, &mut h.sim);
     assert_eq!(
         logisim_file::parse_native(&fs::read(&lrs).unwrap()).unwrap(),
         *h.ws.project()
@@ -171,14 +161,12 @@ fn first_save_binds_native_and_legacy_save_as_requires_a_type_and_confirmation()
     let mut h = super::Harness::default();
     let dir = Temp::new();
     h.files.directory.clone_from(&dir.0);
-    h.files
-        .request(FileAction::New, &h.ctx, &mut h.ws, &mut h.sim);
-    h.files
-        .request(FileAction::Save, &h.ctx, &mut h.ws, &mut h.sim);
+    h.files.request(FileAction::New, &mut h.ws, &mut h.sim);
+    h.files.request(FileAction::Save, &mut h.ws, &mut h.sim);
     assert!(matches!(
         h.files.dialog,
         Some(Dialog::Picker(Picker {
-            mode: Mode::Save(ProjectFormat::Lrs),
+            mode: Mode::Save(Format::Lrs),
             ..
         }))
     ));
@@ -187,8 +175,7 @@ fn first_save_binds_native_and_legacy_save_as_requires_a_type_and_confirmation()
     assert!(logisim_file::parse_native(&fs::read(&native).unwrap()).is_ok());
     assert_eq!(h.files.storage.path.as_ref(), Some(&native));
     let legacy = dir.path("Untitled.circ");
-    h.files
-        .request(FileAction::SaveAs, &h.ctx, &mut h.ws, &mut h.sim);
+    h.files.request(FileAction::SaveAs, &mut h.ws, &mut h.sim);
     h.click("Logisim-rs Project (*.lrs)");
     h.click("Legacy Logisim (*.circ)");
     h.click("Save");
@@ -196,8 +183,7 @@ fn first_save_binds_native_and_legacy_save_as_requires_a_type_and_confirmation()
     h.click("Cancel");
     assert!(!legacy.exists());
     assert_eq!(h.files.storage.path.as_ref(), Some(&native));
-    h.files
-        .request(FileAction::SaveAs, &h.ctx, &mut h.ws, &mut h.sim);
+    h.files.request(FileAction::SaveAs, &mut h.ws, &mut h.sim);
     h.click("Logisim-rs Project (*.lrs)");
     h.click("Legacy Logisim (*.circ)");
     h.click("Save");
@@ -214,8 +200,7 @@ fn first_save_binds_native_and_legacy_save_as_requires_a_type_and_confirmation()
         h.ws.recent(),
         &[legacy.to_str().unwrap(), native.to_str().unwrap()]
     );
-    h.files
-        .request(FileAction::Save, &h.ctx, &mut h.ws, &mut h.sim);
+    h.files.request(FileAction::Save, &mut h.ws, &mut h.sim);
     assert_eq!(
         xml(&fs::read(&legacy).unwrap())
             .main_circuit()
@@ -224,12 +209,11 @@ fn first_save_binds_native_and_legacy_save_as_requires_a_type_and_confirmation()
             .circuit,
         Some(tag)
     );
-    h.files
-        .request(FileAction::SaveAs, &h.ctx, &mut h.ws, &mut h.sim);
+    h.files.request(FileAction::SaveAs, &mut h.ws, &mut h.sim);
     assert!(matches!(
         h.files.dialog,
         Some(Dialog::Picker(Picker {
-            mode: Mode::Save(ProjectFormat::Lrs),
+            mode: Mode::Save(Format::Lrs),
             ..
         }))
     ));

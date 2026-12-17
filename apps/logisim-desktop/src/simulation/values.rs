@@ -1,7 +1,7 @@
 //! Four-state masks and numeric text shared by input, probe and port presentation.
 use logisim_core::Radix;
+use logisim_editor::{InputValue, SignalTone, SignalView};
 use logisim_sim::{Bit, Value};
-use logisim_ui::{InputValue, SignalTone, SignalView};
 
 pub(super) fn input_value(value: Value) -> InputValue {
     let mut input = InputValue {

@@ -1,15 +1,11 @@
 use super::*;
-use logisim_ui::{Settings, SettingsFileAction};
+use logisim_editor::{Settings, SettingsFileAction};
 use std::fs;
 
 impl Harness {
     fn pick_settings(&mut self, action: SettingsFileAction, path: &Path) {
-        self.files.request(
-            FileAction::Settings(action),
-            &self.ctx,
-            &mut self.ws,
-            &mut self.sim,
-        );
+        self.files
+            .request(FileAction::Settings(action), &mut self.ws, &mut self.sim);
         assert!(!self.files.suspends_simulation());
         self.settings_response(Response::Pick(path.to_owned()));
     }
@@ -31,7 +27,7 @@ fn settings_export_confirms_exact_bytes_and_preserves_protected_destinations() {
     h.pick_settings(export, &path);
     let original = fs::read(&path).unwrap();
     let settings = Settings {
-        theme: logisim_ui::ThemeMode::Dark,
+        theme: logisim_editor::ThemeMode::Dark,
         ..h.ws.preferences()
     };
     h.ws.apply_settings(settings);
@@ -168,26 +164,22 @@ fn directory_picker_lists_only_directories_and_applies_only_on_accept() {
     fs::write(temp.path("file.wasm"), []).unwrap();
     h.files.directory = temp.0.clone();
     for button in ["Cancel", "Use this folder"] {
-        h.files.request(
-            FileAction::ChoosePluginFallback,
-            &h.ctx,
-            &mut h.ws,
-            &mut h.sim,
-        );
+        h.files
+            .request(FileAction::ChoosePluginFallback, &mut h.ws, &mut h.sim);
         assert!(!h.files.suspends_simulation());
-        h.frame(vec![]);
-        let labels = h.frame(vec![]);
-        assert!(labels.iter().any(|(s, _)| s == "modules/"));
-        assert!(!labels.iter().any(|(s, _)| s == "file.wasm"));
+        h.frame();
+
+        assert!(h.visible("modules/"));
+        assert!(!h.visible("file.wasm"));
         h.click("modules/");
         h.click(button);
         assert!(!h.files.busy());
         if button == "Cancel" {
-            assert!(h.ws.plugin_fallback_directory.is_none());
+            assert!(h.ws.host.fallback_directory.is_none());
         }
     }
     assert_eq!(
-        h.ws.plugin_fallback_directory,
+        h.ws.host.fallback_directory,
         Some(temp.path("modules").canonicalize().unwrap())
     );
     h.preferences.synchronize(&mut h.ws);
@@ -197,8 +189,8 @@ fn directory_picker_lists_only_directories_and_applies_only_on_accept() {
         &mut restarted,
     );
     assert_eq!(
-        h.ws.plugin_fallback_directory,
-        restarted.plugin_fallback_directory
+        h.ws.host.fallback_directory,
+        restarted.host.fallback_directory
     );
     assert!(!h.files.present(&h.ws).dirty);
 }

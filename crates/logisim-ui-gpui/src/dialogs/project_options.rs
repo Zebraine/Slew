@@ -18,9 +18,9 @@ impl GpuiWorkspace {
         let m = self.model.read(cx);
         ProjectOptions {
             project: &m.editor.session.project,
-            libraries: &self.libraries,
+            libraries: &m.groups,
             plugins: &m.libraries,
-            fallback_sources: &self.host.fallback_sources,
+            fallback_sources: &m.host.fallback_sources,
         }
     }
 }
@@ -30,11 +30,11 @@ impl Ui<'_> {
         let project = &session.project;
         let options = ProjectOptions {
             project,
-            libraries: &self.ws.libraries,
+            libraries: &self.model.groups,
             plugins: &self.model.libraries,
-            fallback_sources: &self.ws.host.fallback_sources,
+            fallback_sources: &self.model.host.fallback_sources,
         };
-        let h = &self.ws.host;
+        let h = &self.model.host;
         let doc = &self.ws.document;
         let mut summary =
             self.section(tr("Summary"))
@@ -66,7 +66,7 @@ impl Ui<'_> {
             stats = stats.child(self.note(tr(k))).child(v.to_string())
         }
         let mut circuits = self.section(tr("Circuits"));
-        for c in &project.circuits {
+        for (i, c) in project.circuits.iter().enumerate() {
             let main = c.id == project.main;
             let mut line = self.line().child(label(&c.name).flex_1());
             if c.id == session.context.active {
@@ -80,8 +80,14 @@ impl Ui<'_> {
                     .child(c.circuit.components.len().to_string())
                     .child(self.note(tr("Wires")))
                     .child(c.circuit.wires.len().to_string())
-                    .child(self.btn("Open", true, Event::Project(c.id, false)))
-                    .child(self.btn("Set as Main", !main, Event::Project(c.id, true))),
+                    .child(
+                        self.btn("Open", true, Event::Project(c.id, false))
+                            .debug_selector(|| format!("open-{i}")),
+                    )
+                    .child(
+                        self.btn("Set as Main", !main, Event::Project(c.id, true))
+                            .debug_selector(|| format!("main-{i}")),
+                    ),
             )
         }
         let mut deps = self.section(tr("Plugin dependencies"));

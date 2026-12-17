@@ -26,6 +26,7 @@ impl PluginRow {
 
 /// A print response returns both the exact spool bytes and a bounded
 /// display texture. It never consults a newer simulation frame.
+#[derive(Clone)]
 pub struct Preview {
     pub png: Arc<[u8]>,
     pub image: Arc<RenderImage>,
@@ -271,6 +272,9 @@ impl GpuiWorkspace {
                 cancelling: true,
             })
         }
+        if let HostDialog::PrintPreview(preview) = &dialog {
+            cx.drop_image(preview.image.clone(), Some(w));
+        }
         self.panels.responses.push((dialog, r));
         self.edit = None;
         self.restore_focus(w, cx)
@@ -339,7 +343,7 @@ impl Ui<'_> {
                     } else if let Some(e) = &p.error {
                         card = card.child(self.warning(e))
                     } else {
-                        card = card.child(tr("Plugin ready"));
+                        card = card.child(label(tr("Plugin ready")));
                         if let Some(path) = &p.fallback {
                             card = card
                                 .child(tr("Confirm to use this plugin path in the project."))

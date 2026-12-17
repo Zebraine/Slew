@@ -3,24 +3,15 @@ use crate::tests::support::Temp;
 use std::fs;
 
 #[test]
-fn print_can_cancel_before_readback_and_reports_a_missing_renderer() {
+fn print_preview_cancels_and_reports_a_failed_cpu_render() {
     let mut h = Harness::default();
     let original = h.ws.project().clone();
-    h.files
-        .request(FileAction::Print, &h.ctx, &mut h.ws, &mut h.sim);
-    h.frame(vec![Event::Key {
-        key: egui::Key::Escape,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: Modifiers::NONE,
-    }]);
+    h.frame();
+    h.files.request(FileAction::Print, &mut h.ws, &mut h.sim);
+    assert!(h.visible("Print Preview"));
+    h.key("escape");
     assert!(!h.files.busy());
-    h.files
-        .request(FileAction::Print, &h.ctx, &mut h.ws, &mut h.sim);
-    for _ in 0..4 {
-        h.frame(vec![]);
-    }
+    h.files.preview(Err("renderer failed".into()));
     assert!(
         matches!(&h.files.dialog, Some(Dialog::ImageMessage { title: "Print failed", body }) if body.contains("renderer"))
     );
@@ -29,26 +20,25 @@ fn print_can_cancel_before_readback_and_reports_a_missing_renderer() {
 }
 
 #[test]
-fn dropped_renderer_callback_reports_error_without_replacing_existing_file() {
+fn renderer_failure_reports_error_without_replacing_existing_file() {
     let temp = Temp::new();
     let path = temp.path("chosen.png");
     fs::write(&path, b"original").unwrap();
     let mut h = Harness::default();
     h.files
-        .request(FileAction::ExportImage, &h.ctx, &mut h.ws, &mut h.sim);
+        .request(FileAction::ExportImage, &mut h.ws, &mut h.sim);
     let picker = h.files.dialog.take().unwrap();
     h.files
-        .respond_to_image(picker, Response::Pick(path.clone()), &h.preferences, &h.ctx);
+        .respond_to_image(picker, Response::Pick(path.clone()), &h.preferences);
     let confirm = h.files.dialog.take().unwrap();
     h.files
-        .respond_to_image(confirm, Response::Replace, &h.preferences, &h.ctx);
-    // The headless harness drops viewport commands without completing renderer callbacks.
-    for _ in 0..4 {
-        h.frame(vec![]);
-    }
+        .respond_to_image(confirm, Response::Replace, &h.preferences);
+    let Some(capture::Target::Export(target)) = h.files.capture.take() else {
+        panic!("missing capture")
+    };
+    h.files.exported(target, Err("renderer failed".into()));
     assert!(
-        matches!(h.files.dialog, Some(Dialog::ImageMessage{title:"Image export failed",ref body})
-        if body.contains("renderer") && body.contains("chosen.png"))
+        matches!(h.files.dialog,Some(Dialog::ImageMessage{title:"Image export failed",ref body}) if body.contains("renderer") && body.contains("chosen.png"))
     );
     assert_eq!(fs::read(&path).unwrap(), b"original");
     assert!(!h.files.present(&h.ws).dirty);
@@ -56,75 +46,43 @@ fn dropped_renderer_callback_reports_error_without_replacing_existing_file() {
 
 #[test]
 fn png_picker_filters_extends_and_rejects_names_and_localizes_the_controls() {
-    use logisim_ui::{Language, ThemeMode, i18n::with_language};
+    use logisim_editor::{Language, ThemeMode, i18n::with_language};
     let dir = Temp::new();
     fs::write(dir.path("visible.PNG"), []).unwrap();
     fs::write(dir.path("hidden.circ"), []).unwrap();
     for language in Language::ALL {
         for theme in [ThemeMode::Light, ThemeMode::Dark] {
-            for size in [egui::vec2(720., 480.), egui::vec2(1200., 820.)] {
-                let mut h = Harness::default();
-                logisim_ui::configure(&h.ctx);
-                h.ws.apply_settings(logisim_ui::Settings {
+            for size in [(720., 480.), (1200., 820.)] {
+                let mut h = Harness {
+                    size,
+                    ..Default::default()
+                };
+                h.ws.apply_settings(logisim_editor::Settings {
                     language,
                     theme,
                     ..Default::default()
                 });
                 h.files.directory.clone_from(&dir.0);
-                for _ in 0..3 {
-                    h.frame_at(vec![], size);
-                }
                 let t = |key| with_language(language, || tr(key));
-                click_in(&mut h, size, t("File"));
-                click_in(&mut h, size, t("Export Image…"));
-                for _ in 0..3 {
-                    h.frame_at(vec![], size);
-                }
-                let labels = h.frame_at(vec![], size);
+                h.click(t("File"));
+                h.click(t("Export Image…"));
                 for label in ["visible.PNG", "circuit.png", t("Cancel"), t("Save")] {
-                    let pos = labels.iter().rev().find(|(s, _)| s == label).unwrap().1;
-                    assert!(Rect::from_min_size(Pos2::ZERO, size).contains(pos));
+                    assert!(h.in_window(label))
                 }
-                assert!(!labels.iter().any(|(s, _)| s == "hidden.circ"));
-                let key = |key, modifiers| Event::Key {
-                    key,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers,
-                };
-                h.frame_at(
-                    vec![
-                        key(egui::Key::A, Modifiers::COMMAND),
-                        Event::Text("wrong.jpg".into()),
-                    ],
-                    size,
-                );
-                click_in(&mut h, size, t("Save"));
-                assert!(
-                    h.frame_at(vec![], size)
-                        .iter()
-                        .any(|(s, _)| s == t("Choose a .png image file."))
-                );
+                assert!(!h.visible("hidden.circ"));
+                h.filename("wrong.jpg");
+                h.click(t("Save"));
+                assert!(h.visible(t("Choose a .png image file.")));
                 assert!(!h.files.capturing_image());
-                click_in(&mut h, size, t("Cancel"));
+                h.click(t("Cancel"));
                 assert!(!h.files.busy() && !h.files.present(&h.ws).dirty);
                 h.files
-                    .request(FileAction::ExportImage, &h.ctx, &mut h.ws, &mut h.sim);
-                for _ in 0..3 {
-                    h.frame_at(vec![], size);
-                }
-                h.frame_at(
-                    vec![
-                        key(egui::Key::A, Modifiers::COMMAND),
-                        Event::Text("added".into()),
-                    ],
-                    size,
-                );
-                click_in(&mut h, size, t("Save"));
-                assert!(
-                    matches!(&h.files.capture.as_ref().unwrap().target, capture::Target::Export(target) if target.path == dir.path("added.png"))
-                );
+                    .request(FileAction::ExportImage, &mut h.ws, &mut h.sim);
+                h.filename("added");
+                h.click(t("Save"));
+                let path = dir.path("added.png");
+                assert!(::image::open(&path).is_ok());
+                fs::remove_file(path).unwrap();
             }
         }
     }

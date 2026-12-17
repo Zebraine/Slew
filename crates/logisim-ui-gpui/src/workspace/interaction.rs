@@ -40,7 +40,8 @@ impl GpuiWorkspace {
     }
     pub(crate) fn text_changed(&mut self, cx: &mut Context<Self>) {
         if let Some((Field::Panel(field), draft)) = &self.edit {
-            self.panels.typing(*field, &draft.text)
+            self.model
+                .update(cx, |m, _| self.panels.typing(m, *field, &draft.text))
         }
         if let Some((Field::Search(tab), draft)) = &self.edit {
             self.navigation.set_query(*tab, draft.text.clone())

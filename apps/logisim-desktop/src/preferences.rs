@@ -2,8 +2,9 @@
 pub(crate) mod recent;
 mod schema;
 use crate::window::WindowState;
-use logisim_ui::WorkspaceLayout;
-use logisim_ui::{Language, Settings, SimulationMode, Workspace};
+use crate::workspace::{Workspace, WorkspaceExt};
+use logisim_editor::{Language, Settings, SimulationMode};
+use logisim_preferences::host::WorkspaceLayout;
 use schema::{Config, PluginSettings};
 use std::time::{Duration, Instant};
 use std::{
@@ -44,7 +45,8 @@ impl PluginSettings {
     fn from_workspace(workspace: &Workspace) -> Self {
         Self {
             fallback_directory: workspace
-                .plugin_fallback_directory
+                .host
+                .fallback_directory
                 .as_deref()
                 .map(|p| p.to_string_lossy().into_owned()),
         }
@@ -111,7 +113,7 @@ pub(crate) struct ValidatedSettings(Settings);
 
 impl ValidatedSettings {
     pub(crate) fn requests_wasmtime(&self) -> bool {
-        self.0.wasm_engine == logisim_ui::WasmEnginePreference::Wasmtime
+        self.0.wasm_engine == logisim_editor::WasmEnginePreference::Wasmtime
     }
 }
 
@@ -140,13 +142,13 @@ impl Preferences {
             state.loaded = loaded;
         }
         workspace.apply_settings(state.loaded.config.settings);
-        workspace.plugin_fallback_directory =
+        workspace.host.fallback_directory =
             state.loaded.config.plugins.directory().map(Path::to_owned);
-        workspace.set_recent(state.loaded.config.recent.clone());
+        workspace.recent = state.loaded.config.recent.clone();
         state.window = state.loaded.config.window;
         state.panels = state.loaded.config.panels;
         if workspace.preferences().workspace.restore_panels {
-            workspace.set_layout(state.panels);
+            workspace.layout = state.panels;
         }
         state
     }
@@ -220,7 +222,7 @@ impl Preferences {
         // Verify the disk baseline even when the engine choice was saved on an earlier frame.
         self.write_changes(workspace, true);
         if self.blocked || !workspace.preferences().files.valid_interval() {
-            return Err(logisim_ui::i18n::tr(
+            return Err(logisim_editor::i18n::tr(
                 "Could not save preferences before restarting. Check Settings and retry.",
             )
             .into());
@@ -231,21 +233,21 @@ impl Preferences {
     fn read_settings(&mut self, workspace: &mut Workspace) -> Option<Loaded> {
         let Some(path) = self.path.as_ref() else {
             self.blocked = true;
-            workspace
-                .set_settings_error(Some("User configuration directory is unavailable.".into()));
+            workspace.host.config_error =
+                Some("User configuration directory is unavailable.".into());
             return None;
         };
         match Loaded::read(path) {
             Ok(loaded) => {
                 self.blocked = false;
-                workspace.set_config_path(Some(path.display().to_string()));
-                workspace.set_settings_error(None);
+                workspace.host.config_path = Some(path.display().to_string());
+                workspace.host.config_error = None;
                 Some(loaded)
             }
             Err(issue) => {
                 self.blocked = true;
-                workspace.set_config_path(Some(issue.path.display().to_string()));
-                workspace.set_settings_error(Some(issue.message.into()));
+                workspace.host.config_path = Some(issue.path.display().to_string());
+                workspace.host.config_error = Some(issue.message.into());
                 None
             }
         }
@@ -253,8 +255,8 @@ impl Preferences {
     /// Re-read the file before retrying a write, preserving independent disk edits.
     fn retry(&mut self, workspace: &mut Workspace) {
         let baseline = self.loaded.config.settings;
-        let directory_changed = workspace.plugin_fallback_directory.as_deref()
-            != self.loaded.config.plugins.directory();
+        let directory_changed =
+            workspace.host.fallback_directory.as_deref() != self.loaded.config.plugins.directory();
         let recent_changed = workspace.recent() != self.loaded.config.recent;
         if self.path.is_none() {
             self.path = config_path();
@@ -270,10 +272,10 @@ impl Preferences {
             .with_changes(baseline, workspace.preferences())
         else {
             self.blocked = true;
-            workspace.set_settings_error(Some(
+            workspace.host.config_error = Some(
                 "A local shortcut conflicts with a binding on disk. Change the binding and retry."
                     .into(),
-            ));
+            );
             return;
         };
         if !local_window {
@@ -283,11 +285,11 @@ impl Preferences {
             self.panels = loaded.config.panels;
         }
         if !directory_changed {
-            workspace.plugin_fallback_directory =
+            workspace.host.fallback_directory =
                 loaded.config.plugins.directory().map(Path::to_owned);
         }
         if !recent_changed {
-            workspace.set_recent(loaded.config.recent.clone());
+            workspace.recent = loaded.config.recent.clone();
         }
         workspace.apply_settings(merged);
         self.loaded = loaded;
@@ -297,7 +299,7 @@ impl Preferences {
     }
 
     fn write_changes(&mut self, workspace: &mut Workspace, flush_all: bool) {
-        if workspace.take_settings_retry() {
+        if std::mem::take(&mut workspace.retry_settings) {
             self.retry(workspace);
         }
         let values = workspace.preferences();
@@ -311,7 +313,7 @@ impl Preferences {
             || !values.files.valid_interval()
             || (!flush_all
                 && values == self.loaded.config.settings
-                && workspace.plugin_fallback_directory.as_deref()
+                && workspace.host.fallback_directory.as_deref()
                     == self.loaded.config.plugins.directory()
                 && workspace.recent() == self.loaded.config.recent
                 && !(layout_due
@@ -343,10 +345,10 @@ impl Preferences {
             }
             Err(_) => {
                 self.blocked = true;
-                workspace.set_settings_error(Some(
+                workspace.host.config_error = Some(
                     "Could not save settings. Check the file and its permissions, then retry."
                         .into(),
-                ));
+                );
             }
         }
     }

@@ -1,5 +1,5 @@
 //! Wall-clock telemetry, independent of document state and simulation scheduling.
-use logisim_ui::SimulationView;
+use logisim_editor::SimulationView;
 use std::time::{Duration, Instant};
 
 pub const REFRESH_INTERVAL: Duration = Duration::from_millis(250);

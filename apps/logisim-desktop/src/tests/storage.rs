@@ -1,4 +1,5 @@
 use super::support::Temp;
+use crate::workspace::WorkspaceExt;
 use crate::{
     files::Files,
     storage::{self, SaveMode, Storage},
@@ -260,7 +261,7 @@ fn replacing_document_resets_simulation_and_unsaved_actions_wait() {
     )
     .unwrap();
     let mut files = Files::default();
-    let mut ws = logisim_ui::Workspace::default();
+    let mut ws = crate::workspace::Workspace::default();
     let mut sim = logisim_sim::ProjectSimulator::default();
     sim.synchronize(&Project::single("main", c.clone()), 1);
     sim.set_input(c.components[0].id, 1);
@@ -273,8 +274,7 @@ fn replacing_document_resets_simulation_and_unsaved_actions_wait() {
     );
     ws.replace_project(circuit());
     let before = ws.circuit().clone();
-    let ctx = eframe::egui::Context::default();
-    files.request(logisim_ui::FileAction::New, &ctx, &mut ws, &mut sim);
+    files.request(logisim_editor::FileAction::New, &mut ws, &mut sim);
     assert!(files.busy());
     assert_eq!(ws.circuit(), &before);
     assert!(!files.allow_close);

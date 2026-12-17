@@ -6,14 +6,12 @@ use super::{
 use std::fs;
 
 fn request_restart(h: &mut Harness) {
-    h.files
-        .request(FileAction::Restart, &h.ctx, &mut h.ws, &mut h.sim);
+    h.files.request(FileAction::Restart, &mut h.ws, &mut h.sim);
 }
 
 fn answer(h: &mut Harness, response: Response) {
     let dialog = h.files.dialog.take().unwrap();
-    h.files
-        .respond(dialog, response, &h.ctx, &mut h.ws, &mut h.sim);
+    h.files.respond(dialog, response, &mut h.ws, &mut h.sim);
 }
 
 #[test]
@@ -21,13 +19,13 @@ fn clean_restart_flushes_the_latest_preferences_before_launching_once() {
     let mut h = Harness::default();
     let config = h.config_dir.path("preferences.json");
     let mut settings = h.ws.preferences();
-    settings.wasm_engine = logisim_ui::WasmEnginePreference::Wasmi;
+    settings.wasm_engine = logisim_editor::WasmEnginePreference::Wasmi;
     h.ws.apply_settings(settings);
     request_restart(&mut h);
     assert!(h.files.restart_pending && !h.files.allow_close && h.files.dialog.is_none());
     let launched = h
         .files
-        .restart_if_pending(&h.ctx, &mut h.ws, &mut h.preferences, || {
+        .restart_if_pending(&mut h.ws, &mut h.preferences, || {
             let prefs: serde_json::Value =
                 serde_json::from_slice(&fs::read(config).unwrap()).unwrap();
             assert_eq!(prefs["plugins"]["wasm_engine"], "wasmi");
@@ -37,9 +35,7 @@ fn clean_restart_flushes_the_latest_preferences_before_launching_once() {
     assert!(h.files.allow_close);
     assert_eq!(
         h.files
-            .restart_if_pending(&h.ctx, &mut h.ws, &mut h.preferences, || panic!(
-                "duplicate launch"
-            )),
+            .restart_if_pending(&mut h.ws, &mut h.preferences, || panic!("duplicate launch")),
         None::<()>
     );
 }
@@ -58,7 +54,7 @@ fn restart_waits_for_dirty_navigation_and_successful_save() {
     let no_launch = |h: &mut Harness| {
         assert_eq!(
             h.files
-                .restart_if_pending(&h.ctx, &mut h.ws, &mut h.preferences, || panic!(
+                .restart_if_pending(&mut h.ws, &mut h.preferences, || panic!(
                     "unapproved restart"
                 )),
             None::<()>
@@ -92,7 +88,7 @@ fn restart_waits_for_dirty_navigation_and_successful_save() {
     assert!(h.files.restart_pending && !h.files.storage.dirty(h.ws.project()));
     let result = h
         .files
-        .restart_if_pending(&h.ctx, &mut h.ws, &mut h.preferences, || {
+        .restart_if_pending(&mut h.ws, &mut h.preferences, || {
             let saved = ProjectFormat::Circ
                 .parse(&fs::read(target).unwrap())
                 .unwrap();
@@ -120,7 +116,7 @@ fn restart_after_discard_preserves_recovery_until_the_child_has_started() {
     answer(&mut h, Response::Discard);
     let result = h
         .files
-        .restart_if_pending(&h.ctx, &mut h.ws, &mut h.preferences, || {
+        .restart_if_pending(&mut h.ws, &mut h.preferences, || {
             Err::<(), _>(std::io::Error::other("test spawn failure"))
         });
     assert!(result.is_none() && !h.files.allow_close && !h.files.restart_pending);
@@ -136,7 +132,7 @@ fn restart_after_discard_preserves_recovery_until_the_child_has_started() {
     answer(&mut h, Response::Discard);
     let result = h
         .files
-        .restart_if_pending(&h.ctx, &mut h.ws, &mut h.preferences, || {
+        .restart_if_pending(&mut h.ws, &mut h.preferences, || {
             assert_eq!(fs::read(&data).unwrap(), snapshot);
             Ok(())
         });
@@ -149,7 +145,7 @@ fn restart_after_discard_preserves_recovery_until_the_child_has_started() {
 fn a_preferences_conflict_blocks_restart_and_preserves_external_changes() {
     let mut h = Harness::default();
     let mut settings = h.ws.preferences();
-    settings.wasm_engine = logisim_ui::WasmEnginePreference::Wasmi;
+    settings.wasm_engine = logisim_editor::WasmEnginePreference::Wasmi;
     h.ws.apply_settings(settings);
     h.preferences.synchronize(&mut h.ws);
     let path = h.config_dir.path("preferences.json");
@@ -157,7 +153,7 @@ fn a_preferences_conflict_blocks_restart_and_preserves_external_changes() {
     request_restart(&mut h);
     let result = h
         .files
-        .restart_if_pending(&h.ctx, &mut h.ws, &mut h.preferences, || {
+        .restart_if_pending(&mut h.ws, &mut h.preferences, || {
             panic!("preferences unavailable")
         });
     assert_eq!(result, None::<()>);

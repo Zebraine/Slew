@@ -1,25 +1,33 @@
 use super::super::*;
+use super::GpuiWorkspace;
 use super::Harness;
 use crate::tests::support::Temp;
-use egui::{Event, Key, Modifiers};
+
 use logisim_core::{Circuit, Component, Kind, Point};
 
 impl Harness {
+    fn open_memory(&mut self, id: logisim_core::Id) {
+        let c = self.ws.circuit().component(id).unwrap();
+        let center = logisim_editor::bounds::bounds(c).center();
+        let at = self.interact(|cx| {
+            cx.update(|w, cx| {
+                let v = w.root::<GpuiWorkspace>().unwrap().unwrap();
+                let screen = v.read(cx).viewport(cx).screen_vec(center.to_vec());
+                gpui::point(gpui::px(screen.x), gpui::px(screen.y))
+            })
+        });
+        self.click_at(at);
+        self.click("Edit contents…");
+    }
     fn open_image(&mut self, path: &Path) {
         self.click("Import .hex…");
         assert!(matches!(
             self.files.dialog,
             Some(Dialog::MemoryPicker { .. })
         ));
-        self.frame(vec![Event::Text(path.to_string_lossy().into_owned())]);
-        self.frame(vec![Event::Key {
-            key: Key::Enter,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        }]);
-        self.frame(vec![]);
+        self.filename(path.to_str().unwrap());
+        self.key("enter");
+        self.frame();
     }
 }
 
@@ -40,24 +48,22 @@ fn real_memory_picker_cancels_retries_and_preserves_document_file_and_ram() {
     c.memory.address_bits = 4;
     let ram = circuit.add_component(c);
     let mut h = Harness::default();
-    logisim_ui::configure(&h.ctx);
     h.ws.replace_circuit(circuit);
     h.files.storage.open_legacy_fixture(h.ws.project(), &source);
     h.files.directory = dir.0.clone();
     let original_disk = std::fs::read(&source).unwrap();
     let original = h.ws.project().clone();
-    h.click("ROM 16 × 8");
-    h.click("Edit contents…");
+    h.open_memory(rom);
     h.click("Import .hex…");
-    let labels = h.frame(vec![]);
-    assert!(labels.iter().any(|(s, _)| s == "contents.HEX"));
-    assert!(!labels.iter().any(|(s, _)| s == "source.circ"));
+
+    assert!(h.visible("entry/contents.HEX"));
+    assert!(!h.visible("entry/source.circ"));
     h.click("Cancel");
     assert_eq!(h.ws.project(), &original);
     h.open_image(&invalid);
     assert!(matches!(h.files.dialog, Some(Dialog::Message { .. })));
     assert_eq!(h.ws.project(), &original);
-    h.click("OK");
+    h.click("Close");
     h.open_image(&image);
     assert!(!h.files.busy());
     assert_eq!(
@@ -86,8 +92,7 @@ fn real_memory_picker_cancels_retries_and_preserves_document_file_and_ram() {
         .save(h.ws.project(), &source, SaveMode::Current, false)
         .unwrap();
     let saved = h.ws.project().clone();
-    h.click("RAM 16 × 8");
-    h.click("Edit contents…");
+    h.open_memory(ram);
     h.open_image(&image);
     assert_eq!(
         h.sim
@@ -111,8 +116,8 @@ fn real_memory_picker_cancels_retries_and_preserves_document_file_and_ram() {
             .get(1),
         0xab
     );
-    h.click("OK");
-    let target = h.ws.memory_import_target().unwrap();
+    h.click("Close");
+    let target = h.ws.editor.memory_import_target().unwrap();
     h.click("Close");
     assert!(crate::memory_import::load(&image, &target, &mut h.ws, &mut h.sim).is_err());
     let (loaded, warnings) = Storage::new().load(&source).unwrap();

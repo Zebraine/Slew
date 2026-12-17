@@ -18,7 +18,7 @@ pub(super) const LOCK: &str = ".recovery.lock";
 pub(super) const OWNER: &str = ".recovery.owner";
 
 pub(super) fn owner(dir: &Path) -> Result<FileLock> {
-    try_lock(dir, OWNER)?.ok_or_else(|| logisim_ui::RecoveryView::FOREIGN_OWNER.into())
+    try_lock(dir, OWNER)?.ok_or_else(|| logisim_editor::RecoveryView::FOREIGN_OWNER.into())
 }
 
 pub(super) fn try_lock(dir: &Path, name: &str) -> Result<Option<FileLock>> {
@@ -132,7 +132,7 @@ impl Pair {
         let native_filename = native != Entry::Missing;
         let data = if native_filename {
             match fs::symlink_metadata(dir.join(DATA)) {
-                Ok(_) => return Err(logisim_ui::i18n::tr("Both recovery project files exist. Preserve both before choosing a recovery copy.").into()),
+                Ok(_) => return Err(logisim_editor::i18n::tr("Both recovery project files exist. Preserve both before choosing a recovery copy.").into()),
                 Err(e) if e.kind() == ErrorKind::NotFound => native,
                 Err(e) => return Err(e.to_string()),
             }

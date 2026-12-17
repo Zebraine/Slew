@@ -39,31 +39,85 @@ pub(crate) mod plugins;
 
 mod simulation;
 
-pub(crate) fn workspace_shows(workspace: &mut logisim_ui::Workspace, text: &str) -> bool {
-    use eframe::egui::{Context, Pos2, RawInput, Rect, Shape, vec2};
-    fn contains(shape: &Shape, text: &str) -> bool {
-        match shape {
-            Shape::Text(shape) => shape.galley.job.text.trim() == text,
-            Shape::Vec(shapes) => shapes.iter().any(|shape| contains(shape, text)),
-            _ => false,
+use crate::workspace::{Workspace, WorkspaceExt};
+use logisim_core::{
+    Id, Project,
+    generation::{Analysis, Error},
+};
+use logisim_editor::{analysis::AnalysisController, generation::Generator};
+
+/// Use the same editor controllers and pending serials as the GPUI dialogs.
+#[derive(Default)]
+pub(crate) struct Draft {
+    pub model: Workspace,
+    analysis: AnalysisController,
+    generator: Generator,
+}
+impl std::ops::Deref for Draft {
+    type Target = Workspace;
+    fn deref(&self) -> &Workspace {
+        &self.model
+    }
+}
+impl std::ops::DerefMut for Draft {
+    fn deref_mut(&mut self) -> &mut Workspace {
+        &mut self.model
+    }
+}
+impl Draft {
+    pub fn replace_project(&mut self, p: Project) {
+        self.analysis.cancel();
+        self.generator.cancel_computation();
+        self.model.replace_project(p);
+    }
+    pub fn request_analysis(&mut self) {
+        self.request_circuit_analysis(self.model.active_circuit())
+    }
+    pub fn request_circuit_analysis(&mut self, id: Id) {
+        self.analysis.request(
+            self.model.project(),
+            id,
+            false,
+            &Default::default(),
+            &mut self.generator,
+        );
+    }
+    pub fn analysis_pending(&self, serial: u64) -> bool {
+        self.analysis.analysis_pending(serial)
+    }
+    pub fn take_analysis_request(&mut self) -> Option<(u64, Id)> {
+        self.analysis.take_analysis_request()
+    }
+    pub fn receive_analysis(&mut self, serial: u64, result: Result<Analysis, Error>) {
+        if self
+            .analysis
+            .receive(self.model.project(), &mut self.generator, serial, result)
+        {
+            self.generator
+                .open_for_project(self.model.project(), self.model.settings.truth_table);
         }
     }
-    let context = Context::default();
-    logisim_ui::configure(&context);
-    let mut found = false;
-    for _ in 0..3 {
-        let mut output = context.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 820.0))),
-                ..Default::default()
-            },
-            |ui| workspace.show(ui),
-        );
-        output.textures_delta.clear();
-        found = output
-            .shapes
-            .iter()
-            .any(|shape| contains(&shape.shape, text));
+    pub fn take_generation_request(&mut self) -> Option<logisim_editor::generation::Request> {
+        self.generator.take_request()
     }
-    found
+    pub fn generation_pending(&self, serial: u64) -> bool {
+        self.generator.generation_pending(serial)
+    }
+    pub fn receive_generation(
+        &mut self,
+        serial: u64,
+        result: Result<logisim_editor::generation::Reply, Error>,
+    ) {
+        assert!(
+            self.generator
+                .receive(serial, result, self.model.settings.truth_table)
+                .is_none()
+        );
+    }
+    pub fn error(&self) -> Option<&'static str> {
+        self.analysis
+            .error()
+            .or(self.generator.error.as_ref())
+            .map(|e| e.message)
+    }
 }

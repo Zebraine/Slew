@@ -20,12 +20,11 @@ impl GpuiWorkspace {
         cx: &mut Context<Self>,
     ) -> bool {
         self.model.update(cx, |m, cx| {
-            let ok = self
-                .panels
+            let ok = m
                 .memory
                 .complete_memory_import(&mut m.editor, target, contents);
             if ok {
-                self.panels.memory.prepare(&mut m.editor);
+                m.memory.prepare(&mut m.editor);
                 cx.notify()
             }
             ok
@@ -41,12 +40,13 @@ impl GpuiWorkspace {
         if key == Input::Address {
             self.memory_action(Op::Select(address), cx)
         } else {
-            self.panels.memory.last = address.max(self.panels.memory.address)
+            self.model
+                .update(cx, |m, _| m.memory.last = address.max(m.memory.address))
         }
     }
     pub(super) fn memory_action(&mut self, op: Op, cx: &mut Context<Self>) {
-        let d = &mut self.panels.memory;
         self.model.update(cx, |m, cx| {
+            let d = &mut m.memory;
             let e = &mut m.editor;
             if let Op::Write(write) = op {
                 if d.apply(e, write) {
@@ -70,7 +70,7 @@ impl GpuiWorkspace {
 }
 impl Ui<'_> {
     pub(super) fn memory_view(&self) -> Div {
-        let d = &self.ws.panels.memory;
+        let d = &self.model.memory;
         let e = &self.model.editor;
         let Some(target) = e.memory_import_target() else {
             return self.frame(
@@ -159,7 +159,7 @@ impl Ui<'_> {
             b = b.child(cells)
         }
         let page = d.page();
-        let pages = MemoryEditor::pages(capacity);
+        let pages = logisim_editor::memory::MemoryEditor::pages(capacity);
         self.frame(
             tr(if ram { "RAM contents" } else { "ROM contents" }),
             b,

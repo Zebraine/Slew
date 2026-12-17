@@ -19,65 +19,45 @@ fn project_options_navigates_and_records_main_against_the_file_baseline() {
     let document = h.files.present(&h.ws);
     assert_eq!(document.path.as_deref(), Some(path.as_path()));
     assert!(!document.dirty);
-    h.ws.set_document(document);
 
     let open_overview = |h: &mut super::Harness| {
         h.click("Project");
         h.click("Project Options…");
-        assert!(h.frame(vec![]).iter().any(|(s, _)| s == "Project Options"));
-    };
-    let last_action = |h: &mut super::Harness, label| {
-        let rows = h.frame(vec![]);
-        let position = rows.iter().rev().find(|(s, _)| s == label).unwrap().1;
-        h.click_at(position);
+        assert!(h.visible("Project Options"));
     };
     open_overview(&mut h);
-    last_action(&mut h, "Open");
-    assert!(!h.frame(vec![]).iter().any(|(s, _)| s == "Project Options"));
+    h.click("open-1");
+    assert!(!h.visible("Project Options"));
     assert_eq!(h.ws.active_circuit(), child);
     assert_eq!(h.ws.project().main, original);
     assert!(!h.files.present(&h.ws).dirty);
     open_overview(&mut h);
     // The first row is already main; its disabled action has no effect.
-    h.click("Set as Main");
+    h.click("main-0");
     assert!(!h.files.present(&h.ws).dirty);
     // Open the original again, then promote the other row without navigating to it.
-    h.click("Open");
-    h.frame(vec![]);
+    h.click("open-0");
+    h.frame();
     crate::simulation::apply_project(
         &mut h.sim,
         &[],
-        logisim_ui::SimulationAction::SetInput { id: pin, value: 1 },
+        logisim_editor::SimulationAction::SetInput { id: pin, value: 1 },
     );
     open_overview(&mut h);
-    last_action(&mut h, "Set as Main");
+    h.click("main-1");
     assert_eq!(h.ws.active_circuit(), original);
     assert_eq!(h.ws.project().main, child);
     assert!(h.files.present(&h.ws).dirty);
-    h.ws.set_document(h.files.present(&h.ws));
-    assert!(h.frame(vec![]).iter().any(|(s, _)| s == "Unsaved changes"));
+    assert!(h.visible("Unsaved changes"));
     assert_eq!(h.sim.input(pin).unwrap().number(), Some(1));
     h.click("Close");
-    h.click_at(egui::pos2(1050., 730.));
-    for (modifiers, main, dirty) in [
-        (egui::Modifiers::COMMAND, original, false),
-        (
-            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-            child,
-            true,
-        ),
-    ] {
-        h.frame(vec![egui::Event::Key {
-            key: egui::Key::Z,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers,
-        }]);
+    h.click_at(super::point(super::px(1050.), super::px(730.)));
+    for (key, main, dirty) in [("z", original, false), ("shift-z", child, true)] {
+        h.primary(key);
         assert_eq!(h.ws.project().main, main);
         assert_eq!(h.ws.active_circuit(), original);
         assert_eq!(h.files.present(&h.ws).dirty, dirty);
-        h.frame(vec![]);
+        h.frame();
         assert_eq!(h.sim.input(pin).unwrap().number(), Some(1));
     }
     open_overview(&mut h);
@@ -85,7 +65,7 @@ fn project_options_navigates_and_records_main_against_the_file_baseline() {
     assert!(
         matches!(h.files.dialog, Some(Dialog::Picker(ref picker)) if picker.mode == Mode::Plugin)
     );
-    assert!(!h.frame(vec![]).iter().any(|(s, _)| s == "Project Options"));
+    assert!(!h.visible("Project Options"));
 }
 
 #[test]
@@ -98,9 +78,8 @@ fn label_bearing_placements_reopen_with_serif_and_joystick_keeps_its_native_font
     ] {
         let path = dir.path(&format!("{name}.circ"));
         let mut h = super::Harness::default();
-        logisim_ui::configure(&h.ctx);
-        h.ws.apply_settings(logisim_ui::Settings {
-            default_font_family: logisim_ui::FontPreset::Serif,
+        h.ws.apply_settings(logisim_editor::Settings {
+            default_font_family: logisim_editor::FontPreset::Serif,
             default_font_bold: true,
             default_font_italic: true,
             default_font_size: Some(24),
@@ -108,9 +87,9 @@ fn label_bearing_placements_reopen_with_serif_and_joystick_keeps_its_native_font
         });
         h.click("Components");
         h.click("Search · Ctrl+F");
-        h.frame(vec![egui::Event::Text(name[..name.len() - 1].into())]);
+        h.text(&name[..name.len() - 1]);
         h.click(name);
-        h.click_at(egui::pos2(650., 300.));
+        h.click_at(super::point(super::px(650.), super::px(300.)));
         let placed = &h.ws.circuit().components;
         assert_eq!(placed.len(), 1, "{name}");
         assert_eq!(placed[0].kind, kind);
@@ -136,12 +115,10 @@ fn label_bearing_placements_reopen_with_serif_and_joystick_keeps_its_native_font
 
 #[test]
 fn placing_and_reopening_unary_gates_preserves_their_sizes() {
-    use egui::pos2;
     use logisim_core::{Gate, GateSize};
     let dir = crate::tests::support::Temp::new();
     let path = dir.path("unary.circ");
     let mut h = super::Harness::default();
-    logisim_ui::configure(&h.ctx);
     h.click("Components");
     h.click("Gates");
     for (gate, default, x) in [
@@ -149,12 +126,12 @@ fn placing_and_reopening_unary_gates_preserves_their_sizes() {
         (Gate::Buffer, GateSize::Wide, 750.0),
         (Gate::Not, GateSize::Wide, 850.0),
     ] {
-        h.ws.apply_settings(logisim_ui::Settings {
+        h.ws.apply_settings(logisim_editor::Settings {
             default_gate_size: default,
             ..h.ws.preferences()
         });
         h.click(gate.name());
-        h.click_at(pos2(x, 300.0));
+        h.click_at(super::point(super::px(x), super::px(300.)));
     }
     let components = &h.ws.circuit().components;
     let expected = [
@@ -184,13 +161,12 @@ fn library_picker_is_additive_and_failure_or_cancel_keeps_document_baseline() {
     let mut files = Files::default();
     let mut workspace = Workspace::default();
     let mut sim = Simulator::default();
-    let ctx = egui::Context::default();
     files
         .storage
         .open_legacy_fixture(workspace.project(), &current);
     let bytes = std::fs::read(&current).unwrap();
     for cancel in [true, false] {
-        files.request(FileAction::ImportLibrary, &ctx, &mut workspace, &mut sim);
+        files.request(FileAction::ImportLibrary, &mut workspace, &mut sim);
         let dialog = files.dialog.take().unwrap();
         assert!(matches!(&dialog, Dialog::Picker(p) if p.mode == Mode::Library));
         let response = if cancel {
@@ -198,16 +174,15 @@ fn library_picker_is_additive_and_failure_or_cancel_keeps_document_baseline() {
         } else {
             Response::Pick(temp.path("missing.circ"))
         };
-        files.respond(dialog, response, &ctx, &mut workspace, &mut sim);
+        files.respond(dialog, response, &mut workspace, &mut sim);
         assert!(!files.storage.dirty(workspace.project()));
         files.dialog = None;
     }
-    files.request(FileAction::ImportLibrary, &ctx, &mut workspace, &mut sim);
+    files.request(FileAction::ImportLibrary, &mut workspace, &mut sim);
     let dialog = files.dialog.take().unwrap();
     files.respond(
         dialog,
         Response::Pick(library.clone()),
-        &ctx,
         &mut workspace,
         &mut sim,
     );
@@ -228,21 +203,20 @@ fn cancelling_save_before_new_preserves_document_and_clears_deferred_action() {
     let project = Project::single("unsaved", circuit);
     workspace.replace_project(project.clone());
     let mut sim = Simulator::default();
-    let ctx = egui::Context::default();
-    files.request(FileAction::New, &ctx, &mut workspace, &mut sim);
+    files.request(FileAction::New, &mut workspace, &mut sim);
     let dialog = files.dialog.take().unwrap();
     assert!(matches!(dialog, Dialog::Unsaved(NextDocument::New)));
-    files.respond(dialog, Response::Save, &ctx, &mut workspace, &mut sim);
+    files.respond(dialog, Response::Save, &mut workspace, &mut sim);
     let dialog = files.dialog.take().unwrap();
     assert!(matches!(dialog, Dialog::Picker(_)));
     assert!(matches!(files.after_save, Some(NextDocument::New)));
-    files.respond(dialog, Response::Cancel, &ctx, &mut workspace, &mut sim);
+    files.respond(dialog, Response::Cancel, &mut workspace, &mut sim);
     assert!(!files.busy());
     assert!(files.after_save.is_none());
     assert_eq!(workspace.project(), &project);
-    files.request(FileAction::New, &ctx, &mut workspace, &mut sim);
+    files.request(FileAction::New, &mut workspace, &mut sim);
     let dialog = files.dialog.take().unwrap();
-    files.respond(dialog, Response::Discard, &ctx, &mut workspace, &mut sim);
+    files.respond(dialog, Response::Discard, &mut workspace, &mut sim);
     assert_eq!(workspace.project(), &Project::default());
     assert!(!files.storage.dirty(workspace.project()));
 }
@@ -254,33 +228,26 @@ fn recent_navigation_keeps_the_chosen_target_through_dirty_save_as() {
     let copy = temp.path("copy.lrs");
     let project = Project::single("remembered", Circuit::default());
     std::fs::write(&target, logisim_file::serialize(&project).unwrap()).unwrap();
-    let ctx = egui::Context::default();
     let mut ws = Workspace::default();
     let mut sim = Simulator::default();
     let mut files = Files::default();
-    ws.set_recent(vec![target.to_str().unwrap().into()]);
+    ws.recent = vec![target.to_str().unwrap().into()];
     ws.replace_project(Project::single("unsaved", Circuit::default()));
     for answer in [Response::Cancel, Response::Save] {
-        files.request(FileAction::OpenRecent(0), &ctx, &mut ws, &mut sim);
+        files.request(FileAction::OpenRecent(0), &mut ws, &mut sim);
         let dialog = files.dialog.take().unwrap();
         assert!(matches!(dialog, Dialog::Unsaved(NextDocument::Recent(_))));
-        files.respond(dialog, answer, &ctx, &mut ws, &mut sim);
+        files.respond(dialog, answer, &mut ws, &mut sim);
         assert_eq!(ws.circuit_name(), "unsaved");
     }
     let dialog = files.dialog.take().unwrap();
-    files.respond(
-        dialog,
-        Response::Pick(copy.clone()),
-        &ctx,
-        &mut ws,
-        &mut sim,
-    );
+    files.respond(dialog, Response::Pick(copy.clone()), &mut ws, &mut sim);
     assert_eq!(ws.circuit_name(), "remembered");
     assert_eq!(
         ws.recent(),
         &[target.to_str().unwrap(), copy.to_str().unwrap()]
     );
-    files.request(FileAction::ClearRecent, &ctx, &mut ws, &mut sim);
+    files.request(FileAction::ClearRecent, &mut ws, &mut sim);
     assert!(ws.recent().is_empty());
     assert!(!files.storage.dirty(ws.project()));
 }
@@ -298,10 +265,7 @@ fn startup_honors_cli_and_reopen_and_removes_only_the_failed_entry() {
     let mut ws = Workspace::default();
     let mut sim = Simulator::default();
     let mut files = Files::default();
-    ws.set_recent(vec![
-        bad.to_str().unwrap().into(),
-        good.to_str().unwrap().into(),
-    ]);
+    ws.recent = vec![bad.to_str().unwrap().into(), good.to_str().unwrap().into()];
     files.startup(None, &mut ws, &mut sim);
     assert!(!files.busy() && files.storage.path.is_none());
     let mut values = ws.preferences();
@@ -314,22 +278,14 @@ fn startup_honors_cli_and_reopen_and_removes_only_the_failed_entry() {
     files.dialog = None;
     files.startup(None, &mut ws, &mut sim);
     assert_eq!(ws.circuit_name(), "opened");
-    ws.set_recent(vec![bad.to_str().unwrap().into()]);
+    ws.recent = vec![bad.to_str().unwrap().into()];
     files.startup(Some(good.clone()), &mut ws, &mut sim);
     assert_eq!(
         ws.recent(),
         &[good.to_str().unwrap(), bad.to_str().unwrap()]
     );
-    ws.set_recent(vec![
-        bad.to_str().unwrap().into(),
-        good.to_str().unwrap().into(),
-    ]);
-    files.request(
-        FileAction::Save,
-        &egui::Context::default(),
-        &mut ws,
-        &mut sim,
-    );
+    ws.recent = vec![bad.to_str().unwrap().into(), good.to_str().unwrap().into()];
+    files.request(FileAction::Save, &mut ws, &mut sim);
     assert_eq!(ws.recent()[0], bad.to_str().unwrap());
 }
 
@@ -374,15 +330,14 @@ fn dark_artwork_preference_preserves_saved_project_bytes_on_reopen() {
     assert!(h.files.load(&path, &mut h.ws, &mut h.sim));
     let loaded = h.ws.project().clone();
     for enabled in [false, true] {
-        h.ws.apply_settings(logisim_ui::Settings {
-            theme: logisim_ui::ThemeMode::Dark,
+        h.ws.apply_settings(logisim_editor::Settings {
+            theme: logisim_editor::ThemeMode::Dark,
             dark_artwork_contrast: enabled,
             ..h.ws.preferences()
         });
-        h.frame(vec![]);
+        h.frame();
         assert!(!h.files.present(&h.ws).dirty);
-        h.files
-            .request(FileAction::Save, &h.ctx, &mut h.ws, &mut h.sim);
+        h.files.request(FileAction::Save, &mut h.ws, &mut h.sim);
         assert!(!h.files.busy());
         assert_eq!(std::fs::read(&path).unwrap(), original);
         assert!(h.files.load(&path, &mut h.ws, &mut h.sim));

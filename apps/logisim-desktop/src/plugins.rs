@@ -3,8 +3,8 @@ use logisim_core::{
     Project,
     plugin::{PluginSource, api},
 };
+use logisim_editor::i18n::tr;
 use logisim_plugin::{Plugin, Registry, WasmEngine};
-use logisim_ui::i18n::tr;
 #[cfg(test)]
 mod tests;
 use std::{
@@ -12,8 +12,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) fn desktop_engine(preference: logisim_ui::WasmEnginePreference) -> WasmEngine {
-    if preference == logisim_ui::WasmEnginePreference::Wasmtime && WasmEngine::Wasmtime.available()
+pub(crate) fn desktop_engine(preference: logisim_editor::WasmEnginePreference) -> WasmEngine {
+    if preference == logisim_editor::WasmEnginePreference::Wasmtime
+        && WasmEngine::Wasmtime.available()
     {
         WasmEngine::Wasmtime
     } else {

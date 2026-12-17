@@ -10,7 +10,7 @@ use std::time::Instant;
 
 #[derive(Default)]
 struct Engine {
-    input: Option<Box<logisim_ui::PluginInputTarget>>,
+    input: Option<Box<logisim_editor::PluginInputTarget>>,
     sim: ProjectSimulator,
     clocks: Clocks,
     propagation: Propagation,
@@ -179,7 +179,7 @@ impl Engine {
     fn snapshot(&mut self) -> Option<Snapshot> {
         let context = self.context.as_ref()?;
         let circuit = &context.project.circuit(context.circuit)?.circuit;
-        let mut view = logisim_ui::i18n::with_language(context.language, || {
+        let mut view = logisim_editor::i18n::with_language(context.language, || {
             present_project(circuit, &self.sim, &context.path)
         });
         view.initial_steps = self.initial_steps.unwrap_or(view.steps);

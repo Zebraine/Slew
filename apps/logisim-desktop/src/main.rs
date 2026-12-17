@@ -1,4 +1,6 @@
-//! Desktop host; editor presentation and navigation live in logisim-ui.
+//! Single-window GPUI desktop host.
+#![forbid(unsafe_code)]
+
 mod analysis;
 mod background;
 mod clocks;
@@ -16,11 +18,22 @@ mod storage;
 #[cfg(test)]
 mod tests;
 mod window;
-use window::WindowGeometry as _;
+mod workspace;
 
-fn main() -> eframe::Result {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--print-plugin-engines"))
-    {
+use gpui::{Context, Entity, Window, prelude::*};
+use logisim_editor::{
+    FileAction,
+    i18n::{tr, with_language},
+};
+use logisim_ui_gpui::{GpuiWorkspace, dialogs::PreferenceRequest};
+use simulation::Host;
+use std::time::{Duration, Instant};
+use window::WindowGeometry as _;
+use workspace::{Workspace, WorkspaceExt};
+
+fn main() -> std::io::Result<()> {
+    let argument = std::env::args_os().nth(1);
+    if argument.as_deref() == Some(std::ffi::OsStr::new("--print-plugin-engines")) {
         // Packaging queries the actual executable before any preferences or window are opened.
         use logisim_plugin::WasmEngine;
         let engines: Vec<_> = [WasmEngine::Wasmi, WasmEngine::Wasmtime]
@@ -31,208 +44,334 @@ fn main() -> eframe::Result {
         println!(
             "{}",
             serde_json::json!({
-                "default": plugins::desktop_engine(Default::default()).code(),
                 "available": engines,
                 "cache_feature": cfg!(feature = "wasmtime-cache"),
+                "default": plugins::desktop_engine(Default::default()).code(),
                 "private_disk_cache": cfg!(all(feature = "wasmtime-cache", target_os = "linux")),
             })
         );
         return Ok(());
     }
-    restart::wait_for_previous_process()
-        .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
-    let mut workspace = logisim_ui::Workspace::default();
-    let preferences = preferences::Preferences::load(&mut workspace);
-    let window = preferences.initial_window(&workspace);
-    eframe::run_native(
-        "Logisim rs — main · Untitled",
-        window.options(),
-        Box::new(move |cc| {
-            logisim_ui::configure(&cc.egui_ctx);
-            workspace.preferences().apply_appearance(&cc.egui_ctx);
-            let files = files::Files::for_desktop(preferences.recovery_directory(), &mut workspace);
-            let mut app = DesktopApp {
-                analysis: Default::default(),
-                generation: Default::default(),
-                last_panels: workspace.layout(),
-                replacement: None,
-                workspace,
-                preferences,
-                window,
-                initial_geometry_pending: true,
-                simulator: simulation::worker::Worker::new({
-                    let ctx = cc.egui_ctx.clone();
-                    move || ctx.request_repaint()
-                }),
-                rates: Default::default(),
-                files,
-                window_title: String::new(),
-            };
-            logisim_ui::i18n::with_language(app.workspace.language(), || {
-                app.files.startup(
-                    std::env::args_os().nth(1).map(Into::into),
-                    &mut app.workspace,
-                    &mut app.simulator,
-                );
-            });
-            app.workspace.simulation_mut().awaiting_snapshot = true;
-            Ok(Box::new(app))
-        }),
-    )
+
+    restart::wait_for_previous_process()?;
+    let mut model = Workspace::default();
+    let preferences = preferences::Preferences::load(&mut model);
+    let initial = preferences.initial_window(&model);
+    logisim_ui_gpui::application().run(move |cx| {
+        cx.set_app_identity(window::APP_ID, "Logisim rs");
+        let open = cx.open_window(initial.options(cx), move |w, cx| {
+            cx.new(|cx| {
+                DesktopApp::new(model, preferences, initial, argument.map(Into::into), w, cx)
+            })
+        });
+        cx.spawn(async move |_| {
+            open.await.expect("open desktop window");
+        })
+        .detach();
+        cx.activate(true);
+    });
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trigger {
+    Workspace,
+    Refresh,
+    Close,
 }
 
 struct DesktopApp {
+    view: Entity<GpuiWorkspace>,
     analysis: analysis::Service,
     generation: generation::Service,
     preferences: preferences::Preferences,
-    workspace: logisim_ui::Workspace,
     simulator: simulation::worker::Worker,
     rates: runtime_rates::RuntimeRates,
     files: files::Files,
-    window_title: String,
     window: window::WindowState,
-    initial_geometry_pending: bool,
-    last_panels: logisim_ui::WorkspaceLayout,
-    // Drop the child's stdin after Files and its recovery lease during shutdown.
+    title: String,
+    wake: async_channel::Sender<()>,
+    // The restart pipe is released after worker shutdown and recovery unlock.
     replacement: Option<std::process::Child>,
 }
 
-impl eframe::App for DesktopApp {
-    fn ui(&mut self, ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
-        logisim_ui::i18n::with_language(self.workspace.language(), || self.show(ui));
+fn wake(sender: &async_channel::Sender<()>) -> impl Fn() + Send + 'static {
+    let sender = sender.clone();
+    move || {
+        let _ = sender.force_send(());
     }
 }
+
 impl DesktopApp {
-    fn show(&mut self, ui: &mut eframe::egui::Ui) {
-        use simulation::Host;
-        if self.replacement.is_some() {
-            return;
-        }
-        self.rates
-            .record_ticks(self.simulator.receive(&mut self.workspace));
-        self.rates.present(
-            std::time::Instant::now(),
-            ui.ctx().cumulative_frame_nr(),
-            self.workspace.simulation_mut(),
-        );
-        ui.ctx()
-            .request_repaint_after(runtime_rates::REFRESH_INTERVAL);
-        if ui.input(|i| i.viewport().close_requested()) && !self.files.allow_close {
-            ui.ctx()
-                .send_viewport_cmd(eframe::egui::ViewportCommand::CancelClose);
-            self.files.request(
-                logisim_ui::FileAction::Close,
-                ui.ctx(),
-                &mut self.workspace,
-                &mut self.simulator,
-            );
-        }
-        self.files.present_recovery(&mut self.workspace);
-        self.workspace
-            .set_document(self.files.present(&self.workspace));
-        ui.add_enabled_ui(!self.files.busy(), |ui| {
-            if self.files.capturing_image() {
-                // Suppress interaction and tooltips while painting the original canvas colors.
-                ui.set_opacity(1.);
-            }
-            self.workspace.show(ui);
+    fn new(
+        mut model: Workspace,
+        preferences: preferences::Preferences,
+        window: window::WindowState,
+        cli: Option<std::path::PathBuf>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (sender, receiver) = async_channel::bounded(1);
+        let mut simulator = simulation::worker::Worker::new(wake(&sender));
+        let mut files = files::Files::for_desktop(preferences.recovery_directory(), &mut model);
+        with_language(model.language(), || {
+            files.startup(cli, &mut model, &mut simulator)
         });
-        for action in self.workspace.take_file_actions() {
-            self.files
-                .request(action, ui.ctx(), &mut self.workspace, &mut self.simulator);
-        }
-        self.files.show(
-            ui.ctx(),
-            &mut self.workspace,
-            &mut self.simulator,
-            &mut self.preferences,
-        );
-        self.sync_layout(ui);
-        self.replacement = self.files.restart_if_pending(
-            ui.ctx(),
-            &mut self.workspace,
-            &mut self.preferences,
-            restart::spawn,
-        );
-        if self.replacement.is_some() {
+        model.simulation_mut().awaiting_snapshot = true;
+        let model = cx.new(|_| model);
+        let view = cx.new(|cx| {
+            let mut view = GpuiWorkspace::new(model, w, cx);
+            view.use_host_generation();
+            view
+        });
+        cx.observe_in(&view, w, |app, _, w, cx| {
+            app.update(Trigger::Workspace, w, cx)
+        })
+        .detach();
+        // The editor routes File → Exit and its configurable shortcut.
+        // Veto native closes until the same transaction has finished.
+        let weak = cx.weak_entity();
+        w.on_window_should_close(cx, move |w, cx| {
+            let _ = weak.update(cx, |app, cx| app.update(Trigger::Close, w, cx));
+            false
+        });
+        cx.spawn_in(w, async move |weak, cx| {
+            while receiver.recv().await.is_ok() {
+                let Ok(Ok(())) = cx
+                    .update(|w, cx| weak.update(cx, |app, cx| app.update(Trigger::Refresh, w, cx)))
+                else {
+                    break;
+                };
+            }
+        })
+        .detach();
+        cx.spawn_in(w, async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(runtime_rates::REFRESH_INTERVAL)
+                    .await;
+                let Ok(Ok(())) = cx
+                    .update(|w, cx| weak.update(cx, |app, cx| app.update(Trigger::Refresh, w, cx)))
+                else {
+                    break;
+                };
+            }
+        })
+        .detach();
+        let mut app = Self {
+            view,
+            analysis: Default::default(),
+            generation: Default::default(),
+            preferences,
+            simulator,
+            rates: Default::default(),
+            files,
+            window,
+            title: String::new(),
+            wake: sender,
+            replacement: None,
+        };
+        app.update(Trigger::Refresh, w, cx);
+        app
+    }
+
+    fn update(&mut self, trigger: Trigger, w: &mut Window, cx: &mut Context<Self>) {
+        if self.files.allow_close {
             return;
         }
-        self.preferences.synchronize(&mut self.workspace);
-        let context = ui.ctx().clone();
-        self.analysis
-            .update(&mut self.workspace, move || context.request_repaint());
-        let context = ui.ctx().clone();
-        self.generation
-            .update(&mut self.workspace, move || context.request_repaint());
-        let view = self.files.present(&self.workspace);
-        if !self.files.allow_close {
-            self.files.autosave.update(
-                std::time::Instant::now(),
-                self.workspace.preferences().files,
-                view.dirty,
-                &self.files.storage,
-                self.workspace.project(),
-            );
+        let printing = self.files.printing();
+        self.view.clone().update(cx, |view, cx| {
+            with_language(view.settings(cx).language, || {
+                self.synchronize(trigger, view, w, cx)
+            })
+        });
+        if self.files.allow_close {
+            self.simulator.stop();
+            self.files.autosave = Default::default();
+            self.wake.close();
+            w.remove_window();
+            return;
         }
-        let title = format!(
-            "Logisim rs — {} · {}{}{}{}",
-            view.circuit_name,
-            view.display_title(),
-            match self.files.storage.bound_format() {
-                logisim_file::ProjectFormat::Circ => logisim_ui::i18n::tr(" · Legacy .circ"),
-                logisim_file::ProjectFormat::Lrs if view.untitled => ".lrs",
-                logisim_file::ProjectFormat::Lrs => "",
-            },
-            if view.dirty { " *" } else { "" },
-            if view.partial {
-                logisim_ui::i18n::tr(" (partial)")
-            } else {
-                ""
-            }
-        );
-        if self.window_title != title {
-            ui.ctx()
-                .send_viewport_cmd(eframe::egui::ViewportCommand::Title(title.clone()));
-            self.window_title = title;
+        if !printing && self.files.printing() {
+            Self::poll_print(w, cx);
         }
-        self.simulator.set_plugins(self.files.plugins.clone());
-        self.simulator
-            .synchronize(&mut self.workspace, self.files.suspends_simulation());
-        for action in self.workspace.take_simulation_actions() {
-            self.simulator.action(action);
+        if trigger == Trigger::Refresh {
+            cx.notify()
         }
     }
 
-    fn sync_layout(&mut self, ui: &eframe::egui::Ui) {
-        let before_window = self.window;
-        let reset = self.workspace.take_window_reset();
-        if reset {
-            self.window = window::WindowState::default();
+    fn poll_print(w: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(w, async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let Ok(Ok(true)) = cx.update(|w, cx| {
+                    weak.update(cx, |app, cx| {
+                        if !app.files.printing() {
+                            return false;
+                        }
+                        app.view
+                            .update(cx, |view, cx| app.files.present_dialog(view, w, cx));
+                        true
+                    })
+                }) else {
+                    break;
+                };
+            }
+        })
+        .detach();
+    }
+
+    fn synchronize(
+        &mut self,
+        trigger: Trigger,
+        view: &mut GpuiWorkspace,
+        w: &mut Window,
+        cx: &mut Context<GpuiWorkspace>,
+    ) {
+        let close = trigger == Trigger::Close;
+        let refresh = trigger == Trigger::Refresh;
+        if close {
+            view.finish_edit(w, cx);
         }
-        if self.initial_geometry_pending && ui.ctx().cumulative_frame_nr() == 0 {
-            // egui-winit sampled the initial monitor before applying the user's UI scale.
-            ui.ctx().request_repaint();
-        } else if self.initial_geometry_pending || reset {
-            self.initial_geometry_pending = false;
-            self.window = self.window.restore(ui.ctx());
-        } else {
-            let zoom = ui.ctx().zoom_factor();
-            ui.input(|i| {
-                self.window
-                    .observe(i.viewport(), i.viewport_rect().size(), zoom)
-            });
-        }
-        let panels = self.workspace.layout();
-        let options = self.workspace.preferences().workspace;
-        self.preferences.observe_layout(
-            (reset || options.restore_window && before_window != self.window)
-                .then_some(self.window),
-            (reset || options.restore_panels && self.last_panels != panels).then_some(panels),
-            std::time::Instant::now(),
-        );
-        self.last_panels = panels;
+        let requests = view.take_requests(cx);
+        let reset = requests
+            .preferences
+            .contains(&PreferenceRequest::ResetLayout);
+        let before = self.window;
+        window::update(&mut self.window, reset, w, cx);
+        let now = Instant::now();
+        let changed = close
+            || !requests.files.is_empty()
+            || !requests.responses.is_empty()
+            || !requests.preferences.is_empty();
+        let frames =
+            view.circuit.read(cx).painted_frames() + view.appearance.read(cx).painted_frames();
+        let (doc, replaced) = view.model.update(cx, |m, cx| {
+            let options = m.settings.workspace;
+            self.preferences.observe_layout(
+                (reset || options.restore_window && before != self.window).then_some(self.window),
+                (reset || options.restore_panels && m.layout != view.layout())
+                    .then_some(view.layout()),
+                now,
+            );
+            m.layout = view.layout();
+            m.retry_settings = requests.preferences.contains(&PreferenceRequest::Retry);
+            for response in requests.responses {
+                self.files
+                    .answer(response, m, &mut self.simulator, &mut self.preferences);
+            }
+            for action in requests
+                .files
+                .into_iter()
+                .chain(close.then_some(FileAction::Close))
+            {
+                self.files.request(action, m, &mut self.simulator);
+            }
+            self.replacement =
+                self.files
+                    .restart_if_pending(m, &mut self.preferences, restart::spawn);
+            if self.files.allow_close {
+                self.preferences.flush_layout()
+            }
+            self.preferences.synchronize(m);
+            let doc = self.files.present(m);
+            let replaced = self.files.take_replacement();
+            if !self.files.allow_close {
+                self.files.autosave.update(
+                    now,
+                    m.settings.files,
+                    doc.dirty,
+                    &self.files.storage,
+                    m.project(),
+                );
+                self.files
+                    .present_recovery(m, view.recovery_settings_open());
+                self.simulator.set_plugins(self.files.plugins.clone());
+                self.simulator
+                    .synchronize(m, self.files.suspends_simulation());
+                if replaced {
+                    // Component IDs in queued input belong to the previous document.
+                    self.simulator
+                        .action(logisim_editor::SimulationAction::SetTickRate(
+                            m.settings.tick_hz.get(),
+                        ));
+                } else {
+                    for action in requests.simulation {
+                        self.simulator.action(action)
+                    }
+                }
+                if refresh {
+                    self.rates.record_ticks(self.simulator.receive(m));
+                    self.rates.present(now, frames, m.simulation_mut());
+                }
+                if changed || refresh {
+                    cx.notify()
+                }
+            }
+            (doc, replaced)
+        });
         if self.files.allow_close {
-            self.preferences.flush_layout();
+            return;
         }
+        if replaced {
+            view.document_replaced(w, cx)
+        }
+        self.set_title(&doc, w);
+        view.set_document(doc, cx);
+        self.files.capture_canvas(view, cx);
+        self.files.present_dialog(view, w, cx);
+        self.update_jobs(requests.analysis, view, w, cx);
+    }
+
+    fn set_title(&mut self, doc: &logisim_editor::DocumentView, w: &mut Window) {
+        let title = format!(
+            "Logisim rs — {} · {}{}{}{}",
+            doc.circuit_name,
+            doc.display_title(),
+            match self.files.storage.bound_format() {
+                logisim_file::ProjectFormat::Circ => tr(" · Legacy .circ"),
+                logisim_file::ProjectFormat::Lrs if doc.untitled => ".lrs",
+                _ => "",
+            },
+            if doc.dirty { " *" } else { "" },
+            if doc.partial { tr(" (partial)") } else { "" }
+        );
+        if title != self.title {
+            w.set_window_title(&title);
+            self.title = title;
+        }
+    }
+
+    fn update_jobs(
+        &mut self,
+        analysis: Option<logisim_ui_gpui::dialogs::AnalysisRequest>,
+        view: &mut GpuiWorkspace,
+        w: &mut Window,
+        cx: &mut Context<GpuiWorkspace>,
+    ) {
+        if let Some((serial, result)) = self.analysis.update(
+            view.model.read(cx).project(),
+            analysis.map(Into::into),
+            |s| view.analysis_pending(s),
+            wake(&self.wake),
+        ) {
+            view.receive_analysis(serial, result, w, cx);
+        }
+        let task = view.take_generation_request();
+        if let Some((serial, result)) = self.generation.update(
+            view.model.read(cx),
+            task,
+            |s| view.generation_pending(s),
+            wake(&self.wake),
+        ) {
+            view.receive_generation(serial, result, w, cx);
+        }
+    }
+}
+impl Render for DesktopApp {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.view.clone()
     }
 }

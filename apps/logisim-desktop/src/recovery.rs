@@ -2,8 +2,8 @@
 mod slot;
 use crate::{plugins, storage::Storage};
 use logisim_core::Project;
+use logisim_editor::FileSettings;
 use logisim_preferences::storage::FileLock;
-use logisim_ui::FileSettings;
 use slot::CHANGED;
 pub(crate) use slot::checksum;
 use slot::{Metadata, Pair};
@@ -86,8 +86,8 @@ impl Autosave {
     pub fn pending(&self) -> bool {
         !self.observed.empty()
     }
-    pub fn view(&self) -> logisim_ui::RecoveryView {
-        use logisim_ui::SnapshotState;
+    pub fn view(&self) -> logisim_editor::RecoveryView {
+        use logisim_editor::SnapshotState;
         let state = if !matches!(self.access, Access::Readable) || self.observed.unreadable() {
             SnapshotState::Unavailable {
                 snapshot_present: self.pending(),
@@ -102,16 +102,16 @@ impl Autosave {
         } else {
             SnapshotState::Empty
         };
-        logisim_ui::RecoveryView {
+        logisim_editor::RecoveryView {
             owned: self.owned.is_some(),
             state,
             directory: self.directory.as_ref().map(|p| p.display().to_string()),
             error: self.error.clone(),
         }
     }
-    pub fn publish(&mut self, w: &mut logisim_ui::Workspace) {
+    pub fn publish(&mut self, w: &mut crate::workspace::Workspace) {
         if std::mem::take(&mut self.changed) {
-            w.set_recovery_view(self.view());
+            w.host.recovery = self.view();
         }
     }
     pub fn recover(&mut self, storage: &mut Storage) -> Result<Project, String> {
@@ -269,7 +269,7 @@ impl Autosave {
 
     pub fn clear_owned(&mut self) -> Result<(), String> {
         if self.owned.is_none() {
-            return Err(logisim_ui::RecoveryView::FOREIGN_OWNER.into());
+            return Err(logisim_editor::RecoveryView::FOREIGN_OWNER.into());
         }
         self.remove_observed()
     }
@@ -281,7 +281,7 @@ impl Autosave {
             return self.clear_owned();
         }
         if !self.pending() || (matches!(self.access, Access::Readable) && self.metadata.is_some()) {
-            return Err(logisim_ui::RecoveryView::FOREIGN_OWNER.into());
+            return Err(logisim_editor::RecoveryView::FOREIGN_OWNER.into());
         }
         // Hold OWNER across verification and both removals. A writer cannot
         // acquire the slot between our ownership check and the operation lock.

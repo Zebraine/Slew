@@ -3,8 +3,8 @@ use super::values::probe_text;
 use super::*;
 use logisim_core::{Circuit, Project, Radix};
 use logisim_core::{Component, Kind, Point};
+use logisim_editor::{SignalTone, SimulationAction};
 use logisim_sim::{ProjectSimulator, Value};
-use logisim_ui::{SignalTone, SimulationAction};
 
 #[test]
 fn presentation_retains_each_display_family_and_prunes_removed_devices() {

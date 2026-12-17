@@ -26,7 +26,12 @@ pub(crate) fn column() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
 }
 pub(crate) fn label(text: impl Into<String>) -> Div {
-    div().min_w_0().truncate().child(text.into())
+    let text = text.into();
+    div()
+        .debug_selector(|| text.clone())
+        .min_w_0()
+        .truncate()
+        .child(text)
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Skin {
@@ -214,7 +219,7 @@ impl Ui<'_> {
     ) -> Div {
         let s = self.skin;
         if self.ws.edit.as_ref().is_some_and(|(key, _)| *key == field) {
-            return text_input::text_input(s, self.owner.clone(), multi);
+            return text_input::text_input(s, self.owner.clone(), multi).debug_selector(|| value);
         }
         let owner = self.owner.clone();
         let empty = value.is_empty();

@@ -1,7 +1,8 @@
 //! Explicit transfers of preferences. No document or recovery transaction is involved.
 use super::{Dialog, Files, Mode, Response};
+use crate::workspace::Workspace;
 use crate::{preferences::Preferences, storage};
-use logisim_ui::{SettingsFileAction, Workspace, i18n::tr};
+use logisim_editor::{SettingsFileAction, i18n::tr};
 use std::{fs, path::Path};
 
 impl Files {
@@ -19,7 +20,7 @@ impl Files {
             }
             (_, Response::Cancel) => return,
             (Dialog::Picker(picker), Response::Pick(path)) if picker.mode == Mode::Directory => {
-                workspace.plugin_fallback_directory = Some(path);
+                workspace.host.fallback_directory = Some(path);
                 return;
             }
             (Dialog::Picker(picker), Response::Pick(path)) => {

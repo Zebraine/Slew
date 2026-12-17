@@ -24,7 +24,6 @@ use logisim_editor::{
     drawing::Viewport,
     editor::{self, Tool},
     i18n::{self, tr},
-    libraries::LibraryGroup,
     project::{CircuitCommand, NameDialog},
     shortcuts::Command,
     simulation::frequency,
@@ -137,8 +136,6 @@ pub struct GpuiWorkspace {
     pub circuit: Entity<CircuitCanvasView>,
     pub appearance: Entity<AppearanceCanvasView>,
     pub document: DocumentView,
-    pub recent: Vec<String>,
-    pub libraries: Vec<LibraryGroup>,
     pub(crate) layout: WorkspaceLayout,
     pub(crate) focus: FocusHandle,
     pub(crate) edit: Option<(Field, Draft)>,
@@ -149,7 +146,7 @@ pub struct GpuiWorkspace {
     modal: Option<Modal>,
     dialogs: Vec<Dialog>,
     pub(crate) panels: State,
-    pub host: dialogs::HostInfo,
+    pub(crate) host_generation: bool,
     host_busy: bool,
     suspended: bool,
     navigation: catalogue::Navigation,
@@ -160,7 +157,7 @@ impl GpuiWorkspace {
         let appearance = cx.new(|cx| AppearanceCanvasView::new(model.clone(), w, cx));
         let focus = cx.focus_handle();
         let context = model.read(cx).editor.session.context.clone();
-        let settings = model.read(cx).settings;
+        let layout = model.read(cx).layout;
         cx.observe_in(&model, w, |v, _, w, cx| v.synchronize(w, cx))
             .detach();
         cx.observe_window_activation(w, |v, w, cx| {
@@ -181,9 +178,7 @@ impl GpuiWorkspace {
             circuit,
             appearance,
             document: Default::default(),
-            recent: vec![],
-            libraries: vec![],
-            layout: Default::default(),
+            layout,
             focus,
             edit: None,
             drag: None,
@@ -192,11 +187,7 @@ impl GpuiWorkspace {
             modal: None,
             dialogs: vec![],
             panels: State::default(),
-            host: dialogs::HostInfo {
-                requested_engine: settings.wasm_engine,
-                active_engine: settings.wasm_engine,
-                ..Default::default()
-            },
+            host_generation: false,
             host_busy: false,
             suspended: false,
             navigation: Default::default(),
@@ -242,25 +233,29 @@ impl GpuiWorkspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> crate::SnapshotSender {
+        let sender = self.model.update(cx, |m, cx| {
+            m.replace_project(project);
+            m.libraries = libraries;
+            m.snapshots(cx)
+        });
+        self.document = document;
+        self.document_replaced(w, cx);
+        sender
+    }
+    /// Reset view-local state after a host transaction installed a document
+    /// into the shared model, even when all component IDs were reused.
+    pub fn document_replaced(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.edit = None;
         self.drag = None;
         self.modal = None;
         self.popup = None;
         self.dialogs.clear();
         self.panels.reset();
-        self.host.fallback_sources.clear();
         self.navigation = Default::default();
-        self.libraries.clear();
-        self.document = document;
-        let sender = self.model.update(cx, |m, cx| {
-            m.editor.replace_document(project, m.settings);
-            m.appearance = Default::default();
-            m.name_dialog = None;
-            m.libraries = libraries;
-            m.file_actions.clear();
+        self.model.update(cx, |m, cx| {
             m.set_blocked(self.host_busy);
             self.context = m.editor.session.context.clone();
-            m.snapshots(cx)
+            cx.notify()
         });
         self.zoom(
             if self.settings(cx).default_zoom == DefaultZoom::Fit {
@@ -271,7 +266,6 @@ impl GpuiWorkspace {
             cx,
         );
         self.focus_canvas(w, cx);
-        sender
     }
 
     /// Use at host boundaries such as a native close request. This resolves
@@ -292,13 +286,7 @@ impl GpuiWorkspace {
             if !s.truth_table {
                 self.panels.generator.hide_truth_table()
             }
-            m.editor
-                .simulation
-                .set_tick_rate(&mut m.settings.tick_hz, s.tick_hz);
-            m.settings = s.normalized();
-            m.editor.display = m.settings.editor_display();
-            m.editor
-                .configure_placement(m.settings.placement_defaults(), s.remember_last_properties);
+            m.apply_settings(s);
             cx.notify()
         })
     }
@@ -353,7 +341,7 @@ impl GpuiWorkspace {
             .encode_png()
             .map_err(|e| e.to_string())
     }
-    pub(crate) fn canvas_pixmap(&self, scale: f32, cx: &App) -> Result<tiny_skia::Pixmap, String> {
+    pub fn canvas_pixmap(&self, scale: f32, cx: &App) -> Result<tiny_skia::Pixmap, String> {
         if !scale.is_finite() || scale <= 0. {
             return Err("Invalid scale".into());
         }

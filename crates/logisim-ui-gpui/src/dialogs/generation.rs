@@ -98,7 +98,64 @@ impl GpuiWorkspace {
         }
         cx.notify()
     }
+    /// Delegate generation to a host that owns worker shutdown and snapshot validation.
+    pub fn use_host_generation(&mut self) {
+        self.host_generation = true;
+    }
+    pub fn take_generation_request(&mut self) -> Option<logisim_editor::generation::Request> {
+        self.panels.generator.take_request()
+    }
+    pub fn generation_pending(&self, serial: u64) -> bool {
+        self.panels.generator.generation_pending(serial)
+    }
+    pub fn receive_generation(
+        &mut self,
+        serial: u64,
+        result: Result<logisim_editor::generation::Reply, Error>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.generation_pending(serial) {
+            return;
+        }
+        let truth = self.settings(cx).truth_table;
+        let g = &mut self.panels.generator;
+        if let Some(Build {
+            destination,
+            circuit,
+            expressions,
+        }) = g.receive(serial, result, truth)
+        {
+            let installed = self.model.update(cx, |m, cx| {
+                let e = &mut m.editor;
+                match destination {
+                    Destination::New(n) => e.install_generated(n, *circuit),
+                    Destination::Replace(t) => e.install_rebuilt(t, *circuit),
+                }?;
+                self.panels.expressions.remember(
+                    e.session.project.circuit(e.session.context.active).unwrap(),
+                    expressions,
+                );
+                m.appearance.reset_context();
+                cx.notify();
+                Ok(())
+            });
+            match installed {
+                Ok(()) => {
+                    self.close_page(w, cx);
+                    self.zoom(Zoom::Fit, cx)
+                }
+                Err(e) => g.error = Some(e),
+            }
+        }
+        // A table conversion can schedule expression minimization.
+        self.run_generation(w, cx);
+        cx.notify()
+    }
     pub(super) fn run_generation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.host_generation {
+            return;
+        }
         let state = &mut self.panels;
         if !state.generator.computing {
             state.computation = None;
@@ -124,45 +181,13 @@ impl GpuiWorkspace {
                     return;
                 }
                 let _ = weak.update(cx, |v, cx| {
-                    let truth = v.settings(cx).truth_table;
                     let session = &v.model.read(cx).editor.session;
                     let result = if session.project == project && session.context.active == active {
                         result
                     } else {
                         Err(changed())
                     };
-                    let g = &mut v.panels.generator;
-                    if let Some(Build {
-                        destination,
-                        circuit,
-                        expressions,
-                    }) = g.receive(serial, result, truth)
-                    {
-                        let installed = v.model.update(cx, |m, cx| {
-                            let e = &mut m.editor;
-                            match destination {
-                                Destination::New(n) => e.install_generated(n, *circuit),
-                                Destination::Replace(t) => e.install_rebuilt(t, *circuit),
-                            }?;
-                            v.panels.expressions.remember(
-                                e.session.project.circuit(e.session.context.active).unwrap(),
-                                expressions,
-                            );
-                            m.appearance.reset_context();
-                            cx.notify();
-                            Ok(())
-                        });
-                        match installed {
-                            Ok(()) => {
-                                v.close_page(w, cx);
-                                v.zoom(Zoom::Fit, cx)
-                            }
-                            Err(e) => g.error = Some(e),
-                        }
-                    }
-                    // A table conversion can schedule expression minimization.
-                    v.run_generation(w, cx);
-                    cx.notify()
+                    v.receive_generation(serial, result, w, cx);
                 });
             });
         })
@@ -672,7 +697,11 @@ mod tests {
     fn invalid_draft_blocks_build_and_revert_preserves_applied_logic() {
         let mut s = State::default();
         s.generator.open = true;
-        s.typing(Input::Expression, "A & (");
+        s.typing(
+            &mut crate::CanvasModel::default(),
+            Input::Expression,
+            "A & (",
+        );
         let g = &mut s.generator;
         apply(g, Op::Apply);
         assert!(g.error.is_some() && g.pending());

@@ -202,11 +202,11 @@ impl Ui<'_> {
     fn files(&self) -> Vec<Item> {
         use Command::*;
         let mut recent = vec![];
-        if self.ws.recent.is_empty() {
+        if self.model.recent.is_empty() {
             recent.push(item("No recent projects", Action::Close).enabled(false))
         }
         for (i, path) in self
-            .ws
+            .model
             .recent
             .iter()
             .take(self.model.settings.workspace.recent_limit)
@@ -217,7 +217,7 @@ impl Ui<'_> {
         recent.push(Item::separator());
         recent.push(
             item("Clear recent", Action::File(FileAction::ClearRecent))
-                .enabled(!self.ws.recent.is_empty()),
+                .enabled(!self.model.recent.is_empty()),
         );
         let mut menu = vec![
             self.command(New),

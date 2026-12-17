@@ -21,15 +21,14 @@ fn missing_and_invalid_confirm_keep_static_definitions_and_valid_plugins_running
         let mut files = Files::default();
         let mut workspace = Workspace::default();
         let mut sim = Simulator::default();
-        let ctx = egui::Context::default();
         // A previously loaded module must not hide a missing dependency in this file.
         files.plugins.load(&bytes_b).unwrap();
         files.load(&path, &mut workspace, &mut sim);
         if !replacement.is_empty() {
             let dialog = files.dialog.take().unwrap();
-            files.respond(dialog, Response::Cancel, &ctx, &mut workspace, &mut sim);
+            files.respond(dialog, Response::Cancel, &mut workspace, &mut sim);
             let active = files.plugins.clone();
-            files.request(FileAction::ResolvePlugins, &ctx, &mut workspace, &mut sim);
+            files.request(FileAction::ResolvePlugins, &mut workspace, &mut sim);
             assert!(active.same(&files.plugins));
         }
         let Dialog::Plugins(mut resolution) =
@@ -44,7 +43,6 @@ fn missing_and_invalid_confirm_keep_static_definitions_and_valid_plugins_running
         files.respond(
             Dialog::Plugins(resolution),
             Response::ConfirmPlugins,
-            &ctx,
             &mut workspace,
             &mut sim,
         );
@@ -89,30 +87,17 @@ fn browse_cancel_keeps_resolution_and_new_clears_old_catalogue() {
     let mut files = Files::default();
     let mut workspace = Workspace::default();
     let mut sim = Simulator::default();
-    let ctx = egui::Context::default();
     files.load(&path, &mut workspace, &mut sim);
     let dialog = files.dialog.take().unwrap();
-    files.respond(
-        dialog,
-        Response::BrowsePlugin(0),
-        &ctx,
-        &mut workspace,
-        &mut sim,
-    );
+    files.respond(dialog, Response::BrowsePlugin(0), &mut workspace, &mut sim);
     let dialog = files.dialog.take().unwrap();
     assert!(matches!(dialog, Dialog::PluginPicker { .. }));
-    files.respond(dialog, Response::Cancel, &ctx, &mut workspace, &mut sim);
+    files.respond(dialog, Response::Cancel, &mut workspace, &mut sim);
     let dialog = files.dialog.take().unwrap();
     assert!(matches!(dialog, Dialog::Plugins(_)));
-    files.respond(
-        dialog,
-        Response::ConfirmPlugins,
-        &ctx,
-        &mut workspace,
-        &mut sim,
-    );
+    files.respond(dialog, Response::ConfirmPlugins, &mut workspace, &mut sim);
     assert!(!files.busy());
-    files.request(FileAction::New, &ctx, &mut workspace, &mut sim);
+    files.request(FileAction::New, &mut workspace, &mut sim);
     assert_eq!(workspace.project(), &logisim_core::Project::default());
     assert_eq!(files.plugins.manifests().count(), 0);
 }
@@ -136,13 +121,13 @@ fn project_options_repairs_only_on_confirm_and_records_one_undoable_source_edit(
         h.click("Project Options…");
         h.click("Resolve missing…");
         assert!(matches!(h.files.dialog, Some(Dialog::Plugins(_))));
-        assert!(!h.frame(vec![]).iter().any(|(s, _)| s == "Project Options"));
+        assert!(!h.visible("Project Options"));
         h.click("Browse…");
         assert!(matches!(h.files.dialog, Some(Dialog::PluginPicker { .. })));
         h.click("candidate.wasm");
         h.click("Open");
         h.click("Check");
-        assert!(h.frame(vec![]).iter().any(|(s, _)| s == "Plugin ready"));
+        assert!(h.visible("Plugin ready"));
     };
     repair(&mut h);
     assert!(registry.same(&h.files.plugins));
@@ -156,7 +141,7 @@ fn project_options_repairs_only_on_confirm_and_records_one_undoable_source_edit(
 
     repair(&mut h);
     h.click("Confirm");
-    h.frame(vec![]);
+    h.frame();
     assert!(!h.files.busy() && h.files.present(&h.ws).dirty);
     assert_eq!(h.ws.project().circuits, before.circuits);
     let (source, loaded) = h.ws.plugin_dependencies().next().unwrap();
@@ -178,16 +163,10 @@ fn project_options_repairs_only_on_confirm_and_records_one_undoable_source_edit(
 
     let active = h.files.plugins.clone();
     h.files
-        .request(FileAction::ResolvePlugins, &h.ctx, &mut h.ws, &mut h.sim);
+        .request(FileAction::ResolvePlugins, &mut h.ws, &mut h.sim);
     assert!(!h.files.busy() && active.same(&h.files.plugins));
-    h.click_at(egui::pos2(1050., 730.));
-    h.frame(vec![egui::Event::Key {
-        key: egui::Key::Z,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::COMMAND,
-    }]);
+    h.click_at(super::point(super::px(1050.), super::px(730.)));
+    h.primary("z");
     assert_eq!(h.ws.project(), &before);
     assert!(!h.files.present(&h.ws).dirty);
 }
@@ -204,7 +183,7 @@ fn reappearing_recorded_module_resolves_without_an_empty_dialog_or_a_document_ed
     let before = h.ws.project().clone();
     fs::write(temp.path("missing.wasm"), wasm).unwrap();
     h.files
-        .request(FileAction::ResolvePlugins, &h.ctx, &mut h.ws, &mut h.sim);
+        .request(FileAction::ResolvePlugins, &mut h.ws, &mut h.sim);
     assert!(!h.files.busy());
     assert!(h.ws.plugin_dependencies().next().unwrap().1);
     assert_eq!(h.ws.project(), &before);
@@ -223,7 +202,7 @@ fn host_directory_loads_without_an_edit_and_only_confirmation_relocates() {
     let candidate = dir.join("missing.wasm");
     fs::write(&candidate, wasm).unwrap();
     let mut h = super::Harness::default();
-    h.ws.plugin_fallback_directory = Some(dir);
+    h.ws.host.fallback_directory = Some(dir);
     assert!(h.files.load(&path, &mut h.ws, &mut h.sim));
     assert!(!h.files.busy() && !h.files.present(&h.ws).dirty);
     assert!(h.ws.plugin_dependencies().next().unwrap().1 && h.ws.needs_plugin_resolution());
@@ -234,7 +213,7 @@ fn host_directory_loads_without_an_edit_and_only_confirmation_relocates() {
         h.click("Project Options…");
         h.click("Resolve missing…");
         h.click("Check");
-        assert!(h.frame(vec![]).iter().any(|(s, _)| s == "Plugin ready"));
+        assert!(h.visible("Plugin ready"));
         h.click(button);
         if button == "Cancel" {
             assert!(registry.same(&h.files.plugins));
@@ -248,23 +227,22 @@ fn host_directory_loads_without_an_edit_and_only_confirmation_relocates() {
         Path::new(&h.ws.project().plugin_sources[0].path),
         candidate.canonicalize().unwrap()
     );
-    h.files
-        .request(FileAction::Save, &h.ctx, &mut h.ws, &mut h.sim);
-    h.ws.plugin_fallback_directory = None;
+    h.files.request(FileAction::Save, &mut h.ws, &mut h.sim);
+    h.ws.host.fallback_directory = None;
     assert!(h.files.load(&path, &mut h.ws, &mut h.sim));
     assert!(!h.files.busy() && h.ws.plugin_dependencies().next().unwrap().1);
 }
 
 #[test]
 fn desktop_engine_is_pinned_before_loading_and_falls_back_only_if_unavailable() {
+    use logisim_editor::WasmEnginePreference;
     use logisim_plugin::WasmEngine;
-    use logisim_ui::WasmEnginePreference;
     let temp = Temp::new();
     let (mut project, wasm) = fixture("test.engine", 1);
     fs::write(temp.path("plugin.wasm"), wasm).unwrap();
     project.plugin_sources[0].path = "plugin.wasm".into();
     let mut workspace = Workspace::default();
-    workspace.apply_settings(logisim_ui::Settings {
+    workspace.apply_settings(logisim_editor::Settings {
         wasm_engine: WasmEnginePreference::Wasmi,
         ..workspace.preferences()
     });
@@ -273,7 +251,7 @@ fn desktop_engine_is_pinned_before_loading_and_falls_back_only_if_unavailable() 
         first.loader,
         PluginLoader::Direct(WasmEngine::Wasmi)
     ));
-    workspace.apply_settings(logisim_ui::Settings {
+    workspace.apply_settings(logisim_editor::Settings {
         wasm_engine: WasmEnginePreference::Wasmtime,
         ..workspace.preferences()
     });
@@ -296,7 +274,7 @@ fn desktop_engine_is_pinned_before_loading_and_falls_back_only_if_unavailable() 
 #[cfg(feature = "wasmtime-abi4")]
 #[test]
 fn reopening_a_legacy_project_uses_the_module_abi_at_its_recorded_path() {
-    use logisim_ui::WasmEnginePreference::Wasmtime;
+    use logisim_editor::WasmEnginePreference::Wasmtime;
     let temp = Temp::new();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let project = temp.path("examples/agent/register-file.circ");

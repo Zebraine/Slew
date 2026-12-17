@@ -237,14 +237,14 @@ impl Ui<'_> {
         let p = &self.model.editor.session.project;
         let mut list = column();
         let mut count = 0;
-        let mut groups = vec![Vec::new(); self.ws.libraries.len() + 1];
+        let mut groups = vec![Vec::new(); self.model.groups.len() + 1];
         for d in &p.circuits {
             let group = self
-                .ws
-                .libraries
+                .model
+                .groups
                 .iter()
                 .position(|g| g.circuits.contains(&d.id));
-            if matches(&d.name, q) || group.is_some_and(|i| matches(&self.ws.libraries[i].name, q))
+            if matches(&d.name, q) || group.is_some_and(|i| matches(&self.model.groups[i].name, q))
             {
                 groups[group.map_or(0, |i| i + 1)].push(d);
                 count += 1
@@ -255,7 +255,7 @@ impl Ui<'_> {
                 continue;
             }
             if i != 0 {
-                let lib = &self.ws.libraries[i - 1];
+                let lib = &self.model.groups[i - 1];
                 let (header, open) =
                     self.group(format!("lib/{i}"), &lib.name, defs.len(), !q.is_empty());
                 list = list.child(header);

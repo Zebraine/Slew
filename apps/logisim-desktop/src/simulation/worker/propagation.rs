@@ -9,10 +9,10 @@ pub(super) enum Propagation {
     Compiled,
 }
 impl Propagation {
-    pub(super) fn for_mode(mode: logisim_ui::SimulationMode) -> Self {
+    pub(super) fn for_mode(mode: logisim_editor::SimulationMode) -> Self {
         match mode {
-            logisim_ui::SimulationMode::Stable => Self::Unselected,
-            logisim_ui::SimulationMode::Event => Self::Event,
+            logisim_editor::SimulationMode::Stable => Self::Unselected,
+            logisim_editor::SimulationMode::Event => Self::Event,
         }
     }
     pub(super) fn step(&mut self, sim: &mut ProjectSimulator) -> bool {

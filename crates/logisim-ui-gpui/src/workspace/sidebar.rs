@@ -69,7 +69,7 @@ impl Ui<'_> {
         let mut size = (height * p.split).clamp(min, max);
         if p.tab == LayoutTab::Circuits
             && p.split == WorkspaceLayout::default().split
-            && self.ws.libraries.is_empty()
+            && self.model.groups.is_empty()
         {
             size = size
                 .min(

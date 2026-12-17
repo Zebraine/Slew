@@ -119,7 +119,7 @@ fn malformed_xml_with_consistent_metadata_is_damaged_and_survives_restarts() {
     assert!(auto.pending());
     assert!(matches!(
         auto.view().state,
-        logisim_ui::SnapshotState::Damaged
+        logisim_editor::SnapshotState::Damaged
     ));
     let mut disk = Storage::default();
     assert!(auto.recover(&mut disk).is_err());
@@ -364,7 +364,10 @@ fn damaged_clear_rejects_the_live_writer_then_releases_its_temporary_lease() {
     let original = fs::read(&meta).unwrap();
     fs::write(&meta, b"damaged").unwrap();
     let mut observer = Autosave::at(Some(dir.clone()));
-    assert_eq!(observer.view().state, logisim_ui::SnapshotState::Damaged);
+    assert_eq!(
+        observer.view().state,
+        logisim_editor::SnapshotState::Damaged
+    );
     let damaged = Pair::read(&dir).unwrap();
     assert_eq!(
         observer.clear_from_settings().unwrap_err(),
@@ -417,7 +420,7 @@ fn unavailable_directory_with_cached_metadata_can_be_cleared_after_access_return
     assert!(observer.metadata.is_some());
     assert_eq!(
         observer.view().state,
-        logisim_ui::SnapshotState::Unavailable {
+        logisim_editor::SnapshotState::Unavailable {
             snapshot_present: true
         }
     );
@@ -454,7 +457,7 @@ fn unreadable_data_can_be_cleared_without_rereading_its_contents() {
     assert!(observer.metadata.is_some());
     assert_eq!(
         observer.view().state,
-        logisim_ui::SnapshotState::Unavailable {
+        logisim_editor::SnapshotState::Unavailable {
             snapshot_present: true
         }
     );
@@ -483,7 +486,7 @@ fn owner_lock_io_error_preserves_storage_and_the_observed_checkpoint() {
     reader.changed = false;
     let mut storage = Storage::default();
     let e = reader.recover(&mut storage).unwrap_err();
-    assert_ne!(e, logisim_ui::RecoveryView::FOREIGN_OWNER);
+    assert_ne!(e, logisim_editor::RecoveryView::FOREIGN_OWNER);
     assert_eq!(reader.error.as_deref(), Some(e.as_str()));
     assert!(!reader.view().owned && reader.changed && reader.written.is_none());
     assert!(reader.metadata.is_some() && !storage.dirty(&Project::default()));

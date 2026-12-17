@@ -1,8 +1,8 @@
 //! Read-only adaptation from simulation state to UI values and localized diagnostics.
 use super::values::{input_value, probe_text, signal};
 use logisim_core::{Circuit, Kind};
+use logisim_editor::{SimulationIssue, SimulationView, i18n::tr};
 use logisim_sim::{Bit, Problem, Simulator};
-use logisim_ui::{SimulationIssue, SimulationView, i18n::tr};
 use std::{collections::BTreeMap, sync::Arc};
 
 fn present(circuit: &Circuit, sim: &Simulator) -> SimulationView {
@@ -96,7 +96,7 @@ fn present(circuit: &Circuit, sim: &Simulator) -> SimulationView {
         {
             view.ttys.insert(
                 c.id,
-                logisim_ui::TtyView {
+                logisim_editor::TtyView {
                     lines: screen.lines.clone(),
                     row: screen.row,
                     column: screen.column,

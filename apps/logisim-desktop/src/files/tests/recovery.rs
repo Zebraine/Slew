@@ -38,7 +38,6 @@ fn only_completed_file_actions_clear_the_owned_snapshot() {
         let mut files = Files::with_recovery(Some(dir.clone()));
         let mut w = Workspace::default();
         let mut sim = Simulator::default();
-        let ctx = egui::Context::default();
         files.storage.open_legacy_fixture(w.project(), &source);
         let original = fs::read(&source).unwrap();
         let mut edited = w.project().clone();
@@ -50,33 +49,27 @@ fn only_completed_file_actions_clear_the_owned_snapshot() {
         checkpoint(&mut files, &w);
         let exists = || dir.join("current.circ").is_file() && dir.join("current.json").is_file();
         assert!(exists());
-        files.request(FileAction::Close, &ctx, &mut w, &mut sim);
+        files.request(FileAction::Close, &mut w, &mut sim);
         let confirm = files.dialog.take().unwrap();
-        files.respond(confirm, Response::Cancel, &ctx, &mut w, &mut sim);
+        files.respond(confirm, Response::Cancel, &mut w, &mut sim);
         assert!(exists() && !files.allow_close);
-        files.request(FileAction::Open, &ctx, &mut w, &mut sim);
+        files.request(FileAction::Open, &mut w, &mut sim);
         let confirm = files.dialog.take().unwrap();
-        files.respond(confirm, Response::Discard, &ctx, &mut w, &mut sim);
+        files.respond(confirm, Response::Discard, &mut w, &mut sim);
         let picker = files.dialog.take().unwrap();
-        files.respond(picker, Response::Cancel, &ctx, &mut w, &mut sim);
+        files.respond(picker, Response::Cancel, &mut w, &mut sim);
         assert!(exists());
         assert_eq!(w.project(), &edited);
         assert_eq!(fs::read(&source).unwrap(), original);
-        files.request(action, &ctx, &mut w, &mut sim);
+        files.request(action, &mut w, &mut sim);
         if action != FileAction::Save {
             let confirm = files.dialog.take().unwrap();
-            files.respond(confirm, Response::Discard, &ctx, &mut w, &mut sim);
+            files.respond(confirm, Response::Discard, &mut w, &mut sim);
         }
         if action == FileAction::Open {
             assert!(exists());
             let picker = files.dialog.take().unwrap();
-            files.respond(
-                picker,
-                Response::Pick(source.clone()),
-                &ctx,
-                &mut w,
-                &mut sim,
-            );
+            files.respond(picker, Response::Pick(source.clone()), &mut w, &mut sim);
         }
         assert!(!dir.join("current.circ").exists() && !dir.join("current.json").exists());
         assert_eq!(
@@ -105,7 +98,6 @@ fn startup_gives_recovery_priority_even_when_disabled_and_save_keeps_conflict_ch
     let mut files = Files::with_recovery(Some(dir.clone()));
     let mut w = Workspace::default();
     let mut sim = Simulator::default();
-    let ctx = egui::Context::default();
     fs::write(&cli, &bytes).unwrap();
     fs::write(&source, &bytes).unwrap();
     assert!(files.load(&source, &mut w, &mut sim));
@@ -124,24 +116,23 @@ fn startup_gives_recovery_priority_even_when_disabled_and_save_keeps_conflict_ch
     assert!(files.storage.path.is_none() && !files.present(&recovered).dirty);
     let prompt = files.dialog.take().unwrap();
     assert!(matches!(prompt, Dialog::Recovery { .. }));
-    files.respond(prompt, Response::Cancel, &ctx, &mut recovered, &mut sim);
+    files.respond(prompt, Response::Cancel, &mut recovered, &mut sim);
     let prompt = files.dialog.take().unwrap();
-    files.respond(prompt, Response::Recover, &ctx, &mut recovered, &mut sim);
+    files.respond(prompt, Response::Recover, &mut recovered, &mut sim);
     assert_eq!(recovered.project(), &edited);
     assert_eq!(files.storage.path.as_deref(), Some(source.as_path()));
     assert!(files.present(&recovered).dirty && recovered.recent().is_empty() && !files.busy());
-    files.request(FileAction::Save, &ctx, &mut recovered, &mut sim);
+    files.request(FileAction::Save, &mut recovered, &mut sim);
     assert!(matches!(files.dialog, Some(Dialog::Message { .. })));
     assert_eq!(fs::read_to_string(&source).unwrap(), different);
     assert!(dir.join("current.circ").exists());
     let copy = temp.path("copy.lrs");
     files.dialog = None;
-    files.request(FileAction::SaveAs, &ctx, &mut recovered, &mut sim);
+    files.request(FileAction::SaveAs, &mut recovered, &mut sim);
     let picker = files.dialog.take().unwrap();
     files.respond(
         picker,
         Response::Pick(copy.clone()),
-        &ctx,
         &mut recovered,
         &mut sim,
     );
@@ -176,12 +167,11 @@ fn missing_and_untitled_sources_recover_without_a_destination_or_history_entry()
         drop(files); // The crashed process no longer holds the writer lease.
         let mut w = Workspace::default();
         let mut files = Files::with_recovery(Some(dir.clone()));
-        let ctx = egui::Context::default();
         let mut sim = Simulator::default();
         files.startup(None, &mut w, &mut sim);
         let prompt = files.dialog.take().unwrap();
         assert!(matches!(prompt, Dialog::Recovery { .. }));
-        files.respond(prompt, Response::Recover, &ctx, &mut w, &mut sim);
+        files.respond(prompt, Response::Recover, &mut w, &mut sim);
         assert!(
             files.autosave.view().owned,
             "handoff failed for named={named}, path={:?}, binding={:?}, recovery={:?}",
@@ -204,11 +194,11 @@ fn missing_and_untitled_sources_recover_without_a_destination_or_history_entry()
         );
         assert!(w.recent().is_empty());
         assert_eq!(w.project(), &dirty_project());
-        files.request(FileAction::Save, &ctx, &mut w, &mut sim);
+        files.request(FileAction::Save, &mut w, &mut sim);
         assert!(matches!(
             files.dialog,
             Some(Dialog::Picker(Picker {
-                mode: Mode::Save(ProjectFormat::Lrs),
+                mode: Mode::Save(Format::Lrs),
                 ..
             }))
         ));
@@ -231,24 +221,23 @@ fn damaged_or_incomplete_slot_waits_for_explicit_discard_before_cli_or_reopen() 
         let mut files = Files::with_recovery(Some(dir.clone()));
         let mut w = Workspace::default();
         let mut sim = Simulator::default();
-        let ctx = egui::Context::default();
         let mut opts = w.preferences();
         opts.workspace.reopen_last = true;
         w.apply_settings(opts);
-        w.set_recent(vec![path.display().to_string()]);
+        w.recent = vec![path.display().to_string()];
         files.startup(cli.then(|| path.clone()), &mut w, &mut sim);
         assert!(matches!(
             files.autosave.view().state,
-            logisim_ui::SnapshotState::Damaged
+            logisim_editor::SnapshotState::Damaged
         ));
         let prompt = files.dialog.take().unwrap();
-        files.respond(prompt, Response::Recover, &ctx, &mut w, &mut sim);
+        files.respond(prompt, Response::Recover, &mut w, &mut sim);
         assert!(
             files.storage.path.is_none()
                 && fs::read(dir.join("current.circ")).unwrap() == b"broken XML"
         );
         let prompt = files.dialog.take().unwrap();
-        files.respond(prompt, Response::Discard, &ctx, &mut w, &mut sim);
+        files.respond(prompt, Response::Discard, &mut w, &mut sim);
         assert_eq!(files.storage.path, Some(path));
         assert!(!files.present(&w).dirty && !dir.join("current.circ").exists());
     }
@@ -280,13 +269,7 @@ fn restored_project_resolves_external_plugins_from_the_snapshot_and_keeps_source
     let mut fresh = Workspace::default();
     files.startup(None, &mut fresh, &mut sim);
     let prompt = files.dialog.take().unwrap();
-    files.respond(
-        prompt,
-        Response::Recover,
-        &egui::Context::default(),
-        &mut fresh,
-        &mut sim,
-    );
+    files.respond(prompt, Response::Recover, &mut fresh, &mut sim);
     assert!(files.present(&fresh).dirty && !files.busy());
     assert_eq!(
         files.plugins.manifests().next().unwrap().id,
@@ -314,19 +297,13 @@ fn discard_conflict_preserves_concurrent_checkpoint_and_allows_startup_to_contin
     changed.push(b'\n');
     fs::write(&record, &changed).unwrap();
     let prompt = second.dialog.take().unwrap();
-    second.respond(
-        prompt,
-        Response::Discard,
-        &egui::Context::default(),
-        &mut fresh,
-        &mut sim,
-    );
+    second.respond(prompt, Response::Discard, &mut fresh, &mut sim);
     assert_eq!(fs::read(record).unwrap(), changed);
     assert_eq!(second.storage.path, Some(cli));
     assert!(!second.busy() && second.autosave.view().error.is_some());
     assert!(matches!(
         second.autosave.view().state,
-        logisim_ui::SnapshotState::Available { .. }
+        logisim_editor::SnapshotState::Available { .. }
     ));
 }
 
@@ -350,7 +327,6 @@ fn clear_only_removes_snapshot_files_and_preserves_the_working_document() {
         FileAction::ClearRecovery {
             disabled_autosave: true,
         },
-        &egui::Context::default(),
         &mut w,
         &mut sim,
     );
@@ -375,12 +351,7 @@ fn closing_after_returning_to_the_clean_baseline_removes_the_old_checkpoint() {
     assert!(dir.join("current.lrs").is_file());
     w.replace_project(baseline);
     assert!(!files.present(&w).dirty);
-    files.request(
-        FileAction::Close,
-        &egui::Context::default(),
-        &mut w,
-        &mut Simulator::default(),
-    );
+    files.request(FileAction::Close, &mut w, &mut Simulator::default());
     assert!(files.allow_close && !files.busy());
     assert!(fs::read_dir(dir).unwrap().next().is_none());
 }
@@ -399,12 +370,11 @@ fn clear_failure_rolls_back_only_the_disclosed_setting_and_allows_retry() {
         w.apply_settings(values);
         let lock = fs::File::open(tmp.path(".recovery.lock")).unwrap();
         lock.try_lock().unwrap();
-        let ctx = egui::Context::default();
         let mut sim = Simulator::default();
         let action = FileAction::ClearRecovery {
             disabled_autosave: previously_on,
         };
-        files.request(action, &ctx, &mut w, &mut sim);
+        files.request(action, &mut w, &mut sim);
         let view = files.autosave.view();
         assert!(view.owned && view.error.as_deref() == Some("Recovery storage is busy."));
         assert_eq!(view.directory.unwrap(), dir.to_str().unwrap());
@@ -413,10 +383,10 @@ fn clear_failure_rolls_back_only_the_disclosed_setting_and_allows_retry() {
         assert!(!files.busy() && files.present(&w).dirty);
         lock.unlock().unwrap();
         w.apply_settings(values);
-        files.request(action, &ctx, &mut w, &mut sim);
+        files.request(action, &mut w, &mut sim);
         assert_eq!(
             files.autosave.view().state,
-            logisim_ui::SnapshotState::Empty
+            logisim_editor::SnapshotState::Empty
         );
         assert!(!w.preferences().files.autosave);
         assert_eq!(w.project(), &dirty_project());
@@ -438,10 +408,9 @@ fn foreign_recover_keeps_the_same_dialog_document_and_paused_simulator() {
     let cli = tmp.path("requested.circ");
     let mut sim = Simulator::default();
     sim.set_enabled(false);
-    let ctx = egui::Context::default();
     files.startup(Some(cli.clone()), &mut w, &mut sim);
     let prompt = files.dialog.take().unwrap();
-    files.respond(prompt, Response::Recover, &ctx, &mut w, &mut sim);
+    files.respond(prompt, Response::Recover, &mut w, &mut sim);
     let prompt = files.dialog.take().unwrap();
     let Dialog::Recovery { cli: pending, view } = &prompt else {
         panic!("Expected the recovery prompt")
@@ -456,7 +425,7 @@ fn foreign_recover_keeps_the_same_dialog_document_and_paused_simulator() {
     assert_eq!(w.preferences(), prefs);
     assert!(!files.present(&w).dirty);
     drop(owner);
-    files.respond(prompt, Response::Recover, &ctx, &mut w, &mut sim);
+    files.respond(prompt, Response::Recover, &mut w, &mut sim);
     assert_eq!(w.project(), source.project());
     assert!(files.autosave.view().owned && files.present(&w).dirty && !files.busy());
 }
@@ -472,7 +441,6 @@ fn retry_after_a_changed_snapshot_recovers_the_latest_confirmed_project() {
     let mut files = Files::with_recovery(Some(dir));
     let mut w = Workspace::default();
     let mut sim = Simulator::default();
-    let ctx = egui::Context::default();
     files.startup(None, &mut w, &mut sim);
     let mut edited = source.project().clone();
     edited.main_circuit_mut().name = "next checkpoint".into();
@@ -486,13 +454,13 @@ fn retry_after_a_changed_snapshot_recovers_the_latest_confirmed_project() {
     drop(owner);
     let before = w.project().clone();
     let prompt = files.dialog.take().unwrap();
-    files.respond(prompt, Response::Recover, &ctx, &mut w, &mut sim);
+    files.respond(prompt, Response::Recover, &mut w, &mut sim);
     let prompt = files.dialog.take().unwrap();
     assert!(
         matches!(&prompt, Dialog::Recovery { view, .. } if view.error.as_deref() == Some("The recovery snapshot changed in another window."))
     );
     assert_eq!(w.project(), &before);
-    files.respond(prompt, Response::Recover, &ctx, &mut w, &mut sim);
+    files.respond(prompt, Response::Recover, &mut w, &mut sim);
     assert_eq!(w.project(), &edited);
     assert!(!files.busy() && files.autosave.view().owned);
 }
