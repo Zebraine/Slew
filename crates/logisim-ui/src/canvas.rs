@@ -3,7 +3,7 @@
 use crate::{
     paint::{self, Target},
     raster::{Bitmap, RasterCache},
-    text::TextSystem,
+    text::{Fonts, TextSystem},
 };
 use gpui::{Bounds, ContentMask, PathBuilder, Pixels, Window, point, px, rgba, size};
 use logisim_editor::{
@@ -29,10 +29,14 @@ pub struct GpuiCanvasSink {
 
 impl GpuiCanvasSink {
     pub fn new(scale: f32) -> Self {
+        Self::with_fonts(scale, Fonts::default())
+    }
+
+    pub(crate) fn with_fonts(scale: f32, fonts: Fonts) -> Self {
         assert!(scale > 0. && scale.is_finite());
         Self {
             scale: Cell::new(scale),
-            text: RefCell::default(),
+            text: RefCell::new(TextSystem::new(fonts)),
             rasters: RefCell::default(),
             ops: RefCell::default(),
             cache: RefCell::default(),

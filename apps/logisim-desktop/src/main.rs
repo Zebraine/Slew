@@ -115,6 +115,9 @@ impl DesktopApp {
         let (sender, receiver) = async_channel::bounded(1);
         let mut simulator = simulation::worker::Worker::new(wake(&sender));
         let mut files = files::Files::for_desktop(preferences.recovery_directory(), &mut model);
+        files
+            .enable_loading(wake(&sender))
+            .expect("start file worker");
         with_language(model.language(), || {
             files.startup(cli, &mut model, &mut simulator)
         });
@@ -188,6 +191,7 @@ impl DesktopApp {
             })
         });
         if self.files.allow_close {
+            self.files.shutdown_loading();
             self.simulator.stop();
             self.files.autosave = Default::default();
             self.wake.close();
@@ -204,6 +208,14 @@ impl DesktopApp {
     fn refresh(&mut self, maintenance: bool, now: Instant, w: &mut Window, cx: &mut Context<Self>) {
         if self.files.allow_close {
             return;
+        }
+        // The loader enqueues its result before waking us. Drain queued UI
+        // intents first so cancellation and superseding opens win this turn.
+        if self.files.load_ready() {
+            self.update(Trigger::Workspace, w, cx);
+            if self.files.allow_close {
+                return;
+            }
         }
         let changed = self.view.clone().update(cx, |view, cx| {
             let frames = view.painted_frames(cx);
@@ -330,6 +342,9 @@ impl DesktopApp {
             );
             m.layout = view.layout();
             m.retry_settings = requests.preferences.contains(&PreferenceRequest::Retry);
+            if requests.cancel_load {
+                self.files.cancel_load();
+            }
             for response in requests.responses {
                 self.files
                     .answer(response, m, &mut self.simulator, &mut self.preferences);
@@ -341,6 +356,7 @@ impl DesktopApp {
             {
                 self.files.request(action, m, &mut self.simulator);
             }
+            let completed = self.files.receive_load(m, &mut self.simulator);
             self.replacement =
                 self.files
                     .restart_if_pending(m, &mut self.preferences, restart::spawn);
@@ -360,9 +376,13 @@ impl DesktopApp {
                 );
                 self.files
                     .present_recovery(m, view.recovery_settings_open());
-                self.simulator.set_plugins(self.files.plugins.clone());
-                self.simulator
-                    .synchronize(m, self.files.suspends_simulation());
+                // A startup shell has no signals to publish. During interactive
+                // preparation the current document keeps running as usual.
+                if !self.files.loading() || self.simulator.configured() {
+                    self.simulator.set_plugins(self.files.plugins.clone());
+                    self.simulator
+                        .synchronize(m, self.files.suspends_simulation());
+                }
                 if replaced {
                     // Component IDs in queued input belong to the previous document.
                     self.simulator
@@ -374,7 +394,7 @@ impl DesktopApp {
                         self.simulator.action(action)
                     }
                 }
-                if changed || startup {
+                if changed || startup || completed {
                     cx.notify()
                 }
             }
@@ -383,6 +403,7 @@ impl DesktopApp {
         if self.files.allow_close {
             return;
         }
+        view.set_loading(self.files.loading(), w, cx);
         if replaced {
             view.document_replaced(w, cx)
         }

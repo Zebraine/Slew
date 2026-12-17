@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-const DISPLAY_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
+const DISPLAY_INTERVAL: Duration = Duration::from_nanos(1_000_000_000_u64.div_ceil(60));
 
 #[derive(Clone)]
 struct Context {
@@ -109,6 +109,10 @@ impl Worker {
             document_revision: None,
         }
     }
+    pub fn configured(&self) -> bool {
+        self.context.is_some()
+    }
+
     /// Clone a document only on edits, not at the render or simulation frequency.
     pub fn synchronize(&mut self, workspace: &mut Workspace, suspended: bool) {
         if self.stopped() {

@@ -2,6 +2,7 @@
 mod capture;
 mod dialog;
 mod image;
+mod loading;
 mod print;
 mod settings;
 #[cfg(test)]
@@ -28,13 +29,9 @@ pub(super) enum NextDocument {
     Restart,
 }
 
-enum ResolutionReason {
-    Document(Vec<String>),
-    Repair,
-}
-
 pub(crate) struct Files {
     loader: PluginLoader,
+    loading: loading::Loading,
     pub plugins: logisim_plugin::Registry,
     pub storage: Storage,
     pub autosave: crate::recovery::Autosave,
@@ -50,6 +47,7 @@ pub(crate) struct Files {
 impl Default for Files {
     fn default() -> Self {
         Self {
+            loading: Default::default(),
             loader: logisim_plugin::WasmEngine::Wasmi.into(),
             plugins: Default::default(),
             storage: Storage::new(),
@@ -94,7 +92,8 @@ impl Files {
         };
         let mut files = Self {
             loader,
-            ..Self::with_recovery(directory)
+            autosave: crate::recovery::Autosave::unobserved(directory),
+            ..Default::default()
         };
         if !files.storage.dirty(workspace.project()) {
             files.storage.bind(workspace.editor.session.checkpoint());
@@ -102,6 +101,7 @@ impl Files {
         files
     }
 
+    #[cfg(test)]
     pub fn with_recovery(directory: Option<PathBuf>) -> Self {
         Self {
             autosave: crate::recovery::Autosave::at(directory),
@@ -116,7 +116,7 @@ impl Files {
         self.autosave.publish(w);
     }
     pub fn busy(&self) -> bool {
-        self.dialog.is_some() || self.capture.is_some() || self.restart_pending
+        self.loading() || self.dialog.is_some() || self.capture.is_some() || self.restart_pending
     }
     #[cfg(test)]
     pub fn capturing_image(&self) -> bool {
@@ -163,24 +163,13 @@ impl Files {
             });
         }
     }
-    fn resolve_plugins(
+    fn finish_resolution(
         &mut self,
+        resolution: Resolution,
+        repair: bool,
         workspace: &mut Workspace,
         sim: &mut impl Host,
-        reason: ResolutionReason,
     ) {
-        let repair = matches!(reason, ResolutionReason::Repair);
-        let warnings = match reason {
-            ResolutionReason::Document(warnings) => warnings,
-            ResolutionReason::Repair => Vec::new(),
-        };
-        let resolution = Resolution::new(
-            self.loader.clone(),
-            workspace.project(),
-            crate::plugins::base(self.storage.path.as_deref()),
-            workspace.host.fallback_directory.as_deref(),
-            warnings,
-        );
         let needs_confirmation =
             resolution.missing() || (repair && resolution.rows.iter().any(|r| r.from_directory));
         // A new document needs its own registry immediately. A repair can be cancelled.
@@ -209,72 +198,20 @@ impl Files {
         workspace.libraries = self.plugins.libraries().collect();
         sim.set_plugins(self.plugins.clone());
     }
-    pub fn startup(
-        &mut self,
-        cli: Option<PathBuf>,
-        workspace: &mut Workspace,
-        sim: &mut impl Host,
-    ) {
-        if self.autosave.pending() {
-            self.dialog = Some(Dialog::Recovery {
-                cli,
-                view: self.autosave.view(),
-            });
-        } else {
-            self.open_startup(cli, workspace, sim);
-        }
-    }
-    fn open_startup(
-        &mut self,
-        cli: Option<PathBuf>,
-        workspace: &mut Workspace,
-        sim: &mut impl Host,
-    ) {
-        if let Some(path) = cli {
-            self.load(&path, workspace, sim);
-        } else if workspace.preferences().workspace.reopen_last
-            && let Some(path) = workspace.recent().first().map(PathBuf::from)
-            && !self.load(&path, workspace, sim)
-        {
-            crate::preferences::recent::remove(workspace, &path);
-        }
-    }
-    pub fn load(&mut self, path: &Path, workspace: &mut Workspace, sim: &mut impl Host) -> bool {
-        if storage::destination(path).is_ok_and(|p| self.autosave.reserved(&p)) {
-            self.error(tr("Open the snapshot through recovery.").into());
-            return false;
-        }
-        match self.storage.load(path) {
-            Ok((circuit, warnings)) => {
-                self.autosave.finish_document();
-                crate::preferences::recent::record(
-                    workspace,
-                    self.storage.path.as_deref().expect("loaded document path"),
-                );
-                self.directory = self
-                    .storage
-                    .path
-                    .as_ref()
-                    .and_then(|p| p.parent())
-                    .unwrap_or(Path::new("."))
-                    .to_path_buf();
-                workspace.replace_project(circuit);
-                self.storage.bind(workspace.editor.session.checkpoint());
-                sim.new_document();
-                self.replaced = true;
-                self.resolve_plugins(workspace, sim, ResolutionReason::Document(warnings));
-                true
-            }
-            Err(e) => {
-                if matches!(path.try_exists(), Ok(false)) {
-                    crate::preferences::recent::remove(workspace, path);
-                }
-                self.error(format!("{}\n\n{}", path.display(), tr(&e)));
-                false
-            }
-        }
-    }
     pub fn request(&mut self, action: FileAction, workspace: &mut Workspace, sim: &mut impl Host) {
+        if self.loading()
+            && matches!(
+                action,
+                FileAction::Open
+                    | FileAction::OpenNative
+                    | FileAction::OpenRecent(_)
+                    | FileAction::Close
+                    | FileAction::New
+                    | FileAction::Restart
+            )
+        {
+            self.cancel_load();
+        }
         if action == FileAction::Close && matches!(self.dialog, Some(Dialog::Recovery { .. })) {
             self.proceed(NextDocument::Close, workspace, sim);
             return;
@@ -312,7 +249,7 @@ impl Files {
             FileAction::LoadPlugin => self.picker(Mode::Plugin),
             FileAction::ResolvePlugins => {
                 if workspace.needs_plugin_resolution() {
-                    self.resolve_plugins(workspace, sim, ResolutionReason::Repair);
+                    self.repair(workspace, sim);
                 }
             }
             FileAction::ImportPlugin { component, import } => {
@@ -592,27 +529,7 @@ impl Files {
         }
         match (dialog, response) {
             (Dialog::Recovery { cli, .. }, Response::Recover) => {
-                match self.autosave.recover(&mut self.storage) {
-                    Ok(project) => {
-                        if let Some(parent) = self.storage.path.as_deref().and_then(Path::parent) {
-                            self.directory = parent.into();
-                        }
-                        workspace.replace_project(project);
-                        sim.new_document();
-                        self.replaced = true;
-                        self.resolve_plugins(
-                            workspace,
-                            sim,
-                            ResolutionReason::Document(Vec::new()),
-                        );
-                    }
-                    Err(_) => {
-                        self.dialog = Some(Dialog::Recovery {
-                            cli,
-                            view: self.autosave.view(),
-                        });
-                    }
-                }
+                self.recover(cli, workspace, sim);
             }
             (Dialog::Recovery { cli, .. }, Response::Discard) => {
                 if let Err(error) = self.autosave.discard() {
@@ -620,24 +537,14 @@ impl Files {
                 }
                 self.open_startup(cli, workspace, sim);
             }
-            (Dialog::Plugins(mut resolution), Response::ConfirmPlugins) => {
-                for i in 0..resolution.rows.len() {
-                    resolution.check(i);
-                }
-                let sources = resolution.sources(&workspace.project().plugin_sources);
-                workspace.set_plugin_sources(sources);
-                self.activate_plugins(&resolution, workspace, sim);
-                self.import_warnings(resolution.warnings);
+            (Dialog::Plugins(resolution), Response::ConfirmPlugins) => {
+                self.check_plugins(resolution, None, true, workspace, sim)
             }
-            (Dialog::Plugins(mut resolution), Response::CheckAll) => {
-                for i in 0..resolution.rows.len() {
-                    resolution.check(i)
-                }
-                self.dialog = Some(Dialog::Plugins(resolution));
+            (Dialog::Plugins(resolution), Response::CheckAll) => {
+                self.check_plugins(resolution, None, false, workspace, sim)
             }
-            (Dialog::Plugins(mut resolution), Response::CheckPlugin(index)) => {
-                resolution.check(index);
-                self.dialog = Some(Dialog::Plugins(resolution));
+            (Dialog::Plugins(resolution), Response::CheckPlugin(index)) => {
+                self.check_plugins(resolution, Some(index), false, workspace, sim)
             }
             (Dialog::Plugins(resolution), Response::BrowsePlugin(index)) => {
                 self.dialog = Some(Dialog::PluginPicker {
@@ -655,8 +562,7 @@ impl Files {
                 Response::Pick(path),
             ) => {
                 resolution.rows[index].location = path.to_string_lossy().into_owned();
-                resolution.check(index);
-                self.dialog = Some(Dialog::Plugins(resolution));
+                self.check_plugins(resolution, Some(index), false, workspace, sim);
             }
             (Dialog::Unsaved(action), Response::Save) => {
                 self.after_save = Some(action);
@@ -712,64 +618,9 @@ impl Files {
             }
             (Dialog::Picker(picker), Response::Pick(path)) => {
                 if picker.mode == Mode::Plugin {
-                    match storage::read_file(&path, "Choose a regular .wasm file.").and_then(
-                        |bytes| {
-                            let plugin = self.loader.load(&bytes)?;
-                            let manifest = plugin.manifest();
-                            for c in workspace
-                                .project()
-                                .circuits
-                                .iter()
-                                .flat_map(|d| &d.circuit.components)
-                                .filter_map(|c| c.plugin.as_ref())
-                                .filter(|c| {
-                                    c.plugin == manifest.id && c.version == manifest.version
-                                })
-                            {
-                                plugin.check_component(c)?;
-                            }
-                            let path = path.canonicalize().map_err(|e| e.to_string())?;
-                            let source = crate::plugins::located(
-                                &manifest.id,
-                                &manifest.version,
-                                &path,
-                                &crate::plugins::base(self.storage.path.as_deref()),
-                            );
-                            let mut project = workspace.project().clone();
-                            project.plugin_sources.retain(|s| {
-                                s.plugin != source.plugin || s.version != source.version
-                            });
-                            project.plugin_sources.push(source);
-                            project.validate()?;
-                            self.plugins.insert(plugin)?;
-                            workspace.set_plugin_sources(project.plugin_sources);
-                            Ok(())
-                        },
-                    ) {
-                        Ok(()) => {
-                            workspace.libraries = self.plugins.libraries().collect();
-                            sim.set_plugins(self.plugins.clone());
-                            if let Some(parent) = path.parent() {
-                                self.directory = parent.to_path_buf();
-                            }
-                        }
-                        Err(error) => self.error(format!("{}\n\n{error}", path.display())),
-                    }
+                    self.load_plugin(path, workspace, sim);
                 } else if picker.mode == Mode::Library {
-                    match crate::library_import::load(&path, workspace.project()) {
-                        Ok(imported) => {
-                            workspace.apply_library_import(imported);
-                            self.resolve_plugins(
-                                workspace,
-                                sim,
-                                ResolutionReason::Document(vec![]),
-                            );
-                            if let Some(parent) = path.parent() {
-                                self.directory = parent.to_path_buf();
-                            }
-                        }
-                        Err(error) => self.error(format!("{}\n\n{error}", path.display())),
-                    }
+                    self.import_library(path, workspace, sim);
                 } else if let Mode::Copy(format) = picker.mode {
                     let format = project_format(format);
                     match storage::destination(&path) {

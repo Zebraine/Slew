@@ -138,3 +138,25 @@ fn shutdown_cancels_and_joins_before_returning() {
     drop(jobs);
     assert_eq!(completed.try_recv().unwrap(), 1);
 }
+
+#[test]
+fn latest_worker_drops_superseded_work_and_wakes_after_enqueue() {
+    let (wake, woke) = mpsc::channel();
+    let mut worker = LatestWorker::new("prepared", move || wake.send(()).unwrap()).unwrap();
+    let (started, wait) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    worker.submit(move |token| {
+        started.send(token.clone()).unwrap();
+        gate.recv_timeout(TIMEOUT).unwrap();
+        1
+    });
+    let old = wait.recv_timeout(TIMEOUT).unwrap();
+    worker.submit(|_| panic!("obsolete queued job ran"));
+    worker.submit(|_| 3);
+    assert!(old.is_cancelled());
+    release.send(()).unwrap();
+    woke.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(worker.take().unwrap().unwrap(), 3);
+    assert!(!worker.ready());
+    assert!(woke.try_recv().is_err());
+}

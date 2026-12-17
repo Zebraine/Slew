@@ -76,11 +76,21 @@ impl Storage {
         }
         Ok(state)
     }
+    #[cfg(test)]
     pub fn load(&mut self, path: &Path) -> Result<(Project, Vec<String>)> {
-        let path = destination(path)?;
+        self.prepare(destination(path)?, &Default::default())
+    }
+    pub fn prepare(
+        &mut self,
+        path: PathBuf,
+        cancel: &crate::background::Cancellation,
+    ) -> Result<(Project, Vec<String>)> {
+        cancel.check()?;
         let bytes = read(&path)?;
+        cancel.check()?;
         let format = ProjectFormat::binding(&path);
         let mut import = format.parse(&bytes).map_err(|e| e.to_string())?;
+        cancel.check()?;
         let mut identities = IdentityAssignments::default();
         if format == ProjectFormat::Circ {
             identities

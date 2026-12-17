@@ -1,6 +1,7 @@
 mod backup;
 mod behavior;
 mod image;
+mod loading;
 mod memory;
 mod plugin;
 mod recovery;
@@ -69,6 +70,7 @@ impl Harness {
                     std::mem::swap(m, &mut self.ws);
                     cx.notify()
                 });
+                v.set_loading(self.files.loading(), w, cx);
                 if self.files.take_replacement() {
                     v.document_replaced(w, cx)
                 }
@@ -85,6 +87,9 @@ impl Harness {
                 let req = v.take_requests(cx);
                 v.model.update(cx, |m, cx| {
                     logisim_editor::i18n::with_language(m.language(), || {
+                        if req.cancel_load {
+                            self.files.cancel_load();
+                        }
                         for response in req.responses {
                             self.files
                                 .answer(response, m, &mut self.sim, &mut self.preferences)

@@ -47,6 +47,14 @@ impl<const ART: bool> Focusable for CanvasView<ART> {
 
 impl<const ART: bool> CanvasView<ART> {
     pub fn new(model: Entity<CanvasModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_fonts(model, window, cx, Default::default())
+    }
+    pub(crate) fn with_fonts(
+        model: Entity<CanvasModel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        fonts: crate::text::Fonts,
+    ) -> Self {
         let focus = cx.focus_handle();
         cx.on_blur(&focus, window, |v, _, cx| v.blur(cx)).detach();
         cx.observe_window_activation(window, |v, w, cx| {
@@ -74,7 +82,7 @@ impl<const ART: bool> CanvasView<ART> {
         Self {
             model,
             focus,
-            sink: GpuiCanvasSink::new(window.scale_factor()),
+            sink: GpuiCanvasSink::with_fonts(window.scale_factor(), fonts),
             pointer: Pointer::default(),
             hover: Hover::default(),
             viewport: Cell::default(),

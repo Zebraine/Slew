@@ -47,6 +47,7 @@ pub enum Dialog {
 }
 #[derive(Default)]
 pub struct Requests {
+    pub cancel_load: bool,
     pub files: Vec<FileAction>,
     pub simulation: Vec<SimulationAction>,
     /// Notifications of opened editor pages. The view handles their input.
@@ -96,6 +97,7 @@ pub(crate) enum Zoom {
 }
 #[derive(Clone)]
 pub(crate) enum Action {
+    CancelLoad,
     Panel(dialogs::Event),
     Command(Command),
     File(FileAction),
@@ -165,14 +167,19 @@ pub struct GpuiWorkspace {
     pub(crate) panels: State,
     pub(crate) host_generation: bool,
     host_busy: bool,
+    loading: bool,
+    cancel_load: bool,
     suspended: bool,
     navigation: catalogue::Navigation,
     catalogue_drag: Option<catalogue::Placement>,
 }
 impl GpuiWorkspace {
     pub fn new(model: Entity<CanvasModel>, w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let circuit = cx.new(|cx| CircuitCanvasView::new(model.clone(), w, cx));
-        let appearance = cx.new(|cx| AppearanceCanvasView::new(model.clone(), w, cx));
+        let fonts = crate::text::Fonts::default();
+        let circuit =
+            cx.new(|cx| CircuitCanvasView::with_fonts(model.clone(), w, cx, fonts.clone()));
+        let appearance =
+            cx.new(|cx| AppearanceCanvasView::with_fonts(model.clone(), w, cx, fonts.clone()));
         cx.subscribe_in(
             &circuit,
             w,
@@ -218,7 +225,7 @@ impl GpuiWorkspace {
             ports: String::new(),
             reveal: Cell::new(false),
             reveal_issues: Cell::new(false),
-            chrome: std::rc::Rc::new(GpuiCanvasSink::new(w.scale_factor())),
+            chrome: std::rc::Rc::new(GpuiCanvasSink::with_fonts(w.scale_factor(), fonts)),
             model: model.clone(),
             circuit,
             appearance,
@@ -236,6 +243,8 @@ impl GpuiWorkspace {
             panels: State::default(),
             host_generation: false,
             host_busy: false,
+            loading: false,
+            cancel_load: false,
             suspended: false,
             navigation: Default::default(),
             catalogue_drag: None,
@@ -349,6 +358,7 @@ impl GpuiWorkspace {
     }
     pub fn take_requests(&mut self, cx: &mut Context<Self>) -> Requests {
         self.model.update(cx, |m, _| Requests {
+            cancel_load: std::mem::take(&mut self.cancel_load),
             files: std::mem::take(&mut m.file_actions),
             simulation: std::mem::take(&mut m.editor.simulation.actions),
             dialogs: std::mem::take(&mut self.dialogs),
@@ -356,6 +366,22 @@ impl GpuiWorkspace {
             responses: std::mem::take(&mut self.panels.responses),
             preferences: std::mem::take(&mut self.panels.preferences),
         })
+    }
+    /// Keep the current canvas (and its live simulation) visible, but do
+    /// not begin a new edit while approved navigation is being prepared.
+    pub fn set_loading(&mut self, loading: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.loading == loading {
+            return;
+        }
+        self.loading = loading;
+        self.dismiss_popup(w, cx);
+        self.update_block(cx);
+        if loading {
+            w.focus(&self.focus, cx);
+        } else if !self.busy() {
+            self.focus_canvas(w, cx);
+        }
+        cx.notify();
     }
     pub fn set_host_state(&mut self, busy: bool, suspend_simulation: bool, cx: &mut Context<Self>) {
         if self.host_busy == busy && self.suspended == suspend_simulation {
@@ -374,7 +400,7 @@ impl GpuiWorkspace {
         self.host_busy && self.panels.host.is_none()
     }
     pub fn busy(&self) -> bool {
-        self.host_busy || self.modal.is_some() || self.panels.open()
+        self.loading || self.host_busy || self.modal.is_some() || self.panels.open()
     }
     pub fn suspends_simulation(&self) -> bool {
         self.suspended
@@ -635,6 +661,46 @@ impl Ui<'_> {
         if let Some(modal) = &self.ws.modal {
             self.control_scope.set(true);
             base = base.child(self.modal(modal))
+        }
+        if self.ws.loading {
+            let recent = self.recent_items();
+            let banner = row()
+                .debug_selector(|| "loading-project".into())
+                .gap(s.gap())
+                .px(s.px(12.))
+                .py(s.px(6.))
+                .bg(color(s.p.surface))
+                .border_1()
+                .border_color(color(s.p.outline))
+                .rounded(s.small())
+                .shadow_md()
+                .child(label(tr("Loading project…")))
+                .child(self.button(
+                    tr("Open…"),
+                    Button::Ghost,
+                    true,
+                    Action::File(FileAction::Open),
+                ))
+                .when(!self.model.recent.is_empty(), |d| {
+                    d.child(self.button(
+                        tr("Recent Projects"),
+                        Button::Ghost,
+                        true,
+                        Action::Popup(recent),
+                    ))
+                })
+                .child(self.button(tr("Cancel"), Button::Secondary, true, Action::CancelLoad));
+            base = base.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .flex()
+                    .justify_center()
+                    .items_start()
+                    .pt(s.px(s.m.menu + 48.))
+                    .child(banner),
+            );
         }
         if let Some(p) = &self.ws.popup {
             base = base.child(self.popup_menu(p, w))

@@ -297,3 +297,62 @@ fn opening_and_reset_hide_only_automatic_setup_batches() {
         assert_eq!((new.view.ticks, new.total_ticks), (0, 1));
     }
 }
+
+#[test]
+fn reset_without_context_spends_no_display_budget() {
+    let mut engine = pending_engine();
+    let now = Instant::now();
+    let mut next = now;
+    engine.command(Command::NewDocument);
+    engine.publish_if_due(&Shared::default(), &mut next, now, || panic!("empty wake"));
+    assert_eq!(next, now);
+}
+
+#[test]
+fn first_settled_view_after_reopen_publishes_immediately() {
+    let mut engine = pending_engine();
+    let context = engine.context.clone().unwrap();
+    let shared = Shared::default();
+    let now = Instant::now();
+    let mut next = now;
+    engine.command(Command::NewDocument);
+    engine.publish_if_due(&shared, &mut next, now, || panic!());
+    engine.command(Command::Configure(context));
+    finish(&mut engine);
+    engine.publish_if_due(&shared, &mut next, now, || {});
+    assert_eq!(
+        shared.latest.lock().unwrap().take().unwrap().view.pending,
+        0
+    );
+    assert!(next >= now + DISPLAY_INTERVAL);
+}
+
+#[test]
+fn edits_and_reopens_share_the_previous_publication_deadline() {
+    let mut engine = pending_engine();
+    finish(&mut engine);
+    let mut context = engine.context.clone().unwrap();
+    let shared = Shared::default();
+    let now = Instant::now();
+    let mut next = now;
+    engine.publish_if_due(&shared, &mut next, now, || {});
+    let deadline = next;
+    for revision in 2..=4 {
+        if revision == 3 {
+            engine.command(Command::NewDocument);
+        }
+        context.revision = revision;
+        engine.command(Command::Configure(context.clone()));
+        finish(&mut engine);
+        engine.publish_if_due(
+            &shared,
+            &mut next,
+            deadline - Duration::from_nanos(1),
+            || panic!(),
+        );
+        assert_eq!(next, deadline);
+    }
+    assert_eq!(shared.latest.lock().unwrap().take().unwrap().revision, 1);
+    engine.publish_if_due(&shared, &mut next, deadline, || {});
+    assert_eq!(shared.latest.lock().unwrap().take().unwrap().revision, 4);
+}

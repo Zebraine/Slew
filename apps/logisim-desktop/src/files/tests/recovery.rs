@@ -464,3 +464,47 @@ fn retry_after_a_changed_snapshot_recovers_the_latest_confirmed_project() {
     assert_eq!(w.project(), &edited);
     assert!(!files.busy() && files.autosave.view().owned);
 }
+
+#[test]
+fn cancelled_prepared_recovery_releases_lease_and_keeps_prompt_and_pair() {
+    let tmp = Temp::new();
+    let dir = tmp.path("recovery");
+    let mut source = Workspace::default();
+    source.replace_project(dirty_project());
+    let mut owner = Files::with_recovery(Some(dir.clone()));
+    checkpoint(&mut owner, &source);
+    drop(owner);
+
+    let mut w = Workspace::default();
+    let mut files = Files::for_desktop(Some(dir.clone()), &mut w);
+    let mut sim = Simulator::default();
+    let (wake, ready) = std::sync::mpsc::channel();
+    files
+        .enable_loading(move || wake.send(()).unwrap())
+        .unwrap();
+    let wait = || {
+        ready
+            .recv_timeout(crate::background::support::TIMEOUT)
+            .unwrap()
+    };
+    files.startup(Some(tmp.path("missing.circ")), &mut w, &mut sim);
+    wait();
+    assert!(files.receive_load(&mut w, &mut sim));
+    for cancel in [true, false] {
+        let prompt = files.dialog.take().unwrap();
+        assert!(matches!(prompt, Dialog::Recovery { .. }));
+        files.respond(prompt, Response::Recover, &mut w, &mut sim);
+        wait();
+        assert!(files.storage.path.is_none() && !files.autosave.view().owned);
+        assert!(dir.join("current.json").exists());
+        if cancel {
+            files.cancel_load();
+            assert!(!files.receive_load(&mut w, &mut sim));
+            assert_ne!(w.project(), source.project());
+        } else {
+            assert!(files.receive_load(&mut w, &mut sim));
+            assert!(files.autosave.view().owned && files.present(&w).dirty);
+            assert_eq!(w.project(), source.project());
+        }
+    }
+}

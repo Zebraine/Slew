@@ -331,7 +331,7 @@ fn cache_evicts_least_recently_used_by_cost_and_bounds_metadata() {
 
 #[test]
 fn text_cache_reuses_translations_and_preserves_every_turned_pixel() {
-    let mut fonts = text::TextSystem::default();
+    let mut fonts = text::TextSystem::new(Default::default());
     let mut op = TextOp::new(
         PointF::new(50., 50.),
         Align::Center,

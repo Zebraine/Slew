@@ -172,6 +172,26 @@ impl Engine {
         let since = *self.unsettled_since.get_or_insert(now);
         now.saturating_duration_since(since) >= Duration::from_millis(100)
     }
+    fn publish_if_due(
+        &mut self,
+        shared: &Shared,
+        next: &mut Instant,
+        now: Instant,
+        wake: impl FnOnce(),
+    ) {
+        // NewDocument can arrive before Configure. Only an actual publication
+        // spends this frame's budget, even across a document boundary.
+        if self.snapshot_ready(now)
+            && self.dirty
+            && now >= *next
+            && let Some(snapshot) = self.snapshot()
+        {
+            let old = shared.latest.lock().unwrap().replace(snapshot);
+            *next = Instant::now() + DISPLAY_INTERVAL;
+            drop(old);
+            wake();
+        }
+    }
     fn snapshot(&mut self) -> Option<Snapshot> {
         let context = self.context.as_ref()?;
         let circuit = &context.project.circuit(context.circuit)?.circuit;
@@ -205,16 +225,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: impl Fn()) {
         }
         // Observe a settled boundary before the scheduler can start another edge.
         // Paused/stepped and faulted states remain eligible even with pending work.
-        let now = Instant::now();
-        let ready = engine.snapshot_ready(now);
-        if engine.dirty && now >= next_display && ready {
-            if let Some(snapshot) = engine.snapshot() {
-                let old = shared.latest.lock().unwrap().replace(snapshot);
-                drop(old);
-                wake();
-            }
-            next_display = now + DISPLAY_INTERVAL;
-        }
+        engine.publish_if_due(&shared, &mut next_display, Instant::now(), &wake);
         let mut delay = engine.advance();
         if engine.dirty && engine.context.is_some() {
             // A final propagation batch may have settled without another clock

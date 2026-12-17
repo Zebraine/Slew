@@ -270,6 +270,31 @@ impl GpuiWorkspace {
     }
     pub(super) fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = crate::input::control_key(&e.keystroke.key);
+        if self.loading && self.popup.is_none() {
+            let mac = cx.platform_info().is_mac();
+            let scope = if self.context.appearance_mode {
+                logisim_preferences::shortcuts::Scope::Appearance
+            } else {
+                logisim_preferences::shortcuts::Scope::Canvas
+            };
+            let command = crate::input::chord(&e.keystroke, mac)
+                .and_then(|c| self.settings(cx).shortcuts.command(c, scope, mac));
+            if key == "escape" {
+                self.cancel_load = true;
+            } else if let Some(command @ (Command::Open | Command::Exit)) = command {
+                self.model.update(cx, |m, _| {
+                    m.file_actions.push(if command == Command::Open {
+                        FileAction::Open
+                    } else {
+                        FileAction::Close
+                    })
+                });
+            }
+            w.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if key == "escape"
             && let Some(Drag::Slider(target, n, _)) =
                 self.drag.take_if(|d| matches!(d, Drag::Slider(..)))
@@ -581,6 +606,11 @@ impl GpuiWorkspace {
         cx: &mut Context<Self>,
     ) {
         if self.host_blocked() {
+            return;
+        }
+        if matches!(a, Action::CancelLoad) {
+            self.cancel_load = self.loading;
+            cx.notify();
             return;
         }
         match a {

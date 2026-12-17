@@ -145,8 +145,7 @@ impl Ui<'_> {
     pub(super) fn command(&self, c: Command) -> Item {
         command(self.model, c, self.mac)
     }
-    fn files(&self) -> Vec<Item> {
-        use Command::*;
+    pub(super) fn recent_items(&self) -> Vec<Item> {
         let mut recent = vec![];
         if self.model.recent.is_empty() {
             recent.push(item("No recent projects", Action::Close).enabled(false))
@@ -160,6 +159,11 @@ impl Ui<'_> {
         {
             recent.push(Item::new(path, Action::File(FileAction::OpenRecent(i))))
         }
+        recent
+    }
+    fn files(&self) -> Vec<Item> {
+        use Command::*;
+        let mut recent = self.recent_items();
         recent.push(Item::separator());
         recent.push(
             item("Clear recent", Action::File(FileAction::ClearRecent))

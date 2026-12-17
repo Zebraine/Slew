@@ -9,7 +9,7 @@ use logisim_editor::{
     FontFamily, RectF, Vec2F,
     scene::{Rotation, TextMetrics, TextOp},
 };
-use std::{rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct Key {
@@ -45,16 +45,23 @@ impl Ink {
     }
 }
 
+// Shared only by sinks on the same UI thread. Standalone export sinks
+// construct their own inventory. Raster budgets and warnings stay per sink.
+#[derive(Clone)]
+pub(crate) struct Fonts {
+    system: Rc<RefCell<FontSystem>>,
+    serif: bool,
+}
+
 pub(crate) struct TextSystem {
-    fonts: FontSystem,
+    fonts: Fonts,
     swash: SwashCache,
     swash_bytes: usize,
-    serif: bool,
     warned: bool,
     cache: Cache<Key, Ink>,
 }
 
-impl Default for TextSystem {
+impl Default for Fonts {
     fn default() -> Self {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
@@ -110,17 +117,26 @@ impl Default for TextSystem {
             })
             .is_some();
         Self {
-            fonts: FontSystem::new_with_locale_and_db("zh-CN".into(), db),
-            swash: SwashCache::new(),
-            swash_bytes: 0,
+            system: Rc::new(RefCell::new(FontSystem::new_with_locale_and_db(
+                "zh-CN".into(),
+                db,
+            ))),
             serif,
-            warned: false,
-            cache: Cache::default(),
         }
     }
 }
 
 impl TextSystem {
+    pub fn new(fonts: Fonts) -> Self {
+        Self {
+            fonts,
+            swash: SwashCache::new(),
+            swash_bytes: 0,
+            warned: false,
+            cache: Cache::default(),
+        }
+    }
+
     pub fn label(&mut self, op: &TextOp, scale: f32) -> Result<Rc<Ink>, &'static str> {
         let font = op.font;
         let color = op.color;
@@ -145,7 +161,7 @@ impl TextSystem {
         let family = match font.family {
             FontFamily::Proportional => Family::SansSerif,
             FontFamily::Monospace => Family::Monospace,
-            FontFamily::Serif if self.serif => Family::Serif,
+            FontFamily::Serif if self.fonts.serif => Family::Serif,
             FontFamily::Serif => {
                 if !self.warned {
                     self.warned = true;
@@ -162,9 +178,10 @@ impl TextSystem {
             Style::Normal
         });
         let em = size.max(1.);
-        let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(em, 1.2 * em));
+        let mut fonts = self.fonts.system.borrow_mut();
+        let mut buffer = Buffer::new(&mut fonts, Metrics::new(em, 1.2 * em));
         buffer.set_text(&op.text, &attrs, Shaping::Advanced, None);
-        buffer.shape_until_scroll(&mut self.fonts, false);
+        buffer.shape_until_scroll(&mut fonts, false);
         let mut ink = Ink::default();
         for run in buffer.layout_runs() {
             ink.size.x = ink.size.x.max(run.line_w);
@@ -189,7 +206,7 @@ impl TextSystem {
                         self.swash_bytes = 0;
                     }
                     let new = !self.swash.image_cache.contains_key(&g.cache_key);
-                    let Some(image) = self.swash.get_image(&mut self.fonts, g.cache_key) else {
+                    let Some(image) = self.swash.get_image(&mut fonts, g.cache_key) else {
                         continue;
                     };
                     if new {
@@ -200,7 +217,7 @@ impl TextSystem {
                         return Err("Document label exceeds the glyph budget");
                     }
                     self.swash.with_pixels(
-                        &mut self.fonts,
+                        &mut fonts,
                         g.cache_key,
                         Color::rgb(color.r, color.g, color.b),
                         |x, y, c| {
@@ -263,5 +280,49 @@ impl TextSystem {
         }
         let cost = ink.tiles.iter().map(|(_, b)| b.cost()).sum::<usize>() + key.text.len();
         Ok(self.cache.insert(key, ink, cost))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use logisim_editor::{Font, PointF, Rgba8, scene::Align};
+
+    #[test]
+    fn sinks_share_one_inventory_with_independent_fallback_warnings() {
+        let fonts = Fonts::default();
+        let mut sinks = std::array::from_fn::<_, 3, _>(|_| TextSystem::new(fonts.clone()));
+        assert_eq!(Rc::strong_count(&fonts.system), 4);
+        let label = TextOp::new(
+            PointF::new(0., 0.),
+            Align::Center,
+            "中 Serif",
+            Font {
+                family: FontFamily::Serif,
+                size: 20.,
+                italic: false,
+                bold: false,
+            },
+            Rgba8::new(0, 0, 0, 255),
+        );
+        let ink = sinks[0].label(&label, 1.).unwrap();
+        assert!(!ink.tiles.is_empty());
+        for sink in &mut sinks[1..] {
+            assert_eq!(sink.label(&label, 1.).unwrap().extent, ink.extent);
+        }
+        let mut missing = TextSystem::new(Fonts {
+            serif: false,
+            ..fonts.clone()
+        });
+        let mut other = TextSystem::new(Fonts {
+            serif: false,
+            ..fonts
+        });
+        assert!(!missing.warned && !other.warned);
+        let fallback = missing.label(&label, 1.).unwrap();
+        assert!(missing.warned && !other.warned);
+        let mut sans = label;
+        sans.font.family = FontFamily::Proportional;
+        assert_eq!(other.label(&sans, 1.).unwrap().extent, fallback.extent);
     }
 }

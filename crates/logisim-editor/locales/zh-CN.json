@@ -1,6 +1,7 @@
 {
   "name": "简体中文",
   "messages": {
+    "Loading project…": "正在加载项目…",
     "Loading…": "正在加载…",
     "Empty folder": "空文件夹",
     "No matching files": "没有匹配的文件",

@@ -77,7 +77,7 @@ fn source_path<'de, D: serde::Deserializer<'de>>(
     Option::deserialize(de)
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Entry {
     #[default]
     Missing,
@@ -114,7 +114,7 @@ impl Entry {
         }
     }
 }
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Pair {
     native_filename: bool,
     data: Entry,

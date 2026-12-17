@@ -2,6 +2,23 @@ mod storage;
 pub(crate) mod support;
 mod workbench;
 
+pub(crate) fn drain_startup(
+    cx: &mut gpui::TestAppContext,
+    window: gpui::WindowHandle<crate::DesktopApp>,
+) {
+    // The test executor cannot see work parked on a native thread.
+    window
+        .update(cx, |app, w, cx| {
+            if app.files.loading() {
+                crate::background::support::wait_until(|| app.files.load_ready());
+                app.update(crate::Trigger::Workspace, w, cx);
+            }
+            assert!(!app.files.loading());
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
 #[test]
 fn desktop_close_and_rebound_exit_share_the_dirty_document_guard() {
     use crate::{DesktopApp, Workspace, preferences::Preferences, window::WindowGeometry as _};
@@ -20,7 +37,7 @@ fn desktop_close_and_rebound_exit_share_the_dirty_document_guard() {
     let window = cx.open_window(initial.size(), |w, cx| {
         DesktopApp::new(model, preferences, initial, Some(project.clone()), w, cx)
     });
-    cx.run_until_parked();
+    drain_startup(&mut cx, window);
     let state = |cx: &mut TestAppContext| {
         window
             .update(cx, |app, _, cx| {
@@ -104,6 +121,7 @@ fn maintenance_redraws_only_for_worker_failure_autosave_or_job_completion() {
     let window = cx.open_window(initial.size(), |w, cx| {
         DesktopApp::new(model, preferences, initial, None, w, cx)
     });
+    drain_startup(&mut cx, window);
     let desktop = window.root(&mut cx).unwrap();
     let view = cx.read(|cx| desktop.read(cx).view.clone());
     let model = cx.read(|cx| view.read(cx).model.clone());

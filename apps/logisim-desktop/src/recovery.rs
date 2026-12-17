@@ -39,6 +39,28 @@ pub(crate) struct Autosave {
     error: Option<String>,
 }
 impl Autosave {
+    pub fn unobserved(directory: Option<PathBuf>) -> Self {
+        // If startup was cancelled, verify the slot before the first write.
+        Self {
+            directory,
+            access: Access::UnavailableDirectory,
+            ..Default::default()
+        }
+    }
+    pub fn directory(&self) -> Option<PathBuf> {
+        self.directory.clone()
+    }
+    /// A recovery attempt owns its own lease. Cancellation drops it without
+    /// consuming the observed pair or releasing the live document's lock.
+    pub fn attempt(&self) -> Self {
+        Self {
+            directory: self.directory(),
+            observed: self.observed.clone(),
+            error: self.error.clone(),
+            ..Default::default()
+        }
+    }
+
     pub fn at(directory: Option<PathBuf>) -> Self {
         let mut state = Self {
             directory,

@@ -1,6 +1,7 @@
 {
   "name": "English",
   "messages": {
+    "Loading project…": "Loading project…",
     "Loading…": "Loading…",
     "Empty folder": "Empty folder",
     "No matching files": "No matching files",

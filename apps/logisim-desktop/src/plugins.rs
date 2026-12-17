@@ -1,15 +1,17 @@
 //! Filesystem policy for document plugin dependencies; no component-specific knowledge.
+use crate::background::Cancellation;
 use logisim_core::{
     Project,
     plugin::{PluginSource, api},
 };
-use logisim_editor::i18n::tr;
+use logisim_editor::i18n::{current_language, tr, with_language};
 use logisim_plugin::{Plugin, Registry, WasmEngine};
 #[cfg(test)]
 mod tests;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 pub(crate) fn desktop_engine(preference: logisim_editor::WasmEnginePreference) -> WasmEngine {
@@ -160,12 +162,30 @@ impl Row {
 }
 
 impl Resolution {
+    #[cfg(test)]
     pub fn new(
         loader: impl Into<PluginLoader>,
         project: &Project,
         base: PathBuf,
         fallback_directory: Option<&Path>,
         warnings: Vec<String>,
+    ) -> Self {
+        Self::prepare(
+            loader.into(),
+            project,
+            base,
+            fallback_directory,
+            warnings,
+            &Default::default(),
+        )
+    }
+    pub fn prepare(
+        loader: PluginLoader,
+        project: &Project,
+        base: PathBuf,
+        fallback_directory: Option<&Path>,
+        warnings: Vec<String>,
+        cancel: &Cancellation,
     ) -> Self {
         let mut rows = BTreeMap::new();
         for source in &project.plugin_sources {
@@ -207,50 +227,39 @@ impl Resolution {
                 .push(c.clone());
         }
         let mut result = Self {
-            loader: loader.into(),
+            loader,
             rows: rows.into_values().collect(),
             base,
             fallback_directory: fallback_directory.map(Path::to_owned),
             warnings,
         };
-        for i in 0..result.rows.len() {
-            result.check(i);
-        }
+        result.recheck(None, cancel);
         result
     }
     pub fn missing(&self) -> bool {
         self.rows.iter().any(|r| r.loaded.is_none())
     }
+    #[cfg(test)]
     pub fn check(&mut self, index: usize) {
-        let row = &mut self.rows[index];
-        row.loaded = None;
-        row.found = None;
-        row.from_directory = false;
-        let candidates = row.candidates(&self.base, self.fallback_directory.as_deref());
-        let mut errors = Vec::new();
-        for (path, from_directory) in candidates {
-            match load(
-                &self.loader,
-                &path,
-                &row.source.plugin,
-                &row.source.version,
-                &row.components,
-            ) {
-                Ok(plugin) => {
-                    row.from_directory = from_directory;
-                    row.loaded = Some(plugin);
-                    row.found = Some(path.canonicalize().unwrap_or(path));
-                    row.error = None;
-                    return;
-                }
-                Err(e) => errors.push(format!("{}: {e}", path.display())),
-            }
-        }
-        row.error = Some(if errors.is_empty() {
-            tr("No plugin path is recorded.").into()
-        } else {
-            errors.join("\n")
-        });
+        self.recheck(Some(index), &Cancellation::default());
+    }
+
+    pub fn recheck(&mut self, index: Option<usize>, cancel: &Cancellation) {
+        let rows = match index {
+            Some(i) => &mut self.rows[i..=i],
+            None => &mut self.rows[..],
+        };
+        resolve_rows(
+            rows,
+            &self.base,
+            self.fallback_directory.as_deref(),
+            cancel,
+            |path| {
+                let bytes = crate::storage::read_file(path, tr("Choose a regular .wasm file."))?;
+                cancel.check()?;
+                self.loader.load(&bytes).map_err(|e| tr(&e).to_owned())
+            },
+        );
     }
     pub fn registry(&self) -> Registry {
         let mut registry = Registry::default();
@@ -292,17 +301,97 @@ impl Resolution {
         sources
     }
 }
-fn load(
-    loader: &PluginLoader,
-    path: &Path,
-    id: &str,
-    version: &str,
-    components: &[api::Component],
-) -> Result<Plugin, String> {
-    let bytes = crate::storage::read_file(path, tr("Choose a regular .wasm file."))?;
-    let plugin = loader.load(&bytes).map_err(|e| tr(&e).to_owned())?;
-    plugin
-        .check_dependency(id, version, components)
-        .map_err(|e| tr(&e).to_owned())?;
-    Ok(plugin)
+impl Row {
+    fn resolve(
+        &mut self,
+        candidates: &[(PathBuf, bool)],
+        cancel: &Cancellation,
+        probe: impl Fn(&Path) -> Result<Plugin, String>,
+    ) {
+        self.loaded = None;
+        self.found = None;
+        self.from_directory = false;
+        let mut errors = Vec::new();
+        for (path, from_directory) in candidates {
+            if cancel.is_cancelled() {
+                return;
+            }
+            match probe(path).and_then(|plugin| {
+                plugin
+                    .check_dependency(&self.source.plugin, &self.source.version, &self.components)
+                    .map_err(|e| tr(&e).to_owned())?;
+                Ok(plugin)
+            }) {
+                Ok(plugin) => {
+                    self.from_directory = *from_directory;
+                    self.loaded = Some(plugin);
+                    self.found = Some(path.canonicalize().unwrap_or_else(|_| path.clone()));
+                    self.error = None;
+                    return;
+                }
+                Err(e) => errors.push(format!("{}: {e}", path.display())),
+            }
+        }
+        self.error = Some(if errors.is_empty() {
+            tr("No plugin path is recorded.").into()
+        } else {
+            errors.join("\n")
+        });
+    }
+}
+
+fn resolve_rows(
+    rows: &mut [Row],
+    base: &Path,
+    fallback_directory: Option<&Path>,
+    cancel: &Cancellation,
+    probe: impl Fn(&Path) -> Result<Plugin, String> + Sync,
+) {
+    if rows.is_empty() {
+        return;
+    }
+    // Only repeated candidates need to retain their probe. This table is
+    // private to one pass, so a repair always rereads the selected files.
+    let mut paths = BTreeMap::new();
+    let mut work: Vec<_> = rows
+        .iter_mut()
+        .map(|row| {
+            let candidates = row.candidates(base, fallback_directory);
+            for (path, _) in &candidates {
+                paths
+                    .entry(path.clone())
+                    .and_modify(|cell| *cell = Some(OnceLock::new()))
+                    .or_insert(None);
+            }
+            (row, candidates)
+        })
+        .collect();
+    let language = current_language();
+    let resolve = |chunk: &mut [(&mut Row, Vec<(PathBuf, bool)>)]| {
+        with_language(language, || {
+            for (row, candidates) in chunk {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                row.resolve(candidates, cancel, |path| {
+                    let probe = || probe(path);
+                    match &paths[path] {
+                        Some(cell) => cell.get_or_init(probe).clone(),
+                        None => probe(),
+                    }
+                });
+            }
+        })
+    };
+    // Mutate disjoint slices of the sorted rows, never merge in completion
+    // order. The calling thread participates and single rows spawn nothing.
+    std::thread::scope(|scope| {
+        let chunk_size = work.len().div_ceil(4);
+        let mut chunks = work.chunks_mut(chunk_size);
+        let first = chunks.next().unwrap();
+        for chunk in chunks {
+            scope.spawn(move || resolve(chunk));
+        }
+        resolve(first);
+    });
 }

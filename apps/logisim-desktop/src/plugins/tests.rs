@@ -278,3 +278,92 @@ fn unreadable_same_name_module_reports_its_path() {
         );
     }
 }
+
+#[test]
+fn parallel_rows_preserve_order_priority_locale_and_per_identity_checks() {
+    use logisim_editor::Language;
+    let dir = Temp::new();
+    let (mut project, one) = fixture("test.z", 1);
+    let (_, zero) = fixture("test.z", 0);
+    fs::write(dir.path("local.wasm"), one).unwrap();
+    fs::write(dir.path("wrong.wasm"), zero).unwrap();
+    let local = dir.path("local.wasm");
+    let wrong = dir.path("wrong.wasm");
+    project.plugin_sources[0].path = wrong.display().to_string();
+    project.plugin_sources[0].fallback = "local.wasm".into();
+    for id in ["test.c", "test.b", "test.a"] {
+        let mut source = project.plugin_sources[0].clone();
+        source.plugin = id.into();
+        if id == "test.b" {
+            source.path.clear();
+            source.fallback.clear();
+        }
+        project.plugin_sources.push(source);
+    }
+    for language in Language::ALL {
+        let resolved = with_language(language, || {
+            Resolution::new(WasmEngine::Wasmi, &project, dir.0.clone(), None, vec![])
+        });
+        assert_eq!(
+            resolved
+                .rows
+                .iter()
+                .map(|r| r.source.plugin.as_str())
+                .collect::<Vec<_>>(),
+            ["test.a", "test.b", "test.c", "test.z"]
+        );
+        let identity = language.translate("Plugin identity or version does not match the circuit.");
+        let message = format!(
+            "{}: {identity}\n{}: {identity}",
+            local.display(),
+            wrong.display()
+        );
+        for i in [0, 2] {
+            assert_eq!(resolved.rows[i].error.as_deref(), Some(message.as_str()));
+            assert!(resolved.rows[i].loaded.is_none());
+        }
+        assert_eq!(
+            resolved.rows[1].error.as_deref(),
+            Some(language.translate("No plugin path is recorded."))
+        );
+        assert_eq!(resolved.rows[3].found, Some(local.canonicalize().unwrap()));
+        assert_eq!(output(&resolved, &project), 1);
+    }
+}
+
+#[test]
+fn separate_paths_overlap_and_a_shared_fallback_is_probed_once_per_pass() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let temp = Temp::new();
+    let (mut project, wasm) = fixture("test.a", 1);
+    let (other, _) = fixture("test.b", 0);
+    project.plugin_sources.extend(other.plugin_sources);
+    let mut resolution = Resolution::new(WasmEngine::Wasmi, &project, temp.0.clone(), None, vec![]);
+    for row in &mut resolution.rows {
+        row.source.path = format!("{}.wasm", row.source.plugin);
+        row.source.fallback = "shared.wasm".into();
+    }
+    let fallbacks = AtomicUsize::new(0);
+    for pass in 1..=2 {
+        let started = AtomicUsize::new(0);
+        resolve_rows(
+            &mut resolution.rows,
+            &temp.0,
+            None,
+            &Cancellation::default(),
+            |path| {
+                if path == temp.path("shared.wasm") {
+                    fallbacks.fetch_add(1, Ordering::SeqCst);
+                    Plugin::load(&wasm)
+                } else {
+                    started.fetch_add(1, Ordering::SeqCst);
+                    crate::background::support::wait_until(|| started.load(Ordering::SeqCst) == 2);
+                    Err("missing".into())
+                }
+            },
+        );
+        assert_eq!(fallbacks.load(Ordering::SeqCst), pass);
+        assert!(resolution.rows[0].loaded.is_some());
+        assert!(resolution.rows[1].loaded.is_none());
+    }
+}
