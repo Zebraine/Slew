@@ -264,6 +264,10 @@ impl Ui<'_> {
         } else {
             menu.extend([
                 Item::separator(),
+                item(
+                    "Combinational Circuit Generator",
+                    Action::Dialog(Dialog::Generator),
+                ),
                 item("Load Wasm Plugin…", Action::File(FileAction::LoadPlugin)),
                 item(
                     "Load .circ Library…",

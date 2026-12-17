@@ -47,6 +47,9 @@ impl Draft {
             selecting: false,
         }
     }
+    pub(crate) fn composing(&self) -> bool {
+        self.mark.is_some()
+    }
     fn selection(&self) -> Range<usize> {
         self.anchor.min(self.head)..self.head.max(self.anchor)
     }

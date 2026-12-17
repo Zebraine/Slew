@@ -7,9 +7,7 @@ pub(super) enum Modal {
     About,
     Error(String),
 }
-fn rate(text: &str) -> Option<TickHz> {
-    text.trim().parse().ok().and_then(TickHz::new)
-}
+use dialogs::frequency::rate;
 fn parse_color(text: &str, len: usize) -> Option<Vec<u8>> {
     let raw = text.trim().trim_start_matches('#');
     if raw.len() != len * 2 || !raw.is_ascii() {
@@ -35,11 +33,15 @@ impl GpuiWorkspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.panels.stop_capture();
         self.edit = Some((field, Draft::new(value, limit, multi)));
         w.focus(&self.focus, cx);
         cx.notify()
     }
     pub(crate) fn text_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some((Field::Panel(field), draft)) = &self.edit {
+            self.panels.typing(*field, &draft.text)
+        }
         if let Some((Field::Search(tab), draft)) = &self.edit {
             self.navigation.set_query(*tab, draft.text.clone())
         }
@@ -49,7 +51,17 @@ impl GpuiWorkspace {
         let Some((field, d)) = self.edit.take() else {
             return;
         };
-        if let Field::Search(tab) = field {
+        if let Field::Panel(field) = field {
+            self.finish_panel_field(
+                field,
+                if result == Edit::Cancel {
+                    d.original
+                } else {
+                    d.text
+                },
+                cx,
+            )
+        } else if let Field::Search(tab) = field {
             self.navigation.set_query(
                 tab,
                 if result == Edit::Cancel {
@@ -123,8 +135,13 @@ impl GpuiWorkspace {
     }
     pub(super) fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.key.as_str();
-        if self.host_busy {
+        if self.host_blocked() {
             cx.stop_propagation();
+            return;
+        }
+        if self.modal.is_none() && self.panels.open() && self.panel_key(e, w, cx) {
+            cx.stop_propagation();
+            w.prevent_default();
             return;
         }
         if let Some((_, d)) = &mut self.edit {
@@ -277,7 +294,11 @@ impl GpuiWorkspace {
         self.popup = None;
         self.modal = None;
         self.update_block(cx);
-        self.focus_canvas(w, cx);
+        if self.panels.open() {
+            w.focus(&self.focus, cx)
+        } else {
+            self.focus_canvas(w, cx);
+        }
         cx.notify()
     }
     fn accept(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -324,7 +345,7 @@ impl GpuiWorkspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.host_busy {
+        if self.host_blocked() {
             return;
         }
         if let Action::Popup(items) = a {
@@ -344,11 +365,21 @@ impl GpuiWorkspace {
         }
         self.popup = None;
         match a {
+            Action::Panel(event) => {
+                let lang = self.settings(cx).language;
+                return i18n::with_language(lang, || self.panel_event(event, w, cx));
+            }
+            Action::Dialog(dialog) => return self.open_dialog(dialog, w, cx),
             Action::Close | Action::Back => return self.close(w, cx),
             Action::Accept => return self.accept(w, cx),
             Action::About => return self.show_modal(Modal::About, w, cx),
             Action::PickColor(slot, bytes) => {
                 return self.show_modal(Modal::Color(slot, bytes), w, cx);
+            }
+            Action::Rate(rate) if matches!(self.modal, Some(Modal::Rate(_))) => {
+                self.edit = None;
+                self.modal = Some(Modal::Rate(rate.get().to_string()));
+                return self.accept(w, cx);
             }
             Action::CustomRate => {
                 return self.show_modal(
@@ -370,10 +401,6 @@ impl GpuiWorkspace {
                     self.model.update(cx, |m, cx| {
                         let ctx = &m.editor.session.context;
                         match a {
-                            Action::Dialog(dialog) => {
-                                m.commands().finish_edit();
-                                self.dialogs.push(dialog)
-                            }
                             Action::Project(id, cmd) => {
                                 m.commands().finish_edit();
                                 if id != m.editor.session.context.active {
@@ -549,15 +576,7 @@ impl Ui<'_> {
                 })
             }
             Modal::Rate(n) => {
-                body = body
-                    .child(tr("Frequency (Hz)"))
-                    .child(row().child(self.text_field(Field::Rate, n.clone(), 16, false, "")));
-                if rate(self.ws.edit.as_ref().map_or(n, |(_, d)| &d.text)).is_none() {
-                    body = body.child(tf!(
-                        "Enter a whole number from 1 to {}.",
-                        frequency::MAX_TICK_HZ
-                    ))
-                }
+                body = self.frequency_body(n);
                 tr("Custom tick frequency")
             }
             Modal::Remove(id) => {
@@ -590,7 +609,8 @@ impl Ui<'_> {
             Action::Close,
         ));
         if confirm {
-            footer = footer.child(self.button(tr("Apply"), Button::Primary, true, Action::Accept))
+            let valid = !matches!(m,Modal::Rate(n) if self.frequency_value(n).is_none());
+            footer = footer.child(self.button(tr("Apply"), Button::Primary, valid, Action::Accept))
         }
         s.modal_backdrop(title.into(), body, footer)
     }

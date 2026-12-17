@@ -7,9 +7,15 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, PlatformInput, Window, WindowBounds, WindowOptions, point,
     prelude::*, px, size,
 };
+use logisim_core::{Kind, Project, generation::Analysis};
 use logisim_editor::{DefaultZoom, Language, Settings, ThemeMode, editor::Tool};
+use logisim_editor::{FileAction, settings::registry::Category};
 use logisim_ui_gpui::{
     CanvasModel, GpuiWorkspace, SnapshotSender, application, workspace::LayoutTab,
+};
+use logisim_ui_gpui::{
+    Dialog,
+    dialogs::{AnalysisRequest, HostDialog, Response},
 };
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::mpsc, thread, time::Duration};
 
@@ -69,8 +75,28 @@ fn main() {
                 let mut view = GpuiWorkspace::new(model, w, cx);
                 view.document.title = path.file_name().unwrap().to_string_lossy().into();
                 view.document.untitled = false;
+                view.document.path = Some(path.clone());
                 if smoke {
                     exercise(w, cx, done)
+                } else {
+                    // The disposable host previews file choices, never writes them.
+                    let directory = std::path::absolute(&path)
+                        .unwrap()
+                        .parent()
+                        .unwrap()
+                        .to_owned();
+                    cx.observe_in(&cx.entity(), w, move |v, _, w, cx| {
+                        let requests = v.take_requests(cx);
+                        if let Some(request) = requests.analysis {
+                            analyze(request, w, cx)
+                        }
+                        for f in requests.files {
+                            if v.present_file(f, directory.clone(), "", w, cx) {
+                                break;
+                            }
+                        }
+                    })
+                    .detach()
                 }
                 view
             })
@@ -86,6 +112,22 @@ fn main() {
         completed.try_recv().expect("smoke did not finish")
     }
     println!("window closed and simulation joined")
+}
+
+fn analyze(request: AnalysisRequest, w: &mut Window, cx: &mut Context<GpuiWorkspace>) {
+    let serial = request.serial;
+    let task = cx.background_executor().spawn(async move {
+        logisim_sim::analysis::analyze_cancellable(&request.project, request.root, || {
+            request.cancelled()
+        })
+    });
+    cx.spawn_in(w, async move |weak, cx| {
+        let result = task.await;
+        let _ = cx.update(|w, cx| {
+            let _ = weak.update(cx, |v, cx| v.receive_analysis(serial, result, w, cx));
+        });
+    })
+    .detach();
 }
 
 fn click(w: &mut Window, cx: &mut App, x: f32, y: f32) {
@@ -153,7 +195,10 @@ fn exercise(w: &mut Window, cx: &mut Context<GpuiWorkspace>, done: mpsc::Sender<
                     let paints = v.circuit.read(cx).painted_frames()
                         + v.appearance.read(cx).painted_frames();
                     let frames = if matches!(stage, 3 | 4 | 7 | 8) { 2 } else { 1 };
-                    if paints < last_frame + frames || m.editor.simulation.view.awaiting_snapshot {
+                    if paints < last_frame + frames
+                        || m.editor.simulation.view.awaiting_snapshot
+                        || (stage == 13 && v.appearance.read(cx).painted_frames() == 0)
+                    {
                         w.on_next_frame(|w, _| w.refresh());
                         return false;
                     }
@@ -169,7 +214,8 @@ fn exercise(w: &mut Window, cx: &mut Context<GpuiWorkspace>, done: mpsc::Sender<
                         };
                     }
                     println!(
-                        "stage={stage} frames={paints} tool={:?} tab={:?} canvas={:?}",
+                        "stage={stage} frames={paints} dialog={:?} tool={:?} tab={:?} canvas={:?}",
+                        v.current_dialog(),
                         m.editor.tool,
                         v.layout().tab,
                         v.viewport(cx).rect
@@ -248,7 +294,7 @@ fn exercise(w: &mut Window, cx: &mut Context<GpuiWorkspace>, done: mpsc::Sender<
                             s.accent = logisim_editor::Accent::Teal;
                             view.update(cx, |v, cx| v.set_settings(s, cx));
                         }
-                        _ => {
+                        15 => {
                             assert!(!m.editor.session.context.appearance_mode);
                             let bytes = v.canvas_png(1., cx).unwrap();
                             println!(
@@ -256,6 +302,211 @@ fn exercise(w: &mut Window, cx: &mut Context<GpuiWorkspace>, done: mpsc::Sender<
                                 bytes.len(),
                                 m.editor.simulation.view.wires.len()
                             );
+                            view.update(cx, |v, cx| v.open_dialog(Dialog::Settings, w, cx))
+                        }
+                        16 => {
+                            assert_eq!(v.current_dialog(), Some(Dialog::Settings));
+                            key(w, cx, "ctrl-f");
+                            view.update(cx, |v, cx| {
+                                assert!(v.accepts_text_input(w, cx));
+                                v.replace_text_in_range(None, "wasm", w, cx);
+                            })
+                        }
+                        17 => {
+                            key(w, cx, "escape");
+                            view.update(cx, |v, cx| {
+                                assert_eq!(v.current_dialog(), Some(Dialog::Settings));
+                                v.select_settings_category(Category::Shortcuts, cx)
+                            })
+                        }
+                        18 => {
+                            let size = w.viewport_size();
+                            let (width, height) = (f32::from(size.width), f32::from(size.height));
+                            if width >= 1100.
+                                && height >= 720.
+                                && m.settings.language == Language::English
+                            {
+                                // First command in the global shortcuts section, 150% compact.
+                                click(
+                                    w,
+                                    cx,
+                                    width / 2. + (width * 0.94).min(1410.) / 2. - 222.,
+                                    height / 2. - (height * 0.92).min(1110.) / 2. + 233.,
+                                );
+                                key(w, cx, "ctrl-f");
+                                key(w, cx, "ctrl-alt-j");
+                                let keys = view.read(cx).settings(cx).shortcuts;
+                                let binding = keys.get(logisim_editor::shortcuts::Command::New);
+                                assert_eq!(binding.label(false), "Ctrl+Alt+J");
+                                println!(
+                                    "Shortcuts rejected reserved Ctrl+F and captured {}",
+                                    binding.label(false)
+                                );
+                            }
+                            key(w, cx, "ctrl-s");
+                            assert!(view.read(cx).model.read(cx).file_actions.is_empty());
+                            key(w, cx, "escape");
+                            view.update(cx, |v, cx| {
+                                assert!(!v.busy());
+                                let mut s = v.settings(cx);
+                                s.ui_scale = Default::default();
+                                s.truth_table = true;
+                                v.set_settings(s, cx);
+                                v.open_dialog(Dialog::ProjectOptions, w, cx);
+                            })
+                        }
+                        19..=21 => {
+                            if stage == 19 {
+                                assert_eq!(v.current_dialog(), Some(Dialog::ProjectOptions))
+                            } else {
+                                assert!(matches!(v.current_dialog(), Some(Dialog::Memory { .. })))
+                            }
+                            key(w, cx, "escape");
+                            let kind = [Kind::Rom, Kind::Ram, Kind::PlaRom][stage - 19];
+                            view.update(cx, |v, cx| {
+                                let id = v.model.update(cx, |m, _| {
+                                    m.editor.set_tool(Tool::Place(kind));
+                                    if kind == Kind::Ram {
+                                        m.editor.place(logisim_core::Point::new(700, 300));
+                                        m.editor.session.circuit.components.last().unwrap().id
+                                    } else {
+                                        m.editor.template.id
+                                    }
+                                });
+                                v.open_dialog(
+                                    if kind == Kind::PlaRom {
+                                        Dialog::Pla { placing: true, id }
+                                    } else {
+                                        Dialog::Memory {
+                                            placing: kind != Kind::Ram,
+                                            id,
+                                        }
+                                    },
+                                    w,
+                                    cx,
+                                );
+                            });
+                        }
+                        22 => {
+                            assert!(matches!(v.current_dialog(), Some(Dialog::Pla { .. })));
+                            key(w, cx, "escape");
+                            key(w, cx, "ctrl-o");
+                            view.update(cx, |v, cx| {
+                                let f = v.take_requests(cx).files.pop().expect("Open command");
+                                assert_eq!(f, FileAction::Open);
+                                assert!(
+                                    v.present_file(
+                                        f,
+                                        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                                            .join("../../examples/agent"),
+                                        "",
+                                        w,
+                                        cx
+                                    )
+                                );
+                                assert!(v.suspends_simulation())
+                            })
+                        }
+                        23 => {
+                            let picker = v.host_dialog().and_then(HostDialog::picker).unwrap();
+                            if picker.pending() {
+                                w.refresh();
+                                return false;
+                            }
+                            println!("Open picker entries={}", picker.entry_count());
+                            assert!(picker.entry_count() > 0);
+                            key(w, cx, "escape");
+                            view.update(cx, |v, cx| {
+                                assert_eq!(
+                                    v.take_requests(cx).responses.pop().unwrap().1,
+                                    Response::Cancel
+                                );
+                                assert!(v.present_file(
+                                    FileAction::Print,
+                                    PathBuf::new(),
+                                    "",
+                                    w,
+                                    cx
+                                ));
+                                assert!(!v.suspends_simulation())
+                            });
+                        }
+                        24 => {
+                            let Some(HostDialog::PrintPreview(p)) = v.host_dialog() else {
+                                panic!("no preview")
+                            };
+                            println!(
+                                "Print Preview {:?} PNG={} bytes",
+                                p.image.size(0),
+                                p.png.len()
+                            );
+                            key(w, cx, "escape");
+                            view.update(cx, |v, cx| {
+                                v.present_host(
+                                    HostDialog::Printing {
+                                        progress: 42,
+                                        cancelling: false,
+                                    },
+                                    w,
+                                    cx,
+                                )
+                            });
+                        }
+                        25 => {
+                            key(w, cx, "escape");
+                            view.update(cx, |v, cx| {
+                                v.print_progress(100, true, w, cx);
+                                assert_eq!(
+                                    v.take_requests(cx).responses.pop().unwrap().1,
+                                    Response::Printed
+                                );
+                                let mut a = Analysis::expressions();
+                                for i in 0..12 {
+                                    a.add_input(format!("B{i}")).unwrap()
+                                }
+                                a.add_output("Y".into()).unwrap();
+                                a.apply_expression(0, "B0 ^ B1").unwrap();
+                                let project = Project::single("logic", a.generate().unwrap());
+                                let root = project.main;
+                                v.replace_project(project, Default::default(), vec![], w, cx)
+                                    .publish(Default::default());
+                                v.open_dialog(Dialog::Analysis(root), w, cx)
+                            });
+                        }
+                        26 => {
+                            view.update(cx, |v, cx| {
+                                analyze(v.take_requests(cx).analysis.unwrap(), w, cx);
+                            });
+                        }
+                        _ => {
+                            let Some(g) = v.generator() else {
+                                w.refresh();
+                                return false;
+                            };
+                            assert_eq!(g.tab, logisim_editor::generation::Tab::Table);
+                            println!("Analysis table rows={}", g.analysis.rows());
+                            assert_eq!(g.analysis.rows(), 4096);
+                            let size = w.viewport_size();
+                            let (width, height) = (f32::from(size.width), f32::from(size.height));
+                            if width >= 1000. && height >= 760. {
+                                // One output following twelve single-bit inputs.
+                                let first = g.analysis.outputs()[0].values()[0];
+                                let list_height =
+                                    ((height * 0.92).min(740.) - 320.).clamp(100., 380.);
+                                click(
+                                    w,
+                                    cx,
+                                    width / 2. - 470. + 17. + 12.5 * 64.,
+                                    height / 2. - list_height / 2. + 41.,
+                                );
+                                let edited = view.read(cx).generator().unwrap().analysis.outputs()
+                                    [0]
+                                .values()[0];
+                                assert_eq!(edited, first.next());
+                                println!("Truth-table edit {} -> {}", first.text(), edited.text());
+                            }
+                            key(w, cx, "escape");
+                            assert!(!view.read(cx).busy());
                             done.send(()).unwrap();
                             w.remove_window();
                             return true;

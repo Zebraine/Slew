@@ -6,7 +6,9 @@ mod menus;
 mod sidebar;
 mod toolbar;
 use crate::{
-    AppearanceCanvasView, CanvasModel, CircuitCanvasView, GpuiCanvasSink, export,
+    AppearanceCanvasView, CanvasModel, CircuitCanvasView, GpuiCanvasSink,
+    dialogs::{self, HostDialog, State},
+    export,
     inspector::{Control, Form, Number, Row, Value},
     widgets::*,
 };
@@ -38,6 +40,7 @@ use std::{cell::Cell, collections::BTreeSet};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialog {
     Settings,
+    Generator,
     ProjectOptions,
     Analysis(Id),
     Memory { placing: bool, id: Id },
@@ -47,10 +50,15 @@ pub enum Dialog {
 pub struct Requests {
     pub files: Vec<FileAction>,
     pub simulation: Vec<SimulationAction>,
+    /// Notifications of opened editor pages. The view handles their input.
     pub dialogs: Vec<Dialog>,
+    pub analysis: Option<dialogs::AnalysisRequest>,
+    pub responses: Vec<(HostDialog, dialogs::Response)>,
+    pub preferences: Vec<dialogs::PreferenceRequest>,
 }
 #[derive(Clone, PartialEq)]
 pub(crate) enum Field {
+    Panel(dialogs::Input),
     Search(LayoutTab),
     Property(usize),
     Number(usize, Number),
@@ -85,6 +93,7 @@ pub(crate) enum Zoom {
 }
 #[derive(Clone)]
 pub(crate) enum Action {
+    Panel(dialogs::Event),
     Command(Command),
     File(FileAction),
     Dialog(Dialog),
@@ -139,6 +148,8 @@ pub struct GpuiWorkspace {
     popup: Option<Popup>,
     modal: Option<Modal>,
     dialogs: Vec<Dialog>,
+    pub(crate) panels: State,
+    pub host: dialogs::HostInfo,
     host_busy: bool,
     suspended: bool,
     navigation: catalogue::Navigation,
@@ -149,10 +160,12 @@ impl GpuiWorkspace {
         let appearance = cx.new(|cx| AppearanceCanvasView::new(model.clone(), w, cx));
         let focus = cx.focus_handle();
         let context = model.read(cx).editor.session.context.clone();
+        let settings = model.read(cx).settings;
         cx.observe_in(&model, w, |v, _, w, cx| v.synchronize(w, cx))
             .detach();
         cx.observe_window_activation(w, |v, w, cx| {
             if !w.is_window_active() {
+                v.panels.stop_capture();
                 v.end_drag(cx);
                 v.finish_text(Edit::Commit, w, cx);
                 if v.popup.take().is_some() && !v.busy() {
@@ -178,6 +191,12 @@ impl GpuiWorkspace {
             popup: None,
             modal: None,
             dialogs: vec![],
+            panels: State::default(),
+            host: dialogs::HostInfo {
+                requested_engine: settings.wasm_engine,
+                active_engine: settings.wasm_engine,
+                ..Default::default()
+            },
             host_busy: false,
             suspended: false,
             navigation: Default::default(),
@@ -228,6 +247,8 @@ impl GpuiWorkspace {
         self.modal = None;
         self.popup = None;
         self.dialogs.clear();
+        self.panels.reset();
+        self.host.fallback_sources.clear();
         self.navigation = Default::default();
         self.libraries.clear();
         self.document = document;
@@ -268,6 +289,12 @@ impl GpuiWorkspace {
             return;
         }
         self.model.update(cx, |m, cx| {
+            if !s.truth_table {
+                self.panels.generator.hide_truth_table()
+            }
+            m.editor
+                .simulation
+                .set_tick_rate(&mut m.settings.tick_hz, s.tick_hz);
             m.settings = s.normalized();
             m.editor.display = m.settings.editor_display();
             m.editor
@@ -280,6 +307,9 @@ impl GpuiWorkspace {
             files: std::mem::take(&mut m.file_actions),
             simulation: std::mem::take(&mut m.editor.simulation.actions),
             dialogs: std::mem::take(&mut self.dialogs),
+            analysis: self.panels.take_analysis(),
+            responses: std::mem::take(&mut self.panels.responses),
+            preferences: std::mem::take(&mut self.panels.preferences),
         })
     }
     pub fn set_host_state(&mut self, busy: bool, suspend_simulation: bool, cx: &mut Context<Self>) {
@@ -296,13 +326,18 @@ impl GpuiWorkspace {
         cx.notify()
     }
     pub(crate) fn host_blocked(&self) -> bool {
-        self.host_busy
+        self.host_busy && self.panels.host.is_none()
     }
     pub fn busy(&self) -> bool {
-        self.host_busy || self.modal.is_some()
+        self.host_busy || self.modal.is_some() || self.panels.open()
     }
     pub fn suspends_simulation(&self) -> bool {
         self.suspended
+            || self
+                .panels
+                .host
+                .as_ref()
+                .is_some_and(HostDialog::suspends_simulation)
     }
     pub fn viewport(&self, cx: &App) -> Viewport {
         if self.context.appearance_mode {
@@ -314,6 +349,11 @@ impl GpuiWorkspace {
     /// Capture the current logical viewport for PNG export or private print
     /// spooling. This uses the same scene and scale-independent CPU renderer.
     pub fn canvas_png(&self, scale: f32, cx: &App) -> Result<Vec<u8>, String> {
+        self.canvas_pixmap(scale, cx)?
+            .encode_png()
+            .map_err(|e| e.to_string())
+    }
+    pub(crate) fn canvas_pixmap(&self, scale: f32, cx: &App) -> Result<tiny_skia::Pixmap, String> {
         if !scale.is_finite() || scale <= 0. {
             return Err("Invalid scale".into());
         }
@@ -336,17 +376,17 @@ impl GpuiWorkspace {
             } else {
                 sink.circuit(&m.editor, &m.settings, v, None);
             }
-            export::png(&sink, v.rect, &sink.take())
+            export::render(&sink, v.rect, &sink.take())
         })
     }
-    fn update_block(&self, cx: &mut Context<Self>) {
+    pub(crate) fn update_block(&self, cx: &mut Context<Self>) {
         let blocked = self.busy();
         self.model.update(cx, |m, cx| {
             m.set_blocked(blocked);
             cx.notify()
         })
     }
-    fn focus_canvas(&self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_canvas(&self, w: &mut Window, cx: &mut Context<Self>) {
         let handle = if self.context.appearance_mode {
             self.appearance.focus_handle(cx)
         } else {
@@ -354,7 +394,7 @@ impl GpuiWorkspace {
         };
         w.focus(&handle, cx)
     }
-    fn zoom(&self, z: Zoom, cx: &mut Context<Self>) {
+    pub(crate) fn zoom(&self, z: Zoom, cx: &mut Context<Self>) {
         let v = self.viewport(cx);
         let mut camera = v.camera;
         match z {
@@ -381,20 +421,30 @@ impl GpuiWorkspace {
             })
         }
     }
+    pub(crate) fn begin_panel(&mut self, dialog: Dialog) {
+        self.popup = None;
+        self.dialogs.push(dialog);
+        self.panels.page = Some(dialog)
+    }
     fn synchronize(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let mut requested = None;
         let (context, field, name, error) = self.model.update(cx, |m, cx| {
             if let Some(id) = m.editor.open_instance.take() {
                 m.editor.enter_instance(id);
                 cx.notify()
             }
             if let Some(id) = m.editor.analyze_circuit.take() {
-                self.dialogs.push(Dialog::Analysis(id))
+                requested = Some(Dialog::Analysis(id))
             }
-            if let Some((placing, id)) = m.editor.memory_target.take() {
-                self.dialogs.push(Dialog::Memory { placing, id })
+            if !self.busy()
+                && let Some((placing, id)) = m.editor.memory_target
+            {
+                requested = Some(Dialog::Memory { placing, id })
             }
-            if let Some((placing, id)) = m.editor.pla_target.take() {
-                self.dialogs.push(Dialog::Pla { placing, id })
+            if !self.busy()
+                && let Some((placing, id)) = m.editor.pla_target
+            {
+                requested = Some(Dialog::Pla { placing, id })
             }
             let context = m.editor.session.context.clone();
             if self.context != context {
@@ -441,7 +491,12 @@ impl GpuiWorkspace {
             );
             self.focus_canvas(w, cx)
         }
-        if let Some((key, value, limit, multi)) = field {
+        if let Some(dialog) = requested {
+            self.open_dialog(dialog, w, cx);
+        }
+        if !self.busy()
+            && let Some((key, value, limit, multi)) = field
+        {
             self.start_text(key, value, limit, multi, w, cx)
         }
         if let Some(name) = name {
@@ -455,14 +510,14 @@ impl GpuiWorkspace {
 }
 pub(crate) struct Ui<'a> {
     pub(crate) ws: &'a GpuiWorkspace,
-    model: &'a CanvasModel,
+    pub(crate) model: &'a CanvasModel,
     pub(crate) owner: WeakEntity<GpuiWorkspace>,
     pub(crate) skin: Skin,
     pub(crate) ids: Cell<usize>,
-    width: f32,
-    height: f32,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
     zoom: f32,
-    mac: bool,
+    pub(crate) mac: bool,
 }
 impl Ui<'_> {
     fn shell(&self) -> Div {
@@ -510,10 +565,13 @@ impl Ui<'_> {
         if let Some(p) = &self.ws.popup {
             base = base.child(self.popup_menu(p))
         }
+        if let Some(panel) = self.panel() {
+            base = base.child(panel)
+        }
         if let Some(modal) = &self.ws.modal {
             base = base.child(self.modal(modal))
         }
-        if self.ws.host_busy {
+        if self.ws.host_blocked() {
             base = base.child(div().absolute().inset_0().occlude())
         }
         base

@@ -8,10 +8,21 @@
 //! [CanvasModel::snapshots] on subsequent context changes. Observe changes
 //! to the published project, not the working circuit during a gesture.
 //!
-//! Hosts can call [GpuiWorkspace::canvas_png] on Export Image or Print.
+//! Pass approved file actions to [GpuiWorkspace::present_file] after dirty
+//! checks. Use [GpuiWorkspace::present_host] for confirmations or plugin
+//! resolution. [Requests::responses] returns the dialog together with the
+//! choice, including the final format, import target or frozen print bytes.
+//! Encode PNG with [GpuiWorkspace::canvas_png] at the picked scale. Report
+//! print job progress with [GpuiWorkspace::print_progress] until completion.
+//!
+//! Evaluate [Requests::analysis] off-thread and deliver the result through
+//! [GpuiWorkspace::receive_analysis]. Generation runs on the GPUI background
+//! executor. Project replacement invalidates pending computations.
+//!
 //! For headless export, create a [GpuiCanvasSink] at the requested scale, emit the
 //! editor scene, and give [export::png] the viewport and [GpuiCanvasSink::take]
 //! result. No GPUI application is needed for either step.
+pub mod dialogs;
 mod inspector;
 mod widgets;
 pub mod workspace;

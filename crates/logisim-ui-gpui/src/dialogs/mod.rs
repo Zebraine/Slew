@@ -1,0 +1,594 @@
+//! Modal pages owned by the workbench. The host owns file transactions,
+//! analysis against the simulator, and the lifetime of print jobs.
+mod bindings;
+pub(crate) mod frequency;
+mod generation;
+mod host_dialogs;
+mod memory;
+mod picker;
+mod pla;
+mod project_options;
+mod settings;
+pub use generation::AnalysisRequest;
+pub use host_dialogs::{HostDialog, PluginRow, Preview, Response};
+pub use picker::{Format, Mode, Picker};
+pub use settings::{HostInfo, PreferenceRequest};
+
+use crate::{
+    Dialog, FileAction, GpuiWorkspace,
+    widgets::*,
+    workspace::{Action, Field, Ui, Zoom},
+};
+use gpui::{App, Context, Div, KeyDownEvent, Window, div, prelude::*};
+use logisim_core::{Id, Kind};
+use logisim_editor::{
+    analysis::AnalysisController,
+    generation::{Generator, Memory},
+    i18n::tr,
+    memory::MemoryEditor,
+    pla::PlaEditor,
+    tf,
+};
+
+#[derive(Default)]
+pub(crate) struct State {
+    pub page: Option<Dialog>,
+    pub host: Option<HostDialog>,
+    pub responses: Vec<(HostDialog, Response)>,
+    pub preferences: Vec<PreferenceRequest>,
+    pub analysis: AnalysisController,
+    analysis_snapshot: Option<generation::AnalysisSnapshot>,
+    // Rebuilt from visible controls, in the same order used for keyboard traversal.
+    fields: std::cell::RefCell<Vec<(Input, String, usize)>>,
+    pub generator: Generator,
+    expressions: Memory,
+    computation: Option<generation::Job>,
+    memory: MemoryEditor,
+    pla: PlaEditor,
+    settings: settings::Page,
+    scan: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Input {
+    Query,
+    Number(usize),
+    Variable(bool),
+    Name,
+    Expression,
+    Address,
+    Last,
+    Word,
+    Location(usize),
+    Path,
+    Directory,
+}
+#[derive(Clone)]
+pub(crate) enum Event {
+    Close,
+    File(FileAction),
+    Generation(generation::Op),
+    Memory(memory::Op),
+    Pla(pla::Op),
+    Settings(settings::Op),
+    Project(Id, bool),
+    Respond(Response),
+    Picker(picker::Op),
+}
+impl State {
+    pub fn open(&self) -> bool {
+        self.page.is_some() || self.host.is_some()
+    }
+    pub fn reset(&mut self) {
+        // Keep serials monotonic across document replacements.
+        self.analysis.cancel();
+        *self = Self {
+            analysis: std::mem::take(&mut self.analysis),
+            scan: self.scan.wrapping_add(1),
+            settings: settings::Page::at(self.settings.category),
+            ..Default::default()
+        };
+    }
+    pub fn stop_capture(&mut self) {
+        self.settings.bindings = Default::default()
+    }
+    pub fn typing(&mut self, field: Input, text: &str) {
+        match field {
+            Input::Query => self.settings.search(text),
+            Input::Variable(input) => {
+                generation::variable(&mut self.generator, input).name = text.into()
+            }
+            Input::Name => self.generator.name = text.into(),
+            Input::Expression => {
+                self.generator.draft = text.into();
+                self.generator.error = None;
+            }
+            Input::Word => self.memory.value = text.into(),
+            Input::Path => {
+                if let Some(p) = self.picker_mut() {
+                    if p.filename != text {
+                        p.selected = None
+                    }
+                    p.filename = text.into();
+                    p.error = None
+                }
+            }
+            Input::Directory => {
+                if let Some(p) = self.picker_mut() {
+                    p.path = text.into()
+                }
+            }
+            Input::Location(i) => {
+                if let Some(HostDialog::Plugins(rows)) = &mut self.host
+                    && let Some(row) = rows.get_mut(i)
+                {
+                    row.edit(text)
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl GpuiWorkspace {
+    pub fn current_dialog(&self) -> Option<Dialog> {
+        self.panels.page
+    }
+    pub fn host_dialog(&self) -> Option<&HostDialog> {
+        self.panels.host.as_ref()
+    }
+    pub fn open_dialog(&mut self, d: Dialog, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        self.finish_edit(w, cx);
+        let state = &mut self.panels;
+        let ready = self.model.update(cx, |m, _| {
+            let e = &mut m.editor;
+            match d {
+                Dialog::Memory { placing, id } => {
+                    e.memory_target = Some((placing, id));
+                    state.memory.prepare(e).is_some()
+                }
+                Dialog::Pla { placing, id } => {
+                    e.pla_target = Some((placing, id));
+                    state.pla.prepare(e).is_some()
+                }
+                Dialog::Analysis(id) => {
+                    if state.analysis.request(
+                        &e.session.project,
+                        id,
+                        self.document.partial,
+                        &state.expressions,
+                        &mut state.generator,
+                    ) {
+                        state
+                            .generator
+                            .open_for_project(&e.session.project, m.settings.truth_table);
+                    } else if state.analysis.error().is_none() {
+                        state.analysis_snapshot =
+                            Some(generation::AnalysisSnapshot::new(&e.session.project))
+                    }
+                    true
+                }
+                Dialog::Generator => {
+                    state
+                        .generator
+                        .open_for_project(&e.session.project, m.settings.truth_table);
+                    true
+                }
+                _ => true,
+            }
+        });
+        if !ready {
+            return;
+        }
+        self.begin_panel(d);
+        self.update_block(cx);
+        w.focus(&self.focus, cx);
+        self.run_generation(w, cx);
+        cx.notify()
+    }
+    fn close_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.edit = None;
+        let state = &mut self.panels;
+        self.model.update(cx, |m, _| match state.page.take() {
+            Some(Dialog::Memory { .. }) => state.memory.close(&mut m.editor),
+            Some(Dialog::Pla { .. }) => state.pla.close(&mut m.editor),
+            Some(Dialog::Analysis(_) | Dialog::Generator) => {
+                state.analysis.cancel();
+                state.analysis_snapshot = None;
+                state.computation = None;
+                state.generator.cancel_computation();
+                state.generator.open = false;
+            }
+            Some(Dialog::Settings) => state.settings = settings::Page::at(state.settings.category),
+            _ => {}
+        });
+        self.restore_focus(w, cx)
+    }
+    fn restore_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.update_block(cx);
+        if self.busy() {
+            w.focus(&self.focus, cx)
+        } else {
+            self.focus_canvas(w, cx)
+        }
+        cx.notify()
+    }
+    pub(crate) fn finish_panel_field(
+        &mut self,
+        input: Input,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        match input {
+            Input::Number(i) => self.set_number(i, &value, cx),
+            Input::Address | Input::Last => self.set_address(input, &value, cx),
+            _ => self.panels.typing(input, &value),
+        }
+    }
+    pub(crate) fn panel_key(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some((_, draft)) = &self.edit
+            && (draft.composing() || e.prefer_character_input)
+        {
+            return false;
+        }
+        let k = e.keystroke.key.as_str();
+        let cmd =
+            crate::input::modifiers(e.keystroke.modifiers, cx.platform_info().is_mac()).command;
+        if self.panels.host.is_none() && self.panels.page == Some(Dialog::Settings) {
+            if self.capture_binding(e, cx) {
+                return true;
+            }
+            if cmd && k.eq_ignore_ascii_case("f") && !e.prefer_character_input {
+                self.finish_text(Edit::Commit, w, cx);
+                self.start_text(
+                    Field::Panel(Input::Query),
+                    self.panels.settings.query.clone(),
+                    256,
+                    false,
+                    w,
+                    cx,
+                );
+                return true;
+            }
+        }
+        if k == "tab" || k == "iso_left_tab" {
+            let current = self.edit.as_ref().map(|(f, _)| f.clone());
+            self.finish_text(Edit::Commit, w, cx);
+            let fields = self.panels.fields.borrow();
+            if !fields.is_empty() {
+                let n = fields.len();
+                let index = fields
+                    .iter()
+                    .position(|(key, ..)| Some(Field::Panel(*key)) == current);
+                let next = if e.keystroke.modifiers.shift || k == "iso_left_tab" {
+                    (index.unwrap_or_default() + n - 1) % n
+                } else {
+                    index.map_or(0, |i| (i + 1) % n)
+                };
+                let (key, value, limit) = fields[next].clone();
+                drop(fields);
+                self.start_text(
+                    Field::Panel(key),
+                    value,
+                    limit,
+                    key == Input::Expression,
+                    w,
+                    cx,
+                );
+            }
+            return true;
+        }
+        if k == "escape" {
+            if let Some((Field::Panel(field), _)) = &self.edit
+                && *field != Input::Query
+                && self.panels.host.is_none()
+            {
+                self.finish_text(Edit::Cancel, w, cx);
+                return true;
+            }
+            self.edit = None;
+            if let Some(host) = &self.panels.host {
+                if let Some(r) = host.escape() {
+                    self.respond(r, w, cx)
+                }
+            } else if self.panels.page == Some(Dialog::Settings) && self.panels.settings.escape() {
+                cx.notify()
+            } else {
+                self.close_page(w, cx)
+            }
+            return true;
+        }
+        if k == "enter" && self.panels.picker().is_some() {
+            let directory = matches!(self.edit, Some((Field::Panel(Input::Directory), _)));
+            self.finish_text(Edit::Commit, w, cx);
+            self.picker_action(
+                if directory {
+                    picker::Op::Go
+                } else {
+                    picker::Op::Submit
+                },
+                w,
+                cx,
+            );
+            return true;
+        }
+        if self.edit.is_some() {
+            return false;
+        }
+        if k == "enter"
+            && cmd
+            && matches!(self.panels.page, Some(Dialog::Pla { .. }))
+            && self.panels.host.is_none()
+        {
+            self.pla_action(pla::Op::Apply, w, cx)
+        }
+        true
+    }
+    pub(crate) fn panel_event(&mut self, event: Event, w: &mut Window, cx: &mut Context<Self>) {
+        self.finish_text(Edit::Commit, w, cx);
+        match event {
+            Event::Close => self.close_page(w, cx),
+            Event::Respond(r) => self.respond(r, w, cx),
+            Event::Picker(op) => self.picker_action(op, w, cx),
+            Event::Generation(op) => {
+                generation::apply(&mut self.panels.generator, op);
+                self.run_generation(w, cx)
+            }
+            Event::Pla(op) => self.pla_action(op, w, cx),
+            Event::Memory(op) => self.memory_action(op, cx),
+            Event::Settings(op) => self.setting(op, w, cx),
+            Event::File(f) => {
+                if matches!(self.panels.page, Some(Dialog::ProjectOptions))
+                    || matches!(f, FileAction::Restart | FileAction::OpenRecent(_))
+                {
+                    self.close_page(w, cx)
+                }
+                self.model.update(cx, |m, _| m.file_actions.push(f))
+            }
+            Event::Project(id, main) => {
+                self.model.update(cx, |m, cx| {
+                    if main {
+                        m.editor.set_main_circuit(id)
+                    } else {
+                        m.editor.switch_circuit(id)
+                    }
+                    m.editor.sync_after_frame();
+                    cx.notify()
+                });
+                if !main {
+                    self.close_page(w, cx)
+                }
+            }
+        }
+        cx.notify()
+    }
+}
+impl Ui<'_> {
+    pub(crate) fn panel(&self) -> Option<Div> {
+        self.ws.panels.fields.borrow_mut().clear();
+        if let Some(host) = &self.ws.panels.host {
+            return Some(self.host_view(host));
+        }
+        Some(match self.ws.panels.page? {
+            Dialog::Generator | Dialog::Analysis(_) => self.generation_view(),
+            Dialog::Memory { .. } => self.memory_view(),
+            Dialog::Pla { .. } => self.pla_view(),
+            Dialog::ProjectOptions => self.project_options(),
+            Dialog::Settings => self.settings_view(),
+        })
+    }
+    fn line(&self) -> Div {
+        row().flex_wrap().gap(self.skin.gap()).flex_shrink_0()
+    }
+    fn stack(&self) -> Div {
+        column().gap(self.skin.gap()).flex_shrink_0()
+    }
+    fn note(&self, t: impl Into<String>) -> Div {
+        div().text_color(color(self.skin.p.muted)).child(t.into())
+    }
+    fn warning(&self, t: impl Into<String>) -> Div {
+        div().text_color(color(self.skin.p.danger)).child(t.into())
+    }
+    fn section(&self, t: impl Into<String>) -> Div {
+        self.stack()
+            .bg(color(self.skin.p.sunken))
+            .p(self.skin.gap())
+            .rounded_md()
+            .child(label(t).font_weight(gpui::FontWeight::SEMIBOLD))
+    }
+    fn field(&self, key: Input, value: impl Into<String>, limit: usize) -> Div {
+        let placeholder = match key {
+            Input::Query => "Search settings · Ctrl+F",
+            Input::Location(_) => "Actual plugin location",
+            _ => "",
+        };
+        let value = value.into();
+        self.ws
+            .panels
+            .fields
+            .borrow_mut()
+            .push((key, value.clone(), limit));
+        self.text_field(
+            Field::Panel(key),
+            value,
+            limit,
+            key == Input::Expression,
+            tr(placeholder),
+        )
+    }
+    fn btn(&self, key: &str, enabled: bool, e: Event) -> ControlDiv {
+        self.button(tr(key), Button::Secondary, enabled, Action::Panel(e))
+    }
+    fn primary(&self, key: &str, enabled: bool, e: Event) -> ControlDiv {
+        self.button(tr(key), Button::Primary, enabled, Action::Panel(e))
+    }
+    fn panel_width(&self) -> f32 {
+        (self.width * 0.94).min(940.)
+    }
+    fn panel_height(&self) -> f32 {
+        (self.height * 0.92).min(740.)
+    }
+    fn frame(&self, title: &str, body: Div, footer: Div) -> Div {
+        let s = self.skin;
+        let owner = self.owner.clone();
+        let host = self.ws.panels.host.as_ref();
+        let width = if host.is_some_and(|h| {
+            h.picker().is_none()
+                && !matches!(h, HostDialog::PrintPreview(_) | HostDialog::Plugins(_))
+        }) {
+            self.panel_width().min(480.)
+        } else {
+            self.panel_width()
+        };
+        row()
+            .absolute()
+            .inset_0()
+            .justify_center()
+            .occlude()
+            .bg(gpui::rgba(0x02061780))
+            .child(div().absolute().inset_0().on_mouse_down(
+                gpui::MouseButton::Left,
+                move |_, w, cx| {
+                    let _ = owner.update(cx, |v, cx| {
+                        if let Some(h) = v.host_dialog() {
+                            if let Some(response) = h.escape() {
+                                v.respond(response, w, cx)
+                            }
+                        } else {
+                            v.close_page(w, cx)
+                        }
+                    });
+                    cx.stop_propagation();
+                },
+            ))
+            .child(
+                column()
+                    .occlude()
+                    .w(s.px(width))
+                    .max_h(s.px(self.panel_height()))
+                    .p(s.px(16.))
+                    .gap(s.px(12.))
+                    .rounded(s.px(10.))
+                    .shadow_lg()
+                    .bg(color(s.p.surface))
+                    .border_1()
+                    .border_color(color(s.p.border))
+                    .child(
+                        label(title)
+                            .flex_shrink_0()
+                            .text_size(s.px(16.))
+                            .font_weight(gpui::FontWeight::BOLD),
+                    )
+                    .child(body.min_h_0().id("page-body").overflow_y_scroll())
+                    .child(footer.justify_end().flex_shrink_0()),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use logisim_core::{Component, PlaInput, Point};
+    use logisim_editor::{Editor, SimulationAction, memory::Edit as Write};
+    fn fixture(kind: Kind) -> (Editor, Id) {
+        let mut e: Editor = Default::default();
+        let mut c = Component::new(kind, Point::ZERO);
+        c.memory.address_bits = 8;
+        c.bits = 6;
+        let id = e.session.circuit.add_component(c);
+        e.sync_project();
+        (e, id)
+    }
+    #[test]
+    fn memory_draft_paging_and_ram_writes_stay_out_of_history() {
+        for kind in [Kind::Rom, Kind::Ram] {
+            let (mut e, id) = fixture(kind);
+            let before = e.session.project.clone();
+            e.memory_target = Some((false, id));
+            let mut s = State::default();
+            let (c, data) = s.memory.prepare(&mut e).unwrap();
+            let capacity = c.memory_capacity();
+            s.memory.set_page(2, capacity);
+            assert_eq!(s.memory.addresses(capacity), 64..96);
+            s.memory.select_address(126, &data);
+            assert_eq!(s.memory.page(), 3);
+            s.typing(Input::Word, "40");
+            assert!(!s.memory.apply(&mut e, Write::Word));
+            s.typing(Input::Word, "2F");
+            s.memory.last = 130;
+            assert!(s.memory.apply(&mut e, Write::Range));
+            if kind == Kind::Ram {
+                assert_eq!(
+                    e.simulation.actions,
+                    [SimulationAction::FillMemory {
+                        id,
+                        start: 126,
+                        end: 131,
+                        value: 47
+                    }]
+                );
+                assert!(!e.can_undo())
+            } else {
+                let target = e.memory_import_target().unwrap();
+                assert_eq!(target.component().memory.contents.get(130), 47);
+                assert!(e.simulation.actions.is_empty());
+                e.undo();
+            }
+            assert_eq!(e.session.project, before);
+        }
+    }
+    #[test]
+    fn pla_plane_edits_are_one_transaction_and_cancel_drops_the_draft() {
+        let (mut e, id) = fixture(Kind::PlaRom);
+        let mut s = State::default();
+        let before = e.session.project.clone();
+        e.pla_target = Some((false, id));
+        let p = &mut s.pla;
+        p.prepare(&mut e).unwrap();
+        p.cycle_input(0, 0);
+        p.toggle_output(0, 0);
+        p.close(&mut e);
+        assert_eq!(e.session.project, before);
+        e.pla_target = Some((false, id));
+        p.prepare(&mut e).unwrap();
+        p.clear();
+        p.cycle_input(0, 0);
+        p.cycle_input(0, 0);
+        p.toggle_output(0, 0);
+        assert!(p.apply(&mut e));
+        let pla = &e.session.circuit.component(id).unwrap().pla;
+        assert_eq!(pla.input(0, 0), PlaInput::Inverted);
+        assert!(pla.output(0, 0));
+        e.undo();
+        assert_eq!(e.session.project, before)
+    }
+    #[test]
+    fn document_replacement_rejects_late_analysis_with_reused_ids() {
+        let (e, _) = fixture(Kind::Rom);
+        let p = &e.session.project;
+        let mut s = State::default();
+        for _ in 0..2 {
+            assert!(
+                !s.analysis
+                    .request(p, p.main, false, &s.expressions, &mut s.generator)
+            );
+            s.analysis_snapshot = Some(generation::AnalysisSnapshot::new(p));
+            let request = s.take_analysis().unwrap();
+            let serial = request.serial;
+            assert_eq!(request.project.as_ref(), p);
+            assert!(!request.cancelled());
+            assert!(s.analysis.analysis_pending(serial));
+            s.reset();
+            assert!(request.cancelled());
+            assert!(!s.analysis.analysis_pending(serial))
+        }
+    }
+}
