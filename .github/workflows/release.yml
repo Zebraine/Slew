@@ -43,7 +43,11 @@ jobs:
           python .github/scripts/package.py --version
           rustup show
           rustup target add wasm32-unknown-unknown
-          cargo fetch --locked
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: release-plugin
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
       - name: Build and verify bundled plugins
         run: |
           # Keep dependency panic locations independent of the builder's home directory.
@@ -116,7 +120,11 @@ jobs:
         run: |
           rustup show
           rustup target add "$BUILD_TARGET"
-          cargo fetch --locked
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: release-desktop-${{ matrix.target }}
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
       - name: Build desktop
         run: cargo build -p logisim-rs --release --target "$BUILD_TARGET" --locked --offline
       # Avoid unifying serde_json/preserve_order with the desktop.

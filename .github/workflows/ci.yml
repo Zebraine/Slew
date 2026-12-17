@@ -38,6 +38,9 @@ jobs:
           rustup show
           rustup component add rustfmt clippy
           rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: ci-check
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Fetch locked dependencies
@@ -120,9 +123,12 @@ jobs:
           if (!$fxc) { throw 'GPUI requires Windows SDK fxc.exe for debug and release builds' }
           "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
       - name: Prepare native toolchain
-        run: |
-          rustup show
-          cargo fetch --locked
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: ci-native-${{ matrix.os }}
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
       # Check only. Shipped Agent binaries always use their own build invocation.
       - name: Check native desktop and Agent
         run: |
