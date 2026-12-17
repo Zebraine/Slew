@@ -1,6 +1,6 @@
 use super::*;
 use logisim_core::generation::{
-    Analysis, Error, Form, MAX_EXPRESSION_BYTES, MAX_INPUTS, MAX_OUTPUTS, MAX_TABLE_INPUTS,
+    Analysis, Cell, Error, Form, MAX_EXPRESSION_BYTES, MAX_INPUTS, MAX_OUTPUTS, MAX_TABLE_INPUTS,
 };
 use logisim_editor::generation::{Build, Destination, Tab, VariableEditor};
 use std::sync::{
@@ -205,6 +205,7 @@ pub(crate) enum Op {
     Remove,
     Move(bool),
     Cell(usize, usize),
+    Set(usize, usize, Cell),
     Output(usize),
     Form(Form),
     Simplify,
@@ -258,22 +259,28 @@ pub(super) fn apply(g: &mut Generator, op: Op) {
             g.error = None
         }
         Op::Mode(expr) if !g.computing && !g.pending() => g.request_mode(expr),
-        Op::Cell(out, r) if !g.pending() => {
+        Op::Cell(out, r) | Op::Set(out, r, _) if !g.pending() => {
             if let Some(c) = g
                 .analysis
                 .outputs()
                 .get(out)
                 .and_then(|o| o.values().get(r))
             {
-                let result = g.analysis.set_cell(out, r, c.next());
+                let result = g.analysis.set_cell(
+                    out,
+                    r,
+                    if let Op::Set(_, _, v) = op {
+                        v
+                    } else {
+                        c.next()
+                    },
+                );
                 g.result(result)
             }
         }
         Op::Variable(i) => {
-            let name = names(g, input)[i].clone();
             let f = variable(g, input);
             f.selected = Some(i);
-            f.name = name;
         }
         Op::Add | Op::Remove | Op::Rename | Op::Move(_) => {
             let len = names(g, input).len();
@@ -301,6 +308,9 @@ pub(super) fn apply(g: &mut Generator, op: Op) {
                 _ => g.analysis.rename(input, i, f.name.clone()),
             };
             if result.is_ok() {
+                if matches!(op, Op::Add | Op::Rename) {
+                    f.name.clear()
+                }
                 f.selected = selected
             }
             g.result(result)
@@ -309,7 +319,7 @@ pub(super) fn apply(g: &mut Generator, op: Op) {
             g.output = i;
             g.refresh()
         }
-        Op::Apply if g.pending() && !g.computing => {
+        Op::Apply if g.pending() && !g.computing && g.draft.len() <= MAX_EXPRESSION_BYTES => {
             let result = g.analysis.apply_expression(g.output, &g.draft);
             g.result(result)
         }
@@ -328,27 +338,76 @@ pub(super) fn apply(g: &mut Generator, op: Op) {
     }
 }
 
-// One uniform-list item per truth assignment. A wide assignment wraps
-// into equal-height bands, so the list never materializes offscreen rows.
-#[derive(Clone, Copy)]
-struct Grid {
-    columns: usize,
-    per_line: usize,
-    width: f32,
-}
-impl Grid {
-    fn new(width: f32, columns: usize) -> Self {
-        let per_line = ((width / 44.) as usize).clamp(1, columns.max(1));
-        Self {
-            columns,
-            per_line,
-            width: (width / per_line as f32).clamp(1., 64.),
+impl GpuiWorkspace {
+    pub(super) fn generation_key(
+        &mut self,
+        k: &str,
+        cmd: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let s = &mut self.panels;
+        let g = &mut s.generator;
+        if s.analysis.open() || g.building {
+            return false;
         }
-    }
-    fn bands(self) -> impl Iterator<Item = std::ops::Range<usize>> {
-        (0..self.columns)
-            .step_by(self.per_line)
-            .map(move |start| start..(start + self.per_line).min(self.columns))
+        let input = g.tab == Tab::Inputs;
+        let op = match g.tab {
+            Tab::Expression if k == "enter" && cmd && !g.computing => Op::Apply,
+            Tab::Inputs | Tab::Outputs
+                if k == "enter"
+                    && matches!(self.edit, Some((Field::Panel(Input::Variable(_)), _))) =>
+            {
+                if s.rename { Op::Rename } else { Op::Add }
+            }
+            Tab::Inputs | Tab::Outputs if k == "f2" => {
+                let list = names(g, input);
+                let f = variable(g, input);
+                let Some(name) = f.selected.and_then(|i| list.get(i)) else {
+                    return false;
+                };
+                if !f.name.is_empty() && !s.rename {
+                    return true;
+                }
+                f.name = name.clone();
+                s.rename = true;
+                self.start_text(
+                    Field::Panel(Input::Variable(input)),
+                    name.clone(),
+                    32,
+                    false,
+                    w,
+                    cx,
+                );
+                return true;
+            }
+            Tab::Table
+                if self.edit.is_none()
+                    && !g.analysis.is_expression_mode()
+                    && !g.analysis.outputs().is_empty() =>
+            {
+                let grid = &mut s.grid;
+                let inputs = g.analysis.inputs().len();
+                let outputs = inputs..inputs + g.analysis.outputs().len();
+                let rows = g.analysis.rows();
+                if grid.navigate(k, rows, outputs.clone()) {
+                    cx.notify();
+                    return true;
+                }
+                let c = grid.col.clamp(inputs, outputs.end - 1) - inputs;
+                let r = grid.row.min(rows - 1);
+                match k {
+                    "0" => Op::Set(c, r, Cell::Zero),
+                    "1" => Op::Set(c, r, Cell::One),
+                    "X" | "x" => Op::Set(c, r, Cell::DontCare),
+                    "space" => Op::Cell(c, r),
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        };
+        self.panel_event(Event::Generation(op), w, cx);
+        true
     }
 }
 impl Ui<'_> {
@@ -404,29 +463,46 @@ impl Ui<'_> {
             b = b.child(self.note(tr(
                 "Truth tables: 12 inputs · Expressions: 32 inputs · Outputs: 32",
             )));
-            tabs = tabs.child(hint(
-                self.button(
-                    tr("Expression mode"),
-                    if expr {
-                        Button::Selected
-                    } else {
-                        Button::Secondary
-                    },
-                    !g.pending() && !g.computing,
-                    action(Op::Mode(!expr)),
-                ),
-                self.skin,
-                tr("Switching to expressions resolves all x entries to 0 or 1.").into(),
-            ))
+            b = b.child(
+                self.line()
+                    .child(tr("Representation"))
+                    .children([(false, "Truth Table"), (true, "Expression mode")].map(
+                        |(value, key)| {
+                            self.button(
+                                tr(key),
+                                if value == expr {
+                                    Button::Selected
+                                } else {
+                                    Button::Secondary
+                                },
+                                value != expr && !g.pending() && !g.computing,
+                                action(Op::Mode(value)),
+                            )
+                        },
+                    ))
+                    .when(!expr, |v| {
+                        v.child(self.note(tr(
+                            "Switching to expressions resolves all x entries to 0 or 1.",
+                        )))
+                    }),
+            );
         } else {
             b = b.child(self.note(tf!("Inputs: {} · Outputs: {}", limit(g, true), MAX_OUTPUTS)))
         }
         b = b.child(tabs);
-        if !g.building {
-            b = b.child(match g.tab {
+        {
+            let work = match g.tab {
                 Tab::Inputs | Tab::Outputs => self.variables(g, g.tab == Tab::Inputs),
                 Tab::Table => self.table(g),
                 Tab::Expression => self.expression(g),
+            };
+            b = b.child(if g.building {
+                div()
+                    .relative()
+                    .child(work.opacity(0.65))
+                    .child(div().absolute().inset_0().occlude())
+            } else {
+                work
             });
             let nand_hint = tr(
                 "Convert all logic gates, including XOR, to NAND gates. Pins and constants are retained.",
@@ -450,13 +526,15 @@ impl Ui<'_> {
                     action(Op::Replace),
                 ))
             }
-            b = b.child(options);
-            if !g.replace_target {
-                b = b.child(self.line().child(tr("New circuit name")).child(self.field(
-                    Input::Name,
-                    &g.name,
-                    1024,
-                )))
+            if !g.building {
+                b = b.child(options);
+                if !g.replace_target {
+                    b = b.child(self.line().child(tr("New circuit name")).child(self.field(
+                        Input::Name,
+                        &g.name,
+                        1024,
+                    )))
+                }
             }
         }
         if g.pending() {
@@ -468,12 +546,18 @@ impl Ui<'_> {
         let mut footer = self.line();
         if g.computing {
             footer = footer.child(tr("Computing…")).child(self.btn(
-                "Cancel",
+                "Cancel computation",
                 true,
                 Event::Generation(Op::Cancel),
             ))
         }
+        let dest = if let Some(target) = g.target.as_ref().filter(|_| g.replace_target) {
+            tf!("Replace circuit: {}", target.name())
+        } else {
+            tf!("New circuit · {}", g.name)
+        };
         footer = footer
+            .child(label(dest).max_w(self.skin.px(260.)))
             .child(self.btn("Close", true, Event::Close))
             .child(self.primary(
                 "Build Circuit",
@@ -487,9 +571,30 @@ impl Ui<'_> {
         let list = names(g, input);
         let n = list.len();
         let i = field.selected;
-        let mut vars = self.line();
+        let mut vars = column().gap(self.skin.small());
         for (idx, name) in list.into_iter().enumerate() {
-            vars = vars.child(self.toggle(name, Some(idx) == i, action(Op::Variable(idx))))
+            let significance = if !input {
+                ""
+            } else if n == 1 {
+                "MSB / LSB"
+            } else if idx == 0 {
+                "MSB"
+            } else if idx == n - 1 {
+                "LSB"
+            } else {
+                ""
+            };
+            let mut line = row().gap(self.skin.gap()).child(
+                label(format!("{idx:02}  {significance}"))
+                    .font_family(mono())
+                    .w(self.skin.px(100.)),
+            );
+            if self.ws.panels.rename && i == Some(idx) {
+                line = line.child(self.field(Input::Variable(input), &field.name, 32))
+            } else {
+                line = line.child(self.toggle(name, Some(idx) == i, action(Op::Variable(idx))))
+            }
+            vars = vars.child(line)
         }
         if n == 0 {
             vars = vars.child(tr("No variables"))
@@ -500,15 +605,25 @@ impl Ui<'_> {
             } else {
                 "Output variables"
             }))
-            .child(vars)
-            .child(self.line().child(tr("Variable name")).child(self.field(
-                Input::Variable(input),
-                &field.name,
-                32,
-            )));
+            .child(
+                vars.id("variables")
+                    .max_h(self.skin.px(184.))
+                    .overflow_y_scroll(),
+            )
+            .when(!self.ws.panels.rename, |v| {
+                v.child(self.line().child(tr("Variable name")).child(self.field(
+                    Input::Variable(input),
+                    &field.name,
+                    32,
+                )))
+            });
         let mut buttons = self.line();
         for (key, enabled, op) in [
-            ("Add", n < limit(g, input), Op::Add),
+            (
+                "Add",
+                !self.ws.panels.rename && n < limit(g, input),
+                Op::Add,
+            ),
             ("Rename", i.is_some(), Op::Rename),
             ("Remove", i.is_some(), Op::Remove),
             ("Move Up", i.is_some_and(|x| x > 0), Op::Move(true)),
@@ -557,7 +672,15 @@ impl Ui<'_> {
             .child(if g.computing {
                 div().child(g.draft.clone())
             } else {
-                row().child(self.field(Input::Expression, &g.draft, MAX_EXPRESSION_BYTES))
+                row().child(self.field(Input::Expression, &g.draft, MAX_EXPRESSION_BYTES + 1))
+            })
+            .child({
+                let counter = tf!("{} / {} UTF-8 bytes", g.draft.len(), MAX_EXPRESSION_BYTES);
+                if g.draft.len() > MAX_EXPRESSION_BYTES {
+                    self.warning(counter)
+                } else {
+                    self.note(counter)
+                }
             })
             .child(self.note(tr(syntax)))
             .child(self.note(tr(precedence)))
@@ -565,9 +688,10 @@ impl Ui<'_> {
                 self.line()
                     .child(self.btn("Clear", !g.computing, Event::Generation(Op::Clear)))
                     .child(self.btn("Revert", g.pending(), Event::Generation(Op::Revert)))
+                    .child(self.apply_hint())
                     .child(self.primary(
                         "Apply",
-                        g.pending() && !g.computing,
+                        g.pending() && !g.computing && g.draft.len() <= MAX_EXPRESSION_BYTES,
                         Event::Generation(Op::Apply),
                     )),
             )
@@ -589,78 +713,115 @@ impl Ui<'_> {
             };
         }
         let s = self.skin;
-        let grid = Grid::new(
-            self.panel_width() - 48.,
-            a.inputs().len() + a.outputs().len(),
+        let grid = &self.ws.panels.grid;
+        let inputs = a.inputs().len();
+        let columns = inputs + a.outputs().len();
+        let width = 54.;
+        let shown = grid.window(
+            0,
+            0..columns,
+            ((self.panel_width() - 120.) / width) as usize,
         );
-        let mut header = column();
-        for band in grid.bands() {
-            header = header.child(row().children(band.map(|c| {
-                let name = if c < a.inputs().len() {
+        let bar = self.grid_scroll(0, tr("Truth Table"), 0..columns, shown.clone());
+        let header = row()
+            .child(label("#").w(s.px(64.)))
+            .children(shown.clone().map(|c| {
+                let name = if c < inputs {
                     &a.inputs()[c]
                 } else {
-                    a.outputs()[c - a.inputs().len()].name()
+                    a.outputs()[c - inputs].name()
                 };
                 label(name)
-                    .w(s.px(grid.width))
+                    .w(s.px(width))
                     .text_center()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-            })));
-        }
+                    .when(c == inputs, |v| {
+                        v.border_l_2().border_color(color(s.p.outline))
+                    })
+            }));
         let owner = self.owner.clone();
         let list = gpui::uniform_list("truth-table", a.rows(), move |range, _, cx| {
             let Some(view) = owner.upgrade() else {
                 return vec![];
             };
-            let a = &view.read(cx).panels.generator.analysis;
-            if a.is_expression_mode() || grid.columns != a.inputs().len() + a.outputs().len() {
+            let panels = &view.read(cx).panels;
+            let grid = &panels.grid;
+            let a = &panels.generator.analysis;
+            if a.is_expression_mode()
+                || inputs != a.inputs().len()
+                || columns != inputs + a.outputs().len()
+            {
                 return vec![];
             }
             range
                 .map(|r| {
-                    let mut item = column();
-                    for band in grid.bands() {
-                        item = item.child(row().h(s.height()).children(band.map(|c| {
-                            let cell = row().w(s.px(grid.width)).h_full().justify_center();
-                            if c < a.inputs().len() {
-                                return cell
-                                    .child(if a.input_value(r, c) == Some(true) {
-                                        "1"
-                                    } else {
-                                        "0"
-                                    })
-                                    .into_any_element();
+                    let line = row()
+                        .h(s.height())
+                        .font_family(mono())
+                        .bg(color(if r % 2 == 0 { s.p.surface } else { s.p.sunken }))
+                        .child(
+                            label(format!("{r:04}"))
+                                .text_color(color(s.p.muted))
+                                .w(s.px(64.)),
+                        )
+                        .children(shown.clone().map(|c| {
+                            let cell = row()
+                                .w(s.px(width))
+                                .h_full()
+                                .justify_center()
+                                .when(grid.cross(r, c), |v| v.bg(color(s.a.soft)))
+                                .when(c == inputs, |v| {
+                                    v.border_l_2().border_color(color(s.p.outline))
+                                });
+                            if c < inputs {
+                                return grid::hover(
+                                    cell.id(("truth-input", r * MAX_TABLE_INPUTS + c)).child(
+                                        if a.input_value(r, c) == Some(true) {
+                                            "1"
+                                        } else {
+                                            "0"
+                                        },
+                                    ),
+                                    owner.clone(),
+                                    r,
+                                    c,
+                                );
                             }
-                            let o = c - a.inputs().len();
-                            let owner = owner.clone();
+                            let o = c - inputs;
                             let output = &a.outputs()[o];
-                            let button = cell
+                            let click = owner.clone();
+                            let cell = cell
                                 .id(("truth-cell", r * MAX_OUTPUTS + o))
-                                .border_1()
-                                .border_color(color(s.p.surface))
-                                .bg(color(s.p.sunken))
                                 .cursor_pointer()
-                                .hover(move |d| d.bg(color(s.a.selected)))
+                                .when(
+                                    grid.row == r && grid.col.clamp(inputs, columns - 1) == c,
+                                    |v| v.border_2().border_color(color(s.a.focus_ring)),
+                                )
                                 .child(output.values()[r].text())
                                 .on_click(move |e, w, cx| {
-                                    let _ = owner.update(cx, |v, cx| {
+                                    let _ = click.update(cx, |v, cx| {
                                         v.act(action(Op::Cell(o, r)), e.position(), w, cx)
                                     });
                                     cx.stop_propagation()
                                 });
-                            hint(button, s, output.name().into()).into_any_element()
-                        })));
-                    }
-                    item
+                            hint(
+                                grid::hover(cell, owner.clone(), r, c),
+                                s,
+                                output.name().into(),
+                            )
+                        }));
+                    grid::plane(line, owner.clone(), 0)
                 })
                 .collect()
         })
-        .h(s.px((self.panel_height() - 320.).clamp(100., 380.)))
+        .track_scroll(&grid.list)
+        .h(s.px((self.panel_height() - 400.).clamp(100., 340.)))
         .w_full()
         .flex_shrink_0();
         let help = "Click an output: 0 → 1 → x. x is a don't-care and will become 0 or 1 in the generated circuit.";
         self.stack()
             .child(self.note(tr(help)))
+            .child(bar)
             .child(header)
             .child(list)
     }
@@ -671,7 +832,7 @@ mod tests {
     use super::*;
     use logisim_core::generation::Cell;
     #[test]
-    fn reflow_and_last_assignment_are_independent_of_visible_rows() {
+    fn navigation_and_last_assignment_are_independent_of_visible_rows() {
         let mut a = Analysis::default();
         for i in 0..MAX_TABLE_INPUTS {
             a.add_input(format!("B{i}")).unwrap()
@@ -680,11 +841,14 @@ mod tests {
             a.add_output(format!("Q{i}")).unwrap()
         }
         assert_eq!(a.rows(), 4096);
-        for width in [24., 216., 482., 900., 2100.] {
-            let grid = Grid::new(width, 44);
-            assert!(grid.bands().flatten().eq(0..44));
-            assert_eq!(grid.bands().count(), 44usize.div_ceil(grid.per_line));
+        let mut grid = grid::Grid::default();
+        assert_eq!(grid.window(0, 0..44, 12), 0..12);
+        grid.navigate("end", 4096, 12..44);
+        for _ in 0..31 {
+            grid.navigate("right", 4096, 12..44);
         }
+        assert_eq!((grid.row, grid.col), (4095, 43));
+        assert_eq!(grid.window(0, 0..44, 12), 32..44);
         let mut g = Generator::default();
         g.load_analysis(a);
         for v in [Cell::Zero, Cell::One, Cell::DontCare] {
@@ -692,6 +856,15 @@ mod tests {
             assert_eq!(g.analysis.outputs()[31].values()[4095], v);
             assert_eq!(g.analysis.outputs()[31].values()[4094], Cell::DontCare);
         }
+    }
+    #[test]
+    fn multibyte_draft_over_budget_cannot_be_applied() {
+        let mut g = Generator::default();
+        g.draft = "电".repeat(MAX_EXPRESSION_BYTES / 3 + 1);
+        assert!(g.draft.chars().count() < MAX_EXPRESSION_BYTES);
+        apply(&mut g, Op::Apply);
+        assert!(g.pending() && g.error.is_none());
+        assert_eq!(g.applied, "0");
     }
     #[test]
     fn invalid_draft_blocks_build_and_revert_preserves_applied_logic() {

@@ -10,6 +10,7 @@ pub struct PlaEditor {
     context: Option<DraftTarget>,
     original: Pla,
     draft: Pla,
+    before_clear: Option<Pla>,
 }
 
 impl PlaEditor {
@@ -17,15 +18,43 @@ impl PlaEditor {
         &self.draft
     }
     pub fn clear(&mut self) {
-        self.draft.clear();
+        let mut cleared = self.draft.clone();
+        cleared.clear();
+        if self.draft != cleared {
+            self.before_clear = Some(std::mem::replace(&mut self.draft, cleared));
+        }
+    }
+    pub fn dirty(&self) -> bool {
+        self.original != self.draft
+    }
+    pub fn can_undo_clear(&self) -> bool {
+        self.before_clear.is_some()
+    }
+    pub fn undo_clear(&mut self) {
+        if let Some(previous) = self.before_clear.take() {
+            self.draft = previous
+        }
+    }
+    pub fn set_input(&mut self, row: u8, col: u8, value: logisim_core::PlaInput) {
+        let (inputs, terms, _) = self.draft.dimensions();
+        if row < terms && col < inputs {
+            self.before_clear = None;
+            self.draft.set_input(row, col, value)
+        }
+    }
+    pub fn set_output(&mut self, row: u8, col: u8, value: bool) {
+        let (_, terms, outputs) = self.draft.dimensions();
+        if row < terms && col < outputs {
+            self.before_clear = None;
+            self.draft.set_output(row, col, value)
+        }
     }
     pub fn cycle_input(&mut self, row: u8, col: u8) -> bool {
         let (inputs, terms, _) = self.draft.dimensions();
         if row >= terms || col >= inputs {
             return false;
         }
-        self.draft
-            .set_input(row, col, self.draft.input(row, col).next());
+        self.set_input(row, col, self.draft.input(row, col).next());
         true
     }
     pub fn toggle_output(&mut self, row: u8, col: u8) -> bool {
@@ -33,8 +62,7 @@ impl PlaEditor {
         if row >= terms || col >= outputs {
             return false;
         }
-        self.draft
-            .set_output(row, col, !self.draft.output(row, col));
+        self.set_output(row, col, !self.draft.output(row, col));
         true
     }
     pub fn prepare(&mut self, editor: &mut Editor<impl ProjectObserver>) -> Option<Component> {
@@ -54,6 +82,7 @@ impl PlaEditor {
             }
         } else {
             editor.commit_properties();
+            self.before_clear = None;
             self.original = c.pla.clone();
             self.draft = c.pla.clone();
             self.context = Some(context);

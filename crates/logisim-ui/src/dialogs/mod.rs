@@ -3,6 +3,7 @@
 mod bindings;
 pub(crate) mod frequency;
 mod generation;
+mod grid;
 mod host_dialogs;
 mod memory;
 mod picker;
@@ -43,6 +44,11 @@ pub(crate) struct State {
     expressions: Memory,
     computation: Option<generation::Job>,
     pla: PlaEditor,
+    discard: bool,
+    pla_failed: bool,
+    grid: grid::Grid,
+    rename: bool,
+    hex: memory::Drafts,
     settings: settings::Page,
     scan: u64,
 }
@@ -64,6 +70,7 @@ pub(crate) enum Input {
 #[derive(Clone)]
 pub(crate) enum Event {
     Close,
+    Shift(usize, bool),
     File(FileAction),
     Generation(generation::Op),
     Memory(memory::Op),
@@ -113,7 +120,12 @@ impl State {
                 self.generator.draft = text.into();
                 self.generator.error = None;
             }
-            Input::Word => model.memory.value = text.into(),
+            Input::Address => self.hex.address = text.into(),
+            Input::Last => self.hex.through = text.into(),
+            Input::Word => {
+                self.hex.word = text.into();
+                model.memory.value = text.into()
+            }
             Input::Path => {
                 if let Some(p) = self.picker_mut() {
                     if p.filename != text {
@@ -164,7 +176,10 @@ impl GpuiWorkspace {
             match d {
                 Dialog::Memory { placing, id } => {
                     e.memory_target = Some((placing, id));
-                    m.memory.prepare(e).is_some()
+                    m.memory.prepare(e).is_some_and(|(c, _)| {
+                        state.hex.reset(m, &c);
+                        true
+                    })
                 }
                 Dialog::Pla { placing, id } => {
                     e.pla_target = Some((placing, id));
@@ -199,11 +214,25 @@ impl GpuiWorkspace {
         if !ready {
             return;
         }
+        state.discard = false;
+        state.pla_failed = false;
+        state.grid = Default::default();
+        state.rename = false;
         self.begin_panel(d);
         self.update_block(cx);
         w.focus(&self.focus, cx);
         self.run_generation(w, cx);
         cx.notify()
+    }
+    fn request_close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.panels.page, Some(Dialog::Pla { .. })) && self.panels.pla.dirty() {
+            self.panels.discard = !self.panels.discard;
+            cx.notify()
+        } else if self.panels.hex.confirm.take().is_some() {
+            cx.notify()
+        } else {
+            self.close_page(w, cx)
+        }
     }
     fn close_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.edit = None;
@@ -240,7 +269,7 @@ impl GpuiWorkspace {
     ) {
         match input {
             Input::Number(i) => self.set_number(i, &value, cx),
-            Input::Address | Input::Last => self.set_address(input, &value, cx),
+
             _ => self
                 .model
                 .update(cx, |m, _| self.panels.typing(m, input, &value)),
@@ -260,6 +289,26 @@ impl GpuiWorkspace {
         let k = crate::input::control_key(&e.keystroke.key);
         let cmd =
             crate::input::modifiers(e.keystroke.modifiers, cx.platform_info().is_mac()).command;
+        if e.is_held && matches!(k, "escape" | "enter" | "space") {
+            return true;
+        }
+        let back = e.keystroke.modifiers.shift || k == "iso_left_tab";
+        if self.panels.host.is_none() {
+            let page = self.panels.page;
+            match page {
+                Some(Dialog::Generator | Dialog::Analysis(_))
+                    if self.generation_key(k, cmd, w, cx) =>
+                {
+                    return true;
+                }
+                Some(Dialog::Memory { .. }) if self.memory_key(k, back, w, cx) => return true,
+                Some(Dialog::Pla { .. }) if k != "escape" => {
+                    self.pla_key(k, cmd, back, w, cx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if self.panels.host.is_none() && self.panels.page == Some(Dialog::Settings) {
             if self.capture_binding(e, cx) {
                 return true;
@@ -350,6 +399,16 @@ impl GpuiWorkspace {
                 && *field != Input::Query
                 && self.panels.host.is_none()
             {
+                if self.panels.rename
+                    && let Input::Variable(input) = *field
+                {
+                    self.edit = None;
+                    generation::variable(&mut self.panels.generator, input)
+                        .name
+                        .clear();
+                    cx.notify();
+                    self.panels.rename = false;
+                }
                 self.finish_text(Edit::Cancel, w, cx);
                 return true;
             }
@@ -361,7 +420,7 @@ impl GpuiWorkspace {
             } else if self.panels.page == Some(Dialog::Settings) && self.panels.settings.escape() {
                 cx.notify()
             } else {
-                self.close_page(w, cx)
+                self.request_close(w, cx)
             }
             return true;
         }
@@ -379,29 +438,34 @@ impl GpuiWorkspace {
             );
             return true;
         }
-        if self.edit.is_some()
-            || !self.focus.is_focused(w)
-                && matches!(k, "space" | "left" | "right" | "up" | "down" | "enter")
-        {
-            return false;
-        }
-        if k == "enter"
-            && cmd
-            && matches!(self.panels.page, Some(Dialog::Pla { .. }))
-            && self.panels.host.is_none()
-        {
-            self.pla_action(pla::Op::Apply, w, cx)
-        }
-        true
+        self.edit.is_none()
+            && (self.focus.is_focused(w)
+                || !matches!(k, "space" | "left" | "right" | "up" | "down" | "enter"))
     }
     pub(crate) fn panel_event(&mut self, event: Event, w: &mut Window, cx: &mut Context<Self>) {
         self.finish_text(Edit::Commit, w, cx);
         match event {
-            Event::Close => self.close_page(w, cx),
+            Event::Close => self.request_close(w, cx),
+            Event::Shift(i, right) => self.panels.grid.shift(i, right),
             Event::Respond(r) => self.respond(r, w, cx),
             Event::Picker(op) => self.picker_action(op, w, cx),
             Event::Generation(op) => {
-                generation::apply(&mut self.panels.generator, op);
+                use generation::Op;
+                let s = &mut self.panels;
+                if s.rename && matches!(op, Op::Variable(_)) {
+                    return;
+                }
+                if let Op::Cell(c, r) | Op::Set(c, r, _) = op {
+                    s.grid.select(r, c + s.generator.analysis.inputs().len())
+                }
+                if matches!(op, Op::Tab(_) | Op::Remove | Op::Mode(_)) {
+                    s.grid = Default::default();
+                    s.rename = false
+                }
+                generation::apply(&mut s.generator, op);
+                if matches!(op, Op::Rename) && s.generator.error.is_none() {
+                    s.rename = false
+                }
                 self.run_generation(w, cx)
             }
             Event::Pla(op) => self.pla_action(op, w, cx),
@@ -475,6 +539,12 @@ impl Ui<'_> {
             .child(label(t).font_weight(gpui::FontWeight::SEMIBOLD))
     }
     fn field(&self, key: Input, value: impl Into<String>, limit: usize) -> Div {
+        if self.ws.panels.host.is_none()
+            && self.ws.panels.generator.building
+            && matches!(key, Input::Name | Input::Variable(_) | Input::Expression)
+        {
+            return label(value);
+        }
         let placeholder = match key {
             Input::Query => "Search settings",
             Input::Location(_) => "Actual plugin location",
@@ -534,7 +604,7 @@ impl Ui<'_> {
                                 v.respond(response, w, cx)
                             }
                         } else {
-                            v.close_page(w, cx)
+                            v.request_close(w, cx)
                         }
                     });
                     cx.stop_propagation();

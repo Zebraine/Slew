@@ -535,3 +535,118 @@ fn compact_settings_category_search_and_layout_reset() {
     h.click("Undo layout reset");
     assert_eq!(get(&mut h), custom);
 }
+
+impl Workbench {
+    fn data_dialog(&mut self, kind: Kind) -> logisim_core::Id {
+        let id = self.with_editor(|e| {
+            let mut c = Component::new(kind, GridPoint::ZERO);
+            c.memory.address_bits = 8;
+            c.bits = 8;
+            let id = e.session.circuit.add_component(c);
+            e.sync_project();
+            id
+        });
+        self.open_dialog(if kind == Kind::PlaRom {
+            logisim_ui::Dialog::Pla { placing: false, id }
+        } else {
+            logisim_ui::Dialog::Memory { placing: false, id }
+        });
+        id
+    }
+    fn open_dialog(&mut self, d: logisim_ui::Dialog) {
+        self.window
+            .update(&mut self.ui, |v, w, cx| v.open_dialog(d, w, cx))
+            .unwrap();
+        self.ui.run_until_parked()
+    }
+    fn replace_text(&mut self, text: &str) {
+        self.ui.simulate_keystrokes(&format!("{}-a", primary()));
+        self.ui.simulate_input(text);
+    }
+}
+#[test]
+fn memory_escape_preserves_range_and_invalid_address_blocks_writes() {
+    let mut h = Workbench::new();
+    let id = h.data_dialog(Kind::Rom);
+    h.ui.simulate_keystrokes("right tab f2");
+    h.ui.simulate_input("A5");
+    h.ui.simulate_keystrokes("tab");
+    h.replace_text("05");
+    h.ui.simulate_keystrokes("tab");
+    h.replace_text("100");
+    h.bounds("Address must be hexadecimal within 8 bits.");
+    h.ui.simulate_keystrokes("escape");
+    h.bounds("Write A5 at 02 · Fill 02–05 (4 words)");
+    h.click("Fill range");
+    h.with_editor(|e| {
+        let mem = &e.session.circuit.component(id).unwrap().memory.contents;
+        assert_eq!(
+            (mem.get(1), mem.get(2), mem.get(5), mem.get(6)),
+            (0, 165, 165, 0)
+        );
+    });
+}
+#[test]
+fn ram_clear_requires_second_explicit_action() {
+    let mut h = Workbench::new();
+    let id = h.data_dialog(Kind::Ram);
+    h.bounds("RAM snapshot unavailable");
+    h.click("Clear contents");
+    h.bounds("Clear all live RAM words? This cannot be undone.");
+    h.ui.simulate_keystrokes("escape");
+    h.with_editor(|e| assert!(e.simulation.actions.is_empty()));
+    h.click("Clear contents");
+    h.click("Clear contents");
+    h.with_editor(|e| {
+        assert_eq!(
+            e.simulation.actions,
+            [logisim_editor::SimulationAction::FillMemory {
+                id,
+                start: 0,
+                end: 256,
+                value: 0
+            }]
+        )
+    });
+}
+#[test]
+fn pla_undo_clear_discard_and_stale_target_preserve_table() {
+    let mut h = Workbench::new();
+    let id = h.data_dialog(Kind::PlaRom);
+    h.ui.simulate_keystrokes("1");
+    h.click("Clear contents");
+    h.click("Undo clear");
+    h.ui.simulate_keystrokes("escape");
+    h.bounds("Discard the edited PLA table?");
+    h.ui.simulate_keystrokes("escape");
+    h.click_at(point(px(10.), px(10.)));
+    h.click("Keep editing");
+    h.with_editor(|e| e.pla_target = None);
+    h.ui.simulate_keystrokes(&format!("{}-enter", primary()));
+    h.bounds("Cannot apply this table. The PLA target changed or is invalid.");
+    h.ui.simulate_keystrokes("escape");
+    h.click("Discard");
+    h.with_editor(|e| {
+        assert_eq!(
+            e.session.circuit.component(id).unwrap().pla.input(0, 0),
+            logisim_core::PlaInput::Disconnected
+        )
+    });
+}
+#[test]
+fn expression_chord_applies_the_active_field() {
+    let mut h = Workbench::new();
+    h.open_dialog(logisim_ui::Dialog::Generator);
+    h.click("Expression");
+    h.click("0");
+    h.replace_text("A ^ B");
+    h.bounds("5 / 16384 UTF-8 bytes");
+    h.ui.simulate_keystrokes(&format!("{}-enter", primary()));
+    h.window
+        .update(&mut h.ui, |v, _, _| {
+            let g = v.generator().unwrap();
+            assert!(!g.pending());
+            assert_ne!(g.applied, "0")
+        })
+        .unwrap();
+}
