@@ -57,20 +57,25 @@ impl RegisterFile {
     /// publishing outputs from any updated instance.
     pub fn sample(&mut self, trigger: Trigger, ports: &[Value; 8]) {
         let clock = ports[3].bit(0);
-        let write = match trigger {
-            Trigger::Rising => self.clock == Bit::Zero && clock == Bit::One,
-            Trigger::Falling => self.clock == Bit::One && clock == Bit::Zero,
-            Trigger::High => clock == Bit::One,
-            Trigger::Low => clock == Bit::Zero,
-        };
+        let write = Self::writes(trigger, self.clock, clock, ports[4].bit(0));
         self.clock = clock;
-        if write && ports[4].bit(0) != Bit::Zero {
+        if write {
             match ports[5].number() {
-                Some(1..=31) => self.words[ports[5].number().unwrap() as usize] = ports[2],
+                Some(address @ 1..=31) => self.words[address as usize] = ports[2],
                 Some(_) => {}
                 None => self.words[1..].fill(Value::filled(32, Bit::Unknown)),
             }
         }
+    }
+    /// A floating or erroneous enable is conservatively considered asserted.
+    pub fn writes(trigger: Trigger, previous: Bit, clock: Bit, enable: Bit) -> bool {
+        enable != Bit::Zero
+            && match trigger {
+                Trigger::Rising => previous == Bit::Zero && clock == Bit::One,
+                Trigger::Falling => previous == Bit::One && clock == Bit::Zero,
+                Trigger::High => clock == Bit::One,
+                Trigger::Low => clock == Bit::Zero,
+            }
     }
 }
 #[cfg(test)]

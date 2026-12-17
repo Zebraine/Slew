@@ -22,30 +22,36 @@ pub fn register_words(words: &[Value; 32]) -> Vec<Shape> {
         .iter()
         .enumerate()
         .map(|(i, word)| {
-            let value = word.number().map_or_else(
-                || {
-                    (0..8)
-                        .rev()
-                        .map(|n| {
-                            let bits = (0..4).map(|b| word.bit(n * 4 + b)).collect::<Vec<_>>();
-                            if bits.contains(&Bit::Error) {
-                                'E'
-                            } else if bits.contains(&Bit::Unknown) {
-                                'X'
-                            } else {
-                                char::from_digit(
-                                    bits.iter().enumerate().fold(0, |v, (i, b)| {
-                                        v | if *b == Bit::One { 1 << i } else { 0 }
-                                    }),
-                                    16,
-                                )
-                                .unwrap()
+            // Fully known words use uppercase. In a mixed word, known
+            // nibbles use lowercase and E takes precedence over X.
+            let value = if let Some(number) = word.number() {
+                let mut text = String::with_capacity(8);
+                for i in (0..8).rev() {
+                    text.push(b"0123456789ABCDEF"[((number >> (4 * i)) & 15) as usize] as char);
+                }
+                text
+            } else {
+                (0..8)
+                    .rev()
+                    .map(|n| {
+                        let mut digit = 0;
+                        let mut unknown = false;
+                        for bit in 0..4 {
+                            match word.bit(n * 4 + bit) {
+                                Bit::Zero => {}
+                                Bit::One => digit |= 1 << bit,
+                                Bit::Unknown => unknown = true,
+                                Bit::Error => return 'E',
                             }
-                        })
-                        .collect()
-                },
-                |v| format!("{v:08X}"),
-            );
+                        }
+                        if unknown {
+                            'X'
+                        } else {
+                            char::from_digit(digit, 16).unwrap()
+                        }
+                    })
+                    .collect()
+            };
             text(
                 [-126 + 76 * (i / 16) as i32, -84 + 10 * (i % 16) as i32],
                 value,

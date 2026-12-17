@@ -73,3 +73,43 @@ fn malformed_states_and_invalid_zero_register_are_rejected() {
         assert!(decode(&serde_json::to_vec(&invalid).unwrap()).is_err());
     }
 }
+
+#[test]
+fn compact_transitions_match_native_samples_for_all_control_states() {
+    let words = std::array::from_fn(|i| Value::known(32, i as u32));
+    let data = Value::from_bits((0..32).map(|i| BITS[i % 4]));
+    for previous in BITS {
+        let saved = encode(&RegisterFile::restore(words, previous).unwrap());
+        for trigger in [Trigger::Rising, Trigger::Falling] {
+            for clock in BITS {
+                for enable in BITS {
+                    for address in [
+                        Value::known(5, 0),
+                        Value::known(5, 1),
+                        Value::known(5, 31),
+                        Value::filled(5, Bit::Unknown),
+                        Value::filled(5, Bit::Error),
+                    ] {
+                        for value in [data, Value::known(32, 1)] {
+                            let mut ports = [Value::known(32, 0); 8];
+                            ports[2] = value;
+                            ports[3] = Value::filled(1, clock);
+                            ports[4] = Value::filled(1, enable);
+                            ports[5] = address;
+                            let mut file = RegisterFile::restore(words, previous).unwrap();
+                            file.sample(trigger, &ports);
+                            let result =
+                                transition(&saved, trigger, &ports.map(Signal::from)).unwrap();
+                            assert!(result.fixed_point);
+                            assert_eq!(result.outputs_changed, *file.words() != words);
+                            assert_eq!(result.state, encode(&file));
+                        }
+                    }
+                }
+            }
+        }
+        let mut bad = saved;
+        bad[12] = 4;
+        assert!(transition(&bad, Trigger::Rising, &[]).is_err());
+    }
+}

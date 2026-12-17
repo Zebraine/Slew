@@ -1,6 +1,6 @@
 use logisim_core::{Bit, Trigger, Value};
 use logisim_course::RegisterFile;
-use logisim_plugin_api::{Properties, Signal};
+use logisim_plugin_api::{Properties, Signal, StateTransition};
 
 // Private, versioned wire format, independent of Rust enum/layout details:
 // LRF + version, one clock byte, then 32 words, each eight bytes, LSB first.
@@ -9,14 +9,78 @@ const HEADER: &[u8; 4] = b"LRF\x01";
 const LENGTH: usize = 5 + 32 * 8;
 const BITS: [Bit; 4] = [Bit::Zero, Bit::One, Bit::Unknown, Bit::Error];
 
+// Every pair of bits is a legal digit. After checking the clock and the
+// immutable zero word we can copy or index the rest without expanding it.
+fn validate_compact(state: &[u8]) -> Result<(), String> {
+    if state.len() != LENGTH || &state[..4] != HEADER || state[4] > 3 {
+        return Err("Invalid register-file state encoding".into());
+    }
+    if state[5..13] != [0; 8] {
+        return Err("Invalid register-file snapshot.".into());
+    }
+    Ok(())
+}
+
+pub fn transition(
+    state: &[u8],
+    trigger: Trigger,
+    inputs: &[Signal],
+) -> Result<StateTransition, String> {
+    let mut next = if state.starts_with(b"LRF") {
+        validate_compact(state)?;
+        state.to_vec()
+    } else {
+        encode(&decode(state)?)
+    };
+    let clock = Value::from(inputs[3]).bit(0);
+    let write = RegisterFile::writes(
+        trigger,
+        BITS[next[4] as usize],
+        clock,
+        Value::from(inputs[4]).bit(0),
+    );
+    next[4] = code(clock);
+    let mut outputs_changed = false;
+    if write {
+        match Value::from(inputs[5]).number() {
+            Some(address @ 1..=31) => {
+                let start = 5 + address as usize * 8;
+                let word = &mut next[start..start + 8];
+                let data = pack(Value::from(inputs[2]));
+                outputs_changed = word != data;
+                word.copy_from_slice(&data);
+            }
+            Some(_) => {}
+            None => {
+                // All potentially addressed words become X, except register zero.
+                outputs_changed = next[13..].iter().any(|&b| b != 0xaa);
+                next[13..].fill(0xaa);
+            }
+        }
+    }
+    Ok(StateTransition {
+        state: next,
+        outputs_changed,
+        fixed_point: true,
+    })
+}
+
+fn pack(word: Value) -> [u8; 8] {
+    std::array::from_fn(|byte| {
+        let mut packed = 0;
+        for bit in 0..4 {
+            packed |= code(word.bit(byte as u8 * 4 + bit)) << (2 * bit);
+        }
+        packed
+    })
+}
+
 pub fn decode(state: &[u8]) -> Result<RegisterFile, String> {
     if state.is_empty() {
         return Ok(RegisterFile::default());
     }
     if state.starts_with(b"LRF") {
-        if state.len() != LENGTH || &state[..4] != HEADER || state[4] > 3 {
-            return Err("Invalid register-file state encoding".into());
-        }
+        validate_compact(state)?;
         let words = std::array::from_fn(|word| {
             Value::from_bits((0..32).map(|bit| {
                 BITS[usize::from((state[5 + word * 8 + bit / 4] >> (2 * (bit % 4))) & 3)]
@@ -43,13 +107,7 @@ pub fn encode(file: &RegisterFile) -> Vec<u8> {
     saved.extend_from_slice(HEADER);
     saved.push(code(clock));
     for word in words {
-        for byte in 0..8 {
-            let mut packed = 0;
-            for bit in 0..4 {
-                packed |= code(word.bit(byte * 4 + bit)) << (2 * bit);
-            }
-            saved.push(packed);
-        }
+        saved.extend_from_slice(&pack(word));
     }
     saved
 }

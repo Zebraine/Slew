@@ -131,13 +131,5 @@ fn transition_borrowed(
             fixed_point: true,
         });
     }
-    let mut file = register_state::decode(state)?;
-    let before = *file.words();
-    let ports = std::array::from_fn(|i| Value::from(inputs[i]));
-    file.sample(register_state::trigger(properties), &ports);
-    Ok(StateTransition {
-        state: register_state::encode(&file),
-        outputs_changed: before != *file.words(),
-        fixed_point: true,
-    })
+    register_state::transition(state, register_state::trigger(properties), inputs)
 }
