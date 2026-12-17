@@ -21,7 +21,7 @@
 - 用门电路、导线、算术、复用与译码、时序、存储和输入输出元件搭建层次化电路，自定义子电路外观和端口。
 - 从真值表（最多 **12 个输入**）或表达式（最多 **32 个输入**）生成组合电路，两者都支持 **32 个输出**。
 - 仿真四态信号，实时查看导线值和信号颜色。
-- 导入可编辑的 `.circ` 库和供 ROM 或 RAM 使用的 Logisim `v2.0 raw` 格式 `.hex` 镜像。用 Wasm 插件扩展元件目录。
+- 导入可编辑的旧版 `.circ` 库和供 ROM 或 RAM 使用的 Logisim `v2.0 raw` 格式 `.hex` 镜像。用 Wasm 插件扩展元件目录。
 - 可选英语或简体中文、浅色或深色主题、三种强调色和两种界面密度，支持自定义快捷键。
 - 支持自动保存、崩溃恢复和可选的单代 `.bak` 备份。可将当前画布视口导出为 PNG。
 
@@ -77,16 +77,20 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 | 目录 | 推荐起点 |
 | --- | --- |
-| [`examples/course/`](examples/course/) | 用课程模块探索[单周期 CPU](examples/course/single-cycle.circ)、[流水线](examples/course/redirect-pipeline.circ)、[分支预测](examples/course/dynamic-branch-prediction.circ)和[中断](examples/course/nested-interrupt.circ)。 |
-| [`examples/game/`](examples/game/) | 打开[贪吃蛇](examples/game/game.circ)或[乒乓球](examples/game/ping-pong.circ)，查看 G16 汇编源码和 `.hex` 镜像。 |
-| [`examples/agent/`](examples/agent/) | 按[示例指南](examples/agent/README.md)试用计数器、[加法器](examples/agent/adder.lrs)和[插件寄存器文件](examples/agent/register-file.lrs)。每份 `.lrs` 均附带 `.circ` 源文件。 |
+| [`examples/course/`](examples/course/) | 用课程模块探索[单周期 CPU](examples/course/single-cycle.lrs)、[流水线](examples/course/redirect-pipeline.lrs)、[分支预测](examples/course/dynamic-branch-prediction.lrs)和[中断](examples/course/nested-interrupt.lrs)。 |
+| [`examples/game/`](examples/game/) | 打开[贪吃蛇](examples/game/game.lrs)或[乒乓球](examples/game/ping-pong.lrs)，查看 G16 汇编源码和 `.hex` 镜像。 |
+| [`examples/agent/`](examples/agent/) | 按[示例指南](examples/agent/README.md)试用计数器、[加法器](examples/agent/adder.lrs)和[插件寄存器文件](examples/agent/register-file.lrs)。 |
+
+发布包中的电路示例全部采用原生 `.lrs` 格式。源码仓库在 `examples/course/circ/` 下保留十份旧版课程电路，供兼容性回归使用。
 
 移动工程时请保持 `examples/` 与 `plugins/` 的相对位置，或在项目选项中重新定位插件。
 
 ## 工程格式
 
+新功能和性能测试仅面向原生 **`.lrs`**。现有 `.circ` 工程继续支持读写、转换、导出和恢复。
+
 - **原生 `.lrs` v1** 使用二进制 CBOR，为电路、元件和导线保留持久 ID。子电路实例和自定义外观端口通过这些 ID 引用对象，导线端点保留坐标。新工程和 **另存为…** 默认使用该格式。Wasm 模块仍是外部依赖。
-- **旧版 `.circ`** 继续读写已冻结的 Logisim-ITA v2.16.2.2 XML 子集。导入不完整时会报告省略内容并保护原文件。导入的库成为可编辑快照。其他编辑器可能丢弃 `agent-id` 等扩展属性。
+- **旧版 `.circ`（legacy）** 继续读写已冻结的 Logisim-ITA v2.16.2.2 XML 子集。导入不完整时会报告省略内容并保护原文件。导入的库成为可编辑快照。其他编辑器可能丢弃 `agent-id` 等扩展属性。
 - **保存**和崩溃恢复沿用打开时的格式。**另存为…** 会切换当前文件。要保存为 XML，请选择 **旧版 Logisim (*.circ)** 并确认，扩展名须与格式一致。
 - 完整导入后，**文件 → 转换为 .lrs…** 和 **导出 .circ…** 可写出独立副本。导出旧格式前会回读检查并报告 XML 无法保留的属性。原工程保持打开。
 
@@ -117,7 +121,7 @@ sudo apt-get install -y build-essential pkg-config libfontconfig-dev libwayland-
 
 ```sh
 cargo fetch --locked
-cargo run -p logisim-rs --release --locked --offline -- examples/course/redirect-pipeline.circ
+cargo run -p logisim-rs --release --locked --offline -- examples/course/redirect-pipeline.lrs
 ```
 
 获取依赖后可运行工作区检查。插件验证和发布检查见 [CONTRIBUTING.md](https://github.com/Zebraine/logisim-rs/blob/main/CONTRIBUTING.md)。

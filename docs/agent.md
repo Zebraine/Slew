@@ -10,7 +10,7 @@ Release packages include the headless `logisim-agent` binary. Build it from sour
 
 ```sh
 logisim-agent --root /work/project mcp
-logisim-agent --root /work/project project open --path example.circ
+logisim-agent --root /work/project project open --path examples/course/redirect-pipeline.lrs
 logisim-agent --root /work/project settings get --config preferences.json
 logisim-agent project catalog
 logisim-agent settings catalog
@@ -100,6 +100,8 @@ Use IDs from your snapshot. After reviewing the preview, repeat the patch with `
 - Wasm instances — `add_plugin`, `update_plugin`
 
 ### Saving and converting projects
+
+Use native `.lrs` for new projects. Release packages include only native examples. The repository keeps legacy course copies in `examples/course/circ/` for compatibility checks. The Agent can still read, save and export the supported legacy `.circ` subset.
 
 For CLI flags, put `{"ops":[...],"expected_sha256":"..."}` in an edits file (the hash is optional). A running `logisim-agent cli` or `project open` process also accepts argument arrays on stdin.
 

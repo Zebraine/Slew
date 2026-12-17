@@ -10,7 +10,7 @@
 
 ```sh
 logisim-agent --root /work/project mcp
-logisim-agent --root /work/project project open --path example.circ
+logisim-agent --root /work/project project open --path examples/course/redirect-pipeline.lrs
 logisim-agent --root /work/project settings get --config preferences.json
 logisim-agent project catalog
 logisim-agent settings catalog
@@ -100,6 +100,8 @@ CLI 和 MCP 提供相同的 20 项操作。MCP 握手后可用 `tools/list` 查�
 - Wasm 实例 — `add_plugin`, `update_plugin`
 
 ### 保存与转换工程
+
+新工程请使用原生 `.lrs` 格式。发布包只随附原生电路示例。仓库的 `examples/course/circ/` 保留旧版课程副本，供兼容性回归使用。Agent 继续读写和导出已支持的旧版 `.circ` 子集。
 
 使用 CLI 参数时，可将 `{"ops":[...],"expected_sha256":"..."}` 放入编辑文件，哈希可省略。已启动的 `logisim-agent cli` 或 `project open` 进程也接受逐行输入的参数数组。
 

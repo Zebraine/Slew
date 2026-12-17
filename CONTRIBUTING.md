@@ -29,9 +29,11 @@ git diff --check
 
 ## 工程格式回归
 
+新功能和性能测试仅面向原生 `.lrs`。旧版 `.circ`（legacy）仅维护已有子集的读写、显式导出、转换和恢复。仓库在 [examples/course/circ/](examples/course/circ/) 归档十份课程 XML，插件路径按归档目录调整。兼容性回归使用这些副本、内联 XML 或临时文件。发布包只收录原生电路示例。
+
 原生文件以四字节 `LRS\0` 和大端 u16 版本 1 开头，随后为定长容器的 packed CBOR。数字字段键和枚举编号属于磁盘契约，现有字段及枚举变体的声明顺序须冻结。涉及含义或编号的变更须另立版本并保留迁移入口。未知字段、版本和重复键均拒绝。解码先检查 8 MiB 文件、128 层嵌套、100 万个值、每个容器 65,536 项和每段文本 256 KiB 的上限，再校验文档引用与元件语义。
 
-复测编解码可运行 `cargo run --release --locked --offline -p logisim-file --features codec-study --bin lrs-codec-study -- 81 examples/course/single-cycle.circ large-rom-pla`。对同一份 DTO 记录 compact JSON、CBOR、Postcard 的字节数和解析、写入 p50/p95，完整打开与保存另计。Postcard 仅供对照。
+复测编解码可运行 `cargo run --release --locked --offline -p logisim-file --features codec-study --bin lrs-codec-study -- 81 examples/course/single-cycle.lrs large-rom-pla`。对同一份 DTO 记录 compact JSON、CBOR、Postcard 的字节数和解析、写入 p50/p95，完整打开与保存另计。Postcard 仅供对照。
 
 载荷格式标记为 `logisim-rs-project`。顶层字段 `version`、`main`、`circuits`、`plugin_sources` 与 `format` 一同必填。电路按持久 ID 排列，`display_order` 保存项目中的显示顺序。子电路与外观端口引用持久 ID，接口和外观边界从定义重建。ROM 的 `contents` 用左闭右开的非零区间表示，PLA 按行保存输入、输出连接。编解码定义见 [原生文档模型](crates/logisim-file/src/native.rs) 和 [元件属性](crates/logisim-file/src/native/component.rs)。
 
@@ -39,7 +41,15 @@ git diff --check
 
 恢复路径改动先用 `cargo test -p logisim-rs --bin logisim-rs recovery --locked --offline` 检查两种格式的恢复与锁交接。持锁窗口应排除其他写入者，释放后即使子进程仍持有同一文件描述的副本，下一个窗口也应能立即接手。用完整桌面测试分别覆盖默认并行和 `-- --test-threads=1`，核对恢复后的内容、脏状态、目标格式与最近文件。
 
-Agent 示例用 release 版 `logisim-agent` 和 `python3 examples/agent/build_showcase.py` 从已提交的 `.circ` 生成。保留原始 XML 字节。修改原生示例时通过编解码器重新生成，用 `logisim-agent lrs inspect --input FILE.lrs` 核对文档字段，避免手写二进制。提交前运行 `cargo test -p logisim-file showcase --locked --offline`，通过原生编解码和显式旧格式导出核对两种示例的完整内容、持久 ID 和插件相对路径。打包后在目标平台运行 `python3 .github/scripts/test_package.py <归档路径>`，用包内 Agent 打开两种格式，核对寄存器文件探针和重新生成的字节。
+示例只通过工程编解码器生成，禁止手写二进制。用 `logisim-agent lrs inspect --input FILE.lrs` 核对文档字段。单独构建 release 版 `logisim-agent` 后运行 `python3 examples/agent/build_showcase.py` 和 `cargo test -p logisim-file showcase --locked --offline`。脚本打开原生示例，在临时目录显式导出并重开旧版副本，核对探针值和转回原生格式后的完整字节。打包后运行 `python3 .github/scripts/test_package.py <归档路径>`，用包内 Agent 复测示例与插件。
+
+用 `cargo build -p logisim-examples --release --locked --offline` 构建 G16 工具。修改汇编后先用 `target/release/cpu-tool assemble 程序.asm 程序.hex` 更新镜像，再运行以下命令生成并校验两份工程。
+
+```sh
+target/release/cpu-tool generate examples/game/snake.hex plugins/input/input.wasm plugins/display/display.wasm examples/game/game.lrs
+target/release/cpu-tool generate examples/game/ping-pong.hex plugins/input/input.wasm plugins/display/display.wasm examples/game/ping-pong.lrs
+target/release/cpu-tool check examples/game
+```
 
 ## 无界面性能基线
 
@@ -119,7 +129,7 @@ git diff --cached --stat
 - 根目录 `README.md`、`README.zh-CN.md`、`CONTRIBUTING.md`、`AGENTS.md` 及 `assets/` 中的 README 截图。
 - Agent 指南 `docs/agent.md`、`docs/agent.zh-CN.md`，以及 `docs/adr/*.md`、`docs/architecture/*.md`。其余 `docs/` 文件留在本地。
 - `apps/logisim-bench/comparisons/` 中逐项列入白名单的对照记录与脚本。
-- `examples/{course,game,agent}/*.circ`、`examples/agent/*.lrs`、`examples/game/*.{asm,hex}`、`examples/agent/{README.md,build_showcase.py}` 和自带插件的 `plugins/*/*.wasm`。
+- `examples/{course,game,agent}/*.lrs`、`examples/course/circ/*.circ`、`examples/game/*.{asm,hex}`、`examples/agent/{README.md,build_showcase.py}` 和自带插件的 `plugins/*/*.wasm`。
 
 `specs/`、`experiments/`、`fixtures/`、`resources/`、缓存及构建产物留在本地，不作为构建依赖。
 新增必要文件同步调整白名单，不用 `git add -f`。示例使用相对插件路径；更新模块后重新校验定义匹配和示例。

@@ -21,7 +21,7 @@ The desktop uses standalone **GPUI 0.3** for the workbench, circuit canvas and l
 - Build hierarchical circuits with gates, wiring, arithmetic, plexers, sequential logic, memory and I/O. Customize subcircuit symbols and ports.
 - Generate combinational logic from truth tables (up to **12 inputs**) or expressions (up to **32 inputs**). Both support **32 outputs**.
 - Simulate four-state signals and inspect wire values and signal colors as they change.
-- Import editable `.circ` libraries and Logisim `v2.0 raw` `.hex` images for ROM or RAM. Extend the catalogue with Wasm plugins.
+- Import editable legacy `.circ` libraries and Logisim `v2.0 raw` `.hex` images for ROM or RAM. Extend the catalogue with Wasm plugins.
 - Choose English or Simplified Chinese, light or dark mode, three accent colors, two interface densities and custom shortcuts.
 - Protect projects with autosave, crash recovery and optional single-generation `.bak` backups. Export the current canvas view as PNG.
 
@@ -77,13 +77,17 @@ The Linux desktop checks ownership and permissions before caching compiled code 
 
 | Directory | Try it |
 | --- | --- |
-| [`examples/course/`](examples/course/) | Explore a [single-cycle CPU](examples/course/single-cycle.circ), [pipelines](examples/course/redirect-pipeline.circ), [branch prediction](examples/course/dynamic-branch-prediction.circ) and [interrupts](examples/course/nested-interrupt.circ) with the course module. |
-| [`examples/game/`](examples/game/) | Open [Snake](examples/game/game.circ) or [Ping-Pong](examples/game/ping-pong.circ) and inspect the G16 assembly and `.hex` images. |
-| [`examples/agent/`](examples/agent/) | Follow the [showcase guide](examples/agent/README.md) for the counter, [adder](examples/agent/adder.lrs) and [plugin register file](examples/agent/register-file.lrs). Each `.lrs` ships with its `.circ` source. |
+| [`examples/course/`](examples/course/) | Explore a [single-cycle CPU](examples/course/single-cycle.lrs), [pipelines](examples/course/redirect-pipeline.lrs), [branch prediction](examples/course/dynamic-branch-prediction.lrs) and [interrupts](examples/course/nested-interrupt.lrs) with the course module. |
+| [`examples/game/`](examples/game/) | Open [Snake](examples/game/game.lrs) or [Ping-Pong](examples/game/ping-pong.lrs) and inspect the G16 assembly and `.hex` images. |
+| [`examples/agent/`](examples/agent/) | Follow the [showcase guide](examples/agent/README.md) for the counter, [adder](examples/agent/adder.lrs) and [plugin register file](examples/agent/register-file.lrs). |
+
+Release packages ship all circuit examples as native `.lrs` projects. The source repository keeps ten legacy course files in `examples/course/circ/` for compatibility checks.
 
 Keep `examples/` and `plugins/` in their relative locations when moving projects, or locate the plugins again in Project Options.
 
 ## Project formats
+
+New features and performance benchmarks target native **`.lrs` only**. You can still open, save, convert, export and recover existing `.circ` projects.
 
 - **Native `.lrs` v1** uses binary CBOR and persistent circuit, component and wire IDs. Subcircuit instances and custom appearance ports reference these IDs. Wire endpoints retain their coordinates. New projects and **Save As…** default to this format. Wasm modules stay external.
 - **Legacy `.circ`** support covers a frozen subset of Logisim-ITA v2.16.2.2 XML for reading and writing. Incomplete imports report omissions and protect the original from overwrite. Libraries become editable snapshots. Other editors may discard extensions such as `agent-id`.
@@ -117,7 +121,7 @@ From the repository root, fetch dependencies and run the desktop. Omit the argum
 
 ```sh
 cargo fetch --locked
-cargo run -p logisim-rs --release --locked --offline -- examples/course/redirect-pipeline.circ
+cargo run -p logisim-rs --release --locked --offline -- examples/course/redirect-pipeline.lrs
 ```
 
 Run the workspace checks after fetching dependencies. See [CONTRIBUTING.md](https://github.com/Zebraine/logisim-rs/blob/main/CONTRIBUTING.md) for plugin verification and release checks.
