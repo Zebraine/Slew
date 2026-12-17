@@ -49,7 +49,7 @@ The Ubuntu 24.04 build needs a Vulkan driver, Wayland or X11, xkbcommon and Font
 To try a clock, use **File → Open .lrs…** to open the [counter](examples/agent/counter.lrs). Choose **Simulate → Tick once** (`Ctrl+T`) six times. The `Count` probe should read **3**.
 
 - **Automatic ticks** (`Ctrl+K`) starts the clock. The toolbar shows the target (4 Hz by default) and measured rate.
-- **Ready** means propagation is enabled and settled. Choose **Pause**, then **Step Simulation** (`Ctrl+I`) to propagate one event batch. The inspector counts steps after initialization.
+- **Ready** means propagation is enabled and settled. Choose **Pause**, then **Step Simulation** (`Ctrl+I`) to propagate one event batch. Select a component to see its live values and controls.
 - Use `V` to select, `W` to wire, `T` for text, `U` for tunnels and `R` to rotate. Undo with `Ctrl+Z` and redo with `Ctrl+Shift+Z`. On macOS, use `Cmd` for these `Ctrl` shortcuts.
 - Open **File → Settings** to change language, tick frequency, theme, density, editor defaults, shortcuts, autosave and recovery. `Ctrl+F` searches the focused catalogue or settings panel.
 
@@ -57,7 +57,9 @@ The desktop always uses **Stable** simulation. It settles combinational logic be
 
 **Settings → Appearance → Max frame rate** caps live canvas updates and camera motion at 60 Hz or 120 Hz (default), or follows the display with VSync. A slower display limits both fixed rates. The simulation clock is independent.
 
-Desktop and Agent write v18 preferences. Older supported files, including v17, default to 120 Hz when `appearance.max_frame_rate` is absent. Saving removes the retired runtime and simulation mode fields. [Agent sessions](docs/agent.md) select their own mode with `--mode auto|stable|event`.
+In **Settings → Appearance**, choose Light or Dark and a color scheme (Default, Ayu, Gruvbox, Nord, Catppuccin or Solarized). Default keeps your Indigo, Blue or Teal accent. Named schemes supply their own accent. Under **Custom colors**, each mode has its own 8 workbench and canvas colors and 6 signal colors. These overrides take priority over the scheme and accent. Click a swatch for RGB sliders or enter `#RRGGBB` to preview changes live. Reset one color or all overrides for the current mode.
+
+Desktop and Agent write v19 preferences. Supported files through v18 open with Default and no overrides. Older files default to 120 Hz when `appearance.max_frame_rate` is absent. Saving removes the retired runtime and simulation mode fields. [Agent sessions](docs/agent.md) select their own mode with `--mode auto|stable|event`.
 
 ## Plugins
 

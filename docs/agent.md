@@ -24,7 +24,11 @@ MCP negotiates `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. It ret
 
 ## Portable settings
 
-An edits file such as `{"ops":[{"key":"appearance.theme","value":"dark"}]}` changes portable v17 preferences. Set `expected_sha256` to the `source_sha256` from the get response to require that exact revision. Use `--apply` to commit. The desktop and agent coordinate atomic updates using a sibling `.lock` file. Recent files, window geometry, panel layout and the local plugin directory stay in the host configuration.
+An edits file such as `{"ops":[{"key":"appearance.theme","value":"dark"}]}` changes portable v19 preferences. Set `appearance.color_scheme` to `default`, `ayu`, `gruvbox`, `nord`, `catppuccin` or `solarized`.
+
+An operation on `appearance.custom_colors` replaces both modes together. Read the current object first to preserve other colors. For example, `{"light":{},"dark":{"canvas":"#181825","signal_high":"#A6E3A1"}}` customizes Dark only. The catalog lists all slot names.
+
+Set `expected_sha256` to the `source_sha256` from the get response to require that exact revision. Use `--apply` to commit. The desktop and agent coordinate atomic updates using a sibling `.lock` file. Recent files, window geometry, panel layout and the local plugin directory stay in the host configuration.
 
 The desktop and Agent accept the retired `simulation.mode` and `plugins.wasm_engine` keys in v17 files and omit them on save. Neither is available in the settings catalog or for patching. The desktop uses Stable, with event propagation for circuits that fail preflight and for paused single steps. Choose the Agent session mode independently with `simulation open --mode auto|stable|event` or the `mode` parameter of MCP `simulation_open`.
 
