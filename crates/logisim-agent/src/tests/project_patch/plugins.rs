@@ -49,6 +49,7 @@ fn plugin_document_properties_defaults_identity_and_source_round_trip() {
     );
     assert_eq!(first["source"], source());
     assert_eq!(first["tool"]["ports"], catalog["tools"][0]["ports"]);
+    assert_eq!(first["tool"]["keyboard"], catalog["tools"][0]["keyboard"]);
     assert_eq!(first["property_types"]["trigger"], "string");
     assert_eq!(first["facing"], "West");
     f.patch(json!([{"op":"update_plugin","agent_id":first["agent_id"],"properties":{"trigger":"falling"},"label":"Input board","font":{"italic":true}}]),false).unwrap();

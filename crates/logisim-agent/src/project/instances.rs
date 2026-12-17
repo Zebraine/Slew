@@ -5,6 +5,7 @@ use super::{
     schema::{self, Rule},
 };
 use crate::{Error, Result, paths::Root, plugins};
+use logisim_core::plugin::api::presentation::Library;
 use logisim_core::{
     Component, Id, Project,
     plugin::{PluginSource, api},
@@ -20,16 +21,17 @@ fn recorded<'a>(project: &'a Project, plugin: &str, version: &str) -> Option<&'a
         .find(|s| s.plugin == plugin && s.version == version)
 }
 
-fn read_manifest(project: &Project, source: &PluginSource, base: &Path) -> Result<api::Manifest> {
+fn read_library(project: &Project, source: &PluginSource, base: &Path) -> Result<Library> {
     let instances = project
         .circuits
         .iter()
         .flat_map(|d| &d.circuit.components)
         .filter_map(|c| c.plugin.as_ref())
         .filter(|c| c.plugin == source.plugin && c.version == source.version);
-    plugins::resolve(source, base, instances).map(|(p, _)| p.manifest().clone())
+    plugins::resolve(source, base, instances).map(|(p, _)| p.library())
 }
-fn tool<'a>(manifest: &'a api::Manifest, id: &str) -> Result<&'a api::Tool> {
+fn tool<'a>(library: &'a Library, id: &str) -> Result<&'a api::Tool> {
+    let manifest = &library.manifest;
     manifest.tools.iter().find(|t| t.id == id).ok_or_else(|| {
         plugins::unavailable(format!("Unknown tool '{id}' in plugin '{}'.", manifest.id))
     })
@@ -38,7 +40,7 @@ fn tool<'a>(manifest: &'a api::Manifest, id: &str) -> Result<&'a api::Tool> {
 /// One projection or patch transaction. Snapshots cache missing modules as well as successes.
 pub(super) struct Manifests<'a> {
     base: &'a Path,
-    entries: BTreeMap<(String, String), std::result::Result<api::Manifest, String>>,
+    entries: BTreeMap<(String, String), std::result::Result<Library, String>>,
 }
 impl<'a> Manifests<'a> {
     pub(super) fn new(project_path: &'a Path) -> Self {
@@ -48,11 +50,11 @@ impl<'a> Manifests<'a> {
         }
     }
 
-    fn manifest(&mut self, project: &Project, source: &PluginSource) -> Result<&api::Manifest> {
+    fn library(&mut self, project: &Project, source: &PluginSource) -> Result<&Library> {
         let entry = self
             .entries
             .entry((source.plugin.clone(), source.version.clone()))
-            .or_insert_with(|| read_manifest(project, source, self.base).map_err(|e| e.message));
+            .or_insert_with(|| read_library(project, source, self.base).map_err(|e| e.message));
         entry.as_ref().map_err(plugins::unavailable)
     }
 
@@ -64,11 +66,12 @@ impl<'a> Manifests<'a> {
     ) {
         let source = recorded(project, &component.plugin, &component.version);
         data["source"] = json!(source);
-        let tool = source
+        let resolved = source
             .ok_or_else(plugins::no_source)
-            .and_then(|s| tool(self.manifest(project, s)?, &component.tool.id));
-        match tool {
-            Ok(tool) => {
+            .and_then(|s| self.library(project, s))
+            .and_then(|library| Ok((tool(library, &component.tool.id)?, &library.interaction)));
+        match resolved {
+            Ok((tool, interaction)) => {
                 data["property_schema"] = plugins::wire_schema(tool);
                 data["patchable_properties"] =
                     tool.properties.iter().map(|p| json!(p.id)).collect();
@@ -78,7 +81,7 @@ impl<'a> Manifests<'a> {
                         .map(|p| (p.id.clone(), json!("string")))
                         .collect(),
                 );
-                data["tool"] = plugins::tool_info(tool);
+                data["tool"] = plugins::tool_info(tool, interaction);
             }
             Err(e) => data["plugin_error"] = json!(e),
         }
@@ -187,9 +190,9 @@ impl NewPlugin {
                 if existing != input {
                     // Keep the recorded source for every instance. Accept a second location
                     // only when its requested tool agrees with the module used on reopen.
-                    let explicit = read_manifest(project, input, manifests.base)?;
+                    let explicit = read_library(project, input, manifests.base)?;
                     if tool(&explicit, &self.tool)?
-                        != tool(manifests.manifest(project, existing)?, &self.tool)?
+                        != tool(manifests.library(project, existing)?, &self.tool)?
                     {
                         return Err(plugins::unavailable(
                             "The supplied and recorded tool definitions differ.",
@@ -207,11 +210,11 @@ impl NewPlugin {
             };
             recorded(project, id, version).ok_or_else(plugins::no_source)?
         };
-        let manifest = manifests.manifest(project, source)?;
-        let tool = tool(manifest, &self.tool)?;
+        let library = manifests.library(project, source)?;
+        let tool = tool(library, &self.tool)?;
         let definition = api::Component {
-            plugin: manifest.id.clone(),
-            version: manifest.version.clone(),
+            plugin: library.manifest.id.clone(),
+            version: library.manifest.version.clone(),
             properties: tool
                 .properties
                 .iter()
@@ -239,7 +242,7 @@ impl PluginUpdate {
         let source = recorded(project, &definition.plugin, &definition.version)
             .ok_or_else(plugins::no_source)?;
         // Resolution validates saved tool definitions and properties against this module.
-        manifests.manifest(project, source)?;
+        manifests.library(project, source)?;
         let mut c = Component::from_plugin(definition.clone(), old.position);
         c.id = old.id;
         c.font.clone_from(&old.font);

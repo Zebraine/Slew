@@ -60,8 +60,12 @@ pub(crate) fn resolve<'a>(
     })
 }
 
-pub(crate) fn tool_info(tool: &api::Tool) -> Value {
-    json!({"id":tool.id,"name":tool.name,"ports":tool.ports,"actions":tool.actions})
+pub(crate) fn tool_info(tool: &api::Tool, interaction: &api::interaction::Interaction) -> Value {
+    let mut info = json!({"id":tool.id,"name":tool.name,"ports":tool.ports,"actions":tool.actions});
+    if let Some(binding) = interaction.keyboards.iter().find(|b| b.tool == tool.id) {
+        info["keyboard"] = json!({"action":binding.action,"keys":binding.keys});
+    }
+    info
 }
 
 pub(crate) fn wire_schema(tool: &api::Tool) -> Value {
@@ -76,8 +80,8 @@ pub(crate) fn wire_schema(tool: &api::Tool) -> Value {
     }).collect())
 }
 
-fn tool_metadata(tool: &api::Tool) -> Value {
-    let mut metadata = tool_info(tool);
+fn tool_metadata(tool: &api::Tool, interaction: &api::interaction::Interaction) -> Value {
+    let mut metadata = tool_info(tool, interaction);
     let mut properties = Map::new();
     for p in &tool.properties {
         let mut descriptor = match &p.kind {
@@ -97,11 +101,11 @@ fn tool_metadata(tool: &api::Tool) -> Value {
 }
 pub(crate) fn catalog(path: &Path) -> Result<Value> {
     let bytes = io::read_limited(path, MAX_MODULE)?;
-    let plugin = load(&bytes).map_err(unavailable)?;
-    let manifest = plugin.manifest();
+    let library = load(&bytes).map_err(unavailable)?.library();
+    let manifest = &library.manifest;
     Ok(
         json!({"id":manifest.id,"version":manifest.version,"name":manifest.name,
-        "tools":manifest.tools.iter().map(tool_metadata).collect::<Vec<_>>()}),
+        "tools":manifest.tools.iter().map(|tool| tool_metadata(tool, &library.interaction)).collect::<Vec<_>>()}),
     )
 }
 

@@ -48,6 +48,10 @@ pub fn write(out: &mut impl Write, value: &Value) -> std::io::Result<()> {
     out.flush()
 }
 
+pub(crate) fn parse_json(bytes: &[u8]) -> serde_json::Result<Value> {
+    serde_json::from_slice::<json::Message>(bytes).map(|message| message.0)
+}
+
 /// Drain oversized lines without accumulating them or treating their suffix as another request.
 pub fn lines(
     mut input: impl BufRead,
@@ -69,15 +73,13 @@ pub fn lines(
             }
             Err(Error::new("too_large", "Request exceeds 8 MiB."))
         } else {
-            serde_json::from_slice::<json::Message>(&bytes)
-                .map(|message| message.0)
-                .map_err(|e| {
-                    if e.is_data() {
-                        Error::invalid(e)
-                    } else {
-                        Error::new("invalid_json", e)
-                    }
-                })
+            parse_json(&bytes).map_err(|e| {
+                if e.is_data() {
+                    Error::invalid(e)
+                } else {
+                    Error::new("invalid_json", e)
+                }
+            })
         };
         handle(value)?;
     }

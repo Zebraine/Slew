@@ -102,6 +102,8 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 `logisim-agent` 通过 JSON CLI 和 MCP 提供 20 项操作，用于设置、工程编辑和仿真。目录共 67 项，包括可用 `add_component` 添加的 66 个种类和用 `add_plugin` 添加的 1 个动态条目。
 
+可向根电路中的插件实例发送[键盘事件](docs/agent.md#keyboard-events)，模拟按键的按下和释放。插件目录列出了键盘动作及其支持的按键。
+
 从解压目录运行以下命令，查看元件目录（Windows 使用 `.\logisim-agent.exe`）。
 
 ```sh

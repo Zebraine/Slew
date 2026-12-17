@@ -1,7 +1,9 @@
 //! Explicit stimuli and propagation boundaries for a single headless session.
 use super::Runtime;
 use crate::{Error, Result, project::reference::Reference};
+use logisim_core::plugin::api::interaction::{InputEvent, Key};
 use logisim_core::{AgentIdKind, Bit, Id, Kind, Project, Value as Signal};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy)]
@@ -22,6 +24,33 @@ pub(crate) enum Action {
     Tick,
     Reset,
     SetEnabled(bool),
+}
+
+fn keyboard_argument(argument: &str, keys: &[Key]) -> Result<String> {
+    let invalid = |e| {
+        Error::new(
+            "invalid_argument",
+            format!("Invalid keyboard InputEvent: {e}"),
+        )
+    };
+    let value = crate::io::parse_json(argument.as_bytes()).map_err(invalid)?;
+    let event = InputEvent::deserialize(&value).map_err(invalid)?;
+    // Serde also accepts unit enums as objects, but the wire format requires string keys.
+    if value != json!(event) {
+        return Err(Error::new(
+            "invalid_argument",
+            "Expected an InputEvent JSON object with string key names.",
+        ));
+    }
+    if let InputEvent::Key { key, .. } = event
+        && !keys.contains(&key)
+    {
+        return Err(Error::new(
+            "invalid_argument",
+            format!("The keyboard binding does not declare key {}.", key.name()),
+        ));
+    }
+    Ok(event.argument())
 }
 
 impl Runtime {
@@ -132,16 +161,15 @@ impl Runtime {
         if let Some((_, reason)) = root.plugin_errors().find(|(component, _)| *component == id) {
             return Err(Error::new("plugin_error", reason));
         }
-        if self
+        let argument = if let Some(binding) = self
             .registry
             .keyboard(definition)
-            .is_some_and(|binding| binding.action == action)
+            .filter(|binding| binding.action == action)
         {
-            return Err(Error::new(
-                "invalid_action",
-                "This action is reserved for interactive keyboard input.",
-            ));
-        }
+            keyboard_argument(&argument, &binding.keys)?
+        } else {
+            argument
+        };
 
         let changed = self.sim.plugin_action(&[], id, action, argument);
         self.check_execution();
@@ -240,5 +268,36 @@ impl Runtime {
             result["reason"] = reason.into();
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_arguments_are_canonical_and_limited_to_the_declared_keys() {
+        let keys = [Key::A];
+        let press = r#"{ "pressed":true, "key":"A", "type":"key" }"#;
+        assert_eq!(
+            keyboard_argument(press, &keys).unwrap(),
+            InputEvent::Key {
+                key: Key::A,
+                pressed: true
+            }
+            .argument()
+        );
+        for pressed in [true, false] {
+            let event = InputEvent::Key {
+                key: Key::B,
+                pressed,
+            };
+            assert_eq!(
+                keyboard_argument(&event.argument(), &keys)
+                    .unwrap_err()
+                    .code,
+                "invalid_argument"
+            );
+        }
     }
 }

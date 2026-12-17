@@ -84,7 +84,37 @@ For a root plugin instance, read the action ID, label and argument hint from `to
 ["simulation","plugin-action","--session","ID_FROM_OPEN","--agent-id","COMPONENT_AGENT_ID","--action","write","--argument","1 DEADBEEF"]
 ```
 
-The optional argument is literal UTF-8 text of at most 1024 bytes and defaults to an empty string. Actions without an argument hint accept only the empty string. Actions run in the agent session’s own simulation, independently of any open desktop window. Keyboard bindings and `InputEvent` delivery are available only in the interactive editor. A successful call returns `action:"plugin_action"`, `changed` and the full simulation state. A change to private plugin state sets `changed` to true even when the output pins hold the same values. While paused, the action executes and queued signals remain in `pending_count` until an explicit propagation or resume. The tick count and project bytes stay intact. Invalid targets, actions or arguments leave the simulation as it was. A plugin execution fault returns `plugin_error` with the paused state in `error.details.state`. Use `simulation_reset` to recover.
+The optional argument is literal UTF-8 text of at most 1024 bytes and defaults to an empty string. Actions without an argument hint accept only the empty string. Actions run in the Agent session’s own simulation, independently of any open desktop window.
+
+A successful call returns `action:"plugin_action"`, `changed` and the full simulation state. A change to private plugin state sets `changed` to true even when the output pins hold the same values. While paused, the action executes and queued signals remain in `pending_count` until an explicit propagation or resume. The tick count and project bytes stay intact. Invalid targets, actions or arguments leave the simulation as it was. A plugin execution fault returns `plugin_error` with the paused state in `error.details.state`. Use `simulation_reset` to recover.
+
+### Keyboard events
+
+Run `logisim-agent plugin catalog --wasm plugins/input/input.wasm` or call MCP `plugin_catalog` with `{"path":"plugins/input/input.wasm"}`. For each tool with a keyboard binding, `data.tools[].keyboard` lists the `action` ID and the accepted `keys`. A loaded component in `project_snapshot` exposes the same binding under `tool.keyboard`. Use the exact, case-sensitive key names. The bundled `keyboard` tool uses action `key` and maps its first channel to `ArrowUp` by default.
+
+Send one `InputEvent` per call to a root plugin instance. Both CLI `--argument` and MCP `argument` take a **string containing JSON**. These examples show the string contents before escaping.
+
+| Event | Argument |
+| --- | --- |
+| Press | `{"type":"key","key":"ArrowUp","pressed":true}` |
+| Release | `{"type":"key","key":"ArrowUp","pressed":false}` |
+| Release all held keys | `{"type":"release_all"}` |
+
+For example, replace `ID_FROM_OPEN` and the component ID `1` in this CLI request to press the key.
+
+```jsonl
+["simulation","plugin-action","--session","ID_FROM_OPEN","--id","1","--action","key","--argument","{\"type\":\"key\",\"key\":\"ArrowUp\",\"pressed\":true}"]
+```
+
+For MCP, pass these parameters to `tools/call` to send the same event.
+
+```json
+{"name":"simulation_plugin_action","arguments":{"session":"ID_FROM_OPEN","id":1,"action":"key","argument":"{\"type\":\"key\",\"key\":\"ArrowUp\",\"pressed\":true}"}}
+```
+
+The Agent returns `invalid_argument` before calling Wasm if the JSON is malformed, the event type or key is undeclared, or `pressed` is not a boolean. It also rejects missing, extra or duplicate fields. A nested component’s `agent_id` returns `invalid_plugin_target`. Neither error changes pending signals.
+
+The bundled controller clears its event queue on `release_all`. To observe queued output changes while paused, call `simulation_settle`.
 
 ## Editing a project session
 

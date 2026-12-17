@@ -125,9 +125,7 @@ fn paused_actions_keep_outputs_pending_and_guest_errors_can_be_reset() {
 }
 
 #[test]
-fn validation_rejects_nested_targets_keyboard_events_and_invalid_arguments_without_execution() {
-    use super::action_project::plugin_tool;
-    use logisim_core::{Component, Point};
+fn validation_rejects_nested_targets_and_invalid_arguments_without_execution() {
     let mut project = register_file();
     let child = project.add("child".into()).unwrap();
     let rf = project.main_circuit().circuit.components[0].clone();
@@ -136,16 +134,9 @@ fn validation_rejects_nested_targets_keyboard_events_and_invalid_arguments_witho
         .unwrap()
         .circuit
         .add_component(rf);
-    let (source, keyboard) = plugin_tool("input", "keyboard");
-    project.plugin_sources.push(source);
-    project
-        .main_circuit_mut()
-        .circuit
-        .add_component(Component::from_plugin(keyboard, Point::new(800, 300)));
     let mut s = Session::new(&project);
     let snap = s.call("project_snapshot", json!({})).unwrap();
     let main = &snap["circuits"][0]["components"];
-    let keyboard = &main[3];
     let nested = &snap["circuits"][1]["components"][0];
     s.call("simulation_open", json!({"mode":"event"})).unwrap();
     let before = s.state();
@@ -170,10 +161,6 @@ fn validation_rejects_nested_targets_keyboard_events_and_invalid_arguments_witho
         (
             json!({"id":main[0]["id"],"action":"write","argument":"x".repeat(1025)}),
             "invalid_argument",
-        ),
-        (
-            json!({"id":keyboard["id"],"action":"key","argument":r#"{"type":"release_all"}"#}),
-            "invalid_action",
         ),
         (
             json!({"id":main[0]["id"],"action":"write","path":[1]}),

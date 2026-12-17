@@ -701,6 +701,11 @@ fn wasm_catalog_cli_and_mcp_return_matching_metadata_inside_root() {
     assert_eq!(tool["property_schema"]["capacity"]["type"], "string");
     assert!(!tool["ports"].as_array().unwrap().is_empty());
     assert_eq!(tool["actions"][0]["id"], "key");
+    assert_eq!(tool["keyboard"]["action"], "key");
+    assert_eq!(
+        tool["keyboard"]["keys"],
+        json!(logisim_core::plugin::api::interaction::Key::ALL)
+    );
     assert!(tool.get("graphics").is_none());
     assert_eq!(
         tool_error(&m.tool("plugin_catalog", json!({"path":"../course/course.wasm"})))["code"],

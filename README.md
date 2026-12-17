@@ -102,6 +102,8 @@ New features and performance benchmarks target native **`.lrs` only**. You can s
 
 `logisim-agent` exposes 20 operations over the JSON CLI and MCP for settings, project edits and simulation. The catalog has 67 entries, including 66 kinds for `add_component` and one dynamic entry for `add_plugin`.
 
+Use [keyboard events](docs/agent.md#keyboard-events) to press and release keys on a root plugin instance. The plugin catalog lists each keyboard action and its supported keys.
+
 From the extracted package directory, list the catalog (use `.\logisim-agent.exe` on Windows).
 
 ```sh
