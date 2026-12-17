@@ -94,7 +94,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-2025]
+        # Use Intel macOS for check-only CI to avoid macOS arm64 queue limits.
+        os: [macos-15-intel, windows-2025]
     runs-on: ${{ matrix.os }}
     env:
       MACOSX_DEPLOYMENT_TARGET: '15.0'
