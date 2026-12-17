@@ -12,14 +12,19 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    # Keep multiple engine and test builds within the runner's disk budget.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Install desktop platform and font support
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev \
-            libxcb1-dev libxkbcommon-x11-dev libvulkan1 fonts-noto-core fonts-noto-mono fonts-noto-cjk
+          sudo apt-get install -y build-essential pkg-config libfontconfig-dev libwayland-dev \
+            libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 fontconfig \
+            fonts-noto-core fonts-noto-mono fonts-noto-cjk
       - name: Prepare toolchain
         run: |
           rustup show
@@ -35,6 +40,16 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
       - name: Test workspace
         run: cargo test --workspace --all-features --locked --offline
+      # Keep GPUI's serde_json/preserve_order out of the Agent's JSON contract.
+      - name: Test Agent and file codecs in isolation
+        run: cargo test -p logisim-agent -p logisim-file --locked --offline
+      - name: Verify Linux desktop engine capabilities
+        shell: bash
+        run: |
+          cargo run -p logisim-rs --locked --offline -- --print-plugin-engines |
+            jq -e '. == {"available":["wasmi","wasmtime"],"default":"wasmtime","cache_feature":true,"private_disk_cache":true}'
+          cargo run -p logisim-rs --no-default-features --locked --offline -- --print-plugin-engines |
+            jq -e '. == {"available":["wasmi"],"default":"wasmi","cache_feature":false,"private_disk_cache":false}'
       - name: Build and verify dynamic plugins
         run: |
           cargo build -p logisim-course-plugin -p logisim-ttl-plugin -p logisim-ttl-combinational-plugin -p logisim-ttl-sequential-plugin -p logisim-input-plugin -p logisim-display-plugin --release --target wasm32-unknown-unknown --locked --offline
@@ -50,6 +65,13 @@ jobs:
           cargo run -p logisim-input-plugin --features host-check --bin input-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_input_plugin.wasm
           cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_display_plugin.wasm
           cargo run -p logisim-display-plugin --features host-check --bin display-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_display_plugin.wasm
+      - name: Compare ABI 3 and ABI 4 modules with both engines
+        run: |
+          cargo build -p logisim-plugin --bin logisim-plugin-check --features wasmtime-abi4 --locked --offline
+          for plugin in course ttl ttl-combinational ttl-sequential input display; do
+            target/debug/logisim-plugin-check --compare-abi3 "plugins/abi3/$plugin.wasm" \
+              "target/wasm32-unknown-unknown/release/logisim_${plugin//-/_}_plugin.wasm"
+          done
       - name: Verify programmable G16 circuit with built plugins
         run: |
           # Regenerate each .hex from its .asm with cpu-tool assemble.
@@ -60,3 +82,39 @@ jobs:
           cp target/wasm32-unknown-unknown/release/logisim_input_plugin.wasm target/game-check/plugins/input/input.wasm
           cp target/wasm32-unknown-unknown/release/logisim_display_plugin.wasm target/game-check/plugins/display/display.wasm
           cargo run -p logisim-examples --release --locked --offline -- check target/game-check/examples/game
+
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Select Xcode and verify the Metal toolchain
+        if: runner.os == 'macOS'
+        run: |
+          sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
+          echo 'kernel void probe() {}' > "$RUNNER_TEMP/probe.metal"
+          if ! xcrun --sdk macosx metal -c "$RUNNER_TEMP/probe.metal" -o "$RUNNER_TEMP/probe.air"; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun --sdk macosx metal -c "$RUNNER_TEMP/probe.metal" -o "$RUNNER_TEMP/probe.air"
+          fi
+          xcrun --sdk macosx metallib "$RUNNER_TEMP/probe.air" -o "$RUNNER_TEMP/probe.metallib"
+      - name: Locate Windows SDK FXC for GPUI D3D11 on x64 MSVC
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) { throw 'GPUI requires Windows SDK fxc.exe for debug and release builds' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+      - name: Prepare native toolchain
+        run: |
+          rustup show
+          cargo fetch --locked
+      # Check only. Shipped Agent binaries always use their own build invocation.
+      - name: Check native desktop and Agent
+        run: cargo check -p logisim-rs -p logisim-agent --locked --offline
