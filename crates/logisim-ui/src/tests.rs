@@ -26,7 +26,9 @@ fn repository_circuits_replay_deterministically_for_export_and_print() {
     for name in [
         "agent/counter.lrs",
         "agent/register-file.lrs",
-        "course/single-cycle.circ",
+        "course/single-cycle.lrs",
+        "course/redirect-pipeline.lrs",
+        "game/game.lrs",
     ] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples")

@@ -15,7 +15,7 @@ fn stalled_session_cannot_block_its_neighbor_and_a_crash_accounts_for_queued_ids
         }
     };
     let next = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/agent/counter.circ");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/agent/counter.lrs");
     let mut router = Router::new(Service::default());
     let (release, gate) = mpsc::channel();
     router

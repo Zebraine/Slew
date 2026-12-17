@@ -13,7 +13,6 @@ import subprocess
 import tarfile
 import tempfile
 import tomllib
-import xml.etree.ElementTree as ET
 import zipfile
 
 
@@ -65,7 +64,10 @@ def check_native_example(agent, circuit, plugin_paths):
     if result.returncode:
         raise ValueError(f"Cannot open {circuit.name}: {result.stdout or result.stderr}")
     project = json.loads(result.stdout)["data"]
-    check_plugin_paths(project["plugin_sources"], plugin_paths, circuit)
+    dependencies = project["plugin_sources"]
+    if not dependencies and circuit.parent.name != "agent":
+        raise ValueError(f"Missing plugin dependency: {circuit.name}")
+    check_plugin_paths(dependencies, plugin_paths, circuit)
 
 
 def archive_member(info):
@@ -142,27 +144,16 @@ def package(target, plugins):
             examples.mkdir(parents=True)
             source_dir = ROOT / "examples" / group
             if group == "agent":
-                circuits = [source_dir / f"{stem}.circ" for stem in AGENT_EXAMPLES]
+                circuits = [source_dir / f"{stem}.lrs" for stem in AGENT_EXAMPLES]
             else:
-                circuits = sorted(source_dir.glob("*.circ"))
+                circuits = sorted(source_dir.glob("*.lrs"))
             if not circuits:
                 raise ValueError(f"No {group} examples found")
             for circuit in circuits:
-                tree = ET.parse(circuit)
-                sources = tree.find("./lib[@desc='logisim-rs#plugin-v1']/a[@name='sources']")
-                if sources is not None:
-                    dependencies = json.loads(sources.attrib["val"])
-                    if not dependencies:
-                        raise ValueError(f"Empty plugin dependency list: {circuit.name}")
-                    check_plugin_paths(dependencies, plugin_paths, circuit)
-                elif group != "agent":
-                    raise ValueError(f"Missing plugin dependency: {circuit.name}")
-                shutil.copyfile(circuit, examples / circuit.name)
+                destination_file = examples / circuit.name
+                shutil.copyfile(circuit, destination_file)
+                check_native_example(agent_executable, destination_file, plugin_paths)
             if group == "agent":
-                for circuit in circuits:
-                    native = circuit.with_suffix(".lrs")
-                    shutil.copyfile(native, examples / native.name)
-                    check_native_example(agent_executable, examples / native.name, plugin_paths)
                 shutil.copyfile(source_dir / "README.md", examples / "README.md")
             if group == "game":
                 sources = sorted((ROOT / "examples" / group).glob("*.asm"))

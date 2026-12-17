@@ -6,13 +6,11 @@ use std::{hint::black_box, path::Path, time::Instant};
 #[ignore = "manual release benchmark"]
 fn single_cycle_snapshot_cost() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let file = root.join("examples/course/single-cycle.circ");
-    let project = logisim_file::parse(&std::fs::read_to_string(file).unwrap())
-        .unwrap()
-        .document;
+    let file = root.join("examples/course/single-cycle.lrs");
+    let project = logisim_file::parse_native(&std::fs::read(&file).unwrap()).unwrap();
     let mut registry = logisim_plugin::Registry::default();
     registry
-        .load(&std::fs::read(root.join("plugins/course/course.wasm")).unwrap())
+        .load(&std::fs::read(file.parent().unwrap().join(&project.plugin_sources[0].path)).unwrap())
         .unwrap();
     let mut sim = ProjectSimulator::default();
     sim.set_plugins(registry);

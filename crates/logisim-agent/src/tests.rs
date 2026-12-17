@@ -205,10 +205,11 @@ fn snapshots_and_settled_signals_share_ids_and_never_write_the_source() {
 fn course_modules_are_loaded_only_from_recorded_and_matching_paths() {
     use std::{fs, path::Path};
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let real = repo.join("examples/course/single-cycle.circ");
-    let file = fs::read_to_string(&real).unwrap();
+    let real = repo.join("examples/course/single-cycle.lrs");
+    let legacy = repo.join("examples/course/circ/single-cycle.circ");
+    let mut file = logisim_file::parse_native(&fs::read(&real).unwrap()).unwrap();
     let temp = Temp::new();
-    let altered = temp.0.join("copy.circ");
+    let altered = temp.0.join("copy.lrs");
     fs::copy(
         repo.join("plugins/display/display.wasm"),
         temp.0.join("wrong.wasm"),
@@ -216,15 +217,13 @@ fn course_modules_are_loaded_only_from_recorded_and_matching_paths() {
     .unwrap();
     for (path, substitute, expected) in [
         (&real, None, "loaded"),
+        (&legacy, None, "loaded"),
         (&altered, Some("missing.wasm"), "missing"),
         (&altered, Some("wrong.wasm"), "missing"),
     ] {
         if let Some(substitute) = substitute {
-            fs::write(
-                path,
-                file.replace("../../plugins/course/course.wasm", substitute),
-            )
-            .unwrap();
+            file.plugin_sources[0].path = substitute.into();
+            fs::write(path, logisim_file::serialize_native(&file).unwrap()).unwrap();
         }
         let mut service = Service::default();
         let session = open(&mut service, path);

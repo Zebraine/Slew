@@ -1,5 +1,5 @@
 //! Read-only host for a disposable editor session. No file request is executed.
-//! cargo run -p logisim-ui --example workbench_preview -- INPUT [--dark-zh] [--smoke]
+//! cargo run -p logisim-ui --example workbench_preview -- examples/agent/counter.lrs [--dark-zh] [--smoke]
 #[path = "../src/support.rs"]
 mod support;
 use gpui::{
@@ -224,7 +224,7 @@ fn exercise(w: &mut Window, cx: &mut Context<GpuiWorkspace>, done: mpsc::Sender<
                             assert!(m.editor.simulation.view.issues.is_empty());
                             click(w, cx, 24., 15.)
                         }
-                        1 => key(w, cx, "down"),
+                        1 => key(w, cx, "home"),
                         2 => key(w, cx, "enter"),
                         3 => {
                             assert_eq!(
@@ -269,6 +269,8 @@ fn exercise(w: &mut Window, cx: &mut Context<GpuiWorkspace>, done: mpsc::Sender<
                         }
                         10 => {
                             assert_eq!(m.editor.template.label, "输入 A");
+                            // Enter advances to the next inspector field. Return focus to the canvas.
+                            key(w, cx, "escape");
                             key(w, cx, "ctrl-shift-n")
                         }
                         11 => {
@@ -329,7 +331,7 @@ fn exercise(w: &mut Window, cx: &mut Context<GpuiWorkspace>, done: mpsc::Sender<
                                     w,
                                     cx,
                                     width / 2. + (width * 0.94).min(1410.) / 2. - 222.,
-                                    height / 2. - (height * 0.92).min(1110.) / 2. + 233.,
+                                    height / 2. - (height * 0.92).min(1110.) / 2. + 210.,
                                 );
                                 key(w, cx, "ctrl-f");
                                 key(w, cx, "ctrl-alt-j");
@@ -484,25 +486,14 @@ fn exercise(w: &mut Window, cx: &mut Context<GpuiWorkspace>, done: mpsc::Sender<
                             assert_eq!(g.tab, logisim_editor::generation::Tab::Table);
                             println!("Analysis table rows={}", g.analysis.rows());
                             assert_eq!(g.analysis.rows(), 4096);
-                            let size = w.viewport_size();
-                            let (width, height) = (f32::from(size.width), f32::from(size.height));
-                            if width >= 1000. && height >= 760. {
-                                // One output following twelve single-bit inputs.
-                                let first = g.analysis.outputs()[0].values()[0];
-                                let list_height =
-                                    ((height * 0.92).min(740.) - 320.).clamp(100., 380.);
-                                click(
-                                    w,
-                                    cx,
-                                    width / 2. - 470. + 17. + 12.5 * 64.,
-                                    height / 2. - list_height / 2. + 41.,
-                                );
-                                let edited = view.read(cx).generator().unwrap().analysis.outputs()
-                                    [0]
+                            // Toggle the first output without depending on the table's column widths.
+                            let first = g.analysis.outputs()[0].values()[0];
+                            key(w, cx, "home");
+                            key(w, cx, "space");
+                            let edited = view.read(cx).generator().unwrap().analysis.outputs()[0]
                                 .values()[0];
-                                assert_eq!(edited, first.next());
-                                println!("Truth-table edit {} -> {}", first.text(), edited.text());
-                            }
+                            assert_eq!(edited, first.next());
+                            println!("Truth-table edit {} -> {}", first.text(), edited.text());
                             key(w, cx, "escape");
                             assert!(!view.read(cx).busy());
                             done.send(()).unwrap();

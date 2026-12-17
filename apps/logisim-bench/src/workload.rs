@@ -93,29 +93,20 @@ impl Fixture {
             "deep" => deep(&mut project.main_circuit_mut().circuit),
             "single-cycle" | "plugin" => {
                 let path = root.join(if name == "plugin" {
-                    "examples/agent/register-file.circ"
+                    "examples/agent/register-file.lrs"
                 } else {
-                    "examples/course/single-cycle.circ"
+                    "examples/course/single-cycle.lrs"
                 });
                 #[cfg(feature = "plugin-metrics")]
                 let read = logisim_plugin::metrics::timer("project_read");
-                let xml = fs::read_to_string(&path)?;
+                let bytes = fs::read(&path)?;
                 #[cfg(feature = "plugin-metrics")]
                 drop(read);
                 #[cfg(feature = "plugin-metrics")]
                 let parse = logisim_plugin::metrics::timer("project_parse");
-                let import = logisim_file::parse(&xml)?;
+                project = logisim_file::parse_native(&bytes)?;
                 #[cfg(feature = "plugin-metrics")]
                 drop(parse);
-                if import.partial || !import.warnings.is_empty() {
-                    return Err(format!(
-                        "Incomplete fixture {}: {:?}",
-                        path.display(),
-                        import.warnings
-                    )
-                    .into());
-                }
-                project = import.document;
                 let start = Instant::now();
                 for source in &project.plugin_sources {
                     let definitions = project

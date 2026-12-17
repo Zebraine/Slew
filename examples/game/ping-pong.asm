@@ -1,5 +1,5 @@
-; Two-player Ping Pong / G16 v1. Same CPU and peripherals as game.circ.
-; Open ping-pong.circ, enable Auto ticks at 4096 Hz, Poke the keyboard.
+; Two-player Ping Pong / G16 v1. Same CPU and peripherals as game.lrs.
+; Open ping-pong.lrs, enable Auto ticks at 4096 Hz, Poke the keyboard.
 ; Space starts/pauses; Up/Down moves the green left paddle; Z/X moves blue right.
 ; Hold a key to move; opposite keys together stop that paddle. Enter restarts.
 ; First to seven points wins. Top row shows scores; the winning ball takes player color.

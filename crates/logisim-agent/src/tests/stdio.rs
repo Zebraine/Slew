@@ -126,8 +126,7 @@ fn cli_one_shot_and_session_stream_report_only_protocol_json() {
         assert_eq!(out.status.success(), code.is_none());
         assert_eq!(v["error"]["code"].as_str(), code);
     }
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/course/single-cycle.circ");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/course/single-cycle.lrs");
     let mut c = Client::start(&["project", "open", "--path", path.to_str().unwrap()]);
     let opened = c.read();
     let session = &opened["data"]["session_id"];
@@ -185,8 +184,7 @@ fn mcp_handshake_tools_errors_and_session_lifetime_match_cli() {
         cli
     );
 
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/course/single-cycle.circ");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/course/single-cycle.lrs");
     let opened = m.tool("project_open", json!({"path":path}));
     let session = &opened["result"]["structuredContent"]["data"]["session_id"];
     let args = json!({"session":session});

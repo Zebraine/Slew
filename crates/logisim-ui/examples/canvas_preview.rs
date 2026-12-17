@@ -1,4 +1,4 @@
-//! cargo run -p logisim-ui --example canvas_preview -- INPUT NEW.png
+//! cargo run -p logisim-ui --example canvas_preview -- examples/agent/counter.lrs NEW.png
 //! A disposable preview. Dispatch native GPUI events only to this window,
 //! publish two real simulator snapshots, export and close automatically.
 use gpui::Focusable;

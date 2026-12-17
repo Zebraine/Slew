@@ -7,10 +7,10 @@ use super::*;
 use crate::assembler;
 use machine::Machine;
 use model::Model;
+use std::path::Path;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn check(path: &Path) -> Result<()> {
-    let (_, plugins) = load(&path.join("game.circ"))?;
     let input = Plugin::load(&std::fs::read(path.join("../../plugins/input/input.wasm"))?)?;
     let display = Plugin::load(&std::fs::read(
         path.join("../../plugins/display/display.wasm"),
@@ -18,8 +18,8 @@ pub fn check(path: &Path) -> Result<()> {
     let mut boards = Vec::new();
     for (program, circuit) in [
         ("cpu-demo", None),
-        ("snake", Some("game.circ")),
-        ("ping-pong", Some("ping-pong.circ")),
+        ("snake", Some("game.lrs")),
+        ("ping-pong", Some("ping-pong.lrs")),
     ] {
         let source = std::fs::read_to_string(path.join(format!("{program}.asm")))?;
         let code = assembler::compile(&source)?;
@@ -30,16 +30,14 @@ pub fn check(path: &Path) -> Result<()> {
         );
         let generated = generate(&input, &display, &code.words)?;
         let project = if let Some(circuit) = circuit {
-            let (project, _) = load(&path.join(circuit))?;
-            let text = std::fs::read_to_string(path.join(circuit))?;
-            assert_eq!(
-                logisim_file::serialize(&project)?,
-                text,
+            let bytes = std::fs::read(path.join(circuit))?;
+            let project = logisim_file::parse_native(&bytes)?;
+            assert!(
+                logisim_file::serialize_native(&project)? == bytes,
                 "File roundtrip {circuit}"
             );
-            assert_eq!(
-                logisim_file::serialize(&generated)?,
-                text,
+            assert!(
+                logisim_file::serialize_native(&generated)? == bytes,
                 "Stale circuit generation {circuit}"
             );
             project
@@ -47,6 +45,13 @@ pub fn check(path: &Path) -> Result<()> {
             generated
         };
         boards.push((project, code));
+    }
+    // Both serialized boards must agree on the same portable dependencies.
+    let mut plugins = logisim_plugin::Registry::default();
+    let sources = &boards[1].0.plugin_sources;
+    assert_eq!(sources, &boards[2].0.plugin_sources);
+    for source in sources {
+        plugins.load(&std::fs::read(path.join(&source.path))?)?;
     }
     for stable in [true, false] {
         cases::trace(&input, &display, &plugins, stable)?;

@@ -881,7 +881,13 @@ mod tests {
         assert!(folders.entries.contains(&(path.join("src"), true)));
         let files = Picker::scan(Mode::Open, &root.join("../../examples/agent")).unwrap();
         assert!(files.entries.iter().any(|(p, _)| p.ends_with("adder.lrs")));
-        assert!(files.entries.iter().any(|(p, _)| p.ends_with("adder.circ")));
-        assert!(!files.entries.iter().any(|(p, _)| p.ends_with("README.md")))
+        assert!(!files.entries.iter().any(|(p, _)| p.ends_with("README.md")));
+        let archive = Picker::scan(Mode::Open, &root.join("../../examples/course/circ")).unwrap();
+        assert!(
+            archive
+                .entries
+                .iter()
+                .any(|(p, _)| p.ends_with("single-cycle.circ"))
+        )
     }
 }

@@ -43,10 +43,10 @@ def check_inventory(root, package, names):
         "docs/agent.md", "docs/agent.zh-CN.md",
     )}
     expected.update(p.relative_to(root) for p in (root / "assets").glob("*.png"))
-    for group, suffixes in [("course", {".circ"}), ("game", {".circ", ".asm", ".hex"})]:
+    for group, suffixes in [("course", {".lrs"}), ("game", {".lrs", ".asm", ".hex"})]:
         expected.update(p.relative_to(root) for p in (root / "examples" / group).iterdir()
                         if p.suffix in suffixes)
-    expected.update(Path("examples/agent") / f"{name}.{ext}" for name in names for ext in ("lrs", "circ"))
+    expected.update(Path("examples/agent") / f"{name}.lrs" for name in names)
     for rel in expected:
         if (package / rel).read_bytes() != (root / rel).read_bytes():
             raise ValueError(f"Packaged file differs from its source: {rel}")
@@ -82,10 +82,10 @@ def check_inventory(root, package, names):
 
 def check_archive(archive, plugin_check=None):
     root = Path(__file__).resolve().parents[2]
-    # Use the same probe/input trajectories as the generator, with the Agent in the archive.
+    # Exercise the same probe and input trajectories with the Agent in the archive.
     showcase = runpy.run_path(str(root / "examples/agent/build_showcase.py"))
     names = showcase["NAMES"]
-    session, call, verify = showcase["session"], showcase["call"], showcase["verify"]
+    session, call = showcase["session"], showcase["call"]
     check_archive_metadata(archive)
     with tempfile.TemporaryDirectory(prefix="logisim-package-test-") as tmp:
         shutil.unpack_archive(archive, tmp)
@@ -100,34 +100,15 @@ def check_archive(archive, plugin_check=None):
                 call(process, "plugin_catalog", path=str(module))
                 if plugin_check:
                     subprocess.run([plugin_check, module], check=True)
-            for name in names:
-                native = examples / f"{name}.lrs"
-                legacy_source = native.with_suffix(".circ")
-                returned = examples / f"{name}.exported.circ"
-                rebuilt = examples / f"{name}.reopened.lrs"
-                with session(process, native) as sid:
-                    summary = verify(process, sid, name)
-                    if name == "register-file":
-                        state = call(process, "simulation_state", session=sid)
-                        if state["wasm_engine"] != "wasmtime" or state["plugins"][0]["status"] != "loaded":
-                            raise ValueError("Packaged Agent failed to run the bundled ABI 4 module with wasmtime")
-                    call(process, "project_convert", session=sid, output=str(returned))
-                for legacy in (legacy_source, returned):
-                    with session(process, legacy) as sid:
-                        if verify(process, sid, name) != summary:
-                            raise ValueError(f"Simulation differs for {legacy.name}")
-                        call(process, "project_convert", session=sid, output=str(rebuilt))
-                    if rebuilt.read_bytes() != native.read_bytes():
-                        raise ValueError(f"Native round trip differs for {legacy.name}")
-                    rebuilt.unlink()
-                before = set(examples.iterdir())
-                showcase["convert"](process, legacy_source, native)
-                if set(examples.iterdir()) != before:
-                    raise ValueError(f"Builder left intermediate files for {name}")
-                for path in (legacy_source, native):
-                    if path.read_bytes() != (root / "examples/agent" / path.name).read_bytes():
-                        raise ValueError(f"Regeneration changed {path.name}")
-                print(f"{name}: both formats and explicit legacy export passed, {summary}")
+            for group in ("course", "game"):
+                for project in sorted((package / "examples" / group).glob("*.lrs")):
+                    with session(process, project) as sid:
+                        state = call(process, "simulation_open", session=sid)
+                        if (state["error"] or state["diagnostics"] or state["pending_count"]
+                                or state["limited"] or not state["plugins"]
+                                or any(p["status"] != "loaded" for p in state["plugins"])):
+                            raise ValueError(f"Packaged simulation failed for {project.name}")
+            showcase["check_showcase"](process, examples)
             process.stdin.close()
             if process.wait():
                 raise RuntimeError("Packaged Agent exited unsuccessfully")

@@ -11,7 +11,7 @@ fn send(c: &mut Client, id: u64, name: &str, arguments: Value) {
 fn pipelined_ticks_validation_close_and_eof_keep_each_sessions_order() {
     let mut c = Client::start(&["mcp"]);
     c.initialize("2025-11-25");
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/agent/counter.circ");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/agent/counter.lrs");
     let sessions: Vec<_> = (0..2)
         .map(|_| {
             c.tool("project_open", json!({"path":path}))["result"]["structuredContent"]["data"]
@@ -128,7 +128,7 @@ fn failed_open_releases_reservation_and_close_frees_the_sixty_fourth_slot() {
 #[test]
 fn idless_cli_pipeline_replies_in_command_order() {
     let mut c = Client::start(&["cli"]);
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/agent/counter.circ");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/agent/counter.lrs");
     c.send(json!({"tool":"project_open","arguments":{"path":path}}));
     let session = c.read()["data"]["session_id"].clone();
     for tool in [

@@ -74,35 +74,65 @@ fn persistent_targets_survive_reordering_and_reject_bad_references() {
 }
 
 #[test]
-fn course_and_plugin_projects_survive_both_codecs() {
-    for xml in [
-        include_str!("../../../../examples/course/single-cycle.circ"),
-        include_str!("../../../../examples/agent/register-file.circ"),
+fn archived_course_projects_import_without_omissions_and_convert_to_native() {
+    use std::path::Path;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/course");
+    let archive = dir.join("circ");
+    for name in [
+        "bubble-pipeline",
+        "dynamic-branch-prediction",
+        "ideal-pipeline",
+        "instruction-coverage",
+        "nested-interrupt",
+        "pipeline-interrupt",
+        "pipeline-interrupt-benchmark",
+        "redirect-pipeline",
+        "single-cycle",
+        "single-interrupt",
     ] {
-        let mut import = crate::parse(xml).unwrap();
-        assert!(!import.partial, "{:?}", import.warnings);
+        let xml = std::fs::read_to_string(archive.join(format!("{name}.circ"))).unwrap();
+        let mut import = crate::parse(&xml).unwrap();
+        assert!(
+            !import.partial && import.warnings.is_empty(),
+            "{name}: {:?}",
+            import.warnings
+        );
         IdentityAssignments::default()
             .complete(&mut import.document)
             .unwrap();
-        let bytes = serialize_native(&import.document).unwrap();
-        let restored = parse_native(&bytes).unwrap();
-        assert_eq!(serialize_native(&restored).unwrap(), bytes);
-        crate::ProjectFormat::Circ.export(&restored).unwrap();
+        let round_trip = |bytes: Vec<u8>, base: &Path, path: &str| {
+            let restored = parse_native(&bytes).unwrap();
+            assert!(serialize_native(&restored).unwrap() == bytes, "{name}");
+            let [source] = restored.plugin_sources.as_slice() else {
+                panic!("{name} requires exactly one course module")
+            };
+            assert_eq!(source.path, path);
+            assert!(source.fallback.is_empty() && base.join(path).is_file());
+            restored
+        };
+        let converted = round_trip(
+            serialize_native(&import.document).unwrap(),
+            &archive,
+            "../../../plugins/course/course.wasm",
+        );
+        crate::ProjectFormat::Circ.export(&converted).unwrap();
+        round_trip(
+            std::fs::read(dir.join(format!("{name}.lrs"))).unwrap(),
+            &dir,
+            "../../plugins/course/course.wasm",
+        );
     }
 }
 
 #[test]
-fn showcase_pairs_preserve_documents_and_ids_through_explicit_legacy_export() {
+fn showcase_preserves_documents_and_ids_through_explicit_legacy_export() {
     use crate::ProjectFormat::{Circ, Lrs};
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/agent");
     for (name, parts, wires) in [("adder", 4, 5), ("counter", 7, 12), ("register-file", 7, 9)] {
         let bytes = std::fs::read(dir.join(format!("{name}.lrs"))).unwrap();
         let native = Lrs.parse(&bytes).unwrap().document;
-        let xml = std::fs::read(dir.join(format!("{name}.circ"))).unwrap();
-        let legacy = Circ.parse(&xml).unwrap();
-        assert!(!legacy.partial && legacy.warnings.is_empty(), "{name}");
-        // The canonical document covers persistent IDs, geometry, styles and dependencies.
-        assert_eq!(Lrs.export(&legacy.document).unwrap(), bytes, "{name}");
+        assert_eq!(Lrs.export(&native).unwrap(), bytes, "{name}");
+        // Re-import the temporary XML and compare all fields, including persistent IDs.
         let exported = Circ.export(&native).unwrap();
         let reopened = Circ.parse(&exported).unwrap();
         assert!(!reopened.partial && reopened.warnings.is_empty(), "{name}");
@@ -135,6 +165,13 @@ fn legacy_export_reports_native_only_font() {
     IdentityAssignments::default().complete(&mut p).unwrap();
     let restored = parse_native(&serialize_native(&p).unwrap()).unwrap();
     assert_eq!(restored.main_circuit().circuit.components[0].font.size, 24);
+    // Native performance studies must work even when legacy export is lossy.
+    #[cfg(feature = "codec-study")]
+    {
+        let report = study::report(&restored, 1).unwrap();
+        assert!(report["cbor"]["checked_open"].is_object());
+        assert!(report.get("circ").is_none());
+    }
     assert!(
         crate::ProjectFormat::Circ
             .export(&restored)

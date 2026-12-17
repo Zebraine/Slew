@@ -72,13 +72,14 @@
 # Published circuit examples.
 !/examples/
 !/examples/course/
-!/examples/course/*.circ
+!/examples/course/*.lrs
+!/examples/course/circ/
+!/examples/course/circ/*.circ
 !/examples/game/
-!/examples/game/*.circ
+!/examples/game/*.lrs
 !/examples/game/*.asm
 !/examples/game/*.hex
 !/examples/agent/
-!/examples/agent/*.circ
 !/examples/agent/*.lrs
 !/examples/agent/README.md
 !/examples/agent/build_showcase.py

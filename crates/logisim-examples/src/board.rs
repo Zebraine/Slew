@@ -7,7 +7,6 @@ use crate::{
 };
 use logisim_core::*;
 use logisim_plugin::Plugin;
-use std::path::Path;
 pub use verify::check;
 
 pub fn generate(input: &Plugin, display: &Plugin, words: &[u32]) -> Result<Project, String> {
@@ -183,21 +182,18 @@ pub fn generate(input: &Plugin, display: &Plugin, words: &[u32]) -> Result<Proje
         });
     }
     project.refresh_interfaces(false);
+    // The builder allocates local IDs deterministically. Namespace items by
+    // circuit so the same board and ROM always produce the same native bytes.
+    for definition in &mut project.circuits {
+        let circuit = &mut definition.circuit;
+        let prefix = u128::from(definition.id) << 64;
+        circuit.agent_ids.circuit = Some(prefix);
+        circuit.agent_ids.items = circuit
+            .ids()
+            .into_iter()
+            .map(|id| (id, prefix | u128::from(id)))
+            .collect();
+    }
     project.validate()?;
     Ok(project)
-}
-pub fn load(
-    path: &Path,
-) -> Result<(Project, logisim_plugin::Registry), Box<dyn std::error::Error>> {
-    let imported = logisim_file::parse(&std::fs::read_to_string(path)?)?;
-    if !imported.warnings.is_empty() {
-        return Err(format!("Import warnings: {:?}", imported.warnings).into());
-    }
-    let mut registry = logisim_plugin::Registry::default();
-    for source in &imported.document.plugin_sources {
-        registry.load(&std::fs::read(
-            path.parent().unwrap_or(Path::new(".")).join(&source.path),
-        )?)?;
-    }
-    Ok((imported.document, registry))
 }

@@ -1,5 +1,5 @@
 ; Snake / G16 v1. No game-specific hardware or host callbacks.
-; Open game.circ, enable Auto ticks at 4096 Hz, Poke the keyboard.
+; Open game.lrs, enable Auto ticks at 4096 Hz, Poke the keyboard.
 ; Space starts/pauses; arrows turn; Enter restarts; Escape releases focus.
 ; White head, green body, red food. Walls/self end the game; fill all 256 cells to win.
 ; At most one perpendicular turn per move; extra turns in that interval are ignored.

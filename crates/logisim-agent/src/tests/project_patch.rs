@@ -307,10 +307,8 @@ fn ambiguous_ids_require_an_owner_and_offline_plugin_instances_can_move_or_be_re
             .unwrap()
             .document;
     let example =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/course/single-cycle.circ");
-    let course = logisim_file::parse(&fs::read_to_string(example).unwrap())
-        .unwrap()
-        .document;
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/course/single-cycle.lrs");
+    let course = logisim_file::parse_native(&fs::read(example).unwrap()).unwrap();
     let plugin = course
         .circuits
         .into_iter()

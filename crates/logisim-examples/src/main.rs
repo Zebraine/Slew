@@ -13,28 +13,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("Assembled {} words", words.len());
         }
         Some("generate") if args.len() == 5 => {
+            if logisim_file::ProjectFormat::from_extension(Path::new(&args[4]))
+                != Some(logisim_file::ProjectFormat::Lrs)
+            {
+                return Err("Choose an .lrs output file".into());
+            }
             let image = logisim_file::parse_hex(&std::fs::read_to_string(&args[1])?, 16, 32)
                 .map_err(|e| format!("Invalid hex image: {e:?}"))?;
             let input = logisim_plugin::Plugin::load(&std::fs::read(&args[2])?)?;
             let display = logisim_plugin::Plugin::load(&std::fs::read(&args[3])?)?;
             let words: Vec<_> = (0..65536).map(|i| image.get(i)).collect();
             let project = board::generate(&input, &display, &words)?;
-            let text = logisim_file::serialize(&project)?;
-            let parsed = logisim_file::parse(&text)?;
-            assert!(parsed.warnings.is_empty());
-            assert_eq!(
-                logisim_file::serialize(&parsed.document)?,
-                text,
+            let bytes = logisim_file::serialize_native(&project)?;
+            let parsed = logisim_file::parse_native(&bytes)?;
+            assert!(
+                logisim_file::serialize_native(&parsed)? == bytes,
                 "Roundtrip changes circuit"
             );
-            std::fs::write(&args[4], text)?;
+            std::fs::write(&args[4], bytes)?;
             println!("Generated {} circuit definitions", project.circuits.len());
         }
         Some("check") if args.len() == 2 => board::check(Path::new(&args[1]))?,
         _ => {
             return Err(concat!(
                 "Usage: cpu-tool assemble program.asm program.hex | ",
-                "generate program.hex input.wasm display.wasm game.circ | ",
+                "generate program.hex input.wasm display.wasm game.lrs | ",
                 "check examples/game"
             )
             .into());

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert the legacy Agent showcase with the release Agent and verify its probe values."""
+"""Verify the native Agent showcase, probe values and explicit legacy round trips."""
 
 import argparse
 from contextlib import contextmanager
@@ -47,8 +47,10 @@ def verify(process, sid, name):
         return call(process, tool, session=sid, **args)
 
     circuit, = run("project_snapshot")["circuits"]
-    run("simulation_open")
-    state = run("simulation_state")
+    state = run("simulation_open")
+    if name == "register-file" and (state["wasm_engine"] != "wasmtime" or
+                                    state["plugins"][0]["status"] != "loaded"):
+        raise ValueError("The course module did not load with Wasmtime")
     pins = {pin["label"]: pin["id"] for pin in state["pins"]}
     if name == "counter":
         for _ in range(6):
@@ -72,7 +74,7 @@ def verify(process, sid, name):
     return f"{len(circuit['components'])} components, {len(circuit['wires'])} wires, {label}={expected:#x}"
 
 
-def convert(process, source, destination):
+def export_legacy(process, source, destination):
     # Stage beside the destination so the codec resolves plugin paths against the final directory.
     with tempfile.NamedTemporaryFile(dir=destination.parent, suffix=destination.suffix, delete=False) as empty:
         staged = Path(empty.name)
@@ -83,15 +85,40 @@ def convert(process, source, destination):
         with session(process, staged) as sid:
             summary = verify(process, sid, source.stem)
         shutil.copymode(source, staged)
-        if destination.suffix == ".lrs":
-            staged.replace(destination)
-        else:
-            # Explicit exports are create-only, including if another writer created the target.
-            os.link(staged, destination)
+        # Explicit exports are create-only, even if another writer created the target.
+        os.link(staged, destination)
         print(f"{destination} ({result['format']}): {summary}")
     finally:
         staged.unlink(missing_ok=True)
         Path(str(staged) + ".lock").unlink(missing_ok=True)
+
+
+def check_showcase(process, examples):
+    # Recreate the relative directory layout so conversion never adds a host-specific
+    # fallback path or leaves lock files beside the originals.
+    with tempfile.TemporaryDirectory(prefix="logisim-showcase-") as tmp:
+        scratch = Path(tmp) / "examples/agent"
+        scratch.mkdir(parents=True)
+        module = Path("plugins/course/course.wasm")
+        (Path(tmp) / module).parent.mkdir(parents=True)
+        shutil.copyfile(examples.parents[1] / module, Path(tmp) / module)
+        for name in NAMES:
+            source = examples / f"{name}.lrs"
+            with session(process, source) as sid:
+                summary = verify(process, sid, name)
+            native = scratch / source.name
+            legacy = native.with_suffix(".circ")
+            rebuilt = scratch / f"{name}.reopened.lrs"
+            shutil.copyfile(source, native)
+            with session(process, native) as sid:
+                call(process, "project_convert", session=sid, output=str(legacy))
+            with session(process, legacy) as sid:
+                if verify(process, sid, name) != summary:
+                    raise ValueError(f"Simulation differs for {legacy.name}")
+                call(process, "project_convert", session=sid, output=str(rebuilt))
+            if rebuilt.read_bytes() != source.read_bytes():
+                raise ValueError(f"Native round trip differs for {source.name}")
+            print(f"{name}: native and legacy round trip passed, {summary}")
 
 
 def main():
@@ -106,11 +133,10 @@ def main():
         directory.mkdir(parents=True, exist_ok=True)
     with subprocess.Popen([AGENT, "cli"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, encoding="utf-8") as process:
-        for name in NAMES:
-            native = HERE / f"{name}.lrs"
-            convert(process, native.with_suffix(".circ"), native)
-            if args.export_legacy:
-                convert(process, native, directory / f"{name}.circ")
+        check_showcase(process, HERE)
+        if args.export_legacy:
+            for name in NAMES:
+                export_legacy(process, HERE / f"{name}.lrs", directory / f"{name}.circ")
         process.stdin.close()
         if process.wait():
             raise RuntimeError("Agent exited unsuccessfully")

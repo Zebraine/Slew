@@ -15,7 +15,7 @@ import time
 from contextlib import contextmanager
 
 REPO = Path(__file__).resolve().parents[3]
-PROJECT = Path("examples/course/single-cycle.circ")
+PROJECT = Path("examples/course/single-cycle.lrs")
 PLUGIN = Path("plugins/course/course.wasm")
 # Read the correlation ID without decoding two full states inside the timing loop.
 # A different object field order takes the general JSON path.
@@ -155,7 +155,7 @@ def run(args, root, count, expected):
                 timings.append(ms(start))
                 return checked_reply(raw, 0)
 
-            session = cold("project_open", {"path": str(PROJECT.with_name(f"cpu-{lane}.circ"))},
+            session = cold("project_open", {"path": str(PROJECT.with_name(f"cpu-{lane}.lrs"))},
                            opens)["session_id"]
             worker, = set(threads.iterdir()) - before
             workers.append(worker)
@@ -238,7 +238,7 @@ def main():
             (root / file).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REPO / file, root / file)
         for lane in range(4):
-            shutil.copyfile(root / PROJECT, root / PROJECT.with_name(f"cpu-{lane}.circ"))
+            shutil.copyfile(root / PROJECT, root / PROJECT.with_name(f"cpu-{lane}.lrs"))
         digest = reference(args, root)
         rows = []
         failures = []
