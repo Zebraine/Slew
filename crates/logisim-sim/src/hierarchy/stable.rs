@@ -70,7 +70,7 @@ impl ProjectSimulator {
             report.evaluated_memories += instance.sim.stable_memory_outputs();
         }
         report.combinational_passes += 1;
-        self.refresh_bridges();
+        self.refresh_stable_bridges();
         if self.pending_drives() == 0 {
             // Stage every plugin first. A Wasm failure must not partially commit
             // this whole-design state sample, including built-in registers.
@@ -127,6 +127,7 @@ impl ProjectSimulator {
     }
 
     pub(super) fn resume_event(&mut self) {
+        self.links = links::Cache::default();
         if !std::mem::take(&mut self.stable_active) {
             return;
         }
@@ -136,6 +137,7 @@ impl ProjectSimulator {
         // in the next event batch, even if those drives do not change network values.
         for instance in self.states.values_mut() {
             let sim = &mut instance.sim;
+            sim.restore_event_drives();
             for (&port, &value) in &sim.drives {
                 sim.pending.entry(port).or_insert(value);
             }

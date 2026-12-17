@@ -1,10 +1,12 @@
 //! Bounded signal propagation and sequential state, independent of the GUI.
 pub mod analysis;
+mod budget;
 pub mod combinational;
 mod engine;
 mod execution;
 mod gates;
 mod hierarchy;
+mod packed;
 mod progress;
 pub mod stable;
 #[cfg(test)]
@@ -65,6 +67,7 @@ pub struct Simulator {
     circuit: Circuit,
     network: Network,
     resolution: network::Resolution,
+    dense: Option<Box<stable::Dense>>,
     changed_nets: work::WorkSet,
     initial_batch: bool,
     plan: execution::Plan,
@@ -74,8 +77,8 @@ pub struct Simulator {
     terminals: BTreeMap<Id, terminal::State>,
     matrices: BTreeMap<Id, displays::MatrixState>,
     display_ticks: u64,
-    storage: BTreeMap<Id, sequential::State>,
-    memories: BTreeMap<Id, memory::State>,
+    storage: engine::States<sequential::State>,
+    memories: engine::States<memory::State>,
     drives: BTreeMap<network::Port, Value>,
     pending: BTreeMap<network::Port, Value>,
     values: Vec<Value>,
@@ -91,6 +94,7 @@ impl Default for Simulator {
             circuit: Circuit::default(),
             network: Network::default(),
             resolution: network::Resolution::default(),
+            dense: None,
             changed_nets: work::WorkSet::default(),
             initial_batch: false,
             plan: execution::Plan::default(),
@@ -100,8 +104,8 @@ impl Default for Simulator {
             terminals: BTreeMap::new(),
             matrices: BTreeMap::new(),
             display_ticks: 0,
-            storage: BTreeMap::new(),
-            memories: BTreeMap::new(),
+            storage: Default::default(),
+            memories: Default::default(),
             drives: BTreeMap::new(),
             pending: BTreeMap::new(),
             values: vec![],

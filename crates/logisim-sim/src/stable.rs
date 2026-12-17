@@ -4,7 +4,9 @@
 //! path lengths therefore cannot change that sample. This is a different timing
 //! model from observing intermediate propagation batches, not a claim that those
 //! batches are equivalent. Unsupported circuits are rejected before advancing them.
+mod dense;
 mod memory;
+pub(crate) use dense::Dense;
 #[cfg(test)]
 mod tests;
 
@@ -80,7 +82,7 @@ pub(crate) struct Plan {
     stats: CompileStats,
     pub dependencies: BTreeSet<(Port, Port)>,
     pub plugins: BTreeMap<Id, crate::plugins::stable::Plan>,
-    memories: BTreeMap<Id, memory::Plan>,
+    memories: Vec<memory::Plan>,
     materialized: bool,
     state_changes: WorkSet,
     sample_all: bool,
@@ -216,7 +218,7 @@ impl Simulator {
             for plugin in plan.plugins.values_mut() {
                 plugin.invalidate();
             }
-            for memory in plan.memories.values_mut() {
+            for memory in &mut plan.memories {
                 memory.invalidate();
             }
         }
@@ -237,11 +239,33 @@ impl Simulator {
     /// One expression pass, without any state evaluation. All node drives are
     /// materialized so ordinary wire/port views and subsequent `step` remain valid.
     pub(crate) fn stable_combinational_pass(&mut self) -> usize {
+        let plan = self.stable_plan.as_ref().unwrap().as_ref().unwrap();
+        // Track the union of both commits in this pass for plugin readers
+        // and directional links. Storage keeps its separate closure-wide set.
+        if let Some(dense) = &mut self.dense {
+            dense.changed.clear();
+        }
+        if plan.materialized && self.pending_count() == 0 {
+            return 0;
+        }
+        if !plan.materialized
+            && self.dense.is_none()
+            && let Some(dense) = Dense::compile(self, plan)
+        {
+            self.drives.clear();
+            self.pending.clear();
+            self.dense = Some(dense);
+        }
         self.stable_commit();
         let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
+        let dirty = self
+            .dense
+            .as_ref()
+            .filter(|_| plan.materialized)
+            .map(|d| d.dirty_inputs.as_slice());
         let evaluated = plan
             .evaluator
-            .evaluate_bound(|index, width| {
+            .evaluate_bound(dirty, |index, width| {
                 self.resolution
                     .drive(plan.input_drivers[index])
                     .unwrap_or_else(|| Value::filled(width, Bit::Unknown))
@@ -250,17 +274,29 @@ impl Simulator {
         if !evaluated && plan.materialized {
             return 0;
         }
-        let mut materialize = |(port, value)| {
-            if self.drives.get(&port) == Some(&value) {
-                self.pending.remove(&port);
+        if let Some(dense) = &mut self.dense {
+            if plan.materialized {
+                for (slot, value) in plan.evaluator.changed_slots() {
+                    dense.schedule(&self.resolution, dense.outputs[slot], value);
+                }
             } else {
-                self.pending.insert(port, value);
+                for (port, value) in plan.evaluator.values() {
+                    dense.schedule(&self.resolution, self.network.driver_indices[&port], value);
+                }
             }
-        };
-        if plan.materialized {
-            plan.evaluator.changed_values().for_each(&mut materialize);
         } else {
-            plan.evaluator.values().for_each(&mut materialize);
+            let mut materialize = |(port, value)| {
+                if self.drives.get(&port) == Some(&value) {
+                    self.pending.remove(&port);
+                } else {
+                    self.pending.insert(port, value);
+                }
+            };
+            if plan.materialized {
+                plan.evaluator.changed_values().for_each(&mut materialize);
+            } else {
+                plan.evaluator.values().for_each(&mut materialize);
+            }
         }
         let evaluated = plan.evaluator.stats().unwrap().instructions;
         plan.materialized = true;
@@ -334,7 +370,7 @@ impl Simulator {
                 report.evaluated_plugins += sim.stable_plugin_outputs()?;
                 report.evaluated_memories += sim.stable_memory_outputs();
                 report.combinational_passes += 1;
-                if sim.pending.is_empty() {
+                if sim.pending_count() == 0 {
                     let sampled = sim
                         .stage_stable_plugins()
                         .inspect_err(|_| sim.discard_stable_plugin_samples())?;
@@ -343,7 +379,7 @@ impl Simulator {
                     report.sampled_components += sampled + builtins;
                     report.state_samples += 1;
                     let changed = sim.commit_stable_plugins();
-                    if sim.pending.is_empty() && !changed && !memory_changed {
+                    if sim.pending_count() == 0 && !changed && !memory_changed {
                         return Ok(report);
                     }
                 }

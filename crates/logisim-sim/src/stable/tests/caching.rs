@@ -292,15 +292,66 @@ fn selective_state_sampling_matches_full_sampling_over_sparse_four_state_stimuli
         for round in 0..PROPAGATION_LIMIT {
             full.stable_combinational_pass();
             full.schedule_storage(None);
-            if full.pending.is_empty() {
+            if full.pending_count() == 0 {
                 break;
             }
             assert!(round + 1 < PROPAGATION_LIMIT);
         }
-        assert_eq!(fast.drives, full.drives);
+        for &(id, port) in &fast.network.drivers {
+            assert_eq!(fast.drive_value(id, port), full.drive_value(id, port));
+        }
         assert_eq!(fast.values, full.values);
         for &id in &ids {
             assert_eq!(fast.stored_value(id), full.stored_value(id));
         }
     }
+}
+
+#[test]
+fn cancelled_and_replaced_dense_writes_match_compact_materialization() {
+    let mut c = Circuit::default();
+    let input = add(&mut c, Kind::Pin, 32);
+    let output = chain(&mut c, input, 6);
+    let mut fast = Simulator::default();
+    let mut compact = Simulator::default();
+    for sim in [&mut fast, &mut compact] {
+        sim.synchronize(&c);
+    }
+    let compare = |a: &mut Simulator, b: &mut Simulator| {
+        assert_eq!(
+            a.settle_compiled(),
+            crate::budget::without_acceleration(|| b.settle_compiled())
+        );
+        assert!(a.dense.is_some());
+        assert!(b.dense.is_none());
+        assert_eq!(a.steps(), b.steps());
+        assert_eq!(a.values, b.values);
+        for &(id, index) in &a.network.drivers {
+            assert_eq!(a.drive_value(id, index), b.drive_value(id, index));
+        }
+    };
+    compare(&mut fast, &mut compact);
+    for sim in [&mut fast, &mut compact] {
+        sim.set_input(input, 1);
+        sim.set_input(input, 0);
+        assert_eq!(sim.pending_count(), 0);
+    }
+    compare(&mut fast, &mut compact);
+    for sim in [&mut fast, &mut compact] {
+        sim.set_input(input, 1);
+        sim.set_input(input, 0);
+        sim.set_input(input, 1 << 31);
+        assert_eq!(sim.pending_count(), 1);
+        assert_eq!(sim.drive_value(input, 0), Some(Value::known(32, 0)));
+    }
+    compare(&mut fast, &mut compact);
+    for sim in [&mut fast, &mut compact] {
+        assert_eq!(sim.drive_value(output, 0), Some(Value::known(32, 1 << 31)));
+        sim.set_input(input, 3);
+        assert!(sim.step());
+        assert_eq!(sim.pending_count(), 1);
+        assert_eq!(sim.drive_value(output, 0), Some(Value::known(32, 1 << 31)));
+    }
+    compare(&mut fast, &mut compact);
+    assert_eq!(fast.drive_value(output, 0), Some(Value::known(32, 3)));
 }

@@ -127,6 +127,7 @@ impl Simulator {
         }
         self.plugin_states
             .retain(|_, state| self.plugins.same_plugin(&plugins, &state.definition));
+        self.restore_event_drives();
         self.plugins = plugins;
         self.stable_plan = None;
         self.synchronize_plugins(&self.circuit.clone());

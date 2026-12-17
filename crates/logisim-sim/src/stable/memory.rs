@@ -3,19 +3,23 @@ use super::*;
 use logisim_core::MemoryRole;
 
 pub(super) struct Plan {
+    entry: usize,
+    slot: usize,
+    driver: usize,
     read_ports: Vec<usize>,
-    inputs: Option<Vec<Value>>,
+    inputs: Vec<Value>,
 }
 impl Plan {
-    pub fn compile(
-        sim: &Simulator,
-        dependencies: &mut BTreeSet<(Port, Port)>,
-    ) -> BTreeMap<Id, Self> {
-        sim.circuit
-            .components
+    pub fn compile(sim: &Simulator, dependencies: &mut BTreeSet<(Port, Port)>) -> Vec<Self> {
+        sim.plan
+            .memories
             .iter()
-            .filter(|c| c.kind == Kind::Ram)
-            .map(|c| {
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                let c = &sim.circuit.components[entry.component];
+                if c.kind != Kind::Ram {
+                    return None;
+                }
                 // The shared data port is a write input, never a read dependency.
                 // Excluding it allows ordinary bidirectional buses and stored feedback.
                 let read_ports: Vec<_> =
@@ -28,47 +32,66 @@ impl Plan {
                         dependencies.insert((source, (c.id, 0)));
                     }
                 }
-                (
-                    c.id,
-                    Self {
-                        read_ports,
-                        inputs: None,
-                    },
-                )
+                Some(Self {
+                    entry: index,
+                    slot: sim.memories.slot(&c.id).unwrap(),
+                    driver: sim.network.driver_indices[&(c.id, 0)],
+                    inputs: Vec::with_capacity(read_ports.len()),
+                    read_ports,
+                })
             })
             .collect()
     }
     pub fn invalidate(&mut self) {
-        self.inputs = None;
+        self.inputs.clear();
     }
 }
 impl Simulator {
     /// Queue pure read outputs. All memories in this pass see committed networks.
     pub(crate) fn stable_memory_outputs(&mut self) -> usize {
-        let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
-        let mut drives = vec![];
-        for entry in &self.plan.memories {
+        let count = self
+            .stable_plan
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .memories
+            .len();
+        if count == 0 {
+            return 0;
+        }
+        let mut scratch = [Value::filled(0, Bit::Unknown); 9];
+        let mut evaluated = 0;
+        for i in 0..count {
+            let read = &mut self
+                .stable_plan
+                .as_mut()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .memories[i];
+            let entry = &self.plan.memories[read.entry];
             let c = &self.circuit.components[entry.component];
-            let Some(read) = plan.memories.get_mut(&c.id) else {
-                continue;
-            };
-            if read.inputs.as_ref().is_some_and(|inputs| {
-                inputs
+            if !read.inputs.is_empty()
+                && read
+                    .inputs
                     .iter()
                     .zip(&read.read_ports)
                     .all(|(&value, &port)| value == entry.port(port, &self.values))
-            }) {
+            {
                 continue;
             }
-            let ports = entry.sample(&self.values);
-            let value =
-                self.memories[&c.id].read(&c.memory_logic().expect("RAM configuration"), &ports);
-            read.inputs = Some(read.read_ports.iter().map(|&port| ports[port]).collect());
-            drives.push(((c.id, 0), value));
-        }
-        let evaluated = drives.len();
-        for (port, value) in drives {
-            self.drive_port(port, value);
+            let ports = entry.sample_state(&self.values, &mut scratch);
+            let value = self
+                .memories
+                .by_slot_mut(read.slot)
+                .read(&c.memory_logic().expect("RAM configuration"), ports);
+            read.inputs.clear();
+            read.inputs
+                .extend(read.read_ports.iter().map(|&port| ports[port]));
+            let driver = read.driver;
+            self.schedule_indexed(driver, value);
+            evaluated += 1;
         }
         evaluated
     }
@@ -78,18 +101,20 @@ impl Simulator {
         let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
         let mut sampled = 0;
         let mut changed = false;
-        for entry in &self.plan.memories {
+        if plan.memories.is_empty() {
+            return (0, false);
+        }
+        let mut scratch = [Value::filled(0, Bit::Unknown); 9];
+        for read in &mut plan.memories {
+            let entry = &self.plan.memories[read.entry];
             let c = &self.circuit.components[entry.component];
-            let Some(read) = plan.memories.get_mut(&c.id) else {
-                continue;
-            };
             if !entry.affected(changes) {
                 continue;
             }
             sampled += 1;
-            if self.memories.get_mut(&c.id).unwrap().sample(
+            if self.memories.by_slot_mut(read.slot).sample(
                 &c.memory_logic().expect("RAM configuration"),
-                &entry.sample(&self.values),
+                entry.sample_state(&self.values, &mut scratch),
             ) {
                 read.invalidate();
                 changed = true;

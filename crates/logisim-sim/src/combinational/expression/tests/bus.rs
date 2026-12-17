@@ -22,7 +22,9 @@ fn compare(event: &Simulator, stable: &mut Simulator, evaluator: &mut Evaluator)
         .unwrap();
     assert_eq!(incremental, evaluator.values().collect::<Vec<_>>());
     stable.settle_compiled().unwrap();
-    assert_eq!(event.drives, stable.drives);
+    for &(id, port) in &event.network.drivers {
+        assert_eq!(event.drive_value(id, port), stable.drive_value(id, port));
+    }
     assert_eq!(event.values, stable.values);
     let diagnostics = |sim: &Simulator| {
         sim.diagnostics()

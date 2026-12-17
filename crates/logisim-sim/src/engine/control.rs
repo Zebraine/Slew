@@ -87,7 +87,7 @@ impl Simulator {
     }
     /// Queue a tick only on a settled network, so separate edges cannot collapse into one batch.
     pub fn tick(&mut self) -> bool {
-        if !self.pending.is_empty() || self.limited {
+        if self.pending_count() != 0 || self.limited {
             return false;
         }
         self.tick_clocks();
@@ -96,15 +96,22 @@ impl Simulator {
     pub(crate) fn tick_clocks(&mut self) {
         self.display_ticks = self.display_ticks.saturating_add(1);
         self.update_displays(None);
-        let mut outputs = Vec::with_capacity(self.plan.clocks.len());
-        for index in &self.plan.clocks {
-            let c = &self.circuit.components[*index];
-            let state = self.storage.get_mut(&c.id).unwrap();
+        for i in 0..self.plan.clocks.len() {
+            let index = self.plan.clocks[i];
+            let c = &self.circuit.components[self.plan.storage[index].component];
+            let bound = self.dense.as_ref().map(|d| d.storage[index]);
+            let state = if let Some(b) = bound {
+                self.storage.by_slot_mut(b.slot)
+            } else {
+                self.storage.get_mut(&c.id).unwrap()
+            };
             state.tick(c);
-            outputs.push((c.id, state.value));
-        }
-        for (id, value) in outputs {
-            self.drive_port((id, 0), value);
+            let value = state.value;
+            if let Some(b) = bound {
+                self.schedule_indexed(b.output, value);
+            } else {
+                self.drive_port((c.id, 0), value);
+            }
         }
     }
     pub fn poke_clock(&mut self, id: Id) {

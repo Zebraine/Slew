@@ -20,7 +20,9 @@ impl Simulator {
         self.progress.steps()
     }
     pub fn pending_count(&self) -> usize {
-        self.pending.len()
+        self.dense
+            .as_ref()
+            .map_or_else(|| self.pending.len(), |d| d.count)
     }
     pub fn limited(&self) -> bool {
         self.limited
@@ -29,6 +31,10 @@ impl Simulator {
         self.drive_port((id, 0), value);
     }
     pub(crate) fn drive_port(&mut self, port: network::Port, value: Value) {
+        if let Some(dense) = &mut self.dense {
+            dense.schedule(&self.resolution, self.network.driver_indices[&port], value);
+            return;
+        }
         if self.drives.get(&port) == Some(&value) {
             self.pending.remove(&port);
         } else {
@@ -169,38 +175,57 @@ impl Simulator {
         }
     }
     pub(crate) fn schedule_storage(&mut self, changed: Option<&crate::work::WorkSet>) -> usize {
-        let samples: Vec<_> = self
-            .plan
-            .storage
-            .iter()
-            .filter(|entry| entry.affected(changed))
-            .map(|entry| (entry.component, entry.sample(&self.values)))
-            .collect();
-        let sampled = samples.len();
-        let mut outputs = Vec::with_capacity(sampled);
-        for (index, ports) in samples {
-            let c = &self.circuit.components[index];
-            let output = self
-                .storage
-                .get_mut(&c.id)
-                .expect("sequential state")
-                .evaluate(c, &ports);
-            outputs.push(((c.id, 0), output));
-            if c.kind == Kind::Counter {
-                let carry = self.storage[&c.id].carry(c, &ports);
-                outputs.push(((c.id, 5), carry));
+        let mut sampled = 0;
+        let mut scratch = [Value::filled(0, Bit::Unknown); 9];
+        // All reads use the unchanged resolved snapshot. Scheduling writes
+        // only to pending slots, so no later reader can observe them yet.
+        for index in 0..self.plan.storage.len() {
+            let entry = &self.plan.storage[index];
+            if !entry.affected(changed) {
+                continue;
             }
-            if matches!(c.kind, Kind::FlipFlop(_) | Kind::Latch(_)) {
-                outputs.push(((c.id, 1), Value::known(1, output.number().unwrap_or(0) ^ 1)));
+            sampled += 1;
+            let c = &self.circuit.components[entry.component];
+            let id = c.id;
+            let ports = entry.sample_state(&self.values, &mut scratch);
+            let bound = self.dense.as_ref().map(|d| d.storage[index]);
+            let state = if let Some(b) = bound {
+                self.storage.by_slot_mut(b.slot)
+            } else {
+                self.storage.get_mut(&id).expect("sequential state")
+            };
+            let output = state.evaluate(c, ports);
+            let secondary = match c.kind {
+                Kind::Counter => Some((5, state.carry(c, ports))),
+                Kind::FlipFlop(_) | Kind::Latch(_) => {
+                    Some((1, Value::known(1, output.number().unwrap_or(0) ^ 1)))
+                }
+                _ => None,
+            };
+            if let Some(b) = bound {
+                self.schedule_indexed(b.output, output);
+                if let Some((_, value)) = secondary {
+                    self.schedule_indexed(b.secondary.unwrap(), value);
+                }
+            } else {
+                self.drive_port((id, 0), output);
+                if let Some((port, value)) = secondary {
+                    self.drive_port((id, port), value);
+                }
             }
-        }
-        for (port, value) in outputs {
-            self.drive_port(port, value);
         }
         sampled
     }
     /// Resolve a driver batch without evaluating any component or sampling state.
     pub(crate) fn commit_pending(&mut self) -> bool {
+        if let Some(dense) = &mut self.dense {
+            return dense.commit(
+                &self.network,
+                &mut self.resolution,
+                &mut self.values,
+                &mut self.changed_nets,
+            );
+        }
         if self.pending.is_empty() {
             return false;
         }
@@ -216,6 +241,10 @@ impl Simulator {
     }
     /// Commit one batch of driver changes, then schedule resulting component changes.
     pub fn step(&mut self) -> bool {
+        if self.pending_count() == 0 {
+            return false;
+        }
+        self.restore_event_drives();
         if self.limited || !self.commit_pending() {
             return false;
         }

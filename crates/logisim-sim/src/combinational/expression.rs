@@ -1,6 +1,8 @@
 //! Dense, immutable expression plans. No event queue, clock or mutable circuit state.
 mod incremental;
+mod kernels;
 mod operation;
+use crate::packed::Packed;
 pub use incremental::{EvaluationStats, Evaluator};
 #[cfg(test)]
 mod tests;
@@ -32,7 +34,7 @@ struct Program {
     analysis: Analysis,
     inputs: Vec<(Port, usize)>,
     outputs: BTreeMap<Port, usize>,
-    initial: Vec<Value>,
+    initial: Vec<Packed>,
     instructions: Vec<Instruction>,
     consumers: Vec<Box<[incremental::Consumer]>>,
     output_ports: Vec<Option<Port>>,
@@ -48,7 +50,8 @@ struct Instruction {
 }
 
 enum Read {
-    Constant(Value),
+    Constant(Packed),
+    Slice(usize, u8, u8),
     Direct(usize),
     Gather(Box<[BitRead]>),
 }
@@ -61,7 +64,7 @@ enum BitRead {
 }
 
 impl BitRead {
-    fn get(&self, values: &[Value]) -> Bit {
+    fn get(&self, values: &[Packed]) -> Bit {
         match self {
             Self::Constant(bit) => *bit,
             Self::Slot(slot, bit) => values[*slot].bit(*bit),
@@ -97,7 +100,7 @@ impl Read {
         input: &Input,
         slots: &BTreeMap<Port, usize>,
         known: &[bool],
-        values: &[Value],
+        values: &[Packed],
     ) -> Self {
         let bits: Box<[_]> = input
             .bits
@@ -129,30 +132,35 @@ impl Read {
             })
             .collect();
         if bits.iter().all(|b| matches!(b, BitRead::Constant(_))) {
-            Self::Constant(Value::from_bits(bits.iter().map(|b| b.get(values))))
-        } else if let Some(&BitRead::Slot(slot, 0)) = bits.first()
-            && usize::from(values[slot].width()) == bits.len()
+            Self::Constant(Packed::gather(bits.iter().map(|b| b.get(values))))
+        } else if let Some(&BitRead::Slot(slot, start)) = bits.first()
+            && usize::from(start) + bits.len() <= usize::from(values[slot].width)
             && bits.iter().enumerate().all(
-                |(i, b)| matches!(b, BitRead::Slot(s, bit) if *s == slot && usize::from(*bit) == i),
+                |(i, b)| matches!(b, BitRead::Slot(s, bit) if *s == slot && usize::from(*bit) == i + usize::from(start)),
             )
         {
-            Self::Direct(slot)
+            if start == 0 && usize::from(values[slot].width) == bits.len() {
+                Self::Direct(slot)
+            } else {
+                Self::Slice(slot, start, bits.len() as u8)
+            }
         } else {
             Self::Gather(bits)
         }
     }
 
-    fn get(&self, values: &[Value]) -> Value {
+    fn get(&self, values: &[Packed]) -> Packed {
         match self {
             Self::Constant(value) => *value,
             Self::Direct(slot) => values[*slot],
-            Self::Gather(bits) => Value::from_bits(bits.iter().map(|b| b.get(values))),
+            Self::Slice(slot, start, width) => values[*slot].slice(*start, *width),
+            Self::Gather(bits) => Packed::gather(bits.iter().map(|b| b.get(values))),
         }
     }
 }
 
 struct Scratch {
-    ports: Vec<Value>,
+    ports: Vec<Packed>,
     optional: Vec<Option<Value>>,
 }
 
@@ -168,19 +176,19 @@ impl Scratch {
 impl Instruction {
     fn execute(
         &self,
-        values: &mut [Value],
+        values: &mut [Packed],
         scratch: &mut Scratch,
-        mut changed: impl FnMut(usize, Value, Value),
+        mut changed: impl FnMut(usize, Packed, Packed),
     ) {
         scratch.ports.clear();
         scratch
             .ports
-            .extend(self.widths.iter().map(|&w| Value::filled(w, Bit::Unknown)));
+            .extend(self.widths.iter().map(|&w| Packed::filled(w, Bit::Unknown)));
         for (index, read) in &self.inputs {
             scratch.ports[*index] = read.get(values);
         }
         self.operation
-            .evaluate(&scratch.ports, &mut scratch.optional, |index, value| {
+            .execute(&scratch.ports, &mut scratch.optional, |index, value| {
                 let slot = self.outputs[index].expect("compiled output slot");
                 if values[slot] != value {
                     changed(slot, values[slot], value);
@@ -210,7 +218,7 @@ impl CompiledCircuit {
             *slots.entry(port).or_insert_with(|| {
                 let slot = initial.len();
                 let width = components[&port.0].port_width(port.1).expect("drive width");
-                initial.push(Value::filled(width, Bit::Unknown));
+                initial.push(Packed::filled(width, Bit::Unknown));
                 slot
             })
         };

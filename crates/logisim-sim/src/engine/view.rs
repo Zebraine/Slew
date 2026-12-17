@@ -49,7 +49,12 @@ impl Simulator {
     /// Pending drives are not exposed; undriven/non-output ports return None.
     /// Use this snapshot for expression boundary inputs, not `port_value`.
     pub fn drive_value(&self, id: Id, index: usize) -> Option<Value> {
-        self.drives.get(&(id, index)).copied()
+        if self.dense.is_some() {
+            self.resolution
+                .drive(*self.network.driver_indices.get(&(id, index))?)
+        } else {
+            self.drives.get(&(id, index)).copied()
+        }
     }
     pub fn port_value(&self, id: Id, index: usize) -> Option<Value> {
         let net = *self.network.ports.get(&(id, index))?;
@@ -93,7 +98,16 @@ impl Simulator {
         if self.limited {
             result.push(Diagnostic {
                 problem: Problem::PropagationLimit,
-                components: self.pending.keys().map(|(id, _)| *id).collect(),
+                components: if let Some(dense) = &self.dense {
+                    let mut ids: Vec<_> = dense
+                        .pending()
+                        .map(|(d, _)| self.network.drivers[d].0)
+                        .collect();
+                    ids.sort_unstable();
+                    ids
+                } else {
+                    self.pending.keys().map(|(id, _)| *id).collect()
+                },
                 wires: vec![],
             });
         }

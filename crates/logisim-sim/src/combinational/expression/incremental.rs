@@ -6,7 +6,7 @@ pub(super) struct Consumer {
     bits: u32,
 }
 
-pub(super) fn consumers(instructions: &[Instruction], initial: &[Value]) -> Vec<Box<[Consumer]>> {
+pub(super) fn consumers(instructions: &[Instruction], initial: &[Packed]) -> Vec<Box<[Consumer]>> {
     let mut consumers: Vec<Vec<Consumer>> = (0..initial.len()).map(|_| vec![]).collect();
     for (instruction, node) in instructions.iter().enumerate() {
         let mut reads = BTreeMap::<usize, u32>::new();
@@ -16,6 +16,9 @@ pub(super) fn consumers(instructions: &[Instruction], initial: &[Value]) -> Vec<
                 Read::Direct(slot) => {
                     reads.insert(*slot, u32::MAX);
                 }
+                Read::Slice(slot, start, width) => {
+                    *reads.entry(*slot).or_default() |= crate::packed::mask(*width) << start;
+                }
                 Read::Gather(bits) => {
                     for bit in bits {
                         bit.dependencies(&mut reads);
@@ -24,7 +27,7 @@ pub(super) fn consumers(instructions: &[Instruction], initial: &[Value]) -> Vec<
             }
         }
         for (slot, bits) in reads {
-            let full = u32::MAX >> (32 - initial[slot].width());
+            let full = u32::MAX >> (32 - initial[slot].width);
             consumers[slot].push(Consumer {
                 instruction,
                 bits: if bits & full == full { u32::MAX } else { bits },
@@ -58,13 +61,9 @@ impl Queue {
             self.marked[index] = false;
         }
     }
-    fn changed(&mut self, consumers: &[Consumer], old: Value, new: Value) {
+    fn changed(&mut self, consumers: &[Consumer], old: Packed, new: Packed) {
         for consumer in consumers {
-            if !self.marked[consumer.instruction]
-                && (consumer.bits == u32::MAX
-                    || (0..new.width())
-                        .any(|bit| consumer.bits & (1 << bit) != 0 && old.bit(bit) != new.bit(bit)))
-            {
+            if !self.marked[consumer.instruction] && consumer.bits & old.difference(new) != 0 {
                 self.marked[consumer.instruction] = true;
                 self.pending.push(Reverse(consumer.instruction));
             }
@@ -75,7 +74,7 @@ impl Queue {
 /// Per-instance working values. Evaluators share code but never mutable signals.
 pub struct Evaluator {
     program: Arc<Program>,
-    values: Vec<Value>,
+    values: Vec<Packed>,
     scratch: Scratch,
     queue: Queue,
     changed: Vec<usize>,
@@ -104,7 +103,7 @@ impl Evaluator {
         &mut self,
         mut read: impl FnMut(Port) -> Option<Value>,
     ) -> Result<(), EvaluationError> {
-        self.run(|_, port, _| read(port), true).map(|_| ())
+        self.run(|_, port, _| read(port), true, None).map(|_| ())
     }
 
     /// Validate every boundary drive, then evaluate only affected instructions.
@@ -115,22 +114,24 @@ impl Evaluator {
         &mut self,
         mut read: impl FnMut(Port) -> Option<Value>,
     ) -> Result<bool, EvaluationError> {
-        self.run(|_, port, _| read(port), false)
+        self.run(|_, port, _| read(port), false, None)
     }
 
     /// Read in CompiledCircuit::input_ports order. Width validation and queue
     /// scheduling are shared with the public port-based evaluator.
     pub(crate) fn evaluate_bound(
         &mut self,
+        dirty: Option<&[usize]>,
         mut read: impl FnMut(usize, u8) -> Value,
     ) -> Result<bool, EvaluationError> {
-        self.run(|index, _, width| Some(read(index, width)), false)
+        self.run(|index, _, width| Some(read(index, width)), false, dirty)
     }
 
     fn run(
         &mut self,
         mut read: impl FnMut(usize, Port, u8) -> Option<Value>,
         force: bool,
+        dirty: Option<&[usize]>,
     ) -> Result<bool, EvaluationError> {
         let full = force || !self.valid;
         let mut refreshed = full;
@@ -139,8 +140,11 @@ impl Evaluator {
         self.stats = EvaluationStats::default();
         self.queue.clear();
         self.changed.clear();
-        for (index, &(port, slot)) in self.program.inputs.iter().enumerate() {
-            let expected = self.program.initial[slot].width();
+        let dirty = dirty.filter(|_| !full);
+        for i in 0..dirty.map_or(self.program.inputs.len(), <[usize]>::len) {
+            let index = dirty.map_or(i, |items| items[i]);
+            let (port, slot) = self.program.inputs[index];
+            let expected = self.program.initial[slot].width;
             let value =
                 read(index, port, expected).ok_or(EvaluationError::MissingInput { port })?;
             if value.width() != expected {
@@ -150,6 +154,7 @@ impl Evaluator {
                     actual: value.width(),
                 });
             }
+            let value = Packed::from(value);
             let old = self.values[slot];
             if old != value {
                 refreshed = true;
@@ -193,6 +198,17 @@ impl Evaluator {
         Ok(refreshed)
     }
 
+    pub(crate) fn output_slots(&self) -> impl Iterator<Item = (Port, usize)> + '_ {
+        self.program
+            .outputs
+            .iter()
+            .map(|(&port, &slot)| (port, slot))
+    }
+    pub(crate) fn changed_slots(&self) -> impl Iterator<Item = (usize, Value)> + '_ {
+        self.changed
+            .iter()
+            .map(|&slot| (slot, self.values[slot].into()))
+    }
     pub fn stats(&self) -> Option<EvaluationStats> {
         self.valid.then_some(self.stats)
     }
@@ -200,14 +216,19 @@ impl Evaluator {
     /// Compiled drives, including internal nodes. Boundary ports are not outputs.
     pub fn value(&self, port: Port) -> Option<Value> {
         self.valid
-            .then(|| self.program.outputs.get(&port).map(|&s| self.values[s]))
+            .then(|| {
+                self.program
+                    .outputs
+                    .get(&port)
+                    .map(|&s| self.values[s].into())
+            })
             .flatten()
     }
     pub fn values(&self) -> impl Iterator<Item = (Port, Value)> + '_ {
         self.program
             .outputs
             .iter()
-            .filter_map(|(&port, &slot)| self.valid.then_some((port, self.values[slot])))
+            .filter_map(|(&port, &slot)| self.valid.then_some((port, self.values[slot].into())))
     }
 
     /// Drives changed since the preceding successful call, in unspecified order.
@@ -224,7 +245,12 @@ impl Evaluator {
                     } else {
                         0
                     })
-                    .map(|&slot| (self.program.output_ports[slot].unwrap(), self.values[slot])),
+                    .map(|&slot| {
+                        (
+                            self.program.output_ports[slot].unwrap(),
+                            self.values[slot].into(),
+                        )
+                    }),
             )
     }
 }

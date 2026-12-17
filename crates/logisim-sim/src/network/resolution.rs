@@ -5,6 +5,34 @@ use std::collections::BTreeMap;
 #[cfg(test)]
 mod tests;
 
+/// The local bit order comes from the driver's own net. driver_bits is
+/// deduplicated and sorted by canonical group, so cannot index a packed mask.
+#[derive(Clone, Copy)]
+pub(crate) enum Route {
+    Direct(usize),
+    Shared(usize),
+}
+impl Network {
+    pub fn route(&self, driver: usize) -> Route {
+        let index = self.ports[&self.drivers[driver]];
+        let net = &self.nets[index];
+        if !net.mismatch
+            && !net.bits.is_empty()
+            && net.pulls.is_empty()
+            && net.drivers == [driver]
+            && net.bits.iter().enumerate().all(|(i, &bit)| {
+                self.bit_drivers[bit] == [(driver, i as u8)]
+                    && self.bit_nets[bit] == [index]
+                    && self.bit_pulls[bit] == Bit::Unknown
+            })
+        {
+            Route::Direct(index)
+        } else {
+            Route::Shared(index)
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Resolution {
     drivers: Vec<Option<Value>>,
@@ -69,6 +97,64 @@ impl Resolution {
                 self.dirty_bits.insert(*bit);
             }
         }
+        self.resolve_dirty(network, values, changed);
+    }
+
+    /// The sparse queue supplies at most one final write per driver. Direct
+    /// buses have no shared bits, so their word is authoritative until the
+    /// event cache is rebuilt. All shared writes precede resolution.
+    pub fn update_indexed(
+        &mut self,
+        network: &Network,
+        updates: impl Iterator<Item = (usize, Route, Value)>,
+        values: &mut [Value],
+        changed: &mut WorkSet,
+    ) {
+        use crate::packed::Packed;
+        changed.clear();
+        self.dirty_bits.clear();
+        self.dirty_nets.clear();
+        for (driver, route, value) in updates {
+            let old = self.drivers[driver].replace(value);
+            let net = match route {
+                Route::Direct(n) => {
+                    let width = network.nets[n].width;
+                    let value = if value.width() == width {
+                        value
+                    } else {
+                        Value::from_bits((0..width).map(|i| value.bit(i)))
+                    };
+                    if values[n] != value {
+                        values[n] = value;
+                        changed.insert(n);
+                    }
+                    continue;
+                }
+                Route::Shared(n) => &network.nets[n],
+            };
+            if net.mismatch {
+                continue;
+            }
+            if let Some(old) = old
+                && old.width() == net.width
+                && value.width() == net.width
+            {
+                let mut mask = Packed::from(old).difference(value.into());
+                while mask != 0 {
+                    self.dirty_bits
+                        .insert(net.bits[mask.trailing_zeros() as usize]);
+                    mask &= mask - 1;
+                }
+            } else {
+                for &bit in &net.bits {
+                    self.dirty_bits.insert(bit);
+                }
+            }
+        }
+        self.resolve_dirty(network, values, changed);
+    }
+
+    fn resolve_dirty(&mut self, network: &Network, values: &mut [Value], changed: &mut WorkSet) {
         for &bit in &self.dirty_bits.items {
             let value = resolve_bit(network, &self.drivers, bit);
             if self.bits[bit] != value {

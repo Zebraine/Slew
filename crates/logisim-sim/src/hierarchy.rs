@@ -1,5 +1,6 @@
 //! Isolated circuit instances linked by directional, four-state interface signals.
 mod control;
+mod links;
 mod stable;
 #[cfg(test)]
 mod tests;
@@ -31,6 +32,7 @@ pub struct ProjectSimulator {
     root: Id,
     states: BTreeMap<Path, Instance>,
     bridges: Vec<Bridge>,
+    links: links::Cache,
     cached_roots: BTreeMap<Id, CachedRoot>,
     ticks: u64,
     enabled: bool,
@@ -48,6 +50,7 @@ impl Default for ProjectSimulator {
             root: 0,
             states: BTreeMap::new(),
             bridges: vec![],
+            links: links::Cache::default(),
             cached_roots: BTreeMap::new(),
             ticks: 0,
             enabled: true,
@@ -108,6 +111,7 @@ impl ProjectSimulator {
         if self.project == *project && self.root == root {
             return false;
         }
+        self.links = links::Cache::default();
         let same_root = self.root == root;
         if !same_root {
             self.resume_event();
@@ -301,6 +305,7 @@ impl ProjectSimulator {
         }
     }
     pub fn reset(&mut self) {
+        self.links = links::Cache::default();
         self.stable_active = false;
         self.cached_roots.clear();
         self.ticks = 0;

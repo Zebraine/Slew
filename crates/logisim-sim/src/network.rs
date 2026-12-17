@@ -2,7 +2,7 @@ use logisim_core::{Circuit, Id, Kind, WireIndex};
 use std::collections::{BTreeMap, BTreeSet};
 mod dependencies;
 mod resolution;
-pub(crate) use resolution::Resolution;
+pub(crate) use resolution::{Resolution, Route};
 
 #[cfg(test)]
 mod tests;
@@ -14,7 +14,7 @@ pub(crate) struct Network {
     pub nets: Vec<Net>,
     pub ports: BTreeMap<Port, usize>,
     pub wires: BTreeMap<Id, usize>,
-    drivers: Vec<Port>,
+    pub drivers: Vec<Port>,
     bit_drivers: Vec<Vec<(usize, u8)>>,
     bit_pulls: Vec<crate::Bit>,
     pub driver_indices: BTreeMap<Port, usize>,

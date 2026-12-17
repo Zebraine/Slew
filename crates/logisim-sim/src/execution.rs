@@ -14,6 +14,7 @@ pub(crate) struct Plan {
     pub plugins: Vec<Entry>,
     pub matrices: Vec<Entry>,
     pub terminals: Vec<Entry>,
+    /// Ordinals in storage, including clock sources.
     pub clocks: Vec<usize>,
     pub has_clocks: bool,
 }
@@ -79,6 +80,15 @@ impl Entry {
     pub fn connected(&self, index: usize) -> bool {
         self.ports[index].connected
     }
+    /// Current sequential and RAM components have at most nine ports
+    /// (the counter with separate enable). One stack span serves the batch.
+    pub fn sample_state<'a>(&self, values: &[Value], scratch: &'a mut [Value; 9]) -> &'a [Value] {
+        let ports = &mut scratch[..self.ports.len()];
+        for (port, value) in ports.iter_mut().zip(self.values(values)) {
+            *port = value;
+        }
+        ports
+    }
     pub fn sample(&self, values: &[Value]) -> Vec<Value> {
         self.values(values).collect()
     }
@@ -91,7 +101,7 @@ impl Plan {
         let mut plan = Self::default();
         for (index, c) in circuit.components.iter().enumerate() {
             if c.kind == Kind::Clock {
-                plan.clocks.push(index);
+                plan.clocks.push(plan.storage.len());
             }
             plan.has_clocks |=
                 c.kind == Kind::Clock || (c.kind == Kind::DotMatrix && c.io.matrix_persistence > 0);

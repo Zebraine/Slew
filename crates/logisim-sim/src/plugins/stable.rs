@@ -123,18 +123,27 @@ impl Simulator {
         for entry in &self.plan.plugins {
             let id = self.circuit.components[entry.component].id;
             let phase = plan.plugins.get_mut(&id).unwrap();
-            let state = self.plugin_states.get_mut(&id).unwrap();
-            if unchanged(
-                &phase.output_inputs,
-                &phase.output_ports,
-                entry,
-                &self.values,
-            ) {
+            // Even a clean net set must respect explicit state invalidation.
+            // If a port changed twice, compare the final declared inputs.
+            let clean = phase.output_inputs.is_some()
+                && self
+                    .dense
+                    .as_ref()
+                    .is_some_and(|dense| !entry.affected(Some(&dense.changed)));
+            if clean
+                || unchanged(
+                    &phase.output_inputs,
+                    &phase.output_ports,
+                    entry,
+                    &self.values,
+                )
+            {
                 #[cfg(feature = "plugin-metrics")]
                 metrics::count("output_cache_hit");
                 continue;
             }
             let inputs: Vec<_> = entry.values(&self.values).map(Into::into).collect();
+            let state = self.plugin_states.get_mut(&id).unwrap();
             evaluated += 1;
             match phase.vm.outputs(&inputs, &state.state).and_then(|output| {
                 phase

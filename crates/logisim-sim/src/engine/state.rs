@@ -1,8 +1,41 @@
 //! Topology synchronization, retained instance state and electrical invalidation.
 use crate::network::Network;
 use crate::{Simulator, Value, io, memory, network, pins, sequential, terminal};
-use logisim_core::{Circuit, Kind, Point};
+use logisim_core::{Circuit, Id, Kind, Point};
 use std::collections::BTreeMap;
+
+/// State is stored once, sorted for infrequent id-based edits and views.
+/// A stable plan binds each entry to its slot until the next electrical edit.
+pub(crate) struct States<T>(Box<[(Id, T)]>);
+impl<T> FromIterator<(Id, T)> for States<T> {
+    fn from_iter<I: IntoIterator<Item = (Id, T)>>(items: I) -> Self {
+        let mut entries: Vec<_> = items.into_iter().collect();
+        entries.sort_unstable_by_key(|e| e.0);
+        Self(entries.into_boxed_slice())
+    }
+}
+impl<T> Default for States<T> {
+    fn default() -> Self {
+        Self(Box::default())
+    }
+}
+impl<T> States<T> {
+    pub fn slot(&self, id: &Id) -> Option<usize> {
+        self.0.binary_search_by_key(id, |e| e.0).ok()
+    }
+    pub fn get(&self, id: &Id) -> Option<&T> {
+        Some(&self.0[self.slot(id)?].1)
+    }
+    pub fn get_mut(&mut self, id: &Id) -> Option<&mut T> {
+        Some(self.by_slot_mut(self.slot(id)?))
+    }
+    pub fn by_slot_mut(&mut self, index: usize) -> &mut T {
+        &mut self.0[index].1
+    }
+    pub fn take(&mut self) -> std::collections::BTreeMap<Id, T> {
+        std::mem::take(&mut self.0).into_iter().collect()
+    }
+}
 
 impl Simulator {
     /// Recompile edited topology. Selection, input pokes and view changes are not document edits.
@@ -47,33 +80,34 @@ impl Simulator {
             .filter(|c| c.kind == Kind::Joystick)
             .map(|c| (c.id, self.joysticks.get(&c.id).copied().unwrap_or_default()))
             .collect();
+        let mut storage = self.storage.take();
         self.storage = circuit
             .components
             .iter()
             .filter(|c| c.kind.is_sequential())
             .map(|c| {
-                let state = self
-                    .storage
+                let state = storage
                     .remove(&c.id)
                     .and_then(|s| s.adapt(c))
                     .unwrap_or_else(|| sequential::State::new(c));
                 (c.id, state)
             })
             .collect();
+        let mut memories = self.memories.take();
         self.memories = circuit
             .components
             .iter()
             .filter(|c| c.kind == Kind::Ram)
             .map(|c| {
                 let config = c.memory_logic().expect("RAM configuration");
-                let state = self
-                    .memories
+                let state = memories
                     .remove(&c.id)
                     .map(|s| s.adapt(&config))
                     .unwrap_or_else(|| memory::State::new(&config));
                 (c.id, state)
             })
             .collect();
+        self.restore_event_drives();
         let held = self
             .drives
             .iter()
@@ -143,6 +177,7 @@ impl Simulator {
     }
     pub(crate) fn initialize(&mut self, held: BTreeMap<network::Port, Value>) {
         self.invalidate_stable_values();
+        self.dense = None;
         self.drives = held;
         self.pending = self
             .inputs

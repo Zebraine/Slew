@@ -135,3 +135,59 @@ fn sparse_updates_skip_unrelated_nets_and_masked_driver_changes_stop_at_the_bus(
     );
     assert!(state.dirty_bits.items.is_empty());
 }
+
+#[test]
+fn indexed_batches_skip_direct_bits_and_resolve_only_changed_shared_planes() {
+    let mut c = Circuit::default();
+    let direct = pin(&mut c, Point::ZERO, 32).0;
+    let shared = pin(&mut c, Point::new(200, 100), 32).0;
+    let other = pin(&mut c, Point::new(200, 100), 32).0;
+    let mut pull = Component::new(Kind::PullResistor, Point::new(200, 100));
+    pull.bus.pull = Pull::One;
+    c.add_component(pull);
+    let mismatch = pin(&mut c, Point::new(500, 500), 8).0;
+    pin(&mut c, Point::new(500, 500), 4);
+    let network = Network::compile(&c);
+    assert!(matches!(
+        network.route(network.driver_indices[&direct]),
+        Route::Direct(_)
+    ));
+    for p in [shared, other, mismatch] {
+        assert!(matches!(
+            network.route(network.driver_indices[&p]),
+            Route::Shared(_)
+        ));
+    }
+    let mut drives = BTreeMap::new();
+    let mut state = Resolution::new(&network, &drives);
+    let mut values = state.values(&network);
+    let mut changed = WorkSet::new(values.len());
+    for (i, bit) in [Bit::Unknown, Bit::One, Bit::Zero, Bit::Error, Bit::Unknown]
+        .into_iter()
+        .enumerate()
+    {
+        let value = Value::from_bits((0..32).map(|i| if i == 31 { bit } else { Bit::Unknown }));
+        let batch = [
+            (direct, Value::filled(32, bit)),
+            (shared, value),
+            (other, Value::known(32, 0)),
+            (mismatch, Value::filled(8, bit)),
+        ];
+        drives.extend(batch);
+        let old = values.clone();
+        state.update_indexed(
+            &network,
+            batch.into_iter().map(|(port, value)| {
+                let d = network.driver_indices[&port];
+                (d, network.route(d), value)
+            }),
+            &mut values,
+            &mut changed,
+        );
+        assert_eq!(values, network.resolve(&drives));
+        for n in 0..values.len() {
+            assert_eq!(changed.contains(n), old[n] != values[n]);
+        }
+        assert_eq!(state.dirty_bits.items.len(), if i == 0 { 32 } else { 1 });
+    }
+}

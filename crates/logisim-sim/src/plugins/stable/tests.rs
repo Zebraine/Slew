@@ -298,6 +298,11 @@ fn hierarchical_feedback_check_is_invalidated_when_only_module_capabilities_chan
 }
 #[test]
 fn failed_sample_discards_all_staged_instances_before_builtin_sampling() {
+    check_failed_sample(true);
+    crate::budget::without_acceleration(|| check_failed_sample(false));
+}
+
+fn check_failed_sample(accelerated: bool) {
     let mut p = Project::default();
     let mut registry = Registry::default();
     let (good, g, _, _) = child(
@@ -342,6 +347,17 @@ fn failed_sample_discards_all_staged_instances_before_builtin_sampling() {
     sim.set_input(clock, 1);
     let error = sim.settle_compiled().unwrap_err();
     assert_eq!(error.path, vec![bad]);
+    let first = sim.view(&[good]).unwrap();
+    assert_eq!(first.dense.is_some(), accelerated);
+    let phase = &first
+        .stable_plan
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .plugins[&g];
+    assert!(phase.next_state.is_none());
+    assert!(phase.sample_inputs.is_none());
     assert_eq!(
         sim.view(&[]).unwrap().memory_contents(ram).unwrap().get(0),
         0
