@@ -26,11 +26,11 @@ TARGETS = (
 AGENT_EXAMPLES = ("counter", "adder", "register-file")
 
 
-def build_matrix(release):
+def build_matrix(release, macos_runner="macos-latest"):
     platforms = [
         ("ubuntu-24.04", TARGETS[0]),
         ("windows-2025", TARGETS[1]),
-        ("macos-15", TARGETS[2]),
+        (macos_runner, TARGETS[2]),
     ]
     # Intel macOS is retained only for this first release.
     if release == "0.1.0":
@@ -211,11 +211,12 @@ if __name__ == "__main__":
     parser.add_argument("--plugin", action="append", metavar="NAME=PATH")
     parser.add_argument("--version", action="store_true")
     parser.add_argument("--matrix", action="store_true")
+    parser.add_argument("--macos-runner", default="macos-latest")
     args = parser.parse_args()
     if args.version:
         print(version())
     elif args.matrix:
-        matrix = build_matrix(version())
+        matrix = build_matrix(version(), args.macos_runner)
         print("matrix=" + json.dumps(matrix, separators=(",", ":")))
         print("package_count=" + str(len(matrix["include"])))
     elif args.target and args.plugin:

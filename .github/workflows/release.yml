@@ -5,6 +5,15 @@ on:
     branches: ['release/**']
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: macOS Apple Silicon runner label
+        type: choice
+        default: macos-latest
+        options:
+          - macos-latest
+          - macos-26
+          - macos-15
 
 permissions:
   contents: read
@@ -16,6 +25,8 @@ concurrency:
 jobs:
   checks:
     uses: ./.github/workflows/ci.yml
+    with:
+      run_native: false
 
   plugin:
     runs-on: ubuntu-24.04
@@ -26,7 +37,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - name: Select release platforms
         id: platforms
-        run: python .github/scripts/package.py --matrix >> "$GITHUB_OUTPUT"
+        run: python .github/scripts/package.py --matrix --macos-runner "${{ inputs.macos_runner || 'macos-latest' }}" >> "$GITHUB_OUTPUT"
       - name: Check version and prepare toolchain
         run: |
           python .github/scripts/package.py --version
