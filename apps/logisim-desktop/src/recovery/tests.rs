@@ -503,7 +503,7 @@ fn native_checkpoint_survives_source_removal_and_a_second_crash() {
     let source = tmp.path("board.lrs");
     let mut p = Project::default();
     let mut stick = Component::new(Kind::Joystick, Point::ZERO);
-    stick.font.size = 24;
+    stick.label = "Player".into();
     p.main_circuit_mut().circuit.add_component(stick);
     IdentityAssignments::default().complete(&mut p).unwrap();
     let before = logisim_file::serialize_native(&p).unwrap();

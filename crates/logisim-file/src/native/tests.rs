@@ -157,14 +157,17 @@ fn showcase_preserves_documents_and_ids_through_explicit_legacy_export() {
 }
 
 #[test]
-fn legacy_export_reports_native_only_font() {
+fn legacy_export_reports_native_only_joystick_label() {
     let mut p = Project::default();
     let mut stick = logisim_core::Component::new(logisim_core::Kind::Joystick, Point::ZERO);
-    stick.font.size = 24;
+    stick.label = "Player".into();
     p.main_circuit_mut().circuit.add_component(stick);
     IdentityAssignments::default().complete(&mut p).unwrap();
     let restored = parse_native(&serialize_native(&p).unwrap()).unwrap();
-    assert_eq!(restored.main_circuit().circuit.components[0].font.size, 24);
+    assert_eq!(
+        restored.main_circuit().circuit.components[0].label,
+        "Player"
+    );
     // Native performance studies must work even when legacy export is lossy.
     #[cfg(feature = "codec-study")]
     {

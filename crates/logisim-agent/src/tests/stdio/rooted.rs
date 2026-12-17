@@ -331,7 +331,7 @@ fn partial_import_and_unrepresentable_native_copy_preserve_both_files() {
     let mut p = logisim_core::Project::default();
     let mut c =
         logisim_core::Component::new(logisim_core::Kind::Joystick, logisim_core::Point::ZERO);
-    c.font.size = 24;
+    c.label = "Player".into();
     p.main_circuit_mut().circuit.add_component(c);
     logisim_file::native::IdentityAssignments::default()
         .complete(&mut p)

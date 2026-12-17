@@ -330,7 +330,7 @@ fn selected_codec_mismatch_partial_conversion_and_loss_leave_the_target_untouche
         .is_err()
     );
     let mut joystick = Component::new(Kind::Joystick, Point::ZERO);
-    joystick.font.size = 24;
+    joystick.label = "Player".into();
     p.main_circuit_mut().circuit.add_component(joystick);
     let err = disk
         .save(

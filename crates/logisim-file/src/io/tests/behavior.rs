@@ -12,6 +12,8 @@ fn joystick_native_attributes_colors_ports_and_roundtrip() {
     assert!(imported.warnings.is_empty());
     let c = &imported.document.main_circuit().circuit.components[0];
     assert_eq!(c.bits, 4);
+    assert_eq!(c.font, logisim_core::ArtworkFont::default());
+    assert!(!serialize(&imported.document).unwrap().contains("labelfont"));
     assert_eq!(c.io.on_color, [255, 0, 0, 255]);
     assert_eq!(c.color, [0; 3]);
     for facing in Facing::ALL {
@@ -43,12 +45,42 @@ fn joystick_native_attributes_colors_ports_and_roundtrip() {
     }
 }
 #[test]
+fn joystick_label_font_survives_legacy_and_native_round_trips() {
+    use crate::ProjectFormat::{Circ, Lrs};
+    let source = xml(
+        "Joystick",
+        r#"<a name="labelfont" val="Noto Serif bolditalic 24"/>"#,
+    );
+    let mut imported = parse(&source).unwrap();
+    assert!(imported.warnings.is_empty() && !imported.partial);
+    let font = &imported.document.main_circuit().circuit.components[0].font;
+    assert_eq!(
+        (font.family.as_str(), font.size, font.bold, font.italic),
+        ("Noto Serif", 24, true, true)
+    );
+    crate::native::IdentityAssignments::default()
+        .complete(&mut imported.document)
+        .unwrap();
+    let bytes = Lrs.export(&imported.document).unwrap();
+    let legacy = Circ.export(&Lrs.parse(&bytes).unwrap().document).unwrap();
+    assert!(
+        std::str::from_utf8(&legacy)
+            .unwrap()
+            .contains(r#"name="labelfont" val="Noto Serif bolditalic 24""#)
+    );
+    let reopened = Circ.parse(&legacy).unwrap();
+    assert!(reopened.warnings.is_empty() && !reopened.partial);
+    assert_eq!(Lrs.export(&reopened.document).unwrap(), bytes);
+}
+#[test]
 fn unknown_joystick_modes_are_reported_and_invalid_width_cannot_be_saved() {
     for attrs in [
         r#"<a name="bits" val="1"/>"#,
         r#"<a name="bits" val="6"/>"#,
         r#"<a name="width" val="4"/>"#,
         r#"<a name="label" val="unimplemented"/>"#,
+        r#"<a name="labelfont" val="Dialog plain 0"/>"#,
+        r#"<a name="labelfont" val="Dialog invalid 12"/>"#,
         r#"<a name="value" val="0"/>"#,
         r##"<a name="color" val="#12345"/>"##,
         r##"<a name="labelcolor" val="#23456780"/>"##,

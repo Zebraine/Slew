@@ -163,6 +163,10 @@ pub(crate) fn write(
         attribute(out, "labelloc", c.label_facing.name().to_ascii_lowercase())?;
     }
     match c.kind {
+        // Joysticks have a font but no editable label. Keep the default implicit.
+        Kind::Joystick if c.font != logisim_core::ArtworkFont::default() => {
+            attribute(out, "labelfont", crate::fonts::serialize(&c.font)?)?;
+        }
         Kind::Constant => {
             if c.bits < 32 && c.constant >= (1 << c.bits) {
                 return Err(Error("Constant value exceeds width".into()));

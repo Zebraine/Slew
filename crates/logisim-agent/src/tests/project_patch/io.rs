@@ -9,7 +9,10 @@ fn io_edits_move_and_reopen_with_only_persistent_properties() {
             "Slider",
             json!({"bits":32,"slider_reverse":true,"slider_value":u32::MAX,"label":"level","font":{"family":"Serif","size":20,"italic":true,"bold":true},"color":[10,20,30,255]}),
         ),
-        ("Joystick", json!({"bits":5,"facing":"West"})),
+        (
+            "Joystick",
+            json!({"bits":5,"facing":"West","font":{"family":"Noto Serif","size":24,"bold":true,"italic":true}}),
+        ),
         (
             "Keyboard",
             json!({"bits":16,"trigger":"falling","buffer_len":256}),
@@ -47,8 +50,8 @@ fn io_edits_move_and_reopen_with_only_persistent_properties() {
         for (k, v) in props.as_object().unwrap() {
             assert_eq!(&c[k], v);
         }
-        if *kind != "Slider" {
-            for key in ["font", "label", "offset", "cursor", "screen", "buffer"] {
+        for key in ["font", "label", "offset", "cursor", "screen", "buffer"] {
+            if props.get(key).is_none() {
                 assert!(c.get(key).is_none() && c["property_schema"].get(key).is_none());
             }
         }
@@ -76,7 +79,8 @@ fn io_widths_character_encodings_and_runtime_fields_reject_invalid_edits() {
         ("Slider", json!({"bits":2,"slider_value":4})),
         ("Joystick", json!({"bits":1})),
         ("Joystick", json!({"bits":6})),
-        ("Joystick", json!({"font":{"size":10}})),
+        ("Joystick", json!({"font":{"size":0}})),
+        ("Joystick", json!({"label":"Player"})),
         ("Joystick", json!({"offset":[0,0]})),
         ("Keyboard", json!({"bits":8})),
         ("Keyboard", json!({"buffer_len":257})),

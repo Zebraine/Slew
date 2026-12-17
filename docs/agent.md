@@ -145,7 +145,7 @@ For a statically addable kind, the snapshot’s `property_schema` matches the ca
 | LED, SevenSegment, HexDisplay, RGBLED, DotMatrix | Applicable RGBA colors and polarity, RGB `multibit`, matrix rows/columns (1–32), `matrix_input` (column/row/select), circular dots and persistence |
 | ROM, RAM | `bits` (1–32), `address_bits` (2–24), `select_high` and label attributes. ROM has `contents`. RAM has `interface` (shared_sync/shared_async/separate) and `simple`. RAM words belong to the simulation instance |
 | PLA ROM | `inputs`, `terms`, `outputs` (1–32 each), `input_plane`, `output_plane`, `select_high` and label attributes |
-| Slider, Joystick | Slider `bits` (1–32), `slider_reverse`, unsigned `slider_value` within the final width, facing, label, font and color. Joystick `facing` and `bits` (2–5) |
+| Slider, Joystick | Slider `bits` (1–32), `slider_reverse`, unsigned `slider_value` within the final width, facing, label, font and color. Joystick `facing`, `bits` (2–5) and `font`. Legacy `.circ` files without `labelfont` use plain Dialog at size 12 for Joysticks. |
 | Keyboard, TTY | Both accept `bits` of 7 or 16 and `trigger` of rising/falling. Keyboard `buffer_len` is 1–256. TTY provides `rows` (1–48), `columns` (1–120) and RGBA `on_color` and `background` |
 
 ### Memory, subcircuits and storage

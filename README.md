@@ -144,7 +144,6 @@ The desktop host connects the `logisim-ui` workbench to the GUI-free `logisim-ed
 ## Known limitations
 
 - **Settings → Editor** sets the font family (Dialog, Monospace or Serif), size, bold and italic for new labels. Remembered templates keep edited fonts. If no system serif face is available, Serif falls back to the proportional font with a warning.
-- Legacy `.circ` omits the Joystick label font. It reopens at size 12 regardless of the configured default.
 - Dark mode outlines custom subcircuit artwork and plugin boundaries. Plugin authors control interior contrast.
 - PNG export and **File → Print…** preview render a snapshot of the canvas on the CPU. Printing uses the default printer and page settings via `lp` on Linux/macOS or the PNG print handler through PowerShell on Windows. You can cancel the command before its 20-second timeout. Cancel accepted jobs in the system queue.
 - Manual checks covered the Linux desktop on Wayland and X11 and the Agent on Linux x86-64. The Windows and macOS interfaces, printing on those platforms and physical print output remain unverified.

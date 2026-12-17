@@ -274,7 +274,8 @@ fn memory_programming_and_terminal_schemas_describe_only_persistent_fields() {
         assert_eq!(pla[key]["items"]["maxItems"], pla[columns]["maximum"]);
     }
     assert_eq!(fields("Slider")["slider_value"]["x-wordBits"], "bits");
-    assert_eq!(fields("Joystick").as_object().unwrap().len(), 2);
+    assert_eq!(fields("Joystick").as_object().unwrap().len(), 3);
+    assert_eq!(fields("Joystick")["font"], fields("Slider")["font"]);
     for term in ["Keyboard", "TTY"] {
         assert_eq!(fields(term)["bits"]["enum"], json!([7, 16]));
         assert_eq!(

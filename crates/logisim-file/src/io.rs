@@ -6,7 +6,10 @@ pub(crate) fn allowed(kind: Kind, key: &str) -> bool {
         return crate::terminal::allowed(kind, key);
     }
     if kind == Kind::Joystick {
-        return matches!(key, "facing" | "bits" | "color" | "labelcolor");
+        return matches!(
+            key,
+            "facing" | "bits" | "color" | "labelfont" | "labelcolor"
+        );
     }
     (kind != Kind::RgbLed && key == "color")
         || (kind == Kind::RgbLed && key == "multibit")
@@ -58,14 +61,17 @@ pub(crate) fn read(c: &mut Component, a: &BTreeMap<String, String>) -> Result<()
         Kind::HexDisplay => 4,
         _ => 1,
     };
-    if c.kind == Kind::Joystick
-        && let Some(text) = a.get("labelcolor")
-    {
-        if text.len() != 7 {
-            return Err(Error("Invalid joystick label color".into()));
+    if c.kind == Kind::Joystick {
+        if let Some(font) = a.get("labelfont") {
+            c.font = crate::fonts::parse(font)?;
         }
-        let [r, g, b, _] = rgba(text)?;
-        c.color = [r, g, b];
+        if let Some(text) = a.get("labelcolor") {
+            if text.len() != 7 {
+                return Err(Error("Invalid joystick label color".into()));
+            }
+            let [r, g, b, _] = rgba(text)?;
+            c.color = [r, g, b];
+        }
     }
     if c.kind == Kind::RgbLed {
         c.io.rgb_multibit = match a.get("multibit").map(String::as_str) {

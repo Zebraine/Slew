@@ -139,10 +139,12 @@ fn interface_ports(interface: &Interface) -> Value {
 }
 fn component(c: &Component) -> Result<Value> {
     let mut data = json!({"id":c.id,"kind":c.kind.name(),"position":point(c.position),"facing":c.facing.name(),"bits":c.bits});
-    if !matches!(c.kind, Kind::Joystick | Kind::Keyboard | Kind::Tty) {
-        data["label"] = json!(c.label);
-        data["font"] = json!({"family":c.font.family,"size":c.font.size,"bold":c.font.bold,"italic":c.font.italic});
-        data["color"] = json!([c.color[0], c.color[1], c.color[2], c.color_alpha]);
+    if !c.kind.is_terminal() {
+        data["font"] = json!(c.font);
+        if c.kind != Kind::Joystick {
+            data["label"] = json!(c.label);
+            data["color"] = json!([c.color[0], c.color[1], c.color[2], c.color_alpha]);
+        }
     }
     let ports: Vec<_> = c
         .ports()

@@ -99,6 +99,8 @@ pub(super) fn fields(kind: Kind) -> Vec<(&'static str, Rule)> {
                 },
             ));
         }
+    } else if kind == Kind::Joystick {
+        fields.push(("font", Rule::Font));
     }
     fields
 }
