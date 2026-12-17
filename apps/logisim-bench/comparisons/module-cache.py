@@ -18,7 +18,7 @@ TRAJECTORIES = {"plugin": ("a2689cffb70ff825", 512, 1536),
 
 
 def size(directory):
-    return sum(p.stat().st_size for p in directory.glob("slot-*"))
+    return sum(p.stat().st_size for p in directory.glob("v2-??-?"))
 
 
 def measure(bench, name, root, mode, runs, cpu, fixtures):
@@ -52,7 +52,7 @@ def one_trial(args, name, trial):
             assert rows[-1]["hits_so_far"] == len(rows) - (key == "empty")
             assert all(r["cache_warning"] is None for r in rows)
 
-        record, = root.glob("slot-*")
+        record, = root.glob("v2-??-?")
         record.write_bytes(record.read_bytes()[:12])
         result["corrupt"] = run()
         assert result["corrupt"]["opens"][0]["cache_warning"]

@@ -6,8 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 [features]
-wasmtime-abi4 = ["dep:wasmtime"]
-wasmtime-cache = ["wasmtime-abi4", "wasmtime/cache", "dep:sha2", "dep:libc"]
+wasmtime-abi4 = ["dep:wasmtime", "dep:rayon", "dep:sha2"]
+wasmtime-cache = ["wasmtime-abi4", "wasmtime/cache", "dep:libc"]
 compare-wasmtime = ["wasmtime-abi4", "wasmtime/cache"]
 engine-study = ["plugin-metrics"]
 plugin-metrics = ["logisim-plugin-api/plugin-metrics"]
@@ -18,7 +18,8 @@ serde.workspace = true
 serde_json.workspace = true
 wasmparser = { version = "=0.239.0", default-features = false }
 wasmi = { version = "=1.1.0", default-features = false, features = ["std"] }
-wasmtime = { version = "=36.0.20", default-features = false, features = ["std", "runtime", "cranelift"], optional = true }
+wasmtime = { version = "=36.0.20", default-features = false, features = ["std", "runtime", "cranelift", "parallel-compilation"], optional = true }
+rayon = { version = "=1.12.0", optional = true }
 sha2 = { version = "=0.10.9", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]

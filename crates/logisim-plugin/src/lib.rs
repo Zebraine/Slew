@@ -15,7 +15,7 @@ mod backend;
 mod frame;
 mod interaction;
 mod metadata;
-#[cfg(feature = "wasmtime-cache")]
+#[cfg(feature = "wasmtime-abi4")]
 pub mod module_cache;
 mod presentation;
 mod raster;

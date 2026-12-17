@@ -1,4 +1,4 @@
-use super::Outcome;
+use super::{Key, Outcome};
 use crate::{Plugin, backend};
 use sha2::{Digest, Sha256};
 use std::{
@@ -9,9 +9,11 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-// At most 32 published records. A collision only evicts a previous entry.
-// Temporary directories are exclusive to one open; concurrent writers publish by rename.
-const SLOTS: u8 = 32;
+// Layout v2 has its own file names and a checksummed type/version tag. Keep the
+// compilation fingerprint stable; v1 slot-* files are never opened or replaced.
+const SETS: u8 = 16;
+const WAYS: u8 = 2;
+const HEADER: &[u8] = b"LRSW\x02";
 const MAX_RECORD: usize = 16 * 1024 * 1024;
 const DOMAIN: &[u8] = b"logisim-rs/wasmtime-cache/v1/36.0.20\0";
 
@@ -30,12 +32,17 @@ impl Hasher for Fingerprint {
     }
 }
 
-fn key(engine: &wasmtime::Engine, wasm: &[u8]) -> [u8; 32] {
+fn key(engine: &wasmtime::Engine, source: Key) -> [u8; 32] {
     let mut hash = Fingerprint(Sha256::new_with_prefix(DOMAIN));
     engine.precompile_compatibility_hash().hash(&mut hash);
-    hash.write(&crate::FUEL.to_le_bytes());
-    hash.write(&Sha256::digest(wasm));
+    hash.write(&source.fuel.to_le_bytes());
+    hash.write(&source.digest);
     hash.0.finalize().into()
+}
+
+#[cfg(test)]
+pub(crate) fn set_for_test(engine: &wasmtime::Engine, wasm: &[u8]) -> u8 {
+    key(engine, Key::new(wasm))[0] % SETS
 }
 
 fn private_root(path: &Path, uid: u32) -> io::Result<()> {
@@ -70,10 +77,7 @@ fn private_root(path: &Path, uid: u32) -> io::Result<()> {
             || !(system_tmp || owned && meta.mode() & 0o022 == 0)
             || (part == path && (meta.uid() != uid || meta.mode() & 0o777 != 0o700))
         {
-            return Err(invalid(&format!(
-                "Untrusted cache directory or permissions: {}",
-                part.display()
-            )));
+            return Err(invalid("Untrusted cache directory or permissions"));
         }
     }
     Ok(())
@@ -88,17 +92,14 @@ impl Drop for Scratch {
         // never recreates missing directories, and this random name is never reused.
         let retired = self.0.with_extension("retired");
         if let Err(e) = fs::rename(&self.0, &retired).and_then(|()| fs::remove_dir_all(&retired)) {
-            eprintln!(
-                "Could not remove temporary Wasmtime cache {}: {e}",
-                self.0.display()
-            );
+            eprintln!("Could not remove temporary Wasmtime cache: {e}");
         }
     }
 }
 
 pub(super) struct Cache {
     scratch: Scratch,
-    entry: PathBuf,
+    root: PathBuf,
     key: [u8; 32],
     uid: u32,
     cache: wasmtime::Cache,
@@ -107,7 +108,7 @@ pub(super) struct Cache {
 
 // Pass only a newly created private directory to Wasmtime. Its asynchronous housekeeping
 // and unverified on-disk format never have access to the directory of published records.
-pub(super) fn prepare(root: &Path, wasm: &[u8]) -> io::Result<Cache> {
+pub(super) fn prepare(root: &Path, source: Key) -> io::Result<Cache> {
     let uid = fs::metadata("/proc/self")?.uid();
     private_root(root, uid)?;
     let mut random = [0; 16];
@@ -117,13 +118,15 @@ pub(super) fn prepare(root: &Path, wasm: &[u8]) -> io::Result<Cache> {
     let scratch = Scratch(stage);
     let mut options = wasmtime::CacheConfig::new();
     options.with_directory(&scratch.0);
-    let cache = wasmtime::Cache::new(options).map_err(io::Error::other)?;
+    let cache = wasmtime::Cache::new(options)
+        .map_err(|_| io::Error::other("Could not initialize private Wasmtime cache"))?;
     let mut config = backend::wasmtime_config();
     config.cache(Some(cache.clone()));
-    let engine = wasmtime::Engine::new(&config).map_err(io::Error::other)?;
-    let key = key(&engine, wasm);
+    let engine = wasmtime::Engine::new(&config)
+        .map_err(|_| io::Error::other("Could not initialize cache-enabled Wasmtime engine"))?;
+    let key = key(&engine, source);
     Ok(Cache {
-        entry: root.join(format!("slot-{:02x}", key[0] % SLOTS)),
+        root: root.to_owned(),
         scratch,
         key,
         uid,
@@ -164,14 +167,21 @@ fn limited(file: File) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+enum Slot {
+    Occupied,
+    Empty,
+    Damaged(io::Error),
+    Match(Vec<u8>),
+}
+
 impl Cache {
-    fn restore(&self) -> io::Result<Option<File>> {
+    fn read_slot(&self, path: &Path) -> io::Result<Slot> {
         let record = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&self.entry)
+            .open(path)
         {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Slot::Empty),
             result => result?,
         };
         let meta = record.metadata()?;
@@ -192,12 +202,60 @@ impl Cache {
         if Sha256::digest(body)[..] != *digest {
             return Err(invalid("Cache record checksum mismatch"));
         }
-        let Some((key, artifact)) = body.split_at_checked(32) else {
+        let Some((key, rest)) = body.split_at_checked(32) else {
             return Err(invalid("Truncated cache key"));
         };
-        if key != self.key {
-            return Ok(None);
+        if !rest.starts_with(HEADER) {
+            return Err(invalid("Invalid cache record type or version"));
         }
+        if key != self.key {
+            return Ok(Slot::Occupied);
+        }
+        Ok(Slot::Match(bytes))
+    }
+
+    // Prefer an exact match, then a damaged or empty record. When both ways
+    // contain other keys, a second fingerprint byte breaks the tie deterministically.
+    fn lookup(&self) -> io::Result<(PathBuf, Slot)> {
+        let set = self.key[0] % SETS;
+        let mut candidate = None;
+        for way in 0..WAYS {
+            let path = self.root.join(format!("v2-{set:02x}-{way}"));
+            let slot = match self.read_slot(&path) {
+                Err(e) if e.kind() == ErrorKind::InvalidData => Slot::Damaged(e),
+                result => result?,
+            };
+            match (&slot, &candidate) {
+                (Slot::Match(_), _) => return Ok((path, slot)),
+                (_, None) | (Slot::Damaged(_), _) | (Slot::Empty, Some((_, Slot::Occupied))) => (),
+                (Slot::Occupied, Some((_, Slot::Occupied))) if way == self.key[1] % WAYS => (),
+                _ => continue,
+            }
+            candidate = Some((path, slot));
+        }
+        Ok(candidate.expect("non-empty set"))
+    }
+
+    // Linux flock on the private directory coordinates separate processes
+    // without creating a lock file. Never hold it across compilation or guest work.
+    fn directory(&self) -> io::Result<File> {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(&self.root)
+    }
+
+    fn restore(&self) -> io::Result<Option<File>> {
+        let bytes = {
+            let directory = self.directory()?;
+            directory.lock_shared()?;
+            match self.lookup()?.1 {
+                Slot::Match(bytes) => bytes,
+                Slot::Damaged(error) => return Err(error),
+                Slot::Empty | Slot::Occupied => return Ok(None),
+            }
+        };
+        let artifact = &bytes[64 + HEADER.len()..];
         let split = artifact
             .iter()
             .take(150)
@@ -238,11 +296,12 @@ impl Cache {
                     continue;
                 }
                 let payload = limited(File::open(file.path())?)?;
-                if payload.len() + 65 + names.len() > MAX_RECORD {
+                if payload.len() + 65 + HEADER.len() + names.len() > MAX_RECORD {
                     return Err(invalid("Compiled artifact exceeds slot budget"));
                 }
                 let mut digest = Sha256::new();
                 digest.update(self.key);
+                digest.update(HEADER);
                 digest.update(names.as_bytes());
                 digest.update(b"\n");
                 digest.update(&payload);
@@ -254,9 +313,15 @@ impl Cache {
                     .open(&tmp)?;
                 f.write_all(&digest.finalize())?;
                 f.write_all(&self.key)?;
+                f.write_all(HEADER)?;
                 writeln!(f, "{names}")?;
                 f.write_all(&payload)?;
-                return fs::rename(tmp, &self.entry);
+                // Recheck the set after compilation: a concurrent writer may
+                // have filled the previously free way, even with this same key.
+                let directory = self.directory()?;
+                directory.lock()?;
+                let (entry, _) = self.lookup()?;
+                return fs::rename(tmp, entry);
             }
         }
         Err(invalid("Wasmtime did not produce a cacheable artifact"))
@@ -300,23 +365,25 @@ mod tests {
     fn key_changes_with_source_fuel_and_compiler_options() {
         let mut config = backend::wasmtime_config();
         let initial = wasmtime::Engine::new(&config).unwrap();
-        let id = key(&initial, b"module one");
-        assert_ne!(id, key(&initial, b"module two"));
-        assert_eq!(
-            id,
-            key(&wasmtime::Engine::new(&config).unwrap(), b"module one")
-        );
-        config.consume_fuel(false);
+        let source = Key::new(b"module one");
+        let id = key(&initial, source);
+        assert_ne!(id, key(&initial, Key::new(b"module two")));
         assert_ne!(
             id,
-            key(&wasmtime::Engine::new(&config).unwrap(), b"module one")
+            key(
+                &initial,
+                Key {
+                    fuel: source.fuel + 1,
+                    ..source
+                }
+            )
         );
+        assert_eq!(id, key(&wasmtime::Engine::new(&config).unwrap(), source));
+        config.consume_fuel(false);
+        assert_ne!(id, key(&wasmtime::Engine::new(&config).unwrap(), source));
         config
             .consume_fuel(true)
             .cranelift_opt_level(wasmtime::OptLevel::None);
-        assert_ne!(
-            id,
-            key(&wasmtime::Engine::new(&config).unwrap(), b"module one")
-        );
+        assert_ne!(id, key(&wasmtime::Engine::new(&config).unwrap(), source));
     }
 }

@@ -38,19 +38,27 @@ impl From<WasmEngine> for PluginLoader {
 impl PluginLoader {
     pub fn load(&self, bytes: &[u8]) -> Result<Plugin, String> {
         match self {
+            #[cfg(feature = "wasmtime-abi4")]
+            Self::Direct(WasmEngine::Wasmtime) => Self::load_native(bytes, None),
             Self::Direct(engine) => Plugin::load_with_engine(bytes, *engine),
             #[cfg(feature = "wasmtime-cache")]
-            Self::Cached(directory) => {
-                let (plugin, outcome) = logisim_plugin::module_cache::load(bytes, directory)?;
-                if let Some(reason) = outcome.warning() {
-                    eprintln!(
-                        "Wasmtime cache ({}): {reason}. Compiled from source Wasm.",
-                        directory.display()
-                    );
-                }
-                Ok(plugin)
-            }
+            Self::Cached(directory) => Self::load_native(bytes, Some(directory)),
         }
+    }
+
+    #[cfg(feature = "wasmtime-abi4")]
+    fn load_native(bytes: &[u8], directory: Option<&Path>) -> Result<Plugin, String> {
+        use logisim_plugin::module_cache::ModuleMemoryCache;
+        static MODULES: std::sync::LazyLock<ModuleMemoryCache> =
+            std::sync::LazyLock::new(ModuleMemoryCache::default);
+        let (plugin, outcome) = MODULES.load(bytes, directory)?;
+        if std::env::var_os("LOGISIM_WASM_CACHE_TRACE").is_some() {
+            eprintln!("Wasmtime cache: {}", outcome.label());
+        }
+        if let Some(reason) = outcome.warning() {
+            eprintln!("Wasmtime cache: {reason}. Compiled from source Wasm.");
+        }
+        Ok(plugin)
     }
 }
 

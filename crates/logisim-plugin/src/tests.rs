@@ -370,6 +370,8 @@ fn loading_pins_the_engine_per_module_and_implicit_load_stays_wasmi() {
 
 #[cfg(all(target_os = "linux", feature = "wasmtime-cache"))]
 mod module_cache;
+#[cfg(feature = "wasmtime-abi4")]
+mod module_memory;
 
 #[test]
 fn execution_metadata_is_strict_and_old_manifest_bytes_omit_it() {

@@ -53,9 +53,8 @@ impl Engine {
 
     pub(super) fn compile(&self, bytes: &[u8]) -> Result<Module> {
         macro_rules! compile {
-            ($runtime:ident, $engine:expr, $variant:ident) => {{
-                let module = timed!("module_compile", $runtime::Module::new($engine, bytes))
-                    .map_err(error)?;
+            ($variant:ident, $compile:expr) => {{
+                let module = timed!("module_compile", $compile).map_err(error)?;
                 if module.imports().next().is_some() {
                     return Err("Plugin imports are not supported (including WASI).".into());
                 }
@@ -63,7 +62,7 @@ impl Engine {
             }};
         }
         match self {
-            Self::Wasmi(engine) => compile!(wasmi, engine, Wasmi),
+            Self::Wasmi(engine) => compile!(Wasmi, wasmi::Module::new(engine, bytes)),
             #[cfg(feature = "wasmtime-abi4")]
             Self::Wasmtime(engine) => {
                 timed!(
@@ -71,16 +70,45 @@ impl Engine {
                     wasmi::Module::validate(&wasmi::Engine::default(), bytes)
                 )
                 .map_err(error)?;
-                compile!(wasmtime, engine, Wasmtime)
+                compile!(Wasmtime, compile_native(engine, bytes))
             }
         }
+    }
+}
+
+// Wasmtime runs its parallel iterators in the calling Rayon pool. Share a bounded
+// pool across all engines, without changing the host's global Rayon configuration.
+#[cfg(feature = "wasmtime-abi4")]
+fn compiler_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: std::sync::LazyLock<Option<rayon::ThreadPool>> = std::sync::LazyLock::new(|| {
+        let threads = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(6);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("wasm-compiler-{i}"))
+            .build()
+            .ok()
+    });
+    POOL.as_ref()
+}
+
+#[cfg(feature = "wasmtime-abi4")]
+fn compile_native(engine: &wasmtime::Engine, bytes: &[u8]) -> wasmtime::Result<wasmtime::Module> {
+    let compile = || wasmtime::Module::new(engine, bytes);
+    match compiler_pool() {
+        Some(pool) => pool.install(compile),
+        None => compile(),
     }
 }
 
 #[cfg(feature = "wasmtime-abi4")]
 pub(super) fn wasmtime_config() -> wasmtime::Config {
     let mut config = wasmtime::Config::new();
-    config.consume_fuel(true);
+    config
+        .consume_fuel(true)
+        .cranelift_opt_level(wasmtime::OptLevel::Speed)
+        .parallel_compilation(compiler_pool().is_some());
     config
 }
 

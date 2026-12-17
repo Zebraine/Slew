@@ -3345,6 +3345,7 @@ version = "0.5.0"
 dependencies = [
  "libc",
  "logisim-plugin-api",
+ "rayon",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6417,6 +6418,7 @@ dependencies = [
  "once_cell",
  "postcard",
  "pulley-interpreter",
+ "rayon",
  "rustix",
  "serde",
  "serde_derive",
