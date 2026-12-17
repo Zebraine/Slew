@@ -13,6 +13,7 @@ pub mod i18n;
 pub mod input;
 pub mod libraries;
 pub mod memory;
+pub mod pacing;
 pub mod pla;
 pub mod plugins;
 pub mod project;
@@ -31,8 +32,8 @@ pub use i18n::Language;
 pub use input::{KeyEvent, KeyId, Modifiers, PointerButton, PointerEvent, PointerPhase};
 pub use plugins::{PluginImportTarget, PluginInputTarget};
 pub use settings::{
-    CONFIG_VERSION, DefaultZoom, FileSettings, FontPreset, RecoveryView, Settings, SnapshotState,
-    TickHz, UiScale, WorkspaceSettings,
+    CONFIG_VERSION, DefaultZoom, FileSettings, FontPreset, MaxFrameRate, RecoveryView, Settings,
+    SnapshotState, TickHz, UiScale, WorkspaceSettings,
 };
 pub use simulation::{
     DEFAULT_TICK_HZ, InputValue, MAX_TICK_HZ, SignalTone, SignalView, SimulationAction,

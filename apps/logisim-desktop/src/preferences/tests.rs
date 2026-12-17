@@ -119,7 +119,7 @@ fn missing_fields_default_and_invalid_json_stays_intact_after_edits() {
     for json in [
         "{",
         "{}",
-        r#"{"version":18}"#,
+        r#"{"version":19}"#,
         r#"{"version":16,"editor":{"default_font_family":"unknown"}}"#,
         r#"{"version":16,"editor":{"default_font_italic":1}}"#,
         r#"{"version":15,"appearance":{"dark_artwork_contrast":"false"}}"#,
@@ -225,6 +225,7 @@ fn all_fields_restart_reset_and_atomic_conflict_protection() {
         ui_scale: UiScale::P125,
         reduce_motion: true,
         show_telemetry: false,
+        max_frame_rate: logisim_editor::MaxFrameRate::Vsync,
         signal_palette: logisim_editor::SignalPalette::ColorblindSafe,
         show_wire_values: false,
         show_origin_marker: false,
@@ -410,7 +411,7 @@ fn layout_waits_for_idle_or_close_and_restores_only_when_enabled() {
 }
 
 #[test]
-fn earlier_preferences_migrate_to_v17_and_editor_defaults_round_trip() {
+fn earlier_preferences_migrate_to_v18_and_editor_defaults_round_trip() {
     for version in 1..=16 {
         let json = serde_json::json!({"version":version,"editor":{"show_grid":false}});
         let config = schema::decode(json.to_string().as_bytes()).unwrap();
@@ -731,7 +732,7 @@ fn portable_files_migrate_validate_bindings_and_ignore_host_metadata() {
     for json in [
         "",
         "{}",
-        r#"{"version":18}"#,
+        r#"{"version":19}"#,
         r#"{"version":16,"editor":{"default_font_family":"unknown"}}"#,
         r#"{"version":16,"editor":{"default_font_italic":1}}"#,
         r#"{"version":15,"appearance":{"dark_artwork_contrast":"false"}}"#,
@@ -1003,7 +1004,8 @@ fn desktop_and_agent_edits_drop_retired_v17_fields() {
     assert!(patched["settings"]["simulation"].get("mode").is_none());
     assert!(patched["settings"].get("plugins").is_none());
     let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["version"], 17);
+    assert_eq!(saved["version"], 18);
+    assert_eq!(saved["appearance"]["max_frame_rate"], "120-hz");
     assert!(saved["simulation"].get("mode").is_none());
     assert!(saved["plugins"].get("wasm_engine").is_none());
     let mut reopened = Workspace::default();
@@ -1156,4 +1158,22 @@ fn agent_upgrades_old_fields_and_preserves_local_directory() {
     let decoded = schema::decode(&bytes).unwrap();
     assert_eq!(decoded.settings.tick_hz.get(), 8);
     assert_eq!(decoded.plugins.directory(), Some(temp.0.as_path()));
+}
+
+#[test]
+fn presentation_cap_defaults_migrates_and_rejects_unknown_rates() {
+    use logisim_editor::MaxFrameRate::*;
+    for version in 1..=18 {
+        let data = serde_json::json!({"version":version});
+        let c = schema::decode(data.to_string().as_bytes()).unwrap();
+        assert_eq!(c.settings.max_frame_rate, Hz120);
+    }
+    for (name, rate) in [("60-hz", Hz60), ("120-hz", Hz120), ("vsync", Vsync)] {
+        let data = serde_json::json!({"version":18,"appearance":{"max_frame_rate":name}});
+        let c = schema::decode(data.to_string().as_bytes()).unwrap();
+        assert_eq!(c.settings.max_frame_rate, rate);
+        let saved: serde_json::Value = serde_json::from_slice(&schema::encode(&c)).unwrap();
+        assert_eq!(saved["appearance"]["max_frame_rate"], name);
+    }
+    assert!(schema::decode(br#"{"version":18,"appearance":{"max_frame_rate":"144-hz"}}"#).is_err());
 }

@@ -1,6 +1,17 @@
 pub const DEFAULT_TICK_HZ: u32 = 4;
 pub const MAX_TICK_HZ: u32 = 32768;
-pub const CONFIG_VERSION: u32 = 17;
+pub const CONFIG_VERSION: u32 = 18;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum MaxFrameRate {
+    #[serde(rename = "60-hz")]
+    Hz60,
+    #[default]
+    #[serde(rename = "120-hz")]
+    Hz120,
+    #[serde(rename = "vsync")]
+    Vsync,
+}
 
 pub const FONT_SIZES: std::ops::RangeInclusive<u8> = 8..=32;
 pub const GATE_INPUTS: std::ops::RangeInclusive<u8> = 2..=32;

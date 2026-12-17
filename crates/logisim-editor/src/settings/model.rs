@@ -4,7 +4,7 @@ use crate::{Accent, Density, Language};
 use logisim_core::{GateSize, Radix};
 
 pub use logisim_preferences::model::{
-    DefaultZoom, FileSettings, FontPreset, TickHz, UiScale, WorkspaceSettings,
+    DefaultZoom, FileSettings, FontPreset, MaxFrameRate, TickHz, UiScale, WorkspaceSettings,
 };
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -19,6 +19,7 @@ pub struct Settings {
     pub ui_scale: UiScale,
     pub reduce_motion: bool,
     pub show_telemetry: bool,
+    pub max_frame_rate: MaxFrameRate,
     pub signal_palette: SignalPalette,
     pub show_wire_values: bool,
     pub show_origin_marker: bool,
@@ -54,6 +55,7 @@ impl Default for Settings {
             ui_scale: UiScale::default(),
             reduce_motion: false,
             show_telemetry: true,
+            max_frame_rate: MaxFrameRate::default(),
             signal_palette: SignalPalette::default(),
             show_wire_values: true,
             show_origin_marker: true,

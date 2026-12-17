@@ -23,6 +23,8 @@ fn visible(entry: &Entry, category: Category, q: &str, settings: Settings) -> bo
         return entry.category == category;
     }
     if entry.matches(q)
+        || (matches!(entry.control, Control::MaxFrameRate)
+            && indexed(q, &["60 Hz", "120 Hz", "VSync"]))
         || (matches!(entry.control, Control::Frequency)
             && indexed(q, &["Live", "Automatic ticks", "No clock in this circuit"]))
     {
@@ -608,7 +610,10 @@ impl Ui<'_> {
                             .child(tr(entry.label)),
                     ),
             )
-            .child(self.note(tr(entry.help)).text_size(skin.px(12.)));
+            .child(self.note(tr(entry.help)).text_size(skin.px(12.)))
+            .when(!self.ws.panels.settings.query.trim().is_empty(), |d| {
+                d.text_color(color(skin.a.selected_fg))
+            });
         let reset = hint(
             self.button(
                 if changed { "↺" } else { "" },
@@ -857,6 +862,22 @@ impl Ui<'_> {
                             setting(Op::Set(i, Box::default())),
                         ))
                     });
+            }
+            Control::MaxFrameRate => {
+                use logisim_editor::MaxFrameRate::*;
+                line = line.child(self.segmented(
+                    "max-frame-rate",
+                    [(Hz60, "60 Hz"), (Hz120, "120 Hz"), (Vsync, "VSync")].map(|(rate, label)| {
+                        (
+                            tr(label).into(),
+                            s.max_frame_rate == rate,
+                            set(Settings {
+                                max_frame_rate: rate,
+                                ..s
+                            }),
+                        )
+                    }),
+                ));
             }
             Control::SignalPalette => {
                 choices!(signal_palette, SignalPalette::ALL, v, v.name());
@@ -1241,8 +1262,29 @@ mod tests {
         assert_eq!(page.category, Category::Files);
     }
     #[test]
-    fn v17_stepper_and_typing_share_the_same_limits_and_reset() {
-        assert_eq!(logisim_editor::CONFIG_VERSION, 17);
+    fn search_offers_all_frame_rate_choices_in_both_languages() {
+        let entry = REGISTRY
+            .iter()
+            .find(|e| e.key == "appearance.max_frame_rate")
+            .unwrap();
+        for q in [
+            "最大帧率",
+            "max frame rate",
+            "60 hz",
+            "120 hz",
+            "vsync",
+            "垂直同步",
+        ] {
+            assert!(
+                visible(entry, Category::General, q, Settings::default()),
+                "{q}"
+            );
+        }
+    }
+
+    #[test]
+    fn v18_stepper_and_typing_share_the_same_limits_and_reset() {
+        assert_eq!(logisim_editor::CONFIG_VERSION, 18);
         let mut s = Settings::default();
         for e in REGISTRY {
             if let Some((_, min, max)) = number(e, s) {

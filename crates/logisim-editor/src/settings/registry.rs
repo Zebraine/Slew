@@ -46,6 +46,7 @@ pub enum Control {
     Density,
     Theme,
     Accent,
+    MaxFrameRate,
     SignalPalette,
     Toggle(fn(&mut Settings) -> &mut bool),
     Zoom,
@@ -155,6 +156,13 @@ registry![
         "Show telemetry",
         "Show clock rates during automatic ticks and UI frame rate on wide screens.",
         Control::Toggle(|s| &mut s.show_telemetry)
+    ),
+    (
+        "appearance.max_frame_rate",
+        Appearance,
+        "Max frame rate",
+        "Limit live canvas updates and camera motion. VSync follows the display. Simulation clock speed is independent.",
+        Control::MaxFrameRate
     ),
     (
         "appearance.signal_palette",
@@ -338,6 +346,7 @@ impl Entry {
     pub fn copy(&self, target: &mut Settings, mut source: Settings) {
         match self.control {
             Control::Language => target.language = source.language,
+            Control::MaxFrameRate => target.max_frame_rate = source.max_frame_rate,
             Control::SignalPalette => target.signal_palette = source.signal_palette,
             Control::Density => target.density = source.density,
             Control::Theme => target.theme = source.theme,

@@ -41,6 +41,7 @@ pub fn catalog() -> Value {
                 "appearance.theme" => choices(json!(["light", "dark"])),
                 "appearance.density" => choices(json!(["comfortable", "compact"])),
                 "appearance.accent" => choices(json!(["indigo", "blue", "teal"])),
+                "appearance.max_frame_rate" => choices(json!(["60-hz", "120-hz", "vsync"])),
                 "appearance.signal_palette" => {
                     choices(json!(["default", "high-contrast", "colorblind-safe"]))
                 }

@@ -35,7 +35,7 @@ const TOOLS: [(&str, &str, Effect); 20] = [
     ),
     (
         "settings_catalog",
-        "List portable v17 preference keys, defaults and allowed values.",
+        "List portable v18 preference keys, defaults and allowed values.",
         Effect::ReadOnly,
     ),
     (

@@ -132,6 +132,34 @@ fn segment_arrows_retain_keyboard_focus_and_checkbox_space_toggles_grid() {
 }
 
 #[test]
+fn frame_rate_arrows_keep_focus_and_do_not_queue_simulation_commands() {
+    use logisim_editor::MaxFrameRate::*;
+    let mut h = Workbench::new();
+    h.ui.simulate_keystrokes("f10");
+    h.click("Settings");
+    h.click("Appearance");
+    let state = |h: &mut Workbench| {
+        h.window
+            .update(&mut h.ui, |v, _, cx| {
+                let m = v.model.read(cx);
+                assert!(m.editor.simulation.actions.is_empty());
+                (
+                    m.settings.max_frame_rate,
+                    m.settings.tick_hz,
+                    m.editor.session.revision(),
+                )
+            })
+            .unwrap()
+    };
+    let (initial, tick, revision) = state(&mut h);
+    assert_eq!(initial, Hz120);
+    h.ui.simulate_keystrokes("tab tab tab tab tab tab left");
+    assert_eq!(state(&mut h), (Hz60, tick, revision));
+    h.ui.simulate_keystrokes("right right");
+    assert_eq!(state(&mut h), (Vsync, tick, revision));
+}
+
+#[test]
 fn settings_switch_keeps_space_activation_when_reset_button_appears() {
     let mut h = Workbench::new();
     h.ui.simulate_keystrokes("f10");
