@@ -104,6 +104,7 @@ impl GpuiWorkspace {
         let mut draft = Draft::new(value, limit, multi);
         match field {
             Field::Color(_, len) | Field::ColorHex(len) => draft.color_len = Some(len),
+            Field::Panel(dialogs::Input::ThemeColor(_)) => draft.color_len = Some(3),
             Field::Input(_, bits) => draft.input_bits = Some(bits),
             _ => {}
         }
@@ -151,7 +152,20 @@ impl GpuiWorkspace {
                 }
             }
         }
-        if let Some((Field::Panel(field), draft)) = &self.edit {
+        if let Some((Field::Panel(dialogs::Input::ThemeColor(slot)), draft)) = &self.edit {
+            if !draft.invalid()
+                && let Some(value) = parse_color(&draft.text, 3)
+            {
+                self.model.update(cx, |m, cx| {
+                    if draft.text.eq_ignore_ascii_case(&draft.original) {
+                        m.finish_color(false);
+                    } else {
+                        m.preview_color(*slot, [value[0], value[1], value[2]]);
+                    }
+                    cx.notify()
+                })
+            }
+        } else if let Some((Field::Panel(field), draft)) = &self.edit {
             self.model
                 .update(cx, |m, _| self.panels.typing(m, *field, &draft.text))
         }
@@ -189,6 +203,11 @@ impl GpuiWorkspace {
             if result == Edit::Cancel {
                 self.ports = d.original
             }
+        } else if let Field::Panel(dialogs::Input::ThemeColor(_)) = field {
+            self.model.update(cx, |m, cx| {
+                m.finish_color(result == Edit::Commit);
+                cx.notify();
+            });
         } else if let Field::Panel(field) = field {
             self.finish_panel_field(
                 field,
@@ -300,6 +319,12 @@ impl GpuiWorkspace {
                 self.drag.take_if(|d| matches!(d, Drag::Slider(..)))
         {
             self.preview = None;
+            if matches!(target, Slider::ThemeColor(..)) {
+                self.model.update(cx, |m, cx| {
+                    m.finish_color(false);
+                    cx.notify()
+                });
+            }
             if let Slider::Channel(i) = target
                 && let Some(Modal::Color(_, _, bytes)) = &mut self.modal
             {
@@ -488,6 +513,18 @@ impl GpuiWorkspace {
                 self.preview = Some((i, value));
                 cx.notify()
             }
+            Slider::ThemeColor(slot, i) => self.model.update(cx, |m, cx| {
+                let mut rgb = logisim_editor::ResolvedTheme::from(&m.display_settings())
+                    .color(slot)
+                    .channels();
+                rgb[i] = value as u8;
+                if value == n.value {
+                    m.finish_color(false)
+                } else {
+                    m.preview_color(slot, rgb)
+                }
+                cx.notify()
+            }),
             Slider::Channel(i) => {
                 if let Some(Modal::Color(_, _, bytes)) = &mut self.modal {
                     bytes[i] = value as u8;
@@ -517,6 +554,7 @@ impl GpuiWorkspace {
                         }
                         m.editor.sync_after_frame()
                     }
+                    Drag::Slider(Slider::ThemeColor(..), ..) => m.finish_color(true),
                     Drag::Button => m.editor.simulation.release_momentary(),
                     _ => {}
                 }

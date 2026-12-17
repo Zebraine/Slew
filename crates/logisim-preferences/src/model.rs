@@ -1,6 +1,6 @@
 pub const DEFAULT_TICK_HZ: u32 = 4;
 pub const MAX_TICK_HZ: u32 = 32768;
-pub const CONFIG_VERSION: u32 = 18;
+pub const CONFIG_VERSION: u32 = 19;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MaxFrameRate {

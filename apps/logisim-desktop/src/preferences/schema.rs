@@ -102,6 +102,8 @@ fn validated<R, W, P>(file: &File<R, W, P>) -> Result<Settings, &'static str> {
         language: language_from_disk(file.general.language),
         density: density_from_disk(file.appearance.density),
         theme: theme_from_disk(file.appearance.theme),
+        color_scheme: file.appearance.color_scheme,
+        custom_colors: file.appearance.custom_colors,
         dark_artwork_contrast: file.appearance.dark_artwork_contrast,
         accent: accent_from_disk(file.appearance.accent),
         ui_scale,
@@ -162,6 +164,8 @@ fn portable(s: Settings) -> File {
         appearance: Appearance {
             density: density_to_disk(s.density),
             theme: theme_to_disk(s.theme),
+            color_scheme: s.color_scheme,
+            custom_colors: s.custom_colors,
             dark_artwork_contrast: s.dark_artwork_contrast,
             accent: accent_to_disk(s.accent),
             ui_scale: f64::from(s.ui_scale.percent()) / 100.0,

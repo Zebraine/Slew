@@ -2,7 +2,7 @@
 use super::Rgba8;
 use crate::Vec2F;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ThemeMode {
     #[default]
     Light,
@@ -24,7 +24,7 @@ pub enum Accent {
     Teal,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AccentColors {
     pub base: Rgba8,
     pub hover: Rgba8,

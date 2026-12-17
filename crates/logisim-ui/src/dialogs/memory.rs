@@ -330,7 +330,6 @@ impl Ui<'_> {
                         .text_center()
                 })),
         );
-        let settings = self.model.settings;
         for start in d.addresses(capacity).step_by(4) {
             let mut cells = row().flex_shrink_0().gap(self.skin.gap()).child(
                 label(format!("{start:0digits$X}"))
@@ -353,11 +352,8 @@ impl Ui<'_> {
                     .when(addr == d.address, |v| v.shadow(s.ring()))
                     .flex_1();
                 if ram && data.is_some() && !range.as_ref().is_some_and(|r| r.contains(&addr)) {
-                    cell = cell.text_color(color(
-                        settings
-                            .signal_palette
-                            .text_ink(settings.theme, SignalTone::word(c.bits, value)),
-                    ))
+                    cell =
+                        cell.text_color(color(s.signals.text_ink(SignalTone::word(c.bits, value))))
                 }
                 cells = cells.child(cell)
             }

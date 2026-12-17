@@ -20,6 +20,17 @@ fn registry_restores_each_field_without_changing_other_preferences() {
         language: Language::SimplifiedChinese,
         density: crate::Density::Compact,
         theme: crate::ThemeMode::Dark,
+        color_scheme: crate::ColorScheme::Nord,
+        custom_colors: crate::CustomThemeColors {
+            light: crate::ThemeColorOverrides {
+                canvas: Some([1, 2, 3]),
+                ..Default::default()
+            },
+            dark: crate::ThemeColorOverrides {
+                signal_high: Some([12, 34, 56]),
+                ..Default::default()
+            },
+        },
         dark_artwork_contrast: false,
         accent: crate::Accent::Teal,
         ui_scale: UiScale::P150,
@@ -76,6 +87,13 @@ fn registry_restores_each_field_without_changing_other_preferences() {
         restored.with_changes(alternative, defaults).unwrap(),
         defaults
     );
+    let mut repaired_colors = defaults;
+    repaired_colors.custom_colors.light.grid = Some([88; 3]);
+    repaired_colors.custom_colors.dark.accent = Some([99; 3]);
+    let merged = repaired_colors.with_changes(defaults, alternative).unwrap();
+    assert_eq!(merged.custom_colors.light.grid, Some([88; 3]));
+    assert_eq!(merged.custom_colors.dark.accent, Some([99; 3]));
+    assert_eq!(merged.custom_colors.light.canvas, Some([1, 2, 3]));
     let style = REGISTRY
         .iter()
         .find(|e| e.key == "editor.default_font_bold")
@@ -113,5 +131,25 @@ fn search_finds_settings_by_key_and_localized_label_or_description_across_catego
                 }
             }
         });
+    }
+}
+
+#[test]
+fn search_indexes_every_scheme_and_both_languages_for_color_slots() {
+    let entry = |key| REGISTRY.iter().find(|e| e.key == key).unwrap();
+    for scheme in crate::ColorScheme::ALL {
+        assert!(entry("appearance.color_scheme").matches(&scheme.name().to_lowercase()));
+    }
+    for q in [
+        "grid dots",
+        "自定义颜色",
+        "工作台与画布",
+        "电路信号",
+        "signal_mismatch",
+        "网格点",
+        "rgb",
+        "hex",
+    ] {
+        assert!(entry("appearance.custom_colors").matches(q), "{q}");
     }
 }

@@ -180,3 +180,36 @@ fn sixty_four_live_sessions_per_service_and_closing_releases_one_slot() {
         "session_limit"
     );
 }
+
+#[test]
+fn settings_patch_and_get_share_the_portable_color_schema() {
+    use serde_json::json;
+    let temp = Temp::new();
+    let config = temp.0.join("settings.json");
+    fs::write(&config, br#"{"version":18}"#).unwrap();
+    let mut service = Service::with_root(&temp.0).unwrap();
+    let patch = service
+        .call(Request::SettingsPatch {
+            config: config.clone(),
+            dry_run: false,
+            expected_sha256: None,
+            ops: vec![
+                Operation {
+                    key: "appearance.color_scheme".into(),
+                    value: json!("nord"),
+                },
+                Operation {
+                    key: "appearance.custom_colors".into(),
+                    value: json!({"dark":{"signal_bus":"#fedcba"}}),
+                },
+            ],
+        })
+        .unwrap();
+    let read = service.call(Request::SettingsGet { config }).unwrap();
+    assert_eq!(patch["settings"], read["settings"]);
+    assert_eq!(read["settings"]["appearance"]["color_scheme"], "nord");
+    assert_eq!(
+        read["settings"]["appearance"]["custom_colors"],
+        json!({"light":{},"dark":{"signal_bus":"#FEDCBA"}})
+    );
+}

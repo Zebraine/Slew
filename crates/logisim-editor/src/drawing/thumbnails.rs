@@ -11,8 +11,7 @@ pub struct Thumbnail {
 }
 impl Thumbnail {
     /// Stream strokes into a backend without retaining a second copy of the lines.
-    pub fn lines(&self, mode: crate::ThemeMode) -> impl Iterator<Item = DrawOp> + '_ {
-        let paint = mode.palette();
+    pub fn lines(&self, paint: crate::theme::Palette) -> impl Iterator<Item = DrawOp> + '_ {
         self.segments
             .iter()
             .enumerate()

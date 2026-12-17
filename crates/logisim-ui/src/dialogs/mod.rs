@@ -63,6 +63,7 @@ pub(crate) struct State {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Input {
     Query,
+    ThemeColor(logisim_editor::theme::ColorSlot),
     Number(usize),
     Variable(bool),
     Name,
@@ -399,9 +400,7 @@ impl GpuiWorkspace {
                     index.map_or(0, |i| (i + 1) % n)
                 };
                 let (key, value, limit) = fields[next].clone();
-                if let Input::Number(i) = key {
-                    self.panels.settings.reveal_number.set(Some(i))
-                }
+                self.panels.settings.reveal_input(key);
                 drop(fields);
                 self.start_text(
                     Field::Panel(key),
@@ -438,6 +437,8 @@ impl GpuiWorkspace {
                     self.respond(r, w, cx)
                 }
             } else if self.panels.page == Some(Dialog::Settings) && self.panels.settings.escape() {
+                // Clearing a search or inline picker may remove the focused control.
+                w.focus(&self.focus, cx);
                 cx.notify()
             } else {
                 self.request_close(w, cx)

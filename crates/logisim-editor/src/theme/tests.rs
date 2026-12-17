@@ -1,3 +1,4 @@
+use super::resolve::contrast;
 use super::*;
 
 #[test]
@@ -12,23 +13,6 @@ fn artwork_ink_keeps_straight_alpha_and_authored_colors() {
         dark.component_ink([218, 27, 38], 91),
         Rgba8::new(218, 27, 38, 91)
     );
-}
-
-fn contrast(a: Rgba8, b: Rgba8) -> f64 {
-    let luminance = |c: Rgba8| {
-        assert_eq!(c.a, 255);
-        let [r, g, b] = [c.r, c.g, c.b].map(|n| {
-            let x = f64::from(n) / 255.;
-            if x <= 0.04045 {
-                x / 12.92
-            } else {
-                ((x + 0.055) / 1.055).powf(2.4)
-            }
-        });
-        0.2126 * r + 0.7152 * g + 0.0722 * b
-    };
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 #[test]
@@ -65,4 +49,85 @@ fn workbench_contrast_in_all_button_states() {
             println!("{mode:?} {accent:?} {ratios:.2?}");
         }
     }
+}
+
+#[test]
+fn built_in_schemes_have_readable_text_and_controls_in_each_mode() {
+    for color_scheme in ColorScheme::ALL {
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let s = crate::Settings {
+                theme,
+                color_scheme,
+                ..Default::default()
+            };
+            let ResolvedTheme {
+                palette: p,
+                accent: a,
+                signals,
+            } = ResolvedTheme::from(&s);
+            for bg in [p.canvas, p.surface, p.chrome, p.panel] {
+                assert!(
+                    contrast(p.ink, bg) >= 4.5,
+                    "{color_scheme:?} {theme:?} ink on {bg:?}"
+                );
+            }
+            for bg in [a.base, a.hover, a.primary_pressed] {
+                assert!(
+                    contrast(a.on_primary, bg) >= 4.5,
+                    "{color_scheme:?} {theme:?} button"
+                );
+            }
+            assert!(contrast(a.selected_fg, a.selected) >= 4.5);
+            assert!(contrast(p.grid, p.canvas) > 1.3);
+            use crate::SignalTone::*;
+            for tone in [Low, High, Bus, Unknown, Error, WidthMismatch] {
+                let color = signals.text_ink(tone);
+                assert!(
+                    contrast(color, p.canvas) >= 4.5 && contrast(color, p.surface) >= 4.5,
+                    "{color_scheme:?} {theme:?} signal text {color:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn mode_overrides_preserve_accessibility_choices_and_derive_readable_ink() {
+    use crate::SignalTone::*;
+    let mut s = crate::Settings {
+        color_scheme: ColorScheme::Nord,
+        accent: Accent::Teal,
+        signal_palette: SignalPalette::ColorblindSafe,
+        ..Default::default()
+    };
+    let light = ResolvedTheme::from(&s);
+    assert_eq!(light.accent.base, rgb(0x5E81AC));
+    s.theme = ThemeMode::Dark;
+    let original = ResolvedTheme::from(&s);
+    *s.colors_mut() = ThemeColorOverrides {
+        canvas: Some([5; 3]),
+        surface: Some([6; 3]),
+        text: Some([225; 3]),
+        accent: Some([255, 231, 22]),
+        signal_high: Some([7; 3]),
+        grid: Some([66; 3]),
+        ..Default::default()
+    };
+    let ResolvedTheme {
+        palette: p,
+        accent: a,
+        signals,
+    } = ResolvedTheme::from(&s);
+    assert_eq!(p.component_ink([0; 3], 255), p.ink);
+    assert_eq!(p.grid, rgb(0x424242));
+    assert_eq!(a.base, rgb(0xFFE716));
+    assert!(contrast(a.on_primary, a.base) >= 4.5);
+    assert_eq!(signals.ink(High), rgb(0x070707));
+    assert!(contrast(signals.text_ink(High), p.surface) >= 4.5);
+    assert_eq!(signals.ink(Low), s.signal_palette.ink(s.theme, Low));
+    s.theme = ThemeMode::Light;
+    assert_eq!(light, ResolvedTheme::from(&s));
+    s.theme = ThemeMode::Dark;
+    *s.colors_mut() = Default::default();
+    assert_eq!(original, ResolvedTheme::from(&s));
 }

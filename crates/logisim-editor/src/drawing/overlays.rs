@@ -26,7 +26,7 @@ pub fn background(p: &Painter, canvas: &Viewport, grid: bool, origin_marker: boo
                 viewport: rect,
                 first,
                 spacing,
-                color: p.palette.grid(),
+                color: p.palette.grid,
             }));
         }
     }
@@ -150,7 +150,7 @@ pub fn appearance(
     let accent = painter.accent.base;
     let custom = editor.session.circuit.appearance.is_some();
     let contrast = ArtworkContrast::new(
-        painter.palette,
+        &painter.palette,
         painter.pixels_per_point,
         custom && editor.display.dark_artwork_contrast,
     );

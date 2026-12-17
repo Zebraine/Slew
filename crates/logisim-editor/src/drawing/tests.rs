@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    Accent, Editor, SignalPalette, SignalTone, SignalView, ThemeMode, editor::Tool,
-    input::CanvasInput,
-};
+use crate::{Editor, SignalTone, SignalView, ThemeMode, editor::Tool, input::CanvasInput};
 use logisim_core::{
     Appearance, Geometry, Paint,
     plugin::api::{self, Shape},
@@ -23,9 +20,10 @@ fn painter(sink: &dyn CanvasSink) -> Painter<'_> {
         sink,
         viewport().rect,
         2.,
-        ThemeMode::Dark,
-        Accent::Indigo,
-        SignalPalette::Default,
+        crate::ResolvedTheme::from(&crate::Settings {
+            theme: ThemeMode::Dark,
+            ..Default::default()
+        }),
     )
 }
 fn signal(tone: SignalTone) -> Arc<SignalView> {
@@ -151,7 +149,7 @@ fn concave_artwork_keeps_the_notch_and_one_device_pixel_rim_inside_nested_clips(
                 false,
                 false,
                 None,
-                ArtworkContrast::new(p.palette, p.pixels_per_point, true),
+                ArtworkContrast::new(&p.palette, p.pixels_per_point, true),
             );
         });
         assert_eq!(p.clip_rect(), outer);
@@ -362,7 +360,7 @@ fn plugin_static_vectors_then_dynamic_then_raster_then_focus_preserve_arc_and_ti
         false,
         false,
         Some(&view),
-        ArtworkContrast::new(p.palette, 2., true),
+        ArtworkContrast::new(&p.palette, 2., true),
     );
     let ops = sink.take();
     let [
@@ -453,7 +451,7 @@ fn toolbar_catalogue_and_thumbnail_emit_their_own_scaled_strokes() {
     doc.add_wire(Point::ZERO, Point::new(100, 0)).unwrap();
     doc.add_component(Component::new(Kind::Pin, Point::ZERO));
     let thumb = thumbnails::Thumbnail::new(&doc);
-    let mut lines = thumb.lines(ThemeMode::Dark);
+    let mut lines = thumb.lines(p.palette);
     let Some(DrawOp::Line { stroke: wire, .. }) = lines.next() else {
         panic!("missing wire")
     };

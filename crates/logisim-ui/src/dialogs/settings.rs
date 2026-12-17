@@ -1,7 +1,9 @@
+mod colors;
 use super::bindings::Bindings;
 use super::*;
 use crate::workspace::{Item, Trigger, WorkspaceLayout};
 use logisim_core::{GateSize, Radix, plugin::PluginSource};
+use logisim_editor::theme::{ColorScheme, ColorSlot};
 use logisim_editor::{
     Accent, DefaultZoom, Density, FontPreset, Language, RecoveryView, Settings, SettingsFileAction,
     SignalPalette, SignalTone, SnapshotState, ThemeMode, TickHz, UiScale,
@@ -23,6 +25,9 @@ fn visible(entry: &Entry, category: Category, q: &str, settings: Settings) -> bo
         return entry.category == category;
     }
     if entry.matches(q)
+        || (matches!(entry.control, Control::Theme) && indexed(q, &["Light", "Dark"]))
+        || (matches!(entry.control, Control::SignalPalette)
+            && indexed(q, &["Default", "High contrast", "Colorblind-safe"]))
         || (matches!(entry.control, Control::MaxFrameRate)
             && indexed(q, &["60 Hz", "120 Hz", "VSync"]))
         || (matches!(entry.control, Control::Frequency)
@@ -34,11 +39,7 @@ fn visible(entry: &Entry, category: Category, q: &str, settings: Settings) -> bo
         logisim_editor::i18n::with_language(lang, || {
             let text = match entry.control {
                 Control::Language => settings.language.name(),
-                Control::Theme => tr(if settings.theme == ThemeMode::Dark {
-                    "Dark"
-                } else {
-                    "Light"
-                }),
+                Control::Theme => colors::mode_name(settings.theme),
                 Control::Accent => settings.accent.label(),
                 Control::Density => settings.density.label(),
                 Control::SignalPalette => settings.signal_palette.name(),
@@ -110,13 +111,14 @@ pub(super) struct Page {
     pub query: String,
     pub bindings: Bindings,
     pub reveal_command: Cell<Option<Command>>,
-    pub reveal_number: Cell<Option<usize>>,
+    pub reveal_entry: Cell<Option<usize>>,
     pub rows: Vec<gpui::FocusHandle>,
     scrolls: [gpui::ScrollHandle; 10],
     nav: gpui::ScrollHandle,
     layout: Option<WorkspaceLayout>,
     copied: Option<String>,
     manual: Option<u8>,
+    picker: Option<ColorSlot>,
     confirm: Option<Confirm>,
     recovery: Option<RecoveryView>,
 }
@@ -136,7 +138,7 @@ impl Page {
     }
     pub fn category(&mut self, c: Category) {
         self.category = c;
-        self.reveal_number.set(None);
+        self.reveal_entry.set(None);
         self.nav.scroll_to_item(c as usize);
         self.search("");
     }
@@ -146,13 +148,23 @@ impl Page {
         }
         self.copied = None;
         self.reveal_command.set(None);
-        self.reveal_number.set(None);
+        self.reveal_entry.set(None);
+        self.picker = None;
         self.query = text.into();
         self.bindings = Default::default();
         self.confirm = None
     }
+    pub(super) fn reveal_input(&self, key: Input) {
+        self.reveal_entry.set(match key {
+            Input::Number(i) => Some(i),
+            Input::ThemeColor(_) => REGISTRY
+                .iter()
+                .position(|e| matches!(e.control, Control::CustomColors)),
+            _ => None,
+        });
+    }
     pub fn escape(&mut self) -> bool {
-        if self.confirm.take().is_some() {
+        if self.confirm.take().is_some() || self.picker.take().is_some() {
             true
         } else if !self.query.is_empty() {
             self.search("");
@@ -167,6 +179,8 @@ pub(crate) enum Op {
     Category(Category),
     Set(usize, Box<Settings>),
     Step(usize, i32),
+    Picker(ColorSlot),
+    ResetColors(Option<ColorSlot>),
     ToggleTicks,
     Capture(Command),
     CancelCapture,
@@ -222,7 +236,7 @@ impl GpuiWorkspace {
     pub(super) fn focus_setting(&self, w: &Window, cx: &App) {
         let page = &self.panels.settings;
         if let Some(i) = page.rows.iter().position(|row| row.contains_focused(w, cx)) {
-            page.reveal_number.set(Some(i));
+            page.reveal_entry.set(Some(i));
         }
     }
     pub fn recovery_settings_open(&self) -> bool {
@@ -284,6 +298,14 @@ impl GpuiWorkspace {
                 }
             }
             Op::Set(i, value) => REGISTRY[i].copy(&mut s, *value),
+            Op::Picker(slot) => page.picker = (page.picker != Some(slot)).then_some(slot),
+            Op::ResetColors(slot) => {
+                if let Some(slot) = slot {
+                    s.colors_mut().set(slot, None)
+                } else {
+                    *s.colors_mut() = Default::default();
+                }
+            }
             Op::Step(i, delta) => {
                 if let Some((n, ..)) = number(&REGISTRY[i], s) {
                     assign_number(&REGISTRY[i], &mut s, n.saturating_add_signed(delta))
@@ -412,7 +434,11 @@ impl Ui<'_> {
             }
             let mut first = true;
             for (i, e) in REGISTRY.iter().enumerate().filter(|(_, e)| {
-                e.category == c && visible(e, page.category, &q, self.model.settings)
+                e.category == c
+                    && visible(e, page.category, &q, self.model.settings)
+                    && !(q.is_empty()
+                        && matches!(e.control, Control::Accent)
+                        && self.model.settings.color_scheme != ColorScheme::Default)
             }) {
                 if first {
                     content = content.child(
@@ -440,9 +466,9 @@ impl Ui<'_> {
                     );
                     index += 1
                 }
-                if page.reveal_number.get() == Some(i) {
+                if page.reveal_entry.get() == Some(i) {
                     page.scroll().scroll_to_item(index);
-                    page.reveal_number.set(None)
+                    page.reveal_entry.set(None)
                 }
                 content = content.child(
                     self.setting_row(i, e)
@@ -583,7 +609,10 @@ impl Ui<'_> {
         )
     }
     fn setting_row(&self, i: usize, entry: &Entry) -> Div {
-        let s = self.model.settings;
+        let s = self.model.display_settings();
+        if matches!(entry.control, Control::CustomColors) {
+            return self.custom_colors(s);
+        }
         let enabled = !matches!(entry.control, Control::AutosaveMinutes) || s.files.autosave;
         let skin = self.skin;
         let changed = entry.changed(s, Settings::default());
@@ -624,11 +653,16 @@ impl Ui<'_> {
             skin,
             tr("Reset to default").into(),
         );
-        let narrow = self.panel_width() < 760.;
+        let narrow = self.panel_width() < 760. || matches!(entry.control, Control::ColorScheme);
+        let width = if matches!(entry.control, Control::SignalPalette) {
+            392.
+        } else {
+            328.
+        };
         let controls = row()
             .gap(skin.gap())
             .when(narrow, |r| r.w_full())
-            .when(!narrow, |r| r.w(skin.px(328.)))
+            .when(!narrow, |r| r.w(skin.px(width)))
             .child(
                 column()
                     .flex_1()
@@ -759,39 +793,19 @@ impl Ui<'_> {
         match e.control {
             Control::Language => choices!(language, Language::ALL, v, v.name()),
             Control::Theme => {
-                for theme in [ThemeMode::Light, ThemeMode::Dark] {
-                    let p = theme.palette();
-                    let name = tr(if theme == ThemeMode::Light {
-                        "Light"
-                    } else {
-                        "Dark"
-                    });
-                    let signal = color(s.signal_palette.ink(theme, SignalTone::High));
-                    let wire = || div().w(self.skin.px(18.)).h(gpui::px(2.)).bg(signal);
-                    let pin = || div().size(self.skin.px(7.)).rounded_full().bg(signal);
-                    let sample = row()
-                        .rounded(self.skin.small())
-                        .bg(color(p.canvas))
-                        .p(self.skin.gap())
-                        .child(pin())
-                        .child(wire())
-                        .child(
-                            label("&")
-                                .px(self.skin.gap())
-                                .bg(color(p.surface))
-                                .text_color(color(p.ink))
-                                .border_1()
-                                .border_color(color(p.outline)),
+                return self.segmented(
+                    "theme-mode",
+                    [ThemeMode::Light, ThemeMode::Dark].map(|theme| {
+                        (
+                            colors::mode_name(theme).into(),
+                            s.theme == theme,
+                            set(Settings { theme, ..s }),
                         )
-                        .child(wire())
-                        .child(pin());
-                    line = line.child(
-                        self.toggle("", theme == s.theme, set(Settings { theme, ..s }))
-                            .h(self.skin.px(66.))
-                            .child(column().items_center().child(sample).child(label(name))),
-                    );
-                }
+                    }),
+                );
             }
+            Control::ColorScheme => return self.scheme_cards(i, s),
+            Control::CustomColors => unreachable!("custom color section"),
             Control::Density => {
                 for density in Density::ALL {
                     let metrics = density.metrics();
@@ -879,36 +893,7 @@ impl Ui<'_> {
                     }),
                 ));
             }
-            Control::SignalPalette => {
-                choices!(signal_palette, SignalPalette::ALL, v, v.name());
-                use SignalTone::*;
-                line = line.child(
-                    row().w_full().gap(self.skin.gap()).children(
-                        [
-                            ("0", Low),
-                            ("1", High),
-                            ("bus", Bus),
-                            ("X", Unknown),
-                            ("E", Error),
-                            ("mismatch", WidthMismatch),
-                        ]
-                        .map(|(key, tone)| {
-                            column()
-                                .items_center()
-                                .flex_1()
-                                .min_w(self.skin.px(if key == "mismatch" { 62. } else { 18. }))
-                                .child(
-                                    div()
-                                        .h(self.skin.px(6.))
-                                        .rounded_full()
-                                        .w_full()
-                                        .bg(color(s.signal_palette.ink(s.theme, tone))),
-                                )
-                                .child(label(tr(key)).text_size(self.skin.px(11.)))
-                        }),
-                    ),
-                );
-            }
+            Control::SignalPalette => return self.signal_choices(i, s),
             Control::Zoom => {
                 line = line.child(self.segmented(
                     "default-zoom",
@@ -1283,8 +1268,8 @@ mod tests {
     }
 
     #[test]
-    fn v18_stepper_and_typing_share_the_same_limits_and_reset() {
-        assert_eq!(logisim_editor::CONFIG_VERSION, 18);
+    fn v19_stepper_and_typing_share_the_same_limits_and_reset() {
+        assert_eq!(logisim_editor::CONFIG_VERSION, 19);
         let mut s = Settings::default();
         for e in REGISTRY {
             if let Some((_, min, max)) = number(e, s) {

@@ -25,7 +25,7 @@ pub(super) struct Stamp {
 pub(super) struct Bodies {
     enabled: bool,
     frame_bytes: usize,
-    key: Option<(Id, Settings, u32)>,
+    key: Option<(Id, ResolvedTheme, logisim_editor::Language, bool, u32)>,
     generation: u64,
     cache: Cache<Id, Body, 4096, { budget::BODIES }>,
     pub order: Vec<Stamp>,
@@ -54,7 +54,9 @@ impl GpuiCanvasSink {
         }
         let key = (
             editor.session.context.active,
-            *settings,
+            self.theme(settings),
+            settings.language,
+            editor.display.dark_artwork_contrast,
             self.scale().to_bits(),
         );
         if b.key != Some(key) {

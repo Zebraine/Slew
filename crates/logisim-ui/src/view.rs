@@ -383,10 +383,11 @@ impl<const ART: bool> CanvasView<ART> {
         let cursor = logisim_editor::i18n::with_language(m.settings.language, || {
             if ART {
                 self.sink
-                    .appearance(&m.editor, &m.appearance, &m.settings, &sample);
+                    .appearance(&m.editor, &m.appearance, &m.display_settings(), &sample);
                 None
             } else {
-                self.sink.circuit(&m.editor, &m.settings, v, Some(&sample))
+                self.sink
+                    .circuit(&m.editor, &m.display_settings(), v, Some(&sample))
             }
         });
         let style = if sample.panning && self.pointer.captured() {
@@ -411,7 +412,7 @@ impl<const ART: bool> Render for CanvasView<ART> {
         self.hover = self.hover_state(cx);
         let prepare = cx.entity();
         let entity = cx.entity();
-        let skin = crate::widgets::Skin::new(&self.model.read(cx).settings);
+        let skin = crate::widgets::Skin::new(&self.model.read(cx).display_settings());
         div()
             .id(if ART {
                 "appearance-canvas"

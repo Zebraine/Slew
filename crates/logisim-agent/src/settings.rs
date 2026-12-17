@@ -1,6 +1,7 @@
 //! Read through the desktop wire schema. Preserve local-only fields verbatim as JSON values.
 use crate::{Error, Operation, Result, digest::sha256, io};
 use logisim_preferences::{
+    colors::{ColorScheme, ColorSlot},
     model::{CONFIG_VERSION, MAX_TICK_HZ, UiScale},
     schema::File,
     storage::{WriteError, write_preferences},
@@ -38,6 +39,10 @@ pub fn catalog() -> Value {
             let key = format!("{section}.{name}");
             let mut info = match key.as_str() {
                 "general.language" => choices(json!(["en", "zh-CN"])),
+                "appearance.color_scheme" => choices(json!(ColorScheme::ALL)),
+                "appearance.custom_colors" => {
+                    json!({"type":"object","modes":["light","dark"],"slots": ColorSlot::ALL.iter().map(|slot|slot.key()).collect::<Vec<_>>(),"format":"#RRGGBB"})
+                }
                 "appearance.theme" => choices(json!(["light", "dark"])),
                 "appearance.density" => choices(json!(["comfortable", "compact"])),
                 "appearance.accent" => choices(json!(["indigo", "blue", "teal"])),
@@ -139,6 +144,16 @@ pub fn patch(
         }
     }
     document["version"] = CONFIG_VERSION.into();
+    // Materialize migrated defaults and use the desktop's sparse hex encoding.
+    let appearance = document
+        .as_object_mut()
+        .unwrap()
+        .entry("appearance")
+        .or_insert(json!({}));
+    let parsed: logisim_preferences::schema::Appearance =
+        serde_json::from_value(appearance.clone()).map_err(invalid)?;
+    appearance["color_scheme"] = json!(parsed.color_scheme);
+    appearance["custom_colors"] = json!(parsed.custom_colors);
     let mut encoded = serde_json::to_vec_pretty(&document).map_err(invalid)?;
     encoded.push(b'\n');
     if encoded.len() > logisim_file::MAX_BYTES {

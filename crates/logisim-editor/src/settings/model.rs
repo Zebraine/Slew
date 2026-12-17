@@ -14,6 +14,8 @@ pub struct Settings {
     pub language: Language,
     pub density: Density,
     pub theme: crate::ThemeMode,
+    pub color_scheme: crate::ColorScheme,
+    pub custom_colors: crate::CustomThemeColors,
     pub dark_artwork_contrast: bool,
     pub accent: Accent,
     pub ui_scale: UiScale,
@@ -50,6 +52,8 @@ impl Default for Settings {
             language: Language::default(),
             density: Density::default(),
             theme: crate::ThemeMode::default(),
+            color_scheme: Default::default(),
+            custom_colors: Default::default(),
             dark_artwork_contrast: true,
             accent: Accent::default(),
             ui_scale: UiScale::default(),
@@ -106,6 +110,19 @@ impl Settings {
         logisim_preferences::model::FONT_SIZES;
     pub const DEFAULT_GATE_INPUTS_RANGE: std::ops::RangeInclusive<u8> =
         logisim_preferences::model::GATE_INPUTS;
+
+    pub fn colors(&self) -> &crate::ThemeColorOverrides {
+        match self.theme {
+            crate::ThemeMode::Light => &self.custom_colors.light,
+            crate::ThemeMode::Dark => &self.custom_colors.dark,
+        }
+    }
+    pub fn colors_mut(&mut self) -> &mut crate::ThemeColorOverrides {
+        match self.theme {
+            crate::ThemeMode::Light => &mut self.custom_colors.light,
+            crate::ThemeMode::Dark => &mut self.custom_colors.dark,
+        }
+    }
 
     pub fn placement_defaults(self) -> PlacementDefaults {
         PlacementDefaults {

@@ -79,7 +79,7 @@ enum Source {
 #[derive(Clone, Hash, PartialEq, Eq)]
 struct Key {
     source: Source,
-    theme: u8,
+    theme: logisim_editor::ResolvedTheme,
     ink: [u8; 4],
     dimensions: [u32; 2],
     scale: u32,
@@ -112,7 +112,7 @@ impl Navigation {
         };
         let key = Key {
             source,
-            theme: m.settings.theme as u8,
+            theme: sink.theme(&m.display_settings()),
             ink: if matches!(symbol, Symbol::Circuit(_)) {
                 [0; 4]
             } else {
@@ -125,7 +125,7 @@ impl Navigation {
             return Ok(Arc::clone(&image));
         }
         let r = RectF::from_min_size(logisim_editor::PointF::default(), size);
-        let painter = sink.painter(r, &m.settings);
+        let painter = sink.painter(r, &m.display_settings());
         match symbol {
             Symbol::Circuit(id) => {
                 let c = m
@@ -135,7 +135,7 @@ impl Navigation {
                     .circuit(id)
                     .ok_or("Missing circuit")?;
                 let thumb = Thumbnail::new(&c.circuit);
-                for op in thumb.lines(m.settings.theme) {
+                for op in thumb.lines(key.theme.palette) {
                     if let DrawOp::Line { points, stroke } = op {
                         sink.emit(DrawOp::Line {
                             points: points.map(|p| (p.to_vec() * (size.x / SIZE.x)).to_point()),
@@ -148,7 +148,7 @@ impl Navigation {
                         &painter,
                         RectF::from_center_size(r.center(), Vec2F::splat(16.)),
                         Icon::Chip,
-                        m.settings.theme.palette().warning,
+                        key.theme.palette.warning,
                     );
                 }
             }
@@ -188,7 +188,11 @@ impl Ui<'_> {
                 if let Symbol::Plugin(i, j) = symbol {
                     let r = RectF::from_min_size(crate::input::logical(b.origin), sz * s.scale);
                     if let Some(t) = m.libraries.get(i).and_then(|l| l.manifest.tools.get(j)) {
-                        ComponentIcon::Plugin(t).paint(&sink.painter(r, &m.settings), r, ink);
+                        ComponentIcon::Plugin(t).paint(
+                            &sink.painter(r, &m.display_settings()),
+                            r,
+                            ink,
+                        );
                         let _ = sink.paint(w, r, &sink.take());
                     }
                     return;
@@ -542,7 +546,7 @@ impl Ui<'_> {
                 };
                 preview.position = at;
                 let sink = &ws.chrome;
-                let painter = sink.painter(viewport.rect, &m.settings);
+                let painter = sink.painter(viewport.rect, &m.display_settings());
                 logisim_editor::drawing::component(
                     &painter, &viewport, &preview, false, true, None, None,
                 );
@@ -812,6 +816,11 @@ mod tests {
         m.settings.theme = logisim_editor::ThemeMode::Dark;
         let dark = image(&m, SIZE);
         assert_ne!(dark.as_bytes(0), first.as_bytes(0));
+        m.settings.color_scheme = logisim_editor::ColorScheme::Nord;
+        let nord = image(&m, SIZE);
+        assert_ne!(nord.as_bytes(0), dark.as_bytes(0));
+        m.settings.colors_mut().border = Some([255, 0, 0]);
+        assert_ne!(nord.as_bytes(0), image(&m, SIZE).as_bytes(0));
         sink.set_scale(1.25);
         let scaled = image(&m, SIZE);
         assert_eq!(scaled.as_bytes(0).unwrap().len(), 70 * 48 * 4);

@@ -1,10 +1,16 @@
 //! Shared workbench and signal tokens. Color channels are straight sRGB, never premultiplied.
+pub use logisim_preferences::colors::{
+    ColorScheme, ColorSlot, CustomThemeColors, ThemeColorOverrides,
+};
 mod chrome;
+pub(crate) mod resolve;
+mod schemes;
+pub use resolve::{ResolvedSignals, ResolvedTheme, slot_label};
 mod signal;
 pub use chrome::{Accent, AccentColors, Density, Metrics, SidebarWidths, ThemeMode};
 pub use signal::SignalPalette;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Rgba8 {
     pub r: u8,
     pub g: u8,
@@ -36,10 +42,11 @@ pub const fn rgb(hex: u32) -> Rgba8 {
 
 pub const ANIMATION_SECONDS: f32 = 0.12;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Palette {
     pub mode: ThemeMode,
     pub canvas: Rgba8,
+    pub grid: Rgba8,
     pub surface: Rgba8,
     pub panel: Rgba8,
     pub inset: Rgba8,
@@ -71,6 +78,7 @@ impl ThemeMode {
 const LIGHT: Palette = Palette {
     mode: ThemeMode::Light,
     canvas: rgb(0xFFFFFF),
+    grid: rgb(0xCBD5E1),
     surface: rgb(0xFFFFFF),
     chrome: rgb(0xEFF3F8),
     panel: rgb(0xF7F9FC),
@@ -93,6 +101,7 @@ const LIGHT: Palette = Palette {
 const DARK: Palette = Palette {
     mode: ThemeMode::Dark,
     canvas: rgb(0x0B1220),
+    grid: rgb(0x334155),
     surface: rgb(0x111827),
     chrome: rgb(0x172135),
     panel: rgb(0x121B2B),
@@ -113,13 +122,6 @@ const DARK: Palette = Palette {
 };
 
 impl Palette {
-    pub fn grid(&self) -> Rgba8 {
-        match self.mode {
-            ThemeMode::Light => self.border_strong,
-            ThemeMode::Dark => self.border,
-        }
-    }
-
     pub fn button_shadow(&self) -> Rgba8 {
         match self.mode {
             ThemeMode::Light => rgb(0x8c8c8c),

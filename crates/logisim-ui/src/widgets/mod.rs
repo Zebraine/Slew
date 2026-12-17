@@ -12,7 +12,7 @@ use gpui::{
 };
 use logisim_editor::{
     Rgba8, Settings,
-    theme::{AccentColors, Metrics, Palette},
+    theme::{AccentColors, Metrics, Palette, ResolvedSignals},
 };
 pub(crate) use text_input::{Draft, Edit};
 
@@ -35,16 +35,19 @@ pub(crate) fn label(text: impl Into<String>) -> Div {
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Skin {
-    pub p: &'static Palette,
+    pub p: Palette,
+    pub signals: ResolvedSignals,
     pub a: AccentColors,
     pub m: Metrics,
     pub scale: f32,
 }
 impl Skin {
     pub fn new(s: &Settings) -> Self {
+        let resolved = logisim_editor::ResolvedTheme::from(s);
         Self {
-            p: s.theme.palette(),
-            a: s.accent.tones(s.theme),
+            p: resolved.palette,
+            a: resolved.accent,
+            signals: resolved.signals,
             m: s.density.metrics(),
             scale: f32::from(s.ui_scale.percent()) / 100.,
         }
@@ -572,6 +575,7 @@ impl Ui<'_> {
             .debug_selector(|| match target {
                 Slider::Property(i) => format!("slider-{i}"),
                 Slider::Channel(i) => format!("channel-{i}"),
+                Slider::ThemeColor(slot, i) => format!("{}-{i}", slot.key()),
             })
             .cursor(CursorStyle::ResizeLeftRight)
             .child(
@@ -708,7 +712,7 @@ mod tests {
                             ui_scale,
                             ..Default::default()
                         });
-                        assert_eq!(s.p, theme.palette());
+                        assert_eq!(s.p, *theme.palette());
                         assert_eq!(s.a, accent.tones(theme));
                         assert_eq!(
                             s.height(),

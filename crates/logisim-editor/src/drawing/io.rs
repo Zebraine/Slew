@@ -28,7 +28,6 @@ pub(super) fn draw(
     let z = canvas.camera.zoom;
     let stroke = Stroke::new(1.5, ink);
     let paint = p.palette;
-    let mode = paint.mode;
     let palette = p.signals;
     let input_tone = |index| {
         simulation
@@ -36,9 +35,7 @@ pub(super) fn draw(
             .map(|s| s.tone)
     };
     let input_stroke = |index| {
-        input_tone(index).map_or(stroke, |tone| {
-            Stroke::new(stroke.width, palette.ink(mode, tone))
-        })
+        input_tone(index).map_or(stroke, |tone| Stroke::new(stroke.width, palette.ink(tone)))
     };
     let lights = simulation
         .and_then(|s| s.indicators.get(&c.id))
@@ -97,7 +94,7 @@ pub(super) fn draw(
                     let fill = match state {
                         Some(true) => color(c.io.on_color),
                         Some(false) => color(c.io.off_color),
-                        None => palette.ink(mode, crate::SignalTone::Unknown),
+                        None => palette.ink(crate::SignalTone::Unknown),
                     };
                     let center =
                         at(min + Point::new(i32::from(col) * 10 + 5, i32::from(row) * 10 + 5));
@@ -113,11 +110,7 @@ pub(super) fn draw(
                     if cells.is_some()
                         && let Some(high) = state
                     {
-                        p.circle_filled(
-                            center,
-                            1.4 * z,
-                            palette.ink(mode, crate::SignalTone::bit(high)),
-                        );
+                        p.circle_filled(center, 1.4 * z, palette.ink(crate::SignalTone::bit(high)));
                     }
                 }
             }
@@ -145,7 +138,7 @@ pub(super) fn draw(
             p.circle_filled(
                 at(Point::new(-10, 9)),
                 2.0 * z,
-                input_tone(0).map_or(ink, |tone| palette.ink(mode, tone)),
+                input_tone(0).map_or(ink, |tone| palette.ink(tone)),
             );
         }
         Kind::DipSwitch => {
@@ -174,7 +167,7 @@ pub(super) fn draw(
                     RectF::from_center_size(center, size),
                     2.0 * z,
                     if simulation.is_some() {
-                        palette.ink(mode, crate::SignalTone::bit(on))
+                        palette.ink(crate::SignalTone::bit(on))
                     } else {
                         ink
                     },
@@ -285,15 +278,12 @@ pub(super) fn draw(
                     index
                 };
                 input_tone(port).map(|tone| {
-                    palette.ink(
-                        mode,
-                        match tone {
-                            crate::SignalTone::Bus if c.kind == Kind::HexDisplay && index != 7 => {
-                                crate::SignalTone::bit(lights[index])
-                            }
-                            _ => tone,
-                        },
-                    )
+                    palette.ink(match tone {
+                        crate::SignalTone::Bus if c.kind == Kind::HexDisplay && index != 7 => {
+                            crate::SignalTone::bit(lights[index])
+                        }
+                        _ => tone,
+                    })
                 })
             };
             for (i, ((x1, y1), (x2, y2))) in segments.into_iter().enumerate() {

@@ -9,7 +9,7 @@ use crate::{
 };
 use gpui::{Bounds, ContentMask, PathBuilder, Pixels, Window, point, px, rgba, size};
 use logisim_editor::{
-    Editor, PointF, RectF, Rgba8, Settings, Vec2F,
+    Editor, PointF, RectF, ResolvedTheme, Rgba8, Settings, Vec2F,
     appearance::AppearanceEditor,
     drawing::{self, CanvasCursor, CircuitCache, Painter, Viewport},
     editor::{HoverIndex, ProjectObserver},
@@ -22,6 +22,7 @@ use tiny_skia::{Path, PathSegment};
 
 pub struct GpuiCanvasSink {
     scale: Cell<f32>,
+    theme: Cell<Option<(Settings, ResolvedTheme)>>,
     text: RefCell<TextSystem>,
     rasters: RefCell<RasterCache>,
     ops: RefCell<Vec<DrawOp>>,
@@ -41,6 +42,7 @@ impl GpuiCanvasSink {
         assert!(scale > 0. && scale.is_finite());
         Self {
             scale: Cell::new(scale),
+            theme: Cell::default(),
             text: RefCell::new(TextSystem::new(fonts)),
             rasters: RefCell::default(),
             ops: RefCell::default(),
@@ -79,15 +81,19 @@ impl GpuiCanvasSink {
         self.ops.take()
     }
 
+    // The same sink paints many catalogue symbols and successive live frames.
+    pub(crate) fn theme(&self, settings: &Settings) -> ResolvedTheme {
+        if let Some((key, theme)) = self.theme.get()
+            && key == *settings
+        {
+            return theme;
+        }
+        let theme = ResolvedTheme::from(settings);
+        self.theme.set(Some((*settings, theme)));
+        theme
+    }
     pub fn painter(&self, rect: RectF, settings: &Settings) -> Painter<'_> {
-        Painter::new(
-            self,
-            rect,
-            self.scale(),
-            settings.theme,
-            settings.accent,
-            settings.signal_palette,
-        )
+        Painter::new(self, rect, self.scale(), self.theme(settings))
     }
 
     /// Append the complete circuit. Omitting input suppresses editing overlays.

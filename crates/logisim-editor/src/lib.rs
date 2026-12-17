@@ -39,4 +39,7 @@ pub use simulation::{
     DEFAULT_TICK_HZ, InputValue, MAX_TICK_HZ, SignalTone, SignalView, SimulationAction,
     SimulationIssue, SimulationView, TtyView,
 };
-pub use theme::{Accent, Density, Rgba8, SignalPalette, ThemeMode};
+pub use theme::{
+    Accent, ColorScheme, CustomThemeColors, Density, ResolvedTheme, Rgba8, SignalPalette,
+    ThemeColorOverrides, ThemeMode,
+};

@@ -24,6 +24,8 @@ pub struct CanvasModel {
     pub editor: Editor,
     pub appearance: AppearanceEditor,
     pub settings: Settings,
+    // Only the final value of a drag or hex edit goes to the host.
+    color_preview: Option<(logisim_editor::theme::ColorSlot, [u8; 3])>,
     pub libraries: Vec<Library>,
     pub file_actions: Vec<FileAction>,
     pub name_dialog: Option<NameDialog>,
@@ -54,7 +56,25 @@ impl CanvasModel {
         }
     }
 
+    pub(crate) fn display_settings(&self) -> Settings {
+        let mut settings = self.settings;
+        if let Some((slot, rgb)) = self.color_preview {
+            settings.colors_mut().set(slot, Some(rgb));
+        }
+        settings
+    }
+    pub(crate) fn preview_color(&mut self, slot: logisim_editor::theme::ColorSlot, rgb: [u8; 3]) {
+        self.color_preview = Some((slot, rgb));
+    }
+    pub(crate) fn finish_color(&mut self, commit: bool) {
+        if commit {
+            self.settings = self.display_settings();
+        }
+        self.color_preview = None;
+    }
+
     pub fn apply_settings(&mut self, s: Settings) {
+        self.color_preview = None;
         self.editor
             .simulation
             .set_tick_rate(&mut self.settings.tick_hz, s.tick_hz);

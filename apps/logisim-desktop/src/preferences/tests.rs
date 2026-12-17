@@ -119,7 +119,7 @@ fn missing_fields_default_and_invalid_json_stays_intact_after_edits() {
     for json in [
         "{",
         "{}",
-        r#"{"version":19}"#,
+        r#"{"version":20}"#,
         r#"{"version":16,"editor":{"default_font_family":"unknown"}}"#,
         r#"{"version":16,"editor":{"default_font_italic":1}}"#,
         r#"{"version":15,"appearance":{"dark_artwork_contrast":"false"}}"#,
@@ -220,6 +220,17 @@ fn all_fields_restart_reset_and_atomic_conflict_protection() {
         language: Language::SimplifiedChinese,
         density: logisim_editor::Density::Compact,
         theme: logisim_editor::ThemeMode::Dark,
+        color_scheme: logisim_editor::ColorScheme::Nord,
+        custom_colors: logisim_editor::CustomThemeColors {
+            light: logisim_editor::ThemeColorOverrides {
+                canvas: Some([1, 2, 3]),
+                ..Default::default()
+            },
+            dark: logisim_editor::ThemeColorOverrides {
+                signal_high: Some([12, 34, 56]),
+                ..Default::default()
+            },
+        },
         accent: logisim_editor::Accent::Teal,
         dark_artwork_contrast: false,
         ui_scale: UiScale::P125,
@@ -411,8 +422,8 @@ fn layout_waits_for_idle_or_close_and_restores_only_when_enabled() {
 }
 
 #[test]
-fn earlier_preferences_migrate_to_v18_and_editor_defaults_round_trip() {
-    for version in 1..=16 {
+fn earlier_preferences_migrate_to_v19_and_editor_defaults_round_trip() {
+    for version in 1..=18 {
         let json = serde_json::json!({"version":version,"editor":{"show_grid":false}});
         let config = schema::decode(json.to_string().as_bytes()).unwrap();
         assert_eq!(
@@ -432,6 +443,11 @@ fn earlier_preferences_migrate_to_v18_and_editor_defaults_round_trip() {
         assert_eq!(encoded["appearance"]["theme"], "light");
         assert_eq!(encoded["appearance"]["density"], "comfortable");
         assert_eq!(encoded["appearance"]["accent"], "indigo");
+        assert_eq!(encoded["appearance"]["color_scheme"], "default");
+        assert_eq!(
+            encoded["appearance"]["custom_colors"],
+            serde_json::json!({"light": {}, "dark": {}})
+        );
         assert_eq!(
             encoded["files"],
             serde_json::json!({"autosave":true,"autosave_minutes":5,"backup_before_save":false})
@@ -732,7 +748,7 @@ fn portable_files_migrate_validate_bindings_and_ignore_host_metadata() {
     for json in [
         "",
         "{}",
-        r#"{"version":19}"#,
+        r#"{"version":20}"#,
         r#"{"version":16,"editor":{"default_font_family":"unknown"}}"#,
         r#"{"version":16,"editor":{"default_font_italic":1}}"#,
         r#"{"version":15,"appearance":{"dark_artwork_contrast":"false"}}"#,
@@ -1004,7 +1020,7 @@ fn desktop_and_agent_edits_drop_retired_v17_fields() {
     assert!(patched["settings"]["simulation"].get("mode").is_none());
     assert!(patched["settings"].get("plugins").is_none());
     let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["version"], 18);
+    assert_eq!(saved["version"], 19);
     assert_eq!(saved["appearance"]["max_frame_rate"], "120-hz");
     assert!(saved["simulation"].get("mode").is_none());
     assert!(saved["plugins"].get("wasm_engine").is_none());
@@ -1068,6 +1084,18 @@ fn agent_catalog_and_atomic_patch_round_trip_every_desktop_preference() {
                 } else {
                     entry["maximum"].clone()
                 }
+            }
+            "object" if key == "appearance.custom_colors" => {
+                assert_eq!(entry["format"], "#RRGGBB");
+                assert_eq!(entry["modes"], json!(["light", "dark"]));
+                let slots = entry["slots"].as_array().unwrap();
+                assert_eq!(slots.len(), 14);
+                let mut colors = entry["default"].clone();
+                for (i, slot) in slots.iter().enumerate() {
+                    let mode = if i % 2 == 0 { "light" } else { "dark" };
+                    colors[mode][slot.as_str().unwrap()] = json!(format!("#ABC0{i:02X}"));
+                }
+                colors
             }
             "chord" => {
                 shortcut += 1;
@@ -1176,4 +1204,35 @@ fn presentation_cap_defaults_migrates_and_rejects_unknown_rates() {
         assert_eq!(saved["appearance"]["max_frame_rate"], name);
     }
     assert!(schema::decode(br#"{"version":18,"appearance":{"max_frame_rate":"144-hz"}}"#).is_err());
+}
+
+#[test]
+fn portable_colors_are_sparse_and_strict() {
+    use serde_json::json;
+    let load = |appearance| {
+        schema::decode_settings(
+            &serde_json::to_vec(&json!({"version":19,"appearance":appearance})).unwrap(),
+        )
+    };
+    let settings = load(json!({"color_scheme":"ayu","custom_colors":{"light":{"grid":"#00aBCd"},"dark":{"signal_unknown":"#123456"}}})).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&schema::encode_settings(settings)).unwrap();
+    assert_eq!(saved["appearance"]["color_scheme"], "ayu");
+    assert_eq!(
+        saved["appearance"]["custom_colors"],
+        json!({"light":{"grid":"#00ABCD"},"dark":{"signal_unknown":"#123456"}})
+    );
+    assert!(load(json!({"color_scheme":"neon"})).is_err());
+    assert!(load(json!({"color_scheme":{"nord":null}})).is_err());
+    assert!(load(json!({"custom_colors":{"light":[]}})).is_err());
+    for invalid in [
+        json!(null),
+        json!("ABCDEF"),
+        json!("#fff"),
+        json!("#FF00FF00"),
+        json!("#GG0022"),
+        json!("#+ABCDE"),
+    ] {
+        assert!(load(json!({"custom_colors":{"dark":{"accent":invalid}}})).is_err());
+    }
 }

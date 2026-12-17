@@ -64,7 +64,7 @@ pub fn circuit(
     p.sink.begin_geometry(cache.working_generation());
     let accent = p.accent.base;
     let paint = p.palette;
-    let contrast = ArtworkContrast::new(paint, p.pixels_per_point, display.dark_artwork_contrast);
+    let contrast = ArtworkContrast::new(&paint, p.pixels_per_point, display.dark_artwork_contrast);
     cache.prepare_view(p, contrast.is_some());
     let clip = p.clip_rect().expand(24.0 + 2.0 / p.pixels_per_point);
     let world = RectF::from_min_max(
@@ -106,7 +106,7 @@ pub fn circuit(
         } else {
             1.8
         };
-        let ink = tone.map_or(paint.ink, |t| palette.ink(paint.mode, t));
+        let ink = tone.map_or(paint.ink, |t| palette.ink(t));
         if tone == Some(crate::SignalTone::High) && !highlighted {
             p.line_segment(segment, Stroke::new(width + 2.5, ink.opacity(0.13)));
         }
@@ -132,7 +132,7 @@ pub fn circuit(
         {
             let midpoint = segment[0].lerp(segment[1], 0.5);
             let value_color = match paint.mode {
-                crate::ThemeMode::Light => palette.text_ink(paint.mode, value.tone),
+                crate::ThemeMode::Light => palette.text_ink(value.tone),
                 crate::ThemeMode::Dark => paint.ink,
             };
             let label = TextOp::new(
@@ -180,7 +180,7 @@ pub fn circuit(
             }
             let color = wire
                 .and_then(|id| simulation.wires.style(&id))
-                .map_or(paint.ink, |s| palette.ink(paint.mode, s.0));
+                .map_or(paint.ink, |s| palette.ink(s.0));
             p.circle_filled(screen, 3.0, color);
         }
     }

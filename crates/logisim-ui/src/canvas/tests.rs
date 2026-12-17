@@ -139,9 +139,14 @@ fn retained_bodies_stay_before_live_ports_and_refine_after_camera_motion() {
     settings.theme = logisim_editor::ThemeMode::Dark;
     let d = draw(&editor, settings, 1.75, 0.9);
     assert!(!Arc::ptr_eq(&c, &d));
+    settings.colors_mut().text = Some([225, 120, 90]);
+    let custom = draw(&editor, settings, 1.75, 0.9);
+    assert!(!Arc::ptr_eq(&custom, &d));
+    settings.custom_colors.light.text = Some([122; 3]);
+    assert!(Arc::ptr_eq(&custom, &draw(&editor, settings, 1.75, 0.9)));
     sink.set_scale(1.25);
     let e = draw(&editor, settings, 1.75, 0.9);
-    assert!(!Arc::ptr_eq(&d, &e));
+    assert!(!Arc::ptr_eq(&custom, &e));
     editor.session.circuit.components[0].label = "other".into();
     assert!(!Arc::ptr_eq(&e, &draw(&editor, settings, 1.75, 0.9)));
 }

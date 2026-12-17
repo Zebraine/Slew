@@ -45,6 +45,10 @@ impl Workbench {
         self.ui.executor().advance_clock(Duration::from_millis(ms));
         self.ui.run_until_parked()
     }
+    fn search_settings(&mut self, term: &str) {
+        self.ui.simulate_keystrokes(&format!("{}-f", primary()));
+        self.ui.simulate_input(term);
+    }
     fn space(&mut self) {
         // GPUI activates focused buttons on release. simulate_keystrokes only sends down.
         self.ui.simulate_keystrokes("space");
@@ -100,6 +104,7 @@ fn field_popup_gets_escape_before_settings_and_keeps_the_current_value() {
     h.click("File");
     h.click("Settings");
     h.click("Appearance");
+    h.search_settings("interface scale");
     h.click("100%");
     assert!(h.ui.debug_bounds("150%").is_some());
     h.ui.simulate_keystrokes("end escape");
@@ -112,6 +117,8 @@ fn field_popup_gets_escape_before_settings_and_keeps_the_current_value() {
         .update(&mut h.ui, |v, _, cx| v.settings(cx).ui_scale.percent())
         .unwrap();
     assert_eq!(scale, 80);
+    h.ui.simulate_keystrokes("escape");
+    h.bounds("Color scheme");
     h.ui.simulate_keystrokes("escape");
     assert!(h.ui.debug_bounds("dialog").is_none());
 }
@@ -153,7 +160,8 @@ fn frame_rate_arrows_keep_focus_and_do_not_queue_simulation_commands() {
     };
     let (initial, tick, revision) = state(&mut h);
     assert_eq!(initial, Hz120);
-    h.ui.simulate_keystrokes("tab tab tab tab tab tab left");
+    h.search_settings("max frame rate");
+    h.ui.simulate_keystrokes("tab left");
     assert_eq!(state(&mut h), (Hz60, tick, revision));
     h.ui.simulate_keystrokes("right right");
     assert_eq!(state(&mut h), (Vsync, tick, revision));
@@ -165,7 +173,8 @@ fn settings_switch_keeps_space_activation_when_reset_button_appears() {
     h.ui.simulate_keystrokes("f10");
     h.click("Settings");
     h.click("Appearance");
-    h.ui.simulate_keystrokes("tab tab tab");
+    h.search_settings("dark artwork outlines");
+    h.ui.simulate_keystrokes("tab");
     let outlines = |h: &mut Workbench| {
         h.window
             .update(&mut h.ui, |v, _, cx| v.settings(cx).dark_artwork_contrast)

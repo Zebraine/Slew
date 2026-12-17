@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    Accent, SignalPalette, SignalTone, ThemeMode,
-    theme::{AccentColors, Palette},
+    ResolvedTheme, SignalTone, ThemeMode,
+    theme::{AccentColors, Palette, ResolvedSignals},
 };
 use std::cell::Cell;
 
@@ -27,9 +27,9 @@ impl Viewport {
 /// operations for later replay. Only a cold component cache requests ink bounds.
 pub struct Painter<'a> {
     pub(super) sink: &'a dyn CanvasSink,
-    pub(super) palette: &'static Palette,
+    pub(super) palette: Palette,
     pub(super) accent: AccentColors,
-    pub(super) signals: SignalPalette,
+    pub(super) signals: ResolvedSignals,
     pub(super) pixels_per_point: f32,
     clip: Cell<RectF>,
     pub(super) measuring: Cell<Option<RectF>>,
@@ -39,17 +39,15 @@ impl<'a> Painter<'a> {
         sink: &'a dyn CanvasSink,
         clip: RectF,
         pixels_per_point: f32,
-        mode: ThemeMode,
-        accent: Accent,
-        signals: SignalPalette,
+        theme: ResolvedTheme,
     ) -> Self {
         Self {
             sink,
             clip: Cell::new(clip),
             pixels_per_point,
-            palette: mode.palette(),
-            accent: accent.tones(mode),
-            signals,
+            palette: theme.palette,
+            accent: theme.accent,
+            signals: theme.signals,
             measuring: Cell::new(None),
         }
     }
@@ -76,10 +74,10 @@ impl<'a> Painter<'a> {
         self.sink.emit(op);
     }
     pub(super) fn signal(&self, tone: SignalTone) -> Rgba8 {
-        self.signals.ink(self.palette.mode, tone)
+        self.signals.ink(tone)
     }
     pub(super) fn signal_text(&self, tone: SignalTone) -> Rgba8 {
-        self.signals.text_ink(self.palette.mode, tone)
+        self.signals.text_ink(tone)
     }
     pub(super) fn line_segment(&self, points: [PointF; 2], stroke: Stroke) {
         self.add(DrawOp::Line { points, stroke });
@@ -190,18 +188,6 @@ impl ArtworkContrast {
         })
     }
     pub fn low_contrast(self, color: Rgba8) -> bool {
-        fn luminance(c: Rgba8) -> f32 {
-            let linear = |v: u8| {
-                let s = f32::from(v) / 255.;
-                if s <= 0.04045 {
-                    s / 12.92
-                } else {
-                    ((s + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
-        }
-        let (a, b) = (luminance(color), luminance(self.canvas));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05) < 3.
+        crate::theme::resolve::contrast(color, self.canvas) < 3.
     }
 }

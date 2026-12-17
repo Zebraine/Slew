@@ -87,6 +87,7 @@ pub(crate) enum Drag {
 pub(crate) enum Slider {
     Property(usize),
     Channel(usize),
+    ThemeColor(logisim_editor::theme::ColorSlot, usize),
 }
 #[derive(Clone, Copy)]
 pub(crate) enum Zoom {
@@ -373,6 +374,9 @@ impl GpuiWorkspace {
         if self.settings(cx) == s {
             return;
         }
+        // Refresh both cached chrome entities even when the live rates are unchanged.
+        self.last_rates.set(None);
+        cx.notify();
         self.model.update(cx, |m, cx| {
             if !s.truth_table {
                 self.panels.generator.hide_truth_table()
@@ -461,7 +465,7 @@ impl GpuiWorkspace {
                 sink.appearance(
                     &m.editor,
                     &m.appearance,
-                    &m.settings,
+                    &m.display_settings(),
                     &logisim_editor::input::CanvasInput {
                         camera: v.camera,
                         rect: v.rect,
@@ -470,7 +474,7 @@ impl GpuiWorkspace {
                     },
                 );
             } else {
-                sink.circuit(&m.editor, &m.settings, v, None);
+                sink.circuit(&m.editor, &m.display_settings(), v, None);
             }
             export::render(&sink, v.rect, &sink.take())
         })
@@ -674,7 +678,7 @@ impl<'a> Ui<'a> {
         cx: &'a App,
         size: gpui::Size<Pixels>,
     ) -> Self {
-        let skin = Skin::new(&ws.settings(cx));
+        let skin = Skin::new(&ws.model.read(cx).display_settings());
         let viewport = ws.viewport(cx);
         Self {
             ws,

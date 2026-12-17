@@ -69,6 +69,10 @@ pub enum LanguageCode {
 pub struct Appearance {
     pub density: DensityCode,
     pub theme: ThemeCode,
+    #[serde(deserialize_with = "crate::colors::ColorScheme::from_name")]
+    pub color_scheme: crate::colors::ColorScheme,
+    #[serde(deserialize_with = "crate::colors::object")]
+    pub custom_colors: crate::colors::CustomThemeColors,
     pub dark_artwork_contrast: bool,
     pub accent: AccentCode,
     pub ui_scale: f64,
@@ -116,6 +120,8 @@ impl Default for Appearance {
         Self {
             density: DensityCode::default(),
             theme: ThemeCode::default(),
+            color_scheme: Default::default(),
+            custom_colors: Default::default(),
             dark_artwork_contrast: true,
             accent: AccentCode::default(),
             ui_scale: 1.0,

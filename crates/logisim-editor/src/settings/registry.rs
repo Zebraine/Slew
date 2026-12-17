@@ -45,6 +45,8 @@ pub enum Control {
     Scale,
     Density,
     Theme,
+    ColorScheme,
+    CustomColors,
     Accent,
     MaxFrameRate,
     SignalPalette,
@@ -109,11 +111,39 @@ registry![
         Control::Toggle(|s| &mut s.workspace.restore_panels)
     ),
     (
-        "appearance.ui_scale",
+        "appearance.theme",
         Appearance,
-        "Interface scale",
-        "Resize text and controls throughout the app.",
-        Control::Scale
+        "Theme",
+        "Choose the theme for the workbench and canvas.",
+        Control::Theme
+    ),
+    (
+        "appearance.color_scheme",
+        Appearance,
+        "Color scheme",
+        "Choose a palette for the workbench and signals.",
+        Control::ColorScheme
+    ),
+    (
+        "appearance.accent",
+        Appearance,
+        "Accent",
+        "Applies to the Default scheme unless customized below.",
+        Control::Accent
+    ),
+    (
+        "appearance.signal_palette",
+        Appearance,
+        "Signal palette",
+        "Choose colors for simulation signals.",
+        Control::SignalPalette
+    ),
+    (
+        "appearance.custom_colors",
+        Appearance,
+        "Custom colors",
+        "Override colors for Light and Dark separately.",
+        Control::CustomColors
     ),
     (
         "appearance.density",
@@ -123,18 +153,11 @@ registry![
         Control::Density
     ),
     (
-        "appearance.theme",
+        "appearance.ui_scale",
         Appearance,
-        "Theme",
-        "Choose the theme for the workbench and canvas.",
-        Control::Theme
-    ),
-    (
-        "appearance.accent",
-        Appearance,
-        "Accent",
-        "Choose the color of controls and selection outlines.",
-        Control::Accent
+        "Interface scale",
+        "Resize text and controls throughout the app.",
+        Control::Scale
     ),
     (
         "appearance.dark_artwork_contrast",
@@ -163,13 +186,6 @@ registry![
         "Max frame rate",
         "Limit live canvas updates and camera motion. VSync follows the display. Simulation clock speed is independent.",
         Control::MaxFrameRate
-    ),
-    (
-        "appearance.signal_palette",
-        Appearance,
-        "Signal palette",
-        "Choose colors for simulation signals.",
-        Control::SignalPalette
     ),
     (
         "appearance.show_wire_values",
@@ -329,12 +345,35 @@ impl Entry {
         {
             return true;
         }
-        self.key.contains(query)
-            || crate::i18n::Language::ALL.into_iter().any(|lang| {
-                [self.label, self.help]
-                    .iter()
-                    .any(|key| lang.translate(key).to_lowercase().contains(query))
-            })
+        let localized = |key| {
+            crate::Language::ALL
+                .into_iter()
+                .any(|lang| lang.translate(key).to_lowercase().contains(query))
+        };
+        if matches!(self.control, Control::ColorScheme)
+            && crate::ColorScheme::ALL
+                .into_iter()
+                .any(|s| localized(s.name()))
+        {
+            return true;
+        }
+        if matches!(self.control, Control::CustomColors)
+            && ([
+                "Reset custom colors",
+                "Workbench & Canvas",
+                "Circuit signals",
+                "RGB",
+                "Hex",
+            ]
+            .into_iter()
+            .any(localized)
+                || crate::theme::ColorSlot::ALL.iter().any(|&slot| {
+                    slot.key().contains(query) || localized(crate::theme::slot_label(slot))
+                }))
+        {
+            return true;
+        }
+        self.key.contains(query) || localized(self.label) || localized(self.help)
     }
     pub fn visible(&self, category: Category, query: &str) -> bool {
         if query.is_empty() {
@@ -350,6 +389,8 @@ impl Entry {
             Control::SignalPalette => target.signal_palette = source.signal_palette,
             Control::Density => target.density = source.density,
             Control::Theme => target.theme = source.theme,
+            Control::ColorScheme => target.color_scheme = source.color_scheme,
+            Control::CustomColors => target.custom_colors = source.custom_colors,
             Control::Accent => target.accent = source.accent,
             Control::Scale => target.ui_scale = source.ui_scale,
             Control::Toggle(field) => *field(target) = *field(&mut source),
@@ -378,6 +419,25 @@ impl Entry {
             }
             if before.default_font_italic != after.default_font_italic {
                 target.default_font_italic = after.default_font_italic;
+            }
+        } else if matches!(self.control, Control::CustomColors) {
+            for (colors, old, new) in [
+                (
+                    &mut target.custom_colors.light,
+                    before.custom_colors.light,
+                    after.custom_colors.light,
+                ),
+                (
+                    &mut target.custom_colors.dark,
+                    before.custom_colors.dark,
+                    after.custom_colors.dark,
+                ),
+            ] {
+                for &slot in crate::theme::ColorSlot::ALL {
+                    if old.get(slot) != new.get(slot) {
+                        colors.set(slot, new.get(slot));
+                    }
+                }
             }
         } else if self.changed(after, before) {
             self.copy(target, after);

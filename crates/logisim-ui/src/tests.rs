@@ -420,3 +420,59 @@ fn component_selection_and_placement_ghost_use_the_live_editor_scene() {
             .any(|op| matches!(op,DrawOp::Rect{stroke,..} if stroke.placement==Placement::Outside))
     );
 }
+
+#[test]
+fn preview_changes_the_live_scene_and_cpu_export_before_preferences_commit() {
+    use logisim_editor::{ColorScheme, theme::ColorSlot};
+    let mut m = CanvasModel::default();
+    m.settings.color_scheme = ColorScheme::Nord;
+    m.settings.show_origin_marker = false;
+    let viewport = Viewport {
+        camera: Camera::default(),
+        rect: rect(0., 0., 48., 48.),
+    };
+    let sink = GpuiCanvasSink::new(1.);
+    let render = |m: &CanvasModel| {
+        sink.circuit(&m.editor, &m.display_settings(), viewport, None);
+        let scene = sink.take();
+        let preview = export::render(&sink, viewport.rect, &scene).unwrap();
+        let png = export::png(&sink, viewport.rect, &scene).unwrap();
+        assert_eq!(
+            preview.data(),
+            tiny_skia::Pixmap::decode_png(&png).unwrap().data()
+        );
+        preview
+    };
+    let original = render(&m);
+    assert_eq!(&original.data()[4 * 49..4 * 50], &[236, 239, 244, 255]);
+    m.preview_color(ColorSlot::Canvas, [10, 20, 30]);
+    assert_eq!(m.settings.colors().canvas, None);
+    let preview = render(&m);
+    assert_eq!(&preview.data()[4 * 49..4 * 50], &[10, 20, 30, 255]);
+    m.finish_color(true);
+    assert_eq!(m.settings.colors().canvas, Some([10, 20, 30]));
+    m.preview_color(ColorSlot::Grid, [255, 0, 0]);
+    assert_ne!(preview.data(), render(&m).data());
+    m.finish_color(false);
+    assert_eq!(preview.data(), render(&m).data());
+
+    use logisim_core::Point;
+    let wire = m
+        .editor
+        .session
+        .circuit
+        .add_wire(Point::new(-10, 0), Point::new(10, 0))
+        .unwrap();
+    m.editor.simulation.view.wires.insert(
+        wire,
+        Arc::new(logisim_editor::SignalView {
+            text: "1".into(),
+            binary: "1".into(),
+            tone: logisim_editor::SignalTone::High,
+        }),
+    );
+    m.preview_color(ColorSlot::SignalHigh, [255, 99, 45]);
+    let high = render(&m);
+    assert_eq!(high.pixel(20, 24).unwrap().red(), 255);
+    assert_eq!(high.pixel(20, 24).unwrap().green(), 99);
+}
