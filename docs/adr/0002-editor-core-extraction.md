@@ -2,11 +2,13 @@
 
 ## Status
 
-Accepted
+Accepted. Extraction is complete.
+
+The [editor](../../crates/logisim-editor/src/editor.rs) owns transactions and gestures. The [GPUI workbench](../../crates/logisim-ui/) translates native input and renders the shared scene. Phase 6 moved regression cases for input capture, grouped edits, cached geometry and connected components into [editor interaction tests](../../crates/logisim-editor/src/editor/tests.rs), [project history tests](../../crates/logisim-editor/src/project/tests.rs), [drawing tests](../../crates/logisim-editor/src/drawing/tests.rs) and [inspector tests](../../crates/logisim-ui/src/inspector/tests.rs).
 
 ## Context
 
-The current [editor](../../crates/logisim-ui/src/editor.rs) handles gestures alongside egui input, geometry and drawing. Its [session](../../crates/logisim-editor/src/editor/session.rs) keeps a working circuit separate from the project during edits. Its [history](../../crates/logisim-editor/src/editor/history.rs) groups changes across editing surfaces. The existing [interaction tests](../../crates/logisim-ui/src/editor/tests.rs) check behavior that could easily change if each frontend implemented editing independently.
+The original editor handled gestures alongside egui input, geometry and drawing. Its [session](../../crates/logisim-editor/src/editor/session.rs) keeps a working circuit separate from the project during edits. Its [history](../../crates/logisim-editor/src/editor/history.rs) groups changes across editing surfaces. The original interaction tests checked behavior that could easily change if each frontend implemented editing independently.
 
 ## Decision
 

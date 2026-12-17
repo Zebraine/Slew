@@ -9,7 +9,7 @@
 
 **logisim-rs** 是用 Rust 净室开发（cleanroom）的数字逻辑电路编辑与仿真工具。你可以在桌面上搭建电路、观察实时信号、逐拍推进时钟，也可以用无界面 Agent 自动操作同一工程。
 
-当前桌面使用 egui/eframe。[GPUI 迁移路线图](https://github.com/Zebraine/logisim-rs/blob/main/docs/adr/0001-gpui-backend-migration.md)介绍了后续迁移至独立 GPUI 的计划。
+桌面使用独立的 **GPUI 0.3** 实现工作台、电路画布和实时仿真控件。
 
 <p align="center">
   <img src="assets/workbench-light.png" alt="浅色工作台中正在编辑的流水线 CPU" width="49%">
@@ -37,7 +37,7 @@
 | Windows x86-64 | `logisim-rs.exe` | `logisim-agent.exe` |
 | macOS 15+（Apple Silicon） | 打开 `Logisim rs.app` | `./logisim-agent` |
 
-Linux 包在 Ubuntu 24.04 上构建，需要 Fontconfig 和可用的图形驱动。Windows 和 macOS 包未经签名或公证。中文界面如有缺字，请安装 Noto Sans CJK SC 等系统字体。
+Ubuntu 24.04 构建的 Linux 包需要 Vulkan 驱动、Wayland 或 X11、xkbcommon 和 Fontconfig。建议安装 Noto Sans、Noto Sans Mono 和 Noto Sans CJK SC，分别用于西文、代码和中文。Windows 和 macOS 包未经签名或公证。
 
 ### 第一个电路
 
@@ -110,12 +110,13 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 ## 从源码构建
 
-使用仓库固定的 Rust 1.100.0 工具链和 eframe/egui 与 GPUI 画布所需的平台库。Debian 或 Ubuntu 用户请先安装构建依赖。
+使用仓库固定的 Rust 1.100.0 工具链。GPUI 0.3 在 macOS 上需要带 Metal 工具链的完整 Xcode，在 Windows 上需要 MSVC 和含 `fxc.exe` 的 Windows SDK。Debian 或 Ubuntu 用户请安装 Vulkan 驱动和以下依赖。
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libxcb1-dev \
-  libxkbcommon-x11-dev libvulkan1 fonts-noto-core fonts-noto-mono fonts-noto-cjk
+sudo apt-get install -y build-essential pkg-config libfontconfig-dev libwayland-dev \
+  libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 fontconfig \
+  fonts-noto-core fonts-noto-mono fonts-noto-cjk
 ```
 
 在仓库根目录获取依赖并运行桌面。省略 `--offline` 后的参数即可在启动时跳过示例。
@@ -136,15 +137,15 @@ cargo test --workspace --all-features --locked --offline
 
 ## 架构与文档
 
-桌面组装编辑器、仿真器、文件编解码器和插件宿主。Agent 在无界面环境下使用同一电路模型。`main` 分支上的[架构决策](https://github.com/Zebraine/logisim-rs/tree/main/docs/adr/)、[编辑器提取计划](https://github.com/Zebraine/logisim-rs/blob/main/docs/adr/0002-editor-core-extraction.md)和[项目约定](https://github.com/Zebraine/logisim-rs/blob/main/AGENTS.md)记录当前开发方向。
+桌面宿主把 `logisim-ui` 工作台与无界面的 `logisim-editor`、仿真器、文件编解码器和插件宿主连接起来。Agent 共享同一电路模型。详见[架构决策](https://github.com/Zebraine/logisim-rs/tree/main/docs/adr/)和[项目约定](https://github.com/Zebraine/logisim-rs/blob/main/AGENTS.md)。
 
 ## 已知限制
 
-- **设置 → 编辑器** 可设置新标签的字体（界面字体、等宽或衬线）、字号、粗体和斜体。已记住的模板保留手动编辑的字体。找不到系统衬线字体时，衬线选项会回退到比例字体并在启动时发出警告。
+- **设置 → 编辑器** 可设置新标签的字体（界面字体、等宽或衬线）、字号、粗体和斜体。已记住的模板保留手动编辑的字体。找不到系统衬线字体时，衬线选项会回退到比例字体并发出警告。
 - 旧版 `.circ` 不保存摇杆标签字体。无论默认字号如何设置，重开后字号均为 12。
 - 深色模式为自定义封装图形和插件边界增加轮廓。插件内部的对比度由插件作者控制。
-- **文件 → 打印…** 预览画布并使用系统默认打印机及页面设置。Linux/macOS 使用 `lp`，Windows 通过 PowerShell 调用 PNG 打印程序。可在 20 秒超时前取消命令。已受理的作业须在系统队列取消。实体出纸和 Windows/macOS 打印尚未验证。
-- 人工验证覆盖 Linux X11 桌面和 Linux x86-64 Agent。Windows 和 macOS 平台包及原生 Wayland 界面尚未人工验证。
+- PNG 导出和**文件 → 打印…**预览均使用 CPU 渲染画布快照。打印使用系统默认打印机及页面设置。Linux/macOS 使用 `lp`，Windows 通过 PowerShell 调用 PNG 打印程序。可在 20 秒超时前取消命令。已受理的作业须在系统队列取消。
+- 人工验证覆盖 Linux Wayland 和 X11 桌面以及 Linux x86-64 Agent。Windows 和 macOS 的界面与打印流程、各平台的实体出纸尚未验证。
 
 ## 许可证
 

@@ -2,7 +2,11 @@
 
 ## Status
 
-Accepted
+Accepted. The architecture is implemented with Rust 1.100.0 and GPUI 0.3.0.
+
+After Phase 6, the [UI manifest](../../crates/logisim-ui/Cargo.toml) retains the three target-specific backends. Selecting only native desktop platforms keeps the web backend out of the dependency graph. The [editor](../../crates/logisim-editor/) stays GUI-free. [CI](../../.github/workflows/ci.yml) tests the Agent and file codecs separately, checks desktop engine reports and checks native builds on macOS and Windows. [Release builds](../../.github/workflows/release.yml) compile the Agent in its own Cargo invocation.
+
+Linux desktop verification covers Wayland and X11. Native UI checks on Windows and macOS, including Windows DPI/IME and macOS termination, remain open. Cross-platform build jobs cannot verify these interactions or physical printer output.
 
 ## Context
 
@@ -19,7 +23,7 @@ A Phase 1 technical spike (`experiment/gpui-spike`, commit `24cdbac`, tested on 
 
 ## Decision
 
-Adopt the following concrete GPUI 0.3 desktop architecture when introducing GPUI crates in Phase 3:
+The following design guided the introduction of GPUI in Phase 3.
 
 | Area | Decision |
 | --- | --- |
@@ -41,4 +45,4 @@ Adopt the following concrete GPUI 0.3 desktop architecture when introducing GPUI
 ## Verification
 
 1. **Spike evidence**: All five P0 gates (vectors/clipping/nearest raster, rotated CJK/Serif text + ink bounds, headless CPU PNG/print parity, Wayland/X11 synchronous close veto, 60 Hz worker wakeup + 43 shortcuts + Wasm `input.wasm` keyboard + UTF-16 IME) passed on Linux Wayland and X11 in `experiment/gpui-spike` (`24cdbac`), with 969 workspace tests passing on Rust `1.100.0`.
-2. **Ongoing phase gates**: Phase 2 keeps `logisim-editor` 100% GUI-free under Rust `1.99.0`. Phase 3 introduces Rust `1.100.0` and GPUI 0.3 crates, verifies `cargo tree` isolation for all 17 GUI-free crates, validates isolated Agent JSON byte stability, and exercises cross-OS builds in CI.
+2. **Original phase gates**: Phase 2 keeps `logisim-editor` 100% GUI-free under Rust `1.99.0`. Phase 3 introduces Rust `1.100.0` and GPUI 0.3 crates, verifies `cargo tree` isolation for all 17 GUI-free crates, validates isolated Agent JSON byte stability, and exercises cross-OS builds in CI.

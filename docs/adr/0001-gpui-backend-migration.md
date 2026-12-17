@@ -2,13 +2,15 @@
 
 ## Status
 
-Accepted
+Accepted. The desktop migration was completed in Phase 6.
+
+The [desktop host](../../apps/logisim-desktop/) now uses the standalone GPUI [workbench](../../crates/logisim-ui/). Phase 5 switched the host. Phase 6 removed the old adapter, promoted the GPUI crate to `logisim-ui` and retained the [shared editor](../../crates/logisim-editor/). The roadmap below records the original sequence. See [ADR 0003](0003-gpui-rendering-and-platform-architecture.md) for platform verification limits.
 
 ## Context
 
-The desktop currently uses `eframe` and `egui`. Its workbench combines a zoomable circuit canvas, dense inspectors, keyboard commands and live simulation feedback. Editing and rendering share framework types in `logisim-ui`. Replacing the whole workbench at once would make changes to circuit behavior hard to distinguish from changes to input handling or painting.
+At the start of the migration the desktop used `eframe` and `egui`. Its workbench combined a zoomable circuit canvas, dense inspectors, keyboard commands and live simulation feedback. Editing and rendering shared framework types in `logisim-ui`. Replacing the whole workbench at once would make changes to circuit behavior hard to distinguish from changes to input handling or painting.
 
-Only `apps/logisim-desktop` and `crates/logisim-ui` depend on the GUI in the starting workspace. The Agent, file codecs, simulator and plugin tools also run without a window. Those entry points must keep working throughout the migration.
+Only `apps/logisim-desktop` and `crates/logisim-ui` depended on the GUI in the starting workspace. The Agent, file codecs, simulator and plugin tools also run without a window. Those entry points must keep working throughout the migration.
 
 ## Decision
 

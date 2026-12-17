@@ -9,7 +9,7 @@
 
 **logisim-rs** is a cleanroom digital logic editor and simulator written in Rust. Build a circuit, inspect live signals and step through a clock cycle on the desktop, or automate the same project with the headless Agent.
 
-The current desktop uses egui/eframe. The [GPUI migration roadmap](https://github.com/Zebraine/logisim-rs/blob/main/docs/adr/0001-gpui-backend-migration.md) describes the planned switch to standalone GPUI.
+The desktop uses standalone **GPUI 0.3** for the workbench, circuit canvas and live simulation controls.
 
 <p align="center">
   <img src="assets/workbench-light.png" alt="Light workbench editing a pipelined CPU" width="49%">
@@ -37,7 +37,7 @@ From [Releases](https://github.com/Zebraine/logisim-rs/releases), download the a
 | Windows x86-64 | `logisim-rs.exe` | `logisim-agent.exe` |
 | macOS 15+ (Apple Silicon) | Open `Logisim rs.app` | `./logisim-agent` |
 
-The Linux package is built on Ubuntu 24.04 and requires Fontconfig and a working graphics driver. Windows and macOS packages are unsigned and unnotarized. For Simplified Chinese, install a system font such as Noto Sans CJK SC if characters are missing.
+The Ubuntu 24.04 build needs a Vulkan driver, Wayland or X11, xkbcommon and Fontconfig. Install Noto Sans, Noto Sans Mono and Noto Sans CJK SC for Latin text, code and Chinese. Windows and macOS packages are unsigned and unnotarized.
 
 ### First circuit
 
@@ -110,12 +110,13 @@ The [Agent reference](docs/agent.md) covers MCP setup, session limits, simulatio
 
 ## Build from source
 
-Use the repository's Rust 1.100.0 toolchain and the platform libraries for eframe/egui and the GPUI canvas. On Debian or Ubuntu, install the build prerequisites first.
+Use the pinned Rust 1.100.0 toolchain. GPUI 0.3 needs full Xcode with Metal tools on macOS, or MSVC and the Windows SDK with `fxc.exe` on Windows. On Debian or Ubuntu, install a Vulkan driver and the following packages.
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libxcb1-dev \
-  libxkbcommon-x11-dev libvulkan1 fonts-noto-core fonts-noto-mono fonts-noto-cjk
+sudo apt-get install -y build-essential pkg-config libfontconfig-dev libwayland-dev \
+  libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 fontconfig \
+  fonts-noto-core fonts-noto-mono fonts-noto-cjk
 ```
 
 From the repository root, fetch dependencies and run the desktop. Omit the arguments after `--offline` to launch without the example.
@@ -136,15 +137,15 @@ cargo test --workspace --all-features --locked --offline
 
 ## Architecture and documentation
 
-The desktop connects the editor, simulator, file codecs and plugin host. The Agent uses the same circuit model without the GUI. Follow development on `main` through the [architecture decisions](https://github.com/Zebraine/logisim-rs/tree/main/docs/adr/), [editor extraction plan](https://github.com/Zebraine/logisim-rs/blob/main/docs/adr/0002-editor-core-extraction.md) and [project rules](https://github.com/Zebraine/logisim-rs/blob/main/AGENTS.md).
+The desktop host connects the `logisim-ui` workbench to the GUI-free `logisim-editor`, simulator, file codecs and plugin host. The Agent shares the circuit model. See the [architecture decisions](https://github.com/Zebraine/logisim-rs/tree/main/docs/adr/) and [project rules](https://github.com/Zebraine/logisim-rs/blob/main/AGENTS.md).
 
 ## Known limitations
 
-- **Settings → Editor** sets the font family (Dialog, Monospace or Serif), size, bold and italic for new labels. Remembered templates keep edited fonts. If no system serif face is available, Serif falls back to the proportional font with a startup warning.
+- **Settings → Editor** sets the font family (Dialog, Monospace or Serif), size, bold and italic for new labels. Remembered templates keep edited fonts. If no system serif face is available, Serif falls back to the proportional font with a warning.
 - Legacy `.circ` omits the Joystick label font. It reopens at size 12 regardless of the configured default.
 - Dark mode outlines custom subcircuit artwork and plugin boundaries. Plugin authors control interior contrast.
-- **File → Print…** previews the canvas and uses the system default printer and page settings via `lp` on Linux/macOS or the PNG print handler through PowerShell on Windows. You can cancel the command before its 20-second timeout. Cancel accepted jobs in the system queue. Physical output and Windows/macOS printing remain unverified.
-- Manual checks covered the desktop on Linux X11 and the Agent on Linux x86-64. Windows and macOS packages and the native Wayland UI have not been manually tested.
+- PNG export and **File → Print…** preview render a snapshot of the canvas on the CPU. Printing uses the default printer and page settings via `lp` on Linux/macOS or the PNG print handler through PowerShell on Windows. You can cancel the command before its 20-second timeout. Cancel accepted jobs in the system queue.
+- Manual checks covered the Linux desktop on Wayland and X11 and the Agent on Linux x86-64. The Windows and macOS interfaces, printing on those platforms and physical print output remain unverified.
 
 ## License
 

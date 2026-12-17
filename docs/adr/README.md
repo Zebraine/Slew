@@ -4,9 +4,9 @@ Record major architectural changes here. Number each record in sequence and use 
 
 | ADR | Status | Decision |
 | --- | --- | --- |
-| [0001](0001-gpui-backend-migration.md) | Accepted | Migrate the desktop from egui/eframe to standalone GPUI in phases |
-| [0002](0002-editor-core-extraction.md) | Accepted | Extract a GUI-free editor behind the existing egui tests first |
-| [0003](0003-gpui-rendering-and-platform-architecture.md) | Accepted | Lock GPUI 0.3 rendering, CPU export, Rust 1.100 toolchain and platform crates |
+| [0001](0001-gpui-backend-migration.md) | Accepted, implemented | Migrate the desktop to standalone GPUI in phases |
+| [0002](0002-editor-core-extraction.md) | Accepted, implemented | Extract a GUI-free editor before replacing the desktop shell |
+| [0003](0003-gpui-rendering-and-platform-architecture.md) | Accepted, implemented | Pin GPUI 0.3.0, CPU export, Rust 1.100.0 and native platform crates |
 
 Acceptance records a design choice. The [project README](../../README.md) describes the desktop users can run today.
 

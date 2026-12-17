@@ -4,8 +4,8 @@
 
 ## 环境与检查
 
-使用 `rust-toolchain.toml` 固定的工具链及 `Cargo.lock`。Linux 全工作区检查还需要 Wayland、X11、Vulkan 和系统字体。
-Debian/Ubuntu 安装命令见 [README](README.zh-CN.md)。
+使用 `rust-toolchain.toml` 固定的 Rust 1.100.0 及 `Cargo.lock`。独立 GPUI 0.3.0 的 Linux 构建需要 Wayland、X11/XCB、xkbcommon、Fontconfig 和 Noto 字体，运行桌面还需 Vulkan 驱动。Debian/Ubuntu 安装命令见[构建说明](README.zh-CN.md#从源码构建)。
+macOS 需要带 Metal 工具链的完整 Xcode。Windows x64 使用 MSVC，调试和发布构建都需要 Windows SDK 的 `fxc.exe`。
 
 Rust 代码改动执行以下检查：
 
@@ -15,8 +15,11 @@ cargo fetch --locked
 cargo check --workspace --all-targets --all-features --locked --offline
 cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
 cargo test --workspace --all-features --locked --offline
+cargo test -p logisim-agent -p logisim-file --locked --offline
 git diff --check
 ```
+
+`crates/logisim-ui` 负责 GPUI 控件与渲染，编辑行为归入 `crates/logisim-editor`。改动依赖时用 `cargo tree -p logisim-editor --edges normal,build,dev --locked --offline` 核对无界面边界。Agent 与文件编解码器需单独测试，发布用的 Agent 也要单独构建，防止 GPUI 启用的 `serde_json/preserve_order` 改变 Agent 的 JSON 键序。
 
 插件改动还需构建实际 Wasm，运行通用 ABI 校验与各插件的专用检查器；
 完整命令见 [CI 配置](.github/workflows/ci.yml)。界面改动需实窗验证，结束后关闭本次窗口与测试进程。
