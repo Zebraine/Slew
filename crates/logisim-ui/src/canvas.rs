@@ -3,8 +3,12 @@ use crate::shortcuts::ChordUi as _;
 
 use egui::{Event, MouseWheelUnit, PointerButton, Rect, Sense, Ui, Vec2, vec2};
 
-pub(crate) const MIN_ZOOM: f32 = 0.2;
-pub(crate) const MAX_ZOOM: f32 = 4.0;
+pub(crate) use logisim_editor::geometry::{MAX_ZOOM, MIN_ZOOM};
+use logisim_editor::{Vec2F, geometry::Camera as Viewport};
+
+fn logical(v: Vec2) -> Vec2F {
+    Vec2F::new(v.x, v.y)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Camera {
@@ -12,33 +16,39 @@ pub(crate) struct Camera {
     pub offset: Vec2,
 }
 
-impl Default for Camera {
-    fn default() -> Self {
+impl From<Viewport> for Camera {
+    fn from(v: Viewport) -> Self {
         Self {
-            zoom: 1.0,
-            offset: vec2(24.0, 24.0),
+            zoom: v.zoom,
+            offset: vec2(v.offset.x, v.offset.y),
         }
     }
 }
-
+impl Default for Camera {
+    fn default() -> Self {
+        Viewport::default().into()
+    }
+}
 impl Camera {
+    fn viewport(self) -> Viewport {
+        Viewport {
+            zoom: self.zoom,
+            offset: logical(self.offset),
+        }
+    }
     pub fn world_at(self, local: Vec2) -> Vec2 {
-        (local - self.offset) / self.zoom
+        let v = self.viewport().world_at(logical(local));
+        vec2(v.x, v.y)
     }
-
     pub fn zoom_at(&mut self, zoom: f32, anchor: Vec2) {
-        if !zoom.is_finite() || !anchor.is_finite() {
-            return;
-        }
-        let world = self.world_at(anchor);
-        self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-        self.offset = anchor - world * self.zoom;
+        let mut v = self.viewport();
+        v.zoom_at(zoom, logical(anchor));
+        *self = v.into();
     }
-
     pub fn pan(&mut self, delta: Vec2) {
-        if delta.is_finite() {
-            self.offset = (self.offset + delta).clamp(Vec2::splat(-1e6), Vec2::splat(1e6));
-        }
+        let mut v = self.viewport();
+        v.pan(logical(delta));
+        *self = v.into();
     }
 }
 

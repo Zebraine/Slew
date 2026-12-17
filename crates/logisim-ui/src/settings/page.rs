@@ -1,6 +1,6 @@
 mod bindings;
 use super::{
-    registry::{Category, Entry, REGISTRY},
+    registry::{Category, Entry, EntryUi as _, REGISTRY},
     *,
 };
 use crate::{

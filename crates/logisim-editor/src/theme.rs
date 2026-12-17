@@ -1,0 +1,110 @@
+//! Shared workbench and signal tokens. Color channels are straight sRGB, never premultiplied.
+mod chrome;
+mod signal;
+pub use chrome::{Accent, AccentColors, Density, Metrics, SidebarWidths, ThemeMode};
+pub use signal::SignalPalette;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rgba8 {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+impl Rgba8 {
+    pub const fn new(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self { r, g, b, a }
+    }
+}
+
+pub const fn rgb(hex: u32) -> Rgba8 {
+    let [_, r, g, b] = hex.to_be_bytes();
+    Rgba8::new(r, g, b, 255)
+}
+
+pub const ANIMATION_SECONDS: f32 = 0.12;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    pub mode: ThemeMode,
+    pub canvas: Rgba8,
+    pub surface: Rgba8,
+    pub chrome: Rgba8,
+    pub sunken: Rgba8,
+    pub border: Rgba8,
+    pub border_strong: Rgba8,
+    pub ink: Rgba8,
+    pub muted: Rgba8,
+    pub faint: Rgba8,
+    pub success: Rgba8,
+    pub warning: Rgba8,
+    pub danger: Rgba8,
+}
+
+impl ThemeMode {
+    pub const fn palette(self) -> &'static Palette {
+        match self {
+            Self::Light => &LIGHT,
+            Self::Dark => &DARK,
+        }
+    }
+}
+
+const LIGHT: Palette = Palette {
+    mode: ThemeMode::Light,
+    canvas: rgb(0xFFFFFF),
+    surface: rgb(0xFFFFFF),
+    chrome: rgb(0xF6F8FB),
+    sunken: rgb(0xEEF2F7),
+    border: rgb(0xE2E8F0),
+    border_strong: rgb(0xCBD5E1),
+    ink: rgb(0x0F172A),
+    muted: rgb(0x5B6B7F),
+    faint: rgb(0x94A3B8),
+    success: rgb(0x15803D),
+    warning: rgb(0xB45309),
+    danger: rgb(0xDC2626),
+};
+
+const DARK: Palette = Palette {
+    mode: ThemeMode::Dark,
+    canvas: rgb(0x0B1220),
+    surface: rgb(0x111827),
+    chrome: rgb(0x0F172A),
+    sunken: rgb(0x1E293B),
+    border: rgb(0x334155),
+    border_strong: rgb(0x475569),
+    ink: rgb(0xE2E8F0),
+    muted: rgb(0x94A3B8),
+    faint: rgb(0x64748B),
+    success: rgb(0x4ADE80),
+    warning: rgb(0xFBBF24),
+    danger: rgb(0xF87171),
+};
+
+impl Palette {
+    pub fn grid(&self) -> Rgba8 {
+        match self.mode {
+            ThemeMode::Light => self.border_strong,
+            ThemeMode::Dark => self.border,
+        }
+    }
+
+    pub fn button_shadow(&self) -> Rgba8 {
+        match self.mode {
+            ThemeMode::Light => rgb(0x8c8c8c),
+            ThemeMode::Dark => self.border_strong,
+        }
+    }
+
+    pub fn component_ink(&self, rgb: [u8; 3], alpha: u8) -> Rgba8 {
+        let [r, g, b] = match (self.mode, rgb) {
+            (ThemeMode::Dark, [51, 65, 85] | [0, 0, 0]) => [self.ink.r, self.ink.g, self.ink.b],
+            _ => rgb,
+        };
+        Rgba8::new(r, g, b, alpha)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -85,7 +85,7 @@ python3 apps/logisim-bench/comparisons/module-cache.py --cpu 15 --peer-cpu 14
 ## 代码与测试
 
 按职责在现有 crate 中扩展，避免课程电路特例。回归覆盖受影响的四态、实例隔离、编辑历史、文件往返与失败路径。
-UI 文案集中于 `crates/logisim-ui/locales/`，使用 `tr` / `tf!`，控件 ID 不依赖翻译。
+UI 文案集中于 `crates/logisim-editor/locales/`，使用 `tr` / `tf!`，控件 ID 不依赖翻译。
 
 测试由所属模块的 `#[cfg(test)] mod tests;` 加载：小套件放 `tests.rs`，大套件按功能拆到
 `tests/`，共享辅助代码放 `support`。跨模块流程放 crate 根测试入口；不为测试扩大生产 API，
@@ -111,7 +111,7 @@ git diff --cached --stat
 `.gitignore` 默认忽略所有路径，仅允许下列文件入库。
 
 - 必要的 Rust 源码、Cargo/工具链文件、LICENSE 和 Git/构建配置。
-- `crates/logisim-ui/locales/` 与自带插件 `locales/` 中编译必需的词条。
+- `crates/logisim-editor/locales/` 与自带插件 `locales/` 中编译必需的词条。
 - 根目录 `README.md`、`README.zh-CN.md`、`CONTRIBUTING.md`、`AGENTS.md` 及 `assets/` 中的 README 截图。
 - Agent 指南 `docs/agent.md`、`docs/agent.zh-CN.md`，以及 `docs/adr/*.md`、`docs/architecture/*.md`。其余 `docs/` 文件留在本地。
 - `apps/logisim-bench/comparisons/` 中逐项列入白名单的对照记录、脚本与历史补丁。

@@ -3,45 +3,6 @@ use crate::generation::*;
 use super::support::*;
 
 #[test]
-fn cached_forms_survive_output_switches_rename_and_restore_but_not_table_changes() {
-    use logisim_core::generation::Cell;
-    let mut w = Workspace::default();
-    w.generator.analysis = Analysis::default();
-    w.generator.analysis.add_input("A".into()).unwrap();
-    w.generator.analysis.add_input("B".into()).unwrap();
-    w.generator.analysis.add_output("Y".into()).unwrap();
-    w.open_generator();
-    w.generator.analysis.set_cell(0, 3, Cell::One).unwrap();
-    w.generator.refresh();
-    finish_jobs(&mut w);
-    w.generator.form = Form::ProductOfSums;
-    w.generator.request_simplify();
-    finish_jobs(&mut w);
-    for form in [Form::SumOfProducts, Form::ProductOfSums] {
-        assert!(
-            w.generator
-                .cache
-                .cached(&w.generator.analysis, 0, form)
-                .is_some()
-        );
-        w.generator.form = form;
-        w.generator.request_simplify();
-        assert!(!w.generator.computing);
-        assert!(w.take_generation_request().is_none());
-    }
-    w.generator.analysis.rename(true, 0, "NewA".into()).unwrap();
-    w.generator.refresh();
-    assert!(!w.generator.computing);
-    w.generator.analysis.set_cell(0, 0, Cell::Zero).unwrap();
-    w.generator.refresh();
-    assert!(w.generator.computing);
-    finish_jobs(&mut w);
-    w.generator.analysis.set_cell(0, 0, Cell::DontCare).unwrap();
-    w.generator.refresh();
-    assert!(!w.generator.computing);
-}
-
-#[test]
 fn localized_inline_simplification_edits_the_draft_and_requires_apply() {
     use crate::{Language, i18n, tests::support::widgets::frame};
     for language in Language::ALL {

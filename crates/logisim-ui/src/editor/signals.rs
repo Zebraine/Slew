@@ -1,5 +1,6 @@
 //! Value inspection at the pointer. Prefer the nearest terminal over a wire below it.
 use super::Editor;
+use crate::simulation::SignalUi as _;
 use crate::{drawing, i18n::tr, plugins, tf};
 use egui::{Response, Vec2};
 use logisim_core::{Component, Kind, plugin::api::presentation::Library};

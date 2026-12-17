@@ -10,7 +10,7 @@ struct Edit {
 }
 
 #[derive(Default)]
-pub(super) struct History {
+pub struct History {
     undo: VecDeque<Edit>,
     redo: Vec<Edit>,
     properties: Option<Snapshot>,

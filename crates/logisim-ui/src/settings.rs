@@ -1,43 +1,14 @@
+mod page;
 mod recovery;
 mod registry;
-pub use logisim_preferences::model::CONFIG_VERSION;
-pub use recovery::{RecoveryView, SnapshotState};
-mod page;
-pub(crate) use page::Page;
-mod model;
-pub use crate::theme::SignalPalette;
+use crate::theme::SignalPaletteUi as _;
 use crate::{Language, Workspace, i18n::tr, theme};
-pub use model::{
-    DefaultZoom, FileSettings, FontPreset, Settings, TickHz, UiScale, WasmEnginePreference,
-    WorkspaceSettings,
+pub use logisim_editor::settings::{
+    CONFIG_VERSION, DefaultZoom, FileSettings, FontPreset, RecoveryView, Settings, SignalPalette,
+    SimulationMode, SnapshotState, TickHz, UiScale, WasmEnginePreference, WorkspaceSettings,
 };
-pub(crate) use model::{EditorDisplay, PlacementDefaults};
-
-/// Host execution preference, independent of the document and its undo history.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SimulationMode {
-    #[default]
-    Stable,
-    Event,
-}
-impl SimulationMode {
-    pub const ALL: [Self; 2] = [Self::Stable, Self::Event];
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Stable => "stable",
-            Self::Event => "event",
-        }
-    }
-    pub fn from_code(code: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|mode| mode.code() == code)
-    }
-    pub fn name(self) -> &'static str {
-        tr(match self {
-            Self::Stable => "Stable state",
-            Self::Event => "Event propagation",
-        })
-    }
-}
+pub(crate) use logisim_editor::settings::{EditorDisplay, PlacementDefaults};
+pub(crate) use page::Page;
 
 impl Workspace {
     pub fn set_plugin_runtime(&mut self, active: WasmEnginePreference, wasmtime_available: bool) {
@@ -54,7 +25,7 @@ impl Workspace {
     pub fn preferences(&self) -> Settings {
         self.preferences
     }
-    pub fn apply_settings(&mut self, mut settings: Settings) {
+    pub fn apply_settings(&mut self, settings: Settings) {
         if self.preferences.truth_table != settings.truth_table {
             self.set_truth_table_generation(settings.truth_table);
         }
@@ -65,12 +36,7 @@ impl Workspace {
         let defaults = settings.placement_defaults();
         self.editor
             .configure_placement(defaults, settings.remember_last_properties);
-        settings.default_pin_bits = defaults.pin_bits;
-        settings.default_font_size = defaults.font_size;
-        settings.default_gate_inputs = defaults.gate_inputs;
-        settings.default_tunnel_width = defaults.tunnel_bits;
-        settings.workspace.recent_limit = settings.workspace.bounded_recent_limit();
-        self.preferences = settings;
+        self.preferences = settings.normalized();
     }
     pub fn set_config_path(&mut self, path: Option<String>) {
         self.config_path = path;
@@ -160,6 +126,22 @@ impl Workspace {
         if values != self.preferences {
             self.apply_settings(values);
             ctx.request_repaint();
+        }
+    }
+}
+
+impl logisim_editor::settings::model::AppearanceTarget<Workspace> for egui::Context {
+    fn apply(&self, settings: &Settings) {
+        crate::theme::apply_chrome(self, settings.theme, settings.density, settings.accent);
+        settings.signal_palette.apply(self);
+        self.set_zoom_factor(f32::from(settings.ui_scale.percent()) / 100.0);
+        let animation = if settings.reduce_motion {
+            0.0
+        } else {
+            crate::theme::ANIMATION_SECONDS
+        };
+        if self.global_style().animation_time != animation {
+            self.global_style_mut(|style| style.animation_time = animation);
         }
     }
 }

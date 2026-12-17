@@ -39,9 +39,10 @@ impl Dialog {
 
     /// Reports can contain long diagnostics, but short status messages need only one row.
     pub(crate) fn report(id: &'static str, ctx: &Context) -> Self {
+        let size = crate::theme::metrics(ctx).dialog;
         Self {
             id: Id::unique(id),
-            size: Size::Report(crate::theme::metrics(ctx).dialog),
+            size: Size::Report(vec2(size.x, size.y)),
         }
     }
 

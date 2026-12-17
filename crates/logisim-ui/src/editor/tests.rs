@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::SignalPaletteUi as _;
 #[test]
 fn edits_restore_geometry_and_selection_through_undo_redo() {
     let mut e = Editor::default();

@@ -19,6 +19,7 @@ members = [
     "plugins/display",
     "crates/logisim-sim",
     "crates/logisim-file",
+    "crates/logisim-editor",
     "crates/logisim-ui",
 ]
 default-members = ["apps/logisim-desktop"]
@@ -42,6 +43,7 @@ serde_json = "=1.0.154"
 zerocopy = { version = "=0.8.63", features = ["derive"] }
 logisim-sim = { path = "crates/logisim-sim" }
 logisim-file = { path = "crates/logisim-file" }
+logisim-editor = { path = "crates/logisim-editor" }
 logisim-ui = { path = "crates/logisim-ui" }
 
 egui = { version = "=0.37.0", default-features = false }

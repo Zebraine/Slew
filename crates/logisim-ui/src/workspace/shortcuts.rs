@@ -1,11 +1,10 @@
 //! Route workspace commands once, after the canvas and text fields have resolved focus.
-use crate::shortcuts::ChordUi as _;
 use crate::{
     FileAction, SimulationAction, Workspace,
     appearance::Command as Art,
     editor::{CLIPBOARD_MARKER, Editor, Tool},
     project::CircuitCommand,
-    shortcuts::{Chord, Command, Group, Scope},
+    shortcuts::{Command, Scope, ShortcutEvent, logical_key, logical_modifiers},
 };
 use egui::{Event, Response, Ui};
 use logisim_core::Kind;
@@ -40,39 +39,22 @@ impl Workspace {
                 Scope::Canvas
             };
             use Command::*;
-            let command = match event {
+            let shortcut = match event {
                 Event::Key {
                     pressed: true,
                     key,
                     modifiers,
                     ..
-                } => {
-                    let chord = Chord::from_event(*key, *modifiers, mac);
-                    let Some(command) = bindings.command(chord, scope, mac) else {
-                        return true;
-                    };
-                    if terminal && (command.group() != Group::Simulation || modifiers.is_none()) {
-                        return true;
-                    }
-                    command
-                }
-                Event::Copy if !terminal => {
-                    if scope == Scope::Appearance {
-                        AppearanceCopy
-                    } else {
-                        Copy
-                    }
-                }
-                Event::Cut if !terminal => {
-                    if scope == Scope::Appearance {
-                        AppearanceCut
-                    } else {
-                        Cut
-                    }
-                }
-                Event::Paste(_) if !terminal && scope == Scope::Appearance => AppearancePaste,
-                Event::Paste(text) if !terminal && text == CLIPBOARD_MARKER => Paste,
+                } => ShortcutEvent::Key(logical_key(*key), logical_modifiers(*modifiers)),
+                Event::Copy => ShortcutEvent::Copy,
+                Event::Cut => ShortcutEvent::Cut,
+                Event::Paste(text) => ShortcutEvent::Paste {
+                    local_selection: text == CLIPBOARD_MARKER,
+                },
                 _ => return true,
+            };
+            let Some(command) = shortcut.resolve(&bindings, scope, mac, terminal) else {
+                return true;
             };
             if command.scope() != Scope::Global && !canvas_active {
                 return true;

@@ -1,6 +1,7 @@
 //! Original vector artwork and editor hit geometry.
 mod cache;
 pub(crate) mod thumbnails;
+use crate::theme::SignalPaletteUi as _;
 use crate::{canvas::Canvas, simulation::SimulationView, theme};
 use crate::{i18n::tr, tf};
 pub(crate) use cache::CircuitCache;

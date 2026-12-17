@@ -18,7 +18,7 @@ impl Language {
     pub fn name(self) -> &'static str {
         self.catalog().name
     }
-    pub(crate) fn translate(self, english: &str) -> &str {
+    pub fn translate(self, english: &str) -> &str {
         KEYS.binary_search(&english)
             .map_or(english, |i| self.catalog().messages[i])
     }
@@ -33,7 +33,7 @@ impl Language {
     }
 }
 thread_local! { static LANGUAGE: Cell<Language> = const { Cell::new(Language::English) }; }
-pub(crate) fn current_language() -> Language {
+pub fn current_language() -> Language {
     LANGUAGE.get()
 }
 /// A rendering scope, restored even on unwind. Separate windows/threads cannot leak languages.

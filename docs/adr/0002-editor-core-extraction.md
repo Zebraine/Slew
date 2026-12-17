@@ -6,7 +6,7 @@ Accepted
 
 ## Context
 
-The current [editor](../../crates/logisim-ui/src/editor.rs) handles gestures alongside egui input, geometry and drawing. Its [session](../../crates/logisim-ui/src/editor/session.rs) keeps a working circuit separate from the project during edits. Its [history](../../crates/logisim-ui/src/editor/history.rs) groups changes across editing surfaces. The existing [interaction tests](../../crates/logisim-ui/src/editor/tests.rs) check behavior that could easily change if each frontend implemented editing independently.
+The current [editor](../../crates/logisim-ui/src/editor.rs) handles gestures alongside egui input, geometry and drawing. Its [session](../../crates/logisim-editor/src/editor/session.rs) keeps a working circuit separate from the project during edits. Its [history](../../crates/logisim-editor/src/editor/history.rs) groups changes across editing surfaces. The existing [interaction tests](../../crates/logisim-ui/src/editor/tests.rs) check behavior that could easily change if each frontend implemented editing independently.
 
 ## Decision
 

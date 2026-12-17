@@ -70,8 +70,8 @@
 !/plugins/ttl-sequential/locales/zh-CN.json
 
 # Language catalogs are compile-time inputs, embedded in the application.
-!/crates/logisim-ui/locales/en.json
-!/crates/logisim-ui/locales/zh-CN.json
+!/crates/logisim-editor/locales/en.json
+!/crates/logisim-editor/locales/zh-CN.json
 
 # Published circuit examples.
 !/examples/

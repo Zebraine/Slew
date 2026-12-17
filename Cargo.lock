@@ -1608,6 +1608,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "logisim-editor"
+version = "0.5.0"
+dependencies = [
+ "logisim-core",
+ "logisim-preferences",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "logisim-examples"
 version = "0.5.0"
 dependencies = [
@@ -1762,10 +1772,9 @@ dependencies = [
  "egui",
  "fontique",
  "logisim-core",
+ "logisim-editor",
  "logisim-preferences",
  "read-fonts",
- "serde",
- "serde_json",
 ]
 
 [[package]]

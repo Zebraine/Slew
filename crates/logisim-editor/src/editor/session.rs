@@ -3,7 +3,7 @@ use logisim_core::{Circuit, Id, Kind, Project};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Context {
+pub struct Context {
     pub active: Id,
     pub root: Id,
     pub path: Vec<Id>,
@@ -13,7 +13,7 @@ pub(crate) struct Context {
 /// A checkpoint contains its active circuit only in `project`. Preview gestures
 /// read that circuit through `circuit()` instead of keeping a second copy.
 #[derive(Clone)]
-pub(crate) struct Snapshot {
+pub struct Snapshot {
     pub project: Project,
     pub context: Context,
     pub selection: BTreeSet<Id>,
@@ -25,7 +25,7 @@ impl Snapshot {
     }
 }
 
-pub(crate) struct EditSession {
+pub struct EditSession {
     pub project: Project,
     /// Independent working copy for gestures and grouped property edits. Publish
     /// it with `synchronize`; reload it after replacing project definitions.

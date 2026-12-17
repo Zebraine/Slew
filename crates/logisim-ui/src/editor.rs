@@ -12,11 +12,9 @@ use egui::{Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui, Vec2};
 use logisim_core::{Circuit, Component, GRID, Gate, GateSize, Id, Kind, Point, Project};
 use std::collections::BTreeSet;
 
-mod history;
-mod session;
 mod signals;
-use history::History;
-pub(crate) use session::{EditSession, Snapshot};
+use logisim_editor::History;
+pub(crate) use logisim_editor::{EditSession, Snapshot};
 
 pub(crate) const CLIPBOARD_MARKER: &str = "logisim-rs selection (paste into the same window)";
 

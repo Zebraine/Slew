@@ -19,7 +19,7 @@ pub use document::{DocumentView, FileAction, SettingsFileAction};
 pub use workspace::{LayoutTab, WorkspaceLayout};
 mod drawing;
 mod editor;
-pub mod i18n;
+pub use logisim_editor::{i18n, tf};
 mod icons;
 mod io;
 mod terminal;

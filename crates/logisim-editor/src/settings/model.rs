@@ -83,7 +83,7 @@ impl Default for Settings {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct EditorDisplay {
+pub struct EditorDisplay {
     pub dark_artwork_contrast: bool,
     pub show_wire_values: bool,
     pub highlight_net: bool,
@@ -91,7 +91,7 @@ pub(crate) struct EditorDisplay {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct PlacementDefaults {
+pub struct PlacementDefaults {
     pub probe_radix: Radix,
     pub pin_bits: u8,
     pub gate_size: GateSize,
@@ -109,7 +109,7 @@ impl Settings {
     pub const DEFAULT_GATE_INPUTS_RANGE: std::ops::RangeInclusive<u8> =
         logisim_preferences::model::GATE_INPUTS;
 
-    pub(crate) fn placement_defaults(self) -> PlacementDefaults {
+    pub fn placement_defaults(self) -> PlacementDefaults {
         PlacementDefaults {
             probe_radix: self.default_probe_radix,
             pin_bits: self.default_pin_bits.clamp(1, 32),
@@ -123,7 +123,18 @@ impl Settings {
         }
     }
 
-    pub(crate) fn editor_display(self) -> EditorDisplay {
+    /// Keep persisted limits consistent with the effective placement defaults.
+    pub fn normalized(mut self) -> Self {
+        let defaults = self.placement_defaults();
+        self.default_pin_bits = defaults.pin_bits;
+        self.default_font_size = defaults.font_size;
+        self.default_gate_inputs = defaults.gate_inputs;
+        self.default_tunnel_width = defaults.tunnel_bits;
+        self.workspace.recent_limit = self.workspace.bounded_recent_limit();
+        self
+    }
+
+    pub fn editor_display(self) -> EditorDisplay {
         EditorDisplay {
             dark_artwork_contrast: self.dark_artwork_contrast,
             show_wire_values: self.show_wire_values,
@@ -132,19 +143,9 @@ impl Settings {
         }
     }
 
-    /// Apply interface density and motion without touching the canvas camera.
-    pub fn apply_appearance(&self, ctx: &egui::Context) {
-        crate::theme::apply_chrome(ctx, self.theme, self.density, self.accent);
-        self.signal_palette.apply(ctx);
-        ctx.set_zoom_factor(f32::from(self.ui_scale.percent()) / 100.0);
-        let animation = if self.reduce_motion {
-            0.0
-        } else {
-            crate::theme::ANIMATION_SECONDS
-        };
-        if ctx.global_style().animation_time != animation {
-            ctx.global_style_mut(|style| style.animation_time = animation);
-        }
+    /// Apply presentation preferences through the frontend that owns this context.
+    pub fn apply_appearance<Backend>(&self, context: &impl AppearanceTarget<Backend>) {
+        context.apply(self);
     }
     /// Replay only local edits when Retry loads a configuration repaired on disk.
     pub fn with_changes(
@@ -162,4 +163,9 @@ impl Settings {
         }
         Ok(self)
     }
+}
+
+/// The backend parameter lets frontends adapt external context types directly.
+pub trait AppearanceTarget<Backend> {
+    fn apply(&self, settings: &Settings);
 }

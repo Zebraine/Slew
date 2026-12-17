@@ -5,41 +5,6 @@ fn assert_near(a: Vec2, b: Vec2) {
 }
 
 #[test]
-fn zoom_keeps_world_point_under_pointer_even_at_limits() {
-    let mut camera = Camera::default();
-    camera.pan(vec2(-320.0, 85.0));
-    let pointer = vec2(381.0, 212.0);
-    let world = camera.world_at(pointer);
-    for target in [1.1, 2.0, 100.0, 0.001, 1.0] {
-        camera.zoom_at(target, pointer);
-        assert_near(camera.world_at(pointer), world);
-        assert!((MIN_ZOOM..=MAX_ZOOM).contains(&camera.zoom));
-    }
-}
-
-#[test]
-fn drag_distance_is_in_screen_points_at_every_zoom() {
-    for zoom in [MIN_ZOOM, 1.0, MAX_ZOOM] {
-        let mut camera = Camera {
-            zoom,
-            ..Camera::default()
-        };
-        let before = camera.offset;
-        camera.pan(vec2(100.0, -50.0));
-        assert_near(camera.offset - before, vec2(100.0, -50.0));
-    }
-}
-
-#[test]
-fn invalid_input_does_not_poison_camera() {
-    let mut camera = Camera::default();
-    camera.zoom_at(f32::NAN, Vec2::ZERO);
-    camera.pan(vec2(f32::INFINITY, 0.0));
-    assert_eq!(camera.zoom, 1.0);
-    assert!(camera.offset.is_finite());
-}
-
-#[test]
 fn toggling_origin_changes_only_the_two_cross_strokes() {
     let ctx = egui::Context::default();
     let mut canvas = Canvas::default();
@@ -97,5 +62,25 @@ fn toggling_origin_changes_only_the_two_cross_strokes() {
         assert_eq!(canvas.camera.zoom, camera.zoom);
         assert_eq!(canvas.camera.offset, camera.offset);
         assert_near(canvas.world(origin), Vec2::ZERO);
+    }
+}
+
+#[test]
+fn camera_adapter_preserves_fractional_pointer_coordinates() {
+    let mut camera = Camera::default();
+    let mut offset = camera.offset;
+    let mut zoom = camera.zoom;
+    for (anchor, target) in [
+        (vec2(0.75, 181.125), 1.1),
+        (vec2(413.6, 190.5), 1.3),
+        (vec2(92.125, 821.9), 0.6),
+        (vec2(67.75, 249.75), 2.45),
+    ] {
+        let world = (anchor - offset) / zoom;
+        assert_eq!(camera.world_at(anchor), world);
+        camera.zoom_at(target, anchor);
+        offset = anchor - world * target;
+        zoom = target;
+        assert_eq!(camera.offset, offset);
     }
 }

@@ -1,136 +1,32 @@
 //! The analyzer is a session draft. Only Build commits an editable circuit.
 mod jobs;
-mod memory;
-pub use jobs::{Reply, Request};
-pub(crate) use memory::Memory;
+use logisim_editor::generation::Tab;
+pub(crate) use logisim_editor::generation::{Generator, Memory};
+pub use logisim_editor::generation::{Reply, Request};
 
 use crate::{Workspace, editor::Editor, i18n::tr, tf};
 use egui::Ui;
 use logisim_core::{
     Circuit,
-    generation::{
-        Analysis, Error, Form, GateBasis, GenerationOptions, MAX_EXPRESSION_BYTES, RebuildTarget,
-    },
+    generation::{Error, Form, MAX_EXPRESSION_BYTES, RebuildTarget},
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Tab {
-    #[default]
-    Inputs,
-    Outputs,
-    Table,
-    Expression,
+#[cfg(test)]
+use logisim_core::generation::Analysis;
+
+pub(crate) trait GeneratorUi {
+    fn show(&mut self, ctx: &egui::Context, truth_table_generation: bool);
+    fn controls(&mut self, ui: &mut Ui, truth_table_generation: bool, height: f32);
+    fn variables(&mut self, ui: &mut Ui, input: bool, height: f32);
+    fn unmaterialized_table(&mut self, ui: &mut Ui);
+    fn table(&mut self, ui: &mut Ui, height: f32);
+    fn output_selector(&mut self, ui: &mut Ui) -> bool;
+    fn expression(&mut self, ui: &mut Ui);
+    fn simplify_controls(&mut self, ui: &mut Ui);
 }
 
-#[derive(Default)]
-struct VariableEditor {
-    selected: Option<usize>,
-    name: String,
-}
-
-pub(crate) struct Generator {
-    pub open: bool,
-    pub(super) serial: u64,
-    computing: bool,
-    building: bool,
-    requested: Option<Request>,
-    cache: logisim_core::generation::Minimizer,
-    analysis: Analysis,
-    tab: Tab,
-    inputs: VariableEditor,
-    outputs: VariableEditor,
-    output: usize,
-    draft: String,
-    applied: String,
-    form: Form,
-    nand_only: bool,
-    two_input_only: bool,
-    name: String,
-    pub(super) target: Option<RebuildTarget>,
-    pub(super) replace_target: bool,
-    error: Option<Error>,
-}
-impl Default for Generator {
-    fn default() -> Self {
-        let mut analysis = Analysis::expressions();
-        for name in ["A", "B"] {
-            analysis.add_input(name.into()).unwrap();
-        }
-        analysis.add_output("Y".into()).unwrap();
-        Self {
-            open: false,
-            serial: 0,
-            computing: false,
-            building: false,
-            requested: None,
-            cache: Default::default(),
-            analysis,
-            tab: Tab::Inputs,
-            inputs: Default::default(),
-            outputs: Default::default(),
-            output: 0,
-            draft: "0".into(),
-            applied: "0".into(),
-            form: Form::default(),
-            nand_only: false,
-            two_input_only: false,
-            name: "generated".into(),
-            target: None,
-            replace_target: false,
-            error: None,
-        }
-    }
-}
-impl Generator {
-    /// Hide the table without converting or discarding its contents or a pending draft.
-    pub(super) fn hide_truth_table(&mut self) {
-        if self.tab == Tab::Table {
-            self.tab = Tab::Expression;
-        }
-    }
-    pub(crate) fn load_analysis(&mut self, analysis: Analysis) {
-        self.cancel_computation();
-        *self = Self {
-            serial: self.serial,
-            tab: if analysis.outputs().is_empty() {
-                Tab::Inputs
-            } else if analysis.is_expression_mode() {
-                Tab::Expression
-            } else {
-                Tab::Table
-            },
-            analysis,
-            name: "analyzed".into(),
-            ..Self::default()
-        };
-        self.refresh();
-    }
-    fn pending(&self) -> bool {
-        self.draft != self.applied
-    }
-    fn refresh(&mut self) {
-        self.cancel_computation();
-        self.output = self
-            .output
-            .min(self.analysis.outputs().len().saturating_sub(1));
-        self.applied = self
-            .analysis
-            .supplied_expression(self.output)
-            .map(|e| e.text(self.analysis.inputs()))
-            .unwrap_or_default();
-        self.draft.clone_from(&self.applied);
-        self.error = None;
-        if self.applied.is_empty() {
-            self.request_minimize();
-        }
-    }
-    fn result(&mut self, result: Result<(), Error>) {
-        match result {
-            Ok(()) => self.refresh(),
-            Err(error) => self.error = Some(error),
-        }
-    }
-    pub fn show(&mut self, ctx: &egui::Context, truth_table_generation: bool) {
+impl GeneratorUi for Generator {
+    fn show(&mut self, ctx: &egui::Context, truth_table_generation: bool) {
         if !self.open {
             return;
         }

@@ -89,22 +89,23 @@ fn accent_presets_update_standard_visuals_with_readable_chrome_and_independent_s
 
 #[test]
 fn metrics_have_the_prescribed_sizes_in_logical_points() {
+    use logisim_editor::Vec2F;
     for (density, sizes, sidebar, dialog, large_dialog, settings) in [
         (
             Density::Comfortable,
             [30., 50., 78., 40., 28., 30., 8., 28.],
             [230., 320., 380.],
-            vec2(660., 540.),
-            vec2(800., 620.),
-            vec2(760., 560.),
+            Vec2F::new(660., 540.),
+            Vec2F::new(800., 620.),
+            Vec2F::new(760., 560.),
         ),
         (
             Density::Compact,
             [28., 44., 68., 34., 24., 26., 6., 26.],
             [210., 280., 340.],
-            vec2(620., 500.),
-            vec2(740., 580.),
-            vec2(720., 520.),
+            Vec2F::new(620., 500.),
+            Vec2F::new(740., 580.),
+            Vec2F::new(720., 520.),
         ),
     ] {
         let ctx = Context::default();
@@ -215,13 +216,13 @@ fn both_workbench_palettes_and_dark_signal_contrast_are_context_local() {
 
 #[test]
 fn dark_artwork_rim_uses_one_device_pixel_and_the_canvas_contrast_threshold() {
-    let dark = ThemeMode::Dark.palette();
+    let dark = Palette::for_mode(ThemeMode::Dark);
     for scale in [0.8, 1., 1.5, 2.] {
         let outline = ArtworkContrast::new(dark, scale, true).unwrap();
         assert_eq!(outline.edge.width * scale, 1.);
         assert!(!outline.low_contrast(outline.edge.color));
         assert!(outline.low_contrast(dark.canvas) && !outline.low_contrast(dark.ink));
         assert!(ArtworkContrast::new(dark, scale, false).is_none());
-        assert!(ArtworkContrast::new(ThemeMode::Light.palette(), scale, true).is_none());
+        assert!(ArtworkContrast::new(Palette::for_mode(ThemeMode::Light), scale, true).is_none());
     }
 }

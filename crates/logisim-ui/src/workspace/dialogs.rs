@@ -1,4 +1,5 @@
 //! Workspace modal routing and background-input gating.
+use crate::generation::GeneratorUi as _;
 use crate::{Workspace, i18n::tr};
 use egui::Context;
 

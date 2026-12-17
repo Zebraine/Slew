@@ -106,23 +106,25 @@ pub(crate) struct Text<'a> {
 }
 impl Text<'_> {
     pub fn layout(&self, p: &Painter) -> std::sync::Arc<egui::Galley> {
-        let family = if self.font.family.eq_ignore_ascii_case("serif")
-            && p.fonts(|fonts| fonts.definitions().families.contains_key(&*SERIF))
-        {
-            SERIF.clone()
-        } else if self.font.family.to_ascii_lowercase().contains("mono") {
-            egui::FontFamily::Monospace
-        } else {
-            egui::FontFamily::Proportional
+        use logisim_editor::font::{Font, FontFamily};
+        let font = Font::artwork(self.font, self.zoom);
+        let family = match font.family {
+            FontFamily::Serif
+                if p.fonts(|fonts| fonts.definitions().families.contains_key(&*SERIF)) =>
+            {
+                SERIF.clone()
+            }
+            FontFamily::Monospace => egui::FontFamily::Monospace,
+            _ => egui::FontFamily::Proportional,
         };
         let mut job = egui::text::LayoutJob::default();
         job.append(
             self.text,
             0.0,
             egui::TextFormat {
-                font_id: egui::FontId::new(f32::from(self.font.size) * self.zoom, family),
+                font_id: egui::FontId::new(font.size, family),
                 color: self.color,
-                italics: self.font.italic,
+                italics: font.italic,
                 ..Default::default()
             },
         );

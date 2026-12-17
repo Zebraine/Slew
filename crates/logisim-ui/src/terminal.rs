@@ -6,12 +6,7 @@ use crate::{
 use egui::{Align2, Color32, FontId, Painter, Rect, Stroke, StrokeKind, Ui};
 use logisim_core::{Component, Id, Kind, Point, Trigger};
 
-#[derive(Clone, Debug, Default)]
-pub struct TtyView {
-    pub lines: Vec<Vec<u16>>,
-    pub row: usize,
-    pub column: usize,
-}
+pub use logisim_editor::TtyView;
 pub(crate) fn fields(ui: &mut Ui, c: &mut Component) -> bool {
     ui.label(tr("Character encoding"));
     egui::ComboBox::from_id_salt("terminal_encoding")

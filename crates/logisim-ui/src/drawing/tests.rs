@@ -375,9 +375,10 @@ fn only_low_contrast_authored_edges_gain_one_screen_pixel() {
                 let baseline = render(false);
                 let mut shapes = render(true);
                 if mode == crate::ThemeMode::Dark && !selected {
-                    let edge = theme::ArtworkContrast::new(mode.palette(), 1., true)
-                        .unwrap()
-                        .edge;
+                    let edge =
+                        theme::ArtworkContrast::new(theme::Palette::for_mode(mode), 1., true)
+                            .unwrap()
+                            .edge;
                     let mut widths = vec![];
                     shapes.retain(|s| {
                         if let Shape::Path(path) = s

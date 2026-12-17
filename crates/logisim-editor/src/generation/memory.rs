@@ -16,7 +16,7 @@ impl Entry {
 }
 
 #[derive(Default)]
-pub(crate) struct Memory {
+pub struct Memory {
     entries: VecDeque<Entry>,
 }
 impl Memory {
@@ -42,3 +42,6 @@ impl Memory {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

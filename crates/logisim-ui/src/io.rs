@@ -1,3 +1,4 @@
+use crate::theme::SignalPaletteUi as _;
 use crate::{canvas::Canvas, i18n::tr, simulation::SimulationView};
 use egui::{Color32, Painter, Rect, Stroke, StrokeKind, Ui};
 use logisim_core::{Component, Facing, Kind, MatrixInput, Point, Radix};

@@ -56,3 +56,42 @@ fn prepared_project_replacement_cannot_be_overwritten_by_the_old_working_copy() 
     assert_eq!(session.context, context);
     assert_eq!(session.snapshot().project, prepared);
 }
+
+#[test]
+fn selection_tracks_both_halves_of_a_split_wire_and_the_merged_survivor() {
+    let mut session = EditSession::default();
+    let wire = session
+        .circuit
+        .add_wire(Point::ZERO, Point::new(100, 0))
+        .unwrap();
+    session.selection.insert(wire);
+    session.synchronize();
+    let before = session.snapshot();
+    let tap = session
+        .circuit
+        .add_wire(Point::new(50, 0), Point::new(50, 40))
+        .unwrap();
+    session.synchronize();
+    session.normalize_wires_since(&before);
+    assert_eq!(session.circuit.wires.len(), 3);
+    let halves: BTreeSet<_> = session
+        .circuit
+        .wires
+        .iter()
+        .filter(|w| w.horizontal())
+        .map(|w| w.id)
+        .collect();
+    assert_eq!(halves.len(), 2);
+    assert_eq!(session.selection, halves);
+
+    let split = session.snapshot();
+    session.circuit.wires.retain(|w| w.id != tap);
+    session.synchronize();
+    session.normalize_wires_since(&split);
+    assert_eq!(session.circuit.wires.len(), 1);
+    assert_eq!(
+        session.selection,
+        BTreeSet::from([session.circuit.wires[0].id])
+    );
+    assert_eq!(session.circuit, session.project.main_circuit().circuit);
+}

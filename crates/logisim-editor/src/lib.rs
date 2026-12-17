@@ -1,0 +1,32 @@
+//! Framework-independent editing state and presentation models.
+pub mod document;
+pub mod editor;
+pub mod font;
+pub mod generation;
+pub mod geometry;
+pub mod i18n;
+pub mod input;
+pub mod libraries;
+pub mod plugins;
+pub mod settings;
+pub mod shortcuts;
+pub mod simulation;
+pub mod theme;
+pub mod workspace;
+
+pub use document::{DocumentView, FileAction, SettingsFileAction};
+pub use editor::{EditSession, History, Snapshot};
+pub use font::{Font, FontFamily};
+pub use geometry::{Camera, PointF, RectF, Vec2F};
+pub use i18n::Language;
+pub use input::{KeyEvent, KeyId, Modifiers, PointerButton, PointerEvent, PointerPhase};
+pub use plugins::{PluginImportTarget, PluginInputTarget};
+pub use settings::{
+    CONFIG_VERSION, DefaultZoom, FileSettings, FontPreset, RecoveryView, Settings, SimulationMode,
+    SnapshotState, TickHz, UiScale, WasmEnginePreference, WorkspaceSettings,
+};
+pub use simulation::{
+    DEFAULT_TICK_HZ, InputValue, MAX_TICK_HZ, SignalTone, SignalView, SimulationAction,
+    SimulationIssue, SimulationView, TtyView,
+};
+pub use theme::{Accent, Density, Rgba8, SignalPalette, ThemeMode};
