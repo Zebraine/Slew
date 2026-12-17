@@ -9,6 +9,10 @@ use logisim_editor::{
 pub(super) struct Bindings {
     pub capture: Option<Command>,
     pub error: Option<(Command, Conflict)>,
+    pub attempted: Option<logisim_editor::shortcuts::Chord>,
+    pub modifiers: gpui::Modifiers,
+    pub highlight: Option<Command>,
+    pub unsupported: Option<String>,
 }
 impl Bindings {
     pub fn bind(
@@ -17,6 +21,7 @@ impl Bindings {
         c: Command,
         chord: Option<logisim_editor::shortcuts::Chord>,
     ) {
+        self.attempted = chord;
         match chord.ok_or(Conflict::Fixed).and_then(|k| keys.bind(c, k)) {
             Ok(()) => *self = Self::default(),
             Err(conflict) => self.error = Some((c, conflict)),
@@ -24,11 +29,16 @@ impl Bindings {
     }
     fn key(&mut self, keys: &mut Shortcuts, e: &KeyDownEvent, mac: bool) -> bool {
         let Some(c) = self.capture else { return false };
+        self.modifiers = e.keystroke.modifiers;
         if !e.is_held {
             match e.keystroke.key.as_str() {
                 "escape" | "esc" => *self = Self::default(),
                 "control" | "ctrl" | "shift" | "alt" | "cmd" | "meta" | "super" => {}
-                _ => self.bind(keys, c, crate::input::chord(&e.keystroke, mac)),
+                _ => {
+                    let chord = crate::input::chord(&e.keystroke, mac);
+                    self.unsupported = chord.is_none().then(|| e.keystroke.key.clone());
+                    self.bind(keys, c, chord)
+                }
             }
         }
         true
@@ -45,6 +55,10 @@ impl GpuiWorkspace {
         {
             return false;
         }
+        self.panels
+            .settings
+            .reveal_command
+            .set(self.panels.settings.bindings.capture);
         self.set_settings(values, cx);
         cx.notify();
         true
@@ -60,70 +74,152 @@ fn matches(c: Command, q: &str) -> bool {
         })
 }
 impl Ui<'_> {
-    pub(super) fn shortcuts(&self, q: &str) -> Option<Div> {
+    pub(super) fn shortcuts(
+        &self,
+        q: &str,
+        mut list: Div,
+        mut index: usize,
+    ) -> (Div, usize, usize) {
+        let s = self.skin;
         let page = &self.ws.panels.settings;
-        let bindings = &page.bindings;
-        let mut content = self.stack();
-        let mut found = false;
+        let b = &page.bindings;
+        let keys = self.model.settings.shortcuts;
+        let mut count = 0;
         if q.is_empty() {
-            content = content.child(self.confirm(
+            list = list.child(self.confirm(
                 Confirm::Shortcuts,
                 "Reset all shortcuts",
                 "Reset all shortcuts to their defaults?",
-            ))
+            ));
+            index += 1;
         }
         for (scope, key) in [
             (Scope::Global, "General"),
             (Scope::Canvas, "Circuit"),
             (Scope::Appearance, "Appearance"),
         ] {
-            let mut rows = self.section(tr(key));
-            let mut any = false;
-            for c in Command::ALL
-                .into_iter()
-                .filter(|c| c.scope() == scope && matches(*c, q))
-            {
-                found = true;
-                any = true;
-                let chord = self.model.settings.shortcuts.get(c);
-                let capture = bindings.capture == Some(c);
-                rows = rows.child(
-                    self.line()
-                        .child(label(tr(c.label())).flex_1())
-                        .child(hint(
-                            self.toggle(
-                                chord.label(self.mac),
-                                capture,
-                                Action::Panel(Event::Settings(Op::Capture(c))),
-                            ),
-                            self.skin,
-                            c.id().to_owned(),
-                        ))
-                        .child(self.btn(
-                            "Restore default",
-                            chord != c.default_chord(),
-                            Event::Settings(Op::Restore(c)),
-                        )),
-                );
-                if capture {
-                    rows = rows.child(self.note(tr("Press a shortcut… Esc to cancel")))
+            let mut first = true;
+            for c in Command::ALL.into_iter().filter(|c| {
+                c.scope() == scope
+                    && (matches(*c, q) || keys.get(*c).label(self.mac).to_lowercase().contains(q))
+            }) {
+                if first {
+                    list = list.child(
+                        label(tr(key))
+                            .flex_shrink_0()
+                            .font_weight(gpui::FontWeight::BOLD),
+                    );
+                    index += 1;
+                    first = false
                 }
-                if let Some((target, error)) = bindings.error
+                let chord = keys.get(c);
+                let capture = b.capture == Some(c);
+                let mut line = row().gap(s.gap()).child(label(tr(c.label())).flex_1());
+                if capture {
+                    let m = b.modifiers;
+                    let mods = [
+                        (m.control, "Ctrl"),
+                        (m.platform, "Cmd"),
+                        (m.alt, "Alt"),
+                        (m.shift, "Shift"),
+                    ]
+                    .into_iter()
+                    .filter_map(|(on, v)| on.then_some(v))
+                    .collect::<Vec<_>>()
+                    .join("+");
+                    let title = if !mods.is_empty() {
+                        mods
+                    } else if let Some(k) = b.attempted {
+                        k.label(self.mac)
+                    } else if let Some(key) = &b.unsupported {
+                        key.clone()
+                    } else {
+                        tr("Press a shortcut… Esc to cancel").into()
+                    };
+                    line = line
+                        .child(
+                            row()
+                                .border_1()
+                                .border_color(color(s.a.focus_ring))
+                                .rounded(s.small())
+                                .p(s.gap())
+                                .child(keycap(s, title)),
+                        )
+                        .child(self.btn("Cancel", true, Event::Settings(Op::CancelCapture)));
+                } else {
+                    let rec = self
+                        .button(
+                            "",
+                            Button::Ghost,
+                            true,
+                            Action::Panel(Event::Settings(Op::Capture(c))),
+                        )
+                        .debug_selector(|| format!("record-{}", c.id()))
+                        .children(
+                            chord
+                                .label(self.mac)
+                                .split('+')
+                                .map(|k| keycap(s, k.into())),
+                        );
+                    line = line.child(hint(rec, s, c.id().to_owned())).child(self.btn(
+                        "Restore default",
+                        chord != c.default_chord(),
+                        Event::Settings(Op::Restore(c)),
+                    ));
+                }
+                let mut item = self
+                    .stack()
+                    .p(s.gap())
+                    .rounded(s.medium())
+                    .when(b.highlight == Some(c) || capture, |r| {
+                        r.bg(color(s.a.selected))
+                    })
+                    .child(line);
+                if let Some((target, error)) = b.error
                     && c == target
                 {
-                    rows = rows.child(self.warning(match error {
+                    item = item.child(self.warning(match error {
+                        Conflict::Fixed if b.attempted.is_none() => {
+                            tr("Unsupported key combination.").into()
+                        }
                         Conflict::Fixed => tr("Reserved by a fixed shortcut.").into(),
                         Conflict::Command(other) => {
                             tf!("Already assigned to “{}”.", tr(other.label()))
                         }
-                    }))
+                    }));
+                    if let Conflict::Command(other) = error {
+                        item = item.child(
+                            self.line()
+                                .child(self.btn(
+                                    "Jump to conflict",
+                                    true,
+                                    Event::Settings(Op::Jump(other)),
+                                ))
+                                .when(
+                                    keys.swapped(c, other).is_ok()
+                                        && b.attempted
+                                            .is_some_and(|k| k.matches(keys.get(other), false)),
+                                    |r| {
+                                        r.child(self.btn(
+                                            "Swap",
+                                            true,
+                                            Event::Settings(Op::Swap(c, other)),
+                                        ))
+                                    },
+                                ),
+                        );
+                    }
                 }
-            }
-            if any {
-                content = content.child(rows)
+                if page.reveal_command.get() == Some(c) {
+                    page.scroll().scroll_to_item(index);
+                    page.reveal_command.set(None)
+                }
+                list = list.child(item);
+                index += 1;
+                count += 1;
             }
         }
-        found.then_some(content)
+        (list, index, count)
     }
 }
 
@@ -144,7 +240,7 @@ mod tests {
         for command in Command::ALL {
             let mut capture = Bindings {
                 capture: Some(command),
-                error: None,
+                ..Default::default()
             };
             assert!(matches(command, command.id()));
             assert!(capture.key(&mut keys, &event("ctrl-alt-j"), false));
@@ -155,11 +251,20 @@ mod tests {
         }
     }
     #[test]
+    fn swaps_validate_the_entire_map_including_disjoint_scope_reuse() {
+        let keys = Shortcuts::default();
+        let k = keys.swapped(Command::Save, Command::New).unwrap();
+        assert_eq!(k.get(Command::Save), keys.get(Command::New));
+        assert_eq!(k.get(Command::New), keys.get(Command::Save));
+        assert!(keys.swapped(Command::Save, Command::Undo).is_err());
+        assert_eq!(keys.get(Command::AppearanceUndo), keys.get(Command::Undo));
+    }
+    #[test]
     fn reserved_conflicts_repeat_and_escape_keep_the_old_chord() {
         let mut keys = Shortcuts::default();
         let mut editor = Bindings {
             capture: Some(Command::Save),
-            error: None,
+            ..Default::default()
         };
         for (k, error) in [
             ("ctrl-f", Conflict::Fixed),

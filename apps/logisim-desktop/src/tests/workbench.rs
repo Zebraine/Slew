@@ -167,7 +167,7 @@ fn a_closed_flyout_or_blurred_draft_cannot_keep_notifying() {
         .update(&mut h.ui, |_, w, _| w.activate_window())
         .unwrap();
     h.ui.run_until_parked();
-    h.click("Search · Ctrl+F");
+    h.click("Search");
     updates.set(0);
     h.wait(810);
     assert!(updates.get() > 0, "active caret should have blinked");
@@ -193,7 +193,7 @@ fn reduce_motion_shows_flyouts_immediately_and_keeps_a_solid_caret() {
     h.hover("Tick frequency");
     h.bounds("menu-1");
     h.ui.simulate_keystrokes("escape escape");
-    h.click("Search · Ctrl+F");
+    h.click("Search");
     let entity = h.window.root(&mut h.ui).unwrap();
     let updates = super::notifications(&h.ui, &entity);
     h.wait(2300);
@@ -241,4 +241,297 @@ fn numeric_draft_survives_invalid_commit_and_can_be_undone_locally() {
     h.bounds("23x");
     h.ui.simulate_keystrokes("escape");
     h.bounds("12");
+}
+
+use logisim_core::{Component, Kind, Point as GridPoint};
+use logisim_editor::shortcuts::Command;
+
+fn primary() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    }
+}
+impl Workbench {
+    fn with_editor<T>(&mut self, f: impl FnOnce(&mut logisim_editor::Editor) -> T) -> T {
+        let result = self
+            .window
+            .update(&mut self.ui, |v, _, cx| {
+                v.model.update(cx, |m, cx| {
+                    let value = f(&mut m.editor);
+                    m.editor.sync_after_frame();
+                    cx.notify();
+                    value
+                })
+            })
+            .unwrap();
+        self.ui.run_until_parked();
+        result
+    }
+    fn select(&mut self, component: Component) {
+        self.with_editor(|e| {
+            let id = e.session.circuit.add_component(component);
+            e.session.selection = std::collections::BTreeSet::from([id]);
+            e.sync_project()
+        });
+    }
+    fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        self.ui
+            .simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+        self.ui
+            .simulate_mouse_move(to, Some(gpui::MouseButton::Left), Modifiers::none());
+        self.ui
+            .simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+    }
+    fn settings(&mut self) -> logisim_editor::Settings {
+        self.window
+            .update(&mut self.ui, |v, _, cx| v.settings(cx))
+            .unwrap()
+    }
+}
+#[test]
+fn resize_drags_do_not_destroy_high_words_or_edge_cells() {
+    for kind in [Kind::Rom, Kind::Ram, Kind::PlaRom, Kind::Splitter] {
+        let mut h = Workbench::new();
+        h.ui.simulate_resize(size(px(1200.), px(1450.)));
+        let mut c = Component::new(kind, GridPoint::ZERO);
+        let labels: &[&str] = match kind {
+            Kind::Rom | Kind::Ram => {
+                c.memory.address_bits = 24;
+                c.bits = 32;
+                c.memory.contents.set(0xffffff, 0xdeadbeef);
+                &["field-Address bits", "field-Data bits"]
+            }
+            Kind::Splitter => {
+                c.bits = 32;
+                c.splitter.distribute(32, false);
+                c.splitter.mapping[31] = None;
+                &["field-Data bits"]
+            }
+            _ => {
+                c.pla.resize(32, 32, 32);
+                c.pla.set_input(31, 31, logisim_core::PlaInput::Inverted);
+                c.pla.set_output(31, 31, true);
+                &["field-Input bits", "field-AND terms", "field-Output bits"]
+            }
+        };
+        h.select(c);
+        let before = h.with_editor(|e| e.session.circuit.clone());
+        for label in labels {
+            let field = h.bounds(label);
+            let start = point(
+                field.left() + field.size.width * 0.45,
+                field.bottom() - px(7.),
+            );
+            let end = point(field.right() + px(4.), start.y);
+            h.ui.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::none());
+            h.ui.simulate_mouse_move(
+                point(field.left(), start.y),
+                Some(gpui::MouseButton::Left),
+                Modifiers::none(),
+            );
+            assert_eq!(h.with_editor(|e| e.session.circuit.clone()), before);
+            h.ui.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::none());
+            h.ui.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
+            assert_eq!(h.with_editor(|e| e.session.circuit.clone()), before);
+            assert!(!h.with_editor(|e| e.can_undo()));
+            h.drag(start, point(field.left(), start.y));
+            assert_ne!(
+                h.with_editor(|e| e.session.circuit.clone()),
+                before,
+                "{kind:?} {label}"
+            );
+            h.with_editor(|e| e.undo());
+            assert_eq!(h.with_editor(|e| e.session.circuit.clone()), before);
+            assert!(!h.with_editor(|e| e.can_undo()));
+        }
+    }
+}
+
+#[test]
+fn shortcuts_filter_jump_cancel_and_swap() {
+    let mut h = Workbench::new();
+    h.click("File");
+    h.click("Settings");
+    h.ui.simulate_keystrokes("down down");
+    h.bounds("mismatch");
+    h.ui.simulate_keystrokes(&format!("{}-f", primary()));
+    h.ui.simulate_input("file.save");
+    h.click("record-file.save");
+    h.ui.simulate_keystrokes(&format!("{}-n", primary()));
+    h.click("Jump to conflict");
+    h.bounds("record-file.new");
+    h.click("record-file.save");
+    h.ui.simulate_keystrokes("escape");
+    h.bounds("dialog");
+    h.click("record-file.save");
+    h.ui.simulate_keystrokes(&format!("{}-n", primary()));
+    h.click("Swap");
+    let keys = h.settings().shortcuts;
+    assert_eq!(keys.get(Command::New), Command::Save.default_chord());
+    assert_eq!(keys.get(Command::Save), Command::New.default_chord());
+}
+#[test]
+fn inspector_tab_bit_strip_and_color_popover_use_a_single_commit() {
+    let mut h = Workbench::new();
+    h.ui.simulate_resize(size(px(1200.), px(2120.)));
+    let mut c = Component::new(Kind::Parity(logisim_core::Parity::Odd), GridPoint::ZERO);
+    c.parity.inputs = 32;
+    c.color = [18, 18, 18];
+    h.select(c);
+    h.click("bit-31");
+    assert_eq!(
+        h.with_editor(|e| e.session.circuit.components[0].parity.negated),
+        1 << 31
+    );
+    h.click("121212");
+    h.ui.simulate_keystrokes(&format!("{}-a", primary()));
+    h.ui.simulate_input("#12ABzz");
+    h.ui.simulate_keystrokes("enter");
+    h.bounds("Enter 6 hex digits");
+    h.ui.simulate_keystrokes(&format!("{}-a", primary()));
+    h.ui.simulate_input("#12AB34");
+    h.ui.simulate_keystrokes("tab");
+    assert_eq!(
+        h.with_editor(|e| e.session.circuit.components[0].color),
+        [18, 171, 52]
+    );
+    h.ui.simulate_keystrokes("shift-tab");
+    h.ui.simulate_input("123456");
+    h.bounds("123456");
+    h.ui.simulate_keystrokes("escape");
+    let swatch = h.bounds("swatch");
+    h.click("swatch");
+    assert!(h.bounds("color-popover").left() >= swatch.right() - px(1.));
+    h.click("channel-0");
+    h.ui.simulate_keystrokes("escape");
+    assert_eq!(
+        h.with_editor(|e| e.session.circuit.components[0].color),
+        [18, 171, 52]
+    );
+    h.click("swatch");
+    h.click("channel-1");
+    h.click("Apply");
+    assert_ne!(
+        h.with_editor(|e| e.session.circuit.components[0].color),
+        [18, 171, 52]
+    );
+    h.with_editor(|e| e.undo());
+    assert_eq!(
+        h.with_editor(|e| e.session.circuit.components[0].color),
+        [18, 171, 52]
+    );
+}
+#[test]
+fn rename_and_remove_cancel_keep_parent_and_camera() {
+    let mut h = Workbench::new();
+    h.select(Component::new(Kind::Pin, GridPoint::ZERO));
+    let target = h.with_editor(|e| e.session.project.add("Child".into()).unwrap());
+    let state = |h: &mut Workbench| {
+        h.window
+            .update(&mut h.ui, |v, _, cx| {
+                let e = &v.model.read(cx).editor;
+                (
+                    e.session.context.clone(),
+                    e.tool,
+                    e.session.selection.clone(),
+                    v.viewport(cx).camera.zoom,
+                    v.viewport(cx).camera.offset,
+                )
+            })
+            .unwrap()
+    };
+    let before = state(&mut h);
+    h.click("Child");
+    h.ui.simulate_keystrokes("f2");
+    h.bounds("rename-row");
+    h.ui.simulate_input("Other");
+    h.ui.simulate_keystrokes("escape");
+    assert_eq!(state(&mut h), before);
+    h.click("Child");
+    h.ui.simulate_keystrokes("delete");
+    h.bounds("Remove circuit");
+    h.ui.simulate_keystrokes("enter");
+    assert_eq!(state(&mut h), before);
+    h.click("Child");
+    h.ui.simulate_keystrokes("f2");
+    h.ui.simulate_input("Renamed");
+    h.ui.simulate_keystrokes("enter");
+    assert_eq!(
+        h.with_editor(|e| e.session.project.circuit(target).unwrap().name.clone()),
+        "Renamed"
+    );
+    assert_eq!(state(&mut h), before);
+}
+#[test]
+fn catalogue_drag_and_splitter_double_click() {
+    let mut h = Workbench::new();
+    for label in ["sidebar-split", "sidebar-width"] {
+        let at = h.bounds(label).center();
+        h.drag(at, at + point(px(30.), px(30.)));
+        let at = h.bounds(label).center();
+        h.ui.simulate_event(gpui::MouseDownEvent {
+            position: at,
+            button: gpui::MouseButton::Left,
+            modifiers: Default::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        h.ui.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::none());
+        assert_eq!(
+            h.window.update(&mut h.ui, |v, _, _| v.layout()).unwrap(),
+            logisim_preferences::host::WorkspaceLayout::default()
+        )
+    }
+    h.click("Components");
+    h.click("Search");
+    h.ui.simulate_input("odd parity");
+    h.ui.simulate_keystrokes("down enter");
+    assert!(
+        h.with_editor(|e| matches!(e.tool, logisim_editor::editor::Tool::Place(Kind::Parity(_))))
+    );
+    h.ui.simulate_keystrokes("escape");
+    let start = h.bounds("Odd Parity").center();
+    h.drag(start, point(px(644.), px(329.)));
+    let c = h.with_editor(|e| e.session.circuit.components[0].clone());
+    assert!(matches!(c.kind, Kind::Parity(_)));
+    assert_eq!(c.position.x % 10, 0);
+    assert_eq!(c.position.y % 10, 0);
+    h.with_editor(|e| e.undo());
+    assert!(h.with_editor(|e| e.session.circuit.components.is_empty()))
+}
+
+#[test]
+fn compact_settings_category_search_and_layout_reset() {
+    let mut h = Workbench::new();
+    h.ui.simulate_resize(size(px(620.), px(584.)));
+    h.ui.run_until_parked();
+    h.click("File");
+    h.click("Settings");
+    h.click("settings-category");
+    h.click("Appearance");
+    h.bounds("mismatch");
+    h.ui.simulate_keystrokes(&format!("{}-f", primary()));
+    let term = logisim_editor::Language::SimplifiedChinese.translate("Plugin fallback directory");
+    h.ui.simulate_input(term);
+    h.bounds("Plugin fallback directory");
+    h.ui.simulate_keystrokes("escape");
+    h.bounds("mismatch");
+    h.ui.simulate_keystrokes("escape");
+    let get = |h: &mut Workbench| h.window.update(&mut h.ui, |v, _, _| v.layout()).unwrap();
+    let mut custom = get(&mut h);
+    custom.sidebar_width = 355.;
+    custom.split = 0.64;
+    h.window
+        .update(&mut h.ui, |v, _, cx| v.set_layout(custom, cx))
+        .unwrap();
+    h.click("File");
+    h.click("Settings");
+    h.ui.simulate_keystrokes(&format!("{}-f", primary()));
+    h.ui.simulate_input("reset workspace layout");
+    h.click("Reset workspace layout");
+    assert_ne!(get(&mut h), custom);
+    h.click("Undo layout reset");
+    assert_eq!(get(&mut h), custom);
 }

@@ -1,5 +1,6 @@
 use super::bindings::Bindings;
 use super::*;
+use crate::workspace::{Item, Trigger, WorkspaceLayout};
 use logisim_core::{GateSize, Radix, plugin::PluginSource};
 use logisim_editor::{
     Accent, DefaultZoom, Density, FontPreset, Language, RecoveryView, Settings, SettingsFileAction,
@@ -11,7 +12,72 @@ use logisim_editor::{
     },
     shortcuts::Command,
 };
-use std::path::PathBuf;
+use std::{cell::Cell, path::PathBuf};
+fn indexed(q: &str, keys: &[&str]) -> bool {
+    Language::ALL.into_iter().any(|lang| {
+        keys.iter()
+            .any(|k| lang.translate(k).to_lowercase().contains(q))
+    })
+}
+fn visible(entry: &Entry, category: Category, q: &str, settings: Settings) -> bool {
+    if q.is_empty() {
+        return entry.category == category;
+    }
+    if entry.matches(q) {
+        return true;
+    }
+    Language::ALL.into_iter().any(|lang| {
+        logisim_editor::i18n::with_language(lang, || {
+            let text = match entry.control {
+                Control::Language => settings.language.name(),
+                Control::Theme => tr(if settings.theme == ThemeMode::Dark {
+                    "Dark"
+                } else {
+                    "Light"
+                }),
+                Control::Accent => settings.accent.label(),
+                Control::Density => settings.density.label(),
+                Control::SignalPalette => settings.signal_palette.name(),
+                Control::Mode => settings.simulation_mode.name(),
+                Control::Zoom => {
+                    if settings.default_zoom == DefaultZoom::Fit {
+                        tr("Fit to canvas")
+                    } else {
+                        "100%"
+                    }
+                }
+                Control::GateSize => tr(settings.default_gate_size.name()),
+                Control::ProbeRadix => tr(settings.default_probe_radix.name()),
+                Control::FontFamily => tr(settings.default_font_family.family()),
+                Control::WasmEngine => engine(settings.wasm_engine),
+                Control::Scale => return format!("{}%", settings.ui_scale.percent()).contains(q),
+                _ => "",
+            };
+            text.to_lowercase().contains(q) || entry.category.label().to_lowercase().contains(q)
+        })
+    })
+}
+fn middle(s: &str, n: usize) -> String {
+    let len = s.chars().count();
+    if len <= n {
+        return s.into();
+    }
+    format!(
+        "{}…{}",
+        s.chars().take(n / 3).collect::<String>(),
+        s.chars().skip(len - (n - n / 3 - 1)).collect::<String>()
+    )
+}
+fn recovery_visible(category: Category, q: &str) -> bool {
+    if q.is_empty() {
+        category == Category::Files
+    } else {
+        indexed(
+            q,
+            &["Recovery snapshot", "Clear recovery", "Files & Recovery"],
+        )
+    }
+}
 
 /// Host-local status. Never written to the project or undo history.
 pub struct HostInfo {
@@ -54,6 +120,7 @@ pub(super) fn engine(e: WasmEnginePreference) -> &'static str {
 pub enum PreferenceRequest {
     Retry,
     ResetLayout,
+    UndoLayout,
     ClearPluginFallback,
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -67,6 +134,14 @@ pub(super) struct Page {
     pub category: Category,
     pub query: String,
     pub bindings: Bindings,
+    pub reveal_command: Cell<Option<Command>>,
+    pub reveal_number: Cell<Option<usize>>,
+    pub rows: Vec<gpui::FocusHandle>,
+    scrolls: [gpui::ScrollHandle; 10],
+    nav: gpui::ScrollHandle,
+    layout: Option<WorkspaceLayout>,
+    copied: Option<String>,
+    manual: Option<u8>,
     confirm: Option<Confirm>,
     recovery: Option<RecoveryView>,
 }
@@ -77,7 +152,26 @@ impl Page {
             ..Self::default()
         }
     }
+    pub fn scroll(&self) -> &gpui::ScrollHandle {
+        &self.scrolls[if self.query.trim().is_empty() {
+            self.category as usize
+        } else {
+            9
+        }]
+    }
+    pub fn category(&mut self, c: Category) {
+        self.category = c;
+        self.reveal_number.set(None);
+        self.nav.scroll_to_item(c as usize);
+        self.search("");
+    }
     pub fn search(&mut self, text: &str) {
+        if self.query != text {
+            self.scrolls[9].set_offset(Default::default())
+        }
+        self.copied = None;
+        self.reveal_command.set(None);
+        self.reveal_number.set(None);
         self.query = text.into();
         self.bindings = Default::default();
         self.confirm = None
@@ -100,6 +194,10 @@ pub(crate) enum Op {
     Step(usize, i32),
     ToggleTicks,
     Capture(Command),
+    CancelCapture,
+    Jump(Command),
+    Swap(Command, Command),
+    UndoLayout,
     Restore(Command),
     Confirm(Option<Confirm>),
     Apply(Confirm),
@@ -146,14 +244,22 @@ fn assign_number(entry: &Entry, s: &mut Settings, n: u32) {
     }
 }
 impl GpuiWorkspace {
+    pub(super) fn focus_setting(&self, w: &Window, cx: &App) {
+        let page = &self.panels.settings;
+        if let Some(i) = page.rows.iter().position(|row| row.contains_focused(w, cx)) {
+            page.reveal_number.set(Some(i));
+        }
+    }
     pub fn recovery_settings_open(&self) -> bool {
         self.panels.page == Some(Dialog::Settings)
-            && self.panels.settings.category == Category::Files
-            && self.panels.settings.query.trim().is_empty()
+            && recovery_visible(
+                self.panels.settings.category,
+                &self.panels.settings.query.trim().to_lowercase(),
+            )
     }
     pub fn select_settings_category(&mut self, c: Category, cx: &mut Context<Self>) {
         self.edit = None;
-        self.panels.settings = Page::at(c);
+        self.panels.settings.category(c);
         cx.notify()
     }
     pub(super) fn set_number(&mut self, i: usize, value: &str, cx: &mut Context<Self>) {
@@ -166,11 +272,42 @@ impl GpuiWorkspace {
     pub(super) fn setting(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
         let mut s = self.settings(cx);
         let page = &mut self.panels.settings;
-        if !matches!(op, Op::Capture(_)) {
+        page.copied = None;
+        if let Some(size) = s.default_font_size {
+            page.manual = Some(size)
+        }
+        if !matches!(op, Op::Capture(_) | Op::Swap(..)) {
             page.bindings = Default::default()
         }
         match op {
-            Op::Category(c) => *page = Page::at(c),
+            Op::Category(c) => {
+                page.category(c);
+                w.focus(&self.focus, cx)
+            }
+            Op::CancelCapture => {}
+            Op::Jump(c) => {
+                page.category(Category::Shortcuts);
+                page.bindings.highlight = Some(c);
+                page.reveal_command.set(Some(c));
+            }
+            Op::Swap(a, b) => {
+                if page.bindings.error == Some((a, logisim_editor::shortcuts::Conflict::Command(b)))
+                    && page
+                        .bindings
+                        .attempted
+                        .is_some_and(|k| k.matches(s.shortcuts.get(b), false))
+                    && let Ok(next) = s.shortcuts.swapped(a, b)
+                {
+                    s.shortcuts = next;
+                    page.bindings = Default::default()
+                }
+            }
+            Op::UndoLayout => {
+                if let Some(layout) = page.layout.take() {
+                    self.set_layout(layout, cx);
+                    self.panels.preferences.push(PreferenceRequest::UndoLayout)
+                }
+            }
             Op::Set(i, value) => REGISTRY[i].copy(&mut s, *value),
             Op::Step(i, delta) => {
                 if let Some((n, ..)) = number(&REGISTRY[i], s) {
@@ -187,7 +324,7 @@ impl GpuiWorkspace {
             Op::Capture(c) => {
                 page.bindings = Bindings {
                     capture: Some(c),
-                    error: None,
+                    ..Default::default()
                 };
                 page.confirm = None;
                 w.focus(&self.focus, cx)
@@ -221,15 +358,21 @@ impl GpuiWorkspace {
             Op::Apply(_) => {}
             Op::Host(request) => {
                 match request {
-                    PreferenceRequest::ResetLayout => self.set_layout(Default::default(), cx),
+                    PreferenceRequest::ResetLayout => {
+                        page.layout.get_or_insert(self.layout);
+                        self.set_layout(Default::default(), cx)
+                    }
                     PreferenceRequest::ClearPluginFallback => self
                         .model
                         .update(cx, |m, _| m.host.fallback_directory = None),
-                    PreferenceRequest::Retry => {}
+                    PreferenceRequest::Retry | PreferenceRequest::UndoLayout => {}
                 }
                 self.panels.preferences.push(request)
             }
-            Op::Copy(path) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(path)),
+            Op::Copy(path) => {
+                page.copied = Some(path.clone());
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(path))
+            }
         }
         self.set_settings(s, cx)
     }
@@ -241,22 +384,39 @@ impl Ui<'_> {
         let q = page.query.trim().to_lowercase();
         let s = self.skin;
         let compact = self.panel_width() < 660.;
-        let mut sidebar = if compact {
-            self.line()
-        } else {
-            column().w(s.px(160.)).flex_shrink_0().gap(s.gap())
-        };
-        for c in Category::ALL {
-            sidebar = sidebar.child(
-                self.toggle(
-                    c.label(),
-                    page.category == c && q.is_empty(),
-                    setting(Op::Category(c)),
+        let sidebar = if compact {
+            row().flex_shrink_0().child(
+                self.select(
+                    Trigger::Category,
+                    page.category.label().into(),
+                    Category::ALL
+                        .into_iter()
+                        .map(|c| {
+                            Item::new(c.label(), setting(Op::Category(c)))
+                                .selected(c == page.category)
+                        })
+                        .collect(),
                 )
-                .justify_start(),
+                .debug_selector(|| "settings-category".into()),
             )
-        }
+        } else {
+            column()
+                .w(s.px(160.))
+                .flex_shrink_0()
+                .gap(s.gap())
+                .children(Category::ALL.into_iter().map(|c| {
+                    self.toggle(c.label(), page.category == c, setting(Op::Category(c)))
+                        .justify_start()
+                        .border_l_2()
+                        .border_color(color(if page.category == c {
+                            s.a.base
+                        } else {
+                            s.p.elevated
+                        }))
+                }))
+        };
         let mut content = column().gap(s.gap()).flex_1();
+        let mut index = usize::from(h.config_error.is_some());
         if let Some(error) = &h.config_error {
             content = content.child(
                 self.section(tr("Settings need attention."))
@@ -268,54 +428,95 @@ impl Ui<'_> {
                     ))),
             )
         }
-        let mut found = false;
-        if !q.is_empty() {
-            content = content.child(tr("Search results"))
-        }
+        let mut count = 0;
         for c in Category::ALL {
-            if c == Category::Shortcuts
-                && (page.category == c || !q.is_empty())
-                && let Some(bindings) = self.shortcuts(&q)
-            {
-                found = true;
-                content = content.child(bindings);
+            if c == Category::Shortcuts && (page.category == c || !q.is_empty()) {
+                let n;
+                (content, index, n) = self.shortcuts(&q, content, index);
+                count += n;
             }
-            let mut entries = REGISTRY
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| e.category == c && e.visible(page.category, &q))
-                .peekable();
-            if entries.peek().is_some() {
-                found = true;
-                let mut section = self.section(c.label());
-                for (i, e) in entries {
-                    section = section.child(self.setting_row(i, e))
+            let mut first = true;
+            for (i, e) in REGISTRY.iter().enumerate().filter(|(_, e)| {
+                e.category == c && visible(e, page.category, &q, self.model.settings)
+            }) {
+                if first {
+                    content = content.child(
+                        label(c.label())
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .flex_shrink_0(),
+                    );
+                    index += 1;
+                    first = false
                 }
-                content = content.child(section)
+                if q.is_empty()
+                    && c == Category::Editor
+                    && let Some(title) = match e.key {
+                        "editor.show_grid" => Some("Viewport"),
+                        "editor.highlight_net" => Some("Connection feedback"),
+                        "editor.default_probe_radix" => Some("Placement defaults"),
+                        "editor.default_font_family" => Some("Label & typography"),
+                        _ => None,
+                    }
+                {
+                    content = content.child(
+                        label(tr(title))
+                            .text_color(color(s.a.selected_fg))
+                            .flex_shrink_0(),
+                    );
+                    index += 1
+                }
+                if page.reveal_number.get() == Some(i) {
+                    page.scroll().scroll_to_item(index);
+                    page.reveal_number.set(None)
+                }
+                content = content.child(
+                    self.setting_row(i, e)
+                        .when_some(page.rows.get(i), |row, handle| row.track_focus(handle)),
+                );
+                index += 1;
+                count += 1;
             }
         }
-        if q.is_empty() {
-            match page.category {
-                Category::Advanced => {
-                    found = true;
-                    content = content.child(self.advanced())
-                }
-                Category::Workspace => content = content.child(self.recent_projects()),
-                Category::Files => content = content.child(self.recovery_card()),
-                _ => {}
+        let card = |c, keys: &[&str]| {
+            if q.is_empty() {
+                page.category == c
+            } else {
+                indexed(&q, keys)
             }
+        };
+        if card(
+            Category::Advanced,
+            &[
+                "Configuration",
+                "Copy path",
+                "Reset all",
+                "Export settings…",
+                "Import settings…",
+            ],
+        ) {
+            count += 1;
+            content = content.child(self.advanced())
         }
-        if (q.is_empty() && page.category == Category::Advanced)
-            || (!q.is_empty()
-                && [
-                    "plugins.fallback_directory",
-                    "Plugin fallback directory",
-                    tr("Plugin fallback directory"),
-                ]
-                .iter()
-                .any(|label| label.to_lowercase().contains(&q)))
-        {
-            found = true;
+        if card(
+            Category::Workspace,
+            &["Recent Projects", "Clear recent", "Reset workspace layout"],
+        ) {
+            count += 1;
+            content = content.child(self.recent_projects())
+        }
+        if recovery_visible(page.category, &q) {
+            count += 1;
+            content = content.child(self.recovery_card())
+        }
+        if card(
+            Category::Advanced,
+            &[
+                "plugins.fallback_directory",
+                "Plugin fallback directory",
+                "Clear fallback directory",
+            ],
+        ) {
+            count += 1;
             let help = "When both project paths fail, try the same .wasm file name in this folder. Subfolders are skipped. Confirm in Project Options to update the project path.";
             let mut card = self
                 .section(tr("Plugin fallback directory"))
@@ -334,24 +535,33 @@ impl Ui<'_> {
                             Event::File(FileAction::ChoosePluginFallback),
                         ))
                         .child(self.btn(
-                            "Clear",
+                            "Clear fallback directory",
                             h.fallback_directory.is_some(),
                             Event::Settings(Op::Host(PreferenceRequest::ClearPluginFallback)),
                         )),
                 ),
             )
         }
-        if !found {
+        if count == 0 {
             content = content.child(tr("No settings match"))
         }
-        let search = self
-            .line()
+        let search = row()
+            .flex_shrink_0()
+            .gap(s.gap())
             .child(self.field(Input::Query, &page.query, 256))
-            .child(self.btn(
-                "Clear search",
-                !page.query.is_empty(),
-                Event::Settings(Op::Category(page.category)),
-            ));
+            .child(keycap(s, if self.mac { "Cmd+F" } else { "Ctrl+F" }.into()))
+            .when(!page.query.is_empty(), |r| {
+                r.child(label(tf!("{} results", count))).child(hint(
+                    self.button(
+                        "×",
+                        Button::Icon,
+                        true,
+                        setting(Op::Category(page.category)),
+                    ),
+                    s,
+                    tr("Clear search").into(),
+                ))
+            });
         let pane = if compact {
             column()
         } else {
@@ -360,10 +570,19 @@ impl Ui<'_> {
         let pane = pane
             .gap(s.gap())
             .flex_1()
-            .child(sidebar.id("settings-nav").max_h_full().overflow_y_scroll())
+            .min_h_0()
+            .child(
+                sidebar
+                    .id("settings-nav")
+                    .track_scroll(&page.nav)
+                    .max_h_full()
+                    .overflow_y_scroll(),
+            )
             .child(
                 content
-                    .h_full()
+                    .min_h_0()
+                    .min_w_0()
+                    .when(!compact, |d| d.h_full())
                     .id((
                         "settings-list",
                         if q.is_empty() {
@@ -372,13 +591,10 @@ impl Ui<'_> {
                             99
                         },
                     ))
+                    .track_scroll(page.scroll())
                     .overflow_y_scroll(),
             );
-        let body = column()
-            .gap(s.gap())
-            .h(s.px((self.panel_height() - 132.).max(140.)))
-            .child(search)
-            .child(pane);
+        let body = column().gap(s.gap()).flex_1().child(search).child(pane);
         self.frame(
             tr("Settings"),
             body,
@@ -394,31 +610,104 @@ impl Ui<'_> {
     fn setting_row(&self, i: usize, entry: &Entry) -> Div {
         let s = self.model.settings;
         let enabled = !matches!(entry.control, Control::AutosaveMinutes) || s.files.autosave;
-        let mut heading = self.line().child(
-            label(tr(entry.label))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .flex_1(),
+        let skin = self.skin;
+        let changed = entry.changed(s, Settings::default());
+        let heading = self
+            .stack()
+            .flex_1()
+            .min_w_0()
+            .child(
+                row()
+                    .gap(skin.gap())
+                    .when(changed, |r| {
+                        r.child(
+                            div()
+                                .size(skin.px(6.))
+                                .rounded_full()
+                                .bg(color(skin.a.base)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_size(skin.px(13.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .debug_selector(|| entry.label.into())
+                            .child(tr(entry.label)),
+                    ),
+            )
+            .child(self.note(tr(entry.help)).text_size(skin.px(12.)));
+        let reset = hint(
+            self.button(
+                if changed { "↺" } else { "" },
+                Button::Icon,
+                enabled && changed,
+                setting(Op::Set(i, Box::default())),
+            ),
+            skin,
+            tr("Reset to default").into(),
         );
-        if entry.changed(s, Settings::default()) {
-            heading = heading.child(hint(
-                self.button(
-                    "↺",
-                    Button::Icon,
-                    enabled,
-                    setting(Op::Set(i, Box::default())),
-                ),
-                self.skin,
-                tr("Reset to default").into(),
-            ))
-        }
+        let narrow = self.panel_width() < 760.;
+        let controls = row()
+            .gap(skin.gap())
+            .when(narrow, |r| r.w_full())
+            .when(!narrow, |r| r.w(skin.px(328.)))
+            .child(
+                column()
+                    .flex_1()
+                    .child(self.setting_control(i, entry, s, enabled)),
+            )
+            .child(reset);
         let mut b = self
             .stack()
-            .pt(self.skin.gap())
+            .py(skin.gap())
             .border_t_1()
-            .border_color(color(self.skin.p.hairline))
-            .child(heading)
-            .child(self.setting_control(i, entry, s, enabled))
-            .child(self.note(tr(entry.help)));
+            .border_color(color(skin.p.hairline))
+            .when(matches!(entry.control, Control::AutosaveMinutes), |r| {
+                r.pl(skin.px(20.))
+            })
+            .child(
+                (if narrow { column() } else { row() })
+                    .gap(skin.gap())
+                    .child(heading)
+                    .child(controls),
+            );
+        if !enabled {
+            b = b.child(self.note(tr("Enable autosave to edit the interval.")))
+        }
+        if matches!(entry.control, Control::Mode) {
+            let view = &self.model.editor.simulation.view;
+            b = b.child(
+                self.line()
+                    .bg(color(skin.p.sunken))
+                    .p(skin.gap())
+                    .child(label(tr("Live")))
+                    .child(self.note(view.status()))
+                    .child(self.switch(
+                        i,
+                        tr("Automatic ticks"),
+                        view.automatic_ticks,
+                        view.has_clocks,
+                        setting(Op::ToggleTicks),
+                    ))
+                    .when(!view.has_clocks, |d| {
+                        d.child(self.note(tr("No clock in this circuit")))
+                    }),
+            );
+        }
+        if matches!(entry.control, Control::FontStyle) {
+            b = b.child(
+                label(tr("Input 输入  ·  0xA5"))
+                    .font_family(s.default_font_family.family())
+                    .bg(color(skin.p.sunken))
+                    .p(skin.gap())
+                    .text_size(skin.px(s.default_font_size.unwrap_or(14) as f32))
+                    .line_height(skin.px(38.))
+                    .when(s.default_font_bold, |l| {
+                        l.font_weight(gpui::FontWeight::BOLD)
+                    })
+                    .when(s.default_font_italic, |l| l.italic()),
+            );
+        }
         if matches!(entry.control, Control::WasmEngine) {
             let h = &self.model.host;
             b = b.child(tf!(
@@ -433,7 +722,7 @@ impl Ui<'_> {
             } else if h.restart(s) {
                 b = b.child(
                     self.line()
-                        .child(tr("Takes effect after restart."))
+                        .child(keycap(skin, tr("Restart required").into()))
                         .child(self.primary("Restart now", true, Event::File(FileAction::Restart))),
                 )
             }
@@ -447,11 +736,38 @@ impl Ui<'_> {
             if matches!(e.control, Control::FontSize) {
                 let auto = s.default_font_size.is_none();
                 let mut next = s;
-                next.default_font_size = auto.then_some(14);
-                line = line.child(self.checkbox(tr("Auto"), auto, set(next)));
+                next.default_font_size =
+                    auto.then_some(self.ws.panels.settings.manual.unwrap_or(14));
+                line = line.child(self.segmented(
+                    "font-size-mode",
+                    [
+                        (tr("Auto").into(), auto, set(if auto { s } else { next })),
+                        (tr("Manual").into(), !auto, set(if auto { next } else { s })),
+                    ],
+                ));
                 if auto {
                     return line;
                 }
+            }
+            if matches!(e.control, Control::Frequency) {
+                let items = logisim_editor::simulation::frequency::PRESETS
+                    .into_iter()
+                    .map(|hz| {
+                        Item::new(
+                            format!("{hz} Hz"),
+                            set(Settings {
+                                tick_hz: TickHz::new(hz).unwrap(),
+                                ..s
+                            }),
+                        )
+                        .selected(value == hz)
+                    })
+                    .collect();
+                line = line.child(row().w(self.skin.px(96.)).child(self.select(
+                    Trigger::Setting(i),
+                    tr("Presets").into(),
+                    items,
+                )));
             }
             return line
                 .child(self.button(
@@ -484,19 +800,84 @@ impl Ui<'_> {
         match e.control {
             Control::Language => choices!(language, Language::ALL, v, v.name()),
             Control::Theme => {
-                choices!(
-                    theme,
-                    [ThemeMode::Light, ThemeMode::Dark],
-                    v,
-                    tr(if v == ThemeMode::Dark {
-                        "Dark"
-                    } else {
+                for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                    let p = theme.palette();
+                    let name = tr(if theme == ThemeMode::Light {
                         "Light"
-                    })
-                )
+                    } else {
+                        "Dark"
+                    });
+                    let signal = color(s.signal_palette.ink(theme, SignalTone::High));
+                    let wire = || div().w(self.skin.px(18.)).h(gpui::px(2.)).bg(signal);
+                    let pin = || div().size(self.skin.px(7.)).rounded_full().bg(signal);
+                    let sample = row()
+                        .rounded(self.skin.small())
+                        .bg(color(p.canvas))
+                        .p(self.skin.gap())
+                        .child(pin())
+                        .child(wire())
+                        .child(
+                            label("&")
+                                .px(self.skin.gap())
+                                .bg(color(p.surface))
+                                .text_color(color(p.ink))
+                                .border_1()
+                                .border_color(color(p.outline)),
+                        )
+                        .child(wire())
+                        .child(pin());
+                    line = line.child(
+                        self.toggle("", theme == s.theme, set(Settings { theme, ..s }))
+                            .h(self.skin.px(66.))
+                            .child(column().items_center().child(sample).child(label(name))),
+                    );
+                }
             }
-            Control::Density => choices!(density, Density::ALL, v, v.label()),
-            Control::Accent => choices!(accent, Accent::ALL, v, v.label()),
+            Control::Density => {
+                for density in Density::ALL {
+                    let metrics = density.metrics();
+                    let sample =
+                        column()
+                            .gap(self.skin.px(metrics.gap.into()))
+                            .children((0..2).map(|_| {
+                                row()
+                                    .w(self.skin.px(24.))
+                                    .h(self.skin.px(metrics.row * 0.22))
+                                    .rounded(self.skin.small())
+                                    .bg(color(self.skin.p.muted))
+                            }));
+                    line = line.child(
+                        self.toggle(
+                            density.label(),
+                            s.density == density,
+                            set(Settings { density, ..s }),
+                        )
+                        .h(self.skin.px(40.))
+                        .child(sample),
+                    )
+                }
+            }
+            Control::Accent => {
+                for accent in Accent::ALL {
+                    let a = accent.tones(s.theme);
+                    line = line.child(
+                        self.toggle(
+                            accent.label(),
+                            s.accent == accent,
+                            set(Settings { accent, ..s }),
+                        )
+                        .child(
+                            row()
+                                .justify_center()
+                                .rounded_full()
+                                .size(self.skin.px(18.))
+                                .bg(color(a.base))
+                                .text_color(color(a.on_primary))
+                                .when(s.accent == accent, |r| r.child("✓")),
+                        ),
+                    );
+                }
+            }
             Control::Scale => {
                 let items = UiScale::ALL
                     .into_iter()
@@ -508,56 +889,116 @@ impl Ui<'_> {
                         .selected(s.ui_scale == v)
                     })
                     .collect();
-                line = line.child(row().w(self.skin.px(120.)).child(self.select(
-                    crate::workspace::Trigger::Setting(i),
-                    format!("{}%", s.ui_scale.percent()),
-                    items,
-                )));
+                line = line
+                    .child(row().w(self.skin.px(120.)).child(self.select(
+                        crate::workspace::Trigger::Setting(i),
+                        format!("{}%", s.ui_scale.percent()),
+                        items,
+                    )))
+                    .when(s.ui_scale.percent() != 100, |r| {
+                        r.child(self.button(
+                            "100%",
+                            Button::Ghost,
+                            true,
+                            setting(Op::Set(i, Box::default())),
+                        ))
+                    });
             }
             Control::SignalPalette => {
                 choices!(signal_palette, SignalPalette::ALL, v, v.name());
                 use SignalTone::*;
-                for tone in [Low, High, Bus, Unknown, Error, WidthMismatch] {
-                    line = line.child(
-                        div()
-                            .size(self.skin.px(10.))
-                            .rounded_full()
-                            .bg(color(s.signal_palette.ink(s.theme, tone))),
-                    )
-                }
+                line = line.child(
+                    row().w_full().gap(self.skin.gap()).children(
+                        [
+                            ("0", Low),
+                            ("1", High),
+                            ("bus", Bus),
+                            ("X", Unknown),
+                            ("E", Error),
+                            ("mismatch", WidthMismatch),
+                        ]
+                        .map(|(key, tone)| {
+                            column()
+                                .items_center()
+                                .flex_1()
+                                .min_w(self.skin.px(if key == "mismatch" { 62. } else { 18. }))
+                                .child(
+                                    div()
+                                        .h(self.skin.px(6.))
+                                        .rounded_full()
+                                        .w_full()
+                                        .bg(color(s.signal_palette.ink(s.theme, tone))),
+                                )
+                                .child(label(tr(key)).text_size(self.skin.px(11.)))
+                        }),
+                    ),
+                );
             }
-            Control::Mode => {
-                // In v17 stable mode selects propagation automatically during preflight.
-                choices!(simulation_mode, SimulationMode::ALL, v, v.name());
-                let view = &self.model.editor.simulation.view;
-                line = line.child(self.switch(
-                    i,
-                    tr("Automatic ticks"),
-                    view.automatic_ticks,
-                    view.has_clocks,
-                    setting(Op::ToggleTicks),
-                ))
-            }
+            Control::Mode => choices!(simulation_mode, SimulationMode::ALL, v, v.name()),
             Control::Zoom => {
-                choices!(
-                    default_zoom,
-                    [DefaultZoom::Fit, DefaultZoom::Actual],
-                    v,
-                    if v == DefaultZoom::Fit {
-                        tr("Fit to canvas")
-                    } else {
-                        "100%"
-                    }
-                )
+                line = line.child(self.segmented(
+                    "default-zoom",
+                    [DefaultZoom::Fit, DefaultZoom::Actual].map(|v| {
+                        (
+                            (if v == DefaultZoom::Fit {
+                                tr("Fit to canvas")
+                            } else {
+                                "100%"
+                            })
+                            .into(),
+                            s.default_zoom == v,
+                            set(Settings {
+                                default_zoom: v,
+                                ..s
+                            }),
+                        )
+                    }),
+                ));
             }
-            Control::ProbeRadix => choices!(default_probe_radix, Radix::ALL, v, tr(v.name())),
+            Control::ProbeRadix => {
+                let radix = s.default_probe_radix;
+                let sample = match radix {
+                    Radix::Binary => "10100101",
+                    Radix::Octal => "245",
+                    Radix::Hex => "A5",
+                    Radix::Signed => "-91",
+                    Radix::Unsigned => "165",
+                };
+                let items = Radix::ALL
+                    .into_iter()
+                    .map(|v| {
+                        Item::new(
+                            tr(v.name()),
+                            set(Settings {
+                                default_probe_radix: v,
+                                ..s
+                            }),
+                        )
+                        .selected(radix == v)
+                    })
+                    .collect();
+                line = line
+                    .child(row().w(self.skin.px(172.)).child(self.select(
+                        Trigger::Setting(i),
+                        tr(radix.name()).into(),
+                        items,
+                    )))
+                    .child(keycap(self.skin, sample.into()))
+            }
             Control::GateSize => {
-                choices!(
-                    default_gate_size,
-                    [GateSize::Narrow, GateSize::Medium, GateSize::Wide],
-                    v,
-                    tr(v.name())
-                )
+                line = line.child(self.segmented(
+                    "gate-size",
+                    [GateSize::Narrow, GateSize::Medium, GateSize::Wide].map(|v| {
+                        (
+                            tr(v.name()).into(),
+                            s.default_gate_size == v,
+                            set(Settings {
+                                default_gate_size: v,
+                                ..s
+                            }),
+                        )
+                    }),
+                ));
             }
             Control::FontFamily => {
                 choices!(
@@ -602,22 +1043,32 @@ impl Ui<'_> {
             }
             Control::FontStyle => {
                 line = line
-                    .child(self.checkbox(
-                        tr("Bold"),
-                        s.default_font_bold,
-                        set(Settings {
-                            default_font_bold: !s.default_font_bold,
-                            ..s
-                        }),
+                    .child(hint(
+                        self.toggle(
+                            "B",
+                            s.default_font_bold,
+                            set(Settings {
+                                default_font_bold: !s.default_font_bold,
+                                ..s
+                            }),
+                        )
+                        .font_weight(gpui::FontWeight::BOLD),
+                        self.skin,
+                        tr("Bold").into(),
                     ))
-                    .child(self.checkbox(
-                        tr("Italic"),
-                        s.default_font_italic,
-                        set(Settings {
-                            default_font_italic: !s.default_font_italic,
-                            ..s
-                        }),
-                    ))
+                    .child(hint(
+                        self.toggle(
+                            "I",
+                            s.default_font_italic,
+                            set(Settings {
+                                default_font_italic: !s.default_font_italic,
+                                ..s
+                            }),
+                        )
+                        .italic(),
+                        self.skin,
+                        tr("Italic").into(),
+                    ));
             }
             Control::FontSize
             | Control::RecentLimit
@@ -628,11 +1079,27 @@ impl Ui<'_> {
         line
     }
     pub(super) fn copy_line(&self, text: &str) -> Div {
-        self.line().child(label(text).flex_1()).child(hint(
-            self.btn("Copy path", true, Event::Settings(Op::Copy(text.into()))),
-            self.skin,
-            text.into(),
-        ))
+        self.line()
+            .child(
+                label(middle(
+                    text,
+                    ((self.panel_width() - 315.) / 8.).max(12.) as usize,
+                ))
+                .flex_1(),
+            )
+            .child(hint(
+                self.btn(
+                    if self.ws.panels.settings.copied.as_deref() == Some(text) {
+                        "Copied"
+                    } else {
+                        "Copy path"
+                    },
+                    true,
+                    Event::Settings(Op::Copy(text.into())),
+                ),
+                self.skin,
+                text.into(),
+            ))
     }
     fn advanced(&self) -> Div {
         let mut b = self.section(tr("Configuration")).child(tf!(
@@ -680,14 +1147,23 @@ impl Ui<'_> {
             .take(self.model.settings.workspace.recent_limit)
             .enumerate()
         {
+            let file = std::path::Path::new(path);
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            let dir = file.parent().unwrap_or(file).to_string_lossy();
             b = b.child(hint(
                 self.button(
-                    path,
+                    "",
                     Button::Ghost,
                     true,
                     Action::Panel(Event::File(FileAction::OpenRecent(i))),
                 )
                 .justify_start()
+                .h(self.skin.px(46.))
+                .child(
+                    column()
+                        .child(label(name.as_ref()))
+                        .child(self.note(middle(&dir, 56)).text_size(self.skin.px(11.))),
+                )
                 .max_w_full(),
                 self.skin,
                 path.clone(),
@@ -704,7 +1180,10 @@ impl Ui<'_> {
                     "Reset workspace layout",
                     true,
                     Event::Settings(Op::Host(PreferenceRequest::ResetLayout)),
-                )),
+                ))
+                .when(self.ws.panels.settings.layout.is_some(), |r| {
+                    r.child(self.btn("Undo layout reset", true, Event::Settings(Op::UndoLayout)))
+                }),
         )
     }
     pub(super) fn recovery_details(&self, r: &RecoveryView) -> Div {
@@ -760,14 +1239,15 @@ impl Ui<'_> {
         b.child(
             self.line()
                 .child(self.btn("Cancel", true, Event::Settings(Op::Confirm(None))))
-                .child(self.primary(
-                    if c == Confirm::Recovery {
-                        "Confirm clear"
-                    } else {
-                        "Confirm reset"
-                    },
+                .child(self.button(
+                    tr(match c {
+                        Confirm::Recovery => "Clear recovery",
+                        Confirm::Defaults => "Reset all settings",
+                        Confirm::Shortcuts => "Reset all shortcuts",
+                    }),
+                    Button::Danger,
                     true,
-                    Event::Settings(Op::Apply(c)),
+                    setting(Op::Apply(c)),
                 )),
         )
     }
@@ -776,6 +1256,36 @@ impl Ui<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bilingual_search_indexes_dynamic_cards_and_current_choices() {
+        let zh = Language::SimplifiedChinese;
+        for key in ["Clear recovery", "Recovery snapshot"] {
+            assert!(recovery_visible(Category::General, zh.translate(key)))
+        }
+        let entry = REGISTRY
+            .iter()
+            .find(|e| matches!(e.control, Control::Theme))
+            .unwrap();
+        assert!(visible(
+            entry,
+            Category::General,
+            zh.translate(entry.label),
+            Settings::default()
+        ));
+        assert!(visible(
+            entry,
+            Category::General,
+            "dark",
+            Settings {
+                theme: ThemeMode::Dark,
+                ..Default::default()
+            }
+        ));
+        assert_eq!(
+            middle("用户/我的文件夹/logisim.conf", 12).chars().count(),
+            12
+        );
+    }
     #[test]
     fn live_search_crosses_categories_and_escapes_in_order() {
         let mut page = Page::at(Category::Files);

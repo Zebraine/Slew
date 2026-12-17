@@ -26,6 +26,8 @@ pub(crate) struct Draft {
     redo: Vec<Snapshot>,
     scroll: std::cell::Cell<Point<Pixels>>,
     over_limit: bool,
+    pub color_len: Option<usize>,
+    pub input_bits: Option<u8>,
     pub spin: Option<Number>,
     blink: Option<gpui::Task<()>>,
     caret: bool,
@@ -52,6 +54,8 @@ impl Draft {
             redo: vec![],
             scroll: Default::default(),
             over_limit: false,
+            color_len: None,
+            input_bits: None,
             spin: None,
             blink: None,
             caret: true,
@@ -92,7 +96,15 @@ impl Draft {
         Edit::Changed
     }
     pub fn invalid(&self) -> bool {
-        self.spin.is_some_and(|n| n.parse(&self.text).is_none())
+        self.color_len.is_some_and(|len| {
+            self.over_limit
+                || self.text.len() != len * 2
+                || !self.text.bytes().all(|b| b.is_ascii_hexdigit())
+        }) || self.input_bits.is_some_and(|bits| {
+            self.over_limit
+                || (self.original != self.text
+                    && logisim_editor::simulation::parse_input(&self.text, bits).is_none())
+        }) || self.spin.is_some_and(|n| n.parse(&self.text).is_none())
     }
     pub fn wake(&mut self) {
         self.blink = None;
@@ -161,6 +173,11 @@ impl Draft {
             r
         } else {
             self.mark.clone().unwrap_or_else(|| self.selection())
+        };
+        let s = if self.color_len.is_some() && r.start == 0 && !marked {
+            s.trim().strip_prefix('#').unwrap_or(s.trim())
+        } else {
+            s
         };
         let available = self
             .limit
@@ -282,7 +299,7 @@ impl Draft {
                 self.replace(None, "\n", false, None);
                 return Edit::Changed;
             }
-            "enter" | "tab" => return Edit::Commit,
+            "enter" | "tab" | "iso_left_tab" => return Edit::Commit,
             "a" if cmd => {
                 self.anchor = 0;
                 self.head = self.text.len()
@@ -744,7 +761,18 @@ impl Ui<'_> {
         };
         self.visible_draft.set(true);
         let out = owner.clone();
-        let problem = if draft.over_limit {
+        let problem = if draft.invalid()
+            && let Some(n) = draft.color_len
+        {
+            Some(logisim_editor::tf!("Enter {} hex digits", n * 2))
+        } else if draft.invalid()
+            && let Some(n) = draft.input_bits
+        {
+            Some(logisim_editor::tf!(
+                "Enter a hexadecimal value within {} bits.",
+                n
+            ))
+        } else if draft.over_limit {
             Some(logisim_editor::tf!("Limit reached ({} characters)", limit))
         } else if draft.invalid() {
             Some(logisim_editor::i18n::tr("Invalid number · Esc to cancel").into())
@@ -817,6 +845,7 @@ impl Ui<'_> {
                 div()
                     .text_size(skin.px(11.))
                     .text_color(color(skin.p.danger))
+                    .debug_selector(|| problem.clone())
                     .child(problem),
             )
         } else {
@@ -828,6 +857,18 @@ impl Ui<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn color_paste_normalizes_before_enforcing_the_channel_limit() {
+        let mut d = Draft::new("999999".into(), 6, false);
+        d.color_len = Some(3);
+        d.replace(None, "#12AB34", false, None);
+        assert_eq!(d.text, "12AB34");
+        assert!(!d.invalid());
+        for v in ["#12AB345", "#12ZZ34", "#123", "##12345"] {
+            d.replace(Some(0..d.text.len()), v, false, None);
+            assert!(d.invalid(), "{v}");
+        }
+    }
     #[test]
     fn selection_replacement_and_marked_cjk() {
         let mut d = Draft::new("x🙂z".into(), 12, false);

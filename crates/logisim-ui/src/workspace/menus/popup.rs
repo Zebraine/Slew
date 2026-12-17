@@ -12,6 +12,8 @@ pub(crate) enum Trigger {
     Status,
     Rate,
     Project,
+    Swatch(usize),
+    Category,
     Property(usize),
     Setting(usize),
 }
@@ -386,6 +388,24 @@ fn place(
 }
 
 impl Ui<'_> {
+    pub(in crate::workspace) fn popover_frame(&self, i: usize, height: f32) -> Bounds<Pixels> {
+        let s = self.skin;
+        let b = self
+            .ws
+            .anchors
+            .bounds
+            .borrow()
+            .get(&Trigger::Swatch(i))
+            .copied()
+            .unwrap_or_default();
+        place(
+            Anchor::Child,
+            b,
+            size(s.px(294.), s.px(height)),
+            size(s.px(self.width), s.px(self.height)),
+            s.px(6.),
+        )
+    }
     pub(crate) fn measured(&self, b: ControlDiv, id: Trigger) -> ControlDiv {
         if self.ws.is_open(id) {
             self.has_trigger.set(true)

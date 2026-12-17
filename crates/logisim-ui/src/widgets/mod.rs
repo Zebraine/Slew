@@ -334,7 +334,7 @@ impl Ui<'_> {
             a,
         )
     }
-    fn interactive(&self, b: ControlDiv, enabled: bool) -> ControlDiv {
+    pub(crate) fn interactive(&self, b: ControlDiv, enabled: bool) -> ControlDiv {
         let s = self.skin;
         b.when(enabled && self.control_scope.get(), |d| {
             d.tab_index(0).focus_visible(move |d| d.shadow(s.ring()))
@@ -415,7 +415,7 @@ impl Ui<'_> {
     }
     pub(crate) fn segmented(
         &self,
-        id: &'static str,
+        id: impl Into<gpui::ElementId>,
         items: impl IntoIterator<Item = (String, bool, Action)>,
     ) -> Div {
         let s = self.skin;
@@ -464,21 +464,49 @@ impl Ui<'_> {
             .flex()
             .items_center()
             .justify_center()
-            .hover(move |d| d.bg(color(s.a.base)));
-        let seam = div().bg(color(s.p.hairline));
+            .debug_selector(|| {
+                if horizontal {
+                    "sidebar-width".into()
+                } else {
+                    "sidebar-split".into()
+                }
+            })
+            .when(
+                matches!(self.ws.drag,Some(Drag::Panel{horizontal:h,..}) if h==horizontal),
+                |d| d.bg(color(s.a.soft)),
+            )
+            .hover(move |d| d.bg(color(s.a.selected)));
+        let seam = div().bg(color(
+            if matches!(self.ws.drag,Some(Drag::Panel{horizontal:h,..}) if h==horizontal) {
+                s.a.base
+            } else {
+                s.p.hairline
+            },
+        ));
         let bar = if horizontal {
             bar.h_full()
-                .w(s.px(5.))
+                .w(s.px(8.))
                 .child(seam.h_full().w(px(1.)))
                 .cursor(CursorStyle::ResizeLeftRight)
         } else {
             bar.w_full()
-                .h(s.px(5.))
+                .h(s.px(8.))
                 .child(seam.w_full().h(px(1.)))
                 .cursor(CursorStyle::ResizeUpDown)
         };
         bar.on_mouse_down(MouseButton::Left, move |e, _, cx| {
             let _ = owner.update(cx, |v, cx| {
+                if e.click_count == 2 {
+                    let defaults = logisim_preferences::host::WorkspaceLayout::default();
+                    if horizontal {
+                        v.layout.sidebar_width = defaults.sidebar_width
+                    } else {
+                        v.layout.split = defaults.split
+                    }
+                    v.drag = None;
+                    cx.notify();
+                    return;
+                }
                 v.drag = Some(Drag::Panel {
                     horizontal,
                     at: e.position,
@@ -491,6 +519,10 @@ impl Ui<'_> {
     }
     fn number_input(&self, i: usize, n: Number) -> Div {
         let s = self.skin;
+        let n = match self.ws.preview {
+            Some((slot, value)) if slot == i => Number { value, ..n },
+            _ => n,
+        };
         let step = |sign| {
             self.button(
                 if sign < 0 { "−" } else { "+" },
@@ -509,32 +541,46 @@ impl Ui<'_> {
                     .child(self.text_field(Field::Number(i, n), n.format(), 24, false, ""))
                     .child(step(1)),
             )
-            .child(self.slider(Slider::Property(i), n))
+            .when(!n.hex && n.max > n.min && n.max - n.min <= 255, |d| {
+                d.child(self.slider(Slider::Property(i), n))
+            })
     }
     pub(crate) fn slider(&self, target: Slider, n: Number) -> Div {
         let owner = self.owner.clone();
         let s = self.skin;
         let track = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
         let measure = track.clone();
-        div()
+        let fraction = ((n.value - n.min) as f32 / (n.max - n.min).max(1) as f32).clamp(0., 1.);
+        row()
             .w_full()
-            .h(s.px(if matches!(target, Slider::Channel(_)) {
-                14.
-            } else {
-                6.
-            }))
-            .bg(color(s.p.inset))
-            .border_1()
-            .border_color(color(s.p.outline))
+            .h(s.px(14.))
+            .debug_selector(|| match target {
+                Slider::Property(i) => format!("slider-{i}"),
+                Slider::Channel(i) => format!("channel-{i}"),
+            })
             .cursor(CursorStyle::ResizeLeftRight)
             .child(
                 canvas(move |b, _, _| measure.set(b), |_, _, _, _| {})
                     .absolute()
                     .size_full(),
             )
-            .child(div().h_full().bg(color(s.a.base)).w(gpui::relative(
-                ((n.value as f64 - n.min as f64) / (n.max as f64 - n.min as f64).max(1.)) as f32,
-            )))
+            .child(
+                div().w_full().h(px(2.)).bg(color(s.p.outline)).child(
+                    div()
+                        .h_full()
+                        .bg(color(s.a.base))
+                        .w(gpui::relative(fraction))
+                        .child(
+                            div()
+                                .absolute()
+                                .right(-s.px(4.))
+                                .top(-s.px(4.))
+                                .size(s.px(10.))
+                                .rounded_full()
+                                .bg(color(s.a.base)),
+                        ),
+                ),
+            )
             .on_mouse_down(MouseButton::Left, move |e, _, cx| {
                 let _ = owner.update(cx, |v, cx| {
                     v.drag = Some(Drag::Slider(target, n, track.get()));
@@ -550,15 +596,19 @@ impl Ui<'_> {
             .flex_1()
             .gap(px(2.))
             .child(
-                self.button("", Button::Secondary, true, Action::PickColor(i, c.clone()))
-                    .size(self.skin.px(18.))
-                    .rounded(self.skin.small())
-                    .bg(rgba(u32::from_be_bytes([
-                        c[0],
-                        c[1],
-                        c[2],
-                        *c.get(3).unwrap_or(&255),
-                    ]))),
+                self.measured(
+                    self.button("", Button::Secondary, true, Action::PickColor(i, c.clone())),
+                    Trigger::Swatch(i),
+                )
+                .debug_selector(|| "swatch".into())
+                .size(self.skin.px(18.))
+                .rounded(self.skin.small())
+                .bg(rgba(u32::from_be_bytes([
+                    c[0],
+                    c[1],
+                    c[2],
+                    *c.get(3).unwrap_or(&255),
+                ]))),
             )
             .child(self.text_field(Field::Color(i, c.len()), value, c.len() * 2, false, ""))
     }
@@ -569,8 +619,43 @@ impl Ui<'_> {
                     .flex_1()
                     .child(self.checkbox("", on, Action::Property(i, Value::Check(!on))))
             }
+            Control::Facing(selected) => {
+                let compass = |idx: usize| {
+                    let b = self
+                        .toggle(
+                            ["E", "S", "W", "N"][idx],
+                            idx == selected,
+                            Action::Property(i, Value::Index(idx)),
+                        )
+                        .w(self.skin.px(26.));
+                    hint(
+                        self.interactive(b, true),
+                        self.skin,
+                        logisim_editor::i18n::tr(logisim_core::Facing::ALL[idx].name()).into(),
+                    )
+                };
+                row()
+                    .flex_1()
+                    .justify_center()
+                    .child(compass(2))
+                    .child(column().child(compass(3)).child(compass(1)))
+                    .child(compass(0))
+            }
             Control::Choice(values, selected) => {
-                let name = values.get(selected).cloned().unwrap_or_default();
+                if values.len() == 2 && selected < 2 {
+                    return row().flex_1().child(
+                        self.segmented(
+                            ("pair", i),
+                            values.into_iter().enumerate().map(|(j, v)| {
+                                (v, j == selected, Action::Property(i, Value::Index(j)))
+                            }),
+                        ),
+                    );
+                }
+                let name = values
+                    .get(selected)
+                    .cloned()
+                    .unwrap_or_else(|| logisim_editor::i18n::tr("Unsupported / mixed").into());
                 let menu = values
                     .into_iter()
                     .enumerate()

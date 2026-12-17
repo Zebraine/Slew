@@ -89,6 +89,7 @@ struct DesktopApp {
     rates: runtime_rates::RuntimeRates,
     files: files::Files,
     window: window::WindowState,
+    previous_window: Option<window::WindowState>,
     title: String,
     wake: async_channel::Sender<()>,
     // The restart pipe is released after worker shutdown and recovery unlock.
@@ -167,6 +168,7 @@ impl DesktopApp {
             rates: Default::default(),
             files,
             window,
+            previous_window: None,
             title: String::new(),
             wake: sender,
             replacement: None,
@@ -295,7 +297,24 @@ impl DesktopApp {
             .preferences
             .contains(&PreferenceRequest::ResetLayout);
         let before = self.window;
-        window::update(&mut self.window, reset, w, cx);
+        let restore = requests
+            .preferences
+            .contains(&PreferenceRequest::UndoLayout);
+        if reset {
+            self.previous_window.get_or_insert(before);
+        }
+        if restore && let Some(previous) = self.previous_window.take() {
+            self.window = previous.bounded(w.display(cx).map(|d| d.bounds()));
+            if w.is_maximized() != previous.maximized {
+                w.zoom_window()
+            }
+            if !previous.maximized {
+                w.resize(self.window.size())
+            }
+        } else {
+            window::update(&mut self.window, reset, w, cx)
+        }
+        let reset = reset || restore;
         let now = Instant::now();
         let changed = close
             || !requests.files.is_empty()

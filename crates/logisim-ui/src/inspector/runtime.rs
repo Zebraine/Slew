@@ -4,7 +4,7 @@ use logisim_editor::{FileAction, SimulationAction as Sim, simulation::frequency:
 impl Form {
     pub(super) fn overview(&mut self, m: &CanvasModel) {
         let v = &m.editor.simulation.view;
-        self.header(tr("Simulation"));
+        self.rows.push(Row::Section(0, tr("Live").into()));
         self.note(v.status());
         let steps = v.steps.saturating_sub(v.initial_steps);
         if steps > 0 {
@@ -85,7 +85,7 @@ impl Form {
         if !v.has_component_controls(c) {
             return;
         }
-        self.header(tr("Simulation"));
+
         match c.kind {
             Kind::Button => self.rows.push(Row::Hold(id)),
             Kind::Keyboard => self.note(tr(
@@ -141,13 +141,17 @@ impl Form {
                 }
             } else {
                 self.rows.push(Row::Input(id, input.bits, input.text()));
-                for bit in (0..input.bits).rev() {
-                    self.button(
-                        format!("{} · {}", tf!("Bit {}", bit), input.bit_text(bit)),
-                        Action::Sim(Sim::ToggleInput { id, bit }),
-                        true,
-                    )
-                }
+                self.rows.push(Row::Bits(
+                    (0..input.bits)
+                        .rev()
+                        .map(|bit| {
+                            (
+                                input.bit_text(bit).to_string(),
+                                Action::Sim(Sim::ToggleInput { id, bit }),
+                            )
+                        })
+                        .collect(),
+                ));
             }
         }
     }

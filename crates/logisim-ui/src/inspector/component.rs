@@ -1,3 +1,4 @@
+use super::Value;
 use super::*;
 use logisim_core::*;
 use logisim_editor::editor::supported_gate_size;
@@ -50,11 +51,6 @@ impl Form {
                 self.text("Label", &mut c.label, 128, false)
             }
         }
-        self.header(tr(if k == Kind::Plugin {
-            "Plugin"
-        } else {
-            "Geometry / behavior"
-        }));
         if k.rotatable() {
             self.facing("Facing", &mut c.facing)
         }
@@ -68,7 +64,8 @@ impl Form {
             self.io(c);
         }
         if k.has_label() || k == Kind::Plugin {
-            self.header(tr("Label & typography"));
+            self.rows
+                .push(Row::Section(2, tr("Label & typography").into()));
             self.font(&mut c.font, 255);
             if k == Kind::Text {
                 let mut rgba = [c.color[0], c.color[1], c.color[2], c.color_alpha];
@@ -80,6 +77,7 @@ impl Form {
             }
         }
         if !placing && k != Kind::Plugin {
+            self.rows.push(Row::Section(3, tr("Geometry").into()));
             self.point(&mut c.position, k != Kind::Text)
         }
     }
@@ -181,6 +179,7 @@ impl Form {
                 if desc != s.descending {
                     s.distribute(c.bits, desc)
                 }
+                self.rows.push(Row::Mapping(c.bits.into()));
                 for bit in 0..c.bits {
                     self.choice(
                         &tf!("Bit {}", bit),
@@ -257,6 +256,33 @@ impl Form {
             }
         }
     }
+    fn inversions(&mut self, count: usize, mask: &mut u32) {
+        self.note(tr("Invert inputs"));
+        let n = Number {
+            value: (*mask & (u32::MAX >> (32 - count))) as i64,
+            min: 0,
+            max: (1_i64 << count) - 1,
+            step: 1,
+            hex: true,
+        };
+        let slot = self.slot;
+        if let Some(Value::Number(v)) = self.field(tr("Hex"), Control::Number(n))
+            && (0..=n.max).contains(&v)
+        {
+            *mask = (*mask & !(n.max as u32)) | v as u32
+        }
+        self.rows.push(Row::Bits(
+            (0..count)
+                .rev()
+                .map(|i| {
+                    (
+                        ((n.value >> i) & 1).to_string(),
+                        Action::Property(slot, Value::Number(n.value ^ (1 << i))),
+                    )
+                })
+                .collect(),
+        ))
+    }
     fn logic(&mut self, c: &mut Component) {
         match c.kind {
             Kind::Gate(g) => {
@@ -270,11 +296,9 @@ impl Form {
                             "Odd parity",
                         )
                     }
-                    for i in 0..c.input_count() {
-                        if self.check(&tf!("Invert input {}", i + 1), &mut c.gate_negated(i)) {
-                            c.gate_options.negated ^= 1 << i
-                        }
-                    }
+                    let mut mask = u32::from(c.gate_options.negated);
+                    self.inversions(c.input_count() as usize, &mut mask);
+                    c.gate_options.negated = mask as u8;
                 }
                 if g != Gate::Buffer {
                     let initial = supported_gate_size(g, c.gate_options.size);
@@ -296,11 +320,7 @@ impl Form {
                 self.num("Inputs", &mut c.parity.inputs, 2..=32);
                 select!(self, "Gate size", c.parity.size, SIZES);
                 select!(self, "Output value", c.parity.output, ParityOutput::ALL);
-                for i in 0..c.input_count() {
-                    if self.check(&tf!("Invert input {}", i + 1), &mut c.parity_negated(i)) {
-                        c.parity.negated ^= 1 << i
-                    }
-                }
+                self.inversions(c.input_count() as usize, &mut c.parity.negated);
             }
             Kind::Plexer(k) => {
                 let p = &mut c.plexing;

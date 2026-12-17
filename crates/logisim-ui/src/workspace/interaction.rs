@@ -17,7 +17,8 @@ fn top_layer(blocked: bool, popup: bool, modal: bool, panel: bool) -> Option<Lay
     .find_map(|(on, layer)| on.then_some(layer))
 }
 pub(super) enum Modal {
-    Color(usize, Vec<u8>),
+    Color(usize, Vec<u8>, Vec<u8>),
+    Package(bool),
     Name(NameDialog),
     Remove(Id),
     Rate(String),
@@ -26,7 +27,7 @@ pub(super) enum Modal {
 }
 use dialogs::frequency::rate;
 fn parse_color(text: &str, len: usize) -> Option<Vec<u8>> {
-    let raw = text.trim().trim_start_matches('#');
+    let raw = text.trim().strip_prefix('#').unwrap_or(text.trim());
     if raw.len() != len * 2 || !raw.is_ascii() {
         return None;
     }
@@ -38,8 +39,28 @@ fn parse_color(text: &str, len: usize) -> Option<Vec<u8>> {
         .collect()
 }
 impl Field {
+    pub(super) fn grid(&self) -> bool {
+        matches!(
+            self,
+            Self::Property(_)
+                | Self::Number(..)
+                | Self::Color(..)
+                | Self::Argument(..)
+                | Self::Input(..)
+        )
+    }
+    fn same_slot(&self, other: &Self) -> bool {
+        matches!((self,other),(Self::Number(i,_),Self::Number(j,_)) if i==j) || self == other
+    }
     pub(crate) fn spin(&self, s: Settings) -> Option<Number> {
         match self {
+            Field::Channel(_) => Some(Number {
+                min: 0,
+                max: 255,
+                step: 1,
+                hex: false,
+                value: 0,
+            }),
             Field::Number(_, n) => Some(*n),
             Field::Panel(dialogs::Input::Number(i)) => dialogs::settings::spin(*i, s),
             _ => None,
@@ -53,8 +74,22 @@ impl Field {
     }
 }
 impl GpuiWorkspace {
+    fn next_field(&mut self, old: Field, back: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let fields = Form::build(self.model.read(cx))
+            .rows
+            .into_iter()
+            .filter_map(|r| r.editor())
+            .collect::<Vec<_>>();
+        if let Some(idx) = fields.iter().position(|(f, ..)| f.same_slot(&old)) {
+            let idx = (idx + if back { fields.len() - 1 } else { 1 }) % fields.len();
+            let (field, value, n, multi) = fields[idx].clone();
+            self.start_text(field, value, n, multi, w, cx)
+        }
+    }
     pub(super) fn capturing(&self) -> bool {
-        self.drag.is_some() || self.edit.as_ref().is_some_and(|(_, d)| d.selecting)
+        self.catalogue_drag.is_some()
+            || self.drag.is_some()
+            || self.edit.as_ref().is_some_and(|(_, d)| d.selecting)
     }
     pub(crate) fn start_text(
         &mut self,
@@ -67,12 +102,55 @@ impl GpuiWorkspace {
     ) {
         self.panels.stop_capture();
         let mut draft = Draft::new(value, limit, multi);
+        match field {
+            Field::Color(_, len) | Field::ColorHex(len) => draft.color_len = Some(len),
+            Field::Input(_, bits) => draft.input_bits = Some(bits),
+            _ => {}
+        }
+        if field.grid() {
+            if !self.collapsed.is_empty() {
+                let mut section = None;
+                for item in Form::build(self.model.read(cx)).rows {
+                    if let Row::Section(id, _) = item {
+                        section = Some(id)
+                    } else if item.editor().is_some_and(|(key, ..)| key == field) {
+                        if let Some(id) = section {
+                            self.collapsed.remove(&id);
+                        }
+                        break;
+                    }
+                }
+            }
+            self.reveal.set(true);
+        }
         draft.spin = field.spin(self.settings(cx));
         self.edit = Some((field, draft));
         w.focus(&self.focus, cx);
         cx.notify()
     }
     pub(crate) fn text_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some((field, d)) = &self.edit {
+            if let Field::Ports = field {
+                self.ports.clone_from(&d.text)
+            }
+            if let Some(Modal::Color(_, _, bytes)) = &mut self.modal
+                && !d.invalid()
+            {
+                match field {
+                    Field::ColorHex(n) => {
+                        if let Some(v) = parse_color(&d.text, *n) {
+                            *bytes = v
+                        }
+                    }
+                    Field::Channel(i) => {
+                        if let Ok(v) = d.text.trim().parse() {
+                            bytes[*i] = v
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         if let Some((Field::Panel(field), draft)) = &self.edit {
             self.model
                 .update(cx, |m, _| self.panels.typing(m, *field, &draft.text))
@@ -90,7 +168,28 @@ impl GpuiWorkspace {
         let Some((field, d)) = self.edit.take() else {
             return;
         };
-        if let Field::Panel(field) = field {
+        if let Field::Rename(id) = field {
+            if result == Edit::Commit && d.text != d.original {
+                let result = self.model.update(cx, |m, cx| {
+                    let r =
+                        m.editor
+                            .edit_project_at(id, CircuitCommand::Rename, d.text.trim().into());
+                    cx.notify();
+                    r
+                });
+                if let Err(message) = result {
+                    self.navigation.error = Some(message);
+                    self.edit = Some((field, d));
+                    cx.notify();
+                    return;
+                }
+            }
+            self.navigation.error = None;
+        } else if field == Field::Ports {
+            if result == Edit::Cancel {
+                self.ports = d.original
+            }
+        } else if let Field::Panel(field) = field {
             self.finish_panel_field(
                 field,
                 if result == Edit::Cancel {
@@ -155,9 +254,6 @@ impl GpuiWorkspace {
                                     .simulation
                                     .actions
                                     .push(SimulationAction::SetInput { id, value })
-                            } else {
-                                m.editor.project_error =
-                                    Some(tf!("Enter a hexadecimal value within {} bits.", bits))
                             }
                         }
                         _ => {}
@@ -174,6 +270,21 @@ impl GpuiWorkspace {
     }
     pub(super) fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = crate::input::control_key(&e.keystroke.key);
+        if key == "escape"
+            && let Some(Drag::Slider(target, n, _)) =
+                self.drag.take_if(|d| matches!(d, Drag::Slider(..)))
+        {
+            self.preview = None;
+            if let Slider::Channel(i) = target
+                && let Some(Modal::Color(_, _, bytes)) = &mut self.modal
+            {
+                bytes[i] = n.value as u8
+            }
+            cx.stop_propagation();
+            w.prevent_default();
+            cx.notify();
+            return;
+        }
         let layer = top_layer(
             self.host_blocked(),
             self.popup.is_some(),
@@ -186,6 +297,14 @@ impl GpuiWorkspace {
             }
             w.prevent_default();
             cx.stop_propagation();
+            return;
+        }
+        if layer.is_none()
+            && (key == "escape" || e.keystroke.modifiers == gpui::Modifiers::default())
+            && self.catalogue_key(key, w, cx)
+        {
+            cx.stop_propagation();
+            w.prevent_default();
             return;
         }
         if layer.is_none()
@@ -207,13 +326,26 @@ impl GpuiWorkspace {
             w.prevent_default();
             return;
         }
-        if let Some((_, d)) = &mut self.edit {
+        if let Some((current, d)) = &mut self.edit {
+            let next = current.grid().then(|| current.clone());
             match d.handle(e, cx) {
                 Edit::Pass => return,
                 Edit::Changed => self.text_changed(cx),
                 result @ (Edit::Commit | Edit::Cancel) => {
+                    let advance = result == Edit::Commit;
                     self.finish_text(result, w, cx);
-                    if self.modal.is_some() {
+                    if advance
+                        && self.edit.is_none()
+                        && let Some(old) = next
+                    {
+                        self.next_field(
+                            old,
+                            e.keystroke.modifiers.shift || key == "iso_left_tab",
+                            w,
+                            cx,
+                        );
+                    }
+                    if self.modal.is_some() && self.edit.is_none() {
                         match key {
                             "enter" => self.accept(w, cx),
                             "escape" => self.close(w, cx),
@@ -226,6 +358,7 @@ impl GpuiWorkspace {
         } else if self.modal.is_some() {
             match key {
                 "escape" => self.close(w, cx),
+                "enter" if matches!(self.modal, Some(Modal::Remove(_))) => self.close(w, cx),
                 "enter" => self.accept(w, cx),
                 "tab" => self.focus_modal(w, cx),
                 _ => {}
@@ -283,6 +416,12 @@ impl GpuiWorkspace {
             d.select(e.position, true);
             cx.notify()
         }
+        if let Some(d) = &mut self.catalogue_drag
+            && e.pressed_button == Some(MouseButton::Left)
+        {
+            d.motion(e.position);
+            cx.notify()
+        }
         let Some(drag) = self.drag else { return };
         if e.pressed_button != Some(MouseButton::Left) {
             self.end_drag(cx);
@@ -319,12 +458,13 @@ impl GpuiWorkspace {
         }
         let value = n.at(f64::from((x - b.origin.x) / b.size.width));
         match target {
-            Slider::Property(i) => self.model.update(cx, |m, cx| {
-                Form::apply(m, i, Value::Number(value), true);
+            Slider::Property(i) => {
+                // A gesture is only a display value. Destructive transforms run once on release.
+                self.preview = Some((i, value));
                 cx.notify()
-            }),
+            }
             Slider::Channel(i) => {
-                if let Some(Modal::Color(_, bytes)) = &mut self.modal {
+                if let Some(Modal::Color(_, _, bytes)) = &mut self.modal {
                     bytes[i] = value as u8;
                     cx.notify()
                 }
@@ -332,6 +472,7 @@ impl GpuiWorkspace {
         }
     }
     pub(super) fn end_drag(&mut self, cx: &mut Context<Self>) {
+        self.catalogue_drag = None;
         if let Some((_, d)) = &mut self.edit
             && d.selecting
         {
@@ -339,10 +480,16 @@ impl GpuiWorkspace {
             cx.notify()
         }
         if let Some(drag) = self.drag.take() {
+            let preview = self.preview.take();
             self.model.update(cx, |m, cx| {
                 match drag {
-                    Drag::Slider(Slider::Property(_), ..) => {
-                        m.editor.commit_properties();
+                    Drag::Slider(Slider::Property(slot), n, _) => {
+                        if let Some((i, value)) = preview
+                            && slot == i
+                            && value != n.value
+                        {
+                            Form::apply(m, slot, Value::Number(value), false);
+                        }
                         m.editor.sync_after_frame()
                     }
                     Drag::Button => m.editor.simulation.release_momentary(),
@@ -354,6 +501,7 @@ impl GpuiWorkspace {
     }
     fn focus_modal(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         match &self.modal {
+            Some(Modal::Remove(_)) => w.focus(&self.cancel, cx),
             Some(Modal::Name(n)) => self.start_text(Field::Name, n.name.clone(), 256, false, w, cx),
             Some(Modal::Rate(n)) => self.start_text(Field::Rate, n.clone(), 16, false, w, cx),
             _ => w.focus(&self.focus, cx),
@@ -366,7 +514,7 @@ impl GpuiWorkspace {
         self.focus_modal(w, cx);
         cx.notify()
     }
-    fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.edit = None;
         self.popup = None;
         self.modal = None;
@@ -383,7 +531,16 @@ impl GpuiWorkspace {
             return;
         };
         let ok = self.model.update(cx, |m, _| match &mut modal {
-            Modal::Color(slot, bytes) => {
+            Modal::Package(generate) => {
+                if *generate {
+                    m.appearance.generate_package(&mut m.editor)
+                } else {
+                    m.appearance.revert(&mut m.editor)
+                }
+                m.editor.sync_after_frame();
+                true
+            }
+            Modal::Color(slot, _, bytes) => {
                 Form::apply(m, *slot, Value::Color(bytes.clone()), false);
                 true
             }
@@ -399,9 +556,10 @@ impl GpuiWorkspace {
             }
             Modal::Name(n) => n.apply(&mut m.editor),
             Modal::Remove(id) => {
-                if *id == m.editor.session.context.active
-                    && m.editor.session.project.can_remove(*id)
-                    && let Err(err) = m.editor.edit_project(CircuitCommand::Remove, String::new())
+                if m.editor.session.project.can_remove(*id)
+                    && let Err(err) =
+                        m.editor
+                            .edit_project_at(*id, CircuitCommand::Remove, String::new())
                 {
                     m.editor.project_error = Some(err)
                 }
@@ -442,7 +600,7 @@ impl GpuiWorkspace {
             Action::Accept => return self.accept(w, cx),
             Action::About => return self.show_modal(Modal::About, w, cx),
             Action::PickColor(slot, bytes) => {
-                return self.show_modal(Modal::Color(slot, bytes), w, cx);
+                return self.show_modal(Modal::Color(slot, bytes.clone(), bytes), w, cx);
             }
             Action::Rate(rate) if matches!(self.modal, Some(Modal::Rate(_))) => {
                 self.edit = None;
@@ -456,10 +614,26 @@ impl GpuiWorkspace {
                     cx,
                 );
             }
+            Action::Section(n) => {
+                if !self.collapsed.remove(&n) {
+                    self.collapsed.insert(n);
+                }
+            }
+            Action::Issues => {
+                self.collapsed.remove(&4);
+                self.reveal_issues.set(true);
+            }
+            Action::Generate | Action::Revert => {
+                return self.show_modal(Modal::Package(matches!(a, Action::Generate)), w, cx);
+            }
             Action::Minimize => w.minimize_window(),
             Action::Maximize => w.zoom_window(),
             Action::Zoom(z) => self.zoom(z, cx),
-            Action::Tab(t) => self.layout.tab = t,
+            Action::Project(id, CircuitCommand::Rename) => return self.rename(id, w, cx),
+            Action::Tab(t) => {
+                self.layout.tab = t;
+                self.navigation.focused = None;
+            }
             Action::Clear => self.navigation.set_query(self.layout.tab, String::new()),
             Action::Group(k) => self.navigation.toggle(k),
             _ => {
@@ -471,10 +645,9 @@ impl GpuiWorkspace {
                         match a {
                             Action::Project(id, cmd) => {
                                 m.commands().finish_edit();
-                                if id != m.editor.session.context.active {
-                                    m.editor.switch_circuit(id)
-                                }
-                                if cmd.enabled(&m.editor.session.project, id) {
+                                if m.editor.session.project.circuit(id).is_some()
+                                    && cmd.enabled(&m.editor.session.project, id)
+                                {
                                     match cmd {
                                         CircuitCommand::Rename | CircuitCommand::Add => {
                                             modal = Some(Modal::Name(NameDialog::new(
@@ -485,7 +658,7 @@ impl GpuiWorkspace {
                                         CircuitCommand::Remove => modal = Some(Modal::Remove(id)),
                                         _ => {
                                             if let Err(err) =
-                                                m.editor.edit_project(cmd, String::new())
+                                                m.editor.edit_project_at(id, cmd, String::new())
                                             {
                                                 m.editor.project_error = Some(err)
                                             }
@@ -515,6 +688,11 @@ impl GpuiWorkspace {
                                 m.commands().finish_edit();
                                 m.editor.switch_circuit(id);
                                 m.editor.session.context.appearance_mode = art
+                            }
+                            Action::Ancestor(depth) => {
+                                for _ in depth..ctx.path.len() {
+                                    m.editor.leave_instance()
+                                }
                             }
                             Action::Instance(id) => m.editor.enter_instance(id),
                             Action::Delete => {
@@ -561,8 +739,6 @@ impl GpuiWorkspace {
                             Action::Snap => m.appearance.snap = !m.appearance.snap,
                             Action::Vertex(id, i) => m.appearance.vertex = Some((id, i)),
                             Action::Target(t) => m.appearance.select_target(&mut m.editor, t),
-                            Action::Revert => m.appearance.revert(&mut m.editor),
-                            Action::Generate => m.appearance.generate_package(&mut m.editor),
                             Action::Property(i, v) => Form::apply(m, i, v, false),
                             _ => unreachable!("window action"),
                         }
@@ -595,32 +771,126 @@ impl Ui<'_> {
         let mut body = column().gap(s.gap());
         let mut confirm = true;
         let title = match m {
-            Modal::Color(_, bytes) => {
-                let [r, g, b, a] = [bytes[0], bytes[1], bytes[2], *bytes.get(3).unwrap_or(&255)];
-                body = body.child(
-                    div()
-                        .h(s.px(42.))
-                        .rounded(s.small())
-                        .bg(gpui::rgba(u32::from_be_bytes([r, g, b, a]))),
-                );
-                for (i, byte) in bytes.iter().enumerate() {
+            Modal::Package(generate) => {
+                let a = appearance::AppearanceEditor::current(&self.model.editor);
+                body = body.child(tf!(
+                    "Replace artwork ({} shapes, {} ports)? Wire coordinates will be preserved.",
+                    a.shapes.len(),
+                    a.ports.len()
+                ));
+                tr(if *generate {
+                    "Generate package"
+                } else {
+                    "Revert to default appearance"
+                })
+            }
+            Modal::Color(slot, old, bytes) => {
+                let swatch = |name: &str, bytes: &[u8]| {
+                    let rgba = u32::from_be_bytes([
+                        bytes[0],
+                        bytes[1],
+                        bytes[2],
+                        *bytes.get(3).unwrap_or(&255),
+                    ]);
+                    column()
+                        .flex_1()
+                        .overflow_hidden()
+                        .child(label(name))
+                        .child(
+                            column()
+                                .relative()
+                                .children((0..4).map(|y| {
+                                    row().children((0..16).map(move |x| {
+                                        div().flex_1().h(s.px(8.)).bg(color(if (x + y) % 2 == 0 {
+                                            s.p.inset
+                                        } else {
+                                            s.p.outline
+                                        }))
+                                    }))
+                                }))
+                                .child(div().absolute().inset_0().bg(gpui::rgba(rgba))),
+                        )
+                };
+                let hex = bytes.iter().map(|v| format!("{v:02X}")).collect();
+                body = body
+                    .child(
+                        row()
+                            .gap(s.gap())
+                            .child(swatch(tr("Original"), old))
+                            .child(swatch(tr("Preview"), bytes)),
+                    )
+                    .child(row().gap(s.gap()).child("#").child(self.text_field(
+                        Field::ColorHex(bytes.len()),
+                        hex,
+                        bytes.len() * 2,
+                        false,
+                        "",
+                    )));
+                for (i, &byte) in bytes.iter().enumerate() {
                     let n = Number {
-                        value: i64::from(*byte),
+                        value: byte.into(),
                         min: 0,
                         max: 255,
-                        hex: false,
                         step: 1,
+                        hex: false,
                     };
                     body = body.child(
                         row()
                             .gap(s.gap())
-                            .h(s.height())
-                            .child(label(["R", "G", "B", "A"][i]).w(s.px(16.)))
+                            .child(label(["R", "G", "B", "A"][i]).w(s.px(14.)))
                             .child(div().flex_1().child(self.slider(Slider::Channel(i), n)))
-                            .child(label(byte.to_string()).w(s.px(30.))),
+                            .child(row().w(s.px(72.)).child(self.text_field(
+                                Field::Channel(i),
+                                byte.to_string(),
+                                3,
+                                false,
+                                "",
+                            ))),
                     );
                 }
-                tr("Color")
+                let frame = self.popover_frame(*slot, if bytes.len() == 4 { 354. } else { 318. });
+                let valid = !self.ws.edit.as_ref().is_some_and(|(_, d)| d.invalid());
+                let owner = self.owner.clone();
+                return div().absolute().inset_0().occlude().child(
+                    column()
+                        .id("color-popover")
+                        .debug_selector(|| "color-popover".into())
+                        .absolute()
+                        .occlude()
+                        .left(frame.left())
+                        .top(frame.top())
+                        .w(frame.size.width)
+                        .max_h(frame.size.height)
+                        .p(s.px(12.))
+                        .rounded(s.medium())
+                        .border_1()
+                        .border_color(color(s.p.outline))
+                        .shadow_lg()
+                        .bg(color(s.p.elevated))
+                        .overflow_y_scroll()
+                        .gap(s.gap())
+                        .on_mouse_down_out(move |_, w, cx| {
+                            let _ = owner.update(cx, |v, cx| v.close(w, cx));
+                        })
+                        .child(body.flex_shrink_0())
+                        .child(
+                            row()
+                                .justify_end()
+                                .gap(s.gap())
+                                .child(self.button(
+                                    tr("Cancel"),
+                                    Button::Secondary,
+                                    true,
+                                    Action::Close,
+                                ))
+                                .child(self.button(
+                                    tr("Apply"),
+                                    Button::Primary,
+                                    valid,
+                                    Action::Accept,
+                                )),
+                        ),
+                );
             }
             Modal::Name(d) => {
                 body = body
@@ -672,13 +942,25 @@ impl Ui<'_> {
                 tr("Error")
             }
         };
-        let mut footer = row().justify_end().gap(s.gap()).child(self.button(
-            tr(if confirm { "Cancel" } else { "Close" }),
-            Button::Secondary,
-            true,
-            Action::Close,
-        ));
-        if confirm {
+        let mut footer = row().justify_end().gap(s.gap()).child(
+            self.button(
+                tr(if confirm { "Cancel" } else { "Close" }),
+                Button::Secondary,
+                true,
+                Action::Close,
+            )
+            .when(matches!(m, Modal::Remove(_)), |r| {
+                r.track_focus(&self.ws.cancel).shadow(s.ring())
+            }),
+        );
+        if matches!(m, Modal::Remove(_)) {
+            footer = footer.child(self.button(
+                tr("Remove circuit"),
+                Button::Danger,
+                true,
+                Action::Accept,
+            ))
+        } else if confirm {
             let valid = !matches!(m,Modal::Rate(n) if self.frequency_value(n).is_none());
             footer = footer.child(self.button(tr("Apply"), Button::Primary, valid, Action::Accept))
         }

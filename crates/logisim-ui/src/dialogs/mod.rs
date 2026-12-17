@@ -90,6 +90,15 @@ impl State {
         };
         self.generator.serial = serial;
     }
+    pub(crate) fn record_modifiers(&mut self, m: gpui::Modifiers) -> bool {
+        let b = &mut self.settings.bindings;
+        if b.capture.is_some() && b.modifiers != m {
+            b.modifiers = m;
+            true
+        } else {
+            false
+        }
+    }
     pub fn stop_capture(&mut self) {
         self.settings.bindings = Default::default()
     }
@@ -144,6 +153,12 @@ impl GpuiWorkspace {
         }
         self.finish_edit(w, cx);
         let state = &mut self.panels;
+        if d == Dialog::Settings && state.settings.rows.is_empty() {
+            state.settings.rows = logisim_editor::settings::registry::REGISTRY
+                .iter()
+                .map(|_| cx.focus_handle())
+                .collect();
+        }
         let ready = self.model.update(cx, |m, _| {
             let e = &mut m.editor;
             match d {
@@ -203,7 +218,7 @@ impl GpuiWorkspace {
                 state.generator.cancel_computation();
                 state.generator.open = false;
             }
-            Some(Dialog::Settings) => state.settings = settings::Page::at(state.settings.category),
+            Some(Dialog::Settings) => state.settings.search(""),
             _ => {}
         });
         self.restore_focus(w, cx)
@@ -249,8 +264,20 @@ impl GpuiWorkspace {
             if self.capture_binding(e, cx) {
                 return true;
             }
+            if self.edit.is_none() && self.focus.is_focused(w) && matches!(k, "up" | "down") {
+                let all = logisim_editor::settings::registry::Category::ALL;
+                let idx = self.panels.settings.category as usize;
+                self.select_settings_category(
+                    all[(idx + if k == "up" { all.len() - 1 } else { 1 }) % all.len()],
+                    cx,
+                );
+                return true;
+            }
             if cmd && k.eq_ignore_ascii_case("f") && !e.prefer_character_input {
                 self.finish_text(Edit::Commit, w, cx);
+                if self.edit.is_some() {
+                    return true;
+                }
                 self.start_text(
                     Field::Panel(Input::Query),
                     self.panels.settings.query.clone(),
@@ -273,6 +300,7 @@ impl GpuiWorkspace {
                 } else {
                     w.focus_next(cx)
                 }
+                self.focus_setting(w, cx);
                 return true;
             }
             let current = self.edit.as_ref().map(|(f, _)| f.clone());
@@ -293,6 +321,7 @@ impl GpuiWorkspace {
                     } else {
                         w.focus_next(cx)
                     }
+                    self.focus_setting(w, cx);
                     return true;
                 }
                 let next = if backwards {
@@ -301,6 +330,9 @@ impl GpuiWorkspace {
                     index.map_or(0, |i| (i + 1) % n)
                 };
                 let (key, value, limit) = fields[next].clone();
+                if let Input::Number(i) = key {
+                    self.panels.settings.reveal_number.set(Some(i))
+                }
                 drop(fields);
                 self.start_text(
                     Field::Panel(key),
@@ -444,7 +476,7 @@ impl Ui<'_> {
     }
     fn field(&self, key: Input, value: impl Into<String>, limit: usize) -> Div {
         let placeholder = match key {
-            Input::Query => "Search settings · Ctrl+F",
+            Input::Query => "Search settings",
             Input::Location(_) => "Actual plugin location",
             _ => "",
         };
@@ -478,6 +510,7 @@ impl Ui<'_> {
         let s = self.skin;
         let owner = self.owner.clone();
         let host = self.ws.panels.host.as_ref();
+        let settings = host.is_none() && self.ws.panels.page == Some(Dialog::Settings);
         let width = if host.is_some_and(|h| {
             h.picker().is_none()
                 && !matches!(h, HostDialog::PrintPreview(_) | HostDialog::Plugins(_))
@@ -513,6 +546,7 @@ impl Ui<'_> {
                     .debug_selector(|| "dialog".into())
                     .w(s.px(width))
                     .max_h(s.px(self.panel_height()))
+                    .when(settings, |v| v.h(s.px(self.panel_height())))
                     .p(s.px(16.))
                     .gap(s.px(12.))
                     .rounded(s.dialog_radius())
@@ -526,7 +560,11 @@ impl Ui<'_> {
                             .text_size(s.px(16.))
                             .font_weight(gpui::FontWeight::BOLD),
                     )
-                    .child(body.min_h_0().id("page-body").overflow_y_scroll())
+                    .child(
+                        body.min_h_0()
+                            .id("page-body")
+                            .when(!settings, |b| b.overflow_y_scroll()),
+                    )
                     .child(footer.justify_end().flex_shrink_0()),
             )
     }

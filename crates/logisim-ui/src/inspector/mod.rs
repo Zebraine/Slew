@@ -55,11 +55,19 @@ pub(crate) enum Control {
     Text(String, usize, bool),
     Number(Number),
     Choice(Vec<String>, usize),
+    Facing(usize),
     Check(bool),
     Color(Vec<u8>),
 }
 pub(crate) enum Row {
     Header(String),
+    Section(usize, String),
+    Bits(Vec<(String, Action)>),
+    Mapping(usize),
+    Coordinates,
+    Paint(bool),
+    Order,
+    Ports,
     Note(String),
     Error(String),
     Button(String, Action, bool),
@@ -173,7 +181,12 @@ impl Form {
         })
     }
     fn facing(&mut self, k: &str, v: &mut Facing) {
-        self.choice(tr(k), v, Facing::ALL, |f| tr(f.name()).into())
+        let index = Facing::ALL.iter().position(|f| f == v).unwrap();
+        if let Some(Value::Index(i)) = self.field(tr(k), Control::Facing(index))
+            && let Some(f) = Facing::ALL.get(i)
+        {
+            *v = *f
+        }
     }
     fn font(&mut self, font: &mut ArtworkFont, max: u8) {
         self.text("Font family", &mut font.family, 256, false);
@@ -181,7 +194,7 @@ impl Form {
         self.toggle("Bold", &mut font.bold);
         self.toggle("Italic", &mut font.italic);
     }
-    fn target(m: &CanvasModel) -> Option<&Component> {
+    pub(crate) fn target(m: &CanvasModel) -> Option<&Component> {
         let e = &m.editor;
         if matches!(e.tool, Tool::Place(_)) {
             Some(&e.template)
@@ -198,6 +211,7 @@ impl Form {
         let name = &s.project.circuit(s.context.active).unwrap().name;
         if s.context.appearance_mode {
             f.header(tf!("Appearance: {}", name));
+            f.rows.push(Row::Section(1, tr("Properties").into()));
             f.artwork(m);
             return f;
         }
@@ -210,18 +224,15 @@ impl Form {
             } else {
                 tr(c.kind.name())
             };
-            f.header(format!(
-                "{}  ·  {}",
-                title,
-                tr(if placing {
-                    "Placement template"
-                } else {
-                    "Component"
-                })
-            ));
+            f.header(title);
             if !placing {
-                f.runtime(m, c)
+                let start = f.rows.len();
+                f.runtime(m, c);
+                if f.rows.len() > start {
+                    f.rows.insert(start, Row::Section(0, tr("Live").into()));
+                }
             }
+            f.rows.push(Row::Section(1, tr("Properties").into()));
             f.component(&mut c.clone(), placing, &m.libraries);
             if c.kind.rotatable() {
                 f.button(
@@ -270,7 +281,8 @@ impl Form {
         }
         let issues = &e.simulation.view.issues;
         if !issues.is_empty() {
-            f.header(tf!("Simulation issues ({})", issues.len()));
+            f.rows
+                .push(Row::Section(4, tf!("Simulation issues ({})", issues.len())));
             for issue in issues.iter().take(32) {
                 f.button(&issue.message, Action::Issue(issue.targets.clone()), true)
             }
@@ -281,7 +293,8 @@ impl Form {
         f
     }
     fn label(&mut self, l: &mut logisim_core::CircuitLabel) {
-        self.header(tr("Label & typography"));
+        self.rows
+            .push(Row::Section(2, tr("Label & typography").into()));
         self.text("Circuit label", &mut l.text, 4096, false);
         self.font(&mut l.font, 255);
         self.facing("Label up", &mut l.up);

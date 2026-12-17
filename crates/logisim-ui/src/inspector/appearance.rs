@@ -4,6 +4,7 @@ use logisim_editor::appearance::{AppearanceEditor, Command as Art, Target, Tool 
 
 impl Form {
     pub(super) fn point(&mut self, p: &mut Point, grid: bool) {
+        self.rows.push(Row::Coordinates);
         let old = *p;
         for (k, v) in [("X", &mut p.x), ("Y", &mut p.y)] {
             self.number(
@@ -20,6 +21,7 @@ impl Form {
     }
     fn paint(&mut self, p: &mut Paint, text: bool) {
         if !text {
+            self.rows.push(Row::Paint(true));
             let mut on = p.stroke.is_some();
             self.toggle("Outline", &mut on);
             if on {
@@ -30,6 +32,7 @@ impl Form {
             }
         }
         let k = if text { "Text color" } else { "Fill" };
+        self.rows.push(Row::Paint(false));
         let mut on = p.fill.is_some();
         self.toggle(k, &mut on);
         if on {
@@ -168,15 +171,12 @@ impl Form {
             }
         }
         if art.has_selected_shape() {
-            for cmd in [
-                Command::AppearanceRaise,
-                Command::AppearanceLower,
-                Command::AppearanceFront,
-                Command::AppearanceBack,
-                Command::AppearanceDuplicate,
-            ] {
-                self.button(tr(cmd.label()), Action::Command(cmd), true)
-            }
+            self.rows.push(Row::Order);
+            self.button(
+                tr(Command::AppearanceDuplicate.label()),
+                Action::Command(Command::AppearanceDuplicate),
+                true,
+            );
             self.button(tr("Delete"), Action::Delete, true);
             for (k, cmd, remove) in [
                 ("Add vertex", Art::AddVertex, false),
@@ -205,7 +205,7 @@ impl Form {
         art.normalize_package();
         self.toggle("Include pin names", &mut art.package_labels);
         self.button(tr("Generate package"), Action::Generate, true);
-        self.header(tr("Ports"));
+        self.rows.push(Row::Ports);
         for pin in e
             .session
             .circuit

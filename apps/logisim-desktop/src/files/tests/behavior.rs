@@ -86,7 +86,7 @@ fn label_bearing_placements_reopen_with_serif_and_joystick_keeps_its_native_font
             ..h.ws.preferences()
         });
         h.click("Components");
-        h.click("Search · Ctrl+F");
+        h.click("Search");
         h.text(&name[..name.len() - 1]);
         h.click(name);
         h.click_at(super::point(super::px(650.), super::px(300.)));

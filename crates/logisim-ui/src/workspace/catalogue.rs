@@ -13,6 +13,11 @@ use std::{cell::RefCell, sync::Arc};
 #[derive(Default)]
 pub(super) struct Navigation {
     queries: [String; 2],
+    pub(super) focused: Option<usize>,
+    pub(super) error: Option<String>,
+    rows: RefCell<Vec<Action>>,
+    scroll: [gpui::ScrollHandle; 4],
+    reveal: Cell<Option<Id>>,
     toggled: BTreeSet<String>,
     symbols: RefCell<crate::raster::Cache<Key, Arc<gpui::RenderImage>, 256, { 8 * 1024 * 1024 }>>,
 }
@@ -21,8 +26,34 @@ impl Navigation {
         &self.queries[tab as usize]
     }
     pub fn set_query(&mut self, tab: LayoutTab, s: String) {
+        if self.query(tab) == s {
+            return;
+        }
+        self.focused = None;
         self.queries[tab as usize] = s;
+        if !self.query(tab).is_empty() {
+            self.scroll(tab).set_offset(Default::default())
+        }
         self.toggled.retain(|k| !k.starts_with("search/"))
+    }
+    pub(super) fn scroll(&self, tab: LayoutTab) -> &gpui::ScrollHandle {
+        &self.scroll[tab as usize + if self.query(tab).is_empty() { 0 } else { 2 }]
+    }
+    pub(super) fn reveal(&mut self, m: &CanvasModel) {
+        self.focused = None;
+        let active = m.editor.session.context.active;
+        if let Some(lib) = m.groups.iter().find(|g| g.circuits.contains(&active)) {
+            self.toggled.insert(format!("lib/{}", lib.circuits[0]));
+        }
+        self.reveal.set(Some(active));
+    }
+    pub(super) fn begin(&self) {
+        self.rows.borrow_mut().clear()
+    }
+    fn add(&self, a: Action) -> usize {
+        let mut rows = self.rows.borrow_mut();
+        rows.push(a);
+        rows.len() - 1
     }
     pub fn toggle(&mut self, k: String) {
         if !self.toggled.remove(&k) {
@@ -177,11 +208,15 @@ impl Ui<'_> {
     fn group(&self, key: String, name: &str, count: usize, search: bool) -> (ControlDiv, bool) {
         let key = if search { format!("search/{key}") } else { key };
         let expanded = search ^ self.ws.navigation.toggled.contains(&key);
+        let n = self.ws.navigation.add(Action::Group(key.clone()));
         let row = self
             .button("", Button::Ghost, true, Action::Group(key))
+            .when(self.ws.navigation.focused == Some(n), |b| {
+                b.shadow(self.skin.ring())
+            })
             .w_full()
             .justify_start()
-            .child(if expanded { "▾" } else { "▸" })
+            .child(label(if expanded { "▾" } else { "▸" }).w(self.skin.px(14.)))
             .child(label(name).flex_1().font_weight(gpui::FontWeight::SEMIBOLD))
             .child(label(count.to_string()).text_color(color(self.skin.p.muted)));
         (row, expanded)
@@ -196,14 +231,22 @@ impl Ui<'_> {
         })
     }
     fn component_row(&self, name: &str, icon: Symbol, selected: bool, a: Action) -> ControlDiv {
+        let n = self.ws.navigation.add(a.clone());
         let b = self
             .toggle("", selected, a.clone())
+            .pl(self.skin.px(12.))
+            .border_l_1()
+            .border_color(color(self.skin.p.hairline))
+            .when(self.ws.navigation.focused == Some(n), |b| {
+                b.shadow(self.skin.ring())
+            })
+            .when(selected, |b| b.child("⊕"))
             .w_full()
             .justify_start()
             .child(self.symbol(icon, selected))
             .child(label(name).flex_1());
         self.context(
-            b,
+            self.drag_source(b, icon, n, true),
             vec![
                 Item::new(name, a),
                 Item::new(tr("Select"), Action::Tool(Tool::Select)),
@@ -318,8 +361,12 @@ impl Ui<'_> {
             }
             if i != 0 {
                 let lib = &self.model.groups[i - 1];
-                let (header, open) =
-                    self.group(format!("lib/{i}"), &lib.name, defs.len(), !q.is_empty());
+                let (header, open) = self.group(
+                    format!("lib/{}", lib.circuits[0]),
+                    &lib.name,
+                    defs.len(),
+                    !q.is_empty(),
+                );
                 list = list.child(header);
                 if !open {
                     continue;
@@ -327,46 +374,81 @@ impl Ui<'_> {
             }
             for d in defs {
                 let id = d.id;
+                let n = self.ws.navigation.add(Action::Open(id, false));
+                if self.ws.navigation.reveal.get() == Some(id) {
+                    self.ws
+                        .navigation
+                        .scroll(LayoutTab::Circuits)
+                        .scroll_to_item(n);
+                    self.ws.navigation.reveal.set(None);
+                }
+                if matches!(self.ws.edit,Some((Field::Rename(target),_)) if target==id) {
+                    list = list.child(
+                        column()
+                            .flex_shrink_0()
+                            .py(self.skin.px(7.))
+                            .debug_selector(|| "rename-row".into())
+                            .child(row().child(self.text_field(
+                                Field::Rename(id),
+                                d.name.clone(),
+                                256,
+                                false,
+                                "",
+                            )))
+                            .when_some(self.ws.navigation.error.as_ref(), |r, e| {
+                                r.child(label(tr(e)).text_color(color(self.skin.p.danger)))
+                            }),
+                    );
+                    continue;
+                }
                 let active = self.ws.context.active == id;
                 let can_place = p.can_instantiate(self.ws.context.active, id);
                 let owner = self.owner.clone();
                 let s = self.skin;
                 let mut b = row()
                     .id(("circuit", id))
+                    .when(self.ws.navigation.focused == Some(n), |b| {
+                        b.shadow(s.ring())
+                    })
                     .w_full()
                     .flex_shrink_0()
                     .h(s.px(SIZE.y + 4.))
                     .gap(s.gap())
                     .px(s.gap())
+                    .when(i != 0, |b| {
+                        b.pl(s.px(12.))
+                            .border_l_1()
+                            .border_color(color(s.p.hairline))
+                    })
                     .rounded(s.small())
                     .cursor_pointer()
                     .hover(move |d| d.bg(color(s.a.soft)))
                     .child(self.symbol(Symbol::Circuit(id), active))
                     .child(label(&d.name).flex_1());
                 if active {
-                    b = b.bg(color(s.a.selected)).text_color(color(s.a.selected_fg))
+                    b = b
+                        .border_l_2()
+                        .border_color(color(s.a.base))
+                        .text_color(color(s.a.selected_fg))
                 }
                 if p.main == id {
                     b = b.child(label(tr("Main circuit")).text_size(s.px(11.)))
-                } else if can_place {
-                    b = b.child("◇")
                 }
-                b = b.on_click(move |e, w, cx| {
-                    let _ = owner.update(cx, |v, cx| {
+                if can_place {
+                    let t = Tool::Place(Kind::Subcircuit(id));
+                    b = b.child(self.toggle("⊕", self.model.editor.tool == t, Action::Tool(t)));
+                }
+                b = self
+                    .drag_source(b, Symbol::Circuit(id), n, can_place)
+                    .on_click(move |e, w, cx| {
                         if e.click_count() >= 2 {
-                            v.act(Action::Open(id, false), e.position(), w, cx)
-                        } else if can_place {
-                            v.act(
-                                Action::Tool(Tool::Place(Kind::Subcircuit(id))),
-                                e.position(),
-                                w,
-                                cx,
-                            )
+                            let _ = owner.update(cx, |v, cx| {
+                                v.act(Action::Open(id, false), e.position(), w, cx)
+                            });
                         }
                     });
-                });
                 let tip = tr(if can_place {
-                    "Double-click to edit; single-click another circuit to place an instance."
+                    "Double-click to open. Drag or use ⊕ to place."
                 } else {
                     "Double-click to edit this circuit."
                 });
@@ -381,6 +463,299 @@ impl Ui<'_> {
     }
 }
 
+pub(super) struct Placement {
+    symbol: Symbol,
+    start: Point<Pixels>,
+    at: Option<Point<Pixels>>,
+}
+impl Placement {
+    pub(super) fn motion(&mut self, at: Point<Pixels>) {
+        let delta = at - self.start;
+        if self.at.is_some() || f32::from(delta.x).hypot(delta.y.into()) >= 5. {
+            self.at = Some(at)
+        }
+    }
+    fn snapped(m: &CanvasModel, view: Viewport, at: Point<Pixels>) -> Option<logisim_core::Point> {
+        let p = crate::input::logical(at);
+        let world = view.world(p);
+        view.rect
+            .contains(p)
+            .then(|| m.editor.snap(world, 7. / view.camera.zoom))
+    }
+}
+impl Ui<'_> {
+    fn drag_source(
+        &self,
+        b: ControlDiv,
+        symbol: Symbol,
+        index: usize,
+        enabled: bool,
+    ) -> ControlDiv {
+        let owner = self.owner.clone();
+        b.on_mouse_down(MouseButton::Left, move |e, w, cx| {
+            let _ = owner.update(cx, |v, cx| {
+                v.navigation.focused = Some(index);
+                w.focus(&v.focus, cx);
+                if enabled && !v.context.appearance_mode {
+                    v.catalogue_drag = Some(Placement {
+                        symbol,
+                        start: e.position,
+                        at: None,
+                    });
+                }
+                cx.notify()
+            });
+        })
+    }
+    pub(super) fn catalogue_ghost(&self) -> Option<Div> {
+        let d = self.ws.catalogue_drag.as_ref()?;
+        let at = d.at?;
+        let s = self.skin;
+        let snap = Placement::snapped(self.model, self.viewport, at);
+        let pt = snap
+            .map(|p| self.viewport.screen(p))
+            .unwrap_or_else(|| crate::input::logical(at));
+        let viewport = self.viewport;
+        let owner = self.owner.clone();
+        let symbol = d.symbol;
+        let overlay = gpui::canvas(
+            |_, _, _| (),
+            move |_, _, w, cx| {
+                let Some(at) = snap else { return };
+                let Some(owner) = owner.upgrade() else { return };
+                let ws = owner.read(cx);
+                let m = ws.model.read(cx);
+                let mut preview = match symbol {
+                    Symbol::Circuit(id) => m.editor.placement_preview(Kind::Subcircuit(id)),
+                    Symbol::Component(k) => m.editor.placement_preview(k),
+                    Symbol::Plugin(i, j) => {
+                        let Some(plugin) = m
+                            .libraries
+                            .get(i)
+                            .and_then(|l| l.manifest.components().into_iter().nth(j))
+                        else {
+                            return;
+                        };
+                        logisim_core::Component::from_plugin(plugin, at)
+                    }
+                    _ => return,
+                };
+                preview.position = at;
+                let sink = &ws.chrome;
+                let painter = sink.painter(viewport.rect, &m.settings);
+                logisim_editor::drawing::component(
+                    &painter, &viewport, &preview, false, true, None, None,
+                );
+                let _ = sink.paint(w, viewport.rect, &sink.take());
+            },
+        )
+        .absolute()
+        .size_full();
+        Some(
+            div().absolute().inset_0().child(overlay).child(
+                row()
+                    .absolute()
+                    .left(px(pt.x) - s.px(8.))
+                    .top(px(pt.y) - s.px(9.))
+                    .rounded(s.small())
+                    .bg(color(s.p.elevated))
+                    .border_1()
+                    .border_color(color(if snap.is_some() { s.a.base } else { s.p.danger }))
+                    .opacity(0.85)
+                    .child(if snap.is_some() { "⊕" } else { "×" })
+                    .child(self.symbol(d.symbol, true)),
+            ),
+        )
+    }
+}
+impl GpuiWorkspace {
+    pub(super) fn drop_catalogue(
+        &mut self,
+        at: Point<Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(d) = self.catalogue_drag.take() else {
+            return;
+        };
+        cx.notify();
+        if self.busy() || d.at.is_none() || self.context.appearance_mode {
+            return;
+        }
+        let Some(p) = Placement::snapped(self.model.read(cx), self.viewport(cx), at) else {
+            return;
+        };
+        self.model.update(cx, |m, cx| {
+            match d.symbol {
+                Symbol::Component(k) => m.editor.set_tool(Tool::Place(k)),
+                Symbol::Circuit(id)
+                    if m.editor
+                        .session
+                        .project
+                        .can_instantiate(m.editor.session.context.active, id) =>
+                {
+                    m.editor.set_tool(Tool::Place(Kind::Subcircuit(id)))
+                }
+                Symbol::Plugin(l, i) => {
+                    if let Some(c) = m
+                        .libraries
+                        .get(l)
+                        .and_then(|lib| lib.manifest.components().into_iter().nth(i))
+                    {
+                        m.editor.set_plugin_tool(c)
+                    } else {
+                        return;
+                    }
+                }
+                _ => return,
+            }
+            m.editor.place(p);
+            m.editor.sync_after_frame();
+            m.refresh_focus();
+            cx.notify()
+        });
+        self.navigation.focused = None;
+        self.focus_canvas(w, cx)
+    }
+    pub(super) fn rename(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
+        let Some(def) = m.editor.session.project.circuit(id) else {
+            return;
+        };
+        let name = def.name.clone();
+        self.layout.tab = LayoutTab::Circuits;
+        if !matches(
+            &name,
+            &self.navigation.query(self.layout.tab).to_lowercase(),
+        ) {
+            self.navigation.set_query(self.layout.tab, String::new());
+        }
+        if let Some(lib) = m.groups.iter().find(|g| g.circuits.contains(&id)) {
+            let k = format!("lib/{}", lib.circuits[0]);
+            self.navigation.toggled.remove(&format!("search/{k}"));
+            self.navigation.toggled.insert(k);
+        }
+        self.navigation.reveal.set(Some(id));
+        self.navigation.error = None;
+        self.start_text(Field::Rename(id), name, 256, false, w, cx)
+    }
+    pub(super) fn catalogue_key(
+        &mut self,
+        key: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if key == "escape" && self.catalogue_drag.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        let tab = self.layout.tab;
+        if matches!(self.edit,Some((Field::Search(_),ref d)) if !d.composing())
+            && matches!(key, "down" | "enter")
+        {
+            let Some(idx) = self
+                .navigation
+                .rows
+                .borrow()
+                .iter()
+                .position(|a| !matches!(a, Action::Group(_)))
+            else {
+                return false;
+            };
+            self.finish_text(Edit::Commit, w, cx);
+            self.navigation.focused = Some(idx);
+            self.navigation.scroll(tab).scroll_to_item(idx);
+            w.focus(&self.focus, cx);
+            if key == "down" {
+                return true;
+            }
+        }
+        if self.edit.is_some() || self.model.read(cx).editor.simulation.typing() {
+            return false;
+        }
+        let focused = self.navigation.focused.filter(|_| self.focus.is_focused(w));
+        let current = focused.and_then(|n| self.navigation.rows.borrow().get(n).cloned());
+        if key == "f2" && focused.is_none() {
+            let scope = if self.context.appearance_mode {
+                logisim_preferences::shortcuts::Scope::Appearance
+            } else {
+                logisim_preferences::shortcuts::Scope::Canvas
+            };
+            if self
+                .settings(cx)
+                .shortcuts
+                .command(
+                    logisim_editor::shortcuts::Chord::from_key("F2", false, false, false, false),
+                    scope,
+                    cx.platform_info().is_mac(),
+                )
+                .is_some()
+            {
+                return false;
+            }
+        }
+        if key == "f2" && tab == LayoutTab::Circuits {
+            if let Some(Action::Open(id, _)) = current {
+                self.rename(id, w, cx)
+            } else if current.is_none() {
+                self.rename(self.context.active, w, cx)
+            }
+            return true;
+        }
+        let Some(n) = focused else { return false };
+        let len = self.navigation.rows.borrow().len();
+        let idx = match (key, current) {
+            ("down", _) => (n + 1).min(len.saturating_sub(1)),
+            ("up", _) => n.saturating_sub(1),
+            ("escape", _) => {
+                self.navigation.focused = None;
+                self.focus_canvas(w, cx);
+                cx.notify();
+                return true;
+            }
+            ("delete", Some(Action::Open(id, _))) => {
+                self.act(
+                    Action::Project(id, CircuitCommand::Remove),
+                    Default::default(),
+                    w,
+                    cx,
+                );
+                return true;
+            }
+            ("enter" | "space", Some(Action::Group(k))) => {
+                self.navigation.toggle(k);
+                n
+            }
+            ("enter" | "space", Some(action)) => {
+                self.act(action, Default::default(), w, cx);
+                return true;
+            }
+            ("left" | "right", Some(Action::Group(k))) => {
+                let expanded = k.starts_with("search/") ^ self.navigation.toggled.contains(&k);
+                if expanded != (key == "right") {
+                    self.navigation.toggle(k)
+                }
+                n
+            }
+            ("left", _) => self
+                .navigation
+                .rows
+                .borrow()
+                .iter()
+                .take(n)
+                .enumerate()
+                .filter(|(_, r)| matches!(r, Action::Group(_)))
+                .map(|(i, _)| i)
+                .next_back()
+                .unwrap_or(n),
+            _ => return false,
+        };
+        self.navigation.focused = Some(idx);
+        self.navigation.scroll(tab).scroll_to_item(idx);
+        cx.notify();
+        true
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

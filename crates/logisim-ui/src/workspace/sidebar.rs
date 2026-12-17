@@ -26,27 +26,88 @@ pub(super) fn resize(
     }
     bounded(p)
 }
+pub(super) fn target_id(m: &CanvasModel) -> String {
+    let e = &m.editor;
+    if e.session.context.appearance_mode {
+        let a = &m.appearance;
+        format!(
+            "art/{}/{:?}/{:?}/{}",
+            e.session.context.active,
+            a.tool,
+            a.selected.first(),
+            a.selected.len()
+        )
+    } else {
+        let plugin = Form::target(m)
+            .and_then(|c| c.plugin.as_ref())
+            .map(|p| (&p.plugin, &p.tool.id));
+        format!(
+            "inspector/{}/{:?}/{:?}/{}/{plugin:?}",
+            e.session.context.active,
+            e.tool,
+            e.session.selection.first(),
+            e.session.selection.len()
+        )
+    }
+}
+impl Row {
+    pub(super) fn editor(&self) -> Option<(Field, String, usize, bool)> {
+        Some(match self {
+            Row::Field(i, _, Control::Text(v, n, m)) => (Field::Property(*i), v.clone(), *n, *m),
+            Row::Field(i, _, Control::Number(n)) => (Field::Number(*i, *n), n.format(), 24, false),
+            Row::Field(i, _, Control::Color(c)) => (
+                Field::Color(*i, c.len()),
+                c.iter().map(|b| format!("{b:02X}")).collect(),
+                c.len() * 2,
+                false,
+            ),
+            Row::Input(id, b, v) => (Field::Input(*id, *b), v.clone(), 10, false),
+            Row::Argument(id, k, _, v) => (Field::Argument(*id, k.clone()), v.clone(), 1024, false),
+            _ => return None,
+        })
+    }
+}
 impl Ui<'_> {
-    fn inspector_id(&self) -> String {
-        let e = &self.model.editor;
-        if e.session.context.appearance_mode {
-            let a = &self.model.appearance;
-            format!(
-                "art/{}/{:?}/{:?}/{}",
-                self.ws.context.active,
-                a.tool,
-                a.selected.first(),
-                a.selected.len()
-            )
-        } else {
-            format!(
-                "inspector/{}/{:?}/{:?}/{}",
-                self.ws.context.active,
-                e.tool,
-                e.session.selection.first(),
-                e.session.selection.len()
-            )
+    fn bit_strip(&self, bits: Vec<(String, Action)>) -> Div {
+        let s = self.skin;
+        let mut strip = column().gap(px(2.)).child(
+            row()
+                .justify_between()
+                .text_color(color(s.p.muted))
+                .text_size(s.px(11.))
+                .child(tr("MSB"))
+                .child(tr("LSB")),
+        );
+        let mut idx = bits.len();
+        let mut line = row().w_full().gap(px(1.));
+        for (v, action) in bits {
+            idx -= 1;
+            let on = v == "1";
+            let name = if matches!(action, Action::Sim(_)) {
+                tf!("Bit {}", idx)
+            } else {
+                tf!("Invert input {}", idx + 1)
+            };
+            let bit = self
+                .toggle(v, on, action)
+                .debug_selector(|| format!("bit-{idx}"))
+                .when(!on, |b| b.bg(color(s.p.inset)))
+                .border_1()
+                .border_color(color(if on { s.a.base } else { s.p.outline }))
+                .font_family(mono())
+                .px_0()
+                .flex_1()
+                .min_w_0()
+                .h(s.px(22.));
+            line = line.child(hint(self.interactive(bit, true), s, name));
+            if idx.is_multiple_of(8) {
+                strip = strip.child(line);
+                line = row().w_full().gap(px(1.));
+            } else if idx.is_multiple_of(4) {
+                line = line.child(div().w(s.px(5.)))
+            }
         }
+        strip
     }
     pub(super) fn sidebar_width(&self) -> f32 {
         let s = self.skin;
@@ -85,16 +146,239 @@ impl Ui<'_> {
             .flex_1()
             .gap(s.gap())
             .p(s.px(m.card_margin.into()))
-            .id(self.inspector_id())
+            .id(self.ws.inspector_target.clone())
+            .track_scroll(&self.ws.inspector_scroll)
             .overflow_y_scroll();
-        bottom = bottom.child(
-            label(tr("Inspector"))
-                .flex_shrink_0()
-                .text_color(color(s.p.muted))
-                .text_size(s.px(11.)),
-        );
-        for item in Form::build(self.model).rows {
+        let mut rows = Form::build(self.model).rows.into_iter().peekable();
+        let title = if let Some(Row::Header(v)) = rows.next() {
+            v
+        } else {
+            tr("Inspector").into()
+        };
+        let e = &self.model.editor;
+        let issues = e.simulation.view.issues.len();
+        let mut header = row()
+            .px(s.gap())
+            .gap(s.gap())
+            .h(s.height())
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(color(s.p.hairline))
+            .child(
+                label(title)
+                    .flex_1()
+                    .font_weight(gpui::FontWeight::SEMIBOLD),
+            );
+        if let Some(c) = Form::target(self.model)
+            && !matches!(e.tool, Tool::Place(_))
+            && !self.ws.context.appearance_mode
+        {
+            header = header.child(
+                label(format!("#{} {}", c.id, c.label))
+                    .max_w(gpui::relative(0.35))
+                    .text_color(color(s.p.muted)),
+            )
+        }
+        if Form::target(self.model).is_some() && !self.ws.context.appearance_mode {
+            header = header.child(keycap(
+                s,
+                tr(if matches!(e.tool, Tool::Place(_)) {
+                    "Placement"
+                } else {
+                    "Live"
+                })
+                .into(),
+            ))
+        }
+        if issues > 0 && !self.ws.context.appearance_mode {
+            header = header.child(self.button(
+                format!("! {issues}"),
+                Button::Danger,
+                true,
+                Action::Issues,
+            ));
+        }
+        let mut hidden = false;
+        let mut index = 0;
+        let mut mappings = 0;
+
+        while let Some(item) = rows.next() {
+            if let Row::Section(id, _) = &item {
+                hidden = self.ws.collapsed.contains(id)
+            } else if hidden {
+                continue;
+            }
+            if let Row::Button(name, Action::Target(Target::Port(_)), _) = &item
+                && !name
+                    .to_lowercase()
+                    .contains(&self.ws.ports.trim().to_lowercase())
+            {
+                continue;
+            }
+            let reveal = |r: &Row| {
+                if self.ws.reveal.get()
+                    && let Some((current, _)) = &self.ws.edit
+                    && r.editor().is_some_and(|(key, ..)| key == *current)
+                {
+                    self.ws.inspector_scroll.scroll_to_item(index);
+                    self.ws.reveal.set(false);
+                }
+            };
+            reveal(&item);
             let row = match item {
+                Row::Section(id, title) => {
+                    if id == 4 && self.ws.reveal_issues.replace(false) {
+                        self.ws.inspector_scroll.scroll_to_top_of_item(index)
+                    }
+                    row().border_t_1().border_color(color(s.p.hairline)).child(
+                        self.button(
+                            format!("{}  {}", if hidden { "▸" } else { "▾" }, title),
+                            Button::Ghost,
+                            true,
+                            Action::Section(id),
+                        )
+                        .w_full()
+                        .justify_start()
+                        .text_color(color(s.a.selected_fg))
+                        .font_weight(gpui::FontWeight::SEMIBOLD),
+                    )
+                }
+                Row::Ports => row().child(self.text_field(
+                    Field::Ports,
+                    self.ws.ports.clone(),
+                    128,
+                    false,
+                    tr("Search ports"),
+                )),
+                Row::Bits(bits) => self.bit_strip(bits),
+                Row::Mapping(n) => {
+                    mappings = n;
+                    continue;
+                }
+                Row::Field(i, name, Control::Choice(values, selected)) if mappings > 0 => {
+                    let mut line = row().gap(px(2.));
+                    let mut cell = Some((i, name, values, selected));
+                    for _ in 0..4 {
+                        let (i, name, v, j) = if let Some(cell) = cell.take() {
+                            cell
+                        } else if let Some(Row::Field(i, name, Control::Choice(v, j))) = rows.next()
+                        {
+                            (i, name, v, j)
+                        } else {
+                            break;
+                        };
+                        let caption = if j == 0 {
+                            "–".into()
+                        } else {
+                            (j - 1).to_string()
+                        };
+                        let menu = v
+                            .into_iter()
+                            .enumerate()
+                            .map(|(n, t)| {
+                                Item::new(t, Action::Property(i, Value::Index(n))).selected(j == n)
+                            })
+                            .collect();
+                        line = line.child(
+                            column()
+                                .flex_1()
+                                .child(label(name).text_size(s.px(10.)))
+                                .child(row().child(
+                                    self.select(Trigger::Property(i), caption, menu).px(px(2.)),
+                                )),
+                        );
+                        mappings -= 1;
+                        if mappings == 0 {
+                            break;
+                        }
+                    }
+                    line
+                }
+                Row::Coordinates | Row::Button(_, Action::Vertex(..), _) => {
+                    let mut line = row().gap(px(2.));
+                    if let Row::Button(name, Action::Vertex(id, k), _) = item {
+                        let active = self.model.appearance.vertex == Some((id, k));
+                        line = line.when(active, |r| r.bg(color(s.a.selected))).child(hint(
+                            self.toggle(format!("#{}", k + 1), active, Action::Vertex(id, k)),
+                            s,
+                            name,
+                        ));
+                        debug_assert!(matches!(rows.peek(), Some(Row::Coordinates)));
+                        rows.next();
+                    }
+                    for _ in 0..2 {
+                        let coord = rows.next().expect("coordinate pair");
+                        reveal(&coord);
+                        let Row::Field(i, k, Control::Number(n)) = coord else {
+                            unreachable!()
+                        };
+                        line = line.child(k).child(self.text_field(
+                            Field::Number(i, n),
+                            n.format(),
+                            24,
+                            false,
+                            "",
+                        ));
+                    }
+                    line
+                }
+                Row::Paint(stroke) => {
+                    let Some(Row::Field(i, name, Control::Check(on))) = rows.next() else {
+                        unreachable!()
+                    };
+                    let mut line = row().gap(px(2.)).child(self.checkbox(
+                        &name,
+                        on,
+                        Action::Property(i, Value::Check(!on)),
+                    ));
+                    if on {
+                        let swatch = rows.next().expect("enabled paint has a color");
+                        reveal(&swatch);
+                        let Row::Field(j, _, c) = swatch else {
+                            unreachable!()
+                        };
+                        line = line.child(self.control(j, c));
+                        if stroke {
+                            let width = rows.next().expect("stroke has a width");
+                            reveal(&width);
+                            if let Row::Field(k, _, Control::Number(n)) = width {
+                                line = line.child(row().w(s.px(44.)).child(self.text_field(
+                                    Field::Number(k, n),
+                                    n.format(),
+                                    3,
+                                    false,
+                                    "",
+                                )))
+                            }
+                        }
+                    }
+                    line
+                }
+                Row::Order => {
+                    let mut line = row().gap(px(2.));
+                    for (n, cmd) in [
+                        Command::AppearanceRaise,
+                        Command::AppearanceLower,
+                        Command::AppearanceFront,
+                        Command::AppearanceBack,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        line = line.child(hint(
+                            self.button(
+                                ["↑", "↓", "⇈", "⇊"][n],
+                                Button::Secondary,
+                                true,
+                                Action::Command(cmd),
+                            )
+                            .flex_1(),
+                            s,
+                            tr(cmd.label()).into(),
+                        ))
+                    }
+                    line
+                }
                 Row::Header(title) => label(title)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .py(s.gap())
@@ -102,6 +386,10 @@ impl Ui<'_> {
                 Row::Note(note) => div().text_color(color(s.p.muted)).child(note),
                 Row::Error(error) => div().text_color(color(s.p.danger)).child(error),
                 Row::Button(title, a, on) => {
+                    let active = match &a {
+                        Action::Target(t) => self.model.appearance.selected.contains(t),
+                        _ => false,
+                    };
                     let danger = matches!(a, Action::Delete);
                     let caption = if let Action::Command(c) = &a {
                         format!(
@@ -115,7 +403,9 @@ impl Ui<'_> {
                     let button = self
                         .button(
                             &caption,
-                            if danger {
+                            if active {
+                                Button::Selected
+                            } else if danger {
                                 Button::Danger
                             } else {
                                 Button::Secondary
@@ -130,6 +420,7 @@ impl Ui<'_> {
                 Row::Field(i, name, control) => row()
                     .w_full()
                     .gap(s.gap())
+                    .debug_selector(|| format!("field-{name}"))
                     .child(self.property_name(name))
                     .child(self.control(i, control)),
                 Row::Argument(id, key, name, value) => column().child(name).child(
@@ -158,6 +449,7 @@ impl Ui<'_> {
                         })
                 }
             };
+            index += 1;
             bottom = bottom.child(row.flex_shrink_0())
         }
         column()
@@ -174,6 +466,7 @@ impl Ui<'_> {
                     ..p
                 },
             ))
+            .child(header)
             .child(bottom)
             .child(self.zoom_bar())
     }
@@ -193,6 +486,7 @@ impl Ui<'_> {
         let query = self.ws.navigation.query(tab);
         let q = query.trim().to_lowercase();
         let components = tab == LayoutTab::Components;
+        self.ws.navigation.begin();
         let (mut list, count) = if components {
             self.components(&q)
         } else {
@@ -234,16 +528,47 @@ impl Ui<'_> {
                 )),
         );
         if !self.ws.context.path.is_empty() {
-            header = header.child(
-                row()
-                    .child(self.button(
-                        tr("Back"),
-                        Button::Secondary,
-                        true,
-                        Action::Command(Command::ReturnParent),
-                    ))
-                    .child(label(self.model.editor.context_label())),
-            )
+            let names = self.model.editor.session.breadcrumbs();
+            let mut crumbs = row().w_full();
+            for (depth, name) in names.iter().enumerate() {
+                if names.len() > 3 && depth > 0 && depth + 2 < names.len() {
+                    if depth == 1 {
+                        crumbs = crumbs.child(
+                            self.button(
+                                "…",
+                                Button::Icon,
+                                true,
+                                Action::Popup(
+                                    names
+                                        .iter()
+                                        .enumerate()
+                                        .skip(1)
+                                        .take(names.len() - 3)
+                                        .map(|(i, n)| Item::new(n, Action::Ancestor(i)))
+                                        .collect(),
+                                ),
+                            ),
+                        )
+                    }
+                    continue;
+                }
+                crumbs = crumbs.child(hint(
+                    self.button(
+                        name,
+                        Button::Ghost,
+                        depth + 1 < names.len(),
+                        Action::Ancestor(depth),
+                    )
+                    .flex_1()
+                    .min_w_0(),
+                    s,
+                    name.clone(),
+                ));
+                if depth + 1 < names.len() {
+                    crumbs = crumbs.child("›")
+                }
+            }
+            header = header.child(crumbs)
         }
         header = header
             .child(
@@ -264,8 +589,18 @@ impl Ui<'_> {
                         query.into(),
                         256,
                         false,
-                        tr("Search · Ctrl+F"),
+                        tr("Search"),
                     ))
+                    .when(q.is_empty(), |r| {
+                        r.child(keycap(s, if self.mac { "Cmd+F" } else { "Ctrl+F" }.into()))
+                    })
+                    .when(!q.is_empty(), |r| {
+                        r.child(hint(
+                            self.button("×", Button::Icon, true, Action::Clear),
+                            s,
+                            tr("Clear search").into(),
+                        ))
+                    })
                     .child(
                         label(count.to_string())
                             .text_color(color(s.p.muted))
@@ -278,24 +613,13 @@ impl Ui<'_> {
             .gap(s.gap())
             .px(s.px(s.m.card_margin.into()))
             .py(s.gap());
-        if size < 3. * (s.m.control + f32::from(s.m.gap)) + 50. {
-            panel.child(
-                column()
-                    .flex_1()
-                    .id("short-catalogue")
-                    .overflow_y_scroll()
-                    .child(header)
-                    .child(list.flex_shrink_0()),
-            )
-        } else {
-            panel.child(header).child(
-                column()
-                    .flex_1()
-                    .id(("catalogue", tab as usize))
-                    .overflow_y_scroll()
-                    .child(list.flex_shrink_0()),
-            )
-        }
+        panel.child(header).child(
+            list.flex_1()
+                .min_h_0()
+                .id(("catalogue", tab as usize))
+                .track_scroll(self.ws.navigation.scroll(tab))
+                .overflow_y_scroll(),
+        )
     }
     fn zoom_bar(&self) -> Div {
         let s = self.skin;

@@ -59,11 +59,15 @@ pub struct Requests {
 pub(crate) enum Field {
     Panel(dialogs::Input),
     Search(LayoutTab),
+    Rename(Id),
     Property(usize),
     Number(usize, Number),
     Color(usize, usize),
     Argument(Id, String),
     Input(Id, u8),
+    ColorHex(usize),
+    Channel(usize),
+    Ports,
     Name,
     Rate,
     Zoom,
@@ -113,6 +117,7 @@ pub(crate) enum Action {
     Main(Id),
     Open(Id, bool),
     Instance(Id),
+    Ancestor(usize),
     Mode(bool),
     Delete,
     Tool(Tool),
@@ -130,6 +135,8 @@ pub(crate) enum Action {
     Issue(BTreeSet<Id>),
     Tab(LayoutTab),
     Clear,
+    Section(usize),
+    Issues,
     Group(String),
 }
 pub struct GpuiWorkspace {
@@ -139,8 +146,16 @@ pub struct GpuiWorkspace {
     pub document: DocumentView,
     pub(crate) layout: WorkspaceLayout,
     pub(crate) focus: FocusHandle,
+    cancel: FocusHandle,
     pub(crate) edit: Option<(Field, Draft)>,
     pub(crate) drag: Option<Drag>,
+    pub(crate) preview: Option<(usize, i64)>,
+    inspector_scroll: gpui::ScrollHandle,
+    inspector_target: String,
+    collapsed: BTreeSet<usize>,
+    ports: String,
+    reveal: Cell<bool>,
+    reveal_issues: Cell<bool>,
     chrome: std::rc::Rc<GpuiCanvasSink>,
     context: editor::Context,
     popup: Option<Popup>,
@@ -152,6 +167,7 @@ pub struct GpuiWorkspace {
     host_busy: bool,
     suspended: bool,
     navigation: catalogue::Navigation,
+    catalogue_drag: Option<catalogue::Placement>,
 }
 impl GpuiWorkspace {
     pub fn new(model: Entity<CanvasModel>, w: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -195,13 +211,21 @@ impl GpuiWorkspace {
         })
         .detach();
         let view = Self {
+            preview: None,
+            inspector_scroll: gpui::ScrollHandle::new(),
+            inspector_target: sidebar::target_id(model.read(cx)),
+            collapsed: Default::default(),
+            ports: String::new(),
+            reveal: Cell::new(false),
+            reveal_issues: Cell::new(false),
             chrome: std::rc::Rc::new(GpuiCanvasSink::new(w.scale_factor())),
-            model,
+            model: model.clone(),
             circuit,
             appearance,
             document: Default::default(),
             layout,
             focus,
+            cancel: cx.focus_handle(),
             edit: None,
             drag: None,
             context,
@@ -214,6 +238,7 @@ impl GpuiWorkspace {
             host_busy: false,
             suspended: false,
             navigation: Default::default(),
+            catalogue_drag: None,
         };
         view.focus_canvas(w, cx);
         view
@@ -273,11 +298,15 @@ impl GpuiWorkspace {
     pub fn document_replaced(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.edit = None;
         self.drag = None;
+        self.preview = None;
+        self.ports.clear();
+        self.collapsed.clear();
         self.modal = None;
         self.popup = None;
         self.dialogs.clear();
         self.panels.reset();
         self.navigation = Default::default();
+        self.catalogue_drag = None;
         self.model.update(cx, |m, cx| {
             m.set_blocked(self.host_busy);
             self.context = m.editor.session.context.clone();
@@ -490,8 +519,28 @@ impl GpuiWorkspace {
                 m.editor.project_error.take(),
             )
         });
+        let target = sidebar::target_id(self.model.read(cx));
+        if target != self.inspector_target || context != self.context {
+            self.inspector_target = target;
+            self.inspector_scroll.set_offset(Default::default());
+            self.collapsed.clear();
+            if self.edit.as_ref().is_some_and(|(key, _)| key.grid()) {
+                self.edit = None;
+            }
+            if matches!(self.drag, Some(Drag::Slider(..))) {
+                self.drag = None;
+                self.preview = None
+            }
+            if matches!(self.modal, Some(Modal::Color(..) | Modal::Package(_))) {
+                self.close(w, cx)
+            }
+        }
         if context != self.context {
             self.context = context;
+            self.navigation.reveal(self.model.read(cx));
+            self.catalogue_drag = None;
+            self.preview = None;
+            self.inspector_scroll.set_offset(Default::default());
             self.edit = None;
             self.popup = None;
             self.zoom(
@@ -535,6 +584,7 @@ pub(crate) struct Ui<'a> {
     pub(crate) width: f32,
     pub(crate) height: f32,
     zoom: f32,
+    viewport: Viewport,
     pub(crate) mac: bool,
 }
 impl Ui<'_> {
@@ -574,6 +624,9 @@ impl Ui<'_> {
                     ))
                     .child(host),
             );
+        if let Some(ghost) = self.catalogue_ghost() {
+            base = base.child(ghost);
+        }
         self.control_scope.set(self.ws.modal.is_none());
         if let Some(panel) = self.panel() {
             base = base.child(panel)
@@ -612,6 +665,7 @@ impl Render for GpuiWorkspace {
             has_trigger: Cell::new(false),
             width: f32::from(size.width) / s.scale,
             height: f32::from(size.height) / s.scale,
+            viewport: self.viewport(cx),
             zoom: self.viewport(cx).camera.zoom,
             mac: cx.platform_info().is_mac(),
         };
@@ -651,13 +705,16 @@ impl Render for GpuiWorkspace {
                         view.update(cx, |v, cx| v.motion(e, w, cx));
                     }
                 });
-                w.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                w.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {
                     if phase == gpui::DispatchPhase::Capture
                         && e.button == MouseButton::Left
                         && let Some(view) = owner.upgrade()
                         && view.read(cx).capturing()
                     {
-                        view.update(cx, |v, cx| v.end_drag(cx));
+                        view.update(cx, |v, cx| {
+                            v.drop_catalogue(e.position, w, cx);
+                            v.end_drag(cx)
+                        });
                     }
                 });
             },
@@ -667,6 +724,11 @@ impl Render for GpuiWorkspace {
         root.id("workspace")
             .child(capture)
             .track_focus(&self.focus)
+            .on_modifiers_changed(cx.listener(|v, e: &gpui::ModifiersChangedEvent, _, cx| {
+                if v.panels.record_modifiers(e.modifiers) {
+                    cx.notify()
+                }
+            }))
             .capture_key_down(cx.listener(Self::key))
     }
 }
