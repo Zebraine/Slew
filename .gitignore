@@ -49,6 +49,7 @@
 !/crates/**/Cargo.toml
 !/crates/**/build.rs
 !/crates/**/src/**/*.rs
+!/crates/logisim-ui-gpui/examples/*.rs
 
 # Bundled plugin source packages and their portable runtime modules.
 !/plugins/

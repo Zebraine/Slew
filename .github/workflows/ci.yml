@@ -15,8 +15,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Install system font support
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev
+      - name: Install desktop platform and font support
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev \
+            libxcb1-dev libxkbcommon-x11-dev libvulkan1 fonts-noto-core fonts-noto-mono fonts-noto-cjk
       - name: Prepare toolchain
         run: |
           rustup show

@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-[![Rust 1.99.0](https://img.shields.io/badge/Rust-1.99.0-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Rust 1.100.0](https://img.shields.io/badge/Rust-1.100.0-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![CI](https://github.com/Zebraine/logisim-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Zebraine/logisim-rs/actions/workflows/ci.yml)
 [![GitHub Downloads](https://img.shields.io/github/downloads/Zebraine/logisim-rs/total?logo=github)](https://github.com/Zebraine/logisim-rs/releases)
 [![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -110,11 +110,12 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 ## 从源码构建
 
-使用仓库固定的 Rust 1.99.0 工具链和 eframe/egui 所需的平台库。Debian 或 Ubuntu 用户请先安装构建依赖。
+使用仓库固定的 Rust 1.100.0 工具链和 eframe/egui 与 GPUI 画布所需的平台库。Debian 或 Ubuntu 用户请先安装构建依赖。
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y pkg-config libfontconfig1-dev
+sudo apt-get install -y pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libxcb1-dev \
+  libxkbcommon-x11-dev libvulkan1 fonts-noto-core fonts-noto-mono fonts-noto-cjk
 ```
 
 在仓库根目录获取依赖并运行桌面。省略 `--offline` 后的参数即可在启动时跳过示例。

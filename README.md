@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-[![Rust 1.99.0](https://img.shields.io/badge/Rust-1.99.0-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Rust 1.100.0](https://img.shields.io/badge/Rust-1.100.0-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![CI](https://github.com/Zebraine/logisim-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Zebraine/logisim-rs/actions/workflows/ci.yml)
 [![GitHub Downloads](https://img.shields.io/github/downloads/Zebraine/logisim-rs/total?logo=github)](https://github.com/Zebraine/logisim-rs/releases)
 [![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -110,11 +110,12 @@ The [Agent reference](docs/agent.md) covers MCP setup, session limits, simulatio
 
 ## Build from source
 
-Use the repository's Rust 1.99.0 toolchain and the platform libraries required by eframe/egui. On Debian or Ubuntu, install the build prerequisites first.
+Use the repository's Rust 1.100.0 toolchain and the platform libraries for eframe/egui and the GPUI canvas. On Debian or Ubuntu, install the build prerequisites first.
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y pkg-config libfontconfig1-dev
+sudo apt-get install -y pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libxcb1-dev \
+  libxkbcommon-x11-dev libvulkan1 fonts-noto-core fonts-noto-mono fonts-noto-cjk
 ```
 
 From the repository root, fetch dependencies and run the desktop. Omit the arguments after `--offline` to launch without the example.

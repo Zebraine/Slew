@@ -4,8 +4,8 @@
 
 ## 环境与检查
 
-使用 `rust-toolchain.toml` 固定的工具链及 `Cargo.lock`。Linux 需 `pkg-config` 和 Fontconfig 开发包
-（Debian/Ubuntu：`libfontconfig1-dev`）；中文界面使用系统字体。
+使用 `rust-toolchain.toml` 固定的工具链及 `Cargo.lock`。Linux 全工作区检查还需要 Wayland、X11、Vulkan 和系统字体。
+Debian/Ubuntu 安装命令见 [README](README.zh-CN.md)。
 
 Rust 代码改动执行以下检查：
 
