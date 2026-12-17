@@ -94,7 +94,15 @@ impl Ui<'_> {
         if project.plugin_sources.is_empty() {
             deps = deps.child(self.note(tr("No plugin dependencies.")))
         }
-        for (source, lib) in options.resolved_dependencies() {
+        let mut sources = options.resolved_dependencies().collect::<Vec<_>>();
+        let mut issues = 0;
+        sources.sort_by_key(|(source, lib)| {
+            lib.is_some() && !options.fallback_sources.contains(source)
+        });
+        for (source, lib) in sources {
+            if lib.is_none() || options.fallback_sources.contains(source) {
+                issues += 1
+            }
             let status = tr(status(source, lib, options.plugins));
             deps = deps.child(
                 self.line()
@@ -155,11 +163,20 @@ impl Ui<'_> {
             tr("Project Options"),
             column()
                 .gap(self.skin.gap())
-                .child(summary.child(stats))
                 .child(circuits)
                 .child(deps.child(actions))
                 .child(libs),
-            self.line().child(self.btn("Close", true, Event::Close)),
+            summary.child(
+                stats
+                    .child(self.button(
+                        tf!("Plugin issues ({})", issues),
+                        Button::Secondary,
+                        issues > 0,
+                        Action::Panel(Event::JumpIssues),
+                    ))
+                    .child(div().flex_1())
+                    .child(self.btn("Close", true, Event::Close)),
+            ),
         )
     }
 }

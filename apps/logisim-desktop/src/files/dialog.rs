@@ -1,5 +1,4 @@
 use super::{Mode, Picker};
-use logisim_editor::i18n::tr;
 use logisim_editor::memory::MemoryImportTarget;
 use logisim_ui::dialogs::{HostDialog, PluginRow, Preview};
 use std::path::PathBuf;
@@ -96,7 +95,7 @@ impl Dialog {
                     location: r.location.clone(),
                     error: r.error.clone(),
                     fallback: r.found.clone().filter(|_| r.from_directory),
-                    changed: false,
+                    changed: r.loaded.is_none() && r.error.is_none(),
                 })
                 .collect()
         }
@@ -163,8 +162,8 @@ impl Dialog {
                         row.loaded = None;
                         row.found = None;
                         row.from_directory = false;
-                        row.error =
-                            Some(tr("Location changed; Check or Confirm to validate.").into());
+                        // No loaded module and no check result means unverified.
+                        row.error = None;
                     }
                 }
             }

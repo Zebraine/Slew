@@ -304,6 +304,7 @@ impl GpuiWorkspace {
         self.modal = None;
         self.popup = None;
         self.dialogs.clear();
+        self.release_preview(w, cx);
         self.panels.reset();
         self.navigation = Default::default();
         self.catalogue_drag = None;

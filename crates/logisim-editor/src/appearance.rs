@@ -237,7 +237,7 @@ impl AppearanceEditor {
             .find(|s| artwork::hit(s, world, tolerance))
             .map(|s| Target::Shape(s.id))
     }
-    fn handle(&self, a: &Appearance, world: Vec2F, tolerance: f32) -> Option<(Target, usize)> {
+    pub fn handle(&self, a: &Appearance, world: Vec2F, tolerance: f32) -> Option<(Target, usize)> {
         if self.selected.len() != 1 {
             return None;
         }

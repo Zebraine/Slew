@@ -596,7 +596,10 @@ fn ram_clear_requires_second_explicit_action() {
     h.ui.simulate_keystrokes("escape");
     h.with_editor(|e| assert!(e.simulation.actions.is_empty()));
     h.click("Clear contents");
+    h.ui.simulate_keystrokes("enter");
+    h.with_editor(|e| assert!(e.simulation.actions.is_empty()));
     h.click("Clear contents");
+    h.ui.simulate_keystrokes("tab enter");
     h.with_editor(|e| {
         assert_eq!(
             e.simulation.actions,
@@ -649,4 +652,195 @@ fn expression_chord_applies_the_active_field() {
             assert_ne!(g.applied, "0")
         })
         .unwrap();
+}
+
+use logisim_ui::dialogs::{Format, HostDialog, Mode, Picker, Preview, Response};
+impl Workbench {
+    fn present(&mut self, dialog: HostDialog) {
+        self.window
+            .update(&mut self.ui, |v, w, cx| v.present_host(dialog, w, cx))
+            .unwrap();
+        self.ui.run_until_parked()
+    }
+    fn responses(&mut self) -> Vec<Response> {
+        self.window
+            .update(&mut self.ui, |v, _, cx| {
+                v.take_requests(cx)
+                    .responses
+                    .into_iter()
+                    .map(|(_, r)| r)
+                    .collect()
+            })
+            .unwrap()
+    }
+    fn directory(&mut self) -> std::path::PathBuf {
+        self.window
+            .update(&mut self.ui, |v, _, _| {
+                v.host_dialog().unwrap().picker().unwrap().directory.clone()
+            })
+            .unwrap()
+    }
+}
+#[test]
+fn recovery_and_host_keys_never_discard_implicitly() {
+    use logisim_editor::{RecoveryView, SnapshotState};
+    let mut h = Workbench::new();
+    h.present(HostDialog::Recovery(RecoveryView {
+        state: SnapshotState::Available {
+            source: None,
+            saved_at: 1,
+        },
+        ..Default::default()
+    }));
+    h.ui.simulate_keystrokes("escape escape tab shift-tab enter");
+    assert_eq!(h.responses(), [Response::Recover]);
+    h.present(HostDialog::Recovery(RecoveryView {
+        state: SnapshotState::Damaged,
+        ..Default::default()
+    }));
+    h.ui.simulate_keystrokes("escape escape enter");
+    assert!(h.responses().is_empty());
+    h.ui.simulate_keystrokes("right space");
+    assert_eq!(h.responses(), [Response::Discard]);
+    h.present(HostDialog::Unsaved { restart: false });
+    h.ui.simulate_keystrokes("left right enter");
+    assert_eq!(h.responses(), [Response::Cancel]);
+    h.present(HostDialog::Replace("dir/file.lrs".into()));
+    h.ui.simulate_keystrokes("shift-tab enter");
+    assert_eq!(h.responses(), [Response::Replace]);
+}
+#[test]
+fn preview_zoom_and_pan_keep_frozen_png() {
+    let mut h = Workbench::new();
+    let preview = Preview::from_pixmap(tiny_skia::Pixmap::new(4097, 103).unwrap()).unwrap();
+    let original = preview.png.clone();
+    h.present(HostDialog::PrintPreview(preview));
+    h.bounds("preview-fit");
+    h.ui.simulate_keystrokes("left enter");
+    let center = h.bounds("preview-actual").center();
+    h.drag(center, center + point(px(100.), px(10.)));
+    h.ui.simulate_keystrokes("left space");
+    h.bounds("preview-fit");
+    h.click("Print");
+    let (HostDialog::PrintPreview(p), Response::Print) = h
+        .window
+        .update(&mut h.ui, |v, _, cx| {
+            v.take_requests(cx).responses.pop().unwrap()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(std::sync::Arc::ptr_eq(&original, &p.png));
+}
+#[test]
+fn picker_folder_double_click_history_and_raw_path_guard() {
+    let mut h = Workbench::new();
+    let temp = crate::tests::support::Temp::new();
+    let root = temp.path("root");
+    let child = root.join("folder");
+    std::fs::create_dir_all(&child).unwrap();
+    h.present(HostDialog::Picker(Picker::new(
+        Mode::Save(Format::Lrs),
+        root.clone(),
+        "a.lrs",
+    )));
+    h.click("entry/folder");
+    assert_eq!(h.directory(), root);
+    let position = h.bounds("entry/folder").center();
+    h.ui.simulate_event(gpui::MouseDownEvent {
+        position,
+        button: gpui::MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    h.ui.simulate_event(gpui::MouseUpEvent {
+        position,
+        button: gpui::MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+    });
+    h.ui.run_until_parked();
+    assert_eq!(h.directory(), child);
+    h.click("crumb/root");
+    assert_eq!(h.directory(), root);
+    h.click("Back");
+    assert_eq!(h.directory(), child);
+    h.click("Forward");
+    assert_eq!(h.directory(), root);
+    h.ui.simulate_keystrokes("down enter");
+    assert_eq!(h.directory(), child);
+    h.ui.simulate_keystrokes(&format!("{}-l", primary()));
+    h.replace_text(root.to_str().unwrap());
+    h.click("Save");
+    assert!(h.responses().is_empty());
+    h.ui.simulate_keystrokes("escape");
+    assert_eq!(h.directory(), child);
+    h.ui.simulate_keystrokes(&format!("{}-l", primary()));
+    h.replace_text(root.to_str().unwrap());
+    h.ui.simulate_keystrokes("enter");
+    assert_eq!(h.directory(), root);
+    h.click("Save");
+    assert_eq!(h.responses(), [Response::Pick(root.join("a.lrs"))]);
+}
+
+#[test]
+fn generator_add_rename_and_keyboard_edit_last_virtual_row() {
+    let mut h = Workbench::new();
+    h.window
+        .update(&mut h.ui, |v, _, cx| {
+            let mut settings = v.settings(cx);
+            settings.truth_table = true;
+            v.set_settings(settings, cx);
+        })
+        .unwrap();
+    h.open_dialog(logisim_ui::Dialog::Generator);
+    h.click("B");
+    h.ui.simulate_keystrokes("f2");
+    h.replace_text("Base");
+    h.ui.simulate_keystrokes("enter");
+    h.bounds("Base");
+    for i in 0..10 {
+        h.ui.simulate_keystrokes("tab");
+        h.ui.simulate_input(&format!("I{i}"));
+        h.ui.simulate_keystrokes("enter");
+    }
+    h.click("representation-false");
+    h.wait(100);
+    h.ui.simulate_keystrokes("end 1");
+    h.wait(100);
+    h.bounds("4095");
+    h.window
+        .update(&mut h.ui, |v, _, _| {
+            let a = &v.generator().unwrap().analysis;
+            assert_eq!(a.rows(), 4096);
+            assert_eq!(a.inputs()[1], "Base");
+            assert_eq!(
+                a.outputs()[0].values()[4095],
+                logisim_core::generation::Cell::One
+            );
+        })
+        .unwrap();
+}
+#[test]
+fn unverified_paths_are_distinct_from_failed_checks() {
+    let mut h = Workbench::new();
+    h.present(HostDialog::Plugins(vec![logisim_ui::dialogs::PluginRow {
+        source: logisim_core::plugin::PluginSource {
+            plugin: "course".into(),
+            version: "4".into(),
+            path: "old.wasm".into(),
+            fallback: String::new(),
+        },
+        location: "bad.wasm".into(),
+        error: Some("invalid".into()),
+        fallback: None,
+        changed: false,
+    }]));
+    h.click("Next error");
+    h.replace_text("candidate.wasm");
+    h.bounds("Location changed; Check or Confirm to validate.");
+    h.click("Check all");
+    assert_eq!(h.responses(), [Response::CheckAll]);
 }

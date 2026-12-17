@@ -318,10 +318,12 @@ impl<const ART: bool> CanvasView<ART> {
         } else if sample.panning && sample.hovered {
             Some(CursorStyle::OpenHand)
         } else {
-            cursor.map(|c| match c {
-                CanvasCursor::Crosshair => CursorStyle::Crosshair,
-                CanvasCursor::PointingHand => CursorStyle::PointingHand,
-                CanvasCursor::Grab => CursorStyle::OpenHand,
+            self.hover.cursor.or_else(|| {
+                cursor.map(|c| match c {
+                    CanvasCursor::Crosshair => CursorStyle::Crosshair,
+                    CanvasCursor::PointingHand => CursorStyle::PointingHand,
+                    CanvasCursor::Grab => CursorStyle::OpenHand,
+                })
             })
         };
         (self.sink.take(), style)
@@ -344,7 +346,7 @@ impl<const ART: bool> Render for CanvasView<ART> {
             .overflow_hidden()
             .track_focus(&self.focus)
             .when_some(self.hover.tooltip.clone(), |d, h| {
-                crate::widgets::hint(d, skin, h)
+                crate::widgets::value_hint(d, skin, h)
             })
             .on_any_mouse_down(cx.listener(Self::press))
             .on_mouse_move(cx.listener(|v, e, _, cx| {

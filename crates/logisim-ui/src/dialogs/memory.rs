@@ -170,6 +170,9 @@ impl GpuiWorkspace {
         true
     }
     pub(super) fn memory_action(&mut self, op: Op, cx: &mut Context<Self>) {
+        if matches!(op, Op::Clear) {
+            self.panels.ring.active = Some(host_controls::Stop::Keep)
+        }
         let h = &mut self.panels.hex;
         self.model.update(cx, |m, cx| match op {
             Op::Cancel => h.confirm = None,

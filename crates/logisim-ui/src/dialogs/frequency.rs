@@ -4,6 +4,13 @@ use logisim_editor::{
     simulation::frequency::{MAX_TICK_HZ, PRESETS, format_target},
 };
 
+pub(crate) fn preset(hz: u32) -> String {
+    if hz < 1024 {
+        format!("{hz} Hz")
+    } else {
+        format!("{} Hz · {hz} Hz", format_target(hz))
+    }
+}
 pub(crate) fn rate(text: &str) -> Option<TickHz> {
     text.trim().parse().ok().and_then(TickHz::new)
 }
@@ -15,11 +22,7 @@ impl Ui<'_> {
         let value = self.frequency_value(n);
         let presets = PRESETS.into_iter().map(|hz| {
             let rate = TickHz::new(hz).expect("preset in range");
-            self.toggle(
-                format!("{} Hz", format_target(hz)),
-                Some(rate) == value,
-                Action::Rate(rate),
-            )
+            self.toggle(preset(hz), Some(rate) == value, Action::Rate(rate))
         });
         let mut b = self
             .stack()

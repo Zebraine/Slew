@@ -12,6 +12,7 @@ use logisim_editor::{
 #[derive(Default, PartialEq, Eq)]
 pub(super) struct Hover {
     pub tooltip: Option<String>,
+    pub cursor: Option<gpui::CursorStyle>,
     hit: HoverHit,
     port: Option<Id>,
     hand: bool,
@@ -34,11 +35,36 @@ impl Hover {
         state.hand = input.panning;
         if ART {
             state.artwork = m.appearance.drawing(Some(world));
-            if let Some(Target::Port(id)) = AppearanceEditor::hit(
-                &m.appearance.preview(&m.editor),
-                world,
-                4. / input.camera.zoom,
-            ) && let Some(pin) = m.editor.session.circuit.component(id)
+            use gpui::CursorStyle::*;
+            use logisim_editor::appearance::Tool;
+            let preview = m.appearance.preview(&m.editor);
+            let tolerance = 4. / input.camera.zoom;
+            let hit = AppearanceEditor::hit(&preview, world, tolerance);
+            state.cursor = match m.appearance.tool {
+                Tool::Text => Some(IBeam),
+                Tool::Select => match m.appearance.handle(&preview, world, tolerance) {
+                    Some((Target::Shape(id), idx)) => {
+                        let shape = preview
+                            .shapes
+                            .iter()
+                            .find(|s| s.id == id)
+                            .expect("handle belongs to preview");
+                        Some(match shape.geometry {
+                            Geometry::Poly { .. } | Geometry::Curve { .. } => PointingHand,
+                            _ if idx % 2 == 0 => ResizeUpLeftDownRight,
+                            _ => ResizeUpRightDownLeft,
+                        })
+                    }
+                    _ => match hit {
+                        Some(Target::Port(_) | Target::Anchor) => Some(OpenHand),
+                        Some(Target::Shape(_)) => Some(PointingHand),
+                        _ => None,
+                    },
+                },
+                _ => Some(Crosshair),
+            };
+            if let Some(Target::Port(id)) = hit
+                && let Some(pin) = m.editor.session.circuit.component(id)
             {
                 state.port = Some(id);
                 state.tooltip = Some(tf!(
@@ -59,7 +85,7 @@ impl Hover {
                 if let Some(s) = hover.signal {
                     lines.push(format!("{} · {}", s.text, tf!("{} bit", s.binary.len())));
                     if s.binary != s.text {
-                        lines.push(s.binary.clone())
+                        lines.push(format!("0b{}", s.binary))
                     }
                 }
                 state.tooltip = Some(lines.join("\n"));

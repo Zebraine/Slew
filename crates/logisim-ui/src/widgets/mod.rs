@@ -148,6 +148,7 @@ pub(crate) fn keycap(s: Skin, text: String) -> Div {
 }
 #[derive(Clone)]
 struct Hint {
+    mono: bool,
     skin: Skin,
     title: String,
     detail: Option<String>,
@@ -157,6 +158,7 @@ impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let s = self.skin;
         column()
+            .when(self.mono, |v| v.font_family(mono()))
             .max_w(s.px(360.))
             .rounded(s.small())
             .shadow_md()
@@ -180,6 +182,16 @@ impl Render for Hint {
             })
     }
 }
+pub(crate) fn value_hint(button: ControlDiv, skin: Skin, title: String) -> ControlDiv {
+    let tip = Hint {
+        mono: true,
+        skin,
+        title,
+        detail: None,
+        chord: String::new(),
+    };
+    button.tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+}
 pub(crate) fn hint(button: ControlDiv, s: Skin, text: String) -> ControlDiv {
     tooltip(button, s, text, None, String::new())
 }
@@ -191,6 +203,7 @@ pub(crate) fn tooltip(
     chord: String,
 ) -> ControlDiv {
     let tip = Hint {
+        mono: false,
         skin,
         title,
         detail,
@@ -245,7 +258,9 @@ impl Ui<'_> {
             Action::Property(i, Value::Check(_)) => ("check", *i).into(),
             _ => ("button", self.id()).into(),
         };
+        let focused = enabled && self.host_button(&action);
         self.button_at(id, title.into(), style, enabled, action)
+            .when(focused, |b| b.shadow(self.skin.ring()))
     }
     fn button_at(
         &self,

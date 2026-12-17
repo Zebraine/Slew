@@ -164,6 +164,13 @@ pub struct Picker {
     pub(super) error: Option<String>,
     entries: Vec<(PathBuf, bool)>,
     pending: bool,
+    scanned: bool,
+    raw: bool,
+    cursor: Option<usize>,
+    back: Vec<PathBuf>,
+    forward: Vec<PathBuf>,
+    total: usize,
+    skipped: usize,
     pub(super) selected: Option<PathBuf>,
 }
 impl Picker {
@@ -177,7 +184,94 @@ impl Picker {
             error: None,
             entries: vec![],
             pending: false,
+            scanned: false,
+            raw: false,
+            cursor: None,
+            back: vec![],
+            forward: vec![],
+            total: 0,
+            skipped: 0,
             selected: None,
+        }
+    }
+    pub(super) fn clear_selection(&mut self) {
+        self.selected = None;
+        self.cursor = None;
+    }
+    fn destination(&self) -> Option<PathBuf> {
+        if self.raw || self.path != self.directory.to_string_lossy() {
+            return None;
+        }
+        let mut path = self
+            .selected
+            .clone()
+            .unwrap_or_else(|| self.directory.join(&self.filename));
+        if self.mode.saving()
+            && path.extension().is_none()
+            && !self.folder_selected()
+            && !self.filename.trim().is_empty()
+        {
+            path.set_extension(self.mode.extension()?);
+        }
+        Some(path)
+    }
+    fn folder_selected(&self) -> bool {
+        self.cursor
+            .and_then(|i| self.entries.get(i))
+            .is_some_and(|(_, dir)| *dir)
+    }
+    fn select(&mut self, i: usize) -> bool {
+        let Some((path, folder)) = self.entries.get(i) else {
+            return false;
+        };
+        self.cursor = Some(i);
+        self.selected = Some(path.clone());
+        self.error = None;
+        if !folder {
+            self.filename = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        } else if !self.mode.saving() {
+            self.filename.clear()
+        }
+        true
+    }
+    fn install(&mut self, dir: PathBuf, scan: Scan, op: &Op) {
+        if self.directory != dir {
+            match op {
+                Op::Back => {
+                    self.back.pop();
+                    self.forward.push(self.directory.clone())
+                }
+                Op::Forward => {
+                    self.forward.pop();
+                    self.back.push(self.directory.clone())
+                }
+                _ => {
+                    self.forward.clear();
+                    self.back.push(self.directory.clone())
+                }
+            }
+            self.clear_selection();
+            if !self.mode.saving() {
+                self.filename.clear()
+            }
+        }
+        self.path = dir.to_string_lossy().into();
+        self.raw = false;
+        self.scanned = true;
+        self.directory = dir;
+        self.entries = scan.entries;
+        self.total = scan.total;
+        self.skipped = scan.skipped;
+        self.cursor = self
+            .entries
+            .iter()
+            .position(|(p, _)| Some(p) == self.selected.as_ref());
+        if self.cursor.is_none() {
+            self.selected = None
         }
     }
     pub fn entry_count(&self) -> usize {
@@ -194,29 +288,50 @@ impl Picker {
                 .to_string_lossy()
                 .into_owned()
         }
-        self.selected = None;
+        self.clear_selection();
         self.mode = Mode::Save(format)
     }
-    fn scan(mode: Mode, dir: &Path) -> Result<Vec<(PathBuf, bool)>, String> {
-        let mut entries: Vec<_> = std::fs::read_dir(dir)
+    fn scan(mode: Mode, dir: &Path) -> Result<Scan, String> {
+        let mut scan = Scan::default();
+        for entry in std::fs::read_dir(dir)
             .map_err(|e| e.to_string())?
-            .take(LIMIT)
-            .flatten()
-            .filter_map(|entry| {
-                let p = entry.path();
-                let folder = p.is_dir();
-                (folder || mode.accepts(&p)).then_some((p, folder))
-            })
-            .collect();
-        entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        Ok(entries)
+            .take(LIMIT + 1)
+        {
+            scan.total += 1;
+            if scan.total > LIMIT {
+                break;
+            }
+            let Ok(entry) = entry else {
+                scan.skipped += 1;
+                continue;
+            };
+            let path = entry.path();
+            let folder = path.is_dir();
+            if folder || mode.accepts(&path) {
+                scan.entries.push((path, folder))
+            }
+        }
+        scan.entries
+            .sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        Ok(scan)
     }
 }
-#[derive(Clone)]
+#[derive(Default)]
+struct Scan {
+    entries: Vec<(PathBuf, bool)>,
+    total: usize,
+    skipped: usize,
+}
+#[derive(Clone, PartialEq)]
 pub(crate) enum Op {
     Refresh,
     Up,
     Go,
+    Back,
+    Forward,
+    Home,
+    Raw,
+    Visit(PathBuf),
     Format(Format),
     Scale(u8),
     Select(usize, bool),
@@ -224,7 +339,7 @@ pub(crate) enum Op {
 }
 enum Outcome {
     Pick(PathBuf),
-    List(PathBuf, Vec<(PathBuf, bool)>),
+    List(PathBuf, Scan),
 }
 impl State {
     pub(super) fn picker(&self) -> Option<&Picker> {
@@ -235,7 +350,64 @@ impl State {
     }
 }
 impl GpuiWorkspace {
+    pub(super) fn picker_key(
+        &mut self,
+        k: &str,
+        cmd: bool,
+        alt: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(p) = self.panels.picker_mut() else {
+            return false;
+        };
+        if p.pending && !(p.raw && k == "escape") {
+            return k != "escape";
+        }
+        let n = p.entries.len();
+        let op = match k {
+            "escape" if p.raw => {
+                p.pending = false;
+                p.raw = false;
+                p.path = p.directory.to_string_lossy().into();
+                p.error = None;
+                self.panels.scan = self.panels.scan.wrapping_add(1);
+                self.panels.ring.active = None;
+                self.edit = None;
+                cx.notify();
+                return true;
+            }
+            "l" if cmd => Op::Raw,
+            "up" if alt => Op::Up,
+            "enter" if p.raw => Op::Go,
+            "enter"
+                if let Some(i) = p.cursor
+                    && self.edit.is_none() =>
+            {
+                Op::Select(i, true)
+            }
+            "enter" => Op::Submit,
+            "f5" => Op::Refresh,
+            _ if p.raw || n == 0 => return false,
+            "home" | "end" if self.edit.is_some() => return false,
+            "up" | "down" | "home" | "end" | "pageup" | "pagedown" | "page_up" | "page_down" => {
+                let i = match k {
+                    "home" => 0,
+                    "end" => n - 1,
+                    "up" => p.cursor.unwrap_or(0).saturating_sub(1),
+                    "down" => p.cursor.map_or(0, |i| i + 1),
+                    "pageup" | "page_up" => p.cursor.unwrap_or(0).saturating_sub(10),
+                    _ => p.cursor.map_or(0, |i| i + 10),
+                };
+                Op::Select(i.min(n - 1), false)
+            }
+            _ => return false,
+        };
+        self.panel_event(Event::Picker(op), w, cx);
+        true
+    }
     pub(super) fn picker_action(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
+        self.panels.ring.active = None;
         let Some(p) = self.panels.picker_mut() else {
             return;
         };
@@ -244,40 +416,71 @@ impl GpuiWorkspace {
         }
         let mut directory = p.directory.clone();
         let mut submit = false;
-        match op {
+        match &op {
             Op::Refresh => {}
+            Op::Raw => {
+                p.raw = true;
+                let path = p.path.clone();
+                self.start_text(Field::Panel(Input::Directory), path, 4096, false, w, cx);
+                return;
+            }
             Op::Up => {
                 directory.pop();
             }
-            Op::Go => directory = p.directory.join(&p.path),
-            Op::Format(f) => p.select_format(f),
+            Op::Visit(path) => directory = path.clone(),
+            Op::Back => {
+                if let Some(path) = p.back.last() {
+                    directory = path.clone()
+                }
+            }
+            Op::Forward => {
+                if let Some(path) = p.forward.last() {
+                    directory = path.clone()
+                }
+            }
+            Op::Home => {
+                if let Some(home) = std::env::home_dir() {
+                    directory = home
+                }
+            }
+            Op::Go => {
+                if p.path != p.directory.to_string_lossy() {
+                    directory = p.directory.join(&p.path)
+                }
+            }
+            Op::Format(f) => p.select_format(*f),
             Op::Scale(n) => {
-                p.scale = n;
+                p.scale = *n;
                 cx.notify();
                 return;
             }
             Op::Select(i, double) => {
-                let Some((path, folder)) = p.entries.get(i) else {
+                if p.raw || !p.select(*i) {
                     return;
-                };
-                if *folder {
-                    directory = path.clone()
+                }
+                if !double {
+                    self.panels
+                        .picker_list
+                        .scroll_to_item(*i, gpui::ScrollStrategy::Center);
+                    cx.notify();
+                    return;
+                }
+                if p.folder_selected() {
+                    directory = p.entries[*i].0.clone()
                 } else {
-                    p.filename = path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-                    p.selected = Some(path.clone());
-                    p.error = None;
-                    if !double {
-                        cx.notify();
-                        return;
-                    }
-                    submit = true;
+                    submit = true
                 }
             }
-            Op::Submit => submit = true,
+            Op::Submit => {
+                if p.destination().is_none() {
+                    return;
+                }
+                if p.mode != Mode::Directory && p.folder_selected() {
+                    directory = p.selected.clone().unwrap()
+                } else {
+                    submit = true
+                }
+            }
         }
         if submit && p.mode != Mode::Directory && p.filename.trim().is_empty() {
             p.error = Some("Enter a file name.".into());
@@ -319,17 +522,27 @@ impl GpuiWorkspace {
                     match result {
                         Ok(Outcome::Pick(path)) => v.respond(Response::Pick(path), w, cx),
                         Ok(Outcome::List(dir, items)) => {
-                            if p.directory != dir {
-                                p.selected = None;
-                                if !mode.saving() {
-                                    p.filename.clear()
-                                }
-                            }
-                            p.path = dir.to_string_lossy().into();
-                            p.directory = dir;
-                            p.entries = items;
+                            let initial = !p.scanned;
+                            let changed = p.directory != dir;
+                            p.install(dir, items, &op);
+                            let current = p.directory.ancestors().count().saturating_sub(1);
                             let filename = p.filename.clone();
-                            v.start_text(Field::Panel(Input::Path), filename, 4096, false, w, cx)
+                            if initial || changed {
+                                v.panels.crumbs.scroll_to_item(2 * current)
+                            }
+                            if changed {
+                                v.panels.picker_list = Default::default()
+                            }
+                            if initial || matches!(op, Op::Format(_)) {
+                                v.start_text(
+                                    Field::Panel(Input::Path),
+                                    filename,
+                                    4096,
+                                    false,
+                                    w,
+                                    cx,
+                                )
+                            }
                         }
                         Err(e) => p.error = Some(e),
                     }
@@ -349,18 +562,28 @@ impl Ui<'_> {
         let mut top = self.line().child(tr(description));
         if let Mode::Save(current) = mode {
             for f in [Format::Lrs, Format::Circ] {
-                top = top.child(self.toggle(
+                top = top.child(self.button(
                     f.label(),
-                    f == current,
+                    if f == current {
+                        Button::Selected
+                    } else {
+                        Button::Secondary
+                    },
+                    !p.pending && !p.raw,
                     Action::Panel(Event::Picker(Op::Format(f))),
                 ))
             }
         }
         if mode == Mode::ExportImage {
             for scale in [1, 2, 3, 4] {
-                top = top.child(self.toggle(
+                top = top.child(self.button(
                     format!("{scale}×"),
-                    p.scale == scale,
+                    if p.scale == scale {
+                        Button::Selected
+                    } else {
+                        Button::Secondary
+                    },
+                    !p.pending && !p.raw,
                     Action::Panel(Event::Picker(Op::Scale(scale))),
                 ))
             }
@@ -369,25 +592,86 @@ impl Ui<'_> {
         if matches!(mode, Mode::Copy(Format::Circ) | Mode::Save(Format::Circ)) {
             b = b.child(self.note(tr(LEGACY_WARNING)))
         }
-        b = b.child(
-            self.line()
-                .child(self.btn(
-                    "Up",
-                    !p.pending && p.directory.parent().is_some(),
-                    Event::Picker(Op::Up),
-                ))
-                .child(self.btn("Refresh", !p.pending, Event::Picker(Op::Refresh)))
+        let mut route = row().gap(s.small()).flex_shrink_0();
+        let enabled = !p.pending && !p.raw;
+        if p.raw {
+            route = route
                 .child(if p.pending {
                     label(&p.path).flex_1()
                 } else {
                     self.field(Input::Directory, &p.path, 4096)
                 })
-                .child(self.btn("Open", !p.pending, Event::Picker(Op::Go))),
-        );
+                .child(self.btn("Go", !p.pending, Event::Picker(Op::Go)));
+        } else {
+            for (key, on, op) in [
+                ("Back", !p.back.is_empty(), Op::Back),
+                ("Forward", !p.forward.is_empty(), Op::Forward),
+                ("Up", p.directory.parent().is_some(), Op::Up),
+                ("Home", true, Op::Home),
+                ("Refresh", true, Op::Refresh),
+            ] {
+                route = route.child(self.btn(key, enabled && on, Event::Picker(op)))
+            }
+            let mut crumbs = row()
+                .id("path-spine")
+                .track_scroll(&self.ws.panels.crumbs)
+                .flex_1()
+                .overflow_x_scroll()
+                .gap(s.small())
+                .bg(color(s.p.sunken));
+            for path in p
+                .directory
+                .ancestors()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+            {
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                if path.parent().is_some() {
+                    crumbs = crumbs.child(self.note("›"))
+                }
+                crumbs = crumbs.child(
+                    self.button(
+                        name.clone(),
+                        if path == p.directory {
+                            Button::Selected
+                        } else {
+                            Button::Ghost
+                        },
+                        enabled,
+                        Action::Panel(Event::Picker(Op::Visit(path.into()))),
+                    )
+                    .max_w(s.px(160.))
+                    .debug_selector(|| format!("crumb/{name}")),
+                );
+            }
+            route = route
+                .child(crumbs)
+                .child(self.btn("Path", enabled, Event::Picker(Op::Raw)))
+        }
+        b = b.child(route);
+        if p.pending {
+            b = b.child(self.note(tr("Loading…")))
+        } else if p.scanned && p.entries.is_empty() {
+            b = b.child(self.note(tr(if p.total == 0 {
+                "Empty folder"
+            } else {
+                "No matching files"
+            })))
+        }
+        if p.total > LIMIT {
+            b=b.child(self.warning(tr("Showing matches from the first 10,000 entries. Type a full path to open other files.")))
+        }
+        if p.skipped > 0 {
+            b = b.child(self.warning(tf!("Unreadable entries · {}", p.skipped)))
+        }
         let owner = self.owner.clone();
         let list = gpui::uniform_list(
             ("directory", self.ws.panels.scan as usize),
-            p.entries.len(),
+            if p.pending { 0 } else { p.entries.len() },
             move |range, _, cx| {
                 let Some(view) = owner.upgrade() else {
                     return vec![];
@@ -399,11 +683,38 @@ impl Ui<'_> {
                     .filter_map(|i| {
                         let (path, dir) = p.entries.get(i)?;
                         let name = path.file_name()?.to_string_lossy();
-                        let text = if *dir {
-                            format!("{name}/")
-                        } else {
-                            name.to_string()
-                        };
+                        let icon = div()
+                            .flex_shrink_0()
+                            .w(s.px(14.))
+                            .h(s.px(12.))
+                            .rounded(s.px(2.))
+                            .border_1()
+                            .border_color(color(s.p.muted))
+                            .when(*dir, |v| {
+                                v.bg(color(s.a.selected))
+                                    .border_color(color(s.a.selected_fg))
+                                    .relative()
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top(s.px(-3.))
+                                            .w(s.px(7.))
+                                            .h(s.px(3.))
+                                            .bg(color(s.a.selected_fg)),
+                                    )
+                            })
+                            .when(!*dir, |v| {
+                                v.w(s.px(11.))
+                                    .h(s.px(15.))
+                                    .bg(color(s.p.inset))
+                                    .p(s.px(2.))
+                                    .child(
+                                        div()
+                                            .h(s.px(5.))
+                                            .border_y_1()
+                                            .border_color(color(s.p.muted)),
+                                    )
+                            });
                         let owner = owner.clone();
                         let mut cell = row()
                             .id(("entry", i))
@@ -411,9 +722,34 @@ impl Ui<'_> {
                             .w_full()
                             .h(s.height())
                             .px(s.gap())
-                            .child(label(text));
-                        if !dir && p.filename == name {
-                            cell = cell.bg(color(s.a.selected))
+                            .gap(s.gap())
+                            .child(icon)
+                            .child(
+                                label(if *dir {
+                                    format!("{name}/")
+                                } else {
+                                    name.to_string()
+                                })
+                                .flex_1(),
+                            )
+                            .child(
+                                label(if *dir {
+                                    tr("Folder").into()
+                                } else {
+                                    path.extension()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .to_uppercase()
+                                })
+                                .font_family(mono())
+                                .w(s.px(68.)),
+                            );
+                        if p.cursor == Some(i) {
+                            cell = cell
+                                .bg(color(s.a.selected))
+                                .text_color(color(s.a.selected_fg))
+                                .border_1()
+                                .border_color(color(s.a.focus_ring))
                         }
                         Some(hint(
                             cell.cursor_pointer()
@@ -435,8 +771,9 @@ impl Ui<'_> {
                     .collect()
             },
         )
+        .track_scroll(&self.ws.panels.picker_list)
         .w_full()
-        .h(s.px((self.panel_height() - 320.).max(80.)))
+        .h(s.px((self.panel_height() - 346.).max(76.)))
         .bg(color(s.p.sunken))
         .flex_shrink_0();
         b = b
@@ -446,11 +783,29 @@ impl Ui<'_> {
             } else {
                 "File name or full path"
             }))
-            .child(row().flex_shrink_0().child(if p.pending {
-                label("…")
+            .child(row().flex_shrink_0().child(if p.pending || p.raw {
+                label(&p.filename)
             } else {
                 self.field(Input::Path, &p.filename, 4096)
             }));
+        if let Some(dest) = p.destination() {
+            let full = dest.to_string_lossy();
+            b = b.child(hint(
+                row().id("picker-target").child(
+                    label(settings::middle(
+                        &full,
+                        ((self.panel_width() - 60.) / 8.) as usize,
+                    ))
+                    .font_family(mono()),
+                ),
+                s,
+                full.into_owned(),
+            ));
+        } else {
+            b = b.child(self.warning(tr(
+                "Press Enter to open the path or Escape to cancel navigation.",
+            )))
+        }
         if let Some(error) = &p.error {
             b = b.child(self.warning(tr(error)))
         }
@@ -460,14 +815,20 @@ impl Ui<'_> {
             self.line()
                 .child(self.btn("Cancel", true, Event::Respond(Response::Cancel)))
                 .child(self.primary(
-                    if mode == Mode::Directory {
+                    if mode != Mode::Directory && p.folder_selected() {
+                        "Open"
+                    } else if mode == Mode::Directory {
                         "Use this folder"
                     } else if mode.saving() {
                         "Save"
                     } else {
                         "Open"
                     },
-                    !p.pending,
+                    !p.pending
+                        && p.destination().is_some()
+                        && (mode == Mode::Directory
+                            || p.folder_selected()
+                            || !p.filename.trim().is_empty()),
                     Event::Picker(Op::Submit),
                 )),
         )
@@ -516,11 +877,11 @@ mod tests {
         assert_eq!(path, root.canonicalize().unwrap());
         assert!(Mode::Directory.validate(root.join("Cargo.toml")).is_err());
         let folders = Picker::scan(Mode::Directory, &path).unwrap();
-        assert!(folders.iter().all(|(_, dir)| *dir));
-        assert!(folders.contains(&(path.join("src"), true)));
+        assert!(folders.entries.iter().all(|(_, dir)| *dir));
+        assert!(folders.entries.contains(&(path.join("src"), true)));
         let files = Picker::scan(Mode::Open, &root.join("../../examples/agent")).unwrap();
-        assert!(files.iter().any(|(p, _)| p.ends_with("adder.lrs")));
-        assert!(files.iter().any(|(p, _)| p.ends_with("adder.circ")));
-        assert!(!files.iter().any(|(p, _)| p.ends_with("README.md")))
+        assert!(files.entries.iter().any(|(p, _)| p.ends_with("adder.lrs")));
+        assert!(files.entries.iter().any(|(p, _)| p.ends_with("adder.circ")));
+        assert!(!files.entries.iter().any(|(p, _)| p.ends_with("README.md")))
     }
 }

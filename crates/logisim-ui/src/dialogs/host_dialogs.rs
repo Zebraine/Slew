@@ -1,7 +1,7 @@
 //! Dialogs carry display data and immutable targets. The host retains any
 //! pending transaction (validated bytes, write guard, plugin store, job).
 use super::*;
-use gpui::{RenderImage, StyledImage};
+use gpui::RenderImage;
 use logisim_core::plugin::PluginSource;
 use logisim_editor::{PluginImportTarget, RecoveryView, SnapshotState, memory::MemoryImportTarget};
 use std::{path::PathBuf, sync::Arc};
@@ -29,6 +29,8 @@ impl PluginRow {
 #[derive(Clone)]
 pub struct Preview {
     pub png: Arc<[u8]>,
+    pub(super) width: u32,
+    pub(super) height: u32,
     pub image: Arc<RenderImage>,
 }
 impl Preview {
@@ -36,6 +38,8 @@ impl Preview {
         let png = map.encode_png().map_err(|e| e.to_string())?;
         Ok(Self {
             png: png.into(),
+            width: map.width(),
+            height: map.height(),
             image: crate::raster::texture(&map),
         })
     }
@@ -96,6 +100,7 @@ pub enum Response {
     ConfirmPlugins,
     BrowsePlugin(usize),
     CheckPlugin(usize),
+    CheckAll,
     Wait,
     Cancel,
     Save,
@@ -226,9 +231,21 @@ impl GpuiWorkspace {
         self.present_host(dialog, w, cx);
         true
     }
+    pub(crate) fn release_preview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(HostDialog::PrintPreview(p)) = &self.panels.host {
+            cx.drop_image(p.image.clone(), Some(w));
+        }
+        self.panels.preview.clear(w, cx);
+    }
     pub fn present_host(&mut self, dialog: HostDialog, w: &mut Window, cx: &mut Context<Self>) {
         self.finish_edit(w, cx);
         self.panels.stop_capture();
+        self.release_preview(w, cx);
+        self.panels.ring = logisim_editor::i18n::with_language(self.settings(cx).language, || {
+            host_controls::Ring::new(&dialog)
+        });
+        self.panels.page_scroll = gpui::ScrollHandle::new();
+        self.panels.picker_list = Default::default();
         self.panels.host = Some(dialog);
         self.panels.scan = self.panels.scan.wrapping_add(1);
         self.restore_focus(w, cx);
@@ -267,6 +284,7 @@ impl GpuiWorkspace {
             })
         }
         if let HostDialog::PrintPreview(preview) = &dialog {
+            self.panels.preview.clear(w, cx);
             cx.drop_image(preview.image.clone(), Some(w));
         }
         self.panels.responses.push((dialog, r));
@@ -280,6 +298,21 @@ impl Ui<'_> {
         let s = self.skin;
         let cancel = |k| self.btn(k, true, Event::Respond(Response::Cancel));
         let confirm = |k, r| self.primary(k, true, Event::Respond(r));
+        let path_card = |path: &std::path::Path| {
+            let full = path.to_string_lossy();
+            self.stack()
+                .child(
+                    div()
+                        .child(
+                            path.file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_string(),
+                        )
+                        .font_weight(gpui::FontWeight::SEMIBOLD),
+                )
+                .child(self.copy_line(&full))
+        };
         let mut footer = self.line();
         let mut b = column().gap(s.gap());
         let title = match dialog {
@@ -291,6 +324,23 @@ impl Ui<'_> {
                 b = b
                     .child(self.recovery_details(r))
                     .child(self.note(tr("Discard deletes the recovery copy.")));
+                if let SnapshotState::Available {
+                    source: Some(source),
+                    ..
+                } = &r.state
+                {
+                    b = b.child(path_card(std::path::Path::new(source)))
+                } else if !matches!(r.state, SnapshotState::Available { .. }) {
+                    let detail = r
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| tr("Damaged recovery snapshot").into());
+                    b = b.child(self.btn(
+                        "Copy details",
+                        true,
+                        Event::Settings(settings::Op::Copy(detail)),
+                    ));
+                }
                 footer = footer
                     .child(self.button(
                         tr("Discard"),
@@ -298,6 +348,7 @@ impl Ui<'_> {
                         true,
                         Action::Panel(Event::Respond(Response::Discard)),
                     ))
+                    .child(div().flex_1())
                     .child(self.primary(
                         "Recover",
                         matches!(r.state, SnapshotState::Available { .. }),
@@ -307,7 +358,28 @@ impl Ui<'_> {
             }
             Plugins(rows) => {
                 let help = "Choose missing plugin locations. Confirm can continue with static graphics for unresolved components.";
-                b = b.child(tr(help));
+                let pending = rows.iter().filter(|p| p.changed).count();
+                let errors = rows
+                    .iter()
+                    .filter(|p| !p.changed && p.error.is_some())
+                    .count();
+                b = b.child(
+                    self.stack().child(tr(help)).child(
+                        self.line()
+                            .child(tf!(
+                                "{} ready · {} unverified · {} unresolved",
+                                rows.len() - pending - errors,
+                                pending,
+                                errors
+                            ))
+                            .child(self.btn("Next error", errors > 0, Event::NextError))
+                            .child(self.btn(
+                                "Check all",
+                                !rows.is_empty(),
+                                Event::Respond(Response::CheckAll),
+                            )),
+                    ),
+                );
                 for (i, p) in rows.iter().enumerate() {
                     let mut card =
                         self.section(format!("{} {}", p.source.plugin, p.source.version));
@@ -331,9 +403,8 @@ impl Ui<'_> {
                             )),
                     );
                     if p.changed {
-                        card = card.child(
-                            self.warning(tr("Location changed; Check or Confirm to validate.")),
-                        )
+                        card = card
+                            .child(self.note(tr("Location changed; Check or Confirm to validate.")))
                     } else if let Some(e) = &p.error {
                         card = card.child(self.warning(e))
                     } else {
@@ -352,19 +423,31 @@ impl Ui<'_> {
                 tr("Locate circuit plugins")
             }
             Unsaved { restart } => {
-                b = b.child(tr("This project has unsaved changes."));
+                b = b
+                    .child(if let Some(path) = &self.ws.document.path {
+                        path_card(path)
+                    } else {
+                        label(&self.ws.document.title)
+                    })
+                    .child(tr("This project has unsaved changes."));
                 if *restart {
                     b = b.child(tr("Takes effect after restart."))
                 }
                 footer = footer
+                    .child(self.button(
+                        tr("Discard changes"),
+                        Button::Danger,
+                        true,
+                        Action::Panel(Event::Respond(Response::Discard)),
+                    ))
+                    .child(div().flex_1())
                     .child(cancel("Cancel"))
-                    .child(self.btn("Discard changes", true, Event::Respond(Response::Discard)))
                     .child(confirm("Save", Response::Save));
                 tr("Save changes?")
             }
             ConfirmLegacy(path) => {
                 b = b
-                    .child(path.display().to_string())
+                    .child(path_card(path))
                     .child(self.note(tr(picker::LEGACY_WARNING)));
                 footer = footer
                     .child(cancel("Cancel"))
@@ -372,36 +455,53 @@ impl Ui<'_> {
                 tr("Save as Legacy .circ?")
             }
             Replace(path) | ReplaceSettings(path) | ReplaceImage(path) | ReplaceCopy(path) => {
-                b = b.child(path.display().to_string());
+                b = b.child(path_card(path));
                 footer = footer
-                    .child(cancel("Cancel"))
-                    .child(confirm("Replace", Response::Replace));
+                    .child(self.button(
+                        tr("Replace"),
+                        Button::Danger,
+                        true,
+                        Action::Panel(Event::Respond(Response::Replace)),
+                    ))
+                    .child(div().flex_1())
+                    .child(cancel("Cancel"));
                 tr("Replace existing file?")
             }
             PrintPreview(p) => {
-                b = b.child(
-                    gpui::img(p.image.clone())
-                        .object_fit(gpui::ObjectFit::Contain)
-                        .w_full()
-                        .h(s.px((self.panel_height() - 128.).max(60.))),
-                );
+                b = self.print_preview(p);
                 footer = footer
                     .child(cancel("Cancel"))
                     .child(confirm("Print", Response::Print));
                 tr("Print Preview")
             }
-            Printing {
-                progress,
-                cancelling,
-            } => {
-                b = b.child(tr("Sending to the default printer…")).child(
-                    div().w_full().h(s.px(6.)).bg(color(s.p.sunken)).child(
-                        div()
-                            .bg(color(s.a.base))
-                            .h_full()
-                            .w(gpui::relative(f32::from(*progress) / 100.)),
-                    ),
-                );
+            Printing { cancelling, .. } => {
+                let status = if *cancelling {
+                    "Cancelling…"
+                } else {
+                    "Sending to the default printer…"
+                };
+                let bar = div()
+                    .absolute()
+                    .h_full()
+                    .w(gpui::relative(0.3))
+                    .bg(color(s.a.base));
+                let track = div()
+                    .relative()
+                    .h(s.px(5.))
+                    .bg(color(s.p.sunken))
+                    .overflow_hidden();
+                b = b
+                    .child(tr(status))
+                    .child(if self.model.settings.reduce_motion {
+                        track.child(bar.left(gpui::relative(0.35)))
+                    } else {
+                        use gpui::AnimationExt;
+                        track.child(bar.with_animation(
+                            "printing",
+                            gpui::Animation::new(std::time::Duration::from_secs(2)).repeat(),
+                            |d, t| d.left(gpui::relative((2. * t - 1.).abs() * 0.7)),
+                        ))
+                    });
                 footer = footer.child(self.btn(
                     "Cancel",
                     !*cancelling,
@@ -413,6 +513,7 @@ impl Ui<'_> {
                 path,
                 requests_wasmtime,
             } => {
+                b = b.child(path_card(path));
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 b = b.child(tf!(
                     "Replace your current preferences with the settings in {}? Your circuit, recent projects, window and panel layout are preserved.",

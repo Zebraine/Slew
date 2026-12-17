@@ -4,10 +4,12 @@ mod bindings;
 pub(crate) mod frequency;
 mod generation;
 mod grid;
+mod host_controls;
 mod host_dialogs;
 mod memory;
 mod picker;
 mod pla;
+mod preview;
 mod project_options;
 pub(crate) mod settings;
 pub use generation::AnalysisRequest;
@@ -51,6 +53,11 @@ pub(crate) struct State {
     hex: memory::Drafts,
     settings: settings::Page,
     scan: u64,
+    picker_list: gpui::UniformListScrollHandle,
+    ring: host_controls::Ring,
+    preview: preview::Viewport,
+    page_scroll: gpui::ScrollHandle,
+    crumbs: gpui::ScrollHandle,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -78,6 +85,9 @@ pub(crate) enum Event {
     Settings(settings::Op),
     Project(Id, bool),
     Respond(Response),
+    Preview(bool),
+    NextError,
+    JumpIssues,
     Picker(picker::Op),
 }
 impl State {
@@ -129,7 +139,7 @@ impl State {
             Input::Path => {
                 if let Some(p) = self.picker_mut() {
                     if p.filename != text {
-                        p.selected = None
+                        p.clear_selection()
                     }
                     p.filename = text.into();
                     p.error = None
@@ -218,6 +228,7 @@ impl GpuiWorkspace {
         state.pla_failed = false;
         state.grid = Default::default();
         state.rename = false;
+        state.page_scroll = gpui::ScrollHandle::new();
         self.begin_panel(d);
         self.update_block(cx);
         w.focus(&self.focus, cx);
@@ -227,6 +238,7 @@ impl GpuiWorkspace {
     fn request_close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.panels.page, Some(Dialog::Pla { .. })) && self.panels.pla.dirty() {
             self.panels.discard = !self.panels.discard;
+            self.panels.ring.active = Some(host_controls::Stop::Keep);
             cx.notify()
         } else if self.panels.hex.confirm.take().is_some() {
             cx.notify()
@@ -237,6 +249,8 @@ impl GpuiWorkspace {
     fn close_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.edit = None;
         let state = &mut self.panels;
+        state.discard = false;
+        state.hex.confirm = None;
         self.model.update(cx, |m, _| match state.page.take() {
             Some(Dialog::Memory { .. }) => m.memory.close(&mut m.editor),
             Some(Dialog::Pla { .. }) => state.pla.close(&mut m.editor),
@@ -290,6 +304,12 @@ impl GpuiWorkspace {
         let cmd =
             crate::input::modifiers(e.keystroke.modifiers, cx.platform_info().is_mac()).command;
         if e.is_held && matches!(k, "escape" | "enter" | "space") {
+            return true;
+        }
+        if self.host_key(k, e.keystroke.modifiers.shift, w, cx) {
+            return true;
+        }
+        if self.picker_key(k, cmd, e.keystroke.modifiers.alt, w, cx) {
             return true;
         }
         let back = e.keystroke.modifiers.shift || k == "iso_left_tab";
@@ -424,20 +444,6 @@ impl GpuiWorkspace {
             }
             return true;
         }
-        if k == "enter" && self.panels.picker().is_some() {
-            let directory = matches!(self.edit, Some((Field::Panel(Input::Directory), _)));
-            self.finish_text(Edit::Commit, w, cx);
-            self.picker_action(
-                if directory {
-                    picker::Op::Go
-                } else {
-                    picker::Op::Submit
-                },
-                w,
-                cx,
-            );
-            return true;
-        }
         self.edit.is_none()
             && (self.focus.is_focused(w)
                 || !matches!(k, "space" | "left" | "right" | "up" | "down" | "enter"))
@@ -447,6 +453,11 @@ impl GpuiWorkspace {
         match event {
             Event::Close => self.request_close(w, cx),
             Event::Shift(i, right) => self.panels.grid.shift(i, right),
+            Event::Preview(zoom) => {
+                self.panels.preview.zoom(zoom, w, cx, &self.panels.host);
+            }
+            Event::NextError => self.next_error(w, cx),
+            Event::JumpIssues => self.panels.page_scroll.scroll_to_top_of_item(1),
             Event::Respond(r) => self.respond(r, w, cx),
             Event::Picker(op) => self.picker_action(op, w, cx),
             Event::Generation(op) => {
@@ -500,6 +511,7 @@ impl GpuiWorkspace {
 impl Ui<'_> {
     pub(crate) fn panel(&self) -> Option<Div> {
         self.ws.panels.fields.borrow_mut().clear();
+        self.ws.panels.ring.stops.borrow_mut().clear();
         if let Some(host) = &self.ws.panels.host {
             return Some(self.host_view(host));
         }
@@ -551,6 +563,14 @@ impl Ui<'_> {
             _ => "",
         };
         let value = value.into();
+        if self.ws.panels.host.is_some() {
+            self.ws
+                .panels
+                .ring
+                .stops
+                .borrow_mut()
+                .push(host_controls::Stop::Field(key))
+        }
         self.ws
             .panels
             .fields
@@ -630,11 +650,10 @@ impl Ui<'_> {
                             .text_size(s.px(16.))
                             .font_weight(gpui::FontWeight::BOLD),
                     )
-                    .child(
-                        body.min_h_0()
-                            .id("page-body")
-                            .when(!settings, |b| b.overflow_y_scroll()),
-                    )
+                    .child(body.min_h_0().id("page-body").when(!settings, |b| {
+                        b.track_scroll(&self.ws.panels.page_scroll)
+                            .overflow_y_scroll()
+                    }))
                     .child(footer.justify_end().flex_shrink_0()),
             )
     }

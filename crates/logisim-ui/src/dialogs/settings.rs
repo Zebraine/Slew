@@ -57,7 +57,7 @@ fn visible(entry: &Entry, category: Category, q: &str, settings: Settings) -> bo
         })
     })
 }
-fn middle(s: &str, n: usize) -> String {
+pub(super) fn middle(s: &str, n: usize) -> String {
     let len = s.chars().count();
     if len <= n {
         return s.into();
@@ -1083,7 +1083,13 @@ impl Ui<'_> {
             .child(
                 label(middle(
                     text,
-                    ((self.panel_width() - 315.) / 8.).max(12.) as usize,
+                    ((self.panel_width().min(if self.ws.panels.host.is_some() {
+                        480.
+                    } else {
+                        940.
+                    }) - 190.)
+                        / 8.)
+                        .max(12.) as usize,
                 ))
                 .flex_1(),
             )

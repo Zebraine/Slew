@@ -629,6 +629,12 @@ impl Files {
                 self.activate_plugins(&resolution, workspace, sim);
                 self.import_warnings(resolution.warnings);
             }
+            (Dialog::Plugins(mut resolution), Response::CheckAll) => {
+                for i in 0..resolution.rows.len() {
+                    resolution.check(i)
+                }
+                self.dialog = Some(Dialog::Plugins(resolution));
+            }
             (Dialog::Plugins(mut resolution), Response::CheckPlugin(index)) => {
                 resolution.check(index);
                 self.dialog = Some(Dialog::Plugins(resolution));

@@ -366,7 +366,7 @@ impl GpuiWorkspace {
                 let Some(name) = f.selected.and_then(|i| list.get(i)) else {
                     return false;
                 };
-                if !f.name.is_empty() && !s.rename {
+                if !f.name.is_empty() || s.rename {
                     return true;
                 }
                 f.name = name.clone();
@@ -478,6 +478,7 @@ impl Ui<'_> {
                                 value != expr && !g.pending() && !g.computing,
                                 action(Op::Mode(value)),
                             )
+                            .debug_selector(|| format!("representation-{value}"))
                         },
                     ))
                     .when(!expr, |v| {
@@ -584,7 +585,7 @@ impl Ui<'_> {
             } else {
                 ""
             };
-            let mut line = row().gap(self.skin.gap()).child(
+            let mut line = row().flex_shrink_0().gap(self.skin.gap()).child(
                 label(format!("{idx:02}  {significance}"))
                     .font_family(mono())
                     .w(self.skin.px(100.)),

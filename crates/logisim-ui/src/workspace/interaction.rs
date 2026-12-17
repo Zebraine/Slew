@@ -605,7 +605,7 @@ impl GpuiWorkspace {
             Action::Rate(rate) if matches!(self.modal, Some(Modal::Rate(_))) => {
                 self.edit = None;
                 self.modal = Some(Modal::Rate(rate.get().to_string()));
-                return self.accept(w, cx);
+                return self.focus_modal(w, cx);
             }
             Action::CustomRate => {
                 return self.show_modal(

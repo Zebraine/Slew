@@ -258,7 +258,7 @@ impl Ui<'_> {
             .into_iter()
             .map(|n| {
                 Item::new(
-                    format!("{} Hz", frequency::format_target(n)),
+                    dialogs::frequency::preset(n),
                     Action::Rate(TickHz::new(n).unwrap()),
                 )
                 .selected(n == self.model.settings.tick_hz.get())
