@@ -37,3 +37,92 @@ fn latest_view_does_not_replace_actions_or_cross_context_versions() {
     drop(rx);
     assert!(!sender.publish(view(5)));
 }
+
+#[test]
+fn worker_exit_before_first_snapshot_is_an_error_and_honors_versions() {
+    let mut m = CanvasModel::default();
+    let context = m.editor.session.context.clone();
+    m.editor.simulation.view.awaiting_snapshot = true;
+    assert!(!m.disconnected(1, &context));
+    assert_eq!(m.editor.simulation.view.status(), "Preparing circuit");
+    assert!(m.disconnected(0, &context));
+    let v = &m.editor.simulation.view;
+    assert_eq!(v.status(), "Error");
+    assert_eq!(
+        v.issues[0].message,
+        "Simulation worker stopped. Restart the application."
+    );
+    let view = SimulationView {
+        awaiting_snapshot: true,
+        issues: v.issues.clone(),
+        ..Default::default()
+    };
+    m.set_simulation(view);
+    assert_eq!(m.editor.simulation.view.state_label(), "Error");
+    assert!(!m.disconnected(0, &context));
+}
+
+#[test]
+fn modal_text_popup_ime_and_plugin_keyboard_gate_global_shortcuts() {
+    use logisim_core::{Component, Point};
+    use logisim_editor::editor::Tool;
+    let mut m = CanvasModel::default();
+    let down = input::key_event(
+        &gpui::Keystroke::parse("ctrl-s").unwrap(),
+        false,
+        true,
+        false,
+    )
+    .unwrap();
+    let active = Focus {
+        window_focused: true,
+        canvas_focused: true,
+        ..Default::default()
+    };
+    let shortcuts = m.settings.shortcuts;
+    for focus in [
+        Focus {
+            modal: true,
+            ..active
+        },
+        Focus {
+            text_edit: true,
+            ..active
+        },
+        Focus {
+            popup: true,
+            ..active
+        },
+    ] {
+        let mut events = vec![down];
+        m.commands()
+            .dispatch(focus, &shortcuts, &mut events, |k| Event::Key(*k));
+        assert_eq!(events.len(), 1)
+    }
+    let mut events = vec![Event::Key(down), Event::Ime];
+    m.commands()
+        .dispatch(active, &shortcuts, &mut events, |k| *k);
+    assert_eq!(events.len(), 2);
+    m.set_blocked(true);
+    assert!(!m.key(down, false));
+    m.set_blocked(false);
+    let plugin =
+        logisim_plugin::Plugin::load(include_bytes!("../../../../plugins/input/input.wasm"))
+            .unwrap();
+    let id = m
+        .editor
+        .session
+        .circuit
+        .add_component(Component::from_plugin(
+            plugin.manifest().components().remove(0),
+            Point::ZERO,
+        ));
+    m.libraries.push(plugin.library());
+    m.editor.set_tool(Tool::Poke);
+    assert!(m.editor.focus_plugin_keyboard(id, &m.libraries));
+    m.key(down, false);
+    assert!(m.file_actions.is_empty());
+    m.editor.simulation.release_keyboard();
+    assert!(m.key(down, false));
+    assert_eq!(m.file_actions, [FileAction::Save])
+}

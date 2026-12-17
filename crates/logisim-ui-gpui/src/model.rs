@@ -74,6 +74,11 @@ impl CanvasModel {
                     .timer(Duration::from_secs_f64(1. / 60.))
                     .await;
             }
+            let _ = weak.update(cx, |model, cx| {
+                if model.disconnected(version, &context) {
+                    cx.notify();
+                }
+            });
         }));
         SnapshotSender(tx)
     }
@@ -87,9 +92,46 @@ impl CanvasModel {
         if self.version != version || &self.editor.session.context != context {
             return false;
         }
+        self.set_simulation(view);
+        true
+    }
+
+    fn disconnected(&mut self, version: u64, context: &logisim_editor::editor::Context) -> bool {
+        if !self.editor.simulation.view.awaiting_snapshot {
+            return false;
+        }
+        self.apply_snapshot(
+            version,
+            context,
+            SimulationView {
+                issues: vec![logisim_editor::SimulationIssue {
+                    message: self
+                        .settings
+                        .language
+                        .translate("Simulation worker stopped. Restart the application.")
+                        .into(),
+                    targets: Default::default(),
+                }],
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn set_simulation(&mut self, mut view: SimulationView) {
+        if view.limited || view.plugin_error_count > 0 || !view.issues.is_empty() {
+            view.awaiting_snapshot = false;
+        }
         self.editor.simulation.view = view;
         self.refresh_focus();
-        true
+    }
+
+    pub(crate) fn commands(&mut self) -> Commands<'_> {
+        Commands {
+            editor: &mut self.editor,
+            appearance: &mut self.appearance,
+            file_actions: &mut self.file_actions,
+            name_dialog: &mut self.name_dialog,
+        }
     }
 
     /// Block gestures and immediately release captured keys and momentary
@@ -142,20 +184,15 @@ impl CanvasModel {
             return false;
         }
         let mut events = vec![event];
-        Commands {
-            editor: &mut self.editor,
-            appearance: &mut self.appearance,
-            file_actions: &mut self.file_actions,
-            name_dialog: &mut self.name_dialog,
-        }
-        .dispatch(
+        let shortcuts = self.settings.shortcuts;
+        self.commands().dispatch(
             Focus {
                 window_focused: true,
                 canvas_focused: true,
                 mac,
                 ..Default::default()
             },
-            &self.settings.shortcuts,
+            &shortcuts,
             &mut events,
             |k| Event::Key(*k),
         );

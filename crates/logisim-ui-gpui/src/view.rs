@@ -99,6 +99,10 @@ impl<const ART: bool> CanvasView<ART> {
         cx.notify()
     }
 
+    pub(crate) fn fit_pending(&self) -> bool {
+        self.fit.get()
+    }
+
     fn blur(&mut self, cx: &mut Context<Self>) {
         self.pointer = Pointer::default();
         self.ime = Composition::default();
@@ -251,6 +255,53 @@ impl<const ART: bool> CanvasView<ART> {
         }
     }
 
+    fn hover_text(&self, cx: &App) -> Option<String> {
+        use logisim_editor::{
+            appearance::{AppearanceEditor, Target},
+            i18n::{self, tr},
+            tf,
+        };
+        let m = self.model.read(cx);
+        if self.pointer.captured() || m.disabled() {
+            return None;
+        }
+        let v = self.viewport();
+        let world = v.world(self.pointer.at?);
+        i18n::with_language(m.settings.language, || {
+            if ART {
+                let Target::Port(id) = AppearanceEditor::hit(
+                    &m.appearance.preview(&m.editor),
+                    world,
+                    4. / v.camera.zoom,
+                )?
+                else {
+                    return None;
+                };
+                let pin = m.editor.session.circuit.component(id)?;
+                Some(tf!(
+                    "{} · {} · {} bit(s) · Pin ({}, {})",
+                    pin.label,
+                    tr(if pin.output { "Output" } else { "Input" }),
+                    pin.bits,
+                    pin.position.x,
+                    pin.position.y
+                ))
+            } else {
+                let hover = m
+                    .editor
+                    .signal_hover(world, 7. / v.camera.zoom, &m.libraries)?;
+                let mut lines = hover.label.into_iter().collect::<Vec<_>>();
+                if let Some(s) = hover.signal {
+                    lines.push(format!("{} · {}", s.text, tf!("{} bit", s.binary.len())));
+                    if s.binary != s.text {
+                        lines.push(s.binary.clone())
+                    }
+                }
+                Some(lines.join("\n"))
+            }
+        })
+    }
+
     fn scene(
         &self,
         bounds: Bounds<Pixels>,
@@ -270,13 +321,15 @@ impl<const ART: bool> CanvasView<ART> {
         let mut sample = self.pointer.sample(v.camera, v.rect);
         sample.blocked = m.disabled();
         self.sink.set_scale(w.scale_factor());
-        let cursor = if ART {
-            self.sink
-                .appearance(&m.editor, &m.appearance, &m.settings, &sample);
-            None
-        } else {
-            self.sink.circuit(&m.editor, &m.settings, v, Some(&sample))
-        };
+        let cursor = logisim_editor::i18n::with_language(m.settings.language, || {
+            if ART {
+                self.sink
+                    .appearance(&m.editor, &m.appearance, &m.settings, &sample);
+                None
+            } else {
+                self.sink.circuit(&m.editor, &m.settings, v, Some(&sample))
+            }
+        });
         let style = if sample.panning && self.pointer.captured() {
             Some(CursorStyle::ClosedHand)
         } else if sample.panning && sample.hovered {
@@ -296,6 +349,7 @@ impl<const ART: bool> Render for CanvasView<ART> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let prepare = cx.entity();
         let entity = cx.entity();
+        let skin = crate::widgets::Skin::new(&self.model.read(cx).settings);
         div()
             .id(if ART {
                 "appearance-canvas"
@@ -305,6 +359,7 @@ impl<const ART: bool> Render for CanvasView<ART> {
             .size_full()
             .overflow_hidden()
             .track_focus(&self.focus)
+            .when_some(self.hover_text(cx), |d, h| crate::widgets::hint(d, skin, h))
             .on_any_mouse_down(cx.listener(Self::press))
             .on_mouse_move(cx.listener(|v, e, _, cx| {
                 if !v.pointer.captured() {

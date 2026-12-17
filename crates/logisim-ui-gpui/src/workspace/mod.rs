@@ -1,0 +1,586 @@
+//! Native shell for the shared editor. The host observes GpuiWorkspace,
+//! drains requests, and publishes versioned snapshots through CanvasModel.
+mod catalogue;
+mod interaction;
+mod menus;
+mod sidebar;
+mod toolbar;
+use crate::{
+    AppearanceCanvasView, CanvasModel, CircuitCanvasView, GpuiCanvasSink, export,
+    inspector::{Control, Form, Number, Row, Value},
+    widgets::*,
+};
+use gpui::{
+    App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, WeakEntity, Window, div, prelude::*, px,
+};
+use interaction::Modal;
+use logisim_core::{Id, Kind, Project};
+use logisim_editor::{
+    Camera, DefaultZoom, Density, DocumentView, FileAction, Settings, SimulationAction, TickHz,
+    appearance::{self, Target},
+    drawing::Viewport,
+    editor::{self, Tool},
+    i18n::{self, tr},
+    libraries::LibraryGroup,
+    project::{CircuitCommand, NameDialog},
+    shortcuts::Command,
+    simulation::frequency,
+    tf,
+    workspace::shortcuts::Commands,
+};
+use logisim_plugin_api::presentation::Library;
+pub use logisim_preferences::host::{LayoutTab, WorkspaceLayout};
+pub(crate) use menus::Item;
+use menus::Popup;
+use std::{cell::Cell, collections::BTreeSet};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dialog {
+    Settings,
+    ProjectOptions,
+    Analysis(Id),
+    Memory { placing: bool, id: Id },
+    Pla { placing: bool, id: Id },
+}
+#[derive(Default)]
+pub struct Requests {
+    pub files: Vec<FileAction>,
+    pub simulation: Vec<SimulationAction>,
+    pub dialogs: Vec<Dialog>,
+}
+#[derive(Clone, PartialEq)]
+pub(crate) enum Field {
+    Search(LayoutTab),
+    Property(usize),
+    Number(usize, Number),
+    Color(usize, usize),
+    Argument(Id, String),
+    Input(Id, u8),
+    Name,
+    Rate,
+    Zoom,
+}
+#[derive(Clone, Copy)]
+pub(crate) enum Drag {
+    Panel {
+        horizontal: bool,
+        at: Point<Pixels>,
+        initial: WorkspaceLayout,
+    },
+    Slider(Slider, Number, gpui::Bounds<Pixels>),
+    Button,
+}
+#[derive(Clone, Copy)]
+pub(crate) enum Slider {
+    Property(usize),
+    Channel(usize),
+}
+#[derive(Clone, Copy)]
+pub(crate) enum Zoom {
+    Fit,
+    Reset,
+    Factor(f32),
+    Set(f32),
+}
+#[derive(Clone)]
+pub(crate) enum Action {
+    Command(Command),
+    File(FileAction),
+    Dialog(Dialog),
+    Sim(SimulationAction),
+    Popup(Vec<Item>),
+    Back,
+    Close,
+    Accept,
+    About,
+    Minimize,
+    Maximize,
+    Rate(TickHz),
+    CustomRate,
+    Zoom(Zoom),
+    Grid,
+    Project(Id, CircuitCommand),
+    Main(Id),
+    Open(Id, bool),
+    Instance(Id),
+    Mode(bool),
+    Delete,
+    Tool(Tool),
+    Plugin(usize, usize),
+    Invoke(Id, String),
+    Artwork(appearance::Command),
+    Draw(appearance::Tool),
+    Target(Target),
+    Vertex(Id, usize),
+    Revert,
+    Generate,
+    Snap,
+    Property(usize, Value),
+    PickColor(usize, Vec<u8>),
+    Issue(BTreeSet<Id>),
+    Tab(LayoutTab),
+    Clear,
+    Group(String),
+}
+pub struct GpuiWorkspace {
+    pub model: Entity<CanvasModel>,
+    pub circuit: Entity<CircuitCanvasView>,
+    pub appearance: Entity<AppearanceCanvasView>,
+    pub document: DocumentView,
+    pub recent: Vec<String>,
+    pub libraries: Vec<LibraryGroup>,
+    pub(crate) layout: WorkspaceLayout,
+    pub(crate) focus: FocusHandle,
+    pub(crate) edit: Option<(Field, Draft)>,
+    pub(crate) drag: Option<Drag>,
+    chrome: std::rc::Rc<GpuiCanvasSink>,
+    context: editor::Context,
+    popup: Option<Popup>,
+    modal: Option<Modal>,
+    dialogs: Vec<Dialog>,
+    host_busy: bool,
+    suspended: bool,
+    navigation: catalogue::Navigation,
+}
+impl GpuiWorkspace {
+    pub fn new(model: Entity<CanvasModel>, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let circuit = cx.new(|cx| CircuitCanvasView::new(model.clone(), w, cx));
+        let appearance = cx.new(|cx| AppearanceCanvasView::new(model.clone(), w, cx));
+        let focus = cx.focus_handle();
+        let context = model.read(cx).editor.session.context.clone();
+        cx.observe_in(&model, w, |v, _, w, cx| v.synchronize(w, cx))
+            .detach();
+        cx.observe_window_activation(w, |v, w, cx| {
+            if !w.is_window_active() {
+                v.end_drag(cx);
+                v.finish_text(Edit::Commit, w, cx);
+                if v.popup.take().is_some() && !v.busy() {
+                    v.focus_canvas(w, cx)
+                }
+                cx.notify()
+            }
+        })
+        .detach();
+        let view = Self {
+            chrome: std::rc::Rc::new(GpuiCanvasSink::new(w.scale_factor())),
+            model,
+            circuit,
+            appearance,
+            document: Default::default(),
+            recent: vec![],
+            libraries: vec![],
+            layout: Default::default(),
+            focus,
+            edit: None,
+            drag: None,
+            context,
+            popup: None,
+            modal: None,
+            dialogs: vec![],
+            host_busy: false,
+            suspended: false,
+            navigation: Default::default(),
+        };
+        view.focus_canvas(w, cx);
+        view
+    }
+    pub fn layout(&self) -> WorkspaceLayout {
+        self.layout
+    }
+    pub fn set_layout(&mut self, layout: WorkspaceLayout, cx: &mut Context<Self>) {
+        let layout = sidebar::bounded(layout);
+        if self.layout != layout {
+            self.layout = layout;
+            cx.notify()
+        }
+    }
+    pub fn settings(&self, cx: &App) -> Settings {
+        self.model.read(cx).settings
+    }
+    pub fn set_document(&mut self, document: DocumentView, cx: &mut Context<Self>) {
+        let old = &self.document;
+        if old.title == document.title
+            && old.path == document.path
+            && old.untitled == document.untitled
+            && old.circuit_name == document.circuit_name
+            && old.dirty == document.dirty
+            && old.partial == document.partial
+        {
+            return;
+        }
+        self.document = document;
+        cx.notify();
+    }
+
+    /// Begin a fresh document lifetime even when IDs and the main circuit
+    /// match. The previous producer and all UI state targeting old IDs expire.
+    pub fn replace_project(
+        &mut self,
+        project: Project,
+        document: DocumentView,
+        libraries: Vec<Library>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> crate::SnapshotSender {
+        self.edit = None;
+        self.drag = None;
+        self.modal = None;
+        self.popup = None;
+        self.dialogs.clear();
+        self.navigation = Default::default();
+        self.libraries.clear();
+        self.document = document;
+        let sender = self.model.update(cx, |m, cx| {
+            m.editor.replace_document(project, m.settings);
+            m.appearance = Default::default();
+            m.name_dialog = None;
+            m.libraries = libraries;
+            m.file_actions.clear();
+            m.set_blocked(self.host_busy);
+            self.context = m.editor.session.context.clone();
+            m.snapshots(cx)
+        });
+        self.zoom(
+            if self.settings(cx).default_zoom == DefaultZoom::Fit {
+                Zoom::Fit
+            } else {
+                Zoom::Reset
+            },
+            cx,
+        );
+        self.focus_canvas(w, cx);
+        sender
+    }
+
+    /// Use at host boundaries such as a native close request. This resolves
+    /// the in-progress field and cancels uncommitted canvas gestures.
+    pub fn finish_edit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.finish_text(Edit::Commit, w, cx);
+        self.end_drag(cx);
+        self.model.update(cx, |m, cx| {
+            m.commands().finish_edit();
+            cx.notify()
+        });
+    }
+    pub fn set_settings(&mut self, s: Settings, cx: &mut Context<Self>) {
+        if self.settings(cx) == s {
+            return;
+        }
+        self.model.update(cx, |m, cx| {
+            m.settings = s.normalized();
+            m.editor.display = m.settings.editor_display();
+            m.editor
+                .configure_placement(m.settings.placement_defaults(), s.remember_last_properties);
+            cx.notify()
+        })
+    }
+    pub fn take_requests(&mut self, cx: &mut Context<Self>) -> Requests {
+        self.model.update(cx, |m, _| Requests {
+            files: std::mem::take(&mut m.file_actions),
+            simulation: std::mem::take(&mut m.editor.simulation.actions),
+            dialogs: std::mem::take(&mut self.dialogs),
+        })
+    }
+    pub fn set_host_state(&mut self, busy: bool, suspend_simulation: bool, cx: &mut Context<Self>) {
+        if self.host_busy == busy && self.suspended == suspend_simulation {
+            return;
+        }
+        if busy {
+            self.popup = None;
+            self.end_drag(cx)
+        }
+        self.host_busy = busy;
+        self.suspended = suspend_simulation;
+        self.update_block(cx);
+        cx.notify()
+    }
+    pub(crate) fn host_blocked(&self) -> bool {
+        self.host_busy
+    }
+    pub fn busy(&self) -> bool {
+        self.host_busy || self.modal.is_some()
+    }
+    pub fn suspends_simulation(&self) -> bool {
+        self.suspended
+    }
+    pub fn viewport(&self, cx: &App) -> Viewport {
+        if self.context.appearance_mode {
+            self.appearance.read(cx).viewport()
+        } else {
+            self.circuit.read(cx).viewport()
+        }
+    }
+    /// Capture the current logical viewport for PNG export or private print
+    /// spooling. This uses the same scene and scale-independent CPU renderer.
+    pub fn canvas_png(&self, scale: f32, cx: &App) -> Result<Vec<u8>, String> {
+        if !scale.is_finite() || scale <= 0. {
+            return Err("Invalid scale".into());
+        }
+        let v = self.viewport(cx);
+        let m = self.model.read(cx);
+        i18n::with_language(m.settings.language, || {
+            let sink = GpuiCanvasSink::new(scale);
+            if self.context.appearance_mode {
+                sink.appearance(
+                    &m.editor,
+                    &m.appearance,
+                    &m.settings,
+                    &logisim_editor::input::CanvasInput {
+                        camera: v.camera,
+                        rect: v.rect,
+                        blocked: true,
+                        ..Default::default()
+                    },
+                );
+            } else {
+                sink.circuit(&m.editor, &m.settings, v, None);
+            }
+            export::png(&sink, v.rect, &sink.take())
+        })
+    }
+    fn update_block(&self, cx: &mut Context<Self>) {
+        let blocked = self.busy();
+        self.model.update(cx, |m, cx| {
+            m.set_blocked(blocked);
+            cx.notify()
+        })
+    }
+    fn focus_canvas(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let handle = if self.context.appearance_mode {
+            self.appearance.focus_handle(cx)
+        } else {
+            self.circuit.focus_handle(cx)
+        };
+        w.focus(&handle, cx)
+    }
+    fn zoom(&self, z: Zoom, cx: &mut Context<Self>) {
+        let v = self.viewport(cx);
+        let mut camera = v.camera;
+        match z {
+            Zoom::Reset => camera = Camera::default(),
+            Zoom::Factor(n) => camera.set_zoom(camera.zoom * n, v.rect.size()),
+            Zoom::Set(n) => camera.set_zoom(n, v.rect.size()),
+            Zoom::Fit => {}
+        }
+        if self.context.appearance_mode {
+            self.appearance.update(cx, |a, cx| {
+                if matches!(z, Zoom::Fit) {
+                    a.fit(cx)
+                } else {
+                    a.set_camera(camera, cx)
+                }
+            })
+        } else {
+            self.circuit.update(cx, |a, cx| {
+                if matches!(z, Zoom::Fit) {
+                    a.fit(cx)
+                } else {
+                    a.set_camera(camera, cx)
+                }
+            })
+        }
+    }
+    fn synchronize(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let (context, field, name, error) = self.model.update(cx, |m, cx| {
+            if let Some(id) = m.editor.open_instance.take() {
+                m.editor.enter_instance(id);
+                cx.notify()
+            }
+            if let Some(id) = m.editor.analyze_circuit.take() {
+                self.dialogs.push(Dialog::Analysis(id))
+            }
+            if let Some((placing, id)) = m.editor.memory_target.take() {
+                self.dialogs.push(Dialog::Memory { placing, id })
+            }
+            if let Some((placing, id)) = m.editor.pla_target.take() {
+                self.dialogs.push(Dialog::Pla { placing, id })
+            }
+            let context = m.editor.session.context.clone();
+            if self.context != context {
+                m.editor.simulation.release_momentary();
+                m.editor.simulation.release_keyboard();
+                m.appearance.reset_context()
+            }
+            let text = std::mem::take(&mut m.editor.focus_text)
+                | std::mem::take(&mut m.appearance.focus_text);
+            let input = std::mem::take(&mut m.editor.simulation.focus_value);
+            let field = if text || input {
+                Form::build(m).rows.into_iter().find_map(|r| match r {
+                    Row::Field(i, _, Control::Text(s, n, multi)) if text => {
+                        Some((Field::Property(i), s, n, multi))
+                    }
+                    Row::Input(id, bits, s) if input => {
+                        Some((Field::Input(id, bits), s, 10, false))
+                    }
+                    _ => None,
+                })
+            } else {
+                None
+            };
+            (
+                context,
+                field,
+                m.name_dialog.take(),
+                m.editor.project_error.take(),
+            )
+        });
+        if context != self.context {
+            self.context = context;
+            self.edit = None;
+            self.popup = None;
+            self.zoom(
+                if self.context.appearance_mode
+                    || self.settings(cx).default_zoom == DefaultZoom::Fit
+                {
+                    Zoom::Fit
+                } else {
+                    Zoom::Reset
+                },
+                cx,
+            );
+            self.focus_canvas(w, cx)
+        }
+        if let Some((key, value, limit, multi)) = field {
+            self.start_text(key, value, limit, multi, w, cx)
+        }
+        if let Some(name) = name {
+            self.show_modal(Modal::Name(name), w, cx)
+        }
+        if let Some(error) = error {
+            self.show_modal(Modal::Error(error), w, cx)
+        }
+        cx.notify()
+    }
+}
+pub(crate) struct Ui<'a> {
+    pub(crate) ws: &'a GpuiWorkspace,
+    model: &'a CanvasModel,
+    pub(crate) owner: WeakEntity<GpuiWorkspace>,
+    pub(crate) skin: Skin,
+    pub(crate) ids: Cell<usize>,
+    width: f32,
+    height: f32,
+    zoom: f32,
+    mac: bool,
+}
+impl Ui<'_> {
+    fn shell(&self) -> Div {
+        let s = self.skin;
+        let art = self.ws.context.appearance_mode;
+        let center = if art {
+            self.ws.appearance.clone().into_any_element()
+        } else {
+            self.ws.circuit.clone().into_any_element()
+        };
+        let owner = self.owner.clone();
+        let host = div().flex_1().min_w_0().h_full().child(center).on_mouse_up(
+            MouseButton::Right,
+            move |e, w, cx| {
+                let _ = owner.update(cx, |v, cx| v.context_menu(e.position, w, cx));
+            },
+        );
+        let mut base = column()
+            .size_full()
+            .overflow_hidden()
+            .bg(color(s.p.chrome))
+            .text_color(color(s.p.ink))
+            .text_size(s.px(13.))
+            .line_height(s.px(18.))
+            .child(self.menu_bar())
+            .child(self.toolbar())
+            .child(
+                row()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.sidebar())
+                    .child(self.split_pane(
+                        true,
+                        WorkspaceLayout {
+                            sidebar_width: s.m.sidebar.project(
+                                self.sidebar_width(),
+                                Density::Comfortable.metrics().sidebar,
+                            ),
+                            ..self.ws.layout
+                        },
+                    ))
+                    .child(host),
+            );
+        if let Some(p) = &self.ws.popup {
+            base = base.child(self.popup_menu(p))
+        }
+        if let Some(modal) = &self.ws.modal {
+            base = base.child(self.modal(modal))
+        }
+        if self.ws.host_busy {
+            base = base.child(div().absolute().inset_0().occlude())
+        }
+        base
+    }
+}
+impl Render for GpuiWorkspace {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = Skin::new(&self.settings(cx));
+        let size = w.viewport_size();
+        let ui = Ui {
+            ws: self,
+            model: self.model.read(cx),
+            owner: cx.weak_entity(),
+            skin: s,
+            ids: Cell::new(0),
+            width: f32::from(size.width) / s.scale,
+            height: f32::from(size.height) / s.scale,
+            zoom: self.viewport(cx).camera.zoom,
+            mac: cx.platform_info().is_mac(),
+        };
+        let root = i18n::with_language(ui.model.settings.language, || ui.shell());
+        // Fit is computed by the child in prepaint, after the sidebar has
+        // already read its zoom. Invalidate once if that read went stale.
+        let displayed = ui.zoom;
+        let active_fit = if self.context.appearance_mode {
+            self.appearance.read(cx).fit_pending()
+        } else {
+            self.circuit.read(cx).fit_pending()
+        };
+        if active_fit {
+            cx.on_next_frame(w, move |v, _, cx| {
+                if v.viewport(cx).camera.zoom != displayed {
+                    cx.notify()
+                }
+            })
+        }
+        let owner = cx.weak_entity();
+        // A release can land outside the hitbox, even outside the window.
+        // Capture at window scope, just as the canvas does for routed wires.
+        let capture = gpui::canvas(
+            |_, _, _| (),
+            move |_, _, w, _| {
+                let moving = owner.clone();
+                w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && let Some(view) = moving.upgrade()
+                        && view.read(cx).capturing()
+                    {
+                        view.update(cx, |v, cx| v.motion(e, w, cx));
+                    }
+                });
+                w.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && e.button == MouseButton::Left
+                        && let Some(view) = owner.upgrade()
+                        && view.read(cx).capturing()
+                    {
+                        view.update(cx, |v, cx| v.end_drag(cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full();
+        root.id("workspace")
+            .child(capture)
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::key))
+    }
+}

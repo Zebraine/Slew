@@ -1,14 +1,22 @@
-//! GPUI circuit and appearance canvases.
+//! Native GPUI workbench and standalone circuit and appearance canvases.
 //!
-//! Share a single [CanvasModel] entity between the workbench and its active
-//! surface. Mount [AppearanceCanvasView] when the editor context is in
-//! appearance mode and [CircuitCanvasView] otherwise. Observe the model to
-//! drain file and simulation actions in order. Call [CanvasModel::snapshots]
-//! whenever the host changes the simulation context.
+//! Mount [GpuiWorkspace] with one shared [CanvasModel]. Observe the workspace,
+//! drain [GpuiWorkspace::take_requests], and pass file and simulation actions
+//! to their host services in order. The host owns the close guard, document
+//! binding, persisted panel layout and the lifetime of the simulation worker.
+//! Use [GpuiWorkspace::replace_project] to start a new document and call
+//! [CanvasModel::snapshots] on subsequent context changes. Observe changes
+//! to the published project, not the working circuit during a gesture.
 //!
-//! For export, create a [GpuiCanvasSink] at the requested scale, emit the
+//! Hosts can call [GpuiWorkspace::canvas_png] on Export Image or Print.
+//! For headless export, create a [GpuiCanvasSink] at the requested scale, emit the
 //! editor scene, and give [export::png] the viewport and [GpuiCanvasSink::take]
 //! result. No GPUI application is needed for either step.
+mod inspector;
+mod widgets;
+pub mod workspace;
+pub use logisim_editor::{DocumentView, FileAction, SimulationAction, SimulationView};
+pub use workspace::{Dialog, GpuiWorkspace, Requests};
 mod canvas;
 pub mod export;
 pub mod input;
