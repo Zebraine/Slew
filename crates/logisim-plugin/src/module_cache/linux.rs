@@ -85,6 +85,18 @@ fn private_root(path: &Path, uid: u32) -> io::Result<()> {
 
 struct Scratch(PathBuf);
 
+impl Scratch {
+    // Wasmtime's background cleanup may unlink any unfamiliar file under
+    // its cache root. Keep the host's pending rename outside that namespace.
+    fn upstream(&self) -> PathBuf {
+        self.0.join("wasmtime")
+    }
+
+    fn modules(&self) -> PathBuf {
+        self.upstream().join("modules")
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         // Wasmtime's maintenance thread can still be writing stats by absolute path.
@@ -117,7 +129,8 @@ pub(super) fn prepare(root: &Path, source: Key) -> io::Result<Cache> {
     DirBuilder::new().mode(0o700).create(&stage)?;
     let scratch = Scratch(stage);
     let mut options = wasmtime::CacheConfig::new();
-    options.with_directory(&scratch.0);
+    DirBuilder::new().mode(0o700).create(scratch.upstream())?;
+    options.with_directory(scratch.upstream());
     let cache = wasmtime::Cache::new(options)
         .map_err(|_| io::Error::other("Could not initialize private Wasmtime cache"))?;
     let mut config = backend::wasmtime_config();
@@ -153,6 +166,13 @@ fn artifact_names(bytes: &[u8]) -> io::Result<(&str, &str)> {
         return Err(invalid("Invalid Wasmtime cache artifact name"));
     }
     Ok((dir, file))
+}
+
+fn listed<T>(entry: io::Result<T>) -> io::Result<Option<T>> {
+    match entry {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        result => result.map(Some),
+    }
 }
 
 fn limited(file: File) -> io::Result<Vec<u8>> {
@@ -262,7 +282,7 @@ impl Cache {
             .position(|&b| b == b'\n')
             .ok_or_else(|| invalid("Invalid cache record header"))?;
         let (dir, file) = artifact_names(&artifact[..split])?;
-        let dir = self.scratch.0.join("modules").join(dir);
+        let dir = self.scratch.modules().join(dir);
         fs::create_dir_all(&dir)?;
         let mut restored = File::create_new(dir.join(file))?;
         restored.write_all(&artifact[split + 1..])?;
@@ -276,13 +296,24 @@ impl Cache {
         // The upstream cache may select a new compiler directory (e.g. a debug rebuild).
         // Only publish its fresh atomic replacement, never the input that just missed.
         let previous_inode = restored.map(File::metadata).transpose()?.map(|m| m.ino());
-        let modules = self.scratch.0.join("modules");
+        let modules = self.scratch.modules();
         for directory in fs::read_dir(modules)? {
             let directory = directory?;
-            if !directory.file_type()?.is_dir() {
+            // The background cache worker can retire temporary stats entries
+            // during iteration. Filter names before metadata and tolerate only
+            // vanished entries inside this private scratch tree.
+            if !directory
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(b"wasmtime-")
+                || !listed(directory.file_type())?.is_some_and(|ty| ty.is_dir())
+            {
                 continue;
             }
-            for file in fs::read_dir(directory.path())? {
+            let Some(files) = listed(fs::read_dir(directory.path()))? else {
+                continue;
+            };
+            for file in files {
                 let file = file?;
                 let names = format!(
                     "{}/{}",
@@ -290,12 +321,15 @@ impl Cache {
                     file.file_name().to_string_lossy()
                 );
                 if Some(file.ino()) == previous_inode
-                    || !file.file_type()?.is_file()
                     || artifact_names(names.as_bytes()).is_err()
+                    || !listed(file.file_type())?.is_some_and(|ty| ty.is_file())
                 {
                     continue;
                 }
-                let payload = limited(File::open(file.path())?)?;
+                let Some(artifact) = listed(File::open(file.path()))? else {
+                    continue;
+                };
+                let payload = limited(artifact)?;
                 if payload.len() + 65 + HEADER.len() + names.len() > MAX_RECORD {
                     return Err(invalid("Compiled artifact exceeds slot budget"));
                 }
