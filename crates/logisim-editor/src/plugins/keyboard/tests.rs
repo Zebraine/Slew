@@ -2,8 +2,7 @@ use super::*;
 use crate::input::Modifiers;
 use logisim_core::{Component, Point};
 
-#[test]
-fn captured_keys_preserve_order_and_release_even_when_modifiers_change() {
+fn keyboard_fixture() -> (EditSession, Id, [Library; 1]) {
     let manifest = api::Manifest {
         execution: None,
         abi: 3,
@@ -36,6 +35,65 @@ fn captured_keys_preserve_order_and_release_even_when_modifiers_change() {
         keys: Key::ALL.to_vec(),
     });
     let libraries = [library];
+
+    (session, id, libraries)
+}
+
+#[test]
+fn plugin_focus_blocks_workspace_commands_until_released() {
+    use crate::{
+        Editor, FileAction,
+        appearance::AppearanceEditor,
+        shortcuts::Shortcuts,
+        workspace::shortcuts::{Commands, Event, Focus as WindowFocus},
+    };
+    let (session, id, libraries) = keyboard_fixture();
+    let mut e: Editor = Editor::default();
+    e.session = session;
+    assert!(e.focus_plugin_keyboard(id, &libraries));
+    let mut commands = Commands {
+        editor: &mut e,
+        appearance: &mut AppearanceEditor::default(),
+        file_actions: &mut vec![],
+        name_dialog: &mut None,
+    };
+    let focus = WindowFocus {
+        window_focused: true,
+        canvas_focused: true,
+        ..Default::default()
+    };
+    let mut events = vec![KeyEvent {
+        key: KeyId::Named("S"),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers {
+            command: true,
+            ..Default::default()
+        },
+    }];
+    commands.dispatch(focus, &Shortcuts::default(), &mut events, |event| {
+        Event::Key(*event)
+    });
+    assert_eq!(events.len(), 1);
+    assert!(commands.file_actions.is_empty());
+    commands.editor.canvas_focus(false, true, &libraries);
+    assert!(matches!(
+        commands.editor.simulation.actions.as_slice(),
+        [SimulationAction::PluginInput {
+            event: InputEvent::ReleaseAll {},
+            ..
+        }]
+    ));
+    commands.dispatch(focus, &Shortcuts::default(), &mut events, |event| {
+        Event::Key(*event)
+    });
+    assert!(events.is_empty());
+    assert_eq!(*commands.file_actions, [FileAction::Save]);
+}
+
+#[test]
+fn captured_keys_preserve_order_and_release_even_when_modifiers_change() {
+    let (session, id, libraries) = keyboard_fixture();
     let mut view = SimulationView::default();
     let mut focus = Focus::capture(&session, &view, id, &libraries).unwrap();
     let mut actions = Vec::new();

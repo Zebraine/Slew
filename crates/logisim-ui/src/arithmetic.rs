@@ -1,41 +1,7 @@
-use crate::{canvas::Canvas, i18n::tr, tf};
+use crate::{canvas::Canvas, i18n::tr};
 use egui::{Align2, Color32, FontId, Painter, Rect, Stroke, StrokeKind, Ui};
 use logisim_core::{Arithmetic, BitSearch, Component, Kind, Point, Shift};
 
-pub(crate) fn port_label(c: &Component, index: usize) -> String {
-    if c.kind == Kind::Arithmetic(Arithmetic::BitAdder) && index > 0 {
-        return tf!("Input {}", index - 1);
-    }
-    tr(match (c.kind, index) {
-        (Kind::Arithmetic(Arithmetic::BitAdder), 0) => "Bit count",
-        (Kind::Arithmetic(Arithmetic::BitFinder), 0) => "Bit index",
-        (Kind::Arithmetic(Arithmetic::BitFinder), 1) => "Data input",
-        (Kind::Arithmetic(Arithmetic::BitFinder), 2) => "Found",
-        (Kind::Arithmetic(Arithmetic::Comparator), 0) => "Equal",
-        (Kind::Arithmetic(Arithmetic::Comparator), 3) => "Greater than",
-        (Kind::Arithmetic(Arithmetic::Comparator), 4) => "Less than",
-        (Kind::Arithmetic(Arithmetic::Adder), 3) => "Carry in",
-        (Kind::Arithmetic(Arithmetic::Adder), 4) => "Carry out",
-        (Kind::Arithmetic(Arithmetic::Subtractor), 3) => "Borrow in",
-        (Kind::Arithmetic(Arithmetic::Subtractor), 4) => "Borrow out",
-        (Kind::Arithmetic(Arithmetic::Multiplier), 0) => "Product low",
-        (Kind::Arithmetic(Arithmetic::Multiplier), 3) => "Addend",
-        (Kind::Arithmetic(Arithmetic::Multiplier), 4) => "Product high",
-        (Kind::Arithmetic(Arithmetic::Divider), 0) => "Quotient",
-        (Kind::Arithmetic(Arithmetic::Divider), 1) => "Dividend low",
-        (Kind::Arithmetic(Arithmetic::Divider), 2) => "Divisor",
-        (Kind::Arithmetic(Arithmetic::Divider), 3) => "Dividend high",
-        (Kind::Arithmetic(Arithmetic::Divider), 4) => "Remainder",
-        (Kind::Arithmetic(Arithmetic::Negator), 1) => "Data input",
-        (Kind::Arithmetic(Arithmetic::Shifter), 1) => "Data input",
-        (Kind::Arithmetic(Arithmetic::Shifter), 2) => "Shift amount",
-        (_, 0) => "Result",
-        (_, 1) => "Operand A",
-        (_, 2) => "Operand B",
-        _ => "Port",
-    })
-    .to_owned()
-}
 pub(crate) fn fields(ui: &mut Ui, c: &mut Component) -> bool {
     let mut active = false;
     match c.kind {

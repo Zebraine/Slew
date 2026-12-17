@@ -1,5 +1,8 @@
 use super::*;
 use crate::theme::SignalPaletteUi as _;
+use egui::Pos2;
+use logisim_core::{Component, Gate, GateSize, Point, Project};
+use std::collections::BTreeSet;
 #[test]
 fn edits_restore_geometry_and_selection_through_undo_redo() {
     let mut e = Editor::default();
@@ -41,10 +44,8 @@ fn repeated_paste_assigns_unique_ids_and_leaves_original_untouched() {
 }
 #[test]
 fn property_typing_is_one_undo_transaction() {
-    let mut e = Editor {
-        template: Component::new(Kind::Tunnel, Point::ZERO),
-        ..Editor::default()
-    };
+    let mut e = Editor::default();
+    e.template = Component::new(Kind::Tunnel, Point::ZERO);
     e.place(Point::new(100, 100));
     for label in ["D", "DA", "DAT", "DATA"] {
         let mut c = e.session.circuit.components[0].clone();
@@ -199,7 +200,10 @@ fn display_switches_change_wire_paint_only() {
                 show_connection_markers
             );
         }
-        assert_eq!(app.editor.hit(vec2(90., 40.), 2.), Some(selected));
+        assert_eq!(
+            app.editor.hit(logisim_editor::Vec2F::new(90., 40.), 2.),
+            Some(selected)
+        );
         assert_eq!(app.circuit().connected_wires(selected), connected);
         assert_eq!(app.circuit().dangling_ends(), dangling);
         assert_eq!(app.editor.session.selection, BTreeSet::from([selected]));
@@ -335,7 +339,10 @@ fn wire_badges_leave_inspection_hit_selection_and_simulation_available() {
             assert!(painted.iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.rect.contains(badge.pos) && r.fill == p.surface && r.stroke.color == p.border_strong)));
         }
         assert_eq!((app.canvas.camera.offset, app.canvas.camera.zoom), camera);
-        assert_eq!(app.editor.hit(vec2(100., 80.), 2.), Some(id));
+        assert_eq!(
+            app.editor.hit(logisim_editor::Vec2F::new(100., 80.), 2.),
+            Some(id)
+        );
         let pointer = app.canvas.screen(Point::new(100, 80));
         frame(&mut app, vec![Event::PointerMoved(pointer)]);
         for _ in 0..3 {
@@ -611,8 +618,7 @@ fn project_and_plugin_templates_stay_out_of_builtin_memory() {
         e.template.label = "transient".into();
         e.set_tool(Tool::Place(Kind::Pin));
         assert!(
-            !e.remembered_templates
-                .as_ref()
+            !e.remembered_templates()
                 .unwrap()
                 .iter()
                 .any(|c| c.kind == kind)
@@ -680,7 +686,7 @@ fn document_replacement_uses_incoming_template_memory_setting() {
                 .add_component(Component::new(Kind::Pin, Point::new(100, 80)));
             editor.replace_document(project.clone(), incoming);
             assert_eq!(
-                editor.remembered_templates.as_deref(),
+                editor.remembered_templates(),
                 new_enabled.then_some([].as_slice()),
                 "{old_enabled} -> {new_enabled}"
             );

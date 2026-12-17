@@ -1,10 +1,6 @@
-use crate::{
-    canvas::Canvas,
-    i18n::tr,
-    simulation::{SimulationAction, SimulationView},
-};
+use crate::{canvas::Canvas, i18n::tr, simulation::SimulationView};
 use egui::{Align2, Color32, FontId, Painter, Rect, Stroke, StrokeKind, Ui};
-use logisim_core::{Component, Id, Kind, Point, Trigger};
+use logisim_core::{Component, Kind, Point, Trigger};
 
 pub use logisim_editor::TtyView;
 pub(crate) fn fields(ui: &mut Ui, c: &mut Component) -> bool {
@@ -57,41 +53,6 @@ pub(crate) fn fields(ui: &mut Ui, c: &mut Component) -> bool {
         }
     }
     active
-}
-pub(crate) fn input(ui: &Ui, id: Id, actions: &mut Vec<SimulationAction>) -> bool {
-    let mut keep_focus = true;
-    ui.input_mut(|i| {
-        i.events.retain(|event| {
-            if !keep_focus {
-                return true;
-            }
-            let mut text = None;
-            match event {
-                egui::Event::Text(s) | egui::Event::Paste(s) => text = Some(s.as_str()),
-                egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if !modifiers.command && !modifiers.ctrl && !modifiers.alt => match key {
-                    egui::Key::Enter => text = Some("\n"),
-                    egui::Key::Backspace => text = Some("\u{8}"),
-                    egui::Key::Escape | egui::Key::Tab => keep_focus = false,
-                    _ => {}
-                },
-                _ => {}
-            }
-            if let Some(text) = text {
-                // Native X11 character input exposes one low-16-bit code per key symbol.
-                for value in text.chars().map(|ch| ch as u32 as u16) {
-                    actions.push(SimulationAction::TypeCharacter { id, value });
-                }
-                return false;
-            }
-            true
-        });
-    });
-    keep_focus
 }
 pub(crate) fn draw(
     p: &Painter,

@@ -2,18 +2,6 @@ use crate::{canvas::Canvas, i18n::tr};
 use egui::{Align2, Color32, FontId, Painter, Shape, Stroke, Ui};
 use logisim_core::{Component, GateSize, Kind, Point, Pull};
 
-pub(crate) fn port_label(c: &Component, index: usize) -> &'static str {
-    if c.kind == Kind::PullResistor {
-        "Pull"
-    } else {
-        match index {
-            0 => "Output",
-            1 => "Data input",
-            _ if c.bus.negate_control => "Enable (active low)",
-            _ => "Enable (active high)",
-        }
-    }
-}
 pub(crate) fn fields(ui: &mut Ui, c: &mut Component) {
     if c.kind == Kind::PullResistor {
         ui.label(tr("Pull direction"));

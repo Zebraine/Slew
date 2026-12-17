@@ -80,3 +80,44 @@ impl ShortcutCaptions for Shortcuts {
 }
 #[cfg(test)]
 mod tests;
+
+pub(crate) fn edit_key(key: logisim_editor::input::EditKey) -> Key {
+    use logisim_editor::input::EditKey::*;
+    match key {
+        Escape => Key::Escape,
+        Delete => Key::Delete,
+        Backspace => Key::Backspace,
+        Enter => Key::Enter,
+        Left => Key::ArrowLeft,
+        Right => Key::ArrowRight,
+        Up => Key::ArrowUp,
+        Down => Key::ArrowDown,
+        Zero => Key::Num0,
+        One => Key::Num1,
+    }
+}
+
+use egui::Event;
+use logisim_editor::{KeyEvent, workspace::shortcuts::Event as Input};
+pub(crate) fn translate(event: &Event) -> Input<'_> {
+    match event {
+        Event::Key {
+            key,
+            modifiers,
+            pressed,
+            repeat,
+            ..
+        } => Input::Key(KeyEvent {
+            key: logical_key(*key),
+            modifiers: logical_modifiers(*modifiers),
+            pressed: *pressed,
+            repeat: *repeat,
+        }),
+        Event::Text(text) => Input::Text(text),
+        Event::Copy => Input::Copy,
+        Event::Cut => Input::Cut,
+        Event::Paste(text) => Input::Paste(text),
+        Event::Ime(_) => Input::Ime,
+        _ => Input::Other,
+    }
+}

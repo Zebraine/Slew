@@ -1,6 +1,8 @@
 //! Workspace menus; document and simulation commands stay in their existing layers.
+use crate::appearance::AppearanceUi as _;
 use crate::shortcuts::Command;
 use crate::shortcuts::ShortcutCaptions as _;
+use crate::simulation::SimulationWidgets as _;
 use crate::{FileAction, Workspace, document::recent_button, i18n::tr, project::CircuitCommand};
 use egui::Ui;
 
@@ -185,7 +187,10 @@ impl Workspace {
             ("Remove Circuit…", CircuitCommand::Remove),
         ] {
             if ui
-                .add_enabled(command.enabled(self), egui::Button::new(tr(label)))
+                .add_enabled(
+                    command.enabled(self.project(), self.active_circuit()),
+                    egui::Button::new(tr(label)),
+                )
                 .clicked()
             {
                 self.circuit_command(command);

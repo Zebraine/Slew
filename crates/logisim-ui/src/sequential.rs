@@ -2,75 +2,6 @@ use crate::{canvas::Canvas, i18n::tr, simulation::SimulationView};
 use egui::{Align2, Color32, FontId, Painter, Rect, Stroke, StrokeKind, Ui};
 use logisim_core::{Component, ControlPosition, CounterOverflow, FlipFlop, Kind, Point, Trigger};
 
-pub(crate) fn port_label(c: &Component, index: usize) -> &'static str {
-    match c.kind {
-        Kind::Clock => "Clock",
-        Kind::Random => [
-            "Q",
-            "Enable: 0 holds data",
-            "Clock",
-            "Clear: restart from seed",
-        ][index],
-        Kind::Counter => match index {
-            0 => "Q",
-            1 => "D",
-            2 => "Clock",
-            3 if c.sequential.counter_old => "Load: 1 loads when Count=0, otherwise decrements",
-            3 => "Load: 1 loads data",
-            4 if c.sequential.counter_old => "Count: 0 holds or loads; otherwise counts",
-            4 => "Reverse: 1 counts down",
-            5 => "Carry: count is at the directional limit",
-            6 => "Preset: set all bits",
-            7 => "Clear: reset to zero",
-            _ => "Enable: 0 stops counting",
-        },
-        Kind::ShiftRegister => [
-            "Q",
-            "D",
-            "Clock",
-            "Mode: 0 holds; 1 shifts toward bit 0; 2 shifts toward the high bit; 3 loads data",
-            "Clear: reset to zero",
-        ][index],
-        Kind::Register => [
-            "Q",
-            "D",
-            "Clock",
-            "Enable: 0 holds data",
-            "Chip select",
-            "Preset: set all bits",
-            "Clear: reset to zero",
-        ][index],
-        Kind::FlipFlop(ff) => {
-            let count = if ff.paired() { 7 } else { 6 };
-            if index == count - 1 {
-                "Clear: reset to zero"
-            } else if index == count - 2 {
-                "Preset: set all bits"
-            } else {
-                match index {
-                    0 => "Q",
-                    1 => "/Q",
-                    2 => "Clock",
-                    3 => match ff {
-                        FlipFlop::D => "D",
-                        FlipFlop::T => "T",
-                        FlipFlop::Jk => "J",
-                        FlipFlop::Sr => "S",
-                    },
-                    _ => {
-                        if ff == FlipFlop::Jk {
-                            "K"
-                        } else {
-                            "R"
-                        }
-                    }
-                }
-            }
-        }
-        _ => "",
-    }
-}
-
 pub(crate) fn fields(ui: &mut Ui, c: &mut Component) -> bool {
     let mut active = false;
     let s = &mut c.sequential;
@@ -183,15 +114,7 @@ pub(crate) fn fields(ui: &mut Ui, c: &mut Component) -> bool {
     }
     active
 }
-pub(crate) fn body(c: &Component) -> (Point, Point) {
-    match c.kind {
-        Kind::Clock => (Point::new(-20, -10), Point::new(0, 10)),
-        Kind::Register | Kind::Counter | Kind::Random => (Point::new(-30, -20), Point::new(0, 20)),
-        Kind::ShiftRegister => (Point::new(0, -20), Point::new(30, 20)),
-        _ if c.sequential.new_layout => (Point::new(-50, -10), Point::new(-10, 50)),
-        _ => (Point::new(-40, -10), Point::new(0, 30)),
-    }
-}
+pub(crate) use logisim_editor::bounds::sequential_body as body;
 pub(crate) fn draw(
     p: &Painter,
     canvas: &Canvas,

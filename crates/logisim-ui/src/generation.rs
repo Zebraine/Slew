@@ -4,12 +4,9 @@ use logisim_editor::generation::Tab;
 pub(crate) use logisim_editor::generation::{Generator, Memory};
 pub use logisim_editor::generation::{Reply, Request};
 
-use crate::{Workspace, editor::Editor, i18n::tr, tf};
+use crate::{Workspace, i18n::tr, tf};
 use egui::Ui;
-use logisim_core::{
-    Circuit,
-    generation::{Error, Form, MAX_EXPRESSION_BYTES, RebuildTarget},
-};
+use logisim_core::generation::{Error, Form, MAX_EXPRESSION_BYTES};
 
 #[cfg(test)]
 use logisim_core::generation::Analysis;
@@ -494,75 +491,8 @@ impl GeneratorUi for Generator {
 impl Workspace {
     pub(crate) fn open_generator(&mut self) {
         self.finish_edit();
-        if !self.preferences.truth_table {
-            self.generator.hide_truth_table();
-        }
-        if self.project().named(&self.generator.name).is_some() {
-            let mut i = 2;
-            while self.project().named(&format!("generated{i}")).is_some() {
-                i += 1;
-            }
-            self.generator.name = format!("generated{i}");
-        }
-        self.generator.open = true;
-    }
-}
-impl Editor {
-    fn install_generated(&mut self, name: String, circuit: Circuit) -> Result<(), Error> {
-        let before = self.snapshot();
-        let mut project = before.project.clone();
-        let id = project.add(name).map_err(|message| Error {
-            message: "Could not create circuit:",
-            detail: tr(&message).to_owned(),
-        })?;
-        project.circuit_mut(id).unwrap().circuit = circuit;
-        self.commit_generated(before, project, id)
-    }
-    fn install_rebuilt(&mut self, target: RebuildTarget, circuit: Circuit) -> Result<(), Error> {
-        let before = self.snapshot();
-        let mut project = before.project.clone();
-        let definition = project.circuit_mut(target.id()).ok_or_else(|| Error {
-            message: "The circuit changed during analysis. Please analyze it again.",
-            detail: String::new(),
-        })?;
-        definition.circuit = target.rebuild(definition, circuit)?;
-        self.commit_generated(before, project, target.id())
-    }
-    fn commit_generated(
-        &mut self,
-        before: crate::editor::Snapshot,
-        mut project: logisim_core::Project,
-        id: logisim_core::Id,
-    ) -> Result<(), Error> {
-        if project
-            .circuits
-            .iter()
-            .map(|d| d.circuit.components.len() + d.circuit.wires.len())
-            .sum::<usize>()
-            > logisim_core::MAX_PROJECT_ITEMS
-        {
-            return Err(Error {
-                message: "The generated circuit would exceed the project item limit.",
-                detail: String::new(),
-            });
-        }
-        project.refresh_interfaces(false);
-        project.validate().map_err(|message| Error {
-            message: "Could not create circuit:",
-            detail: tr(&message).to_owned(),
-        })?;
-        self.session.replace_project(project);
-        if self.session.context.active != id {
-            self.switch_circuit(id);
-        } else {
-            self.session.context.appearance_mode = false;
-            self.session.selection.clear();
-            self.set_tool(crate::editor::Tool::Select);
-            self.simulation.view = Default::default();
-            self.simulation.plugin_arguments.clear();
-        }
-        self.record(before);
-        Ok(())
+        self.generator
+            .open_for_project(&self.editor.session.project, self.preferences.truth_table);
     }
 }
 

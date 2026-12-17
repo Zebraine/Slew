@@ -2,15 +2,6 @@ use crate::{canvas::Canvas, i18n::tr, tf};
 use egui::{Align2, Color32, FontId, Painter, Shape, Stroke, Ui};
 use logisim_core::{Component, GateSize, Kind, Parity, ParityOutput, Point};
 
-pub(crate) fn port_label(c: &Component, index: usize) -> String {
-    if index == 0 {
-        tr("Output").into()
-    } else if c.parity_negated((index - 1) as u8) {
-        tf!("Input {} (inverted)", index)
-    } else {
-        tf!("Input {}", index)
-    }
-}
 pub(crate) fn fields(ui: &mut Ui, c: &mut Component) -> bool {
     if !matches!(c.kind, Kind::Parity(_)) {
         return false;

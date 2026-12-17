@@ -77,6 +77,20 @@ impl Default for Generator {
     }
 }
 impl Generator {
+    pub fn open_for_project(&mut self, project: &logisim_core::Project, truth_table: bool) {
+        if !truth_table {
+            self.hide_truth_table();
+        }
+        if project.named(&self.name).is_some() {
+            let mut i = 2;
+            while project.named(&format!("generated{i}")).is_some() {
+                i += 1;
+            }
+            self.name = format!("generated{i}");
+        }
+        self.open = true;
+    }
+
     /// Hide the table without converting or discarding its contents or a pending draft.
     pub fn hide_truth_table(&mut self) {
         if self.tab == Tab::Table {

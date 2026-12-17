@@ -100,10 +100,7 @@ impl Workspace {
         std::mem::take(&mut self.file_actions)
     }
     pub fn finish_edit(&mut self) {
-        self.appearance.cancel();
-        self.editor.cancel_gesture();
-        self.editor.commit_properties();
-        self.editor.sync_project();
+        self.commands().finish_edit();
     }
     pub fn replace_circuit(&mut self, circuit: logisim_core::Circuit) {
         self.replace_project(logisim_core::Project::single("main", circuit));

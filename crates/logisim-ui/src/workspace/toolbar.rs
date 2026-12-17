@@ -1,5 +1,7 @@
 //! Workspace toolbar; document and simulation commands stay in their existing layers.
+use crate::appearance::AppearanceUi as _;
 use crate::shortcuts::ShortcutCaptions as _;
+use crate::simulation::SimulationWidgets as _;
 use crate::{
     Workspace,
     editor::Tool,

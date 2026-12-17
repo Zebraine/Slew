@@ -1,32 +1,6 @@
-use crate::{canvas::Canvas, i18n::tr, tf};
+use crate::{canvas::Canvas, i18n::tr};
 use egui::{Align2, Color32, FontId, Painter, Stroke, Ui};
 use logisim_core::{Component, Facing, Kind, Plexer, PlexerRole};
-pub(crate) fn port_label(c: &Component, role: PlexerRole) -> String {
-    match (c.kind, role) {
-        (Kind::Plexer(Plexer::DisplayDecoder), PlexerRole::Output(i)) => {
-            return tf!("Segment {}", i);
-        }
-        (Kind::Plexer(Plexer::DisplayDecoder), PlexerRole::Enable) => {
-            return tr("Enable (0 holds outputs)").into();
-        }
-        (Kind::Plexer(Plexer::BitSelector), PlexerRole::Input(0)) => {
-            return tr("Data input").into();
-        }
-        (Kind::Plexer(Plexer::BitSelector), PlexerRole::Select) => return tr("Group index").into(),
-        _ => {}
-    }
-    match role {
-        PlexerRole::Input(i) => tf!("Input {}", i),
-        PlexerRole::Output(i) => tf!("Output {}", i),
-        PlexerRole::Select => tr("Select").into(),
-        PlexerRole::Enable => tr("Enable").into(),
-        PlexerRole::Group => tr("Group signal").into(),
-        PlexerRole::EnableOut => tr("Enable output").into(),
-        PlexerRole::LampTest => tr("Lamp test (LT, active low)").into(),
-        PlexerRole::Blanking => tr("Blanking (BI, active low)").into(),
-        PlexerRole::ZeroBlanking => tr("Zero blanking (RBI, active low)").into(),
-    }
-}
 pub(crate) fn fields(ui: &mut Ui, c: &mut Component) -> bool {
     let Kind::Plexer(kind) = c.kind else {
         return false;

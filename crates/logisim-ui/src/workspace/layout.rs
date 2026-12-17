@@ -1,14 +1,15 @@
 //! Workspace layout; document and simulation commands stay in their existing layers.
+use crate::appearance::AppearanceUi as _;
+use crate::editor::EditorUi as _;
 use crate::{
-    Workspace, appearance,
+    Workspace,
     canvas::{MAX_ZOOM, MIN_ZOOM},
-    drawing,
     editor::Tool,
     i18n::{self, tr},
     icons::{self, Icon},
     theme,
 };
-use egui::{Frame, Margin, Panel, Ui, vec2};
+use egui::{Frame, Margin, Panel, Ui};
 
 impl Workspace {
     pub fn show(&mut self, ui: &mut Ui) {
@@ -18,17 +19,10 @@ impl Workspace {
     fn show_localized(&mut self, ui: &mut Ui) {
         let before = self.editor.session.context.clone();
         let modal = self.dialog_open();
-        if modal || !ui.is_enabled() || ui.input(|i| !i.focused) {
-            self.editor.cancel_slider();
-            self.editor.simulation.release_keyboard();
-        }
-        if modal
-            || self.editor.session.context.appearance_mode
-            || !ui.is_enabled()
-            || ui.input(|i| !i.focused || !i.pointer.primary_down())
-        {
-            self.editor.simulation.release_momentary();
-        }
+
+        let (focused, down) = ui.input(|i| (i.focused, i.pointer.primary_down()));
+        self.editor
+            .window_input(!modal && ui.is_enabled() && focused, down);
         ui.add_enabled_ui(!modal, |ui| self.show_inner(ui));
         if ui.is_enabled() {
             self.show_dialogs(ui.ctx());
@@ -114,35 +108,10 @@ impl Workspace {
                     && ui.ctx().zoom_factor()
                         == f32::from(self.preferences.ui_scale.percent()) / 100.0
                 {
-                    let mut bounds = egui::Rect::NOTHING;
-                    for c in &self.editor.session.circuit.components {
-                        bounds = bounds.union(drawing::bounds(c));
-                    }
-                    for w in &self.editor.session.circuit.wires {
-                        bounds.extend_with(drawing::pos(w.a));
-                        bounds.extend_with(drawing::pos(w.b));
-                    }
-                    if self.editor.session.context.appearance_mode {
-                        let (a, b) = appearance::AppearanceEditor::current(&self.editor).bounds();
-                        bounds =
-                            egui::Rect::from_two_pos(drawing::pos(a), drawing::pos(b)).expand(20.0);
-                    }
-                    if bounds.is_finite() {
-                        let available =
-                            (ui.available_size() - vec2(80.0, 80.0)).max(vec2(1.0, 1.0));
-                        let zoom = (available.x / bounds.width().max(1.0))
-                            .min(available.y / bounds.height().max(1.0))
-                            .clamp(
-                                MIN_ZOOM,
-                                if self.editor.session.context.appearance_mode {
-                                    3.0
-                                } else {
-                                    1.0
-                                },
-                            );
-                        self.canvas.camera.zoom = zoom;
-                        self.canvas.camera.offset = vec2(40.0, 40.0) - bounds.min.to_vec2() * zoom;
-                    }
+                    let mut camera = self.canvas.camera.viewport();
+                    self.editor
+                        .fit(&mut camera, crate::canvas::logical(ui.available_size()));
+                    self.canvas.camera = camera.into();
                     self.fit_pending = false;
                 }
                 self.canvas.typing =

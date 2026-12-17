@@ -1,90 +1,24 @@
-use crate::{
-    SimulationAction, canvas::Canvas, editor::Editor, i18n::tr, simulation::SimulationView, tf,
-};
+use crate::{canvas::Canvas, editor::Editor, i18n::tr, simulation::SimulationView, tf};
 use egui::{Align2, Color32, FontId, Painter, Rect, Stroke, StrokeKind, Ui};
-use logisim_core::{Component, Id, Kind, MemoryContents, MemoryInterface, MemoryRole, Point};
+use logisim_core::{Component, Kind, MemoryContents, MemoryInterface, MemoryRole, Point};
 
-/// Captures the component and instance being edited while the host opens a file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MemoryImportTarget {
-    circuit: Id,
-    root: Id,
-    path: Vec<Id>,
-    placing: bool,
-    component: Component,
-}
-impl MemoryImportTarget {
-    pub fn component(&self) -> &Component {
-        &self.component
-    }
-    pub fn path(&self) -> &[Id] {
-        &self.path
-    }
-}
+pub(crate) use logisim_editor::memory::MemoryEditor;
+pub use logisim_editor::memory::MemoryImportTarget;
+use logisim_editor::memory::{Edit, parse_word};
 impl crate::Workspace {
     pub fn memory_import_target(&self) -> Option<MemoryImportTarget> {
-        let (placing, id) = self.editor.memory_target?;
-        let c = if placing {
-            &self.editor.template
-        } else {
-            self.circuit().component(id)?
-        };
-        if c.id != id || !c.kind.is_memory() || (placing && c.kind == Kind::Ram) {
-            return None;
-        }
-        Some(MemoryImportTarget {
-            circuit: self.editor.session.context.active,
-            root: self.editor.session.context.root,
-            path: self.editor.session.context.path.clone(),
-            placing,
-            component: c.clone(),
-        })
+        self.editor.memory_import_target()
     }
     pub fn memory_import_is_current(&self, target: &MemoryImportTarget) -> bool {
-        self.memory_import_target().as_ref() == Some(target)
+        self.editor.memory_import_is_current(target)
     }
-    /// Apply ROM document data or refresh the editor after the host has loaded RAM.
-    /// RAM data belongs to the simulator and never enters document history.
     pub fn complete_memory_import(
         &mut self,
         target: &MemoryImportTarget,
-        mut contents: MemoryContents,
+        contents: MemoryContents,
     ) -> bool {
-        if !self.memory_import_is_current(target) {
-            return false;
-        }
-        if target.component.kind == Kind::Rom {
-            contents.resize(target.component.memory.address_bits, target.component.bits);
-            let mut c = target.component.clone();
-            c.memory.contents = contents;
-            if target.placing {
-                self.editor.template = c;
-            } else {
-                self.editor.update_property(c);
-                self.editor.commit_properties();
-                self.editor.sync_project();
-            }
-        }
-        self.memory_editor.value.clear();
-        true
-    }
-}
-
-pub(crate) fn port_label(c: &Component, index: usize) -> &'static str {
-    match c.memory_terminals()[index].role {
-        MemoryRole::Data
-            if c.kind == Kind::Ram && c.memory.interface != MemoryInterface::Separate =>
-        {
-            "Bidirectional data"
-        }
-        MemoryRole::Data => "Q",
-        MemoryRole::Address => "Address",
-        MemoryRole::Input => "D",
-        MemoryRole::Select => "Chip select",
-        MemoryRole::Clock => "Clock",
-        MemoryRole::Load => "Load: 0 writes; otherwise reads",
-        MemoryRole::Store => "Store: 0 holds data",
-        MemoryRole::Clear => "Clear: reset to zero",
+        self.memory_editor
+            .complete_memory_import(&mut self.editor, target, contents)
     }
 }
 pub(crate) fn fields(ui: &mut Ui, c: &mut Component) -> bool {
@@ -240,66 +174,28 @@ pub(crate) fn draw(
     }
 }
 
-#[derive(Default)]
-pub(crate) struct MemoryEditor {
-    context: Option<(Id, Vec<Id>, bool, Id)>,
-    address: u32,
-    last: u32,
-    value: String,
-    page: u32,
+pub(crate) trait MemoryWidgets {
+    fn show(
+        &mut self,
+        ctx: &egui::Context,
+        editor: &mut Editor,
+        files: &mut Vec<crate::FileAction>,
+    );
+    fn edit_range(&mut self, ui: &mut Ui, c: &Component, contents: &MemoryContents)
+    -> Option<Edit>;
+    fn words(&mut self, ui: &mut Ui, c: &Component, contents: &MemoryContents);
 }
-impl MemoryEditor {
-    pub fn show(
+impl MemoryWidgets for MemoryEditor {
+    fn show(
         &mut self,
         ctx: &egui::Context,
         editor: &mut Editor,
         files: &mut Vec<crate::FileAction>,
     ) {
-        let Some((placing, id)) = editor.memory_target else {
-            self.context = None;
+        let Some((c, contents)) = self.prepare(editor) else {
             return;
         };
-        let target = if placing {
-            Some(editor.template.clone())
-        } else {
-            editor.session.circuit.component(id).cloned()
-        };
-        let Some(c) = target.filter(|c| c.kind.is_memory() && c.id == id) else {
-            editor.memory_target = None;
-            return;
-        };
-        editor.commit_properties();
-        let context = (
-            editor.session.context.active,
-            editor.session.context.path.clone(),
-            placing,
-            id,
-        );
-        if self.context.as_ref() != Some(&context) {
-            self.context = Some(context);
-            self.address = 0;
-            self.last = 0;
-            self.page = 0;
-            self.value = String::new();
-        }
         let capacity = c.memory_capacity();
-        self.address = self.address.min(capacity - 1);
-        self.last = self.last.clamp(self.address, capacity - 1);
-        self.page = self.page.min((capacity - 1) / 32);
-        let contents = if c.kind == Kind::Rom {
-            c.memory.contents.clone()
-        } else {
-            editor
-                .simulation
-                .view
-                .memories
-                .get(&id)
-                .cloned()
-                .unwrap_or_default()
-        };
-        if self.value.is_empty() {
-            self.value = format!("{:X}", contents.get(self.address));
-        }
         let title = tr(if c.kind == Kind::Rom {
             "ROM contents"
         } else {
@@ -331,41 +227,22 @@ impl MemoryEditor {
                 self.words(ui, &c, &contents);
             });
             dialog.footer("Close", |ui| {
-                let pages = capacity.div_ceil(32);
-                if ui.add_enabled(self.page + 1 < pages, egui::Button::new(tr("Next page"))).clicked() {
-                    self.page += 1;
+                let pages = Self::pages(capacity);
+                if ui.add_enabled(self.page() + 1 < pages, egui::Button::new(tr("Next page"))).clicked() {
+                    self.set_page(self.page() + 1, capacity);
                 }
-                ui.monospace(format!("{} / {}", self.page + 1, pages));
-                if ui.add_enabled(self.page > 0, egui::Button::new(tr("Previous page"))).clicked() {
-                    self.page -= 1;
+                ui.monospace(format!("{} / {}", self.page() + 1, pages));
+                if ui.add_enabled(self.page() > 0, egui::Button::new(tr("Previous page"))).clicked() {
+                    self.set_page(self.page() - 1, capacity);
                 }
             });
         });
-        if let Some((start, end, value)) = edit {
-            if c.kind == Kind::Rom {
-                let mut changed = c;
-                changed.memory.contents.fill(start, end, value);
-                if placing {
-                    editor.template = changed;
-                } else {
-                    editor.update_property(changed);
-                    editor.commit_properties();
-                }
-            } else {
-                editor
-                    .simulation
-                    .actions
-                    .push(SimulationAction::FillMemory {
-                        id,
-                        start,
-                        end,
-                        value,
-                    });
-            }
+
+        if let Some(edit) = edit {
+            self.apply(editor, edit);
         }
         if dismiss != crate::dialog::Dismiss::Open {
-            editor.memory_target = None;
-            self.context = None;
+            self.close(editor);
         }
     }
     fn edit_range(
@@ -373,7 +250,7 @@ impl MemoryEditor {
         ui: &mut Ui,
         c: &Component,
         contents: &MemoryContents,
-    ) -> Option<(u32, u32, u32)> {
+    ) -> Option<Edit> {
         let capacity = c.memory_capacity();
         let digits = c.memory.address_bits.div_ceil(4) as usize;
         let mut edit = None;
@@ -398,7 +275,7 @@ impl MemoryEditor {
                     .add_enabled(value.is_some(), egui::Button::new(tr("Write word")))
                     .clicked()
                 {
-                    edit = value.map(|v| (self.address, self.address + 1, v));
+                    edit = Some(Edit::Word);
                 }
                 value
             })
@@ -420,20 +297,13 @@ impl MemoryEditor {
                 .add_enabled(value.is_some(), egui::Button::new(tr("Fill range")))
                 .clicked()
             {
-                edit = value.map(|v| (self.address, self.last + 1, v));
+                edit = Some(Edit::Range);
             }
             if ui.button(tr("Clear contents")).clicked() {
-                edit = Some((0, capacity, 0));
+                edit = Some(Edit::Clear);
             }
         });
         edit
-    }
-
-    fn select_address(&mut self, address: u32, contents: &MemoryContents) {
-        self.address = address;
-        self.last = address;
-        self.page = address / 32;
-        self.value = format!("{:X}", contents.get(address));
     }
 
     fn words(&mut self, ui: &mut Ui, c: &Component, contents: &MemoryContents) {
@@ -444,11 +314,7 @@ impl MemoryEditor {
             )
             .striped(true)
             .show(ui, |ui| {
-                for row in 0..8 {
-                    let base = self.page * 32 + row * 4;
-                    if base >= capacity {
-                        break;
-                    }
+                for base in self.addresses(capacity).step_by(4) {
                     ui.monospace(format!(
                         "{:0width$X}",
                         base,
@@ -482,12 +348,4 @@ impl MemoryEditor {
                 }
             });
     }
-}
-fn parse_word(text: &str, bits: u8) -> Option<u32> {
-    if text.is_empty() || !text.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    u32::from_str_radix(text, 16)
-        .ok()
-        .filter(|v| *v <= (u32::MAX >> (32 - bits.clamp(1, 32))))
 }

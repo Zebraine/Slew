@@ -1,20 +1,17 @@
 //! Runtime frequency controls; changing them never edits the circuit document.
-use super::{SimulationAction, SimulationUi};
+use super::SimulationUi;
 use crate::dialog::{Dialog, Dismiss};
 use crate::{TickHz, i18n::tr, tf};
 use egui::{Context, Key, TextEdit, Ui};
 
 use logisim_editor::simulation::frequency::{MAX_TICK_HZ, PRESETS, format_target};
 
-impl SimulationUi {
-    pub(crate) fn set_tick_rate(&mut self, current: &mut TickHz, rate: TickHz) {
-        if *current != rate {
-            *current = rate;
-            self.actions.push(SimulationAction::SetTickRate(rate.get()));
-        }
-    }
-
-    pub(super) fn frequency_menu(&mut self, ui: &mut Ui, rate: &mut TickHz) {
+pub(crate) trait FrequencyWidgets {
+    fn frequency_menu(&mut self, ui: &mut Ui, rate: &mut TickHz);
+    fn frequency_dialog(&mut self, ctx: &Context, rate: &mut TickHz);
+}
+impl FrequencyWidgets for SimulationUi {
+    fn frequency_menu(&mut self, ui: &mut Ui, rate: &mut TickHz) {
         ui.menu_button(tr("Tick frequency"), |ui| {
             for hz in PRESETS {
                 if ui
@@ -37,7 +34,7 @@ impl SimulationUi {
             }
         });
     }
-    pub(crate) fn frequency_dialog(&mut self, ctx: &Context, rate: &mut TickHz) {
+    fn frequency_dialog(&mut self, ctx: &Context, rate: &mut TickHz) {
         let Some(draft) = &mut self.tick_rate_draft else {
             return;
         };

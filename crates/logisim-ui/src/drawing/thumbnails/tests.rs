@@ -6,10 +6,10 @@ use logisim_core::Point;
 fn cached_geometry_survives_rename_and_expires_on_edit_undo_redo_and_load() {
     let mut w = Workspace::default();
     let id = w.active_circuit();
-    let cache_empty = |w: &Workspace| w.editor.thumbnails.entries.is_empty();
+    let cache_empty = |w: &Workspace| w.editor.observer.thumbnails.entries.is_empty();
     fn warm(w: &mut Workspace, id: Id) {
         let preview = Preview::new(&w.project().circuit(id).unwrap().circuit);
-        w.editor.thumbnails.entries.insert(id, preview);
+        w.editor.observer.thumbnails.entries.insert(id, preview);
     }
     warm(&mut w, id);
     w.editor
@@ -20,7 +20,11 @@ fn cached_geometry_survives_rename_and_expires_on_edit_undo_redo_and_load() {
     w.editor.place(Point::new(100, 40));
     assert!(cache_empty(&w));
     warm(&mut w, id);
-    assert!(!w.editor.thumbnails.entries[&id].segments.is_empty());
+    assert!(
+        !w.editor.observer.thumbnails.entries[&id]
+            .segments
+            .is_empty()
+    );
     w.editor.undo();
     assert!(cache_empty(&w));
     warm(&mut w, id);

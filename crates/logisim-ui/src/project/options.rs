@@ -6,10 +6,7 @@ use crate::{
     theme,
 };
 use egui::{Align, Context, Label, Layout, Ui, vec2};
-use logisim_core::{
-    Id,
-    plugin::{PluginSource, api::presentation::Library},
-};
+use logisim_core::{Id, plugin::PluginSource};
 
 enum Action {
     Open(Id),
@@ -52,18 +49,17 @@ impl Workspace {
         }
     }
 
-    fn imported_library_counts(&self) -> impl Iterator<Item = (&str, usize)> {
-        // The palette retains group IDs for redo. Only extant definitions belong in the overview.
-        self.libraries.iter().filter_map(|group| {
-            let count = group
-                .circuits
-                .iter()
-                .filter(|id| self.project().circuit(**id).is_some())
-                .count();
-            (count > 0).then_some((group.name.as_str(), count))
-        })
+    fn options(&self) -> logisim_editor::project::options::ProjectOptions<'_> {
+        logisim_editor::project::options::ProjectOptions {
+            project: self.project(),
+            libraries: &self.libraries,
+            plugins: &self.plugins,
+            fallback_sources: &self.fallback_plugin_sources,
+        }
     }
-
+    fn imported_library_counts(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.options().imported_library_counts()
+    }
     fn project_summary(&self, ui: &mut Ui) {
         let project = self.project();
         let path = self.document.path.as_deref().map(|p| p.to_string_lossy());
@@ -94,19 +90,8 @@ impl Workspace {
             }
         });
         ui.separator();
-        let (components, wires) = project.circuits.iter().fold((0, 0), |(parts, nets), d| {
-            (
-                parts + d.circuit.components.len(),
-                nets + d.circuit.wires.len(),
-            )
-        });
-        let counts = [
-            ("Circuits", project.circuits.len()),
-            ("Components", components),
-            ("Wires", wires),
-            ("Plugins", project.plugin_sources.len()),
-            ("Libraries", self.imported_library_counts().count()),
-        ];
+
+        let counts = self.options().counts();
         ui.columns(counts.len(), |cols| {
             for (col, (label, count)) in cols.iter_mut().zip(counts) {
                 col.weak(tr(label));
@@ -173,31 +158,17 @@ impl Workspace {
         }
     }
 
-    /// Document dependencies paired with their current catalogue status (matching ID and version).
     pub fn plugin_dependencies(&self) -> impl Iterator<Item = (&PluginSource, bool)> {
-        self.resolved_dependencies()
-            .map(|(source, library)| (source, library.is_some()))
+        self.options().plugin_dependencies()
     }
-
-    fn resolved_dependencies(&self) -> impl Iterator<Item = (&PluginSource, Option<&Library>)> {
-        self.project().plugin_sources.iter().map(|source| {
-            let loaded = self.plugins.iter().find(|lib| {
-                lib.manifest.id == source.plugin && lib.manifest.version == source.version
-            });
-            (source, loaded)
-        })
-    }
-
     pub fn needs_plugin_resolution(&self) -> bool {
-        self.plugin_dependencies()
-            .any(|(source, loaded)| !loaded || self.fallback_plugin_sources.contains(source))
+        self.options().needs_plugin_resolution()
     }
-
     fn dependency_list(&self, ui: &mut Ui, action: &mut Option<Action>) {
         if self.project().plugin_sources.is_empty() {
             ui.weak(tr("No plugin dependencies."));
         }
-        for (i, (source, library)) in self.resolved_dependencies().enumerate() {
+        for (i, (source, library)) in self.options().resolved_dependencies().enumerate() {
             if i > 0 {
                 ui.separator();
             }

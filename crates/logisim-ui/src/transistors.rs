@@ -2,19 +2,6 @@ use crate::{canvas::Canvas, i18n::tr};
 use egui::{Color32, Painter, Shape, Stroke, Ui};
 use logisim_core::{Component, Kind, Point, TransistorType};
 
-pub(crate) fn port_label(c: &Component, index: usize) -> &'static str {
-    match index {
-        0 => "Output",
-        1 => "Data input",
-        3 => "N control (active high)",
-        _ if c.kind == Kind::TransmissionGate
-            || c.transistor.transistor_type == TransistorType::P =>
-        {
-            "P control (active low)"
-        }
-        _ => "N control (active high)",
-    }
-}
 pub(crate) fn fields(ui: &mut Ui, c: &mut Component) {
     if !c.kind.is_transistor() {
         return;

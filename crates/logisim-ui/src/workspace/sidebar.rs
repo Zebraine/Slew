@@ -1,4 +1,5 @@
 //! Project navigation and the resizable lower inspector.
+use crate::appearance_properties::AppearanceProperties as _;
 use crate::shortcuts::ChordUi as _;
 use crate::shortcuts::ShortcutCaptions as _;
 use crate::{
@@ -237,7 +238,10 @@ impl Workspace {
                     ("Remove circuit", CircuitCommand::Remove),
                 ] {
                     if ui
-                        .add_enabled(command.enabled(self), egui::Button::new(tr(name)))
+                        .add_enabled(
+                            command.enabled(self.project(), self.active_circuit()),
+                            egui::Button::new(tr(name)),
+                        )
                         .clicked()
                     {
                         self.circuit_command(command);

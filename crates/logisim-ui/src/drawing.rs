@@ -5,233 +5,26 @@ use crate::theme::SignalPaletteUi as _;
 use crate::{canvas::Canvas, simulation::SimulationView, theme};
 use crate::{i18n::tr, tf};
 pub(crate) use cache::CircuitCache;
-use egui::{
-    Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
-};
-use logisim_core::{Circuit, Component, Extension, Facing, Gate, Id, Kind, Point, Radix, Wire};
+use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, vec2};
+use logisim_core::{Circuit, Component, Extension, Facing, Gate, Id, Kind, Point, Radix};
 use std::collections::BTreeSet;
 
+use logisim_editor::bounds::{half_height, pin_width, probe_width, text_width};
 pub(crate) fn pos(p: Point) -> Pos2 {
-    pos2(p.x as f32, p.y as f32)
+    crate::canvas::position(logisim_editor::bounds::pos(p))
 }
-fn local(c: &Component, point: Vec2) -> Vec2 {
-    let p = match c.facing {
-        logisim_core::Facing::East => point,
-        logisim_core::Facing::South => vec2(-point.y, point.x),
-        logisim_core::Facing::West => -point,
-        logisim_core::Facing::North => vec2(point.y, -point.x),
-    };
-    pos(c.position).to_vec2() + p
-}
-fn text_width(c: &Component) -> f32 {
-    (if c.kind == Kind::Tunnel && c.label.is_empty() {
-        tr("(unnamed)")
-    } else {
-        &c.label
-    }
-    .lines()
-    .map(|l| l.chars().count())
-    .max()
-    .unwrap_or(0)
-    .max(1) as f32
-        * f32::from(c.font.size)
-        * 0.62)
-        .max(24.0)
+fn local(c: &Component, v: Vec2) -> Vec2 {
+    crate::canvas::vector(logisim_editor::bounds::local(c, crate::canvas::logical(v)))
 }
 fn text_origin(c: &Component) -> Pos2 {
-    use logisim_core::{HorizontalAlign as H, VerticalAlign as V};
-    let width = text_width(c);
-    let height = f32::from(c.font.size) * 1.35 * c.label.lines().count().max(1) as f32;
-    pos(c.position)
-        - vec2(
-            match c.text_horizontal {
-                H::Left => 0.0,
-                H::Center => width / 2.0,
-                H::Right => width,
-            },
-            match c.text_vertical {
-                V::Top => 0.0,
-                V::Center => height / 2.0,
-                V::Baseline => f32::from(c.font.size),
-                V::Bottom => height,
-            },
-        )
-}
-fn pin_width(c: &Component) -> f32 {
-    if c.bits <= 1 {
-        32.0
-    } else {
-        (f32::from(c.bits.clamp(1, 32).div_ceil(4)) * 8.0 + 22.0).max(40.0)
-    }
-}
-fn half_height(c: &Component) -> f32 {
-    (c.gate_width() as f32 * 0.5)
-        .max(c.local_ports().iter().map(|p| p.y.abs()).max().unwrap_or(0) as f32 + 5.0)
-}
-fn probe_width(c: &Component) -> f32 {
-    match c.radix {
-        Radix::Binary => 136.0,
-        Radix::Octal => 100.0,
-        Radix::Signed | Radix::Unsigned => 108.0,
-        Radix::Hex => 84.0,
-    }
+    crate::canvas::position(logisim_editor::bounds::text_origin(c))
 }
 pub(crate) fn bounds(c: &Component) -> Rect {
-    if c.kind == Kind::Plugin {
-        if let Some(p) = &c.plugin {
-            let [a, b] = p.tool.bounds;
-            return Rect::from_two_pos(
-                pos(c.position + c.facing.transform(Point::new(a[0], a[1]))),
-                pos(c.position + c.facing.transform(Point::new(b[0], b[1]))),
-            );
-        }
-        return Rect::from_center_size(pos(c.position), vec2(20.0, 20.0));
-    }
-    if c.kind == Kind::PullResistor || c.kind.is_controlled() || c.kind.is_transistor() {
-        let (depth, half_height) = if c.kind == Kind::PullResistor {
-            (46, 7)
-        } else if c.kind.is_transistor() {
-            (40, 21)
-        } else {
-            (c.gate_width(), 11)
-        };
-        return Rect::from_two_pos(
-            pos(c.position + c.facing.transform(Point::new(-depth, -half_height))),
-            pos(c.position + c.facing.transform(Point::new(0, half_height))),
-        );
-    }
-    if c.kind.is_io() {
-        let [min, max] = c.io_body();
-        return Rect::from_two_pos(
-            pos(c.position + c.facing.transform(min)),
-            pos(c.position + c.facing.transform(max)),
-        );
-    }
-
-    if c.kind == Kind::PlaRom {
-        return Rect::from_min_max(
-            pos(c.position + Point::new(0, -30)),
-            pos(c.position + Point::new(60, 30)),
-        );
-    }
-    if c.kind.is_memory() {
-        return Rect::from_min_max(
-            pos(c.position + Point::new(-140, -40)),
-            pos(c.position + Point::new(0, 40)),
-        );
-    }
-    if matches!(c.kind, Kind::Arithmetic(_)) {
-        let [min, max] = c.arithmetic_body();
-        return Rect::from_min_max(pos(c.position + min), pos(c.position + max));
-    }
-    if matches!(c.kind, Kind::Plexer(_)) {
-        let mut r = Rect::NOTHING;
-        for point in c.plexer_body().into_iter().chain(c.local_ports()) {
-            r.extend_with(local(c, pos(point).to_vec2()).to_pos2());
-        }
-        return r;
-    }
-    if c.kind.is_sequential() {
-        let (min, max) = crate::sequential::body(c);
-        let mut r = Rect::NOTHING;
-        for p in [min, max, Point::new(min.x, max.y), Point::new(max.x, min.y)]
-            .into_iter()
-            .chain(c.local_ports())
-        {
-            r.extend_with(local(c, pos(p).to_vec2()).to_pos2());
-        }
-        return r;
-    }
-    if matches!(c.kind, Kind::Subcircuit(_)) {
-        let mut rect = Rect::NOTHING;
-        for p in [
-            c.interface.min,
-            c.interface.max,
-            Point::new(c.interface.min.x, c.interface.max.y),
-            Point::new(c.interface.max.x, c.interface.min.y),
-        ] {
-            rect.extend_with(local(c, pos(p).to_vec2()).to_pos2());
-        }
-        return rect;
-    }
-
-    if matches!(c.kind, Kind::Parity(_)) {
-        let mut rect = Rect::NOTHING;
-        let w = c.gate_width();
-        let h = c.parity_half_height();
-        for point in [
-            Point::new(-w, -h),
-            Point::new(0, -h),
-            Point::new(-w, h),
-            Point::new(0, h),
-        ]
-        .into_iter()
-        .chain(c.local_ports())
-        {
-            rect.extend_with(local(c, pos(point).to_vec2()).to_pos2());
-        }
-        return rect;
-    }
-    if c.kind == Kind::Splitter {
-        let mut rect = Rect::from_min_max(pos(c.position), pos(c.position));
-        for point in c.ports() {
-            rect.extend_with(pos(point));
-        }
-        return rect.expand(4.0);
-    }
-    if matches!(c.kind, Kind::Power | Kind::Ground) {
-        let mut rect = Rect::NOTHING;
-        for p in [
-            vec2(0.0, -10.0),
-            vec2(20.0, 10.0),
-            vec2(0.0, 10.0),
-            vec2(20.0, -10.0),
-        ] {
-            rect.extend_with(local(c, p).to_pos2());
-        }
-        return rect;
-    }
-    if c.kind == Kind::Text {
-        return Rect::from_min_size(
-            text_origin(c),
-            vec2(
-                text_width(c),
-                f32::from(c.font.size) * 1.35 * c.label.lines().count().max(1) as f32,
-            ),
-        );
-    }
-    let (width, height) = match c.kind {
-        Kind::Gate(_) => (c.gate_depth() as f32, half_height(c)),
-        Kind::Probe => (probe_width(c), 20.0),
-        Kind::BitExtender | Kind::Arithmetic(_) => (40.0, 20.0),
-        Kind::Tunnel => (
-            text_width(c) + 22.0,
-            (f32::from(c.font.size) * 0.7 + 5.0).max(16.0),
-        ),
-        _ => (pin_width(c), 16.0),
-    };
-    let mut rect = Rect::NOTHING;
-    for p in [
-        vec2(-width, -height),
-        vec2(0.0, -height),
-        vec2(-width, height),
-        vec2(0.0, height),
-    ] {
-        rect.extend_with(local(c, p).to_pos2());
-    }
-    if matches!(c.kind, Kind::Gate(_)) {
-        for p in c.ports() {
-            rect.extend_with(pos(p));
-        }
-    }
-    rect
-}
-pub(crate) fn wire_distance(w: Wire, point: Vec2) -> f32 {
-    let a = pos(w.a).to_vec2();
-    let b = pos(w.b).to_vec2();
-    let segment = b - a;
-    let t = ((point - a).dot(segment) / segment.length_sq().max(1.0)).clamp(0.0, 1.0);
-    (point - (a + segment * t)).length()
+    let r = logisim_editor::bounds::bounds(c);
+    Rect::from_min_max(
+        crate::canvas::position(r.min),
+        crate::canvas::position(r.max),
+    )
 }
 fn dash_pattern(tone: crate::SignalTone) -> Option<(&'static [f32], &'static [f32])> {
     use crate::SignalTone::*;

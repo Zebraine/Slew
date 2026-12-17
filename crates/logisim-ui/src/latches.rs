@@ -2,18 +2,6 @@ use crate::{canvas::Canvas, i18n::tr, simulation::SimulationView};
 use egui::{Align2, Color32, FontId, Painter, Rect, Stroke, StrokeKind, Ui};
 use logisim_core::{Component, ControlPosition, Kind, Latch, LatchEnable, LatchRole, Point};
 
-pub(crate) fn port_label(c: &Component, index: usize) -> &'static str {
-    match c.latch_terminals()[index].0 {
-        LatchRole::Q => "Q",
-        LatchRole::NotQ => "/Q",
-        LatchRole::Enable => "Enable",
-        LatchRole::D => "D",
-        LatchRole::S => "S",
-        LatchRole::R => "R",
-        LatchRole::Preset => "Preset: set all bits",
-        LatchRole::Clear => "Clear: reset to zero",
-    }
-}
 pub(crate) fn fields(ui: &mut Ui, c: &mut Component) {
     if !matches!(c.kind, Kind::Latch(_)) {
         return;

@@ -1031,7 +1031,10 @@ fn circuit_commands_and_library_search_follow_project_order_and_membership() {
         project::CircuitCommand::{Down, Up},
     };
     let mut app = Workspace::default();
-    assert!(!Up.enabled(&app) && !Down.enabled(&app));
+    assert!(
+        !Up.enabled(app.project(), app.active_circuit())
+            && !Down.enabled(app.project(), app.active_circuit())
+    );
     let mut project = app.project().clone();
     let child = project.add("child".into()).unwrap();
     let last = project.add("last".into()).unwrap();
@@ -1042,11 +1045,20 @@ fn circuit_commands_and_library_search_follow_project_order_and_membership() {
     });
     assert_eq!(app.result_count(false, "course"), 2);
     assert_eq!(app.result_count(false, "child"), 1);
-    assert!(!Up.enabled(&app) && Down.enabled(&app));
+    assert!(
+        !Up.enabled(app.project(), app.active_circuit())
+            && Down.enabled(app.project(), app.active_circuit())
+    );
     app.editor.switch_circuit(child);
-    assert!(Up.enabled(&app) && Down.enabled(&app));
+    assert!(
+        Up.enabled(app.project(), app.active_circuit())
+            && Down.enabled(app.project(), app.active_circuit())
+    );
     app.editor.switch_circuit(last);
-    assert!(Up.enabled(&app) && !Down.enabled(&app));
+    assert!(
+        Up.enabled(app.project(), app.active_circuit())
+            && !Down.enabled(app.project(), app.active_circuit())
+    );
 }
 
 #[test]

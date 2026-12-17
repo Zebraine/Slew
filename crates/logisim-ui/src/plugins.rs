@@ -1,6 +1,6 @@
 //! Generic rendering and property/action controls for plugin-owned definitions.
 mod import;
-pub(crate) mod keyboard;
+use logisim_editor::plugins::keyboard;
 mod raster;
 use crate::{
     SimulationAction, Workspace,

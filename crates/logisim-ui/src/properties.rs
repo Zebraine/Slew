@@ -1,7 +1,9 @@
+use crate::editor::EditorUi as _;
 use crate::editor::{Editor, Tool, supported_gate_size};
 use crate::shortcuts::ShortcutCaptions as _;
 use crate::shortcuts::{Command, Shortcuts};
 use crate::simulation::SignalUi as _;
+use crate::simulation::SimulationWidgets as _;
 use crate::{i18n::tr, tf, theme};
 use egui::{Frame, RichText, ScrollArea, Ui};
 use logisim_core::{

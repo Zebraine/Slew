@@ -6,10 +6,20 @@ use egui::{Event, MouseWheelUnit, PointerButton, Rect, Sense, Ui, Vec2, vec2};
 pub(crate) use logisim_editor::geometry::{MAX_ZOOM, MIN_ZOOM};
 use logisim_editor::{Vec2F, geometry::Camera as Viewport};
 
-fn logical(v: Vec2) -> Vec2F {
+pub(crate) fn logical(v: Vec2) -> Vec2F {
     Vec2F::new(v.x, v.y)
 }
 
+pub(crate) fn vector(v: Vec2F) -> Vec2 {
+    vec2(v.x, v.y)
+}
+pub(crate) fn point(v: egui::Pos2) -> logisim_editor::PointF {
+    logisim_editor::PointF::new(v.x, v.y)
+}
+pub(crate) fn position(v: logisim_editor::PointF) -> egui::Pos2 {
+    egui::pos2(v.x, v.y)
+}
+use logisim_editor::geometry::ZoomEvent;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Camera {
     pub zoom: f32,
@@ -30,16 +40,18 @@ impl Default for Camera {
     }
 }
 impl Camera {
-    fn viewport(self) -> Viewport {
+    pub(crate) fn viewport(self) -> Viewport {
         Viewport {
             zoom: self.zoom,
             offset: logical(self.offset),
         }
     }
+    #[cfg(test)]
     pub fn world_at(self, local: Vec2) -> Vec2 {
         let v = self.viewport().world_at(logical(local));
         vec2(v.x, v.y)
     }
+    #[cfg(test)]
     pub fn zoom_at(&mut self, zoom: f32, anchor: Vec2) {
         let mut v = self.viewport();
         v.zoom_at(zoom, logical(anchor));
@@ -69,8 +81,42 @@ impl Default for Canvas {
 }
 
 impl Canvas {
+    pub fn input(&self, ui: &Ui, response: &egui::Response) -> logisim_editor::input::CanvasInput {
+        let primary = PointerButton::Primary;
+        let blocked = !ui.is_enabled() || crate::shortcuts::popup_open(ui.ctx());
+        let drag_started = response.drag_started_by(primary);
+        let sample = ui.input(|i| logisim_editor::input::CanvasInput {
+            camera: self.camera.viewport(),
+            rect: logisim_editor::RectF {
+                min: point(self.rect.min),
+                max: point(self.rect.max),
+            },
+            pointer: i.pointer.interact_pos().map(point),
+            modifiers: crate::shortcuts::logical_modifiers(i.modifiers),
+            pressed: i.focused && i.pointer.primary_pressed(),
+            down: i.focused && i.pointer.primary_down(),
+            drag_origin: i.pointer.press_origin().filter(|_| drag_started).map(point),
+            panning: !self.typing && i.key_down(egui::Key::Space),
+            blocked,
+            ..Default::default()
+        });
+        logisim_editor::input::CanvasInput {
+            hovered: response.hovered(),
+            dragging: response.dragged_by(primary),
+            drag_stopped: response.drag_stopped_by(primary),
+            clicked: response.clicked_by(primary),
+            double_clicked: response.double_clicked(),
+            secondary_clicked: response.secondary_clicked(),
+            ..sample
+        }
+    }
+
     pub fn world(&self, screen: egui::Pos2) -> Vec2 {
-        self.camera.world_at(screen - self.rect.min)
+        vector(
+            self.camera
+                .viewport()
+                .world(point(self.rect.min), point(screen)),
+        )
     }
 
     pub fn screen(&self, point: logisim_core::Point) -> egui::Pos2 {
@@ -78,19 +124,20 @@ impl Canvas {
     }
 
     pub fn screen_vec(&self, world: Vec2) -> egui::Pos2 {
-        self.rect.min + self.camera.offset + world * self.camera.zoom
+        position(
+            self.camera
+                .viewport()
+                .screen(point(self.rect.min), logical(world)),
+        )
     }
     pub fn reset(&mut self) {
         self.camera = Camera::default();
     }
 
     pub fn set_zoom(&mut self, zoom: f32) {
-        let anchor = if self.rect.is_positive() {
-            self.rect.size() * 0.5
-        } else {
-            Vec2::ZERO
-        };
-        self.camera.zoom_at(zoom, anchor);
+        let mut camera = self.camera.viewport();
+        camera.set_zoom(zoom, logical(self.rect.size()));
+        self.camera = camera.into();
     }
 
     pub fn show(&mut self, ui: &mut Ui, preferences: &crate::Settings) -> egui::Response {
@@ -122,28 +169,18 @@ impl Canvas {
             let anchor = ui.input(|i| i.pointer.hover_pos()).unwrap_or(rect.center()) - rect.min;
             ui.input(|i| {
                 for event in &i.events {
-                    match event {
-                        Event::MouseWheel { unit, delta, .. } => {
-                            let steps = match unit {
-                                MouseWheelUnit::Line => delta.y,
-                                MouseWheelUnit::Point => delta.y / 40.0,
-                                MouseWheelUnit::Page => delta.y * 5.0,
-                            };
-                            let steps = if preferences.invert_wheel_zoom {
-                                -steps
-                            } else {
-                                steps
-                            };
-                            self.camera.zoom_at(
-                                self.camera.zoom * 1.1_f32.powf(steps.clamp(-8.0, 8.0)),
-                                anchor,
-                            );
-                        }
-                        Event::Zoom(factor) => {
-                            self.camera.zoom_at(self.camera.zoom * factor, anchor);
-                        }
-                        _ => {}
-                    }
+                    let event = match event {
+                        Event::MouseWheel { unit, delta, .. } => match unit {
+                            MouseWheelUnit::Line => ZoomEvent::Lines(delta.y),
+                            MouseWheelUnit::Page => ZoomEvent::Pages(delta.y),
+                            MouseWheelUnit::Point => ZoomEvent::Points(delta.y),
+                        },
+                        Event::Zoom(f) => ZoomEvent::Pinch(*f),
+                        _ => continue,
+                    };
+                    let mut camera = self.camera.viewport();
+                    camera.scroll(event, logical(anchor), preferences.invert_wheel_zoom);
+                    self.camera = camera.into();
                 }
             });
         }

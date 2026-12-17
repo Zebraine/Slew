@@ -3,14 +3,13 @@ use crate::shortcuts::ShortcutCaptions as _;
 mod frequency;
 use crate::shortcuts::{Command, Shortcuts};
 use crate::{i18n::tr, tf, theme};
-use egui::{Key, Modifiers, Ui};
-use logisim_core::{Component, Id, Point};
+use egui::{Key, Ui};
+use logisim_core::Component;
 pub use logisim_editor::simulation::{
     DEFAULT_TICK_HZ, InputValue, MAX_TICK_HZ, SignalTone, SignalView, SimulationAction,
     SimulationIssue, SimulationView,
 };
 use logisim_editor::simulation::{frequency::format_target, parse_input};
-use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) trait SignalUi {
     fn value_text(&self, ctx: &egui::Context, value: &str) -> egui::RichText;
@@ -51,73 +50,19 @@ impl SignalUi for SignalView {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct SimulationUi {
-    pub plugin_keyboard: Option<crate::plugins::keyboard::Focus>,
-    pub tick_rate_draft: Option<String>,
-    tick_rate_focus: bool,
-    pub plugin_arguments: BTreeMap<(Id, String), String>,
-    pub view: SimulationView,
-    pub actions: Vec<SimulationAction>,
-    pub focus_value: bool,
-    pub keyboard_focus: Option<Id>,
-    draft: Option<(Id, InputValue, String)>,
-    held_button: Option<Id>,
-    held_joystick: Option<(Id, Point)>,
+pub(crate) use frequency::FrequencyWidgets;
+pub(crate) use logisim_editor::simulation::SimulationControls as SimulationUi;
+pub(crate) trait SimulationWidgets {
+    fn menu(&mut self, ui: &mut Ui, rate: &mut crate::TickHz, shortcuts: &Shortcuts);
+    fn toolbar(&mut self, ui: &mut Ui, shortcuts: &Shortcuts, compact: bool);
+    fn clock_controls(&mut self, ui: &mut Ui, shortcuts: &Shortcuts);
+    fn telemetry(&self, ui: &mut Ui, show_fps: bool);
+    fn status_chip(&self, ui: &mut Ui);
+    fn overview(&self, ui: &mut Ui);
+    fn component(&mut self, ui: &mut Ui, c: &Component);
 }
-impl SimulationUi {
-    pub fn press_button(&mut self, id: Id) {
-        if self.held_button != Some(id) {
-            self.release_momentary();
-            self.held_button = Some(id);
-            self.actions.push(SimulationAction::PressButton { id });
-        }
-    }
-    pub fn press_joystick(&mut self, id: Id) {
-        self.release_momentary();
-        self.held_joystick = Some((id, Point::ZERO));
-    }
-    pub fn held_joystick(&self) -> Option<Id> {
-        self.held_joystick.map(|(id, _)| id)
-    }
-    pub fn move_joystick(&mut self, offset: Point) {
-        if let Some((id, current)) = &mut self.held_joystick {
-            let offset = Point::new(offset.x.clamp(-14, 14), offset.y.clamp(-14, 14));
-            if *current != offset {
-                *current = offset;
-                self.actions
-                    .push(SimulationAction::SetJoystick { id: *id, offset });
-            }
-        }
-    }
-    pub fn release_momentary(&mut self) {
-        if self.held_joystick.take().is_some() {
-            self.actions.push(SimulationAction::ReleaseJoysticks);
-        }
-        if self.held_button.take().is_some() {
-            self.actions.push(SimulationAction::ReleaseButtons);
-        }
-    }
-    pub fn clock_running(&self) -> bool {
-        self.view.clock_running()
-    }
-    pub fn status(&self) -> String {
-        self.view.status()
-    }
-    pub fn input_shortcuts(&mut self, ui: &Ui, selected: &BTreeSet<Id>) {
-        if selected.len() == 1
-            && let Some(id) = selected.first()
-            && self.view.inputs.contains_key(id)
-        {
-            for (key, value) in [(Key::Num0, 0), (Key::Num1, 1)] {
-                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
-                    self.actions
-                        .push(SimulationAction::SetInput { id: *id, value });
-                }
-            }
-        }
-    }
-    pub fn menu(&mut self, ui: &mut Ui, rate: &mut crate::TickHz, shortcuts: &Shortcuts) {
+impl SimulationWidgets for SimulationUi {
+    fn menu(&mut self, ui: &mut Ui, rate: &mut crate::TickHz, shortcuts: &Shortcuts) {
         let label = if self.view.enabled { "Pause" } else { "Run" };
         for (label, action, enabled) in [
             (
@@ -167,7 +112,7 @@ impl SimulationUi {
         }
         self.frequency_menu(ui, rate);
     }
-    pub fn toolbar(&mut self, ui: &mut Ui, shortcuts: &Shortcuts, compact: bool) {
+    fn toolbar(&mut self, ui: &mut Ui, shortcuts: &Shortcuts, compact: bool) {
         let (action, hint) = if self.view.enabled {
             ("Pause", "Pause propagation")
         } else {
@@ -288,7 +233,7 @@ impl SimulationUi {
         }
     }
 
-    pub fn telemetry(&self, ui: &mut Ui, show_fps: bool) {
+    fn telemetry(&self, ui: &mut Ui, show_fps: bool) {
         let metrics = self.view.telemetry().map(|(label, hint)| {
             let run = ui.painter().layout_no_wrap(
                 label,
@@ -326,7 +271,7 @@ impl SimulationUi {
                 .galley(at, run.clone(), theme::palette(ui.ctx()).muted);
         }
     }
-    pub fn status_chip(&self, ui: &mut Ui) {
+    fn status_chip(&self, ui: &mut Ui) {
         let label = self.view.state_label();
         let tone = match label {
             "Error" => theme::signal(ui.ctx(), SignalTone::Error),
@@ -357,10 +302,7 @@ impl SimulationUi {
             }
         });
     }
-    pub(crate) fn can_tick(&self) -> bool {
-        self.view.can_tick()
-    }
-    pub fn overview(&self, ui: &mut Ui) {
+    fn overview(&self, ui: &mut Ui) {
         ui.label(self.status()).on_hover_ui(|ui| {
             ui.label(tr("P: Poke · click a 1-bit input to toggle."));
             ui.label(tr(
@@ -382,10 +324,7 @@ impl SimulationUi {
             ui.weak(tr("Inputs have pending changes. Step or Run to propagate."));
         }
     }
-    pub fn has_component_controls(&self, c: &Component) -> bool {
-        self.view.has_component_controls(c)
-    }
-    pub fn component(&mut self, ui: &mut Ui, c: &Component) {
+    fn component(&mut self, ui: &mut Ui, c: &Component) {
         if c.kind == logisim_core::Kind::Plugin {
             return;
         }

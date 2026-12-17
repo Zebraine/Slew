@@ -21,6 +21,24 @@ impl Vec2F {
     pub fn clamp(self, min: f32, max: f32) -> Self {
         Self::new(self.x.clamp(min, max), self.y.clamp(min, max))
     }
+    pub fn to_point(self) -> PointF {
+        PointF::new(self.x, self.y)
+    }
+    pub fn length_sq(self) -> f32 {
+        self.dot(self)
+    }
+    pub fn dot(self, other: Self) -> f32 {
+        self.x * other.x + self.y * other.y
+    }
+    pub fn abs(self) -> Self {
+        Self::new(self.x.abs(), self.y.abs())
+    }
+    pub fn min(self, b: Self) -> Self {
+        Self::new(self.x.min(b.x), self.y.min(b.y))
+    }
+    pub fn max(self, b: Self) -> Self {
+        Self::new(self.x.max(b.x), self.y.max(b.y))
+    }
 }
 impl Add for Vec2F {
     type Output = Self;
@@ -40,6 +58,18 @@ impl Mul<f32> for Vec2F {
         Self::new(self.x * scale, self.y * scale)
     }
 }
+impl std::ops::Neg for Vec2F {
+    type Output = Self;
+    fn neg(self) -> Self {
+        Self::new(-self.x, -self.y)
+    }
+}
+impl Mul for Vec2F {
+    type Output = Self;
+    fn mul(self, other: Self) -> Self {
+        Self::new(self.x * other.x, self.y * other.y)
+    }
+}
 impl Div<f32> for Vec2F {
     type Output = Self;
     fn div(self, scale: f32) -> Self {
@@ -56,11 +86,20 @@ impl PointF {
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
+    pub fn to_vec(self) -> Vec2F {
+        Vec2F::new(self.x, self.y)
+    }
 }
 impl Add<Vec2F> for PointF {
     type Output = Self;
     fn add(self, delta: Vec2F) -> Self {
         Self::new(self.x + delta.x, self.y + delta.y)
+    }
+}
+impl Sub<Vec2F> for PointF {
+    type Output = Self;
+    fn sub(self, delta: Vec2F) -> Self {
+        self + -delta
     }
 }
 impl Sub for PointF {
@@ -91,6 +130,48 @@ impl RectF {
     pub fn size(self) -> Vec2F {
         self.max - self.min
     }
+    pub const EMPTY: Self = Self {
+        min: PointF::new(f32::INFINITY, f32::INFINITY),
+        max: PointF::new(f32::NEG_INFINITY, f32::NEG_INFINITY),
+    };
+    pub fn extend_with(&mut self, point: PointF) {
+        self.min = self.min.to_vec().min(point.to_vec()).to_point();
+        self.max = self.max.to_vec().max(point.to_vec()).to_point();
+    }
+    pub fn expand(self, amount: f32) -> Self {
+        let v = Vec2F::new(amount, amount);
+        Self {
+            min: self.min - v,
+            max: self.max + v,
+        }
+    }
+    pub fn intersects(self, other: Self) -> bool {
+        self.min.x <= other.max.x
+            && other.min.x <= self.max.x
+            && self.min.y <= other.max.y
+            && other.min.y <= self.max.y
+    }
+    pub fn contains_rect(self, other: Self) -> bool {
+        self.contains(other.min) && self.contains(other.max)
+    }
+    pub fn from_min_size(min: PointF, size: Vec2F) -> Self {
+        Self {
+            min,
+            max: min + size,
+        }
+    }
+    pub fn from_center_size(center: PointF, size: Vec2F) -> Self {
+        Self::from_min_size(center - size * 0.5, size)
+    }
+}
+
+/// Wheel deltas retain their platform unit. Pinch factors are multiplicative.
+#[derive(Clone, Copy, Debug)]
+pub enum ZoomEvent {
+    Lines(f32),
+    Points(f32),
+    Pages(f32),
+    Pinch(f32),
 }
 
 pub const MIN_ZOOM: f32 = 0.2;
@@ -129,6 +210,43 @@ impl Camera {
         if delta.is_finite() {
             self.offset = (self.offset + delta).clamp(-1e6, 1e6);
         }
+    }
+    pub fn screen(self, origin: PointF, world: Vec2F) -> PointF {
+        origin + self.offset + world * self.zoom
+    }
+    pub fn world(self, origin: PointF, screen: PointF) -> Vec2F {
+        self.world_at(screen - origin)
+    }
+    pub fn set_zoom(&mut self, zoom: f32, size: Vec2F) {
+        let anchor = if size.x > 0. && size.y > 0. {
+            size * 0.5
+        } else {
+            Vec2F::ZERO
+        };
+        self.zoom_at(zoom, anchor);
+    }
+    pub fn scroll(&mut self, event: ZoomEvent, anchor: Vec2F, invert_wheel: bool) {
+        let steps = match event {
+            ZoomEvent::Lines(y) => y,
+            ZoomEvent::Points(y) => y / 40.,
+            ZoomEvent::Pages(y) => y * 5.,
+            ZoomEvent::Pinch(factor) => return self.zoom_at(self.zoom * factor, anchor),
+        };
+        let steps = if invert_wheel { -steps } else { steps };
+        self.zoom_at(self.zoom * 1.1_f32.powf(steps.clamp(-8., 8.)), anchor);
+    }
+    pub fn fit(&mut self, size: Vec2F, bounds: RectF, appearance: bool) {
+        if !bounds.min.to_vec().is_finite() || !bounds.max.to_vec().is_finite() || !size.is_finite()
+        {
+            return;
+        }
+        let margin = Vec2F::new(40., 40.);
+        let available = (size - margin * 2.).max(Vec2F::new(1., 1.));
+        let span = bounds.size().max(Vec2F::new(1., 1.));
+        self.zoom = (available.x / span.x)
+            .min(available.y / span.y)
+            .clamp(MIN_ZOOM, if appearance { 3. } else { 1. });
+        self.offset = margin - bounds.min.to_vec() * self.zoom;
     }
 }
 

@@ -269,5 +269,126 @@ pub fn parse_input(text: &str, bits: u8) -> Option<u32> {
     (bits == 32 || value < (1u32 << bits.clamp(1, 31))).then_some(value)
 }
 
+#[derive(Default)]
+pub struct SimulationControls {
+    pub plugin_keyboard: Option<crate::plugins::keyboard::Focus>,
+    pub tick_rate_draft: Option<String>,
+    pub tick_rate_focus: bool,
+    pub plugin_arguments: BTreeMap<(Id, String), String>,
+    pub view: SimulationView,
+    pub actions: Vec<SimulationAction>,
+    pub focus_value: bool,
+    pub keyboard_focus: Option<Id>,
+    pub draft: Option<(Id, InputValue, String)>,
+    held_button: Option<Id>,
+    held_joystick: Option<(Id, Point)>,
+}
+impl SimulationControls {
+    pub fn press_button(&mut self, id: Id) {
+        if self.held_button != Some(id) {
+            self.release_momentary();
+            self.held_button = Some(id);
+            self.actions.push(SimulationAction::PressButton { id });
+        }
+    }
+    pub fn press_joystick(&mut self, id: Id) {
+        self.release_momentary();
+        self.held_joystick = Some((id, Point::ZERO));
+    }
+    pub fn held_joystick(&self) -> Option<Id> {
+        self.held_joystick.map(|(id, _)| id)
+    }
+    pub fn move_joystick(&mut self, offset: Point) {
+        if let Some((id, current)) = &mut self.held_joystick {
+            let offset = Point::new(offset.x.clamp(-14, 14), offset.y.clamp(-14, 14));
+            if *current != offset {
+                *current = offset;
+                self.actions
+                    .push(SimulationAction::SetJoystick { id: *id, offset });
+            }
+        }
+    }
+    pub fn release_momentary(&mut self) {
+        if self.held_joystick.take().is_some() {
+            self.actions.push(SimulationAction::ReleaseJoysticks);
+        }
+        if self.held_button.take().is_some() {
+            self.actions.push(SimulationAction::ReleaseButtons);
+        }
+    }
+    pub fn clock_running(&self) -> bool {
+        self.view.clock_running()
+    }
+    pub fn status(&self) -> String {
+        self.view.status()
+    }
+    pub fn can_tick(&self) -> bool {
+        self.view.can_tick()
+    }
+    pub fn has_component_controls(&self, c: &Component) -> bool {
+        self.view.has_component_controls(c)
+    }
+    pub fn typing(&self) -> bool {
+        self.keyboard_focus.is_some() || self.plugin_keyboard.is_some()
+    }
+    /// Deliver one ordered event to the captured component. Return true to consume it.
+    pub fn keyboard_event(&mut self, event: crate::workspace::shortcuts::Event<'_>) -> bool {
+        use crate::{KeyId, plugins::keyboard::KeyResponse, workspace::shortcuts::Event};
+        if let Some(focus) = &mut self.plugin_keyboard {
+            return match event {
+                Event::Key(k) => match focus.handle(k, &mut self.actions) {
+                    KeyResponse::Pass => false,
+                    KeyResponse::Consumed => true,
+                    KeyResponse::Release => {
+                        self.release_keyboard();
+                        true
+                    }
+                },
+                Event::Text(_) | Event::Paste(_) => true,
+                _ => false,
+            };
+        }
+        let Some(id) = self.keyboard_focus else {
+            return false;
+        };
+        let text = match event {
+            Event::Text(text) | Event::Paste(text) => text,
+            Event::Key(k)
+                if k.pressed && !k.modifiers.command && !k.modifiers.ctrl && !k.modifiers.alt =>
+            {
+                match k.key {
+                    KeyId::Named("Enter") => "\n",
+                    KeyId::Named("Backspace") => "\u{8}",
+                    KeyId::Named("Escape" | "Tab") => {
+                        self.release_keyboard();
+                        return false;
+                    }
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        };
+        // Preserve the terminal's single low-16-bit code per character.
+        self.actions
+            .extend(text.chars().map(|ch| SimulationAction::TypeCharacter {
+                id,
+                value: ch as u32 as u16,
+            }));
+        true
+    }
+    pub fn release_keyboard(&mut self) {
+        self.keyboard_focus = None;
+        if let Some(focus) = self.plugin_keyboard.take() {
+            self.actions.push(focus.release());
+        }
+    }
+    pub fn set_tick_rate(&mut self, current: &mut crate::TickHz, rate: crate::TickHz) {
+        if *current != rate {
+            *current = rate;
+            self.actions.push(SimulationAction::SetTickRate(rate.get()));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

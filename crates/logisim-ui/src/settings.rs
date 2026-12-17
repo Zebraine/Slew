@@ -3,11 +3,11 @@ mod recovery;
 mod registry;
 use crate::theme::SignalPaletteUi as _;
 use crate::{Language, Workspace, i18n::tr, theme};
+pub(crate) use logisim_editor::settings::EditorDisplay;
 pub use logisim_editor::settings::{
     CONFIG_VERSION, DefaultZoom, FileSettings, FontPreset, RecoveryView, Settings, SignalPalette,
     SimulationMode, SnapshotState, TickHz, UiScale, WasmEnginePreference, WorkspaceSettings,
 };
-pub(crate) use logisim_editor::settings::{EditorDisplay, PlacementDefaults};
 pub(crate) use page::Page;
 
 impl Workspace {

@@ -1,6 +1,8 @@
 //! Workspace modal routing and background-input gating.
 use crate::generation::GeneratorUi as _;
+use crate::simulation::FrequencyWidgets as _;
 use crate::{Workspace, i18n::tr};
+use crate::{memory::MemoryWidgets as _, pla::PlaWidgets as _};
 use egui::Context;
 
 impl Workspace {

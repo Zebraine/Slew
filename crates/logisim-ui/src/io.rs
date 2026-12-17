@@ -2,64 +2,6 @@ use crate::theme::SignalPaletteUi as _;
 use crate::{canvas::Canvas, i18n::tr, simulation::SimulationView};
 use egui::{Color32, Painter, Rect, Stroke, StrokeKind, Ui};
 use logisim_core::{Component, Facing, Kind, MatrixInput, Point, Radix};
-pub(crate) fn port_label(c: &Component, index: usize) -> &'static str {
-    match c.kind {
-        Kind::Keyboard => [
-            "Character",
-            "Character available",
-            "Clock",
-            "Read enable",
-            "Clear",
-        ][index],
-        Kind::Tty => ["Character", "Clock", "Write enable", "Clear"][index],
-        Kind::Joystick => {
-            if index == 0 {
-                "X"
-            } else {
-                "Y"
-            }
-        }
-        Kind::Button | Kind::DipSwitch | Kind::Slider => "Output",
-        Kind::Switch => {
-            if index == 0 {
-                "Output"
-            } else {
-                "Input"
-            }
-        }
-        Kind::Led => "Input",
-        Kind::RgbLed => ["Red", "Green", "Blue"][index],
-        Kind::DotMatrix => match c.io.matrix_input {
-            MatrixInput::Columns => "Column data",
-            MatrixInput::Rows => "Row data",
-            MatrixInput::Select => {
-                if index == 0 {
-                    "Column data"
-                } else {
-                    "Row selection"
-                }
-            }
-        },
-        Kind::HexDisplay => {
-            if index == 0 {
-                "Hexadecimal input"
-            } else {
-                "Decimal point"
-            }
-        }
-        Kind::SevenSegment => [
-            "Middle segment (g)",
-            "Upper-left segment (f)",
-            "Top segment (a)",
-            "Upper-right segment (b)",
-            "Lower-left segment (e)",
-            "Bottom segment (d)",
-            "Lower-right segment (c)",
-            "Decimal point",
-        ][index],
-        _ => "",
-    }
-}
 pub(crate) fn fields(ui: &mut Ui, c: &mut Component) -> bool {
     let mut active = false;
     if !c.kind.is_io() {
@@ -185,29 +127,8 @@ pub(crate) fn fields(ui: &mut Ui, c: &mut Component) -> bool {
     }
     active
 }
-/// World-space controls retain the observed ordering across all four facings.
-pub(crate) fn dip_bit(c: &Component, world: egui::Vec2) -> Option<u8> {
-    let bounds = crate::drawing::bounds(c);
-    if !bounds.contains(world.to_pos2()) {
-        return None;
-    }
-    let offset = if matches!(c.facing, Facing::East | Facing::West) {
-        world.y - bounds.top()
-    } else {
-        world.x - bounds.left()
-    };
-    Some(((offset / 20.0) as u8).min(c.io.switch_count.clamp(1, 32) - 1))
-}
 pub(crate) fn slider_knob(c: &Component) -> egui::Vec2 {
-    let min = crate::drawing::bounds(c).min;
-    let t = c.io.slider_value.min(c.slider_max()) as f64 / f64::from(c.slider_max());
-    let t = if c.io.slider_reverse { 1.0 - t } else { t };
-    min.to_vec2() + egui::vec2(10.0 + (100.0 * t) as f32, 20.0)
-}
-pub(crate) fn move_slider(c: &mut Component, world: egui::Vec2) {
-    let left = crate::drawing::bounds(c).left() + 10.0;
-    let percent = (world.x - left).round().clamp(0.0, 100.0) as u8;
-    c.io.slider_value = c.slider_value_at(percent);
+    crate::canvas::vector(logisim_editor::bounds::slider_knob(c))
 }
 fn slider_text(c: &Component) -> String {
     let v = c.io.slider_value.min(c.slider_max());

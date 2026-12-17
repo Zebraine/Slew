@@ -405,6 +405,7 @@ impl Workspace {
             );
             if self
                 .editor
+                .observer
                 .thumbnails
                 .paint(ui.painter(), id, &d.circuit, preview, active)
             {

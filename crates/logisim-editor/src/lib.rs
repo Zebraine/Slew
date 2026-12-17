@@ -1,4 +1,8 @@
 //! Framework-independent editing state and presentation models.
+#![forbid(unsafe_code)]
+pub mod analysis;
+pub mod appearance;
+pub mod bounds;
 pub mod document;
 pub mod editor;
 pub mod font;
@@ -7,7 +11,10 @@ pub mod geometry;
 pub mod i18n;
 pub mod input;
 pub mod libraries;
+pub mod memory;
+pub mod pla;
 pub mod plugins;
+pub mod project;
 pub mod settings;
 pub mod shortcuts;
 pub mod simulation;
@@ -15,7 +22,7 @@ pub mod theme;
 pub mod workspace;
 
 pub use document::{DocumentView, FileAction, SettingsFileAction};
-pub use editor::{EditSession, History, Snapshot};
+pub use editor::{EditSession, Editor, History, Snapshot};
 pub use font::{Font, FontFamily};
 pub use geometry::{Camera, PointF, RectF, Vec2F};
 pub use i18n::Language;

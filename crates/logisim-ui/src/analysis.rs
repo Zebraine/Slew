@@ -5,26 +5,7 @@ use logisim_core::{
     generation::{Analysis, Error},
 };
 
-#[derive(Default)]
-pub(crate) struct AnalysisUi {
-    serial: u64,
-    requested: bool,
-    target: Option<Id>,
-    open: bool,
-    error: Option<Error>,
-}
-impl AnalysisUi {
-    pub fn open(&self) -> bool {
-        self.open
-    }
-    pub fn cancel(&mut self) {
-        self.serial = self.serial.wrapping_add(1);
-        self.open = false;
-        self.requested = false;
-        self.target = None;
-        self.error = None;
-    }
-}
+pub(crate) use logisim_editor::analysis::AnalysisController as AnalysisUi;
 impl Workspace {
     pub fn request_analysis(&mut self) {
         self.request_circuit_analysis(self.active_circuit());
@@ -32,74 +13,40 @@ impl Workspace {
     /// Analyze a definition without changing the circuit currently on the canvas.
     pub fn request_circuit_analysis(&mut self, id: Id) {
         self.finish_edit();
-        self.analysis.cancel();
-        self.analysis.open = true;
-        self.analysis.target = Some(id);
-        if self.document.partial {
-            self.analysis.error = Some(Error {
-                message: "Circuit analysis is unavailable for an import with omitted content.",
-                detail: String::new(),
-            });
-            return;
-        }
-        let Some(definition) = self.project().circuit(id) else {
-            self.analysis.error = Some(Error {
-                message: "The circuit changed during analysis. Please analyze it again.",
-                detail: String::new(),
-            });
-            return;
-        };
-        if let Some(expressions) = self.generated_expressions.recall(definition) {
-            self.receive_analysis(self.analysis.serial, Ok(expressions));
-        } else if definition.circuit.components.is_empty() && definition.circuit.wires.is_empty() {
-            self.receive_analysis(self.analysis.serial, Ok(Analysis::expressions()));
-        } else {
-            self.analysis.requested = true;
+
+        if self.analysis.request(
+            &self.editor.session.project,
+            id,
+            self.document.partial,
+            &self.generated_expressions,
+            &mut self.generator,
+        ) {
+            self.open_generator();
         }
     }
-    /// Take the request serial and its target circuit definition together.
     pub fn take_analysis_request(&mut self) -> Option<(u64, Id)> {
-        std::mem::take(&mut self.analysis.requested)
-            .then(|| (self.analysis.serial, self.analysis.target.unwrap()))
+        self.analysis.take_analysis_request()
     }
     pub fn analysis_pending(&self, serial: u64) -> bool {
-        self.analysis.open && self.analysis.error.is_none() && self.analysis.serial == serial
+        self.analysis.analysis_pending(serial)
     }
-    /// Only a still-open request may replace the generator draft. Failure preserves it.
     pub fn receive_analysis(&mut self, serial: u64, result: Result<Analysis, Error>) {
-        if !self.analysis_pending(serial) {
-            return;
-        }
-        let result = result.and_then(|analysis| {
-            let definition = self
-                .analysis
-                .target
-                .and_then(|id| self.project().circuit(id))
-                .ok_or_else(|| Error {
-                    message: "The circuit changed during analysis. Please analyze it again.",
-                    detail: String::new(),
-                })?;
-            let target = logisim_core::generation::RebuildTarget::bind(definition, &analysis)?;
-            Ok((analysis, target))
-        });
-        match result {
-            Ok((analysis, target)) => {
-                self.analysis.cancel();
-                self.generator.load_analysis(analysis);
-                self.generator.target = Some(target);
-                self.generator.replace_target = true;
-                self.open_generator();
-            }
-            Err(error) => self.analysis.error = Some(error),
+        if self.analysis.receive(
+            &self.editor.session.project,
+            &mut self.generator,
+            serial,
+            result,
+        ) {
+            self.open_generator();
         }
     }
     pub(crate) fn analysis_dialog(&mut self, ctx: &egui::Context) {
-        if !self.analysis.open {
+        if !self.analysis.open() {
             return;
         }
         let dismiss = crate::dialog::Dialog::report("circuit-analysis", ctx).show(ctx, tr("Analyze Circuit"), |dialog| {
             dialog.body(|ui| {
-                if let Some(error) = &self.analysis.error {
+                if let Some(error) = self.analysis.error() {
                     ui.colored_label(crate::theme::palette(ui.ctx()).danger, tr(error.message));
                     ui.label(&error.detail);
                 } else {
@@ -107,7 +54,7 @@ impl Workspace {
                     ui.weak(tr("Only stateless combinational circuits are supported. The current simulation is unchanged."));
                 }
             });
-            dialog.footer(if self.analysis.error.is_some() { "Close" } else { "Cancel" }, |_| {});
+            dialog.footer(if self.analysis.error().is_some() { "Close" } else { "Cancel" }, |_| {});
         });
         if dismiss != crate::dialog::Dismiss::Open {
             self.analysis.cancel();

@@ -1,14 +1,7 @@
 use crate::{canvas::Canvas, editor::Editor, i18n::tr, tf};
 use egui::{Align2, Color32, FontId, Painter, Rect, Stroke, StrokeKind, Ui};
-use logisim_core::{Component, Id, Kind, Pla, PlaInput, Point};
+use logisim_core::{Component, Kind, PlaInput, Point};
 
-pub(crate) fn port_label(index: usize) -> &'static str {
-    match index {
-        0 => "Output",
-        1 => "Input",
-        _ => "Chip select",
-    }
-}
 pub(crate) fn fields(ui: &mut Ui, c: &mut Component) -> bool {
     if c.kind != Kind::PlaRom {
         return false;
@@ -91,16 +84,15 @@ pub(crate) fn draw(p: &Painter, canvas: &Canvas, c: &Component, color: Color32) 
     );
 }
 
-#[derive(Default)]
-pub(crate) struct PlaEditor {
-    context: Option<(Id, Vec<Id>, bool, Id)>,
-    original: Pla,
-    draft: Pla,
+pub(crate) use logisim_editor::pla::PlaEditor;
+pub(crate) trait PlaWidgets {
+    fn planes(&mut self, ui: &mut Ui, inputs: u8, terms: u8, outputs: u8);
+    fn show(&mut self, ctx: &egui::Context, editor: &mut Editor);
 }
 const COLUMN: f32 = 30.;
 const GAP: f32 = 4.;
 
-impl PlaEditor {
+impl PlaWidgets for PlaEditor {
     fn planes(&mut self, ui: &mut Ui, inputs: u8, terms: u8, outputs: u8) {
         let columns = inputs + outputs;
         // Leave room for the term number, the plane separator and the vertical scrollbar.
@@ -143,7 +135,7 @@ impl PlaEditor {
                                 }
                                 ui.push_id((row, col), |ui| {
                                     if col < inputs {
-                                        let value = self.draft.input(row, col);
+                                        let value = self.draft().input(row, col);
                                         let label = match value {
                                             PlaInput::Disconnected => "—",
                                             PlaInput::Direct => "1",
@@ -162,11 +154,11 @@ impl PlaEditor {
                                             ))
                                             .clicked()
                                         {
-                                            self.draft.set_input(row, col, value.next());
+                                            self.cycle_input(row, col);
                                         }
                                     } else {
                                         let output = col - inputs;
-                                        let value = self.draft.output(row, output);
+                                        let value = self.draft().output(row, output);
                                         if ui
                                             .add_sized(
                                                 [COLUMN, 25.],
@@ -180,7 +172,7 @@ impl PlaEditor {
                                             ))
                                             .clicked()
                                         {
-                                            self.draft.set_output(row, output, !value);
+                                            self.toggle_output(row, output);
                                         }
                                     }
                                 });
@@ -192,43 +184,11 @@ impl PlaEditor {
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, editor: &mut Editor) {
-        let Some((placing, id)) = editor.pla_target else {
-            self.context = None;
+    fn show(&mut self, ctx: &egui::Context, editor: &mut Editor) {
+        let Some(c) = self.prepare(editor) else {
             return;
         };
-        let target = if placing {
-            Some(&editor.template)
-        } else {
-            editor.session.circuit.component(id)
-        };
-        let Some(c) = target
-            .filter(|c| c.id == id && c.kind == Kind::PlaRom)
-            .cloned()
-        else {
-            editor.pla_target = None;
-            self.context = None;
-            return;
-        };
-        let context = (
-            editor.session.context.active,
-            editor.session.context.path.clone(),
-            placing,
-            id,
-        );
-        if let Some(previous) = &self.context {
-            if *previous != context || self.original != c.pla {
-                editor.pla_target = None;
-                self.context = None;
-                return;
-            }
-        } else {
-            editor.commit_properties();
-            self.original = c.pla.clone();
-            self.draft = c.pla.clone();
-            self.context = Some(context);
-        }
-        let (inputs, terms, outputs) = self.draft.dimensions();
+        let (inputs, terms, outputs) = self.draft().dimensions();
         let mut apply = false;
         let m = crate::theme::metrics(ctx);
         let frame_width = 2. * (f32::from(m.dialog_margin) + 1.);
@@ -261,24 +221,16 @@ impl PlaEditor {
                 dialog.footer("Cancel", |ui| {
                     apply |= ui.button(tr("Apply")).on_hover_text("Ctrl+Enter").clicked();
                     if ui.button(tr("Clear contents")).clicked() {
-                        self.draft.clear();
+                        self.clear();
                     }
                 });
             },
         );
+
         if apply {
-            let mut changed = c;
-            changed.pla = self.draft.clone();
-            if placing {
-                editor.template = changed;
-            } else {
-                editor.update_property(changed);
-                editor.commit_properties();
-            }
-        }
-        if apply || dismiss != crate::dialog::Dismiss::Open {
-            editor.pla_target = None;
-            self.context = None;
+            self.apply(editor);
+        } else if dismiss != crate::dialog::Dismiss::Open {
+            self.close(editor);
         }
     }
 }

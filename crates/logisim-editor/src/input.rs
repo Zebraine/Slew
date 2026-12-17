@@ -57,3 +57,50 @@ pub struct PointerEvent {
     pub phase: PointerPhase,
     pub modifiers: Modifiers,
 }
+
+/// Pointer sample and gesture transitions in logical screen coordinates.
+/// Drag origin is supplied once, when the platform's drag threshold is crossed.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CanvasInput {
+    pub camera: crate::Camera,
+    pub rect: crate::RectF,
+    pub pointer: Option<PointF>,
+    pub modifiers: Modifiers,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub down: bool,
+    pub drag_origin: Option<PointF>,
+    pub dragging: bool,
+    pub drag_stopped: bool,
+    pub clicked: bool,
+    pub double_clicked: bool,
+    pub secondary_clicked: bool,
+    pub panning: bool,
+    pub blocked: bool,
+}
+impl CanvasInput {
+    pub fn world(&self, point: PointF) -> crate::Vec2F {
+        self.camera.world(self.rect.min, point)
+    }
+    pub fn screen(&self, point: logisim_core::Point) -> PointF {
+        self.camera
+            .screen(self.rect.min, crate::bounds::pos(point).to_vec())
+    }
+    pub fn tolerance(&self) -> f32 {
+        7.0 / self.camera.zoom
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditKey {
+    Escape,
+    Delete,
+    Backspace,
+    Enter,
+    Left,
+    Right,
+    Up,
+    Down,
+    Zero,
+    One,
+}

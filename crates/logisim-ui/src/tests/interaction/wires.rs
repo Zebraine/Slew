@@ -1,4 +1,5 @@
 //! Input-level regressions: drive the same widgets/gestures as the desktop application.
+use crate::editor::EditorUi as _;
 use crate::editor::Tool;
 use crate::*;
 use egui::{Event, Key, Modifiers};

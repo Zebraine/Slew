@@ -1,4 +1,6 @@
 use super::*;
+use crate::editor::{Editor, Tool};
+use logisim_core::Kind;
 use logisim_core::{Facing, Point};
 
 #[test]
