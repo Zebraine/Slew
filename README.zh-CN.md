@@ -55,7 +55,9 @@ Ubuntu 24.04 构建的 Linux 包需要 Vulkan 驱动、Wayland 或 X11、xkbcomm
 
 桌面端固定使用**稳定态**仿真，先收敛组合逻辑，再采样状态。如果以前选用事件传播，当数据和时钟输入同时变化时，触发器现在可能采样到不同的值。预检不支持的电路回退到事件传播。
 
-桌面端与 Agent 可读取 v17 偏好，保存时移除已停用的运行时和仿真模式字段。[Agent 会话](docs/agent.zh-CN.md)通过 `--mode auto|stable|event` 独立选择模式。
+在**设置 → 外观 → 最大帧率**中可选择 60 Hz、120 Hz（默认）或垂直同步。实时画布更新和镜头移动受所选上限和屏幕刷新率限制，垂直同步跟随屏幕刷新率。仿真时钟独立运行。
+
+桌面端与 Agent 保存 v18 偏好。v17 及更早支持的版本缺少 `appearance.max_frame_rate` 时默认使用 120 Hz。保存时移除已停用的运行时和仿真模式字段。[Agent 会话](docs/agent.zh-CN.md)通过 `--mode auto|stable|event` 独立选择模式。
 
 ## 插件
 

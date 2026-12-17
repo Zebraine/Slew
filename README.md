@@ -55,7 +55,9 @@ To try a clock, use **File → Open .lrs…** to open the [counter](examples/age
 
 The desktop always uses **Stable** simulation. It settles combinational logic before sampling state. If you previously selected Event, a flip-flop may now capture a different value when data and clock inputs change together. Circuits that fail preflight fall back to event propagation.
 
-Desktop and Agent read v17 preferences and drop the retired runtime and simulation mode fields on save. [Agent sessions](docs/agent.md) select their own mode with `--mode auto|stable|event`.
+**Settings → Appearance → Max frame rate** caps live canvas updates and camera motion at 60 Hz or 120 Hz (default), or follows the display with VSync. A slower display limits both fixed rates. The simulation clock is independent.
+
+Desktop and Agent write v18 preferences. Older supported files, including v17, default to 120 Hz when `appearance.max_frame_rate` is absent. Saving removes the retired runtime and simulation mode fields. [Agent sessions](docs/agent.md) select their own mode with `--mode auto|stable|event`.
 
 ## Plugins
 

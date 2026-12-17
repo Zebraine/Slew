@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. The architecture is implemented with Rust 1.100.0 and GPUI 0.3.0.
+Accepted. [ADR 0006](0006-frame-pacing-and-performance.md) updates snapshot cadence and interactive canvas caching. The architecture is implemented with Rust 1.100.0 and GPUI 0.3.0.
 
 After Phase 6, the [UI manifest](../../crates/logisim-ui/Cargo.toml) retains the three target-specific backends. Selecting only native desktop platforms keeps the web backend out of the dependency graph. The [editor](../../crates/logisim-editor/) stays GUI-free. [CI](../../.github/workflows/ci.yml) tests the Agent and file codecs separately, checks desktop engine reports and checks native builds on macOS and Windows. [Release builds](../../.github/workflows/release.yml) compile the Agent in its own Cargo invocation.
 
