@@ -2,13 +2,13 @@
 use egui::{Color32, Context, FontId, Response, Stroke, StrokeKind, TextStyle, Ui, vec2};
 
 mod chrome;
-pub(crate) use chrome::{AccentUi, apply_chrome, colors, metrics, palette};
+pub(crate) use chrome::{AccentUi, accent, apply_chrome, colors, metrics, palette};
 pub(crate) use logisim_editor::theme::{ANIMATION_SECONDS, Metrics};
 pub use logisim_editor::theme::{Accent, Density, SignalPalette, ThemeMode};
 mod signal;
 pub(crate) use signal::{SignalPaletteUi, active_palette, signal, signal_text};
 
-fn color(c: logisim_editor::Rgba8) -> Color32 {
+pub(crate) fn color(c: logisim_editor::Rgba8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }
 
@@ -63,17 +63,13 @@ impl Palette {
             ThemeMode::Dark => &DARK,
         }
     }
+    #[cfg(test)]
     pub(crate) fn grid(&self) -> Color32 {
         color(self.mode.palette().grid())
     }
-    pub(crate) fn button_shadow(&self) -> Color32 {
-        color(self.mode.palette().button_shadow())
-    }
-    pub(crate) fn component_ink(&self, rgb: [u8; 3], alpha: u8) -> Color32 {
-        color(self.mode.palette().component_ink(rgb, alpha))
-    }
 }
 
+#[cfg(test)]
 fn contrast(a: Color32, b: Color32) -> f32 {
     let luminance = |c| {
         let rgb = egui::Rgba::from(c);
@@ -81,29 +77,6 @@ fn contrast(a: Color32, b: Color32) -> f32 {
     };
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
-
-/// A one-device-pixel edge, independent of camera zoom and UI scale.
-#[derive(Clone, Copy)]
-pub(crate) struct ArtworkContrast {
-    canvas: Color32,
-    pub edge: Stroke,
-}
-
-impl ArtworkContrast {
-    pub fn new(paint: &Palette, pixels_per_point: f32, enabled: bool) -> Option<Self> {
-        (enabled && paint.mode == ThemeMode::Dark).then(|| Self {
-            canvas: paint.canvas,
-            edge: Stroke::new(
-                pixels_per_point.recip(),
-                paint.border_strong.lerp_to_gamma(paint.ink, 0.16),
-            ),
-        })
-    }
-
-    pub fn low_contrast(self, color: Color32) -> bool {
-        contrast(color, self.canvas) < 3.0
-    }
 }
 
 /// Install the default workbench style before opening a workspace or host dialog.

@@ -1,0 +1,465 @@
+use super::*;
+use crate::{
+    Accent, Editor, SignalPalette, SignalTone, SignalView, ThemeMode, editor::Tool,
+    input::CanvasInput,
+};
+use logisim_core::{
+    Appearance, Geometry, Paint,
+    plugin::api::{self, Shape},
+};
+use std::sync::Arc;
+
+fn viewport() -> Viewport {
+    Viewport {
+        rect: RectF::from_min_size(PointF::ZERO, vec2(640., 480.)),
+        camera: crate::Camera {
+            offset: Vec2F::ZERO,
+            zoom: 1.,
+        },
+    }
+}
+fn painter(sink: &dyn CanvasSink) -> Painter<'_> {
+    Painter::new(
+        sink,
+        viewport().rect,
+        2.,
+        ThemeMode::Dark,
+        Accent::Indigo,
+        SignalPalette::Default,
+    )
+}
+fn signal(tone: SignalTone) -> Arc<SignalView> {
+    Arc::new(SignalView {
+        text: "1".into(),
+        binary: "1".into(),
+        tone,
+    })
+}
+
+#[test]
+fn circuit_order_preserves_fault_dashes_live_ports_and_placement_preview() {
+    let mut editor: Editor = Editor::default();
+    editor.set_tool(Tool::Place(Kind::Gate(Gate::And)));
+    let doc = &mut editor.session.circuit;
+    let view = &mut editor.simulation.view;
+    for (y, tone) in [(30, SignalTone::Error), (60, SignalTone::WidthMismatch)] {
+        let wire = doc
+            .add_wire(Point::new(-100, y), Point::new(700, y))
+            .unwrap();
+        view.wires.insert(wire, signal(tone));
+    }
+    let id = doc.add_component(Component::new(Kind::Pin, Point::new(200, 100)));
+    view.ports.insert((id, 0), signal(SignalTone::High));
+    editor.session.selection.insert(id);
+    let sink = RecordingCanvasSink::default();
+    let p = painter(&sink);
+    let canvas = viewport();
+    background(&p, &canvas, true, false);
+    circuit(
+        &p,
+        &canvas,
+        doc,
+        &editor.session.selection,
+        view,
+        &mut CircuitCache::default(),
+        editor.display,
+    );
+    let input = CanvasInput {
+        camera: canvas.camera,
+        rect: canvas.rect,
+        hovered: true,
+        pointer: Some(PointF::new(400., 200.)),
+        ..Default::default()
+    };
+    assert_eq!(overlays(&p, &editor, &input), Some(CanvasCursor::Crosshair));
+    let ops = sink.take();
+    assert!(matches!(ops[0], DrawOp::Rect { fill, .. } if fill == p.palette.canvas));
+    assert!(matches!(
+        ops[1],
+        DrawOp::Grid(GridDots { spacing: 10., .. })
+    ));
+    let dashes: Vec<_> = ops
+        .iter()
+        .filter_map(|op| {
+            let DrawOp::Line { stroke, points } = op else {
+                return None;
+            };
+            let dash = stroke.dash?;
+            assert_eq!([points[0].x, points[1].x], [-6., 646.]);
+            Some(dash.segments())
+        })
+        .collect();
+    assert_eq!(
+        dashes,
+        [(&[5.][..], &[3.][..]), (&[9., 2.][..], &[3., 3.][..])]
+    );
+    let index = |predicate: &dyn Fn(&DrawOp) -> bool| ops.iter().position(predicate).unwrap();
+    let body = index(&|op| matches!(op, DrawOp::Triangles { .. }));
+    let value = index(&|op| matches!(op,DrawOp::Text(t) if t.text == "1"));
+    let port = index(
+        &|op| matches!(op,DrawOp::Circle { fill, .. } if *fill == p.signal(SignalTone::High)),
+    );
+    let selected = index(
+        &|op| matches!(op,DrawOp::Rect { stroke, .. } if stroke.placement == Placement::Outside),
+    );
+    let ghost = index(
+        &|op| matches!(op,DrawOp::Path { stroke, .. } if stroke.color == p.accent.base.opacity(0.45)),
+    );
+    assert!(matches!(
+        (&ops[2], &ops[3]),
+        (DrawOp::Line { .. }, DrawOp::Line { .. })
+    ));
+    assert!(3 < body && body < value && value < port && port < selected && selected < ghost);
+}
+
+#[test]
+fn concave_artwork_keeps_the_notch_and_one_device_pixel_rim_inside_nested_clips() {
+    let mut appearance = Appearance {
+        anchor: Point::ZERO,
+        facing: Facing::East,
+        shapes: vec![],
+        ports: Default::default(),
+    };
+    appearance
+        .add(
+            Geometry::Poly {
+                points: [(0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10)]
+                    .map(|(x, y)| Point::new(x, y))
+                    .to_vec(),
+                closed: true,
+            },
+            Paint {
+                fill: Some([0; 3]),
+                width: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut part = Component::new(Kind::Subcircuit(9), Point::new(100, 50));
+    part.facing = Facing::South;
+    part.interface.appearance = Some(appearance);
+    let sink = RecordingCanvasSink::default();
+    let p = painter(&sink);
+    let outer = viewport().rect.shrink(5.);
+    let inner = RectF::from_min_size(PointF::new(98., 51.), vec2(10., 10.));
+    p.clipped(outer, |p| {
+        p.clipped(inner, |p| {
+            component(
+                p,
+                &viewport(),
+                &part,
+                false,
+                false,
+                None,
+                ArtworkContrast::new(p.palette, p.pixels_per_point, true),
+            );
+        });
+        assert_eq!(p.clip_rect(), outer);
+    });
+    assert_eq!(p.clip_rect(), viewport().rect);
+    let replay = RecordingCanvasSink::default();
+    sink.replay(&replay);
+    let ops = sink.take();
+    assert_eq!(ops, replay.into_ops());
+    let [
+        DrawOp::PushClip(a),
+        DrawOp::PushClip(b),
+        DrawOp::Path { stroke: rim, .. },
+        DrawOp::Triangles {
+            points, indices, ..
+        },
+        DrawOp::Path { stroke, .. },
+        DrawOp::PopClip,
+        DrawOp::PopClip,
+    ] = ops.as_slice()
+    else {
+        panic!("{ops:?}")
+    };
+    assert_eq!((*a, *b), (outer, inner));
+    assert!(rim.contrast_rim && !stroke.contrast_rim);
+    assert_eq!(rim.width - stroke.width, 1.);
+    assert_eq!(points[1], PointF::new(100., 60.));
+    assert_eq!(indices.len(), 4);
+    let area: f32 = indices
+        .iter()
+        .map(|&[a, b, c]| {
+            let (u, v) = (points[b] - points[a], points[c] - points[a]);
+            (u.x * v.y - u.y * v.x).abs() * 0.5
+        })
+        .sum();
+    assert_eq!(area, 64.);
+}
+
+#[test]
+fn vertical_pin_and_tunnel_labels_keep_their_anchor_and_unclipped_ink() {
+    for (facing, rotation) in [
+        (Facing::North, Rotation::CounterClockwise),
+        (Facing::South, Rotation::Clockwise),
+    ] {
+        for kind in [Kind::Pin, Kind::Tunnel] {
+            let mut c = Component::new(kind, Point::new(100, 150));
+            c.facing = facing;
+            if kind == Kind::Tunnel {
+                c.label = "BUS 引脚".into();
+                c.font.bold = true;
+                c.font.italic = true;
+                c.font.family = "Serif".into();
+            }
+            let sink = RecordingCanvasSink::default();
+            let p = painter(&sink);
+            p.clipped(RectF::from_min_size(PointF::ZERO, Vec2F::splat(1.)), |p| {
+                component(p, &viewport(), &c, false, false, None, None);
+            });
+            let all = sink.bounds();
+            let op = sink
+                .into_ops()
+                .into_iter()
+                .find_map(|op| {
+                    if let DrawOp::Text(t) = op {
+                        Some(t)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            assert_eq!(op.rotation, rotation);
+            assert_eq!(op.align, Align::Center);
+            let metrics = RecordingCanvasSink::default().measure(&op);
+            assert!(all.contains_rect(metrics.ink));
+            assert!((metrics.ink.width() - metrics.size.y).abs() < 0.0001);
+            assert!(metrics.ink.contains(op.anchor));
+            if kind == Kind::Tunnel {
+                assert!(op.font.bold && op.font.italic);
+                assert_eq!(op.font.family, crate::FontFamily::Serif);
+                assert!(metrics.ink.height() > metrics.size.x);
+            }
+        }
+    }
+}
+
+fn display() -> Component {
+    let ink = [20, 40, 60, 255];
+    let mut c = Component::from_plugin(
+        api::Component {
+            plugin: "test.scene".into(),
+            version: "1".into(),
+            properties: Default::default(),
+            tool: api::Tool {
+                id: "display".into(),
+                name: "Display".into(),
+                ports: vec![],
+                actions: vec![],
+                properties: vec![],
+                bounds: [[0, 0], [40, 20]],
+                graphics: vec![
+                    Shape::Rect {
+                        min: [0, 0],
+                        max: [40, 20],
+                        fill: ink,
+                        stroke: ink,
+                    },
+                    Shape::Ellipse {
+                        min: [2, 2],
+                        max: [8, 8],
+                        fill: ink,
+                        stroke: ink,
+                    },
+                    Shape::Text {
+                        at: [3, 3],
+                        size: 10,
+                        color: ink,
+                        text: "XY".into(),
+                    },
+                ],
+            },
+        },
+        Point::new(100, 100),
+    );
+    c.facing = Facing::West;
+    c
+}
+
+#[test]
+fn plugin_static_vectors_then_dynamic_then_raster_then_focus_preserve_arc_and_tint() {
+    let c = display();
+    let mut view = SimulationView::default();
+    view.plugin_graphics.insert(
+        c.id,
+        vec![Shape::Line {
+            a: [0, 0],
+            b: [2, 0],
+            color: [10, 20, 30, 255],
+        }],
+    );
+    let raster = Arc::new(PluginRaster {
+        revision: 17,
+        width: 1,
+        height: 1,
+        bounds: [[2, 1], [10, 7]],
+        pixels: vec![10, 20, 30, 255],
+    });
+    view.plugin_rasters.insert(c.id, raster.clone());
+    view.keyboard_focus = Some(c.id);
+    for ghost in [false, true] {
+        let sink = RecordingCanvasSink::default();
+        component(
+            &painter(&sink),
+            &viewport(),
+            &c,
+            false,
+            ghost,
+            Some(&view),
+            None,
+        );
+        let ops = sink.take();
+        let [
+            DrawOp::PushClip(clip),
+            DrawOp::Rect { fill, .. },
+            DrawOp::Ellipse { .. },
+            DrawOp::Text(text),
+            DrawOp::Line { .. },
+            DrawOp::Image(image),
+            DrawOp::Rect { stroke: focus, .. },
+            DrawOp::PopClip,
+        ] = ops.as_slice()
+        else {
+            panic!("{ops:?}")
+        };
+        assert_eq!(
+            *clip,
+            RectF::from_min_max(PointF::new(58., 78.), PointF::new(102., 102.))
+        );
+        assert_eq!(text.rotation, Rotation::Half);
+        assert_eq!(text.anchor, PointF::new(97., 97.));
+        let ink = RecordingCanvasSink::default().measure(text).ink;
+        assert_eq!(ink.max, text.anchor);
+        assert_eq!(ink.min, PointF::new(85., 85.));
+        assert_eq!(image.revision_key(), (c.id, 17));
+        assert!(Arc::ptr_eq(&image.image, &raster));
+        assert_eq!(
+            image.corners,
+            [
+                PointF::new(98., 99.),
+                PointF::new(90., 99.),
+                PointF::new(90., 93.),
+                PointF::new(98., 93.)
+            ]
+        );
+        let alpha = if ghost { 115 } else { 255 };
+        assert_eq!(image.tint, Rgba8::new(255, 255, 255, alpha));
+        assert_eq!(fill.a, alpha);
+        assert_eq!(focus.placement, Placement::Outside);
+    }
+    view.keyboard_focus = None;
+    view.plugin_errors.insert(c.id, "fault".into());
+    let sink = RecordingCanvasSink::default();
+    let p = painter(&sink);
+    component(
+        &p,
+        &viewport(),
+        &c,
+        false,
+        false,
+        Some(&view),
+        ArtworkContrast::new(p.palette, 2., true),
+    );
+    let ops = sink.take();
+    let [
+        DrawOp::PushClip(_),
+        DrawOp::Rect { .. },
+        DrawOp::Ellipse { .. },
+        DrawOp::Text(_),
+        DrawOp::Rect { stroke, .. },
+        DrawOp::PopClip,
+    ] = ops.as_slice()
+    else {
+        panic!("fault should suppress stale runtime data: {ops:?}")
+    };
+    assert_eq!(stroke.placement, Placement::Inside);
+    assert_eq!(stroke.color, p.signal(SignalTone::Error));
+}
+
+#[test]
+fn cache_keeps_multiline_ink_visible_and_remeasures_when_fonts_change() {
+    let sink = RecordingCanvasSink::default();
+    let p = painter(&sink);
+    let mut doc = Circuit::default();
+    let mut gate = Component::new(Kind::Gate(Gate::And), Point::new(750, 200));
+    gate.label = "wide label beyond the body\\nsecond line".into();
+    gate.font.size = 32;
+    gate.font.bold = true;
+    gate.font.italic = true;
+    assert!(!bounds(&gate).intersects(viewport().rect));
+    doc.add_component(gate);
+    let mut cache = CircuitCache::default();
+    let frame = |cache: &mut CircuitCache, dx| {
+        let mut canvas = viewport();
+        canvas.camera.offset.x = dx;
+        circuit(
+            &p,
+            &canvas,
+            &doc,
+            &BTreeSet::new(),
+            &SimulationView::default(),
+            cache,
+            crate::Settings::default().editor_display(),
+        );
+        sink.take()
+    };
+    let cold = frame(&mut cache, 0.);
+    let label = cold
+        .iter()
+        .find_map(|op| match op {
+            DrawOp::Text(t) => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    let ink = sink.measure(label).ink;
+    assert!(ink.intersects(viewport().rect));
+    assert!(cache.visual_bounds()[0].unwrap().contains_rect(ink));
+    assert_eq!(frame(&mut cache, 0.), cold);
+    assert!(frame(&mut cache, 1000.).is_empty());
+    cache.invalidate_bounds();
+    assert!(!frame(&mut cache, 1000.).is_empty());
+    assert!(frame(&mut cache, 1000.).is_empty());
+    assert_eq!(frame(&mut cache, 0.), cold);
+}
+
+#[test]
+fn toolbar_catalogue_and_thumbnail_emit_their_own_scaled_strokes() {
+    let sink = RecordingCanvasSink::default();
+    let p = painter(&sink);
+    let rect = RectF::from_min_size(PointF::new(20., 30.), Vec2F::splat(16.));
+    let ink = p.palette.ink;
+    icons::paint(&p, rect, icons::Icon::Plus, ink);
+    let ops = sink.take();
+    let [
+        DrawOp::Line { points: x, .. },
+        DrawOp::Line { points: y, .. },
+    ] = ops.as_slice()
+    else {
+        panic!("plus should use two independent strokes")
+    };
+    assert_eq!(x.map(|p| p.x), [rect.center().x; 2]);
+    assert_eq!(y.map(|p| p.y), [rect.center().y; 2]);
+    icons::ComponentIcon::Builtin(Kind::Gate(Gate::Not)).paint(&p, rect, ink);
+    let ops = sink.take();
+    assert!(
+        ops.iter()
+            .any(|op| matches!(op, DrawOp::Circle { stroke, .. } if stroke.color == ink))
+    );
+    let mut doc = Circuit::default();
+    doc.add_wire(Point::ZERO, Point::new(100, 0)).unwrap();
+    doc.add_component(Component::new(Kind::Pin, Point::ZERO));
+    let thumb = thumbnails::Thumbnail::new(&doc);
+    let mut lines = thumb.lines(ThemeMode::Dark);
+    let Some(DrawOp::Line { stroke: wire, .. }) = lines.next() else {
+        panic!("missing wire")
+    };
+    assert_eq!(wire.color, p.palette.border_strong);
+    let Some(DrawOp::Line { stroke: body, .. }) = lines.next() else {
+        panic!("missing pin")
+    };
+    assert_eq!(body.color, p.palette.muted);
+    assert!(body.width > wire.width);
+}

@@ -1,0 +1,214 @@
+use super::*;
+use crate::{
+    Editor,
+    appearance::{AppearanceEditor, Target},
+    editor::{ProjectObserver, Tool},
+    input::CanvasInput,
+};
+use logisim_core::{Appearance, Artwork};
+
+pub fn background(p: &Painter, canvas: &Viewport, grid: bool, origin_marker: bool) {
+    let rect = canvas.rect;
+    p.rect_filled(rect, 0., p.palette.canvas);
+    if grid {
+        let mut spacing = 10. * canvas.camera.zoom;
+        // Thin the grid at low zoom, keeping work bounded by viewport size.
+        while spacing > 0. && spacing < 7. {
+            spacing *= 2.;
+        }
+        if spacing.is_finite() && spacing >= 7. {
+            let first = rect.min
+                + vec2(
+                    canvas.camera.offset.x.rem_euclid(spacing),
+                    canvas.camera.offset.y.rem_euclid(spacing),
+                );
+            p.add(DrawOp::Grid(GridDots {
+                viewport: rect,
+                first,
+                spacing,
+                color: p.palette.grid(),
+            }));
+        }
+    }
+    let origin = rect.min + canvas.camera.offset;
+    if origin_marker && rect.shrink(12.).contains(origin) {
+        let stroke = Stroke::new(1., p.palette.faint);
+        for delta in [vec2(3., 0.), vec2(0., 3.)] {
+            p.line_segment([origin - delta, origin + delta], stroke);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CanvasCursor {
+    Crosshair,
+    PointingHand,
+    Grab,
+}
+
+pub fn overlays(
+    p: &Painter,
+    editor: &Editor<impl ProjectObserver>,
+    input: &CanvasInput,
+) -> Option<CanvasCursor> {
+    let canvas = Viewport {
+        camera: input.camera,
+        rect: input.rect,
+    };
+    let accent = p.accent.base;
+    if let Some((start, current)) = editor.marquee() {
+        let rect = RectF::from_points(
+            canvas.screen_vec(start.to_vec()),
+            canvas.screen_vec(current.to_vec()),
+        );
+        p.rect_filled(rect, 0., accent.opacity(0.08));
+        p.rect_stroke(rect, 0., Stroke::new(1., accent), Placement::Inside);
+    }
+    if let Some((a, b, horizontal)) = editor.preview_wire(input) {
+        for pair in Circuit::route(a, b, horizontal).windows(2) {
+            p.line_segment(
+                [canvas.screen(pair[0]), canvas.screen(pair[1])],
+                Stroke::new(2., accent),
+            );
+        }
+    }
+    if !input.hovered || input.panning || input.blocked {
+        return None;
+    }
+    let world = input.world(input.pointer?);
+    let tolerance = input.tolerance();
+    if let Tool::Place(_) = editor.tool {
+        let mut ghost = editor.template.clone();
+        ghost.position = editor.snap(world, tolerance);
+        component(p, &canvas, &ghost, false, true, None, None);
+    } else if editor.tool == Tool::Poke {
+        return editor
+            .hit(world, tolerance)
+            .map(|_| CanvasCursor::PointingHand);
+    } else if editor.tool == Tool::Select
+        && input.modifiers.ctrl
+        && editor.hit(world, tolerance).is_some()
+    {
+        return Some(CanvasCursor::Grab);
+    } else if editor.port_at(world, tolerance).is_some()
+        || editor.wire_at(world, tolerance).is_some()
+    {
+        let port = editor.connection_point(world, tolerance);
+        p.circle_stroke(canvas.screen(port), 6., Stroke::new(1.5, accent));
+    } else if editor.tool != Tool::Wire {
+        return None;
+    }
+    Some(CanvasCursor::Crosshair)
+}
+
+pub fn appearance(
+    painter: &Painter,
+    canvas: &Viewport,
+    editor: &Editor<impl ProjectObserver>,
+    editor_ui: &AppearanceEditor,
+    preview: &Appearance,
+    world: Option<Vec2F>,
+) {
+    let accent = painter.accent.base;
+    let custom = editor.session.circuit.appearance.is_some();
+    let contrast = ArtworkContrast::new(
+        painter.palette,
+        painter.pixels_per_point,
+        custom && editor.display.dark_artwork_contrast,
+    );
+    for shape in &preview.shapes {
+        artwork::paint(
+            painter,
+            canvas,
+            shape,
+            |p| p,
+            Rotation::Zero,
+            contrast.filter(|_| !editor_ui.selected.contains(&Target::Shape(shape.id))),
+        );
+    }
+    for (id, at) in &preview.ports {
+        let output = editor
+            .session
+            .circuit
+            .component(*id)
+            .is_some_and(|p| p.output);
+        let center = canvas.screen(*at);
+        let radius = if output { 5.0 } else { 4.0 } * canvas.camera.zoom;
+        let stroke = Stroke::new(1.5, accent);
+        if output {
+            painter.circle_stroke(center, radius, stroke);
+        } else {
+            painter.rect_stroke(
+                RectF::from_center_size(center, Vec2F::splat(radius * 2.0)),
+                0.0,
+                stroke,
+                Placement::Middle,
+            );
+        }
+        painter.circle_filled(center, 2.0, accent);
+    }
+    let center = canvas.screen(preview.anchor);
+    let green = painter.palette.success;
+    painter.circle_stroke(center, 4.0 * canvas.camera.zoom, Stroke::new(1.7, green));
+    painter.line_segment(
+        [
+            center,
+            canvas.screen(preview.anchor + preview.facing.transform(Point::new(14, 0))),
+        ],
+        Stroke::new(1.7, green),
+    );
+    for target in &editor_ui.selected {
+        let handles = match target {
+            Target::Shape(id) => preview
+                .shapes
+                .iter()
+                .find(|s| s.id == *id)
+                .map(|s| s.geometry.handles())
+                .unwrap_or_default(),
+            Target::Port(id) => preview.ports.get(id).copied().into_iter().collect(),
+            Target::Anchor => vec![preview.anchor],
+        };
+        for (i, at) in handles.into_iter().enumerate() {
+            let rect = RectF::from_center_size(canvas.screen(at), Vec2F::splat(7.0));
+            painter.rect_filled(
+                rect,
+                1.0,
+                if editor_ui.vertex
+                    == match target {
+                        Target::Shape(id) => Some((*id, i)),
+                        _ => None,
+                    }
+                {
+                    accent
+                } else {
+                    painter.palette.surface
+                },
+            );
+            painter.rect_stroke(rect, 1.0, Stroke::new(1.0, accent), Placement::Middle);
+        }
+    }
+    if let Some((start, end)) = editor_ui.marquee() {
+        painter.rect_stroke(
+            RectF::from_points(canvas.screen_vec(start), canvas.screen_vec(end)),
+            0.0,
+            Stroke::new(1.0, accent),
+            Placement::Middle,
+        );
+    }
+
+    let drawing = editor_ui.drawing(world);
+    if let Some(geometry) = drawing {
+        artwork::paint(
+            painter,
+            canvas,
+            &Artwork {
+                id: 0,
+                geometry,
+                paint: editor_ui.paint.clone(),
+            },
+            |p| p,
+            Rotation::Zero,
+            None,
+        );
+    }
+}

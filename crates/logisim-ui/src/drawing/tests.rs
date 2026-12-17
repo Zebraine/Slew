@@ -1,3 +1,30 @@
+use crate::theme::{self, SignalPaletteUi as _};
+use egui::{Color32, Pos2, Rect, Shape, StrokeKind, Vec2, vec2};
+use logisim_core::{Component, Facing, Gate, Kind, Point};
+use logisim_editor::{bounds::half_height, drawing::dash_pattern};
+fn local(c: &Component, p: Vec2) -> Vec2 {
+    crate::canvas::vector(logisim_editor::bounds::local(c, crate::canvas::logical(p)))
+}
+fn component(
+    p: &Painter,
+    canvas: &Canvas,
+    c: &Component,
+    selected: bool,
+    ghost: bool,
+    simulation: Option<&SimulationView>,
+    contrast: Option<logisim_editor::drawing::ArtworkContrast>,
+) {
+    let sink = EguiCanvasSink::new(p);
+    logisim_editor::drawing::component(
+        &sink.painter(),
+        &canvas.viewport(),
+        c,
+        selected,
+        ghost,
+        simulation,
+        contrast,
+    );
+}
 use super::*;
 use crate::simulation::{SignalTone, SignalView};
 
@@ -155,8 +182,8 @@ fn signal_patterns_distinguish_faults_even_without_color() {
     for tone in [Low, High, Bus, Unknown] {
         assert!(dash_pattern(tone).is_none());
     }
-    let (error, _) = dash_pattern(Error).unwrap();
-    let (mismatch, _) = dash_pattern(WidthMismatch).unwrap();
+    let (error, _) = dash_pattern(Error).unwrap().segments();
+    let (mismatch, _) = dash_pattern(WidthMismatch).unwrap().segments();
     assert_eq!(error.len(), 1);
     assert!(mismatch.windows(2).any(|pair| pair[0] != pair[1]));
 }
@@ -376,13 +403,14 @@ fn only_low_contrast_authored_edges_gain_one_screen_pixel() {
                 let mut shapes = render(true);
                 if mode == crate::ThemeMode::Dark && !selected {
                     let edge =
-                        theme::ArtworkContrast::new(theme::Palette::for_mode(mode), 1., true)
+                        logisim_editor::drawing::ArtworkContrast::new(mode.palette(), 1., true)
                             .unwrap()
                             .edge;
                     let mut widths = vec![];
                     shapes.retain(|s| {
                         if let Shape::Path(path) = s
-                            && path.stroke.color == egui::epaint::ColorMode::Solid(edge.color)
+                            && path.stroke.color
+                                == egui::epaint::ColorMode::Solid(theme::color(edge.color))
                         {
                             assert!(path.closed && path.fill == Color32::TRANSPARENT);
                             widths.push(path.stroke.width);

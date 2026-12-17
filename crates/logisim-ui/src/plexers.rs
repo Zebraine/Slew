@@ -1,6 +1,6 @@
-use crate::{canvas::Canvas, i18n::tr};
-use egui::{Align2, Color32, FontId, Painter, Stroke, Ui};
-use logisim_core::{Component, Facing, Kind, Plexer, PlexerRole};
+use crate::i18n::tr;
+use egui::Ui;
+use logisim_core::{Component, Kind, Plexer};
 pub(crate) fn fields(ui: &mut Ui, c: &mut Component) -> bool {
     let Kind::Plexer(kind) = c.kind else {
         return false;
@@ -72,94 +72,4 @@ pub(crate) fn fields(ui: &mut Ui, c: &mut Component) -> bool {
         ui.end_row();
     }
     active
-}
-pub(crate) fn draw(p: &Painter, canvas: &Canvas, c: &Component, color: Color32) {
-    let Kind::Plexer(kind) = c.kind else {
-        return;
-    };
-    let at = |point| canvas.screen(c.position + c.facing.transform(point));
-    let body: Vec<_> = c.plexer_body().into_iter().map(at).collect();
-    let center = body
-        .iter()
-        .fold(egui::Vec2::ZERO, |sum, p| sum + p.to_vec2())
-        / body.len() as f32;
-    p.add(egui::Shape::convex_polygon(
-        body,
-        crate::theme::palette(p.ctx()).chrome,
-        Stroke::new(1.6, color),
-    ));
-    let label = match kind {
-        Plexer::Multiplexer => "MUX",
-        Plexer::Demultiplexer => "DMX",
-        Plexer::Decoder => "DEC",
-        Plexer::PriorityEncoder => "PRI",
-        Plexer::BitSelector => "SEL",
-        Plexer::DisplayDecoder => "7SEG",
-    };
-    p.text(
-        center.to_pos2(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::monospace(
-            if kind == Plexer::DisplayDecoder {
-                8.0
-            } else {
-                10.0
-            } * canvas.camera.zoom,
-        ),
-        color,
-    );
-    for terminal in c.plexer_terminals() {
-        if kind == Plexer::BitSelector {
-            continue;
-        }
-        let numbered;
-        let label = match terminal.role {
-            PlexerRole::Input(0) if kind == Plexer::DisplayDecoder && c.plexing.multibit => "D",
-            PlexerRole::Input(i) | PlexerRole::Output(i) if kind == Plexer::DisplayDecoder => {
-                numbered = i.to_string();
-                &numbered
-            }
-            PlexerRole::Input(0) if kind != Plexer::Demultiplexer => "0",
-            PlexerRole::Output(0) if matches!(kind, Plexer::Decoder | Plexer::Demultiplexer) => "0",
-            PlexerRole::Select => "S",
-            PlexerRole::Enable => "EN",
-            PlexerRole::EnableOut => "EO",
-            PlexerRole::Group => "GS",
-            PlexerRole::LampTest => "LT",
-            PlexerRole::Blanking => "BI",
-            PlexerRole::ZeroBlanking => "RBI",
-            _ => continue,
-        };
-        let pos = at(terminal.offset);
-        let (inward, size) = if kind == Plexer::DisplayDecoder {
-            let along = match c.facing {
-                Facing::East => egui::vec2(1.0, 0.0),
-                Facing::West => egui::vec2(-1.0, 0.0),
-                Facing::South => egui::vec2(0.0, 1.0),
-                Facing::North => egui::vec2(0.0, -1.0),
-            };
-            let across = if matches!(c.facing, Facing::East | Facing::West) {
-                egui::vec2(0.0, 1.0)
-            } else {
-                egui::vec2(1.0, 0.0)
-            };
-            let direction = match terminal.role {
-                PlexerRole::Input(_) => along,
-                PlexerRole::Output(_) => -along,
-                PlexerRole::Enable => across,
-                _ => -across,
-            };
-            (direction * 5.0, 5.0)
-        } else {
-            ((center - pos.to_vec2()).normalized() * 9.0, 7.0)
-        };
-        p.text(
-            pos + inward * canvas.camera.zoom,
-            Align2::CENTER_CENTER,
-            label,
-            FontId::monospace(size * canvas.camera.zoom),
-            color,
-        );
-    }
 }

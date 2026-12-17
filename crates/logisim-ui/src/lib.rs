@@ -3,7 +3,6 @@
 mod analysis;
 mod appearance;
 mod appearance_properties;
-mod artwork;
 mod bus;
 mod canvas;
 pub mod dialog;

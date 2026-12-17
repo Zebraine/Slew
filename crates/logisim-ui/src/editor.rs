@@ -1,14 +1,10 @@
 //! Platform input, popup widgets and rendering for the shared circuit editor.
 use crate::{
-    canvas::{Canvas, vector},
-    drawing,
-    i18n::tr,
-    shortcuts::ShortcutCaptions as _,
-    simulation::SignalUi as _,
+    canvas::Canvas, drawing, i18n::tr, shortcuts::ShortcutCaptions as _, simulation::SignalUi as _,
     tf,
 };
-use egui::{Modifiers, Rect, Response, Ui};
-use logisim_core::{Circuit, Kind};
+use egui::{Modifiers, Response, Ui};
+use logisim_core::Kind;
 #[cfg(test)]
 pub(crate) use logisim_editor::editor::CLIPBOARD_MARKER;
 pub(crate) use logisim_editor::editor::{Tool, supported_gate_size};
@@ -39,8 +35,9 @@ impl EditorUi for Editor {
     fn selected_wire_net_size(&mut self) -> usize {
         self.observer
             .drawing_cache
+            .geometry
             .synchronize(&self.session.circuit, &self.session.selection);
-        self.observer.drawing_cache.selected_net.len()
+        self.observer.drawing_cache.geometry.selected_net().len()
     }
     fn show(
         &mut self,
@@ -192,68 +189,15 @@ impl EditorUi for Editor {
             self.display,
         );
 
-        if let Some((start, current)) = self.marquee() {
-            let rect = Rect::from_two_pos(
-                canvas.screen_vec(vector(start.to_vec())),
-                canvas.screen_vec(vector(current.to_vec())),
-            );
-            painter.rect_filled(
-                rect,
-                0,
-                crate::theme::colors(painter.ctx())
-                    .base
-                    .gamma_multiply(0.08),
-            );
-            painter.rect_stroke(
-                rect,
-                0,
-                egui::Stroke::new(1.0, crate::theme::colors(painter.ctx()).base),
-                egui::StrokeKind::Inside,
-            );
-        }
-
-        let preview_wire = self.preview_wire(&input);
-        if let Some((a, b, horizontal)) = preview_wire {
-            for pair in Circuit::route(a, b, horizontal).windows(2) {
-                painter.line_segment(
-                    [canvas.screen(pair[0]), canvas.screen(pair[1])],
-                    egui::Stroke::new(2.0, crate::theme::colors(painter.ctx()).base),
-                );
-            }
-        }
-        if response.hovered()
-            && !input.panning
-            && !crate::shortcuts::popup_open(ui.ctx())
-            && let Some(pos) = pointer
-        {
-            let world = input.world(pos);
-            if let Tool::Place(_) = self.tool {
-                let mut ghost = self.template.clone();
-                ghost.position = self.snap(world, tolerance);
-                drawing::component(&painter, canvas, &ghost, false, true, None, None);
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-            } else if self.tool == Tool::Poke {
-                if self.hit(world, tolerance).is_some() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-            } else if self.tool == Tool::Select
-                && ui.input(|i| i.modifiers.ctrl)
-                && self.hit(world, tolerance).is_some()
-            {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-            } else if self.port_at(world, tolerance).is_some()
-                || self.wire_at(world, tolerance).is_some()
-            {
-                let port = self.connection_point(world, tolerance);
-                painter.circle_stroke(
-                    canvas.screen(port),
-                    6.0,
-                    egui::Stroke::new(1.5, crate::theme::colors(painter.ctx()).base),
-                );
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-            } else if self.tool == Tool::Wire {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-            }
+        use logisim_editor::drawing::CanvasCursor;
+        let sink = drawing::EguiCanvasSink::new(&painter);
+        input.blocked = crate::shortcuts::popup_open(ui.ctx());
+        if let Some(cursor) = logisim_editor::drawing::overlays(&sink.painter(), self, &input) {
+            ui.ctx().set_cursor_icon(match cursor {
+                CanvasCursor::Crosshair => egui::CursorIcon::Crosshair,
+                CanvasCursor::PointingHand => egui::CursorIcon::PointingHand,
+                CanvasCursor::Grab => egui::CursorIcon::Grab,
+            });
         }
     }
 }

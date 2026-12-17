@@ -111,6 +111,7 @@ impl Canvas {
         }
     }
 
+    #[cfg(test)]
     pub fn world(&self, screen: egui::Pos2) -> Vec2 {
         vector(
             self.camera
@@ -119,10 +120,12 @@ impl Canvas {
         )
     }
 
+    #[cfg(test)]
     pub fn screen(&self, point: logisim_core::Point) -> egui::Pos2 {
         self.screen_vec(vec2(point.x as f32, point.y as f32))
     }
 
+    #[cfg(test)]
     pub fn screen_vec(&self, world: Vec2) -> egui::Pos2 {
         position(
             self.camera
@@ -186,47 +189,21 @@ impl Canvas {
         }
 
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0, crate::theme::palette(painter.ctx()).canvas);
-        if preferences.show_grid {
-            self.paint_grid(&painter, rect);
-        }
-
-        // A subtle world-origin marker makes an otherwise empty viewport navigable.
-        let origin = rect.min + self.camera.offset;
-        if preferences.show_origin_marker && rect.shrink(12.0).contains(origin) {
-            let stroke = egui::Stroke::new(1.0, crate::theme::palette(painter.ctx()).faint);
-            painter.line_segment([origin - vec2(3.0, 0.0), origin + vec2(3.0, 0.0)], stroke);
-            painter.line_segment([origin - vec2(0.0, 3.0), origin + vec2(0.0, 3.0)], stroke);
-        }
+        let sink = crate::drawing::EguiCanvasSink::new(&painter);
+        logisim_editor::drawing::background(
+            &sink.painter(),
+            &self.viewport(),
+            preferences.show_grid,
+            preferences.show_origin_marker,
+        );
         response
     }
-
-    fn paint_grid(&self, painter: &egui::Painter, rect: Rect) {
-        let mut spacing = 10.0 * self.camera.zoom;
-        // Thin the grid at low zoom, keeping drawing work bounded by viewport size.
-        while spacing < 7.0 {
-            spacing *= 2.0;
+    pub fn viewport(&self) -> logisim_editor::drawing::Viewport {
+        logisim_editor::drawing::Viewport {
+            rect: crate::drawing::logical_rect(self.rect),
+            camera: self.camera.viewport(),
         }
-        let start = rect.min
-            + vec2(
-                self.camera.offset.x.rem_euclid(spacing),
-                self.camera.offset.y.rem_euclid(spacing),
-            );
-        let columns = (rect.width() / spacing).ceil() as usize;
-        let rows = (rect.height() / spacing).ceil() as usize;
-        let mut mesh = egui::Mesh::default();
-        let color = crate::theme::palette(painter.ctx()).grid();
-        for column in 0..=columns {
-            for row in 0..=rows {
-                let point = start + vec2(column as f32, row as f32) * spacing;
-                if rect.contains(point) {
-                    mesh.add_colored_rect(Rect::from_center_size(point, Vec2::splat(1.0)), color);
-                }
-            }
-        }
-        painter.add(mesh);
     }
 }
-
 #[cfg(test)]
 mod tests;

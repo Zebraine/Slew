@@ -81,3 +81,7 @@ pub(crate) fn palette(ctx: &Context) -> &'static super::Palette {
 pub(crate) fn metrics(ctx: &Context) -> Metrics {
     current(ctx).density.metrics()
 }
+
+pub(crate) fn accent(ctx: &Context) -> Accent {
+    current(ctx).accent
+}

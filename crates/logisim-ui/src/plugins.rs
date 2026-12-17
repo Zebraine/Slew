@@ -1,21 +1,13 @@
 //! Generic rendering and property/action controls for plugin-owned definitions.
 mod import;
 use logisim_editor::plugins::keyboard;
-mod raster;
-use crate::{
-    SimulationAction, Workspace,
-    canvas::Canvas,
-    i18n::tr,
-    simulation::{SimulationUi, SimulationView},
-};
-use egui::{Align2, Color32, Painter, Rect, Stroke, StrokeKind, Ui};
+pub(crate) mod raster;
+use crate::{SimulationAction, Workspace, i18n::tr, simulation::SimulationUi};
+use egui::Ui;
 pub use import::PluginImportTarget;
 pub use keyboard::PluginInputTarget;
 use logisim_core::plugin::api::presentation::Library;
-use logisim_core::{
-    Component, Point,
-    plugin::api::{PropertyKind, Shape},
-};
+use logisim_core::{Component, plugin::api::PropertyKind};
 pub(crate) use logisim_editor::plugins::{metadata, text};
 
 impl Workspace {
@@ -215,123 +207,5 @@ pub(crate) fn runtime(
                 });
             }
         });
-    }
-}
-pub(crate) fn draw(
-    p: &Painter,
-    canvas: &Canvas,
-    c: &Component,
-    view: Option<&SimulationView>,
-    ghost: bool,
-    contrast: Option<crate::theme::ArtworkContrast>,
-) {
-    let Some(plugin) = &c.plugin else {
-        return;
-    };
-    let at = |p: [i32; 2]| canvas.screen(c.position + c.facing.transform(Point::new(p[0], p[1])));
-    let bounds = Rect::from_two_pos(at(plugin.tool.bounds[0]), at(plugin.tool.bounds[1]));
-    let focused = view.is_some_and(|v| v.keyboard_focus == Some(c.id));
-    let failed = view.is_some_and(|v| v.plugin_errors.contains_key(&c.id));
-    if let Some(contrast) = contrast
-        && !focused
-        && !failed
-    {
-        // Plugin RGBA, runtime graphics and rasters remain entirely inside their original draw path.
-        p.rect_stroke(bounds, 0, contrast.edge, StrokeKind::Outside);
-    }
-    let p = p.with_clip_rect(p.clip_rect().intersect(bounds.expand(2.0)));
-    let color = |rgba: [u8; 4]| {
-        let c = Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]);
-        if ghost { c.gamma_multiply(0.45) } else { c }
-    };
-    let dynamic = view
-        .and_then(|v| v.plugin_graphics.get(&c.id))
-        .map_or(&[][..], Vec::as_slice);
-    for shape in plugin.tool.graphics.iter().chain(dynamic) {
-        match shape {
-            Shape::Rect {
-                min,
-                max,
-                fill,
-                stroke,
-            } => {
-                p.rect(
-                    Rect::from_two_pos(at(*min), at(*max)),
-                    0,
-                    color(*fill),
-                    Stroke::new(canvas.camera.zoom, color(*stroke)),
-                    StrokeKind::Inside,
-                );
-            }
-            Shape::Ellipse {
-                min,
-                max,
-                fill,
-                stroke,
-            } => {
-                let r = Rect::from_two_pos(at(*min), at(*max));
-                p.add(egui::Shape::ellipse_filled(
-                    r.center(),
-                    r.size() / 2.0,
-                    color(*fill),
-                ));
-                p.add(egui::Shape::ellipse_stroke(
-                    r.center(),
-                    r.size() / 2.0,
-                    Stroke::new(canvas.camera.zoom, color(*stroke)),
-                ));
-            }
-            Shape::Line { a, b, color: rgba } => {
-                p.line_segment(
-                    [at(*a), at(*b)],
-                    Stroke::new(canvas.camera.zoom, color(*rgba)),
-                );
-            }
-            Shape::Text {
-                at: position,
-                text,
-                size,
-                color: rgba,
-            } => {
-                let font = logisim_core::ArtworkFont {
-                    family: "monospace".into(),
-                    size: *size,
-                    ..Default::default()
-                };
-                let angle = match c.facing {
-                    logisim_core::Facing::East => 0.0,
-                    logisim_core::Facing::South => std::f32::consts::FRAC_PI_2,
-                    logisim_core::Facing::West => std::f32::consts::PI,
-                    logisim_core::Facing::North => -std::f32::consts::FRAC_PI_2,
-                };
-                crate::fonts::Text {
-                    text,
-                    font: &font,
-                    color: color(*rgba),
-                    zoom: canvas.camera.zoom,
-                    angle,
-                }
-                .paint(&p, at(*position), Align2::LEFT_TOP);
-            }
-        }
-    }
-    if let Some(image) = view.and_then(|v| v.plugin_rasters.get(&c.id)) {
-        raster::draw(&p, canvas, c, image, ghost);
-    }
-    if focused {
-        p.rect_stroke(
-            bounds.expand(2.0),
-            3.0,
-            Stroke::new(2.0, crate::theme::colors(p.ctx()).base),
-            StrokeKind::Outside,
-        );
-    }
-    if failed {
-        p.rect_stroke(
-            bounds,
-            0,
-            Stroke::new(2.0, crate::theme::signal(p.ctx(), crate::SignalTone::Error)),
-            StrokeKind::Inside,
-        );
     }
 }

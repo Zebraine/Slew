@@ -3,6 +3,8 @@ use crate::{
     editor::Editor,
     i18n::{Language, with_language},
 };
+use egui::{Pos2, Rect, Shape, vec2};
+use logisim_core::{Component, Facing, Gate, Kind, Point};
 
 fn markers(c: &Circuit) -> Vec<(Point, Option<Id>)> {
     c.junctions()
@@ -30,44 +32,44 @@ fn geometry_tracks_gestures_history_replacement_and_tunnel_renaming() {
         tunnel.label = "bus".into();
         editor.session.circuit.add_component(tunnel);
     }
-    let mut cache = CircuitCache::default();
+    let mut cache = logisim_editor::drawing::CircuitCache::default();
     let selected = BTreeSet::from([a]);
     cache.synchronize(&editor.session.circuit, &selected);
-    assert_eq!(cache.markers, markers(&editor.session.circuit));
-    assert!(cache.selected_net.contains(&b));
-    let marker_allocation = cache.markers.as_ptr();
+    assert_eq!(cache.markers(), markers(&editor.session.circuit));
+    assert!(cache.selected_net().contains(&b));
+    let marker_allocation = cache.markers().as_ptr();
     editor.session.circuit.components[1].label = "separate".into();
     cache.synchronize(&editor.session.circuit, &selected);
     assert_eq!(
-        cache.markers.as_ptr(),
+        cache.markers().as_ptr(),
         marker_allocation,
         "labels do not rebuild connection geometry"
     );
-    assert!(!cache.selected_net.contains(&b));
+    assert!(!cache.selected_net().contains(&b));
     let before = editor.snapshot();
     editor.session.circuit.components[0].position = Point::new(50, 0);
     cache.synchronize(&editor.session.circuit, &selected); // before gesture commit
-    assert_eq!(cache.markers, markers(&editor.session.circuit));
-    assert!(cache.markers.iter().any(|(p, _)| *p == Point::new(50, 0)));
+    assert_eq!(cache.markers(), markers(&editor.session.circuit));
+    assert!(cache.markers().iter().any(|(p, _)| *p == Point::new(50, 0)));
     editor.record(before);
     editor.undo();
     cache.synchronize(&editor.session.circuit, &selected);
-    assert_eq!(cache.markers, markers(&editor.session.circuit));
-    assert!(!cache.markers.iter().any(|(p, _)| *p == Point::new(50, 0)));
+    assert_eq!(cache.markers(), markers(&editor.session.circuit));
+    assert!(!cache.markers().iter().any(|(p, _)| *p == Point::new(50, 0)));
     editor.redo();
     cache.synchronize(&editor.session.circuit, &selected);
-    assert_eq!(cache.markers, markers(&editor.session.circuit));
+    assert_eq!(cache.markers(), markers(&editor.session.circuit));
     editor.session.circuit.remove(&BTreeSet::from([a]));
     cache.synchronize(&editor.session.circuit, &selected);
-    assert_eq!(cache.markers, markers(&editor.session.circuit));
+    assert_eq!(cache.markers(), markers(&editor.session.circuit));
     let mut replacement = Circuit::default();
     replacement.add_wire(Point::new(50, 300), Point::new(100, 300));
     cache.synchronize(&replacement, &selected); // reuses ID, different circuit
-    assert_eq!(cache.markers, markers(&replacement));
+    assert_eq!(cache.markers(), markers(&replacement));
     cache.synchronize(&Circuit::default(), &BTreeSet::new());
-    assert!(cache.markers.is_empty());
-    assert!(cache.visual_bounds.is_empty());
-    assert!(cache.selected_net.is_empty());
+    assert!(cache.markers().is_empty());
+    assert!(cache.visual_bounds().is_empty());
+    assert!(cache.selected_net().is_empty());
 }
 
 fn frame(
@@ -277,7 +279,7 @@ fn artwork_bounds_follow_the_effective_outline_across_cached_frames() {
     let mut cache = CircuitCache::default();
     let all = Rect::EVERYTHING;
     let bare = render(&mut cache, Light, false, all);
-    let bare_bounds = cache.visual_bounds[0].unwrap();
+    let bare_bounds = cache.geometry.visual_bounds()[0].unwrap();
     let mut previous = None;
     for (mode, enabled) in [
         (Dark, true),
@@ -294,7 +296,7 @@ fn artwork_bounds_follow_the_effective_outline_across_cached_frames() {
         let outlined = mode == Dark && enabled;
         let mut fresh = CircuitCache::default();
         let expected = render(&mut fresh, mode, enabled, all);
-        let bounds = fresh.visual_bounds[0].unwrap();
+        let bounds = fresh.geometry.visual_bounds()[0].unwrap();
         assert_eq!(bounds, bare_bounds.expand(if outlined { 1. } else { 0. }));
         let offscreen = Rect::from_min_size(egui::pos2(400., 400.), vec2(10., 10.));
         // With unchanged geometry a warmed cache culls the offscreen part immediately.
@@ -308,7 +310,7 @@ fn artwork_bounds_follow_the_effective_outline_across_cached_frames() {
         if mode == Light {
             assert_eq!(expected, bare);
         }
-        assert_eq!(cache.visual_bounds[0], Some(bounds));
+        assert_eq!(cache.geometry.visual_bounds()[0], Some(bounds));
         assert_eq!(render(&mut cache, mode, enabled, all), expected);
         // Clip to just the last half pixel of paint at the right edge.
         let edge = Rect::from_min_size(

@@ -8,6 +8,20 @@ pub struct Vec2F {
 }
 
 impl Vec2F {
+    pub const X: Self = Self::new(1., 0.);
+    pub const Y: Self = Self::new(0., 1.);
+    pub fn normalized(self) -> Self {
+        let length = self.length_sq().sqrt();
+        if length > 0. { self / length } else { self }
+    }
+
+    pub const fn splat(value: f32) -> Self {
+        Self::new(value, value)
+    }
+    pub fn angled(angle: f32) -> Self {
+        Self::new(angle.cos(), angle.sin())
+    }
+
     pub const ZERO: Self = Self::new(0., 0.);
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
@@ -83,6 +97,14 @@ pub struct PointF {
     pub y: f32,
 }
 impl PointF {
+    pub const ZERO: Self = Self::new(0., 0.);
+    pub fn distance(self, other: Self) -> f32 {
+        (self - other).length()
+    }
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        (self.to_vec() * (1. - t) + other.to_vec() * t).to_point()
+    }
+
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
@@ -115,6 +137,76 @@ pub struct RectF {
     pub max: PointF,
 }
 impl RectF {
+    pub const fn from_min_max(min: PointF, max: PointF) -> Self {
+        Self { min, max }
+    }
+    pub fn width(self) -> f32 {
+        self.max.x - self.min.x
+    }
+    pub fn height(self) -> f32 {
+        self.max.y - self.min.y
+    }
+    pub fn left(self) -> f32 {
+        self.min.x
+    }
+    pub fn right(self) -> f32 {
+        self.max.x
+    }
+    pub fn top(self) -> f32 {
+        self.min.y
+    }
+    pub fn bottom(self) -> f32 {
+        self.max.y
+    }
+    pub fn center(self) -> PointF {
+        self.min.lerp(self.max, 0.5)
+    }
+    pub fn left_top(self) -> PointF {
+        self.min
+    }
+    pub fn right_top(self) -> PointF {
+        PointF::new(self.max.x, self.min.y)
+    }
+    pub fn left_bottom(self) -> PointF {
+        PointF::new(self.min.x, self.max.y)
+    }
+    pub fn right_bottom(self) -> PointF {
+        self.max
+    }
+    pub fn left_center(self) -> PointF {
+        PointF::new(self.min.x, self.center().y)
+    }
+    pub fn translate(self, v: Vec2F) -> Self {
+        Self::from_min_max(self.min + v, self.max + v)
+    }
+    pub fn shrink(self, amount: f32) -> Self {
+        self.expand(-amount)
+    }
+    pub fn shrink2(self, v: Vec2F) -> Self {
+        Self::from_min_max(self.min + v, self.max - v)
+    }
+    pub fn union(self, other: Self) -> Self {
+        Self::from_min_max(
+            self.min.to_vec().min(other.min.to_vec()).to_point(),
+            self.max.to_vec().max(other.max.to_vec()).to_point(),
+        )
+    }
+    pub fn intersect(self, other: Self) -> Self {
+        Self::from_min_max(
+            self.min.to_vec().max(other.min.to_vec()).to_point(),
+            self.max.to_vec().min(other.max.to_vec()).to_point(),
+        )
+    }
+    pub fn clamp(self, p: PointF) -> PointF {
+        p.to_vec()
+            .max(self.min.to_vec())
+            .min(self.max.to_vec())
+            .to_point()
+    }
+    pub fn is_finite(self) -> bool {
+        self.min.to_vec().is_finite() && self.max.to_vec().is_finite()
+    }
+
     pub fn from_points(a: PointF, b: PointF) -> Self {
         Self {
             min: PointF::new(a.x.min(b.x), a.y.min(b.y)),

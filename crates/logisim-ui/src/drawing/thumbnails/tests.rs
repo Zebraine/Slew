@@ -1,5 +1,6 @@
 use super::*;
 use crate::{Workspace, editor::Tool, project::CircuitCommand};
+use logisim_core::Kind;
 use logisim_core::Point;
 
 #[test]
@@ -21,9 +22,11 @@ fn cached_geometry_survives_rename_and_expires_on_edit_undo_redo_and_load() {
     assert!(cache_empty(&w));
     warm(&mut w, id);
     assert!(
-        !w.editor.observer.thumbnails.entries[&id]
-            .segments
-            .is_empty()
+        w.editor.observer.thumbnails.entries[&id]
+            .geometry
+            .lines(crate::ThemeMode::Light)
+            .next()
+            .is_some()
     );
     w.editor.undo();
     assert!(cache_empty(&w));

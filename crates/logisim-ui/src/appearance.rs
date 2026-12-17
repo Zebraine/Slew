@@ -1,16 +1,13 @@
 use crate::shortcuts::ChordUi as _;
 use crate::shortcuts::ShortcutCaptions as _;
 use crate::{
-    artwork,
     canvas::Canvas,
     editor::Editor,
     shortcuts::{Command as Binding, Shortcuts},
-    theme,
 };
 use crate::{i18n::tr, tf};
-use egui::{Modifiers, Rect, Response, Stroke, Ui, Vec2};
+use egui::{Modifiers, Response, Ui};
 
-use logisim_core::{Artwork, Point};
 pub(crate) use logisim_editor::appearance::{AppearanceEditor, Command, Target, Tool};
 pub(crate) trait Caption {
     fn caption(self, shortcuts: &Shortcuts, ui: &Ui) -> String;
@@ -167,116 +164,15 @@ impl AppearanceUi for AppearanceEditor {
         self.interact(editor, &input);
         let preview = self.preview(editor);
         let painter = ui.painter_at(canvas.rect);
-        let accent = theme::colors(painter.ctx()).base;
-        let custom = editor.session.circuit.appearance.is_some();
-        let contrast = theme::ArtworkContrast::new(
-            theme::palette(painter.ctx()),
-            painter.pixels_per_point(),
-            custom && editor.display.dark_artwork_contrast,
+        let sink = crate::drawing::EguiCanvasSink::new(&painter);
+        logisim_editor::drawing::appearance(
+            &sink.painter(),
+            &canvas.viewport(),
+            editor,
+            self,
+            &preview,
+            world,
         );
-        for shape in &preview.shapes {
-            artwork::paint(
-                &painter,
-                canvas,
-                shape,
-                |p| p,
-                0.0,
-                contrast.filter(|_| !self.selected.contains(&Target::Shape(shape.id))),
-            );
-        }
-        for (id, at) in &preview.ports {
-            let output = editor
-                .session
-                .circuit
-                .component(*id)
-                .is_some_and(|p| p.output);
-            let center = canvas.screen(*at);
-            let radius = if output { 5.0 } else { 4.0 } * canvas.camera.zoom;
-            let stroke = Stroke::new(1.5, accent);
-            if output {
-                painter.circle_stroke(center, radius, stroke);
-            } else {
-                painter.rect_stroke(
-                    Rect::from_center_size(center, Vec2::splat(radius * 2.0)),
-                    0.0,
-                    stroke,
-                    egui::StrokeKind::Middle,
-                );
-            }
-            painter.circle_filled(center, 2.0, accent);
-        }
-        let center = canvas.screen(preview.anchor);
-        let green = crate::theme::palette(painter.ctx()).success;
-        painter.circle_stroke(center, 4.0 * canvas.camera.zoom, Stroke::new(1.7, green));
-        painter.line_segment(
-            [
-                center,
-                canvas.screen(preview.anchor + preview.facing.transform(Point::new(14, 0))),
-            ],
-            Stroke::new(1.7, green),
-        );
-        for target in &self.selected {
-            let handles = match target {
-                Target::Shape(id) => preview
-                    .shapes
-                    .iter()
-                    .find(|s| s.id == *id)
-                    .map(|s| s.geometry.handles())
-                    .unwrap_or_default(),
-                Target::Port(id) => preview.ports.get(id).copied().into_iter().collect(),
-                Target::Anchor => vec![preview.anchor],
-            };
-            for (i, at) in handles.into_iter().enumerate() {
-                let rect = Rect::from_center_size(canvas.screen(at), Vec2::splat(7.0));
-                painter.rect_filled(
-                    rect,
-                    1.0,
-                    if self.vertex
-                        == match target {
-                            Target::Shape(id) => Some((*id, i)),
-                            _ => None,
-                        }
-                    {
-                        accent
-                    } else {
-                        theme::palette(painter.ctx()).surface
-                    },
-                );
-                painter.rect_stroke(
-                    rect,
-                    1.0,
-                    Stroke::new(1.0, accent),
-                    egui::StrokeKind::Middle,
-                );
-            }
-        }
-        if let Some((start, end)) = self.marquee() {
-            painter.rect_stroke(
-                Rect::from_two_pos(
-                    canvas.screen_vec(crate::canvas::vector(start)),
-                    canvas.screen_vec(crate::canvas::vector(end)),
-                ),
-                0.0,
-                Stroke::new(1.0, accent),
-                egui::StrokeKind::Middle,
-            );
-        }
-
-        let drawing = self.drawing(world);
-        if let Some(geometry) = drawing {
-            artwork::paint(
-                &painter,
-                canvas,
-                &Artwork {
-                    id: 0,
-                    geometry,
-                    paint: self.paint.clone(),
-                },
-                |p| p,
-                0.0,
-                None,
-            );
-        }
         response.context_menu(|ui| self.edit_menu(ui, editor, shortcuts));
         self.publish(ui);
         if response.hovered()

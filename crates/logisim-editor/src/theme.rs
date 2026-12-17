@@ -12,6 +12,18 @@ pub struct Rgba8 {
     pub a: u8,
 }
 impl Rgba8 {
+    pub const TRANSPARENT: Self = Self::new(0, 0, 0, 0);
+    pub const WHITE: Self = rgb(0xffffff);
+    pub const fn from_rgb(r: u8, g: u8, b: u8) -> Self {
+        Self::new(r, g, b, 255)
+    }
+    pub fn opacity(self, factor: f32) -> Self {
+        Self {
+            a: (self.a as f32 * factor).round() as u8,
+            ..self
+        }
+    }
+
     pub const fn new(r: u8, g: u8, b: u8, a: u8) -> Self {
         Self { r, g, b, a }
     }

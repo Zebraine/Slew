@@ -1,15 +1,15 @@
 //! Monochrome catalogue symbols on a 16-unit grid. The row owns all interaction.
-use super::{Icon, paint};
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, vec2};
+use super::*;
+
 use logisim_core::{Arithmetic, FlipFlop, Gate, Kind, Latch, Parity, Plexer, plugin::api::Tool};
 
-pub(crate) enum ComponentIcon<'a> {
+pub enum ComponentIcon<'a> {
     Builtin(Kind),
     Plugin(&'a Tool),
 }
 
 impl ComponentIcon<'_> {
-    pub(crate) fn paint(self, painter: &Painter, rect: Rect, color: Color32) {
+    pub fn paint(self, painter: &Painter, rect: RectF, color: Rgba8) {
         let pen = Pen {
             painter,
             rect,
@@ -24,31 +24,31 @@ impl ComponentIcon<'_> {
 
 type Point = (u8, u8);
 struct Pen<'a> {
-    painter: &'a Painter,
-    rect: Rect,
+    painter: &'a Painter<'a>,
+    rect: RectF,
     stroke: Stroke,
 }
 
 impl Pen<'_> {
-    fn at(&self, (x, y): Point) -> Pos2 {
+    fn at(&self, (x, y): Point) -> PointF {
         self.rect.min + vec2(f32::from(x), f32::from(y)) * (self.rect.width() / 16.)
     }
-    fn bounds(&self, a: Point, b: Point) -> Rect {
-        Rect::from_two_pos(self.at(a), self.at(b))
+    fn bounds(&self, a: Point, b: Point) -> RectF {
+        RectF::from_points(self.at(a), self.at(b))
     }
     fn line(&self, a: Point, b: Point) {
         self.painter
             .line_segment([self.at(a), self.at(b)], self.stroke);
     }
     fn path<const N: usize>(&self, points: [Point; N]) {
-        self.painter.add(Shape::line(
+        self.painter.add(DrawOp::line(
             points.map(|p| self.at(p)).to_vec(),
             self.stroke,
         ));
     }
     fn frame(&self, a: Point, b: Point) {
         self.painter
-            .rect_stroke(self.bounds(a, b), 1, self.stroke, StrokeKind::Middle);
+            .rect_stroke(self.bounds(a, b), 1., self.stroke, Placement::Middle);
     }
     fn ring(&self, center: Point, radius: f32) {
         self.painter.circle_stroke(
@@ -353,9 +353,9 @@ impl Pen<'_> {
         let height = (y1 - y0) as f32;
         let aspect = (width / height).clamp(0.55, 1.8);
         let size = vec2(aspect.min(1.), (1. / aspect).min(1.)) * self.rect.width() * 0.72;
-        let body = Rect::from_center_size(self.rect.center(), size);
+        let body = RectF::from_center_size(self.rect.center(), size);
         self.painter
-            .rect_stroke(body, 1, self.stroke, StrokeKind::Middle);
+            .rect_stroke(body, 1., self.stroke, Placement::Middle);
 
         // Three slots per edge keep densely pinned packages legible at list size.
         let mut banks = [[false; 3]; 4];
@@ -379,10 +379,10 @@ impl Pen<'_> {
         }
         for (side, slots) in banks.into_iter().enumerate() {
             let (start, along, outward) = match side {
-                0 => (body.left_top(), Vec2::Y * size.y, -Vec2::X),
-                1 => (body.right_top(), Vec2::Y * size.y, Vec2::X),
-                2 => (body.left_top(), Vec2::X * size.x, -Vec2::Y),
-                _ => (body.left_bottom(), Vec2::X * size.x, Vec2::Y),
+                0 => (body.left_top(), Vec2F::Y * size.y, -Vec2F::X),
+                1 => (body.right_top(), Vec2F::Y * size.y, Vec2F::X),
+                2 => (body.left_top(), Vec2F::X * size.x, -Vec2F::Y),
+                _ => (body.left_bottom(), Vec2F::X * size.x, Vec2F::Y),
             };
             for (i, occupied) in slots.into_iter().enumerate() {
                 if occupied {

@@ -1,7 +1,8 @@
+use egui::Painter;
 use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
-use egui::{Align2, Color32, Painter, Pos2, Vec2};
 use fontique::{Collection, GenericFamily};
 use logisim_core::ArtworkFont;
+use logisim_editor::scene::TextOp;
 use read_fonts::{FontRef, TableProvider};
 use std::sync::LazyLock;
 
@@ -97,62 +98,30 @@ pub(crate) fn install_serif(ctx: &egui::Context) {
     }
 }
 
-pub(crate) struct Text<'a> {
-    pub text: &'a str,
-    pub font: &'a ArtworkFont,
-    pub color: Color32,
-    pub zoom: f32,
-    pub angle: f32,
-}
-impl Text<'_> {
-    pub fn layout(&self, p: &Painter) -> std::sync::Arc<egui::Galley> {
-        use logisim_editor::font::{Font, FontFamily};
-        let font = Font::artwork(self.font, self.zoom);
-        let family = match font.family {
-            FontFamily::Serif
-                if p.fonts(|fonts| fonts.definitions().families.contains_key(&*SERIF)) =>
-            {
-                SERIF.clone()
-            }
-            FontFamily::Monospace => egui::FontFamily::Monospace,
-            _ => egui::FontFamily::Proportional,
-        };
-        let mut job = egui::text::LayoutJob::default();
-        job.append(
-            self.text,
-            0.0,
-            egui::TextFormat {
-                font_id: egui::FontId::new(font.size, family),
-                color: self.color,
-                italics: font.italic,
-                ..Default::default()
-            },
-        );
-        p.layout_job(job)
-    }
-    pub fn paint(&self, p: &Painter, at: Pos2, align: Align2) {
-        let galley = self.layout(p);
-        let origin = align.anchor_size(at, galley.size()).min;
-        let shape = egui::epaint::TextShape::new(origin, galley, self.color)
-            .with_angle_and_anchor(self.angle, align);
-        self.paint_shape(p, shape);
-    }
-    /// Paint a pre-laid-out run from an origin computed by the caller (e.g. an SVG baseline).
-    pub fn paint_galley(&self, p: &Painter, origin: Pos2, galley: std::sync::Arc<egui::Galley>) {
-        self.paint_shape(
-            p,
-            egui::epaint::TextShape::new(origin, galley, self.color).with_angle(self.angle),
-        );
-    }
-    fn paint_shape(&self, p: &Painter, shape: egui::epaint::TextShape) {
-        p.add(shape.clone());
-        if self.font.bold {
-            let mut second = shape;
-            second.pos +=
-                egui::emath::Rot2::from_angle(self.angle) * Vec2::new(self.zoom * 0.5, 0.0);
-            p.add(second);
+pub(crate) fn layout(p: &Painter, text: &TextOp) -> std::sync::Arc<egui::Galley> {
+    use logisim_editor::font::FontFamily;
+    let font = text.font;
+    let family = match font.family {
+        FontFamily::Serif
+            if p.fonts(|fonts| fonts.definitions().families.contains_key(&*SERIF)) =>
+        {
+            SERIF.clone()
         }
-    }
+        FontFamily::Monospace => egui::FontFamily::Monospace,
+        _ => egui::FontFamily::Proportional,
+    };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &text.text,
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::new(font.size, family),
+            color: crate::theme::color(text.color),
+            italics: font.italic,
+            ..Default::default()
+        },
+    );
+    p.layout_job(job)
 }
 
 /// Grid rows shared by component and circuit properties. Returns active text/drag editing.

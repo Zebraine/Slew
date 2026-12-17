@@ -1,6 +1,6 @@
 use super::*;
 use crate::theme::SignalPaletteUi as _;
-use egui::Pos2;
+use egui::{Pos2, Rect};
 use logisim_core::{Component, Gate, GateSize, Point, Project};
 use std::collections::BTreeSet;
 #[test]

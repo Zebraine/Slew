@@ -147,7 +147,8 @@ fn component_row(ui: &mut Ui, name: &str, selected: bool, icon: ComponentIcon<'_
     if ui.is_rect_visible(response.rect) {
         let center = response.rect.left_center() + vec2(25.0, 0.0);
         let rect = Rect::from_center_size(center, Vec2::splat(18.0));
-        icon.paint(
+        icons::component(
+            icon,
             ui.painter(),
             rect,
             if selected {

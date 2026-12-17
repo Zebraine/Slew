@@ -1,4 +1,6 @@
 use super::*;
+use crate::canvas::Canvas;
+use logisim_core::{Component, Point};
 #[test]
 fn unchanged_snapshots_do_not_upload_and_rotation_preserves_uvs() {
     let ctx = egui::Context::default();
@@ -15,7 +17,10 @@ fn unchanged_snapshots_do_not_upload_and_rotation_preserves_uvs() {
     for (i, facing) in logisim_core::Facing::ALL.into_iter().enumerate() {
         c.facing = facing;
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            draw(ui.painter(), &canvas, &c, &image, false);
+            draw(
+                ui.painter(),
+                &logisim_editor::drawing::image_op(&canvas.viewport(), &c, &image, false),
+            );
             texture_id = Some(texture(ui.ctx(), c.id, &image).id());
         });
         let uploads = out
@@ -42,7 +47,10 @@ fn unchanged_snapshots_do_not_upload_and_rotation_preserves_uvs() {
     }
     Arc::make_mut(&mut image).pixels[0] = 0;
     let mut out = ctx.run_ui(Default::default(), |ui| {
-        draw(ui.painter(), &canvas, &c, &image, false);
+        draw(
+            ui.painter(),
+            &logisim_editor::drawing::image_op(&canvas.viewport(), &c, &image, false),
+        );
     });
     assert_eq!(
         out.textures_delta

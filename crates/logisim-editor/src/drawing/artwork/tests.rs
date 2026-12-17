@@ -1,4 +1,5 @@
 use super::*;
+use crate::appearance::artwork::hit;
 #[test]
 fn concave_fill_and_hit_testing_preserve_the_empty_notch_in_both_windings() {
     let points = vec![
@@ -27,7 +28,7 @@ fn concave_fill_and_hit_testing_preserve_the_empty_notch_in_both_windings() {
             },
         };
         let (outline, _) = outline(&shape.geometry);
-        let screen: Vec<_> = outline.into_iter().map(Vec2::to_pos2).collect();
+        let screen: Vec<_> = outline.into_iter().map(Vec2F::to_point).collect();
         let area: f32 = triangles(&screen)
             .into_iter()
             .map(|[a, b, c]| cross(screen[b] - screen[a], screen[c] - screen[a]).abs() / 2.0)

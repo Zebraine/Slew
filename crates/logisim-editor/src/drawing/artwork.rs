@@ -1,52 +1,24 @@
-//! Shared appearance drawing for the package editor and rotated circuit instances.
-use crate::canvas::Canvas;
-use egui::{Color32, Painter, Pos2, Shape, Stroke, Vec2, vec2};
-use logisim_core::{Artwork, Facing, Geometry, Point, TextAnchor};
+//! Appearance drawing for both the package editor and rotated circuit instances.
+use super::*;
+pub(super) use crate::appearance::artwork::{outline, vector};
+use logisim_core::{Artwork, Geometry, TextAnchor};
 
-pub(crate) fn vector(p: Point) -> Vec2 {
-    vec2(p.x as f32, p.y as f32)
+pub(super) fn rotate(f: Facing, p: Vec2F) -> Vec2F {
+    Rotation::facing(f).rotate(p)
 }
-pub(crate) fn rotate(f: Facing, p: Vec2) -> Vec2 {
-    match f {
-        Facing::East => p,
-        Facing::South => vec2(-p.y, p.x),
-        Facing::West => -p,
-        Facing::North => vec2(p.y, -p.x),
-    }
-}
-pub(crate) fn angle(f: Facing) -> f32 {
-    match f {
-        Facing::East => 0.0,
-        Facing::South => std::f32::consts::FRAC_PI_2,
-        Facing::West => std::f32::consts::PI,
-        Facing::North => -std::f32::consts::FRAC_PI_2,
-    }
-}
-fn color(c: [u8; 3]) -> Color32 {
-    Color32::from_rgb(c[0], c[1], c[2])
+fn color(c: [u8; 3]) -> Rgba8 {
+    Rgba8::from_rgb(c[0], c[1], c[2])
 }
 
-pub(crate) fn outline(g: &Geometry) -> (Vec<Vec2>, bool) {
-    let (path, closed) = logisim_editor::appearance::artwork::outline(g);
-    (
-        path.into_iter().map(crate::canvas::vector).collect(),
-        closed,
-    )
-}
-fn cross(a: Vec2, b: Vec2) -> f32 {
+fn cross(a: Vec2F, b: Vec2F) -> f32 {
     a.x * b.y - a.y * b.x
 }
 /// Ear clipping handles concave artwork without assuming every polygon is convex.
-fn triangles(points: &[Pos2]) -> Vec<[usize; 3]> {
+fn triangles(points: &[PointF]) -> Vec<[usize; 3]> {
     let mut indices: Vec<_> = (0..points.len()).collect();
     let mut out = vec![];
     let area: f32 = (0..points.len())
-        .map(|i| {
-            cross(
-                points[i].to_vec2(),
-                points[(i + 1) % points.len()].to_vec2(),
-            )
-        })
+        .map(|i| cross(points[i].to_vec(), points[(i + 1) % points.len()].to_vec()))
         .sum();
     let sign = area.signum();
     if sign == 0.0 {
@@ -87,31 +59,29 @@ fn triangles(points: &[Pos2]) -> Vec<[usize; 3]> {
     }
     out
 }
-fn polygon_fill(points: &[Pos2], fill: Color32) -> Option<Shape> {
-    if fill == Color32::TRANSPARENT || points.len() < 3 {
+fn polygon_fill(points: &[PointF], fill: Rgba8) -> Option<DrawOp> {
+    if fill == Rgba8::TRANSPARENT || points.len() < 3 {
         return None;
     }
-    let mut mesh = egui::epaint::Mesh::default();
-    for point in points {
-        mesh.colored_vertex(*point, fill);
-    }
-    for [a, b, c] in triangles(points) {
-        mesh.add_triangle(a as u32, b as u32, c as u32);
-    }
-    (!mesh.indices.is_empty()).then(|| Shape::mesh(mesh))
+    let indices = triangles(points);
+    (!indices.is_empty()).then(|| DrawOp::Triangles {
+        points: points.to_vec(),
+        indices,
+        fill,
+    })
 }
-pub(crate) fn fill_polygon(p: &Painter, points: &[Pos2], fill: Color32) {
+pub(super) fn fill_polygon(p: &Painter, points: &[PointF], fill: Rgba8) {
     if let Some(shape) = polygon_fill(points, fill) {
         p.add(shape);
     }
 }
-pub(crate) fn paint(
+pub(super) fn paint(
     p: &Painter,
-    canvas: &Canvas,
+    canvas: &Viewport,
     art: &Artwork,
-    map: impl Fn(Vec2) -> Vec2,
-    text_angle: f32,
-    contrast: Option<crate::theme::ArtworkContrast>,
+    map: impl Fn(Vec2F) -> Vec2F,
+    rotation: Rotation,
+    contrast: Option<ArtworkContrast>,
 ) {
     if let Geometry::Text {
         at,
@@ -124,23 +94,23 @@ pub(crate) fn paint(
             return;
         };
         let fill = color(fill);
-        let style = crate::fonts::Text {
+        let style = Label {
             text,
             font,
             color: fill,
             zoom: canvas.camera.zoom,
-            angle: text_angle,
+            rotation,
         };
-        let galley = style.layout(p);
+        let mut op = style.op(canvas.screen_vec(map(vector(*at))), Align::LeftTop);
+        let size = p.measure(&op).size;
         let shift = match anchor {
             TextAnchor::Start => 0.0,
-            TextAnchor::Middle => galley.size().x * 0.5,
-            TextAnchor::End => galley.size().x,
+            TextAnchor::Middle => size.x * 0.5,
+            TextAnchor::End => size.x,
         };
         let offset = vec2(-shift, -f32::from(font.size) * canvas.camera.zoom);
-        let rot = egui::emath::Rot2::from_angle(text_angle);
-        let origin = canvas.screen_vec(map(vector(*at))) + rot * offset;
-        style.paint_galley(p, origin, galley);
+        op.anchor = op.anchor + rotation.rotate(offset);
+        p.add(DrawOp::Text(op));
         return;
     }
     let (outline, closed) = outline(&art.geometry);
@@ -159,9 +129,9 @@ pub(crate) fn paint(
         .map(|ink| Stroke::new(f32::from(art.paint.width) * canvas.camera.zoom, color(ink)));
     let path = |points, stroke, closed| {
         if closed {
-            Shape::closed_line(points, stroke)
+            DrawOp::closed_line(points, stroke)
         } else {
-            Shape::line(points, stroke)
+            DrawOp::line(points, stroke)
         }
     };
     if let Some(contrast) = contrast
@@ -174,14 +144,17 @@ pub(crate) fn paint(
         let width = stroke.map_or(0., |s| s.width) + 2. * rim.width;
         p.add(path(
             points.clone(),
-            Stroke::new(width, rim.color),
+            Stroke { width, ..rim },
             closed || stroke.is_none(),
         ));
         if !closed && mesh.is_some() && stroke.is_some() {
             // Filling an open path implicitly closes its last edge, without an author stroke there.
             p.line_segment(
                 [points[0], points[points.len() - 1]],
-                Stroke::new(2. * rim.width, rim.color),
+                Stroke {
+                    width: 2. * rim.width,
+                    ..rim
+                },
             );
         }
     }
@@ -193,9 +166,5 @@ pub(crate) fn paint(
     }
 }
 
-#[cfg(test)]
-fn hit(art: &Artwork, at: Vec2, tolerance: f32) -> bool {
-    logisim_editor::appearance::artwork::hit(art, crate::canvas::logical(at), tolerance)
-}
 #[cfg(test)]
 mod tests;

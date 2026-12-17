@@ -1,7 +1,7 @@
 //! Full-frame textures are reused across snapshots; no uploads for unchanged images.
-use crate::canvas::Canvas;
-use egui::{Color32, Painter, TextureHandle, TextureOptions, epaint::Mesh};
-use logisim_core::{Component, Id, Point, plugin::api::raster::Image};
+use egui::{Painter, TextureHandle, TextureOptions, epaint::Mesh};
+use logisim_core::{Id, plugin::api::raster::Image};
+use logisim_editor::scene::ImageOp;
 use std::{collections::BTreeMap, sync::Arc};
 #[cfg(test)]
 mod tests;
@@ -64,28 +64,21 @@ fn texture(ctx: &egui::Context, id: Id, image: &Arc<Image>) -> TextureHandle {
     });
     texture
 }
-pub(super) fn draw(p: &Painter, canvas: &Canvas, c: &Component, image: &Arc<Image>, ghost: bool) {
+pub(crate) fn draw(p: &Painter, op: &ImageOp) {
     if !p.is_visible() {
         return;
     }
-    let texture = texture(p.ctx(), c.id, image);
+    let texture = texture(p.ctx(), op.component, &op.image);
     let mut mesh = Mesh::with_texture(texture.id());
-    let [[x0, y0], [x1, y1]] = image.bounds;
-    let tint = if ghost {
-        Color32::WHITE.gamma_multiply(0.45)
-    } else {
-        Color32::WHITE
-    };
-    for (xy, uv) in [
-        ([x0, y0], [0., 0.]),
-        ([x1, y0], [1., 0.]),
-        ([x1, y1], [1., 1.]),
-        ([x0, y1], [0., 1.]),
-    ] {
+    for (corner, uv) in op
+        .corners
+        .into_iter()
+        .zip([[0., 0.], [1., 0.], [1., 1.], [0., 1.]])
+    {
         mesh.vertices.push(egui::epaint::Vertex {
-            pos: canvas.screen(c.position + c.facing.transform(Point::new(xy[0], xy[1]))),
+            pos: crate::canvas::position(corner),
             uv: uv.into(),
-            color: tint,
+            color: crate::theme::color(op.tint),
         });
     }
     mesh.add_triangle(0, 1, 2);

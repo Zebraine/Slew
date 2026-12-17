@@ -41,15 +41,15 @@ fn canvas_layout_uses_the_installed_face_for_preset_and_manual_serif() {
                 family: name.into(),
                 ..Default::default()
             };
-            let text = Text {
-                text: "Fine Serif",
-                font: &font,
-                color: Color32::BLACK,
-                zoom: 1.,
-                angle: 0.,
-            };
+            let text = TextOp::new(
+                logisim_editor::PointF::ZERO,
+                logisim_editor::scene::Align::LeftTop,
+                "Fine Serif",
+                logisim_editor::Font::artwork(&font, 1.),
+                logisim_editor::theme::rgb(0),
+            );
             assert_eq!(
-                text.layout(ui.painter()).job.sections[0]
+                layout(ui.painter(), &text).job.sections[0]
                     .format
                     .font_id
                     .family,
@@ -74,15 +74,15 @@ fn without_a_serif_face_labels_use_proportional() {
                 family: "Serif".into(),
                 ..Default::default()
             };
-            let text = Text {
-                text: "Hello",
-                font: &font,
-                color: Color32::BLACK,
-                zoom: 1.,
-                angle: 0.,
-            };
+            let text = TextOp::new(
+                logisim_editor::PointF::ZERO,
+                logisim_editor::scene::Align::LeftTop,
+                "Hello",
+                logisim_editor::Font::artwork(&font, 1.),
+                logisim_editor::theme::rgb(0),
+            );
             assert_eq!(
-                text.layout(ui.painter()).job.sections[0]
+                layout(ui.painter(), &text).job.sections[0]
                     .format
                     .font_id
                     .family,

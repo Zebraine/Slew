@@ -1,6 +1,6 @@
-use crate::{canvas::Canvas, editor::Editor, i18n::tr, tf};
-use egui::{Align2, Color32, FontId, Painter, Rect, Stroke, StrokeKind, Ui};
-use logisim_core::{Component, Kind, PlaInput, Point};
+use crate::{editor::Editor, i18n::tr, tf};
+use egui::Ui;
+use logisim_core::{Component, Kind, PlaInput};
 
 pub(crate) fn fields(ui: &mut Ui, c: &mut Component) -> bool {
     if c.kind != Kind::PlaRom {
@@ -35,53 +35,6 @@ pub(crate) fn fields(ui: &mut Ui, c: &mut Component) -> bool {
         });
     ui.end_row();
     active
-}
-pub(crate) fn draw(p: &Painter, canvas: &Canvas, c: &Component, color: Color32) {
-    let at = |x, y| canvas.screen(c.position + Point::new(x, y));
-    let z = canvas.camera.zoom;
-    p.rect(
-        Rect::from_min_max(at(0, -30), at(60, 30)),
-        4.0 * z,
-        crate::theme::palette(p.ctx()).chrome,
-        Stroke::new(1.6, color),
-        StrokeKind::Inside,
-    );
-    let label = if c.label.is_empty() {
-        "PLA ROM"
-    } else {
-        &c.label
-    };
-    let font = if c.label.is_empty() {
-        logisim_core::ArtworkFont {
-            size: 10,
-            ..Default::default()
-        }
-    } else {
-        c.font.clone()
-    };
-    crate::fonts::Text {
-        text: label,
-        font: &font,
-        color,
-        zoom: z,
-        angle: 0.0,
-    }
-    .paint(p, at(30, -9), Align2::CENTER_CENTER);
-    let (inputs, terms, outputs) = c.pla.dimensions();
-    p.text(
-        at(30, 9),
-        Align2::CENTER_CENTER,
-        format!("{inputs} / {terms} / {outputs}"),
-        FontId::monospace(7.0 * z),
-        color,
-    );
-    p.text(
-        at(30, 24),
-        Align2::CENTER_CENTER,
-        if c.pla.select_high { "CS" } else { "/CS" },
-        FontId::monospace(6.0 * z),
-        color,
-    );
 }
 
 pub(crate) use logisim_editor::pla::PlaEditor;

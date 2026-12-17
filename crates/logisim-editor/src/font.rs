@@ -16,6 +16,21 @@ pub struct Font {
     pub italic: bool,
 }
 impl Font {
+    pub const fn proportional(size: f32) -> Self {
+        Self {
+            family: FontFamily::Proportional,
+            size,
+            bold: false,
+            italic: false,
+        }
+    }
+    pub const fn monospace(size: f32) -> Self {
+        Self {
+            family: FontFamily::Monospace,
+            ..Self::proportional(size)
+        }
+    }
+
     pub fn artwork(font: &ArtworkFont, zoom: f32) -> Self {
         let family = if font.family.eq_ignore_ascii_case("serif") {
             FontFamily::Serif
