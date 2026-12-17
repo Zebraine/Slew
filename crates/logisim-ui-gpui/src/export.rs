@@ -1,0 +1,126 @@
+//! PNG export, print preview and private spooling share these bytes. No
+//! application, window or GPU is created, including for font measurement.
+use crate::{
+    GpuiCanvasSink,
+    paint::{self, Target},
+    raster::Bitmap,
+};
+use logisim_editor::{
+    PointF, RectF, Rgba8,
+    scene::{DrawOp, Stroke},
+};
+use tiny_skia::{
+    ColorU8, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, StrokeDash, Transform,
+};
+
+/// 128 MiB of premultiplied RGBA, plus at most one byte per pixel for
+/// clipping. Nested clips use rectangle intersections, not a stack of masks.
+pub const MAX_PIXELS: u64 = 32 * 1024 * 1024;
+
+struct Cpu {
+    buffer: Pixmap,
+    mask: Option<Mask>,
+    clipped: bool,
+    viewport: RectF,
+    transform: Transform,
+    scale: f32,
+}
+
+impl Target for Cpu {
+    fn clip(&mut self, r: RectF) {
+        self.clipped = self.viewport != r;
+        if !self.clipped || r.width() <= 0. || r.height() <= 0. {
+            return;
+        }
+        let mask = self
+            .mask
+            .get_or_insert_with(|| Mask::new(self.buffer.width(), self.buffer.height()).unwrap());
+        mask.clear();
+        if let Some(rect) = paint::rect(r) {
+            mask.fill_path(
+                &PathBuilder::from_rect(rect),
+                FillRule::Winding,
+                false,
+                self.transform,
+            );
+        }
+    }
+
+    fn path(&mut self, path: &Path, color: Rgba8, stroke: Option<Stroke>) {
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(color.r, color.g, color.b, color.a);
+        let mask = self.mask.as_ref().filter(|_| self.clipped);
+        if let Some(s) = stroke {
+            let stroke = tiny_skia::Stroke {
+                width: s.width,
+                dash: s.dash.and_then(|d| StrokeDash::new(paint::dash(d), 0.)),
+                ..Default::default()
+            };
+            self.buffer
+                .stroke_path(path, &paint, &stroke, self.transform, mask);
+        } else {
+            self.buffer
+                .fill_path(path, &paint, FillRule::Winding, self.transform, mask);
+        }
+    }
+
+    fn bitmap(&mut self, origin: PointF, bitmap: &Bitmap) {
+        let dest = (origin - self.viewport.min) * self.scale;
+        let (w, h) = bitmap.rgba.dimensions();
+        let Some(mut src) = Pixmap::new(w, h) else {
+            return;
+        };
+        for (dst, src) in src.pixels_mut().iter_mut().zip(bitmap.rgba.pixels()) {
+            let [r, g, b, a] = src.0;
+            *dst = ColorU8::from_rgba(r, g, b, a).premultiply();
+        }
+        self.buffer.draw_pixmap(
+            dest.x.round() as i32,
+            dest.y.round() as i32,
+            src.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            self.mask.as_ref().filter(|_| self.clipped),
+        );
+    }
+}
+
+/// Render a display list recorded for the sink's device scale. The scene may
+/// start at any logical origin, including negative viewport coordinates.
+pub fn render(sink: &GpuiCanvasSink, viewport: RectF, scene: &[DrawOp]) -> Result<Pixmap, String> {
+    let scale = sink.scale();
+    let size = viewport.size() * scale;
+    let (w, h) = (size.x.ceil() as u32, size.y.ceil() as u32);
+    if !viewport.is_finite()
+        || w == 0
+        || h == 0
+        || w.max(h) > 32768
+        || u64::from(w) * u64::from(h) > MAX_PIXELS
+    {
+        return Err("Invalid or oversized export viewport".into());
+    }
+    let mut target = Cpu {
+        buffer: Pixmap::new(w, h).ok_or("Unsupported export dimensions")?,
+        mask: None,
+        clipped: false,
+        viewport,
+        scale,
+        transform: Transform::from_row(
+            scale,
+            0.,
+            0.,
+            scale,
+            -viewport.left() * scale,
+            -viewport.top() * scale,
+        ),
+    };
+    sink.replay(&mut target, scene, viewport)?;
+    Ok(target.buffer)
+}
+
+/// Encode straight sRGBA8. tiny-skia demultiplies the working pixels here.
+pub fn png(sink: &GpuiCanvasSink, viewport: RectF, scene: &[DrawOp]) -> Result<Vec<u8>, String> {
+    render(sink, viewport, scene)?
+        .encode_png()
+        .map_err(|e| e.to_string())
+}

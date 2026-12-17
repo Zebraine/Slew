@@ -1,0 +1,192 @@
+//! Shared workbench state for both GPUI views. The host drains file and
+//! simulation requests and supplies the next context's snapshot publisher.
+use crate::input;
+use gpui::{Context, Task};
+use logisim_core::Project;
+use logisim_editor::{
+    Editor, FileAction, KeyEvent, Modifiers, Settings, SimulationView,
+    appearance::AppearanceEditor,
+    input::CanvasInput,
+    project::NameDialog,
+    workspace::shortcuts::{Commands, Event, Focus},
+};
+use logisim_plugin_api::presentation::Library;
+use std::time::Duration;
+
+#[derive(Default)]
+pub struct CanvasModel {
+    pub editor: Editor,
+    pub appearance: AppearanceEditor,
+    pub settings: Settings,
+    pub libraries: Vec<Library>,
+    pub file_actions: Vec<FileAction>,
+    pub name_dialog: Option<NameDialog>,
+    blocked: bool,
+    snapshots: Option<Task<()>>,
+    version: u64,
+}
+
+/// Single producer, scoped to one simulation context. The ordered action
+/// queue stays on the editor. Only completed views may replace earlier ones.
+pub struct SnapshotSender(async_channel::Sender<SimulationView>);
+
+impl SnapshotSender {
+    pub fn publish(&self, view: SimulationView) -> bool {
+        self.0.force_send(view).is_ok()
+    }
+}
+
+impl CanvasModel {
+    pub fn new(project: Project, settings: Settings) -> Self {
+        Self {
+            editor: Editor::new(project, settings),
+            settings,
+            ..Default::default()
+        }
+    }
+
+    /// Call on every document, runtime or instance replacement, including
+    /// resets that reuse all of the previous component IDs.
+    pub fn snapshots(&mut self, cx: &mut Context<Self>) -> SnapshotSender {
+        self.version += 1;
+        self.editor.window_input(false, false);
+        self.editor.simulation.view = SimulationView {
+            awaiting_snapshot: true,
+            ..Default::default()
+        };
+        cx.notify();
+        let version = self.version;
+        let context = self.editor.session.context.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        self.snapshots = Some(cx.spawn(async move |weak, cx| {
+            while let Ok(view) = rx.recv().await {
+                if weak
+                    .update(cx, |model, cx| {
+                        if model.apply_snapshot(version, &context, view) {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_secs_f64(1. / 60.))
+                    .await;
+            }
+        }));
+        SnapshotSender(tx)
+    }
+
+    fn apply_snapshot(
+        &mut self,
+        version: u64,
+        context: &logisim_editor::editor::Context,
+        view: SimulationView,
+    ) -> bool {
+        if self.version != version || &self.editor.session.context != context {
+            return false;
+        }
+        self.editor.simulation.view = view;
+        self.refresh_focus();
+        true
+    }
+
+    /// Block gestures and immediately release captured keys and momentary
+    /// inputs when a workbench modal intercepts input.
+    pub fn set_blocked(&mut self, blocked: bool) {
+        if blocked && !self.blocked {
+            self.blur()
+        }
+        self.blocked = blocked;
+    }
+
+    pub(crate) fn disabled(&self) -> bool {
+        self.blocked || self.name_dialog.is_some() || self.editor.project_error.is_some()
+    }
+
+    pub fn refresh_focus(&mut self) {
+        let active = !self.disabled() && !self.editor.session.context.appearance_mode;
+        self.editor.canvas_focus(active, active, &self.libraries);
+        let sim = &mut self.editor.simulation;
+        sim.view.keyboard_focus = sim
+            .keyboard_focus
+            .or_else(|| sim.plugin_keyboard.as_ref().map(|f| f.target.id));
+    }
+
+    pub(crate) fn blur(&mut self) {
+        self.editor.window_input(false, false);
+        self.editor.cancel_gesture();
+        self.appearance.cancel();
+        self.refresh_focus();
+    }
+
+    pub fn interact(&mut self, input: &CanvasInput) {
+        if self.disabled() || input.blocked {
+            self.blur();
+            return;
+        }
+        self.editor.window_input(true, input.down);
+        if self.editor.session.context.appearance_mode {
+            self.appearance.interact(&mut self.editor, input);
+        } else {
+            self.editor.interact(input, &self.libraries);
+        }
+        self.editor.sync_after_frame();
+        self.refresh_focus();
+    }
+
+    pub fn key(&mut self, event: KeyEvent, mac: bool) -> bool {
+        self.refresh_focus();
+        if self.disabled() {
+            return false;
+        }
+        let mut events = vec![event];
+        Commands {
+            editor: &mut self.editor,
+            appearance: &mut self.appearance,
+            file_actions: &mut self.file_actions,
+            name_dialog: &mut self.name_dialog,
+        }
+        .dispatch(
+            Focus {
+                window_focused: true,
+                canvas_focused: true,
+                mac,
+                ..Default::default()
+            },
+            &self.settings.shortcuts,
+            &mut events,
+            |k| Event::Key(*k),
+        );
+        let mut consumed = events.is_empty();
+        if !consumed && self.editor.simulation.typing() {
+            consumed = self.editor.simulation.keyboard_event(Event::Key(event));
+        } else if !consumed
+            && event.pressed
+            && event.modifiers == Modifiers::default()
+            && let Some(key) = input::edit_key(event.key)
+        {
+            let edit = |test| {
+                consumed |= test == key;
+                test == key
+            };
+            if self.editor.session.context.appearance_mode {
+                self.appearance.edit_keys(&mut self.editor, edit);
+            } else {
+                self.editor.edit_keys(event.modifiers, edit);
+            }
+        }
+        self.editor.sync_after_frame();
+        self.refresh_focus();
+        consumed
+    }
+
+    pub fn text(&mut self, text: &str) -> bool {
+        self.refresh_focus();
+        self.editor.simulation.keyboard_event(Event::Text(text))
+    }
+}
+
+#[cfg(test)]
+mod tests;

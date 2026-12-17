@@ -1,0 +1,379 @@
+//! Mount the view for the active editor mode. The two surfaces share the
+//! model, actions and undo history, but retain separate cameras and caches.
+use crate::{
+    CanvasModel, GpuiCanvasSink,
+    input::{self, Pointer, logical},
+};
+use gpui::{
+    App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, ElementInputHandler, Entity,
+    FocusHandle, Focusable, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Window, canvas, div, prelude::*,
+};
+use logisim_editor::{
+    Camera, DefaultZoom, PointF, RectF, Vec2F,
+    drawing::{CanvasCursor, Viewport},
+    geometry::ZoomEvent,
+    input::CanvasInput,
+};
+use std::cell::Cell;
+
+mod ime;
+use ime::Composition;
+
+pub type CircuitCanvasView = CanvasView<false>;
+pub type AppearanceCanvasView = CanvasView<true>;
+
+pub struct CanvasView<const ART: bool> {
+    pub model: Entity<CanvasModel>,
+    focus: FocusHandle,
+    sink: GpuiCanvasSink,
+    pointer: Pointer,
+    viewport: Cell<Viewport>,
+    fit: Cell<bool>,
+    ime: Composition,
+    paints: Cell<u64>,
+}
+
+impl<const ART: bool> Focusable for CanvasView<ART> {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl<const ART: bool> CanvasView<ART> {
+    pub fn new(model: Entity<CanvasModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        cx.on_blur(&focus, window, |v, _, cx| v.blur(cx)).detach();
+        cx.observe_window_activation(window, |v, w, cx| {
+            if !w.is_window_active() && v.focus.is_focused(w) {
+                v.blur(cx)
+            }
+        })
+        .detach();
+        cx.observe(&model, |v, model, cx| {
+            let m = model.read(cx);
+            if m.disabled() || m.editor.session.context.appearance_mode != ART {
+                v.pointer = Pointer::default();
+            }
+            if m.editor.simulation.keyboard_focus.is_none() {
+                v.ime = Composition::default()
+            }
+            if ART && m.appearance.fit_requested {
+                v.fit.set(true);
+                model.update(cx, |m, _| m.appearance.fit_requested = false);
+            }
+            cx.notify();
+        })
+        .detach();
+        let fit = ART || model.read(cx).settings.default_zoom == DefaultZoom::Fit;
+        Self {
+            model,
+            focus,
+            sink: GpuiCanvasSink::new(window.scale_factor()),
+            pointer: Pointer::default(),
+            viewport: Cell::default(),
+            fit: Cell::new(fit),
+            ime: Composition::default(),
+            paints: Cell::new(0),
+        }
+    }
+
+    pub fn viewport(&self) -> Viewport {
+        self.viewport.get()
+    }
+    pub fn painted_frames(&self) -> u64 {
+        self.paints.get()
+    }
+
+    pub fn set_camera(&self, camera: Camera, cx: &mut Context<Self>) {
+        self.fit.set(false);
+        self.viewport.set(Viewport {
+            camera,
+            ..self.viewport()
+        });
+        cx.notify();
+    }
+
+    pub fn fit(&self, cx: &mut Context<Self>) {
+        self.fit.set(true);
+        cx.notify()
+    }
+
+    fn blur(&mut self, cx: &mut Context<Self>) {
+        self.pointer = Pointer::default();
+        self.ime = Composition::default();
+        self.model.update(cx, |m, cx| {
+            m.blur();
+            cx.notify()
+        });
+    }
+
+    fn send(&self, sample: CanvasInput, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, cx| {
+            if m.editor.session.context.appearance_mode == ART {
+                m.interact(&sample);
+                cx.notify();
+            }
+        });
+    }
+
+    fn press(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.pointer.captured()
+            || self.model.read(cx).disabled()
+            || matches!(e.button, MouseButton::Navigate(_))
+        {
+            return;
+        }
+        w.focus(&self.focus, cx);
+        self.ime = Composition::default();
+        self.pointer.mods = input::modifiers(e.modifiers, cx.platform_info().is_mac());
+        let v = self.viewport();
+        let sample = self
+            .pointer
+            .press(e.button, logical(e.position), v.camera, v.rect);
+        self.send(sample, cx);
+        cx.stop_propagation();
+    }
+
+    fn motion(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let mut v = self.viewport();
+        self.pointer.mods = input::modifiers(e.modifiers, cx.platform_info().is_mac());
+        let sample = self
+            .pointer
+            .motion(logical(e.position), &mut v.camera, v.rect);
+        self.viewport.set(v);
+        if self.pointer.captured() {
+            self.send(sample, cx)
+        } else {
+            cx.notify()
+        }
+    }
+
+    fn release(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
+        self.pointer.mods = input::modifiers(e.modifiers, cx.platform_info().is_mac());
+        let mut v = self.viewport();
+        if let Some(sample) = self.pointer.release(
+            e.button,
+            e.click_count,
+            logical(e.position),
+            &mut v.camera,
+            v.rect,
+        ) {
+            self.viewport.set(v);
+            self.send(sample, cx);
+        }
+    }
+
+    fn zoom(&mut self, at: PointF, event: ZoomEvent, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
+        if m.disabled() {
+            return;
+        }
+        let mut v = self.viewport();
+        self.pointer.at = Some(at);
+        v.camera
+            .scroll(event, at - v.rect.min, m.settings.invert_wheel_zoom);
+        self.set_camera(v.camera, cx);
+        cx.stop_propagation();
+    }
+
+    fn key(
+        &mut self,
+        k: &gpui::Keystroke,
+        down: bool,
+        repeat: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mac = cx.platform_info().is_mac();
+        let Some(event) = input::key_event(k, mac, down, repeat) else {
+            return;
+        };
+        let m = self.model.read(cx);
+        if m.disabled()
+            || !self.focus.is_focused(w)
+            || m.editor.session.context.appearance_mode != ART
+        {
+            return;
+        }
+        let typing = m.editor.simulation.typing();
+        self.pointer.mods = event.modifiers;
+        if !typing
+            && event.key.name() == "Space"
+            && (!down || event.modifiers == Default::default())
+        {
+            self.pointer.space = down;
+            let v = self.viewport();
+            self.send(self.pointer.sample(v.camera, v.rect), cx);
+            cx.stop_propagation();
+            return;
+        }
+        if !typing
+            && down
+            && event.modifiers.command
+            && !event.modifiers.shift
+            && !event.modifiers.alt
+            && event.key.name() == "0"
+        {
+            self.set_camera(Camera::default(), cx);
+            cx.stop_propagation();
+            return;
+        }
+        if m.editor.simulation.keyboard_focus.is_some()
+            && down
+            && event.modifiers.command
+            && !event.modifiers.alt
+            && !event.modifiers.shift
+            && event.key.name() == "V"
+            && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+        {
+            self.model.update(cx, |m, cx| {
+                m.text(&text);
+                cx.notify();
+            });
+            cx.stop_propagation();
+            return;
+        }
+        let consumed = self.model.update(cx, |m, cx| {
+            let used = m.key(event, mac);
+            if let Some(marker) = m
+                .editor
+                .take_clipboard()
+                .or_else(|| m.appearance.take_clipboard())
+            {
+                cx.write_to_clipboard(ClipboardItem::new_string(marker.into()));
+            }
+            cx.notify();
+            used
+        });
+        if consumed {
+            cx.stop_propagation()
+        }
+    }
+
+    fn scene(
+        &self,
+        bounds: Bounds<Pixels>,
+        w: &Window,
+        cx: &App,
+    ) -> (Vec<logisim_editor::scene::DrawOp>, Option<CursorStyle>) {
+        let m = self.model.read(cx);
+        let mut v = self.viewport();
+        v.rect = RectF::from_min_size(
+            logical(bounds.origin),
+            Vec2F::new(bounds.size.width.into(), bounds.size.height.into()),
+        );
+        if v.rect.width() > 0. && v.rect.height() > 0. && self.fit.replace(false) {
+            m.editor.fit(&mut v.camera, v.rect.size());
+        }
+        self.viewport.set(v);
+        let mut sample = self.pointer.sample(v.camera, v.rect);
+        sample.blocked = m.disabled();
+        self.sink.set_scale(w.scale_factor());
+        let cursor = if ART {
+            self.sink
+                .appearance(&m.editor, &m.appearance, &m.settings, &sample);
+            None
+        } else {
+            self.sink.circuit(&m.editor, &m.settings, v, Some(&sample))
+        };
+        let style = if sample.panning && self.pointer.captured() {
+            Some(CursorStyle::ClosedHand)
+        } else if sample.panning && sample.hovered {
+            Some(CursorStyle::OpenHand)
+        } else {
+            cursor.map(|c| match c {
+                CanvasCursor::Crosshair => CursorStyle::Crosshair,
+                CanvasCursor::PointingHand => CursorStyle::PointingHand,
+                CanvasCursor::Grab => CursorStyle::OpenHand,
+            })
+        };
+        (self.sink.take(), style)
+    }
+}
+
+impl<const ART: bool> Render for CanvasView<ART> {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let prepare = cx.entity();
+        let entity = cx.entity();
+        div()
+            .id(if ART {
+                "appearance-canvas"
+            } else {
+                "circuit-canvas"
+            })
+            .size_full()
+            .overflow_hidden()
+            .track_focus(&self.focus)
+            .on_any_mouse_down(cx.listener(Self::press))
+            .on_mouse_move(cx.listener(|v, e, _, cx| {
+                if !v.pointer.captured() {
+                    v.motion(e, cx)
+                }
+            }))
+            .on_hover(cx.listener(|v, hover: &bool, _, cx| {
+                if !*hover && !v.pointer.captured() {
+                    v.pointer.at = None;
+                    cx.notify()
+                }
+            }))
+            .on_scroll(cx.listener(|v, e: &gpui::ScrollEvent, _, cx| {
+                v.zoom(logical(e.position), input::scroll(e.delta), cx)
+            }))
+            .on_pinch(cx.listener(|v, e: &gpui::PinchEvent, _, cx| {
+                v.zoom(logical(e.position), ZoomEvent::Pinch(1. + e.delta), cx)
+            }))
+            .on_modifiers_changed(cx.listener(|v, e: &gpui::ModifiersChangedEvent, _, cx| {
+                v.pointer.mods = input::modifiers(e.modifiers, cx.platform_info().is_mac());
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+                if !e.prefer_character_input && v.ime.text.is_empty() {
+                    v.key(&e.keystroke, true, e.is_held, w, cx)
+                }
+            }))
+            .on_key_up(
+                cx.listener(|v, e: &KeyUpEvent, w, cx| v.key(&e.keystroke, false, false, w, cx)),
+            )
+            .child(
+                canvas(
+                    move |bounds, w, cx| prepare.read(cx).scene(bounds, w, cx),
+                    move |bounds, (ops, cursor), w, cx| {
+                        let v = entity.read(cx);
+                        if let Err(e) = v.sink.paint(w, v.viewport().rect, &ops) {
+                            eprintln!("Canvas paint failed: {e}")
+                        } else {
+                            v.paints.set(v.paints.get() + 1)
+                        }
+                        if let Some(style) = cursor {
+                            w.set_window_cursor_style(style)
+                        }
+                        // Capture an active drag and its release outside the hitbox too.
+                        let moving = entity.downgrade();
+                        w.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture
+                                && let Some(view) = moving.upgrade()
+                                && view.read(cx).pointer.captured()
+                            {
+                                view.update(cx, |v, cx| v.motion(e, cx));
+                            }
+                        });
+                        let up = entity.downgrade();
+                        w.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture
+                                && let Some(view) = up.upgrade()
+                                && view.read(cx).pointer.captured()
+                            {
+                                view.update(cx, |v, cx| v.release(e, cx));
+                            }
+                        });
+                        if !ART && v.model.read(cx).editor.simulation.keyboard_focus.is_some() {
+                            let handle = v.focus.clone();
+                            w.handle_input(&handle, ElementInputHandler::new(bounds, entity), cx);
+                        }
+                    },
+                )
+                .size_full(),
+            )
+    }
+}

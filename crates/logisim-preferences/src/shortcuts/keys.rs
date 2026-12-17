@@ -1,5 +1,5 @@
 //! Canonical v16 key names and accepted input aliases. Modifier-only keys are excluded.
-pub(super) fn canonical(key: &str) -> Option<&'static str> {
+pub fn canonical(key: &str) -> Option<&'static str> {
     const NAMES: &[&str] = &[
         "Down",
         "Left",

@@ -1,5 +1,6 @@
 //! Logical, portable bindings for the workspace command set.
 mod keys;
+pub use keys::canonical as canonical_key;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser::SerializeMap};
 use std::{fmt, str::FromStr};
 
