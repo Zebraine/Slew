@@ -1,4 +1,4 @@
-# Default deny: minimal build, root documents, and runnable circuit examples.
+# Default deny: minimal build, published documentation, and runnable circuit examples.
 *
 
 # Workspace, toolchain, license, and root project documents.
@@ -87,8 +87,16 @@
 !/examples/agent/README.md
 !/examples/agent/build_showcase.py
 
+# Published guides, architectural decisions, and project specifications.
+!/docs/
+!/docs/agent.md
+!/docs/agent.zh-CN.md
+!/docs/adr/
+!/docs/adr/*.md
+!/docs/architecture/
+!/docs/architecture/*.md
+
 # Local design and observation material, including each directory's README.
-/docs/
 /experiments/
 /specs/
 /fixtures/

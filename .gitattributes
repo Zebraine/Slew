@@ -4,6 +4,12 @@
 *.md text eol=lf
 *.yml text eol=lf
 *.circ text eol=lf
+*.py text eol=lf
+*.json text eol=lf
+*.asm text eol=lf
+*.hex text eol=lf
+Cargo.lock text eol=lf
+*.wasm binary
 *.lrs binary
 *.png binary
 *.jar binary

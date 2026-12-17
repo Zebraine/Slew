@@ -1,6 +1,6 @@
 # 参与开发
 
-行为观察与架构约束见 [AGENTS.md](AGENTS.md)。详细操作、元件规则、接口和验收记录保存在本地 `docs/`。
+行为观察与架构约束见 [AGENTS.md](AGENTS.md)。项目规格放在 `docs/architecture/`，架构决策见 [ADR 索引](docs/adr/)。实验记录与未定稿规格分别留在本地 `experiments/` 和 `specs/`。
 
 ## 环境与检查
 
@@ -82,7 +82,7 @@ python3 apps/logisim-bench/comparisons/abi4.py --cpu 15 --abi4 plugins/course/co
 python3 apps/logisim-bench/comparisons/module-cache.py --cpu 15 --peer-cpu 14
 ```
 
-## 修改与提交
+## 代码与测试
 
 按职责在现有 crate 中扩展，避免课程电路特例。回归覆盖受影响的四态、实例隔离、编辑历史、文件往返与失败路径。
 UI 文案集中于 `crates/logisim-ui/locales/`，使用 `tr` / `tf!`，控件 ID 不依赖翻译。
@@ -91,17 +91,14 @@ UI 文案集中于 `crates/logisim-ui/locales/`，使用 `tr` / `tf!`，控件 I
 `tests/`，共享辅助代码放 `support`。跨模块流程放 crate 根测试入口；不为测试扩大生产 API，
 不从其他用例文件导入辅助函数。
 
-Git 采用 `.gitignore` 白名单，仅包含：
+## Git 分支与提交规范
 
-- 必要的 Rust 源码、Cargo/工具链文件、LICENSE 和 Git/构建配置。
-- `crates/logisim-ui/locales/` 与自带插件 `locales/` 中编译必需的词条。
-- 根目录 `README.md`、`README.zh-CN.md`、`CONTRIBUTING.md`、`AGENTS.md` 及 `assets/` 中的 README 截图。
-- `examples/{course,game,agent}/*.circ`、`examples/agent/*.lrs`、`examples/game/*.{asm,hex}`、`examples/agent/{README.md,build_showcase.py}` 和自带插件的 `plugins/*/*.wasm`。
+- 新分支只允许使用 `feat/`、`fix/`、`refactor/`、`perf/`、`docs/`、`chore/`、`experiment/` 前缀或发布分支 `release/vX.Y.Z`（X、Y、Z 为数字）。主题名用小写 kebab-case，如 `refactor/extract-editor`。
+- 主题分支合并后删除。此前保留的历史分支作为归档，不批量改名或清理。
+- 提交标题遵循 Conventional Commits，格式为 `<type>(<scope>): <imperative summary>`，整行小写，最多 72 个字符。用祈使句概括单一改动，如 `docs(adr): record the desktop migration plan`。
+- 重大架构变更须在 `docs/adr/` 按[模板](docs/adr/README.md)记录背景、决策、影响和验证方式，并更新索引。
 
-`docs/`、`specs/`、`experiments/`、`fixtures/`、`resources/`、缓存及构建产物留在本地，不作为构建依赖。
-新增必要文件同步调整白名单，不用 `git add -f`。示例使用相对插件路径；更新模块后重新校验定义匹配和示例。
-
-按用户当次指令暂存与提交；默认每步验证后提交并推送 origin，再进入下一步。提交前检查：
+按用户当次指令暂存与提交。默认每步验证后按最小范围提交并推送 origin，再进入下一步。网络失败可以重试，不强制推送或覆盖远端改动。提交前检查以下内容。
 
 ```sh
 git diff --check
@@ -109,11 +106,23 @@ git diff --cached --check
 git diff --cached --stat
 ```
 
-网络失败可以重试，不强制推送或覆盖远端改动。
+### Git 白名单
+
+`.gitignore` 默认忽略所有路径，仅允许下列文件入库。
+
+- 必要的 Rust 源码、Cargo/工具链文件、LICENSE 和 Git/构建配置。
+- `crates/logisim-ui/locales/` 与自带插件 `locales/` 中编译必需的词条。
+- 根目录 `README.md`、`README.zh-CN.md`、`CONTRIBUTING.md`、`AGENTS.md` 及 `assets/` 中的 README 截图。
+- Agent 指南 `docs/agent.md`、`docs/agent.zh-CN.md`，以及 `docs/adr/*.md`、`docs/architecture/*.md`。其余 `docs/` 文件留在本地。
+- `apps/logisim-bench/comparisons/` 中逐项列入白名单的对照记录、脚本与历史补丁。
+- `examples/{course,game,agent}/*.circ`、`examples/agent/*.lrs`、`examples/game/*.{asm,hex}`、`examples/agent/{README.md,build_showcase.py}` 和自带插件的 `plugins/*/*.wasm`。
+
+`specs/`、`experiments/`、`fixtures/`、`resources/`、缓存及构建产物留在本地，不作为构建依赖。
+新增必要文件同步调整白名单，不用 `git add -f`。示例使用相对插件路径；更新模块后重新校验定义匹配和示例。
 
 ## 发布
 
-候选审计在阶段分支完成。用同一组 Linux 目标程序和六个已校验的 Wasm 独立打包两次，比较归档 SHA-256，并从解压包验证 Agent、桌面、工程转换和恢复。将归档、验证记录和发布说明草稿保存在本地 `experiments/`。候选验收通过后，实际发布仍需单独确认。
+在发布候选提交上完成审计。用同一组 Linux 目标程序和六个已校验的 Wasm 独立打包两次，比较归档 SHA-256，并从解压包验证 Agent、桌面、工程转换和恢复。将归档、验证记录和发布说明草稿保存在本地 `experiments/`。候选验收通过后，实际发布仍需单独确认。
 
 1. 更新 workspace 版本，推送 `release/vX.Y.Z` 分支并确认构建通过。
 2. 对通过检查的同一提交创建并推送附注标签 `vX.Y.Z`，标签须与 workspace 版本一致。
