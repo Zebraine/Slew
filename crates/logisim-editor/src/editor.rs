@@ -371,6 +371,21 @@ impl<O: ProjectObserver> Editor<O> {
         {
             return memory.swap_remove(index);
         }
+        self.fresh_template(kind)
+    }
+
+    /// Preview a tool without disturbing the current tool, selection or template memory.
+    pub fn placement_preview(&self, kind: Kind) -> Component {
+        if self.template_chosen && self.template.kind == kind {
+            return self.template.clone();
+        }
+        self.remembered_templates()
+            .and_then(|values| values.iter().find(|c| c.kind == kind))
+            .cloned()
+            .unwrap_or_else(|| self.fresh_template(kind))
+    }
+
+    fn fresh_template(&self, kind: Kind) -> Component {
         let mut template = match kind {
             Kind::Subcircuit(id) => self
                 .session

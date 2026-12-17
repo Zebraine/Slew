@@ -69,6 +69,18 @@ impl<O: ProjectObserver> Editor<O> {
         }
     }
     pub fn edit_project(&mut self, command: CircuitCommand, name: String) -> Result<(), String> {
+        self.edit_project_at(self.session.context.active, command, name)
+    }
+    /// Project tree commands may refer to a definition outside the current instance.
+    pub fn edit_project_at(
+        &mut self,
+        target: Id,
+        command: CircuitCommand,
+        name: String,
+    ) -> Result<(), String> {
+        if self.session.project.circuit(target).is_none() {
+            return Err("Missing circuit".into());
+        }
         self.cancel_gesture();
         self.commit_properties();
         self.sync_project();
@@ -78,17 +90,19 @@ impl<O: ProjectObserver> Editor<O> {
                 let id = self.session.project.add(name)?;
                 self.switch_circuit(id);
             }
-            CircuitCommand::Rename => self
-                .session
-                .project
-                .rename(self.session.context.active, name)?,
+            CircuitCommand::Rename => self.session.project.rename(target, name)?,
             CircuitCommand::Remove => {
-                self.session.project.remove(self.session.context.active)?;
-                let id = self.session.project.main;
-                self.session.context.active = id;
-                self.session.context.root = id;
-                self.session.context.path.clear();
-                self.session.selection.clear();
+                self.session.project.remove(target)?;
+                if self.tool == Tool::Place(Kind::Subcircuit(target)) {
+                    self.set_tool(Tool::Select)
+                }
+                if self.session.context.root == target || self.session.context.active == target {
+                    let id = self.session.project.main;
+                    self.session.context.active = id;
+                    self.session.context.root = id;
+                    self.session.context.path.clear();
+                    self.session.selection.clear();
+                }
             }
             CircuitCommand::Up | CircuitCommand::Down => {
                 let index = self
@@ -96,7 +110,7 @@ impl<O: ProjectObserver> Editor<O> {
                     .project
                     .circuits
                     .iter()
-                    .position(|c| c.id == self.session.context.active)
+                    .position(|c| c.id == target)
                     .unwrap();
                 let other = if matches!(command, CircuitCommand::Up) {
                     index.checked_sub(1)

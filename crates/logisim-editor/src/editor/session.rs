@@ -163,6 +163,9 @@ impl EditSession {
         self.reload();
     }
     pub fn context_label(&self) -> String {
+        self.breadcrumbs().join(" / ")
+    }
+    pub fn breadcrumbs(&self) -> Vec<String> {
         let mut definition = self.context.root;
         let mut names = vec![
             self.project
@@ -185,7 +188,7 @@ impl EditSession {
                 definition = target;
             }
         }
-        names.join(" / ")
+        names
     }
     pub fn switch_circuit(&mut self, id: Id) -> bool {
         if self.project.circuit(id).is_none() {
