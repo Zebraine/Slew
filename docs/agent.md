@@ -1,6 +1,6 @@
 # Headless Agent reference
 
-[English](agent.md) | [简体中文](agent.zh-CN.md) | [Project README](../README.md) | [Example walkthrough](../examples/agent/README.md)
+[Project README](../README.md) | [Example walkthrough](../examples/agent/README.md)
 
 ## CLI and MCP
 

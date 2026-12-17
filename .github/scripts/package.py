@@ -134,7 +134,7 @@ def package(target, plugins):
         )
         (staging / "docs").mkdir()
         for document in (
-            "README.md", "README.zh-CN.md", "LICENSE", "docs/agent.md", "docs/agent.zh-CN.md",
+            "README.md", "README.zh-CN.md", "LICENSE", "docs/agent.md",
         ):
             shutil.copyfile(ROOT / document, staging / document)
         shutil.copytree(ROOT / "assets", staging / "assets")

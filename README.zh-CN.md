@@ -57,7 +57,7 @@ Ubuntu 24.04 构建的 Linux 包需要 Vulkan 驱动、Wayland 或 X11、xkbcomm
 
 在**设置 → 外观 → 最大帧率**中可选择 60 Hz、120 Hz（默认）或垂直同步。实时画布更新和镜头移动受所选上限和屏幕刷新率限制，垂直同步跟随屏幕刷新率。仿真时钟独立运行。
 
-桌面端与 Agent 保存 v18 偏好。v17 及更早支持的版本缺少 `appearance.max_frame_rate` 时默认使用 120 Hz。保存时移除已停用的运行时和仿真模式字段。[Agent 会话](docs/agent.zh-CN.md)通过 `--mode auto|stable|event` 独立选择模式。
+桌面端与 Agent 保存 v18 偏好。v17 及更早支持的版本缺少 `appearance.max_frame_rate` 时默认使用 120 Hz。保存时移除已停用的运行时和仿真模式字段。[Agent 会话](docs/agent.md)通过 `--mode auto|stable|event` 独立选择模式。
 
 ## 插件
 
@@ -106,7 +106,7 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 ./logisim-agent project catalog
 ```
 
-[Agent 参考手册](docs/agent.zh-CN.md)介绍 MCP 配置、会话限制、仿真控制、补丁属性、持久 ID、插件和开发阶段 JSON `.lrs` 文件的迁移方法。
+[Agent 参考手册](docs/agent.md)介绍 MCP 配置、会话限制、仿真控制、补丁属性、持久 ID、插件和开发阶段 JSON `.lrs` 文件的迁移方法。
 
 ## 从源码构建
 

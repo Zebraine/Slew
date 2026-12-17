@@ -1,48 +1,49 @@
-# 项目协作约定
+# Project Collaboration Rules
 
-当前功能见 [README.md](README.md)。检查、分支、提交和发布遵循 [CONTRIBUTING.md](CONTRIBUTING.md)。
+Current features are documented in [README.md](README.md). Checks, branching, commits and releases follow [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## 行为依据
+## Behavioral Basis
 
-- Logisim-ITA v2.16.2.2 属于历史行为来源。仅在需要辨别旧 `.circ` 缺陷来源时按需运行黑盒对照。新功能按本项目规格和验收用例独立实现，无需运行、截图或复现 ITA。
-- 新功能和性能测试仅面向原生 `.lrs`。旧版 `.circ`（legacy）支持范围冻结，继续维护现有用户工程的读写、显式导出、转换和恢复，并保留兼容性回归测试。
-- 示例和发布包中的工程统一采用 `.lrs`。仅在 `examples/course/circ/` 归档十份旧版课程工程，其他 XML 回归用例使用内联数据或临时文件。
-- 不读取参考源码或补丁，不反编译、分析 JAR 内部类；不以文档、他人移植或模型记忆推定兼容行为。
-- 缺少证据时保持未知，意外接触实现细节须如实记录。先读相关的项目规格（`docs/architecture/`）、[架构决策](docs/adr/)和本地资料。`experiments/`、`specs/` 存放不入库的实验记录与草稿。这些资料不参与构建。
-- UI 风格可现代化，区域布局遵循本项目布局规格。验证结束后关闭本次窗口并清理本次后台测试进程。
+- Logisim-ITA v2.16.2.2 is a historical behavioral source. Run black-box comparisons against it only when needed to diagnose legacy `.circ` defects. New features are implemented independently from project specifications and acceptance cases without running, screenshotting or replicating ITA.
+- New features and performance benchmarks target native `.lrs` only. Legacy `.circ` support is frozen: continue maintaining read/write, explicit export, conversion and recovery for existing user projects, and keep compatibility regression tests.
+- Examples and release archives use `.lrs`. Keep only the ten archived legacy course projects under `examples/course/circ/`; other XML regression cases use inline data or temporary files.
+- Never read reference source code or patches, never decompile or inspect JAR internal classes, and never assume compatibility behavior from external docs, third-party ports or model memory.
+- Keep unknowns explicit when evidence is missing, and record any accidental exposure to reference implementation details honestly. Read relevant project specifications (`docs/architecture/`), [architecture decisions](docs/adr/) and local materials first. `experiments/` and `specs/` store untracked experiment notes and drafts that do not participate in builds.
+- UI styling may be modernized while region layout follows the project layout specification. Close test windows and clean up background test processes spawned for the current run once verification finishes.
 
-## 架构与状态
+## Architecture and State
 
-- `core` 不依赖 GUI、文件系统或仿真运行时。`sim`、`file`、`ui` 各依赖 `core`，由桌面宿主组装。
-- `logisim-editor` 管理编辑事务、交互和画布场景，与原有 17 个无界面包一样不引入 GUI 依赖。`logisim-ui` 负责平台输入、控件与渲染。
-- 桌面使用 Rust 1.100.0 与独立 GPUI 0.3.0，按目标平台选择原生后端，控件由项目实现。Linux 构建依赖和 Vulkan 驱动要求见[构建说明](README.zh-CN.md#从源码构建)。
-- 单独构建发布用的 Agent，避免与桌面合并 `serde_json/preserve_order` 特性而改变 JSON 键序。
-- 按现有职责复用模块，扩展通用功能，不为特定测试电路打补丁。复用 craft-libs 等依赖须固定版本、保留许可并核对 GUI 兼容性。
-- 文档与运行状态分离；运行状态按实例隔离、不写文件。ROM 内容、PLA 编程表、滑块值属于文档。
-- 属性与封装编辑的连线、状态保留规则以实测为准；修改自定义端口或恢复默认外观保留原导线坐标。
-- 仿真由独立线程持有，GUI 使用有序命令和最新快照。实时画布与镜头移动共用窗口的 60 Hz、120 Hz（默认）或垂直同步策略，受显示刷新率限制。窗口隐藏时暂停周期性展示，保留时钟、故障和诊断。上下文带版本，拒绝旧快照；不合并时钟边沿或单步动作，关闭时回收线程。
-- 桌面端固定使用稳定态，须收敛后才能推进下一时钟。同批状态统一提交，预算跨批保留。预检不支持时回退到事件传播，运行期插件故障须暂停报错。暂停时手动单步（`Ctrl+I`）仅传播一批事件。
+- `core` must not depend on GUI, filesystem or simulation runtime crates. `sim`, `file` and `ui` each depend on `core` and are assembled by the desktop host.
+- `logisim-editor` owns editing transactions, interactions and canvas scenes and—like the other 17 headless crates—must not introduce GUI dependencies. `logisim-ui` owns platform input, widgets and rendering.
+- Desktop uses Rust 1.100.0 and standalone GPUI 0.3.0 with native per-platform backends and project-owned widgets. Linux build dependencies and Vulkan driver requirements are listed in [Build from source](README.md#build-from-source).
+- Build release `logisim-agent` binaries in a separate Cargo invocation so GPUI's `serde_json/preserve_order` feature does not alter Agent JSON key ordering.
+- Reuse modules along existing responsibilities and extend general mechanisms rather than patching around specific test circuits. Reused dependencies such as `craft-libs` must be version-pinned, retain licenses and verify GUI compatibility.
+- Separate document data from runtime state; runtime state is isolated per instance and never written to project files. ROM contents, PLA programming tables and slider values belong to the document.
+- Property and appearance edit wire/state retention rules follow observed contracts; modifying custom ports or restoring default appearance preserves existing wire coordinates.
+- Simulation runs on a dedicated thread; the GUI communicates through ordered commands and latest-only snapshots. Live canvas updates and camera motion share the window's `60 Hz`, `120 Hz` (default) or `VSync` pacing policy, bounded by the display refresh rate. Hidden windows suspend periodic presentation while preserving clocks, faults and diagnostics. Contexts are versioned and reject stale snapshots; never coalesce clock edges or single steps, and join the thread cleanly on close.
+- Desktop is fixed to Stable mode and requires combinational convergence before advancing the next clock edge. State commits atomically per batch and preserves budgets across batches. Unsupported topologies fall back to event propagation at preflight; runtime plugin faults pause simulation and report errors. Manual single-step while paused (`Ctrl+I`) propagates exactly one event batch.
 
-## 文件与库
+## Files and Libraries
 
-- 含未支持内容的导入报告省略并保护原文件，仅保存已实现内容。未知外观、无效端口绑定或未支持的接口 Pin 不得套用默认端口坐标。
-- `.circ` 库作为可编辑快照整体导入，隔离命名空间、重映射 ID、保留端口绑定；先验证完整性与预算，有省略则整库拒绝，一次撤销恢复导入前项目。
-- 保存嵌入全部电路定义，Wasm 仍为外部依赖；导入时按库目录解析路径。不模拟 `file#` 实时链接。
+- Imports containing unsupported content must report omissions, protect the original file and save only implemented features. Unknown appearances, invalid port bindings or unsupported interface pins must never silently fall back to default port coordinates.
+- `.circ` libraries are imported as whole editable snapshots with isolated namespaces, remapped IDs and preserved port bindings; validate completeness and budgets first, reject the whole library on any omission, and restore the pre-import project with one undo.
+- Saving embeds all circuit definitions while Wasm modules remain external dependencies resolved relative to the library directory on import. Do not simulate `file#` live links.
 
-## 插件
+## Plugins
 
-- 桌面、Agent 与工具仅使用 Wasmtime，遵循 `logisim-plugin-api` 的 Wasm32 ABI 4 协议。图形、端口、属性、动作和行为由插件定义，宿主通用处理，不暴露宿主 Rust 或 GUI 框架内部类型。
-- 无 Java/JAR 执行、WASI 或主机导入；资源、输入输出、图形与状态均须有界校验。宿主指针不得跨界，线性内存引用不得跨 guest 调用。
-- 按 ABI 能力显式协商稳定态与缓存。缺少或未知线性内存扩展可用 JSON，已识别扩展出错必须报错，不静默回退。
-- 打开电路按持久路径加载，相对电路目录优先、绝对路径备用，不借用其他电路模块掩盖缺失。缺失或身份/版本/定义不匹配时集中补选；确认后未修复项仅显示静态图形、属性报错、输出 E。
-- 路径属于依赖元数据，内存使用绝对路径，保存副本按目标目录重定位；有效补选可撤销。
-- 自带插件集中于 `plugins/`；RegisterFile / RiscV Probe / TTL 仅由独立 Wasm 提供，插件实现不进入桌面依赖树，宿主无专用元件或回退。旧电路显式迁移使用实际模块定义，遇到未知元件/属性拒绝转换，不覆盖原文件。
-- SDK 仅在 ABI 导出宏中允许 unsafe 属性，不使用 unsafe 块；其他包保持 `forbid(unsafe_code)`。
+- Desktop, Agent and tools use Wasmtime exclusively and follow `logisim-plugin-api` Wasm32 ABI 4. Graphics, ports, properties, actions and behavior are plugin-defined and handled generically by the host without exposing host Rust or GUI framework types.
+- No Java/JAR execution, WASI or host imports; resources, inputs/outputs, graphics and state must undergo bounded validation. Host pointers never cross the boundary, and linear-memory references never outlive a guest call.
+- Negotiate Stable support and caching explicitly via ABI capabilities. Missing or unknown linear-memory extensions may fall back to JSON; errors in a recognized extension must fail explicitly without silent fallback.
+- Opening a circuit resolves persisted plugin paths relative to the circuit directory first and absolute fallback second, without borrowing modules from other circuits to hide missing files. Missing or mismatched identity/version/definitions trigger centralized relinking; unresolved items render static graphics, report property errors and output `E`.
+- Paths are dependency metadata stored as absolute paths in memory and rebased relative to the target directory when saving a copy; valid relinking is undoable.
+- Bundled plugins live under `plugins/`. RegisterFile, RiscV Probe and TTL components are provided solely by standalone Wasm modules, stay out of the desktop dependency tree, and have no host-side specialized components or fallbacks. Explicit legacy circuit migration uses actual module definitions, refuses unknown components or attributes, and never overwrites the source file.
+- The SDK permits unsafe attributes only inside ABI export macros (no `unsafe` blocks); all other crates maintain `forbid(unsafe_code)`.
 
-## 界面与工作流
+## UI, Documentation and Workflow
 
-- 英语/简体中文词条集中于 `crates/logisim-editor/locales/`；只翻译应用文案，不翻译用户内容或 `.circ` 标识；插件文案仅使用插件自带词典，缺失时保留原文，控件 ID 不依赖语言。
-- 宿主将偏好保存到用户配置目录，不进入文档、撤销历史或 Git。切换语言保留实例状态、暂停状态与时钟统计。中文使用系统字体。
-- 偏好保存为 v18，读取 v17 及更早支持版本时缺失的最大帧率默认为 120 Hz。已停用的 `simulation.mode` 和 `plugins.wasm_engine` 仅读取时接受，保存时移除。`logisim-agent` 会话通过 `--mode auto|stable|event` 独立选择模式。
-- 用户当次指令优先。遵守 [Git 分支与提交规范](CONTRIBUTING.md#git-分支与提交规范)和白名单，不用 `git add -f`。默认每步验证后按最小范围提交并推送 origin，不强制推送或覆盖远端改动。
-- 按改动运行必要检查，只报告实际完成的验证；不把编译通过当成功能验收，不添加占位测试。
+- English and Simplified Chinese UI strings live in `crates/logisim-editor/locales/`; translate application chrome only, never user content or `.circ` identifiers. Plugin copy uses each plugin's own dictionary with source fallback, and control IDs are language-independent.
+- Keep all project documentation and dispatched task specifications in English; `README.zh-CN.md` is the sole Chinese documentation file retained in the repository.
+- Host preferences are stored in the user configuration directory and never enter documents, undo history or Git. Switching UI language preserves instance state, pause state and clock statistics. Chinese text uses system fonts.
+- Preferences are saved as v18; loading v17 or earlier supported versions defaults a missing `appearance.max_frame_rate` to `120 Hz`. Retired `simulation.mode` and `plugins.wasm_engine` keys are accepted on load only and dropped on save. `logisim-agent` sessions select execution mode independently via `--mode auto|stable|event`.
+- Current user instructions take priority. Follow [Git Branch and Commit Rules](CONTRIBUTING.md#git-branch-and-commit-rules) and the repository whitelist; never use `git add -f`. By default, commit minimal verified changes per step and push to `origin` without force-pushing or overwriting remote changes.
+- Prioritize thorough, complete engineering implementation of planned changes and optimizations over excessive test loops or oversized verification matrices. Run targeted checks appropriate to the change, report only actually executed verification, never treat compilation alone as functional acceptance, and never add placeholder tests.
