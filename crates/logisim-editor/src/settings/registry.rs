@@ -337,9 +337,12 @@ impl Entry {
         {
             return true;
         }
-        [self.key, tr(self.label), tr(self.help)]
-            .iter()
-            .any(|s| s.to_lowercase().contains(query))
+        self.key.contains(query)
+            || crate::i18n::Language::ALL.into_iter().any(|lang| {
+                [self.label, self.help]
+                    .iter()
+                    .any(|key| lang.translate(key).to_lowercase().contains(query))
+            })
     }
     pub fn visible(&self, category: Category, query: &str) -> bool {
         if query.is_empty() {

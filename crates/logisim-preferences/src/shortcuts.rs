@@ -256,6 +256,12 @@ impl Shortcuts {
         }
         Ok(self)
     }
+    /// Exchange two assignments only if the resulting portable map is valid.
+    pub fn swapped(self, a: Command, b: Command) -> Result<Self, Conflict> {
+        let mut next = self;
+        next.0.swap(a as usize, b as usize);
+        self.with_changes(self, next)
+    }
     pub fn bind(&mut self, c: Command, chord: Chord) -> Result<(), Conflict> {
         self.validate(c, chord)?;
         self.0[c as usize] = chord;
