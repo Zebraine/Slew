@@ -15,6 +15,7 @@ pub struct SignalHover<'a> {
 #[derive(Default)]
 pub struct HoverIndex {
     source: Option<(u64, Id)>,
+    last: Option<(Vec2F, f32, HoverHit)>,
     extent: RectF,
     ports: Vec<(Point, Id, usize)>,
     bodies: Vec<(RectF, Id)>,
@@ -28,6 +29,10 @@ pub struct HoverHit {
 }
 
 impl HoverIndex {
+    pub fn invalidate(&mut self) {
+        self.source = None;
+        self.last = None;
+    }
     pub fn pick(
         &mut self,
         editor: &Editor<impl ProjectObserver>,
@@ -36,7 +41,15 @@ impl HoverIndex {
     ) -> HoverHit {
         let session = &editor.session;
         let key = (session.revision(), session.context.active);
+        if self.source == Some(key)
+            && let Some((point, t, hit)) = self.last
+            && point == world
+            && t == tolerance
+        {
+            return hit;
+        }
         if self.source != Some(key) {
+            self.last = None;
             self.ports.clear();
             self.bodies.clear();
             for c in &session.circuit.components {
@@ -86,7 +99,9 @@ impl HoverIndex {
                     && bounds::wire_distance(**w, world) <= tolerance
             })
             .copied();
-        HoverHit { port, body, wire }
+        let hit = HoverHit { port, body, wire };
+        self.last = Some((world, tolerance, hit));
+        hit
     }
 }
 

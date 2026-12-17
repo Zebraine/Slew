@@ -151,6 +151,10 @@ impl DesktopApp {
             }
         })
         .detach();
+        cx.observe_window_display(w, Self::presentation).detach();
+        cx.observe_window_activation(w, Self::presentation).detach();
+        cx.observe_window_visibility(w, |app, _, w, cx| app.presentation(w, cx))
+            .detach();
         let mut app = Self {
             view,
             analysis: Default::default(),
@@ -166,6 +170,28 @@ impl DesktopApp {
         };
         app.update(Trigger::Startup, w, cx);
         app
+    }
+
+    fn presentation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        use logisim_editor::{MaxFrameRate, pacing::Cadence};
+        let rate = self.view.read(cx).settings(cx).max_frame_rate;
+        let interval = w.refresh_interval(cx).filter(|v| !v.is_zero());
+        let mut cadence = Cadence::new(rate, interval);
+        if !w.is_window_active() {
+            cadence = Cadence::new(
+                MaxFrameRate::Vsync,
+                Some(cadence.period().max(Duration::from_nanos(33_333_334))),
+            );
+        }
+        self.simulator
+            .presentation(simulation::worker::Presentation {
+                cadence,
+                origin: self.view.read(cx).model.read(cx).presentation_origin,
+                visible: w.is_visible(),
+                native_opportunities: rate == MaxFrameRate::Vsync
+                    && interval.is_none()
+                    && w.is_window_active(),
+            });
     }
 
     fn update(&mut self, trigger: Trigger, w: &mut Window, cx: &mut Context<Self>) {
@@ -186,6 +212,7 @@ impl DesktopApp {
             w.remove_window();
             return;
         }
+        self.presentation(w, cx);
         if !printing && self.files.printing() {
             Self::poll_print(w, cx);
         }
@@ -232,6 +259,10 @@ impl DesktopApp {
                         changed |= self.files.autosave.publish(m);
                     }
                     let delivery = self.simulator.receive(m);
+                    if delivery.changed {
+                        let release = self.simulator.frame_opportunity();
+                        w.on_next_frame(move |_, _| release());
+                    }
                     if delivery.changed && !m.editor.simulation.actions.is_empty() {
                         // Focus loss can queue ReleaseAll. Route it through
                         // the normal ordered command and context boundary.

@@ -144,6 +144,9 @@ pub(crate) enum Action {
 pub struct GpuiWorkspace {
     pub model: Entity<CanvasModel>,
     pub circuit: Entity<CircuitCanvasView>,
+    sidebar_view: Entity<Sidebar>,
+    header_view: Entity<Header>,
+    last_rates: Cell<Option<Rates>>,
     pub appearance: Entity<AppearanceCanvasView>,
     pub document: DocumentView,
     pub(crate) layout: WorkspaceLayout,
@@ -194,6 +197,15 @@ impl GpuiWorkspace {
         .detach();
         let focus = cx.focus_handle();
         let context = model.read(cx).editor.session.context.clone();
+        model.update(cx, |m, cx| {
+            m.display_interval = w.refresh_interval(cx);
+            m.presentation_origin = Some(std::time::Instant::now());
+        });
+        cx.observe_window_display(w, |v, w, cx| {
+            v.model
+                .update(cx, |m, cx| m.display_interval = w.refresh_interval(cx));
+        })
+        .detach();
         let layout = model.read(cx).layout;
         cx.observe_in(&model, w, |v, _, w, cx| v.synchronize(w, cx))
             .detach();
@@ -217,7 +229,20 @@ impl GpuiWorkspace {
             }
         })
         .detach();
+        let owner = cx.entity();
+        let sidebar_view = cx.new(|cx| {
+            cx.observe(&owner, |_, _, cx| cx.notify()).detach();
+            cx.observe(&circuit, |_, _, cx| cx.notify()).detach();
+            Sidebar(owner.downgrade())
+        });
+        let header_view = cx.new(|cx| {
+            cx.observe(&owner, |_, _, cx| cx.notify()).detach();
+            Header(owner.downgrade())
+        });
         let view = Self {
+            sidebar_view,
+            header_view,
+            last_rates: Cell::new(None),
             preview: None,
             inspector_scroll: gpui::ScrollHandle::new(),
             inspector_target: sidebar::target_id(model.read(cx)),
@@ -614,7 +639,88 @@ pub(crate) struct Ui<'a> {
     viewport: Viewport,
     pub(crate) mac: bool,
 }
-impl Ui<'_> {
+#[derive(PartialEq, Clone, Copy)]
+struct Rates {
+    target: u32,
+    actual: f64,
+    fps: Option<f64>,
+}
+struct Header(WeakEntity<GpuiWorkspace>);
+impl Render for Header {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(owner) = self.0.upgrade() else {
+            return div();
+        };
+        let ui = Ui::new(owner.read(cx), self.0.clone(), cx, w.viewport_size());
+        i18n::with_language(ui.model.settings.language, || {
+            column().w_full().child(ui.menu_bar()).child(ui.toolbar())
+        })
+    }
+}
+struct Sidebar(WeakEntity<GpuiWorkspace>);
+impl Render for Sidebar {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(owner) = self.0.upgrade() else {
+            return div();
+        };
+        let ui = Ui::new(owner.read(cx), self.0.clone(), cx, w.viewport_size());
+        i18n::with_language(ui.model.settings.language, || ui.sidebar())
+    }
+}
+impl<'a> Ui<'a> {
+    fn new(
+        ws: &'a GpuiWorkspace,
+        owner: WeakEntity<GpuiWorkspace>,
+        cx: &'a App,
+        size: gpui::Size<Pixels>,
+    ) -> Self {
+        let skin = Skin::new(&ws.settings(cx));
+        let viewport = ws.viewport(cx);
+        Self {
+            ws,
+            owner,
+            model: ws.model.read(cx),
+            skin,
+            ids: Cell::new(0),
+            control_scope: Cell::new(!ws.busy()),
+            visible_draft: Cell::new(false),
+            has_trigger: Cell::new(false),
+            width: f32::from(size.width) / skin.scale,
+            height: f32::from(size.height) / skin.scale,
+            viewport,
+            zoom: viewport.camera.zoom,
+            mac: cx.platform_info().is_mac(),
+        }
+    }
+    fn stable_chrome(&self) -> bool {
+        let e = &self.model.editor;
+        !(self.ws.busy()
+            || self.ws.context.appearance_mode
+            || self.ws.drag.is_some()
+            || self.ws.edit.is_some()
+            || self.ws.popup.is_some()
+            || self.ws.catalogue_drag.is_some()
+            || !e.session.selection.is_empty()
+            || !e.simulation.view.issues.is_empty()
+            || e.tool != Tool::Select
+            || !e.simulation.view.clock_running()
+            || e.simulation.view.pending > 0
+            || e.simulation.view.plugin_error_count > 0)
+    }
+    fn sidebar_element(&self) -> gpui::AnyElement {
+        if !self.stable_chrome() {
+            return self.sidebar().into_any_element();
+        }
+        let style = gpui::StyleRefinement::default()
+            .w(self.skin.px(self.sidebar_width()))
+            .h_full()
+            .flex_shrink_0();
+        self.ws
+            .sidebar_view
+            .clone()
+            .cached(style)
+            .into_any_element()
+    }
     fn shell(&self, w: &Window) -> Div {
         let s = self.skin;
         let art = self.ws.context.appearance_mode;
@@ -631,14 +737,33 @@ impl Ui<'_> {
             .text_color(color(s.p.ink))
             .text_size(s.px(13.))
             .line_height(s.px(18.))
-            .child(self.menu_bar())
-            .child(self.toolbar())
+            .children({
+                let v = &self.model.editor.simulation.view;
+                let rates = self.stable_chrome().then_some(Rates {
+                    target: v.tick_hz,
+                    actual: v.actual_tick_hz,
+                    fps: v.frames_per_second,
+                });
+                let previous = self.ws.last_rates.replace(rates);
+                if rates.is_some() && rates == previous {
+                    let style = gpui::StyleRefinement::default()
+                        .w_full()
+                        .h(s.px(s.m.menu + toolbar::height(s, self.width, art)))
+                        .flex_shrink_0();
+                    vec![self.ws.header_view.clone().cached(style).into_any_element()]
+                } else {
+                    vec![
+                        self.menu_bar().into_any_element(),
+                        self.toolbar().into_any_element(),
+                    ]
+                }
+            })
             .child(
                 row()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(self.sidebar())
+                    .child(self.sidebar_element())
                     .child(self.split_pane(
                         true,
                         WorkspaceLayout {
@@ -719,23 +844,7 @@ impl Render for GpuiWorkspace {
             && !settings.reduce_motion
             && !self.host_blocked()
             && self.popup.is_none();
-        let s = Skin::new(&settings);
-        let size = w.viewport_size();
-        let ui = Ui {
-            ws: self,
-            model: self.model.read(cx),
-            owner: cx.weak_entity(),
-            skin: s,
-            ids: Cell::new(0),
-            control_scope: Cell::new(!self.busy()),
-            visible_draft: Cell::new(false),
-            has_trigger: Cell::new(false),
-            width: f32::from(size.width) / s.scale,
-            height: f32::from(size.height) / s.scale,
-            viewport: self.viewport(cx),
-            zoom: self.viewport(cx).camera.zoom,
-            mac: cx.platform_info().is_mac(),
-        };
+        let ui = Ui::new(self, cx.weak_entity(), cx, w.viewport_size());
         let root = i18n::with_language(ui.model.settings.language, || ui.shell(w));
         // Fit is computed by the child during layout, after the sidebar has
         // already read its zoom. Invalidate once if that read went stale.

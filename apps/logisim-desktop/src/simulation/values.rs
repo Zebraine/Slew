@@ -19,8 +19,8 @@ pub(super) fn input_value(value: Value) -> InputValue {
     input
 }
 
-pub(super) fn signal(value: Value, mismatch: bool) -> SignalView {
-    let tone = if mismatch {
+pub(super) fn tone(value: Value, mismatch: bool) -> SignalTone {
+    if mismatch {
         SignalTone::WidthMismatch
     } else if value.contains(Bit::Error) {
         SignalTone::Error
@@ -32,7 +32,10 @@ pub(super) fn signal(value: Value, mismatch: bool) -> SignalView {
         SignalTone::High
     } else {
         SignalTone::Low
-    };
+    }
+}
+pub(super) fn signal(value: Value, mismatch: bool) -> SignalView {
+    let tone = tone(value, mismatch);
     let text = if value.width() == 0 {
         "—".into()
     } else if let Some(number) = value.number() {

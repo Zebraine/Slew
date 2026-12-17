@@ -134,7 +134,7 @@ pub fn snapshot(project: &Project, sim: &mut ProjectSimulator) -> SimulationView
             view.inputs.insert(c.id, input);
         }
         if let Some(graphics) = root.plugin_graphics(c.id) {
-            view.plugin_graphics.insert(c.id, graphics.to_vec());
+            view.plugin_graphics.insert(c.id, graphics.into());
         }
         if let Some(raster) = root.plugin_raster(c.id) {
             view.plugin_rasters.insert(c.id, raster.clone());

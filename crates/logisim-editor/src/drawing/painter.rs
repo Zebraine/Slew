@@ -26,13 +26,13 @@ impl Viewport {
 /// Scene emission context. A backend can stream into a live sink or record
 /// operations for later replay. Only a cold component cache requests ink bounds.
 pub struct Painter<'a> {
-    sink: &'a dyn CanvasSink,
+    pub(super) sink: &'a dyn CanvasSink,
     pub(super) palette: &'static Palette,
     pub(super) accent: AccentColors,
     pub(super) signals: SignalPalette,
     pub(super) pixels_per_point: f32,
     clip: Cell<RectF>,
-    measuring: Cell<Option<RectF>>,
+    pub(super) measuring: Cell<Option<RectF>>,
 }
 impl<'a> Painter<'a> {
     pub fn new(

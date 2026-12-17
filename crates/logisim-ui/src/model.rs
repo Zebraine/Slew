@@ -11,7 +11,7 @@ use logisim_editor::{
     workspace::shortcuts::{Commands, Event, Focus},
 };
 use logisim_plugin_api::presentation::Library;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub struct CanvasModel {
@@ -29,6 +29,9 @@ pub struct CanvasModel {
     pub name_dialog: Option<NameDialog>,
     blocked: bool,
     snapshots: Option<Task<()>>,
+    pub display_interval: Option<Duration>,
+    /// Shared by the host producer, standalone publisher and camera callbacks.
+    pub presentation_origin: Option<Instant>,
     version: u64,
 }
 
@@ -89,10 +92,24 @@ impl CanvasModel {
         let version = self.version;
         let context = self.editor.session.context.clone();
         let (tx, rx) = async_channel::bounded(1);
+        let origin = *self.presentation_origin.get_or_insert_with(Instant::now);
         self.snapshots = Some(cx.spawn(async move |weak, cx| {
-            while let Ok(view) = rx.recv().await {
+            let mut deadline = origin;
+            while let Ok(mut view) = rx.recv().await {
+                let delay = deadline.saturating_duration_since(Instant::now());
+                if !delay.is_zero() {
+                    cx.background_executor().timer(delay).await;
+                    if let Ok(newest) = rx.try_recv() {
+                        view = newest;
+                    }
+                }
                 if weak
                     .update(cx, |model, cx| {
+                        let cadence = logisim_editor::pacing::Cadence::new(
+                            model.settings.max_frame_rate,
+                            model.display_interval,
+                        );
+                        deadline = cadence.next(origin, Instant::now());
                         if model.apply_snapshot(version, &context, view) {
                             cx.notify();
                         }
@@ -101,9 +118,6 @@ impl CanvasModel {
                 {
                     break;
                 }
-                cx.background_executor()
-                    .timer(Duration::from_secs_f64(1. / 60.))
-                    .await;
             }
             let _ = weak.update(cx, |model, cx| {
                 if model.disconnected(version, &context) {

@@ -17,12 +17,13 @@ fn single_cycle_snapshot_cost() {
     sim.synchronize(&project, project.main);
     sim.settle_compiled().unwrap();
     let circuit = &project.main_circuit().circuit;
+    let mut projection = view::Projection::default();
     let mut samples = Vec::new();
     for i in 0..123 {
         assert!(sim.tick());
         sim.settle_compiled().unwrap();
         let start = Instant::now();
-        let snapshot = black_box(present_project(circuit, &sim, &[]));
+        let snapshot = black_box(view::project(circuit, &sim, &[], &mut projection));
         let time = start.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(snapshot.ticks, sim.ticks());
         assert_eq!(snapshot.wires.len(), circuit.wires.len());

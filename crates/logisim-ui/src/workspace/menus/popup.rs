@@ -19,7 +19,6 @@ pub(crate) enum Trigger {
 }
 #[derive(Default)]
 pub(in crate::workspace) struct Anchors {
-    pub(super) bar: RefCell<[Vec<Item>; 7]>,
     bounds: RefCell<BTreeMap<Trigger, Bounds<Pixels>>>,
 }
 
@@ -101,11 +100,11 @@ impl Popup {
             None => Some(Bounds::new(self.origin, Size::default())),
         }
     }
-    fn switch_bar(&mut self, i: usize, anchors: &Anchors) {
+    fn switch_bar(&mut self, i: usize, items: Vec<Item>) {
         *self = Self::new(
             Some(Trigger::Bar(i)),
             self.origin,
-            anchors.bar.borrow()[i].clone(),
+            items,
             self.restore.take(),
         );
     }
@@ -193,14 +192,18 @@ impl GpuiWorkspace {
         self.popup.as_ref().is_some_and(|p| p.scrubs_to(i))
     }
     pub(super) fn switch_bar(&mut self, i: usize, cx: &mut Context<Self>) {
+        let items = self.items_for(Trigger::Bar(i), cx);
         if let Some(p) = &mut self.popup {
-            p.switch_bar(i, &self.anchors);
+            p.switch_bar(i, items);
             cx.notify()
         }
     }
     pub(in crate::workspace) fn focus_menu_bar(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let items = self.anchors.bar.borrow()[0].clone();
-        self.open_popup(Some(Trigger::Bar(0)), Default::default(), items, w, cx)
+        self.open_popup(Some(Trigger::Bar(0)), Default::default(), Vec::new(), w, cx)
+    }
+    fn items_for(&self, trigger: Trigger, cx: &Context<Self>) -> Vec<Item> {
+        let ui = Ui::new(self, cx.weak_entity(), cx, Default::default());
+        i18n::with_language(ui.model.settings.language, || ui.menu_items(trigger))
     }
     pub(in crate::workspace) fn open_popup(
         &mut self,
@@ -219,6 +222,12 @@ impl GpuiWorkspace {
             .take()
             .and_then(|p| p.restore)
             .or_else(|| w.focused(cx));
+        let items = match id {
+            Some(
+                trigger @ (Trigger::Bar(_) | Trigger::Simulation | Trigger::Rate | Trigger::Status),
+            ) => self.items_for(trigger, cx),
+            _ => items,
+        };
         self.popup = Some(Popup::new(id, at, items, restore));
         w.focus(&self.focus, cx);
         cx.notify()
@@ -647,12 +656,10 @@ mod tests {
     }
     #[test]
     fn siblings_replace_the_root_while_fields_and_context_menus_ignore_scrubs() {
-        let anchors = Anchors::default();
         let mut popup = Popup::new(Some(Trigger::Bar(0)), Default::default(), vec![], None);
         for i in [1, 3, 4, 0] {
             assert!(popup.scrubs_to(i));
-            anchors.bar.borrow_mut()[i] = vec![Item::new(i.to_string(), Action::Grid)];
-            popup.switch_bar(i, &anchors);
+            popup.switch_bar(i, vec![Item::new(i.to_string(), Action::Grid)]);
             assert!(!popup.scrubs_to(i));
             assert_eq!(popup.levels.len(), 1);
             assert_eq!(popup.levels[0].items[0].label, i.to_string());

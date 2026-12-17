@@ -43,7 +43,7 @@ pub(super) fn retain(view: &mut SimulationView, before: &Circuit, after: &Circui
         inputs
     );
     view.clocks.retain(|id| ids.contains(id));
-    view.ports.retain(|port, _| ports.contains(port));
+    view.ports.retain(|port| ports.contains(port));
     let old_wires: std::collections::BTreeMap<_, _> =
         before.wires.iter().map(|w| (w.id, w)).collect();
     let wires: BTreeSet<_> = after
@@ -52,7 +52,7 @@ pub(super) fn retain(view: &mut SimulationView, before: &Circuit, after: &Circui
         .filter(|w| old_wires.get(&w.id) == Some(w))
         .map(|w| w.id)
         .collect();
-    view.wires.retain(|id, _| wires.contains(id));
+    view.wires.retain(|id| wires.contains(id));
     view.issues.retain(|issue| {
         issue
             .targets

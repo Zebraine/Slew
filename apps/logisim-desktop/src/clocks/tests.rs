@@ -171,3 +171,27 @@ fn automatic_clocks_use_the_supplied_compiled_scheduler_for_every_edge() {
     assert!(calls >= 512);
     assert!(!sim.limited());
 }
+
+#[test]
+fn presentation_yields_only_at_a_settled_edge_and_keeps_remaining_ticks() {
+    let (mut sim, _) = fixture();
+    let mut c = Clocks::default();
+    c.action(&SimulationAction::SetTickRate(1000));
+    c.action(&SimulationAction::ToggleTicks);
+    let start = Instant::now();
+    poll(&mut c, start, &mut sim);
+    let now = start + Duration::from_millis(8);
+    let delay = c.poll_slice(
+        now,
+        &mut sim,
+        ProjectSimulator::step,
+        || Duration::ZERO,
+        Some(now),
+    );
+    assert_eq!(
+        (sim.ticks(), sim.pending_count(), delay),
+        (1, 0, Some(Duration::ZERO))
+    );
+    poll(&mut c, now, &mut sim);
+    assert_eq!((sim.ticks(), sim.pending_count()), (8, 0));
+}

@@ -16,6 +16,9 @@ pub(crate) trait Target {
     fn solid(&mut self, _bounds: RectF, _fill: Rgba8, _stroke: Stroke, _offset: f32) -> bool {
         false
     }
+    fn circle(&mut self, _center: PointF, _radius: f32, _fill: Rgba8, _stroke: Stroke) -> bool {
+        false
+    }
     fn grid(&mut self, _dots: GridDots) -> bool {
         false
     }
@@ -211,7 +214,11 @@ pub(crate) fn replay(
                 radius,
                 fill,
                 stroke,
-            } => oval(out, *center, Vec2F::splat(*radius), *fill, *stroke),
+            } => {
+                if !out.circle(*center, *radius, *fill, *stroke) {
+                    oval(out, *center, Vec2F::splat(*radius), *fill, *stroke)
+                }
+            }
             DrawOp::Ellipse {
                 center,
                 radii,

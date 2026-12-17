@@ -9,4 +9,5 @@ pub(crate) mod worker;
 
 pub(crate) use commands::apply_project;
 pub(crate) use host::Host;
+#[cfg(test)]
 pub(crate) use view::present_project;

@@ -8,6 +8,24 @@ use logisim_editor::{
 };
 use std::{cell::OnceCell, collections::HashMap, hash::Hash, rc::Rc, sync::Arc};
 
+// Per-sink retained payloads. The three persistent workbench sinks share
+// one font inventory. The same ceilings apply to a temporary export sink.
+pub(crate) mod budget {
+    const MIB: usize = 1024 * 1024;
+    pub const TEXT: usize = 20 * MIB;
+    pub const PREVIEW: usize = 8 * MIB;
+    pub const DIGITS: usize = MIB;
+    pub const GLYPHS: usize = 8 * MIB;
+    pub const PLUGINS: usize = 16 * MIB;
+    pub const BODIES: usize = 32 * MIB;
+    pub const GRID: usize = 8 * MIB;
+    pub const SPRITES: usize = 4 * MIB;
+    pub const SCENE: usize = 8 * MIB;
+    const _: () = assert!(
+        TEXT + PREVIEW + DIGITS + GLYPHS + PLUGINS + BODIES + GRID + SPRITES + SCENE <= 112 * MIB
+    );
+}
+
 /// GPUI samples straight BGRA. tiny-skia stores premultiplied RGBA.
 pub(crate) fn texture(map: &tiny_skia::Pixmap) -> Arc<RenderImage> {
     let (w, h) = (map.width(), map.height());
@@ -51,62 +69,103 @@ impl Bitmap {
     }
 }
 
-struct Entry<V> {
+struct Entry<K, V> {
+    key: K,
     value: Rc<V>,
     cost: usize,
-    used: u64,
+    prev: Option<usize>,
+    next: Option<usize>,
 }
 
-/// Bound both retained bytes and lookup metadata. GPUI tracks weak image
-/// references and reaps dropped textures after the last frame using them.
-pub(crate) struct Cache<K, V, const COUNT: usize = 2048, const LIMIT: usize = { 32 * 1024 * 1024 }>
-{
-    entries: HashMap<K, Entry<V>>,
+/// Indexed LRU. Slots are recycled on eviction and never grow beyond COUNT.
+/// Payload budgets include the CPU and lazy GPUI copies of each bitmap.
+pub(crate) struct Cache<K, V, const COUNT: usize = 2048, const LIMIT: usize = { budget::TEXT }> {
+    index: HashMap<K, usize>,
+    slots: Vec<Option<Entry<K, V>>>,
+    free: Vec<usize>,
+    first: Option<usize>,
+    last: Option<usize>,
     bytes: usize,
-    clock: u64,
 }
-
 impl<K, V, const COUNT: usize, const LIMIT: usize> Default for Cache<K, V, COUNT, LIMIT> {
     fn default() -> Self {
         Self {
-            entries: HashMap::new(),
+            index: HashMap::new(),
+            slots: Vec::new(),
+            free: Vec::new(),
+            first: None,
+            last: None,
             bytes: 0,
-            clock: 0,
         }
     }
 }
-
 impl<K: Eq + Hash + Clone, V, const COUNT: usize, const LIMIT: usize> Cache<K, V, COUNT, LIMIT> {
-    pub fn get(&mut self, key: &K) -> Option<Rc<V>> {
-        let entry = self.entries.get_mut(key)?;
-        self.clock += 1;
-        entry.used = self.clock;
-        Some(entry.value.clone())
+    fn detach(&mut self, i: usize) {
+        let e = self.slots[i].as_ref().unwrap();
+        let (prev, next) = (e.prev, e.next);
+        if let Some(p) = prev {
+            self.slots[p].as_mut().unwrap().next = next;
+        } else {
+            self.first = next;
+        }
+        if let Some(n) = next {
+            self.slots[n].as_mut().unwrap().prev = prev;
+        } else {
+            self.last = prev;
+        }
     }
-
+    fn append(&mut self, i: usize) {
+        if let Some(p) = self.last {
+            self.slots[p].as_mut().unwrap().next = Some(i);
+        } else {
+            self.first = Some(i);
+        }
+        let e = self.slots[i].as_mut().unwrap();
+        e.prev = self.last;
+        e.next = None;
+        self.last = Some(i);
+    }
+    fn remove(&mut self, i: usize) {
+        self.detach(i);
+        let e = self.slots[i].take().unwrap();
+        self.index.remove(&e.key);
+        self.free.push(i);
+        self.bytes -= e.cost;
+    }
+    pub fn get<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<Rc<V>>
+    where
+        K: std::borrow::Borrow<Q>,
+    {
+        let i = *self.index.get(key)?;
+        if Some(i) != self.last {
+            self.detach(i);
+            self.append(i);
+        }
+        Some(self.slots[i].as_ref()?.value.clone())
+    }
     pub fn insert(&mut self, key: K, value: V, cost: usize) -> Rc<V> {
         let value = Rc::new(value);
+        if let Some(&i) = self.index.get(&key) {
+            self.remove(i);
+        }
         if cost <= LIMIT && COUNT != 0 {
-            while self.bytes + cost > LIMIT || self.entries.len() >= COUNT {
-                let key = self
-                    .entries
-                    .iter()
-                    .min_by_key(|(_, e)| e.used)
-                    .unwrap()
-                    .0
-                    .clone();
-                self.bytes -= self.entries.remove(&key).unwrap().cost;
+            while self.bytes > LIMIT - cost || self.index.len() >= COUNT {
+                self.remove(self.first.unwrap());
             }
-            self.clock += 1;
-            self.bytes += cost;
-            self.entries.insert(
+            let i = self.free.pop().unwrap_or_else(|| {
+                self.slots.push(None);
+                self.slots.len() - 1
+            });
+            self.index.insert(key.clone(), i);
+            self.slots[i] = Some(Entry {
                 key,
-                Entry {
-                    value: value.clone(),
-                    cost,
-                    used: self.clock,
-                },
-            );
+                value: value.clone(),
+                cost,
+                prev: None,
+                next: None,
+            });
+            self.append(i);
+            self.bytes += cost;
         }
         value
     }
@@ -130,7 +189,7 @@ struct Tile {
 }
 
 #[derive(Default)]
-pub(crate) struct RasterCache(Cache<TileKey, Tile>);
+pub(crate) struct RasterCache(Cache<TileKey, Tile, 2048, { budget::PLUGINS }>);
 const SIDE: u32 = 1024;
 
 impl TileKey {
@@ -221,3 +280,6 @@ impl RasterCache {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

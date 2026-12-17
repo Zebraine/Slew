@@ -1,8 +1,10 @@
 //! Runtime snapshots and ordered requests. The host owns the simulation service.
 pub mod frequency;
+mod signals;
 use crate::{i18n::tr, tf};
 pub use frequency::{DEFAULT_TICK_HZ, MAX_TICK_HZ};
 use logisim_core::{Component, Id, Point};
+pub use signals::{SignalMap, SignalSource};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default)]
@@ -91,7 +93,7 @@ pub struct SimulationView {
     pub awaiting_snapshot: bool,
     pub plugin_error_count: usize,
     pub plugin_rasters: BTreeMap<Id, std::sync::Arc<logisim_core::plugin::api::raster::Image>>,
-    pub plugin_graphics: BTreeMap<Id, Vec<logisim_core::plugin::api::Shape>>,
+    pub plugin_graphics: BTreeMap<Id, std::sync::Arc<[logisim_core::plugin::api::Shape]>>,
     pub plugin_errors: BTreeMap<Id, String>,
     pub enabled: bool,
     pub pending: usize,
@@ -118,8 +120,8 @@ pub struct SimulationView {
     pub matrices: BTreeMap<Id, Vec<Option<bool>>>,
     pub storage: BTreeMap<Id, SignalView>,
     pub memories: BTreeMap<Id, logisim_core::MemoryContents>,
-    pub wires: BTreeMap<Id, std::sync::Arc<SignalView>>,
-    pub ports: BTreeMap<(Id, usize), std::sync::Arc<SignalView>>,
+    pub wires: SignalMap<Id>,
+    pub ports: SignalMap<(Id, usize)>,
     pub inputs: BTreeMap<Id, InputValue>,
     pub issues: Vec<SimulationIssue>,
 }

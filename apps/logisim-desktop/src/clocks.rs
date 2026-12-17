@@ -43,17 +43,29 @@ impl Clocks {
         &mut self,
         now: Instant,
         sim: &mut ProjectSimulator,
+        display: Option<Instant>,
         propagate: impl FnMut(&mut ProjectSimulator) -> bool,
     ) -> Option<Duration> {
         let started = Instant::now();
-        self.poll_with_elapsed(now, sim, propagate, || started.elapsed())
+        self.poll_slice(now, sim, propagate, || started.elapsed(), display)
     }
+    #[cfg(test)]
     fn poll_with_elapsed(
+        &mut self,
+        now: Instant,
+        sim: &mut ProjectSimulator,
+        propagate: impl FnMut(&mut ProjectSimulator) -> bool,
+        elapsed: impl FnMut() -> Duration,
+    ) -> Option<Duration> {
+        self.poll_slice(now, sim, propagate, elapsed, None)
+    }
+    fn poll_slice(
         &mut self,
         now: Instant,
         sim: &mut ProjectSimulator,
         mut propagate: impl FnMut(&mut ProjectSimulator) -> bool,
         mut elapsed: impl FnMut() -> Duration,
+        display: Option<Instant>,
     ) -> Option<Duration> {
         if !self.automatic
             || !sim.enabled()
@@ -102,6 +114,11 @@ impl Clocks {
                 || elapsed() >= Duration::from_millis(4)
             {
                 due = now + elapsed() + period;
+                break;
+            }
+            // Yield between settled edges without changing the next edge's
+            // deadline. The caller can service commands or publish immediately.
+            if display.is_some_and(|deadline| now + elapsed() >= deadline) {
                 break;
             }
         }

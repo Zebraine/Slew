@@ -17,7 +17,25 @@ use std::{
     time::Duration,
 };
 
-const DISPLAY_INTERVAL: Duration = Duration::from_nanos(1_000_000_000_u64.div_ceil(60));
+use logisim_editor::pacing::Cadence;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Presentation {
+    pub cadence: Cadence,
+    pub origin: Option<std::time::Instant>,
+    pub visible: bool,
+    pub native_opportunities: bool,
+}
+impl Default for Presentation {
+    fn default() -> Self {
+        Self {
+            cadence: Cadence::new(logisim_editor::MaxFrameRate::Hz60, None),
+            visible: true,
+            native_opportunities: false,
+            origin: None,
+        }
+    }
+}
 
 #[derive(Clone)]
 struct Context {
@@ -45,6 +63,11 @@ struct Snapshot {
 struct Inbox {
     commands: VecDeque<Command>,
     stop: bool,
+    // These never enter the ordered electrical queue. A stale compositor
+    // callback may only release a token from its own policy generation.
+    policy: Presentation,
+    generation: u64,
+    outstanding: bool,
 }
 #[derive(Default)]
 struct Shared {
@@ -107,6 +130,27 @@ impl Worker {
             ready_memories: BTreeSet::new(),
             reported_ticks: 0,
             document_revision: None,
+        }
+    }
+    pub fn presentation(&self, policy: Presentation) {
+        let mut inbox = self.shared.inbox.lock().unwrap();
+        if inbox.generation == 0 || inbox.policy != policy {
+            inbox.policy = policy;
+            inbox.generation += 1;
+            inbox.outstanding = false;
+            self.shared.wake.notify_one();
+        }
+    }
+
+    pub fn frame_opportunity(&self) -> impl FnOnce() + use<> {
+        let shared = Arc::clone(&self.shared);
+        let generation = shared.inbox.lock().unwrap().generation;
+        move || {
+            let mut inbox = shared.inbox.lock().unwrap();
+            if inbox.generation == generation && inbox.outstanding {
+                inbox.outstanding = false;
+                shared.wake.notify_one();
+            }
         }
     }
     pub fn configured(&self) -> bool {

@@ -322,6 +322,14 @@ impl DrawOp {
 /// Backends provide the same layout for measurement and painting. The commands
 /// are owned so the recording backend can retain paths and images without copying.
 pub trait CanvasSink {
+    /// Identifies changes to working geometry, including previews.
+    fn begin_geometry(&self, _generation: u64) {}
+    /// A live backend can replay a previous body at this exact position in
+    /// the stream. Ports, selection and runtime graphics are never included.
+    fn reuse_body(&self, _id: Id, _position: PointF) -> Option<RectF> {
+        None
+    }
+    fn finish_body(&self, _id: Id, _position: PointF) {}
     fn emit(&self, op: DrawOp);
     fn measure(&self, text: &TextOp) -> TextMetrics;
 }

@@ -285,25 +285,40 @@ impl Ui<'_> {
             item("Tick frequency", Action::Popup(self.rates())),
         ]
     }
+    fn menu_items(&self, trigger: Trigger) -> Vec<Item> {
+        match trigger {
+            Trigger::Bar(0) => self.files(),
+            Trigger::Bar(1) => edit(self.model, self.mac),
+            Trigger::Bar(2) => self.project_menu(self.ws.context.active, false),
+            Trigger::Bar(3) | Trigger::Simulation => self.simulation_menu(),
+            Trigger::Bar(4) => view(self.model, self.mac),
+            Trigger::Bar(5) => vec![
+                item("Minimize", Action::Minimize),
+                item("Maximize / Restore", Action::Maximize),
+                item("Close", Action::File(FileAction::Close)),
+                Item::separator(),
+                Item::new(self.ws.document.label(), Action::Close)
+                    .enabled(false)
+                    .selected(true),
+            ],
+            Trigger::Bar(6) => vec![item("About logisim-rs", Action::About)],
+            Trigger::Rate => self.rates(),
+            Trigger::Status => {
+                let mut menu = self.simulation_menu();
+                menu.insert(
+                    0,
+                    Item::new(self.model.editor.simulation.view.status(), Action::Close)
+                        .enabled(false),
+                );
+                menu
+            }
+            _ => Vec::new(),
+        }
+    }
     pub(super) fn menu_bar(&self) -> Div {
         let s = self.skin;
-        let window = vec![
-            item("Minimize", Action::Minimize),
-            item("Maximize / Restore", Action::Maximize),
-            item("Close", Action::File(FileAction::Close)),
-            Item::separator(),
-            Item::new(self.ws.document.label(), Action::Close)
-                .enabled(false)
-                .selected(true),
-        ];
         let menus = [
-            ("File", self.files()),
-            ("Edit", edit(self.model, self.mac)),
-            ("Project", self.project_menu(self.ws.context.active, false)),
-            ("Simulate", self.simulation_menu()),
-            ("View", view(self.model, self.mac)),
-            ("Window", window),
-            ("Help", vec![item("About logisim-rs", Action::About)]),
+            "File", "Edit", "Project", "Simulate", "View", "Window", "Help",
         ];
         let owner = self.owner.clone();
         row()
@@ -315,14 +330,13 @@ impl Ui<'_> {
             .px(s.px(6.))
             .border_b_1()
             .border_color(color(s.p.hairline))
-            .children(menus.into_iter().enumerate().map(|(i, (k, list))| {
-                self.ws.anchors.bar.borrow_mut()[i] = list.clone();
+            .children(menus.into_iter().enumerate().map(|(i, k)| {
                 let owner = self.owner.clone();
                 self.button(
                     tr(k),
                     Button::Ghost,
                     true,
-                    Action::Menu(Trigger::Bar(i), list),
+                    Action::Menu(Trigger::Bar(i), Vec::new()),
                 )
                 .on_mouse_move(move |_, _, cx| {
                     if let Some(v) = owner.upgrade()

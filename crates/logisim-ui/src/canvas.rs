@@ -1,8 +1,10 @@
 //! A reusable scene sink per canvas. The editor owns culling, document order,
 //! colors, previews and hit testing. Only this layer knows about device pixels.
+mod retained;
+mod sprites;
 use crate::{
     paint::{self, Target},
-    raster::{Bitmap, RasterCache},
+    raster::{Bitmap, RasterCache, budget},
     text::{Fonts, TextSystem},
 };
 use gpui::{Bounds, ContentMask, PathBuilder, Pixels, Window, point, px, rgba, size};
@@ -14,6 +16,7 @@ use logisim_editor::{
     input::CanvasInput,
     scene::{CanvasSink, DrawOp, GridDots, Stroke, TextMetrics, TextOp},
 };
+use sprites::{GridCache, Sprites};
 use std::cell::{Cell, RefCell};
 use tiny_skia::{Path, PathSegment};
 
@@ -23,7 +26,9 @@ pub struct GpuiCanvasSink {
     rasters: RefCell<RasterCache>,
     ops: RefCell<Vec<DrawOp>>,
     cache: RefCell<CircuitCache>,
-    grid: RefCell<Option<GridCache>>,
+    grid: RefCell<GridCache>,
+    sprites: RefCell<Sprites>,
+    retained: RefCell<retained::Bodies>,
     pub(crate) hover: RefCell<HoverIndex>,
 }
 
@@ -41,6 +46,8 @@ impl GpuiCanvasSink {
             ops: RefCell::default(),
             cache: RefCell::default(),
             grid: RefCell::default(),
+            sprites: RefCell::default(),
+            retained: RefCell::default(),
             hover: RefCell::default(),
         }
     }
@@ -54,6 +61,20 @@ impl GpuiCanvasSink {
         self.scale.set(scale);
     }
 
+    pub(crate) fn recycle(&self, mut ops: Vec<DrawOp>) {
+        ops.clear();
+        if ops.capacity() * size_of::<DrawOp>() <= budget::SCENE {
+            self.ops.replace(ops);
+        }
+    }
+    pub(crate) fn moving(&self, yes: bool) {
+        self.text.borrow_mut().moving = yes;
+        self.sprites.borrow_mut().1 = yes;
+        self.grid.borrow_mut().motion(yes);
+        if !yes {
+            self.cache.borrow_mut().invalidate_bounds();
+        }
+    }
     pub fn take(&self) -> Vec<DrawOp> {
         self.ops.take()
     }
@@ -84,6 +105,7 @@ impl GpuiCanvasSink {
             settings.show_grid,
             settings.show_origin_marker,
         );
+        self.prepare_bodies(editor, settings, viewport);
         drawing::circuit(
             &p,
             &viewport,
@@ -151,20 +173,78 @@ impl GpuiCanvasSink {
         )
     }
 
-    /// Call in the paint phase with the prepared display list.
-    pub fn paint(&self, window: &mut Window, rect: RectF, scene: &[DrawOp]) -> Result<(), String> {
+    fn paint_run(&self, window: &mut Window, rect: RectF, scene: &[DrawOp]) -> Result<(), String> {
         let mut out = Live {
             window,
             mask: None,
             grid: &mut self.grid.borrow_mut(),
+            sprites: &mut self.sprites.borrow_mut(),
             error: None,
         };
         self.replay(&mut out, scene, rect)?;
         out.error.map_or(Ok(()), Err)
     }
+    /// Call in the paint phase with the prepared display list.
+    pub fn paint(&self, window: &mut Window, rect: RectF, scene: &[DrawOp]) -> Result<(), String> {
+        let mut first = 0;
+        // A homogeneous run of solid wire segments can share one GPUI
+        // ordering layer. Stop at every dash, badge or other primitive.
+        let mut bodies = self.retained.borrow_mut();
+        let limit = bodies
+            .order
+            .first()
+            .map_or(scene.len(), |stamp| stamp.index);
+        let wire = |op: &DrawOp| matches!(op,DrawOp::Line{points,stroke} if paint::segment(*points,*stroke).is_some());
+        if limit > 32
+            && let Some(begin) = scene[..limit].iter().position(wire)
+            && !scene[..begin]
+                .iter()
+                .any(|op| matches!(op, DrawOp::PushClip(_) | DrawOp::PopClip))
+        {
+            let count = scene[begin..limit].iter().take_while(|op| wire(op)).count();
+            if count > 32 {
+                self.paint_run(window, rect, &scene[..begin])?;
+                let moving = self.text.borrow().moving;
+                window.paint_layer(|w| wire_run(w, rect, &scene[begin..begin + count], moving));
+                first = begin + count;
+            }
+        }
+        let mut out = Live {
+            window,
+            mask: None,
+            grid: &mut self.grid.borrow_mut(),
+            sprites: &mut self.sprites.borrow_mut(),
+            error: None,
+        };
+        for stamp in bodies.order.drain(..) {
+            let ops = &scene[first..stamp.index];
+            if !ops.is_empty() {
+                self.replay(&mut out, ops, rect)?;
+            }
+            first = stamp.index;
+            let r = bounds(stamp.rect);
+            if let Err(e) = out
+                .window
+                .paint_image(r, r, Default::default(), stamp.image, 0, false)
+            {
+                out.error = Some(e.to_string());
+            }
+        }
+        self.replay(&mut out, &scene[first..], rect)?;
+        out.error.map_or(Ok(()), Err)
+    }
 }
 
 impl CanvasSink for GpuiCanvasSink {
+    fn begin_geometry(&self, generation: u64) {
+        self.geometry(generation)
+    }
+    fn reuse_body(&self, id: logisim_core::Id, position: PointF) -> Option<RectF> {
+        self.try_body(id, position)
+    }
+    fn finish_body(&self, id: logisim_core::Id, position: PointF) {
+        self.record_body(id, position)
+    }
     fn emit(&self, op: DrawOp) {
         self.ops.borrow_mut().push(op)
     }
@@ -186,16 +266,11 @@ fn bounds(r: RectF) -> Bounds<Pixels> {
     )
 }
 
-struct GridCache {
-    dots: GridDots,
-    scale: f32,
-    quads: Vec<gpui::PaintQuad>,
-}
-
 struct Live<'a> {
     window: &'a mut Window,
     mask: Option<ContentMask<Pixels>>,
-    grid: &'a mut Option<GridCache>,
+    grid: &'a mut GridCache,
+    sprites: &'a mut Sprites,
     error: Option<String>,
 }
 
@@ -205,34 +280,24 @@ impl Target for Live<'_> {
     }
 
     fn grid(&mut self, dots: GridDots) -> bool {
-        let scale = self.window.scale_factor();
-        let cache = &mut self.grid;
-        self.window.with_content_mask(self.mask, |w| {
-            if let Some(old) = cache
-                && old.dots == dots
-                && old.scale == scale
-            {
-                for q in &old.quads {
-                    w.paint_quad(q.clone());
-                }
-                return;
-            }
-            // Retain at most one viewport, even while zooming and panning.
-            const MAX_QUADS: usize = 8 * 1024 * 1024 / size_of::<gpui::PaintQuad>();
-            let mut quads = Vec::new();
-            for p in dots.centers() {
-                let r = RectF::from_center_size(p, Vec2F::splat(1.));
-                coverage(r, scale, 0., |r, alpha| {
-                    let q = gpui::fill(bounds(r), crate::widgets::color(dots.color.opacity(alpha)));
-                    if quads.len() < MAX_QUADS {
-                        quads.push(q.clone());
-                    }
-                    w.paint_quad(q);
-                });
-            }
-            **cache = (quads.len() < MAX_QUADS).then_some(GridCache { dots, scale, quads });
-        });
+        if let Err(e) = self
+            .window
+            .with_content_mask(self.mask, |w| w.paint_layer(|w| self.grid.paint(w, dots)))
+        {
+            self.error = Some(e);
+        }
         true
+    }
+
+    fn circle(&mut self, center: PointF, radius: f32, fill: Rgba8, stroke: Stroke) -> bool {
+        if let Some((origin, b)) =
+            self.sprites
+                .circle(center, radius, fill, stroke, self.window.scale_factor())
+        {
+            self.bitmap(origin, &b);
+            return true;
+        }
+        false
     }
 
     fn solid(&mut self, r: RectF, fill: Rgba8, stroke: Stroke, offset: f32) -> bool {
@@ -302,6 +367,42 @@ impl Target for Live<'_> {
     }
 }
 
+// Contiguous undashed segments only. During motion round the shared
+// butt end to the nearest pixel while keeping full transverse coverage.
+// A settled frame restores both fractional endpoints.
+fn wire_run(w: &mut Window, clip: RectF, ops: &[DrawOp], moving: bool) {
+    let scale = w.scale_factor();
+    let snap = |v: f32| (v * scale).round() / scale;
+    w.with_content_mask(
+        Some(ContentMask {
+            bounds: bounds(clip),
+        }),
+        |w| {
+            for op in ops {
+                let DrawOp::Line { points, stroke } = op else {
+                    unreachable!()
+                };
+                let mut r = paint::segment(*points, *stroke).unwrap();
+                if moving {
+                    if points[0].x == points[1].x && r.height() * scale >= 1. {
+                        r.min.y = snap(r.min.y);
+                        r.max.y = snap(r.max.y);
+                    } else if points[0].y == points[1].y && r.width() * scale >= 1. {
+                        r.min.x = snap(r.min.x);
+                        r.max.x = snap(r.max.x);
+                    }
+                }
+                coverage(r, scale, 0., |rect, alpha| {
+                    w.paint_quad(gpui::fill(
+                        bounds(rect),
+                        crate::widgets::color(stroke.color.opacity(alpha)),
+                    ))
+                });
+            }
+        },
+    );
+}
+
 // GPUI snaps both edges independently. Split off partial physical pixels
 // before submission so narrow wires keep their width at fractional scales.
 fn coverage(r: RectF, scale: f32, border: f32, mut emit: impl FnMut(RectF, f32)) {
@@ -311,9 +412,9 @@ fn coverage(r: RectF, scale: f32, border: f32, mut emit: impl FnMut(RectF, f32))
         let c = a + border;
         let d = b - border;
         let mut edges = [a.floor(), a.ceil(), b.floor(), b.ceil(), 0., 0., 0., 0.];
-        // A one-pixel dot centered on an integer coordinate covers two
-        // equal halves. Submit one uniform span instead of two neighbors.
-        let count = if border == 0. && b - a == 1. && a.fract().abs() == 0.5 {
+        // Symmetric sub-two-pixel strokes over an integer centre have
+        // equal coverage on both sides. One uniform span is sufficient.
+        let count = if border == 0. && b.ceil() - a.floor() == 2. && b - b.floor() == a.ceil() - a {
             edges[1] = b.ceil();
             2
         } else if border > 0. && c < d {

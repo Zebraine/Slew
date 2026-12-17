@@ -31,7 +31,7 @@ fn divider(s: Skin) -> Div {
         .flex_shrink_0()
         .bg(color(s.p.hairline))
 }
-fn height(s: Skin, width: f32, art: bool) -> f32 {
+pub(super) fn height(s: Skin, width: f32, art: bool) -> f32 {
     if layout(width, art).wrapped {
         s.m.toolbar_wrapped
     } else {
@@ -294,7 +294,7 @@ impl Ui<'_> {
                     "…",
                     Button::Icon,
                     !v.awaiting_snapshot,
-                    Action::Menu(Trigger::Simulation, self.simulation_menu()),
+                    Action::Menu(Trigger::Simulation, Vec::new()),
                 ),
                 s,
                 tr("More simulation controls").into(),
@@ -307,7 +307,7 @@ impl Ui<'_> {
                 ),
                 Button::Ghost,
                 !v.awaiting_snapshot,
-                Action::Menu(Trigger::Rate, self.rates()),
+                Action::Menu(Trigger::Rate, Vec::new()),
             ))
         }
         let mut tail = row()
@@ -364,9 +364,7 @@ impl Ui<'_> {
         } else if let Some(id) = v.plugin_errors.keys().next() {
             Action::Issue(BTreeSet::from([*id]))
         } else {
-            let mut menu = self.simulation_menu();
-            menu.insert(0, Item::new(v.status(), Action::Close).enabled(false));
-            Action::Menu(Trigger::Status, menu)
+            Action::Menu(Trigger::Status, Vec::new())
         };
         let badge = self
             .button("", Button::Ghost, true, action)

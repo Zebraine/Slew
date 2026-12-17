@@ -51,7 +51,7 @@ pub(super) fn draw(
         let live = view.filter(|_| !failed);
         let dynamic = live
             .and_then(|v| v.plugin_graphics.get(&c.id))
-            .map_or(&[][..], Vec::as_slice);
+            .map_or(&[][..], AsRef::as_ref);
         for shape in plugin.tool.graphics.iter().chain(dynamic) {
             match shape {
                 PluginShape::Rect {

@@ -61,13 +61,22 @@ pub fn circuit(
     display: crate::settings::EditorDisplay,
 ) {
     cache.synchronize(circuit, selection);
+    p.sink.begin_geometry(cache.working_generation());
     let accent = p.accent.base;
     let paint = p.palette;
     let contrast = ArtworkContrast::new(paint, p.pixels_per_point, display.dark_artwork_contrast);
-    cache.prepare_view(p, canvas, contrast.is_some());
+    cache.prepare_view(p, contrast.is_some());
+    let clip = p.clip_rect().expand(24.0 + 2.0 / p.pixels_per_point);
+    let world = RectF::from_min_max(
+        canvas.world(clip.min).to_point(),
+        canvas.world(clip.max).to_point(),
+    );
+    cache.query(world);
     let palette = p.signals;
-    let mut badges = Vec::new();
-    for w in &circuit.wires {
+    let badges = &mut cache.badges;
+    badges.clear();
+    for &index in &cache.visible_wires {
+        let w = &circuit.wires[index];
         let selected = selection.contains(&w.id);
         let segment = [canvas.screen(w.a), canvas.screen(w.b)];
         if !RectF::from_points(segment[0], segment[1])
@@ -86,9 +95,9 @@ pub fn circuit(
                 ),
             );
         }
-        let signal = simulation.wires.get(&w.id);
-        let tone = signal.map(|s| s.tone);
-        let bus = signal.is_some_and(|s| s.binary.len() > 1);
+        let style = simulation.wires.style(&w.id);
+        let tone = style.map(|s| s.0);
+        let bus = style.is_some_and(|s| s.1);
         let width = if bus {
             3.0
         } else if tone == Some(crate::SignalTone::High) {
@@ -117,9 +126,9 @@ pub fn circuit(
         }
         if display.show_wire_values
             && bus
-            && let Some(value) = signal
             && (highlighted
                 || (canvas.camera.zoom >= 0.8 && segment[0].distance(segment[1]) >= 96.0))
+            && let Some(value) = simulation.wires.get(&w.id)
         {
             let midpoint = segment[0].lerp(segment[1], 0.5);
             let value_color = match paint.mode {
@@ -163,18 +172,21 @@ pub fn circuit(
         }
     }
     if display.show_connection_markers {
-        for &(point, wire) in &cache.markers {
+        for &index in &cache.visible_markers {
+            let (point, wire) = cache.markers[index];
             let screen = canvas.screen(point);
             if !p.clip_rect().expand(3.0).contains(screen) {
                 continue;
             }
             let color = wire
-                .and_then(|id| simulation.wires.get(&id))
-                .map_or(paint.ink, |s| palette.ink(paint.mode, s.tone));
+                .and_then(|id| simulation.wires.style(&id))
+                .map_or(paint.ink, |s| palette.ink(paint.mode, s.0));
             p.circle_filled(screen, 3.0, color);
         }
     }
-    for (index, c) in circuit.components.iter().enumerate() {
+    for i in 0..cache.visible_bodies.len() {
+        let index = cache.visible_bodies[i];
+        let c = &circuit.components[index];
         cache.component(index, p, canvas, c, simulation, contrast);
     }
 }
@@ -195,6 +207,68 @@ pub fn component(
     } else {
         paint.component_ink(c.color, c.color_alpha)
     };
+    let position = canvas.screen(c.position);
+    let retain = !ghost && !selected && cache::static_extent(c);
+    if retain && let Some(r) = p.sink.reuse_body(c.id, position) {
+        if let Some(bounds) = p.measuring.get() {
+            p.measuring.set(Some(bounds.union(r)));
+        }
+    } else {
+        body(p, canvas, c, ghost, simulation, contrast, color);
+        if retain {
+            p.sink.finish_body(c.id, position);
+        }
+    }
+    let port_ink = match paint.mode {
+        crate::ThemeMode::Light => accent,
+        crate::ThemeMode::Dark => paint.ink,
+    };
+    for (index, port) in c.ports().into_iter().enumerate() {
+        let signal = simulation.and_then(|s| s.ports.style(&(c.id, index)));
+        p.circle_filled(
+            canvas.screen(port),
+            2.6,
+            if ghost {
+                color
+            } else {
+                signal.map_or(port_ink, |s| p.signal(s.0))
+            },
+        );
+    }
+    if selected {
+        let b = bounds(c);
+        let r = RectF::from_min_max(
+            canvas.screen_vec(b.min.to_vec()),
+            canvas.screen_vec(b.max.to_vec()),
+        )
+        .expand(5.0);
+        p.rect_stroke(
+            r,
+            2.,
+            Stroke::new(1.0, accent.opacity(0.65)),
+            Placement::Outside,
+        );
+        for at in [
+            r.left_top(),
+            r.right_top(),
+            r.left_bottom(),
+            r.right_bottom(),
+        ] {
+            p.rect_filled(RectF::from_center_size(at, vec2(5.0, 5.0)), 1., accent);
+        }
+    }
+}
+
+fn body(
+    p: &Painter,
+    canvas: &Viewport,
+    c: &Component,
+    ghost: bool,
+    simulation: Option<&SimulationView>,
+    contrast: Option<ArtworkContrast>,
+    color: Rgba8,
+) {
+    let paint = p.palette;
     // Hit bounds include empty space and ports; only actual closed bodies get a fill.
     let fill = if ghost {
         Rgba8::TRANSPARENT
@@ -632,44 +706,6 @@ pub fn component(
             Font::proportional(10.0 * canvas.camera.zoom),
             color,
         );
-    }
-    let port_ink = match paint.mode {
-        crate::ThemeMode::Light => accent,
-        crate::ThemeMode::Dark => paint.ink,
-    };
-    for (index, port) in c.ports().into_iter().enumerate() {
-        let signal = simulation.and_then(|s| s.ports.get(&(c.id, index)));
-        p.circle_filled(
-            canvas.screen(port),
-            2.6,
-            if ghost {
-                color
-            } else {
-                signal.map_or(port_ink, |s| p.signal(s.tone))
-            },
-        );
-    }
-    if selected {
-        let b = bounds(c);
-        let r = RectF::from_min_max(
-            canvas.screen_vec(b.min.to_vec()),
-            canvas.screen_vec(b.max.to_vec()),
-        )
-        .expand(5.0);
-        p.rect_stroke(
-            r,
-            2.,
-            Stroke::new(1.0, accent.opacity(0.65)),
-            Placement::Outside,
-        );
-        for at in [
-            r.left_top(),
-            r.right_top(),
-            r.left_bottom(),
-            r.right_bottom(),
-        ] {
-            p.rect_filled(RectF::from_center_size(at, vec2(5.0, 5.0)), 1., accent);
-        }
     }
 }
 

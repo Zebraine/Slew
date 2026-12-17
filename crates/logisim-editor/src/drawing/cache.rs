@@ -2,14 +2,111 @@
 use super::*;
 
 #[derive(Default)]
+struct Index {
+    nodes: Vec<Node>,
+    entries: Vec<(RectF, usize)>,
+}
+struct Node {
+    bounds: RectF,
+    range: std::ops::Range<usize>,
+    end: usize,
+}
+impl Index {
+    // Flat bounding volume hierarchy. Traversal skips entire branches, including
+    // long segments which would otherwise span thousands of uniform grid cells.
+    fn build(rects: impl Iterator<Item = RectF>) -> Self {
+        let mut tree = Self {
+            entries: rects.enumerate().map(|(i, r)| (r, i)).collect(),
+            ..Default::default()
+        };
+        tree.split(0..tree.entries.len());
+        tree
+    }
+    fn split(&mut self, range: std::ops::Range<usize>) {
+        let items = &mut self.entries[range.clone()];
+        let bounds = items.iter().fold(RectF::EMPTY, |r, (b, _)| r.union(*b));
+        let index = self.nodes.len();
+        self.nodes.push(Node {
+            bounds,
+            range: range.clone(),
+            end: 0,
+        });
+        if items.len() > 16 {
+            let mid = items.len() / 2;
+            let coord = |(r, _): &(RectF, usize)| {
+                if bounds.width() > bounds.height() {
+                    r.center().x
+                } else {
+                    r.center().y
+                }
+            };
+            items.select_nth_unstable_by(mid, |a, b| coord(a).total_cmp(&coord(b)));
+            let cut = range.start + mid;
+            self.split(range.start..cut);
+            self.split(cut..range.end);
+        }
+        self.nodes[index].end = self.nodes.len();
+    }
+    fn query(&self, clip: RectF, result: &mut Vec<usize>) {
+        result.clear();
+        let mut i = 0;
+        while i < self.nodes.len() {
+            let node = &self.nodes[i];
+            if !node.bounds.intersects(clip) {
+                i = node.end;
+                continue;
+            }
+            if node.range.len() <= 16 || clip.contains_rect(node.bounds) {
+                result.extend(
+                    self.entries[node.range.clone()]
+                        .iter()
+                        .filter_map(|(r, j)| r.intersects(clip).then_some(*j)),
+                );
+                i = node.end;
+            } else {
+                i += 1;
+            }
+        }
+        result.sort_unstable();
+    }
+}
+
+fn extent(c: &Component) -> RectF {
+    let mut r = super::bounds(c);
+    for port in c.ports() {
+        r.extend_with(crate::bounds::pos(port));
+    }
+    // Unknown custom artwork and interface labels can extend beyond the
+    // picking rectangle. Keep these candidates until their ink is measured.
+    if matches!(c.kind, Kind::Subcircuit(_)) {
+        return RectF::from_min_max(
+            Vec2F::splat(f32::MIN).to_point(),
+            Vec2F::splat(f32::MAX).to_point(),
+        );
+    }
+    let chars = c.label.chars().count() as f32;
+    r.expand(24. + chars * 2. * f32::from(c.font.size))
+}
+
+#[derive(Default)]
 pub struct CircuitCache {
     document: Option<Circuit>,
+    generation: u64,
+    bodies: Index,
+    segments: Index,
+    points: Index,
+    pub(super) visible_wires: Vec<usize>,
+    pub(super) visible_markers: Vec<usize>,
+    pub(super) visible_bodies: Vec<usize>,
+    query_rect: Option<RectF>,
+    pub(super) badges: Vec<RectF>,
+    measured_zoom: Vec<f32>,
     ports: BTreeSet<Point>,
     pub(super) markers: Vec<(Point, Option<Id>)>,
     selection: BTreeSet<Id>,
     pub(super) selected_net: BTreeSet<Id>,
     visual_bounds: Vec<Option<RectF>>,
-    scale: Option<(f32, f32)>,
+    scale: Option<f32>,
     artwork_outline: bool,
     language: Option<crate::i18n::Language>,
 }
@@ -27,6 +124,18 @@ impl CircuitCache {
     /// World-space ink extents for components with stable geometry, in document order.
     pub fn visual_bounds(&self) -> &[Option<RectF>] {
         &self.visual_bounds
+    }
+    pub fn working_generation(&self) -> u64 {
+        self.generation
+    }
+    pub(super) fn query(&mut self, world: RectF) {
+        if self.query_rect == Some(world) {
+            return;
+        }
+        self.query_rect = Some(world);
+        self.segments.query(world, &mut self.visible_wires);
+        self.points.query(world, &mut self.visible_markers);
+        self.bodies.query(world, &mut self.visible_bodies);
     }
     pub fn synchronize(&mut self, circuit: &Circuit, selection: &BTreeSet<Id>) {
         let changed = self.document.as_ref() != Some(circuit);
@@ -60,6 +169,20 @@ impl CircuitCache {
             }
             // Comparing document values catches in-progress gestures and undo/redo as well
             // as project replacement, including reused IDs. No mutation hook can be missed.
+            self.generation = self.generation.wrapping_add(1);
+            self.query_rect = None;
+            self.bodies = Index::build(circuit.components.iter().map(extent));
+            self.segments = Index::build(
+                circuit
+                    .wires
+                    .iter()
+                    .map(|w| RectF::from_points(crate::bounds::pos(w.a), crate::bounds::pos(w.b))),
+            );
+            self.points = Index::build(self.markers.iter().map(|(p, _)| {
+                let p = crate::bounds::pos(*p);
+                RectF::from_points(p, p)
+            }));
+            self.measured_zoom = vec![0.; circuit.components.len()];
             self.document = Some(circuit.clone());
             self.visual_bounds = vec![None; circuit.components.len()];
         }
@@ -69,8 +192,8 @@ impl CircuitCache {
         }
     }
 
-    pub(super) fn prepare_view(&mut self, p: &Painter, canvas: &Viewport, artwork_outline: bool) {
-        let scale = (canvas.camera.zoom, p.pixels_per_point);
+    pub(super) fn prepare_view(&mut self, p: &Painter, artwork_outline: bool) {
+        let scale = p.pixels_per_point;
         if self.scale != Some(scale)
             || self.language != Some(crate::i18n::current_language())
             || self.artwork_outline != artwork_outline
@@ -92,34 +215,17 @@ impl CircuitCache {
         contrast: Option<ArtworkContrast>,
     ) {
         let selected = self.selection.contains(&c.id);
-        // Positive list: newly added kinds and all runtime-sized artwork must use the
-        // normal renderer until their visual extent is known to be independent of state.
-        let static_extent = matches!(
-            c.kind,
-            Kind::Tunnel
-                | Kind::Text
-                | Kind::Gate(_)
-                | Kind::Parity(_)
-                | Kind::ControlledBuffer
-                | Kind::ControlledInverter
-                | Kind::PullResistor
-                | Kind::Transistor
-                | Kind::TransmissionGate
-                | Kind::Constant
-                | Kind::Power
-                | Kind::Ground
-                | Kind::Splitter
-                | Kind::BitExtender
-                | Kind::Plexer(_)
-                | Kind::Arithmetic(_)
-                | Kind::PlaRom
-                | Kind::Subcircuit(_)
-        );
-        if !static_extent {
+        if !static_extent(c) {
             super::component(p, canvas, c, selected, false, Some(simulation), contrast);
             return;
         }
         if let Some(bounds) = self.visual_bounds[index] {
+            // Fixed-pixel ink is only exact at its measured zoom. Use the
+            // conservative world index alone during camera scale changes.
+            if self.measured_zoom[index] != canvas.camera.zoom {
+                super::component(p, canvas, c, selected, false, Some(simulation), contrast);
+                return;
+            }
             let screen = RectF::from_min_max(
                 canvas.screen_vec(bounds.min.to_vec()),
                 canvas.screen_vec(bounds.max.to_vec()),
@@ -144,10 +250,37 @@ impl CircuitCache {
         .expand(9.0);
         let all = painted.union(selection);
         if all.is_finite() {
+            self.measured_zoom[index] = canvas.camera.zoom;
             self.visual_bounds[index] = Some(RectF::from_min_max(
                 canvas.world(all.min).to_point(),
                 canvas.world(all.max).to_point(),
             ));
         }
     }
+}
+
+pub(super) fn static_extent(c: &Component) -> bool {
+    // Positive list: newly added kinds and all runtime-sized artwork must use the
+    // normal renderer until their visual extent is known to be independent of state.
+    matches!(
+        c.kind,
+        Kind::Tunnel
+            | Kind::Text
+            | Kind::Gate(_)
+            | Kind::Parity(_)
+            | Kind::ControlledBuffer
+            | Kind::ControlledInverter
+            | Kind::PullResistor
+            | Kind::Transistor
+            | Kind::TransmissionGate
+            | Kind::Constant
+            | Kind::Power
+            | Kind::Ground
+            | Kind::Splitter
+            | Kind::BitExtender
+            | Kind::Plexer(_)
+            | Kind::Arithmetic(_)
+            | Kind::PlaRom
+            | Kind::Subcircuit(_)
+    )
 }

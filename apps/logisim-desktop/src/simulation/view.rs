@@ -1,11 +1,153 @@
 //! Read-only adaptation from simulation state to UI values and localized diagnostics.
 use super::values::{input_value, probe_text, signal};
 use logisim_core::{Circuit, Kind};
+use logisim_core::{Id, Radix, Value, plugin::api::Shape};
+use logisim_editor::{
+    SignalView,
+    simulation::{SignalMap, SignalSource},
+};
 use logisim_editor::{SimulationIssue, SimulationView, i18n::tr};
 use logisim_sim::{Bit, Problem, Simulator};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, OnceLock},
+};
 
-fn present(circuit: &Circuit, sim: &Simulator) -> SimulationView {
+struct Sample {
+    raw: Value,
+    mismatch: bool,
+    radix: Option<Radix>,
+    formatted: OnceLock<Arc<SignalView>>,
+}
+#[derive(Default)]
+struct Values(Vec<Sample>);
+impl SignalSource for Values {
+    fn style(&self, i: usize) -> (logisim_editor::SignalTone, bool) {
+        let s = &self.0[i];
+        (super::values::tone(s.raw, s.mismatch), s.raw.width() > 1)
+    }
+    fn signal(&self, i: usize) -> &Arc<SignalView> {
+        let sample = &self.0[i];
+        sample.formatted.get_or_init(|| {
+            let mut view = signal(sample.raw, sample.mismatch);
+            if let Some(radix) = sample.radix {
+                view.text = probe_text(sample.raw, radix);
+            }
+            Arc::new(view)
+        })
+    }
+}
+
+/// Membership and probe-local projections are rebuilt on every Configure,
+/// including instance navigation. No simulator borrow crosses a snapshot.
+#[derive(Default)]
+pub(crate) struct Projection {
+    wires: Arc<HashMap<Id, usize>>,
+    ports: Arc<HashMap<(Id, usize), usize>>,
+    extras: Vec<(Id, usize, Option<Radix>)>,
+    devices: Vec<usize>,
+    last: Arc<Values>,
+    graphics: BTreeMap<Id, Arc<[Shape]>>,
+    ready: bool,
+}
+impl Projection {
+    fn prepare(&mut self, circuit: &Circuit, sim: &Simulator) {
+        let mut wires = HashMap::new();
+        let mut ports = HashMap::new();
+        let mut count = 0;
+        for (i, net) in sim.signal_nets().enumerate() {
+            count += 1;
+            for &id in net.wires {
+                wires.insert(id, i);
+            }
+            for &p in net.ports {
+                ports.insert(p, i);
+            }
+        }
+        for net in sim.signal_nets().filter(|n| n.width_mismatch) {
+            let mut widths = HashMap::new();
+            for &(id, index) in net.ports {
+                if let Some(v) = sim.port_value(id, index) {
+                    let i = widths.entry(v.width()).or_insert_with(|| {
+                        self.extras.push((id, index, None));
+                        count + self.extras.len() - 1
+                    });
+                    ports.insert((id, index), *i);
+                } else {
+                    ports.remove(&(id, index));
+                }
+            }
+        }
+        for (i, c) in circuit.components.iter().enumerate() {
+            if c.kind == Kind::Probe
+                && let Some(slot) = ports.get_mut(&(c.id, 0))
+            {
+                *slot = count + self.extras.len();
+                self.extras.push((c.id, 0, Some(c.radix)));
+            }
+            if c.kind.is_storage()
+                || sim.input(c.id).is_some()
+                || matches!(
+                    c.kind,
+                    Kind::Clock
+                        | Kind::Plugin
+                        | Kind::Ram
+                        | Kind::RgbLed
+                        | Kind::DotMatrix
+                        | Kind::Keyboard
+                        | Kind::Tty
+                        | Kind::Joystick
+                        | Kind::Led
+                        | Kind::SevenSegment
+                        | Kind::HexDisplay
+                        | Kind::Button
+                )
+            {
+                self.devices.push(i);
+            }
+        }
+        self.wires = Arc::new(wires);
+        self.ports = Arc::new(ports);
+        self.ready = true;
+    }
+    fn signals(&mut self, circuit: &Circuit, sim: &Simulator, view: &mut SimulationView) {
+        if !self.ready {
+            self.prepare(circuit, sim);
+        }
+        let mut next = Vec::with_capacity(self.last.0.len());
+        let mut push = |raw: Value, mismatch: bool, radix: Option<Radix>| {
+            // Reading get() never waits on the consumer's lazy formatting.
+            let formatted = self
+                .last
+                .0
+                .get(next.len())
+                .filter(|prev| prev.raw == raw && prev.mismatch == mismatch && prev.radix == radix)
+                .and_then(|prev| prev.formatted.get())
+                .cloned()
+                .map(OnceLock::from)
+                .unwrap_or_default();
+            next.push(Sample {
+                raw,
+                mismatch,
+                radix,
+                formatted,
+            });
+        };
+        for net in sim.signal_nets() {
+            push(net.value, net.width_mismatch, None);
+        }
+        for &(id, index, radix) in &self.extras {
+            let value = sim.port_value(id, index).expect("port in current topology");
+            push(value, sim.port_mismatch(id, index), radix);
+        }
+        let values = Arc::new(Values(next));
+        self.last = values.clone();
+        view.wires = SignalMap::shared(self.wires.clone(), values.clone());
+        view.ports = SignalMap::shared(self.ports.clone(), values);
+    }
+}
+
+fn present(circuit: &Circuit, sim: &Simulator, cache: &mut Projection) -> SimulationView {
     let mut view = SimulationView {
         enabled: sim.enabled(),
         pending: sim.pending_count(),
@@ -13,45 +155,20 @@ fn present(circuit: &Circuit, sim: &Simulator) -> SimulationView {
         limited: sim.limited(),
         ..Default::default()
     };
-    // Net membership is borrowed from this instance for this snapshot only. All ordinary
-    // wires/ports (including tunnels) share one formatting allocation per resolved net.
-    for net in sim.signal_nets() {
-        let presented = Arc::new(signal(net.value, net.width_mismatch));
-        for &id in net.wires {
-            view.wires.insert(id, Arc::clone(&presented));
-        }
-        let mut mismatched = BTreeMap::new();
-        for &(id, index) in net.ports {
-            let port = if net.width_mismatch {
-                let Some(value) = sim.port_value(id, index) else {
-                    continue;
-                };
-                Arc::clone(
-                    mismatched
-                        .entry(value.width())
-                        .or_insert_with(|| Arc::new(signal(value, true))),
-                )
-            } else {
-                Arc::clone(&presented)
-            };
-            view.ports.insert((id, index), port);
-        }
-    }
-    for c in &circuit.components {
-        if let Some(image) = sim.plugin_raster(c.id) {
-            view.plugin_rasters.insert(c.id, Arc::clone(image));
-        }
-        if c.kind == Kind::Plugin
-            && let Some(graphics) = sim.plugin_graphics(c.id)
-        {
-            view.plugin_graphics.insert(c.id, graphics.to_vec());
-        }
-        if c.kind == Kind::Probe
-            && let Some(value) = sim.port_value(c.id, 0)
-            && let Some(presented) = view.ports.get_mut(&(c.id, 0))
-        {
-            // A probe's radix is local to the probe, not a property of its net.
-            Arc::make_mut(presented).text = probe_text(value, c.radix);
+    cache.signals(circuit, sim, &mut view);
+    for &index in &cache.devices {
+        let c = &circuit.components[index];
+        if c.kind == Kind::Plugin {
+            if let Some(image) = sim.plugin_raster(c.id) {
+                view.plugin_rasters.insert(c.id, image.clone());
+            }
+            if let Some(graphics) = sim.plugin_graphics(c.id) {
+                let shared = cache.graphics.entry(c.id).or_default();
+                if shared.as_ref() != graphics {
+                    *shared = graphics.into();
+                }
+                view.plugin_graphics.insert(c.id, shared.clone());
+            }
         }
         if c.kind == Kind::Clock {
             view.clocks.insert(c.id);
@@ -163,14 +280,23 @@ fn append_issues(
         });
     }
 }
+#[cfg(test)]
 pub fn present_project(
     circuit: &Circuit,
     sim: &logisim_sim::ProjectSimulator,
+    path: &[Id],
+) -> SimulationView {
+    project(circuit, sim, path, &mut Projection::default())
+}
+pub(crate) fn project(
+    circuit: &Circuit,
+    sim: &logisim_sim::ProjectSimulator,
     path: &[logisim_core::Id],
+    cache: &mut Projection,
 ) -> SimulationView {
     let mut view = sim
         .view(path)
-        .map(|s| present(circuit, s))
+        .map(|s| present(circuit, s, cache))
         .unwrap_or_default();
     view.enabled = sim.enabled();
     view.pending = sim.pending_count();

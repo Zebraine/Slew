@@ -324,7 +324,7 @@ fn first_settled_view_after_reopen_publishes_immediately() {
         shared.latest.lock().unwrap().take().unwrap().view.pending,
         0
     );
-    assert!(next >= now + DISPLAY_INTERVAL);
+    assert!(next >= now + engine.policy.cadence.period());
 }
 
 #[test]
@@ -355,4 +355,29 @@ fn edits_and_reopens_share_the_previous_publication_deadline() {
     assert_eq!(shared.latest.lock().unwrap().take().unwrap().revision, 1);
     engine.publish_if_due(&shared, &mut next, deadline, || {});
     assert_eq!(shared.latest.lock().unwrap().take().unwrap().revision, 4);
+}
+
+#[test]
+fn missed_display_slots_preserve_phase_and_backpressure_only_periodic_work() {
+    let mut engine = pending_engine();
+    finish(&mut engine);
+    let shared = Shared::default();
+    let now = Instant::now();
+    let mut next = now;
+    engine.policy.cadence = Cadence::default();
+    engine.publish_if_due(&shared, &mut next, now, || {});
+    assert_eq!(next - now, Duration::from_nanos(8_333_334));
+    engine.dirty = true;
+    engine.blocked = true;
+    engine.publish_if_due(&shared, &mut next, now + Duration::from_millis(29), || {
+        panic!("duplicate demand")
+    });
+    engine.blocked = false;
+    engine.policy.visible = false;
+    engine.publish_if_due(&shared, &mut next, now + Duration::from_millis(29), || {
+        panic!("hidden")
+    });
+    engine.policy.visible = true;
+    engine.publish_if_due(&shared, &mut next, now + Duration::from_millis(29), || {});
+    assert_eq!(next - now, Duration::from_nanos(33_333_334));
 }

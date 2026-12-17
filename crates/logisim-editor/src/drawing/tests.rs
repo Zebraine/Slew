@@ -289,7 +289,8 @@ fn plugin_static_vectors_then_dynamic_then_raster_then_focus_preserve_arc_and_ti
             a: [0, 0],
             b: [2, 0],
             color: [10, 20, 30, 255],
-        }],
+        }]
+        .into(),
     );
     let raster = Arc::new(PluginRaster {
         revision: 17,
@@ -528,4 +529,49 @@ fn geometry_tracks_gestures_history_replacement_and_tunnel_renaming() {
     assert!(cache.markers().is_empty());
     assert!(cache.visual_bounds().is_empty());
     assert!(cache.selected_net().is_empty());
+}
+
+#[test]
+fn working_geometry_queries_keep_crossing_wires_and_skip_distant_bodies() {
+    let mut circuit = Circuit::default();
+    let cross = circuit
+        .add_wire(Point::new(-9000, 200), Point::new(9000, 200))
+        .unwrap();
+    for x in 0..32 {
+        circuit.add_component(Component::new(
+            Kind::Gate(Gate::And),
+            Point::new(10000 + x * 100, 200),
+        ));
+    }
+    let sink = RecordingCanvasSink::default();
+    let mut cache = CircuitCache::default();
+    let p = painter(&sink);
+    let render = |doc: &Circuit, cache: &mut CircuitCache, zoom| {
+        let mut v = viewport();
+        v.camera.zoom = zoom;
+        circuit_render(
+            &p,
+            &v,
+            doc,
+            &Default::default(),
+            &Default::default(),
+            cache,
+            crate::Settings::default().editor_display(),
+        );
+        sink.take()
+    };
+    use super::circuit as circuit_render;
+    let first = render(&circuit, &mut cache, 1.);
+    assert_eq!(first.len(), 1);
+    assert_eq!(circuit.wires[0].id, cross);
+    assert!(cache.visual_bounds().iter().all(Option::is_none));
+    let generation = cache.working_generation();
+    render(&circuit, &mut cache, 0.2);
+    assert_eq!(cache.working_generation(), generation);
+    circuit.components[0].position = Point::new(100, 100);
+    assert!(render(&circuit, &mut cache, 1.).len() > 1);
+    assert_ne!(cache.working_generation(), generation);
+    let old = cache.visual_bounds()[0];
+    render(&circuit, &mut cache, 0.75);
+    assert_eq!(cache.visual_bounds()[0], old);
 }

@@ -315,14 +315,14 @@ fn vectors_and_grid_keep_straight_alpha_and_scene_order() {
 #[test]
 fn cache_evicts_least_recently_used_by_cost_and_bounds_metadata() {
     let mut cache = raster::Cache::<_, _>::default();
-    let mib = 1024 * 1024;
-    cache.insert(1, 1, 16 * mib);
-    cache.insert(2, 2, 16 * mib);
+    let limit = raster::budget::TEXT;
+    cache.insert(1, 1, limit / 2);
+    cache.insert(2, 2, limit - limit / 2);
     assert_eq!(*cache.get(&1).unwrap(), 1);
     cache.insert(3, 3, 1);
     assert!(cache.get(&2).is_none());
     assert!(cache.get(&1).is_some());
-    cache.insert(4, 4, 33 * mib);
+    cache.insert(4, 4, limit + 1);
     assert!(cache.get(&4).is_none());
     for i in 5..2054 {
         cache.insert(i, i, 0);

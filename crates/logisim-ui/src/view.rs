@@ -37,6 +37,10 @@ pub struct CanvasView<const ART: bool> {
     fit: Cell<bool>,
     ime: Composition,
     paints: Cell<u64>,
+    settle: Option<gpui::Task<()>>,
+    motion_frame: Option<gpui::Task<()>>,
+    motion_pending: Cell<bool>,
+    motion_deadline: Option<std::time::Instant>,
 }
 
 impl<const ART: bool> Focusable for CanvasView<ART> {
@@ -64,6 +68,7 @@ impl<const ART: bool> CanvasView<ART> {
         })
         .detach();
         cx.observe(&model, |v, model, cx| {
+            v.sink.hover.borrow_mut().invalidate();
             let m = model.read(cx);
             if m.disabled() || m.editor.session.context.appearance_mode != ART {
                 v.pointer = Pointer::default();
@@ -89,6 +94,10 @@ impl<const ART: bool> CanvasView<ART> {
             fit: Cell::new(fit),
             ime: Composition::default(),
             paints: Cell::new(0),
+            settle: None,
+            motion_frame: None,
+            motion_pending: Cell::new(false),
+            motion_deadline: None,
         }
     }
 
@@ -160,7 +169,9 @@ impl<const ART: bool> CanvasView<ART> {
             .pointer
             .motion(logical(e.position), &mut v.camera, v.rect);
         self.viewport.set(v);
-        if self.pointer.captured() {
+        if self.pointer.captured() && sample.panning {
+            self.camera_motion(cx)
+        } else if self.pointer.captured() {
             self.send(sample, cx)
         } else {
             self.update_hover(cx)
@@ -194,6 +205,59 @@ impl<const ART: bool> CanvasView<ART> {
         }
     }
 
+    fn camera_motion(&mut self, cx: &mut Context<Self>) {
+        use std::time::{Duration, Instant};
+        self.sink.moving(true);
+        self.settle = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(95))
+                .await;
+            let _ = weak.update(cx, |v, cx| {
+                v.sink.moving(false);
+                v.motion_frame = None;
+                v.motion_pending.set(false);
+                v.motion_deadline = None;
+                cx.notify()
+            });
+        }));
+        let m = self.model.read(cx);
+        // With no reported period GPUI coalesces input invalidations until
+        // its next native frame opportunity (e.g. the X11 platform timer).
+        if m.settings.max_frame_rate == logisim_editor::MaxFrameRate::Vsync
+            && m.display_interval.is_none()
+        {
+            self.motion_frame = None;
+            self.motion_deadline = None;
+            cx.notify();
+            return;
+        }
+        let cadence =
+            logisim_editor::pacing::Cadence::new(m.settings.max_frame_rate, m.display_interval);
+        let now = Instant::now();
+        let origin = m.presentation_origin.unwrap_or(now);
+        self.motion_pending.set(true);
+        let due = self.motion_deadline.unwrap_or(now);
+        if now + Duration::from_micros(350) >= due {
+            self.motion_frame = None;
+            self.motion_deadline = Some(cadence.next(origin, now.max(due)));
+            cx.notify();
+        } else if self.motion_frame.is_none() {
+            self.motion_frame = Some(cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(due.saturating_duration_since(Instant::now()))
+                    .await;
+                let _ = weak.update(cx, |v, cx| {
+                    v.motion_frame = None;
+                    v.motion_deadline = Some(cadence.next(origin, Instant::now().max(due)));
+                    // A live snapshot may have already painted this exact camera.
+                    if v.motion_pending.get() {
+                        cx.notify()
+                    }
+                });
+            }));
+        }
+    }
+
     fn zoom(&mut self, at: PointF, event: ZoomEvent, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
         if m.disabled() {
@@ -203,7 +267,9 @@ impl<const ART: bool> CanvasView<ART> {
         self.pointer.at = Some(at);
         v.camera
             .scroll(event, at - v.rect.min, m.settings.invert_wheel_zoom);
-        self.set_camera(v.camera, cx);
+        self.fit.set(false);
+        self.viewport.set(v);
+        self.camera_motion(cx);
         cx.stop_propagation();
     }
 
@@ -308,10 +374,12 @@ impl<const ART: bool> CanvasView<ART> {
         if v.rect.width() > 0. && v.rect.height() > 0. && self.fit.replace(false) {
             m.editor.fit(&mut v.camera, v.rect.size());
         }
+        self.motion_pending.set(false);
         self.viewport.set(v);
         let mut sample = self.pointer.sample(v.camera, v.rect);
         sample.blocked = m.disabled();
         self.sink.set_scale(w.scale_factor());
+        self.sink.enable_retention(!ART);
         let cursor = logisim_editor::i18n::with_language(m.settings.language, || {
             if ART {
                 self.sink
@@ -400,6 +468,7 @@ impl<const ART: bool> Render for CanvasView<ART> {
                         } else {
                             v.paints.set(v.paints.get() + 1)
                         }
+                        v.sink.recycle(ops);
                         if let Some(style) = cursor {
                             w.set_window_cursor_style(style)
                         }

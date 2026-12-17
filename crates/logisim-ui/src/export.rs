@@ -91,6 +91,19 @@ pub fn render(sink: &GpuiCanvasSink, viewport: RectF, scene: &[DrawOp]) -> Resul
     let scale = sink.scale();
     let size = viewport.size() * scale;
     let (w, h) = (size.x.ceil() as u32, size.y.ceil() as u32);
+    render_sized(sink, viewport, scene, w, h)
+}
+
+/// A retained body already has integer physical bounds. Recomputing its size
+/// from the logical rectangle can add a pixel at fractional display scales.
+pub(crate) fn render_sized(
+    sink: &GpuiCanvasSink,
+    viewport: RectF,
+    scene: &[DrawOp],
+    w: u32,
+    h: u32,
+) -> Result<Pixmap, String> {
+    let scale = sink.scale();
     if !viewport.is_finite()
         || w == 0
         || h == 0

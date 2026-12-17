@@ -427,3 +427,46 @@ fn high_rate_wire_edits_publish_a_bounded_fault_then_resume_the_clock() {
     );
     assert_eq!(view.ports[&(id, 2)].binary, view.ports[&(clock, 0)].binary);
 }
+
+#[test]
+fn stale_frame_callback_cannot_advance_a_new_policy_or_touch_electrical_context() {
+    let (mut workspace, _, ram) = workspace();
+    let mut worker = Worker::new(|| {});
+    worker.presentation(Presentation::default());
+    worker.synchronize(&mut workspace, true);
+    wait(&mut worker, &mut workspace, |v| {
+        v.memories.contains_key(&ram)
+    });
+    let old_frame = worker.frame_opportunity();
+    let previous = (
+        worker.revision,
+        workspace.document_revision(),
+        workspace.settings.tick_hz,
+    );
+    let mut settings = workspace.settings;
+    settings.max_frame_rate = logisim_editor::MaxFrameRate::Vsync;
+    workspace.apply_settings(settings);
+    worker.presentation(Presentation {
+        cadence: Cadence::new(settings.max_frame_rate, Some(Duration::from_millis(8))),
+        visible: false,
+        native_opportunities: false,
+        origin: Some(std::time::Instant::now()),
+    });
+    worker.synchronize(&mut workspace, true);
+    assert_eq!(
+        previous,
+        (
+            worker.revision,
+            workspace.document_revision(),
+            workspace.settings.tick_hz
+        )
+    );
+    assert!(workspace.editor.simulation.actions.is_empty());
+    assert!(worker.ready_memories.contains(&ram));
+    worker.action(SimulationAction::ToggleEnabled);
+    wait(&mut worker, &mut workspace, |v| !v.enabled);
+    old_frame();
+    assert!(worker.shared.inbox.lock().unwrap().outstanding);
+    worker.frame_opportunity()();
+    assert!(!worker.shared.inbox.lock().unwrap().outstanding);
+}

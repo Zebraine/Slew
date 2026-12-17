@@ -3,7 +3,10 @@ use super::propagation::Propagation;
 use super::*;
 use crate::{
     clocks::Clocks,
-    simulation::{apply_project, present_project},
+    simulation::{
+        apply_project,
+        view::{Projection, project},
+    },
 };
 use logisim_sim::ProjectSimulator;
 use std::time::Instant;
@@ -12,6 +15,7 @@ use std::time::Instant;
 struct Engine {
     input: Option<Box<logisim_editor::PluginInputTarget>>,
     sim: ProjectSimulator,
+    projection: Projection,
     clocks: Clocks,
     propagation: Propagation,
     context: Option<Context>,
@@ -19,6 +23,11 @@ struct Engine {
     // Only an automatic propagation-limit stop can resume on a topology correction.
     resume_after_feedback: bool,
     dirty: bool,
+    urgent: bool,
+    phase: Option<Instant>,
+    policy: Presentation,
+    generation: u64,
+    blocked: bool,
     total_ticks: u64,
     // None until the automatic initialization settles or the user supplies a stimulus.
     initial_steps: Option<u64>,
@@ -29,6 +38,7 @@ impl Engine {
         let before = self.sim.ticks();
         match command {
             Command::Configure(context) => {
+                self.projection = Projection::default();
                 self.unsettled_since = None;
                 let plugins_changed = self
                     .context
@@ -66,6 +76,7 @@ impl Engine {
                 self.clocks.suspend();
             }
             Command::NewDocument => {
+                self.projection = Projection::default();
                 self.initial_steps = None;
                 self.input = None;
                 self.resume_after_feedback = false;
@@ -82,6 +93,7 @@ impl Engine {
                 }
                 match &action {
                     SimulationAction::Reset => {
+                        self.projection = Projection::default();
                         self.initial_steps = None;
                         self.propagation = Propagation::Unselected;
                     }
@@ -116,8 +128,13 @@ impl Engine {
             }
         }
         self.dirty = true;
+        self.urgent = true;
     }
+    #[cfg(test)]
     fn advance(&mut self) -> Option<Duration> {
+        self.advance_until(None)
+    }
+    fn advance_until(&mut self, display: Option<Instant>) -> Option<Duration> {
         if self.suspended || self.context.is_none() {
             return None;
         }
@@ -125,9 +142,11 @@ impl Engine {
             self.initial_steps.get_or_insert(self.sim.steps());
         }
         let before = (self.sim.ticks(), self.sim.steps(), self.sim.enabled());
-        let delay = self.clocks.poll(Instant::now(), &mut self.sim, |sim| {
-            self.propagation.step(sim)
-        });
+        let delay = self
+            .clocks
+            .poll(Instant::now(), &mut self.sim, display, |sim| {
+                self.propagation.step(sim)
+            });
         self.total_ticks += self.sim.ticks().saturating_sub(before.0);
         let started = Instant::now();
         // Finish pending manual/automatic propagation, yielding between batches so
@@ -146,6 +165,8 @@ impl Engine {
         if before.2 && self.sim.limited() {
             self.resume_after_feedback = true;
         }
+        self.urgent |=
+            before.2 != self.sim.enabled() || self.sim.limited() || self.sim.error().is_some();
         self.dirty |= before != (self.sim.ticks(), self.sim.steps(), self.sim.enabled());
         if self.sim.enabled()
             && !self.sim.limited()
@@ -172,6 +193,11 @@ impl Engine {
         let since = *self.unsettled_since.get_or_insert(now);
         now.saturating_duration_since(since) >= Duration::from_millis(100)
     }
+    fn wanted(&self) -> bool {
+        self.dirty
+            && self.context.is_some()
+            && (self.urgent || (self.policy.visible && !self.blocked))
+    }
     fn publish_if_due(
         &mut self,
         shared: &Shared,
@@ -181,13 +207,29 @@ impl Engine {
     ) {
         // NewDocument can arrive before Configure. Only an actual publication
         // spends this frame's budget, even across a document boundary.
+        let early = if self.generation == 0 || self.urgent {
+            Duration::ZERO
+        } else {
+            Duration::from_micros(350).min(self.policy.cadence.period() / 10)
+        };
         if self.snapshot_ready(now)
-            && self.dirty
-            && now >= *next
+            && self.wanted()
+            && now + early >= *next
             && let Some(snapshot) = self.snapshot()
         {
+            let origin = *self.phase.get_or_insert(now);
+            *next = self.policy.cadence.next(origin, now.max(*next));
+            self.urgent = false;
+            if self.generation != 0 {
+                let mut inbox = shared.inbox.lock().unwrap();
+                if inbox.generation == self.generation {
+                    inbox.outstanding = true;
+                    self.blocked = true;
+                }
+            }
+            // Register demand before making the snapshot observable. A wake from
+            // another source can cause the UI to receive it immediately.
             let old = shared.latest.lock().unwrap().replace(snapshot);
-            *next = Instant::now() + DISPLAY_INTERVAL;
             drop(old);
             wake();
         }
@@ -196,7 +238,7 @@ impl Engine {
         let context = self.context.as_ref()?;
         let circuit = &context.project.circuit(context.circuit)?.circuit;
         let mut view = logisim_editor::i18n::with_language(context.language, || {
-            present_project(circuit, &self.sim, &context.path)
+            project(circuit, &self.sim, &context.path, &mut self.projection)
         });
         view.initial_steps = self.initial_steps.unwrap_or(view.steps);
         self.clocks.present(&mut view);
@@ -218,6 +260,17 @@ pub(super) fn run(shared: Arc<Shared>, wake: impl Fn()) {
             if inbox.stop {
                 return;
             }
+            if engine.generation != inbox.generation {
+                engine.generation = inbox.generation;
+                engine.policy = inbox.policy;
+                engine.phase = inbox.policy.origin;
+                next_display = Instant::now();
+            } else if engine.policy.native_opportunities && engine.blocked && !inbox.outstanding {
+                // X11 can supply a native frame callback without a per-window
+                // refresh interval. Each returned token opens exactly one slot.
+                next_display = Instant::now();
+            }
+            engine.blocked = inbox.outstanding;
             std::mem::take(&mut inbox.commands)
         };
         for command in commands {
@@ -226,8 +279,9 @@ pub(super) fn run(shared: Arc<Shared>, wake: impl Fn()) {
         // Observe a settled boundary before the scheduler can start another edge.
         // Paused/stepped and faulted states remain eligible even with pending work.
         engine.publish_if_due(&shared, &mut next_display, Instant::now(), &wake);
-        let mut delay = engine.advance();
-        if engine.dirty && engine.context.is_some() {
+        let until = (engine.policy.visible && !engine.blocked).then_some(next_display);
+        let mut delay = engine.advance_until(until);
+        if engine.wanted() {
             // A final propagation batch may have settled without another clock
             // deadline. Wake for its snapshot instead of leaving the old view up.
             let display_delay = next_display.saturating_duration_since(Instant::now());
@@ -237,7 +291,10 @@ pub(super) fn run(shared: Arc<Shared>, wake: impl Fn()) {
         if inbox.stop {
             return;
         }
-        if !inbox.commands.is_empty() {
+        if !inbox.commands.is_empty()
+            || inbox.generation != engine.generation
+            || inbox.outstanding != engine.blocked
+        {
             continue;
         }
         match delay {

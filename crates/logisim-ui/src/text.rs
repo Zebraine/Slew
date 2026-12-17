@@ -1,6 +1,6 @@
 //! Document text only. Keep bearings signed and rotate the raster about the
 //! unanchored layout origin. Position and alignment never enter the cache key.
-use crate::raster::{Bitmap, Cache};
+use crate::raster::{Bitmap, Cache, budget};
 use cosmic_text::{
     Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, Style, SwashCache, fontdb,
 };
@@ -12,8 +12,7 @@ use logisim_editor::{
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 #[derive(Clone, Eq, Hash, PartialEq)]
-struct Key {
-    text: Arc<str>,
+struct StyleKey {
     family: u8,
     size: u32,
     scale: u32,
@@ -24,6 +23,37 @@ struct Key {
     rotation: u8,
 }
 
+#[derive(Clone, Hash, Eq, PartialEq)]
+struct Key<T> {
+    text: T,
+    style: StyleKey,
+}
+
+// Hash and compare the same (str, style) pair without owning the hit key.
+trait Lookup {
+    fn parts(&self) -> (&str, &StyleKey);
+}
+impl<T: AsRef<str>> Lookup for Key<T> {
+    fn parts(&self) -> (&str, &StyleKey) {
+        (self.text.as_ref(), &self.style)
+    }
+}
+impl std::hash::Hash for dyn Lookup + '_ {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.parts().hash(h)
+    }
+}
+impl PartialEq for dyn Lookup + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+impl Eq for dyn Lookup + '_ {}
+impl<'a> std::borrow::Borrow<dyn Lookup + 'a> for Key<Arc<str>> {
+    fn borrow(&self) -> &(dyn Lookup + 'a) {
+        self
+    }
+}
 #[derive(Default)]
 pub(crate) struct Ink {
     size: Vec2F,
@@ -58,7 +88,10 @@ pub(crate) struct TextSystem {
     swash: SwashCache,
     swash_bytes: usize,
     warned: bool,
-    cache: Cache<Key, Ink>,
+    cache: Cache<Key<Arc<str>>, Ink>,
+    preview: Cache<Key<Arc<str>>, Ink, 4096, { budget::PREVIEW }>,
+    pub moving: bool,
+    digits: Cache<u32, Option<Strip>, 64, { budget::DIGITS }>,
 }
 
 impl Default for Fonts {
@@ -126,6 +159,45 @@ impl Default for Fonts {
     }
 }
 
+// Keep cosmic's actual offsets, subpixel positioning and baseline. Only use
+// this strip when a single face supplies every cluster with identical advances.
+const ASCII: &[u8] = b"0123456789ABCDEFabcdefXE+-.,: /_";
+struct Strip {
+    glyphs: Vec<cosmic_text::LayoutGlyph>,
+    baseline: f32,
+    height: f32,
+}
+impl Strip {
+    fn shape(fonts: &mut FontSystem, attrs: &Attrs, em: f32) -> Option<Self> {
+        let mut b = Buffer::new(fonts, Metrics::new(em, 1.2 * em));
+        b.set_text(
+            std::str::from_utf8(ASCII).ok()?,
+            attrs,
+            Shaping::Advanced,
+            None,
+        );
+        b.shape_until_scroll(fonts, false);
+        let run = b.layout_runs().next()?;
+        let first = run.glyphs.first()?;
+        if run.glyphs.len() != ASCII.len()
+            || !run.glyphs.iter().enumerate().all(|(i, g)| {
+                g.start == i
+                    && g.end == i + 1
+                    && g.font_id == first.font_id
+                    && g.glyph_id != 0
+                    && g.w == first.w
+                    && g.x_offset == 0.
+            })
+        {
+            return None;
+        }
+        Some(Self {
+            glyphs: run.glyphs.to_vec(),
+            baseline: run.line_y,
+            height: run.line_height,
+        })
+    }
+}
 impl TextSystem {
     pub fn new(fonts: Fonts) -> Self {
         Self {
@@ -134,30 +206,51 @@ impl TextSystem {
             swash_bytes: 0,
             warned: false,
             cache: Cache::default(),
+            preview: Cache::default(),
+            moving: false,
+            digits: Cache::default(),
         }
     }
 
     pub fn label(&mut self, op: &TextOp, scale: f32) -> Result<Rc<Ink>, &'static str> {
         let font = op.font;
         let color = op.color;
-        let size = font.size * scale;
+        let exact = font.size * scale;
+        let size = if self.moving {
+            (exact * 0.5).round().max(1.) * 2.
+        } else {
+            exact
+        };
         if !size.is_finite() || !(0.0..=1024.).contains(&size) || op.text.len() > 262144 {
             return Err("Document label exceeds the font size or text budget");
         }
         let key = Key {
-            text: op.text.as_str().into(),
-            family: font.family as u8,
-            size: size.to_bits(),
-            scale: scale.to_bits(),
-            italic: font.italic,
-            bold: font.bold,
-            offset: op.bold_offset.to_bits(),
-            color: [color.r, color.g, color.b, color.a],
-            rotation: op.rotation as u8,
+            text: op.text.as_str(),
+            style: StyleKey {
+                family: font.family as u8,
+                size: size.to_bits(),
+                scale: scale.to_bits(),
+                italic: font.italic,
+                bold: font.bold,
+                offset: (op.bold_offset * scale).round().to_bits(),
+                color: [color.r, color.g, color.b, color.a],
+                rotation: op.rotation as u8,
+            },
         };
-        if let Some(hit) = self.cache.get(&key) {
+        let lookup = &key as &dyn Lookup;
+        if let Some(hit) = self.cache.get(lookup).or_else(|| {
+            if self.moving {
+                self.preview.get(lookup)
+            } else {
+                None
+            }
+        }) {
             return Ok(hit);
         }
+        let key = Key {
+            text: Arc::<str>::from(key.text),
+            style: key.style,
+        };
         let family = match font.family {
             FontFamily::Proportional => Family::SansSerif,
             FontFamily::Monospace => Family::Monospace,
@@ -179,13 +272,44 @@ impl TextSystem {
         });
         let em = size.max(1.);
         let mut fonts = self.fonts.system.borrow_mut();
-        let mut buffer = Buffer::new(&mut fonts, Metrics::new(em, 1.2 * em));
-        buffer.set_text(&op.text, &attrs, Shaping::Advanced, None);
-        buffer.shape_until_scroll(&mut fonts, false);
         let mut ink = Ink::default();
-        for run in buffer.layout_runs() {
-            ink.size.x = ink.size.x.max(run.line_w);
-            ink.size.y = run.line_top + run.line_height;
+        let mut glyphs = Vec::new();
+        let mut fast = false;
+        if font.family == FontFamily::Monospace
+            && !font.bold
+            && !font.italic
+            && op.rotation == Rotation::Zero
+            && !op.text.is_empty()
+            && op.text.len() <= 128
+            && op.text.bytes().all(|c| ASCII.contains(&c))
+        {
+            let strip = self.digits.get(&em.to_bits()).unwrap_or_else(|| {
+                self.digits.insert(
+                    em.to_bits(),
+                    Strip::shape(&mut fonts, &attrs, em),
+                    ASCII.len() * size_of::<cosmic_text::LayoutGlyph>(),
+                )
+            });
+            if let Some(strip) = strip.as_ref() {
+                ink.size.y = strip.height;
+                for c in op.text.bytes() {
+                    let mut g = strip.glyphs[ASCII.iter().position(|&b| b == c).unwrap()].clone();
+                    g.x = ink.size.x;
+                    ink.size.x += g.w;
+                    glyphs.push(g.physical((0., strip.baseline), 1.));
+                }
+                fast = true;
+            }
+        }
+        if !fast {
+            let mut buffer = Buffer::new(&mut fonts, Metrics::new(em, 1.2 * em));
+            buffer.set_text(&op.text, &attrs, Shaping::Advanced, None);
+            buffer.shape_until_scroll(&mut fonts, false);
+            for run in buffer.layout_runs() {
+                ink.size.x = ink.size.x.max(run.line_w);
+                ink.size.y = run.line_top + run.line_height;
+                glyphs.extend(run.glyphs.iter().map(|g| g.physical((0., run.line_y), 1.)));
+            }
         }
         // Traverse coverage twice to avoid a temporary point list or a guessed
         // advance box that clips overhangs. Pixel cells rotate about their edges.
@@ -196,50 +320,47 @@ impl TextSystem {
         };
         let mut visit = |emit: &mut dyn FnMut(i32, i32, Rgba<u8>)| -> Result<(), &'static str> {
             let mut work = 0u64;
-            for run in buffer.layout_runs() {
-                for glyph in run.glyphs {
-                    let g = glyph.physical((0., run.line_y), 1.);
-                    // Bound the glyph cache *during* a run. A single label can
-                    // contain thousands of different glyphs at high zoom.
-                    if self.swash_bytes >= 8 * 1024 * 1024 || self.swash.image_cache.len() >= 4096 {
-                        self.swash.image_cache.clear();
-                        self.swash_bytes = 0;
-                    }
-                    let new = !self.swash.image_cache.contains_key(&g.cache_key);
-                    let Some(image) = self.swash.get_image(&mut fonts, g.cache_key) else {
-                        continue;
-                    };
-                    if new {
-                        self.swash_bytes += image.data.len()
-                    }
-                    work += image.data.len() as u64 * (1 + bold as u64);
-                    if work > 64 * 1024 * 1024 {
-                        return Err("Document label exceeds the glyph budget");
-                    }
-                    self.swash.with_pixels(
-                        &mut fonts,
-                        g.cache_key,
-                        Color::rgb(color.r, color.g, color.b),
-                        |x, y, c| {
-                            let alpha = ((u16::from(c.a()) * u16::from(color.a) + 127) / 255) as u8;
-                            if alpha == 0 {
-                                return;
-                            }
-                            let pixel = Rgba([c.r(), c.g(), c.b(), alpha]);
-                            let j = g.y + y;
-                            let x = g.x + x;
-                            for i in x..=x + bold {
-                                let (u, v) = match op.rotation {
-                                    Rotation::Zero => (i, j),
-                                    Rotation::Clockwise => (-j - 1, i),
-                                    Rotation::Half => (-i - 1, -j - 1),
-                                    Rotation::CounterClockwise => (j, -i - 1),
-                                };
-                                emit(u, v, pixel);
-                            }
-                        },
-                    );
+            for g in &glyphs {
+                // Bound the glyph cache *during* a run. A single label can
+                // contain thousands of different glyphs at high zoom.
+                if self.swash_bytes >= budget::GLYPHS || self.swash.image_cache.len() >= 4096 {
+                    self.swash.image_cache.clear();
+                    self.swash_bytes = 0;
                 }
+                let new = !self.swash.image_cache.contains_key(&g.cache_key);
+                let Some(image) = self.swash.get_image(&mut fonts, g.cache_key) else {
+                    continue;
+                };
+                if new {
+                    self.swash_bytes += image.data.len()
+                }
+                work += image.data.len() as u64 * (1 + bold as u64);
+                if work > 64 * 1024 * 1024 {
+                    return Err("Document label exceeds the glyph budget");
+                }
+                self.swash.with_pixels(
+                    &mut fonts,
+                    g.cache_key,
+                    Color::rgb(color.r, color.g, color.b),
+                    |x, y, c| {
+                        let alpha = ((u16::from(c.a()) * u16::from(color.a) + 127) / 255) as u8;
+                        if alpha == 0 {
+                            return;
+                        }
+                        let pixel = Rgba([c.r(), c.g(), c.b(), alpha]);
+                        let j = g.y + y;
+                        let x = g.x + x;
+                        for i in x..=x + bold {
+                            let (u, v) = match op.rotation {
+                                Rotation::Zero => (i, j),
+                                Rotation::Clockwise => (-j - 1, i),
+                                Rotation::Half => (-i - 1, -j - 1),
+                                Rotation::CounterClockwise => (j, -i - 1),
+                            };
+                            emit(u, v, pixel);
+                        }
+                    },
+                );
             }
             Ok(())
         };
@@ -279,50 +400,13 @@ impl TextSystem {
             })?;
         }
         let cost = ink.tiles.iter().map(|(_, b)| b.cost()).sum::<usize>() + key.text.len();
-        Ok(self.cache.insert(key, ink, cost))
+        Ok(if self.moving {
+            self.preview.insert(key, ink, cost)
+        } else {
+            self.cache.insert(key, ink, cost)
+        })
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use logisim_editor::{Font, PointF, Rgba8, scene::Align};
-
-    #[test]
-    fn sinks_share_one_inventory_with_independent_fallback_warnings() {
-        let fonts = Fonts::default();
-        let mut sinks = std::array::from_fn::<_, 3, _>(|_| TextSystem::new(fonts.clone()));
-        assert_eq!(Rc::strong_count(&fonts.system), 4);
-        let label = TextOp::new(
-            PointF::new(0., 0.),
-            Align::Center,
-            "中 Serif",
-            Font {
-                family: FontFamily::Serif,
-                size: 20.,
-                italic: false,
-                bold: false,
-            },
-            Rgba8::new(0, 0, 0, 255),
-        );
-        let ink = sinks[0].label(&label, 1.).unwrap();
-        assert!(!ink.tiles.is_empty());
-        for sink in &mut sinks[1..] {
-            assert_eq!(sink.label(&label, 1.).unwrap().extent, ink.extent);
-        }
-        let mut missing = TextSystem::new(Fonts {
-            serif: false,
-            ..fonts.clone()
-        });
-        let mut other = TextSystem::new(Fonts {
-            serif: false,
-            ..fonts
-        });
-        assert!(!missing.warned && !other.warned);
-        let fallback = missing.label(&label, 1.).unwrap();
-        assert!(missing.warned && !other.warned);
-        let mut sans = label;
-        sans.font.family = FontFamily::Proportional;
-        assert_eq!(other.label(&sans, 1.).unwrap().extent, fallback.extent);
-    }
-}
+mod tests;
