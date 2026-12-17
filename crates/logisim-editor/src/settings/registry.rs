@@ -49,7 +49,6 @@ pub enum Control {
     SignalPalette,
     Toggle(fn(&mut Settings) -> &mut bool),
     Zoom,
-    Mode,
     WasmEngine,
     Frequency,
     RecentLimit,
@@ -281,13 +280,6 @@ registry![
         Control::Toggle(|s| &mut s.remember_last_properties)
     ),
     (
-        "simulation.mode",
-        Simulation,
-        "Simulation mode",
-        "Choose how the simulator propagates signals.",
-        Control::Mode
-    ),
-    (
         "plugins.wasm_engine",
         Simulation,
         "Wasm plugin engine",
@@ -371,7 +363,6 @@ impl Entry {
             Control::GateSize => target.default_gate_size = source.default_gate_size,
             Control::Zoom => target.default_zoom = source.default_zoom,
             Control::WasmEngine => target.wasm_engine = source.wasm_engine,
-            Control::Mode => target.simulation_mode = source.simulation_mode,
             Control::AutosaveMinutes => {
                 target.files.autosave_minutes = source.files.autosave_minutes
             }

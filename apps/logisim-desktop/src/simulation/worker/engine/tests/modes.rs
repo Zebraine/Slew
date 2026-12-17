@@ -77,31 +77,33 @@ fn unsupported_fallback_is_reselected_after_edits_but_not_view_changes() {
 }
 
 #[test]
-fn selected_mode_controls_sampling_and_survives_reset_and_configuration_changes() {
-    let (mut engine, data, clock, ff) = compiled_engine();
-    for (index, mode) in [
-        SimulationMode::Event,
-        SimulationMode::Stable,
-        SimulationMode::Event,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut context = engine.context.clone().unwrap();
-        context.mode = mode;
-        context.revision = index as u64 + 2;
-        let revision = context.revision;
-        engine.command(Command::Configure(context.clone()));
-        engine.command(Command::Action(revision, SimulationAction::Reset));
+fn v17_event_preference_still_uses_compiled_sampling_on_open_and_reset() {
+    use crate::{preferences::Preferences, tests::support::Temp};
+    let temp = Temp::new();
+    let path = temp.path("preferences.json");
+    std::fs::write(&path, br#"{"version":17,"simulation":{"mode":"event"}}"#).unwrap();
+    let mut workspace = Workspace::default();
+    let _preferences = Preferences::at(Some(path), &mut workspace);
+    assert!(workspace.host.config_error.is_none());
+    assert_eq!(
+        workspace.settings.simulation_mode,
+        logisim_editor::SimulationMode::Event
+    );
+    let (project, data, clock, ff) = sampling_project();
+    workspace.replace_project(project);
+    let mut worker = Worker::new(|| {});
+    worker.synchronize(&mut workspace, true);
+    // Drive the synchronized context synchronously to put both inputs in one batch.
+    let mut engine = Engine::default();
+    let revision = worker.revision;
+    engine.command(Command::Configure(worker.context.clone().unwrap()));
+    for reset in [false, true] {
+        if reset {
+            engine.command(Command::Action(revision, SimulationAction::Reset));
+        }
+        assert_eq!(engine.propagation, Propagation::Unselected);
         finish(&mut engine);
-        let selected = if mode == SimulationMode::Event {
-            Propagation::Event
-        } else {
-            Propagation::Compiled
-        };
-        assert_eq!(engine.propagation, selected);
-        context.language = Language::SimplifiedChinese;
-        engine.command(Command::Configure(context));
+        assert_eq!(engine.propagation, Propagation::Compiled);
         engine.command(Command::Action(
             revision,
             SimulationAction::SetInput { id: data, value: 1 },
@@ -111,7 +113,7 @@ fn selected_mode_controls_sampling_and_survives_reset_and_configuration_changes(
             SimulationAction::PokeClock { id: clock },
         ));
         finish(&mut engine);
-        // Unequal clock/data path depths distinguish the actual two timing models.
+        // The data path is longer than the clock path. Event sampling would store 0.
         assert_eq!(
             engine
                 .sim
@@ -120,14 +122,13 @@ fn selected_mode_controls_sampling_and_survives_reset_and_configuration_changes(
                 .stored_value(ff)
                 .unwrap()
                 .number(),
-            Some(u32::from(mode == SimulationMode::Stable))
+            Some(1)
         );
-        assert_eq!(engine.propagation, selected);
     }
 }
 
 #[test]
-fn mode_switch_preserves_paused_state_ram_and_tick_accounting() {
+fn language_changes_preserve_compiled_plan_paused_state_ram_and_tick_accounting() {
     let (mut engine, data, _, ff) = compiled_engine();
     let mut context = engine.context.clone().unwrap();
     let mut memory = Component::new(Kind::Ram, Point::new(4000, 1000));
@@ -167,12 +168,13 @@ fn mode_switch_preserves_paused_state_ram_and_tick_accounting() {
             .number(),
         Some(1)
     );
-    for mode in [SimulationMode::Event, SimulationMode::Stable] {
+    for language in [Language::SimplifiedChinese, Language::English] {
         let mut context = engine.context.clone().unwrap();
-        context.mode = mode;
+        context.language = language;
         context.revision += 1;
         engine.command(Command::Configure(context));
         engine.advance();
+        assert_eq!(engine.propagation, Propagation::Compiled);
         assert!(!engine.sim.enabled());
         assert_eq!(
             before,
@@ -202,7 +204,7 @@ fn mode_switch_preserves_paused_state_ram_and_tick_accounting() {
 }
 
 #[test]
-fn switching_to_events_mid_closure_keeps_pending_work_and_manual_step_semantics() {
+fn paused_step_mid_closure_processes_one_event_batch_then_resumes_compiled() {
     let (mut engine, data, _, ff) = compiled_engine();
     finish(&mut engine);
     engine.command(Command::Action(
@@ -217,9 +219,9 @@ fn switching_to_events_mid_closure_keeps_pending_work_and_manual_step_semantics(
     let before = (engine.sim.steps(), engine.sim.ticks(), engine.total_ticks);
     let mut context = engine.context.clone().unwrap();
     context.revision = 2;
-    context.mode = SimulationMode::Event;
+    context.language = Language::SimplifiedChinese;
     engine.command(Command::Configure(context));
-    assert_eq!(engine.propagation, Propagation::Event);
+    assert_eq!(engine.propagation, Propagation::Compiled);
     assert!(!engine.sim.enabled());
     assert_eq!(
         before,
@@ -241,9 +243,6 @@ fn switching_to_events_mid_closure_keeps_pending_work_and_manual_step_semantics(
     finish(&mut engine);
     assert_eq!(engine.sim.ticks(), before.1);
     assert_eq!(engine.total_ticks, before.2);
-    let mut context = engine.context.clone().unwrap();
-    context.mode = SimulationMode::Stable;
-    engine.command(Command::Configure(context));
     engine.command(Command::Action(2, SimulationAction::Tick));
     finish(&mut engine);
     assert_eq!(engine.propagation, Propagation::Compiled);

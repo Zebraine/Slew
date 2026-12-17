@@ -43,7 +43,7 @@ fn preferences_persist_in_both_directions_without_dirtying_or_reserializing_the_
         let mut restarted = Workspace::default();
         Preferences::at(Some(path.clone()), &mut restarted);
         assert_eq!(restarted.language(), language);
-        assert_eq!(restarted.simulation_mode(), mode);
+        assert_eq!(restarted.settings.simulation_mode, mode);
         assert_eq!(restarted.settings.truth_table, truth_table);
         assert_eq!(
             before,
@@ -69,7 +69,7 @@ fn migrates_legacy_only_on_edit_and_always_prefers_json() {
         fs::write(&old, text).unwrap();
         let mut prefs = Preferences::at(Some(json.clone()), &mut workspace);
         assert_eq!(workspace.language(), Language::SimplifiedChinese);
-        assert_eq!(workspace.simulation_mode(), mode);
+        assert_eq!(workspace.settings.simulation_mode, mode);
         assert_eq!(workspace.settings.truth_table, truth);
         prefs.synchronize(&mut workspace);
         assert!(!json.exists());
@@ -972,6 +972,51 @@ fn dark_artwork_contrast_round_trips_in_local_and_portable_settings() {
         assert_eq!(restarted.preferences(), expected);
         assert_eq!(Preferences::export_settings(&restarted), portable);
     }
+}
+
+#[test]
+fn unrelated_desktop_and_agent_edits_preserve_v17_event_mode() {
+    use logisim_agent::{Operation, Request, Service};
+    use serde_json::{Value, json};
+
+    let temp = Temp::new();
+    let path = temp.0.join("preferences.json");
+    fs::write(&path, br#"{"version":17,"simulation":{"mode":"event"}}"#).unwrap();
+    let mut workspace = Workspace::default();
+    let mut prefs = Preferences::at(Some(path.clone()), &mut workspace);
+    assert!(workspace.host.config_error.is_none());
+    assert_eq!(workspace.settings.simulation_mode, SimulationMode::Event);
+    workspace.settings.show_grid = false;
+    prefs.synchronize(&mut workspace);
+    let mut service = Service::default();
+    let current = service
+        .call(Request::SettingsGet {
+            config: path.clone(),
+        })
+        .unwrap();
+    assert_eq!(current["settings"]["simulation"]["mode"], "event");
+    assert_eq!(current["settings"]["editor"]["show_grid"], false);
+    let patched = service
+        .call(Request::SettingsPatch {
+            config: path.clone(),
+            dry_run: false,
+            ops: vec![Operation {
+                key: "appearance.theme".into(),
+                value: json!("dark"),
+            }],
+            expected_sha256: current["source_sha256"].as_str().map(str::to_owned),
+        })
+        .unwrap();
+    assert_eq!(patched["settings"]["simulation"]["mode"], "event");
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["version"], 17);
+    assert_eq!(saved["simulation"]["mode"], "event");
+    let mut reopened = Workspace::default();
+    Preferences::at(Some(path), &mut reopened);
+    assert!(reopened.host.config_error.is_none());
+    assert_eq!(reopened.settings.simulation_mode, SimulationMode::Event);
+    assert_eq!(reopened.settings.theme, logisim_editor::ThemeMode::Dark);
+    assert!(!reopened.settings.show_grid);
 }
 
 #[test]

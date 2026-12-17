@@ -1,8 +1,8 @@
 //! Desktop transactions on the same model owned by both GPUI canvases.
 use logisim_core::{Id, LibraryImport, MemoryContents, Project, plugin::PluginSource};
 use logisim_editor::{
-    Language, PluginImportTarget, Settings, SimulationMode, SimulationView,
-    libraries::LibraryGroup, project::options::ProjectOptions,
+    Language, PluginImportTarget, Settings, SimulationView, libraries::LibraryGroup,
+    project::options::ProjectOptions,
 };
 pub(crate) use logisim_ui::CanvasModel as Workspace;
 
@@ -17,7 +17,6 @@ pub(crate) trait WorkspaceExt {
     fn preferences(&self) -> Settings;
     fn recent(&self) -> &[String];
     fn language(&self) -> Language;
-    fn simulation_mode(&self) -> SimulationMode;
     fn options(&self) -> ProjectOptions<'_>;
     fn needs_plugin_resolution(&self) -> bool {
         self.options().needs_plugin_resolution()
@@ -69,9 +68,6 @@ impl WorkspaceExt for Workspace {
     }
     fn language(&self) -> Language {
         self.settings.language
-    }
-    fn simulation_mode(&self) -> SimulationMode {
-        self.settings.simulation_mode
     }
     fn options(&self) -> ProjectOptions<'_> {
         ProjectOptions {

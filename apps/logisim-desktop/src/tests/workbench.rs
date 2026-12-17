@@ -503,6 +503,113 @@ fn catalogue_drag_and_splitter_double_click() {
 }
 
 #[test]
+fn simulation_settings_keep_live_controls_and_omit_mode_even_with_stored_event() {
+    use logisim_editor::{SimulationAction, SimulationMode};
+
+    let mut h = Workbench::new();
+    h.window
+        .update(&mut h.ui, |v, _, cx| {
+            let mut settings = v.settings(cx);
+            settings.simulation_mode = SimulationMode::Event;
+            v.set_settings(settings, cx);
+        })
+        .unwrap();
+    h.with_editor(|e| e.simulation.view.enabled = true);
+    h.click("File");
+    h.click("Settings");
+    h.click("Simulation");
+    for label in [
+        "Wasm plugin engine",
+        "Wasmtime (default)",
+        "wasmi",
+        "Tick frequency",
+        "Presets",
+        "Live",
+        "Ready",
+        "Automatic ticks",
+        "No clock in this circuit",
+    ] {
+        h.bounds(label);
+    }
+    for label in ["Simulation mode", "Stable state", "Event propagation"] {
+        assert!(h.ui.debug_bounds(label).is_none());
+    }
+    h.click("Automatic ticks");
+    h.with_editor(|e| {
+        assert!(e.simulation.actions.is_empty());
+        e.simulation.view.has_clocks = true;
+    });
+    assert!(h.ui.debug_bounds("No clock in this circuit").is_none());
+    h.click("Automatic ticks");
+    h.with_editor(|e| assert_eq!(e.simulation.actions, [SimulationAction::ToggleTicks]));
+    h.click("wasmi");
+    h.bounds("Restart now");
+    assert_eq!(h.settings().simulation_mode, SimulationMode::Event);
+    for term in [
+        "simulation.mode",
+        "Simulation mode",
+        "Event propagation",
+        "仿真模式",
+    ] {
+        h.ui.simulate_keystrokes(&format!("{}-f", primary()));
+        h.ui.simulate_input(term);
+        h.bounds("0 results");
+        h.ui.simulate_keystrokes("escape");
+    }
+    h.ui.simulate_keystrokes(&format!("{}-f", primary()));
+    h.ui.simulate_input("自动时钟");
+    h.bounds("Live");
+    h.bounds("Tick frequency");
+}
+
+#[test]
+fn advanced_settings_show_the_copyable_path_directly_below_configuration() {
+    let mut h = Workbench::new();
+    h.window
+        .update(&mut h.ui, |v, _, cx| {
+            v.model.update(cx, |m, cx| {
+                m.host.config_path = Some("/config/preferences.json".into());
+                cx.notify();
+            });
+        })
+        .unwrap();
+    h.click("File");
+    h.click("Settings");
+    h.click("Advanced");
+    let heading = h.bounds("Configuration");
+    let copy = h.bounds("Copy path");
+    // Plain text children have no GPUI selector. Check there is no intervening version row.
+    assert!(copy.top() - heading.bottom() < heading.size.height);
+    assert!(h.ui.debug_bounds("Configuration version 17").is_none());
+    for label in [
+        "/config/preferences.json",
+        "Export settings…",
+        "Import settings…",
+        "Reset all",
+    ] {
+        h.bounds(label);
+    }
+    h.click("Copy path");
+    h.bounds("Copied");
+}
+
+#[test]
+fn paused_step_shortcut_dispatches_one_event_step() {
+    let mut h = Workbench::new();
+    h.with_editor(|e| {
+        e.simulation.view.enabled = false;
+        e.simulation.view.pending = 2;
+    });
+    h.ui.simulate_keystrokes(&format!("{}-i", primary()));
+    h.with_editor(|e| {
+        assert_eq!(
+            e.simulation.actions,
+            [logisim_editor::SimulationAction::Step]
+        )
+    });
+}
+
+#[test]
 fn compact_settings_category_search_and_layout_reset() {
     let mut h = Workbench::new();
     h.ui.simulate_resize(size(px(620.), px(584.)));

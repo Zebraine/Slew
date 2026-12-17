@@ -20,7 +20,7 @@ The desktop uses standalone **GPUI 0.3** for the workbench, circuit canvas and l
 
 - Build hierarchical circuits with gates, wiring, arithmetic, plexers, sequential logic, memory and I/O. Customize subcircuit symbols and ports.
 - Generate combinational logic from truth tables (up to **12 inputs**) or expressions (up to **32 inputs**). Both support **32 outputs**.
-- Simulate four-state signals in stable or event-driven mode. Inspect wire values and signal colors as they change.
+- Simulate four-state signals and inspect wire values and signal colors as they change.
 - Import editable `.circ` libraries and Logisim `v2.0 raw` `.hex` images for ROM or RAM. Extend the catalogue with Wasm plugins.
 - Choose English or Simplified Chinese, light or dark mode, three accent colors, two interface densities and custom shortcuts.
 - Protect projects with autosave, crash recovery and optional single-generation `.bak` backups. Export the current canvas view as PNG.
@@ -51,7 +51,11 @@ To try a clock, use **File → Open .lrs…** to open the [counter](examples/age
 - **Automatic ticks** (`Ctrl+K`) starts the clock. The toolbar shows the target (4 Hz by default) and measured rate.
 - **Ready** means propagation is enabled and settled. Choose **Pause**, then **Step Simulation** (`Ctrl+I`) to propagate one event batch. The inspector counts steps after initialization.
 - Use `V` to select, `W` to wire, `T` for text, `U` for tunnels and `R` to rotate. Undo with `Ctrl+Z` and redo with `Ctrl+Shift+Z`. On macOS, use `Cmd` for these `Ctrl` shortcuts.
-- Open **File → Settings** to change language, simulation mode, theme, density, editor defaults, shortcuts, autosave and recovery. `Ctrl+F` searches the focused catalogue or settings panel.
+- Open **File → Settings** to change language, tick frequency, theme, density, editor defaults, shortcuts, autosave and recovery. `Ctrl+F` searches the focused catalogue or settings panel.
+
+The desktop always uses **Stable** simulation. It settles combinational logic before sampling state. If you previously selected Event, a flip-flop may now capture a different value when data and clock inputs change together. Circuits that fail preflight fall back to event propagation.
+
+For compatibility, v17 `preferences.json` retains `simulation.mode` (`stable` or `event`). This field has no effect on desktop execution. [Agent sessions](docs/agent.md) select their own mode with `--mode auto|stable|event`.
 
 ## Plugins
 

@@ -34,10 +34,6 @@ impl Engine {
                     .context
                     .as_ref()
                     .is_none_or(|old| !old.plugins.same(&context.plugins));
-                let mode_changed = self
-                    .context
-                    .as_ref()
-                    .is_none_or(|old| old.mode != context.mode);
                 if plugins_changed
                     || self
                         .input
@@ -56,8 +52,8 @@ impl Engine {
                     self.sim.set_enabled(true);
                 }
                 self.resume_after_feedback &= self.sim.limited();
-                if electrical_changed || plugins_changed || mode_changed {
-                    self.propagation = Propagation::for_mode(context.mode);
+                if electrical_changed || plugins_changed {
+                    self.propagation = Propagation::Unselected;
                     self.clocks.suspend();
                 }
                 self.context = Some(context);
@@ -74,7 +70,7 @@ impl Engine {
                 self.input = None;
                 self.resume_after_feedback = false;
                 self.sim = ProjectSimulator::default();
-                self.propagation = Propagation::default();
+                self.propagation = Propagation::Unselected;
                 self.context = None;
                 self.unsettled_since = None;
                 self.clocks.suspend();
@@ -87,7 +83,7 @@ impl Engine {
                 match &action {
                     SimulationAction::Reset => {
                         self.initial_steps = None;
-                        self.propagation = Propagation::for_mode(context.mode);
+                        self.propagation = Propagation::Unselected;
                     }
                     SimulationAction::SetTickRate(_)
                     | SimulationAction::ToggleTicks

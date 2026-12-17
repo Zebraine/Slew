@@ -4,8 +4,7 @@ use crate::workspace::{Item, Trigger, WorkspaceLayout};
 use logisim_core::{GateSize, Radix, plugin::PluginSource};
 use logisim_editor::{
     Accent, DefaultZoom, Density, FontPreset, Language, RecoveryView, Settings, SettingsFileAction,
-    SignalPalette, SignalTone, SimulationMode, SnapshotState, ThemeMode, TickHz, UiScale,
-    WasmEnginePreference,
+    SignalPalette, SignalTone, SnapshotState, ThemeMode, TickHz, UiScale, WasmEnginePreference,
     settings::{
         recovery::utc_time,
         registry::{Category, Control, Entry, REGISTRY},
@@ -23,7 +22,10 @@ fn visible(entry: &Entry, category: Category, q: &str, settings: Settings) -> bo
     if q.is_empty() {
         return entry.category == category;
     }
-    if entry.matches(q) {
+    if entry.matches(q)
+        || (matches!(entry.control, Control::Frequency)
+            && indexed(q, &["Live", "Automatic ticks", "No clock in this circuit"]))
+    {
         return true;
     }
     Language::ALL.into_iter().any(|lang| {
@@ -38,7 +40,6 @@ fn visible(entry: &Entry, category: Category, q: &str, settings: Settings) -> bo
                 Control::Accent => settings.accent.label(),
                 Control::Density => settings.density.label(),
                 Control::SignalPalette => settings.signal_palette.name(),
-                Control::Mode => settings.simulation_mode.name(),
                 Control::Zoom => {
                     if settings.default_zoom == DefaultZoom::Fit {
                         tr("Fit to canvas")
@@ -674,7 +675,7 @@ impl Ui<'_> {
         if !enabled {
             b = b.child(self.note(tr("Enable autosave to edit the interval.")))
         }
-        if matches!(entry.control, Control::Mode) {
+        if matches!(entry.control, Control::Frequency) {
             let view = &self.model.editor.simulation.view;
             b = b.child(
                 self.line()
@@ -934,7 +935,6 @@ impl Ui<'_> {
                     ),
                 );
             }
-            Control::Mode => choices!(simulation_mode, SimulationMode::ALL, v, v.name()),
             Control::Zoom => {
                 line = line.child(self.segmented(
                     "default-zoom",
@@ -1108,10 +1108,7 @@ impl Ui<'_> {
             ))
     }
     fn advanced(&self) -> Div {
-        let mut b = self.section(tr("Configuration")).child(tf!(
-            "Configuration version {}",
-            logisim_editor::CONFIG_VERSION
-        ));
+        let mut b = self.section(tr("Configuration"));
         if let Some(p) = &self.model.host.config_path {
             b = b.child(self.copy_line(p))
         } else {

@@ -66,7 +66,23 @@ fn registry_restores_each_field_without_changing_other_preferences() {
         assert_eq!(changed, defaults);
         e.copy(&mut restored, defaults);
     }
-    assert_eq!(restored, defaults);
+    // Per-row resets leave the hidden v17 field intact.
+    assert!(!keys.contains("simulation.mode"));
+    assert_eq!(
+        restored,
+        Settings {
+            simulation_mode: SimulationMode::Event,
+            ..defaults
+        }
+    );
+    assert_eq!(
+        restored.with_changes(defaults, alternative).unwrap(),
+        alternative
+    );
+    assert_eq!(
+        restored.with_changes(alternative, defaults).unwrap(),
+        defaults
+    );
     let style = REGISTRY
         .iter()
         .find(|e| e.key == "editor.default_font_bold")

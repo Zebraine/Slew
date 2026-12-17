@@ -153,6 +153,10 @@ impl Settings {
         before: Self,
         after: Self,
     ) -> Result<Self, crate::shortcuts::Conflict> {
+        // The compatibility field has no registry row, but Reset all can change it.
+        if before.simulation_mode != after.simulation_mode {
+            self.simulation_mode = after.simulation_mode;
+        }
         if before.shortcuts != after.shortcuts {
             self.shortcuts = self
                 .shortcuts

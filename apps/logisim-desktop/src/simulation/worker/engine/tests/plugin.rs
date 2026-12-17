@@ -143,7 +143,6 @@ fn assert_worker_fault(
         project: Arc::new(project),
         path: vec![],
         language: Language::English,
-        mode: SimulationMode::default(),
         plugins,
     };
     let mut engine = Engine::default();

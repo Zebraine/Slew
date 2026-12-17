@@ -181,7 +181,6 @@ fn configure_coalescing_never_crosses_an_action_barrier() {
         circuit: 1,
         path: vec![],
         language: Language::English,
-        mode: SimulationMode::default(),
         plugins: Registry::default(),
     };
     shared.send(Command::Configure(context(1)));
@@ -279,7 +278,7 @@ fn final_settled_snapshot_arrives_without_automatic_ticks_or_further_input() {
 }
 
 #[test]
-fn mode_changes_version_commands_without_clearing_the_current_view_or_memory_target() {
+fn stored_mode_changes_keep_the_worker_revision_view_and_memory_target() {
     let (mut workspace, _, ram) = workspace();
     let mut worker = Worker::new(|| {});
     worker.synchronize(&mut workspace, true);
@@ -296,10 +295,9 @@ fn mode_changes_version_commands_without_clearing_the_current_view_or_memory_tar
         v.memories[&ram].get(0) == 0x42
     });
     let old = worker.revision;
-    workspace.settings.simulation_mode = SimulationMode::Event;
+    workspace.settings.simulation_mode = logisim_editor::SimulationMode::Event;
     worker.synchronize(&mut workspace, true);
-    assert_eq!(worker.revision, old + 1);
-    assert_eq!(worker.context.as_ref().unwrap().mode, SimulationMode::Event);
+    assert_eq!(worker.revision, old);
     assert_eq!(workspace.simulation_mut().memories[&ram].get(0), 0x42);
     assert!(worker.ready_memories.contains(&ram));
     worker
@@ -314,7 +312,7 @@ fn mode_changes_version_commands_without_clearing_the_current_view_or_memory_tar
     wait(&mut worker, &mut workspace, |v| {
         v.memories[&ram].get(0) == 0x43
     });
-    assert!(workspace.simulation_mut().enabled);
+    assert!(!workspace.simulation_mut().enabled);
 }
 
 #[test]

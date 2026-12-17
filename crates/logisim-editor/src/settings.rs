@@ -2,7 +2,6 @@
 pub mod model;
 pub mod recovery;
 pub mod registry;
-use crate::i18n::tr;
 pub use crate::theme::SignalPalette;
 pub use logisim_preferences::model::CONFIG_VERSION;
 pub use model::{
@@ -11,7 +10,7 @@ pub use model::{
 };
 pub use recovery::{RecoveryView, SnapshotState};
 
-/// Host execution preference, independent of the document and its undo history.
+/// Retained for v17 preference round trips. Desktop propagation always uses the stable policy.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SimulationMode {
     #[default]
@@ -28,11 +27,5 @@ impl SimulationMode {
     }
     pub fn from_code(code: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|mode| mode.code() == code)
-    }
-    pub fn name(self) -> &'static str {
-        tr(match self {
-            Self::Stable => "Stable state",
-            Self::Event => "Event propagation",
-        })
     }
 }

@@ -8,7 +8,7 @@ mod tests;
 use super::Host;
 use crate::workspace::{Workspace, WorkspaceExt};
 use logisim_core::{Id, MemoryContents, Project};
-use logisim_editor::{Language, SimulationAction, SimulationMode, SimulationView};
+use logisim_editor::{Language, SimulationAction, SimulationView};
 use logisim_plugin::Registry;
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -27,7 +27,6 @@ struct Context {
     circuit: Id,
     path: Vec<Id>,
     language: Language,
-    mode: SimulationMode,
     plugins: Registry,
 }
 enum Command {
@@ -130,7 +129,7 @@ impl Worker {
         let same_view = same_project
             && same_instance
             && previous.is_some_and(|c| c.language == workspace.language());
-        if same_view && previous.is_some_and(|c| c.mode == workspace.simulation_mode()) {
+        if same_view {
             return;
         }
         self.revision += 1;
@@ -145,12 +144,9 @@ impl Worker {
             circuit: workspace.active_circuit(),
             path: workspace.simulation_path().to_vec(),
             language: workspace.language(),
-            mode: workspace.simulation_mode(),
             plugins: self.plugins.clone(),
         };
-        if !same_view {
-            self.ready_memories.clear();
-        }
+        self.ready_memories.clear();
         if same_instance {
             presentation::retain(
                 workspace.simulation_mut(),

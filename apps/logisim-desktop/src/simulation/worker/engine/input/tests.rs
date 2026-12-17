@@ -31,7 +31,6 @@ fn setup() -> (Engine, Context, Box<PluginInputTarget>, Id) {
         project: Arc::new(project),
         plugins,
         language: Language::English,
-        mode: SimulationMode::default(),
     };
     let target = Box::new(PluginInputTarget {
         root: context.root,

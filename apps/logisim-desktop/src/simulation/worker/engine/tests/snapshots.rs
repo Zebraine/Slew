@@ -24,7 +24,6 @@ fn instance_commands_root_cache_and_tick_telemetry_stay_separate() {
             circuit,
             path,
             language: Language::English,
-            mode: SimulationMode::default(),
             plugins: Registry::default(),
         })
     };
@@ -87,7 +86,6 @@ fn snapshot_diagnostics_use_context_language_on_the_worker() {
         project: Arc::new(project),
         path: vec![],
         language: Language::SimplifiedChinese,
-        mode: SimulationMode::default(),
         plugins: Registry::default(),
     }));
     engine.sim.advance(4096);
@@ -160,7 +158,6 @@ fn propagation_limit_bypasses_transient_snapshot_filter() {
         project: Arc::new(project),
         path: vec![],
         language: Language::English,
-        mode: SimulationMode::default(),
         plugins: Registry::default(),
     }));
     engine.sim.set_input(input, 1);
@@ -180,88 +177,101 @@ fn propagation_limit_bypasses_transient_snapshot_filter() {
 
 #[test]
 fn feedback_waits_without_retries_and_repairs_only_resume_automatic_propagation() {
-    for mode in [SimulationMode::Stable, SimulationMode::Event] {
-        for manual in [false, true] {
-            let mut engine = pending_engine();
-            let mut context = engine.context.clone().unwrap();
-            context.mode = mode;
-            let c = &mut Arc::make_mut(&mut context.project)
-                .main_circuit_mut()
-                .circuit;
-            let gate = Component::new(Kind::Gate(logisim_core::Gate::Nor), Point::new(300, 100));
-            let ports = gate.ports();
-            c.add_component(gate);
-            let input = c.add_component(Component::new(Kind::Pin, ports[2]));
-            let repaired = context.clone();
-            Arc::make_mut(&mut context.project)
-                .main_circuit_mut()
-                .circuit
-                .add_route(ports[0], ports[1], false);
-            engine.command(Command::Configure(context.clone()));
-            engine.command(Command::Action(
-                1,
-                SimulationAction::SetInput {
-                    id: input,
-                    value: 1,
-                },
-            ));
-            finish(&mut engine);
-            assert_eq!(engine.propagation, Propagation::Event);
+    for manual in [false, true] {
+        let mut engine = pending_engine();
+        let mut context = engine.context.clone().unwrap();
+        let c = &mut Arc::make_mut(&mut context.project)
+            .main_circuit_mut()
+            .circuit;
+        let gate = Component::new(Kind::Gate(logisim_core::Gate::Nor), Point::new(300, 100));
+        let ports = gate.ports();
+        c.add_component(gate);
+        let input = c.add_component(Component::new(Kind::Pin, ports[2]));
+        let repaired = context.clone();
+        Arc::make_mut(&mut context.project)
+            .main_circuit_mut()
+            .circuit
+            .add_route(ports[0], ports[1], false);
+        engine.command(Command::Configure(context.clone()));
+        engine.command(Command::Action(
+            1,
+            SimulationAction::SetInput {
+                id: input,
+                value: 1,
+            },
+        ));
+        finish(&mut engine);
+        assert_eq!(engine.propagation, Propagation::Event);
+        if manual {
+            engine.command(Command::Action(1, SimulationAction::ToggleEnabled));
+        }
+        engine.command(Command::Action(
+            1,
+            SimulationAction::SetInput {
+                id: input,
+                value: 0,
+            },
+        ));
+        for _ in 0..4096 {
+            if engine.sim.limited() {
+                break;
+            }
             if manual {
-                engine.command(Command::Action(1, SimulationAction::ToggleEnabled));
+                engine.command(Command::Action(1, SimulationAction::Step));
+            } else {
+                engine.advance();
             }
-            engine.command(Command::Action(
-                1,
-                SimulationAction::SetInput {
-                    id: input,
-                    value: 0,
-                },
-            ));
-            for _ in 0..4096 {
-                if engine.sim.limited() {
-                    break;
-                }
-                if manual {
-                    engine.command(Command::Action(1, SimulationAction::Step));
-                } else {
-                    engine.advance();
-                }
-            }
-            let terminal = engine.snapshot().unwrap();
-            assert!(terminal.view.limited && !terminal.view.issues.is_empty());
-            assert!(!terminal.view.enabled);
-            for _ in 0..128 {
-                assert_eq!(engine.advance(), None);
-                assert!(!engine.dirty);
-                assert_eq!(
-                    (engine.sim.steps(), engine.total_ticks),
-                    (terminal.view.steps, terminal.total_ticks)
-                );
-            }
-            context.language = Language::SimplifiedChinese;
-            engine.command(Command::Configure(context));
-            assert!(engine.sim.limited());
-            engine.command(Command::Configure(repaired));
-            assert!(!engine.sim.limited());
-            assert_eq!(engine.sim.enabled(), !manual);
-            if !manual {
-                finish(&mut engine);
-                engine.command(Command::Action(1, SimulationAction::Tick));
-                finish(&mut engine);
-                assert_eq!(engine.total_ticks, terminal.total_ticks + 1);
-            }
+        }
+        let terminal = engine.snapshot().unwrap();
+        assert!(terminal.view.limited && !terminal.view.issues.is_empty());
+        assert!(!terminal.view.enabled);
+        for _ in 0..128 {
+            assert_eq!(engine.advance(), None);
+            assert!(!engine.dirty);
+            assert_eq!(
+                (engine.sim.steps(), engine.total_ticks),
+                (terminal.view.steps, terminal.total_ticks)
+            );
+        }
+        context.language = Language::SimplifiedChinese;
+        engine.command(Command::Configure(context));
+        assert!(engine.sim.limited());
+        engine.command(Command::Configure(repaired));
+        assert!(!engine.sim.limited());
+        assert_eq!(engine.sim.enabled(), !manual);
+        if !manual {
+            finish(&mut engine);
+            engine.command(Command::Action(1, SimulationAction::Tick));
+            finish(&mut engine);
+            assert_eq!(engine.total_ticks, terminal.total_ticks + 1);
         }
     }
 }
 
 #[test]
 fn opening_and_reset_hide_only_automatic_setup_batches() {
-    for mode in [SimulationMode::Stable, SimulationMode::Event] {
+    for fallback in [false, true] {
         let (mut engine, _, _, _) = compiled_engine();
         let mut context = engine.context.clone().unwrap();
-        context.mode = mode;
+        if fallback {
+            Arc::make_mut(&mut context.project)
+                .main_circuit_mut()
+                .circuit
+                .add_component(Component::new(
+                    Kind::Latch(logisim_core::Latch::D),
+                    Point::new(2000, 500),
+                ));
+        }
         engine.command(Command::Configure(context.clone()));
         finish(&mut engine);
+        assert_eq!(
+            engine.propagation,
+            if fallback {
+                Propagation::Event
+            } else {
+                Propagation::Compiled
+            }
+        );
         let initial = engine.snapshot().unwrap().view;
         assert!(initial.steps > 0);
         assert_eq!(initial.steps, initial.initial_steps);

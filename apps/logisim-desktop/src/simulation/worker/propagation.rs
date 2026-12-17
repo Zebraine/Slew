@@ -9,12 +9,6 @@ pub(super) enum Propagation {
     Compiled,
 }
 impl Propagation {
-    pub(super) fn for_mode(mode: logisim_editor::SimulationMode) -> Self {
-        match mode {
-            logisim_editor::SimulationMode::Stable => Self::Unselected,
-            logisim_editor::SimulationMode::Event => Self::Event,
-        }
-    }
     pub(super) fn step(&mut self, sim: &mut ProjectSimulator) -> bool {
         if *self == Self::Unselected {
             *self = if sim.prepare_compiled().is_ok() {

@@ -15,14 +15,13 @@ pub(super) fn pending_engine() -> Engine {
         project: Arc::new(project),
         path: vec![],
         language: Language::English,
-        mode: SimulationMode::default(),
         plugins: Registry::default(),
     }));
     assert!(engine.sim.pending_count() > 0);
     engine
 }
 
-pub(super) fn compiled_engine() -> (Engine, Id, Id, Id) {
+pub(super) fn sampling_project() -> (Project, Id, Id, Id) {
     use logisim_core::{Circuit, FlipFlop, Gate};
     fn link(c: &mut Circuit, a: (Id, usize), b: (Id, usize)) {
         for port in [a, b] {
@@ -51,6 +50,11 @@ pub(super) fn compiled_engine() -> (Engine, Id, Id, Id) {
     }
     link(c, (previous, 0), (ff, 3));
     link(c, (clock, 0), (ff, 2));
+    (project, data, clock, ff)
+}
+
+pub(super) fn compiled_engine() -> (Engine, Id, Id, Id) {
+    let (project, data, clock, ff) = sampling_project();
     let mut engine = Engine::default();
     engine.command(Command::Configure(Context {
         revision: 1,
@@ -59,7 +63,6 @@ pub(super) fn compiled_engine() -> (Engine, Id, Id, Id) {
         project: Arc::new(project),
         path: vec![],
         language: Language::English,
-        mode: SimulationMode::default(),
         plugins: Registry::default(),
     }));
     (engine, data, clock, ff)

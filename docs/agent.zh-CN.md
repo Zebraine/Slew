@@ -26,6 +26,8 @@ MCP 支持 `2024-11-05`、`2025-03-26`、`2025-06-18` 和 `2025-11-25`。握手�
 
 例如，`{"ops":[{"key":"appearance.theme","value":"dark"}]}` 修改 v17 便携偏好。可在同一 JSON 对象中将 `expected_sha256` 设为读取时返回的 `source_sha256`，要求原文件仍为该版本。确认预演结果后，用 `--apply` 写入。桌面端与 Agent 通过同目录的 `.lock` 文件协调原子更新，保留最近工程、窗口几何、面板布局和本机插件目录。
 
+为兼容旧配置，v17 `preferences.json` 中的 `simulation.mode` 仍接受并保留 `stable` 和 `event`。桌面端固定使用稳定态，预检不支持时回退到事件传播，暂停时单步传播一批事件。Agent 会话通过 `simulation open --mode auto|stable|event` 或 MCP `simulation_open` 的 `mode` 参数独立选择模式。
+
 `plugins.wasm_engine` 保存桌面偏好（`wasmi` 或 `wasmtime`）。Agent 在所有构建中均使用 wasmi。`simulation_state.wasm_engine` 标出插件运行时，`engine` 表示电路传播引擎。设置响应也会返回 `agent_wasm_engine`。
 
 ## 工程会话
