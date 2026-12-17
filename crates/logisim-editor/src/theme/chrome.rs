@@ -30,6 +30,10 @@ pub struct AccentColors {
     pub hover: Rgba8,
     pub soft: Rgba8,
     pub selected: Rgba8,
+    pub primary_pressed: Rgba8,
+    pub on_primary: Rgba8,
+    pub selected_fg: Rgba8,
+    pub focus_ring: Rgba8,
 }
 
 impl Accent {
@@ -44,13 +48,13 @@ impl Accent {
     }
 
     pub fn tones(self, mode: ThemeMode) -> AccentColors {
-        let [base, hover, soft, selected] = match (mode, self) {
-            (ThemeMode::Light, Self::Indigo) => [0x4F46E5, 0x4338CA, 0xEEF2FF, 0xE0E7FF],
-            (ThemeMode::Light, Self::Blue) => [0x2563EB, 0x1D4ED8, 0xEFF6FF, 0xDBEAFE],
-            (ThemeMode::Light, Self::Teal) => [0x0F766E, 0x115E59, 0xF0FDFA, 0xCCFBF1],
-            (ThemeMode::Dark, Self::Indigo) => [0x818CF8, 0xA5B4FC, 0x1E1B4B, 0x312E81],
-            (ThemeMode::Dark, Self::Blue) => [0x60A5FA, 0x93C5FD, 0x172554, 0x1E3A8A],
-            (ThemeMode::Dark, Self::Teal) => [0x2DD4BF, 0x5EEAD4, 0x042F2E, 0x134E4A],
+        let [base, hover, soft, selected, primary_pressed] = match (mode, self) {
+            (ThemeMode::Light, Self::Indigo) => [0x4F46E5, 0x4338CA, 0xEEF2FF, 0xE0E7FF, 0x3730A3],
+            (ThemeMode::Light, Self::Blue) => [0x2563EB, 0x1D4ED8, 0xEFF6FF, 0xDBEAFE, 0x1E40AF],
+            (ThemeMode::Light, Self::Teal) => [0x0F766E, 0x115E59, 0xF0FDFA, 0xCCFBF1, 0x134E4A],
+            (ThemeMode::Dark, Self::Indigo) => [0x818CF8, 0xA5B4FC, 0x1E1B4B, 0x312E81, 0xC7D2FE],
+            (ThemeMode::Dark, Self::Blue) => [0x60A5FA, 0x93C5FD, 0x172554, 0x1E3A8A, 0xBFDBFE],
+            (ThemeMode::Dark, Self::Teal) => [0x2DD4BF, 0x5EEAD4, 0x042F2E, 0x134E4A, 0x99F6E4],
         }
         .map(super::rgb);
         AccentColors {
@@ -58,6 +62,13 @@ impl Accent {
             hover,
             soft,
             selected,
+            primary_pressed,
+            on_primary: match mode {
+                ThemeMode::Light => Rgba8::WHITE,
+                ThemeMode::Dark => super::rgb(0x091122),
+            },
+            selected_fg: hover,
+            focus_ring: hover,
         }
     }
 }
