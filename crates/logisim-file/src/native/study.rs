@@ -106,15 +106,7 @@ pub fn report(p: &Project, runs: usize) -> Result<Value> {
         runs,
     );
     cbor["checked_save"] = measure(|| super::serialize_native(p).unwrap(), runs);
-    let xml = crate::serialize(p)?;
-    let read_xml = || crate::parse(&xml).unwrap();
-    let read = read_xml();
-    if read.partial || !read.warnings.is_empty() {
-        return Err(Error(format!("Incomplete XML: {:?}", read.warnings)));
-    }
-    verify_export(p, &read.document)?;
-    Ok(json!({"compact_json":json,"cbor":cbor,"postcard":postcard,
-        "circ":{"bytes":xml.len(),"open":measure(read_xml,runs),"save":measure(||crate::serialize(p).unwrap(),runs)}}))
+    Ok(json!({"compact_json":json,"cbor":cbor,"postcard":postcard}))
 }
 
 #[derive(Serialize, Deserialize)]

@@ -6,6 +6,7 @@ mod measure;
 mod phases;
 #[cfg(test)]
 mod tests;
+mod wire_editing;
 mod workload;
 
 use logisim_sim::ProjectSimulator;
@@ -217,7 +218,19 @@ fn benchmark_with(
 }
 
 fn main() -> ExitCode {
-    print_result(run(std::env::args().skip(1)))
+    let mut args = std::env::args().skip(1).peekable();
+    let result = if args.next_if(|arg| arg == "wire-editing").is_some() {
+        wire_editing::write(args)
+    } else {
+        run(args).map(|report| println!("{report}"))
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("logisim-bench: {err}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn run(args: impl Iterator<Item = String>) -> Result<Value> {
@@ -230,17 +243,4 @@ fn run(args: impl Iterator<Item = String>) -> Result<Value> {
     }
     let (name, runs) = options(args)?;
     benchmark(&name, runs)
-}
-
-fn print_result(result: Result<Value>) -> ExitCode {
-    match result {
-        Ok(report) => {
-            println!("{report}");
-            ExitCode::SUCCESS
-        }
-        Err(err) => {
-            eprintln!("logisim-bench: {err}");
-            ExitCode::FAILURE
-        }
-    }
 }

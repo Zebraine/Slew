@@ -1,6 +1,6 @@
 //! Run from the workspace root. Fixture generation and comparison use no file writes.
 use logisim_core::{Component, Kind, Pla, PlaInput, Point, Project};
-use logisim_file::{Error, ProjectFormat, native::study};
+use logisim_file::{native::study, parse_native};
 use std::{env, fs::File, io::Read};
 
 fn memory_board() -> Project {
@@ -27,18 +27,20 @@ fn memory_board() -> Project {
         }
     }
     let circuit = &mut p.main_circuit_mut().circuit;
-    circuit.add_component(rom);
-    circuit.add_component(pla);
+    circuit.agent_ids.circuit = Some(1);
+    let rom = circuit.add_component(rom);
+    let pla = circuit.add_component(pla);
+    circuit.agent_ids.items.extend([(rom, 2), (pla, 3)]);
     p
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
     let runs = args
         .next()
-        .ok_or("usage: lrs-codec-study RUNS FILE.circ|large-rom-pla ...")?
+        .ok_or("usage: lrs-codec-study RUNS FILE.lrs|large-rom-pla ...")?
         .parse()?;
     for sample in args {
-        let mut p = if sample == "large-rom-pla" {
+        let p = if sample == "large-rom-pla" {
             memory_board()
         } else {
             let mut bytes = Vec::new();
@@ -48,40 +50,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if bytes.len() > logisim_file::MAX_BYTES {
                 return Err("Study sample exceeds 8 MiB".into());
             }
-            let imported = ProjectFormat::Circ.parse(&bytes)?;
-            if imported.partial || !imported.warnings.is_empty() {
-                return Err(Box::new(Error(format!(
-                    "Incomplete {sample}: {:?}",
-                    imported.warnings
-                ))));
-            }
-            imported.document
+            parse_native(&bytes)?
         };
-        // Legacy samples with missing IDs must have identical identities across processes.
-        let mut used = std::collections::BTreeSet::new();
-        for d in &p.circuits {
-            used.extend(d.circuit.agent_ids.circuit);
-            used.extend(d.circuit.agent_ids.items.values().copied());
-        }
-        let mut next = 1u128;
-        let mut id = || {
-            while !used.insert(next) {
-                next += 1;
-            }
-            next
-        };
-        for d in &mut p.circuits {
-            let c = &mut d.circuit;
-            c.agent_ids.circuit.get_or_insert_with(&mut id);
-            for item in c
-                .components
-                .iter()
-                .map(|c| c.id)
-                .chain(c.wires.iter().map(|w| w.id))
-            {
-                c.agent_ids.items.entry(item).or_insert_with(&mut id);
-            }
-        }
         println!(
             "{}",
             serde_json::json!({"sample":sample,"runs":runs,"formats":study::report(&p,runs)?})

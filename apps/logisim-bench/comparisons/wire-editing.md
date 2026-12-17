@@ -4,11 +4,11 @@ Linux x86-64, i5-12600KF, Rust 1.99.0, Xvfb at 1200×820 and 96 DPI, release des
 
 ## Reproduction
 
-Generate the fixture and open it in the desktop app.
+The current script runs the release benchmark tool to generate a native `.lrs` fixture. Open it in the desktop app.
 
 ```sh
-python3 apps/logisim-bench/comparisons/wire-editing.py > /tmp/wire-editing.circ
-target/release/logisim-rs /tmp/wire-editing.circ
+python3 apps/logisim-bench/comparisons/wire-editing.py > /tmp/wire-editing.lrs
+target/release/logisim-rs /tmp/wire-editing.lrs
 ```
 
 1. Use actual size (100%), Stable mode, and automatic ticks at 1000, 8192 or 32768 Hz. The clock drives one input of a NOR. The other input has an open return path with eleven right-angle bends in each direction. There are 4000 disconnected background wires and one loose foreground wire.

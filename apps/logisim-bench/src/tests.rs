@@ -186,3 +186,31 @@ fn bundled_course_replays_expected_traces() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn native_wire_fixture_closes_only_the_feedback_gap() -> Result<()> {
+    use logisim_core::Point;
+    for closed in [false, true] {
+        let bytes = wire_editing::fixture(closed)?;
+        let project = logisim_file::parse_native(&bytes)?;
+        let circuit = &project.main_circuit().circuit;
+        assert_eq!(circuit.wires.len(), 4029 + usize::from(closed));
+        assert_eq!(
+            circuit.components[0].ports(),
+            [
+                Point::new(220, 150),
+                Point::new(180, 140),
+                Point::new(180, 160),
+            ]
+        );
+        assert_eq!(
+            circuit
+                .wires
+                .iter()
+                .any(|w| w.a == Point::new(190, 40) && w.b == Point::new(300, 40)),
+            closed
+        );
+        assert!(logisim_file::serialize_native(&project)? == bytes);
+    }
+    Ok(())
+}
