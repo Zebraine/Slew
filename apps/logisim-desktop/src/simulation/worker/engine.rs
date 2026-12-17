@@ -193,7 +193,7 @@ impl Engine {
     }
 }
 
-pub(super) fn run(shared: Arc<Shared>, repaint: impl Fn()) {
+pub(super) fn run(shared: Arc<Shared>, wake: impl Fn()) {
     let mut engine = Engine::default();
     let mut next_display = Instant::now();
     loop {
@@ -215,7 +215,7 @@ pub(super) fn run(shared: Arc<Shared>, repaint: impl Fn()) {
             if let Some(snapshot) = engine.snapshot() {
                 let old = shared.latest.lock().unwrap().replace(snapshot);
                 drop(old);
-                repaint();
+                wake();
             }
             next_display = now + DISPLAY_INTERVAL;
         }

@@ -386,3 +386,199 @@ fn slider_rollback_and_commit_are_document_transactions() {
     assert_eq!(e.session.project, original);
     assert!(!e.can_undo());
 }
+
+#[test]
+fn edits_restore_geometry_and_selection_through_undo_redo() {
+    let mut e: Editor = Editor::default();
+    e.place(Point::new(200, 100));
+    let placed = e.session.circuit.clone();
+    let id = *e.session.selection.first().unwrap();
+    e.nudge(Point::new(40, 20));
+    e.rotate();
+    e.delete();
+    assert!(e.session.circuit.components.is_empty());
+    e.undo();
+    e.undo();
+    e.undo();
+    assert_eq!(e.session.circuit, placed);
+    assert!(e.session.selection.contains(&id));
+    e.redo();
+    assert_eq!(
+        e.session.circuit.component(id).unwrap().position,
+        Point::new(240, 120)
+    );
+}
+
+#[test]
+fn properties_reverted_before_commit_preserve_the_redo_branch() {
+    let mut e: Editor = Editor::default();
+    e.place(Point::new(100, 100));
+    e.place(Point::new(200, 100));
+    e.undo();
+    assert!(e.can_redo());
+    let original = e.session.circuit.components[0].clone();
+    let mut changed = original.clone();
+    changed.label = "temporary".into();
+    e.update_property(changed);
+    assert!(!e.can_redo());
+    e.update_property(original);
+    e.commit_properties();
+    assert!(e.can_redo());
+    e.redo();
+    assert_eq!(e.session.circuit.components.len(), 2);
+}
+
+#[test]
+fn grouped_properties_commit_before_leaving_an_instance_and_restore_the_same_context() {
+    let mut project = Project::default();
+    let child = project.add("child".into()).unwrap();
+    let pin = project
+        .circuit_mut(child)
+        .unwrap()
+        .circuit
+        .add_component(Component::new(Kind::Pin, Point::new(100, 100)));
+    let instance = project.instance(child, Point::new(300, 200)).unwrap();
+    let instance = project.main_circuit_mut().circuit.add_component(instance);
+    let mut e: Editor = Editor::new(project, crate::Settings::default());
+    e.enter_instance(instance);
+    e.session.context.appearance_mode = true;
+    e.session.selection.insert(pin);
+    let before = e.snapshot();
+
+    let mut component = e.session.circuit.component(pin).unwrap().clone();
+    component.label = "DATA".into();
+    e.update_property(component);
+    let mut label = e.session.circuit.label.clone();
+    label.text = "CELL".into();
+    e.update_circuit_label(label);
+    let appearance = crate::appearance::AppearanceEditor::current(&e);
+    e.update_appearance(appearance);
+    e.leave_instance();
+    let committed = e.session.project.clone();
+    assert_eq!(e.session.context.active, committed.main);
+    assert!(e.session.context.path.is_empty());
+    assert_eq!(
+        committed.main_circuit().circuit.components[0]
+            .interface
+            .label
+            .text,
+        "CELL"
+    );
+    // Simulation state is owned separately and must not be rolled back with a document.
+    e.simulation.view.ticks = 41;
+    e.undo();
+    assert!(!e.can_undo());
+    assert_eq!(e.session.project, before.project);
+    assert_eq!(e.session.context, before.context);
+    assert_eq!(e.session.selection, before.selection);
+    assert_eq!(e.simulation.view.ticks, 41);
+    e.redo();
+    assert_eq!(e.session.project, committed);
+    assert_eq!(e.session.context.active, child);
+    assert_eq!(e.session.context.root, committed.main);
+    assert_eq!(e.session.context.path, vec![instance]);
+    // Navigation turns off appearance mode before it commits pending properties.
+    assert!(!e.session.context.appearance_mode);
+    assert_eq!(e.simulation.view.ticks, 41);
+}
+
+mod placement;
+
+#[test]
+fn oriented_switches_toggle_the_clicked_cell_only_on_release() {
+    use crate::{InputValue, SimulationAction};
+    use logisim_core::Facing;
+    for facing in Facing::ALL {
+        for kind in [Kind::Switch, Kind::DipSwitch] {
+            let mut editor: Editor = Editor::default();
+            let mut c = Component::new(kind, Point::new(200, 200));
+            c.facing = facing;
+            let body = bounds::bounds(&c);
+            let id = editor.session.circuit.add_component(c);
+            editor.sync_project();
+            let before = editor.session.project.clone();
+            editor.set_tool(Tool::Poke);
+            let bits = if kind == Kind::Switch { 1 } else { 4 };
+            editor.simulation.view.inputs.insert(
+                id,
+                InputValue {
+                    bits,
+                    ..Default::default()
+                },
+            );
+            for bit in 0..bits {
+                let along = 10. + 20. * f32::from(bit);
+                let at = if kind == Kind::Switch {
+                    body.center()
+                } else if matches!(facing, Facing::East | Facing::West) {
+                    body.min + Vec2F::new(15., along)
+                } else {
+                    body.min + Vec2F::new(along, 15.)
+                };
+                let mut i = frame(1.5);
+                i.pointer = Some(i.camera.screen(i.rect.min, at.to_vec()));
+                i.pressed = true;
+                i.down = true;
+                editor.interact(&i, &[]);
+                assert!(editor.simulation.actions.is_empty());
+                i.pressed = false;
+                i.down = false;
+                i.clicked = true;
+                editor.interact(&i, &[]);
+                assert_eq!(
+                    std::mem::take(&mut editor.simulation.actions),
+                    [SimulationAction::ToggleInput { id, bit }]
+                );
+            }
+            assert_eq!(editor.session.project, before);
+            assert!(!editor.can_undo());
+        }
+    }
+}
+
+#[test]
+fn momentary_inputs_release_once_on_focus_loss_tool_change_or_appearance_entry() {
+    use crate::SimulationAction::*;
+    for kind in [Kind::Button, Kind::Joystick] {
+        let mut editor: Editor = Editor::default();
+        let c = Component::new(kind, Point::new(200, 200));
+        let offset = Point::new(10, -5);
+        let mut i = frame(0.75);
+        i.pointer = Some(if kind == Kind::Joystick {
+            i.screen(c.joystick_center() + offset)
+        } else {
+            i.camera
+                .screen(i.rect.min, bounds::bounds(&c).center().to_vec())
+        });
+        let id = editor.session.circuit.add_component(c);
+        editor.sync_project();
+        let before = editor.session.project.clone();
+        let (press, release) = if kind == Kind::Joystick {
+            (SetJoystick { id, offset }, ReleaseJoysticks)
+        } else {
+            (PressButton { id }, ReleaseButtons)
+        };
+        for cause in 0..3 {
+            editor.set_tool(Tool::Poke);
+            i.pressed = true;
+            i.down = true;
+            editor.interact(&i, &[]);
+            assert_eq!(editor.simulation.actions, std::slice::from_ref(&press));
+            match cause {
+                0 => editor.window_input(false, true),
+                1 => editor.set_tool(Tool::Select),
+                _ => {
+                    editor.session.context.appearance_mode = true;
+                    editor.window_input(true, true);
+                }
+            }
+            editor.window_input(true, false);
+            assert_eq!(
+                std::mem::take(&mut editor.simulation.actions),
+                [press.clone(), release.clone()]
+            );
+            assert_eq!(editor.session.project, before);
+            assert!(!editor.can_undo());
+        }
+    }
+}

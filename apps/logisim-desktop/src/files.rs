@@ -15,7 +15,7 @@ use dialog::Dialog;
 use logisim_editor::{DocumentView, FileAction};
 use logisim_editor::{i18n::tr, tf};
 use logisim_file::ProjectFormat;
-use logisim_ui_gpui::dialogs::{Format, Mode, Picker, Response};
+use logisim_ui::dialogs::{Format, Mode, Picker, Response};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -526,9 +526,9 @@ impl Files {
 
     pub fn present_dialog(
         &self,
-        view: &mut logisim_ui_gpui::GpuiWorkspace,
+        view: &mut logisim_ui::GpuiWorkspace,
         w: &mut gpui::Window,
-        cx: &mut gpui::Context<logisim_ui_gpui::GpuiWorkspace>,
+        cx: &mut gpui::Context<logisim_ui::GpuiWorkspace>,
     ) {
         if view.host_dialog().is_none()
             && let Some(dialog) = &self.dialog
@@ -543,7 +543,7 @@ impl Files {
     }
     pub fn answer(
         &mut self,
-        (view, response): (logisim_ui_gpui::dialogs::HostDialog, Response),
+        (view, response): (logisim_ui::dialogs::HostDialog, Response),
         workspace: &mut Workspace,
         sim: &mut impl Host,
         preferences: &mut crate::preferences::Preferences,

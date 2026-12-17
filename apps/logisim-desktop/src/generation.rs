@@ -21,7 +21,7 @@ impl Service {
         workspace: &Workspace,
         incoming: Option<Task>,
         pending: impl Fn(u64) -> bool,
-        repaint: impl FnOnce() + Send + 'static,
+        wake: impl FnOnce() + Send + 'static,
     ) -> Option<(u64, Result<Reply, Error>)> {
         if let Some(task) = incoming {
             self.jobs.submit(Request {
@@ -50,7 +50,7 @@ impl Service {
                 "logisim-generation",
                 |r| pending(r.task.serial),
                 |r, cancel| r.task.execute(|| cancel.is_cancelled()),
-                repaint,
+                wake,
             )
             .map(|(r, e)| {
                 (

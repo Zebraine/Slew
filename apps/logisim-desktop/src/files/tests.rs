@@ -14,7 +14,7 @@ use gpui::{
     px, size,
 };
 use logisim_sim::ProjectSimulator as Simulator;
-use logisim_ui_gpui::GpuiWorkspace;
+use logisim_ui::GpuiWorkspace;
 
 struct Harness {
     config_dir: crate::tests::support::Temp,

@@ -1,209 +1,222 @@
-//! Viewport navigation, independent of circuit or simulator state.
-use crate::shortcuts::ChordUi as _;
+//! A reusable scene sink per canvas. The editor owns culling, document order,
+//! colors, previews and hit testing. Only this layer knows about device pixels.
+use crate::{
+    paint::{self, Target},
+    raster::{Bitmap, RasterCache},
+    text::TextSystem,
+};
+use gpui::{Bounds, ContentMask, PathBuilder, Pixels, Window, point, px, rgba, size};
+use logisim_editor::{
+    Editor, PointF, RectF, Rgba8, Settings, Vec2F,
+    appearance::AppearanceEditor,
+    drawing::{self, CanvasCursor, CircuitCache, Painter, Viewport},
+    editor::ProjectObserver,
+    input::CanvasInput,
+    scene::{CanvasSink, DrawOp, Stroke, TextMetrics, TextOp},
+};
+use std::cell::{Cell, RefCell};
+use tiny_skia::{Path, PathSegment};
 
-use egui::{Event, MouseWheelUnit, PointerButton, Rect, Sense, Ui, Vec2, vec2};
-
-pub(crate) use logisim_editor::geometry::{MAX_ZOOM, MIN_ZOOM};
-use logisim_editor::{Vec2F, geometry::Camera as Viewport};
-
-pub(crate) fn logical(v: Vec2) -> Vec2F {
-    Vec2F::new(v.x, v.y)
+pub struct GpuiCanvasSink {
+    scale: Cell<f32>,
+    text: RefCell<TextSystem>,
+    rasters: RefCell<RasterCache>,
+    ops: RefCell<Vec<DrawOp>>,
+    cache: RefCell<CircuitCache>,
 }
 
-pub(crate) fn vector(v: Vec2F) -> Vec2 {
-    vec2(v.x, v.y)
-}
-pub(crate) fn point(v: egui::Pos2) -> logisim_editor::PointF {
-    logisim_editor::PointF::new(v.x, v.y)
-}
-pub(crate) fn position(v: logisim_editor::PointF) -> egui::Pos2 {
-    egui::pos2(v.x, v.y)
-}
-use logisim_editor::geometry::ZoomEvent;
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Camera {
-    pub zoom: f32,
-    pub offset: Vec2,
-}
-
-impl From<Viewport> for Camera {
-    fn from(v: Viewport) -> Self {
+impl GpuiCanvasSink {
+    pub fn new(scale: f32) -> Self {
+        assert!(scale > 0. && scale.is_finite());
         Self {
-            zoom: v.zoom,
-            offset: vec2(v.offset.x, v.offset.y),
-        }
-    }
-}
-impl Default for Camera {
-    fn default() -> Self {
-        Viewport::default().into()
-    }
-}
-impl Camera {
-    pub(crate) fn viewport(self) -> Viewport {
-        Viewport {
-            zoom: self.zoom,
-            offset: logical(self.offset),
-        }
-    }
-    #[cfg(test)]
-    pub fn world_at(self, local: Vec2) -> Vec2 {
-        let v = self.viewport().world_at(logical(local));
-        vec2(v.x, v.y)
-    }
-    #[cfg(test)]
-    pub fn zoom_at(&mut self, zoom: f32, anchor: Vec2) {
-        let mut v = self.viewport();
-        v.zoom_at(zoom, logical(anchor));
-        *self = v.into();
-    }
-    pub fn pan(&mut self, delta: Vec2) {
-        let mut v = self.viewport();
-        v.pan(logical(delta));
-        *self = v.into();
-    }
-}
-
-pub(crate) struct Canvas {
-    pub camera: Camera,
-    pub typing: bool,
-    pub rect: Rect,
-}
-
-impl Default for Canvas {
-    fn default() -> Self {
-        Self {
-            camera: Camera::default(),
-            typing: false,
-            rect: Rect::NOTHING,
-        }
-    }
-}
-
-impl Canvas {
-    pub fn input(&self, ui: &Ui, response: &egui::Response) -> logisim_editor::input::CanvasInput {
-        let primary = PointerButton::Primary;
-        let blocked = !ui.is_enabled() || crate::shortcuts::popup_open(ui.ctx());
-        let drag_started = response.drag_started_by(primary);
-        let sample = ui.input(|i| logisim_editor::input::CanvasInput {
-            camera: self.camera.viewport(),
-            rect: logisim_editor::RectF {
-                min: point(self.rect.min),
-                max: point(self.rect.max),
-            },
-            pointer: i.pointer.interact_pos().map(point),
-            modifiers: crate::shortcuts::logical_modifiers(i.modifiers),
-            pressed: i.focused && i.pointer.primary_pressed(),
-            down: i.focused && i.pointer.primary_down(),
-            drag_origin: i.pointer.press_origin().filter(|_| drag_started).map(point),
-            panning: !self.typing && i.key_down(egui::Key::Space),
-            blocked,
-            ..Default::default()
-        });
-        logisim_editor::input::CanvasInput {
-            hovered: response.hovered(),
-            dragging: response.dragged_by(primary),
-            drag_stopped: response.drag_stopped_by(primary),
-            clicked: response.clicked_by(primary),
-            double_clicked: response.double_clicked(),
-            secondary_clicked: response.secondary_clicked(),
-            ..sample
+            scale: Cell::new(scale),
+            text: RefCell::default(),
+            rasters: RefCell::default(),
+            ops: RefCell::default(),
+            cache: RefCell::default(),
         }
     }
 
-    #[cfg(test)]
-    pub fn world(&self, screen: egui::Pos2) -> Vec2 {
-        vector(
-            self.camera
-                .viewport()
-                .world(point(self.rect.min), point(screen)),
+    pub fn scale(&self) -> f32 {
+        self.scale.get()
+    }
+
+    pub fn set_scale(&self, scale: f32) {
+        assert!(scale > 0. && scale.is_finite());
+        self.scale.set(scale);
+    }
+
+    pub fn take(&self) -> Vec<DrawOp> {
+        self.ops.take()
+    }
+
+    pub fn painter(&self, rect: RectF, settings: &Settings) -> Painter<'_> {
+        Painter::new(
+            self,
+            rect,
+            self.scale(),
+            settings.theme,
+            settings.accent,
+            settings.signal_palette,
         )
     }
 
-    #[cfg(test)]
-    pub fn screen(&self, point: logisim_core::Point) -> egui::Pos2 {
-        self.screen_vec(vec2(point.x as f32, point.y as f32))
-    }
-
-    #[cfg(test)]
-    pub fn screen_vec(&self, world: Vec2) -> egui::Pos2 {
-        position(
-            self.camera
-                .viewport()
-                .screen(point(self.rect.min), logical(world)),
-        )
-    }
-    pub fn reset(&mut self) {
-        self.camera = Camera::default();
-    }
-
-    pub fn set_zoom(&mut self, zoom: f32) {
-        let mut camera = self.camera.viewport();
-        camera.set_zoom(zoom, logical(self.rect.size()));
-        self.camera = camera.into();
-    }
-
-    pub fn show(&mut self, ui: &mut Ui, preferences: &crate::Settings) -> egui::Response {
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        self.rect = rect;
-        if response.clicked() || response.is_pointer_button_down_on() {
-            response.request_focus();
-        }
-        if ui.is_enabled()
-            && !crate::shortcuts::popup_open(ui.ctx())
-            && (response.has_focus()
-                || (response.hovered() && !ui.ctx().egui_wants_keyboard_input()))
-            && crate::shortcuts::Chord::consume(ui, egui::Modifiers::COMMAND, egui::Key::Num0)
-        {
-            self.reset();
-        }
-
-        let space = !self.typing && ui.input(|i| i.key_down(egui::Key::Space));
-        let dragging = response.dragged_by(PointerButton::Middle)
-            || (space && response.dragged_by(PointerButton::Primary));
-        if ui.is_enabled() && dragging {
-            self.camera.pan(ui.input(|i| i.pointer.delta()));
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        } else if response.hovered() && space {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-        }
-
-        if ui.is_enabled() && response.hovered() && !crate::shortcuts::popup_open(ui.ctx()) {
-            let anchor = ui.input(|i| i.pointer.hover_pos()).unwrap_or(rect.center()) - rect.min;
-            ui.input(|i| {
-                for event in &i.events {
-                    let event = match event {
-                        Event::MouseWheel { unit, delta, .. } => match unit {
-                            MouseWheelUnit::Line => ZoomEvent::Lines(delta.y),
-                            MouseWheelUnit::Page => ZoomEvent::Pages(delta.y),
-                            MouseWheelUnit::Point => ZoomEvent::Points(delta.y),
-                        },
-                        Event::Zoom(f) => ZoomEvent::Pinch(*f),
-                        _ => continue,
-                    };
-                    let mut camera = self.camera.viewport();
-                    camera.scroll(event, logical(anchor), preferences.invert_wheel_zoom);
-                    self.camera = camera.into();
-                }
-            });
-        }
-
-        let painter = ui.painter_at(rect);
-        let sink = crate::drawing::EguiCanvasSink::new(&painter);
-        logisim_editor::drawing::background(
-            &sink.painter(),
-            &self.viewport(),
-            preferences.show_grid,
-            preferences.show_origin_marker,
+    /// Append the complete circuit. Omitting input suppresses editing overlays.
+    pub fn circuit(
+        &self,
+        editor: &Editor<impl ProjectObserver>,
+        settings: &Settings,
+        viewport: Viewport,
+        input: Option<&CanvasInput>,
+    ) -> Option<CanvasCursor> {
+        let p = self.painter(viewport.rect, settings);
+        drawing::background(
+            &p,
+            &viewport,
+            settings.show_grid,
+            settings.show_origin_marker,
         );
-        response
+        drawing::circuit(
+            &p,
+            &viewport,
+            &editor.session.circuit,
+            &editor.session.selection,
+            &editor.simulation.view,
+            &mut self.cache.borrow_mut(),
+            editor.display,
+        );
+        input.and_then(|i| drawing::overlays(&p, editor, i))
     }
-    pub fn viewport(&self) -> logisim_editor::drawing::Viewport {
-        logisim_editor::drawing::Viewport {
-            rect: crate::drawing::logical_rect(self.rect),
-            camera: self.camera.viewport(),
+
+    pub fn appearance(
+        &self,
+        editor: &Editor<impl ProjectObserver>,
+        appearance: &AppearanceEditor,
+        settings: &Settings,
+        input: &CanvasInput,
+    ) {
+        let viewport = Viewport {
+            rect: input.rect,
+            camera: input.camera,
+        };
+        let p = self.painter(viewport.rect, settings);
+        drawing::background(
+            &p,
+            &viewport,
+            settings.show_grid,
+            settings.show_origin_marker,
+        );
+        let world = input
+            .pointer
+            .filter(|_| input.hovered && !input.blocked)
+            .map(|p| input.world(p));
+        drawing::appearance(
+            &p,
+            &viewport,
+            editor,
+            appearance,
+            &appearance.preview(editor),
+            world,
+        );
+    }
+
+    pub(crate) fn replay(
+        &self,
+        out: &mut impl Target,
+        scene: &[DrawOp],
+        rect: RectF,
+    ) -> Result<(), &'static str> {
+        paint::replay(
+            out,
+            scene,
+            rect,
+            self.scale(),
+            &mut self.text.borrow_mut(),
+            &mut self.rasters.borrow_mut(),
+        )
+    }
+
+    /// Call in the paint phase with the prepared display list.
+    pub fn paint(&self, window: &mut Window, rect: RectF, scene: &[DrawOp]) -> Result<(), String> {
+        let mut out = Live {
+            window,
+            mask: None,
+            error: None,
+        };
+        self.replay(&mut out, scene, rect)?;
+        out.error.map_or(Ok(()), Err)
+    }
+}
+
+impl CanvasSink for GpuiCanvasSink {
+    fn emit(&self, op: DrawOp) {
+        self.ops.borrow_mut().push(op)
+    }
+    fn measure(&self, op: &TextOp) -> TextMetrics {
+        self.text.borrow_mut().label(op, self.scale()).map_or(
+            TextMetrics {
+                size: Vec2F::ZERO,
+                ink: RectF::EMPTY,
+            },
+            |ink| ink.metrics(op, self.scale()),
+        )
+    }
+}
+
+fn bounds(r: RectF) -> Bounds<Pixels> {
+    Bounds::new(
+        point(px(r.left()), px(r.top())),
+        size(px(r.width()), px(r.height())),
+    )
+}
+
+struct Live<'a> {
+    window: &'a mut Window,
+    mask: Option<ContentMask<Pixels>>,
+    error: Option<String>,
+}
+
+impl Target for Live<'_> {
+    fn clip(&mut self, r: RectF) {
+        self.mask = Some(ContentMask { bounds: bounds(r) })
+    }
+
+    fn path(&mut self, path: &Path, color: Rgba8, stroke: Option<Stroke>) {
+        let mut b = stroke.map_or_else(PathBuilder::fill, |s| PathBuilder::stroke(px(s.width)));
+        if let Some(pattern) = stroke.and_then(|s| s.dash) {
+            b = b.dash_array(&paint::dash(pattern).into_iter().map(px).collect::<Vec<_>>());
+        }
+        let pt = |p: tiny_skia::Point| point(px(p.x), px(p.y));
+        for segment in path.segments() {
+            match segment {
+                PathSegment::MoveTo(p) => b.move_to(pt(p)),
+                PathSegment::LineTo(p) => b.line_to(pt(p)),
+                PathSegment::QuadTo(a, p) => b.curve_to(pt(p), pt(a)),
+                PathSegment::CubicTo(a, c, p) => b.cubic_bezier_to(pt(p), pt(a), pt(c)),
+                PathSegment::Close => b.close(),
+            }
+        }
+        let ink = rgba(u32::from_be_bytes([color.r, color.g, color.b, color.a]));
+        match b.build() {
+            Ok(path) => self
+                .window
+                .with_content_mask(self.mask, |w| w.paint_path(path, ink)),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn bitmap(&mut self, origin: PointF, bitmap: &Bitmap) {
+        let scale = self.window.scale_factor();
+        let snap = |v: f32| (v * scale).round() / scale;
+        let (w, h) = bitmap.rgba.dimensions();
+        let r = bounds(RectF::from_min_size(
+            PointF::new(snap(origin.x), snap(origin.y)),
+            Vec2F::new(w as f32, h as f32) / scale,
+        ));
+        if let Err(e) = self.window.with_content_mask(self.mask, |win| {
+            win.paint_image(r, r, Default::default(), bitmap.texture(), 0, false)
+        }) {
+            self.error = Some(e.to_string());
         }
     }
 }
-#[cfg(test)]
-mod tests;

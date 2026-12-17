@@ -1,6 +1,6 @@
 //! Freeze one editor scene. No interaction with the GPU or a later simulation frame.
 use super::{Dialog, Files, image::ImageTarget};
-use logisim_ui_gpui::{GpuiWorkspace, dialogs::Preview};
+use logisim_ui::{GpuiWorkspace, dialogs::Preview};
 
 pub(super) enum Target {
     Print,

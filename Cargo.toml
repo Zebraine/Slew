@@ -21,14 +21,13 @@ members = [
     "crates/logisim-file",
     "crates/logisim-editor",
     "crates/logisim-ui",
-    "crates/logisim-ui-gpui",
 ]
 default-members = ["apps/logisim-desktop"]
 
 [workspace.package]
 version = "0.5.0"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.100.0"
 license = "MIT"
 publish = false
 
@@ -45,9 +44,7 @@ zerocopy = { version = "=0.8.63", features = ["derive"] }
 logisim-sim = { path = "crates/logisim-sim" }
 logisim-file = { path = "crates/logisim-file" }
 logisim-editor = { path = "crates/logisim-editor" }
-logisim-ui-gpui = { path = "crates/logisim-ui-gpui" }
-
-egui = { version = "=0.37.0", default-features = false }
+logisim-ui = { path = "crates/logisim-ui" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

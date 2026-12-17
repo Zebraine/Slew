@@ -16,7 +16,7 @@ target/release/logisim-rs /tmp/wire-editing.circ
 3. With the Wire tool, drag from (190,40) to (300,40). Leave the completed segment selected. A clock edge clamps the gate to a known value. Removing the clamp starts oscillation. Move the pointer without further edits for seven seconds, then leave the window untouched for 2.5 seconds.
 4. Undo or delete the closing wire and check the actual tick counter. The worker should settle and resume automatic edges. The generator also accepts `--closed` for opening the finished loop directly.
 
-The XTest replay sent pointer motions at 60 Hz. Frame intervals below are delivery times of XDamage notifications for the application window. Input latency pairs each pointer coordinate consumed by egui with the first XDamage update after that UI pass. This includes desktop processing and software rendering up to the X server. Physical display scanout was outside the measurement. The worker measurement used thread CPU time from Linux schedstat. Temporary probes counted configurations, propagation batches, snapshot entries and producer-side inbox lock waits. They are absent from the release build.
+The XTest replay sent pointer motions at 60 Hz. Frame intervals below are delivery times of XDamage notifications for the application window. Input latency pairs each pointer coordinate consumed by the historical desktop with the first XDamage update after that UI pass. This includes desktop processing and software rendering up to the X server. Physical display scanout was outside the measurement. The worker measurement used thread CPU time from Linux schedstat. Temporary probes counted configurations, propagation batches, snapshot entries and producer-side inbox lock waits. They are absent from the release build.
 
 ## Paired window measurements
 
@@ -38,7 +38,7 @@ On the baseline, a **single selected-wire connectivity query** on the closed net
 
 At 32768 Hz the open circuit published 84 snapshots in 1.4 s. The approximately 2.25 s drag interval including its trailing hold accumulated 73,251 propagation batches in 50.10 ms and 134 snapshots. Each snapshot held at most 4032 wire/port entries (about 63 KiB of map keys and shared pointers alone). Peak queued commands during the drag was 1, and the longest measured producer lock acquisition was 240 ns. The single-slot mailbox retains the latest presentation.
 
-After the final fault snapshot, the candidate produced **zero** additional propagation batches, ticks or snapshots during the seven seconds of input and the following idle period. Worker CPU was 0.00% in both intervals at every rate. The terminal snapshot retained the two existing propagation-limit diagnostics and the pending drive. An untouched window then produced 4–5 telemetry redraws per second. Input-driven rendering recovered within the first second without a continuous repaint request. Before the fix, undo cleared the limit but left the worker disabled. After the fix, the first accepted edges after undo appeared within 70 ms at all rates.
+After the final fault snapshot, the candidate produced **zero** additional propagation batches, ticks or snapshots during the seven seconds of input and the following idle period. Worker CPU was 0.00% in both intervals at every rate. The terminal snapshot retained the two existing propagation-limit diagnostics and the pending drive. An untouched window then produced 4–5 telemetry redraws per second. Input-driven rendering recovered within the first second without continuous redraws. Before the fix, undo cleared the limit but left the worker disabled. After the fix, the first accepted edges after undo appeared within 70 ms at all rates.
 
 A separate uninstrumented release run at 32768 Hz used Delete on the selected closing wire. Drag p95 was 10.98 ms. Closed-loop interaction ran at 128.56 window updates/s with the worker at 0.00% CPU. After Delete the worker resumed (9.25% CPU) and interaction ran at 121.66 updates/s. A repeat with counters saw the first advancing snapshot 24.4 ms after Delete, and 97,936 additional edges between the first and last snapshots of the three-second recovery interval.
 
@@ -46,7 +46,7 @@ A separate uninstrumented release run at 32768 Hz used Delete on the selected cl
 
 The workspace exercises manual event steps, stable sampling, plugin faults and high-rate commands. A deterministic feedback test checks that a terminal limit stays parked across polls and language changes, and that fixing the topology preserves an explicitly paused simulation. A threaded test submits 32 electrical edits while clocks run, closes and reopens the loop and checks port values and accepted tick accounting. The UI test drives move and endpoint gestures through release, Escape and undo.
 
-The selected-wire CPU comparison can also run without X11. It prints egui frame-build percentiles for open and closed wire geometry and verifies the net membership and unchanged document after forty frames in each case.
+The selected-wire CPU comparison can also run without X11. On the historical commits it prints frame-build percentiles for open and closed wire geometry and verifies the net membership and unchanged document after forty frames in each case.
 
 ```sh
 cargo test --release -p logisim-ui selected_wire_frames_with_an_acyclic_control -- --nocapture

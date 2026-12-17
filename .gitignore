@@ -49,7 +49,7 @@
 !/crates/**/Cargo.toml
 !/crates/**/build.rs
 !/crates/**/src/**/*.rs
-!/crates/logisim-ui-gpui/examples/*.rs
+!/crates/logisim-ui/examples/*.rs
 
 # Bundled plugin source packages and their portable runtime modules.
 !/plugins/
@@ -111,7 +111,3 @@
 .DS_Store
 Thumbs.db
 *.swp
-
-# Source modules for the drawing cache.
-!/crates/logisim-ui/src/drawing/cache/
-!/crates/logisim-ui/src/drawing/cache/*.rs

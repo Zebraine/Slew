@@ -6,7 +6,7 @@ fn desktop_close_and_rebound_exit_share_the_dirty_document_guard() {
     use crate::{DesktopApp, Workspace, preferences::Preferences, window::WindowGeometry as _};
     use gpui::{TestAppContext, VisualTestContext};
     use logisim_editor::shortcuts::Command;
-    use logisim_ui_gpui::dialogs::HostDialog;
+    use logisim_ui::dialogs::HostDialog;
 
     let dir = support::Temp::new();
     let mut model = Workspace::default();

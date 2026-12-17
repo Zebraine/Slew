@@ -26,7 +26,7 @@
 //! and +y down. Ports lie on multiples of ten. Shapes are painted in vector order,
 //! static graphics first, then runtime graphics, clipped to the declared bounds.
 //! Text uses a host monospace font, top-left alignment and a size in grid units.
-//! Colors are unpremultiplied RGBA. No egui objects, callbacks or external resources
+//! Colors are unpremultiplied RGBA. No GUI objects, callbacks or external resources
 //! cross this interface. Boolean properties are `true`/`false`, integers are decimal,
 //! and choices are their declared string values; keys must match the schema exactly.
 //!

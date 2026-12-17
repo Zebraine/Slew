@@ -4,7 +4,7 @@ use logisim_editor::{
     Language, PluginImportTarget, Settings, SimulationMode, SimulationView,
     libraries::LibraryGroup, project::options::ProjectOptions,
 };
-pub(crate) use logisim_ui_gpui::CanvasModel as Workspace;
+pub(crate) use logisim_ui::CanvasModel as Workspace;
 
 pub(crate) trait WorkspaceExt {
     fn project(&self) -> &Project;

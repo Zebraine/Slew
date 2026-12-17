@@ -2,7 +2,7 @@ use logisim_editor::{
     PointF, RectF, Rgba8, Vec2F,
     scene::{DrawOp, Stroke},
 };
-use logisim_ui_gpui::{GpuiCanvasSink, dialogs::Preview, export};
+use logisim_ui::{GpuiCanvasSink, dialogs::Preview, export};
 #[test]
 fn export_scissors_the_scene_at_the_scaled_viewport_origin_without_resampling() {
     let rect = |x, y, w, h| RectF::from_min_size(PointF::new(x, y), Vec2F::new(w, h));

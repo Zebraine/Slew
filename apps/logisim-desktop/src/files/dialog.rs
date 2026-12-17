@@ -1,7 +1,7 @@
 use super::{Mode, Picker};
 use logisim_editor::i18n::tr;
 use logisim_editor::memory::MemoryImportTarget;
-use logisim_ui_gpui::dialogs::{HostDialog, PluginRow, Preview};
+use logisim_ui::dialogs::{HostDialog, PluginRow, Preview};
 use std::path::PathBuf;
 pub(super) enum Dialog {
     Recovery {

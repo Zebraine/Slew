@@ -25,7 +25,7 @@ use logisim_editor::{
     FileAction,
     i18n::{tr, with_language},
 };
-use logisim_ui_gpui::{GpuiWorkspace, dialogs::PreferenceRequest};
+use logisim_ui::{GpuiWorkspace, dialogs::PreferenceRequest};
 use simulation::Host;
 use std::time::{Duration, Instant};
 use window::WindowGeometry as _;
@@ -57,7 +57,7 @@ fn main() -> std::io::Result<()> {
     let mut model = Workspace::default();
     let preferences = preferences::Preferences::load(&mut model);
     let initial = preferences.initial_window(&model);
-    logisim_ui_gpui::application().run(move |cx| {
+    logisim_ui::application().run(move |cx| {
         cx.set_app_identity(window::APP_ID, "Logisim rs");
         let open = cx.open_window(initial.options(cx), move |w, cx| {
             cx.new(|cx| {
@@ -346,7 +346,7 @@ impl DesktopApp {
 
     fn update_jobs(
         &mut self,
-        analysis: Option<logisim_ui_gpui::dialogs::AnalysisRequest>,
+        analysis: Option<logisim_ui::dialogs::AnalysisRequest>,
         view: &mut GpuiWorkspace,
         w: &mut Window,
         cx: &mut Context<GpuiWorkspace>,

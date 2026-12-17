@@ -23,7 +23,7 @@ logisim-sim.workspace = true
 logisim-plugin.workspace = true
 logisim-file.workspace = true
 logisim-editor.workspace = true
-logisim-ui-gpui.workspace = true
+logisim-ui.workspace = true
 
 [dev-dependencies]
 image = { version = "=0.25.10", default-features = false, features = ["png"] }

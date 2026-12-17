@@ -3,7 +3,7 @@ use crate::background::Cancellation;
 use crate::tests::support::Temp;
 use crate::workspace::WorkspaceExt;
 use job::{run, submit};
-use logisim_ui_gpui::dialogs::Preview;
+use logisim_ui::dialogs::Preview;
 use std::{ffi::OsStr, fs, time::Duration};
 
 fn preview(width: u32, height: u32) -> Preview {

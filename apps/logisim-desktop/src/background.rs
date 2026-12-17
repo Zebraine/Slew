@@ -80,7 +80,7 @@ impl<R: Clone + Send + 'static, T: Send + 'static> LatestJob<R, T> {
         name: &str,
         pending: impl FnOnce(&R) -> bool,
         execute: impl FnOnce(R, Cancellation) -> T + Send + 'static,
-        repaint: impl FnOnce() + Send + 'static,
+        wake: impl FnOnce() + Send + 'static,
     ) -> Option<(R, io::Error)> {
         if self.running.is_some() {
             return None;
@@ -94,7 +94,7 @@ impl<R: Clone + Send + 'static, T: Send + 'static> LatestJob<R, T> {
         let flag = cancellation.clone();
         match thread::Builder::new().name(name.into()).spawn(move || {
             let result = execute(input, flag);
-            repaint();
+            wake();
             result
         }) {
             Ok(thread) => {

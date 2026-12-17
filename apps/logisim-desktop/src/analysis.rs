@@ -22,7 +22,7 @@ impl Service {
         project: &Project,
         incoming: Option<Request>,
         pending: impl Fn(u64) -> bool,
-        repaint: impl FnOnce() + Send + 'static,
+        wake: impl FnOnce() + Send + 'static,
     ) -> Option<(u64, Result<Analysis, Error>)> {
         if let Some(request) = incoming {
             self.jobs.submit(request);
@@ -49,7 +49,7 @@ impl Service {
                         cancel.is_cancelled()
                     })
                 },
-                repaint,
+                wake,
             )
             .map(|(r, e)| {
                 (
@@ -71,8 +71,8 @@ fn error(message: &'static str) -> Error {
 #[cfg(test)]
 mod tests;
 
-impl From<logisim_ui_gpui::dialogs::AnalysisRequest> for Request {
-    fn from(r: logisim_ui_gpui::dialogs::AnalysisRequest) -> Self {
+impl From<logisim_ui::dialogs::AnalysisRequest> for Request {
+    fn from(r: logisim_ui::dialogs::AnalysisRequest) -> Self {
         Self {
             serial: r.serial,
             root: r.root,

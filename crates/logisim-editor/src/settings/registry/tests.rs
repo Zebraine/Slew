@@ -83,3 +83,26 @@ fn registry_restores_each_field_without_changing_other_preferences() {
     let merged = repaired.with_changes(defaults, local).unwrap();
     assert!(merged.default_font_bold && merged.default_font_italic);
 }
+
+#[test]
+fn search_finds_settings_by_key_and_localized_label_or_description_across_categories() {
+    use crate::i18n::{tr, with_language};
+    for language in Language::ALL {
+        with_language(language, || {
+            for entry in REGISTRY {
+                let other = if entry.category == super::Category::General {
+                    super::Category::Files
+                } else {
+                    super::Category::General
+                };
+                assert!(!entry.visible(other, ""));
+                for term in [entry.key, tr(entry.label), tr(entry.help)] {
+                    assert!(
+                        entry.visible(other, &term.to_lowercase()),
+                        "{language:?} / {term}"
+                    );
+                }
+            }
+        });
+    }
+}

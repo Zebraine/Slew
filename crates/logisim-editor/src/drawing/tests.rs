@@ -463,3 +463,69 @@ fn toolbar_catalogue_and_thumbnail_emit_their_own_scaled_strokes() {
     assert_eq!(body.color, p.palette.muted);
     assert!(body.width > wire.width);
 }
+
+fn markers(c: &Circuit) -> Vec<(Point, Option<Id>)> {
+    c.junctions()
+        .into_iter()
+        .chain(c.dangling_ends())
+        .map(|p| (p, c.wires.iter().find(|w| w.contains(p)).map(|w| w.id)))
+        .collect()
+}
+
+#[test]
+fn geometry_tracks_gestures_history_replacement_and_tunnel_renaming() {
+    let mut editor: Editor = Editor::default();
+    let a = editor
+        .session
+        .circuit
+        .add_wire(Point::ZERO, Point::new(100, 0))
+        .unwrap();
+    let b = editor
+        .session
+        .circuit
+        .add_wire(Point::new(300, 0), Point::new(400, 0))
+        .unwrap();
+    for x in [0, 300] {
+        let mut tunnel = Component::new(Kind::Tunnel, Point::new(x, 0));
+        tunnel.label = "bus".into();
+        editor.session.circuit.add_component(tunnel);
+    }
+    let mut cache = CircuitCache::default();
+    let selected = BTreeSet::from([a]);
+    cache.synchronize(&editor.session.circuit, &selected);
+    assert_eq!(cache.markers(), markers(&editor.session.circuit));
+    assert!(cache.selected_net().contains(&b));
+    let marker_allocation = cache.markers().as_ptr();
+    editor.session.circuit.components[1].label = "separate".into();
+    cache.synchronize(&editor.session.circuit, &selected);
+    assert_eq!(
+        cache.markers().as_ptr(),
+        marker_allocation,
+        "labels do not rebuild connection geometry"
+    );
+    assert!(!cache.selected_net().contains(&b));
+    let before = editor.snapshot();
+    editor.session.circuit.components[0].position = Point::new(50, 0);
+    cache.synchronize(&editor.session.circuit, &selected); // before gesture commit
+    assert_eq!(cache.markers(), markers(&editor.session.circuit));
+    assert!(cache.markers().iter().any(|(p, _)| *p == Point::new(50, 0)));
+    editor.record(before);
+    editor.undo();
+    cache.synchronize(&editor.session.circuit, &selected);
+    assert_eq!(cache.markers(), markers(&editor.session.circuit));
+    assert!(!cache.markers().iter().any(|(p, _)| *p == Point::new(50, 0)));
+    editor.redo();
+    cache.synchronize(&editor.session.circuit, &selected);
+    assert_eq!(cache.markers(), markers(&editor.session.circuit));
+    editor.session.circuit.remove(&BTreeSet::from([a]));
+    cache.synchronize(&editor.session.circuit, &selected);
+    assert_eq!(cache.markers(), markers(&editor.session.circuit));
+    let mut replacement = Circuit::default();
+    replacement.add_wire(Point::new(50, 300), Point::new(100, 300));
+    cache.synchronize(&replacement, &selected); // reuses ID, different circuit
+    assert_eq!(cache.markers(), markers(&replacement));
+    cache.synchronize(&Circuit::default(), &BTreeSet::new());
+    assert!(cache.markers().is_empty());
+    assert!(cache.visual_bounds().is_empty());
+    assert!(cache.selected_net().is_empty());
+}

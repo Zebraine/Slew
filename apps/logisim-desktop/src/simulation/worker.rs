@@ -84,12 +84,12 @@ pub(crate) struct Worker {
     reported_ticks: u64,
 }
 impl Worker {
-    pub fn new(repaint: impl Fn() + Send + 'static) -> Self {
+    pub fn new(wake: impl Fn() + Send + 'static) -> Self {
         let shared = Arc::new(Shared::default());
         let service = Arc::clone(&shared);
         let thread = thread::Builder::new()
             .name("logisim-simulation".into())
-            .spawn(move || engine::run(service, repaint))
+            .spawn(move || engine::run(service, wake))
             .expect("start simulation worker");
         Self {
             shared,
