@@ -6,7 +6,6 @@ mod tests;
 use logisim_plugin_api::*;
 use state::State;
 logisim_plugin_sdk::export_plugin!(
-    execution = Both,
     handle,
     stable = stable_frame,
     presentation = presentation,
@@ -127,12 +126,6 @@ fn respond(request: Request) -> Result<Response, String> {
                 unreachable!()
             };
             Response::StableOutputs(out)
-        }
-        Request::StableSample(r) => {
-            let frame::Output::Transition(out) = stable(r, frame::Operation::Transition)? else {
-                unreachable!()
-            };
-            Response::StableState(out.state)
         }
         Request::StableTransition(r) => {
             let frame::Output::Transition(out) = stable(r, frame::Operation::Transition)? else {

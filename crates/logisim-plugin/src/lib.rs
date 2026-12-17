@@ -10,12 +10,10 @@ macro_rules! timed {
     }};
 }
 mod admission;
-use admission::Declaration;
 mod backend;
 mod frame;
 mod interaction;
 mod metadata;
-#[cfg(feature = "wasmtime-abi4")]
 pub mod module_cache;
 mod presentation;
 mod raster;
@@ -25,13 +23,13 @@ mod stable;
 pub mod study;
 #[cfg(test)]
 mod tests;
-pub use backend::WasmEngine;
-use backend::{Engine, Memory, Module, Store, TypedFunc};
+use backend::Store;
 use logisim_plugin_api::{
-    Component, Evaluation, MAX_MESSAGE, Manifest, Request, Response, Update, supports_abi,
+    ABI_ENTRY, ABI_VERSION, Component, Evaluation, MAX_MESSAGE, Manifest, Request, Response, Update,
 };
 pub use stable::StableInstance;
 use std::{collections::BTreeMap, sync::Arc};
+use wasmtime::{Memory, Module, TypedFunc};
 pub const MAX_MODULE: usize = 4 * 1024 * 1024;
 const FUEL: u64 = 10_000_000;
 type Result<T> = std::result::Result<T, String>;
@@ -45,18 +43,6 @@ fn check_binary(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-#[inline]
-fn fuel_budget() -> u64 {
-    #[cfg(feature = "engine-study")]
-    {
-        study::budget()
-    }
-    #[cfg(not(feature = "engine-study"))]
-    {
-        FUEL
-    }
-}
-
 #[derive(Clone)]
 pub struct Plugin {
     module: Module,
@@ -67,44 +53,32 @@ pub struct Plugin {
 }
 impl Plugin {
     pub fn load(bytes: &[u8]) -> Result<Self> {
-        Self::load_with_engine(bytes, WasmEngine::Wasmi)
+        Self::compile(admission::validate(bytes)?)
     }
 
-    pub fn load_with_engine(bytes: &[u8], engine: WasmEngine) -> Result<Self> {
-        let declaration = Declaration::read(bytes)?;
-        let selected = declaration.select(engine)?;
-        Self::from_module(Engine::new(selected)?.compile(bytes)?, declaration)
+    fn compile(module: admission::Validated<'_>) -> Result<Self> {
+        Self::from_module(backend::compile(&backend::engine()?, module)?)
     }
 
-    pub fn engine(&self) -> WasmEngine {
-        self.module.engine_choice()
-    }
-
-    fn from_module(module: Module, declaration: Declaration) -> Result<Self> {
-        let mut instance = Instance::new(&module, declaration)?;
+    fn from_module(module: Module) -> Result<Self> {
+        let mut instance = Instance::new(&module)?;
         let Response::Manifest(manifest) = instance.call(&Request::Describe)? else {
             return Err("Plugin did not return a manifest.".into());
         };
         manifest.validate()?;
-        if manifest.abi != instance.abi {
-            return Err("Plugin manifest and exported ABI differ.".into());
-        }
-        if manifest.execution.map(|e| e.engines) != declaration.0 {
-            return Err("Plugin manifest and static execution declaration differ.".into());
-        }
         let presentation = instance.presentation()?;
         presentation.validate(&manifest)?;
         let reconfiguration: logisim_plugin_api::reconfiguration::Policy = metadata::read(
             &mut instance.store,
             &instance.memory,
-            instance.budget,
+            FUEL,
             instance.reconfiguration.as_ref(),
         )?;
         reconfiguration.validate(&manifest)?;
         let interaction: logisim_plugin_api::interaction::Interaction = metadata::read(
             &mut instance.store,
             &instance.memory,
-            instance.budget,
+            FUEL,
             instance.interaction.as_ref(),
         )?;
         interaction.validate(&manifest)?;
@@ -123,19 +97,9 @@ impl Plugin {
         version: &str,
         components: impl IntoIterator<Item = &'a Component>,
     ) -> Result<Self> {
-        Self::load_dependency_with_engine(bytes, id, version, components, WasmEngine::Wasmi)
-    }
-
-    pub fn load_dependency_with_engine<'a>(
-        bytes: &[u8],
-        id: &str,
-        version: &str,
-        components: impl IntoIterator<Item = &'a Component>,
-        engine: WasmEngine,
-    ) -> Result<Self> {
         #[cfg(feature = "plugin-metrics")]
         let _span = metrics::timer("load_dependency");
-        let plugin = Self::load_with_engine(bytes, engine)?;
+        let plugin = Self::load(bytes)?;
         plugin.check_dependency(id, version, components)?;
         Ok(plugin)
     }
@@ -157,7 +121,6 @@ impl Plugin {
     }
     pub fn library(&self) -> logisim_plugin_api::presentation::Library {
         logisim_plugin_api::presentation::Library {
-            active_engine: Some(self.engine().code()),
             manifest: self.manifest.clone(),
             presentation: self.presentation.clone(),
             interaction: self.interaction.clone(),
@@ -170,10 +133,7 @@ impl Plugin {
         #[cfg(feature = "plugin-metrics")]
         let _span = metrics::timer("instantiate");
         self.check_component(component)?;
-        let mut instance = Instance::new(
-            &self.module,
-            Declaration(self.manifest.execution.map(|e| e.engines)),
-        )?;
+        let mut instance = Instance::new(&self.module)?;
         instance.bind_raster(component)?;
         Ok(instance)
     }
@@ -194,33 +154,24 @@ pub struct Instance {
     reconfiguration: Option<TypedFunc<(), u64>>,
     frame: Option<frame::FrameApi>,
     raster: Option<raster::RasterApi>,
-    abi: u32,
-    budget: u64,
     store: Store,
     memory: Memory,
     buffer: TypedFunc<u32, u32>,
     call: TypedFunc<u32, u64>,
 }
 impl Instance {
-    fn new(module: &Module, declaration: Declaration) -> Result<Self> {
+    fn new(module: &Module) -> Result<Self> {
         #[cfg(feature = "plugin-metrics")]
         let _span = metrics::timer("vm_new");
-        let budget = if declaration.0.is_some() {
-            FUEL
-        } else {
-            fuel_budget()
-        };
-        let (instance, mut store) = module.instantiate(budget)?;
+        let (instance, mut store) = backend::instantiate(module)?;
         let abi = instance
-            .get_typed_func::<(), u32>(&mut store, declaration.entry())
+            .get_typed_func::<(), u32>(&mut store, ABI_ENTRY)
             .map_err(error)?;
         let abi = abi.call(&mut store, ()).map_err(error)?;
-        if !supports_abi(abi)
-            || (abi == logisim_plugin_api::EXECUTION_ABI_VERSION) != declaration.0.is_some()
-        {
+        if abi != ABI_VERSION {
             return Err("Unsupported plugin ABI version.".into());
         }
-        let frame = frame::FrameApi::load(&instance, &mut store, abi)?;
+        let frame = frame::FrameApi::load(&instance, &mut store)?;
         Ok(Self {
             ui: presentation::load(&instance, &mut store)?,
             interaction: metadata::load(
@@ -239,10 +190,8 @@ impl Instance {
             )?,
             raster: raster::RasterApi::load(&instance, &mut store)?,
             frame,
-            budget,
-            abi,
             memory: instance
-                .memory(&mut store, "memory")
+                .get_memory(&mut store, "memory")
                 .ok_or("Plugin has no exported memory.")?,
             buffer: instance
                 .get_typed_func(&mut store, "logisim_buffer")
@@ -258,7 +207,7 @@ impl Instance {
         if bytes.len() > MAX_MESSAGE {
             return Err("Plugin request exceeds message limit.".into());
         }
-        self.store.set_fuel(self.budget).map_err(error)?;
+        self.store.set_fuel(FUEL).map_err(error)?;
         let offset = timed!(
             "guest_buffer",
             self.buffer.call(&mut self.store, bytes.len() as u32)

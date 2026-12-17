@@ -2,7 +2,7 @@ use super::*;
 use crate::module_cache::{ModuleMemoryCache, Outcome};
 
 fn sample(index: usize) -> Vec<u8> {
-    let mut m = execution_manifest(AllowedEngines::Both);
+    let mut m = manifest();
     m.name = format!("Example {index}");
     wasm(&Response::Manifest(m), 4, "")
 }
@@ -73,21 +73,18 @@ fn ram_cache_evicts_in_fifo_order_and_does_not_cache_legacy_or_failed_loads() {
     for i in 0..16 {
         assert_eq!(load(&sample(i)), Ok(Outcome::Miss));
     }
-    let legacy = wasm(&Response::Manifest(manifest()), 1, "");
-    let forbidden = wasm(
-        &Response::Manifest(execution_manifest(AllowedEngines::Wasmi)),
+    let legacy = wasm_entry(&Response::Manifest(manifest()), 3, "logisim_abi", "");
+    let mismatch = wasm(
+        &Response::Manifest(Manifest {
+            abi: 3,
+            ..manifest()
+        }),
         4,
         "",
     );
-    let mismatch = wasm(&Response::Manifest(manifest()), 4, "");
-    let trap = wasm(
-        &Response::Manifest(execution_manifest(AllowedEngines::Both)),
-        4,
-        "unreachable",
-    );
+    let trap = wasm(&Response::Manifest(manifest()), 4, "unreachable");
     for _ in 0..2 {
-        assert_eq!(load(&legacy), Ok(Outcome::LegacyWasmi));
-        assert!(load(&forbidden).unwrap_err().contains("does not permit"));
+        assert!(load(&legacy).is_err());
         assert!(load(&mismatch).is_err());
         assert!(load(&trap).is_err());
     }

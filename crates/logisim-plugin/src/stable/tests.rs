@@ -3,9 +3,7 @@ use logisim_plugin_api::{ABI_VERSION, MAX_STATE, OutputDependency, Port, Tool};
 
 fn manifest(abi: u32) -> Manifest {
     Manifest {
-        execution: (abi == 4).then_some(logisim_plugin_api::Execution::new(
-            logisim_plugin_api::AllowedEngines::Both,
-        )),
+        execution: Default::default(),
         abi,
         id: "test.stable".into(),
         version: "1.0".into(),
@@ -95,10 +93,8 @@ fn module_with_exports(
         data.push_str(&format!("(data (i32.const {offset}) \"{text}\")"));
         packed.push(((bytes.len() as u64) << 32) | offset as u64);
     }
-    let entry = manifest(abi)
-        .execution
-        .map_or("logisim_abi", |e| e.engines.entry());
-    let sample_tag = if abi >= 3 { 116 } else { 115 }; // transition / sample
+    let entry = ABI_ENTRY;
+    let sample_tag = b't';
     let [m, reset, c, o, s] = packed.as_slice() else {
         unreachable!()
     };
@@ -127,25 +123,12 @@ fn module_with_exports(
     .unwrap()
 }
 fn load(declared: Response, output: Response, sampled: Response, code: &str) -> Plugin {
-    Plugin::load(&module(STABLE_ABI_VERSION, declared, output, sampled, code)).unwrap()
+    Plugin::load(&module(ABI_VERSION, declared, output, sampled, code)).unwrap()
 }
 #[test]
-fn legacy_opt_out_and_bad_contracts_are_distinguished() {
-    let p = Plugin::load(&module(
-        1,
-        Response::Error("must not query".into()),
-        Response::StableOutputs(outputs()),
-        Response::StableState(vec![]),
-        "",
-    ))
-    .unwrap();
-    assert!(
-        p.instantiate_stable(&p.manifest().components()[0])
-            .unwrap()
-            .is_none()
-    );
+fn opt_out_and_bad_contracts_are_distinguished() {
     let good = Response::StableOutputs(outputs());
-    let sample = Response::StableState(vec![]);
+    let sample = Response::StableTransition(StateTransition::conservative(vec![]));
     let p = load(
         Response::StableContract(None),
         good.clone(),
@@ -161,7 +144,7 @@ fn legacy_opt_out_and_bad_contracts_are_distinguished() {
     invalid.outputs[0].inputs.push(0);
     for response in [
         Response::StableContract(Some(invalid)),
-        Response::StableState(vec![]),
+        Response::StableTransition(StateTransition::conservative(vec![])),
         Response::Error("unsupported mode".into()),
     ] {
         let p = load(response, good.clone(), sample.clone(), "");
@@ -178,7 +161,7 @@ fn phase_vms_are_isolated_faults_stick_and_reset_creates_fresh_vm() {
     let p = load(
         Response::StableContract(Some(contract())),
         Response::StableOutputs(outputs()),
-        Response::StableState(vec![42]),
+        Response::StableTransition(StateTransition::conservative(vec![42])),
         "global.get $calls if unreachable end i32.const 1 global.set $calls",
     );
     let mut vm = p
@@ -212,12 +195,12 @@ fn phase_outputs_samples_and_requests_are_bounded_and_validated() {
             outputs: vec![],
             graphics: vec![],
         }),
-        Response::StableState(vec![]),
+        Response::StableTransition(StateTransition::conservative(vec![])),
     ] {
         let p = load(
             Response::StableContract(Some(contract())),
             response,
-            Response::StableState(vec![]),
+            Response::StableTransition(StateTransition::conservative(vec![])),
             "",
         );
         assert!(
@@ -229,7 +212,7 @@ fn phase_outputs_samples_and_requests_are_bounded_and_validated() {
         );
     }
     for response in [
-        Response::StableState(vec![0; MAX_STATE + 1]),
+        Response::StableTransition(StateTransition::conservative(vec![0; MAX_STATE + 1])),
         Response::StableOutputs(outputs()),
     ] {
         let p = load(
@@ -250,7 +233,7 @@ fn phase_outputs_samples_and_requests_are_bounded_and_validated() {
         let p = load(
             Response::StableContract(Some(contract())),
             Response::StableOutputs(outputs()),
-            Response::StableState(vec![]),
+            Response::StableTransition(StateTransition::conservative(vec![])),
             code,
         );
         assert!(
@@ -264,7 +247,7 @@ fn phase_outputs_samples_and_requests_are_bounded_and_validated() {
     let p = load(
         Response::StableContract(Some(contract())),
         Response::StableOutputs(outputs()),
-        Response::StableState(vec![]),
+        Response::StableTransition(StateTransition::conservative(vec![])),
         "",
     );
     let c = &p.manifest().components()[0];
@@ -285,43 +268,33 @@ fn phase_outputs_samples_and_requests_are_bounded_and_validated() {
 }
 
 #[test]
-fn transition_promises_are_version_gated_bounded_and_fail_closed() {
-    for abi in [STABLE_ABI_VERSION, ABI_VERSION] {
-        for outputs_changed in [false, true] {
-            for fixed_point in [false, true] {
-                let next = if abi == STABLE_ABI_VERSION {
-                    StateTransition::conservative(vec![42])
-                } else {
-                    StateTransition {
-                        state: vec![42],
-                        outputs_changed,
-                        fixed_point,
-                    }
-                };
-                let response = if abi == STABLE_ABI_VERSION {
-                    Response::StableState(next.state.clone())
-                } else {
-                    Response::StableTransition(next.clone())
-                };
-                let p = Plugin::load(&module(
-                    abi,
-                    Response::StableContract(Some(contract())),
-                    Response::StableOutputs(outputs()),
-                    response,
-                    "",
-                ))
+fn transition_promises_are_bounded_and_fail_closed() {
+    for outputs_changed in [false, true] {
+        for fixed_point in [false, true] {
+            let next = StateTransition {
+                state: vec![42],
+                outputs_changed,
+                fixed_point,
+            };
+            let response = Response::StableTransition(next.clone());
+            let p = Plugin::load(&module(
+                ABI_VERSION,
+                Response::StableContract(Some(contract())),
+                Response::StableOutputs(outputs()),
+                response,
+                "",
+            ))
+            .unwrap();
+            let mut vm = p
+                .instantiate_stable(&p.manifest().components()[0])
+                .unwrap()
                 .unwrap();
-                let mut vm = p
-                    .instantiate_stable(&p.manifest().components()[0])
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(vm.transition(&[signal()], &[]).unwrap(), next);
-                assert_eq!(vm.sample(&[signal()], &[]).unwrap(), next.state);
-            }
+            assert_eq!(vm.transition(&[signal()], &[]).unwrap(), next);
+            assert_eq!(vm.sample(&[signal()], &[]).unwrap(), next.state);
         }
     }
     for response in [
-        Response::StableState(vec![42]), // ABI 3 must explicitly return promises
+        Response::StableOutputs(outputs()),
         Response::StableTransition(StateTransition::conservative(vec![0; MAX_STATE + 1])),
         Response::Error("bad transition".into()),
     ] {
@@ -426,7 +399,7 @@ fn linear_memory_negotiation_binding_state_and_reset_are_independent_of_json() {
             ABI_VERSION,
             Response::StableContract(Some(contract())),
             Response::StableOutputs(outputs()),
-            Response::StableState(vec![]),
+            Response::StableTransition(StateTransition::conservative(vec![])),
             "",
             partial
         ))
@@ -496,7 +469,7 @@ fn json_transport_accounts_for_messages_and_reset() {
     let p = load(
         Response::StableContract(Some(contract())),
         Response::StableOutputs(outputs()),
-        Response::StableState(vec![42]),
+        Response::StableTransition(StateTransition::conservative(vec![42])),
         "",
     );
     let mut vm = p

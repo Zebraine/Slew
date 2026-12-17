@@ -2,8 +2,8 @@ use super::*;
 use logisim_plugin_api::{Action, Tool};
 fn manifest() -> Manifest {
     Manifest {
-        execution: None,
-        abi: 3,
+        execution: Default::default(),
+        abi: 4,
         id: "ui.test".into(),
         version: "1".into(),
         name: "UI".into(),
@@ -30,7 +30,7 @@ fn module(extension: &str, bytes: &[u8]) -> Vec<u8> {
         r#"(module
         (memory (export "memory") 1)
         (data (i32.const 4096) "{}") (data (i32.const 8192) "{}")
-        (func (export "logisim_abi") (result i32) i32.const 3)
+        (func (export "logisim_abi4_wasmtime") (result i32) i32.const 4)
         (func (export "logisim_buffer") (param i32) (result i32) i32.const 0)
         (func (export "logisim_call") (param i32) (result i64) i64.const {packed})
         {extension})"#,

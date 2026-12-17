@@ -170,22 +170,19 @@ fn stable_call_intervals_partition_real_frame_settles() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "wasmtime-abi4")]
 #[test]
-fn bundled_course_replays_identical_traces_on_both_requested_engines() -> Result<()> {
+fn bundled_course_replays_expected_traces() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for name in ["plugin", "single-cycle"] {
-        let replay = |engine| -> Result<_> {
-            let mut opened = open(Fixture::load_with(name, &root, |bytes| {
-                logisim_plugin::Plugin::load_with_engine(bytes, engine)
-            }))?;
-            assert_eq!(opened.fixture.runtime, Some((4, engine)));
-            let trace = trial(&opened.fixture, &mut opened.sim)?.trace;
-            assert_eq!(trace.digest, opened.fixture.stimulus.expected_digest());
-            assert!(opened.sim.diagnostics(&[]).is_empty());
-            Ok(trace)
-        };
-        assert_eq!(replay(WasmEngine::Wasmi)?, replay(WasmEngine::Wasmtime)?);
+        let mut opened = open(Fixture::load_with(
+            name,
+            &root,
+            logisim_plugin::Plugin::load,
+        ))?;
+        assert_eq!(opened.fixture.plugin_abi, Some(4));
+        let trace = trial(&opened.fixture, &mut opened.sim)?.trace;
+        assert_eq!(trace.digest, opened.fixture.stimulus.expected_digest());
+        assert!(opened.sim.diagnostics(&[]).is_empty());
     }
     Ok(())
 }

@@ -48,7 +48,7 @@ impl Default for Files {
     fn default() -> Self {
         Self {
             loading: Default::default(),
-            loader: logisim_plugin::WasmEngine::Wasmi.into(),
+            loader: PluginLoader::default(),
             plugins: Default::default(),
             storage: Storage::new(),
             autosave: Default::default(),
@@ -65,30 +65,11 @@ impl Default for Files {
 }
 impl Files {
     pub fn for_desktop(directory: Option<PathBuf>, workspace: &mut Workspace) -> Self {
-        use logisim_editor::WasmEnginePreference;
-        use logisim_plugin::WasmEngine;
-        let requested = workspace.preferences().wasm_engine;
-        let available = WasmEngine::Wasmtime.available();
-        let engine = crate::plugins::desktop_engine(requested);
-        workspace.host.wasmtime_available = available;
-        workspace.host.active_engine = match engine {
-            WasmEngine::Wasmi => WasmEnginePreference::Wasmi,
-            WasmEngine::Wasmtime => WasmEnginePreference::Wasmtime,
-        };
-        let loader = PluginLoader::Direct(engine);
-        #[cfg(feature = "wasmtime-cache")]
-        let loader = match (engine, directory.as_deref()) {
-            (WasmEngine::Wasmtime, Some(recovery)) => {
-                // Both directories belong to the host preferences location.
-                PluginLoader::Cached(recovery.with_file_name("wasmtime-cache-v1"))
-            }
-            (WasmEngine::Wasmtime, None) => {
-                eprintln!(
-                    "No application configuration directory. Using Wasmtime without a disk cache."
-                );
-                loader
-            }
-            _ => loader,
+        let loader = PluginLoader {
+            cache_directory: directory
+                .as_deref()
+                .filter(|_| cfg!(target_os = "linux"))
+                .map(|recovery| recovery.with_file_name("wasmtime-cache-v1")),
         };
         let mut files = Self {
             loader,

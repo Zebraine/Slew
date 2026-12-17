@@ -165,8 +165,8 @@ fn plugin_kinds_arguments_and_faults_use_manifest_definitions() {
         ),
     ];
     let manifest = api::Manifest {
-        execution: None,
-        abi: 3,
+        execution: Default::default(),
+        abi: 4,
         id: "test".into(),
         version: "1".into(),
         name: "Unit".into(),
@@ -389,8 +389,8 @@ fn switching_plugin_tools_and_rotating_preserves_compatible_properties_and_wires
         }],
     };
     let mut manifest = api::Manifest {
-        execution: None,
-        abi: 1,
+        execution: Default::default(),
+        abi: 4,
         id: "test.graphics".into(),
         version: "1".into(),
         name: "User library".into(),

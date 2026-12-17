@@ -199,11 +199,7 @@ impl Component {
 }
 impl Manifest {
     pub fn validate(&self) -> Result {
-        require(supports_abi(self.abi), "Unsupported plugin ABI version.")?;
-        require(
-            (self.abi == EXECUTION_ABI_VERSION) == self.execution.is_some(),
-            "Execution declaration is required exclusively for ABI 4.",
-        )?;
+        require(self.abi == ABI_VERSION, "Unsupported plugin ABI version.")?;
         require(
             id(&self.id)
                 && id(&self.version)

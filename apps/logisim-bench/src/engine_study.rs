@@ -1,32 +1,26 @@
 //! Each cache observation reopens the actual project, then checks its entire four-state trace.
 use super::*;
-use logisim_plugin::study::{Loader, Reuse, with_multiplier};
+use logisim_plugin::study::{Loader, Reuse};
 use std::path::Path;
 
-pub fn run(mut args: impl Iterator<Item = String>, engine: WasmEngine) -> Result<Value> {
-    let action = args.next().ok_or("Expected trace or opens")?;
+pub fn run(mut args: impl Iterator<Item = String>) -> Result<Value> {
+    let action = args.next().ok_or("Expected trace, cached-trace or opens")?;
     let name = args.next().ok_or("Expected plugin or single-cycle")?;
     if !matches!(name.as_str(), "plugin" | "single-cycle") {
         return Err("Expected plugin or single-cycle".into());
     }
-    let mode = args
-        .next()
-        .ok_or("Expected fuel multiplier or reuse policy")?;
+    if action == "trace" {
+        let (_, runs) = options(std::iter::once(name.clone()).chain(args))?;
+        let mut report = benchmark(&name, runs)?;
+        report["fuel_per_request"] = json!(10_000_000);
+        return Ok(report);
+    }
+    let mode = args.next().ok_or("Expected a reuse policy")?;
     let (_, runs) = options(std::iter::once(name.clone()).chain(args))?;
     match action.as_str() {
-        "trace" => {
-            let multiple = mode.parse()?;
-            let mut report = with_multiplier(multiple, || benchmark(&name, runs, engine))??;
-            if report["plugin_abi"] == 4 && multiple != 1 {
-                return Err("ABI 4 fixes fuel at 10M per request".into());
-            }
-            report["fuel_per_request"] = json!(multiple * 10_000_000);
-            Ok(report)
-        }
-        #[cfg(feature = "wasmtime-cache")]
         "cached-trace" if mode == "module-cache" => {
-            let mut loader = Loader::with_engine(Reuse::PrivateModules(private_cache()?), engine);
-            let mut report = benchmark_with(&name, runs, engine, |wasm| loader.load(wasm))?;
+            let mut loader = Loader::new(Reuse::PrivateModules(private_cache()?));
+            let mut report = benchmark_with(&name, runs, |wasm| loader.load(wasm))?;
             report["cache_hits"] = json!(loader.hits);
             report["cache_misses"] = json!(loader.misses);
             report["cache_warning"] = json!(loader.cache_error());
@@ -37,7 +31,6 @@ pub fn run(mut args: impl Iterator<Item = String>, engine: WasmEngine) -> Result
                 "none" => Reuse::None,
                 "engine" => Reuse::Engine,
                 "module" => Reuse::Module,
-                #[cfg(feature = "compare-wasmtime")]
                 "private-disk" => {
                     // Only the comparison runner provisions this disposable, trusted directory.
                     let path = std::env::var_os("LOGISIM_BENCH_PRIVATE_CACHE").ok_or(
@@ -45,11 +38,10 @@ pub fn run(mut args: impl Iterator<Item = String>, engine: WasmEngine) -> Result
                     )?;
                     Reuse::Disk(path.into())
                 }
-                #[cfg(feature = "wasmtime-cache")]
                 "module-cache" => Reuse::PrivateModules(private_cache()?),
                 _ => return Err("Unknown module reuse policy".into()),
             };
-            let mut loader = Loader::with_engine(reuse, engine);
+            let mut loader = Loader::new(reuse);
             let mut rows = Vec::new();
             for _ in 0..=runs {
                 let mut recording = logisim_plugin::metrics::Recording::default();
@@ -70,8 +62,8 @@ pub fn run(mut args: impl Iterator<Item = String>, engine: WasmEngine) -> Result
                     "spans":recording.spans,"digest":format!("{:016x}",trace.digest),
                     "ticks":trace.ticks,"steps":trace.steps,"diagnostics":0,"cache_warning":loader.cache_error(),
                     "module_load_ms":opened.fixture.module_load_ms,
-                    "plugin_abi":opened.fixture.runtime.map(|(abi, _)| abi),
-                    "wasm_engine":opened.fixture.runtime.map(|(_, e)| e.code())}),
+                    "plugin_abi":opened.fixture.plugin_abi,
+                    "wasm_engine":opened.fixture.plugin_abi.map(|_| "wasmtime")}),
                 );
             }
             // Read after the timed trials. Linux wait4 can also include the launcher’s
@@ -85,11 +77,10 @@ pub fn run(mut args: impl Iterator<Item = String>, engine: WasmEngine) -> Result
             Ok(json!({"schema":1,"workload":name,"reuse":mode,"opens":rows,
                 "cache_error":loader.cache_error(),"peak_rss_kib":peak_rss_kib}))
         }
-        _ => Err("Expected trace or opens".into()),
+        _ => Err("Expected trace, cached-trace or opens".into()),
     }
 }
 
-#[cfg(feature = "wasmtime-cache")]
 fn private_cache() -> Result<std::path::PathBuf> {
     Ok(std::env::var_os("LOGISIM_BENCH_PRIVATE_CACHE")
         .ok_or("Set LOGISIM_BENCH_PRIVATE_CACHE to a private benchmark directory")?

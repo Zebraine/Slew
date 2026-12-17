@@ -49,7 +49,7 @@ fn plugin_images_dispatch_once_only_after_file_and_target_validation() {
         plugin::api::{self, presentation::*},
     };
     let manifest = api::Manifest {
-        execution: None,
+        execution: Default::default(),
         abi: api::ABI_VERSION,
         id: "test.memory".into(),
         version: "1".into(),
@@ -92,7 +92,6 @@ fn plugin_images_dispatch_once_only_after_file_and_target_validation() {
     let mut workspace = Workspace::default();
     workspace.replace_project(project.clone());
     workspace.libraries = vec![Library {
-        active_engine: None,
         interaction: Default::default(),
         manifest,
         presentation,

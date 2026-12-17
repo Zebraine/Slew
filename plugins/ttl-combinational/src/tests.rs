@@ -118,7 +118,6 @@ fn interfaces_graphics_and_stable_dependencies_are_valid_and_read_only() {
         ] {
             for request in [
                 Request::StableOutputs(bad.clone()),
-                Request::StableSample(bad.clone()),
                 Request::StableTransition(bad),
             ] {
                 assert!(matches!(handle(request), Response::Error(_)));

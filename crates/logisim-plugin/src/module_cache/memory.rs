@@ -1,5 +1,4 @@
-use super::{Declaration, Key, Outcome, Plugin, Result};
-use crate::Module;
+use super::{Key, Outcome, Plugin, Result};
 use std::{
     collections::VecDeque,
     sync::{Condvar, Mutex},
@@ -72,15 +71,14 @@ impl ModuleMemoryCache {
     pub(super) fn get_or_load(
         &self,
         key: Key,
-        declaration: Declaration,
         load: impl FnOnce() -> Result<(Plugin, Outcome)>,
     ) -> Result<(Plugin, Outcome)> {
         let mut state = self.state.lock().unwrap();
         loop {
             if let Some(entry) = state.entries.iter().find(|e| e.key == key) {
-                let module = Module::Wasmtime(entry.module.clone());
+                let module = entry.module.clone();
                 drop(state);
-                return Ok((Plugin::from_module(module, declaration)?, Outcome::RamHit));
+                return Ok((Plugin::from_module(module)?, Outcome::RamHit));
             }
             if state.pending.len() < MAX_ENTRIES && !state.pending.contains(&key) {
                 state.pending.push(key);
@@ -91,9 +89,7 @@ impl ModuleMemoryCache {
         drop(state);
         let _pending = Pending { cache: self, key };
         let (plugin, outcome) = load()?;
-        if let Module::Wasmtime(module) = &plugin.module {
-            self.state.lock().unwrap().insert(key, module);
-        }
+        self.state.lock().unwrap().insert(key, &plugin.module);
         Ok((plugin, outcome))
     }
 }

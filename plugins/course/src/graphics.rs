@@ -117,7 +117,7 @@ fn build_manifest() -> Manifest {
     })
     .collect();
     Manifest {
-        execution: None,
+        execution: Default::default(),
         abi: ABI_VERSION,
         id: "org.logisim-rs.course".into(),
         version: "1.0.0".into(),

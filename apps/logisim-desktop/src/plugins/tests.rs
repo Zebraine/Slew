@@ -27,7 +27,13 @@ fn relative_path_wins_after_bundle_moves_and_absolute_fallback_works() {
     fs::write(temp.path("absolute.wasm"), zero).unwrap();
     p.plugin_sources[0].path = "local.wasm".into();
     p.plugin_sources[0].fallback = temp.path("absolute.wasm").to_string_lossy().into_owned();
-    let resolved = Resolution::new(WasmEngine::Wasmi, &p, temp.path("moved"), None, vec![]);
+    let resolved = Resolution::new(
+        PluginLoader::default(),
+        &p,
+        temp.path("moved"),
+        None,
+        vec![],
+    );
     assert!(!resolved.missing());
     assert_eq!(output(&resolved, &p), 1);
     let mut normalized = p.clone();
@@ -35,7 +41,7 @@ fn relative_path_wins_after_bundle_moves_and_absolute_fallback_works() {
     assert_eq!(
         output(
             &Resolution::new(
-                WasmEngine::Wasmi,
+                PluginLoader::default(),
                 &normalized,
                 temp.path("moved"),
                 None,
@@ -46,7 +52,13 @@ fn relative_path_wins_after_bundle_moves_and_absolute_fallback_works() {
         1
     );
     fs::remove_file(temp.path("moved/local.wasm")).unwrap();
-    let resolved = Resolution::new(WasmEngine::Wasmi, &p, temp.path("moved"), None, vec![]);
+    let resolved = Resolution::new(
+        PluginLoader::default(),
+        &p,
+        temp.path("moved"),
+        None,
+        vec![],
+    );
     assert!(!resolved.missing());
     assert_eq!(output(&resolved, &p), 0);
 }
@@ -59,7 +71,7 @@ fn explicit_invalid_location_does_not_reuse_old_module_or_fallback() {
     fs::write(temp.path("wrong.wasm"), wrong).unwrap();
     fs::write(temp.path("broken.wasm"), b"not wasm").unwrap();
     p.plugin_sources[0].fallback = temp.path("valid.wasm").to_string_lossy().into_owned();
-    let mut resolution = Resolution::new(WasmEngine::Wasmi, &p, temp.0.clone(), None, vec![]);
+    let mut resolution = Resolution::new(PluginLoader::default(), &p, temp.0.clone(), None, vec![]);
     assert!(!resolution.missing());
     for path in ["wrong.wasm", "broken.wasm", "absent.wasm"] {
         resolution.rows[0].location = path.into();
@@ -104,7 +116,14 @@ fn explicit_invalid_location_does_not_reuse_old_module_or_fallback() {
                 .bounds[1][0] = 30;
         }
         assert!(
-            Resolution::new(WasmEngine::Wasmi, &changed, temp.0.clone(), None, vec![]).missing()
+            Resolution::new(
+                PluginLoader::default(),
+                &changed,
+                temp.0.clone(),
+                None,
+                vec![]
+            )
+            .missing()
         );
     }
 }
@@ -139,7 +158,13 @@ fn save_as_and_library_import_preserve_dependency_bases_without_dirtying_open() 
     assert!(!storage.dirty(&loaded));
     assert_eq!(
         output(
-            &Resolution::new(WasmEngine::Wasmi, &disk, temp.path("saved"), None, vec![]),
+            &Resolution::new(
+                PluginLoader::default(),
+                &disk,
+                temp.path("saved"),
+                None,
+                vec![]
+            ),
             &disk
         ),
         1
@@ -148,7 +173,7 @@ fn save_as_and_library_import_preserve_dependency_bases_without_dirtying_open() 
     assert!(Path::new(&import.project.plugin_sources[0].path).is_absolute());
     assert!(
         !Resolution::new(
-            WasmEngine::Wasmi,
+            PluginLoader::default(),
             &import.project,
             temp.path("saved"),
             None,
@@ -171,8 +196,15 @@ fn host_directory_is_last_single_basename_and_checks_the_module() {
     let fallback = temp.path("other.wasm");
     project.plugin_sources[0].path = "mod.wasm".into();
     project.plugin_sources[0].fallback = fallback.to_str().unwrap().into();
-    let resolve =
-        |p: &Project| Resolution::new(WasmEngine::Wasmi, p, temp.0.clone(), Some(&dir), vec![]);
+    let resolve = |p: &Project| {
+        Resolution::new(
+            PluginLoader::default(),
+            p,
+            temp.0.clone(),
+            Some(&dir),
+            vec![],
+        )
+    };
     assert!(resolve(&project).missing());
     let candidate = dir.join("mod.wasm");
     fs::write(&candidate, wrong).unwrap();
@@ -226,7 +258,7 @@ fn inaccessible_directory_candidate_does_not_block_other_sources() {
     fs::write(&regular_file, []).unwrap();
     for dir in [temp.path("missing-directory"), regular_file] {
         let resolution = Resolution::new(
-            WasmEngine::Wasmi,
+            PluginLoader::default(),
             &project,
             temp.0.clone(),
             Some(&dir),
@@ -258,7 +290,7 @@ fn unreadable_same_name_module_reports_its_path() {
     // Privileged test runners can still read files with mode 000.
     if fs::File::open(&candidate).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
         let result = Resolution::new(
-            WasmEngine::Wasmi,
+            PluginLoader::default(),
             &project,
             temp.0.clone(),
             Some(&dir),
@@ -302,7 +334,13 @@ fn parallel_rows_preserve_order_priority_locale_and_per_identity_checks() {
     }
     for language in Language::ALL {
         let resolved = with_language(language, || {
-            Resolution::new(WasmEngine::Wasmi, &project, dir.0.clone(), None, vec![])
+            Resolution::new(
+                PluginLoader::default(),
+                &project,
+                dir.0.clone(),
+                None,
+                vec![],
+            )
         });
         assert_eq!(
             resolved
@@ -338,7 +376,13 @@ fn separate_paths_overlap_and_a_shared_fallback_is_probed_once_per_pass() {
     let (mut project, wasm) = fixture("test.a", 1);
     let (other, _) = fixture("test.b", 0);
     project.plugin_sources.extend(other.plugin_sources);
-    let mut resolution = Resolution::new(WasmEngine::Wasmi, &project, temp.0.clone(), None, vec![]);
+    let mut resolution = Resolution::new(
+        PluginLoader::default(),
+        &project,
+        temp.0.clone(),
+        None,
+        vec![],
+    );
     for row in &mut resolution.rows {
         row.source.path = format!("{}.wasm", row.source.plugin);
         row.source.fallback = "shared.wasm".into();

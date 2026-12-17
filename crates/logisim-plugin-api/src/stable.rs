@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 #[cfg(test)]
 mod tests;
 
-/// ABI 2 capability query, evaluated in a disposable VM for these exact properties.
+/// Stable capability query, evaluated in a disposable VM for these exact properties.
 /// Return `StableContract(None)` when unsupported, including unsupported modes.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,7 +25,7 @@ pub struct StableConfig {
 /// Port indices refer to Tool.ports. Each output must appear exactly once. Dependency
 /// lists contain unique INPUT ports and must conservatively include every input which
 /// can affect that result for any explicit state. State itself is an implicit dependency
-/// of every output/graphic, unless an ABI 3 StateTransition explicitly preserves it.
+/// of every output/graphic, unless a StateTransition explicitly preserves it.
 /// `state_inputs: None` means stateless (empty opaque state);
 /// `Some` declares the inputs affecting next state, including clock/history controls.
 /// These declarations are promises, not proofs; hosts validate shape/bounds but cannot
@@ -60,9 +60,7 @@ pub struct StableOutputs {
     pub graphics: Vec<Shape>,
 }
 
-/// ABI 3 next state and explicit promises about this transition. A plugin supporting
-/// stable execution in ABI 3 must implement StableTransition as well as StableSample;
-/// both produce the same state. Hosts never send this request to ABI 1/2 modules.
+/// Next state and explicit promises about this transition.
 ///
 /// `outputs_changed: false` promises that replacing the old state with `state` cannot
 /// affect ANY output drive or runtime graphic for ANY legal inputs with these properties,
@@ -84,7 +82,7 @@ pub struct StateTransition {
     pub fixed_point: bool,
 }
 impl StateTransition {
-    /// Preserve ABI 2 semantics when no additional promises are available.
+    /// Invalidate both caches when no additional promises are available.
     pub fn conservative(state: Vec<u8>) -> Self {
         Self {
             state,

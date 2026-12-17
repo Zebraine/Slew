@@ -8,7 +8,6 @@ mod phases;
 mod tests;
 mod workload;
 
-use logisim_plugin::WasmEngine;
 use logisim_sim::ProjectSimulator;
 use measure::{distribution, ms, trial};
 use serde_json::{Value, json};
@@ -68,16 +67,13 @@ fn open(fixture: Result<Fixture>) -> Result<Open> {
     })
 }
 
-fn benchmark(name: &str, runs: usize, engine: WasmEngine) -> Result<Value> {
-    benchmark_with(name, runs, engine, |bytes| {
-        logisim_plugin::Plugin::load_with_engine(bytes, engine)
-    })
+fn benchmark(name: &str, runs: usize) -> Result<Value> {
+    benchmark_with(name, runs, logisim_plugin::Plugin::load)
 }
 
 fn benchmark_with(
     name: &str,
     runs: usize,
-    requested: WasmEngine,
     load: impl FnMut(&[u8]) -> std::result::Result<logisim_plugin::Plugin, String>,
 ) -> Result<Value> {
     let start = Instant::now();
@@ -192,9 +188,8 @@ fn benchmark_with(
         "schema": 1,
         "workload": name,
         "engine": "stable",
-        "requested_wasm_engine": requested.code(),
-        "plugin_abi": fixture.runtime.map(|(abi, _)| abi),
-        "wasm_engine": fixture.runtime.map(|(_, engine)| match engine { WasmEngine::Wasmi => "wasmi-1.1.0", WasmEngine::Wasmtime => "wasmtime-36.0.20" }),
+        "plugin_abi": fixture.plugin_abi,
+        "wasm_engine": fixture.plugin_abi.map(|_| "wasmtime-36.0.20"),
         "threads": 1,
         "runs": runs,
         "warmup": WARMUP,
@@ -226,27 +221,15 @@ fn main() -> ExitCode {
 }
 
 fn run(args: impl Iterator<Item = String>) -> Result<Value> {
+    #[cfg(feature = "engine-study")]
     let mut args = args.peekable();
-    let engine = if args.peek().is_some_and(|a| a == "--wasm-engine") {
-        args.next();
-        match args.next().as_deref() {
-            Some("wasmi") => WasmEngine::Wasmi,
-            Some("wasmtime") if WasmEngine::Wasmtime.available() => WasmEngine::Wasmtime,
-            Some("wasmtime") => {
-                return Err("Wasmtime requires the wasmtime-abi4 feature".into());
-            }
-            _ => return Err("Expected --wasm-engine wasmi or wasmtime".into()),
-        }
-    } else {
-        WasmEngine::Wasmi
-    };
     #[cfg(feature = "engine-study")]
     if args.peek().is_some_and(|arg| arg == "engine-study") {
         args.next();
-        return engine_study::run(args, engine);
+        return engine_study::run(args);
     }
     let (name, runs) = options(args)?;
-    benchmark(&name, runs, engine)
+    benchmark(&name, runs)
 }
 
 fn print_result(result: Result<Value>) -> ExitCode {

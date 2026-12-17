@@ -1,32 +1,31 @@
 //! A pointer is a checked Wasm32 offset, never a native address. Memory borrows end
 //! before every guest call (which may grow or relocate linear memory).
 use super::*;
-use logisim_plugin_api::{ABI_VERSION, Signal, StableConfig, frame};
+use logisim_plugin_api::{Signal, StableConfig, frame};
 pub(super) struct FrameApi {
     configure: TypedFunc<u32, u32>,
     call: TypedFunc<u32, u64>,
 }
 impl FrameApi {
-    pub(super) fn load(
-        instance: &backend::Instance,
-        store: &mut Store,
-        abi: u32,
-    ) -> Result<Option<Self>> {
-        if abi < ABI_VERSION || !instance.has_export(store, "logisim_frame_version") {
+    pub(super) fn load(instance: &backend::Instance, store: &mut Store) -> Result<Option<Self>> {
+        if instance
+            .get_export(&mut *store, "logisim_frame_version")
+            .is_none()
+        {
             return Ok(None);
         }
         let version = instance
-            .get_typed_func::<(), u32>(store, "logisim_frame_version")
+            .get_typed_func::<(), u32>(&mut *store, "logisim_frame_version")
             .map_err(error)?;
         if version.call(&mut *store, ()).map_err(error)? != frame::VERSION {
             return Ok(None); // Unsupported optional transport: retain the JSON interface.
         }
         Ok(Some(Self {
             configure: instance
-                .get_typed_func(store, "logisim_frame_config")
+                .get_typed_func(&mut *store, "logisim_frame_config")
                 .map_err(error)?,
             call: instance
-                .get_typed_func(store, "logisim_frame_call")
+                .get_typed_func(&mut *store, "logisim_frame_call")
                 .map_err(error)?,
         }))
     }
@@ -44,7 +43,7 @@ impl Instance {
         if bytes.len() > MAX_MESSAGE {
             return Err("Plugin configuration exceeds message limit.".into());
         }
-        self.store.set_fuel(self.budget).map_err(error)?;
+        self.store.set_fuel(FUEL).map_err(error)?;
         let offset = self
             .buffer
             .call(&mut self.store, bytes.len() as u32)
@@ -75,7 +74,7 @@ impl Instance {
         #[cfg(feature = "plugin-metrics")]
         let before_copy = frame::metrics::copied_ns();
         let length = timed!("encode", frame::request_len(signals, state))?;
-        self.store.set_fuel(self.budget).map_err(error)?;
+        self.store.set_fuel(FUEL).map_err(error)?;
         let offset = timed!(
             "guest_buffer",
             self.buffer.call(&mut self.store, length as u32)

@@ -5,8 +5,8 @@ use logisim_core::{
 
 pub(crate) fn fixture(id: &str, value: u32) -> (Project, Vec<u8>) {
     let manifest = api::Manifest {
-        execution: None,
-        abi: 1,
+        execution: Default::default(),
+        abi: 4,
         id: id.into(),
         version: "1.0".into(),
         name: "External test".into(),
@@ -69,7 +69,7 @@ pub(crate) fn fixture(id: &str, value: u32) -> (Project, Vec<u8>) {
     let up = (ulen as u64) << 32 | 32768;
     let bytes = wat::parse_str(format!(r#"(module (memory (export "memory") 1)
         (data (i32.const 4096) "{m}") (data (i32.const 32768) "{u}")
-        (func (export "logisim_abi") (result i32) i32.const 1)
+        (func (export "logisim_abi4_wasmtime") (result i32) i32.const 4)
         (func (export "logisim_buffer") (param i32) (result i32) i32.const 0)
         (func (export "logisim_call") (param $n i32) (result i64)
             local.get $n i32.const {len} i32.eq if (result i64) i64.const {mp} else i64.const {up} end))"#)).unwrap();

@@ -7,17 +7,17 @@ pub(super) fn load(
     data_export: &str,
     supported: u32,
 ) -> Result<Option<TypedFunc<(), u64>>> {
-    if !instance.has_export(store, version_export) {
+    if instance.get_export(&mut *store, version_export).is_none() {
         return Ok(None);
     }
     let version = instance
-        .get_typed_func::<(), u32>(store, version_export)
+        .get_typed_func::<(), u32>(&mut *store, version_export)
         .map_err(error)?;
     if version.call(&mut *store, ()).map_err(error)? != supported {
         return Ok(None);
     }
     instance
-        .get_typed_func(store, data_export)
+        .get_typed_func(&mut *store, data_export)
         .map(Some)
         .map_err(error)
 }

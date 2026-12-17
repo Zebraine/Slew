@@ -1,13 +1,13 @@
 # Single-thread evaluator measurements
 
-Baseline `be1ccb0`, Linux x86-64, i5-12600KF, Rust 1.99.0. Use the release bench with `--no-default-features --locked --offline` for both binaries. This keeps plugin timing instrumentation off. The engine is wasmi.
+Baseline `be1ccb0`, Linux x86-64, i5-12600KF, Rust 1.99.0. Use the release bench with `--no-default-features --locked --offline` for both binaries. This keeps plugin timing instrumentation off. These historical measurements used the interpreter at that commit.
 
 | Workload and scope | Largest exclusive native CPU sample shares | Callgrind observation |
 | --- | --- | --- |
 | Wide, stable settle | Cached evaluator 48.4%, resolution update 14.9%, bit resolution 14.1% | 2,057 evaluator calls, 24,842 self instructions/call |
 | Deep, stable settle | Output materialization 22.2%, resolution update 21.3%, batch commit 9.9% | 651,264 incremental output writes plus 1,590 full materialization writes |
-| Single-cycle, stable settle | wasmi dispatch 70.5%, resolution update 3.4%, cached evaluator 2.9% | 18,882 instance evaluator calls within the fixed four-trace process |
-| Single-cycle, event advance | wasmi dispatch 85.3%, fuel consumption 1.3% | 131 whole-project advances, including initialization and reset |
+| Single-cycle, stable settle | interpreter dispatch 70.5%, resolution update 3.4%, cached evaluator 2.9% | 18,882 instance evaluator calls within the fixed four-trace process |
+| Single-cycle, event advance | interpreter dispatch 85.3%, fuel consumption 1.3% | 131 whole-project advances, including initialization and reset |
 
 The wide fixture changes one of 64 independent inputs per iteration. Its evaluator validates every boundary drive, including unchanged drives. The stable adapter searches the committed drive tree by port on each read. Test binding those ports to the existing instance-local resolution slots when preparing the plan. Keep the public evaluator's port-based API, validation, consumer queue and materialization order.
 

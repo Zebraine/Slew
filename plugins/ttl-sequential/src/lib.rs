@@ -13,7 +13,6 @@ use model::{Chip, OUTPUTS};
 use state::State;
 
 logisim_plugin_sdk::export_plugin!(
-    execution = Both,
     handle,
     stable = handle_stable_frame,
     presentation = ui_metadata,
@@ -125,12 +124,6 @@ fn respond(request: Request) -> Result<Response, String> {
                 unreachable!()
             };
             Response::StableOutputs(out)
-        }
-        Request::StableSample(r) => {
-            let frame::Output::Transition(out) = stable(r, frame::Operation::Transition)? else {
-                unreachable!()
-            };
-            Response::StableState(out.state)
         }
         Request::StableTransition(r) => {
             let frame::Output::Transition(out) = stable(r, frame::Operation::Transition)? else {

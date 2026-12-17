@@ -13,7 +13,6 @@ use logisim_core::Value;
 use logisim_course::RegisterFile;
 use logisim_plugin_api::*;
 logisim_plugin_sdk::export_plugin!(
-    execution = Both,
     handle,
     stable = handle_stable_frame,
     presentation = ui_metadata
@@ -27,9 +26,6 @@ pub fn handle(request: Request) -> Response {
             .unwrap_or_else(Response::Error),
         Request::StableOutputs(request) => stable::outputs(request)
             .map(Response::StableOutputs)
-            .unwrap_or_else(Response::Error),
-        Request::StableSample(request) => stable::sample(request)
-            .map(Response::StableState)
             .unwrap_or_else(Response::Error),
         Request::StableTransition(request) => stable::transition(request)
             .map(Response::StableTransition)

@@ -10,11 +10,21 @@ import subprocess
 import sys
 import tempfile
 
-from abi4 import fixtures
+import shutil
 
 REPO = Path(__file__).resolve().parents[3]
 TRAJECTORIES = {"plugin": ("a2689cffb70ff825", 512, 1536),
                 "single-cycle": ("73171884c0465aad", 128, 771)}
+
+
+def fixtures(root, wasm):
+    for source in ["examples/agent/register-file.circ", "examples/course/single-cycle.circ"]:
+        target = root / source
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO / source, target)
+    target = root / "plugins/course/course.wasm"
+    target.parent.mkdir(parents=True)
+    shutil.copyfile(wasm, target)
 
 
 def size(directory):
@@ -22,7 +32,7 @@ def size(directory):
 
 
 def measure(bench, name, root, mode, runs, cpu, fixtures):
-    args = ["taskset", "-c", str(cpu), bench, "--wasm-engine", "wasmtime", "engine-study",
+    args = ["taskset", "-c", str(cpu), bench, "engine-study",
             "opens", name, mode, "--runs", str(runs)]
     env = dict(os.environ, LOGISIM_BENCH_PRIVATE_CACHE=str(root))
     process = subprocess.run(args, cwd=fixtures, env=env, stdout=subprocess.PIPE, check=True)
@@ -80,7 +90,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bench", type=Path, default=REPO/"target/release/logisim-bench")
     parser.add_argument("--abi4", type=Path, default=REPO/"plugins/course/course.wasm",
-                        help="Dual-engine ABI 4 course module")
+                        help="ABI 4 course module")
     parser.add_argument("--cpu", required=True, type=int)
     parser.add_argument("--peer-cpu", required=True, type=int)
     parser.add_argument("--trials", type=int, default=5)

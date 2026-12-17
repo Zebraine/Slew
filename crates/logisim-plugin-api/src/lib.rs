@@ -1,10 +1,8 @@
 //! Versioned plugin wire contract. All messages are UTF-8 JSON, enum tags snake_case.
 //!
-//! An ABI 1–3 Wasm32 module exports `memory`, `logisim_abi: () -> i32` (returns its ABI version),
-//! `logisim_buffer: (i32) -> i32`, and `logisim_call: (i32) -> i64`.
-//! Opt-in ABI 4 replaces `logisim_abi` with exactly one function named by
-//! [`AllowedEngines::entry`]. It returns 4. Its static engine declaration and the
-//! Describe manifest must agree. Each request gets 10M units of engine-specific fuel.
+//! ABI 4 modules export memory, logisim_abi4_wasmtime: () -> i32 (returns 4),
+//! logisim_buffer: (i32) -> i32 and logisim_call: (i32) -> i64.
+//! Describe must declare Wasmtime execution and engine-specific fuel.
 //! The host allocates an initialized request buffer, writes exactly the requested bytes,
 //! then calls with that length. The returned integer packs response length in the high
 //! 32 bits and offset in the low 32 bits. Response storage remains valid until the next
@@ -41,17 +39,13 @@
 //! ports drive Error and runtime graphics are discarded. Document snapshots retain
 //! only identity/version, tool metadata and properties, never runtime state or code.
 //!
-//! V1 host limits: a 4 MiB module, 16 MiB linear memory per VM, one memory/table,
+//! Host limits: a 4 MiB module, 16 MiB linear memory per VM, one memory/table,
 //! at most 10,000 table entries, 10,000,000 Wasm fuel units per call (including buffer
 //! allocation), 256 KiB UTF-8 messages, and 64 KiB opaque state. Metadata constraints
 //! are enforced by `Manifest::validate` and `Tool::validate_evaluation/validate_update`.
 //!
-//! ABI 2 adds opt-in stable-state requests; ABI 1 retains only Describe/Evaluate.
-//! See [`StableContract`]. The manifest ABI must equal the exported ABI. Existing
-//! component schemas and event behavior are unchanged; an additive execution capability
-//! alone does not require changing the saved component version or Tool snapshot.
-//! ABI 3 adds [`StateTransition`] results for stable sampling. ABI 2 modules only
-//! receive the original StableSample request and use conservative cache invalidation.
+//! See [`StableContract`] for opt-in stable execution and [`StateTransition`]
+//! for explicit cache promises. These capabilities are independent of saved tools.
 pub mod frame;
 pub mod interaction;
 pub mod presentation;
@@ -63,57 +57,29 @@ use serde::{Deserialize, Serialize};
 pub use stable::*;
 use std::collections::BTreeMap;
 
-/// Default SDK ABI. Version 4 requires an explicit engine contract.
-pub const ABI_VERSION: u32 = 3;
-pub const EXECUTION_ABI_VERSION: u32 = 4;
+pub const ABI_VERSION: u32 = 4;
+pub const ABI_ENTRY: &str = "logisim_abi4_wasmtime";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AllowedEngines {
-    Wasmi,
-    Wasmtime,
-    Both,
+/// Required ABI 4 wire values. Unknown runtimes and metering policies fail decoding.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Execution {
+    fuel: FuelMeter,
+    engines: Runtime,
 }
 
-impl AllowedEngines {
-    /// Versioned entry point, identifiable before compiling or running a start function.
-    pub const fn entry(self) -> &'static str {
-        match self {
-            Self::Wasmi => "logisim_abi4_wasmi",
-            Self::Wasmtime => "logisim_abi4_wasmtime",
-            Self::Both => "logisim_abi4_both",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FuelMeter {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+enum FuelMeter {
+    #[default]
     #[serde(rename = "engine-specific")]
     EngineSpecific,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Execution {
-    pub fuel: FuelMeter,
-    pub engines: AllowedEngines,
-}
-
-impl Execution {
-    pub const fn new(engines: AllowedEngines) -> Self {
-        Self {
-            fuel: FuelMeter::EngineSpecific,
-            engines,
-        }
-    }
-}
-pub const STABLE_ABI_VERSION: u32 = 2;
-pub const LEGACY_ABI_VERSION: u32 = 1;
-pub fn supports_abi(abi: u32) -> bool {
-    matches!(
-        abi,
-        LEGACY_ABI_VERSION | STABLE_ABI_VERSION | ABI_VERSION | EXECUTION_ABI_VERSION
-    )
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+enum Runtime {
+    #[default]
+    #[serde(rename = "wasmtime")]
+    Wasmtime,
 }
 pub const MAX_MESSAGE: usize = 256 * 1024;
 pub const MAX_STATE: usize = 64 * 1024;
@@ -123,21 +89,11 @@ pub type Properties = BTreeMap<String, String>;
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub abi: u32,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_execution"
-    )]
-    pub execution: Option<Execution>,
+    pub execution: Execution,
     pub id: String,
     pub version: String,
     pub name: String,
     pub tools: Vec<Tool>,
-}
-fn present_execution<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<Execution>, D::Error> {
-    Execution::deserialize(d).map(Some)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,7 +217,6 @@ pub enum Request {
     Evaluate(Evaluation),
     StableContract(StableConfig),
     StableOutputs(StableEvaluation),
-    StableSample(StableEvaluation),
     StableTransition(StableEvaluation),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -276,7 +231,6 @@ pub enum Response {
     Update(Update),
     StableContract(Option<StableContract>),
     StableOutputs(StableOutputs),
-    StableState(Vec<u8>),
     StableTransition(StateTransition),
     Error(String),
 }

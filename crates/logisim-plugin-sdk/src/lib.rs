@@ -58,48 +58,15 @@ fn metadata(value: &impl serde::Serialize) -> u64 {
 }
 /// Export current ABI entry points from a cdylib. The handler must not assume the Describe
 /// instance is reused for simulation. Each component has independent module memory.
-/// ABI 1–3 modules run with wasmi. For ABI 4 the selected engine must be allowed.
-/// Each request has 10M units of engine-specific fuel. Exhaustion discards the pending
+/// Each request has 10M units of Wasmtime fuel. Exhaustion discards the pending
 /// transition and pauses simulation until reset.
-/// Prefix with `execution = Wasmi`, `Wasmtime` or `Both` to generate the ABI 4
-/// entry point and matching Describe metadata. Each request receives the selected
-/// engine's fuel budget. A module opting into both engines must tolerate different
-/// exhaustion points. Hosts reject an engine outside the declaration. Ordinary
-/// exports stay at ABI 3 and execute on wasmi.
 #[macro_export]
 macro_rules! export_plugin {
-    (execution = $engines:ident, $handler:path $(, $($extensions:tt)+)?) => {
-        $crate::export_plugin!(@execution_entry $engines);
-        #[cfg(target_arch = "wasm32")]
-        fn logisim_execution_dispatch(request: $crate::api::Request) -> $crate::api::Response {
-            match $handler(request) {
-                $crate::api::Response::Manifest(mut manifest) => {
-                    manifest.abi = $crate::api::EXECUTION_ABI_VERSION;
-                    manifest.execution = Some($crate::api::Execution::new($crate::api::AllowedEngines::$engines));
-                    $crate::api::Response::Manifest(manifest)
-                }
-                other => other,
-            }
-        }
-        $crate::export_plugin_body!(logisim_execution_dispatch $(, $($extensions)+)?);
-    };
-    (@execution_entry Wasmi) => {
-        $crate::export_plugin!(@entry "logisim_abi4_wasmi", $crate::api::EXECUTION_ABI_VERSION);
-    };
-    (@execution_entry Wasmtime) => {
-        $crate::export_plugin!(@entry "logisim_abi4_wasmtime", $crate::api::EXECUTION_ABI_VERSION);
-    };
-    (@execution_entry Both) => {
-        $crate::export_plugin!(@entry "logisim_abi4_both", $crate::api::EXECUTION_ABI_VERSION);
-    };
-    (@entry $name:literal, $version:expr) => {
+    ($($body:tt)+) => {
         #[cfg(target_arch = "wasm32")]
         #[allow(unsafe_code)]
-        #[unsafe(export_name = $name)]
-        pub extern "C" fn logisim_abi() -> u32 { $version }
-    };
-    ($($body:tt)+) => {
-        $crate::export_plugin!(@entry "logisim_abi", $crate::api::ABI_VERSION);
+        #[unsafe(no_mangle)]
+        pub extern "C" fn logisim_abi4_wasmtime() -> u32 { $crate::api::ABI_VERSION }
         $crate::export_plugin_body!($($body)+);
     };
 }

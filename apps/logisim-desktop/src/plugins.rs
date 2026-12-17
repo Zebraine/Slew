@@ -5,7 +5,7 @@ use logisim_core::{
     plugin::{PluginSource, api},
 };
 use logisim_editor::i18n::{current_language, tr, with_language};
-use logisim_plugin::{Plugin, Registry, WasmEngine};
+use logisim_plugin::{Plugin, Registry};
 #[cfg(test)]
 mod tests;
 use std::{
@@ -14,46 +14,17 @@ use std::{
     sync::OnceLock,
 };
 
-pub(crate) fn desktop_engine(preference: logisim_editor::WasmEnginePreference) -> WasmEngine {
-    if preference == logisim_editor::WasmEnginePreference::Wasmtime
-        && WasmEngine::Wasmtime.available()
-    {
-        WasmEngine::Wasmtime
-    } else {
-        WasmEngine::Wasmi
-    }
-}
-
-#[derive(Clone)]
-pub(crate) enum PluginLoader {
-    Direct(WasmEngine),
-    #[cfg(feature = "wasmtime-cache")]
-    Cached(PathBuf),
-}
-
-impl From<WasmEngine> for PluginLoader {
-    fn from(engine: WasmEngine) -> Self {
-        Self::Direct(engine)
-    }
+#[derive(Clone, Default)]
+pub(crate) struct PluginLoader {
+    pub cache_directory: Option<PathBuf>,
 }
 
 impl PluginLoader {
     pub fn load(&self, bytes: &[u8]) -> Result<Plugin, String> {
-        match self {
-            #[cfg(feature = "wasmtime-abi4")]
-            Self::Direct(WasmEngine::Wasmtime) => Self::load_native(bytes, None),
-            Self::Direct(engine) => Plugin::load_with_engine(bytes, *engine),
-            #[cfg(feature = "wasmtime-cache")]
-            Self::Cached(directory) => Self::load_native(bytes, Some(directory)),
-        }
-    }
-
-    #[cfg(feature = "wasmtime-abi4")]
-    fn load_native(bytes: &[u8], directory: Option<&Path>) -> Result<Plugin, String> {
         use logisim_plugin::module_cache::ModuleMemoryCache;
         static MODULES: std::sync::LazyLock<ModuleMemoryCache> =
             std::sync::LazyLock::new(ModuleMemoryCache::default);
-        let (plugin, outcome) = MODULES.load(bytes, directory)?;
+        let (plugin, outcome) = MODULES.load(bytes, self.cache_directory.as_deref())?;
         if std::env::var_os("LOGISIM_WASM_CACHE_TRACE").is_some() {
             eprintln!("Wasmtime cache: {}", outcome.label());
         }
@@ -164,14 +135,14 @@ impl Row {
 impl Resolution {
     #[cfg(test)]
     pub fn new(
-        loader: impl Into<PluginLoader>,
+        loader: PluginLoader,
         project: &Project,
         base: PathBuf,
         fallback_directory: Option<&Path>,
         warnings: Vec<String>,
     ) -> Self {
         Self::prepare(
-            loader.into(),
+            loader,
             project,
             base,
             fallback_directory,

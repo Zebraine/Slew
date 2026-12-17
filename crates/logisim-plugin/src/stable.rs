@@ -2,21 +2,18 @@ use super::*;
 #[cfg(test)]
 mod tests;
 use logisim_plugin_api::{
-    Event, LEGACY_ABI_VERSION, STABLE_ABI_VERSION, Signal, StableConfig, StableContract,
-    StableEvaluation, StableOutputs, StateTransition, frame,
+    Event, Signal, StableConfig, StableContract, StableEvaluation, StableOutputs, StateTransition,
+    frame,
 };
 
 impl Plugin {
     /// Query in a disposable VM before constructing a distinct execution VM.
-    /// ABI 1 modules never receive the new messages. None is an explicit opt-out,
+    /// None is an explicit opt-out,
     /// while malformed declarations/traps are errors, never silent fallbacks.
     pub fn instantiate_stable(&self, component: &Component) -> Result<Option<StableInstance>> {
         #[cfg(feature = "plugin-metrics")]
         let _span = metrics::timer("instantiate_stable");
         self.check_component(component)?;
-        if self.manifest.abi == LEGACY_ABI_VERSION {
-            return Ok(None);
-        }
         let mut query = self.instantiate(component)?;
         let response = timed!(
             "contract_query",
@@ -134,8 +131,7 @@ impl StableInstance {
     pub fn sample(&mut self, inputs: &[Signal], state: &[u8]) -> Result<Vec<u8>> {
         self.transition(inputs, state).map(|next| next.state)
     }
-    /// Sample without committing. ABI 2 results conservatively invalidate both phase
-    /// caches; only ABI 3 receives the request for explicit transition promises.
+    /// Sample without committing and validate the explicit transition promises.
     pub fn transition(&mut self, inputs: &[Signal], state: &[u8]) -> Result<StateTransition> {
         let mut run = || {
             timed!("validate", self.validate(inputs, state))?;
@@ -157,20 +153,10 @@ impl StableInstance {
                 return Ok(next);
             }
             let request = timed!("request_copy", self.request(inputs, state));
-            let next = if self.plugin.manifest.abi == STABLE_ABI_VERSION {
-                let Response::StableState(next) =
-                    self.instance.call(&Request::StableSample(request))?
-                else {
-                    return Err("Plugin did not return a stable-state sample.".into());
-                };
-                StateTransition::conservative(next)
-            } else {
-                let Response::StableTransition(next) =
-                    self.instance.call(&Request::StableTransition(request))?
-                else {
-                    return Err("Plugin did not return a stable-state transition.".into());
-                };
-                next
+            let Response::StableTransition(next) =
+                self.instance.call(&Request::StableTransition(request))?
+            else {
+                return Err("Plugin did not return a stable-state transition.".into());
             };
             timed!("validate", self.contract.validate_state(&next.state))?;
             Ok(next)

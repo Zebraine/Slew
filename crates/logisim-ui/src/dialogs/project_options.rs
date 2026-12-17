@@ -2,7 +2,6 @@ use super::*;
 use logisim_core::plugin::PluginSource;
 use logisim_editor::project::options::ProjectOptions;
 use logisim_plugin_api::presentation::Library;
-use settings::engine;
 
 fn status(source: &PluginSource, lib: Option<&Library>, plugins: &[Library]) -> &'static str {
     if lib.is_some() {
@@ -34,7 +33,6 @@ impl Ui<'_> {
             plugins: &self.model.libraries,
             fallback_sources: &self.model.host.fallback_sources,
         };
-        let h = &self.model.host;
         let doc = &self.ws.document;
         let mut summary =
             self.section(tr("Summary"))
@@ -116,17 +114,6 @@ impl Ui<'_> {
             );
             if let Some(lib) = lib {
                 deps = deps.child(format!("ABI {}", lib.manifest.abi));
-                if let Some(active) = lib.active_engine {
-                    let requested = engine(h.requested_engine);
-                    deps = deps.child(tf!("Requested: {} · Active: {}", requested, active));
-                    if requested != active {
-                        deps = deps.child(self.note(tr(if lib.manifest.execution.is_none() {
-                            "Reason: legacy ABI"
-                        } else {
-                            "Reason: engine unavailable in this build"
-                        })))
-                    }
-                }
             }
             for (key, path) in [("Path", &source.path), ("Fallback path", &source.fallback)] {
                 if !path.is_empty() {
@@ -199,11 +186,10 @@ mod tests {
                 id: "test".into(),
                 version: "3".into(),
                 name: "Unit".into(),
-                abi: 3,
-                execution: None,
+                abi: 4,
+                execution: Default::default(),
                 tools: vec![],
             },
-            active_engine: Some("wasmi"),
             presentation: Default::default(),
             interaction: Default::default(),
         }];

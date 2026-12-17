@@ -105,6 +105,7 @@ fn outputs_borrowed(
         graphics: graphics::register_words(file.words()),
     })
 }
+#[cfg(test)]
 pub fn sample(request: StableEvaluation) -> Result<Vec<u8>, String> {
     transition(request).map(|next| next.state)
 }

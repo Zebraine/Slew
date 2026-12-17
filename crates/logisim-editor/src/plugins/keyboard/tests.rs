@@ -4,8 +4,8 @@ use logisim_core::{Component, Point};
 
 fn keyboard_fixture() -> (EditSession, Id, [Library; 1]) {
     let manifest = api::Manifest {
-        execution: None,
-        abi: 3,
+        execution: Default::default(),
+        abi: 4,
         id: "keys".into(),
         version: "1".into(),
         name: "Keyboard".into(),

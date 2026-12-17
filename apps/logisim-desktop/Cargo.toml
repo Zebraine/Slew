@@ -7,11 +7,6 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[features]
-default = ["wasmtime-abi4", "wasmtime-cache"]
-wasmtime-cache = ["wasmtime-abi4", "logisim-plugin/wasmtime-cache"]
-wasmtime-abi4 = ["logisim-plugin/wasmtime-abi4"]
-
 [dependencies]
 logisim-preferences.workspace = true
 serde.workspace = true

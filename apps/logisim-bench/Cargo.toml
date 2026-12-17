@@ -7,9 +7,6 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-wasmtime-cache = ["engine-study", "wasmtime-abi4", "logisim-plugin/wasmtime-cache"]
-wasmtime-abi4 = ["logisim-plugin/wasmtime-abi4"]
-compare-wasmtime = ["engine-study", "logisim-plugin/compare-wasmtime"]
 engine-study = ["plugin-metrics", "logisim-plugin/engine-study"]
 default = ["plugin-metrics"]
 plugin-metrics = ["logisim-plugin/plugin-metrics", "logisim-sim/plugin-metrics"]

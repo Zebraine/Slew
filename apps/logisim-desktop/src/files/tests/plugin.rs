@@ -234,47 +234,7 @@ fn host_directory_loads_without_an_edit_and_only_confirmation_relocates() {
 }
 
 #[test]
-fn desktop_engine_is_pinned_before_loading_and_falls_back_only_if_unavailable() {
-    use logisim_editor::WasmEnginePreference;
-    use logisim_plugin::WasmEngine;
-    let temp = Temp::new();
-    let (mut project, wasm) = fixture("test.engine", 1);
-    fs::write(temp.path("plugin.wasm"), wasm).unwrap();
-    project.plugin_sources[0].path = "plugin.wasm".into();
-    let mut workspace = Workspace::default();
-    workspace.apply_settings(logisim_editor::Settings {
-        wasm_engine: WasmEnginePreference::Wasmi,
-        ..workspace.preferences()
-    });
-    let first = Files::for_desktop(Some(temp.path("recovery")), &mut workspace);
-    assert!(matches!(
-        first.loader,
-        PluginLoader::Direct(WasmEngine::Wasmi)
-    ));
-    workspace.apply_settings(logisim_editor::Settings {
-        wasm_engine: WasmEnginePreference::Wasmtime,
-        ..workspace.preferences()
-    });
-    let restarted = Files::for_desktop(Some(temp.path("recovery")), &mut workspace);
-    assert_eq!(
-        workspace.preferences().wasm_engine,
-        WasmEnginePreference::Wasmtime
-    );
-    assert!(restarted.dialog.is_none());
-    for files in [first, restarted] {
-        let mut resolution = Resolution::new(files.loader, &project, temp.0.clone(), None, vec![]);
-        resolution.check(0);
-        let plugin = resolution.rows[0].loaded.as_ref().unwrap();
-        assert_eq!(plugin.engine(), WasmEngine::Wasmi);
-        #[cfg(all(target_os = "linux", feature = "wasmtime-cache"))]
-        assert!(!temp.path("wasmtime-cache-v1").exists());
-    }
-}
-
-#[cfg(feature = "wasmtime-abi4")]
-#[test]
-fn reopening_a_legacy_project_uses_the_module_abi_at_its_recorded_path() {
-    use logisim_editor::WasmEnginePreference::Wasmtime;
+fn reopening_a_project_checks_the_module_at_its_recorded_path() {
     let temp = Temp::new();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let project = temp.path("examples/agent/register-file.circ");
@@ -285,23 +245,15 @@ fn reopening_a_legacy_project_uses_the_module_abi_at_its_recorded_path() {
     fs::write(&project, &original).unwrap();
 
     let mut h = super::Harness::default();
-    assert_eq!(h.ws.preferences().wasm_engine, Wasmtime);
     h.files = Files::for_desktop(Some(h.config_dir.path("recovery")), &mut h.ws);
-    for (module, abi, active) in [
-        ("plugins/abi3/course.wasm", 3, "wasmi"),
-        ("plugins/course/course.wasm", 4, "wasmtime"),
-        ("plugins/abi3/course.wasm", 3, "wasmi"),
-    ] {
-        fs::copy(root.join(module), &source).unwrap();
-        assert!(h.files.load(&project, &mut h.ws, &mut h.sim));
-        assert!(!h.files.busy());
-        let library = h.files.plugins.libraries().next().unwrap();
-        assert_eq!(
-            (library.manifest.abi, library.active_engine),
-            (abi, Some(active))
-        );
-        assert_eq!(h.ws.preferences().wasm_engine, Wasmtime);
-        assert!(!h.files.present(&h.ws).dirty);
-        assert_eq!(fs::read(&project).unwrap(), original);
-    }
+    fs::copy(root.join("plugins/course/course.wasm"), &source).unwrap();
+    assert!(h.files.load(&project, &mut h.ws, &mut h.sim));
+    assert!(!h.files.busy());
+    assert_eq!(h.files.plugins.manifests().next().unwrap().abi, 4);
+    assert!(!h.files.present(&h.ws).dirty);
+    // A cached module must never mask invalid bytes at the same path.
+    fs::write(&source, b"invalid").unwrap();
+    h.files.load(&project, &mut h.ws, &mut h.sim);
+    assert!(matches!(h.files.dialog, Some(Dialog::Plugins(_))));
+    assert_eq!(fs::read(&project).unwrap(), original);
 }

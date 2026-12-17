@@ -90,10 +90,6 @@ impl Library {
                 self.validate(&r.tool, &r.properties, &r.inputs, &r.state)?;
                 Response::StableOutputs((self.outputs)(&r.tool, &r.properties, &r.inputs))
             }
-            Request::StableSample(r) => {
-                self.validate(&r.tool, &r.properties, &r.inputs, &r.state)?;
-                Response::StableState(vec![])
-            }
             Request::StableTransition(r) => {
                 self.validate(&r.tool, &r.properties, &r.inputs, &r.state)?;
                 Response::StableTransition(Self::transition())

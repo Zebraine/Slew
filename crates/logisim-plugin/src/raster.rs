@@ -9,21 +9,24 @@ pub(super) struct RasterApi {
 }
 impl RasterApi {
     pub(super) fn load(instance: &backend::Instance, store: &mut Store) -> Result<Option<Self>> {
-        if !instance.has_export(store, "logisim_raster_version") {
+        if instance
+            .get_export(&mut *store, "logisim_raster_version")
+            .is_none()
+        {
             return Ok(None);
         }
         let version = instance
-            .get_typed_func::<(), u32>(store, "logisim_raster_version")
+            .get_typed_func::<(), u32>(&mut *store, "logisim_raster_version")
             .map_err(error)?;
         if version.call(&mut *store, ()).map_err(error)? != raster::VERSION {
             return Ok(None);
         }
         Ok(Some(Self {
             configure: instance
-                .get_typed_func(store, "logisim_raster_config")
+                .get_typed_func(&mut *store, "logisim_raster_config")
                 .map_err(error)?,
             call: instance
-                .get_typed_func(store, "logisim_raster_call")
+                .get_typed_func(&mut *store, "logisim_raster_call")
                 .map_err(error)?,
         }))
     }
@@ -41,7 +44,7 @@ impl Instance {
         if bytes.len() > MAX_MESSAGE {
             return Err("Plugin configuration exceeds message limit.".into());
         }
-        self.store.set_fuel(self.budget).map_err(error)?;
+        self.store.set_fuel(FUEL).map_err(error)?;
         let offset = self
             .buffer
             .call(&mut self.store, bytes.len() as u32)
@@ -72,7 +75,7 @@ impl Instance {
         let revision = previous.map(|i| i.revision);
         let mut request = Vec::new();
         raster::write_request(&mut request, revision, state)?;
-        self.store.set_fuel(self.budget).map_err(error)?;
+        self.store.set_fuel(FUEL).map_err(error)?;
         let offset = self
             .buffer
             .call(&mut self.store, request.len() as u32)

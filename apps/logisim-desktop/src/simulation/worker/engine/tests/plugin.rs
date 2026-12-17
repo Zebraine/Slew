@@ -2,14 +2,9 @@ use super::super::*;
 use logisim_core::{Component, Point, plugin::api};
 use logisim_plugin::Plugin;
 
-fn module(
-    runtime: logisim_plugin::WasmEngine,
-    fail: bool,
-    output_code: &str,
-    sample_code: &str,
-) -> Plugin {
+fn module(fail: bool, output_code: &str, sample_code: &str) -> Plugin {
     let manifest = api::Manifest {
-        execution: Some(api::Execution::new(api::AllowedEngines::Both)),
+        execution: Default::default(),
         abi: 4,
         id: "test.worker".into(),
         version: "1".into(),
@@ -73,7 +68,7 @@ fn module(
     };
     let wasm = wat::parse_str(format!(
         r#"(module (memory (export "memory") 2) {data}
-        (func (export "logisim_abi4_both") (result i32) i32.const 4)
+        (func (export "logisim_abi4_wasmtime") (result i32) i32.const 4)
         (func (export "logisim_buffer") (param i32) (result i32) i32.const 0)
         (func (export "logisim_call") (param i32) (result i64)
             i32.const 9 i32.load8_u i32.const 100 i32.eq
@@ -89,9 +84,7 @@ fn module(
             end))"#
     ))
     .unwrap();
-    let plugin = Plugin::load_with_engine(&wasm, runtime).unwrap();
-    assert_eq!(plugin.engine(), runtime);
-    plugin
+    Plugin::load(&wasm).unwrap()
 }
 
 #[test]
@@ -110,22 +103,7 @@ fn exhausted_outputs_pause_the_worker_before_sampling() {
 }
 
 fn assert_worker_recovery(output_code: &str, sample_code: &str, expected_error: &str) {
-    use logisim_plugin::WasmEngine;
-    for runtime in [WasmEngine::Wasmi, WasmEngine::Wasmtime]
-        .into_iter()
-        .filter(|e| e.available())
-    {
-        assert_worker_fault(runtime, output_code, sample_code, expected_error);
-    }
-}
-
-fn assert_worker_fault(
-    runtime: logisim_plugin::WasmEngine,
-    output_code: &str,
-    sample_code: &str,
-    expected_error: &str,
-) {
-    let plugin = module(runtime, true, output_code, sample_code);
+    let plugin = module(true, output_code, sample_code);
     let mut project = Project::default();
     let id = project
         .main_circuit_mut()
@@ -164,7 +142,7 @@ fn assert_worker_fault(
     assert!(!engine.sim.enabled());
     assert_eq!(engine.propagation, Propagation::Compiled);
     let mut plugins = Registry::default();
-    plugins.insert(module(runtime, false, "", "")).unwrap();
+    plugins.insert(module(false, "", "")).unwrap();
     context.plugins = plugins;
     engine.command(Command::Configure(context));
     engine.command(Command::Action(1, SimulationAction::ToggleEnabled));

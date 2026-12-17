@@ -33,21 +33,14 @@ use workspace::{Workspace, WorkspaceExt};
 
 fn main() -> std::io::Result<()> {
     let argument = std::env::args_os().nth(1);
-    if argument.as_deref() == Some(std::ffi::OsStr::new("--print-plugin-engines")) {
+    if argument.as_deref() == Some(std::ffi::OsStr::new("--print-plugin-runtime")) {
         // Packaging queries the actual executable before any preferences or window are opened.
-        use logisim_plugin::WasmEngine;
-        let engines: Vec<_> = [WasmEngine::Wasmi, WasmEngine::Wasmtime]
-            .into_iter()
-            .filter(|engine| engine.available())
-            .map(WasmEngine::code)
-            .collect();
         println!(
             "{}",
             serde_json::json!({
-                "available": engines,
-                "cache_feature": cfg!(feature = "wasmtime-cache"),
-                "default": plugins::desktop_engine(Default::default()).code(),
-                "private_disk_cache": cfg!(all(feature = "wasmtime-cache", target_os = "linux")),
+                "engine": "wasmtime",
+                "abi": logisim_core::plugin::api::ABI_VERSION,
+                "private_disk_cache": cfg!(target_os = "linux"),
             })
         );
         return Ok(());

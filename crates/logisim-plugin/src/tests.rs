@@ -1,13 +1,7 @@
 use super::*;
 use logisim_plugin_api::*;
 fn wasm(response: &Response, abi: u32, call: &str) -> Vec<u8> {
-    let entry = match response {
-        Response::Manifest(m) if abi == 4 => m
-            .execution
-            .map_or("logisim_abi4_both", |e| e.engines.entry()),
-        _ => "logisim_abi",
-    };
-    wasm_entry(response, abi, entry, call)
+    wasm_entry(response, abi, ABI_ENTRY, call)
 }
 
 fn wasm_entry(response: &Response, abi: u32, entry: &str, call: &str) -> Vec<u8> {
@@ -30,8 +24,8 @@ fn wasm_entry(response: &Response, abi: u32, entry: &str, call: &str) -> Vec<u8>
 }
 fn manifest() -> Manifest {
     Manifest {
-        execution: None,
-        abi: 1,
+        execution: Default::default(),
+        abi: 4,
         id: "test.example".into(),
         version: "1.0".into(),
         name: "Test".into(),
@@ -46,78 +40,102 @@ fn manifest() -> Manifest {
         }],
     }
 }
-fn execution_manifest(engines: AllowedEngines) -> Manifest {
-    Manifest {
-        abi: EXECUTION_ABI_VERSION,
-        execution: Some(Execution::new(engines)),
-        ..manifest()
-    }
-}
-
 #[test]
-fn both_runtime_choices_require_a_matching_static_and_manifest_contract() {
-    for abi in 1..=3 {
-        let legacy = Manifest { abi, ..manifest() };
-        let bytes = wasm(&Response::Manifest(legacy.clone()), abi, "");
-        for choice in [WasmEngine::Wasmi, WasmEngine::Wasmtime] {
-            let p = Plugin::load_with_engine(&bytes, choice).unwrap();
-            assert_eq!(p.engine(), WasmEngine::Wasmi);
-            assert_eq!(p.manifest(), &legacy);
-        }
+fn requires_exactly_one_matching_abi_entry_before_start() {
+    let m = Response::Manifest(manifest());
+    for name in ["logisim_abi", "logisim_abi4_other", "logisim_abi4_both"] {
+        assert!(admission::validate(&wasm_entry(&m, 4, name, "")).is_err());
     }
-    for allowed in [
-        AllowedEngines::Wasmi,
-        AllowedEngines::Wasmtime,
-        AllowedEngines::Both,
-    ] {
-        let m = execution_manifest(allowed);
-        let bytes = wasm(&Response::Manifest(m.clone()), 4, "");
-        for engine in [WasmEngine::Wasmi, WasmEngine::Wasmtime] {
-            let loaded = Plugin::load_with_engine(&bytes, engine);
-            match (allowed, engine) {
-                (AllowedEngines::Wasmi, WasmEngine::Wasmtime)
-                | (AllowedEngines::Wasmtime, WasmEngine::Wasmi) => {
-                    assert!(loaded.err().unwrap().contains("does not permit"))
-                }
-                _ if !engine.available() => {
-                    assert!(loaded.err().unwrap().contains("does not include"))
-                }
-                _ => {
-                    let plugin = loaded.unwrap();
-                    assert_eq!(plugin.engine(), engine);
-                    assert_eq!(plugin.manifest(), &m);
-                }
-            }
-        }
-    }
-    let m = Response::Manifest(execution_manifest(AllowedEngines::Wasmi));
-    for (name, abi, expected) in [
-        ("logisim_abi4_both", 4, "declaration differ"),
-        ("logisim_abi4_both", 3, "Unsupported plugin ABI"),
-        ("logisim_abi", 4, "Unsupported plugin ABI"),
-        ("logisim_abi4_other", 4, "Unknown ABI 4"),
-    ] {
-        let err = Plugin::load(&wasm_entry(&m, abi, name, "")).err().unwrap();
-        assert!(err.contains(expected), "{err}");
+    for abi in [1, 2, 3, 5] {
+        assert!(
+            Plugin::load(&wasm(&m, abi, ""))
+                .err()
+                .unwrap()
+                .contains("Unsupported plugin ABI")
+        );
     }
     let ambiguous = wat::parse_str(
         r#"(module
-        (func (export "logisim_abi") (export "logisim_abi4_both") (result i32) i32.const 3)
+        (func (export "logisim_abi") (export "logisim_abi4_wasmtime") (result i32) i32.const 4)
         (func $stop unreachable) (start $stop))"#,
     )
     .unwrap();
     assert!(
-        Plugin::load_with_engine(&ambiguous, WasmEngine::Wasmtime)
+        Plugin::load(&ambiguous)
             .err()
             .unwrap()
-            .contains("one plugin ABI")
+            .contains("Expected only")
     );
+}
+
+#[test]
+fn admission_rejects_malformed_binaries_and_disabled_proposals() {
+    let module = |extra: &str| {
+        wat::parse_str(format!(
+            r#"(module {extra} (func (export "{ABI_ENTRY}") (result i32) i32.const 4))"#
+        ))
+        .unwrap()
+    };
+    let valid = module("(memory 1) (table 1 funcref)");
+    assert!(admission::validate(&valid).is_ok());
+    for end in [0, 3, 7, valid.len() - 1] {
+        assert!(admission::validate(&valid[..end]).is_err());
+    }
+    let mut oversized = valid.clone();
+    oversized.resize(MAX_MODULE + 1, 0);
+    assert!(Plugin::load(&oversized).err().unwrap().contains("4 MiB"));
+    for extra in [
+        "(func (result i32) i64.const 0)",
+        "(func call 999)",
+        "(func (export \"duplicate\")) (func (export \"duplicate\"))",
+        "(import \"env\" \"host\" (func))",
+        "(import \"wasi_snapshot_preview1\" \"memory\" (memory 1))",
+        "(memory 1) (memory 1)",
+        "(table 1 funcref) (table 1 funcref)",
+        "(memory 257)",
+        "(table 10001 funcref)",
+        "(memory i64 1)",
+        "(memory 1 1 shared)",
+        "(func v128.const i32x4 0 0 0 0 drop)",
+        "(func ref.null extern drop)",
+        "(type (struct (field i32)))",
+        "(func return_call 0)",
+        "(tag (param i32))",
+    ] {
+        assert!(admission::validate(&module(extra)).is_err(), "{extra}");
+    }
+}
+
+#[test]
+fn growth_reaches_the_limit_then_traps_and_bounds_remain_checked() {
+    let m = Response::Manifest(manifest());
+    let grow = "i32.const 255 memory.grow drop i32.const 16777215 i32.const 1 i32.store8";
+    let cache = crate::module_cache::ModuleMemoryCache::default();
+    let bytes = wasm(&m, 4, grow);
+    cache.load_compact(&bytes).unwrap();
+    // The same cache must not reuse a compact compilation for the default policy.
+    assert_eq!(
+        cache.load(&bytes, None).unwrap().1,
+        crate::module_cache::Outcome::Miss
+    );
+    assert_eq!(
+        cache.load(&bytes, None).unwrap().1,
+        crate::module_cache::Outcome::RamHit
+    );
+    for violation in [
+        "i32.const 1 memory.grow drop",
+        "i32.const 16777216 i32.load8_u drop",
+    ] {
+        let bytes = wasm(&m, 4, &format!("{grow} {violation}"));
+        assert!(Plugin::load(&bytes).is_err());
+        assert!(cache.load_compact(&bytes).is_err());
+    }
 }
 
 #[test]
 fn handshake_definition_identity_duplicates_and_imports_are_checked() {
     let m = manifest();
-    let bytes = wasm(&Response::Manifest(m.clone()), 1, "");
+    let bytes = wasm(&Response::Manifest(m.clone()), 4, "");
     let mut registry = Registry::default();
     registry.load(&bytes).unwrap();
     assert!(registry.load(&bytes).is_err());
@@ -135,15 +153,15 @@ fn handshake_definition_identity_duplicates_and_imports_are_checked() {
 #[test]
 fn runaway_code_invalid_memory_and_oversized_messages_fail_boundedly() {
     let response = Response::Manifest(manifest());
-    assert!(Plugin::load(&wasm(&response, 1, "(loop $forever br $forever)")).is_err());
-    assert!(Plugin::load(&wasm(&response, 1, "unreachable")).is_err());
-    let mut bytes = wasm(&response, 1, "");
+    assert!(Plugin::load(&wasm(&response, 4, "(loop $forever br $forever)")).is_err());
+    assert!(Plugin::load(&wasm(&response, 4, "unreachable")).is_err());
+    let mut bytes = wasm(&response, 4, "");
     bytes[0] = 1;
     assert!(Plugin::load(&bytes).is_err());
     assert!(Plugin::load(&vec![0; MAX_MODULE + 1]).is_err());
     let invalid = wat::parse_str(
         r#"(module (memory (export "memory") 1)
-        (func (export "logisim_abi") (result i32) i32.const 1)
+        (func (export "logisim_abi4_wasmtime") (result i32) i32.const 4)
         (func (export "logisim_buffer") (param i32) (result i32) i32.const 65530)
         (func (export "logisim_call") (param i32) (result i64) i64.const 0))"#,
     )
@@ -153,7 +171,7 @@ fn runaway_code_invalid_memory_and_oversized_messages_fail_boundedly() {
         abi: 9,
         ..manifest()
     });
-    assert!(Plugin::load(&wasm(&bad, 1, "")).is_err());
+    assert!(Plugin::load(&wasm(&bad, 4, "")).is_err());
 }
 #[test]
 fn protocol_rejects_unknown_fields_and_noncanonical_signals() {
@@ -216,7 +234,7 @@ fn evaluation_validates_actions_outputs_graphics_state_and_fuel() {
         wat::parse_str(format!(
             r#"(module (memory (export "memory") 8)
           (data (i32.const 4096) "{m}") (data (i32.const 32768) "{r}")
-          (func (export "logisim_abi") (result i32) i32.const 1)
+          (func (export "logisim_abi4_wasmtime") (result i32) i32.const 4)
           (func (export "logisim_buffer") (param i32) (result i32) i32.const 0)
           (func (export "logisim_call") (param $n i32) (result i64)
             local.get $n i32.const {describe_len} i32.eq
@@ -310,7 +328,7 @@ fn evaluation_validates_actions_outputs_graphics_state_and_fuel() {
 fn instance_enforces_memory_table_and_response_limits() {
     // A successful manifest proves rejection in the variants below is due to the
     // resource boundary rather than a missing export or bad handshake.
-    let response = Response::Manifest(execution_manifest(AllowedEngines::Both));
+    let response = Response::Manifest(manifest());
     let json = serde_json::to_string(&response).unwrap();
     let data: String = json.bytes().map(|b| format!("\\{b:02x}")).collect();
     let module = |pages: u32, entries: u32, response_len: usize| {
@@ -318,86 +336,47 @@ fn instance_enforces_memory_table_and_response_limits() {
             r#"(module
             (memory (export "memory") {pages}) (table {entries} funcref)
             (data (i32.const 4096) "{data}")
-            (func (export "logisim_abi4_both") (result i32) i32.const 4)
+            (func (export "logisim_abi4_wasmtime") (result i32) i32.const 4)
             (func (export "logisim_buffer") (param i32) (result i32) i32.const 0)
             (func (export "logisim_call") (param i32) (result i64) i64.const {}))"#,
             ((response_len as u64) << 32) | 4096
         ))
         .unwrap()
     };
-    for engine in [WasmEngine::Wasmi, WasmEngine::Wasmtime]
-        .into_iter()
-        .filter(|e| e.available())
-    {
-        let load = |bytes: &[u8]| Plugin::load_with_engine(bytes, engine);
-        assert!(load(&module(256, 10_000, json.len())).is_ok());
-        assert!(load(&module(257, 10_000, json.len())).is_err());
-        assert!(load(&module(256, 10_001, json.len())).is_err());
-        assert_eq!(
-            load(&module(1, 1, MAX_MESSAGE + 1)).err().as_deref(),
-            Some("Plugin response exceeds message limit.")
-        );
-    }
+    let load = Plugin::load;
+    assert!(load(&module(256, 10_000, json.len())).is_ok());
+    assert!(load(&module(257, 10_000, json.len())).is_err());
+    assert!(load(&module(256, 10_001, json.len())).is_err());
+    assert_eq!(
+        load(&module(1, 1, MAX_MESSAGE + 1)).err().as_deref(),
+        Some("Plugin response exceeds message limit.")
+    );
 }
 
 #[cfg(feature = "engine-study")]
 mod engine_contract;
-
-#[test]
-fn loading_pins_the_engine_per_module_and_implicit_load_stays_wasmi() {
-    let manifest = execution_manifest(AllowedEngines::Both);
-    let bytes = wasm(&Response::Manifest(manifest.clone()), 4, "");
-    let default = Plugin::load(&bytes).unwrap();
-    assert_eq!(default.engine(), WasmEngine::Wasmi);
-    let explicit = Plugin::load_dependency_with_engine(
-        &bytes,
-        &manifest.id,
-        &manifest.version,
-        &manifest.components(),
-        WasmEngine::Wasmtime,
-    );
-    if WasmEngine::Wasmtime.available() {
-        let native = explicit.unwrap();
-        assert_eq!(native.engine(), WasmEngine::Wasmtime);
-        assert_eq!(native.manifest(), default.manifest());
-        for module in [default, native] {
-            module.instantiate(&manifest.components()[0]).unwrap();
-        }
-    } else {
-        assert!(explicit.err().unwrap().contains("does not include"));
-    }
-}
-
-#[cfg(all(target_os = "linux", feature = "wasmtime-cache"))]
+#[cfg(target_os = "linux")]
 mod module_cache;
-#[cfg(feature = "wasmtime-abi4")]
 mod module_memory;
 
 #[test]
-fn execution_metadata_is_strict_and_old_manifest_bytes_omit_it() {
-    let legacy = serde_json::to_value(manifest()).unwrap();
-    assert!(legacy.get("execution").is_none());
-    let mut json = legacy.clone();
-    json["abi"] = 4.into();
-    assert!(
-        serde_json::from_value::<Manifest>(json.clone())
-            .unwrap()
-            .validate()
-            .is_err()
-    );
+fn execution_metadata_is_required_and_strict() {
+    let mut json = serde_json::to_value(manifest()).unwrap();
+    json.as_object_mut().unwrap().remove("execution");
+    assert!(serde_json::from_value::<Manifest>(json.clone()).is_err());
     for bad in [
         serde_json::Value::Null,
-        serde_json::json!({"fuel":"portable","engines":"both"}),
+        serde_json::json!({"fuel":"portable","engines":"wasmtime"}),
         serde_json::json!({"fuel":"engine-specific","engines":"auto"}),
-        serde_json::json!({"fuel":"engine-specific","engines":"both","budget":1}),
+        serde_json::json!({"fuel":"engine-specific","engines":"wasmtime","budget":1}),
     ] {
         json["execution"] = bad;
         assert!(serde_json::from_value::<Manifest>(json.clone()).is_err());
     }
-    json["execution"] = serde_json::to_value(Execution::new(AllowedEngines::Both)).unwrap();
+    json["execution"] = serde_json::to_value(Execution::default()).unwrap();
     assert_eq!(
         serde_json::from_value::<Manifest>(json.clone()).unwrap(),
-        execution_manifest(AllowedEngines::Both)
+        manifest()
     );
     for abi in 1..=3 {
         json["abi"] = abi.into();

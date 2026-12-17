@@ -5,23 +5,11 @@ use logisim_plugin::Plugin;
 
 /// A standalone Wasm test tool with a conservative input dependency, explicit
 /// state and optional faults. No native callback stands in for plugin execution.
-fn module(id: &str, abi: u32, contract: Option<api::StableContract>, fault: &str) -> Plugin {
-    module_with_engine(logisim_plugin::WasmEngine::Wasmi, id, abi, contract, fault)
-}
-
-fn module_with_engine(
-    engine: logisim_plugin::WasmEngine,
-    id: &str,
-    abi: u32,
-    contract: Option<api::StableContract>,
-    fault: &str,
-) -> Plugin {
+fn module(id: &str, contract: Option<api::StableContract>, fault: &str) -> Plugin {
     use api::*;
-    let execution = (abi == EXECUTION_ABI_VERSION).then_some(Execution::new(AllowedEngines::Both));
-    let entry = execution.map_or("logisim_abi", |e| e.engines.entry());
     let manifest = Manifest {
-        execution,
-        abi,
+        execution: Default::default(),
+        abi: ABI_VERSION,
         id: id.into(),
         version: "1".into(),
         name: "Test plugin".into(),
@@ -52,15 +40,11 @@ fn module_with_engine(
     };
     let outputs = vec![Value::known(1, 1).into(), Value::known(1, 0).into()];
     let sample = |state| {
-        if abi >= 3 {
-            Response::StableTransition(StateTransition {
-                state,
-                outputs_changed: matches!(fault, "conservative" | "output" | "raster"),
-                fixed_point: !matches!(fault, "conservative" | "resample" | "oscillate"),
-            })
-        } else {
-            Response::StableState(state)
-        }
+        Response::StableTransition(StateTransition {
+            state,
+            outputs_changed: matches!(fault, "conservative" | "output" | "raster"),
+            fixed_point: !matches!(fault, "conservative" | "resample" | "oscillate"),
+        })
     };
     let responses = [
         Response::Manifest(manifest),
@@ -129,7 +113,7 @@ fn module_with_engine(
     let bytes = wat::parse_str(format!(
         r#"(module (memory (export "memory") 8)
       (global $outputs (mut i32) (i32.const 0)) {data} {raster}
-      (func (export "{entry}") (result i32) i32.const {abi})
+      (func (export "{ABI_ENTRY}") (result i32) i32.const {ABI_VERSION})
       (func (export "logisim_buffer") (param i32) (result i32) i32.const 0)
       (func (export "logisim_call") (param $n i32) (result i64)
         i32.const 9 i32.load8_u i32.const 100 i32.eq
@@ -146,16 +130,7 @@ fn module_with_engine(
         end))"#
     ))
     .unwrap();
-    let p = Plugin::load_with_engine(&bytes, engine).unwrap();
-    assert_eq!(
-        p.engine(),
-        if abi < EXECUTION_ABI_VERSION {
-            logisim_plugin::WasmEngine::Wasmi
-        } else {
-            engine
-        }
-    );
-    p
+    Plugin::load(&bytes).unwrap()
 }
 fn contract(combinational: bool, state: bool) -> Option<api::StableContract> {
     Some(api::StableContract {
@@ -197,7 +172,7 @@ fn plugin_feedback_is_checked_through_expressions_but_state_feedback_is_allowed(
         let p = library(
             &mut c,
             &mut registry,
-            module("test", 2, contract(combinational, true), ""),
+            module("test", contract(combinational, true), ""),
         );
         let gate = add(&mut c, Kind::Gate(Gate::Buffer));
         link(&mut c, (p, 0), (gate, 1));
@@ -238,32 +213,30 @@ fn plugin_feedback_is_checked_through_expressions_but_state_feedback_is_allowed(
 }
 #[test]
 fn missing_capabilities_reject_atomically_and_module_replacement_recovers() {
-    for abi in [1, 2] {
-        let mut c = Circuit::default();
-        let mut registry = Registry::default();
-        let p = library(&mut c, &mut registry, module("test", abi, None, ""));
-        let mut sim = Simulator::default();
-        sim.set_plugins(registry);
-        sim.synchronize(&c);
-        let before = (sim.steps(), sim.pending_count());
-        assert_eq!(
-            sim.settle_compiled().unwrap_err().reason,
-            Failure::UnsupportedComponent(p)
-        );
-        assert_eq!(before, (sim.steps(), sim.pending_count()));
-        sim.advance(32);
-        assert_eq!(sim.port_value(p, 0), Some(Value::known(1, 1)));
-        let mut replacement = Registry::default();
-        replacement
-            .insert(module("test", 2, contract(false, false), ""))
-            .unwrap();
-        sim.set_plugins(replacement);
-        sim.settle_compiled().unwrap();
-        sim.set_plugins(Registry::default());
-        assert!(
-            matches!(sim.settle_compiled().unwrap_err().reason,Failure::Plugin {component,..} if component==p)
-        );
-    }
+    let mut c = Circuit::default();
+    let mut registry = Registry::default();
+    let p = library(&mut c, &mut registry, module("test", None, ""));
+    let mut sim = Simulator::default();
+    sim.set_plugins(registry);
+    sim.synchronize(&c);
+    let before = (sim.steps(), sim.pending_count());
+    assert_eq!(
+        sim.settle_compiled().unwrap_err().reason,
+        Failure::UnsupportedComponent(p)
+    );
+    assert_eq!(before, (sim.steps(), sim.pending_count()));
+    sim.advance(32);
+    assert_eq!(sim.port_value(p, 0), Some(Value::known(1, 1)));
+    let mut replacement = Registry::default();
+    replacement
+        .insert(module("test", contract(false, false), ""))
+        .unwrap();
+    sim.set_plugins(replacement);
+    sim.settle_compiled().unwrap();
+    sim.set_plugins(Registry::default());
+    assert!(
+        matches!(sim.settle_compiled().unwrap_err().reason,Failure::Plugin {component,..} if component==p)
+    );
 }
 fn child(p: &mut Project, registry: &mut Registry, plugin: Plugin) -> (Id, Id, Id, Id) {
     let definition = p.add(plugin.manifest().id.clone()).unwrap();
@@ -287,7 +260,7 @@ fn hierarchical_feedback_check_is_invalidated_when_only_module_capabilities_chan
     let (child, _, input, output) = child(
         &mut p,
         &mut registry,
-        module("test", 2, contract(false, true), ""),
+        module("test", contract(false, true), ""),
     );
     let c = p.instance(child, Point::new(100, 100)).unwrap();
     let i = c
@@ -310,7 +283,7 @@ fn hierarchical_feedback_check_is_invalidated_when_only_module_capabilities_chan
     sim.settle_compiled().unwrap();
     let mut replacement = Registry::default();
     replacement
-        .insert(module("test", 2, contract(true, true), ""))
+        .insert(module("test", contract(true, true), ""))
         .unwrap();
     sim.set_plugins(replacement);
     let before = (sim.steps(), sim.pending_count());
@@ -325,78 +298,76 @@ fn hierarchical_feedback_check_is_invalidated_when_only_module_capabilities_chan
 }
 #[test]
 fn failed_sample_discards_all_staged_instances_before_builtin_sampling() {
-    for abi in [2, 3] {
-        let mut p = Project::default();
-        let mut registry = Registry::default();
-        let (good, g, _, _) = child(
-            &mut p,
-            &mut registry,
-            module("good", abi, contract(false, true), ""),
-        );
-        let (bad, b, _, _) = child(
-            &mut p,
-            &mut registry,
-            module("bad", abi, contract(false, true), "sample"),
-        );
-        let good = p.instance(good, Point::new(100, 100)).unwrap();
-        let bad = p.instance(bad, Point::new(600, 100)).unwrap();
-        let c = &mut p.main_circuit_mut().circuit;
-        let good = c.add_component(good);
-        let bad = c.add_component(bad);
-        let ff = add(c, Kind::FlipFlop(FlipFlop::D));
-        let clock = add(c, Kind::Pin);
-        link(c, (clock, 0), (ff, 2));
-        let data = add(c, Kind::Pin);
-        link(c, (data, 0), (ff, 3));
-        let ram = add(c, Kind::Ram);
-        let memory = c.components.iter_mut().find(|c| c.id == ram).unwrap();
-        memory.bits = 1;
-        memory.memory.interface = logisim_core::MemoryInterface::Separate;
-        memory.memory.address_bits = 2;
-        let data_port = memory.memory_port(logisim_core::MemoryRole::Input).unwrap();
-        let clock_port = memory.memory_port(logisim_core::MemoryRole::Clock).unwrap();
-        link(c, (data, 0), (ram, data_port));
-        link(c, (clock, 0), (ram, clock_port));
-        let address = add(c, Kind::Constant);
-        let constant = c.components.iter_mut().find(|c| c.id == address).unwrap();
-        constant.bits = 2;
-        constant.constant = 0;
-        link(c, (address, 0), (ram, 1));
-        let mut sim = ProjectSimulator::default();
-        sim.set_plugins(registry);
-        sim.synchronize(&p, p.main);
-        sim.advance(128);
-        sim.set_input(data, 1);
-        sim.set_input(clock, 1);
-        let error = sim.settle_compiled().unwrap_err();
-        assert_eq!(error.path, vec![bad]);
-        assert_eq!(
-            sim.view(&[]).unwrap().memory_contents(ram).unwrap().get(0),
-            0
-        );
-        assert!(matches!(error.reason,Failure::Plugin {component,..} if component==b));
-        assert!(
-            sim.view(&[good]).unwrap().plugin_states[&g]
-                .state
-                .is_empty()
-        );
-        assert_eq!(
-            sim.view(&[]).unwrap().stored_value(ff),
-            Some(Value::known(1, 0))
-        );
-        assert_eq!(
-            sim.view(&[bad]).unwrap().port_value(b, 0),
-            Some(Value::filled(1, Bit::Error))
-        );
-        assert!(
-            sim.view(&[bad])
-                .unwrap()
-                .plugin_graphics(b)
-                .unwrap()
-                .is_empty()
-        );
-        assert!(sim.settle_compiled().is_err());
-    }
+    let mut p = Project::default();
+    let mut registry = Registry::default();
+    let (good, g, _, _) = child(
+        &mut p,
+        &mut registry,
+        module("good", contract(false, true), ""),
+    );
+    let (bad, b, _, _) = child(
+        &mut p,
+        &mut registry,
+        module("bad", contract(false, true), "sample"),
+    );
+    let good = p.instance(good, Point::new(100, 100)).unwrap();
+    let bad = p.instance(bad, Point::new(600, 100)).unwrap();
+    let c = &mut p.main_circuit_mut().circuit;
+    let good = c.add_component(good);
+    let bad = c.add_component(bad);
+    let ff = add(c, Kind::FlipFlop(FlipFlop::D));
+    let clock = add(c, Kind::Pin);
+    link(c, (clock, 0), (ff, 2));
+    let data = add(c, Kind::Pin);
+    link(c, (data, 0), (ff, 3));
+    let ram = add(c, Kind::Ram);
+    let memory = c.components.iter_mut().find(|c| c.id == ram).unwrap();
+    memory.bits = 1;
+    memory.memory.interface = logisim_core::MemoryInterface::Separate;
+    memory.memory.address_bits = 2;
+    let data_port = memory.memory_port(logisim_core::MemoryRole::Input).unwrap();
+    let clock_port = memory.memory_port(logisim_core::MemoryRole::Clock).unwrap();
+    link(c, (data, 0), (ram, data_port));
+    link(c, (clock, 0), (ram, clock_port));
+    let address = add(c, Kind::Constant);
+    let constant = c.components.iter_mut().find(|c| c.id == address).unwrap();
+    constant.bits = 2;
+    constant.constant = 0;
+    link(c, (address, 0), (ram, 1));
+    let mut sim = ProjectSimulator::default();
+    sim.set_plugins(registry);
+    sim.synchronize(&p, p.main);
+    sim.advance(128);
+    sim.set_input(data, 1);
+    sim.set_input(clock, 1);
+    let error = sim.settle_compiled().unwrap_err();
+    assert_eq!(error.path, vec![bad]);
+    assert_eq!(
+        sim.view(&[]).unwrap().memory_contents(ram).unwrap().get(0),
+        0
+    );
+    assert!(matches!(error.reason,Failure::Plugin {component,..} if component==b));
+    assert!(
+        sim.view(&[good]).unwrap().plugin_states[&g]
+            .state
+            .is_empty()
+    );
+    assert_eq!(
+        sim.view(&[]).unwrap().stored_value(ff),
+        Some(Value::known(1, 0))
+    );
+    assert_eq!(
+        sim.view(&[bad]).unwrap().port_value(b, 0),
+        Some(Value::filled(1, Bit::Error))
+    );
+    assert!(
+        sim.view(&[bad])
+            .unwrap()
+            .plugin_graphics(b)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(sim.settle_compiled().is_err());
 }
 #[test]
 fn output_fault_is_visible_and_reset_recreates_the_phase_vm() {
@@ -405,7 +376,7 @@ fn output_fault_is_visible_and_reset_recreates_the_phase_vm() {
     let id = library(
         &mut c,
         &mut registry,
-        module("test", 2, contract(true, false), "second-output"),
+        module("test", contract(true, false), "second-output"),
     );
     let pin = add(&mut c, Kind::Pin);
     link(&mut c, (pin, 0), (id, 1));
@@ -424,41 +395,38 @@ fn output_fault_is_visible_and_reset_recreates_the_phase_vm() {
 }
 #[test]
 fn changing_state_without_changing_drives_is_bounded() {
-    for abi in [2, 3] {
-        let mut c = Circuit::default();
-        let mut registry = Registry::default();
-        library(
-            &mut c,
-            &mut registry,
-            module("test", abi, contract(false, true), "oscillate"),
-        );
-        let mut sim = Simulator::default();
-        sim.set_plugins(registry);
-        sim.synchronize(&c);
-        assert_eq!(
-            sim.settle_compiled().unwrap_err().reason,
-            Failure::PropagationLimit
-        );
-        assert!(sim.limited());
-        assert!(!sim.enabled());
-    }
+    let mut c = Circuit::default();
+    let mut registry = Registry::default();
+    library(
+        &mut c,
+        &mut registry,
+        module("test", contract(false, true), "oscillate"),
+    );
+    let mut sim = Simulator::default();
+    sim.set_plugins(registry);
+    sim.synchronize(&c);
+    assert_eq!(
+        sim.settle_compiled().unwrap_err().reason,
+        Failure::PropagationLimit
+    );
+    assert!(sim.limited());
+    assert!(!sim.enabled());
 }
 
 #[test]
 fn only_explicit_transition_promises_skip_output_and_sample_rechecks() {
-    for (abi, mode, samples, outputs) in [
-        (2, "", 2, 2),
-        (3, "conservative", 2, 2),
-        (3, "", 1, 1),
-        (3, "output", 1, 2),
-        (3, "resample", 2, 1),
+    for (mode, samples, outputs) in [
+        ("conservative", 2, 2),
+        ("", 1, 1),
+        ("output", 1, 2),
+        ("resample", 2, 1),
     ] {
         let mut c = Circuit::default();
         let mut registry = Registry::default();
         let id = library(
             &mut c,
             &mut registry,
-            module("test", abi, contract(false, true), mode),
+            module("test", contract(false, true), mode),
         );
         let input = add(&mut c, Kind::Pin);
         link(&mut c, (input, 0), (id, 1));
@@ -492,7 +460,7 @@ fn cooperative_batches_keep_state_only_work_pending_and_bound_convergence() {
         library(
             &mut p.main_circuit_mut().circuit,
             &mut registry,
-            module("test", 3, contract(false, true), mode),
+            module("test", contract(false, true), mode),
         );
         p.main_circuit_mut()
             .circuit
@@ -542,7 +510,7 @@ fn raster_fault_after_state_commit_publishes_error_and_stops_stable_execution() 
     let p = library(
         &mut c,
         &mut registry,
-        module("raster.test", 3, contract(false, true), "raster"),
+        module("raster.test", contract(false, true), "raster"),
     );
     let mut sim = Simulator::default();
     sim.set_plugins(registry);
@@ -562,16 +530,6 @@ fn raster_fault_after_state_commit_publishes_error_and_stops_stable_execution() 
 
 #[test]
 fn exhausted_phase_returns_before_state_commit_and_retries_the_same_fault() {
-    use logisim_plugin::WasmEngine;
-    for runtime in [WasmEngine::Wasmi, WasmEngine::Wasmtime]
-        .into_iter()
-        .filter(|e| e.available())
-    {
-        check_batch_rollback(runtime);
-    }
-}
-
-fn check_batch_rollback(runtime: logisim_plugin::WasmEngine) {
     for phase in ["fuel-output", "fuel-transition"] {
         let mut p = Project::default();
         let mut registry = Registry::default();
@@ -579,12 +537,12 @@ fn check_batch_rollback(runtime: logisim_plugin::WasmEngine) {
         let good = library(
             circuit,
             &mut registry,
-            module_with_engine(runtime, "good", 3, contract(false, true), ""),
+            module("good", contract(false, true), ""),
         );
         let bad = library(
             circuit,
             &mut registry,
-            module_with_engine(runtime, "limited", 4, contract(false, true), phase),
+            module("limited", contract(false, true), phase),
         );
         let mut sim = ProjectSimulator::default();
         sim.set_plugins(registry);

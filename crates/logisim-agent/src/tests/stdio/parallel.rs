@@ -56,7 +56,7 @@ fn pipelined_ticks_validation_close_and_eof_keep_each_sessions_order() {
             _ => {
                 assert_eq!(data["session_id"], sessions[lane]);
                 match index {
-                    0 => assert_eq!(data["wasm_engine"], "wasmi"),
+                    0 => assert_eq!(data["wasm_engine"], "wasmtime"),
                     1 | 4 => assert_eq!(data["state"]["ticks"], if index == 1 { 1 } else { 2 }),
                     3 => assert_eq!(data["ticks"], 1),
                     5 => assert_eq!(data["closed"], true),
@@ -73,7 +73,7 @@ fn pipelined_ticks_validation_close_and_eof_keep_each_sessions_order() {
 fn failed_open_releases_reservation_and_close_frees_the_sixty_fourth_slot() {
     let mut c = Client::start(&["mcp"]);
     c.initialize("2025-11-25");
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/agent/counter.circ");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/agent/register-file.lrs");
     assert_eq!(
         tool_error(&c.tool(
             "project_open",
@@ -103,6 +103,14 @@ fn failed_open_releases_reservation_and_close_frees_the_sixty_fourth_slot() {
         }
     }
     assert_eq!((sessions.len(), rejected), (64, 1));
+    // Keep a live plugin VM in every slot before closing any of the sessions.
+    for session in &sessions {
+        let reply = c.tool("simulation_open", json!({"session":session}));
+        let state = &reply["result"]["structuredContent"]["data"];
+        assert_eq!(state["wasm_engine"], "wasmtime");
+        assert_eq!(state["plugins"][0]["status"], "loaded");
+        assert_eq!(state["diagnostics"], json!([]));
+    }
     assert_eq!(
         c.tool(
             "project_close",

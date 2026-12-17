@@ -55,14 +55,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     assert_eq!(tools[0].tool.id, "register-file");
     assert_eq!(tools[1].tool.id, "riscv-probe");
-    if registry.manifests().next().unwrap().abi == api::LEGACY_ABI_VERSION {
-        for tool in &tools {
-            assert!(registry.instantiate_stable(tool)?.is_none());
-        }
-    } else {
-        stable_checks::run(&registry, &tools)?;
-        scheduling_checks::run(&registry, &tools);
-    }
+    stable_checks::run(&registry, &tools)?;
+    scheduling_checks::run(&registry, &tools);
     let (mut project, rf, clock, probe) = fixture(&tools);
     let serialized = logisim_file::serialize(&project)?;
     if let Some(path) = args.next() {

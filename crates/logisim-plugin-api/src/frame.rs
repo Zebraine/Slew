@@ -1,6 +1,6 @@
-//! Optional linear-memory transport v1 for ABI 3 stable execution.
+//! Optional linear-memory transport v1 for ABI 4 stable execution.
 //!
-//! Negotiation: an ABI 3 plugin may export `logisim_frame_version() -> u32`.
+//! Negotiation: an ABI 4 plugin may export `logisim_frame_version() -> u32`.
 //! Version 1 additionally exports `logisim_frame_config(length: u32) -> u32`
 //! and `logisim_frame_call(length: u32) -> u64`. Missing/unknown versions use JSON;
 //! a recognized version with missing or malformed exports is an error.

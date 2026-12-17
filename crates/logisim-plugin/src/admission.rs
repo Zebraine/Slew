@@ -1,60 +1,71 @@
-//! The export directory is static. Inspect it before compiling, accessing a native
-//! cache or executing a start function. The engine still validates the entire module.
-use super::*;
-use logisim_plugin_api::AllowedEngines;
-use wasmparser::{ExternalKind, Parser, Payload};
+//! Only validated core Wasm32 reaches the compiler or its native artifact cache.
+use super::{Result, backend, check_binary, error};
+use logisim_plugin_api::ABI_ENTRY;
+use wasmparser::{ExternalKind, Parser, Payload, Validator, WasmFeatures};
 
 #[derive(Clone, Copy)]
-pub(super) struct Declaration(pub Option<AllowedEngines>);
+pub(super) struct Validated<'a>(&'a [u8]);
 
-impl Declaration {
-    pub fn read(bytes: &[u8]) -> Result<Self> {
-        check_binary(bytes)?;
-        let mut entry = None;
-        for payload in Parser::new(0).parse_all(bytes) {
-            if let Payload::ExportSection(exports) = payload.map_err(error)? {
-                for export in exports {
-                    let export = export.map_err(error)?;
-                    let engines = match export.name {
-                        "logisim_abi" => None,
-                        name if name.starts_with("logisim_abi4_") => Some(
-                            [
-                                AllowedEngines::Wasmi,
-                                AllowedEngines::Wasmtime,
-                                AllowedEngines::Both,
-                            ]
-                            .into_iter()
-                            .find(|e| e.entry() == name)
-                            .ok_or("Unknown ABI 4 engine declaration.")?,
-                        ),
-                        _ => continue,
-                    };
-                    if export.kind != ExternalKind::Func || entry.replace(Self(engines)).is_some() {
-                        return Err("Expected one plugin ABI function export.".into());
+impl<'a> Validated<'a> {
+    pub(super) fn bytes(self) -> &'a [u8] {
+        self.0
+    }
+}
+
+pub(super) fn validate(bytes: &[u8]) -> Result<Validated<'_>> {
+    timed!("admission_validation", validate_module(bytes))?;
+    Ok(Validated(bytes))
+}
+
+fn validate_module(bytes: &[u8]) -> Result<()> {
+    check_binary(bytes)?;
+    // Rust emits padded call_indirect indices. Permit that encoding independently
+    // of reference types. WASM1 includes the parser's MVP GC_TYPES flag but
+    // neither the GC proposal nor reference types. Never inherit proposal defaults.
+    let features = WasmFeatures::WASM1
+        | WasmFeatures::SIGN_EXTENSION
+        | WasmFeatures::SATURATING_FLOAT_TO_INT
+        | WasmFeatures::MULTI_VALUE
+        | WasmFeatures::BULK_MEMORY
+        | WasmFeatures::CALL_INDIRECT_OVERLONG;
+    Validator::new_with_features(features)
+        .validate_all(bytes)
+        .map_err(error)?;
+    let mut entry = false;
+    for payload in Parser::new(0).parse_all(bytes) {
+        match payload.map_err(error)? {
+            Payload::ImportSection(imports) if imports.count() != 0 => {
+                return Err("Plugin imports are not supported (including WASI).".into());
+            }
+            Payload::MemorySection(memories) => {
+                for memory in memories {
+                    if memory.map_err(error)?.initial > (backend::MEMORY_BYTES / 65536) as u64 {
+                        return Err("Plugin memory exceeds 16 MiB.".into());
                     }
                 }
-                break;
             }
-        }
-        entry.ok_or_else(|| "Missing plugin ABI entry point.".into())
-    }
-
-    pub fn select(self, requested: WasmEngine) -> Result<WasmEngine> {
-        match (self.0, requested) {
-            (None, WasmEngine::Wasmtime) => {
-                eprintln!("Plugin ABI 1–3 is wasmi only. Using wasmi for this module.");
-                Ok(WasmEngine::Wasmi)
+            Payload::TableSection(tables) => {
+                for table in tables {
+                    if table.map_err(error)?.ty.initial > backend::TABLE_ELEMENTS as u64 {
+                        return Err("Plugin table exceeds 10000 entries.".into());
+                    }
+                }
             }
-            (Some(AllowedEngines::Wasmi), WasmEngine::Wasmtime)
-            | (Some(AllowedEngines::Wasmtime), WasmEngine::Wasmi) => Err(format!(
-                "Plugin ABI 4 does not permit the selected {} engine.",
-                requested.code()
-            )),
-            _ => Ok(requested),
+            Payload::ExportSection(exports) => {
+                for export in exports {
+                    let export = export.map_err(error)?;
+                    if export.name.starts_with("logisim_abi") {
+                        if export.name != ABI_ENTRY || export.kind != ExternalKind::Func {
+                            return Err(format!("Expected only the {ABI_ENTRY} ABI function."));
+                        }
+                        entry = true;
+                    }
+                }
+            }
+            _ => {}
         }
     }
-
-    pub fn entry(self) -> &'static str {
-        self.0.map_or("logisim_abi", AllowedEngines::entry)
-    }
+    entry
+        .then_some(())
+        .ok_or_else(|| format!("Missing {ABI_ENTRY} export."))
 }

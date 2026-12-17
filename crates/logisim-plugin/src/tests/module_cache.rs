@@ -36,11 +36,7 @@ fn record(root: &Path) -> PathBuf {
 fn validated_module_is_reused_and_corruption_is_rebuilt_from_wasm() {
     let tmp = Private::new("restore");
     let root = tmp.0.join("cache");
-    let bytes = wasm(
-        &Response::Manifest(execution_manifest(AllowedEngines::Both)),
-        4,
-        "",
-    );
+    let bytes = wasm(&Response::Manifest(manifest()), 4, "");
     assert_eq!(load(&bytes, &root).unwrap().1, Outcome::Miss);
     let (plugin, status) = load(&bytes, &root).unwrap();
     assert_eq!(status, Outcome::Hit);
@@ -60,7 +56,14 @@ fn validated_module_is_reused_and_corruption_is_rebuilt_from_wasm() {
         Outcome::Rebuilt(_)
     ));
     assert_eq!(load(&bytes, &root).unwrap().1, Outcome::Hit);
-    let rejected = wasm(&Response::Manifest(manifest()), 4, "");
+    let rejected = wasm(
+        &Response::Manifest(Manifest {
+            abi: 3,
+            ..manifest()
+        }),
+        4,
+        "",
+    );
     let other = tmp.0.join("rejected");
     assert!(load(&rejected, &other).is_err());
     assert_eq!(fs::read_dir(other).unwrap().count(), 0);
@@ -69,11 +72,7 @@ fn validated_module_is_reused_and_corruption_is_rebuilt_from_wasm() {
 #[test]
 fn untrusted_paths_use_uncached_wasmtime_and_preserve_the_target() {
     let tmp = Private::new("paths");
-    let bytes = wasm(
-        &Response::Manifest(execution_manifest(AllowedEngines::Both)),
-        4,
-        "",
-    );
+    let bytes = wasm(&Response::Manifest(manifest()), 4, "");
     let outside = tmp.0.join("other");
     fs::create_dir(&outside).unwrap();
     let link = tmp.0.join("link");
@@ -85,8 +84,7 @@ fn untrusted_paths_use_uncached_wasmtime_and_preserve_the_target() {
         tmp.0.join("../bad"),
         PathBuf::from("relative"),
     ] {
-        let (plugin, status) = load(&bytes, &bad).unwrap();
-        assert_eq!(plugin.engine(), WasmEngine::Wasmtime);
+        let (_, status) = load(&bytes, &bad).unwrap();
         assert!(matches!(status, Outcome::Bypassed(_)));
     }
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
@@ -117,18 +115,14 @@ fn stale_record_key_misses_and_concurrent_writers_publish_complete_records() {
     use sha2::{Digest, Sha256};
     use std::sync::Barrier;
     let tmp = Private::new("publication");
-    let bytes = wasm(
-        &Response::Manifest(execution_manifest(AllowedEngines::Both)),
-        4,
-        "",
-    );
+    let bytes = wasm(&Response::Manifest(manifest()), 4, "");
     let root = tmp.0.join("cache");
     let barrier = Barrier::new(2);
     std::thread::scope(|scope| {
         let open = || {
             barrier.wait();
             let (p, result) = load(&bytes, &root).unwrap();
-            assert_eq!(p.manifest(), &execution_manifest(AllowedEngines::Both));
+            assert_eq!(p.manifest(), &manifest());
             assert!(matches!(result, Outcome::Miss | Outcome::Hit));
         };
         let first = scope.spawn(open);
@@ -151,11 +145,7 @@ fn stale_record_key_misses_and_concurrent_writers_publish_complete_records() {
 fn obsolete_upstream_namespace_rebuilds_once() {
     use sha2::{Digest, Sha256};
     let tmp = Private::new("obsolete");
-    let bytes = wasm(
-        &Response::Manifest(execution_manifest(AllowedEngines::Both)),
-        4,
-        "",
-    );
+    let bytes = wasm(&Response::Manifest(manifest()), 4, "");
     assert_eq!(load(&bytes, &tmp.0).unwrap().1, Outcome::Miss);
     let path = record(&tmp.0);
     let mut old = fs::read(&path).unwrap();
@@ -176,11 +166,7 @@ fn obsolete_upstream_namespace_rebuilds_once() {
 #[test]
 fn scratch_cleanup_is_independent_of_background_cache_statistics() {
     let tmp = Private::new("cleanup");
-    let bytes = wasm(
-        &Response::Manifest(execution_manifest(AllowedEngines::Both)),
-        4,
-        "",
-    );
+    let bytes = wasm(&Response::Manifest(manifest()), 4, "");
     assert_eq!(load(&bytes, &tmp.0).unwrap().1, Outcome::Miss);
     std::thread::scope(|scope| {
         for _ in 0..4 {
@@ -198,27 +184,11 @@ fn scratch_cleanup_is_independent_of_background_cache_statistics() {
 fn legacy_and_disallowed_modules_never_open_the_native_cache() {
     let tmp = Private::new("selection");
     let root = tmp.0.join("cache");
-    for abi in 1..=3 {
-        let response = Response::Manifest(Manifest { abi, ..manifest() });
-        let (plugin, outcome) = load(&wasm(&response, abi, ""), &root).unwrap();
-        assert_eq!(
-            (plugin.engine(), outcome),
-            (WasmEngine::Wasmi, Outcome::LegacyWasmi)
-        );
+    for entry in ["logisim_abi", "logisim_abi4_other"] {
+        let bytes = wasm_entry(&Response::Manifest(manifest()), 4, entry, "");
+        assert!(load(&bytes, &root).is_err());
         assert!(!root.exists());
     }
-    let bytes = wasm(
-        &Response::Manifest(execution_manifest(AllowedEngines::Wasmi)),
-        4,
-        "",
-    );
-    assert!(
-        load(&bytes, &root)
-            .err()
-            .unwrap()
-            .contains("does not permit")
-    );
-    assert!(!root.exists());
 }
 
 #[test]
@@ -247,7 +217,7 @@ fn colliding_modules() -> [Vec<Vec<u8>>; 16] {
     let engine = wasmtime::Engine::new(&backend::wasmtime_config()).unwrap();
     let mut sets: [Vec<Vec<u8>>; 16] = Default::default();
     for index in 0..1024 {
-        let mut m = execution_manifest(AllowedEngines::Both);
+        let mut m = manifest();
         m.name = format!("Test {index:04}");
         let bytes = wasm(&Response::Manifest(m), 4, "");
         let set = crate::module_cache::set_for_test(&engine, &bytes) as usize;
@@ -317,11 +287,7 @@ fn v1_records_are_ignored_and_untrusted_v2_entries_are_never_replaced() {
     use sha2::{Digest, Sha256};
     let tmp = Private::new("layout");
     let root = tmp.0.join("cache");
-    let bytes = wasm(
-        &Response::Manifest(execution_manifest(AllowedEngines::Both)),
-        4,
-        "",
-    );
+    let bytes = wasm(&Response::Manifest(manifest()), 4, "");
     assert_eq!(load(&bytes, &root).unwrap().1, Outcome::Miss);
     let path = record(&root);
     let old = root.join("slot-04");
@@ -376,7 +342,7 @@ fn changed_source_at_same_path_cannot_hit_old_ram_or_disk_entries() {
         let bytes = fs::read(&source).map_err(error)?;
         cache.load(&bytes, Some(&root))
     };
-    let mut manifest = execution_manifest(AllowedEngines::Both);
+    let mut manifest = manifest();
     let original = wasm(&Response::Manifest(manifest.clone()), 4, "");
     fs::write(&source, &original).unwrap();
     assert_eq!(open().unwrap().1, Outcome::Miss);
