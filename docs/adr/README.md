@@ -15,6 +15,7 @@ Record major architectural changes here. Number each record in sequence and use 
 | [0009](0009-stable-hierarchy-scheduling.md) | Accepted, implemented | Inline stateless Stable subcircuits and schedule remaining bridges in dependency order |
 | [0010](0010-plugin-wall-clock-and-audio.md) | Accepted | Exchange explicit wall clock actions and state-derived audio commands through optional ABI 4 extensions |
 | [0011](0011-low-zoom-rendering-script-sdk-and-routed-authoring.md) | Accepted, implemented | Optimize low-zoom rendering and provide schema exports, a managed Python SDK, deterministic layout, batch routing and automatic partitioning |
+| [0012](0012-logisim-cli-reorganization-and-python-sdk.md) | Accepted (in progress) | Rename to `logisim-cli`, adopt `clap` progressive help, remove MCP and embedded docs, and move circuit policies into typed Python scripts |
 
 Acceptance records a design choice. The [project README](../../README.md) describes the desktop users can run today.
 
