@@ -2,7 +2,7 @@
 
 [Docs index](README.md) · [Project README](../README.md) · [Plugins](plugins.md) · [Project formats](formats.md)
 
-The desktop workbench uses standalone **GPUI 0.3** on top of the GUI-free `logisim-editor`, simulator, file codecs and Wasmtime plugin host.
+The desktop workbench uses standalone **GPUI 0.3** on top of the GUI-free `slew-editor`, simulator, file codecs and Wasmtime plugin host.
 
 ## First circuit
 
@@ -35,6 +35,8 @@ The desktop always runs in **Stable** mode: it converges combinational logic bef
 - For independent headless mode selection (`auto`, `stable` or `event`), use the [CLI](cli.md).
 
 ## Frame pacing, themes and preferences
+
+Slew stores `slew/preferences.json` under the user configuration directory. On Linux this is `$XDG_CONFIG_HOME` or `~/.config`, on macOS it is `~/Library/Application Support`, and on Windows it is `%APPDATA%`.
 
 - **Frame rate**: **Settings → Appearance → Max frame rate** caps live canvas updates and camera motion at **60 Hz**, **120 Hz** (default) or **VSync**, bounded by the display refresh rate. The simulation clock runs independently on its own thread.
 - **Themes & custom colors**: Choose **Light** or **Dark** mode and a built-in color scheme (**Default**, **Ayu**, **Gruvbox**, **Nord**, **Catppuccin** or **Solarized**). Default keeps your Indigo, Blue or Teal accent; named schemes provide their own accent. Under **Custom colors**, Light and Dark modes each store 8 workbench/canvas colors and 6 signal colors that override the active scheme and accent with live RGB slider or `#RRGGBB` preview.

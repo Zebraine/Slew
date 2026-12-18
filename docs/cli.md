@@ -2,7 +2,7 @@
 
 [Project README](../README.md) · [Python SDK](python-sdk.md) · [Example walkthrough](../examples/cli/README.md)
 
-Run `logisim-cli --help` to discover commands. Append `--help` at any level, for example `logisim-cli sim run --help`, for arguments, limits and examples. From an extracted package use `./logisim-cli` on Linux or macOS and `.\logisim-cli.exe` on Windows. Build the CLI separately with `cargo build --release --locked -p logisim-cli`.
+Run `slew-cli --help` to discover commands. Append `--help` at any level, for example `slew-cli sim run --help`, for arguments, limits and examples. From an extracted package use `./slew-cli` on Linux or macOS and `.\slew-cli.exe` on Windows. With dependencies cached, build the CLI separately with `cargo build --release --locked --offline -p slew-cli`.
 
 ## Choose a command
 
@@ -19,19 +19,19 @@ Run `logisim-cli --help` to discover commands. Append `--help` at any level, for
 From the repository or package root, try a counter, then build an inverter in a new workspace.
 
 ```sh
-logisim-cli inspect check examples/cli/counter.lrs
-logisim-cli inspect metrics examples/cli/counter.lrs --circuit Counter
-logisim-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
-logisim-cli inspect catalog --wasm plugins/course/course.wasm
-logisim-cli python init demo
-logisim-cli run demo/circuit.py
+slew-cli inspect check examples/cli/counter.lrs
+slew-cli inspect metrics examples/cli/counter.lrs --circuit Counter
+slew-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
+slew-cli inspect catalog --wasm plugins/course/course.wasm
+slew-cli python init demo
+slew-cli run demo/circuit.py
 ```
 
 The counter reaches 3. The starter prints both input/output pairs and saves `demo/inverter.lrs`. See [Python authoring](python-sdk.md) for layout, routing and partition policies, typed results and editor setup. Run only trusted scripts. Python runs with your account’s permissions.
 
 ## Host options
 
-Put host options before the command, for example `logisim-cli --root . --memory-limit-mib 256 serve --jobs 4`. Session requests cannot change these options.
+Put host options before the command, for example `slew-cli --root . --memory-limit-mib 256 serve --jobs 4`. Session requests cannot change these options.
 
 - `--root DIR` selects an existing directory for relative service paths, including scripts, SDK exports, test files, memory images and VCD outputs. Without it, paths start in the working directory. Absolute paths, symlinks and write sidecars are checked against the root. Choose a directory controlled by trusted processes. Python’s own filesystem calls remain unrestricted. Dependencies already recorded in projects retain their project-relative lookup and absolute fallback.
 - `--memory-limit-mib N` sets a shared admission budget of 1–16384 MiB, default 512. It estimates runtime, checkpoint, batch, waveform and cache allocations. Actual process memory can differ. For `memory_limit` inspect `error.details.breakdown`, close unused sessions or reduce concurrency.
@@ -60,11 +60,11 @@ Check the outer `ok` first. Then inspect `data.ok` for electrical checks, `data.
 | `plugin_unavailable`, `plugin_error` | Wasm source, tool definition and runtime diagnostics |
 | `python_unavailable`, `script_failed`, `script_timeout` | Interpreter selection and captured output under `error.details` |
 
-Branch on stable [error codes](https://github.com/Zebraine/logisim-rs/blob/main/crates/logisim-cli/src/errors.rs) and display the message for context.
+Branch on stable [error codes](https://github.com/Zebraine/logisim-rs/blob/main/crates/slew-cli/src/errors.rs) and display the message for context.
 
 ## Declarative tests
 
-Save the following as `counter-test.json` and run `logisim-cli sim test counter-test.json`. Paths inside specs start at the host root or working directory. An isolated test leaves interactive state untouched.
+Save the following as `counter-test.json` and run `slew-cli sim test counter-test.json`. Paths inside specs start at the host root or working directory. An isolated test leaves interactive state untouched.
 
 ```json
 {
@@ -78,11 +78,11 @@ Save the following as `counter-test.json` and run `logisim-cli sim test counter-
 }
 ```
 
-Each step has one operation. Use `setup` to load RAM, drive inputs or invoke plugin actions before sampling. Use `vcd` with a new `output` path for a waveform. For a batch, replace `steps` with `cases` containing individual named step lists. `sim test suite.json --jobs 4` runs independent cases and returns them in input order. Give every waveform its own output path. See the [typed test and simulation interfaces](https://github.com/Zebraine/logisim-rs/blob/main/crates/logisim-cli/python/logisim_cli.pyi) for step fields and result shapes.
+Each step has one operation. Use `setup` to load RAM, drive inputs or invoke plugin actions before sampling. Use `vcd` with a new `output` path for a waveform. For a batch, replace `steps` with `cases` containing individual named step lists. `sim test suite.json --jobs 4` runs independent cases and returns them in input order. Give every waveform its own output path. See the [typed test and simulation interfaces](https://github.com/Zebraine/logisim-rs/blob/main/crates/slew-cli/python/slew.pyi) for step fields and result shapes.
 
 ## Stateful JSON protocol
 
-Start `logisim-cli serve`. Send one JSON object per line on stdin and read one envelope per line from stdout. Wait for `data.session_id` from the first request, then replace `SESSION` on subsequent lines in the same process.
+Start `slew-cli serve`. Send one JSON object per line on stdin and read one envelope per line from stdout. Wait for `data.session_id` from the first request, then replace `SESSION` on subsequent lines in the same process.
 
 ```jsonl
 {"tool":"project_open","arguments":{"path":"examples/cli/counter.lrs"}}

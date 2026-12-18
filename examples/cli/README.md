@@ -1,17 +1,17 @@
 # CLI showcase
 
 Run these commands from the extracted package or repository root. Keep
-`examples/` and `plugins/` together. For `logisim-cli`, use `./logisim-cli`
-in a Linux or macOS package, `.\logisim-cli.exe` on Windows or
-`./target/release/logisim-cli` after building from source with
-`cargo build --release --locked --offline -p logisim-cli`.
+`examples/` and `plugins/` together. For `slew-cli`, use `./slew-cli`
+in a Linux or macOS package, `.\slew-cli.exe` on Windows or
+`./target/release/slew-cli` after building from source with
+`cargo build --release --locked --offline -p slew-cli`.
 
 ## Try the counter
 
 ```sh
-logisim-cli inspect check examples/cli/counter.lrs
-logisim-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
-logisim-cli run examples/cli/build_showcase.py
+slew-cli inspect check examples/cli/counter.lrs
+slew-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
+slew-cli run examples/cli/build_showcase.py
 ```
 
 The first two commands work without Python. The third runs the
@@ -31,8 +31,8 @@ directory without existing showcase files. To export only one project, use
 `convert`. The CLI rebases plugin paths and preserves persistent IDs.
 
 ```sh
-logisim-cli run examples/cli/build_showcase.py -- --export-legacy legacy-copies
-logisim-cli convert examples/cli/adder.lrs --output adder-copy.circ
+slew-cli run examples/cli/build_showcase.py -- --export-legacy legacy-copies
+slew-cli convert examples/cli/adder.lrs --output adder-copy.circ
 ```
 
 ## Explore larger designs
@@ -43,23 +43,23 @@ logisim-cli convert examples/cli/adder.lrs --output adder-copy.circ
   and hierarchy presets against the course CPU through three nested interrupts.
 
 ```sh
-logisim-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
-logisim-cli run examples/cli/pipeline-interrupt/build_pipeline_interrupt.py -- --verify --output cpu.lrs
+slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
+slew-cli run examples/cli/pipeline-interrupt/build_pipeline_interrupt.py -- --verify --output cpu.lrs
 ```
 
 ## Write your own script
 
 ```sh
-logisim-cli python init demo
-logisim-cli run demo/circuit.py
+slew-cli python init demo
+slew-cli run demo/circuit.py
 ```
 
 Open the new `demo` directory in your editor for Pyright configuration,
-`typings/logisim_cli.pyi` and a working inverter. Use `managed()` with
-[`logisim-cli run`](../../docs/cli.md) for trusted scripts.
+`typings/slew.pyi` and a working inverter. Use `managed()` with
+[`slew-cli run`](../../docs/cli.md) for trusted scripts.
 
 All four examples also run directly, for example
 `python3 examples/cli/build_showcase.py`. The [shared helper](showcase_sdk.py)
-uses an importable `logisim_cli` or exports it with `logisim-cli python sdk`
+uses an importable `slew` or exports it with `slew-cli python sdk`
 in a temporary directory. The SDK's `Client` starts and closes the standalone
 service. No third-party Python packages are required.

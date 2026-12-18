@@ -9,10 +9,10 @@ desktop can load the course Wasm module.
 ## Try it in the desktop
 
 Use **File → Open** or run this command from an extracted Linux package.
-In a checkout, use `target/release/logisim-rs` instead.
+In a checkout, use `target/release/slew` instead.
 
 ```sh
-./logisim-rs examples/cli/pipeline-interrupt/pipeline-interrupt.lrs
+./slew examples/cli/pipeline-interrupt/pipeline-interrupt.lrs
 ```
 
 1. Click **Tick** to advance the cycle counter, then enable **Auto ticks**
@@ -37,16 +37,16 @@ two flat variants in separate files.
 ```sh
 board=examples/cli/pipeline-interrupt/pipeline-interrupt.lrs
 script=examples/cli/pipeline-interrupt/build_pipeline_interrupt.py
-logisim-cli inspect metrics "$board"
-logisim-cli sim run "$board" --mode stable --ticks 16 --watch '["IRQ.Depth"]'
-logisim-cli run "$script" -- --verify
-logisim-cli run "$script" -- --output flat.lrs --mode zero-tunnels --verify
-logisim-cli run "$script" -- --output balanced.lrs --mode balanced-tunnels --verify
+slew-cli inspect metrics "$board"
+slew-cli sim run "$board" --mode stable --ticks 16 --watch '["IRQ.Depth"]'
+slew-cli run "$script" -- --verify
+slew-cli run "$script" -- --output flat.lrs --mode zero-tunnels --verify
+slew-cli run "$script" -- --output balanced.lrs --mode balanced-tunnels --verify
 ```
 
 Pass script options after `--`. Set `--wasm-cache DIR` before `run` to enable
 the Linux cache. For a new script with editor support, run
-`logisim-cli python init demo` and see the [SDK guide](../../../docs/python-sdk.md).
+`slew-cli python init demo` and see the [SDK guide](../../../docs/python-sdk.md).
 
 The [builder](build_pipeline_interrupt.py) reads the
 [course project](../../course/pipeline-interrupt.lrs) through the SDK.
@@ -75,7 +75,7 @@ return `route_blocked` if a required tunnel label has no room.
 ## Run directly with Python
 
 A standalone `Client` uses the local SDK or loads a temporary copy from
-`logisim-cli python sdk`. No Python package installation is needed.
+`slew-cli python sdk`. No Python package installation is needed.
 
 ```sh
 python3 examples/cli/pipeline-interrupt/build_pipeline_interrupt.py --verify
@@ -97,7 +97,7 @@ units. Crossings exclude junctions and intersections on the same net.
 
 | Project | Circuits | Main components | Main wires | Main crossings | Total tunnels | Total wires | Total length | Total crossings | Errors |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Course | 10 | 1,932 | 1,694 | 28 | 1,603 | 4,118 | 387,990 | 651 | 1 |
+| Course | 10 | 1,932 | 1,694 | 28 | 1,603 | 4,118 | 387,990 | 651 | 0 |
 | `zero-tunnels` | 10 | 649 | 3,138 | 4,858 | 0 | 4,759 | 1,016,950 | 5,872 | 0 |
 | `balanced-tunnels` | 10 | 936 | 2,565 | 2,034 | 414 | 4,090 | 666,610 | 2,891 | 0 |
 | `hierarchical` | 13 | 95 | 194 | 5 | 0 | 4,924 | 1,096,970 | 5,140 | 0 |
@@ -106,10 +106,10 @@ Hierarchy keeps most wiring inside the processor. Its main sheet uses
 25,420 units of wire compared with 752,270 in the flat zero-tunnel build.
 The extra boundary pins and their routes increase the project-wide length.
 
-The course project drives `ID.IR` twice from the same register. The builder
-checks that both `IR` pins in `◆IF/ID` share the same register output, retains
-both pins and connects only port 3 in the parent, leaving port 9 open.
-This removes the multiple-driver error. Electrical checks report 185
+Both `IR` pins in `◆IF/ID` share the same register output. The native course
+project keeps port 3 on `ID.IR` and isolates port 9 on `ID.IR2` to avoid
+driving one net twice. The builder checks that wiring and leaves port 9
+open when it removes the tunnels. Electrical checks report 185
 warnings in each flat build and 186 in the hierarchical build.
 
 ## Verification

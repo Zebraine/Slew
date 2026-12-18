@@ -2,11 +2,11 @@
 
 [Docs index](README.md) · [Project README](../README.md) · [Desktop](desktop.md) · [CLI](cli.md)
 
-Slew extends its component catalogue with standalone WebAssembly modules built against `logisim-plugin-api` **Wasm32 ABI 4**. Graphics, ports, properties, actions and behavior are defined by the plugin and handled generically by the host.
+Slew extends its component catalogue with standalone WebAssembly modules built against `slew-plugin-api` **Wasm32 ABI 4**. Graphics, ports, properties, actions and behavior are defined by the plugin and handled generically by the host.
 
-- The desktop, CLI and checkers use **Wasmtime with ABI 4 only**.
+- The desktop, CLI and checkers use **Wasmtime with ABI 4 only**. Build modules with the current `slew-plugin-sdk`. Its `export_plugin!` macro exports `slew_abi4_wasmtime`, `slew_buffer`, `slew_call` and the selected `slew_` extensions. Verify the result with `slew-plugin-check MODULE.wasm`.
 - The host validates every module before compilation and forbids WASI and host imports. It never executes Java or inspects JAR files.
-- The seven bundled modules under `plugins/` use version `1.0.0`: `course`, `ttl`, `ttl-combinational`, `ttl-sequential`, `input`, `display` and `lumen-io`.
+- The seven bundled modules under `plugins/` use version `1.0.0` and the manifest IDs `org.slew.course`, `org.slew.ttl`, `org.slew.ttl-combinational`, `org.slew.ttl-sequential`, `org.slew.input`, `org.slew.display` and `org.slew.lumen-io`.
 
 ## Loading and dependency resolution
 

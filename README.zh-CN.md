@@ -16,15 +16,15 @@
 
 # Slew
 
-使用 Rust 与 [GPUI](https://www.gpui.rs/) 净室开发的现代化数字逻辑电路编辑器与仿真器，同时提供原生桌面工作台与可脚本化的无界面 CLI（`logisim-cli`）。
+使用 Rust 与 [GPUI](https://www.gpui.rs/) 净室开发的现代化数字逻辑电路编辑器与仿真器，同时提供原生桌面工作台与可脚本化的无界面 CLI（`slew-cli`）。
 
-既可以在桌面端搭建层次化电路、观察实时四态信号与逐拍推进时钟，也可以通过带类型标注的 Python SDK 和命令行自动化构建、布线、等价性验证并仿真同一份 `.lrs` 工程。*（原名 `logisim-rs`；更名过渡期二进制与 crate 名称暂保留为 `logisim-rs` / `logisim-cli`，详见[路线图](docs/roadmap.md)。）*
+既可以在桌面端搭建层次化电路、观察实时四态信号与逐拍推进时钟，也可以通过带类型标注的 Python SDK 和命令行自动化构建、布线、等价性验证并仿真同一份 `.lrs` 工程。
 
 ## 特性
 
 - **层次化原理图编辑**：内置门电路、导线、算术、复用译码、时序、存储与 I/O 元件，支持自定义子电路符号以及真值表/表达式综合
 - **高速稳定态仿真**：四态信号实时着色、无环组合子电路内联、64 路位切片组合等价性验证与多核并行批量仿真
-- **可脚本化 CLI 与强类型 Python SDK**：七组 `clap` 命令（`logisim-cli`）、面向 LSP 的 `.pyi` 类型导出（`python init`）、确定性分层布局、拥塞感知布线与原子子电路拆分
+- **可脚本化 CLI 与强类型 Python SDK**：七组 `clap` 命令（`slew-cli`）、面向 LSP 的 `.pyi` 类型导出（`python init`）、确定性分层布局、拥塞感知布线与原子子电路拆分
 - **Wasmtime ABI 4 插件体系**：零 WASI/宿主导入的沙箱 WebAssembly 外设（含 ANSI 终端、像素帧缓冲、键盘、实时时钟与桌面 PCM 蜂鸣器）
 - **原生桌面工作台**：独立 GPUI 0.3 界面，支持 60/120 Hz/VSync 帧率限制、6 套浅/深色配色与自定义颜色、中英双语、可预览 PNG 导出及崩溃恢复
 
@@ -39,19 +39,21 @@
 
 ### 下载运行
 
-前往 [Releases](https://github.com/Zebraine/logisim-rs/releases) 下载 Linux x86-64、Windows x86-64 或 macOS Apple Silicon 压缩包及 `.sha256` 校验文件，核对后**完整解压**，即可启动 `./logisim-rs`（macOS 为 `Logisim rs.app`，Windows 为 `logisim-rs.exe`）与 `./logisim-cli`。
+前往 [Releases](https://github.com/Zebraine/logisim-rs/releases) 下载 Linux x86-64、Windows x86-64 或 macOS Apple Silicon 压缩包及 `.sha256` 校验文件，核对后**完整解压**，即可启动 `./slew`（macOS 为 `Slew.app`，Windows 为 `slew.exe`）与 `./slew-cli`。
 
 ### CLI 与 Python 脚本
 
+以下命令假定 `slew-cli` 已在 PATH 中。在解压目录中运行时，Linux 和 macOS 请使用 `./slew-cli`，Windows 请使用 `.\slew-cli.exe`。
+
 ```bash
-logisim-cli inspect check examples/cli/counter.lrs
-logisim-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
-logisim-cli python init demo && logisim-cli run demo/circuit.py
-logisim-cli run examples/cli/pipeline-interrupt/build_pipeline_interrupt.py -- --verify
-logisim-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
+slew-cli inspect check examples/cli/counter.lrs
+slew-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
+slew-cli python init demo && slew-cli run demo/circuit.py
+slew-cli run examples/cli/pipeline-interrupt/build_pipeline_interrupt.py -- --verify
+slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 ```
 
-执行 `logisim-cli --help`（或在任意子命令后加 `--help`）可逐层查看 `run`、`python`、`inspect`、`sim`、`convert`、`serve` 与 `config` 的用法与示例。
+执行 `slew-cli --help`（或在任意子命令后加 `--help`）可逐层查看 `run`、`python`、`inspect`、`sim`、`convert`、`serve` 与 `config` 的用法与示例。
 
 ### 精选示例
 
@@ -70,10 +72,10 @@ logisim-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 | --- | --- |
 | [桌面工作台指南](docs/desktop.md) | 入门操作、快捷键、稳定态仿真、帧率控制、配色主题、偏好设置与 PNG 导出 |
 | [无界面 CLI 指南](docs/cli.md) | 七组命令、宿主参数、Wasmtime 缓存、声明式测试与长连接 JSON 协议 |
-| [Python SDK 指南](docs/python-sdk.md) | 强类型电路建模（`logisim_cli`）、LSP `.pyi` 配置与脚本内布局/布线/分区策略 |
+| [Python SDK 指南](docs/python-sdk.md) | 强类型电路建模（`slew`）、LSP `.pyi` 配置与脚本内布局/布线/分区策略 |
 | [Wasm 插件指南](docs/plugins.md) | ABI 4 加载与依赖解析、内存与 fuel 限制、Lumen I/O 外设与模块缓存 |
 | [工程格式说明](docs/formats.md) | 原生 `.lrs` v1 二进制 CBOR 契约、冻结的旧版 `.circ` 兼容范围与转换命令 |
-| [路线图](docs/roadmap.md) 与 [架构决策](docs/adr/README.md) | 已完成里程碑、Slew 后续更名计划与完整 ADR 记录 |
+| [路线图](docs/roadmap.md) 与 [架构决策](docs/adr/README.md) | 已完成的里程碑、后续计划与完整 ADR 记录 |
 
 ## 从源码构建
 
@@ -81,14 +83,14 @@ logisim-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 
 ```bash
 cargo fetch --locked
-cargo build --release --locked --offline -p logisim-cli
-cargo run -p logisim-rs --release --locked --offline -- examples/course/redirect-pipeline.lrs
+cargo build --release --locked --offline -p slew-cli
+cargo run -p slew --release --locked --offline -- examples/course/redirect-pipeline.lrs
 ```
 
 <details>
 <summary>各平台编译桌面 GUI 所需系统依赖</summary>
 
-仅编译桌面端时需要（单独编译 `logisim-cli` 无需以下依赖）：
+仅编译桌面端时需要（单独编译 `slew-cli` 无需以下依赖）：
 
 - **Debian / Ubuntu：** `sudo apt-get update && sudo apt-get install -y build-essential pkg-config libasound2-dev libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 fontconfig fonts-noto-core fonts-noto-mono fonts-noto-cjk`（另需 Vulkan 驱动）
 - **macOS：** 带 Metal 工具链的完整 Xcode

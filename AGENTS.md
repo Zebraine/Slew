@@ -14,9 +14,9 @@ Current features are documented in [README.md](README.md). Checks, branching, co
 ## Architecture and State
 
 - `core` must not depend on GUI, filesystem or simulation runtime crates. `sim`, `file` and `ui` each depend on `core` and are assembled by the desktop host.
-- `logisim-editor` owns editing transactions, interactions and canvas scenes and—like the other 17 headless crates—must not introduce GUI dependencies. `logisim-ui` owns platform input, widgets and rendering.
+- `slew-editor` owns editing transactions, interactions and canvas scenes and—like the other 17 headless crates—must not introduce GUI dependencies. `slew-ui` owns platform input, widgets and rendering.
 - Desktop uses Rust 1.100.0 and standalone GPUI 0.3.0 with native per-platform backends and project-owned widgets. Linux build dependencies and Vulkan driver requirements are listed in [Build from source](README.md#build-from-source).
-- Build release `logisim-cli` binaries in a separate Cargo invocation so GPUI's `serde_json/preserve_order` feature does not alter CLI JSON key ordering.
+- Build release `slew-cli` binaries in a separate Cargo invocation so GPUI's `serde_json/preserve_order` feature does not alter CLI JSON key ordering.
 - Reuse modules along existing responsibilities and extend general mechanisms rather than patching around specific test circuits. Reused dependencies such as `craft-libs` must be version-pinned, retain licenses and verify GUI compatibility.
 - Separate document data from runtime state; runtime state is isolated per instance and never written to project files. ROM contents, PLA programming tables and slider values belong to the document.
 - Property and appearance edit wire/state retention rules follow observed contracts; modifying custom ports or restoring default appearance preserves existing wire coordinates.
@@ -31,7 +31,7 @@ Current features are documented in [README.md](README.md). Checks, branching, co
 
 ## Plugins
 
-- Desktop, CLI and tools use Wasmtime exclusively and follow `logisim-plugin-api` Wasm32 ABI 4. Graphics, ports, properties, actions and behavior are plugin-defined and handled generically by the host without exposing host Rust or GUI framework types.
+- Desktop, CLI and tools use Wasmtime exclusively and follow `slew-plugin-api` Wasm32 ABI 4. Graphics, ports, properties, actions and behavior are plugin-defined and handled generically by the host without exposing host Rust or GUI framework types.
 - No Java/JAR execution, WASI or host imports; resources, inputs/outputs, graphics and state must undergo bounded validation. Host pointers never cross the boundary, and linear-memory references never outlive a guest call.
 - Negotiate Stable support and caching explicitly via ABI capabilities. Missing or unknown linear-memory extensions may fall back to JSON; errors in a recognized extension must fail explicitly without silent fallback.
 - Opening a circuit resolves persisted plugin paths relative to the circuit directory first and absolute fallback second, without borrowing modules from other circuits to hide missing files. Missing or mismatched identity/version/definitions trigger centralized relinking; unresolved items render static graphics, report property errors and output `E`.
@@ -41,9 +41,9 @@ Current features are documented in [README.md](README.md). Checks, branching, co
 
 ## UI, Documentation and Workflow
 
-- English and Simplified Chinese UI strings live in `crates/logisim-editor/locales/`; translate application chrome only, never user content or `.circ` identifiers. Plugin copy uses each plugin's own dictionary with source fallback, and control IDs are language-independent.
+- English and Simplified Chinese UI strings live in `crates/slew-editor/locales/`; translate application chrome only, never user content or `.circ` identifiers. Plugin copy uses each plugin's own dictionary with source fallback, and control IDs are language-independent.
 - Keep all project documentation and dispatched task specifications in English; `README.zh-CN.md` is the sole Chinese documentation file retained in the repository.
 - Host preferences are stored in the user configuration directory and never enter documents, undo history or Git. Switching UI language preserves instance state, pause state and clock statistics. Chinese text uses system fonts.
-- Preferences are saved as v19. When loading v18 and earlier supported versions, use the Default scheme and empty overrides for missing color settings. Resolve Default, Ayu, Gruvbox, Nord, Catppuccin and Solarized in the editor. Keep Light and Dark workbench, canvas and signal overrides separate. Custom accents override the scheme signature or the Default scheme’s quick accent. Loading v17 or earlier supported versions defaults a missing `appearance.max_frame_rate` to `120 Hz`. Retired `simulation.mode` and `plugins.wasm_engine` keys are accepted on load only and dropped on save. `logisim-cli` sessions select execution mode independently via `--mode auto|stable|event`.
+- Preferences are saved as v19. When loading v18 and earlier supported versions, use the Default scheme and empty overrides for missing color settings. Resolve Default, Ayu, Gruvbox, Nord, Catppuccin and Solarized in the editor. Keep Light and Dark workbench, canvas and signal overrides separate. Custom accents override the scheme signature or the Default scheme’s quick accent. Loading v17 or earlier supported versions defaults a missing `appearance.max_frame_rate` to `120 Hz`. Retired `simulation.mode` and `plugins.wasm_engine` keys are accepted on load only and dropped on save. `slew-cli` sessions select execution mode independently via `--mode auto|stable|event`.
 - Current user instructions take priority. Follow [Git Branch and Commit Rules](CONTRIBUTING.md#git-branch-and-commit-rules) and the repository whitelist; never use `git add -f`. By default, commit minimal verified changes per step and push to `origin` without force-pushing or overwriting remote changes.
 - Prioritize thorough, complete engineering implementation of planned changes and optimizations over excessive test loops or oversized verification matrices. Run targeted checks appropriate to the change, report only actually executed verification, never treat compilation alone as functional acceptance, and never add placeholder tests.

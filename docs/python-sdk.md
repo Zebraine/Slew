@@ -1,45 +1,47 @@
 # Python SDK
 
-[CLI guide](cli.md) · [Typed interface](https://github.com/Zebraine/logisim-rs/blob/main/crates/logisim-cli/python/logisim_cli.pyi) · [Implementation](https://github.com/Zebraine/logisim-rs/blob/main/crates/logisim-cli/python/logisim_cli.py)
+[CLI guide](cli.md) · [Typed interface](https://github.com/Zebraine/logisim-rs/blob/main/crates/slew-cli/python/slew.pyi) · [Implementation](https://github.com/Zebraine/logisim-rs/blob/main/crates/slew-cli/python/slew.py)
 
 Use Python 3.10 or newer. The SDK uses only the standard library. Each client makes synchronous calls to one headless host. Keep project contexts inside the client context so sessions close before the connection.
 
 ## Start with a working circuit
 
 ```sh
-logisim-cli python init demo
-logisim-cli run demo/circuit.py
+slew-cli python init demo
+slew-cli run demo/circuit.py
 ```
 
 Open `demo` as the editor workspace. The starter places two Pins and an inverter, routes both nets in one transaction, checks the circuit, drives both input values and saves `demo/inverter.lrs`. Look in `data.stdout` for `A=0, Y=1` and `A=1, Y=0`. The first save protects an existing destination. Choose a new output filename for another build or open the saved project to edit it.
 
-`pyrightconfig.json` selects standard checking and `typings/logisim_cli.pyi`. Pyright, Basedpyright and Pylance can show component names, argument types, result keys and method documentation before the first run. Enable the Ruff extension or `ruff server` in your editor for linting and formatting. To check locally, run `pyright` and `ruff check circuit.py` inside `demo` with those tools installed. The managed host supplies the implementation at runtime.
+`pyrightconfig.json` selects standard checking and `typings/slew.pyi`. Pyright, Basedpyright and Pylance can show component names, argument types, result keys and method documentation before the first run. Enable the Ruff extension or `ruff server` in your editor for linting and formatting. To check locally, run `pyright` and `ruff check circuit.py` inside `demo` with those tools installed. The managed host supplies the implementation at runtime.
 
 For an existing workspace, create its configured stub directory first. Refresh just the interface after upgrading the host.
 
 ```sh
-logisim-cli python stubs --output demo/typings --force
+slew-cli python stubs --output demo/typings --force
 ```
 
-Both `python stubs` and `python sdk` print raw source without `--output`. An existing output directory receives `logisim_cli.pyi` or `logisim_cli.py`. Any other path names the output file. Existing files require `--force`. Use `python init DIR --force` only when you want to replace **all three** workspace files, including your script.
+Both `python stubs` and `python sdk` print raw source without `--output`. An existing output directory receives `slew.pyi` or `slew.py`. Any other path names the output file. Existing files require `--force`. Use `python init DIR --force` only when you want to replace **all three** workspace files, including your script.
 
 ## Choose a host
 
-**Managed.** Run trusted scripts with `logisim-cli run build.py --timeout 60 -- --verify`. The host provides a temporary SDK, passes arguments after `--` to the script and captures stdout and stderr. Both `managed()` and `connect()` authenticate to its loopback bridge. The returned context has `client` and an optional `root` path.
+**Managed.** Run trusted scripts with `slew-cli run build.py --timeout 60 -- --verify`. The host provides a temporary SDK, passes arguments after `--` to the script and captures stdout and stderr. Both `managed()` and `connect()` authenticate to its loopback bridge. The returned context has `client` and an optional `root` path.
+
+The host sets `SLEW_CLI_ADDR` and `SLEW_CLI_TOKEN` for the SDK and supplies `SLEW_CLI_ROOT` when you use `--root`. Keep the token private.
 
 ```python
-from logisim_cli import managed
+from slew import managed
 
 with managed() as ctx, ctx.client.open("demo/inverter.lrs") as project:
     print(project.check()["summary"])
 ```
 
-**Standalone.** Export `logisim_cli.py` beside your script with `logisim-cli python sdk --output .` and run `python3 build.py`. `Client` starts `logisim-cli serve` and reaps it on exit. Use an absolute `binary` path if the CLI is outside PATH. The optional `wasm_cache` takes a private absolute directory on Linux.
+**Standalone.** Export `slew.py` beside your script with `slew-cli python sdk --output .` and run `python3 build.py`. `Client` starts `slew-cli serve` and reaps it on exit. Use an absolute `binary` path if the CLI is outside PATH. The optional `wasm_cache` takes a private absolute directory on Linux.
 
 ```python
-from logisim_cli import Client
+from slew import Client
 
-with Client(binary="logisim-cli", root="demo", memory_limit_mib=256) as client:
+with Client(binary="slew-cli", root="demo", memory_limit_mib=256) as client:
     with client.open("inverter.lrs") as project:
         print(project.metrics()["totals"])
 ```
@@ -48,10 +50,10 @@ In both modes, relative service paths start at `--root` or the host working dire
 
 ## Author several sheets in one patch
 
-Save this as `build.py` and run `logisim-cli run build.py` from a directory with no `logic.lrs`. The child uses a custom symbol. The parent connects to it through Pin labels.
+Save this as `build.py` and run `slew-cli run build.py` from a directory with no `logic.lrs`. The child uses a custom symbol. The parent connects to it through Pin labels.
 
 ```python
-from logisim_cli import (
+from slew import (
     AppearancePort, AuthoringPolicy, LayoutConfig, NetSpec,
     PartitionGroup, RoutingPolicy, SubcircuitPolicy, managed,
 )
@@ -98,7 +100,7 @@ with managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="logic
 
 - `batch.circuit(1)` selects the initial definition. Strings in this builder refer to earlier patch aliases such as `"buf"`. Each `CircuitBuilder` appends to the same ordered patch. Pass `dry_run=True` to `project.edit` to preview, or `expected_sha256` to check the session revision.
 - `add` returns a `ComponentRef`. Explicit `label`, `bits`, `facing`, `output` and `value` override keys in `props`. Use `circuit.component(3)` for an existing local ID. Indexing returns a `PortRef` without a host call. Use zero-based indices or names from `project.snapshot()`. A Pin uses `io`, a gate uses `out` and `in0`, and subcircuits expose unique Pin labels.
-- `add_plugin` accepts a source mapping with `plugin`, `version` and project-relative `path`, or a recorded plugin ID and `version=`. Inspect the module with `logisim-cli inspect catalog --wasm FILE`. Tool properties are strings. Keep the document label separate.
+- `add_plugin` accepts a source mapping with `plugin`, `version` and project-relative `path`, or a recorded plugin ID and `version=`. Inspect the module with `slew-cli inspect catalog --wasm FILE`. Tool properties are strings. Keep the document label separate.
 - Explicit aliases share a batch namespace and expire on exit. The host resolves references after preceding edits. Reuse the same `ComponentRef` only on its owning sheet and patch. For low-level operations, use `batch.patch` or submit a standalone `PatchBuilder` with `project.patch`.
 - A clean exit sends one atomic `project_patch` and stores the reply in `batch.result`. A Python exception skips submission. A rejected operation rolls back the whole batch. Applied edits invalidate the current runtime. Saving remains explicit.
 
@@ -126,7 +128,7 @@ Partition explicit disjoint groups after routing. To infer groups, omit `groups`
 Run this from the repository or package root after building `logic.lrs` above.
 
 ```python
-from logisim_cli import managed
+from slew import managed
 
 with managed() as ctx:
     with ctx.client.open("examples/cli/counter.lrs") as counter:
@@ -163,7 +165,7 @@ Checkpoints retain settled instance state in memory. A fork owns an independent 
 Successful methods return the typed `data` payload. A protocol failure raises `CliError`. Catch it outside `project.edit` so Python exceptions also cancel submission.
 
 ```python
-from logisim_cli import CliError, managed
+from slew import CliError, managed
 
 try:
     with managed() as ctx, ctx.client.open("logic.lrs") as project:
@@ -173,4 +175,4 @@ except CliError as error:
     print(error.code, error.message, error.details.get("op_index"))
 ```
 
-Use `client.call(tool, **arguments)` or `project.call(tool, **arguments)` for raw protocol access. The latter supplies the session ID. See [replies and failures](cli.md#replies-and-failures) and the [stub](https://github.com/Zebraine/logisim-rs/blob/main/crates/logisim-cli/python/logisim_cli.pyi) for exact return fields.
+Use `client.call(tool, **arguments)` or `project.call(tool, **arguments)` for raw protocol access. The latter supplies the session ID. See [replies and failures](cli.md#replies-and-failures) and the [stub](https://github.com/Zebraine/logisim-rs/blob/main/crates/slew-cli/python/slew.pyi) for exact return fields.

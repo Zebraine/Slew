@@ -16,15 +16,15 @@
 
 # Slew
 
-A cleanroom digital logic editor and simulator written in Rust with [GPUI](https://www.gpui.rs/), offering both a native desktop workbench and a scriptable headless CLI (`logisim-cli`).
+A cleanroom digital logic editor and simulator written in Rust with [GPUI](https://www.gpui.rs/), offering both a native desktop workbench and a scriptable headless CLI (`slew-cli`).
 
-Design hierarchical circuits, inspect live four-state signals and step through clock cycles on the desktop, or build, route, verify and simulate the exact same `.lrs` projects from typed Python scripts and the command line. *(Formerly `logisim-rs`; binaries and crates remain `logisim-rs` / `logisim-cli` during the rename transition — see the [roadmap](docs/roadmap.md).)*
+Design hierarchical circuits, inspect live four-state signals and step through clock cycles on the desktop, or build, route, verify and simulate the exact same `.lrs` projects from typed Python scripts and the command line.
 
 ## Features
 
 - **Hierarchical schematic editor:** gates, wiring, arithmetic, plexers, sequential logic, memory, I/O, custom subcircuit symbols and truth-table/expression synthesis
 - **Fast Stable simulation:** four-state evaluation, live signal coloring, acyclic subcircuit inlining, 64-way bit-sliced combinational equivalence and parallel headless batches
-- **Scriptable CLI & typed Python SDK:** seven-group `clap` CLI (`logisim-cli`), LSP-ready `.pyi` stubs (`python init`), deterministic layered layout, congestion-aware routing and atomic subcircuit partitioning
+- **Scriptable CLI & typed Python SDK:** seven-group `clap` CLI (`slew-cli`), LSP-ready `.pyi` stubs (`python init`), deterministic layered layout, congestion-aware routing and atomic subcircuit partitioning
 - **Wasmtime ABI 4 plugins:** sandboxed WebAssembly peripherals (including ANSI TTY, pixel framebuffer, keyboard, RTC clock and live desktop PCM buzzer) with zero WASI or host imports
 - **Modern native desktop:** standalone GPUI 0.3 workbench with 60/120 Hz/VSync frame pacing, six light/dark themes with per-mode custom colors, bilingual UI, interactive PNG export and crash recovery
 
@@ -39,19 +39,21 @@ Design hierarchical circuits, inspect live four-state signals and step through c
 
 ### Download
 
-Grab the archive and `.sha256` checksum for Linux x86-64, Windows x86-64 or macOS Apple Silicon from [Releases](https://github.com/Zebraine/logisim-rs/releases), verify the checksum and extract the entire archive before running `./logisim-rs` (or `Logisim rs.app` / `logisim-rs.exe`) and `./logisim-cli`.
+Grab the archive and `.sha256` checksum for Linux x86-64, Windows x86-64 or macOS Apple Silicon from [Releases](https://github.com/Zebraine/logisim-rs/releases), verify the checksum and extract the entire archive before running `./slew` (or `Slew.app` / `slew.exe`) and `./slew-cli`.
 
 ### CLI & Python
 
+These commands assume `slew-cli` is on your PATH. In the extracted archive use `./slew-cli` on Linux or macOS and `.\slew-cli.exe` on Windows.
+
 ```bash
-logisim-cli inspect check examples/cli/counter.lrs
-logisim-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
-logisim-cli python init demo && logisim-cli run demo/circuit.py
-logisim-cli run examples/cli/pipeline-interrupt/build_pipeline_interrupt.py -- --verify
-logisim-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
+slew-cli inspect check examples/cli/counter.lrs
+slew-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
+slew-cli python init demo && slew-cli run demo/circuit.py
+slew-cli run examples/cli/pipeline-interrupt/build_pipeline_interrupt.py -- --verify
+slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 ```
 
-Run `logisim-cli --help` (or `<command> --help`) to explore `run`, `python`, `inspect`, `sim`, `convert`, `serve` and `config`.
+Run `slew-cli --help` (or `<command> --help`) to explore `run`, `python`, `inspect`, `sim`, `convert`, `serve` and `config`.
 
 ### Featured Examples
 
@@ -68,10 +70,10 @@ Run `logisim-cli --help` (or `<command> --help`) to explore `run`, `python`, `in
 | --- | --- |
 | [Desktop workbench](docs/desktop.md) | First circuit, shortcuts, Stable simulation, frame pacing, themes, preferences and PNG export |
 | [Headless CLI](docs/cli.md) | Command groups, host options, Wasmtime cache, declarative tests and stateful JSON protocol |
-| [Python SDK](docs/python-sdk.md) | Typed authoring (`logisim_cli`), LSP `.pyi` setup, script-owned routing/layout/partition policies |
+| [Python SDK](docs/python-sdk.md) | Typed authoring (`slew`), LSP `.pyi` setup, script-owned routing/layout/partition policies |
 | [Wasm plugins](docs/plugins.md) | ABI 4 loading, dependency resolution, fuel/memory limits, Lumen I/O and module caching |
 | [Project formats](docs/formats.md) | Native `.lrs` v1 binary CBOR contract, frozen legacy `.circ` XML support and conversion |
-| [Roadmap](docs/roadmap.md) & [ADRs](docs/adr/README.md) | Completed milestones, Slew rename plan and architecture decision records |
+| [Roadmap](docs/roadmap.md) & [ADRs](docs/adr/README.md) | Completed milestones, upcoming work and architecture decision records |
 
 ## Build from Source
 
@@ -79,14 +81,14 @@ Requires the pinned **Rust 1.100.0** toolchain (`rust-toolchain.toml`). Build th
 
 ```bash
 cargo fetch --locked
-cargo build --release --locked --offline -p logisim-cli
-cargo run -p logisim-rs --release --locked --offline -- examples/course/redirect-pipeline.lrs
+cargo build --release --locked --offline -p slew-cli
+cargo run -p slew --release --locked --offline -- examples/course/redirect-pipeline.lrs
 ```
 
 <details>
 <summary>Platform GUI build dependencies</summary>
 
-Only needed when building the desktop (`logisim-cli` needs none):
+Only needed when building the desktop (`slew-cli` needs none):
 
 - **Debian / Ubuntu:** `sudo apt-get update && sudo apt-get install -y build-essential pkg-config libasound2-dev libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 fontconfig fonts-noto-core fonts-noto-mono fonts-noto-cjk` (plus a Vulkan driver)
 - **macOS:** full Xcode with Metal tools

@@ -2,7 +2,7 @@
 
 [Project README](../README.md) · [简体中文 README](../README.zh-CN.md)
 
-Slew (formerly `logisim-rs`) provides a GPUI desktop workbench and a scriptable headless CLI sharing the same Rust circuit, simulation, file and Wasm plugin core.
+Slew provides a GPUI desktop workbench and a scriptable headless CLI sharing the same Rust circuit, simulation, file and Wasm plugin core.
 
 ## Guides
 
@@ -10,7 +10,7 @@ Slew (formerly `logisim-rs`) provides a GPUI desktop workbench and a scriptable 
 | --- | --- |
 | [Desktop workbench](desktop.md) | First circuit, keyboard shortcuts, Stable simulation, frame pacing, themes and custom colors, preferences and PNG export. |
 | [Headless CLI](cli.md) | Command groups, host options, Wasmtime cache, declarative tests and the stateful JSON protocol. |
-| [Python SDK](python-sdk.md) | Typed authoring with `logisim_cli`, LSP `.pyi` setup, script-owned routing/layout/partition policies and simulation verification. |
+| [Python SDK](python-sdk.md) | Typed authoring with `slew`, LSP `.pyi` setup, script-owned routing/layout/partition policies and simulation verification. |
 | [Wasm plugins](plugins.md) | ABI 4 loading, dependency resolution, resource/fuel limits, Lumen I/O peripherals and Wasmtime module caching. |
 | [Project formats](formats.md) | Native `.lrs` v1 binary CBOR contract, frozen legacy `.circ` XML support, saving, recovery and conversion. |
 | [Roadmap](roadmap.md) | Completed milestones and upcoming work for Slew. |
