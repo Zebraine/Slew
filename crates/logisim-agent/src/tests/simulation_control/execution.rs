@@ -553,3 +553,126 @@ fn run_stops_at_the_first_unsettled_edge_and_preserves_the_limit() {
         "invalid_state"
     );
 }
+
+#[test]
+fn checkpoint_admission_invalidation_and_fork_edits_are_session_local() {
+    let mut s = session(&memory_project(), "stable");
+    assert_eq!(
+        s.call("simulation_checkpoint", json!({"label":"字".repeat(129)}))
+            .unwrap_err()
+            .code,
+        "invalid_arguments"
+    );
+    let saved = s
+        .call("simulation_checkpoint", json!({"label":"a"}))
+        .unwrap();
+    let saved_id = json!({"checkpoint": saved["checkpoint_id"]});
+    s.call("simulation_set_enabled", json!({"enabled":false}))
+        .unwrap();
+    s.call(
+        "simulation_memory_write",
+        json!({"label":"Data","path":["Left"],"words":[55]}),
+    )
+    .unwrap();
+    for tool in ["simulation_checkpoint", "simulation_fork"] {
+        assert_eq!(s.call(tool, json!({})).unwrap_err().code, "not_settled");
+    }
+    let fork = s.call("simulation_fork", saved_id.clone()).unwrap();
+    let parent = std::mem::replace(&mut s.id, fork["session_id"].as_str().unwrap().into());
+    assert!(std::sync::Arc::ptr_eq(
+        &s.service.sessions[&parent].project,
+        &s.service.sessions[&s.id].project
+    ));
+    assert_eq!(
+        s.call("simulation_restore", saved_id.clone())
+            .unwrap_err()
+            .code,
+        "invalid_checkpoint"
+    );
+    let child_saved = s.call("simulation_checkpoint", json!({})).unwrap();
+    assert_eq!(child_saved["checkpoints"], 1);
+    let original = s.call("project_snapshot", json!({})).unwrap();
+    let root = &original["main"];
+    let patch = json!({"dry_run":false,"ops":[{"op":"add_component","circuit":root,"kind":"Pin","position":[800,800]}]});
+    assert_eq!(s.call("project_patch", patch).unwrap()["changed"], true);
+    assert!(!std::sync::Arc::ptr_eq(
+        &s.service.sessions[&parent].project,
+        &s.service.sessions[&s.id].project
+    ));
+    assert_eq!(
+        s.call(
+            "simulation_restore",
+            json!({"checkpoint":child_saved["checkpoint_id"]})
+        )
+        .unwrap_err()
+        .code,
+        "invalid_checkpoint"
+    );
+    s.id = parent;
+    assert_eq!(
+        s.call("project_snapshot", json!({})).unwrap()["circuits"],
+        original["circuits"]
+    );
+    assert_eq!(
+        s.call("simulation_restore", saved_id.clone()).unwrap()["enabled"],
+        true
+    );
+    for count in 2..=32 {
+        assert_eq!(
+            s.call("simulation_checkpoint", json!({})).unwrap()["checkpoints"],
+            count
+        );
+    }
+    let err = s.call("simulation_checkpoint", json!({})).unwrap_err();
+    assert_eq!(err.code, "resource_limit");
+    assert_eq!(err.details["max_checkpoints"], 32);
+    s.call("simulation_open", json!({"circuit":"Bank"}))
+        .unwrap();
+    let next = s.call("simulation_checkpoint", json!({})).unwrap();
+    assert_eq!(next["checkpoints"], 1);
+    assert_ne!(next["checkpoint_id"], saved["checkpoint_id"]);
+    assert_eq!(
+        s.call("simulation_restore", saved_id).unwrap_err().code,
+        "invalid_checkpoint"
+    );
+}
+
+#[test]
+fn checkpoint_bytes_include_compressed_ram_even_when_the_image_is_shared() {
+    let mut project = Project::default();
+    let mut ram = component(Kind::Ram, 300, 100);
+    ram.memory.interface = logisim_core::MemoryInterface::Separate;
+    ram.memory.address_bits = 17;
+    let id = project.main_circuit_mut().circuit.add_component(ram);
+    let mut s = session(&native(project), "stable");
+    let empty = s.call("simulation_checkpoint", json!({})).unwrap()["bytes"]
+        .as_u64()
+        .unwrap();
+    fs::write(
+        s.temp.0.join("ram.hex"),
+        format!("v2.0 raw\n{}", "1 0 ".repeat(65536)),
+    )
+    .unwrap();
+    s.call(
+        "simulation_memory_write",
+        json!({"id":id,"hex_path":"ram.hex"}),
+    )
+    .unwrap();
+    let saved = s.call("simulation_checkpoint", json!({})).unwrap();
+    let bytes = saved["bytes"].as_u64().unwrap();
+    assert!(bytes >= empty + 131072 * 8);
+    let allowed = (64 * 1024 * 1024 - empty) / bytes;
+    assert!(allowed < 31);
+    for _ in 1..allowed {
+        s.call("simulation_checkpoint", json!({})).unwrap();
+    }
+    let error = s.call("simulation_checkpoint", json!({})).unwrap_err();
+    assert_eq!(error.code, "resource_limit");
+    assert_eq!(error.details["bytes"], empty + bytes * allowed);
+    assert_eq!(error.details["requested_bytes"], bytes);
+    s.call(
+        "simulation_restore",
+        json!({"checkpoint":saved["checkpoint_id"]}),
+    )
+    .unwrap();
+}

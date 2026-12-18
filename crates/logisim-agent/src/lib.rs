@@ -137,6 +137,20 @@ pub enum Request {
         #[serde(default)]
         mode: SimulationMode,
     },
+    SimulationCheckpoint {
+        session: String,
+        #[serde(default, deserialize_with = "supplied")]
+        label: Option<String>,
+    },
+    SimulationRestore {
+        session: String,
+        checkpoint: String,
+    },
+    SimulationFork {
+        session: String,
+        #[serde(default, deserialize_with = "supplied")]
+        checkpoint: Option<String>,
+    },
     SimulationState {
         session: String,
         #[serde(default, deserialize_with = "supplied")]
@@ -242,6 +256,9 @@ impl Request {
             | Self::ProjectSave { session, .. }
             | Self::ProjectClose { session }
             | Self::SimulationOpen { session, .. }
+            | Self::SimulationCheckpoint { session, .. }
+            | Self::SimulationRestore { session, .. }
+            | Self::SimulationFork { session, .. }
             | Self::SimulationState { session, .. }
             | Self::SimulationTest { session, .. }
             | Self::SimulationRun(Run { session, .. })
@@ -279,6 +296,7 @@ const MAX_SESSIONS: usize = 64;
 
 #[derive(Default)]
 pub struct Service {
+    cache: std::sync::Arc<project::Cache>,
     wasm_cache: Option<PathBuf>,
     root: Option<paths::Root>,
     sessions: HashMap<String, Session>,
@@ -316,7 +334,11 @@ impl Service {
     }
 
     fn open_session(&mut self, id: String, path: &Path) -> Result<Value> {
-        let session = Session::open(&self.resolve_path(path)?, self.wasm_cache.clone())?;
+        let session = Session::open(
+            &self.resolve_path(path)?,
+            self.wasm_cache.clone(),
+            &self.cache,
+        )?;
         let data = session.summary(&id);
         self.sessions.insert(id, session);
         Ok(data)
@@ -451,7 +473,9 @@ impl Service {
                     .unwrap_or(doc.project.main);
                 let created = active != Some(root);
                 if created {
+                    doc.clear_checkpoints();
                     doc.simulation = Some(simulation::Runtime::open(
+                        &self.cache,
                         &doc.project,
                         &doc.path,
                         doc.wasm_cache.as_deref(),
@@ -464,6 +488,27 @@ impl Service {
                 state["opened"] = true.into();
                 state["created"] = created.into();
                 Ok(state)
+            }
+            Request::SimulationCheckpoint { session, label } => self
+                .sessions
+                .get_mut(&session)
+                .ok_or_else(unknown_session)?
+                .checkpoint(&session, label),
+            Request::SimulationRestore {
+                session,
+                checkpoint,
+            } => self
+                .sessions
+                .get_mut(&session)
+                .ok_or_else(unknown_session)?
+                .restore(&session, &checkpoint),
+            Request::SimulationFork {
+                session,
+                checkpoint,
+            } => {
+                let id = new_session_id(&self.sessions)?;
+                let seed = self.fork_seed(&session, checkpoint)?;
+                self.open_fork(id, seed)
             }
             Request::SimulationPluginAction {
                 session,

@@ -1,4 +1,6 @@
 //! Session-owned root circuit simulation and current signal observations.
+mod checkpoint;
+pub(crate) use checkpoint::Saved;
 pub(crate) mod condition;
 pub(crate) mod control;
 pub(crate) mod memory;
@@ -67,6 +69,7 @@ pub enum SimulationMode {
     Event,
 }
 
+#[derive(Clone)]
 enum Engine {
     Stable,
     Event { fallback: Option<String> },
@@ -76,7 +79,7 @@ pub(crate) struct Runtime {
     sim: ProjectSimulator,
     mode: SimulationMode,
     engine: Engine,
-    plugins: Vec<Value>,
+    plugins: std::sync::Arc<Vec<Value>>,
     registry: logisim_plugin::Registry,
     failure: Option<String>,
     step_origin: u64,
@@ -84,7 +87,8 @@ pub(crate) struct Runtime {
 
 impl Runtime {
     pub(crate) fn open(
-        project: &Project,
+        templates: &crate::project::Cache,
+        project: &std::sync::Arc<Project>,
         path: &Path,
         cache: Option<&Path>,
         root: logisim_core::Id,
@@ -95,9 +99,17 @@ impl Runtime {
             path.parent().expect("absolute project file"),
             cache,
         );
-        let mut sim = ProjectSimulator::default();
-        sim.set_plugins(registry.clone());
-        sim.synchronize(project, root);
+        let sim = match templates.compile(project, root, &registry) {
+            Ok(template) => ProjectSimulator::from_template(template, registry.clone())
+                .expect("matching module registry"),
+            Err(_) => {
+                // Keep the existing failed-open diagnostic envelope on invalid hierarchies.
+                let mut sim = ProjectSimulator::default();
+                sim.set_plugins(registry.clone());
+                sim.synchronize(project, root);
+                sim
+            }
+        };
         let mut runtime = Self {
             sim,
             mode,
@@ -105,7 +117,7 @@ impl Runtime {
                 SimulationMode::Event => Engine::Event { fallback: None },
                 SimulationMode::Stable | SimulationMode::Auto => Engine::Stable,
             },
-            plugins,
+            plugins: plugins.into(),
             registry,
             failure: None,
             step_origin: 0,
@@ -300,7 +312,7 @@ impl Runtime {
         }
         let diagnostics = self.diagnostics(&scope.path);
         json!({"session_id":session,"main":project.main,"root":self.root_info(project),"enabled":sim.enabled(),"limited":sim.limited(),"steps":sim.steps() - self.step_origin,"ticks":sim.ticks(),
-        "pending_count":sim.pending_count(),"mode":self.mode,"error":self.failure,"engine":engine,"wasm_engine":"wasmtime","fallback_reason":fallback,"components":components,"wires":wires,"pins":pins,"probes":probes,"inputs":inputs,"diagnostics":diagnostics,"plugins":self.plugins})
+        "pending_count":sim.pending_count(),"mode":self.mode,"error":self.failure,"engine":engine,"wasm_engine":"wasmtime","fallback_reason":fallback,"components":components,"wires":wires,"pins":pins,"probes":probes,"inputs":inputs,"diagnostics":diagnostics,"plugins":*self.plugins})
     }
 
     fn diagnostics(&self, path: &[logisim_core::Id]) -> Vec<Value> {

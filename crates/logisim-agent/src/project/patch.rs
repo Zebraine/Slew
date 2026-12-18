@@ -329,7 +329,7 @@ impl ProjectOp {
 }
 
 struct Preview {
-    project: Project,
+    project: std::sync::Arc<Project>,
     changes: Vec<Value>,
     allocated: HashSet<u128>,
 }
@@ -343,13 +343,14 @@ fn preview(
     root: Option<&Root>,
 ) -> Result<Preview> {
     let original = &session.project;
-    let mut candidate = original.clone();
+    let mut edited = original.clone();
+    let candidate = std::sync::Arc::make_mut(&mut edited);
     let mut manifests = Manifests::new(&session.path, session.wasm_cache.as_deref());
     let mut changes = Vec::with_capacity(ops.len());
     let mut ids = BatchIds::new(session_id, &session.issued);
     for (index, op) in ops.iter().enumerate() {
         changes.push(
-            op.apply(&mut candidate, &mut manifests, root, &mut ids)
+            op.apply(candidate, &mut manifests, root, &mut ids)
                 .map_err(|e| indexed(e, index))?,
         );
     }
@@ -387,9 +388,9 @@ fn preview(
             }
         }
     }
-    super::saveable(&candidate, &session.path)?;
+    super::saveable(candidate, &session.path)?;
     Ok(Preview {
-        project: candidate,
+        project: edited,
         changes,
         allocated: ids.fresh,
     })
@@ -427,8 +428,9 @@ impl Session {
         let changed = previewed.project != self.project;
         if !dry_run {
             self.issued.commit(previewed.allocated);
-            self.project = previewed.project;
             if changed {
+                self.project = previewed.project;
+                self.checkpoints.clear();
                 self.simulation = None;
             }
         }

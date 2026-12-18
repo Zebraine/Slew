@@ -1,6 +1,8 @@
 //! Project sessions and projections of their circuit-scoped item identities.
 mod builtins;
+mod cache;
 pub(crate) mod catalog;
+mod checkpoint;
 mod edit;
 mod ids;
 mod inspection;
@@ -13,12 +15,16 @@ pub(crate) mod reference;
 mod save;
 mod schema;
 use crate::{Error, Result, digest, io};
+pub(crate) use cache::Cache;
+pub(crate) use checkpoint::ForkSeed;
 use logisim_core::{AgentIdKind, Component, Interface, Kind, Point, Project};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub(crate) struct Session {
-    pub project: Project,
+    pub project: Arc<Project>,
+    checkpoints: checkpoint::Checkpoints,
     pub path: PathBuf,
     pub wasm_cache: Option<PathBuf>,
     sha256: String,
@@ -29,24 +35,6 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub fn open(path: &Path, wasm_cache: Option<PathBuf>) -> Result<Self> {
-        let path = path.canonicalize().map_err(io::file_error)?;
-        let bytes = io::read(&path)?;
-        let mut imported = logisim_file::ProjectFormat::binding(&path)
-            .parse(&bytes)
-            .map_err(|e| Error::new("invalid_project", format!("{}: {e}", path.display())))?;
-        let issued = ids::Issued::open(&mut imported.document)?;
-        Ok(Self {
-            issued,
-            wasm_cache,
-            partial: imported.partial,
-            project: imported.document,
-            path,
-            sha256: digest::sha256(&bytes),
-            warnings: imported.warnings,
-            simulation: None,
-        })
-    }
     pub fn circuit_id(&self, selector: &Value) -> Result<logisim_core::Id> {
         let tag = selector
             .as_str()

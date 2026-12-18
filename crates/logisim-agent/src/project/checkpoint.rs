@@ -1,0 +1,161 @@
+//! Checkpoints are local to one session and one root. A fork transfers only
+//! immutable compilation, saved ABI bytes and document metadata.
+use super::*;
+use crate::{Service, simulation::Saved, simulation_not_open, unknown_session};
+use std::collections::HashMap;
+
+const MAX_COUNT: usize = 32;
+const MAX_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Default)]
+pub(super) struct Checkpoints {
+    next: u64,
+    bytes: usize,
+    entries: HashMap<String, Saved>,
+}
+
+impl Checkpoints {
+    pub(super) fn clear(&mut self) {
+        // Never recycle a stale handle when reopening another root.
+        self.entries.clear();
+        self.bytes = 0;
+    }
+
+    fn get(&self, id: &str) -> Result<&Saved> {
+        self.entries
+            .get(id)
+            .ok_or_else(|| Error::new("invalid_checkpoint", "Unknown checkpoint in this session."))
+    }
+
+    fn admit(&self, bytes: usize) -> Result<()> {
+        if self.entries.len() >= MAX_COUNT || bytes > MAX_BYTES - self.bytes {
+            let mut error = Error::new("resource_limit", "Session checkpoint budget exceeded.");
+            error.details = json!({"checkpoints":self.entries.len(),"max_checkpoints":MAX_COUNT,
+                "bytes":self.bytes,"requested_bytes":bytes,"max_bytes":MAX_BYTES});
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+impl Session {
+    pub(crate) fn clear_checkpoints(&mut self) {
+        self.checkpoints.clear();
+    }
+
+    pub(crate) fn checkpoint(&mut self, session: &str, label: Option<String>) -> Result<Value> {
+        if label.as_ref().is_some_and(|s| s.chars().count() > 128) {
+            return Err(Error::invalid("Checkpoint label exceeds 128 characters."));
+        }
+        let runtime = self.simulation.as_mut().ok_or_else(simulation_not_open)?;
+        let store = &mut self.checkpoints;
+        store.admit(0)?;
+        let saved = runtime.checkpoint()?;
+        let bytes = saved.bytes();
+        store.admit(bytes)?;
+        store.next += 1;
+        let id = format!("ckpt-{}", store.next);
+        store.entries.insert(id.clone(), saved);
+        store.bytes += bytes;
+        let mut result = runtime.metadata(&self.project, session);
+        result["checkpoint_id"] = id.into();
+        result["bytes"] = bytes.into();
+        result["checkpoints"] = store.entries.len().into();
+        if let Some(label) = label {
+            result["label"] = label.into();
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn restore(&mut self, session: &str, checkpoint: &str) -> Result<Value> {
+        let saved = self.checkpoints.get(checkpoint)?;
+        let runtime = self.simulation.as_mut().ok_or_else(simulation_not_open)?;
+        runtime.restore(saved)?;
+        let mut result = runtime.metadata(&self.project, session);
+        result["checkpoint_id"] = checkpoint.into();
+        result["restored"] = true.into();
+        Ok(result)
+    }
+}
+
+pub(crate) struct ForkSeed {
+    parent: String,
+    checkpoint: Option<String>,
+    saved: Saved,
+    project: Arc<Project>,
+    path: PathBuf,
+    sha256: String,
+    warnings: Vec<String>,
+    partial: bool,
+    issued: ids::Issued,
+}
+
+impl Service {
+    pub(crate) fn fork_seed(
+        &mut self,
+        session: &str,
+        checkpoint: Option<String>,
+    ) -> Result<ForkSeed> {
+        let doc = self.sessions.get_mut(session).ok_or_else(unknown_session)?;
+        let runtime = doc.simulation.as_mut().ok_or_else(simulation_not_open)?;
+        let saved = match &checkpoint {
+            Some(id) => doc.checkpoints.get(id)?.clone(),
+            None => runtime.checkpoint()?,
+        };
+        Ok(ForkSeed {
+            parent: session.into(),
+            checkpoint,
+            saved,
+            project: doc.project.clone(),
+            path: doc.path.clone(),
+            sha256: doc.sha256.clone(),
+            warnings: doc.warnings.clone(),
+            partial: doc.partial,
+            issued: doc.issued.clone(),
+        })
+    }
+
+    pub(crate) fn open_fork(&mut self, id: String, seed: ForkSeed) -> Result<Value> {
+        let runtime = seed.saved.fork()?;
+        let mut result = runtime.metadata(&seed.project, &id);
+        result["parent_session_id"] = seed.parent.into();
+        if let Some(checkpoint) = seed.checkpoint {
+            result["checkpoint_id"] = checkpoint.into();
+        }
+        result["path"] = json!(seed.path);
+        result["source_sha256"] = json!(seed.sha256);
+        self.sessions.insert(
+            id,
+            Session {
+                project: seed.project,
+                path: seed.path,
+                sha256: seed.sha256,
+                warnings: seed.warnings,
+                partial: seed.partial,
+                issued: seed.issued,
+                wasm_cache: self.wasm_cache.clone(),
+                checkpoints: Checkpoints::default(),
+                simulation: Some(runtime),
+            },
+        );
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn byte_budget_rejects_only_the_excess() {
+        let mut store = Checkpoints {
+            bytes: MAX_BYTES - 10,
+            ..Checkpoints::default()
+        };
+        store.admit(10).unwrap();
+        let error = store.admit(11).unwrap_err();
+        assert_eq!(error.code, "resource_limit");
+        assert_eq!(error.details["requested_bytes"], 11);
+        store.clear();
+        store.admit(MAX_BYTES).unwrap();
+    }
+}

@@ -111,6 +111,11 @@ fn failed_open_releases_reservation_and_close_frees_the_sixty_fourth_slot() {
         assert_eq!(state["plugins"][0]["status"], "loaded");
         assert_eq!(state["diagnostics"], json!([]));
     }
+    let source = sessions.last().unwrap();
+    assert_eq!(
+        tool_error(&c.tool("simulation_fork", json!({"session":source})))["code"],
+        "session_limit"
+    );
     assert_eq!(
         c.tool(
             "project_close",
@@ -119,8 +124,19 @@ fn failed_open_releases_reservation_and_close_frees_the_sixty_fourth_slot() {
         false
     );
     assert_eq!(
-        c.tool("project_open", json!({"path":path}))["result"]["isError"],
+        tool_error(&c.tool(
+            "simulation_fork",
+            json!({"session":source,"checkpoint":"absent"})
+        ))["code"],
+        "invalid_checkpoint"
+    );
+    assert_eq!(
+        c.tool("simulation_fork", json!({"session":source}))["result"]["isError"],
         false
+    );
+    assert_eq!(
+        tool_error(&c.tool("project_open", json!({"path":path})))["code"],
+        "session_limit"
     );
     c.finish();
 }
@@ -147,5 +163,83 @@ fn idless_cli_pipeline_replies_in_command_order() {
     assert_eq!(c.read()["data"]["action"], "reset");
     assert_eq!(c.read()["data"]["ticks"], 0);
     assert_eq!(c.read()["data"]["closed"], true);
+    c.finish();
+}
+
+#[test]
+fn fork_observes_source_fifo_and_branches_run_concurrently() {
+    let mut c = Client::start(&["mcp"]);
+    c.initialize("2025-11-25");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/agent/counter.lrs");
+    let parent = c.tool("project_open",json!({"path":path}))["result"]["structuredContent"]["data"]["session_id"].clone();
+    for (id, tool) in [
+        "simulation_open",
+        "simulation_tick",
+        "simulation_fork",
+        "simulation_tick",
+    ]
+    .iter()
+    .enumerate()
+    {
+        send(&mut c, id as u64, tool, json!({"session":parent}));
+    }
+    let mut child = Value::Null;
+    for i in 0..4 {
+        let reply = c.read();
+        assert_eq!(reply["id"], i);
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        let data = &reply["result"]["structuredContent"]["data"];
+        if i == 2 {
+            child = data["session_id"].clone();
+            assert_eq!(data["parent_session_id"], parent);
+            assert_eq!(data["ticks"], 1);
+        }
+    }
+    assert_ne!(child, parent);
+    send(
+        &mut c,
+        5,
+        "simulation_run",
+        json!({"session":child,"ticks":21}),
+    );
+    send(
+        &mut c,
+        6,
+        "simulation_run",
+        json!({"session":parent,"ticks":10}),
+    );
+    send(
+        &mut c,
+        7,
+        "simulation_state",
+        json!({"session":child,"watch":[3]}),
+    );
+    send(
+        &mut c,
+        8,
+        "simulation_state",
+        json!({"session":parent,"watch":[3]}),
+    );
+    let mut seen = [false; 4];
+    for _ in 0..4 {
+        let reply = c.read();
+        let index = reply["id"].as_u64().unwrap() as usize - 5;
+        if index >= 2 {
+            assert!(seen[index - 2]);
+        }
+        assert!(!std::mem::replace(&mut seen[index], true));
+        let data = &reply["result"]["structuredContent"]["data"];
+        let (session, ticks) = if index.is_multiple_of(2) {
+            (&child, 22)
+        } else {
+            (&parent, 12)
+        };
+        assert_eq!(&data["session_id"], session);
+        assert_eq!(data["ticks"], ticks);
+    }
+    send(&mut c, 9, "project_close", json!({"session":parent}));
+    send(&mut c, 10, "simulation_fork", json!({"session":parent}));
+    assert_eq!(c.read()["id"], 9);
+    assert_eq!(tool_error(&c.read())["code"], "unknown_session");
     c.finish();
 }

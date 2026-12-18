@@ -5,6 +5,9 @@ use std::{ffi::OsString, path::Path, process::ExitCode};
 fn simulation_tool(command: &std::ffi::OsStr) -> Result<&'static str> {
     Ok(match command.to_str() {
         Some("open") => "simulation_open",
+        Some("checkpoint") => "simulation_checkpoint",
+        Some("restore") => "simulation_restore",
+        Some("fork") => "simulation_fork",
         Some("state") => "simulation_state",
         Some("test") => "simulation_test",
         Some("run") => "simulation_run",
@@ -88,7 +91,11 @@ fn simulation_request(
             let word = words
                 .next()
                 .and_then(|w| w.to_str())
-                .filter(|s| key == "argument" || (!s.is_empty() && !s.starts_with("--")))
+                .filter(|s| {
+                    key == "argument"
+                        || (key == "label" && tool == "simulation_checkpoint")
+                        || (!s.is_empty() && !s.starts_with("--"))
+                })
                 .ok_or_else(|| Error::invalid(format!("Missing value for --{key}.")))?;
             match key {
                 "id" | "value" | "ticks" | "sample-every" | "address" | "count" => {
@@ -113,8 +120,8 @@ fn simulation_request(
                 "fill" if !word.starts_with("0x") && !word.starts_with("0b") => {
                     word.parse::<u32>().map_err(Error::invalid)?.into()
                 }
-                "session" | "mode" | "agent-id" | "action" | "argument" | "label" | "hex-path"
-                | "fill" => word.into(),
+                "session" | "checkpoint" | "mode" | "agent-id" | "action" | "argument"
+                | "label" | "hex-path" | "fill" => word.into(),
                 _ => return Err(Error::invalid(format!("Unknown --{key}."))),
             }
         };
@@ -325,7 +332,8 @@ fn help(args: &[OsString]) -> Result<serde_json::Value> {
     data["wasm_cache"] = "Optional Linux private Wasmtime cache. Use an absolute directory without '..', independent of --root. Omit for RAM only.".into();
     data["project"] = "project netlist|check --session ID [--circuit ID_OR_NAME]".into();
     data["simulation"] = concat!(
-        "simulation open|state|set-input|plugin-action|settle|step|tick|run|test|memory-read|memory-write|reset|enable --session ID. ",
+        "simulation open|checkpoint|restore|fork|state|set-input|plugin-action|settle|step|tick|run|test|memory-read|memory-write|reset|enable --session ID. ",
+        "Use checkpoint [--label TEXT], restore --checkpoint ID or fork [--checkpoint ID] with --session ID. ",
         "Use simulation test --session ID --spec FILE.json or --steps JSON. ",
         "Use --circuit ID_OR_NAME when opening. Use --id N, --agent-id TEXT or --label TEXT. Pass --path, --watch, --until, --vcd and --words as JSON. ",
         "Use --ticks N, --sample-every N, --include-state, --address N, --count N, --fill N, --clear or --hex-path FILE as applicable."

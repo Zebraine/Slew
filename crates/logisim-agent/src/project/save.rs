@@ -112,7 +112,7 @@ impl Session {
         } else {
             None
         };
-        let mut portable = self.project.clone();
+        let mut portable = (*self.project).clone();
         let from = self.path.parent().expect("absolute source file");
         if from != parent {
             logisim_file::rebase_plugin_sources(&mut portable, from, &parent);

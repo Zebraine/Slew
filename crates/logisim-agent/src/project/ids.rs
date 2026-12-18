@@ -3,13 +3,15 @@ use crate::{Error, Result};
 use logisim_core::{AgentIdKind, Circuit, Id, Project};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet, btree_map::Entry};
+use std::sync::Arc;
 
 /// Includes IDs of removed items until this session closes.
-pub(super) struct Issued(HashSet<u128>);
+#[derive(Clone)]
+pub(super) struct Issued(Arc<HashSet<u128>>);
 
 impl Issued {
     pub(super) fn open(project: &mut Project) -> Result<Self> {
-        let mut issued = Self(
+        let mut issued = Self(Arc::new(
             project
                 .circuits
                 .iter()
@@ -18,7 +20,7 @@ impl Issued {
                     ids.circuit.into_iter().chain(ids.items.values().copied())
                 })
                 .collect(),
-        );
+        ));
         let fresh = issued.fill_missing(project)?;
         issued.commit(fresh);
         Ok(issued)
@@ -55,7 +57,9 @@ impl Issued {
     }
 
     pub(super) fn commit(&mut self, fresh: HashSet<u128>) {
-        self.0.extend(fresh);
+        if !fresh.is_empty() {
+            Arc::make_mut(&mut self.0).extend(fresh);
+        }
     }
 }
 

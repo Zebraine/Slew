@@ -7,6 +7,8 @@ use std::{
 };
 const BIN: &str = env!("CARGO_BIN_EXE_logisim-agent");
 
+#[path = "stdio/checkpoint.rs"]
+mod checkpoint;
 #[path = "stdio/identity.rs"]
 mod identity;
 #[path = "support/memory_project.rs"]
@@ -157,7 +159,29 @@ fn mcp_handshake_tools_errors_and_session_lifetime_match_cli() {
     assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
     m.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let tools = m.call("tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 26);
+    let tools = tools["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 29);
+    for (name, field, required) in [
+        ("simulation_checkpoint", "label", false),
+        ("simulation_restore", "checkpoint", true),
+        ("simulation_fork", "checkpoint", false),
+    ] {
+        let schema = &tools.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
+        assert_eq!(schema["properties"].as_object().unwrap().len(), 2);
+        assert_eq!(schema["properties"][field]["type"], "string");
+        assert_eq!(
+            schema["required"],
+            if required {
+                json!(["session", field])
+            } else {
+                json!(["session"])
+            }
+        );
+        assert_eq!(schema["additionalProperties"], false);
+        if field == "label" {
+            assert_eq!(schema["properties"][field]["maxLength"], 128);
+        }
+    }
     assert_eq!(
         tool_error(&m.tool("settings_patch", json!({"config":"whatever","ops":[]})))["code"],
         "invalid_arguments"
@@ -664,11 +688,15 @@ fn annotations_describe_all_tools_including_in_memory_side_effects() {
             | "settings_get"
             | "simulation_state"
             | "simulation_memory_read" => (true, false, true),
-            "project_open" | "simulation_test" => (false, false, false),
-            "simulation_open" => (false, false, true),
-            "settings_patch" | "project_close" | "simulation_set_input" | "simulation_settle" => {
-                (false, true, true)
+            "project_open" | "simulation_test" | "simulation_checkpoint" | "simulation_fork" => {
+                (false, false, false)
             }
+            "simulation_open" => (false, false, true),
+            "settings_patch"
+            | "project_close"
+            | "simulation_set_input"
+            | "simulation_settle"
+            | "simulation_restore" => (false, true, true),
             "project_patch"
             | "project_save"
             | "project_convert"

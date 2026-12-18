@@ -91,6 +91,16 @@ fn memory_edit(schema: &mut Value) {
 
 pub(super) fn extend(tool: &str, schema: &mut Value) {
     match tool {
+        "simulation_checkpoint" => {
+            schema["properties"]["label"] = json!({"type":"string","maxLength":128});
+        }
+        "simulation_restore" | "simulation_fork" => {
+            schema["properties"]["checkpoint"] =
+                json!({"type":"string","description":"A checkpoint_id from this session."});
+            if tool == "simulation_restore" {
+                schema["required"] = json!(["session", "checkpoint"]);
+            }
+        }
         "simulation_test" => testbench(schema),
         "simulation_set_input" => {
             identity(schema);

@@ -1,5 +1,4 @@
-//! Declarative tests own a fresh runtime. Only the immutable project and compiled
-//! Wasm modules are shared with a live session.
+//! Declarative tests own a fresh runtime and share immutable projects, circuit plans and Wasm modules.
 use super::{
     Port, ProjectSimulator, Runtime, Scope, Signal, SimulationMode,
     condition::{Condition, MAX_PREDICATES, Test},
@@ -211,7 +210,7 @@ impl Spec {
             }
         }
         // A zero seed normally consults the host clock. Pin it in the test copy only.
-        let mut project = std::borrow::Cow::Borrowed(&doc.project);
+        let mut project = doc.project.clone();
         let automatic =
             |c: &logisim_core::Component| c.kind == Kind::Random && c.sequential.random_seed == 0;
         if project
@@ -220,8 +219,7 @@ impl Spec {
             .flat_map(|d| &d.circuit.components)
             .any(automatic)
         {
-            for c in project
-                .to_mut()
+            for c in std::sync::Arc::make_mut(&mut project)
                 .circuits
                 .iter_mut()
                 .flat_map(|d| &mut d.circuit.components)
@@ -232,6 +230,7 @@ impl Spec {
             }
         }
         let mut runtime = Runtime::open(
+            &service.cache,
             &project,
             &doc.path,
             doc.wasm_cache.as_deref(),

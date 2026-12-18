@@ -185,7 +185,10 @@ fn duplicate_document_reference_rejects_even_a_scoped_edit() {
     let mut f = Fixture::new(SOURCE);
     let top = f.snapshot()["circuits"][0].clone();
     let session = f.cli.sessions.get_mut(&f.id).unwrap();
-    let circuit = &mut session.project.circuit_mut(1).unwrap().circuit;
+    let circuit = &mut std::sync::Arc::make_mut(&mut session.project)
+        .circuit_mut(1)
+        .unwrap()
+        .circuit;
     let ids = &mut circuit.agent_ids.items;
     let tag = ids[&circuit.components[0].id];
     ids.insert(circuit.components[1].id, tag);

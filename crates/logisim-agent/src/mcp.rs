@@ -28,7 +28,7 @@ impl Effect {
     }
 }
 
-const TOOLS: [(&str, &str, Effect); 26] = [
+const TOOLS: [(&str, &str, Effect); 29] = [
     (
         "plugin_catalog",
         "Inspect a Wasm manifest, tool ports, actions, keyboard bindings (action and keys) and document property schemas.",
@@ -98,6 +98,21 @@ const TOOLS: [(&str, &str, Effect); 26] = [
         "simulation_open",
         "Open main or a named circuit. Selecting a different circuit starts a new simulation. Otherwise retain the active root and mode.",
         Effect::Additive { idempotent: true },
+    ),
+    (
+        "simulation_checkpoint",
+        "Save the settled simulation in this session. Retain up to 32 checkpoints and 64 MiB of estimated private state.",
+        Effect::Additive { idempotent: false },
+    ),
+    (
+        "simulation_restore",
+        "Replace the current simulation state with a saved checkpoint. The checkpoint remains available.",
+        Effect::Modifies { idempotent: true },
+    ),
+    (
+        "simulation_fork",
+        "Start an independent session from a saved checkpoint or the currently settled simulation.",
+        Effect::Additive { idempotent: false },
     ),
     (
         "simulation_state",
