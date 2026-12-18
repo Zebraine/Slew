@@ -9,6 +9,7 @@ use std::{
 mod digest;
 pub mod io;
 pub mod mcp;
+mod memory;
 mod native;
 mod paths;
 mod plugins;
@@ -26,7 +27,7 @@ use simulation::{
 };
 
 pub const PROTOCOL: u8 = 1;
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Error {
     pub code: &'static str,
     pub message: String,
@@ -294,14 +295,36 @@ impl Request {
 
 const MAX_SESSIONS: usize = 64;
 
-#[derive(Default)]
 pub struct Service {
     cache: std::sync::Arc<project::Cache>,
     wasm_cache: Option<PathBuf>,
     root: Option<paths::Root>,
     sessions: HashMap<String, Session>,
 }
+impl Default for Service {
+    fn default() -> Self {
+        Self {
+            cache: project::Cache::new(memory::DEFAULT_LIMIT),
+            wasm_cache: None,
+            root: None,
+            sessions: HashMap::new(),
+        }
+    }
+}
 impl Service {
+    /// Host policy. Set before dispatching any requests.
+    pub fn with_memory_limit_mib(mut self, mib: usize) -> Result<Self> {
+        let bytes = mib
+            .checked_mul(memory::MIB)
+            .filter(|_| (1..=16384).contains(&mib))
+            .ok_or_else(|| Error::invalid("--memory-limit-mib requires 1 to 16384 MiB."))?;
+        if !self.sessions.is_empty() {
+            return Err(Error::invalid("Set the memory limit at startup."));
+        }
+        self.cache = project::Cache::new(bytes);
+        Ok(self)
+    }
+
     pub fn with_root(directory: &Path) -> Result<Self> {
         Ok(Self {
             root: Some(paths::Root::new(directory)?),
@@ -473,15 +496,15 @@ impl Service {
                     .unwrap_or(doc.project.main);
                 let created = active != Some(root);
                 if created {
-                    doc.clear_checkpoints();
-                    doc.simulation = Some(simulation::Runtime::open(
-                        &self.cache,
-                        &doc.project,
-                        &doc.path,
-                        doc.wasm_cache.as_deref(),
-                        root,
+                    let template =
+                        simulation::Template::prepare(&self.cache, doc, &doc.project, root)?;
+                    let runtime = simulation::Runtime::open_template(
+                        template,
                         mode,
-                    ));
+                        memory::Category::Runtimes,
+                    )?;
+                    doc.clear_checkpoints();
+                    doc.simulation = Some(runtime);
                 }
                 let runtime = doc.simulation.as_ref().expect("opened above");
                 let mut state = runtime.state(&doc.project, &session);

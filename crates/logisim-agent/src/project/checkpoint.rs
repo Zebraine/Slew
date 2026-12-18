@@ -11,7 +11,7 @@ const MAX_BYTES: usize = 64 * 1024 * 1024;
 pub(super) struct Checkpoints {
     next: u64,
     bytes: usize,
-    entries: HashMap<String, Saved>,
+    entries: HashMap<String, (Saved, crate::memory::MemoryLease)>,
 }
 
 impl Checkpoints {
@@ -24,6 +24,7 @@ impl Checkpoints {
     fn get(&self, id: &str) -> Result<&Saved> {
         self.entries
             .get(id)
+            .map(|(s, _)| s)
             .ok_or_else(|| Error::new("invalid_checkpoint", "Unknown checkpoint in this session."))
     }
 
@@ -53,9 +54,13 @@ impl Session {
         let saved = runtime.checkpoint()?;
         let bytes = saved.bytes();
         store.admit(bytes)?;
+        let lease = self
+            .source
+            .governor
+            .try_reserve(bytes, crate::memory::Category::Checkpoints)?;
         store.next += 1;
         let id = format!("ckpt-{}", store.next);
-        store.entries.insert(id.clone(), saved);
+        store.entries.insert(id.clone(), (saved, lease));
         store.bytes += bytes;
         let mut result = runtime.metadata(&self.project, session);
         result["checkpoint_id"] = id.into();
@@ -83,6 +88,7 @@ pub(crate) struct ForkSeed {
     checkpoint: Option<String>,
     saved: Saved,
     project: Arc<Project>,
+    source: Arc<crate::memory::MemoryLease>,
     path: PathBuf,
     sha256: String,
     warnings: Vec<String>,
@@ -107,6 +113,7 @@ impl Service {
             checkpoint,
             saved,
             project: doc.project.clone(),
+            source: doc.source.clone(),
             path: doc.path.clone(),
             sha256: doc.sha256.clone(),
             warnings: doc.warnings.clone(),
@@ -116,7 +123,7 @@ impl Service {
     }
 
     pub(crate) fn open_fork(&mut self, id: String, seed: ForkSeed) -> Result<Value> {
-        let runtime = seed.saved.fork()?;
+        let runtime = seed.saved.fork(crate::memory::Category::Runtimes)?;
         let mut result = runtime.metadata(&seed.project, &id);
         result["parent_session_id"] = seed.parent.into();
         if let Some(checkpoint) = seed.checkpoint {
@@ -128,6 +135,7 @@ impl Service {
             id,
             Session {
                 project: seed.project,
+                source: seed.source,
                 path: seed.path,
                 sha256: seed.sha256,
                 warnings: seed.warnings,

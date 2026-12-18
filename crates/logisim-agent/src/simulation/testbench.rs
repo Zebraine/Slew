@@ -229,17 +229,12 @@ impl Spec {
                 }
             }
         }
-        let mut runtime = Runtime::open(
-            &service.cache,
-            &project,
-            &doc.path,
-            doc.wasm_cache.as_deref(),
-            root,
-            self.mode,
-        );
+        let template = super::Template::prepare(&service.cache, doc, &project, root)?;
+        let mut runtime =
+            Runtime::open_template(template, self.mode, crate::memory::Category::Runtimes)?;
         runtime.require_ready()?;
         if self.reset {
-            runtime.reset_runtime();
+            runtime.reset_runtime()?;
             runtime.require_ready()?;
         }
         let scope = Scope::root(&project, &runtime.sim);
@@ -261,7 +256,16 @@ impl Spec {
                 bench.wave = self
                     .vcd
                     .take()
-                    .map(|spec| Wave::new(spec, &project, &bench.runtime.sim, &scope, &self.watch))
+                    .map(|spec| {
+                        Wave::new(
+                            spec,
+                            &bench.runtime.lease.governor,
+                            &project,
+                            &bench.runtime.sim,
+                            &scope,
+                            &self.watch,
+                        )
+                    })
                     .transpose()?;
                 bench.trace.clear();
                 bench.record();
@@ -418,7 +422,7 @@ impl Bench<'_> {
             Step::Settle {} => {
                 rt.settle_pending();
             }
-            Step::Reset {} => rt.reset_runtime(),
+            Step::Reset {} => rt.reset_runtime()?,
             Step::Tick { count } => {
                 self.advance(count, None)?;
                 return Ok(None);

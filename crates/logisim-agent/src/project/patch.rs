@@ -329,6 +329,7 @@ impl ProjectOp {
 }
 
 struct Preview {
+    encoded: usize,
     project: std::sync::Arc<Project>,
     changes: Vec<Value>,
     allocated: HashSet<u128>,
@@ -388,8 +389,9 @@ fn preview(
             }
         }
     }
-    super::saveable(candidate, &session.path)?;
+    let encoded = super::saveable(candidate, &session.path)?.len();
     Ok(Preview {
+        encoded,
         project: edited,
         changes,
         allocated: ids.fresh,
@@ -427,12 +429,17 @@ impl Session {
         };
         let changed = previewed.project != self.project;
         if !dry_run {
-            self.issued.commit(previewed.allocated);
             if changed {
+                self.source = super::cache::source_lease(
+                    &self.source.governor,
+                    &previewed.project,
+                    previewed.encoded,
+                )?;
                 self.project = previewed.project;
                 self.checkpoints.clear();
                 self.simulation = None;
             }
+            self.issued.commit(previewed.allocated);
         }
         Ok(
             json!({"session_id":id,"source_sha256":self.sha256,"dry_run":dry_run,"changed":changed,"changes":previewed.changes}),

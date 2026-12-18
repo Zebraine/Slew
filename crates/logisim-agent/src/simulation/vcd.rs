@@ -13,7 +13,8 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Vcd {
-    output: PathBuf,
+    #[serde(alias = "path")]
+    pub(super) output: PathBuf,
     #[serde(default, deserialize_with = "supplied")]
     signals: Option<Vec<Value>>,
     #[serde(default, deserialize_with = "supplied")]
@@ -41,6 +42,7 @@ pub(super) struct Wave<'p> {
     ports: Vec<Port<'p>>,
     previous: Vec<Option<Signal>>,
     text: String,
+    lease: crate::memory::MemoryLease,
     samples: u64,
     timestamp: Option<u64>,
 }
@@ -108,6 +110,7 @@ fn check_size(bytes: usize) -> Result<()> {
 impl<'p> Wave<'p> {
     pub fn new(
         spec: Vcd,
+        memory: &std::sync::Arc<crate::memory::MemoryGovernor>,
         project: &'p Project,
         sim: &ProjectSimulator,
         scope: &Scope<'p>,
@@ -139,6 +142,7 @@ impl<'p> Wave<'p> {
             module.signals.push(index);
         }
         let mut wave=Self{
+            lease:memory.try_reserve(0,crate::memory::Category::Vcd)?,
             spec,previous:vec![None;ports.len()],ports,samples:0,timestamp:None,
             text:"$version logisim-agent $end\n$comment Each tick is 1 ns. X and conflict E both map to x. $end\n$timescale 1 ns $end\n".into(),
         };
@@ -192,7 +196,8 @@ impl<'p> Wave<'p> {
         if initial {
             self.text.push_str("$end\n");
         }
-        check_size(self.text.len())
+        check_size(self.text.len())?;
+        self.lease.resize(self.text.capacity())
     }
 
     pub fn finish(self) -> Result<Value> {

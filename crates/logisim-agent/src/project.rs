@@ -15,7 +15,7 @@ pub(crate) mod reference;
 mod save;
 mod schema;
 use crate::{Error, Result, digest, io};
-pub(crate) use cache::Cache;
+pub(crate) use cache::{Cache, Compilation};
 pub(crate) use checkpoint::ForkSeed;
 use logisim_core::{AgentIdKind, Component, Interface, Kind, Point, Project};
 use serde_json::{Value, json};
@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 pub(crate) struct Session {
     pub project: Arc<Project>,
+    pub(crate) source: Arc<crate::memory::MemoryLease>,
     checkpoints: checkpoint::Checkpoints,
     pub path: PathBuf,
     pub wasm_cache: Option<PathBuf>,

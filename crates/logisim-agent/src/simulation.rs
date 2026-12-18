@@ -9,11 +9,13 @@ pub(crate) mod target;
 pub(crate) mod testbench;
 pub(crate) mod vcd;
 use crate::Result;
+use crate::memory::{Category, MemoryGovernor, MemoryLease};
 use crate::plugins::load_dependencies;
+use crate::project::{Cache, Compilation, Session};
 use logisim_core::{Kind, Project};
 use logisim_sim::{Bit, Problem, ProjectSimulator, Value as Signal};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::sync::Arc;
 use target::{Port, Scope, resolve_watch};
 
 fn word(value: &Value, width: u8) -> Result<u32> {
@@ -79,34 +81,68 @@ pub(crate) struct Runtime {
     sim: ProjectSimulator,
     mode: SimulationMode,
     engine: Engine,
-    plugins: std::sync::Arc<Vec<Value>>,
-    registry: logisim_plugin::Registry,
+    template: Arc<Template>,
+    lease: MemoryLease,
     failure: Option<String>,
     step_origin: u64,
 }
 
-impl Runtime {
-    pub(crate) fn open(
-        templates: &crate::project::Cache,
-        project: &std::sync::Arc<Project>,
-        path: &Path,
-        cache: Option<&Path>,
+/// Holds the admission for a compilation across cache eviction, forks and
+/// worker startup. No guest store is constructed on the dispatch thread.
+pub(crate) struct Template {
+    compilation: Arc<Compilation>,
+    project: Arc<Project>,
+    registry: logisim_plugin::Registry,
+    plugins: Vec<Value>,
+    memory: Arc<MemoryGovernor>,
+    root: logisim_core::Id,
+}
+
+impl Template {
+    pub(crate) fn prepare(
+        cache: &Cache,
+        doc: &Session,
+        project: &Arc<Project>,
         root: logisim_core::Id,
-        mode: SimulationMode,
-    ) -> Self {
+    ) -> Result<Arc<Self>> {
         let (registry, plugins) = load_dependencies(
             project,
-            path.parent().expect("absolute project file"),
-            cache,
+            doc.path.parent().expect("absolute project file"),
+            doc.wasm_cache.as_deref(),
         );
-        let sim = match templates.compile(project, root, &registry) {
-            Ok(template) => ProjectSimulator::from_template(template, registry.clone())
+        let compilation = cache.compile(project, root, &registry, &doc.source)?;
+        Ok(Arc::new(Self {
+            compilation,
+            project: project.clone(),
+            registry,
+            plugins,
+            memory: cache.memory.clone(),
+            root,
+        }))
+    }
+}
+
+impl Runtime {
+    pub(crate) fn open_template(
+        template: Arc<Template>,
+        mode: SimulationMode,
+        category: Category,
+    ) -> Result<Self> {
+        let compiled = &template.compilation.template;
+        let lease = template.memory.try_reserve(
+            compiled
+                .as_ref()
+                .map_or(0, logisim_sim::CompiledTemplate::initial_runtime_bytes),
+            category,
+        )?;
+        let sim = match compiled {
+            Ok(plan) => ProjectSimulator::from_template(plan.clone(), template.registry.clone())
                 .expect("matching module registry"),
             Err(_) => {
                 // Keep the existing failed-open diagnostic envelope on invalid hierarchies.
                 let mut sim = ProjectSimulator::default();
-                sim.set_plugins(registry.clone());
-                sim.synchronize(project, root);
+                sim.set_plugins(template.registry.clone());
+                sim.synchronize(&template.project, template.root);
                 sim
             }
         };
@@ -117,13 +153,23 @@ impl Runtime {
                 SimulationMode::Event => Engine::Event { fallback: None },
                 SimulationMode::Stable | SimulationMode::Auto => Engine::Stable,
             },
-            plugins: plugins.into(),
-            registry,
+            template,
+            lease,
             failure: None,
             step_origin: 0,
         };
         runtime.initialize();
-        runtime
+        runtime.account()?;
+        Ok(runtime)
+    }
+
+    fn reserve_growth(&mut self) -> Result<()> {
+        self.lease
+            .resize(self.lease.bytes().max(self.sim.estimated_bytes()))
+    }
+
+    fn account(&mut self) -> Result<()> {
+        self.lease.resize(self.sim.estimated_bytes())
     }
 
     pub(crate) fn root(&self) -> logisim_core::Id {
@@ -312,7 +358,7 @@ impl Runtime {
         }
         let diagnostics = self.diagnostics(&scope.path);
         json!({"session_id":session,"main":project.main,"root":self.root_info(project),"enabled":sim.enabled(),"limited":sim.limited(),"steps":sim.steps() - self.step_origin,"ticks":sim.ticks(),
-        "pending_count":sim.pending_count(),"mode":self.mode,"error":self.failure,"engine":engine,"wasm_engine":"wasmtime","fallback_reason":fallback,"components":components,"wires":wires,"pins":pins,"probes":probes,"inputs":inputs,"diagnostics":diagnostics,"plugins":*self.plugins})
+        "pending_count":sim.pending_count(),"mode":self.mode,"error":self.failure,"engine":engine,"wasm_engine":"wasmtime","fallback_reason":fallback,"components":components,"wires":wires,"pins":pins,"probes":probes,"inputs":inputs,"diagnostics":diagnostics,"plugins":self.template.plugins})
     }
 
     fn diagnostics(&self, path: &[logisim_core::Id]) -> Vec<Value> {

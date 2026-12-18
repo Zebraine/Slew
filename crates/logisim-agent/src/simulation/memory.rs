@@ -144,6 +144,7 @@ impl Runtime {
             .and_then(|s| s.memory_contents(c.id))
             .ok_or_else(|| Error::new("invalid_target", "Expected a live RAM component."))?;
         let address = request.edit.address.unwrap_or(0);
+        let mut image = current.clone();
         match (
             request.edit.words,
             request.edit.fill,
@@ -153,32 +154,22 @@ impl Runtime {
         ) {
             (Some(words), None, None, None, None) => {
                 range_end(c, address, words.len().try_into().map_err(Error::invalid)?)?;
-                if let [only] = words.as_slice() {
-                    self.sim
-                        .set_memory_word(path, c.id, address, word(only, c.bits)?);
-                } else {
-                    // Edit a private image and schedule once. No partial writes on a bad word.
-                    let mut image = current.clone();
-                    for (i, v) in words.iter().enumerate() {
-                        image.set(address + i as u32, word(v, c.bits)?);
-                    }
-                    self.sim.replace_memory(path, c.id, image);
+                for (i, v) in words.iter().enumerate() {
+                    image.set(address + i as u32, word(v, c.bits)?);
                 }
             }
             (None, Some(fill), None, None, Some(count)) => {
                 let end = range_end(c, address, count)?;
-                self.sim
-                    .fill_memory(path, c.id, address, end, word(&fill, c.bits)?);
+                image.fill(address, end, word(&fill, c.bits)?);
             }
             (None, None, Some(true), None, None) if request.edit.address.is_none() => {
-                self.sim.clear_memory(path, c.id);
+                image.clear();
             }
             (None, None, None, Some(file), None) if request.edit.address.is_none() => {
                 let bytes = io::read_limited(&file, logisim_file::MAX_BYTES)?;
                 let text = std::str::from_utf8(&bytes).map_err(|e| Error::new("invalid_hex", e))?;
-                let image = logisim_file::parse_hex(text, c.memory.address_bits, c.bits)
+                image = logisim_file::parse_hex(text, c.memory.address_bits, c.bits)
                     .map_err(|e| Error::new("invalid_hex", format!("Bad v2.0 raw image: {e:?}")))?;
-                self.sim.replace_memory(path, c.id, image);
             }
             _ => {
                 return Err(Error::invalid(
@@ -186,10 +177,17 @@ impl Runtime {
                 ));
             }
         }
+        // Keep the live image and pending queue intact on rejected growth.
+        let growth = image
+            .estimated_bytes()
+            .saturating_sub(current.estimated_bytes());
+        self.lease.resize(self.lease.bytes() + growth)?;
+        self.sim.replace_memory(path, c.id, image);
         self.check_execution();
         if self.sim.enabled() {
             self.settle_pending();
         }
+        self.account()?;
         if let Some(reason) = &self.failure {
             let mut error = Error::new(
                 if self.sim.limited() {

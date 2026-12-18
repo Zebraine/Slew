@@ -1,6 +1,7 @@
 //! Bounded per-service reuse shared by MCP workers. Project and Wasm files
 //! are still read from the selected paths before consulting these entries.
 use super::*;
+use crate::memory::{Category, MemoryGovernor, MemoryLease};
 use logisim_plugin::Registry;
 use logisim_sim::CompiledTemplate;
 use std::{
@@ -12,28 +13,85 @@ const CAPACITY: usize = 16;
 
 #[derive(Clone)]
 struct Source {
+    lease: Arc<MemoryLease>,
     project: Arc<Project>,
     issued: ids::Issued,
     warnings: Vec<String>,
     partial: bool,
 }
 
-type Compilation = std::result::Result<CompiledTemplate, String>;
+pub(crate) struct Compilation {
+    pub template: std::result::Result<CompiledTemplate, String>,
+    _source: Arc<MemoryLease>,
+    _lease: MemoryLease,
+}
+
+pub(super) fn source_lease(
+    memory: &Arc<MemoryGovernor>,
+    project: &Project,
+    encoded: usize,
+) -> Result<Arc<MemoryLease>> {
+    // Serialized bytes approximate variable-size attributes and strings.
+    // Account separately for the decoded arrays, sparse images and item IDs.
+    let bytes = size_of::<Project>()
+        + encoded
+        + project
+            .circuits
+            .iter()
+            .map(|d| {
+                let c = &d.circuit;
+                size_of_val(d)
+                    + size_of_val(c.components.as_slice())
+                    + size_of_val(c.wires.as_slice())
+                    + (c.components.len() + c.wires.len())
+                        * 2
+                        * size_of::<(logisim_core::Id, u128)>()
+                    + c.components
+                        .iter()
+                        .map(|c| c.memory.contents.estimated_bytes() + c.label.capacity())
+                        .sum::<usize>()
+            })
+            .sum::<usize>();
+    memory.try_reserve(bytes, Category::Cache).map(Arc::new)
+}
 
 struct Entry {
     project: Arc<Project>,
     root: logisim_core::Id,
     registry: Registry,
-    template: Arc<OnceLock<Compilation>>,
+    template: Arc<OnceLock<Result<Arc<Compilation>>>>,
 }
 
-#[derive(Default)]
 pub(crate) struct Cache {
+    pub memory: Arc<MemoryGovernor>,
     sources: Mutex<VecDeque<(PathBuf, String, Source)>>,
     entries: Mutex<VecDeque<Entry>>,
 }
 
 impl Cache {
+    pub fn new(limit: usize) -> Arc<Self> {
+        Arc::new_cyclic(|weak| Self {
+            memory: MemoryGovernor::new(limit, weak.clone()),
+            sources: Default::default(),
+            entries: Default::default(),
+        })
+    }
+
+    // Never reserve with a queue locked. Drop idle plans first to unpin sources.
+    pub(crate) fn evict_unused(&self) {
+        self.entries.lock().unwrap().retain(|entry| {
+            Arc::strong_count(&entry.template) > 1
+                || entry
+                    .template
+                    .get()
+                    .is_some_and(|v| v.as_ref().is_ok_and(|t| Arc::strong_count(t) > 1))
+        });
+        self.sources
+            .lock()
+            .unwrap()
+            .retain(|(_, _, s)| Arc::strong_count(&s.lease) > 1);
+    }
+
     fn source(&self, path: &Path, bytes: &[u8], sha: &str) -> Result<Source> {
         let format = logisim_file::ProjectFormat::binding(path);
         let lookup = |sources: &VecDeque<(PathBuf, String, Source)>| {
@@ -49,6 +107,7 @@ impl Cache {
             .parse(bytes)
             .map_err(|e| Error::new("invalid_project", format!("{}: {e}", path.display())))?;
         let source = Source {
+            lease: source_lease(&self.memory, &imported.document, bytes.len())?,
             issued: ids::Issued::open(&mut imported.document)?,
             project: Arc::new(imported.document),
             warnings: imported.warnings,
@@ -72,7 +131,8 @@ impl Cache {
         project: &Arc<Project>,
         root: logisim_core::Id,
         registry: &Registry,
-    ) -> Compilation {
+        source: &Arc<MemoryLease>,
+    ) -> Result<Arc<Compilation>> {
         // A committed edit gets a distinct Arc. Test-only seed overrides may
         // create equivalent copies. Never conflate them with the unseeded input.
         let slot = {
@@ -98,8 +158,27 @@ impl Cache {
             }
         };
         // Only callers for this exact compilation wait for one another.
-        slot.get_or_init(|| CompiledTemplate::new(project.clone(), root, registry))
-            .clone()
+        let result = slot
+            .get_or_init(|| {
+                let template = CompiledTemplate::new(project.clone(), root, registry);
+                let bytes = template
+                    .as_ref()
+                    .map_or_else(String::len, CompiledTemplate::estimated_bytes);
+                Ok(Arc::new(Compilation {
+                    template,
+                    _source: source.clone(),
+                    _lease: self.memory.try_reserve(bytes, Category::Cache)?,
+                }))
+            })
+            .clone();
+        if result.is_err() {
+            // A transient admission error must not poison future opens.
+            self.entries
+                .lock()
+                .unwrap()
+                .retain(|e| !Arc::ptr_eq(&e.template, &slot));
+        }
+        result
     }
 }
 
@@ -116,6 +195,7 @@ impl Session {
             issued: source.issued,
             partial: source.partial,
             project: source.project,
+            source: source.lease,
             warnings: source.warnings,
             simulation: None,
             checkpoints: Default::default(),

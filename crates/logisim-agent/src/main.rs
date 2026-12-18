@@ -277,9 +277,24 @@ fn parse(args: &[OsString], service: &Service) -> Result<Request> {
 }
 
 fn startup(mut args: &[OsString]) -> Result<(Service, &[OsString])> {
-    let (mut root, mut cache) = (None, None);
+    let (mut root, mut cache, mut limit) = (None, None, None);
     while let Some(flag) = args.first() {
         let option = match flag.to_str() {
+            Some("--memory-limit-mib") if limit.is_none() => {
+                let [_, value, rest @ ..] = args else {
+                    return Err(Error::invalid("Missing memory limit."));
+                };
+                limit = Some(
+                    value
+                        .to_str()
+                        .unwrap_or_default()
+                        .parse::<usize>()
+                        .map_err(Error::invalid)?,
+                );
+                args = rest;
+                continue;
+            }
+            Some("--memory-limit-mib") => return Err(Error::invalid("Duplicate memory limit.")),
             Some("--root") => &mut root,
             Some("--wasm-cache") => &mut cache,
             _ => break,
@@ -300,6 +315,9 @@ fn startup(mut args: &[OsString]) -> Result<(Service, &[OsString])> {
         .unwrap_or_default();
     if let Some(path) = cache {
         service = service.with_wasm_cache(path)?;
+    }
+    if let Some(mib) = limit {
+        service = service.with_memory_limit_mib(mib)?;
     }
     Ok((service, args))
 }
@@ -328,7 +346,7 @@ fn help(args: &[OsString]) -> Result<serde_json::Value> {
         return Err(Error::invalid("Unknown command."));
     }
     data["test"]="test --spec FILE.json accepts the simulation_test arguments with a project path in place of session. An assertion failure returns passed:false and exits unsuccessfully.".into();
-    data["usage"] = "logisim-agent [--root DIR] [--wasm-cache DIR] cli | mcp | test --spec FILE.json | GROUP COMMAND [OPTIONS]. Keep cli open and send one JSON object or argument array per line for session operations.".into();
+    data["usage"] = "logisim-agent [--root DIR] [--wasm-cache DIR] [--memory-limit-mib N] cli | mcp | test --spec FILE.json | GROUP COMMAND [OPTIONS]. Keep cli open and send one JSON object or argument array per line for session operations.".into();
     data["wasm_cache"] = "Optional Linux private Wasmtime cache. Use an absolute directory without '..', independent of --root. Omit for RAM only.".into();
     data["project"] = "project netlist|check --session ID [--circuit ID_OR_NAME]".into();
     data["simulation"] = concat!(

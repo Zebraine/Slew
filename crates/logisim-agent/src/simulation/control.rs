@@ -89,7 +89,7 @@ impl Runtime {
         Ok(())
     }
 
-    pub(super) fn reset_runtime(&mut self) {
+    pub(super) fn reset_runtime(&mut self) -> Result<()> {
         self.sim.reset();
         self.step_origin = 0;
         self.initialize();
@@ -97,6 +97,7 @@ impl Runtime {
         if self.failure.is_none() {
             self.step_origin = self.sim.steps();
         }
+        self.account()
     }
 
     pub(super) fn set_input(&mut self, project: &Project, id: Id, input: Input) -> Result<bool> {
@@ -194,6 +195,7 @@ impl Runtime {
             return Err(Error::new("plugin_error", reason));
         }
         let argument = if let Some(binding) = self
+            .template
             .registry
             .keyboard(definition)
             .filter(|binding| binding.action == action)
@@ -269,7 +271,7 @@ impl Runtime {
             }
             Action::Reset => {
                 before_reset = Some(self.state(project, session));
-                self.reset_runtime();
+                self.reset_runtime()?;
                 ("reset", true)
             }
             Action::SetEnabled(enabled) => {
@@ -284,6 +286,7 @@ impl Runtime {
                 ("set_enabled", toggled || propagated)
             }
         };
+        self.account()?;
         let state = self.state(project, session);
         if !pausing && let Err(mut error) = self.require_ready() {
             error.details["state"] = state;

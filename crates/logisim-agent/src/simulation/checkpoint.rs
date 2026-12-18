@@ -9,8 +9,8 @@ pub(crate) struct Saved {
     checkpoint: ProjectCheckpoint,
     mode: SimulationMode,
     engine: Engine,
-    plugins: Arc<Vec<Value>>,
-    registry: logisim_plugin::Registry,
+    template: Arc<Template>,
+    runtime_bytes: usize,
     failure: Option<String>,
     step_origin: u64,
 }
@@ -28,14 +28,22 @@ impl Saved {
             }
     }
 
-    pub(crate) fn fork(self) -> Result<Runtime> {
+    pub(crate) fn fork(self, category: Category) -> Result<Runtime> {
+        // Keep the settled size reserved even while Stable tables are lazy.
+        let lease = self
+            .template
+            .memory
+            .try_reserve(self.runtime_bytes, category)?;
         Ok(Runtime {
-            sim: ProjectSimulator::from_checkpoint(&self.checkpoint, self.registry.clone())
-                .map_err(|e| Error::new("invalid_state", e))?,
+            sim: ProjectSimulator::from_checkpoint(
+                &self.checkpoint,
+                self.template.registry.clone(),
+            )
+            .map_err(|e| Error::new("invalid_state", e))?,
             mode: self.mode,
             engine: self.engine,
-            plugins: self.plugins,
-            registry: self.registry,
+            template: self.template,
+            lease,
             failure: self.failure,
             step_origin: self.step_origin,
         })
@@ -59,21 +67,21 @@ impl Runtime {
                 .map_err(|e| Error::new("invalid_state", e))?,
             mode: self.mode,
             engine: self.engine.clone(),
-            plugins: self.plugins.clone(),
-            registry: self.registry.clone(),
+            template: self.template.clone(),
+            runtime_bytes: self.sim.estimated_bytes().max(self.lease.bytes()),
             failure: self.failure.clone(),
             step_origin: self.step_origin,
         })
     }
 
     pub(crate) fn restore(&mut self, saved: &Saved) -> Result<()> {
+        self.lease.resize(saved.runtime_bytes)?;
         self.sim
             .restore(&saved.checkpoint)
             .map_err(|e| Error::new("invalid_state", e))?;
         self.mode = saved.mode;
         self.engine = saved.engine.clone();
-        self.plugins = saved.plugins.clone();
-        self.registry = saved.registry.clone();
+        self.template = saved.template.clone();
         self.failure.clone_from(&saved.failure);
         self.step_origin = saved.step_origin;
         Ok(())

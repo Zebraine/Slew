@@ -105,6 +105,7 @@ impl Runtime {
             .map(|spec| {
                 Wave::new(
                     spec,
+                    &self.lease.governor,
                     project,
                     &self.sim,
                     &scope,
@@ -118,7 +119,10 @@ impl Runtime {
             wave.check_capacity(ticks)?;
         }
         let start = self.sim.ticks();
-        let (advanced, matched) = self.run_ticks(ticks, condition, |sim, advanced| {
+        // Keep the settled boundary for rollback if RAM or the VCD buffer
+        // outgrows the process budget midway through a live run.
+        let before = self.checkpoint()?;
+        let result = self.run_ticks(ticks, condition, |sim, advanced| {
             if let Some(trace) = &mut trace
                 && advanced.is_multiple_of(trace.interval)
             {
@@ -130,7 +134,16 @@ impl Runtime {
                 wave.capture(sim, advanced)?;
             }
             Ok(())
-        })?;
+        });
+        let (advanced, matched) = match result {
+            Err(e) if e.code == "memory_limit" => {
+                drop(wave);
+                self.restore(&before)?;
+                return Err(e);
+            }
+            other => other?,
+        };
+        self.account()?;
 
         if let Some(reason) = &self.failure
             && !self.sim.limited()
@@ -199,10 +212,14 @@ impl Runtime {
             {
                 break;
             }
+            if advanced.is_multiple_of(256) {
+                self.reserve_growth()?;
+            }
             sample(&self.sim, advanced)?;
             matched = matches(&self.sim);
         }
         self.finish_propagation(outcome);
+        self.reserve_growth()?;
         Ok((advanced, matched))
     }
 }
