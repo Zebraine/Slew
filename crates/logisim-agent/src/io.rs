@@ -48,6 +48,14 @@ pub fn write(out: &mut impl Write, value: &Value) -> std::io::Result<()> {
     out.flush()
 }
 
+/// Parse a structured command-line option with the same duplicate-key policy as stdio.
+pub fn json_option(text: &str) -> Result<Value> {
+    if text.len() > logisim_file::MAX_BYTES {
+        return Err(Error::new("too_large", "Option exceeds 8 MiB."));
+    }
+    parse_json(text.as_bytes()).map_err(Error::invalid)
+}
+
 pub(crate) fn parse_json(bytes: &[u8]) -> serde_json::Result<Value> {
     serde_json::from_slice::<json::Message>(bytes).map(|message| message.0)
 }

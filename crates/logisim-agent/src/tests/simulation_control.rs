@@ -280,4 +280,7 @@ fn hierarchy_initialization_error_preserves_requested_mode_and_rejects_controls(
 
 #[path = "support/action_project.rs"]
 mod action_project;
+mod execution;
+#[path = "support/memory_project.rs"]
+mod memory_project;
 mod plugin_actions;

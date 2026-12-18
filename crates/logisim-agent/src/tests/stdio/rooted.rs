@@ -429,3 +429,98 @@ fn legacy_json_migration_is_explicit_rooted_and_create_only() {
         "conflict"
     );
 }
+
+#[test]
+fn run_and_memory_cli_and_mcp_share_schemas_and_results() {
+    let fixture = Fixture::new();
+    let root = fixture.0.join("work");
+    fs::write(
+        root.join("banks.lrs"),
+        super::memory_project::memory_project(),
+    )
+    .unwrap();
+    fs::write(root.join("init.hex"), "v2.0 raw\n2A 3F\n").unwrap();
+    fs::write(fixture.0.join("outside.hex"), "v2.0 raw\nFF\n").unwrap();
+    let root = root.to_str().unwrap();
+    let mut cli = Client::start(&["--root", root, "cli"]);
+    let mut mcp = Client::start(&["--root", root, "mcp"]);
+    mcp.initialize("2025-11-25");
+    let help = Command::new(BIN).arg("--help").output().unwrap();
+    let catalog: Value = serde_json::from_slice(&help.stdout).unwrap();
+    assert_eq!(
+        catalog["data"]["tools"],
+        mcp.call("tools/list", json!({}))["result"]["tools"]
+    );
+    cli.send(json!(["project", "open", "--path", "banks.lrs"]));
+    let a = cli.read()["data"]["session_id"].clone();
+    let b = mcp.tool("project_open",json!({"path":"banks.lrs"}))["result"]["structuredContent"]["data"]["session_id"].clone();
+    let mut pair = |command: &str, options: &[&str], mut args: Value| {
+        let mut argv = vec![
+            json!("simulation"),
+            json!(command),
+            json!("--session"),
+            a.clone(),
+        ];
+        argv.extend(options.iter().copied().map(Value::from));
+        cli.send(argv.into());
+        let mut local = cli.read();
+        args["session"] = b.clone();
+        let tool = format!("simulation_{}", command.replace('-', "_"));
+        let reply = mcp.tool(&tool, args);
+        let remote = &reply["result"]["structuredContent"];
+        assert_eq!(reply["result"]["content"][0]["text"], remote.to_string());
+        assert_eq!(local["ok"], true, "{local}");
+        assert_eq!(local["data"]["session_id"], a);
+        local["data"]["session_id"] = b.clone();
+        assert_eq!(&local, remote, "{command}");
+        local["data"].take()
+    };
+    pair("open", &[], json!({}));
+    pair(
+        "memory-write",
+        &[
+            "--path",
+            r#"["Left"]"#,
+            "--label",
+            "Data",
+            "--hex-path",
+            "init.hex",
+        ],
+        json!({"path":["Left"],"label":"Data","hex_path":"init.hex"}),
+    );
+    let memory = pair(
+        "memory-read",
+        &["--path", "[1]", "--id", "1", "--count", "2"],
+        json!({"path":[1],"id":1,"count":2}),
+    );
+    assert_eq!(memory["words"], json!([42, 63]));
+    let state = pair(
+        "state",
+        &["--watch", r#"["Left/Output"]"#],
+        json!({"watch":["Left/Output"]}),
+    );
+    assert_eq!(state["watch"][0]["number"], 42);
+    let run = pair(
+        "run",
+        &[
+            "--ticks",
+            "8",
+            "--until",
+            r#"{"target":"Left/Clk","op":"falling"}"#,
+            "--watch",
+            r#"["Left/Output","Right/Output"]"#,
+            "--sample-every",
+            "1",
+        ],
+        json!({"ticks":8,"until":{"target":"Left/Clk","op":"falling"},"watch":["Left/Output","Right/Output"],"sample_every":1}),
+    );
+    assert_eq!(run["ticks"], 2);
+    assert_eq!(run["trace"][1]["values"], json!(["00101010", "00000000"]));
+    let err = tool_error(&mcp.tool(
+        "simulation_memory_write",
+        json!({"session":b,"path":[1],"id":1,"hex_path":"../outside.hex"}),
+    ));
+    assert_eq!(err["code"], "path_outside_root");
+    cli.finish();
+    mcp.finish();
+}

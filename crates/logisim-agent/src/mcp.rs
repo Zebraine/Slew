@@ -1,5 +1,6 @@
 //! MCP stdio transport. Only requests with a JSON-RPC ID can perform an operation.
 mod router;
+mod simulation;
 use crate::{Error, Request, Service, envelope, io};
 use router::Router;
 use serde_json::{Value, json};
@@ -27,7 +28,7 @@ impl Effect {
     }
 }
 
-const TOOLS: [(&str, &str, Effect); 20] = [
+const TOOLS: [(&str, &str, Effect); 23] = [
     (
         "plugin_catalog",
         "Inspect a Wasm manifest, tool ports, actions, keyboard bindings (action and keys) and document property schemas.",
@@ -90,12 +91,12 @@ const TOOLS: [(&str, &str, Effect); 20] = [
     ),
     (
         "simulation_state",
-        "Read current four-state signals, counters, plugin status and diagnostics.",
+        "Read full state at the root or an instance path. Supply watch for a compact projection in request order.",
         Effect::ReadOnly,
     ),
     (
         "simulation_set_input",
-        "Set a root Pin, Switch or DipSwitch input. Enabled propagation settles immediately.",
+        "Set a root Pin, Switch or DipSwitch input by id, agent_id or label. Enabled propagation settles immediately.",
         Effect::Modifies { idempotent: true },
     ),
     (
@@ -116,6 +117,21 @@ const TOOLS: [(&str, &str, Effect); 20] = [
     (
         "simulation_tick",
         "Advance one tick in a settled hierarchy containing a clock, then settle.",
+        Effect::Modifies { idempotent: false },
+    ),
+    (
+        "simulation_run",
+        "Run settled clock ticks until a bound or condition. Returns counters, stop_reason, matched_condition and watch or pins and probes. Optional trace and full root state.",
+        Effect::Modifies { idempotent: false },
+    ),
+    (
+        "simulation_memory_read",
+        "Inspect RAM or ROM in one instance. Returns words, hex, address_bits, data_bits and a nonzero range summary.",
+        Effect::ReadOnly,
+    ),
+    (
+        "simulation_memory_write",
+        "Edit instance RAM or load a v2.0 raw image. Settles when enabled. ROM is read-only. Leaves the document unchanged.",
         Effect::Modifies { idempotent: false },
     ),
     (
@@ -216,7 +232,8 @@ fn project_operations() -> Value {
     json!({"type":"array","items":{"oneOf":variants}})
 }
 
-fn tool_list() -> Value {
+/// Shared operation catalog for MCP tools/list and CLI help.
+pub fn tool_list() -> Value {
     let string = json!({"type":"string","minLength":1});
     let mut tools = Vec::with_capacity(TOOLS.len());
     for (name, description, effect) in TOOLS {
@@ -250,11 +267,6 @@ fn tool_list() -> Value {
                 json!({"session":string, "mode":{"type":"string", "enum":["auto","stable","event"], "default":"auto"}}),
                 json!(["session"]),
             ),
-            "simulation_set_input" => (
-                json!({"session":string, "id":{"type":"integer","minimum":1},
-                       "value":{"type":"integer","minimum":0,"maximum":u32::MAX}, "unknown":{"const":true}}),
-                json!(["session", "id"]),
-            ),
             "simulation_plugin_action" => (
                 json!({"session":string,
                     "id":{"type":["integer","null"],"minimum":1},
@@ -272,9 +284,7 @@ fn tool_list() -> Value {
             _ => (json!({"session": string}), json!(["session"])),
         };
         let mut schema = json!({"type":"object", "properties":properties, "required":required, "additionalProperties":false});
-        if name == "simulation_set_input" {
-            schema["oneOf"] = json!([{"required":["value"]},{"required":["unknown"]}]);
-        }
+        simulation::extend(name, &mut schema);
         if name == "simulation_plugin_action" {
             schema["oneOf"] = json!([
                 {"required":["id"],"properties":{"id":{"type":"integer"}}},

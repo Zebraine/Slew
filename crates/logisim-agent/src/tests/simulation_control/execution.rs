@@ -1,0 +1,298 @@
+use super::memory_project::{memory_project, native};
+use super::{Session, Temp, component, open};
+use crate::Service;
+use logisim_core::{Component, Gate, Kind, Point, Project};
+use serde_json::{Value, json};
+use std::{fs, path::Path};
+
+fn session(bytes: &[u8], mode: &str) -> Session {
+    let temp = Temp::new();
+    fs::write(temp.0.join("test.lrs"), bytes).unwrap();
+    let mut service = Service::with_root(&temp.0).unwrap();
+    let id = open(&mut service, Path::new("test.lrs"));
+    let mut s = Session { service, id, temp };
+    let data = s.call("simulation_open", json!({"mode":mode})).unwrap();
+    assert_eq!(data["engine"], mode);
+    assert!(data["error"].is_null());
+    s
+}
+
+const COUNTER: &[u8] = include_bytes!("../../../../../examples/agent/counter.lrs");
+
+#[test]
+fn run_matches_individual_ticks_in_both_engines() {
+    for mode in ["event", "stable"] {
+        let mut one = session(COUNTER, mode);
+        let mut batch = session(COUNTER, mode);
+        for _ in 0..64 {
+            one.call("simulation_tick", json!({})).unwrap();
+        }
+        let result = batch
+            .call("simulation_run", json!({"ticks":64,"include_state":true}))
+            .unwrap();
+        let mut expected = one.state();
+        expected["session_id"] = batch.id.clone().into();
+        assert_eq!(result["state"], expected);
+        assert_eq!(result["steps"], expected["steps"]);
+        assert_eq!(result["ticks"], 64);
+        assert_eq!(result["probes"], expected["probes"]);
+        assert_eq!(result["stop_reason"], "tick_limit");
+        assert!(result["matched_condition"].is_null());
+    }
+}
+
+#[test]
+fn breakpoints_use_every_settled_boundary_and_validate_before_ticking() {
+    let mut s = session(COUNTER, "stable");
+    let err = s
+        .call("simulation_run", json!({"ticks":3,"watch":["Count"]}))
+        .unwrap_err();
+    assert_eq!(err.code, "ambiguous_target");
+    let ids = &err.details["candidates"];
+    assert_eq!(ids[0]["id"], 2);
+    assert_eq!(ids[1]["label"], "Count");
+    let probe = &ids[1]["agent_id"];
+    let mut deep = json!({"target":3,"op":"changed"});
+    for _ in 0..8 {
+        deep = json!({"all":[deep]});
+    }
+    for args in [
+        json!({"ticks":1000001}),
+        json!({"ticks":0}),
+        json!({"ticks":4097,"sample_every":1,"watch":[3]}),
+        json!({"until":{"op":"eq","target":3}}),
+        json!({"until":{"op":"changed","target":3,"value":0}}),
+        json!({"until":{"op":"gt","target":3,"value":"1X00"}}),
+        json!({"until":{"any":vec![json!({"op":"changed","target":3});65]}}),
+        json!({"until":deep}),
+        json!({"watch":[{"label":"Clock","id":1}]}),
+    ] {
+        assert_eq!(
+            s.call("simulation_run", args).unwrap_err().code,
+            "invalid_arguments"
+        );
+    }
+    assert_eq!(
+        s.call(
+            "simulation_run",
+            json!({"until":{"target":{"id":3,"port":42},"op":"changed"}})
+        )
+        .unwrap_err()
+        .code,
+        "invalid_target"
+    );
+    assert_eq!(s.state()["ticks"], 0);
+    let until = json!({"all":[
+        {"target":probe,"op":"gt","value":"0x2"},
+        {"target":{"agent_id":probe},"op":"changed"},
+        {"target":3,"op":"ne","value":4},
+        {"any":[{"target":"Clock","op":"rising"},{"target":3,"op":"eq","value":0}]}
+    ]});
+    let run = s
+        .call(
+            "simulation_run",
+            json!({"ticks":10,"until":until,"watch":[" Clock ",2,probe],"sample_every":2}),
+        )
+        .unwrap();
+    assert_eq!(run["stop_reason"], "condition_matched");
+    assert_eq!(run["matched_condition"], until);
+    assert_eq!(run["ticks_advanced"], 5);
+    assert_eq!(run["watch"][1]["stored"]["number"], 3);
+    assert_eq!(run["watch"][2]["binary"], "0011");
+    assert_eq!(
+        run["trace"],
+        json!([{"tick":2,"values":["0","0001","0001"]},{"tick":4,"values":["0","0010","0010"]}])
+    );
+    for key in ["state", "wires", "components", "pins", "probes"] {
+        assert!(run.get(key).is_none());
+    }
+    let now = s
+        .call(
+            "simulation_run",
+            json!({"until":{"target":3,"op":"eq","value":"0b11"}}),
+        )
+        .unwrap();
+    assert_eq!(now["ticks_advanced"], 0);
+    let down = s
+        .call(
+            "simulation_run",
+            json!({"ticks":2,"until":{"target":"Clock","op":"falling"}}),
+        )
+        .unwrap();
+    assert_eq!(down["ticks"], 6);
+    assert_eq!(down["ticks_advanced"], 1);
+}
+
+#[test]
+fn exact_unknown_and_error_patterns_and_semantic_input_targets() {
+    let mut p = Project::default();
+    let root = &mut p.main_circuit_mut().circuit;
+    let mut input = component(Kind::Pin, 0, 0);
+    input.label = "Bus".into();
+    input.bits = 4;
+    input.pin.three_state = true;
+    root.add_component(input);
+    let mut short = component(Kind::Pin, 100, 0);
+    short.label = "Short".into();
+    root.add_component(short);
+    root.add_component(component(Kind::Constant, 150, 0));
+    root.add_wire(Point::new(100, 0), Point::new(150, 0));
+    let mut s = session(&native(p), "event");
+    s.act(
+        "simulation_set_input",
+        json!({"label":" Bus ","unknown":true}),
+    );
+    let run = s
+        .call(
+            "simulation_run",
+            json!({"ticks":0,"watch":["Bus","Short"],"until":{"all":[
+                {"target":"Bus","op":"eq","value":"XXXX"},
+                {"target":"Bus","op":"has_x"},
+                {"target":"Short","op":"has_e"},
+                {"target":"Short","op":"eq","value":"E"}
+            ]}}),
+        )
+        .unwrap();
+    assert_eq!(run["stop_reason"], "condition_matched");
+    assert_eq!(run["watch"][1]["tone"], "error");
+    assert!(run["watch"][0]["number"].is_null());
+    s.act(
+        "simulation_set_input",
+        json!({"agent_id":run["watch"][0]["agent_id"],"value":9}),
+    );
+    let run = s
+        .call(
+            "simulation_run",
+            json!({"ticks":0,"until":{"target":"Bus","op":"is_known"}}),
+        )
+        .unwrap();
+    assert_eq!(run["stop_reason"], "condition_matched");
+    assert_eq!(
+        s.call("simulation_run", json!({"ticks":1}))
+            .unwrap_err()
+            .code,
+        "no_clocks"
+    );
+}
+
+#[test]
+fn live_memory_is_instance_local_atomic_rooted_and_propagated() {
+    let bytes = memory_project();
+    let mut s = session(&bytes, "stable");
+    let before = s.call("project_snapshot", json!({})).unwrap();
+    let err = s
+        .call("simulation_state", json!({"path":["Bank"]}))
+        .unwrap_err();
+    assert_eq!(err.code, "ambiguous_target");
+    assert_eq!(err.details["path_index"], 0);
+    let left = &err.details["candidates"][0]["agent_id"];
+    let full = s.call("simulation_state", json!({"path":[left]})).unwrap();
+    assert_eq!(full["path"][0]["label"], "Left");
+    assert_eq!(full["circuit"]["name"], "Bank");
+    assert_eq!(full["probes"][0]["label"], "Output");
+    assert_eq!(
+        s.call("simulation_state", json!({"watch":["Missing/Output"]}))
+            .unwrap_err()
+            .code,
+        "invalid_path"
+    );
+    let read = |s: &mut Session| {
+        s.call(
+            "simulation_memory_read",
+            json!({"path":[1],"label":"Data","count":4}),
+        )
+        .unwrap()
+    };
+    let write = |s: &mut Session, mut args: Value| {
+        args["label"] = "Data".into();
+        args["path"] = json!(["Left"]);
+        s.call("simulation_memory_write", args)
+    };
+    write(&mut s, json!({"words":[3,"0xAA",9]})).unwrap();
+    write(&mut s, json!({"fill":4,"address":2,"count":2})).unwrap();
+    for (args, code) in [
+        (json!({"words":[1,256]}), "invalid_arguments"),
+        (json!({"address":255,"words":[1,2]}), "invalid_arguments"),
+        (json!({"clear":true,"words":[1]}), "invalid_arguments"),
+        (json!({"hex_path":"../escape.hex"}), "path_outside_root"),
+    ] {
+        assert_eq!(write(&mut s, args).unwrap_err().code, code);
+    }
+    assert_eq!(read(&mut s)["words"], json!([3, 170, 4, 4]));
+    write(&mut s, json!({"clear":true})).unwrap();
+    assert_eq!(read(&mut s)["nonzero"]["count"], 0);
+    fs::write(s.temp.0.join("data.hex"), "v2.0 raw\nAB 2*7 0\n").unwrap();
+    s.act("simulation_set_enabled", json!({"enabled":false}));
+    let paused = write(&mut s, json!({"hex_path":"data.hex"})).unwrap();
+    assert!(paused["pending_count"].as_u64().unwrap() > 0);
+    let image = read(&mut s);
+    assert_eq!(image["hex"], json!(["0xAB", "0x07", "0x07", "0x00"]));
+    assert_eq!(
+        image["nonzero"],
+        json!({"start":0,"end_exclusive":3,"count":3})
+    );
+    assert_eq!(
+        s.call("simulation_run", json!({"ticks":1}))
+            .unwrap_err()
+            .code,
+        "not_settled"
+    );
+    s.act("simulation_settle", json!({}));
+    let watch = json!(["Left/Output",{"path":[2],"agent_id":image["agent_id"],"port":0}]);
+    let projection = s.call("simulation_state", json!({"watch":watch})).unwrap();
+    assert_eq!(projection["watch"][0]["number"], 171);
+    assert_eq!(projection["watch"][1]["number"], 0);
+    assert!(projection.get("wires").is_none());
+    let run = s.call("simulation_run",json!({"path":[left],"until":{"target":"Clk","op":"rising"},"ticks":2,"watch":["Output"]})).unwrap();
+    assert_eq!(run["ticks"], 1);
+    assert_eq!(run["watch"][0], projection["watch"][0]);
+    assert_eq!(
+        s.call(
+            "simulation_memory_read",
+            json!({"path":[2],"label":"Code","address":2})
+        )
+        .unwrap()["words"],
+        json!([129])
+    );
+    assert_eq!(
+        s.call(
+            "simulation_memory_write",
+            json!({"path":[2],"label":"Code","clear":true})
+        )
+        .unwrap_err()
+        .code,
+        "read_only"
+    );
+    assert_eq!(s.call("project_snapshot", json!({})).unwrap(), before);
+    assert_eq!(fs::read(s.temp.0.join("test.lrs")).unwrap(), bytes);
+}
+
+#[test]
+fn run_stops_at_the_first_unsettled_edge_and_preserves_the_limit() {
+    let mut p = Project::default();
+    let root = &mut p.main_circuit_mut().circuit;
+    // Low clock holds the feedback NAND high. The first rising edge makes it oscillate.
+    let gate = component(Kind::Gate(Gate::Nand), 200, 100);
+    let ports = gate.ports();
+    root.add_component(gate);
+    root.add_component(Component::new(Kind::Clock, ports[2]));
+    root.add_route(ports[0], ports[1], false);
+    let mut s = session(&native(p), "event");
+    let run = s
+        .call(
+            "simulation_run",
+            json!({"ticks":12,"until":{"target":2,"op":"rising"}}),
+        )
+        .unwrap();
+    assert_eq!(run["stop_reason"], "propagation_limit");
+    assert_eq!(run["ticks_advanced"], 1);
+    assert_eq!(run["limited"], true);
+    assert_eq!(run["enabled"], false);
+    assert!(run["failure"].is_string());
+    assert_eq!(
+        s.call("simulation_run", json!({"ticks":1}))
+            .unwrap_err()
+            .code,
+        "invalid_state"
+    );
+}

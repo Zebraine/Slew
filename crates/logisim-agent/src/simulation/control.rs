@@ -1,5 +1,5 @@
 //! Explicit stimuli and propagation boundaries for a single headless session.
-use super::Runtime;
+use super::{Runtime, target::Identity};
 use crate::{Error, Result, project::reference::Reference};
 use logisim_core::plugin::api::interaction::{InputEvent, Key};
 use logisim_core::{AgentIdKind, Bit, Id, Kind, Project, Value as Signal};
@@ -13,7 +13,7 @@ pub(crate) enum Input {
 }
 
 pub(crate) enum Action {
-    SetInput(Id, Input),
+    SetInput(Identity, Input),
     Plugin {
         target: Reference,
         action: String,
@@ -54,19 +54,39 @@ fn keyboard_argument(argument: &str, keys: &[Key]) -> Result<String> {
 }
 
 impl Runtime {
-    fn require_ready(&self) -> Result<()> {
+    pub(super) fn require_ready(&self) -> Result<()> {
         if let Some(reason) = &self.failure {
             return Err(Error::new("invalid_state", reason));
         }
         Ok(())
     }
 
-    fn settle_pending(&mut self) -> bool {
+    pub(super) fn settle_pending(&mut self) -> bool {
         if self.sim.pending_count() == 0 {
             return false;
         }
         self.propagate();
         true
+    }
+
+    pub(super) fn require_settled(&self) -> Result<()> {
+        self.require_ready()?;
+        let pending = self.sim.pending_count();
+        if pending != 0 {
+            let mut error = Error::new("not_settled", "Settle pending propagation before ticking.");
+            error.details["pending_count"] = pending.into();
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Shared by tick and run. The caller checks for clocks and a settled boundary.
+    pub(super) fn advance_tick(&mut self) -> std::result::Result<(), logisim_sim::stable::Error> {
+        self.sim.tick();
+        if self.sim.pending_count() != 0 {
+            self.settle_engine()?;
+        }
+        Ok(())
     }
 
     fn set_input(&mut self, project: &Project, id: Id, input: Input) -> Result<bool> {
@@ -194,6 +214,7 @@ impl Runtime {
         // Reset is an explicit recovery path. A propagation limit can also be retried by resuming.
         match action {
             Action::Reset | Action::SetEnabled(false) => {}
+            Action::Tick => self.require_settled()?,
             Action::SetEnabled(true) if self.sim.limited() => {}
             _ => self.require_ready()?,
         }
@@ -210,7 +231,10 @@ impl Runtime {
                 "plugin_action",
                 self.plugin_action(project, session, target, action, argument)?,
             ),
-            Action::SetInput(id, input) => ("set_input", self.set_input(project, id, input)?),
+            Action::SetInput(target, input) => (
+                "set_input",
+                self.set_input(project, target.input_id(project)?, input)?,
+            ),
             Action::Settle => ("settle", self.settle_pending()),
             Action::Step => {
                 let advanced = self.sim.step();
@@ -218,15 +242,9 @@ impl Runtime {
                 ("step", advanced)
             }
             Action::Tick => {
-                if self.sim.pending_count() != 0 {
-                    let mut error =
-                        Error::new("not_settled", "Settle pending propagation before ticking.");
-                    error.details["pending_count"] = self.sim.pending_count().into();
-                    return Err(error);
-                }
                 if self.sim.has_clock_source() {
-                    self.sim.tick();
-                    self.settle_pending();
+                    let outcome = self.advance_tick();
+                    self.finish_propagation(outcome);
                     ("tick", true)
                 } else {
                     reason = Some("no_clocks");

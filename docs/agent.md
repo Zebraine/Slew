@@ -18,7 +18,7 @@ logisim-agent settings get --config /path/to/preferences.json
 logisim-agent settings patch --config /path/to/preferences.json --ops edits.json --dry-run
 ```
 
-Choose an existing directory managed by trusted local processes. With `--root`, relative project, configuration and CLI `--ops` paths start there. The agent checks absolute paths, symbolic links and save sidecars before file I/O. An escape returns `path_outside_root`. Without the option, relative paths start in the working directory and absolute paths are unrestricted. Plugin dependencies recorded in a project follow the project's existing resolution rules.
+Choose an existing directory managed by trusted local processes. With `--root`, relative project, configuration, memory image and CLI `--ops` paths start there. The agent checks absolute paths, symbolic links and save sidecars before file I/O. An escape returns `path_outside_root`. Without the option, relative paths start in the working directory and absolute paths are unrestricted. Plugin dependencies recorded in a project follow the project's existing resolution rules.
 
 MCP negotiates `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. It returns the requested revision when supported and offers `2025-11-25` otherwise. In `tools/call`, read `result.isError` for the tool outcome. Both `structuredContent` and the JSON text in `content[0].text` carry the CLI envelope, including the error code and details on failure. Malformed requests, unknown tools and handshake errors use top-level JSON-RPC errors. A one-shot CLI command prints a top-level `ok:false` envelope and exits unsuccessfully on failure.
 
@@ -50,14 +50,14 @@ Start in the extracted package or repository root. Replace `ID_FROM_OPEN` with t
 {"tool":"project_close","arguments":{"session":"ID_FROM_OPEN"}}
 ```
 
-CLI and MCP expose the same 20 operations. After the MCP handshake, use `tools/list` to get their names and input schemas. The project snapshot covers every circuit definition. Simulation state includes signals from the active root instance, clock and propagation counters, diagnostics and plugin status.
+CLI and MCP expose the same 23 operations. Use `logisim-agent --help` or MCP `tools/list` for their names and schemas. Use `logisim-agent simulation run --help` for one command. The project snapshot covers every circuit definition. Simulation state includes signals from the active root instance, clock and propagation counters, diagnostics and plugin status.
 
 | Group | Tools |
 | --- | --- |
 | Settings | `settings_catalog`, `settings_get`, `settings_patch` |
 | Catalogs | `project_catalog`, `plugin_catalog` |
 | Projects | `project_open`, `project_snapshot`, `project_patch`, `project_save`, `project_convert`, `project_close` |
-| Simulation | `simulation_open`, `simulation_state`, `simulation_set_enabled`, `simulation_set_input`, `simulation_plugin_action`, `simulation_step`, `simulation_settle`, `simulation_tick`, `simulation_reset` |
+| Simulation | `simulation_open`, `simulation_state`, `simulation_set_enabled`, `simulation_set_input`, `simulation_plugin_action`, `simulation_step`, `simulation_settle`, `simulation_tick`, `simulation_run`, `simulation_memory_read`, `simulation_memory_write`, `simulation_reset` |
 
 ## Controlling a simulation
 
@@ -74,7 +74,84 @@ Open a project with an input and a clock before sending these argument arrays to
 ["simulation","tick","--session","ID_FROM_OPEN"]
 ```
 
-Use an input ID from the root circuit. Input Pins, Switches and DipSwitches accept unsigned values within their control width. Three-state input Pins also accept `--unknown`. Enabled inputs propagate immediately. Pausing leaves pending work for a single event batch (`step`), full propagation (`settle`) or resumption (`enable --enabled true`). A `tick` requires a settled network and advances exactly once, including propagation. A clockless hierarchy returns `no_clocks`, and pending work returns `not_settled`. Only an explicit tick advances the clock. Reset restores initial signals and reports zero ticks and steps at the settled reset boundary. Each successful control returns `action`, `changed` and the resulting `state`.
+Select a root input with exactly one of `id`, `agent_id` and `label` (CLI `--id`, `--agent-id` or `--label`). Input Pins, Switches and DipSwitches accept unsigned values within their control width. Three-state input Pins also accept `--unknown`. Enabled inputs propagate immediately. Pausing leaves pending work for a single event batch (`step`), full propagation (`settle`) or resumption (`enable --enabled true`). A `tick` requires a settled network and advances exactly once, including propagation. A clockless hierarchy returns `no_clocks`, and pending work returns `not_settled`. Only `tick` and `run` advance the clock. Reset restores initial signals and reports zero ticks and steps at the settled reset boundary. The single-action controls above and reset return `action`, `changed` and the resulting `state`.
+
+### Selecting signals and instances
+
+With just `session`, `simulation_state` returns the original full root state. Supply `path` to inspect one instance. The response adds the resolved `path` and `circuit` (ID, agent ID and name). A path starts at the root and contains up to 32 subcircuit instance IDs, component agent IDs, instance labels or circuit names. For example, `["CPU","ALU"]` and `[12,34]` can identify the same instance. Each number is local to its containing circuit.
+
+Use `watch` on `simulation_state` or `simulation_run` to read only selected ports. Both `watch` entries and `until.target` accept a numeric ID, a `c-…` agent ID, a label, an absolute string such as `"CPU/ALU/Result"`, or an object with exactly one of `id`, `agent_id` and `label`. Object targets can also specify `path` and a zero-based `port`. The default port is the first output, or port 0 on a component without outputs. A bare target uses the request's `path` (default `[]`). An explicit target path starts at the root. Use an object for a literal label containing a slash.
+
+Labels are case-sensitive after trimming whitespace. An ambiguous label or instance name returns `ambiguous_target`. Pick an `id` or `agent_id` from `error.details.candidates`, which also lists each candidate's label and kind. Missing instances return `invalid_path`. Missing components or ports return `invalid_target`. The zero-based `path_index` and `watch_index` identify the failing entries when applicable.
+
+For example, send these lines to a CLI session with the corresponding instances. JSON arrays and objects used as command-line option values are encoded as strings.
+
+```jsonl
+["simulation","state","--session","ID_FROM_OPEN","--path","[\"CPU\",\"ALU\"]","--watch","[\"Result\"]"]
+{"tool":"simulation_state","arguments":{"session":"ID_FROM_OPEN","watch":["RST","CPU/ALU/Result",{"path":[12,34],"id":5,"port":1}]}}
+```
+
+A compact result includes `session_id`, `path`, `circuit`, `enabled`, `limited`, `steps`, `ticks`, `pending_count`, `mode`, `engine`, `fallback_reason`, `failure` and `diagnostics`. The `watch` array preserves request order and accepts up to 256 entries. Each entry includes `path`, `circuit`, `id`, `agent_id`, `label`, `kind`, `port`, `bits`, `binary`, `number` and `tone`. The number is null for unknown or error bits. Sequential components also report `stored` with `bits`, `binary` and `number`. Use `watch:[]` for counters and diagnostics alone.
+
+### Running to a breakpoint
+
+In [counter.lrs](../examples/agent/counter.lrs), the counter and its probe both have the label `Count`. Probe ID 3 first reads 3 on tick 5. In a freshly opened simulation, this CLI request watches the clock and probe and stops at that value.
+
+```jsonl
+["simulation","run","--session","ID_FROM_OPEN","--ticks","16","--until","{\"target\":3,\"op\":\"eq\",\"value\":3}","--watch","[\"Clock\",3]","--sample-every","1"]
+```
+
+The following MCP `tools/call` parameters request the rising edge where the count passes 2.
+
+```json
+{"name":"simulation_run","arguments":{"session":"ID_FROM_OPEN","ticks":16,"until":{"all":[{"target":"Clock","op":"rising"},{"target":{"id":3},"op":"gt","value":"0x2"}]},"watch":["Clock",3]}}
+```
+
+`ticks` bounds this call to at most 1,000,000 clock ticks. It defaults to one tick without `until` and to 1,000,000 with it. Use `ticks:0` with `until` to test just the current boundary. Positive counts require a clock source (`no_clocks`). Settle pending work first (`not_settled`). Explicit runs also work while paused. The selected engine settles each tick exactly as in `simulation_tick`.
+
+All targets are resolved before execution. Predicates run at the initial boundary and after every settled tick, independently of trace sampling. Combine predicates with nonempty `{"all":[...]}` and `{"any":[...]}` groups, up to eight levels including the root and 64 leaf predicates.
+
+| `op` | Rule |
+| --- | --- |
+| `eq`, `ne` | Compare every bit. Supply `value` as an unsigned integer, hex string (`"0xA"`), binary string (`"0b1010"`) or exact four-state pattern (`"10X1"`). Numbers must fit. X and E are literal bits and require a full-width pattern. |
+| `lt`, `le`, `gt`, `ge` | Compare unsigned numbers. A signal with X or E never matches. The required `value` must be known. |
+| `has_x`, `has_e`, `is_known` | Test for any X, any E or all known bits. Omit `value`. |
+| `changed`, `rising`, `falling` | Compare consecutive boundaries in this call. Edges require one bit and a 0→1 or 1→0 transition. All three start false. Omit `value`. |
+
+The compact result adds `ticks_advanced`, `stop_reason` (`condition_matched`, `tick_limit` or `propagation_limit`) and `matched_condition` (the matching `until` tree or null). `ticks` and `steps` are cumulative since open or reset. Omitting `watch` returns the selected circuit's `pins` and `probes`. Set `include_state:true` (`--include-state`) to add the full root `state`. A runtime plugin fault pauses execution and returns `plugin_error` with `ticks`, `ticks_advanced` and `state` in `error.details`.
+
+With a nonempty watch, `sample_every:N` adds a `trace` at every Nth completed tick of the call. Each row contains absolute `tick` and binary `values` in watch order. The requested tick budget must fit 4,096 rows and 65,536 total values. Increase N or reduce the tick bound for longer runs.
+
+### Reading and writing memory
+
+Use `simulation_memory_read` for live RAM or active ROM. Choose a component by `id`, `agent_id` or `label` and optionally supply its instance `path`. The word `address` defaults to 0 and `count` to 1. Reads, word lists and fills accept 1–4,096 words within capacity.
+
+These CLI lines load a RAM named `Data` inside `CPU` and read its first four words. With `--root`, the image path follows the same containment checks as a project path.
+
+```jsonl
+["simulation","memory-write","--session","ID_FROM_OPEN","--path","[\"CPU\"]","--label","Data","--hex-path","program.hex"]
+["simulation","memory-read","--session","ID_FROM_OPEN","--path","[\"CPU\"]","--label","Data","--count","4"]
+```
+
+Equivalent MCP `tools/call` parameters are shown below.
+
+```jsonl
+{"name":"simulation_memory_write","arguments":{"session":"ID_FROM_OPEN","path":["CPU"],"label":"Data","hex_path":"program.hex"}}
+{"name":"simulation_memory_read","arguments":{"session":"ID_FROM_OPEN","path":["CPU"],"label":"Data","address":0,"count":4}}
+```
+
+Each response identifies `session_id`, `path`, `circuit`, `id`, `agent_id`, `label` and `kind`. Reads return `address_bits`, `data_bits`, `address`, `count`, integer `words` and corresponding zero-padded `hex` strings. The whole image's `nonzero` summary reports first `start`, `end_exclusive` and the number of nonzero words (`count`). Both endpoints are null for an all-zero image.
+
+Choose one `simulation_memory_write` operation per request.
+
+| Arguments | Effect |
+| --- | --- |
+| `"address":2,"words":[5,"0xAB",7]` | Write consecutive words starting at address 2. |
+| `"address":8,"count":16,"fill":255` | Fill 16 words. Explicit words and fills accept unsigned numbers or hex or binary strings that fit the data width. |
+| `"clear":true` | Clear the entire RAM. |
+| `"hex_path":"program.hex"` | Replace the entire RAM with a Logisim `v2.0 raw` image up to 8 MiB. Unspecified words become zero and excess high bits are truncated. Invalid images leave RAM unchanged. |
+
+Writes return `enabled`, `pending_count`, `ticks` and `steps`. Enabled simulations propagate immediately. Paused simulations expose the new RAM contents immediately and leave pending signal changes for settle or resume. Only the selected instance changes. Runtime writes leave the project and its saved bytes untouched. ROM is document data and returns `read_only` on a runtime write.
 
 ### Plugin actions
 

@@ -42,6 +42,8 @@ fn stalled_session_cannot_block_its_neighbor_and_a_crash_accounts_for_queued_ids
         router.submit(
             &Value::from(id),
             Ok(Request::SimulationState {
+                path: None,
+                watch: None,
                 session: key.clone(),
             }),
             None,

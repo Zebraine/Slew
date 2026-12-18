@@ -18,7 +18,12 @@ mod simulation;
 use project::Session;
 pub use project::patch::ProjectOp;
 pub use simulation::SimulationMode;
-use simulation::control::{Action, Input};
+use simulation::{
+    control::{Action, Input},
+    memory::{MemoryRead, MemoryWrite},
+    run::Run,
+    target::Identity,
+};
 
 pub const PROTOCOL: u8 = 1;
 #[derive(Debug, Serialize)]
@@ -122,7 +127,14 @@ pub enum Request {
     },
     SimulationState {
         session: String,
+        #[serde(default, deserialize_with = "supplied")]
+        path: Option<Vec<Value>>,
+        #[serde(default, deserialize_with = "supplied")]
+        watch: Option<Vec<Value>>,
     },
+    SimulationRun(Run),
+    SimulationMemoryRead(MemoryRead),
+    SimulationMemoryWrite(MemoryWrite),
     SimulationPluginAction {
         session: String,
         id: Option<logisim_core::Id>,
@@ -133,7 +145,8 @@ pub enum Request {
     },
     SimulationSetInput {
         session: String,
-        id: logisim_core::Id,
+        #[serde(flatten)]
+        target: Identity,
         #[serde(default, deserialize_with = "supplied")]
         value: Option<u32>,
         #[serde(default, deserialize_with = "supplied")]
@@ -210,7 +223,10 @@ impl Request {
             | Self::ProjectSave { session, .. }
             | Self::ProjectClose { session }
             | Self::SimulationOpen { session, .. }
-            | Self::SimulationState { session }
+            | Self::SimulationState { session, .. }
+            | Self::SimulationRun(Run { session, .. })
+            | Self::SimulationMemoryRead(MemoryRead { session, .. })
+            | Self::SimulationMemoryWrite(MemoryWrite { session, .. })
             | Self::SimulationPluginAction { session, .. }
             | Self::SimulationSetInput { session, .. }
             | Self::SimulationSettle { session }
@@ -269,10 +285,20 @@ impl Service {
         Ok(data)
     }
 
-    fn control(&mut self, session: &str, action: Action) -> Result<Value> {
+    fn runtime(
+        &mut self,
+        session: &str,
+    ) -> Result<(&logisim_core::Project, &mut simulation::Runtime)> {
         let doc = self.sessions.get_mut(session).ok_or_else(unknown_session)?;
-        let runtime = doc.simulation.as_mut().ok_or_else(simulation_not_open)?;
-        runtime.control(&doc.project, session, action)
+        Ok((
+            &doc.project,
+            doc.simulation.as_mut().ok_or_else(simulation_not_open)?,
+        ))
+    }
+
+    fn control(&mut self, session: &str, action: Action) -> Result<Value> {
+        let (project, runtime) = self.runtime(session)?;
+        runtime.control(project, session, action)
     }
     pub fn call(&mut self, request: Request) -> Result<Value> {
         match request {
@@ -392,7 +418,7 @@ impl Service {
             }
             Request::SimulationSetInput {
                 session,
-                id,
+                target,
                 value,
                 unknown,
             } => {
@@ -405,7 +431,7 @@ impl Service {
                         ));
                     }
                 };
-                self.control(&session, Action::SetInput(id, input))
+                self.control(&session, Action::SetInput(target, input))
             }
             Request::SimulationSettle { session } => self.control(&session, Action::Settle),
             Request::SimulationStep { session } => self.control(&session, Action::Step),
@@ -414,10 +440,28 @@ impl Service {
             Request::SimulationSetEnabled { session, enabled } => {
                 self.control(&session, Action::SetEnabled(enabled))
             }
-            Request::SimulationState { session } => {
-                let doc = self.sessions.get(&session).ok_or_else(unknown_session)?;
-                let runtime = doc.simulation.as_ref().ok_or_else(simulation_not_open)?;
-                Ok(runtime.state(&doc.project, &session))
+            Request::SimulationState {
+                session,
+                path,
+                watch,
+            } => {
+                let (project, runtime) = self.runtime(&session)?;
+                runtime.observe(project, &session, path.as_deref(), watch.as_deref())
+            }
+            Request::SimulationRun(request) => {
+                let (project, runtime) = self.runtime(&request.session)?;
+                runtime.run(project, request)
+            }
+            Request::SimulationMemoryRead(request) => {
+                let (project, runtime) = self.runtime(&request.session)?;
+                runtime.memory_read(project, request)
+            }
+            Request::SimulationMemoryWrite(mut request) => {
+                if let Some(file) = &mut request.hex_path {
+                    *file = self.resolve_path(file)?;
+                }
+                let (project, runtime) = self.runtime(&request.session)?;
+                runtime.memory_write(project, request)
             }
         }
     }

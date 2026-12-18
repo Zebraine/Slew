@@ -2,10 +2,13 @@ use logisim_agent::mcp;
 use logisim_agent::{Error, Patch, ProjectOp, Request, Result, Service, envelope, io};
 use std::{ffi::OsString, path::Path, process::ExitCode};
 
-fn simulation_request(command: &std::ffi::OsStr, options: &[OsString]) -> Result<Request> {
-    let tool = match command.to_str() {
+fn simulation_tool(command: &std::ffi::OsStr) -> Result<&'static str> {
+    Ok(match command.to_str() {
         Some("open") => "simulation_open",
         Some("state") => "simulation_state",
+        Some("run") => "simulation_run",
+        Some("memory-read") => "simulation_memory_read",
+        Some("memory-write") => "simulation_memory_write",
         Some("set-input") => "simulation_set_input",
         Some("plugin-action") => "simulation_plugin_action",
         Some("settle") => "simulation_settle",
@@ -14,7 +17,11 @@ fn simulation_request(command: &std::ffi::OsStr, options: &[OsString]) -> Result
         Some("reset") => "simulation_reset",
         Some("enable") => "simulation_set_enabled",
         _ => return Err(Error::invalid("Unknown simulation command.")),
-    };
+    })
+}
+
+fn simulation_request(command: &std::ffi::OsStr, options: &[OsString]) -> Result<Request> {
+    let tool = simulation_tool(command)?;
     let mut arguments = serde_json::Map::new();
     let mut words = options.iter();
     while let Some(option) = words.next() {
@@ -22,11 +29,17 @@ fn simulation_request(command: &std::ffi::OsStr, options: &[OsString]) -> Result
             .to_str()
             .and_then(|s| s.strip_prefix("--"))
             .ok_or_else(|| Error::invalid("Expected a named simulation option."))?;
-        let field = if key == "agent-id" { "agent_id" } else { key };
+        let field = match key {
+            "agent-id" => "agent_id",
+            "hex-path" => "hex_path",
+            "include-state" => "include_state",
+            "sample-every" => "sample_every",
+            _ => key,
+        };
         if arguments.contains_key(field) {
             return Err(Error::invalid(format!("Duplicate --{key}.")));
         }
-        let value = if key == "unknown" {
+        let value = if matches!(key, "unknown" | "include-state" | "clear") {
             true.into()
         } else {
             let word = words
@@ -35,9 +48,16 @@ fn simulation_request(command: &std::ffi::OsStr, options: &[OsString]) -> Result
                 .filter(|s| key == "argument" || (!s.is_empty() && !s.starts_with("--")))
                 .ok_or_else(|| Error::invalid(format!("Missing value for --{key}.")))?;
             match key {
-                "id" | "value" => word.parse::<u64>().map_err(Error::invalid)?.into(),
+                "id" | "value" | "ticks" | "sample-every" | "address" | "count" => {
+                    word.parse::<u64>().map_err(Error::invalid)?.into()
+                }
                 "enabled" => word.parse::<bool>().map_err(Error::invalid)?.into(),
-                "session" | "mode" | "agent-id" | "action" | "argument" => word.into(),
+                "watch" | "until" | "path" | "words" => io::json_option(word)?,
+                "fill" if !word.starts_with("0x") && !word.starts_with("0b") => {
+                    word.parse::<u32>().map_err(Error::invalid)?.into()
+                }
+                "session" | "mode" | "agent-id" | "action" | "argument" | "label" | "hex-path"
+                | "fill" => word.into(),
                 _ => return Err(Error::invalid(format!("Unknown --{key}."))),
             }
         };
@@ -186,6 +206,31 @@ fn startup(args: &[OsString]) -> Result<(Service, &[OsString])> {
     }
 }
 
+fn help(args: &[OsString]) -> Result<serde_json::Value> {
+    let mut data = mcp::tool_list();
+    if args.len() > 1 {
+        let selected = if let [_, command, _] = args {
+            Some(simulation_tool(command)?)
+        } else {
+            None
+        };
+        data["tools"]
+            .as_array_mut()
+            .expect("tool catalog")
+            .retain(|tool| {
+                let name = tool["name"].as_str().expect("tool name");
+                selected.map_or_else(|| name.starts_with("simulation_"), |key| name == key)
+            });
+    }
+    data["usage"] = "logisim-agent [--root DIR] cli | mcp | GROUP COMMAND [OPTIONS]. Keep cli open and send one JSON object or argument array per line for session operations.".into();
+    data["simulation"] = concat!(
+        "simulation open|state|set-input|plugin-action|settle|step|tick|run|memory-read|memory-write|reset|enable --session ID. ",
+        "Use --id N, --agent-id TEXT or --label TEXT. Pass --path, --watch, --until and --words as JSON. ",
+        "Use --ticks N, --sample-every N, --include-state, --address N, --count N, --fill N, --clear or --hex-path FILE as applicable."
+    ).into();
+    Ok(data)
+}
+
 fn run() -> std::io::Result<bool> {
     let words: Vec<_> = std::env::args_os().skip(1).collect();
     let mut out = std::io::stdout().lock();
@@ -196,6 +241,14 @@ fn run() -> std::io::Result<bool> {
             return Ok(false);
         }
     };
+    if args == [OsString::from("--help")]
+        || matches!(args, [group, .., flag] if group == "simulation" && flag == "--help" && args.len() <= 3)
+    {
+        let help = help(args);
+        let ok = help.is_ok();
+        io::write(&mut out, &envelope(help))?;
+        return Ok(ok);
+    }
     if args == [OsString::from("mcp")] {
         mcp::run(service, std::io::BufReader::new(std::io::stdin()), out)?;
         return Ok(true);

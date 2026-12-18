@@ -1,10 +1,43 @@
 //! Session-owned main-circuit simulation and current signal observations.
+pub(crate) mod condition;
 pub(crate) mod control;
+pub(crate) mod memory;
+pub(crate) mod run;
+pub(crate) mod target;
+use crate::Result;
 use crate::plugins::load_dependencies;
 use logisim_core::{Kind, Project};
 use logisim_sim::{Bit, Problem, ProjectSimulator, Value as Signal};
 use serde_json::{Value, json};
 use std::path::Path;
+use target::{Port, Scope, resolve_watch};
+
+fn word(value: &Value, width: u8) -> Result<u32> {
+    let number = if let Some(s) = value.as_str() {
+        let (digits, radix) = if let Some(hex) = s.strip_prefix("0x") {
+            (hex, 16)
+        } else {
+            (s.strip_prefix("0b").unwrap_or(s), 2)
+        };
+        if digits.is_empty() || digits.len() > 32 || digits.starts_with('+') {
+            return Err(crate::Error::invalid("Invalid word literal."));
+        }
+        u32::from_str_radix(digits, radix).map_err(crate::Error::invalid)?
+    } else {
+        value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| {
+                crate::Error::invalid("Expected an unsigned word, 0x hex or binary string.")
+            })?
+    };
+    if width == 0 || number > (u32::MAX >> (32 - width)) {
+        return Err(crate::Error::invalid(format!(
+            "Value exceeds {width}-bit width."
+        )));
+    }
+    Ok(number)
+}
 
 fn value(v: Signal) -> Value {
     json!({"bits":v.width(),"binary":v.binary(),"number":v.number()})
@@ -89,11 +122,21 @@ impl Runtime {
     }
 
     fn propagate(&mut self) {
+        let outcome = self.settle_engine();
+        self.finish_propagation(outcome);
+    }
+
+    fn finish_propagation(&mut self, outcome: std::result::Result<(), logisim_sim::stable::Error>) {
+        if let Err(e) = outcome {
+            self.failure = Some(e.to_string());
+        }
+        self.check_execution();
+    }
+
+    fn settle_engine(&mut self) -> std::result::Result<(), logisim_sim::stable::Error> {
         match self.engine {
             Engine::Stable => {
-                if let Err(e) = self.sim.settle_compiled() {
-                    self.failure = Some(e.to_string());
-                }
+                self.sim.settle_compiled()?;
             }
             Engine::Event { .. } => {
                 while self.sim.step() {
@@ -103,7 +146,7 @@ impl Runtime {
                 }
             }
         }
-        self.check_execution();
+        Ok(())
     }
 
     fn check_execution(&mut self) {
@@ -124,18 +167,67 @@ impl Runtime {
     }
 
     pub(crate) fn state(&self, project: &Project, session: &str) -> Value {
-        let sim = &self.sim;
-        let (engine, fallback) = match &self.engine {
+        self.full_state(project, session, &Scope::root(project))
+    }
+
+    pub(crate) fn observe(
+        &self,
+        project: &Project,
+        session: &str,
+        path: Option<&[Value]>,
+        watch: Option<&[Value]>,
+    ) -> Result<Value> {
+        if path.is_none() && watch.is_none() {
+            return Ok(self.state(project, session));
+        }
+        let scope = Scope::resolve(project, &self.sim, path.unwrap_or_default())?;
+        if let Some(references) = watch {
+            let ports = resolve_watch(project, &self.sim, &scope, references)?;
+            return Ok(self.compact(session, &scope, Some(&ports)));
+        }
+        let mut state = self.full_state(project, session, &scope);
+        scope.describe(&mut state);
+        Ok(state)
+    }
+
+    fn engine_info(&self) -> (&'static str, Option<&str>) {
+        match &self.engine {
             Engine::Stable => ("stable", None),
             Engine::Event { fallback } => ("event", fallback.as_deref()),
-        };
+        }
+    }
+
+    fn compact(&self, session: &str, scope: &Scope<'_>, watch: Option<&[Port<'_>]>) -> Value {
+        let sim = &self.sim;
+        let (engine, fallback) = self.engine_info();
+        let mut data = json!({"session_id":session,"enabled":sim.enabled(),"limited":sim.limited(),
+            "steps":sim.steps() - self.step_origin,"ticks":sim.ticks(),"pending_count":sim.pending_count(),
+            "mode":self.mode,"engine":engine,"fallback_reason":fallback,"failure":self.failure,
+            "diagnostics":self.diagnostics(&scope.path)});
+        scope.describe(&mut data);
+        if let Some(ports) = watch {
+            data["watch"] = ports.iter().map(|port| port.project(sim)).collect();
+        } else if let Some(view) = sim.view(&scope.path) {
+            for (field, kind) in [("pins", Kind::Pin), ("probes", Kind::Probe)] {
+                data[field] = scope.def.circuit.components.iter().filter(|c| c.kind == kind).map(|c| {
+                    let v = view.port_value(c.id, 0);
+                    json!({"id":c.id,"label":c.label,"value":v.map(value),"tone":tone(v,view.port_mismatch(c.id,0))})
+                }).collect();
+            }
+        }
+        data
+    }
+
+    fn full_state(&self, project: &Project, session: &str, scope: &Scope<'_>) -> Value {
+        let sim = &self.sim;
+        let (engine, fallback) = self.engine_info();
         let mut components = Vec::new();
         let mut wires = Vec::new();
         let mut pins = Vec::new();
         let mut probes = Vec::new();
         let mut inputs = Vec::new();
-        if let Some(root) = sim.view(&[]) {
-            let circuit = &project.main_circuit().circuit;
+        if let Some(root) = sim.view(&scope.path) {
+            let circuit = &scope.def.circuit;
             for c in &circuit.components {
                 let mut ports = Vec::new();
                 let mut drives = Vec::new();
@@ -180,8 +272,15 @@ impl Runtime {
                 wires.push(json!({"id":w.id,"value":v.map(value),"width_mismatch":mismatch,"tone":tone(v,mismatch)}));
             }
         }
+        let diagnostics = self.diagnostics(&scope.path);
+        json!({"session_id":session,"main":project.main,"enabled":sim.enabled(),"limited":sim.limited(),"steps":sim.steps() - self.step_origin,"ticks":sim.ticks(),
+        "pending_count":sim.pending_count(),"mode":self.mode,"error":self.failure,"engine":engine,"wasm_engine":"wasmtime","fallback_reason":fallback,"components":components,"wires":wires,"pins":pins,"probes":probes,"inputs":inputs,"diagnostics":diagnostics,"plugins":self.plugins})
+    }
+
+    fn diagnostics(&self, path: &[logisim_core::Id]) -> Vec<Value> {
+        let sim = &self.sim;
         let mut diagnostics: Vec<_> = sim
-            .diagnostics(&[])
+            .diagnostics(path)
             .into_iter()
             .map(|d| {
                 let problem = match d.problem {
@@ -195,7 +294,6 @@ impl Runtime {
         for (path, id, message) in sim.plugin_failures() {
             diagnostics.push(json!({"problem":"plugin_error","instance_path":path,"components":[id],"wires":[],"message":message}));
         }
-        json!({"session_id":session,"main":project.main,"enabled":sim.enabled(),"limited":sim.limited(),"steps":sim.steps() - self.step_origin,"ticks":sim.ticks(),
-        "pending_count":sim.pending_count(),"mode":self.mode,"error":self.failure,"engine":engine,"wasm_engine":"wasmtime","fallback_reason":fallback,"components":components,"wires":wires,"pins":pins,"probes":probes,"inputs":inputs,"diagnostics":diagnostics,"plugins":self.plugins})
+        diagnostics
     }
 }

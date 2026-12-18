@@ -158,6 +158,8 @@ fn snapshots_and_settled_signals_share_ids_and_never_write_the_source() {
     let mut s = Service::default();
     let session = open(&mut s, &path);
     let state = || Request::SimulationState {
+        path: None,
+        watch: None,
         session: session.clone(),
     };
     let snap = || Request::ProjectSnapshot {
@@ -235,7 +237,13 @@ fn course_modules_are_loaded_only_from_recorded_and_matching_paths() {
             .unwrap();
         assert_eq!(initial["wasm_engine"], "wasmtime");
         assert_eq!(initial["plugins"][0]["status"], expected);
-        let data = service.call(Request::SimulationState { session }).unwrap();
+        let data = service
+            .call(Request::SimulationState {
+                path: None,
+                watch: None,
+                session,
+            })
+            .unwrap();
         if expected == "missing" {
             assert!(!data["plugins"][0]["error"].as_str().unwrap().is_empty());
             assert!(
