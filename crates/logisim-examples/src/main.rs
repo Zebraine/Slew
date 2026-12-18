@@ -3,6 +3,8 @@ mod assembler;
 mod board;
 mod builder;
 mod cpu;
+#[cfg(test)]
+mod lumenos;
 use std::path::Path;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
