@@ -11,6 +11,8 @@ const BIN: &str = env!("CARGO_BIN_EXE_logisim-agent");
 mod batch;
 #[path = "stdio/checkpoint.rs"]
 mod checkpoint;
+#[path = "stdio/combinational.rs"]
+mod combinational;
 #[path = "stdio/identity.rs"]
 mod identity;
 #[path = "support/memory_project.rs"]
@@ -164,7 +166,7 @@ fn mcp_handshake_tools_errors_and_session_lifetime_match_cli() {
     m.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let tools = m.call("tools/list", json!({}));
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 31);
+    assert_eq!(tools.len(), 33);
     for (name, field, required) in [
         ("simulation_checkpoint", "label", false),
         ("simulation_restore", "checkpoint", true),
@@ -747,6 +749,8 @@ fn annotations_describe_all_tools_including_in_memory_side_effects() {
             | "settings_catalog"
             | "settings_get"
             | "simulation_state"
+            | "simulation_truth_table"
+            | "circuit_equivalence"
             | "simulation_memory_read" => (true, false, true),
             "project_open"
             | "project_create"

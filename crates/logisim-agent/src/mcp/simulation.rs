@@ -106,6 +106,29 @@ pub(super) fn extend(tool: &str, schema: &mut Value) {
                 schema["required"] = json!(["session", "checkpoint"]);
             }
         }
+        "simulation_truth_table" | "circuit_equivalence" => {
+            use crate::simulation::combinational::{
+                DEFAULT_LIMIT, DEFAULT_SAMPLES, MAX_ROWS, MAX_SAMPLES,
+            };
+            let circuit = json!({"oneOf":[id(),{"type":"string","minLength":1}],"description":"Circuit ID, circuit agent_id or exact name."});
+            let vector = json!({"type":"object","additionalProperties":literal(true),"description":"Map input pin labels or decimal pin IDs to unsigned words or exact-width four-state strings."});
+            let fields = &mut schema["properties"];
+            fields["fixed_inputs"] = vector.clone();
+            if tool == "simulation_truth_table" {
+                fields["circuit"] = circuit;
+                fields["vectors"] = json!({"type":"array","items":vector,"minItems":1,"maxItems":MAX_ROWS,"description":"Each vector supplies every free pin exactly once."});
+                fields["limit"] = json!({"type":"integer","minimum":1,"maximum":MAX_ROWS,"default":DEFAULT_LIMIT,"description":"Maximum exhaustive rows. Explicit vectors ignore this cap."});
+            } else {
+                fields["circuit_a"] = circuit.clone();
+                fields["circuit_b"] = circuit;
+                fields["other_path"] = json!({"type":"string","minLength":1,"pattern":"[.]([Ll][Rr][Ss]|[Cc][Ii][Rr][Cc])$","description":"Second project under --root. Defaults to its main circuit."});
+                fields["samples"] = json!({"type":"integer","minimum":1,"maximum":MAX_SAMPLES,"default":DEFAULT_SAMPLES});
+                fields["seed"] =
+                    json!({"type":"integer","minimum":0,"maximum":u64::MAX,"default":1});
+                fields["four_state_corners"] = json!({"type":"boolean","default":true,"description":"Add all-X, all-E and single-pin X/E cases."});
+                schema["anyOf"] = json!([{"required":["circuit_b"]},{"required":["other_path"]}]);
+            }
+        }
         "simulation_test" => testbench(schema),
         "simulation_batch" => test_schema::batch(schema),
         "simulation_set_input" => {

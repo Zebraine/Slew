@@ -1,6 +1,7 @@
 //! Session-owned root circuit simulation and current signal observations.
 pub(crate) mod batch;
 mod checkpoint;
+pub(crate) mod combinational;
 pub(crate) use checkpoint::Saved;
 pub(crate) mod condition;
 pub(crate) mod control;

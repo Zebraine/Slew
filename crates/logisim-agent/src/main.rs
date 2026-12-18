@@ -11,6 +11,8 @@ fn simulation_tool(command: &std::ffi::OsStr) -> Result<&'static str> {
         Some("state") => "simulation_state",
         Some("test") => "simulation_test",
         Some("batch") => "simulation_batch",
+        Some("truth-table") => "simulation_truth_table",
+        Some("equivalence") => "circuit_equivalence",
         Some("run") => "simulation_run",
         Some("memory-read") => "simulation_memory_read",
         Some("memory-write") => "simulation_memory_write",
@@ -120,6 +122,11 @@ fn simulation_request(
             "hex-path" => "hex_path",
             "include-state" => "include_state",
             "sample-every" => "sample_every",
+            "circuit-a" => "circuit_a",
+            "circuit-b" => "circuit_b",
+            "fixed-inputs" => "fixed_inputs",
+            "four-state-corners" => "four_state_corners",
+            "other-path" => "other_path",
             _ => key,
         };
         if arguments.contains_key(field) {
@@ -138,9 +145,8 @@ fn simulation_request(
                 })
                 .ok_or_else(|| Error::invalid(format!("Missing value for --{key}.")))?;
             match key {
-                "id" | "value" | "ticks" | "sample-every" | "address" | "count" => {
-                    word.parse::<u64>().map_err(Error::invalid)?.into()
-                }
+                "id" | "value" | "ticks" | "limit" | "samples" | "seed" | "sample-every"
+                | "address" | "count" => word.parse::<u64>().map_err(Error::invalid)?.into(),
                 "spec"
                     if matches!(tool, "simulation_test" | "simulation_batch")
                         && !has_spec
@@ -155,9 +161,9 @@ fn simulation_request(
                     }
                     continue;
                 }
-                "steps" | "setup" | "cases" => io::json_option(word)?,
-                "circuit" => circuit_selector(word),
-                "reset" | "auto-settle" | "enabled" => {
+                "steps" | "setup" | "cases" | "fixed-inputs" | "vectors" => io::json_option(word)?,
+                "circuit" | "circuit-a" | "circuit-b" => circuit_selector(word),
+                "reset" | "auto-settle" | "enabled" | "four-state-corners" => {
                     word.parse::<bool>().map_err(Error::invalid)?.into()
                 }
                 "watch" | "until" | "path" | "words" | "vcd" => io::json_option(word)?,
@@ -165,7 +171,7 @@ fn simulation_request(
                     word.parse::<u32>().map_err(Error::invalid)?.into()
                 }
                 "session" | "checkpoint" | "mode" | "agent-id" | "action" | "argument"
-                | "label" | "hex-path" | "fill" => word.into(),
+                | "label" | "hex-path" | "fill" | "other-path" => word.into(),
                 _ => return Err(Error::invalid(format!("Unknown --{key}."))),
             }
         };
@@ -410,9 +416,13 @@ fn help(args: &[OsString]) -> Result<serde_json::Value> {
                 if group == "test" {
                     return matches!(name, "simulation_test" | "simulation_batch");
                 }
-                selected
-                    .as_ref()
-                    .map_or_else(|| name.starts_with(group), |key| name == key)
+                selected.as_ref().map_or_else(
+                    || {
+                        name.starts_with(group)
+                            || (group == "simulation" && name == "circuit_equivalence")
+                    },
+                    |key| name == key,
+                )
             });
     }
     if data["tools"].as_array().unwrap().is_empty() {
@@ -425,10 +435,12 @@ fn help(args: &[OsString]) -> Result<serde_json::Value> {
     data["wasm_cache"] = "Optional Linux private Wasmtime cache. Use an absolute directory without '..', independent of --root. Omit for RAM only.".into();
     data["project"] = "project create --path FILE.lrs [--main NAME] [--id-seed SEED] | project netlist|check --session ID [--circuit ID_OR_NAME]".into();
     data["simulation"] = concat!(
-        "simulation open|checkpoint|restore|fork|state|set-input|plugin-action|settle|step|tick|run|test|batch|memory-read|memory-write|reset|enable --session ID. ",
+        "simulation open|checkpoint|restore|fork|state|set-input|plugin-action|settle|step|tick|run|test|batch|truth-table|equivalence|memory-read|memory-write|reset|enable --session ID. ",
         "Use checkpoint [--label TEXT], restore --checkpoint ID or fork [--checkpoint ID] with --session ID. ",
         "Use simulation test --session ID --spec FILE.json or --steps JSON. ",
         "Use simulation batch --session ID (--spec FILE.json | --cases JSON) [--jobs N] [--fail-fast]. ",
+        "Use simulation truth-table --session ID [--circuit SEL] [--fixed-inputs JSON] [--vectors JSON] [--limit N]. ",
+        "Use simulation equivalence --session ID [--circuit-a SEL] [--circuit-b SEL] [--other-path FILE] [--fixed-inputs JSON] [--samples N] [--seed N] [--four-state-corners true|false]. ",
         "Use --circuit ID_OR_NAME when opening. Use --id N, --agent-id TEXT or --label TEXT. Pass --path, --watch, --until, --vcd and --words as JSON. ",
         "Use --ticks N, --sample-every N, --include-state, --address N, --count N, --fill N, --clear or --hex-path FILE as applicable."
     ).into();

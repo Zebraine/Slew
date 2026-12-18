@@ -31,7 +31,7 @@ pub(crate) struct Session {
     sha256: Option<String>,
     id_seed: Option<String>,
     warnings: Vec<String>,
-    partial: bool,
+    pub(crate) partial: bool,
     issued: ids::Issued,
     pub simulation: Option<crate::simulation::Runtime>,
 }

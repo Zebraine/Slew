@@ -105,6 +105,13 @@ fn seeded_full_adder_routes_and_simulates_identically_over_cli_and_mcp() {
         let result = call("simulation_test", json!({"session":id,"steps":steps}));
         assert_eq!(result["passed"], true, "{result}");
         assert_eq!(result["assertions_passed"], 16);
+        let table = call("simulation_truth_table", snapshot.clone());
+        assert_eq!(table["evaluated_vectors"], 8);
+        for (i, row) in table["rows"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(row["inputs"], json!({"A":i&1,"B":i>>1&1,"Cin":i>>2}));
+            assert_eq!(row["outputs"]["Sum"]["number"], i.count_ones() & 1);
+            assert_eq!(row["outputs"]["Cout"]["number"], i.count_ones() >> 1);
+        }
         call("project_save", snapshot.clone());
         let flat = fs::read(dir.join(&path)).unwrap();
         let extract = |dry| {
@@ -166,6 +173,19 @@ fn seeded_full_adder_routes_and_simulates_identically_over_cli_and_mcp() {
         let result = call("simulation_test", json!({"session":id,"steps":steps}));
         assert_eq!(result["passed"], true, "{result}");
         assert_eq!(result["assertions_passed"], 16);
+        let proof = call(
+            "circuit_equivalence",
+            json!({"session":id,"other_path":path}),
+        );
+        assert_eq!(proof["equivalent"], true, "{proof}");
+        assert_eq!(proof["proof"], "exhaustive");
+        assert_eq!(proof["evaluated_vectors"], 16);
+        let half = call(
+            "simulation_truth_table",
+            json!({"session":id,"circuit":change["new_circuit_agent_id"]}),
+        );
+        assert_eq!(half["evaluated_vectors"], 4);
+        assert_eq!(half["circuit"]["name"], "HalfAdder");
         call("project_save", snapshot);
         let reopened = call("project_open", json!({"path":path}));
         let result = call(

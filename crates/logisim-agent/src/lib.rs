@@ -167,6 +167,8 @@ pub enum Request {
         #[serde(default, deserialize_with = "supplied")]
         watch: Option<Vec<Value>>,
     },
+    SimulationTruthTable(simulation::combinational::TruthTable),
+    CircuitEquivalence(simulation::combinational::Equivalence),
     SimulationRun(Run),
     SimulationBatch(Box<simulation::batch::Batch>),
     SimulationTest {
@@ -258,6 +260,8 @@ impl<T: serde::de::DeserializeOwned> Patch<T> {
 impl Request {
     fn session(&self) -> Option<&str> {
         match self {
+            Self::SimulationTruthTable(request) => Some(&request.session),
+            Self::CircuitEquivalence(request) => Some(&request.session),
             Self::SimulationBatch(batch) => Some(&batch.session),
             Self::ProjectNetlist { session, .. }
             | Self::ProjectCheck { session, .. }
@@ -623,6 +627,20 @@ impl Service {
             } => {
                 let (project, runtime) = self.runtime(&session)?;
                 runtime.observe(project, &session, path.as_deref(), watch.as_deref())
+            }
+            Request::SimulationTruthTable(request) => {
+                let doc = self
+                    .sessions
+                    .get(&request.session)
+                    .ok_or_else(unknown_session)?;
+                request.execute(self, doc)
+            }
+            Request::CircuitEquivalence(request) => {
+                let doc = self
+                    .sessions
+                    .get(&request.session)
+                    .ok_or_else(unknown_session)?;
+                request.execute(self, doc)
             }
             Request::SimulationBatch(batch) => {
                 let doc = self

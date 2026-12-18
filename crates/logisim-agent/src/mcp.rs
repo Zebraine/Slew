@@ -28,7 +28,7 @@ impl Effect {
     }
 }
 
-const TOOLS: [(&str, &str, Effect); 31] = [
+const TOOLS: [(&str, &str, Effect); 33] = [
     (
         "plugin_catalog",
         "Inspect a Wasm manifest, tool ports, actions, keyboard bindings (action, keys and optional text input) and document property schemas.",
@@ -183,6 +183,16 @@ const TOOLS: [(&str, &str, Effect); 31] = [
         "simulation_set_enabled",
         "Pause automatic propagation or resume and drain pending work.",
         Effect::Modifies { idempotent: false },
+    ),
+    (
+        "simulation_truth_table",
+        "Evaluate a pure combinational circuit on explicit four-state vectors or a bounded exhaustive binary sweep. Returns pins and input/output rows without changing the session.",
+        Effect::ReadOnly,
+    ),
+    (
+        "circuit_equivalence",
+        "Compare pure circuits by exact four-state outputs. Exhaust all binary assignments through 16 free bits, otherwise use deterministic samples. Returns the first counterexample on mismatch.",
+        Effect::ReadOnly,
     ),
 ];
 

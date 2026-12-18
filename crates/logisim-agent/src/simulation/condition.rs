@@ -25,7 +25,7 @@ pub(super) enum Test {
     Edge { previous: Bit, to: Bit },
 }
 
-fn operand(value: &Value, width: u8) -> Result<Signal> {
+pub(super) fn operand(value: &Value, width: u8) -> Result<Signal> {
     if let Some(text) = value.as_str()
         && !text.starts_with("0x")
         && text.contains(['X', 'E'])
