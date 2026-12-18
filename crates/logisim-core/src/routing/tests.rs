@@ -187,3 +187,34 @@ fn boxed_in_terminal_cannot_escape_by_tunnel() {
         RouteError::Blocked
     );
 }
+
+#[test]
+fn either_endpoint_order_can_branch_from_the_middle_of_a_long_bus() {
+    let mut c = Circuit::default();
+    let bus = pin(&mut c, -600_000, 0, Facing::East);
+    let tap = pin(&mut c, 0, 80, Facing::North);
+    c.add_wire(Point::new(-600_000, 0), Point::new(600_000, 0));
+    for endpoints in [[bus, tap], [tap, bus]] {
+        let plan = route(&c, &endpoints, RouteStyle::Wire, None).unwrap();
+        assert_eq!(plan.wires.len(), 1);
+        let (a, b) = plan.wires[0];
+        assert_eq!((a.min(b), a.max(b)), (Point::ZERO, Point::new(0, 80)));
+    }
+}
+
+#[test]
+fn joining_crossing_interiors_requires_an_actual_junction() {
+    let mut c = Circuit::default();
+    let ports = [
+        pin(&mut c, -100, 0, Facing::East),
+        pin(&mut c, 0, -100, Facing::South),
+    ];
+    c.add_wire(Point::new(-100, 0), Point::new(100, 0));
+    c.add_wire(Point::new(0, -100), Point::new(0, 100));
+    assert_eq!(c.connectivity().net_count, 2);
+    let plan = route(&c, &ports, RouteStyle::Wire, None).unwrap();
+    assert!(!plan.wires.is_empty());
+    apply(&mut c, plan);
+    assert_eq!(c.connectivity().net_count, 1);
+    assert_eq!(c.junctions(), [Point::ZERO]);
+}

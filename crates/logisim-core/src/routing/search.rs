@@ -15,9 +15,16 @@ enum Dir {
 type State = (Point, Dir);
 
 impl Rect {
+    fn nearest(self, p: Point) -> Point {
+        Point::new(
+            p.x.clamp(self.min.x, self.max.x),
+            p.y.clamp(self.min.y, self.max.y),
+        )
+    }
+
     fn distance(self, p: Point) -> u64 {
-        u64::from(p.x.abs_diff(p.x.clamp(self.min.x, self.max.x)))
-            + u64::from(p.y.abs_diff(p.y.clamp(self.min.y, self.max.y)))
+        let q = self.nearest(p);
+        u64::from(p.x.abs_diff(q.x)) + u64::from(p.y.abs_diff(q.y))
     }
 
     fn extend(&mut self, p: Point) {
@@ -50,6 +57,7 @@ impl Layout<'_> {
         for terminal in &terminals[1..] {
             let mut starts = BTreeSet::new();
             let mut goals = Vec::new();
+            let mut source_wires = Vec::new();
             for t in &self.nets.terminals {
                 if connected.contains(&t.net) {
                     goals.push(Rect::new(t.point, t.point));
@@ -62,9 +70,30 @@ impl Layout<'_> {
                     goals.push(Rect::new(w.a, w.b));
                 } else if net == terminal.net {
                     starts.extend([w.a, w.b]);
+                    source_wires.push(Rect::new(w.a, w.b));
                 }
             }
             goals.extend(plan.wires.iter().map(|&(a, b)| Rect::new(a, b)));
+            // A source wire can extend far beyond the search budget in both
+            // directions. Seed near the tree too, without walking its length.
+            // Adjacent taps allow a branch beside a crossing, never on it.
+            for wire in source_wires {
+                let (_, tap) = goals
+                    .iter()
+                    .map(|goal| {
+                        let p = wire.nearest(goal.min);
+                        (goal.distance(p), p)
+                    })
+                    .min()
+                    .expect("nonempty tree");
+                starts.insert(tap);
+                for dir in Facing::ALL {
+                    let p = tap + dir.transform(Point::new(GRID, 0));
+                    if wire.contains(p) {
+                        starts.insert(p);
+                    }
+                }
+            }
             let leg = Leg {
                 layout: self,
                 source: terminal.net,
@@ -150,7 +179,9 @@ impl Leg<'_> {
                 continue;
             }
             let distance = self.distance(start);
-            if distance > *budget as u64 * GRID as u64 {
+            // Two wire interiors may already cross. Joining them requires a
+            // real segment ending there, never a zero-length path.
+            if distance == 0 || distance > *budget as u64 * GRID as u64 {
                 continue;
             }
             for dir in [Dir::Horizontal, Dir::Vertical] {
