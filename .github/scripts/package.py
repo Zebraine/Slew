@@ -70,7 +70,7 @@ def check_native_example(agent, circuit, plugin_paths):
         raise ValueError(f"Cannot open {circuit.name}: {result.stdout or result.stderr}")
     project = json.loads(result.stdout)["data"]
     dependencies = project["plugin_sources"]
-    if not dependencies and circuit.parent.name != "agent":
+    if not dependencies and circuit.parent.name != "cli":
         raise ValueError(f"Missing plugin dependency: {circuit.name}")
     check_plugin_paths(dependencies, plugin_paths, circuit)
 
@@ -79,7 +79,7 @@ def archive_member(info):
     """Store portable metadata, retaining execute permission for the two programs."""
     info.uid = info.gid = info.mtime = 0
     info.uname = info.gname = ""
-    program = Path(info.name).name in {"logisim-rs", "logisim-agent"}
+    program = Path(info.name).name in {"logisim-rs", "logisim-cli"}
     info.mode = 0o755 if info.isdir() or program else 0o644
     return info
 
@@ -112,7 +112,7 @@ def package(target, plugins):
     windows = "windows" in target
     macos = "apple" in target
     binary = "logisim-rs.exe" if windows else "logisim-rs"
-    agent_binary = "logisim-agent.exe" if windows else "logisim-agent"
+    agent_binary = "logisim-cli.exe" if windows else "logisim-cli"
     executable = ROOT / "target" / target / "release" / binary
     agent_executable = ROOT / "target" / target / "release" / agent_binary
     if not executable.is_file():
@@ -144,11 +144,11 @@ def package(target, plugins):
             shutil.copyfile(ROOT / document, staging / document)
         shutil.copytree(ROOT / "assets", staging / "assets")
         plugin_paths = {f"../../plugins/{name}/{name}.wasm" for name in plugins}
-        for group in ("course", "game", "agent"):
+        for group in ("course", "game", "cli"):
             examples = staging / "examples" / group
             examples.mkdir(parents=True)
             source_dir = ROOT / "examples" / group
-            if group == "agent":
+            if group == "cli":
                 circuits = [source_dir / f"{stem}.lrs" for stem in AGENT_EXAMPLES]
             else:
                 circuits = sorted(source_dir.glob("*.lrs"))
@@ -158,7 +158,7 @@ def package(target, plugins):
                 destination_file = examples / circuit.name
                 shutil.copyfile(circuit, destination_file)
                 check_native_example(agent_executable, destination_file, plugin_paths)
-            if group == "agent":
+            if group == "cli":
                 shutil.copyfile(source_dir / "README.md", examples / "README.md")
                 lumen = examples / "lumenOS"
                 lumen.mkdir()

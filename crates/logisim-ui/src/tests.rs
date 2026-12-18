@@ -24,8 +24,8 @@ fn hash(bytes: &[u8]) -> u64 {
 fn repository_circuits_replay_deterministically_for_png_export() {
     let sink = GpuiCanvasSink::new(1.25);
     for name in [
-        "agent/counter.lrs",
-        "agent/register-file.lrs",
+        "cli/counter.lrs",
+        "cli/register-file.lrs",
         "course/single-cycle.lrs",
         "course/redirect-pipeline.lrs",
         "game/game.lrs",

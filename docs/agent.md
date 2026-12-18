@@ -1,21 +1,21 @@
 # Headless Agent reference
 
-[Project README](../README.md) | [Example walkthrough](../examples/agent/README.md)
+[Project README](../README.md) | [Example walkthrough](../examples/cli/README.md)
 
 ## CLI and MCP
 
-The examples assume `logisim-agent` is on your PATH. From an extracted archive, use `./logisim-agent` on Linux or macOS and `.\logisim-agent.exe` on Windows.
+The examples assume `logisim-cli` is on your PATH. From an extracted archive, use `./logisim-cli` on Linux or macOS and `.\logisim-cli.exe` on Windows.
 
-Release packages include the headless `logisim-agent` binary. Build it from source with `cargo build --release --locked -p logisim-agent`. For production MCP clients, use `logisim-agent` with the arguments `--root /work/project mcp`. The same root can be used in the JSON CLI.
+Release packages include the headless `logisim-cli` binary. Build it from source with `cargo build --release --locked -p logisim-cli`. For production MCP clients, use `logisim-cli` with the arguments `--root /work/project mcp`. The same root can be used in the JSON CLI.
 
 ```sh
-logisim-agent --root /work/project mcp
-logisim-agent --root /work/project project open --path examples/course/redirect-pipeline.lrs
-logisim-agent --root /work/project settings get --config preferences.json
-logisim-agent project catalog
-logisim-agent settings catalog
-logisim-agent settings get --config /path/to/preferences.json
-logisim-agent settings patch --config /path/to/preferences.json --ops edits.json --dry-run
+logisim-cli --root /work/project mcp
+logisim-cli --root /work/project project open --path examples/course/redirect-pipeline.lrs
+logisim-cli --root /work/project settings get --config preferences.json
+logisim-cli project catalog
+logisim-cli settings catalog
+logisim-cli settings get --config /path/to/preferences.json
+logisim-cli settings patch --config /path/to/preferences.json --ops edits.json --dry-run
 ```
 
 Choose an existing directory managed by trusted local processes. With `--root`, relative project, configuration, memory image, test spec, VCD and CLI `--ops` paths start there. The agent checks absolute paths, symbolic links and save sidecars before file I/O. An escape returns `path_outside_root`. Without the option, relative paths start in the working directory and absolute paths are unrestricted. Plugin dependencies recorded in a project follow the project's existing resolution rules.
@@ -24,7 +24,7 @@ MCP negotiates `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. It ret
 
 ### Memory budget
 
-The host can set `--memory-limit-mib N` before any command. The default is 512 MiB and the range is 1–16,384 MiB. For example, `logisim-agent --root . --memory-limit-mib 256 cli --jobs 4` shares one 256 MiB budget across sessions and workers. A tool or spec cannot change this limit.
+The host can set `--memory-limit-mib N` before any command. The default is 512 MiB and the range is 1–16,384 MiB. For example, `logisim-cli --root . --memory-limit-mib 256 cli --jobs 4` shares one 256 MiB budget across sessions and workers. A tool or spec cannot change this limit.
 
 The Agent estimates resident bytes for active simulators (`runtimes`), saved snapshots (`checkpoints`), active case runtimes and combinational verification buffers (`batch`), waveform buffers (`vcd`) and shared project sources and compiled templates (`cache`). Estimates count compressed RAM in each private image, explicit plugin state and a 256 KiB allowance per Wasmtime store. The host releases case allocations as workers finish and retries admission after evicting unused cache entries. Closing a session releases its runtime and checkpoints. Other sessions may still share its document and compilation.
 
@@ -34,22 +34,22 @@ A rejected reservation returns `memory_limit`. Inspect `error.details.category`,
 
 ### Private Wasmtime cache
 
-Compiled modules stay in RAM by default. On Linux, the host can opt in to disk reuse across processes by putting `--wasm-cache DIR` before the command. For example, run `logisim-agent --root /work/project --wasm-cache /home/me/.cache/logisim-agent mcp`. This startup option works with every command and is unavailable to MCP tools and CLI requests. The path must be absolute, without `..`, and is independent of `--root`.
+Compiled modules stay in RAM by default. On Linux, the host can opt in to disk reuse across processes by putting `--wasm-cache DIR` before the command. For example, run `logisim-cli --root /work/project --wasm-cache /home/me/.cache/logisim-cli mcp`. This startup option works with every command and is unavailable to MCP tools and CLI requests. The path must be absolute, without `..`, and is independent of `--root`.
 
 Choose a trusted local directory owned by your user. The loader checks ancestors, rejects symbolic links and requires a private directory (mode `0700`) with regular records (mode `0600`). It can create missing directories. Disk reuse is bounded to 16 sets of two records, each up to 16 MiB. The Agent retains its compact 16 MiB Wasmtime memory reservation and uses a separate cache key from the desktop. Source files and saved plugin definitions are still checked. Invalid cache permissions, damaged records or unavailable platform support trigger recompilation with a warning on stderr.
 
 ## API exports
 
-`logisim-agent schema` reads the same catalog as MCP `tools/list` and CLI `--help`. The default JSON envelope has `data.protocol`, `schema_version`, `tool_count`, `tools`, `commands`, `error_codes` and `policies`. Each tool includes its name, description, annotations and complete input schema. Use `--tool NAME` to select one tool. An unknown name returns `unknown_tool`.
+`logisim-cli schema` reads the same catalog as MCP `tools/list` and CLI `--help`. The default JSON envelope has `data.protocol`, `schema_version`, `tool_count`, `tools`, `commands`, `error_codes` and `policies`. Each tool includes its name, description, annotations and complete input schema. Use `--tool NAME` to select one tool. An unknown name returns `unknown_tool`.
 
 ```sh
-logisim-agent schema --format json --tool project_patch
-logisim-agent schema --format markdown --output api.md
-logisim-agent schema --format python-stubs --output logisim_agent.pyi
-logisim-agent sdk python --output logisim_agent.py
+logisim-cli schema --format json --tool project_patch
+logisim-cli schema --format markdown --output api.md
+logisim-cli schema --format python-stubs --output logisim_cli.pyi
+logisim-cli sdk python --output logisim_cli.py
 ```
 
-Markdown, Python stubs and SDK source go directly to stdout by default. For instance, `logisim-agent sdk python > logisim_agent.py` works in a UTF-8 shell. The stubs describe the high-level classes and generate a typed `Agent.call` overload for each selected tool. Exporting any format works without Python.
+Markdown, Python stubs and SDK source go directly to stdout by default. For instance, `logisim-cli sdk python > logisim_cli.py` works in a UTF-8 shell. The stubs describe the high-level classes and generate a typed `Agent.call` overload for each selected tool. Exporting any format works without Python.
 
 With `--output FILE`, all four exports atomically create a new file under the usual root rules and return `data.path` and `data.sha256`. The JSON file contains the raw schema object. As with `lrs inspect`, an existing target returns `conflict`.
 
@@ -60,7 +60,7 @@ Run **trusted scripts only**. The script runs with your account's permissions. `
 Save this example as `build.py` in a working directory with no existing `board.lrs`.
 
 ```python
-from logisim_agent import PatchBuilder, managed
+from logisim_cli import PatchBuilder, managed
 
 with managed() as ctx:
     if ctx.output is None:
@@ -83,7 +83,7 @@ with managed() as ctx:
 ```
 
 ```sh
-logisim-agent --root . script run build.py --output board.lrs --timeout 30
+logisim-cli --root . script run build.py --output board.lrs --timeout 30
 ```
 
 The host starts `python3` (with a `python` fallback on Windows) and injects the bundled standard-library SDK. Use Python 3.10 or later. Choose an interpreter with `--python PATH`. Arguments after `--` become `sys.argv[1:]`. The working directory stays unchanged. `managed()` and `connect()` return a context with an authenticated loopback client, a typed `ctx.policy` and optional resolved `Path` values `ctx.root` and `ctx.output`. The script decides when to save. Closing a project discards unsaved changes.
@@ -114,17 +114,17 @@ Supply either `--policy-json JSON` or `--policy-file FILE.json`. Both accept a p
 
 ### Standalone SDK
 
-Place the exported `logisim_agent.py` beside a Python script. Run it directly with `python3`. The optional `.pyi` supports editors and type checkers.
+Place the exported `logisim_cli.py` beside a Python script. Run it directly with `python3`. The optional `.pyi` supports editors and type checkers.
 
 ```python
-from logisim_agent import Agent
+from logisim_cli import Agent
 
-with Agent(binary="logisim-agent", root=".", memory_limit_mib=256) as agent:
+with Agent(binary="logisim-cli", root=".", memory_limit_mib=256) as agent:
     with agent.open("board.lrs") as project:
         print(project.check()["summary"])
 ```
 
-`Agent` owns a `logisim-agent cli` process and also accepts `wasm_cache`. Make one call at a time per client. `agent.call(tool, **arguments)` passes protocol arguments directly and `project.call` adds the session. Successful tools return the envelope's data. Failures raise `AgentError` with `code`, `message` and `details`. Inspect `passed` for test assertions and `ok` for electrical checks.
+`Agent` owns a `logisim-cli cli` process and also accepts `wasm_cache`. Make one call at a time per client. `agent.call(tool, **arguments)` passes protocol arguments directly and `project.call` adds the session. Successful tools return the envelope's data. Failures raise `AgentError` with `code`, `message` and `details`. Inspect `passed` for test assertions and `ok` for electrical checks.
 
 Use `project.patch(builder, dry_run=True)` to preview edits. The builder accepts a numeric circuit ID or a batch-local circuit alias, defaulting to ID 1. Use `set_property(key, value, alias="a")` for component edits. Endpoint dictionaries follow [Connecting ports](#connecting-ports). An applied edit invalidates the simulation. Use `project.simulation.open()` to start again. A simulation fork returns another independently closable `Project`.
 
@@ -144,23 +144,23 @@ Agent sessions, tests, batches and forks skip plugin raster rendering. Stable ex
 
 ## Project sessions
 
-For a circuit, run `logisim-agent cli` and send one JSON object per line in the same process. Each process can hold 64 open project sessions. At the limit, `project_create`, `project_open` and `simulation_fork` return `session_limit`. Use `project_close` to free a slot.
+For a circuit, run `logisim-cli cli` and send one JSON object per line in the same process. Each process can hold 64 open project sessions. At the limit, `project_create`, `project_open` and `simulation_fork` return `session_limit`. Use `project_close` to free a slot.
 
 MCP executes requests in arrival order within each project session. Independent sessions can run concurrently. Simulation within each circuit remains single-threaded. Match replies by JSON-RPC ID. MCP settings operations execute sequentially.
 
-The CLI defaults to sequential execution. Start `logisim-agent cli --jobs N` with 1–64 jobs to control the number of active commands. Commands in one session run in arrival order, including checkpoints, forks and close. Different sessions and independent global reads can run concurrently. Settings writes wait for earlier commands. Replies always appear in input order, including errors. The first available reply is flushed immediately, so a caller can wait for a session ID before sending another line. EOF drains outstanding work. Each batch has its own case concurrency setting.
+The CLI defaults to sequential execution. Start `logisim-cli cli --jobs N` with 1–64 jobs to control the number of active commands. Commands in one session run in arrival order, including checkpoints, forks and close. Different sessions and independent global reads can run concurrently. Settings writes wait for earlier commands. Replies always appear in input order, including errors. The first available reply is flushed immediately, so a caller can wait for a session ID before sending another line. EOF drains outstanding work. Each batch has its own case concurrency setting.
 
 Start in the extracted package or repository root. Replace `ID_FROM_OPEN` with the returned `data.session_id` before sending each subsequent line. The final request closes the session.
 
 ```jsonl
-{"tool":"project_open","arguments":{"path":"examples/agent/counter.lrs"}}
+{"tool":"project_open","arguments":{"path":"examples/cli/counter.lrs"}}
 {"tool":"project_snapshot","arguments":{"session":"ID_FROM_OPEN"}}
 {"tool":"simulation_open","arguments":{"session":"ID_FROM_OPEN"}}
 {"tool":"simulation_state","arguments":{"session":"ID_FROM_OPEN"}}
 {"tool":"project_close","arguments":{"session":"ID_FROM_OPEN"}}
 ```
 
-CLI and MCP expose the same 34 operations. Use `logisim-agent --help` or MCP `tools/list` for their names and schemas. Use `logisim-agent simulation run --help` for one command. The project snapshot covers every circuit definition. Simulation state includes signals from the active root instance, clock and propagation counters, diagnostics and plugin status.
+CLI and MCP expose the same 34 operations. Use `logisim-cli --help` or MCP `tools/list` for their names and schemas. Use `logisim-cli simulation run --help` for one command. The project snapshot covers every circuit definition. Simulation state includes signals from the active root instance, clock and propagation counters, diagnostics and plugin status.
 
 | Group | Tools |
 | --- | --- |
@@ -172,7 +172,7 @@ CLI and MCP expose the same 34 operations. Use `logisim-agent --help` or MCP `to
 
 ### Creating a native project
 
-Run `logisim-agent project create --path FILE.lrs [--main NAME] [--id-seed SEED]`. Like `project open`, this command prints the session summary and keeps reading requests on stdin. Alternatively, send the following requests to `logisim-agent cli`, replacing `ID_FROM_CREATE` with the returned `data.session_id`.
+Run `logisim-cli project create --path FILE.lrs [--main NAME] [--id-seed SEED]`. Like `project open`, this command prints the session summary and keeps reading requests on stdin. Alternatively, send the following requests to `logisim-cli cli`, replacing `ID_FROM_CREATE` with the returned `data.session_id`.
 
 ```jsonl
 {"tool":"project_create","arguments":{"path":"board.lrs","main":"Board","id_seed":"demo/board/v1"}}
@@ -241,7 +241,7 @@ These checks use static connections. They cannot predict plugin output enables, 
 
 Open the simulation with `mode` set to `auto` (default), `stable` or `event`. Auto and Stable try compiled propagation and report a preflight fallback in `fallback_reason`. A runtime fault pauses execution. The first open selects `main` unless you supply `circuit`. Opening again with the same circuit or omitting it returns `created:false` and retains the current root, state and original mode even if you supply another mode. Explicitly selecting a different circuit replaces the simulation with a fresh one and returns `created:true`. The selected definition’s inputs and outputs become root Pins, and instance paths start there. Both open and state return `root` with its ID and name. The `main` field still identifies the document’s main circuit. Saving the project retains the simulation. An applied project change invalidates it, and closing the session releases it.
 
-Open a project with an input and a clock before sending these argument arrays to the same `logisim-agent cli` process. Replace `ID_FROM_OPEN` with the open session ID and `1` after `--id` with an input ID from its snapshot.
+Open a project with an input and a clock before sending these argument arrays to the same `logisim-cli cli` process. Replace `ID_FROM_OPEN` with the open session ID and `1` after `--id` with an input ID from its snapshot.
 
 ```jsonl
 ["simulation","open","--session","ID_FROM_OPEN","--mode","event"]
@@ -298,7 +298,7 @@ A compact result includes `session_id`, `main`, `root`, `path`, `circuit`, `enab
 
 ### Running to a breakpoint
 
-In [counter.lrs](../examples/agent/counter.lrs), the counter and its probe both have the label `Count`. Probe ID 3 first reads 3 on tick 5. In a freshly opened simulation, this CLI request watches the clock and probe and stops at that value.
+In [counter.lrs](../examples/cli/counter.lrs), the counter and its probe both have the label `Count`. Probe ID 3 first reads 3 on tick 5. In a freshly opened simulation, this CLI request watches the clock and probe and stops at that value.
 
 ```jsonl
 ["simulation","run","--session","ID_FROM_OPEN","--ticks","16","--until","{\"target\":3,\"op\":\"eq\",\"value\":3}","--watch","[\"Clock\",3]","--sample-every","1"]
@@ -370,7 +370,7 @@ A successful call returns `action:"plugin_action"`, `changed` and the full simul
 
 ### Keyboard events
 
-Run `logisim-agent plugin catalog --wasm plugins/input/input.wasm` or call MCP `plugin_catalog` with `{"path":"plugins/input/input.wasm"}`. For each tool with a keyboard binding, `data.tools[].keyboard` lists the `action` ID and the accepted `keys`. A loaded component in `project_snapshot` exposes the same binding under `tool.keyboard`. Use the exact, case-sensitive key names. The bundled `keyboard` tool uses action `key` and maps its first channel to `ArrowUp` by default.
+Run `logisim-cli plugin catalog --wasm plugins/input/input.wasm` or call MCP `plugin_catalog` with `{"path":"plugins/input/input.wasm"}`. For each tool with a keyboard binding, `data.tools[].keyboard` lists the `action` ID and the accepted `keys`. A loaded component in `project_snapshot` exposes the same binding under `tool.keyboard`. Use the exact, case-sensitive key names. The bundled `keyboard` tool uses action `key` and maps its first channel to `ArrowUp` by default.
 
 Send one `InputEvent` per call to a root plugin instance. Both CLI `--argument` and MCP `argument` take a **string containing JSON**. These examples show the string contents before escaping.
 
@@ -412,7 +412,7 @@ The `bitslice64` engine evaluates up to 64 independent vectors per batch with St
 
 ### Truth tables
 
-Send these argument arrays or tool requests to the same CLI process after opening [adder.lrs](../examples/agent/adder.lrs). MCP uses the same arguments with the tool name in `name`.
+Send these argument arrays or tool requests to the same CLI process after opening [adder.lrs](../examples/cli/adder.lrs). MCP uses the same arguments with the tool name in `name`.
 
 ```jsonl
 ["simulation","truth-table","--session","ID_FROM_OPEN","--fixed-inputs","{\"B\":3}","--limit","16"]
@@ -455,7 +455,7 @@ Save this standalone spec as `counter-test.json` in the repository or package ro
 
 ```json
 {
-  "path": "examples/agent/counter.lrs",
+  "path": "examples/cli/counter.lrs",
   "circuit": "Counter",
   "mode": "auto",
   "watch": ["Clock", 3],
@@ -469,7 +469,7 @@ Save this standalone spec as `counter-test.json` in the repository or package ro
 ```
 
 ```sh
-logisim-agent --root . test --spec counter-test.json
+logisim-cli --root . test --spec counter-test.json
 ```
 
 This example passes two assertions in five ticks. The standalone command exits successfully only if the suite passes. A failed assertion returns a successful protocol envelope with `data.passed:false` and a nonzero exit status. A malformed request or execution error returns `ok:false`. Spec files follow the 8 MiB request limit and duplicate-key rules. Relative paths in the spec start at `--root` or the working directory, independent of the spec file's directory.
@@ -506,11 +506,11 @@ The report includes `passed`, `assertions_passed`, `assertions_total` (all decla
 
 Use `simulation_batch` to run 1–256 isolated [tests](#declarative-tests) in one session. Fresh cases share the project and compiled template for their selected root. Each case owns its RAM, simulation state and plugin instances. A fresh suite needs only an open project. Checkpoint cases require a saved checkpoint in the same session.
 
-For a standalone suite, save the following as `suite.json` in the package or repository root. Run `logisim-agent --root . test --spec suite.json --jobs 4`. The command opens the project once and exits successfully only if every case passes. A standalone single-test file with `steps` still works, including with `--jobs`.
+For a standalone suite, save the following as `suite.json` in the package or repository root. Run `logisim-cli --root . test --spec suite.json --jobs 4`. The command opens the project once and exits successfully only if every case passes. A standalone single-test file with `steps` still works, including with `--jobs`.
 
 ```json
 {
-  "path": "examples/agent/counter.lrs",
+  "path": "examples/cli/counter.lrs",
   "watch": ["Clock", 3],
   "cases": [
     {"name": "first edge", "steps": [
@@ -601,7 +601,7 @@ Only earlier additions in the same batch can be referenced. A duplicate binding,
 
 ### Connecting ports
 
-Send these lines to one `logisim-agent cli` process. Replace `ID_FROM_CREATE` with the returned `data.session_id`. Only component placement needs coordinates. One patch wires a Pin to an inverter and branches its output to two LEDs.
+Send these lines to one `logisim-cli cli` process. Replace `ID_FROM_CREATE` with the returned `data.session_id`. Only component placement needs coordinates. One patch wires a Pin to an inverter and branches its output to two LEDs.
 
 ```jsonl
 {"tool":"project_create","arguments":{"path":"lights.lrs","id_seed":"lights/v1"}}
@@ -714,7 +714,7 @@ Offsets run down from the top on `west` and `east`, and right from the left on `
 
 Use native `.lrs` for new projects. Release packages include only native examples. The repository keeps legacy course copies in `examples/course/circ/` for compatibility checks. The Agent can still read, save and export the supported legacy `.circ` subset.
 
-For CLI flags, put `{"ops":[...],"expected_sha256":"..."}` in an edits file (the hash is optional). A running `logisim-agent cli`, `project create` or `project open` process also accepts argument arrays on stdin.
+For CLI flags, put `{"ops":[...],"expected_sha256":"..."}` in an edits file (the hash is optional). A running `logisim-cli cli`, `project create` or `project open` process also accepts argument arrays on stdin.
 
 ```jsonl
 ["project","patch","--session","ID_FROM_OPEN","--ops","edits.json","--dry-run"]
@@ -728,11 +728,11 @@ For opened and previously saved projects, explicit save checks the current file 
 
 Use `project_convert` with `session` and `output` to write a separate `.lrs` or `.circ` copy. Conversion works before the first save, rebases plugin paths to the copy’s directory, and leaves the original session unsaved. The equivalent command in a running CLI session is `["project","convert","--session","ID","--output","board.lrs"]`. A new target is create-only. To replace an existing target, pass its byte SHA-256 as `expected_output_sha256` (CLI `--expected-output-sha256`). Replacement keeps a one-generation backup by default. The response identifies the copy by `path`, `format` and `sha256`. In both CLI and MCP, `project_save` continues to write the path and format opened by that session, including XML for an open `.circ`.
 
-For an unreleased JSON `.lrs`, run `logisim-agent lrs migrate --input old.lrs --output new.lrs` to create a separate binary copy. To view a binary project as JSON, use `logisim-agent lrs inspect --input new.lrs --output project.json`. Both commands require a fresh output file.
+For an unreleased JSON `.lrs`, run `logisim-cli lrs migrate --input old.lrs --output new.lrs` to create a separate binary copy. To view a binary project as JSON, use `logisim-cli lrs inspect --input new.lrs --output project.json`. Both commands require a fresh output file.
 
 ## Component catalog and editable properties
 
-Run `logisim-agent project catalog` or call the MCP tool `project_catalog` with no arguments to discover component kinds before opening a file. The response’s `data.kinds` lists core names, accepted aliases, and the `addable`, `editable` and `requires_circuit_id` flags. Only subcircuit instances need a target circuit ID. The plugin entry has `requires_plugin_source:true` and takes its properties from the selected module and tool.
+Run `logisim-cli project catalog` or call the MCP tool `project_catalog` with no arguments to discover component kinds before opening a file. The response’s `data.kinds` lists core names, accepted aliases, and the `addable`, `editable` and `requires_circuit_id` flags. Only subcircuit instances need a target circuit ID. The plugin entry has `requires_plugin_source:true` and takes its properties from the selected module and tool.
 
 Of the 67 catalog entries, 66 have static schemas and `addable:true` for `add_component`. Use `add_plugin` for the remaining entry, `Plugin component`.
 
@@ -779,7 +779,7 @@ An invalid ID or a repeated occurrence produces a warning. The first valid occur
 
 ## Wasm plugin instances
 
-Run `logisim-agent plugin catalog --wasm plugins/input/input.wasm` or call `plugin_catalog` with `{"path":"plugins/input/input.wasm"}` to inspect the manifest, ports, actions and property defaults. For each tool, `properties` describes the Boolean, Integer and Choice controls. Its `property_schema` describes the strings accepted in a patch. For example, a queue capacity of eight is `"8"`. The same schema appears in a loaded instance's snapshot.
+Run `logisim-cli plugin catalog --wasm plugins/input/input.wasm` or call `plugin_catalog` with `{"path":"plugins/input/input.wasm"}` to inspect the manifest, ports, actions and property defaults. For each tool, `properties` describes the Boolean, Integer and Choice controls. Its `property_schema` describes the strings accepted in a patch. For example, a queue capacity of eight is `"8"`. The same schema appears in a loaded instance's snapshot.
 
 This batch places a keyboard in circuit 1, using a module path relative to the project file. A successful patch returns the new instance’s `id` and `agent_id` in `changes[0]`.
 

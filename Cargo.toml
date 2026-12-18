@@ -3,7 +3,7 @@ resolver = "3"
 members = [
     "apps/logisim-desktop",
     "apps/logisim-bench",
-    "crates/logisim-agent",
+    "crates/logisim-cli",
     "crates/logisim-preferences",
     "crates/logisim-core",
     "crates/logisim-examples",

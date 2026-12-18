@@ -127,7 +127,7 @@ fn archived_course_projects_import_without_omissions_and_convert_to_native() {
 #[test]
 fn showcase_preserves_documents_and_ids_through_explicit_legacy_export() {
     use crate::ProjectFormat::{Circ, Lrs};
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/agent");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli");
     for (name, parts, wires) in [("adder", 4, 5), ("counter", 7, 12), ("register-file", 7, 9)] {
         let bytes = std::fs::read(dir.join(format!("{name}.lrs"))).unwrap();
         let native = Lrs.parse(&bytes).unwrap().document;

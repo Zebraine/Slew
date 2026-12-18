@@ -3331,7 +3331,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "logisim-agent"
+name = "logisim-cli"
 version = "0.7.2"
 dependencies = [
  "getrandom 0.4.3",
@@ -3509,7 +3509,7 @@ dependencies = [
  "cpal",
  "gpui",
  "image",
- "logisim-agent",
+ "logisim-cli",
  "logisim-core",
  "logisim-editor",
  "logisim-file",

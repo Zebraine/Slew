@@ -53,7 +53,7 @@ jobs:
         run: cargo test --workspace --all-features --locked --offline
       # Keep GPUI's serde_json/preserve_order out of the Agent's JSON contract.
       - name: Test Agent and file codecs in isolation
-        run: cargo test -p logisim-agent -p logisim-file --locked --offline
+        run: cargo test -p logisim-cli -p logisim-file --locked --offline
       - name: Verify Linux desktop runtime
         shell: bash
         run: |
@@ -135,4 +135,4 @@ jobs:
       - name: Check native desktop and Agent
         run: |
           cargo check -p logisim-rs --locked --offline
-          cargo check -p logisim-agent --locked --offline
+          cargo check -p logisim-cli --locked --offline

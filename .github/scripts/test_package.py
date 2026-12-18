@@ -30,7 +30,7 @@ def check_archive_metadata(archive):
     if archive.name.endswith(".tar.gz"):
         with tarfile.open(archive, "r:gz") as bundle:
             for entry in bundle:
-                program = Path(entry.name).name in {"logisim-rs", "logisim-agent"}
+                program = Path(entry.name).name in {"logisim-rs", "logisim-cli"}
                 mode = 0o755 if entry.isdir() or program else 0o644
                 if (entry.uid, entry.gid, entry.mtime, entry.uname, entry.gname, entry.mode) != (
                     0, 0, 0, "", "", mode
@@ -40,19 +40,19 @@ def check_archive_metadata(archive):
 
 def check_inventory(root, package, names):
     expected = {Path(p) for p in (
-        "README.md", "README.zh-CN.md", "LICENSE", "examples/agent/README.md",
+        "README.md", "README.zh-CN.md", "LICENSE", "examples/cli/README.md",
         "docs/agent.md",
     )}
     expected.update(p.relative_to(root) for p in (root / "assets").glob("*.png"))
     for group, suffixes in [("course", {".lrs"}), ("game", {".lrs", ".asm", ".hex"})]:
         expected.update(p.relative_to(root) for p in (root / "examples" / group).iterdir()
                         if p.suffix in suffixes)
-    expected.update(Path("examples/agent") / f"{name}.lrs" for name in names)
-    expected.update(Path("examples/agent/lumenOS") / name for name in (
+    expected.update(Path("examples/cli") / f"{name}.lrs" for name in names)
+    expected.update(Path("examples/cli/lumenOS") / name for name in (
         "README.md", "lumen_soc.lrs", "lumenos.hex", "bringup.hex",
         "build_lumen_soc.py", "verify_lumenos.py",
     ))
-    expected.update(Path("examples/agent/pipeline-interrupt") / name for name in (
+    expected.update(Path("examples/cli/pipeline-interrupt") / name for name in (
         "README.md", "pipeline-interrupt.lrs", "build_pipeline_interrupt.py",
     ))
     for rel in expected:
@@ -66,11 +66,11 @@ def check_inventory(root, package, names):
     if package.name.endswith("-apple-darwin"):
         contents = Path("Logisim rs.app/Contents")
         desktop = contents / "MacOS/logisim-rs"
-        expected.update({desktop, contents / "Info.plist", Path("logisim-agent")})
+        expected.update({desktop, contents / "Info.plist", Path("logisim-cli")})
     else:
         suffix = ".exe" if os.name == "nt" else ""
         desktop = Path("logisim-rs" + suffix)
-        expected.update({desktop, Path("logisim-agent" + suffix)})
+        expected.update({desktop, Path("logisim-cli" + suffix)})
     report = Path("desktop-runtime.json")
     expected.add(report)
     runtime = json.loads(subprocess.check_output(
@@ -91,7 +91,7 @@ def check_inventory(root, package, names):
 def check_archive(archive, plugin_check=None):
     root = Path(__file__).resolve().parents[2]
     # Exercise the same probe and input trajectories with the Agent in the archive.
-    showcase = runpy.run_path(str(root / "examples/agent/build_showcase.py"))
+    showcase = runpy.run_path(str(root / "examples/cli/build_showcase.py"))
     names = showcase["NAMES"]
     session, call = showcase["session"], showcase["call"]
     check_archive_metadata(archive)
@@ -99,9 +99,9 @@ def check_archive(archive, plugin_check=None):
         shutil.unpack_archive(archive, tmp)
         package, = Path(tmp).iterdir()
         check_inventory(root, package, names)
-        examples = package / "examples/agent"
+        examples = package / "examples/cli"
 
-        binary = package / ("logisim-agent.exe" if os.name == "nt" else "logisim-agent")
+        binary = package / ("logisim-cli.exe" if os.name == "nt" else "logisim-cli")
         lumen = examples / "lumenOS"
         inspected = json.loads(subprocess.check_output(
             [binary, "lrs", "inspect", "--input", lumen / "lumen_soc.lrs"], cwd=package,

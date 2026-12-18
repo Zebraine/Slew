@@ -93,7 +93,7 @@ impl Fixture {
             "deep" => deep(&mut project.main_circuit_mut().circuit),
             "single-cycle" | "plugin" => {
                 let path = root.join(if name == "plugin" {
-                    "examples/agent/register-file.lrs"
+                    "examples/cli/register-file.lrs"
                 } else {
                     "examples/course/single-cycle.lrs"
                 });

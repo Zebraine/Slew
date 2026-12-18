@@ -17,7 +17,7 @@ pub(super) fn document(bytes: &[u8]) -> Result<Native> {
     }
     if !bytes.starts_with(MAGIC) {
         if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
-            return Err(Error("Legacy JSON native project. Use logisim-agent lrs migrate --input OLD.lrs --output NEW.lrs.".into()));
+            return Err(Error("Legacy JSON native project. Use logisim-cli lrs migrate --input OLD.lrs --output NEW.lrs.".into()));
         }
         return Err(Error("Invalid .lrs magic".into()));
     }

@@ -17,19 +17,19 @@ cargo fetch --locked
 cargo check --workspace --all-targets --all-features --locked --offline
 cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
 cargo test --workspace --all-features --locked --offline
-cargo test -p logisim-agent -p logisim-file --locked --offline
+cargo test -p logisim-cli -p logisim-file --locked --offline
 git diff --check
 ```
 
-`crates/logisim-ui` owns GPUI widgets and rendering while editing behavior lives in `crates/logisim-editor`. When dependencies change, verify the headless boundary with `cargo tree -p logisim-editor --edges normal,build,dev --locked --offline`. Test the Agent and file codecs separately, and build release `logisim-agent` binaries separately so GPUI's `serde_json/preserve_order` feature does not alter Agent JSON key ordering.
+`crates/logisim-ui` owns GPUI widgets and rendering while editing behavior lives in `crates/logisim-editor`. When dependencies change, verify the headless boundary with `cargo tree -p logisim-editor --edges normal,build,dev --locked --offline`. Test the Agent and file codecs separately, and build release `logisim-cli` binaries separately so GPUI's `serde_json/preserve_order` feature does not alter Agent JSON key ordering.
 
-Agent integration tests use Python 3.10+ and loopback TCP. Keep the [Python SDK](crates/logisim-agent/python/logisim_agent.py) standard-library only. For changes to the [Agent API](docs/agent.md#api-exports), maintain tool inputs and descriptions in the MCP catalog, register error codes in `errors.rs`, and keep policy bounds in `policy.rs`. The scripting tests compare exports with CLI help, SDK signatures and the guide. Run the focused checks below, including Ruff when installed.
+Agent integration tests use Python 3.10+ and loopback TCP. Keep the [Python SDK](crates/logisim-cli/python/logisim_cli.py) standard-library only. For changes to the [Agent API](docs/agent.md#api-exports), maintain tool inputs and descriptions in the MCP catalog, register error codes in `errors.rs`, and keep policy bounds in `policy.rs`. The scripting tests compare exports with CLI help, SDK signatures and the guide. Run the focused checks below, including Ruff when installed.
 
 ```sh
-cargo test --locked --offline -p logisim-agent --test stdio scripting::
-cargo tree -p logisim-agent --locked --offline
-python3 -m py_compile crates/logisim-agent/python/logisim_agent.py
-ruff check crates/logisim-agent/python/logisim_agent.py
+cargo test --locked --offline -p logisim-cli --test stdio scripting::
+cargo tree -p logisim-cli --locked --offline
+python3 -m py_compile crates/logisim-cli/python/logisim_cli.py
+ruff check crates/logisim-cli/python/logisim_cli.py
 ```
 
 Plugin changes also require building the actual Wasm modules and running both the generic ABI checker and each plugin's dedicated checker; see [ci.yml](.github/workflows/ci.yml) for the full command list. UI changes require real-window verification, closing all test windows and background processes afterward.
@@ -51,7 +51,7 @@ When document fields change, run both round-trip paths. Native save must reopen 
 
 For recovery changes, run `cargo test -p logisim-rs --bin logisim-rs recovery --locked --offline` to check both formats and lock handoff. An active lock must exclude other writers, and after release the next window must take over immediately even if a child process inherited a copy of the file descriptor. Run full desktop tests both with default parallelism and with `-- --test-threads=1`, checking restored contents, dirty state, target format and recent files.
 
-Examples must be generated through the project codec—never hand-edited binaries. Inspect document fields with `logisim-agent lrs inspect --input FILE.lrs`. After building a standalone release `logisim-agent`, run `python3 examples/agent/build_showcase.py` and `cargo test -p logisim-file showcase --locked --offline`. The script opens native examples, explicitly exports and reopens legacy copies in a temporary directory, and checks probe values and full bytes after converting back to native format. After packaging, run `python3 .github/scripts/test_package.py <archive-path>` to verify examples and plugins with the packaged Agent.
+Examples must be generated through the project codec—never hand-edited binaries. Inspect document fields with `logisim-cli lrs inspect --input FILE.lrs`. After building a standalone release `logisim-cli`, run `python3 examples/cli/build_showcase.py` and `cargo test -p logisim-file showcase --locked --offline`. The script opens native examples, explicitly exports and reopens legacy copies in a temporary directory, and checks probe values and full bytes after converting back to native format. After packaging, run `python3 .github/scripts/test_package.py <archive-path>` to verify examples and plugins with the packaged Agent.
 
 Build the G16 tool with `cargo build -p logisim-examples --release --locked --offline`. After editing assembly sources, update images with `target/release/cpu-tool assemble PROGRAM.asm PROGRAM.hex`, then regenerate and verify both projects:
 
@@ -79,7 +79,7 @@ Measure desktop snapshot construction independently with `cargo test --release -
 
 ### Reproducing Multi-Session Agent Measurements
 
-On Linux, build with `cargo build --release --locked --offline -p logisim-agent`, then run `python3 apps/logisim-bench/comparisons/agent-sessions.py`. The script runs 1, 2 and 4 MCP sessions over one connection using copies of the course CPU project (five repeats each). Each session alternates 32 tick/state request pairs waiting for each response. Project open and plugin-enabled simulation setup are timed separately. Both MCP response representations are checked, and digests are validated against the sequential CLI trace after the timed section.
+On Linux, build with `cargo build --release --locked --offline -p logisim-cli`, then run `python3 apps/logisim-bench/comparisons/cli-sessions.py`. The script runs 1, 2 and 4 MCP sessions over one connection using copies of the course CPU project (five repeats each). Each session alternates 32 tick/state request pairs waiting for each response. Project open and plugin-enabled simulation setup are timed separately. Both MCP response representations are checked, and digests are validated against the sequential CLI trace after the timed section.
 
 Use `--agent-cpus` for the transport threads, `--worker-cpus` to assign one logical core per session, and `taskset` to pin the client to another physical core. JSON output includes per-run throughput, per-session p50/p95, server peak RSS and worker scheduling time; summaries take the median across five runs and tail latency from the slowest session's p95.
 
@@ -137,14 +137,14 @@ git diff --cached --stat
 `.gitignore` ignores all paths by default and permits only:
 
 - Required Rust sources, Cargo/toolchain files, `LICENSE` and Git/build configuration.
-- The embedded Python SDK at `crates/logisim-agent/python/logisim_agent.py`. Generate API exports and type stubs locally.
+- The embedded Python SDK at `crates/logisim-cli/python/logisim_cli.py`. Generate API exports and type stubs locally.
 - Build-required locale files under `crates/logisim-editor/locales/` and bundled plugin `locales/`.
 - Root `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `AGENTS.md` and README screenshots in `assets/`.
 - The English Agent guide `docs/agent.md`, plus `docs/adr/*.md` and `docs/architecture/*.md`. Other files in `docs/` stay local.
 - Explicitly whitelisted comparison records and scripts in `apps/logisim-bench/comparisons/`.
-- `examples/{course,game,agent}/*.lrs`, `examples/course/circ/*.circ`, `examples/game/*.{asm,hex}`, `examples/agent/{README.md,build_showcase.py}` and bundled `plugins/*/*.wasm`.
-- The [tunnel-free pipeline](examples/agent/pipeline-interrupt/README.md) in `examples/agent/pipeline-interrupt/` includes `README.md`, `build_pipeline_interrupt.py` and `pipeline-interrupt.lrs`. Rebuild and compare it to the course project with `python3 examples/agent/pipeline-interrupt/build_pipeline_interrupt.py --verify`.
-- The LumenOS showcase in `examples/agent/lumenOS/` includes `README.md`, `build_lumen_soc.py`, `verify_lumenos.py`, `lumen_soc.lrs`, `lumenos.hex` and `bringup.hex`.
+- `examples/{course,game,cli}/*.lrs`, `examples/course/circ/*.circ`, `examples/game/*.{asm,hex}`, `examples/cli/{README.md,build_showcase.py}` and bundled `plugins/*/*.wasm`.
+- The [tunnel-free pipeline](examples/cli/pipeline-interrupt/README.md) in `examples/cli/pipeline-interrupt/` includes `README.md`, `build_pipeline_interrupt.py` and `pipeline-interrupt.lrs`. Rebuild and compare it to the course project with `python3 examples/cli/pipeline-interrupt/build_pipeline_interrupt.py --verify`.
+- The LumenOS showcase in `examples/cli/lumenOS/` includes `README.md`, `build_lumen_soc.py`, `verify_lumenos.py`, `lumen_soc.lrs`, `lumenos.hex` and `bringup.hex`.
 
 `specs/`, `experiments/`, `fixtures/`, `resources/`, caches and build artifacts stay local and must not be build dependencies.
 Update the whitelist whenever adding required tracked files; never use `git add -f`. Examples use relative plugin paths; re-verify definition matching and examples after updating modules.

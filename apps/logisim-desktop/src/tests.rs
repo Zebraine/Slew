@@ -31,7 +31,7 @@ fn desktop_close_and_rebound_exit_share_the_dirty_document_guard() {
     let preferences = Preferences::at(Some(dir.path("preferences.json")), &mut model);
     let initial = preferences.initial_window(&model);
     let project = dir.path("Counter.lrs");
-    let bytes = include_bytes!("../../../examples/agent/counter.lrs");
+    let bytes = include_bytes!("../../../examples/cli/counter.lrs");
     std::fs::write(&project, bytes).unwrap();
     let mut cx = TestAppContext::single();
     let window = cx.open_window(initial.size(), |w, cx| {

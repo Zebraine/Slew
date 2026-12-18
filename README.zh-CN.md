@@ -33,9 +33,9 @@
 
 | 平台 | 桌面 | 无界面 Agent |
 | --- | --- | --- |
-| Linux x86-64 | `./logisim-rs` | `./logisim-agent` |
-| Windows x86-64 | `logisim-rs.exe` | `logisim-agent.exe` |
-| macOS 15+（Apple Silicon） | 打开 `Logisim rs.app` | `./logisim-agent` |
+| Linux x86-64 | `./logisim-rs` | `./logisim-cli` |
+| Windows x86-64 | `logisim-rs.exe` | `logisim-cli.exe` |
+| macOS 15+（Apple Silicon） | 打开 `Logisim rs.app` | `./logisim-cli` |
 
 Ubuntu 24.04 构建的 Linux 包需要 Vulkan 驱动、Wayland 或 X11、xkbcommon、Fontconfig 和 ALSA 运行库。建议安装 Noto Sans、Noto Sans Mono 和 Noto Sans CJK SC，分别用于西文、代码和中文。Windows 和 macOS 包未经签名或公证。
 
@@ -46,7 +46,7 @@ Ubuntu 24.04 构建的 Linux 包需要 Vulkan 驱动、Wayland 或 X11、xkbcomm
 3. 选择**交互**工具（`P`）并按住按钮。LED 会亮起，松开后熄灭。
 4. 按 `Ctrl+S` 保存，文件名以 `.lrs` 结尾。标题栏会提示是否有未保存的修改。
 
-要试用时钟，请通过 **文件 → 打开…** 打开[计数器](examples/agent/counter.lrs)。执行六次**仿真 → 时钟步进**（`Ctrl+T`），`Count` 探针应显示 **3**。
+要试用时钟，请通过 **文件 → 打开…** 打开[计数器](examples/cli/counter.lrs)。执行六次**仿真 → 时钟步进**（`Ctrl+T`），`Count` 探针应显示 **3**。
 
 - **自动时钟**（`Ctrl+K`）启动时钟。工具栏显示目标频率（默认 4 Hz）和实际频率。
 - **就绪**表示已启用传播且电路已稳定。选择**暂停**，再用**单步仿真**（`Ctrl+I`）传播一批事件。选中元件即可在检查器中查看实时值和操作控件。
@@ -92,11 +92,11 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 | 目录 | 推荐起点 |
 | --- | --- |
-| [多级中断流水线](examples/agent/pipeline-interrupt/README.md) | 观察五级 RISC-V 流水线如何处理中断嵌套。默认的分层电路不使用隧道，主面板有 95 个元件和 5 处导线交叉。可选择三种布局和布线预设重新生成项目。 |
-| [LumenOS 1.0](examples/agent/lumenOS/README.md) | 启动 [LumenSoC RV32IM 电路](examples/agent/lumenOS/lumen_soc.lrs)，登录后运行 `py /demo/art.py`，在像素阵列上绘制湖畔落日。 |
+| [多级中断流水线](examples/cli/pipeline-interrupt/README.md) | 观察五级 RISC-V 流水线如何处理中断嵌套。默认的分层电路不使用隧道，主面板有 95 个元件和 5 处导线交叉。可选择三种布局和布线预设重新生成项目。 |
+| [LumenOS 1.0](examples/cli/lumenOS/README.md) | 启动 [LumenSoC RV32IM 电路](examples/cli/lumenOS/lumen_soc.lrs)，登录后运行 `py /demo/art.py`，在像素阵列上绘制湖畔落日。 |
 | [`examples/course/`](examples/course/) | 用课程模块探索[单周期 CPU](examples/course/single-cycle.lrs)、[流水线](examples/course/redirect-pipeline.lrs)、[分支预测](examples/course/dynamic-branch-prediction.lrs)和[中断](examples/course/nested-interrupt.lrs)。 |
 | [`examples/game/`](examples/game/) | 打开[贪吃蛇](examples/game/game.lrs)或[乒乓球](examples/game/ping-pong.lrs)，查看 G16 汇编源码和 `.hex` 镜像。 |
-| [`examples/agent/`](examples/agent/) | 按[示例指南](examples/agent/README.md)试用计数器、[加法器](examples/agent/adder.lrs)和[插件寄存器文件](examples/agent/register-file.lrs)。 |
+| [`examples/cli/`](examples/cli/) | 按[示例指南](examples/cli/README.md)试用计数器、[加法器](examples/cli/adder.lrs)和[插件寄存器文件](examples/cli/register-file.lrs)。 |
 
 发布包中的电路示例全部采用原生 `.lrs` 格式。源码仓库在 `examples/course/circ/` 下保留十份旧版课程电路，供兼容性回归使用。
 
@@ -120,15 +120,15 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 ## 无界面 Agent
 
-[v0.7.0 Agent 旗舰示例](examples/agent/lumenOS/README.md)通过 JSON CLI 搭建 LumenSoC 的全部 14 个电路。运行 `python3 examples/agent/lumenOS/verify_lumenos.py --jobs 4` 即可执行 RV32IM 自检，启动一次 LumenOS，再从登录界面的检查点并行运行四个独立的 Shell 会话。
+[v0.7.0 Agent 旗舰示例](examples/cli/lumenOS/README.md)通过 JSON CLI 搭建 LumenSoC 的全部 14 个电路。运行 `python3 examples/cli/lumenOS/verify_lumenos.py --jobs 4` 即可执行 RV32IM 自检，启动一次 LumenOS，再从登录界面的检查点并行运行四个独立的 Shell 会话。
 
-`logisim-agent` 通过 JSON CLI 和 MCP 提供 34 项操作，支持设置、工程编辑、网表、电气检查、仿真、[声明式测试](docs/agent.md#declarative-tests)和 VCD 导出。目录共 67 项，包括可用 `add_component` 添加的 66 个种类和用 `add_plugin` 添加的 1 个动态条目。
+`logisim-cli` 通过 JSON CLI 和 MCP 提供 34 项操作，支持设置、工程编辑、网表、电气检查、仿真、[声明式测试](docs/agent.md#declarative-tests)和 VCD 导出。目录共 67 项，包括可用 `add_component` 添加的 66 个种类和用 `add_plugin` 添加的 1 个动态条目。
 
-运行 `logisim-agent schema --format markdown` 可导出 [API 参考手册](docs/agent.md#api-exports)。使用 Python 3.10 或更高版本时，可通过 `logisim-agent script run build.py --output board.lrs` 运行可信的 [Python 脚本](docs/agent.md#python-scripts)。宿主会自动提供带类型提示的 SDK。如需独立使用，可运行 `logisim-agent sdk python --output logisim_agent.py` 导出 SDK。
+运行 `logisim-cli schema --format markdown` 可导出 [API 参考手册](docs/agent.md#api-exports)。使用 Python 3.10 或更高版本时，可通过 `logisim-cli script run build.py --output board.lrs` 运行可信的 [Python 脚本](docs/agent.md#python-scripts)。宿主会自动提供带类型提示的 SDK。如需独立使用，可运行 `logisim-cli sdk python --output logisim_cli.py` 导出 SDK。
 
-使用 `logisim-agent project create --path board.lrs --main Board --id-seed demo/v1` [新建原生工程](docs/agent.md#creating-a-native-project)。可选的种子让重复构建生成相同的工程文件。通过[批次内别名](docs/agent.md#batch-aliases)，可在一次 `project_patch` 中定义并实例化子电路，用 `project_snapshot` 查看元件边界和端口名称，再用 `project_save` 保存。
+使用 `logisim-cli project create --path board.lrs --main Board --id-seed demo/v1` [新建原生工程](docs/agent.md#creating-a-native-project)。可选的种子让重复构建生成相同的工程文件。通过[批次内别名](docs/agent.md#batch-aliases)，可在一次 `project_patch` 中定义并实例化子电路，用 `project_snapshot` 查看元件边界和端口名称，再用 `project_save` 保存。
 
-要[按端口名连线](docs/agent.md#connecting-ports)，请将以下两行依次发送给 `logisim-agent cli`，并将 `ID_FROM_CREATE` 替换为第一条命令返回的 `data.session_id`。这个批次放置一个引脚、一个非门和两个 LED，所有导线坐标均由自动布线器计算。
+要[按端口名连线](docs/agent.md#connecting-ports)，请将以下两行依次发送给 `logisim-cli cli`，并将 `ID_FROM_CREATE` 替换为第一条命令返回的 `data.session_id`。这个批次放置一个引脚、一个非门和两个 LED，所有导线坐标均由自动布线器计算。
 
 ```jsonl
 {"tool":"project_create","arguments":{"path":"lights.lrs","id_seed":"lights/v1"}}
@@ -143,14 +143,14 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 使用[组合逻辑验证](docs/agent.md#combinational-verification)工具 `simulation_truth_table` 生成真值表，或用 `circuit_equivalence` 比较两个电路。自由输入位不超过 16 位时，Agent 会穷举所有二进制输入。对于更宽的输入，Agent 使用确定性采样。两种模式默认都会检查四态边界情况，并在发现差异时返回首个反例。
 
-使用 `logisim-agent test --spec suite.json --jobs 4` 或会话内的 `simulation_batch` [并行运行测试套件](docs/agent.md#parallel-test-suites)。每个用例可以从初始状态或检查点开始。CLI 默认串行执行，使用 `logisim-agent cli --jobs 4` 可并行处理独立会话，仍按输入顺序返回结果。宿主可在命令前添加 `--memory-limit-mib N` 设置[进程内存预算](docs/agent.md#memory-budget)，默认为 512 MiB。
+使用 `logisim-cli test --spec suite.json --jobs 4` 或会话内的 `simulation_batch` [并行运行测试套件](docs/agent.md#parallel-test-suites)。每个用例可以从初始状态或检查点开始。CLI 默认串行执行，使用 `logisim-cli cli --jobs 4` 可并行处理独立会话，仍按输入顺序返回结果。宿主可在命令前添加 `--memory-limit-mib N` 设置[进程内存预算](docs/agent.md#memory-budget)，默认为 512 MiB。
 
 可向根电路中的插件实例发送[键盘事件](docs/agent.md#keyboard-events)，模拟按键的按下和释放。插件目录列出了键盘动作及其支持的按键。
 
-从解压目录运行以下命令，查看元件目录（Windows 使用 `.\logisim-agent.exe`）。
+从解压目录运行以下命令，查看元件目录（Windows 使用 `.\logisim-cli.exe`）。
 
 ```sh
-./logisim-agent project catalog
+./logisim-cli project catalog
 ```
 
 [Agent 参考手册](docs/agent.md)介绍 MCP 配置、会话限制、仿真控制、补丁属性、持久 ID、插件和开发阶段 JSON `.lrs` 文件的迁移方法。

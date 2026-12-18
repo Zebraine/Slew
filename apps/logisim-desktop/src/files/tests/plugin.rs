@@ -237,11 +237,11 @@ fn host_directory_loads_without_an_edit_and_only_confirmation_relocates() {
 fn reopening_a_project_checks_the_module_at_its_recorded_path() {
     let temp = Temp::new();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let project = temp.path("examples/agent/register-file.lrs");
+    let project = temp.path("examples/cli/register-file.lrs");
     let source = temp.path("plugins/course/course.wasm");
     fs::create_dir_all(project.parent().unwrap()).unwrap();
     fs::create_dir_all(source.parent().unwrap()).unwrap();
-    let original = fs::read(root.join("examples/agent/register-file.lrs")).unwrap();
+    let original = fs::read(root.join("examples/cli/register-file.lrs")).unwrap();
     fs::write(&project, &original).unwrap();
 
     let mut h = super::Harness::default();

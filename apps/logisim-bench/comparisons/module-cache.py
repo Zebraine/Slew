@@ -18,7 +18,7 @@ TRAJECTORIES = {"plugin": ("a2689cffb70ff825", 512, 1536),
 
 
 def fixtures(root, wasm):
-    for source in ["examples/agent/register-file.lrs", "examples/course/single-cycle.lrs"]:
+    for source in ["examples/cli/register-file.lrs", "examples/course/single-cycle.lrs"]:
         target = root / source
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO / source, target)

@@ -1,5 +1,5 @@
 //! Read-only host for a disposable editor session. No file request is executed.
-//! cargo run -p logisim-ui --example workbench_preview -- examples/agent/counter.lrs [--dark-zh] [--smoke]
+//! cargo run -p logisim-ui --example workbench_preview -- examples/cli/counter.lrs [--dark-zh] [--smoke]
 #[path = "../src/support.rs"]
 mod support;
 use gpui::{
@@ -398,7 +398,7 @@ fn exercise(w: &mut Window, cx: &mut Context<GpuiWorkspace>, done: mpsc::Sender<
                                     v.present_file(
                                         f,
                                         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                                            .join("../../examples/agent"),
+                                            .join("../../examples/cli"),
                                         "",
                                         w,
                                         cx

@@ -9,7 +9,7 @@ Baseline `be1ccb0`, Linux x86-64, i5-12600KF, Rust 1.99.0. Use the release bench
 | Single-cycle, stable settle | interpreter dispatch 70.5%, resolution update 3.4%, cached evaluator 2.9% | 18,882 instance evaluator calls within the fixed four-trace process |
 | Single-cycle, event advance | interpreter dispatch 85.3%, fuel consumption 1.3% | 131 whole-project advances, including initialization and reset |
 
-Current clocked benchmarks load [single-cycle.lrs](../../../examples/course/single-cycle.lrs) and [register-file.lrs](../../../examples/agent/register-file.lrs). The four-state digests below remain the reference for these native projects.
+Current clocked benchmarks load [single-cycle.lrs](../../../examples/course/single-cycle.lrs) and [register-file.lrs](../../../examples/cli/register-file.lrs). The four-state digests below remain the reference for these native projects.
 
 The wide fixture changes one of 64 independent inputs per iteration. Its evaluator validates every boundary drive, including unchanged drives. The stable adapter searches the committed drive tree by port on each read. Test binding those ports to the existing instance-local resolution slots when preparing the plan. Keep the public evaluator's port-based API, validation, consumer queue and materialization order.
 

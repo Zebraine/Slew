@@ -132,7 +132,7 @@ jobs:
         run: cargo build -p logisim-rs --release --target "$BUILD_TARGET" --locked --offline
       # Avoid unifying serde_json/preserve_order with the desktop.
       - name: Build Agent separately
-        run: cargo build -p logisim-agent --release --target "$BUILD_TARGET" --locked --offline
+        run: cargo build -p logisim-cli --release --target "$BUILD_TARGET" --locked --offline
       - uses: actions/download-artifact@v8.0.2
         with:
           name: bundled-wasm

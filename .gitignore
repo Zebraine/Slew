@@ -39,13 +39,13 @@
 !/apps/logisim-bench/comparisons/wire-editing.md
 !/apps/logisim-bench/comparisons/wire-editing.py
 !/apps/logisim-bench/comparisons/module-cache.py
-!/apps/logisim-bench/comparisons/agent-sessions.py
+!/apps/logisim-bench/comparisons/cli-sessions.py
 !/crates/
 !/crates/**/
 !/crates/**/Cargo.toml
 !/crates/**/build.rs
 !/crates/**/src/**/*.rs
-!/crates/logisim-agent/python/logisim_agent.py
+!/crates/logisim-cli/python/logisim_cli.py
 !/crates/logisim-ui/examples/*.rs
 
 # Bundled plugin source packages and their portable runtime modules.
@@ -82,21 +82,21 @@
 !/examples/game/*.lrs
 !/examples/game/*.asm
 !/examples/game/*.hex
-!/examples/agent/
-!/examples/agent/*.lrs
-!/examples/agent/README.md
-!/examples/agent/build_showcase.py
-!/examples/agent/pipeline-interrupt/
-!/examples/agent/pipeline-interrupt/README.md
-!/examples/agent/pipeline-interrupt/build_pipeline_interrupt.py
-!/examples/agent/pipeline-interrupt/pipeline-interrupt.lrs
-!/examples/agent/lumenOS/
-!/examples/agent/lumenOS/README.md
-!/examples/agent/lumenOS/build_lumen_soc.py
-!/examples/agent/lumenOS/verify_lumenos.py
-!/examples/agent/lumenOS/lumen_soc.lrs
-!/examples/agent/lumenOS/lumenos.hex
-!/examples/agent/lumenOS/bringup.hex
+!/examples/cli/
+!/examples/cli/*.lrs
+!/examples/cli/README.md
+!/examples/cli/build_showcase.py
+!/examples/cli/pipeline-interrupt/
+!/examples/cli/pipeline-interrupt/README.md
+!/examples/cli/pipeline-interrupt/build_pipeline_interrupt.py
+!/examples/cli/pipeline-interrupt/pipeline-interrupt.lrs
+!/examples/cli/lumenOS/
+!/examples/cli/lumenOS/README.md
+!/examples/cli/lumenOS/build_lumen_soc.py
+!/examples/cli/lumenOS/verify_lumenos.py
+!/examples/cli/lumenOS/lumen_soc.lrs
+!/examples/cli/lumenOS/lumenos.hex
+!/examples/cli/lumenOS/bringup.hex
 
 # Published guides, architectural decisions, and project specifications.
 !/docs/

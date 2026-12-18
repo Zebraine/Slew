@@ -984,7 +984,7 @@ fn dark_artwork_contrast_round_trips_in_local_and_portable_settings() {
 
 #[test]
 fn desktop_and_agent_edits_drop_retired_v17_fields() {
-    use logisim_agent::{Operation, Request, Service};
+    use logisim_cli::{Operation, Request, Service};
     use serde_json::{Value, json};
 
     let temp = Temp::new();
@@ -1034,7 +1034,7 @@ fn desktop_and_agent_edits_drop_retired_v17_fields() {
 
 #[test]
 fn agent_catalog_and_atomic_patch_round_trip_every_desktop_preference() {
-    use logisim_agent::{Operation, Request, Service};
+    use logisim_cli::{Operation, Request, Service};
     use serde_json::{Value, json};
     let temp = Temp::new();
     let path = temp.0.join("preferences.json");
@@ -1146,7 +1146,7 @@ fn agent_catalog_and_atomic_patch_round_trip_every_desktop_preference() {
 
 #[test]
 fn agent_upgrades_old_fields_and_preserves_local_directory() {
-    use logisim_agent::{Operation, Request, Service};
+    use logisim_cli::{Operation, Request, Service};
     use serde_json::{Value, json};
     let temp = Temp::new();
     let path = temp.0.join("preferences.json");

@@ -75,7 +75,7 @@ fn advance(sim: &mut ProjectSimulator, ticks: usize) {
 #[test]
 #[ignore = "full firmware and 320,000-cycle boot chime, run in release mode"]
 fn lumenos_terminal_sunset_and_tone() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/agent/lumenOS");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/lumenOS");
     let project =
         logisim_file::parse_native(&fs::read(dir.join("lumen_soc.lrs")).unwrap()).unwrap();
     let mut plugins = Registry::default();

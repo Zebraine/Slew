@@ -33,9 +33,9 @@ From [Releases](https://github.com/Zebraine/logisim-rs/releases), download the a
 
 | Platform | Desktop | Headless Agent |
 | --- | --- | --- |
-| Linux x86-64 | `./logisim-rs` | `./logisim-agent` |
-| Windows x86-64 | `logisim-rs.exe` | `logisim-agent.exe` |
-| macOS 15+ (Apple Silicon) | Open `Logisim rs.app` | `./logisim-agent` |
+| Linux x86-64 | `./logisim-rs` | `./logisim-cli` |
+| Windows x86-64 | `logisim-rs.exe` | `logisim-cli.exe` |
+| macOS 15+ (Apple Silicon) | Open `Logisim rs.app` | `./logisim-cli` |
 
 The Ubuntu 24.04 build needs a Vulkan driver, Wayland or X11, xkbcommon, Fontconfig and the ALSA runtime library. Install Noto Sans, Noto Sans Mono and Noto Sans CJK SC for Latin text, code and Chinese. Windows and macOS packages are unsigned and unnotarized.
 
@@ -46,7 +46,7 @@ The Ubuntu 24.04 build needs a Vulkan driver, Wayland or X11, xkbcommon, Fontcon
 3. Choose **Poke** (`P`) and press and hold the button. The LED lights up until you release it.
 4. Save with `Ctrl+S`. Choose a name ending in `.lrs`. The title bar indicates unsaved changes.
 
-To try a clock, use **File → Open…** to open the [counter](examples/agent/counter.lrs). Choose **Simulate → Tick once** (`Ctrl+T`) six times. The `Count` probe should read **3**.
+To try a clock, use **File → Open…** to open the [counter](examples/cli/counter.lrs). Choose **Simulate → Tick once** (`Ctrl+T`) six times. The `Count` probe should read **3**.
 
 - **Automatic ticks** (`Ctrl+K`) starts the clock. The toolbar shows the target (4 Hz by default) and measured rate.
 - **Ready** means propagation is enabled and settled. Choose **Pause**, then **Step Simulation** (`Ctrl+I`) to propagate one event batch. Select a component to see its live values and controls.
@@ -92,11 +92,11 @@ The Linux desktop checks ownership and permissions before caching compiled code 
 
 | Directory | Try it |
 | --- | --- |
-| [Interrupt pipeline](examples/agent/pipeline-interrupt/README.md) | Trace the five-stage RISC-V CPU through nested interrupts. The tunnel-free dashboard has 95 components and five crossings. Rebuild it with any of three routing and layout presets. |
-| [LumenOS 1.0](examples/agent/lumenOS/README.md) | Boot the [LumenSoC RV32IM board](examples/agent/lumenOS/lumen_soc.lrs), log in and run `py /demo/art.py` to draw a sunset on the Pixel Array. |
+| [Interrupt pipeline](examples/cli/pipeline-interrupt/README.md) | Trace the five-stage RISC-V CPU through nested interrupts. The tunnel-free dashboard has 95 components and five crossings. Rebuild it with any of three routing and layout presets. |
+| [LumenOS 1.0](examples/cli/lumenOS/README.md) | Boot the [LumenSoC RV32IM board](examples/cli/lumenOS/lumen_soc.lrs), log in and run `py /demo/art.py` to draw a sunset on the Pixel Array. |
 | [`examples/course/`](examples/course/) | Explore a [single-cycle CPU](examples/course/single-cycle.lrs), [pipelines](examples/course/redirect-pipeline.lrs), [branch prediction](examples/course/dynamic-branch-prediction.lrs) and [interrupts](examples/course/nested-interrupt.lrs) with the course module. |
 | [`examples/game/`](examples/game/) | Open [Snake](examples/game/game.lrs) or [Ping-Pong](examples/game/ping-pong.lrs) and inspect the G16 assembly and `.hex` images. |
-| [`examples/agent/`](examples/agent/) | Follow the [showcase guide](examples/agent/README.md) for the counter, [adder](examples/agent/adder.lrs) and [plugin register file](examples/agent/register-file.lrs). |
+| [`examples/cli/`](examples/cli/) | Follow the [showcase guide](examples/cli/README.md) for the counter, [adder](examples/cli/adder.lrs) and [plugin register file](examples/cli/register-file.lrs). |
 
 Release packages ship all circuit examples as native `.lrs` projects. The source repository keeps ten legacy course files in `examples/course/circ/` for compatibility checks.
 
@@ -120,15 +120,15 @@ Keep `examples/` and `plugins/` in their relative locations when moving projects
 
 ## Headless Agent
 
-The [v0.7.0 Agent showcase](examples/agent/lumenOS/README.md) builds all 14 LumenSoC circuits through the JSON CLI. Run `python3 examples/agent/lumenOS/verify_lumenos.py --jobs 4` to check RV32IM bring-up, boot LumenOS once and run four independent shell sessions from the login checkpoint.
+The [v0.7.0 Agent showcase](examples/cli/lumenOS/README.md) builds all 14 LumenSoC circuits through the JSON CLI. Run `python3 examples/cli/lumenOS/verify_lumenos.py --jobs 4` to check RV32IM bring-up, boot LumenOS once and run four independent shell sessions from the login checkpoint.
 
-`logisim-agent` exposes 34 operations over the JSON CLI and MCP for settings, project editing, netlists, electrical checks, simulation and [declarative tests](docs/agent.md#declarative-tests) with VCD export. The catalog has 67 entries, including 66 kinds for `add_component` and one dynamic entry for `add_plugin`.
+`logisim-cli` exposes 34 operations over the JSON CLI and MCP for settings, project editing, netlists, electrical checks, simulation and [declarative tests](docs/agent.md#declarative-tests) with VCD export. The catalog has 67 entries, including 66 kinds for `add_component` and one dynamic entry for `add_plugin`.
 
-Export the [API reference](docs/agent.md#api-exports) with `logisim-agent schema --format markdown`. For [Python automation](docs/agent.md#python-scripts), use `logisim-agent script run build.py --output board.lrs` with a trusted script and Python 3.10+. The host supplies the typed SDK automatically. Export it for standalone use with `logisim-agent sdk python --output logisim_agent.py`.
+Export the [API reference](docs/agent.md#api-exports) with `logisim-cli schema --format markdown`. For [Python automation](docs/agent.md#python-scripts), use `logisim-cli script run build.py --output board.lrs` with a trusted script and Python 3.10+. The host supplies the typed SDK automatically. Export it for standalone use with `logisim-cli sdk python --output logisim_cli.py`.
 
-[Create a native project](docs/agent.md#creating-a-native-project) with `logisim-agent project create --path board.lrs --main Board --id-seed demo/v1`. The optional seed makes builds reproducible. Use [batch aliases](docs/agent.md#batch-aliases) to define and instantiate circuits in one `project_patch`, inspect component bounds and named ports in `project_snapshot`, then publish with `project_save`.
+[Create a native project](docs/agent.md#creating-a-native-project) with `logisim-cli project create --path board.lrs --main Board --id-seed demo/v1`. The optional seed makes builds reproducible. Use [batch aliases](docs/agent.md#batch-aliases) to define and instantiate circuits in one `project_patch`, inspect component bounds and named ports in `project_snapshot`, then publish with `project_save`.
 
-To [wire named ports](docs/agent.md#connecting-ports), send these lines to `logisim-agent cli`. Replace `ID_FROM_CREATE` with the returned `data.session_id`. This patch places a Pin, an inverter and two LEDs. The router calculates every wire coordinate.
+To [wire named ports](docs/agent.md#connecting-ports), send these lines to `logisim-cli cli`. Replace `ID_FROM_CREATE` with the returned `data.session_id`. This patch places a Pin, an inverter and two LEDs. The router calculates every wire coordinate.
 
 ```jsonl
 {"tool":"project_create","arguments":{"path":"lights.lrs","id_seed":"lights/v1"}}
@@ -143,14 +143,14 @@ Sessions and tests can share compiled circuit templates. Save a settled state wi
 
 Use [combinational verification](docs/agent.md#combinational-verification) to generate a truth table with `simulation_truth_table` or compare two circuits with `circuit_equivalence`. The Agent checks all binary inputs through 16 free bits, samples wider designs deterministically and reports the first differing vector. Both modes also check four-state corners by default.
 
-Run [parallel suites](docs/agent.md#parallel-test-suites) with `logisim-agent test --spec suite.json --jobs 4` or `simulation_batch` in a session. Each case starts fresh or branches from a checkpoint. Use `logisim-agent cli --jobs 4` to process independent sessions concurrently while preserving line order. The default CLI is sequential. The host can set the [process memory budget](docs/agent.md#memory-budget) with `--memory-limit-mib N` before the command (default 512 MiB).
+Run [parallel suites](docs/agent.md#parallel-test-suites) with `logisim-cli test --spec suite.json --jobs 4` or `simulation_batch` in a session. Each case starts fresh or branches from a checkpoint. Use `logisim-cli cli --jobs 4` to process independent sessions concurrently while preserving line order. The default CLI is sequential. The host can set the [process memory budget](docs/agent.md#memory-budget) with `--memory-limit-mib N` before the command (default 512 MiB).
 
 Use [keyboard events](docs/agent.md#keyboard-events) to press and release keys on a root plugin instance. The plugin catalog lists each keyboard action and its supported keys.
 
-From the extracted package directory, list the catalog (use `.\logisim-agent.exe` on Windows).
+From the extracted package directory, list the catalog (use `.\logisim-cli.exe` on Windows).
 
 ```sh
-./logisim-agent project catalog
+./logisim-cli project catalog
 ```
 
 The [Agent reference](docs/agent.md) covers MCP setup, session limits, simulation controls, patch schemas, persistent IDs, plugins and migration from development-era JSON `.lrs` files.

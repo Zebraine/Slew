@@ -841,7 +841,7 @@ mod tests {
         let folders = Picker::scan(Mode::Directory, &path).unwrap();
         assert!(folders.entries.iter().all(|(_, dir)| *dir));
         assert!(folders.entries.contains(&(path.join("src"), true)));
-        let files = Picker::scan(Mode::Open, &root.join("../../examples/agent")).unwrap();
+        let files = Picker::scan(Mode::Open, &root.join("../../examples/cli")).unwrap();
         assert!(files.entries.iter().any(|(p, _)| p.ends_with("adder.lrs")));
         assert!(!files.entries.iter().any(|(p, _)| p.ends_with("README.md")));
         let archive = Picker::scan(Mode::Open, &root.join("../../examples/course/circ")).unwrap();
