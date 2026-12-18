@@ -1,0 +1,58 @@
+# 0007 — Headless `logisim-agent` v0.7.0 platform roadmap
+
+## Status
+
+Accepted. Defines the phased architecture for `v0.7.0` (Phases 1–4) and defers authoring/advanced engine extensions (Phases 5–6) to `v0.7.x`.
+
+## Context
+
+`logisim-agent` currently provides 20 JSON CLI and MCP operations with per-session thread isolation in MCP (up to 64 sessions) and a shared process-level `ModuleMemoryCache` for Wasmtime ABI 4 modules. Four structural limits restrict both LLM agent workflows and headless simulation throughput:
+
+1. **Per-tick IPC and JSON overhead**: Running long clock sequences requires one request per tick, each serializing the entire root circuit state into JSON.
+2. **Shallow observability and rigid addressing**: `simulation_state` inspects only the root circuit (`path: []`), requires numeric IDs or persistent UUIDs instead of labels or hierarchy paths, cannot read/write runtime RAM or load `.hex` images during a session, and `project_snapshot` requires inferring connectivity from raw canvas coordinates.
+3. **Duplicated compilation across concurrent runs**: Multiple sessions over the same `.lrs` project independently parse, validate and compile Stable plans; CLI sessions execute strictly sequentially and do not reuse the Linux private Wasmtime disk cache.
+4. **Unused simulation capacity**: Multi-core vector/firmware batch execution, fast state checkpoint/fork, headless plugin graphics elision, and bit-sliced combinational verification remain unexploited.
+
+## Decision
+
+Deliver the `v0.7.0` `logisim-agent` upgrade in four dependency-ordered phases prioritizing immediate LLM usability and end-to-end throughput, while deferring Phases 5–6 to `v0.7.x`:
+
+### v0.7.0 Scope (Phases 1–4)
+
+1. **Phase 1 — Tight-loop execution & deep observability**:
+   - `simulation_run`: execute up to `max_ticks` / `max_steps` inside a single tight Rust loop with declarative `until` stop predicates and `watch` signal filtering.
+   - Semantic target resolution by component label and subcircuit hierarchy path (with structured disambiguation errors on ambiguity).
+   - Nested subcircuit signal observation (`path`) and runtime RAM/ROM word/range reads, writes and `.hex` image loading without mutating saved project files.
+2. **Phase 2 — Circuit comprehension, diagnostics & declarative testing**:
+   - `project_netlist` logical connectivity summary (nets, named ports, widths, clock domains, hierarchy tree).
+   - `project_check` static electrical rule diagnostics (floating inputs, width mismatches, multi-driver conflicts, unpulled tri-state buses, combinational loops, missing plugins).
+   - Declarative `simulation_test` (and CLI `test` runner) with timed vectors, four-state assertions, failure trace context, direct non-main subcircuit harnesses, and bounded IEEE 1364 `.vcd` waveform export.
+3. **Phase 3 — Shared immutable compilation cache, checkpoint/fork & CLI disk cache**:
+   - Split immutable `Arc<CompiledTemplate>` (topology, direct-net tables, combinational expression programs, bridge templates, read-only ROM pages) from lightweight mutable per-instance runtime state in `logisim-sim`.
+   - In-memory `checkpoint`, `restore` and `fork` for settled simulation sessions sharing compiled templates.
+   - Opt-in Linux private Wasmtime disk cache (`0700`/`0600`) for short-lived `logisim-agent` CLI invocations.
+4. **Phase 4 — Multi-core parallel batch execution & memory governance**:
+   - `simulation_batch` multi-core fan-out across test cases, `.hex` images or forked branches sharing `Arc<CompiledTemplate>` and `ModuleMemoryCache`.
+   - Parallel execution in `logisim-agent cli` and `logisim-agent test --jobs N`.
+   - Process-wide resident memory budget governance across concurrent sessions, forks, RAM buffers and Wasmtime stores with explicit admission rejection.
+
+### Deferred to v0.7.x (Phases 5–6)
+
+5. **Phase 5 — LLM circuit authoring ergonomics**: `connect_ports` collision-aware Manhattan auto-routing and structured subcircuit interface/extraction helpers.
+6. **Phase 6 — Peak headless throughput & formal combinational checks**: ABI 4 opt-in headless `no_graphics` capability, safe-Rust 64-way bit-sliced combinational evaluation and `circuit_equivalence` verification, and selective acyclic subcircuit inlining.
+
+### Stable Contracts
+
+- Keep `logisim-agent` and all 18 headless crates GUI-free and build release `logisim-agent` separately from GPUI so `serde_json/preserve_order` never alters Agent JSON key ordering.
+- Maintain `#![forbid(unsafe_code)]`, Wasmtime + ABI 4 exclusivity, native `.lrs` focus, exact four-state semantics (`0`/`1`/`X`/`E`), `--root` path containment, and atomic save/lock protocols.
+- Preserve backward compatibility with all existing 20 CLI/MCP tools and response envelopes.
+
+## Consequences
+
+- Phase 1 delivers an immediate 10×–100× end-to-end speedup for multi-tick LLM sessions and cuts JSON token payloads by over 95% via `watch` filtering.
+- Separating `Arc<CompiledTemplate>` in Phase 3 cleanly unifies single-session checkpoint/fork with Phase 4's multi-core batch runner without duplicating compilation memory.
+- Keeping Phases 5–6 in `v0.7.x` prevents auto-routing heuristics and ABI extensions from delaying the core `v0.7.0` verification and multi-core platform.
+
+## Verification
+
+Verify each phase with targeted unit, CLI and MCP integration tests in `logisim-agent`, `logisim-sim` and `logisim-file` (keeping the standalone `cargo test -p logisim-agent -p logisim-file` gate green), four-state parity against existing single-step/single-tick traces on native `.lrs` course and game circuits, bounded resource/error checks, and paired before/after throughput and RSS measurements for Phases 1, 3 and 4.
