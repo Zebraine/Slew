@@ -20,14 +20,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Usage: course-plugin-convert module.wasm source.circ new.circ".into());
     }
     let module = args[0].canonicalize()?;
-    let plugin = logisim_plugin::Plugin::load(&read(&module, logisim_plugin::MAX_MODULE)?)?;
+    let plugin = slew_plugin::Plugin::load(&read(&module, slew_plugin::MAX_MODULE)?)?;
     let manifest = plugin.manifest();
     let base = args[2]
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(std::path::Path::new("."))
         .canonicalize()?;
-    let source = logisim_core::plugin::PluginSource {
+    let source = slew_core::plugin::PluginSource {
         plugin: manifest.id.clone(),
         version: manifest.version.clone(),
         path: module
@@ -37,9 +37,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .into_owned(),
         fallback: module.to_string_lossy().into_owned(),
     };
-    let input = read(&args[1], logisim_file::MAX_BYTES)?;
+    let input = read(&args[1], slew_file::MAX_BYTES)?;
     let output =
-        logisim_course_plugin::migrate::convert(std::str::from_utf8(&input)?, manifest, source)?;
+        slew_course_plugin::migrate::convert(std::str::from_utf8(&input)?, manifest, source)?;
     fs::OpenOptions::new()
         .create_new(true)
         .write(true)

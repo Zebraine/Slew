@@ -1,6 +1,6 @@
 //! Explicit migration owned by this plugin package, never linked into the desktop.
 //! The two legacy identities/attributes were specified from observed course files.
-use logisim_core::plugin::{PluginSource, api};
+use slew_core::plugin::{PluginSource, api};
 use std::collections::BTreeMap;
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -16,7 +16,7 @@ pub fn convert(
     manifest: &api::Manifest,
     source: PluginSource,
 ) -> Result<String, String> {
-    if xml.len() > logisim_file::MAX_BYTES {
+    if xml.len() > slew_file::MAX_BYTES {
         return Err("Input exceeds the circuit file limit.".into());
     }
     manifest.validate()?;
@@ -146,7 +146,7 @@ pub fn convert(
     for (range, replacement) in edits.into_iter().rev() {
         output.replace_range(range, &replacement);
     }
-    let imported = logisim_file::parse(&output).map_err(|e| e.to_string())?;
+    let imported = slew_file::parse(&output).map_err(|e| e.to_string())?;
     if !imported.warnings.is_empty() {
         return Err(format!(
             "Migration would omit unsupported content: {}",

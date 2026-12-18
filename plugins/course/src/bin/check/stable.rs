@@ -1,6 +1,6 @@
-use logisim_core::{Bit, Value};
-use logisim_plugin::{Registry, StableInstance};
-use logisim_plugin_api::*;
+use slew_core::{Bit, Value};
+use slew_plugin::{Registry, StableInstance};
+use slew_plugin_api::*;
 
 fn inputs() -> Vec<Signal> {
     [

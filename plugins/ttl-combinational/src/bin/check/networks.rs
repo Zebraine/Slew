@@ -1,14 +1,14 @@
-use logisim_core::{Bit, Circuit, Component, Facing, Id, Kind, Point, Project, Value, plugin::api};
-use logisim_plugin::Registry;
-use logisim_sim::{ProjectSimulator, Simulator};
-use logisim_ttl_combinational_plugin::{
+use slew_core::{Bit, Circuit, Component, Facing, Id, Kind, Point, Project, Value, plugin::api};
+use slew_plugin::Registry;
+use slew_sim::{ProjectSimulator, Simulator};
+use slew_ttl_combinational_plugin::{
     model::{Chip, Kind as ChipKind},
     validation::{decode, signals},
 };
 fn definition(registry: &Registry, chip: Chip) -> api::Component {
     registry
         .manifests()
-        .find(|m| m.id == "org.logisim-rs.ttl-combinational")
+        .find(|m| m.id == "org.slew.ttl-combinational")
         .unwrap()
         .components()
         .into_iter()
@@ -117,10 +117,10 @@ pub fn run(registry: &Registry) {
                         );
                     }
                     let project = Project::single("main", circuit);
-                    let encoded = logisim_file::serialize(&project).unwrap();
-                    let parsed = logisim_file::parse(&encoded).unwrap();
+                    let encoded = slew_file::serialize(&project).unwrap();
+                    let parsed = slew_file::parse(&encoded).unwrap();
                     assert!(parsed.warnings.is_empty());
-                    assert_eq!(logisim_file::serialize(&parsed.document).unwrap(), encoded);
+                    assert_eq!(slew_file::serialize(&parsed.document).unwrap(), encoded);
                     sim.set_plugins(Registry::default());
                     sim.advance(128);
                     assert_eq!(sim.plugin_errors().count(), 1);

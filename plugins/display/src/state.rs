@@ -1,4 +1,4 @@
-use logisim_plugin_api::Signal;
+use slew_plugin_api::Signal;
 pub(super) struct State {
     pub clock: u8,
     pub revision: u64,

@@ -1,9 +1,9 @@
 //! Actual-Wasm network regressions retained from the native TTL implementation.
-use logisim_core::plugin::api;
-use logisim_core::{Bit, Circuit, Component, Facing, Id, Kind, Point, Value};
-use logisim_plugin::Registry;
-use logisim_sim::Simulator;
-use logisim_ttl_plugin::model::{Chip, Ttl};
+use slew_core::plugin::api;
+use slew_core::{Bit, Circuit, Component, Facing, Id, Kind, Point, Value};
+use slew_plugin::Registry;
+use slew_sim::Simulator;
+use slew_ttl_plugin::model::{Chip, Ttl};
 pub fn run(registry: &Registry) {
     bus_and_edits(registry);
     hierarchy(registry);
@@ -145,8 +145,8 @@ fn bus_and_edits(registry: &Registry) {
     }
 }
 fn hierarchy(registry: &Registry) {
-    use logisim_core::Project;
-    use logisim_sim::ProjectSimulator;
+    use slew_core::Project;
+    use slew_sim::ProjectSimulator;
     let mut child = Circuit::default();
     let mut c = Component::from_plugin(
         definition(

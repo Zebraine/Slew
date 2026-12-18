@@ -1,5 +1,5 @@
 [package]
-name = "logisim-course-plugin"
+name = "slew-course-plugin"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,17 +8,17 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 [dependencies]
-logisim-core.workspace = true
-logisim-course.workspace = true
-logisim-plugin-api.workspace = true
-logisim-plugin-sdk.workspace = true
+slew-core.workspace = true
+slew-course.workspace = true
+slew-plugin-api.workspace = true
+slew-plugin-sdk.workspace = true
 serde_json.workspace = true
-logisim-plugin = { workspace = true, optional = true }
-logisim-sim = { workspace = true, optional = true }
-logisim-file = { workspace = true, optional = true }
+slew-plugin = { workspace = true, optional = true }
+slew-sim = { workspace = true, optional = true }
+slew-file = { workspace = true, optional = true }
 roxmltree = { version = "=0.20.0", optional = true }
 [features]
-host-check = ["dep:logisim-plugin", "dep:logisim-sim", "dep:logisim-file", "dep:roxmltree"]
+host-check = ["dep:slew-plugin", "dep:slew-sim", "dep:slew-file", "dep:roxmltree"]
 [[bin]]
 name = "course-plugin-convert"
 path = "src/bin/convert.rs"

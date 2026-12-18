@@ -1,5 +1,5 @@
 use crate::{known, model::*};
-use logisim_plugin_api::{
+use slew_plugin_api::{
     Shape, Signal,
     interaction::{InputEvent, SpecialKey},
 };

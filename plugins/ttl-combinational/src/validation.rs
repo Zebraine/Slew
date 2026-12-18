@@ -1,8 +1,8 @@
 //! Deterministic regression vectors and fingerprints captured from the running reference.
 //! Never included in the Wasm module. Local raw observations retain each individual result.
 use crate::model::{Chip, Kind};
-use logisim_core::{Bit, Value};
-use logisim_plugin_api::Signal;
+use slew_core::{Bit, Value};
+use slew_plugin_api::Signal;
 use std::collections::BTreeSet;
 pub fn expected(kind: Kind) -> (u64, u64) {
     match kind {

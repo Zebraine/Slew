@@ -78,7 +78,7 @@ def archive_member(info):
     """Store portable metadata, retaining execute permission for the two programs."""
     info.uid = info.gid = info.mtime = 0
     info.uname = info.gname = ""
-    program = Path(info.name).name in {"logisim-rs", "logisim-cli"}
+    program = Path(info.name).name in {"slew", "slew-cli"}
     info.mode = 0o755 if info.isdir() or program else 0o644
     return info
 
@@ -110,8 +110,8 @@ def package(target, plugins):
     release = version()
     windows = "windows" in target
     macos = "apple" in target
-    binary = "logisim-rs.exe" if windows else "logisim-rs"
-    cli_binary = "logisim-cli.exe" if windows else "logisim-cli"
+    binary = "slew.exe" if windows else "slew"
+    cli_binary = "slew-cli.exe" if windows else "slew-cli"
     executable = ROOT / "target" / target / "release" / binary
     cli_executable = ROOT / "target" / target / "release" / cli_binary
     if not executable.is_file():
@@ -127,10 +127,10 @@ def package(target, plugins):
         # The isolated CLI performs the same ABI and manifest validation as the desktop.
         subprocess.run([cli_executable, "inspect", "catalog", "--wasm", module.resolve()],
                        check=True, stdout=subprocess.DEVNULL, timeout=60)
-    name = f"logisim-rs-v{release}-{target}"
+    name = f"slew-v{release}-{target}"
     destination = ROOT / "dist"
     destination.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="logisim-package-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="slew-package-") as temporary:
         staging = Path(temporary) / name
         staging.mkdir()
         (staging / "desktop-runtime.json").write_text(
@@ -188,14 +188,14 @@ def package(target, plugins):
             directory.mkdir(parents=True)
             shutil.copyfile(module, directory / f"{plugin_name}.wasm")
         if macos:
-            contents = staging / "Logisim rs.app" / "Contents"
+            contents = staging / "Slew.app" / "Contents"
             (contents / "MacOS").mkdir(parents=True)
             output = contents / "MacOS" / binary
             with (contents / "Info.plist").open("wb") as plist:
                 plistlib.dump({
                     "CFBundleExecutable": binary,
-                    "CFBundleIdentifier": "org.logisim-rs.desktop",
-                    "CFBundleName": "Logisim rs",
+                    "CFBundleIdentifier": "org.slew.desktop",
+                    "CFBundleName": "Slew",
                     "CFBundlePackageType": "APPL",
                     "CFBundleShortVersionString": release,
                     "CFBundleVersion": release,

@@ -1,0 +1,23 @@
+[package]
+name = "slew-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+engine-study = ["plugin-metrics", "slew-plugin/engine-study"]
+default = ["plugin-metrics"]
+plugin-metrics = ["slew-plugin/plugin-metrics", "slew-sim/plugin-metrics"]
+
+[dependencies]
+slew-core.workspace = true
+slew-file.workspace = true
+slew-plugin.workspace = true
+slew-sim.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

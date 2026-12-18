@@ -1,5 +1,5 @@
 use crate::model::Chip;
-use logisim_plugin_api::*;
+use slew_plugin_api::*;
 pub fn dependencies(tool: &Tool) -> StableContract {
     let chip = Chip::parse(&tool.id).expect("validated tool");
     StableContract {

@@ -1,13 +1,13 @@
 //! Validate the actual Wasm artifact, including serialized instance state.
-use logisim_plugin::{Plugin, Registry};
-use logisim_plugin_api::{Evaluation, Event};
-use logisim_ttl_sequential_plugin::{model::Chip, validation::*};
+use slew_plugin::{Plugin, Registry};
+use slew_plugin_api::{Evaluation, Event};
+use slew_ttl_sequential_plugin::{model::Chip, validation::*};
 #[path = "check/networks.rs"]
 mod networks;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args_os().nth(1).ok_or("Expected module.wasm")?;
     let plugin = Plugin::load(&std::fs::read(path)?)?;
-    assert_eq!(plugin.manifest().id, "org.logisim-rs.ttl-sequential");
+    assert_eq!(plugin.manifest().id, "org.slew.ttl-sequential");
     assert_eq!(plugin.manifest().tools.len(), 2);
     assert_eq!(
         plugin

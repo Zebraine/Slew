@@ -1,0 +1,480 @@
+//! Isolated circuit instances linked by directional, four-state interface signals.
+mod checkpoint;
+pub use checkpoint::{ProjectCheckpoint, Savepoint};
+mod control;
+mod schedule;
+mod template;
+mod views;
+use std::sync::Arc;
+pub use template::CompiledTemplate;
+mod links;
+mod stable;
+#[cfg(test)]
+mod tests;
+use crate::{Diagnostic, Problem, Simulator, Value};
+use slew_core::{Id, Kind, Project};
+use std::collections::BTreeMap;
+
+type Path = Vec<Id>;
+struct Instance {
+    definition: Id,
+    sim: Simulator,
+}
+struct CachedRoot {
+    states: BTreeMap<Path, Instance>,
+    ticks: u64,
+}
+struct Bridge {
+    parent: Path,
+    instance: Id,
+    index: usize,
+    child: Path,
+    pin: Id,
+    output: bool,
+}
+
+impl Bridge {
+    fn endpoints(&self) -> (&Path, crate::network::Port, &Path, crate::network::Port) {
+        let external = (self.instance, self.index);
+        let internal = (self.pin, 0);
+        if self.output {
+            (&self.child, internal, &self.parent, external)
+        } else {
+            (&self.parent, external, &self.child, internal)
+        }
+    }
+}
+
+pub struct ProjectSimulator {
+    audio_events: crate::plugins::audio::AudioQueue,
+    headless: bool,
+    plugins: slew_plugin::Registry,
+    project: Arc<Project>,
+    template: Option<CompiledTemplate>,
+    root: Id,
+    states: BTreeMap<Path, Instance>,
+    bridges: Arc<Vec<Bridge>>,
+    links: links::Cache,
+    cached_roots: BTreeMap<Id, CachedRoot>,
+    ticks: u64,
+    enabled: bool,
+    progress: crate::progress::Propagation,
+    limited: bool,
+    error: Option<String>,
+    views: views::Views,
+    stable_active: bool,
+}
+impl Default for ProjectSimulator {
+    fn default() -> Self {
+        Self {
+            audio_events: Default::default(),
+            headless: false,
+            plugins: Default::default(),
+            project: Arc::default(),
+            template: None,
+            root: 0,
+            states: BTreeMap::new(),
+            bridges: Arc::default(),
+            links: links::Cache::default(),
+            cached_roots: BTreeMap::new(),
+            ticks: 0,
+            enabled: true,
+            progress: crate::progress::Propagation::default(),
+            limited: false,
+            error: None,
+            views: views::Views::default(),
+            stable_active: false,
+        }
+    }
+}
+fn visit_hierarchy(
+    project: &Project,
+    root: Id,
+    mut visit: impl FnMut(Path, Id, &slew_core::Circuit),
+) -> Result<(), String> {
+    let mut stack = vec![(vec![], root)];
+    let (mut items, mut instances) = (0, 0);
+    while let Some((path, id)) = stack.pop() {
+        instances += 1;
+        if path.len() > 32 || instances > 1024 {
+            return Err("Hierarchy exceeds 32 levels or 1024 instances.".into());
+        }
+        let circuit = &project.circuit(id).ok_or("Missing circuit")?.circuit;
+        items += circuit.components.len() + circuit.wires.len();
+        if items > slew_core::MAX_PROJECT_ITEMS {
+            return Err("Expanded hierarchy exceeds 65536 items.".into());
+        }
+        for component in &circuit.components {
+            if let Kind::Subcircuit(child) = component.kind {
+                let mut next = path.clone();
+                next.push(component.id);
+                stack.push((next, child));
+            }
+        }
+        visit(path, id, circuit);
+    }
+    Ok(())
+}
+
+fn append_bridges(bridges: &mut Vec<Bridge>, path: &[Id], circuit: &slew_core::Circuit) {
+    for c in &circuit.components {
+        if let Kind::Subcircuit(_) = c.kind {
+            let mut child = path.to_vec();
+            child.push(c.id);
+            for (index, port) in c.interface.ports.iter().enumerate() {
+                bridges.push(Bridge {
+                    parent: path.to_vec(),
+                    instance: c.id,
+                    index,
+                    child: child.clone(),
+                    pin: port.pin,
+                    output: port.output,
+                });
+            }
+        }
+    }
+}
+
+impl ProjectSimulator {
+    /// Check expansion budgets for one root of a validated project without creating runtime state.
+    pub fn check_hierarchy(project: &Project, root: Id) -> Result<(), String> {
+        visit_hierarchy(project, root, |_, _, _| {})
+    }
+
+    /// First execution fault across active instances, excluding missing modules.
+    pub fn runtime_plugin_failure(&self) -> Option<&str> {
+        self.states
+            .values()
+            .find_map(|s| s.sim.runtime_plugin_failure())
+    }
+    pub fn plugin_failures(&self) -> Vec<(Vec<Id>, Id, String)> {
+        self.states
+            .iter()
+            .flat_map(|(path, instance)| {
+                instance
+                    .sim
+                    .plugin_errors()
+                    .map(|(id, e)| (path.clone(), id, e.into()))
+            })
+            .collect()
+    }
+    /// Select the presentation policy for this hierarchy, including inactive roots.
+    pub fn set_headless(&mut self, headless: bool) {
+        if self.headless == headless {
+            return;
+        }
+        self.headless = headless;
+        self.views.clear_cache();
+        for instance in self.states.values_mut().chain(
+            self.cached_roots
+                .values_mut()
+                .flat_map(|root| root.states.values_mut()),
+        ) {
+            instance.sim.set_headless(headless);
+        }
+    }
+    pub fn set_plugins(&mut self, plugins: slew_plugin::Registry) {
+        if self.plugins.same(&plugins) {
+            return;
+        }
+        self.resume_event();
+        self.plugins = plugins;
+        self.template = None;
+        for instance in self.states.values_mut().chain(
+            self.cached_roots
+                .values_mut()
+                .flat_map(|c| c.states.values_mut()),
+        ) {
+            instance.sim.set_plugins(self.plugins.clone());
+        }
+        self.progress.restart();
+        self.limited = false;
+    }
+    /// Consume events once, in commit order across all active instance paths.
+    pub fn drain_audio(&mut self) -> Vec<crate::PluginAudioEvent> {
+        self.audio_events.drain()
+    }
+
+    pub fn has_wall_clock_plugins(&self) -> bool {
+        self.states.values().any(|s| s.sim.has_wall_clock_plugins())
+    }
+
+    pub fn sync_wall_clock(&mut self, unix_seconds: u64) -> bool {
+        let mut changed = false;
+        for instance in self.states.values_mut() {
+            changed |= instance.sim.sync_wall_clock(unix_seconds);
+        }
+        if changed {
+            self.progress.restart();
+            self.limited = false;
+        }
+        changed
+    }
+
+    pub fn plugin_action(&mut self, path: &[Id], id: Id, action: String, argument: String) -> bool {
+        if let Some(instance) = self.states.get_mut(path) {
+            let changed = instance.sim.plugin_action(id, action, argument);
+            self.progress.restart();
+            self.limited = false;
+            changed
+        } else {
+            false
+        }
+    }
+    pub fn synchronize(&mut self, project: &Project, root: Id) -> bool {
+        if *self.project == *project && self.root == root {
+            return false;
+        }
+        self.audio_events.clear();
+        self.materialize_views();
+        self.links = links::Cache::default();
+        let same_root = self.root == root;
+        if !same_root {
+            self.resume_event();
+        }
+        let mut old = if same_root {
+            std::mem::take(&mut self.states)
+        } else {
+            if !self.states.is_empty() && project.circuit(self.root).is_some() {
+                for instance in self.states.values_mut() {
+                    instance.sim.release_stable();
+                }
+                self.cached_roots.insert(
+                    self.root,
+                    CachedRoot {
+                        states: std::mem::take(&mut self.states),
+                        ticks: self.ticks,
+                    },
+                );
+            }
+            let cached = self.cached_roots.remove(&root);
+            self.ticks = cached.as_ref().map_or(0, |c| c.ticks);
+            cached.map_or_else(BTreeMap::new, |c| c.states)
+        };
+        self.cached_roots
+            .retain(|id, _| project.circuit(*id).is_some());
+        self.project = Arc::new(project.clone());
+        self.template = None;
+        self.root = root;
+        self.states.clear();
+        self.bridges = Arc::default();
+        self.error = None;
+        let compiled = (|| {
+            project.validate()?;
+            if project.circuit(root).is_none() {
+                return Err("Missing simulation root.".into());
+            }
+            let mut changed = !same_root;
+            visit_hierarchy(project, root, |path, definition, circuit| {
+                let mut instance = old
+                    .remove(&path)
+                    .filter(|s| s.definition == definition)
+                    .unwrap_or_else(|| {
+                        changed = true;
+                        Instance {
+                            definition,
+                            sim: Simulator {
+                                headless: self.headless,
+                                audio_events: self.audio_events.at(&path),
+                                ..Simulator::default()
+                            },
+                        }
+                    });
+                instance.sim.set_plugins(self.plugins.clone());
+                changed |= instance.sim.synchronize(circuit);
+                append_bridges(Arc::get_mut(&mut self.bridges).unwrap(), &path, circuit);
+                self.states.insert(path, instance);
+            })?;
+            changed |= !old.is_empty();
+            Ok(changed)
+        })();
+        match compiled {
+            Ok(changed) => {
+                if changed {
+                    self.resume_event();
+                    // A descendant edit can change its ancestor's expression program.
+                    for state in self.states.values_mut() {
+                        state.sim.release_stable();
+                    }
+                    self.progress.reset();
+                    self.limited = false;
+                }
+                self.refresh_bridges();
+                changed
+            }
+            Err(e) => {
+                self.stable_active = false;
+                self.states.clear();
+                self.bridges = Arc::default();
+                self.error = Some(e);
+                true
+            }
+        }
+    }
+    fn refresh_bridges(&mut self) {
+        // Gather before mutating: one deterministic boundary batch, independent of tree order.
+        let values: Vec<_> = self
+            .bridges
+            .iter()
+            .map(|b| {
+                if b.output {
+                    self.states[&b.child].sim.port_value(b.pin, 0)
+                } else {
+                    self.states[&b.parent].sim.port_value(b.instance, b.index)
+                }
+            })
+            .collect();
+        for (bridge, value) in self.bridges.iter().zip(values) {
+            if let Some(value) = value {
+                if bridge.output {
+                    self.states
+                        .get_mut(&bridge.parent)
+                        .unwrap()
+                        .sim
+                        .drive_port((bridge.instance, bridge.index), value);
+                } else {
+                    self.states
+                        .get_mut(&bridge.child)
+                        .unwrap()
+                        .sim
+                        .external_input(bridge.pin, value);
+                }
+            }
+        }
+    }
+    /// Circuit selected by the last synchronization, including failed preflight.
+    pub fn root(&self) -> Id {
+        self.root
+    }
+
+    pub fn view(&self, path: &[Id]) -> Option<&Simulator> {
+        let state = self.states.get(path)?;
+        Some(self.projected_view(path, state).unwrap_or(&state.sim))
+    }
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+    pub fn limited(&self) -> bool {
+        self.limited
+    }
+    pub fn steps(&self) -> u64 {
+        self.progress.steps()
+    }
+    pub fn pending_count(&self) -> usize {
+        self.pending_drives() + usize::from(self.stable_active)
+    }
+    fn pending_drives(&self) -> usize {
+        if self.views.active {
+            let schedule = self.template.as_ref().unwrap().schedule().unwrap();
+            return schedule
+                .active
+                .iter()
+                .map(|a| self.states[&a.path].sim.pending_count())
+                .sum();
+        }
+        self.states.values().map(|s| s.sim.pending_count()).sum()
+    }
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.views.clear_cache();
+        self.enabled = enabled;
+        if enabled {
+            self.limited = false;
+            self.progress.restart();
+            for state in self.states.values_mut() {
+                state.sim.set_enabled(true);
+            }
+        }
+    }
+    pub fn step(&mut self) -> bool {
+        if self.limited || self.error.is_some() {
+            return false;
+        }
+        self.resume_event();
+        let mut advanced = false;
+        for state in self.states.values_mut() {
+            advanced |= state.sim.step();
+        }
+        self.refresh_bridges();
+        if advanced {
+            let exhausted = self.progress.record_batch(self.pending_count() != 0);
+            if exhausted || self.states.values().any(|s| s.sim.limited()) {
+                self.limited = true;
+                self.enabled = false;
+            }
+        }
+        advanced
+    }
+    pub fn advance(&mut self, budget: usize) {
+        if self.enabled {
+            for _ in 0..budget {
+                if !self.step() {
+                    break;
+                }
+            }
+        }
+    }
+    pub fn reset(&mut self) {
+        self.views = views::Views::default();
+        self.links = links::Cache::default();
+        self.stable_active = false;
+        self.cached_roots.clear();
+        self.ticks = 0;
+        self.audio_events.clear();
+        for state in self.states.values_mut() {
+            state.sim.reset_devices();
+        }
+        self.progress.reset();
+        self.limited = false;
+        self.refresh_bridges();
+    }
+    pub fn ticks(&self) -> u64 {
+        self.ticks
+    }
+    /// True for actual clock sources in the active hierarchy. A persistence display can
+    /// consume desktop ticks on its own, but is not a clock source for headless controls.
+    pub fn has_clock_source(&self) -> bool {
+        self.states.values().any(|s| !s.sim.plan.clocks.is_empty())
+    }
+    pub fn has_clocks(&self) -> bool {
+        self.states.values().any(|s| s.sim.has_clocks())
+    }
+    pub fn tick(&mut self) -> bool {
+        if self.limited || self.error.is_some() || self.pending_count() > 0 || !self.has_clocks() {
+            return false;
+        }
+        for state in self.states.values_mut() {
+            state.sim.tick_clocks();
+        }
+        self.ticks = self.ticks.saturating_add(1);
+        true
+    }
+    pub fn diagnostics(&self, path: &[Id]) -> Vec<Diagnostic> {
+        let mut out = vec![];
+        for child in self.states.keys() {
+            if child == path {
+                out.extend(self.view(child).unwrap().diagnostics());
+            } else if child.starts_with(path)
+                && let Some(instance) = child.get(path.len())
+            {
+                for issue in self.view(child).unwrap().diagnostics() {
+                    out.push(Diagnostic {
+                        problem: issue.problem,
+                        components: vec![*instance],
+                        wires: vec![],
+                    });
+                }
+            }
+        }
+        if self.limited {
+            out.push(Diagnostic {
+                problem: Problem::PropagationLimit,
+                components: vec![],
+                wires: vec![],
+            });
+        }
+        out
+    }
+}

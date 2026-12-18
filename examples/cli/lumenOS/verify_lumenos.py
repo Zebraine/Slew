@@ -44,7 +44,7 @@ def start(sim: sdk.Simulation) -> None:
     (plugin,) = state.get("plugins", [])
     if (
         state.get("wasm_engine") != "wasmtime"
-        or plugin.get("id") != "org.logisim-rs.lumen-io"
+        or plugin.get("id") != "org.slew.lumen-io"
         or plugin.get("status") != "loaded"
         or state["root"]["name"] != "LumenSoC"
     ):

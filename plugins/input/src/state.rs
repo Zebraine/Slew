@@ -1,4 +1,4 @@
-use logisim_plugin_api::{
+use slew_plugin_api::{
     Properties, Signal,
     interaction::{InputEvent, Key},
 };

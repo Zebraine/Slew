@@ -1,0 +1,525 @@
+use super::BIN;
+use serde_json::Value;
+use std::{fs, path::PathBuf, process::Command};
+
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("cli-sdk-{:016x}", getrandom::u64().unwrap()));
+        fs::create_dir(&path).unwrap();
+        Self(path.canonicalize().unwrap())
+    }
+    fn run(&self, args: &[&str]) -> Value {
+        let output = Command::new(BIN)
+            .arg("--root")
+            .arg(&self.0)
+            .args(args)
+            .output()
+            .unwrap();
+        let data: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("{args:?}: {output:?}"));
+        assert_eq!(data["ok"], output.status.success(), "{args:?} {data}");
+        data
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn raw(args: &[&str]) -> String {
+    let result = Command::new(BIN).args(args).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    String::from_utf8(result.stdout).unwrap()
+}
+
+#[test]
+fn bundled_sdk_and_stubs_match_and_run_standalone() {
+    let fixture = Fixture::new();
+    let sdk = ["python", "sdk", "--output", "slew.py"];
+    let exported = fixture.run(&sdk);
+    assert_eq!(exported["ok"], true, "{exported}");
+    assert_eq!(
+        fs::read_to_string(fixture.0.join("slew.py")).unwrap(),
+        raw(&["python", "sdk"])
+    );
+    assert_eq!(fixture.run(&sdk)["error"]["code"], "conflict");
+    assert_eq!(
+        fixture.run(&["python", "stubs", "--output", "slew.pyi"])["ok"],
+        true
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.0.join("slew.pyi")).unwrap(),
+        raw(&["python", "stubs"])
+    );
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/input/input.wasm"),
+        fixture.0.join("input.wasm"),
+    )
+    .unwrap();
+    let result = Command::new(if cfg!(windows) { "python" } else { "python3" })
+        .current_dir(&fixture.0)
+        .arg("-c")
+        .arg(
+            r#"
+import ast, hashlib, sys, typing
+from pathlib import Path
+import slew as sdk
+
+source = Path("slew.py").read_bytes()
+assert hashlib.sha256(source).hexdigest() == sys.argv[2]
+def signatures(src):
+    result = {}
+    def visit(nodes, prefix):
+        for node in nodes:
+            if isinstance(node, ast.AnnAssign):
+                if node.target.id.startswith("_"):
+                    continue
+                # Stub ellipses stand for the two dataclass default factories.
+                if isinstance(node.value, ast.Call) and ast.unparse(node.value.func) == "field":
+                    node.value = ast.Constant(Ellipsis)
+                result[prefix + node.target.id] = ast.dump(node)
+            elif isinstance(node, ast.Assign):  # Functional TypedDict for keyword keys.
+                result[prefix + ast.unparse(node.targets[0])] = ast.dump(node)
+            elif isinstance(node, (ast.ClassDef, ast.FunctionDef)):
+                if node.name.startswith("_") and not node.name.startswith("__") and not isinstance(node, ast.ClassDef):
+                    continue
+                key = prefix + node.name
+                assert ast.get_docstring(node), key
+                decorators = tuple(map(ast.dump, node.decorator_list))
+                if isinstance(node, ast.ClassDef):
+                    # Stub bases can omit quotes around forward references.
+                    bases = tuple(ast.unparse(base).replace("'", "") for base in node.bases)
+                    fields = tuple(item.target.id for item in node.body
+                                   if isinstance(item, ast.AnnAssign) and not item.target.id.startswith("_"))
+                    result[key] = decorators, bases, tuple(map(ast.dump, node.keywords)), fields
+                    visit(node.body, key + ".")
+                else:
+                    result[key] = decorators, ast.dump(node.args), ast.dump(node.returns)
+    visit(ast.parse(src).body, "")
+    return result
+
+stubs = signatures(Path("slew.pyi").read_bytes())
+runtime = signatures(source)
+assert runtime.keys() == stubs.keys(), runtime.keys() ^ stubs.keys()
+for name, signature in runtime.items():
+    assert signature == stubs[name], (name, signature, stubs[name])
+with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", memory_limit_mib=256) as client:
+    names = {kind["name"] for kind in client.call("project_catalog")["kinds"]}
+    assert set(typing.get_args(sdk.BuiltinKind)) == names
+    with client.create("test.lrs", main="Top", id_seed="test") as project:
+        assert project.snapshot()["circuits"][0]["name"] == "Top"
+        with project.edit() as batch:
+            source = {"plugin": "org.slew.input", "version": "1.0.0", "path": "input.wasm"}
+            batch.circuit(1).add_plugin(source, "keyboard", (100, 100), label="Keys", props={"capacity": "8"})
+        keyboard = project.snapshot()["circuits"][0]["components"][0]
+        assert keyboard["facing"] in typing.get_args(sdk.SnapshotFacing)
+        assert keyboard["label"] == "Keys" and keyboard["plugin"]["properties"]["capacity"] == "8"
+        project.save()
+        project.convert("copy.lrs")
+    with client.open("copy.lrs") as project:
+        assert project.check()["ok"]
+    try:
+        client.open("../outside.lrs")
+    except sdk.CliError as error:
+        assert error.code == "path_outside_root"
+    else:
+        raise AssertionError("root ignored")
+"#,
+        )
+        .arg(BIN)
+        .arg(exported["data"]["sha256"].as_str().unwrap())
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+}
+
+#[test]
+fn supervised_script_routes_saves_simulates_and_rejects_bad_auth() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("managed.py"),
+        r#"
+import json, os, socket, sys
+from pathlib import Path
+import slew as sdk
+
+with sdk.managed() as ctx:
+    assert ctx.root == Path(__file__).parent
+    policy = sdk.AuthoringPolicy(sdk.RoutingPolicy(tunnel_policy="auto"))
+    assert sys.argv[1:] == ["--hello", "two words"]
+    host, port = os.environ["SLEW_CLI_ADDR"].split(":")
+    with socket.create_connection((host, int(port)), timeout=2) as sock:
+        sock.sendall(b'{"auth":"bad"}\n{"tool":"project_catalog","arguments":{}}\n')
+        try:
+            assert sock.recv(1) == b""
+        except ConnectionResetError:
+            pass
+    with ctx.client.create("board.lrs", main="Top", id_seed="board") as project:
+        patch = (sdk.PatchBuilder(policy=policy)
+                 .add_component("Pin", (0, 0), alias="a", properties={"label":"A"})
+                 .add_component("Pin", (200, 0), alias="b",
+                                properties={"label":"B","output":True,"facing":"west"})
+                 .connect_ports({"alias":"a","port":"io"}, {"alias":"b","port":"io"}))
+        assert patch.ops[-1]["fallback"] == "tunnel"
+        assert project.patch(patch, dry_run=True)["changes"] == project.patch(patch)["changes"]
+        assert project.check()["summary"]["errors"] == 0
+        assert project.save()["saved"]
+        sim = project.simulation
+        sim.open(mode="stable")
+        sim.set_input(label="A", value=1)
+        assert sim.state(watch=["B"])["watch"][0]["number"] == 1
+        checkpoint = sim.checkpoint()["checkpoint_id"]
+        with sim.fork(checkpoint) as fork:
+            fork.simulation.set_input(label="A", value=0)
+            assert fork.simulation.state(watch=["B"])["watch"][0]["number"] == 0
+        sim.restore(checkpoint)
+        assert sim.state(watch=["B"])["watch"][0]["number"] == 1
+    try:
+        ctx.client.open("../outside.lrs")
+    except sdk.CliError as error:
+        assert error.code == "path_outside_root"
+    else:
+        raise AssertionError("root ignored")
+print(Path(sdk.__file__).parent)
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&[
+        "--memory-limit-mib",
+        "256",
+        "run",
+        "managed.py",
+        "--timeout",
+        "10",
+        "--",
+        "--hello",
+        "two words",
+    ]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let data = &reply["data"];
+    assert_eq!(data["exit_code"], 0);
+    assert_eq!(data["requests_served"], 17);
+    assert!(data.get("policy").is_none() && data.get("output").is_none());
+    assert_eq!(data["stderr"], "");
+    let temp = PathBuf::from(data["stdout"].as_str().unwrap().trim());
+    assert!(temp.is_absolute() && !temp.exists());
+    assert!(
+        fs::read(fixture.0.join("board.lrs"))
+            .unwrap()
+            .starts_with(b"LRS\0")
+    );
+}
+
+#[test]
+fn script_options_validate_before_launch_and_contain_host_paths() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("run.py"),
+        "raise AssertionError('unexpected launch')",
+    )
+    .unwrap();
+    let run = |flags: &[&str]| fixture.run(&[&["run", "run.py"][..], flags].concat());
+    for args in [
+        &["--timeout", "0"][..],
+        &["--timeout", "3601"],
+        &["--output", "board.lrs"],
+        &["--tunnel-policy", "auto"],
+        &["--routing-preset", "compact"],
+        &["--max-wire-span", "100"],
+        &["--max-crossings", "1"],
+        &["--max-fanout-direct", "2"],
+        &["--congestion-passes", "1"],
+        &["--auto-subcircuits"],
+        &["--max-components-per-sheet", "16"],
+        &["--max-external-ports", "2"],
+        &["--policy-json", "{}"],
+        &["--policy-file", "policy.json"],
+    ] {
+        assert_eq!(run(args)["error"]["code"], "invalid_arguments", "{args:?}");
+    }
+    for args in [
+        &["run", "../outside.py"][..],
+        &["python", "init", "../outside", "--force"],
+        &["python", "sdk", "--output", "../outside.py"],
+        &["python", "stubs", "--output", "../outside.pyi"],
+    ] {
+        assert_eq!(
+            fixture.run(args)["error"]["code"],
+            "path_outside_root",
+            "{args:?}"
+        );
+    }
+    assert_eq!(
+        run(&[
+            "--python",
+            fixture.0.join("missing-python").to_str().unwrap()
+        ])["error"]["code"],
+        "python_unavailable"
+    );
+}
+
+#[test]
+fn child_failure_captures_bounded_output_and_reports_exit_status() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("run.py"),
+        r#"
+import sys
+print("start" + "x" * 200000)
+print("failure" + "y" * 200000, file=sys.stderr)
+sys.exit(7)
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "run.py", "--timeout", "10"]);
+    assert_eq!(reply["error"]["code"], "script_failed", "{reply}");
+    let details = &reply["error"]["details"];
+    assert_eq!(details["exit_code"], 7);
+    for (key, prefix) in [("stdout", "start"), ("stderr", "failure")] {
+        let text = details[key].as_str().unwrap();
+        assert!(text.starts_with(prefix));
+        assert_eq!(text.len(), 65536);
+        assert_eq!(details[format!("{key}_truncated")], true);
+    }
+}
+
+#[test]
+fn timeout_reaps_the_interpreter_and_removes_the_private_sdk() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("run.py"),
+        r#"
+import os, time, slew
+from pathlib import Path
+ctx = slew.connect()
+print(os.getpid())
+print(Path(slew.__file__).parent)
+time.sleep(30)
+"#,
+    )
+    .unwrap();
+    let start = std::time::Instant::now();
+    let reply = fixture.run(&["run", "run.py", "--timeout", "1"]);
+    assert_eq!(reply["error"]["code"], "script_timeout", "{reply}");
+    assert!(start.elapsed().as_secs() < 10);
+    let mut output = reply["error"]["details"]["stdout"]
+        .as_str()
+        .unwrap()
+        .lines();
+    let _pid: u32 = output.next().unwrap().parse().unwrap();
+    #[cfg(target_os = "linux")]
+    assert!(!PathBuf::from(format!("/proc/{_pid}")).exists());
+    assert!(!PathBuf::from(output.next().unwrap()).exists());
+}
+
+#[test]
+fn managed_policy_routes_partitions_measures_and_runs_stable() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("batch.py"),
+        r#"
+import slew as sdk
+
+with sdk.managed() as ctx, ctx.client.create("batch.lrs") as project:
+    policy = sdk.AuthoringPolicy(sdk.RoutingPolicy(tunnel_policy="auto"),
+                                 sdk.SubcircuitPolicy(auto_subcircuits=True))
+    patch = (sdk.PatchBuilder(policy=policy)
+        .add_component("Pin", (0,0), alias="a", properties={"label":"A"})
+        .add_component("NOT Gate", (200,0), alias="first")
+        .add_component("NOT Gate", (400,0), alias="last")
+        .add_component("Pin", (2500,0), alias="b",
+                       properties={"label":"B","output":True,"facing":"west"})
+        .layout_circuit(1, [
+            [{"alias":"a","port":0},{"alias":"first","port":"in0"}],
+            [{"alias":"first","port":0},{"alias":"last","port":"in0"}],
+            [{"alias":"last","port":0},{"label":"B","port":0}],
+        ], pinned=[{"alias":"b"}], origin=(80,80), column_gap=150)
+        .route_nets(1, [
+            {"endpoints":[{"alias":"a","port":0},{"alias":"first","port":"in0"}]},
+            {"endpoints":[{"alias":"first","port":0},{"alias":"last","port":"in0"}]},
+            {"endpoints":[{"alias":"last","port":0},{"alias":"b","port":0}], "name":"done"},
+        ])
+        .auto_partition(1))
+    changes = project.patch(patch)["changes"]
+    assert changes[-3]["moved_components"] == 3
+    assert changes[-2]["summary"]["routed_tunnel"] == 1
+    assert changes[-1]["extracted"][0]["name"] == "Block_1"
+    assert project.metrics()["totals"]["circuits"] == 2
+    assert project.metrics(1)["totals"]["tunnels"] >= 2
+    assert project.check()["summary"]["errors"] == 0
+    sim = project.simulation
+    sim.open(mode="stable")
+    for value in [0, 1]:
+        sim.set_input(label="A", value=value)
+        assert sim.state(watch=["B"])["watch"][0]["number"] == value
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "batch.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
+fn python_exports_and_workspace_respect_root_and_overwrite_policy() {
+    let fixture = Fixture::new();
+    let init = ["python", "init", "work/demo"];
+    let dir = fixture.0.join("work/demo");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("circuit.py"), "local edits").unwrap();
+    assert_eq!(fixture.run(&init)["error"]["code"], "conflict");
+    assert!(!dir.join("pyrightconfig.json").exists());
+    assert!(!dir.join("typings/slew.pyi").exists());
+    assert_eq!(
+        fs::read_to_string(dir.join("circuit.py")).unwrap(),
+        "local edits"
+    );
+
+    let reply = fixture.run(&["python", "init", "work/demo", "--force"]);
+    let files = reply["data"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 3);
+    for file in files {
+        let path = PathBuf::from(file["path"].as_str().unwrap());
+        assert!(path.starts_with(&dir));
+        assert_eq!(file["sha256"].as_str().unwrap().len(), 64);
+    }
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(dir.join("pyrightconfig.json")).unwrap())
+            .unwrap(),
+        serde_json::json!({"stubPath":"typings","typeCheckingMode":"standard"})
+    );
+    let starter = fixture.run(&["run", "work/demo/circuit.py"]);
+    assert_eq!(starter["ok"], true, "{starter}");
+    assert!(
+        starter["data"]["stdout"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .take(2)
+            .eq(["A=0, Y=1", "A=1, Y=0"])
+    );
+    assert!(dir.join("inverter.lrs").is_file());
+
+    for (command, filename) in [("stubs", "slew.pyi"), ("sdk", "slew.py")] {
+        let args = ["python", command, "--output", "work/demo"];
+        let target = dir.join(filename);
+        let result = fixture.run(&args);
+        assert_eq!(result["data"]["path"], target.to_str().unwrap());
+        if command == "stubs" {
+            assert_eq!(result["data"]["sha256"], files[0]["sha256"]);
+        }
+        fs::write(&target, "local edits").unwrap();
+        assert_eq!(fixture.run(&args)["error"]["code"], "conflict");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "local edits");
+        let forced = fixture.run(&[&args[..], &["--force"]].concat());
+        assert_eq!(forced["data"], result["data"]);
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            raw(&["python", command])
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn python_force_rejects_symlink_escapes_before_publishing() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new();
+    let outside = Fixture::new();
+    symlink(&outside.0, fixture.0.join("typings")).unwrap();
+    for args in [
+        &["python", "init", ".", "--force"][..],
+        &["python", "init", "typings/new/dir", "--force"],
+        &["python", "stubs", "--output", "typings", "--force"],
+    ] {
+        assert_eq!(fixture.run(args)["error"]["code"], "path_outside_root");
+    }
+    assert_eq!(fs::read_dir(&outside.0).unwrap().count(), 0);
+    assert!(!fixture.0.join("circuit.py").exists());
+}
+
+#[test]
+fn typed_edit_batches_build_and_verify_a_hierarchy_atomically() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("typed.py"),
+        r#"
+import slew as sdk
+
+with sdk.managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="logic") as project:
+    with project.edit(dry_run=True) as preview:
+        preview.circuit(1).add("Constant", (0, 0), value=0, props={"value": 1})
+    assert preview.result["dry_run"] and preview.result["changes"][0]["properties"]["value"] == 0
+
+    try:
+        with project.edit() as invalid:
+            bad = invalid.add_circuit("Discard")
+            invalid.circuit(1).connect(bad.add("Pin", (0, 0))[0], bad.component(1)[0])
+    except ValueError:
+        assert invalid.result is None
+    else:
+        raise AssertionError("accepted a foreign reference")
+    try:
+        with project.edit() as broken:
+            broken.add_circuit("Discard")
+            broken.circuit(1).add("Pin", (0, 0), bits=0)
+    except sdk.CliError as error:
+        assert error.details["op_index"] == 1 and broken.result is None
+    else:
+        raise AssertionError("expected an invalid width")
+    assert project.metrics()["totals"]["circuits"] == 1
+    assert not project.snapshot()["circuits"][0]["components"]
+
+    policy = sdk.AuthoringPolicy(
+        sdk.RoutingPolicy(tunnel_policy="auto"),
+        sdk.SubcircuitPolicy(max_components_per_sheet=32, max_external_ports=4),
+    )
+    with project.edit(policy=policy) as batch:
+        child = batch.add_circuit("Buffer", alias="buf")
+        a = child.add("Pin", at=(0, 0), label="A")
+        first = child.add("NOT Gate", (200, 0))
+        last = child.add("NOT Gate", (400, 0))
+        b = child.add("Pin", (700, 80), label="B", output=True, facing="west")
+        nets = [
+            sdk.NetSpec([a["io"], first["in0"]], name="start", style="wire"),
+            [first["out"], last["in0"]],
+            [last[0], b[0]],
+        ]
+        child.layout(nets, pinned=[b], config=sdk.LayoutConfig(origin=(80, 80), column_gap=150))
+        child.route_nets(nets, policy=sdk.RoutingPolicy(tunnel_policy="never"))
+        child.set_appearance(width=100, height=60, title="Buffer", fill=(255,255,255),
+                             stroke=(0,0,0), pin_labels=True,
+                             ports=[sdk.AppearancePort(a, "west", 30),
+                                    sdk.AppearancePort(b, position=(100, 30))])
+        child.partition([sdk.PartitionGroup("Pair", [first, last])], policy=policy)
+        top = batch.circuit(1)
+        src = top.add("Pin", (40, 80), label="A", alias="src")
+        sub = top.add_subcircuit(batch.circuit("buf"), (180, 50), label="U")
+        dst = top.add("Pin", (440, 80), label="B", facing="west", output=True)
+        lamp = top.add("LED", (440, 160))
+        top.connect(src[0], sub["A"])
+        top.connect_net([sub["B"], dst[0], lamp["in"]])
+
+    changes = batch.result["changes"]
+    assert len(changes) == 15 and changes[5]["moved_components"] == 3
+    assert changes[6]["summary"]["routed_wire"] == 3
+    assert changes[8]["extracted"][0]["name"] == "Pair"
+    assert project.check()["ok"]
+    assert project.metrics()["totals"]["circuits"] == 3
+    assert project.netlist(1)["circuits"][0]["subcircuits"][0]["target_circuit_name"] == "Buffer"
+    assert project.save()["saved"]
+    sim = project.simulation
+    sim.open(mode="stable")
+    sim.set_input(1, label="A")
+    assert sim.state(["B"])["watch"][0]["number"] == 1
+    assert sim.truth_table("Buffer")["rows"][0]["outputs"]["B"]["number"] == 0
+    assert sim.equivalence("Top", "Buffer")["equivalent"]
+    assert sim.batch([{"steps":[{"assert":{"target":"B","op":"eq","value":0}}]}])["passed"]
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "typed.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["data"]["requests_served"], 17);
+}

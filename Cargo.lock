@@ -3331,273 +3331,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "logisim-bench"
-version = "0.7.3"
-dependencies = [
- "logisim-core",
- "logisim-file",
- "logisim-plugin",
- "logisim-sim",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "logisim-cli"
-version = "0.7.3"
-dependencies = [
- "clap",
- "getrandom 0.4.3",
- "logisim-core",
- "logisim-file",
- "logisim-plugin",
- "logisim-preferences",
- "logisim-sim",
- "serde",
- "serde_json",
- "wat",
-]
-
-[[package]]
-name = "logisim-core"
-version = "0.7.3"
-dependencies = [
- "logisim-plugin-api",
- "serde",
-]
-
-[[package]]
-name = "logisim-course"
-version = "0.7.3"
-dependencies = [
- "logisim-core",
-]
-
-[[package]]
-name = "logisim-course-plugin"
-version = "0.7.3"
-dependencies = [
- "logisim-core",
- "logisim-course",
- "logisim-file",
- "logisim-plugin",
- "logisim-plugin-api",
- "logisim-plugin-sdk",
- "logisim-sim",
- "roxmltree 0.20.0",
- "serde_json",
-]
-
-[[package]]
-name = "logisim-display-plugin"
-version = "0.7.3"
-dependencies = [
- "logisim-core",
- "logisim-file",
- "logisim-plugin",
- "logisim-plugin-api",
- "logisim-plugin-sdk",
- "logisim-sim",
- "serde_json",
-]
-
-[[package]]
-name = "logisim-editor"
-version = "0.7.3"
-dependencies = [
- "logisim-core",
- "logisim-preferences",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "logisim-examples"
-version = "0.7.3"
-dependencies = [
- "logisim-core",
- "logisim-file",
- "logisim-plugin",
- "logisim-sim",
-]
-
-[[package]]
-name = "logisim-file"
-version = "0.7.3"
-dependencies = [
- "getrandom 0.4.3",
- "logisim-core",
- "postcard",
- "roxmltree 0.20.0",
- "serde",
- "serde_cbor",
- "serde_json",
-]
-
-[[package]]
-name = "logisim-input-plugin"
-version = "0.7.3"
-dependencies = [
- "logisim-core",
- "logisim-file",
- "logisim-plugin",
- "logisim-plugin-api",
- "logisim-plugin-sdk",
- "logisim-sim",
- "serde_json",
-]
-
-[[package]]
-name = "logisim-lumen-io-plugin"
-version = "0.7.3"
-dependencies = [
- "logisim-core",
- "logisim-plugin",
- "logisim-plugin-api",
- "logisim-plugin-sdk",
- "logisim-sim",
- "serde_json",
- "zerocopy",
-]
-
-[[package]]
-name = "logisim-plugin"
-version = "0.7.3"
-dependencies = [
- "libc",
- "logisim-plugin-api",
- "rayon",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "wasmparser 0.239.0",
- "wasmtime",
- "wat",
-]
-
-[[package]]
-name = "logisim-plugin-api"
-version = "0.7.3"
-dependencies = [
- "serde",
- "serde_json",
- "zerocopy",
-]
-
-[[package]]
-name = "logisim-plugin-sdk"
-version = "0.7.3"
-dependencies = [
- "logisim-plugin-api",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "logisim-preferences"
-version = "0.7.3"
-dependencies = [
- "logisim-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "logisim-rs"
-version = "0.7.3"
-dependencies = [
- "async-channel",
- "cpal",
- "gpui",
- "image",
- "logisim-cli",
- "logisim-core",
- "logisim-editor",
- "logisim-file",
- "logisim-plugin",
- "logisim-preferences",
- "logisim-sim",
- "logisim-ui",
- "serde",
- "serde_json",
- "tiny-skia",
- "wat",
-]
-
-[[package]]
-name = "logisim-sim"
-version = "0.7.3"
-dependencies = [
- "logisim-core",
- "logisim-plugin",
- "serde_json",
- "wat",
-]
-
-[[package]]
-name = "logisim-ttl-combinational-plugin"
-version = "0.7.3"
-dependencies = [
- "logisim-core",
- "logisim-file",
- "logisim-plugin",
- "logisim-plugin-api",
- "logisim-plugin-sdk",
- "logisim-sim",
- "serde_json",
-]
-
-[[package]]
-name = "logisim-ttl-plugin"
-version = "0.7.3"
-dependencies = [
- "logisim-core",
- "logisim-file",
- "logisim-plugin",
- "logisim-plugin-api",
- "logisim-plugin-sdk",
- "logisim-sim",
- "logisim-ttl-combinational-plugin",
- "logisim-ttl-sequential-plugin",
- "roxmltree 0.20.0",
- "serde_json",
-]
-
-[[package]]
-name = "logisim-ttl-sequential-plugin"
-version = "0.7.3"
-dependencies = [
- "logisim-core",
- "logisim-file",
- "logisim-plugin",
- "logisim-plugin-api",
- "logisim-plugin-sdk",
- "logisim-sim",
- "serde_json",
-]
-
-[[package]]
-name = "logisim-ui"
-version = "0.7.3"
-dependencies = [
- "async-channel",
- "cosmic-text",
- "gpui",
- "gpui_platform_linux",
- "gpui_platform_macos",
- "gpui_platform_windows",
- "image",
- "logisim-core",
- "logisim-editor",
- "logisim-file",
- "logisim-plugin",
- "logisim-plugin-api",
- "logisim-preferences",
- "logisim-sim",
- "tiny-skia",
-]
-
-[[package]]
 name = "loop9"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5662,6 +5395,273 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "slew"
+version = "0.7.3"
+dependencies = [
+ "async-channel",
+ "cpal",
+ "gpui",
+ "image",
+ "serde",
+ "serde_json",
+ "slew-cli",
+ "slew-core",
+ "slew-editor",
+ "slew-file",
+ "slew-plugin",
+ "slew-preferences",
+ "slew-sim",
+ "slew-ui",
+ "tiny-skia",
+ "wat",
+]
+
+[[package]]
+name = "slew-bench"
+version = "0.7.3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "slew-core",
+ "slew-file",
+ "slew-plugin",
+ "slew-sim",
+]
+
+[[package]]
+name = "slew-cli"
+version = "0.7.3"
+dependencies = [
+ "clap",
+ "getrandom 0.4.3",
+ "serde",
+ "serde_json",
+ "slew-core",
+ "slew-file",
+ "slew-plugin",
+ "slew-preferences",
+ "slew-sim",
+ "wat",
+]
+
+[[package]]
+name = "slew-core"
+version = "0.7.3"
+dependencies = [
+ "serde",
+ "slew-plugin-api",
+]
+
+[[package]]
+name = "slew-course"
+version = "0.7.3"
+dependencies = [
+ "slew-core",
+]
+
+[[package]]
+name = "slew-course-plugin"
+version = "0.7.3"
+dependencies = [
+ "roxmltree 0.20.0",
+ "serde_json",
+ "slew-core",
+ "slew-course",
+ "slew-file",
+ "slew-plugin",
+ "slew-plugin-api",
+ "slew-plugin-sdk",
+ "slew-sim",
+]
+
+[[package]]
+name = "slew-display-plugin"
+version = "0.7.3"
+dependencies = [
+ "serde_json",
+ "slew-core",
+ "slew-file",
+ "slew-plugin",
+ "slew-plugin-api",
+ "slew-plugin-sdk",
+ "slew-sim",
+]
+
+[[package]]
+name = "slew-editor"
+version = "0.7.3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "slew-core",
+ "slew-preferences",
+]
+
+[[package]]
+name = "slew-examples"
+version = "0.7.3"
+dependencies = [
+ "slew-core",
+ "slew-file",
+ "slew-plugin",
+ "slew-sim",
+]
+
+[[package]]
+name = "slew-file"
+version = "0.7.3"
+dependencies = [
+ "getrandom 0.4.3",
+ "postcard",
+ "roxmltree 0.20.0",
+ "serde",
+ "serde_cbor",
+ "serde_json",
+ "slew-core",
+]
+
+[[package]]
+name = "slew-input-plugin"
+version = "0.7.3"
+dependencies = [
+ "serde_json",
+ "slew-core",
+ "slew-file",
+ "slew-plugin",
+ "slew-plugin-api",
+ "slew-plugin-sdk",
+ "slew-sim",
+]
+
+[[package]]
+name = "slew-lumen-io-plugin"
+version = "0.7.3"
+dependencies = [
+ "serde_json",
+ "slew-core",
+ "slew-plugin",
+ "slew-plugin-api",
+ "slew-plugin-sdk",
+ "slew-sim",
+ "zerocopy",
+]
+
+[[package]]
+name = "slew-plugin"
+version = "0.7.3"
+dependencies = [
+ "libc",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "slew-plugin-api",
+ "wasmparser 0.239.0",
+ "wasmtime",
+ "wat",
+]
+
+[[package]]
+name = "slew-plugin-api"
+version = "0.7.3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "zerocopy",
+]
+
+[[package]]
+name = "slew-plugin-sdk"
+version = "0.7.3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "slew-plugin-api",
+]
+
+[[package]]
+name = "slew-preferences"
+version = "0.7.3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "slew-core",
+]
+
+[[package]]
+name = "slew-sim"
+version = "0.7.3"
+dependencies = [
+ "serde_json",
+ "slew-core",
+ "slew-plugin",
+ "wat",
+]
+
+[[package]]
+name = "slew-ttl-combinational-plugin"
+version = "0.7.3"
+dependencies = [
+ "serde_json",
+ "slew-core",
+ "slew-file",
+ "slew-plugin",
+ "slew-plugin-api",
+ "slew-plugin-sdk",
+ "slew-sim",
+]
+
+[[package]]
+name = "slew-ttl-plugin"
+version = "0.7.3"
+dependencies = [
+ "roxmltree 0.20.0",
+ "serde_json",
+ "slew-core",
+ "slew-file",
+ "slew-plugin",
+ "slew-plugin-api",
+ "slew-plugin-sdk",
+ "slew-sim",
+ "slew-ttl-combinational-plugin",
+ "slew-ttl-sequential-plugin",
+]
+
+[[package]]
+name = "slew-ttl-sequential-plugin"
+version = "0.7.3"
+dependencies = [
+ "serde_json",
+ "slew-core",
+ "slew-file",
+ "slew-plugin",
+ "slew-plugin-api",
+ "slew-plugin-sdk",
+ "slew-sim",
+]
+
+[[package]]
+name = "slew-ui"
+version = "0.7.3"
+dependencies = [
+ "async-channel",
+ "cosmic-text",
+ "gpui",
+ "gpui_platform_linux",
+ "gpui_platform_macos",
+ "gpui_platform_windows",
+ "image",
+ "slew-core",
+ "slew-editor",
+ "slew-file",
+ "slew-plugin",
+ "slew-plugin-api",
+ "slew-preferences",
+ "slew-sim",
+ "tiny-skia",
+]
 
 [[package]]
 name = "slotmap"

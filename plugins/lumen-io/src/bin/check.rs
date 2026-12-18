@@ -1,15 +1,15 @@
 //! Exercise the shipped module through the Event and Stable circuit schedulers.
 #![forbid(unsafe_code)]
 
-use logisim_core::{Circuit, Component as Part, Id, Kind, Point, Project};
-use logisim_plugin::{Plugin, Registry};
-use logisim_plugin_api::{
+use slew_core::{Circuit, Component as Part, Id, Kind, Point, Project};
+use slew_plugin::{Plugin, Registry};
+use slew_plugin_api::{
     Component, Shape, Signal,
     audio::{Command, CommandKind, Waveform},
     interaction::{InputEvent, Key, SpecialKey},
     raster::Image,
 };
-use logisim_sim::{ProjectSimulator, Simulator};
+use slew_sim::{ProjectSimulator, Simulator};
 use std::sync::Arc;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(binding.tool, "rtc_clock");
     assert_eq!(binding.action, "sync_wall_clock");
     let library = plugin.library();
-    assert_eq!(library.manifest.id, "org.logisim-rs.lumen-io");
+    assert_eq!(library.manifest.id, "org.slew.lumen-io");
     assert_eq!(library.manifest.tools.len(), 5);
     let [keyboard] = library.interaction.keyboards.as_slice() else {
         panic!("Expected one keyboard")

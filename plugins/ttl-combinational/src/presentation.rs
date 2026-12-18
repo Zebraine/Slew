@@ -1,4 +1,4 @@
-use logisim_plugin_api::presentation::Presentation;
+use slew_plugin_api::presentation::Presentation;
 pub fn metadata() -> Presentation {
     Presentation {
         translations: [(

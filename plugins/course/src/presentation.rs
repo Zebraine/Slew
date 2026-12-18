@@ -1,4 +1,4 @@
-use logisim_plugin_api::presentation::Presentation;
+use slew_plugin_api::presentation::Presentation;
 pub fn metadata() -> Presentation {
     Presentation {
         translations: [(
@@ -7,7 +7,7 @@ pub fn metadata() -> Presentation {
                 .expect("bundled translations"),
         )]
         .into(),
-        imports: vec![logisim_plugin_api::presentation::MemoryImport {
+        imports: vec![slew_plugin_api::presentation::MemoryImport {
             tool: "register-file".into(),
             action: "write".into(),
             label: "Import .hex…".into(),

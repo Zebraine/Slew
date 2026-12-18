@@ -9,10 +9,10 @@ mod stable;
 pub use stable::frame as handle_stable_frame;
 #[cfg(test)]
 mod tests;
-use logisim_core::Value;
-use logisim_course::RegisterFile;
-use logisim_plugin_api::*;
-logisim_plugin_sdk::export_plugin!(
+use slew_core::Value;
+use slew_course::RegisterFile;
+use slew_plugin_api::*;
+slew_plugin_sdk::export_plugin!(
     handle,
     stable_with_flags = handle_stable_frame,
     presentation = ui_metadata

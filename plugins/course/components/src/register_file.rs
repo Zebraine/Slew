@@ -1,5 +1,5 @@
 //! Observed 32 × 32 register file; caller supplies all ports sampled in one batch.
-use logisim_core::{Bit, Trigger, Value};
+use slew_core::{Bit, Trigger, Value};
 
 pub struct RegisterFile {
     words: [Value; 32],

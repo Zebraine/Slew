@@ -52,32 +52,32 @@ jobs:
         run: |
           # Keep dependency panic locations independent of the builder's home directory.
           export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
-          cargo build -p logisim-course-plugin -p logisim-ttl-plugin -p logisim-ttl-combinational-plugin -p logisim-ttl-sequential-plugin -p logisim-input-plugin -p logisim-display-plugin -p logisim-lumen-io-plugin --release --target wasm32-unknown-unknown --locked --offline
-          cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_course_plugin.wasm
-          cargo run -p logisim-course-plugin --features host-check --bin course-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_course_plugin.wasm
-          cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_ttl_plugin.wasm
-          cargo run -p logisim-ttl-plugin --features host-check --bin ttl-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_ttl_plugin.wasm
-          cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_ttl_combinational_plugin.wasm
-          cargo run -p logisim-ttl-combinational-plugin --features host-check --bin ttl-combinational-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_ttl_combinational_plugin.wasm
-          cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_ttl_sequential_plugin.wasm
-          cargo run -p logisim-ttl-sequential-plugin --features host-check --bin ttl-sequential-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_ttl_sequential_plugin.wasm
-          cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_input_plugin.wasm
-          cargo run -p logisim-input-plugin --features host-check --bin input-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_input_plugin.wasm
-          cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_display_plugin.wasm
-          cargo run -p logisim-display-plugin --features host-check --bin display-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_display_plugin.wasm
-          cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_lumen_io_plugin.wasm
-          cargo run -p logisim-lumen-io-plugin --features host-check --bin lumen-io-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_lumen_io_plugin.wasm
+          cargo build -p slew-course-plugin -p slew-ttl-plugin -p slew-ttl-combinational-plugin -p slew-ttl-sequential-plugin -p slew-input-plugin -p slew-display-plugin -p slew-lumen-io-plugin --release --target wasm32-unknown-unknown --locked --offline
+          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_course_plugin.wasm
+          cargo run -p slew-course-plugin --features host-check --bin course-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_course_plugin.wasm
+          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_plugin.wasm
+          cargo run -p slew-ttl-plugin --features host-check --bin ttl-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_plugin.wasm
+          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_combinational_plugin.wasm
+          cargo run -p slew-ttl-combinational-plugin --features host-check --bin ttl-combinational-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_combinational_plugin.wasm
+          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_sequential_plugin.wasm
+          cargo run -p slew-ttl-sequential-plugin --features host-check --bin ttl-sequential-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_sequential_plugin.wasm
+          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_input_plugin.wasm
+          cargo run -p slew-input-plugin --features host-check --bin input-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_input_plugin.wasm
+          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_display_plugin.wasm
+          cargo run -p slew-display-plugin --features host-check --bin display-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_display_plugin.wasm
+          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_lumen_io_plugin.wasm
+          cargo run -p slew-lumen-io-plugin --features host-check --bin lumen-io-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_lumen_io_plugin.wasm
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: bundled-wasm
           path: |
-            target/wasm32-unknown-unknown/release/logisim_course_plugin.wasm
-            target/wasm32-unknown-unknown/release/logisim_ttl_plugin.wasm
-            target/wasm32-unknown-unknown/release/logisim_ttl_combinational_plugin.wasm
-            target/wasm32-unknown-unknown/release/logisim_ttl_sequential_plugin.wasm
-            target/wasm32-unknown-unknown/release/logisim_input_plugin.wasm
-            target/wasm32-unknown-unknown/release/logisim_display_plugin.wasm
-            target/wasm32-unknown-unknown/release/logisim_lumen_io_plugin.wasm
+            target/wasm32-unknown-unknown/release/slew_course_plugin.wasm
+            target/wasm32-unknown-unknown/release/slew_ttl_plugin.wasm
+            target/wasm32-unknown-unknown/release/slew_ttl_combinational_plugin.wasm
+            target/wasm32-unknown-unknown/release/slew_ttl_sequential_plugin.wasm
+            target/wasm32-unknown-unknown/release/slew_input_plugin.wasm
+            target/wasm32-unknown-unknown/release/slew_display_plugin.wasm
+            target/wasm32-unknown-unknown/release/slew_lumen_io_plugin.wasm
           if-no-files-found: error
 
   desktop:
@@ -129,10 +129,10 @@ jobs:
       - name: Fetch locked dependencies
         run: cargo fetch --locked
       - name: Build desktop
-        run: cargo build -p logisim-rs --release --target "$BUILD_TARGET" --locked --offline
+        run: cargo build -p slew --release --target "$BUILD_TARGET" --locked --offline
       # Avoid unifying serde_json/preserve_order with the desktop.
       - name: Build CLI separately
-        run: cargo build -p logisim-cli --release --target "$BUILD_TARGET" --locked --offline
+        run: cargo build -p slew-cli --release --target "$BUILD_TARGET" --locked --offline
       - uses: actions/download-artifact@v8.0.2
         with:
           name: bundled-wasm
@@ -140,15 +140,15 @@ jobs:
       - name: Package desktop and examples
         run: |
           for pass in 1 2; do
-            python .github/scripts/package.py "$BUILD_TARGET" --plugin course=target/release-plugin/logisim_course_plugin.wasm --plugin ttl=target/release-plugin/logisim_ttl_plugin.wasm --plugin ttl-combinational=target/release-plugin/logisim_ttl_combinational_plugin.wasm --plugin ttl-sequential=target/release-plugin/logisim_ttl_sequential_plugin.wasm --plugin input=target/release-plugin/logisim_input_plugin.wasm --plugin display=target/release-plugin/logisim_display_plugin.wasm --plugin lumen-io=target/release-plugin/logisim_lumen_io_plugin.wasm
+            python .github/scripts/package.py "$BUILD_TARGET" --plugin course=target/release-plugin/slew_course_plugin.wasm --plugin ttl=target/release-plugin/slew_ttl_plugin.wasm --plugin ttl-combinational=target/release-plugin/slew_ttl_combinational_plugin.wasm --plugin ttl-sequential=target/release-plugin/slew_ttl_sequential_plugin.wasm --plugin input=target/release-plugin/slew_input_plugin.wasm --plugin display=target/release-plugin/slew_display_plugin.wasm --plugin lumen-io=target/release-plugin/slew_lumen_io_plugin.wasm
             if [[ "$pass" == 1 ]]; then
               cp dist/*.sha256 target/first.sha256
             else
               diff -u target/first.sha256 dist/*.sha256
             fi
           done
-          cargo build -p logisim-plugin --bin logisim-plugin-check --release --target "$BUILD_TARGET" --locked --offline
-          python .github/scripts/test_package.py --plugin-check "target/$BUILD_TARGET/release/logisim-plugin-check${{ runner.os == 'Windows' && '.exe' || '' }}" dist/*.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
+          cargo build -p slew-plugin --bin slew-plugin-check --release --target "$BUILD_TARGET" --locked --offline
+          python .github/scripts/test_package.py --plugin-check "target/$BUILD_TARGET/release/slew-plugin-check${{ runner.os == 'Windows' && '.exe' || '' }}" dist/*.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: package-${{ matrix.target }}

@@ -1,5 +1,5 @@
 //! DIP geometry and pin assignments observed in the reference application.
-use logisim_core::Point;
+use slew_core::Point;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ttl {

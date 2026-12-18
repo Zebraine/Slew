@@ -1,5 +1,5 @@
 use crate::{known, model::*};
-use logisim_plugin_api::{Properties, Shape, Signal, wall_clock::WallClockEvent};
+use slew_plugin_api::{Properties, Shape, Signal, wall_clock::WallClockEvent};
 use zerocopy::{
     FromBytes, Immutable, IntoBytes,
     byteorder::little_endian::{U32, U64},

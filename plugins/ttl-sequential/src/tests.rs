@@ -1,5 +1,5 @@
 use super::*;
-use logisim_core::Bit;
+use slew_core::Bit;
 use validation::*;
 fn definition(power: bool) -> Component {
     graphics::manifest()

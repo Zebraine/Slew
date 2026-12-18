@@ -1,0 +1,280 @@
+//! Exercise the installed binary's framing and process-local sessions through OS pipes.
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Child, ChildStdout, Command, Stdio},
+};
+const BIN: &str = env!("CARGO_BIN_EXE_slew-cli");
+
+#[path = "stdio/batch.rs"]
+mod batch;
+#[path = "stdio/checkpoint.rs"]
+mod checkpoint;
+#[path = "stdio/combinational.rs"]
+mod combinational;
+#[path = "stdio/identity.rs"]
+mod identity;
+#[path = "support/memory_project.rs"]
+mod memory_project;
+#[path = "stdio/parallel.rs"]
+mod parallel;
+#[path = "stdio/rooted.rs"]
+mod rooted;
+#[path = "stdio/routing.rs"]
+mod routing;
+#[path = "stdio/scripting.rs"]
+mod scripting;
+#[path = "stdio/testbench.rs"]
+mod testbench;
+
+struct Client {
+    process: Child,
+    output: BufReader<ChildStdout>,
+}
+impl Client {
+    fn start(args: &[&str]) -> Self {
+        let mut process = Command::new(BIN)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = BufReader::new(process.stdout.take().unwrap());
+        Self { process, output }
+    }
+    fn send(&mut self, v: Value) {
+        writeln!(self.process.stdin.as_mut().unwrap(), "{v}").unwrap();
+    }
+    fn read(&mut self) -> Value {
+        let mut line = String::new();
+        assert!(
+            self.output.read_line(&mut line).unwrap() > 0,
+            "unexpected EOF"
+        );
+        serde_json::from_str(&line).unwrap()
+    }
+    fn tool(&mut self, tool: &str, arguments: Value) -> Value {
+        self.send(json!({"tool":tool,"arguments":arguments}));
+        self.read()
+    }
+    fn data(&mut self, tool: &str, arguments: Value) -> Value {
+        let mut reply = self.tool(tool, arguments);
+        assert_eq!(reply["ok"], true, "{tool}: {reply}");
+        reply["data"].take()
+    }
+    fn finish(mut self) {
+        drop(self.process.stdin.take());
+        assert!(self.process.wait().unwrap().success());
+    }
+}
+
+fn tool_error(reply: &Value) -> Value {
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["protocol"], 1);
+    reply["error"].clone()
+}
+
+fn command(args: &[&str]) -> Value {
+    let output = Command::new(BIN).args(args).output().unwrap();
+    let mut reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{args:?}: {reply}");
+    assert_eq!(reply["protocol"], 1);
+    assert_eq!(reply["ok"], true);
+    reply["data"].take()
+}
+
+#[test]
+fn progressive_help_covers_every_command() {
+    for group in [
+        "",
+        "run",
+        "python",
+        "python sdk",
+        "python stubs",
+        "python init",
+        "inspect",
+        "inspect file",
+        "inspect catalog",
+        "inspect netlist",
+        "inspect check",
+        "inspect metrics",
+        "sim",
+        "sim run",
+        "sim test",
+        "sim truth-table",
+        "sim equiv",
+        "convert",
+        "serve",
+        "config",
+        "config catalog",
+        "config get",
+        "config patch",
+    ] {
+        let output = Command::new(BIN)
+            .args(group.split_whitespace())
+            .arg("--help")
+            .output()
+            .unwrap();
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{group}: {help}"
+        );
+        assert!(
+            help.contains(&format!("Usage: slew-cli {group}")) && help.contains("Example"),
+            "{help}"
+        );
+    }
+}
+
+#[test]
+fn serve_requires_request_objects_and_recovers_from_errors() {
+    let mut client = Client::start(&["serve"]);
+    client.send(json!(["settings", "catalog"]));
+    assert_eq!(tool_error(&client.read())["code"], "invalid_arguments");
+    assert_eq!(
+        tool_error(&client.tool(
+            "settings_patch",
+            json!({"config":"path","dry_run":false,"ops":[["files.autosave",false]]})
+        ))["code"],
+        "invalid_arguments"
+    );
+    assert_eq!(
+        client.data("settings_catalog", json!({})),
+        command(&["config", "catalog"])
+    );
+    assert_eq!(
+        client.data("project_catalog", json!({})),
+        command(&["inspect", "catalog"])
+    );
+    client.finish();
+}
+
+#[test]
+fn stateless_simulation_stops_and_records_the_matching_tick() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs");
+    let data = command(&[
+        "sim",
+        "run",
+        path.to_str().unwrap(),
+        "--mode",
+        "event",
+        "--circuit",
+        "Counter",
+        "--ticks",
+        "16",
+        "--watch",
+        "[3]",
+        "--until",
+        r#"{"target":3,"op":"eq","value":3}"#,
+        "--sample-every",
+        "1",
+        "--include-state",
+    ]);
+    assert_eq!(data["stop_reason"], "condition_matched");
+    assert_eq!(data["trace"][4]["values"], json!(["0011"]));
+    assert_eq!(data["state"]["ticks"], 5);
+    assert_eq!(data["mode"], "event");
+}
+
+#[test]
+fn invalid_requests_leave_simulation_state_intact() {
+    let path = std::env::temp_dir().join(format!(
+        "cli-controls-{:016x}.circ",
+        getrandom::u64().unwrap()
+    ));
+    let xml = r##"<project source="logisim-rs-plugin-v1" version="1.0"><lib name="w" desc="#Wiring"/><main name="main"/><circuit name="main"><comp lib="w" name="Pin" loc="(10,20)"><a name="tristate" val="true"/></comp><comp lib="w" name="Clock" loc="(100,20)"/></circuit></project>"##;
+    std::fs::write(&path, xml).unwrap();
+    let mut cli = Client::start(&["serve"]);
+    let a = cli.data("project_open", json!({"path":path}))["session_id"].clone();
+    cli.data("simulation_open", json!({"session":a,"mode":"event"}));
+    cli.data(
+        "simulation_set_enabled",
+        json!({"session":a,"enabled":false}),
+    );
+    cli.data(
+        "simulation_set_input",
+        json!({"session":a,"id":1,"value":1}),
+    );
+    cli.data("simulation_step", json!({"session":a}));
+    cli.data("simulation_settle", json!({"session":a}));
+    cli.data(
+        "simulation_set_enabled",
+        json!({"session":a,"enabled":true}),
+    );
+    cli.data(
+        "simulation_set_input",
+        json!({"session":a,"id":1,"unknown":true}),
+    );
+    cli.data("simulation_tick", json!({"session":a}));
+    cli.data("simulation_reset", json!({"session":a}));
+    let last = cli.data("simulation_state", json!({"session":a}));
+    for args in [
+        json!({"id":1}),
+        json!({"value":1}),
+        json!({"id":1,"value":1,"unknown":true}),
+        json!({"id":1,"unknown":false}),
+        json!({"id":1,"value":null}),
+        json!({"id":1,"value":-1}),
+        json!({"id":1,"value":4294967296u64}),
+        json!({"id":1,"value":1,"path":[]}),
+    ] {
+        let mut args = args;
+        args["session"] = a.clone();
+        assert_eq!(
+            tool_error(&cli.tool("simulation_set_input", args))["code"],
+            "invalid_arguments"
+        );
+    }
+    writeln!(cli.process.stdin.as_mut().unwrap(),r#"{{"tool":"simulation_set_enabled","arguments":{{"session":{a},"enabled":false,"enabled":true}}}}"#).unwrap();
+    assert_eq!(cli.read()["error"]["code"], "invalid_arguments");
+    cli.send(json!({"tool":"simulation_state","arguments":{"session":a}}));
+    assert_eq!(cli.read()["data"], last);
+    cli.finish();
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn wasm_catalog_inspect_and_serve_return_matching_metadata_inside_root() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/input");
+    let root = root.to_str().unwrap();
+    let cli = Command::new(BIN)
+        .args(["--root", root, "inspect", "catalog", "--wasm", "input.wasm"])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    let envelope: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    let mut m = Client::start(&["--root", root, "serve", "--jobs", "4"]);
+    let reply = m.tool("plugin_catalog", json!({"path":"input.wasm"}));
+    assert_eq!(reply, envelope);
+    assert_eq!(reply["ok"], true);
+    let plugin = &envelope["data"];
+    assert_eq!(plugin["id"], "org.slew.input");
+    let tool = &plugin["tools"][0];
+    assert_eq!(tool["id"], "keyboard");
+    assert_eq!(tool["properties"]["capacity"]["maximum"], 64);
+    assert_eq!(tool["property_schema"]["capacity"]["type"], "string");
+    assert!(!tool["ports"].as_array().unwrap().is_empty());
+    assert_eq!(tool["actions"][0]["id"], "key");
+    assert_eq!(tool["keyboard"]["action"], "key");
+    assert!(tool["keyboard"].get("text").is_none());
+    assert_eq!(
+        tool["keyboard"]["keys"],
+        json!(slew_core::plugin::api::interaction::Key::ALL)
+    );
+    assert!(tool.get("graphics").is_none());
+    assert_eq!(
+        tool_error(&m.tool("plugin_catalog", json!({"path":"../course/course.wasm"})))["code"],
+        "path_outside_root"
+    );
+    m.finish();
+}
+
+#[path = "stdio/plugins.rs"]
+mod plugins;
+
+#[path = "support/action_project.rs"]
+mod action_project;
+#[path = "stdio/plugin_actions.rs"]
+mod plugin_actions;

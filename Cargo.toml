@@ -1,16 +1,16 @@
 [workspace]
 resolver = "3"
 members = [
-    "apps/logisim-desktop",
-    "apps/logisim-bench",
-    "crates/logisim-cli",
-    "crates/logisim-preferences",
-    "crates/logisim-core",
-    "crates/logisim-examples",
+    "apps/slew-desktop",
+    "apps/slew-bench",
+    "crates/slew-cli",
+    "crates/slew-preferences",
+    "crates/slew-core",
+    "crates/slew-examples",
     "plugins/course/components",
-    "crates/logisim-plugin-api",
-    "crates/logisim-plugin",
-    "crates/logisim-plugin-sdk",
+    "crates/slew-plugin-api",
+    "crates/slew-plugin",
+    "crates/slew-plugin-sdk",
     "plugins/course",
     "plugins/ttl",
     "plugins/ttl-combinational",
@@ -18,12 +18,12 @@ members = [
     "plugins/input",
     "plugins/display",
     "plugins/lumen-io",
-    "crates/logisim-sim",
-    "crates/logisim-file",
-    "crates/logisim-editor",
-    "crates/logisim-ui",
+    "crates/slew-sim",
+    "crates/slew-file",
+    "crates/slew-editor",
+    "crates/slew-ui",
 ]
-default-members = ["apps/logisim-desktop"]
+default-members = ["apps/slew-desktop"]
 
 [workspace.package]
 version = "0.7.3"
@@ -33,19 +33,19 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-logisim-preferences = { path = "crates/logisim-preferences" }
-logisim-core = { path = "crates/logisim-core" }
-logisim-course = { path = "plugins/course/components" }
-logisim-plugin-api = { path = "crates/logisim-plugin-api" }
-logisim-plugin = { path = "crates/logisim-plugin" }
-logisim-plugin-sdk = { path = "crates/logisim-plugin-sdk" }
+slew-preferences = { path = "crates/slew-preferences" }
+slew-core = { path = "crates/slew-core" }
+slew-course = { path = "plugins/course/components" }
+slew-plugin-api = { path = "crates/slew-plugin-api" }
+slew-plugin = { path = "crates/slew-plugin" }
+slew-plugin-sdk = { path = "crates/slew-plugin-sdk" }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 zerocopy = { version = "=0.8.63", features = ["derive"] }
-logisim-sim = { path = "crates/logisim-sim" }
-logisim-file = { path = "crates/logisim-file" }
-logisim-editor = { path = "crates/logisim-editor" }
-logisim-ui = { path = "crates/logisim-ui" }
+slew-sim = { path = "crates/slew-sim" }
+slew-file = { path = "crates/slew-file" }
+slew-editor = { path = "crates/slew-editor" }
+slew-ui = { path = "crates/slew-ui" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

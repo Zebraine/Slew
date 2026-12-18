@@ -1,6 +1,6 @@
 use super::*;
-use logisim_core::{Gate, MemoryInterface, MemoryRole, Value};
-use logisim_sim::stable::{Failure, Report};
+use slew_core::{Gate, MemoryInterface, MemoryRole, Value};
+use slew_sim::stable::{Failure, Report};
 
 type Port = (Id, usize);
 fn add(c: &mut Circuit, kind: Kind, bits: u8) -> Id {

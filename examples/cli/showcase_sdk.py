@@ -11,19 +11,19 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 ROOT = Path(__file__).resolve().parents[2]
-BINARY = "logisim-cli.exe" if os.name == "nt" else "logisim-cli"
+BINARY = "slew-cli.exe" if os.name == "nt" else "slew-cli"
 CLI = ROOT / BINARY if (ROOT / BINARY).is_file() else ROOT / "target/release" / BINARY
-MANAGED = "LOGISIM_CLI_ADDR" in os.environ
+MANAGED = "SLEW_CLI_ADDR" in os.environ
 
-if TYPE_CHECKING or importlib.util.find_spec("logisim_cli") is not None:
-    import logisim_cli as sdk  # pyright: ignore[reportMissingModuleSource]
+if TYPE_CHECKING or importlib.util.find_spec("slew") is not None:
+    import slew as sdk  # pyright: ignore[reportMissingModuleSource]
 else:
     # Standalone Python can use the bundled SDK without installing a package.
     with TemporaryDirectory() as directory:
         subprocess.run([CLI, "python", "sdk", "--output", directory], check=True, stdout=subprocess.DEVNULL)
         sys.path.insert(0, directory)
         try:
-            import logisim_cli as sdk
+            import slew as sdk
         finally:
             sys.path.pop(0)
 

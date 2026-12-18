@@ -1,0 +1,20 @@
+[package]
+name = "slew-examples"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cpu-tool"
+path = "src/main.rs"
+
+[dependencies]
+slew-core.workspace = true
+slew-file.workspace = true
+slew-plugin.workspace = true
+slew-sim.workspace = true
+
+[lints]
+workspace = true

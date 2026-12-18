@@ -24,15 +24,15 @@ pub fn handle_stable_frame(
 }
 #[cfg(test)]
 mod tests;
-use logisim_core::Value;
-use logisim_plugin_api::*;
-logisim_plugin_sdk::export_plugin!(
+use slew_core::Value;
+use slew_plugin_api::*;
+slew_plugin_sdk::export_plugin!(
     handle,
     stable_with_flags = handle_stable_frame,
     presentation = ui_metadata
 );
 
-const LIBRARY: logisim_plugin_sdk::stateless::Library = logisim_plugin_sdk::stateless::Library {
+const LIBRARY: slew_plugin_sdk::stateless::Library = slew_plugin_sdk::stateless::Library {
     manifest: graphics::manifest,
     outputs: |id, properties, inputs| outputs(id, properties, inputs, false),
     dependencies: stable::dependencies,

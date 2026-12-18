@@ -1,0 +1,595 @@
+//! Working copy and shared editing transactions.
+pub mod history;
+pub mod session;
+
+pub use history::History;
+pub use session::{Context, EditSession, Snapshot};
+
+use crate::{PointF, RectF, Vec2F, bounds, simulation::SimulationControls};
+use slew_core::{Circuit, Component, GRID, Gate, GateSize, Id, Kind, Point, Project};
+use std::collections::BTreeSet;
+
+mod interaction;
+mod signals;
+pub use signals::{HoverHit, HoverIndex, SignalHover};
+
+/// Optional transaction observer for frontend caches. No callbacks for drag previews.
+pub trait ProjectObserver: Default {
+    fn advance(&mut self, before: &Project, after: &Project);
+}
+impl ProjectObserver for () {
+    fn advance(&mut self, _: &Project, _: &Project) {}
+}
+
+pub const CLIPBOARD_MARKER: &str = "Slew selection (paste into the same window)";
+
+pub fn supported_gate_size(gate: Gate, size: GateSize) -> GateSize {
+    match (gate, size) {
+        (Gate::Buffer, _) | (Gate::Not, GateSize::Medium) => GateSize::Narrow,
+        _ => size,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tool {
+    #[default]
+    Select,
+    Wire,
+    Poke,
+    Place(Kind),
+}
+enum Gesture {
+    Slider {
+        id: Id,
+        before: Snapshot,
+    },
+    Move {
+        start: Point,
+        delta: Point,
+        before: Snapshot,
+    },
+    Box {
+        start: PointF,
+        current: PointF,
+        previous: BTreeSet<Id>,
+        additive: bool,
+    },
+    Wire {
+        start: Point,
+        end: Point,
+        horizontal: bool,
+    },
+    Endpoint {
+        end: Point,
+        before: Snapshot,
+        fixed: Point,
+        id: Id,
+        horizontal: bool,
+    },
+}
+
+/// Identifies an open component draft across instance navigation and template changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DraftTarget {
+    root: Id,
+    circuit: Id,
+    pub path: Vec<Id>,
+    pub placing: bool,
+    id: Id,
+}
+impl DraftTarget {
+    pub fn capture(
+        editor: &Editor<impl ProjectObserver>,
+        (placing, id): (bool, Id),
+    ) -> Option<(Self, &Component)> {
+        let component = if placing {
+            &editor.template
+        } else {
+            editor.session.circuit.component(id)?
+        };
+        if component.id != id {
+            return None;
+        }
+        let context = &editor.session.context;
+        Some((
+            Self {
+                root: context.root,
+                circuit: context.active,
+                path: context.path.clone(),
+                placing,
+                id,
+            },
+            component,
+        ))
+    }
+    pub fn commit(&self, editor: &mut Editor<impl ProjectObserver>, component: Component) {
+        if self.placing {
+            editor.template = component;
+        } else {
+            editor.update_property(component);
+            editor.commit_properties();
+        }
+    }
+}
+
+pub struct Editor<O: ProjectObserver = ()> {
+    pub session: EditSession,
+    history: History,
+    pub open_instance: Option<Id>,
+    pub analyze_circuit: Option<Id>,
+    pub context_instance: Option<Id>,
+    pub project_error: Option<String>,
+    pub tool: Tool,
+    pub display: crate::settings::EditorDisplay,
+    placement_defaults: crate::settings::PlacementDefaults,
+    // The initial fallback template has never been selected from the catalogue.
+    template_chosen: bool,
+    // The current template stays in its own field; this holds the other used kinds.
+    remembered_templates: Option<Vec<Component>>,
+    pub template: Component,
+    pub memory_target: Option<(bool, Id)>,
+    pub pla_target: Option<(bool, Id)>,
+    pub focus_text: bool,
+    pub simulation: SimulationControls,
+    clipboard: Option<Circuit>,
+    publish_clipboard: bool,
+    paste_count: i32,
+    gesture: Option<Gesture>,
+    wire_start: Option<Point>,
+    pub observer: O,
+}
+impl<O: ProjectObserver> Default for Editor<O> {
+    fn default() -> Self {
+        Self::new(Project::default(), crate::Settings::default())
+    }
+}
+impl<O: ProjectObserver> Editor<O> {
+    pub fn new(project: Project, settings: crate::Settings) -> Self {
+        Self {
+            session: EditSession::new(project),
+            display: settings.editor_display(),
+            placement_defaults: settings.placement_defaults(),
+            template_chosen: false,
+            remembered_templates: settings.remember_last_properties.then(Vec::new),
+            history: History::default(),
+            open_instance: None,
+            analyze_circuit: None,
+            context_instance: None,
+            project_error: None,
+            tool: Tool::Select,
+            template: Component::new(Kind::Gate(Gate::And), Point::ZERO),
+            memory_target: None,
+            pla_target: None,
+            focus_text: false,
+            simulation: SimulationControls::default(),
+            clipboard: None,
+            publish_clipboard: false,
+            paste_count: 0,
+            gesture: None,
+            wire_start: None,
+            observer: O::default(),
+        }
+    }
+    pub fn fit(&self, camera: &mut crate::Camera, size: Vec2F) {
+        let appearance = self.session.context.appearance_mode;
+        let mut rect = RectF::EMPTY;
+        if appearance {
+            let (a, b) = crate::appearance::AppearanceEditor::current(self).bounds();
+            rect = RectF::from_points(bounds::pos(a), bounds::pos(b)).expand(20.);
+        } else {
+            for component in &self.session.circuit.components {
+                let bounds = bounds::bounds(component);
+                rect.extend_with(bounds.min);
+                rect.extend_with(bounds.max);
+            }
+            for w in &self.session.circuit.wires {
+                rect.extend_with(bounds::pos(w.a));
+                rect.extend_with(bounds::pos(w.b));
+            }
+        }
+        camera.fit(size, rect, appearance);
+    }
+    pub fn snapshot(&self) -> Snapshot {
+        self.session.snapshot()
+    }
+    fn restore(&mut self, state: Snapshot) {
+        self.observer.advance(&self.session.project, &state.project);
+        self.session.restore(state);
+        if let Tool::Place(Kind::Subcircuit(id)) = self.tool
+            && !self
+                .session
+                .project
+                .can_instantiate(self.session.context.active, id)
+        {
+            self.tool = Tool::Select;
+        }
+    }
+    pub fn record(&mut self, before: Snapshot) {
+        self.sync_project();
+        self.session.normalize_wires_since(&before);
+        self.observer
+            .advance(&before.project, &self.session.project);
+        let original = before.checkpoint;
+        self.session.changed();
+        if !self.history.record(before, &self.session) {
+            // A grouped property edit may have returned to its original value.
+            self.session.checkpoint = original;
+        }
+    }
+    pub fn sync_after_frame(&mut self) {
+        // The working circuit previews connected geometry. Only release publishes it via
+        // record(), so simulation, autosave and history all see the same completed edit.
+        if !matches!(
+            self.gesture,
+            Some(Gesture::Move { .. } | Gesture::Endpoint { .. })
+        ) {
+            self.sync_project();
+        }
+    }
+
+    pub fn set_main_circuit(&mut self, id: Id) {
+        if self.session.project.main != id && self.session.project.circuit(id).is_some() {
+            let before = self.snapshot();
+            self.session.project.main = id;
+            // Only project metadata changed. The active working copy needs no wire normalization.
+            self.session.changed();
+            self.history.record(before, &self.session);
+        }
+    }
+    pub fn commit_properties(&mut self) {
+        if let Some(before) = self.history.take_properties() {
+            self.record(before);
+        }
+    }
+    pub fn update_circuit_label(&mut self, label: slew_core::CircuitLabel) {
+        if self.session.circuit.label == label {
+            return;
+        }
+        self.history.begin_properties(&self.session);
+        self.session.circuit.label = label;
+    }
+    pub fn update_appearance(&mut self, appearance: slew_core::Appearance) {
+        if self.session.circuit.appearance.as_ref() == Some(&appearance) {
+            return;
+        }
+        self.history.begin_properties(&self.session);
+        self.session.circuit.appearance = Some(appearance);
+    }
+    pub fn update_property(&mut self, component: Component) {
+        if self.session.circuit.component(component.id) == Some(&component) {
+            return;
+        }
+        self.history.begin_properties(&self.session);
+        self.session.circuit.replace_component(component);
+    }
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+    pub fn can_paste(&self) -> bool {
+        self.clipboard
+            .as_ref()
+            .is_some_and(|c| self.allowed_components(c))
+    }
+    fn allowed_components(&self, circuit: &Circuit) -> bool {
+        circuit.components.iter().all(|c| !matches!(c.kind,Kind::Subcircuit(id) if !self.session.project.can_instantiate(self.session.context.active,id)))
+    }
+    pub fn can_rotate(&self) -> bool {
+        if let Tool::Place(kind) = self.tool {
+            kind.rotatable()
+        } else {
+            self.session
+                .circuit
+                .components
+                .iter()
+                .any(|c| self.session.selection.contains(&c.id) && c.kind.rotatable())
+        }
+    }
+    pub fn undo(&mut self) {
+        self.cancel_gesture();
+        self.commit_properties();
+        if let Some(snapshot) = self.history.undo() {
+            self.restore(snapshot);
+        }
+    }
+    pub fn redo(&mut self) {
+        self.cancel_gesture();
+        self.commit_properties();
+        if let Some(snapshot) = self.history.redo() {
+            self.restore(snapshot);
+        }
+    }
+    /// Release momentary input even when a modal intercepts the pointer release.
+    pub fn window_input(&mut self, active: bool, primary_down: bool) {
+        if !active {
+            self.cancel_slider();
+            self.simulation.release_keyboard();
+        }
+        if !active || self.session.context.appearance_mode || !primary_down {
+            self.simulation.release_momentary();
+        }
+    }
+    fn cancel_slider(&mut self) {
+        if matches!(self.gesture, Some(Gesture::Slider { .. })) {
+            self.cancel_gesture();
+        }
+    }
+    pub fn cancel_gesture(&mut self) {
+        match self.gesture.take() {
+            Some(
+                Gesture::Move { before, .. }
+                | Gesture::Endpoint { before, .. }
+                | Gesture::Slider { before, .. },
+            ) => self.restore(before),
+            Some(Gesture::Box { previous, .. }) => self.session.selection = previous,
+            _ => {}
+        }
+        self.wire_start = None;
+    }
+    pub fn configure_placement(
+        &mut self,
+        defaults: crate::settings::PlacementDefaults,
+        remember: bool,
+    ) {
+        self.placement_defaults = defaults;
+        if remember {
+            self.remembered_templates.get_or_insert_with(Vec::new);
+        } else {
+            self.remembered_templates = None;
+        }
+    }
+
+    fn remember_template(&mut self, template: Component, chosen: bool) {
+        if chosen
+            && !matches!(template.kind, Kind::Plugin | Kind::Subcircuit(_))
+            && let Some(memory) = &mut self.remembered_templates
+        {
+            memory.push(template);
+        }
+    }
+
+    pub fn replace_document(&mut self, project: Project, settings: crate::Settings) {
+        let old = std::mem::replace(self, Self::new(project, settings));
+        if settings.remember_last_properties {
+            self.remembered_templates = Some(old.remembered_templates.unwrap_or_default());
+            self.remember_template(old.template, old.template_chosen);
+        }
+    }
+
+    /// Inactive built-in templates, or None when template memory is disabled.
+    pub fn remembered_templates(&self) -> Option<&[Component]> {
+        self.remembered_templates.as_deref()
+    }
+
+    fn placement_template(&mut self, kind: Kind) -> Component {
+        if let Some(index) = self
+            .remembered_templates()
+            .and_then(|templates| templates.iter().position(|template| template.kind == kind))
+            && let Some(memory) = &mut self.remembered_templates
+        {
+            return memory.swap_remove(index);
+        }
+        self.fresh_template(kind)
+    }
+
+    /// Preview a tool without disturbing the current tool, selection or template memory.
+    pub fn placement_preview(&self, kind: Kind) -> Component {
+        if self.template_chosen && self.template.kind == kind {
+            return self.template.clone();
+        }
+        self.remembered_templates()
+            .and_then(|values| values.iter().find(|c| c.kind == kind))
+            .cloned()
+            .unwrap_or_else(|| self.fresh_template(kind))
+    }
+
+    fn fresh_template(&self, kind: Kind) -> Component {
+        let mut template = match kind {
+            Kind::Subcircuit(id) => self
+                .session
+                .project
+                .instance(id, Point::ZERO)
+                .unwrap_or_else(|| Component::new(kind, Point::ZERO)),
+            _ => Component::new(kind, Point::ZERO),
+        };
+        match kind {
+            Kind::Pin => template.bits = self.placement_defaults.pin_bits,
+            Kind::Probe => template.radix = self.placement_defaults.probe_radix,
+            Kind::Gate(gate) => {
+                template.gate_options.size =
+                    supported_gate_size(gate, self.placement_defaults.gate_size);
+                if !gate.unary() {
+                    template.gate_options.inputs =
+                        self.placement_defaults.gate_inputs.min(Gate::MAX_INPUTS);
+                }
+            }
+            Kind::Parity(_) => {
+                template.parity.size = self.placement_defaults.gate_size;
+                template.parity.inputs = self.placement_defaults.gate_inputs;
+            }
+            Kind::Tunnel => template.bits = self.placement_defaults.tunnel_bits,
+            _ => {}
+        }
+        self.with_default_font(template)
+    }
+
+    fn with_default_font(&self, mut template: Component) -> Component {
+        if template.kind.has_label() {
+            let defaults = self.placement_defaults;
+            defaults
+                .font_family
+                .family()
+                .clone_into(&mut template.font.family);
+            template.font.bold = defaults.font_bold;
+            template.font.italic = defaults.font_italic;
+            if let Some(size) = defaults.font_size {
+                template.font.size = size;
+            }
+        }
+        template
+    }
+
+    pub fn set_plugin_tool(&mut self, plugin: slew_core::plugin::api::Component) {
+        self.set_tool(Tool::Place(Kind::Plugin));
+        self.template = self.with_default_font(Component::from_plugin(plugin, Point::ZERO));
+    }
+
+    pub fn set_tool(&mut self, tool: Tool) {
+        self.simulation.release_keyboard();
+        self.simulation.release_momentary();
+        self.cancel_gesture();
+        self.commit_properties();
+        self.tool = tool;
+        if let Tool::Place(kind) = tool {
+            if !self.template_chosen || self.template.kind != kind {
+                let next = self.placement_template(kind);
+                let previous = std::mem::replace(&mut self.template, next);
+                self.remember_template(previous, self.template_chosen);
+                self.template_chosen = true;
+            }
+            self.session.selection.clear();
+        }
+    }
+    pub fn delete(&mut self) {
+        self.cancel_gesture();
+        self.commit_properties();
+        let before = self.snapshot();
+        self.session.circuit.remove(&self.session.selection);
+        self.session.selection.clear();
+        self.record(before);
+    }
+    pub fn select_all(&mut self) {
+        self.cancel_gesture();
+        self.session.selection = self.session.circuit.ids();
+        self.tool = Tool::Select;
+    }
+    fn selected_copy(&self) -> Circuit {
+        let mut clip = self.session.circuit.clone();
+        clip.components
+            .retain(|c| self.session.selection.contains(&c.id));
+        clip.wires
+            .retain(|w| self.session.selection.contains(&w.id));
+        clip
+    }
+    pub fn copy(&mut self) {
+        self.commit_properties();
+        if !self.session.selection.is_empty() {
+            self.clipboard = Some(self.selected_copy());
+            self.publish_clipboard = true;
+            self.paste_count = 0;
+        }
+    }
+    pub fn cut(&mut self) {
+        self.copy();
+        self.delete();
+    }
+    fn paste_circuit(&mut self, clip: Circuit, offset: Point) {
+        if !self.allowed_components(&clip) {
+            self.project_error =
+                Some("Pasting would create a missing or recursive subcircuit.".into());
+            return;
+        }
+        self.cancel_gesture();
+        self.commit_properties();
+        let before = self.snapshot();
+        self.session.selection.clear();
+        for mut c in clip.components {
+            c.position = c.position + offset;
+            self.session
+                .selection
+                .insert(self.session.circuit.add_component(c));
+        }
+        for w in clip.wires {
+            if let Some(id) = self.session.circuit.add_wire(w.a + offset, w.b + offset) {
+                self.session.selection.insert(id);
+            }
+        }
+        self.tool = Tool::Select;
+        self.record(before);
+    }
+    pub fn paste(&mut self) {
+        if let Some(clip) = self.clipboard.clone() {
+            self.paste_count += 1;
+            self.paste_circuit(
+                clip,
+                Point::new(self.paste_count * GRID, self.paste_count * GRID),
+            );
+        }
+    }
+    pub fn duplicate(&mut self) {
+        if !self.session.selection.is_empty() {
+            self.paste_circuit(self.selected_copy(), Point::new(GRID, GRID));
+        }
+    }
+    pub fn rotate(&mut self) {
+        if !self.can_rotate() {
+            return;
+        }
+        if let Tool::Place(_) = self.tool {
+            self.template.facing = self.template.facing.next();
+            return;
+        }
+        self.cancel_gesture();
+        self.commit_properties();
+        let before = self.snapshot();
+        let changes: Vec<_> = self
+            .session
+            .circuit
+            .components
+            .iter()
+            .filter(|c| self.session.selection.contains(&c.id) && c.kind.rotatable())
+            .cloned()
+            .collect();
+        for mut c in changes {
+            c.facing = c.facing.next();
+            self.session.circuit.replace_component(c);
+        }
+        self.record(before);
+    }
+    pub fn nudge(&mut self, delta: Point) {
+        self.commit_properties();
+        let before = self.snapshot();
+        self.session
+            .circuit
+            .move_selection(&self.session.selection, delta);
+        self.record(before);
+    }
+    pub fn place(&mut self, at: Point) {
+        if let Kind::Subcircuit(id) = self.template.kind
+            && !self
+                .session
+                .project
+                .can_instantiate(self.session.context.active, id)
+        {
+            self.project_error =
+                Some("A circuit cannot contain itself, directly or indirectly.".into());
+            return;
+        }
+        self.commit_properties();
+        let before = self.snapshot();
+        let mut c = self.template.clone();
+        c.position = at;
+        self.focus_text = c.kind == Kind::Text;
+        self.session.selection = BTreeSet::from([self.session.circuit.add_component(c)]);
+        self.tool = Tool::Select;
+        self.record(before);
+    }
+    fn add_route(&mut self, a: Point, b: Point, horizontal: bool) {
+        let before = self.snapshot();
+        self.session.selection = self
+            .session
+            .circuit
+            .add_route(a, b, horizontal)
+            .into_iter()
+            .collect();
+        self.record(before);
+    }
+    pub fn take_clipboard(&mut self) -> Option<&'static str> {
+        std::mem::take(&mut self.publish_clipboard).then_some(CLIPBOARD_MARKER)
+    }
+}
+
+#[cfg(test)]
+mod tests;

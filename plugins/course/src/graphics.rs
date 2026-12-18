@@ -1,6 +1,6 @@
-use logisim_core::{Bit, Value};
-use logisim_course::decode_instruction;
-use logisim_plugin_api::*;
+use slew_core::{Bit, Value};
+use slew_course::decode_instruction;
+use slew_plugin_api::*;
 use std::sync::OnceLock;
 
 pub fn probe(input: Value) -> Vec<Shape> {
@@ -125,7 +125,7 @@ fn build_manifest() -> Manifest {
     Manifest {
         execution: Default::default(),
         abi: ABI_VERSION,
-        id: "org.logisim-rs.course".into(),
+        id: "org.slew.course".into(),
         version: "1.0.0".into(),
         name: "Course (Wasm)".into(),
         tools: vec![

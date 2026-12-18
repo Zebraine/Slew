@@ -1,5 +1,5 @@
 use crate::{INVALID, known};
-use logisim_plugin_api::{Properties, Signal, raster};
+use slew_plugin_api::{Properties, Signal, raster};
 use zerocopy::{
     FromBytes, FromZeros, Immutable, IntoBytes,
     byteorder::little_endian::{U16, U32, U64},

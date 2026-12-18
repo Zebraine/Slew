@@ -30,7 +30,7 @@ fn migration_preserves_wires_positions_properties_and_uses_manifest_graphics() {
     assert!(!output.contains("jar#"));
     assert!(!output.contains("<tool"));
     assert!(output.contains(r#"<wire from="(100,200)" to="(200,200)"/>"#));
-    let parsed = logisim_file::parse(&output).unwrap();
+    let parsed = slew_file::parse(&output).unwrap();
     assert!(parsed.warnings.is_empty());
     assert_eq!(parsed.document.plugin_sources, vec![source()]);
     let c = &parsed.document.main_circuit().circuit;
@@ -38,7 +38,7 @@ fn migration_preserves_wires_positions_properties_and_uses_manifest_graphics() {
     let rf = c
         .components
         .iter()
-        .find(|c| c.position == logisim_core::Point::new(300, 200))
+        .find(|c| c.position == slew_core::Point::new(300, 200))
         .unwrap();
     let definition = rf.plugin.as_ref().unwrap();
     assert_eq!(definition.tool, manifest.tools[0]);
@@ -50,7 +50,7 @@ fn migration_preserves_wires_positions_properties_and_uses_manifest_graphics() {
         source(),
     )
     .unwrap();
-    let defaults = logisim_file::parse(&defaults).unwrap();
+    let defaults = slew_file::parse(&defaults).unwrap();
     let rf = defaults
         .document
         .main_circuit()

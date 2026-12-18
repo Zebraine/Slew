@@ -75,7 +75,7 @@ def export_legacy(ctx: sdk.Context, source: Path, destination: Path) -> None:
 def check_showcase(ctx: sdk.Context) -> None:
     # Recreate the relative directory layout so conversion never adds a host-specific
     # fallback path or leaves lock files beside the originals.
-    with tempfile.TemporaryDirectory(prefix="logisim-showcase-", dir=ctx.root) as tmp:
+    with tempfile.TemporaryDirectory(prefix="slew-showcase-", dir=ctx.root) as tmp:
         scratch = Path(tmp) / "examples/cli"
         scratch.mkdir(parents=True)
         module = Path("plugins/course/course.wasm")

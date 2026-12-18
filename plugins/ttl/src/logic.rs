@@ -1,5 +1,5 @@
 use crate::model::{Chip, Ttl};
-use logisim_core::{Bit, Value};
+use slew_core::{Bit, Value};
 
 pub(crate) fn evaluate(c: Chip, ports: &[Value]) -> Vec<(usize, Value)> {
     let kind = c.kind;

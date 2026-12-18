@@ -1,8 +1,8 @@
 //! Regression checks execute the actual Wasm artifact through event and linear-memory APIs.
-use logisim_core::{Bit, Circuit, Component, Facing, Kind, Point, Value};
-use logisim_plugin::{Plugin, Registry};
-use logisim_plugin_api::{Evaluation, Event, Signal};
-use logisim_ttl_plugin::model::{Chip, Ttl};
+use slew_core::{Bit, Circuit, Component, Facing, Kind, Point, Value};
+use slew_plugin::{Plugin, Registry};
+use slew_plugin_api::{Evaluation, Event, Signal};
+use slew_ttl_plugin::model::{Chip, Ttl};
 #[path = "check/networks.rs"]
 mod networks;
 fn decode(b: u8) -> Bit {
@@ -19,7 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("Usage: ttl-plugin-check module.wasm")?;
     let bytes = std::fs::read(path)?;
     let plugin = Plugin::load(&bytes)?;
-    assert_eq!(plugin.manifest().id, "org.logisim-rs.ttl");
+    assert_eq!(plugin.manifest().id, "org.slew.ttl");
     assert_eq!(plugin.manifest().tools.len(), 14);
     assert_eq!(
         plugin
@@ -131,8 +131,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             let id = circuit.add_component(c);
-            let mut slow = logisim_sim::Simulator::default();
-            let mut fast = logisim_sim::Simulator::default();
+            let mut slow = slew_sim::Simulator::default();
+            let mut fast = slew_sim::Simulator::default();
             for sim in [&mut slow, &mut fast] {
                 sim.set_plugins(registry.clone());
                 sim.synchronize(&circuit);
@@ -146,8 +146,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 assert_eq!(slow.port_value(id, i), fast.port_value(id, i));
                 assert!(slow.port_value(id, i).unwrap().number().is_some());
             }
-            let text = logisim_file::serialize(&logisim_core::Project::single("main", circuit))?;
-            assert!(logisim_file::parse(&text)?.warnings.is_empty());
+            let text = slew_file::serialize(&slew_core::Project::single("main", circuit))?;
+            assert!(slew_file::parse(&text)?.warnings.is_empty());
             slow.set_plugins(Registry::default());
             slow.advance(128);
             assert_eq!(slow.plugin_errors().count(), 1);

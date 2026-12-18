@@ -15,7 +15,7 @@ fn source() -> PluginSource {
 #[test]
 fn sequential_batch_routes_to_its_actual_definition_and_preserves_options() {
     let api::Response::Manifest(manifest) =
-        logisim_ttl_sequential_plugin::handle(api::Request::Describe)
+        slew_ttl_sequential_plugin::handle(api::Request::Describe)
     else {
         panic!()
     };
@@ -33,9 +33,9 @@ fn sequential_batch_routes_to_its_actual_definition_and_preserves_options() {
             ),
         );
         let out = convert(&input, &manifest, source.clone()).unwrap();
-        let project = logisim_file::parse(&out).unwrap().document;
+        let project = slew_file::parse(&out).unwrap().document;
         let c = &project.main_circuit().circuit.components[0];
-        assert_eq!(c.facing, logisim_core::Facing::North);
+        assert_eq!(c.facing, slew_core::Facing::North);
         let definition = c.plugin.as_ref().unwrap();
         assert_eq!(definition.plugin, manifest.id);
         assert!(manifest.tools.contains(&definition.tool));
@@ -47,7 +47,7 @@ fn sequential_batch_routes_to_its_actual_definition_and_preserves_options() {
 #[test]
 fn mixed_batches_use_their_own_definitions_and_reject_ambiguous_or_missing_modules() {
     let api::Response::Manifest(extra) =
-        logisim_ttl_combinational_plugin::handle(api::Request::Describe)
+        slew_ttl_combinational_plugin::handle(api::Request::Describe)
     else {
         panic!()
     };
@@ -65,7 +65,7 @@ fn mixed_batches_use_their_own_definitions_and_reject_ambiguous_or_missing_modul
     assert!(convert(&input, crate::graphics::manifest(), source()).is_err());
     assert!(convert(&input, &extra, extra_source.clone()).is_err());
     let converted = convert_many(&input, &modules).unwrap();
-    let project = logisim_file::parse(&converted).unwrap().document;
+    let project = slew_file::parse(&converted).unwrap().document;
     let components = &project.main_circuit().circuit.components;
     assert_eq!(
         components[0].plugin.as_ref().unwrap().plugin,
@@ -102,7 +102,7 @@ fn mixed_batches_use_their_own_definitions_and_reject_ambiguous_or_missing_modul
 #[test]
 fn all_models_options_and_orientations_migrate_without_moving_wires() {
     for kind in crate::model::Ttl::ALL {
-        for facing in logisim_core::Facing::ALL {
+        for facing in slew_core::Facing::ALL {
             for power in [false, true] {
                 for internal in [false, true] {
                     let input = xml(
@@ -113,9 +113,9 @@ fn all_models_options_and_orientations_migrate_without_moving_wires() {
                         ),
                     );
                     let text = convert(&input, crate::graphics::manifest(), source()).unwrap();
-                    let p = logisim_file::parse(&text).unwrap().document;
+                    let p = slew_file::parse(&text).unwrap().document;
                     let c = &p.main_circuit().circuit.components[0];
-                    assert_eq!(c.kind, logisim_core::Kind::Plugin);
+                    assert_eq!(c.kind, slew_core::Kind::Plugin);
                     assert_eq!(c.facing, facing);
                     assert_eq!(c.label, "芯片 & label");
                     assert_eq!(c.font.size, 18);
@@ -128,17 +128,16 @@ fn all_models_options_and_orientations_migrate_without_moving_wires() {
                     assert_eq!(c.ports().len(), if power { 14 } else { 12 });
                     assert_eq!(
                         c.ports()[0],
-                        logisim_core::Point::new(280, 200)
-                            + facing.transform(logisim_core::Point::new(10, 30))
+                        slew_core::Point::new(280, 200)
+                            + facing.transform(slew_core::Point::new(10, 30))
                     );
                     assert_eq!(
                         p.main_circuit().circuit.wires[0].a,
-                        logisim_core::Point::new(290, 230)
+                        slew_core::Point::new(290, 230)
                     );
-                    let saved = logisim_file::serialize(&p).unwrap();
+                    let saved = slew_file::serialize(&p).unwrap();
                     assert_eq!(
-                        logisim_file::serialize(&logisim_file::parse(&saved).unwrap().document)
-                            .unwrap(),
+                        slew_file::serialize(&slew_file::parse(&saved).unwrap().document).unwrap(),
                         saved
                     );
                 }
@@ -174,7 +173,7 @@ fn unknown_models_attributes_and_omissions_are_rejected() {
             "{input}"
         );
     }
-    let native = logisim_file::parse(&xml("7400", "")).unwrap();
+    let native = slew_file::parse(&xml("7400", "")).unwrap();
     assert!(!native.warnings.is_empty());
     assert!(native.document.main_circuit().circuit.components.is_empty());
 }

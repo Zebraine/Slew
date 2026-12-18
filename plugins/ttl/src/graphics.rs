@@ -1,5 +1,5 @@
 use crate::model::{Chip, Ttl};
-use logisim_plugin_api::*;
+use slew_plugin_api::*;
 use std::sync::OnceLock;
 const INK: [u8; 4] = [51, 65, 85, 255];
 fn text(at: [i32; 2], text: impl Into<String>, size: u8, color: [u8; 4]) -> Shape {
@@ -96,7 +96,7 @@ pub fn manifest() -> &'static Manifest {
     MANIFEST.get_or_init(|| Manifest {
         execution: Default::default(),
         abi: ABI_VERSION,
-        id: "org.logisim-rs.ttl".into(),
+        id: "org.slew.ttl".into(),
         version: "1.0.0".into(),
         name: "TTL".into(),
         tools: Ttl::ALL

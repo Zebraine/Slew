@@ -17,7 +17,7 @@ MODULE = ROOT / "plugins/course/course.wasm"
 PROJECT = HERE / "pipeline-interrupt.lrs"
 GOLDEN = ROOT / "examples/course/pipeline-interrupt.lrs"
 MAIN = "◇流水多级中断"
-SEED = "logisim-rs/pipeline-interrupt-minimal-tunnels/v1"
+SEED = "slew/pipeline-interrupt-minimal-tunnels/v1"
 
 
 Endpoint = tuple[int, int]
@@ -344,7 +344,7 @@ def nets(sheet: sdk.CircuitNetlist) -> Iterator[list[Endpoint]]:
             yield group
 
 
-def split_duplicate(sheets: dict[str, "Sheet"]) -> None:
+def check_ir_outputs(sheets: dict[str, "Sheet"]) -> None:
     parent = sheets[MAIN]
     (instance,) = [c for c in parent.parts.values() if c.get("circuit_name") == "◆IF/ID"]
     if "interface_ports" not in instance:
@@ -363,10 +363,8 @@ def split_duplicate(sheets: dict[str, "Sheet"]) -> None:
         for net in child.groups
     ):
         raise ValueError("Both IR outputs must share the register Q net")
-    duplicate = instance["id"], b[0]
-    (shared,) = [net for net in parent.groups if (instance["id"], a[0]) in net]
-    shared.remove(duplicate)
-    parent.groups.append([duplicate])
+    if [(instance["id"], b[0])] not in parent.groups:
+        raise ValueError("The second IR output must be isolated in the parent")
 
 
 def clear_of_wires(bounds: list[list[int]], wires: list[sdk.WireSnapshot], dx: int = 0) -> bool:
@@ -924,7 +922,7 @@ def build(client: sdk.Client, output: Path, verify: bool, policy: sdk.AuthoringP
         snapshot = original.snapshot()
         netlist = {c["name"]: c for c in original.netlist()["circuits"]}
         sheets = {c["name"]: Sheet(c, netlist[c["name"]]) for c in snapshot["circuits"]}
-        split_duplicate(sheets)
+        check_ir_outputs(sheets)
         (dependency,) = snapshot["plugin_sources"]
         source: sdk.PluginSourceInfo = {
             **dependency,

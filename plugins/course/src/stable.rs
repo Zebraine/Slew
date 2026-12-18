@@ -1,6 +1,6 @@
 use crate::{graphics, register_state};
-use logisim_core::Value;
-use logisim_plugin_api::*;
+use slew_core::Value;
+use slew_plugin_api::*;
 use std::sync::OnceLock;
 
 pub fn contract(config: StableConfig) -> Result<Option<StableContract>, String> {

@@ -1,7 +1,7 @@
 //! 80x25 terminal with deferred wrap. CSI state is bounded independently of input length.
 mod font;
 use crate::{INVALID, write};
-use logisim_plugin_api::{Signal, raster};
+use slew_plugin_api::{Signal, raster};
 use zerocopy::{
     FromBytes, FromZeros, Immutable, IntoBytes,
     byteorder::little_endian::{U16, U64},

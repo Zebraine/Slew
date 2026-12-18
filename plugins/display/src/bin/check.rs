@@ -1,6 +1,6 @@
 //! Validate the actual artifact through event, stable, raster, circuit and file paths.
-use logisim_plugin::{Plugin, Registry};
-use logisim_plugin_api::*;
+use slew_plugin::{Plugin, Registry};
+use slew_plugin_api::*;
 use std::sync::Arc;
 fn request(c: &Component, inputs: &[Signal], state: &[u8], event: Event) -> Evaluation {
     Evaluation {
@@ -14,7 +14,7 @@ fn request(c: &Component, inputs: &[Signal], state: &[u8], event: Event) -> Eval
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args_os().nth(1).ok_or("Expected display.wasm")?;
     let plugin = Plugin::load(&std::fs::read(&path)?)?;
-    assert_eq!(plugin.manifest().id, "org.logisim-rs.display");
+    assert_eq!(plugin.manifest().id, "org.slew.display");
     for c in plugin.manifest().components() {
         let mut inputs: Vec<_> = c
             .tool
@@ -100,10 +100,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     registry.insert(plugin)?;
     let Fixture { project, ids, a, b } = fixture(&c, &path)?;
     for stable in [false, true] {
-        let mut sim = logisim_sim::Simulator::default();
+        let mut sim = slew_sim::Simulator::default();
         sim.set_plugins(registry.clone());
         sim.synchronize(&project.main_circuit().circuit);
-        let settle = |sim: &mut logisim_sim::Simulator| -> Result<(), String> {
+        let settle = |sim: &mut slew_sim::Simulator| -> Result<(), String> {
             if stable {
                 sim.settle_compiled()
                     .map(|_| ())
@@ -154,10 +154,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(sim.plugin_raster(b).unwrap().pixels, blank.pixels);
         assert_eq!(sim.plugin_errors().count(), 0);
     }
-    let text = logisim_file::serialize(&project)?;
-    let parsed = logisim_file::parse(&text)?;
+    let text = slew_file::serialize(&project)?;
+    let parsed = slew_file::parse(&text)?;
     assert!(parsed.warnings.is_empty());
-    assert_eq!(text, logisim_file::serialize(&parsed.document)?);
+    assert_eq!(text, slew_file::serialize(&parsed.document)?);
     if let Some(fixture) = std::env::args_os().nth(2) {
         std::fs::write(fixture, text)?;
     }
@@ -167,13 +167,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 struct Fixture {
-    project: logisim_core::Project,
-    ids: Vec<logisim_core::Id>,
-    a: logisim_core::Id,
-    b: logisim_core::Id,
+    project: slew_core::Project,
+    ids: Vec<slew_core::Id>,
+    a: slew_core::Id,
+    b: slew_core::Id,
 }
 fn fixture(c: &Component, wasm: &std::ffi::OsStr) -> Result<Fixture, Box<dyn std::error::Error>> {
-    use logisim_core::{Component as Part, Kind, Point, Project};
+    use slew_core::{Component as Part, Kind, Point, Project};
     let mut p = Project::default();
     let circuit = &mut p.main_circuit_mut().circuit;
     let a = circuit.add_component(Part::from_plugin(c.clone(), Point::new(300, 200)));
@@ -187,7 +187,7 @@ fn fixture(c: &Component, wasm: &std::ffi::OsStr) -> Result<Fixture, Box<dyn std
         ids.push(circuit.add_component(pin));
         circuit.add_wire(at, Point::new(300, at.y));
     }
-    p.plugin_sources.push(logisim_core::plugin::PluginSource {
+    p.plugin_sources.push(slew_core::plugin::PluginSource {
         plugin: c.plugin.clone(),
         version: c.version.clone(),
         path: std::fs::canonicalize(wasm)?.to_string_lossy().into(),

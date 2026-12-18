@@ -1,6 +1,6 @@
 //! Exercise the actual portable artifact through both runtime transports.
-use logisim_plugin::{Plugin, Registry};
-use logisim_plugin_api::{
+use slew_plugin::{Plugin, Registry};
+use slew_plugin_api::{
     interaction::{InputEvent, Key},
     *,
 };
@@ -22,7 +22,7 @@ fn request(c: &Component, inputs: &[Signal], state: &[u8], event: Event) -> Eval
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args_os().nth(1).ok_or("Expected input.wasm")?;
     let plugin = Plugin::load(&std::fs::read(&path)?)?;
-    assert_eq!(plugin.manifest().id, "org.logisim-rs.input");
+    assert_eq!(plugin.manifest().id, "org.slew.input");
     assert_eq!(plugin.library().interaction.keyboards.len(), 1);
     assert_eq!(
         plugin
@@ -126,22 +126,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 fn networks(registry: &Registry, c: &Component) -> Result<(), Box<dyn std::error::Error>> {
-    use logisim_core::{Circuit, Point};
+    use slew_core::{Circuit, Point};
     let mut circuit = Circuit::default();
-    let a = circuit.add_component(logisim_core::Component::from_plugin(
+    let a = circuit.add_component(slew_core::Component::from_plugin(
         c.clone(),
         Point::new(100, 100),
     ));
-    let b = circuit.add_component(logisim_core::Component::from_plugin(
+    let b = circuit.add_component(slew_core::Component::from_plugin(
         c.clone(),
         Point::new(500, 100),
     ));
-    let project = logisim_core::Project::single("Input", circuit.clone());
-    let serialized = logisim_file::serialize(&project)?;
-    let parsed = logisim_file::parse(&serialized)?;
+    let project = slew_core::Project::single("Input", circuit.clone());
+    let serialized = slew_file::serialize(&project)?;
+    let parsed = slew_file::parse(&serialized)?;
     assert!(parsed.warnings.is_empty());
-    assert_eq!(logisim_file::serialize(&parsed.document)?, serialized);
-    let mut sim = logisim_sim::Simulator::default();
+    assert_eq!(slew_file::serialize(&parsed.document)?, serialized);
+    let mut sim = slew_sim::Simulator::default();
     sim.set_plugins(registry.clone());
     sim.synchronize(&circuit);
     sim.advance(256);
@@ -171,7 +171,7 @@ fn write_fixture(
     wasm: &std::ffi::OsStr,
     path: &std::ffi::OsStr,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use logisim_core::{Component as Part, Kind, Point, Project};
+    use slew_core::{Component as Part, Kind, Point, Project};
     let mut project = Project::default();
     let circuit = &mut project.main_circuit_mut().circuit;
     for x in [300, 650] {
@@ -185,16 +185,16 @@ fn write_fixture(
     // The fixture is deliberately local; its dependency points at the exact checked artifact.
     project
         .plugin_sources
-        .push(logisim_core::plugin::PluginSource {
+        .push(slew_core::plugin::PluginSource {
             plugin: c.plugin.clone(),
             version: c.version.clone(),
             path: std::fs::canonicalize(wasm)?.to_string_lossy().into(),
             fallback: String::new(),
         });
-    let text = logisim_file::serialize(&project)?;
-    let parsed = logisim_file::parse(&text)?;
+    let text = slew_file::serialize(&project)?;
+    let parsed = slew_file::parse(&text)?;
     assert!(parsed.warnings.is_empty());
-    assert_eq!(logisim_file::serialize(&parsed.document)?, text);
+    assert_eq!(slew_file::serialize(&parsed.document)?, text);
     std::fs::write(path, text)?;
     Ok(())
 }

@@ -53,35 +53,35 @@ jobs:
         run: cargo test --workspace --all-features --locked --offline
       # Keep GPUI's serde_json/preserve_order out of the CLI's JSON contract.
       - name: Test CLI and file codecs in isolation
-        run: cargo test -p logisim-cli -p logisim-file --locked --offline
+        run: cargo test -p slew-cli -p slew-file --locked --offline
       - name: Verify Linux desktop runtime
         shell: bash
         run: |
-          cargo run -p logisim-rs --locked --offline -- --print-plugin-runtime |
+          cargo run -p slew --locked --offline -- --print-plugin-runtime |
             jq -e '. == {"engine":"wasmtime","abi":4,"private_disk_cache":true}'
       - name: Build and verify dynamic plugins
         run: |
           # Keep dependency panic locations independent of the builder's home directory.
           export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
-          cargo build -p logisim-course-plugin -p logisim-ttl-plugin -p logisim-ttl-combinational-plugin -p logisim-ttl-sequential-plugin -p logisim-input-plugin -p logisim-display-plugin -p logisim-lumen-io-plugin --release --target wasm32-unknown-unknown --locked --offline
-          cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_course_plugin.wasm
-          cargo run -p logisim-course-plugin --features host-check --bin course-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_course_plugin.wasm
-          cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_ttl_plugin.wasm
-          cargo run -p logisim-ttl-plugin --features host-check --bin ttl-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_ttl_plugin.wasm
-          cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_ttl_combinational_plugin.wasm
-          cargo run -p logisim-ttl-combinational-plugin --features host-check --bin ttl-combinational-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_ttl_combinational_plugin.wasm
-          cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_ttl_sequential_plugin.wasm
-          cargo run -p logisim-ttl-sequential-plugin --features host-check --bin ttl-sequential-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_ttl_sequential_plugin.wasm
-          cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_input_plugin.wasm
-          cargo run -p logisim-input-plugin --features host-check --bin input-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_input_plugin.wasm
-          cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_display_plugin.wasm
-          cargo run -p logisim-display-plugin --features host-check --bin display-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_display_plugin.wasm
-          cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_lumen_io_plugin.wasm
-          cargo run -p logisim-lumen-io-plugin --features host-check --bin lumen-io-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_lumen_io_plugin.wasm
+          cargo build -p slew-course-plugin -p slew-ttl-plugin -p slew-ttl-combinational-plugin -p slew-ttl-sequential-plugin -p slew-input-plugin -p slew-display-plugin -p slew-lumen-io-plugin --release --target wasm32-unknown-unknown --locked --offline
+          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_course_plugin.wasm
+          cargo run -p slew-course-plugin --features host-check --bin course-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_course_plugin.wasm
+          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_plugin.wasm
+          cargo run -p slew-ttl-plugin --features host-check --bin ttl-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_plugin.wasm
+          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_combinational_plugin.wasm
+          cargo run -p slew-ttl-combinational-plugin --features host-check --bin ttl-combinational-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_combinational_plugin.wasm
+          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_sequential_plugin.wasm
+          cargo run -p slew-ttl-sequential-plugin --features host-check --bin ttl-sequential-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_sequential_plugin.wasm
+          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_input_plugin.wasm
+          cargo run -p slew-input-plugin --features host-check --bin input-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_input_plugin.wasm
+          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_display_plugin.wasm
+          cargo run -p slew-display-plugin --features host-check --bin display-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_display_plugin.wasm
+          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_lumen_io_plugin.wasm
+          cargo run -p slew-lumen-io-plugin --features host-check --bin lumen-io-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_lumen_io_plugin.wasm
       - name: Check committed plugin bytes
         run: |
           for plugin in course ttl ttl-combinational ttl-sequential input display lumen-io; do
-            cmp "plugins/$plugin/$plugin.wasm" "target/wasm32-unknown-unknown/release/logisim_${plugin//-/_}_plugin.wasm"
+            cmp "plugins/$plugin/$plugin.wasm" "target/wasm32-unknown-unknown/release/slew_${plugin//-/_}_plugin.wasm"
           done
       - name: Verify programmable G16 circuit with built plugins
         run: |
@@ -90,9 +90,9 @@ jobs:
           # cpu-tool generate IMAGE.hex plugins/input/input.wasm plugins/display/display.wasm OUTPUT.lrs
           mkdir -p target/game-check/examples/game target/game-check/plugins/input target/game-check/plugins/display
           cp examples/game/*.lrs examples/game/*.asm examples/game/*.hex target/game-check/examples/game/
-          cp target/wasm32-unknown-unknown/release/logisim_input_plugin.wasm target/game-check/plugins/input/input.wasm
-          cp target/wasm32-unknown-unknown/release/logisim_display_plugin.wasm target/game-check/plugins/display/display.wasm
-          cargo run -p logisim-examples --release --locked --offline -- check target/game-check/examples/game
+          cp target/wasm32-unknown-unknown/release/slew_input_plugin.wasm target/game-check/plugins/input/input.wasm
+          cp target/wasm32-unknown-unknown/release/slew_display_plugin.wasm target/game-check/plugins/display/display.wasm
+          cargo run -p slew-examples --release --locked --offline -- check target/game-check/examples/game
 
   native:
     if: ${{ github.event_name != 'workflow_call' || inputs.run_native }}
@@ -134,5 +134,5 @@ jobs:
       # Check only. Shipped CLI binaries always use their own build invocation.
       - name: Check native desktop and CLI
         run: |
-          cargo check -p logisim-rs --locked --offline
-          cargo check -p logisim-cli --locked --offline
+          cargo check -p slew --locked --offline
+          cargo check -p slew-cli --locked --offline

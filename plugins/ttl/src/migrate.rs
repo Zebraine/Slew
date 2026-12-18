@@ -1,5 +1,5 @@
 //! Explicit #TTL migration using the selected Wasm's definitions; never linked into the desktop.
-use logisim_core::plugin::{PluginSource, api};
+use slew_core::plugin::{PluginSource, api};
 use std::collections::{BTreeMap, BTreeSet};
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -58,7 +58,7 @@ pub fn convert_many(
     xml: &str,
     modules: &[(&api::Manifest, PluginSource)],
 ) -> Result<String, String> {
-    if xml.len() > logisim_file::MAX_BYTES {
+    if xml.len() > slew_file::MAX_BYTES {
         return Err("Input exceeds the circuit file limit".into());
     }
     if modules.is_empty() || modules.len() > 16 {
@@ -251,7 +251,7 @@ pub fn convert_many(
     for (r, text) in edits.into_iter().rev() {
         out.replace_range(r, &text);
     }
-    let imported = logisim_file::parse(&out).map_err(|e| e.to_string())?;
+    let imported = slew_file::parse(&out).map_err(|e| e.to_string())?;
     if !imported.warnings.is_empty() {
         return Err(format!(
             "Migration would omit unsupported content: {}",

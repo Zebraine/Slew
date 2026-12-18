@@ -1,7 +1,7 @@
 //! Observed software four-state semantics, including non-hardware treatment of X/E.
 use crate::model::{Chip, Kind};
 use Bit::{One, Unknown, Zero};
-use logisim_core::{Bit, Value};
+use slew_core::{Bit, Value};
 
 pub fn evaluate(chip: Chip, ports: &[Value]) -> Vec<Bit> {
     let at = |pin| ports[chip.index(pin)].bit(0);

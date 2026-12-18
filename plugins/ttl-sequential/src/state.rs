@@ -1,7 +1,7 @@
 use crate::model::{Chip, DATA};
 use Bit::{Error, One, Unknown, Zero};
-use logisim_core::{Bit, Value};
-use logisim_plugin_api::Signal;
+use slew_core::{Bit, Value};
+use slew_plugin_api::Signal;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {

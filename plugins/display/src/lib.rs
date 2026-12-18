@@ -3,9 +3,9 @@ mod model;
 mod state;
 #[cfg(test)]
 mod tests;
-use logisim_plugin_api::*;
+use slew_plugin_api::*;
 use state::State;
-logisim_plugin_sdk::export_plugin!(
+slew_plugin_sdk::export_plugin!(
     handle,
     stable = stable_frame,
     presentation = presentation,

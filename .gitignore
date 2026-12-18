@@ -36,19 +36,19 @@
 !/apps/**/Cargo.toml
 !/apps/**/build.rs
 !/apps/**/src/**/*.rs
-!/apps/logisim-bench/comparisons/evaluator-hotpath.md
-!/apps/logisim-bench/comparisons/wire-editing.md
-!/apps/logisim-bench/comparisons/wire-editing.py
-!/apps/logisim-bench/comparisons/module-cache.py
-!/apps/logisim-bench/comparisons/cli-sessions.py
+!/apps/slew-bench/comparisons/evaluator-hotpath.md
+!/apps/slew-bench/comparisons/wire-editing.md
+!/apps/slew-bench/comparisons/wire-editing.py
+!/apps/slew-bench/comparisons/module-cache.py
+!/apps/slew-bench/comparisons/cli-sessions.py
 !/crates/
 !/crates/**/
 !/crates/**/Cargo.toml
 !/crates/**/build.rs
 !/crates/**/src/**/*.rs
-!/crates/logisim-cli/python/logisim_cli.py
-!/crates/logisim-cli/python/logisim_cli.pyi
-!/crates/logisim-ui/examples/*.rs
+!/crates/slew-cli/python/slew.py
+!/crates/slew-cli/python/slew.pyi
+!/crates/slew-ui/examples/*.rs
 
 # Bundled plugin source packages and their portable runtime modules.
 !/plugins/
@@ -71,8 +71,8 @@
 !/plugins/ttl-sequential/locales/zh-CN.json
 
 # Language catalogs are compile-time inputs, embedded in the application.
-!/crates/logisim-editor/locales/en.json
-!/crates/logisim-editor/locales/zh-CN.json
+!/crates/slew-editor/locales/en.json
+!/crates/slew-editor/locales/zh-CN.json
 
 # Published circuit examples.
 !/examples/

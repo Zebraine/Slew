@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -29,7 +30,7 @@ def check_archive_metadata(archive):
     if archive.name.endswith(".tar.gz"):
         with tarfile.open(archive, "r:gz") as bundle:
             for entry in bundle:
-                program = Path(entry.name).name in {"logisim-rs", "logisim-cli"}
+                program = Path(entry.name).name in {"slew", "slew-cli"}
                 mode = 0o755 if entry.isdir() or program else 0o644
                 if (entry.uid, entry.gid, entry.mtime, entry.uname, entry.gname, entry.mode) != (
                     0, 0, 0, "", "", mode
@@ -66,13 +67,18 @@ def check_inventory(root, package):
         if (package / module).read_bytes() != (root / module).read_bytes():
             raise ValueError(f"Packaged plugin differs from its source: {module}")
     if package.name.endswith("-apple-darwin"):
-        contents = Path("Logisim rs.app/Contents")
-        desktop = contents / "MacOS/logisim-rs"
-        expected.update({desktop, contents / "Info.plist", Path("logisim-cli")})
+        contents = Path("Slew.app/Contents")
+        desktop = contents / "MacOS/slew"
+        expected.update({desktop, contents / "Info.plist", Path("slew-cli")})
+        info = plistlib.loads((package / contents / "Info.plist").read_bytes())
+        if (info["CFBundleIdentifier"], info["CFBundleName"], info["CFBundleExecutable"]) != (
+            "org.slew.desktop", "Slew", desktop.name
+        ):
+            raise ValueError("Unexpected Slew bundle identity")
     else:
         suffix = ".exe" if os.name == "nt" else ""
-        desktop = Path("logisim-rs" + suffix)
-        expected.update({desktop, Path("logisim-cli" + suffix)})
+        desktop = Path("slew" + suffix)
+        expected.update({desktop, Path("slew-cli" + suffix)})
     report = Path("desktop-runtime.json")
     expected.add(report)
     runtime = json.loads(subprocess.check_output(
@@ -93,13 +99,16 @@ def check_inventory(root, package):
 def check_archive(archive, plugin_check=None):
     root = Path(__file__).resolve().parents[2]
     check_archive_metadata(archive)
-    with tempfile.TemporaryDirectory(prefix="logisim-package-test-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="slew-package-test-") as tmp:
         shutil.unpack_archive(archive, tmp)
         package, = Path(tmp).iterdir()
+        suffix = ".zip" if os.name == "nt" else ".tar.gz"
+        if not package.name.startswith("slew-v") or archive.name != package.name + suffix:
+            raise ValueError(f"Unexpected package name: {archive.name}")
         check_inventory(root, package)
         examples = package / "examples/cli"
 
-        binary = package / ("logisim-cli.exe" if os.name == "nt" else "logisim-cli")
+        binary = package / ("slew-cli.exe" if os.name == "nt" else "slew-cli")
 
         def cli(*args):
             result = subprocess.run([binary, *args], check=False, cwd=package, stdout=subprocess.PIPE)
@@ -133,9 +142,15 @@ def check_archive(archive, plugin_check=None):
                 raise ValueError(f"Non-portable dependency in {project.name}")
 
         for module in sorted((package / "plugins").glob("*/*.wasm")):
-            cli("inspect", "catalog", "--wasm", module)
+            manifest = cli("inspect", "catalog", "--wasm", module)
+            if manifest["id"] != f"org.slew.{module.stem}":
+                raise ValueError(f"Unexpected plugin identity in {module.name}")
             if plugin_check:
                 subprocess.run([plugin_check, module], check=True)
+        for project in sorted((package / "examples").rglob("*.lrs")):
+            report = cli("inspect", "check", project)
+            if not report["ok"]:
+                raise ValueError(f"Packaged project failed inspection: {project}: {report['summary']}")
         for group in ("course", "game"):
             for project in sorted((package / "examples" / group).glob("*.lrs")):
                 run = cli("sim", "run", project, "--ticks", "1", "--include-state")
@@ -149,6 +164,6 @@ def check_archive(archive, plugin_check=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
-    parser.add_argument("--plugin-check", type=Path, help="Native logisim-plugin-check executable")
+    parser.add_argument("--plugin-check", type=Path, help="Native slew-plugin-check executable")
     args = parser.parse_args()
     check_archive(args.archive.resolve(), args.plugin_check.resolve() if args.plugin_check else None)

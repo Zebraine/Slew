@@ -1,8 +1,8 @@
 //! Deterministic inputs and output fingerprints from the running reference.
 //! Compiled only for tests and the host-side Wasm checker.
 use crate::model::{Chip, INPUTS, OUTPUTS};
-use logisim_core::{Bit, Value};
-use logisim_plugin_api::Signal;
+use slew_core::{Bit, Value};
+use slew_plugin_api::Signal;
 const SERIAL: usize = 8;
 const LOAD: usize = 9;
 const CLOCK: usize = 10;

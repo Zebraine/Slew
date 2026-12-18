@@ -1,6 +1,6 @@
-use logisim_core::{Bit, Trigger, Value};
-use logisim_course::RegisterFile;
-use logisim_plugin_api::{Properties, Signal, StateTransition};
+use slew_core::{Bit, Trigger, Value};
+use slew_course::RegisterFile;
+use slew_plugin_api::{Properties, Signal, StateTransition};
 
 // Private, versioned wire format, independent of Rust enum/layout details:
 // LRF + version, one clock byte, then 32 words, each eight bytes, LSB first.

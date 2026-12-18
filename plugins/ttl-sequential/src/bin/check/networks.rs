@@ -1,14 +1,14 @@
-use logisim_core::{Circuit, Component, Facing, Id, Kind, Point, Project, Value, plugin::api};
-use logisim_plugin::Registry;
-use logisim_sim::{ProjectSimulator, Simulator};
-use logisim_ttl_sequential_plugin::{
+use slew_core::{Circuit, Component, Facing, Id, Kind, Point, Project, Value, plugin::api};
+use slew_plugin::Registry;
+use slew_sim::{ProjectSimulator, Simulator};
+use slew_ttl_sequential_plugin::{
     model::{Chip, INPUTS},
     validation::inputs,
 };
 fn definition(registry: &Registry, chip: Chip) -> api::Component {
     registry
         .manifests()
-        .find(|m| m.id == "org.logisim-rs.ttl-sequential")
+        .find(|m| m.id == "org.slew.ttl-sequential")
         .unwrap()
         .components()
         .into_iter()
@@ -129,7 +129,7 @@ pub fn run(registry: &Registry) {
                 settle(&mut sim, stable);
                 assert_eq!(
                     sim.port_value(c.id, chip.index(9)).unwrap().bit(0),
-                    logisim_core::Bit::Error
+                    slew_core::Bit::Error
                 );
                 if power {
                     let vcc = drivers
@@ -147,7 +147,7 @@ pub fn run(registry: &Registry) {
                     settle(&mut sim, stable);
                     assert_eq!(
                         sim.port_value(c.id, chip.index(9)).unwrap().bit(0),
-                        logisim_core::Bit::Error
+                        slew_core::Bit::Error
                     );
                 }
                 let wires = circuit.wires.clone();
@@ -157,16 +157,16 @@ pub fn run(registry: &Registry) {
                 circuit.replace_component(rotated);
                 assert_eq!(circuit.wires, wires);
                 circuit.replace_component(c.clone());
-                let encoded = logisim_file::serialize(&Project::single("main", circuit)).unwrap();
-                let parsed = logisim_file::parse(&encoded).unwrap();
+                let encoded = slew_file::serialize(&Project::single("main", circuit)).unwrap();
+                let parsed = slew_file::parse(&encoded).unwrap();
                 assert!(parsed.warnings.is_empty());
-                assert_eq!(logisim_file::serialize(&parsed.document).unwrap(), encoded);
+                assert_eq!(slew_file::serialize(&parsed.document).unwrap(), encoded);
                 sim.set_plugins(Registry::default());
                 sim.advance(128);
                 assert_eq!(sim.plugin_errors().count(), 1);
                 assert_eq!(
                     sim.port_value(c.id, chip.index(9)).unwrap().bit(0),
-                    logisim_core::Bit::Error
+                    slew_core::Bit::Error
                 );
             }
         }

@@ -10,13 +10,13 @@ mod tests;
 
 use buzzer::Buzzer;
 use clock::Clock;
-use logisim_plugin_api::*;
 use pixel::Pixel;
+use slew_plugin_api::*;
 use std::collections::VecDeque;
 use terminal::Terminal;
 use zerocopy::{FromBytes, IntoBytes};
 
-logisim_plugin_sdk::export_plugin!(
+slew_plugin_sdk::export_plugin!(
     handle,
     stable_with_flags = stable_frame,
     presentation = presentation,

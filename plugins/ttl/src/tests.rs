@@ -85,7 +85,7 @@ fn malformed_requests_do_not_bypass_schema_or_stateless_contract() {
 #[test]
 fn dip_pin_geometry_roles_and_attribute_edits_preserve_wires() {
     use crate::model::{Chip, Ttl};
-    use logisim_core::{Circuit, Component, Facing, Point};
+    use slew_core::{Circuit, Component, Facing, Point};
     let physical = [
         (10, 30),
         (30, 30),

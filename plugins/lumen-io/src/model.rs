@@ -1,4 +1,4 @@
-use logisim_plugin_api::*;
+use slew_plugin_api::*;
 use std::sync::OnceLock;
 
 pub const MINT: [u8; 4] = [102, 248, 196, 255];
@@ -159,7 +159,7 @@ pub fn manifest() -> &'static Manifest {
         Manifest {
             execution: Default::default(),
             abi: ABI_VERSION,
-            id: "org.logisim-rs.lumen-io".into(),
+            id: "org.slew.lumen-io".into(),
             version: "1.0.0".into(),
             name: "Lumen I/O".into(),
             tools: vec![tty, pixel, keys, rtc, buzzer],

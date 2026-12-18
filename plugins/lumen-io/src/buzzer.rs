@@ -1,5 +1,5 @@
 use crate::{INVALID, model::*, reading, write};
-use logisim_plugin_api::{
+use slew_plugin_api::{
     Shape, Signal,
     audio::{Command, CommandKind, Output, Waveform},
 };

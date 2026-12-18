@@ -60,7 +60,7 @@ fn image_import_replaces_all_words_atomically_and_preserves_clock() {
     };
     let imported = update(request.clone());
     let (stored, clock) = register_state::decode(&imported.state).unwrap().snapshot();
-    assert_eq!(clock, logisim_core::Bit::Zero);
+    assert_eq!(clock, slew_core::Bit::Zero);
     assert_eq!(stored[0].number(), Some(0));
     for (i, word) in stored.iter().enumerate().skip(1) {
         assert_eq!(word.number(), Some(0xffff0000 + i as u32));

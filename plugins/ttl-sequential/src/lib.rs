@@ -6,13 +6,13 @@ mod state;
 mod tests;
 #[cfg(any(test, feature = "host-check"))]
 pub mod validation;
-use logisim_core::Value;
-use logisim_plugin_api::presentation::Presentation;
-use logisim_plugin_api::*;
 use model::{Chip, OUTPUTS};
+use slew_core::Value;
+use slew_plugin_api::presentation::Presentation;
+use slew_plugin_api::*;
 use state::State;
 
-logisim_plugin_sdk::export_plugin!(
+slew_plugin_sdk::export_plugin!(
     handle,
     stable_with_flags = handle_stable_frame,
     presentation = ui_metadata,
@@ -166,8 +166,8 @@ fn respond(request: Request) -> Result<Response, String> {
     })
 }
 
-pub fn reconfiguration_policy() -> logisim_plugin_api::reconfiguration::Policy {
-    logisim_plugin_api::reconfiguration::Policy {
+pub fn reconfiguration_policy() -> slew_plugin_api::reconfiguration::Policy {
+    slew_plugin_api::reconfiguration::Policy {
         preserve: ["74165", "74165-powered"]
             .into_iter()
             .map(|tool| (tool.into(), vec!["internal".into()]))

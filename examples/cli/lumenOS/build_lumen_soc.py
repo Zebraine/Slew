@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the LumenSoC RV32IM board with the typed logisim-cli SDK."""
+"""Build the LumenSoC RV32IM board with the typed slew-cli SDK."""
 
 import argparse
 import hashlib
@@ -916,12 +916,12 @@ def build(client: sdk.Client, firmware: Path, output: Path) -> None:
         raise ValueError("Expected a .lrs output path")
     expected = hashlib.sha256(output.read_bytes()).hexdigest() if output.exists() else None
     source: sdk.PluginSourceInfo = {
-        "plugin": "org.logisim-rs.lumen-io",
+        "plugin": "org.slew.lumen-io",
         "version": "1.0.0",
         "fallback": "",
         "path": Path(os.path.relpath(MODULE, output.parent)).as_posix(),
     }
-    with client.create(output, main="LumenSoC", id_seed="logisim-rs/LumenSoC/v1") as project:
+    with client.create(output, main="LumenSoC", id_seed="slew/LumenSoC/v1") as project:
         construct(project, image(firmware), source)
         snapshot = project.snapshot()
         if snapshot["plugin_sources"] != [source]:

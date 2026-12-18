@@ -31,8 +31,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut modules = vec![];
     for module in &args[..args.len() - 2] {
         let module = module.canonicalize()?;
-        let plugin = logisim_plugin::Plugin::load(&read(&module, logisim_plugin::MAX_MODULE)?)?;
-        let source = logisim_core::plugin::PluginSource {
+        let plugin = slew_plugin::Plugin::load(&read(&module, slew_plugin::MAX_MODULE)?)?;
+        let source = slew_core::plugin::PluginSource {
             plugin: plugin.manifest().id.clone(),
             version: plugin.manifest().version.clone(),
             path: module
@@ -48,9 +48,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .iter()
         .map(|(p, s)| (p.manifest(), s.clone()))
         .collect();
-    let input = read(input_path, logisim_file::MAX_BYTES)?;
+    let input = read(input_path, slew_file::MAX_BYTES)?;
     let output =
-        logisim_ttl_plugin::migrate::convert_many(std::str::from_utf8(&input)?, &descriptions)?;
+        slew_ttl_plugin::migrate::convert_many(std::str::from_utf8(&input)?, &descriptions)?;
     fs::OpenOptions::new()
         .create_new(true)
         .write(true)

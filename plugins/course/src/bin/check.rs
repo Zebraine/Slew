@@ -1,8 +1,8 @@
 //! End-to-end checks against the separately compiled Wasm, never the native handler.
 //! Run with `--features host-check --bin course-plugin-check -- module.wasm [fixture.circ]`.
-use logisim_core::{Circuit, Component, Id, Kind, Point, Project, plugin::api};
-use logisim_plugin::Registry;
-use logisim_sim::{Bit, ProjectSimulator, Simulator};
+use slew_core::{Circuit, Component, Id, Kind, Point, Project, plugin::api};
+use slew_plugin::Registry;
+use slew_sim::{Bit, ProjectSimulator, Simulator};
 #[path = "check/scheduling.rs"]
 mod scheduling_checks;
 #[path = "check/stable.rs"]
@@ -58,13 +58,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     stable_checks::run(&registry, &tools)?;
     scheduling_checks::run(&registry, &tools);
     let (mut project, rf, clock, probe) = fixture(&tools);
-    let serialized = logisim_file::serialize(&project)?;
+    let serialized = slew_file::serialize(&project)?;
     if let Some(path) = args.next() {
         std::fs::write(path, &serialized)?;
     }
-    let imported = logisim_file::parse(&serialized)?;
+    let imported = slew_file::parse(&serialized)?;
     assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
-    assert_eq!(logisim_file::serialize(&imported.document)?, serialized);
+    assert_eq!(slew_file::serialize(&imported.document)?, serialized);
     let mut sim = Simulator::default();
     sim.synchronize(&project.main_circuit().circuit);
     sim.advance(64);
@@ -80,7 +80,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     sim.advance(64);
     assert_eq!(output(&sim, rf), Some(42));
     assert!(text(&sim, rf, "0000002A"));
-    assert_eq!(logisim_file::serialize(&project)?, serialized);
+    assert_eq!(slew_file::serialize(&project)?, serialized);
     // Runtime action and purely geometric edit must not reset the instance.
     sim.plugin_action(rf, "write".into(), "1 DEADBEEF".into());
     sim.advance(64);
@@ -93,7 +93,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         sim.advance(64);
         assert_eq!(output(&sim, rf), Some(0x12345678));
         assert!(text(&sim, rf, "00000000")); // x0 ignores the image's first word.
-        assert_eq!(logisim_file::serialize(&project)?, serialized);
+        assert_eq!(slew_file::serialize(&project)?, serialized);
         sim.plugin_action(rf, "write".into(), "1 DEADBEEF".into());
         sim.advance(64);
     }

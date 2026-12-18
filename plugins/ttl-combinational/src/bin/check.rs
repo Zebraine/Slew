@@ -1,14 +1,14 @@
 //! Execute independently built Wasm through both simulation protocols.
-use logisim_core::{Bit, Value};
-use logisim_plugin::{Plugin, Registry};
-use logisim_plugin_api::{Evaluation, Event};
-use logisim_ttl_combinational_plugin::{model::Chip, validation::*};
+use slew_core::{Bit, Value};
+use slew_plugin::{Plugin, Registry};
+use slew_plugin_api::{Evaluation, Event};
+use slew_ttl_combinational_plugin::{model::Chip, validation::*};
 #[path = "check/networks.rs"]
 mod networks;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args_os().nth(1).ok_or("Expected module.wasm")?;
     let plugin = Plugin::load(&std::fs::read(path)?)?;
-    assert_eq!(plugin.manifest().id, "org.logisim-rs.ttl-combinational");
+    assert_eq!(plugin.manifest().id, "org.slew.ttl-combinational");
     assert_eq!(plugin.manifest().tools.len(), 8);
     assert_eq!(
         plugin
