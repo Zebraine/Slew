@@ -74,6 +74,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 assert_eq!(slow.graphics, fast.graphics);
                 assert!(slow.state.is_empty());
                 assert_eq!(!fast.graphics.is_empty(), internal);
+                let headless = stable.outputs_headless(&inputs, &[])?;
+                assert_eq!(headless.outputs, fast.outputs);
+                assert!(headless.graphics.is_empty());
                 for (g, &[_, _, out]) in chip.kind.gates().iter().enumerate() {
                     assert_eq!(
                         Value::from(fast.outputs[chip.index(out)]).bit(0),

@@ -56,6 +56,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         assert_eq!(before, fast);
                     }
                     assert_eq!(!fast.graphics.is_empty(), internal);
+                    let headless = stable.outputs_headless(&values, &next.state)?;
+                    assert_eq!(headless.outputs, fast.outputs);
+                    assert!(headless.graphics.is_empty());
                     let again = stable.transition(&values, &next.state)?;
                     assert!(next.fixed_point);
                     assert_eq!(again.state, next.state);

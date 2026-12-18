@@ -50,6 +50,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     assert_eq!(slow.outputs, fast.outputs, "{} {values}", c.tool.id);
                     assert_eq!(slow.graphics, fast.graphics);
                     assert_eq!(!fast.graphics.is_empty(), internal);
+                    let headless = stable.outputs_headless(&inputs, &[])?;
+                    assert_eq!(headless.outputs, fast.outputs);
+                    assert!(headless.graphics.is_empty());
                     fingerprint(&mut hash, chip, &fast.outputs);
                     count += 1;
                 }
