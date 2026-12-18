@@ -9,19 +9,23 @@ use logisim_plugin::StableInstance;
 use logisim_plugin::metrics;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) struct Plan {
-    vm: StableInstance,
+pub(crate) struct Descriptor {
+    binding: Arc<logisim_plugin::StableBinding>,
     output_ports: Vec<usize>,
     sample_ports: Option<Vec<usize>>,
+}
+pub(crate) struct Plan {
+    vm: StableInstance,
+    descriptor: Arc<Descriptor>,
     output_inputs: Option<Vec<api::Signal>>,
     sample_inputs: Option<Vec<api::Signal>>,
     next_state: Option<api::StateTransition>,
 }
-impl Plan {
+impl Descriptor {
     pub fn compile(
         sim: &Simulator,
         dependencies: &mut BTreeSet<(Port, Port)>,
-    ) -> Result<BTreeMap<Id, Self>, Failure> {
+    ) -> Result<BTreeMap<Id, Arc<Self>>, Failure> {
         let mut plans = BTreeMap::new();
         for c in sim
             .circuit
@@ -33,22 +37,12 @@ impl Plan {
                 .plugin
                 .as_ref()
                 .ok_or(Failure::UnsupportedComponent(c.id))?;
-            let state = sim
-                .plugin_states
-                .get(&c.id)
-                .ok_or(Failure::UnsupportedComponent(c.id))?;
-            if let Some(message) = &state.error {
-                return Err(failure(c.id, message.clone()));
-            }
-            let vm = sim
+            let binding = sim
                 .plugins
-                .instantiate_stable(definition)
+                .stable_binding(definition)
                 .map_err(|message| failure(c.id, message))?
                 .ok_or(Failure::UnsupportedComponent(c.id))?;
-            let contract = vm.contract();
-            contract
-                .validate_state(&state.state)
-                .map_err(|message| failure(c.id, message))?;
+            let contract = binding.contract();
             for output in &contract.outputs {
                 for &input in &output.inputs {
                     for (_, source, _) in sim.network.port_sources((c.id, usize::from(input))) {
@@ -71,18 +65,38 @@ impl Plan {
                 .map(|ports| ports.iter().map(|&i| usize::from(i)).collect());
             plans.insert(
                 c.id,
-                Self {
-                    vm,
+                Arc::new(Self {
+                    binding,
                     output_ports,
                     sample_ports,
-                    output_inputs: None,
-                    sample_inputs: None,
-                    next_state: None,
-                },
+                }),
             );
         }
         Ok(plans)
     }
+
+    pub fn bind(self: &Arc<Self>, sim: &Simulator, id: Id) -> Result<Plan, Failure> {
+        let state = sim
+            .plugin_states
+            .get(&id)
+            .ok_or(Failure::UnsupportedComponent(id))?;
+        self.binding
+            .contract()
+            .validate_state(&state.state)
+            .map_err(|message| failure(id, message))?;
+        Ok(Plan {
+            vm: self
+                .binding
+                .instantiate()
+                .map_err(|message| failure(id, message))?,
+            descriptor: self.clone(),
+            output_inputs: None,
+            sample_inputs: None,
+            next_state: None,
+        })
+    }
+}
+impl Plan {
     pub fn invalidate(&mut self) {
         self.output_inputs = None;
         self.sample_inputs = None;
@@ -133,7 +147,7 @@ impl Simulator {
             if clean
                 || unchanged(
                     &phase.output_inputs,
-                    &phase.output_ports,
+                    &phase.descriptor.output_ports,
                     entry,
                     &self.values,
                 )
@@ -156,8 +170,14 @@ impl Simulator {
                     state.outputs = update.outputs;
                     state.graphics = update.graphics;
                     state.event_dirty = true;
-                    phase.output_inputs =
-                        Some(phase.output_ports.iter().map(|&i| inputs[i]).collect());
+                    phase.output_inputs = Some(
+                        phase
+                            .descriptor
+                            .output_ports
+                            .iter()
+                            .map(|&i| inputs[i])
+                            .collect(),
+                    );
                 }
                 Err(message) => {
                     state.fail(message.clone());
@@ -190,7 +210,7 @@ impl Simulator {
         for entry in &self.plan.plugins {
             let id = self.circuit.components[entry.component].id;
             let phase = plan.plugins.get_mut(&id).unwrap();
-            let Some(ports) = &phase.sample_ports else {
+            let Some(ports) = &phase.descriptor.sample_ports else {
                 #[cfg(feature = "plugin-metrics")]
                 metrics::count("stateless_skip");
                 continue;

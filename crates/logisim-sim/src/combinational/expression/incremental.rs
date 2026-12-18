@@ -198,12 +198,6 @@ impl Evaluator {
         Ok(refreshed)
     }
 
-    pub(crate) fn output_slots(&self) -> impl Iterator<Item = (Port, usize)> + '_ {
-        self.program
-            .outputs
-            .iter()
-            .map(|(&port, &slot)| (port, slot))
-    }
     pub(crate) fn changed_slots(&self) -> impl Iterator<Item = (usize, Value)> + '_ {
         self.changed
             .iter()

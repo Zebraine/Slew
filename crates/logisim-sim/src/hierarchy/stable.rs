@@ -149,7 +149,7 @@ impl ProjectSimulator {
 
     /// Detect cycles crossing definition boundaries. State outputs have no incoming
     /// edges, so legitimate register feedback does not become combinational feedback.
-    fn check_stable_bridges(&self) -> Result<(), Error> {
+    pub(super) fn check_stable_bridges(&self) -> Result<(), Error> {
         if self.bridges.is_empty() {
             return Ok(());
         }
@@ -166,13 +166,19 @@ impl ProjectSimulator {
         }
         let mut edges = vec![vec![]; indices.len()];
         for (path, instance) in &self.states {
-            let plan = instance.sim.stable_plan.as_ref().unwrap().as_ref().unwrap();
+            let plan = instance
+                .sim
+                .stable_template
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap();
             for &(source, target) in &plan.dependencies {
                 let from = indices[&(path.clone(), source)];
                 edges[from].push(indices[&(path.clone(), target)]);
             }
         }
-        for bridge in &self.bridges {
+        for bridge in self.bridges.iter() {
             let (source_path, source_port, target) = if bridge.output {
                 (
                     &bridge.child,

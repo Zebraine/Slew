@@ -3,9 +3,15 @@ use crate::{Bit, Simulator, Value};
 use logisim_core::{Circuit, Component, Id, Kind, MatrixInput};
 use std::collections::BTreeMap;
 
+#[derive(Clone)]
 pub(crate) struct MatrixState {
     layout: (u8, u8, MatrixInput),
     until: Vec<u64>,
+}
+impl MatrixState {
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        self.until.capacity() * size_of::<u64>()
+    }
 }
 fn layout(c: &Component) -> (u8, u8, MatrixInput) {
     (

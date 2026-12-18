@@ -21,27 +21,34 @@ struct Link {
     next: usize,
     driver: usize,
     pin: Option<usize>,
-    last: Option<Value>,
 }
 
-pub(super) struct Links {
+pub(super) struct Topology {
     heads: Vec<usize>,
     links: Vec<Link>,
+    _lease: Lease,
+}
+pub(super) struct Links {
+    topology: Arc<Topology>,
+    last: Vec<Option<Value>>,
     deltas: Vec<usize>,
     initial: bool,
     _lease: Lease,
 }
 
-impl Links {
-    fn compile(states: &BTreeMap<Path, Instance>, bridges: &[Bridge]) -> Option<Box<Self>> {
-        let nets = states.values().try_fold(0usize, |sum, s| {
-            sum.checked_add(s.sim.dense.as_ref().map(|_| s.sim.values.len())?)
-        })?;
+impl Topology {
+    pub(super) fn compile(
+        states: &BTreeMap<Path, Instance>,
+        bridges: &[Bridge],
+    ) -> Option<Arc<Self>> {
+        let nets = states
+            .values()
+            .try_fold(0usize, |sum, s| sum.checked_add(s.sim.network.nets.len()))?;
         let mut budget = Estimate::default();
         budget.array::<Self>(1)?;
         budget.array::<usize>(nets)?;
         budget.array::<Link>(bridges.len())?;
-        budget.array::<usize>(bridges.len())?;
+
         budget.array::<(&Path, usize)>(states.len())?;
         budget.array::<(usize, usize)>(bridges.len())?;
         let lease = budget.reserve()?;
@@ -50,7 +57,7 @@ impl Links {
             .iter()
             .map(|(path, s)| {
                 let offset = base;
-                base += s.sim.values.len();
+                base += s.sim.network.nets.len();
                 (path, offset)
             })
             .collect();
@@ -83,7 +90,6 @@ impl Links {
                 next: heads[net],
                 driver,
                 pin,
-                last: None,
             });
             heads[net] = links.len() - 1;
         }
@@ -93,21 +99,36 @@ impl Links {
         if destinations.windows(2).any(|w| w[0] == w[1]) {
             return None;
         }
-        Some(Box::new(Self {
+        Some(Arc::new(Self {
             heads,
             links,
-            deltas: Vec::with_capacity(bridges.len()),
+            _lease: lease,
+        }))
+    }
+}
+impl Links {
+    fn bind(topology: Arc<Topology>) -> Option<Box<Self>> {
+        let n = topology.links.len();
+        let mut budget = Estimate::default();
+        budget.array::<Self>(1)?;
+        budget.array::<usize>(n)?;
+        budget.array::<Option<Value>>(n)?;
+        let lease = budget.reserve()?;
+        Some(Box::new(Self {
+            topology,
+            last: vec![None; n],
+            deltas: Vec::with_capacity(n),
             initial: true,
             _lease: lease,
         }))
     }
 
     fn gather(&mut self, net: usize, value: Value) {
-        let mut i = self.heads[net];
+        let mut i = self.topology.heads[net];
         while i != usize::MAX {
-            let link = &mut self.links[i];
-            if link.last != Some(value) {
-                link.last = Some(value);
+            let link = &self.topology.links[i];
+            if self.last[i] != Some(value) {
+                self.last[i] = Some(value);
                 self.deltas.push(i);
             }
             i = link.next;
@@ -135,8 +156,8 @@ impl Links {
         self.deltas.sort_unstable();
         for &i in &self.deltas {
             let b = &bridges[i];
-            let link = &self.links[i];
-            let mut value = link.last.unwrap();
+            let link = &self.topology.links[i];
+            let mut value = self.last[i].unwrap();
             let target = if b.output { &b.parent } else { &b.child };
             let sim = &mut states.get_mut(target).unwrap().sim;
             if let Some(component) = link.pin {
@@ -161,8 +182,16 @@ impl ProjectSimulator {
             return;
         }
         if matches!(self.links, Cache::Unbound) {
-            self.links =
-                Links::compile(&self.states, &self.bridges).map_or(Cache::Scan, Cache::Bound);
+            let topology = if self.states.values().any(|s| s.sim.dense.is_none()) {
+                None
+            } else if let Some(t) = &self.template {
+                t.topology()
+            } else {
+                Topology::compile(&self.states, &self.bridges)
+            };
+            self.links = topology
+                .and_then(Links::bind)
+                .map_or(Cache::Scan, Cache::Bound);
         }
         if let Cache::Bound(links) = &mut self.links {
             links.refresh(&mut self.states, &self.bridges);

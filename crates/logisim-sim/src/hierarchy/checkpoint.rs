@@ -1,0 +1,240 @@
+//! Settled runtime snapshots in the immutable expansion's instance order.
+use super::*;
+use crate::{
+    displays, engine, memory, network, plugins, progress::Propagation, sequential, terminal,
+    work::WorkSet,
+};
+use logisim_core::Point;
+use logisim_plugin::Registry;
+
+/// A reusable snapshot of all active instances. Cloning shares the immutable
+/// snapshot, never live stores, evaluator slots or mutable guest data.
+#[derive(Clone)]
+pub struct ProjectCheckpoint(Arc<Snapshot>);
+
+struct Snapshot {
+    template: CompiledTemplate,
+    states: Vec<State>,
+    ticks: u64,
+    enabled: bool,
+    limited: bool,
+    progress: Propagation,
+    error: Option<String>,
+    stable_active: bool,
+}
+
+struct State {
+    plugins: BTreeMap<Id, plugins::Snapshot>,
+    inputs: BTreeMap<Id, Value>,
+    joysticks: BTreeMap<Id, Point>,
+    terminals: BTreeMap<Id, terminal::State>,
+    matrices: BTreeMap<Id, displays::MatrixState>,
+    display_ticks: u64,
+    storage: engine::States<sequential::State>,
+    memories: engine::States<memory::State>,
+    drives: BTreeMap<network::Port, Value>,
+    pending: BTreeMap<network::Port, Value>,
+    resolution: network::Resolution,
+    values: Vec<Value>,
+    initial_batch: bool,
+    enabled: bool,
+    limited: bool,
+    progress: Propagation,
+}
+
+// Allow for half-full B-tree nodes, including a small map's first leaf.
+fn tree_bytes<K, V>(len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    (len * 2).max(11) * (size_of::<(K, V)>() + size_of::<usize>())
+}
+fn map_bytes<K, V>(map: &BTreeMap<K, V>) -> usize {
+    tree_bytes::<K, V>(map.len())
+}
+
+impl State {
+    fn capture(sim: &Simulator) -> Self {
+        // Direct dense buses bypass the event bit cache. Materialize a canonical
+        // copy without evicting the live simulator's hot tables or bridge deltas.
+        let drives = if sim.dense.is_some() {
+            sim.network
+                .drivers
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &port)| sim.resolution.drive(i).map(|value| (port, value)))
+                .collect()
+        } else {
+            sim.drives.clone()
+        };
+        Self {
+            plugins: sim
+                .plugin_states
+                .iter()
+                .map(|(&id, state)| (id, state.snapshot()))
+                .collect(),
+            inputs: sim.inputs.clone(),
+            joysticks: sim.joysticks.clone(),
+            terminals: sim.terminals.clone(),
+            matrices: sim.matrices.clone(),
+            display_ticks: sim.display_ticks,
+            storage: sim.storage.clone(),
+            memories: sim.memories.clone(),
+            resolution: network::Resolution::new(&sim.network, &drives),
+            drives,
+            pending: sim.pending.clone(),
+            values: sim.values.clone(),
+            initial_batch: sim.initial_batch,
+            enabled: sim.enabled,
+            limited: sim.limited,
+            progress: sim.progress.clone(),
+        }
+    }
+
+    fn buffer_bytes(&self) -> usize {
+        map_bytes(&self.inputs)
+            + map_bytes(&self.joysticks)
+            + map_bytes(&self.drives)
+            + map_bytes(&self.pending)
+            + map_bytes(&self.plugins)
+            + self
+                .plugins
+                .values()
+                .map(plugins::Snapshot::buffer_bytes)
+                .sum::<usize>()
+            + map_bytes(&self.matrices)
+            + self
+                .matrices
+                .values()
+                .map(displays::MatrixState::buffer_bytes)
+                .sum::<usize>()
+            + map_bytes(&self.terminals)
+            + self
+                .terminals
+                .values()
+                .map(terminal::State::buffer_bytes)
+                .sum::<usize>()
+            + self.values.capacity() * size_of::<Value>()
+            + self.resolution.buffer_bytes()
+            + size_of_val(self.storage.entries())
+            + size_of_val(self.memories.entries())
+            + self
+                .memories
+                .entries()
+                .iter()
+                .map(|(_, state)| tree_bytes::<u32, u32>(state.contents().boundaries().count()))
+                .sum::<usize>()
+    }
+
+    fn restore(&self, sim: &mut Simulator) -> Result<(), String> {
+        sim.reset_stable_caches();
+        if sim.plugin_states.len() != self.plugins.len() {
+            sim.synchronize_plugins(&sim.circuit.clone());
+        }
+        for (id, saved) in &self.plugins {
+            sim.plugin_states
+                .get_mut(id)
+                .ok_or("Missing plugin component.")?
+                .restore(saved)?;
+        }
+        sim.inputs.clone_from(&self.inputs);
+        sim.joysticks.clone_from(&self.joysticks);
+        sim.terminals.clone_from(&self.terminals);
+        sim.matrices.clone_from(&self.matrices);
+        sim.display_ticks = self.display_ticks;
+        sim.storage.clone_from(&self.storage);
+        sim.memories.clone_from(&self.memories);
+        sim.drives.clone_from(&self.drives);
+        sim.pending.clone_from(&self.pending);
+        sim.resolution.clone_from(&self.resolution);
+        sim.values.clone_from(&self.values);
+        sim.changed_nets = WorkSet::new(sim.network.nets.len());
+        sim.initial_batch = self.initial_batch;
+        sim.enabled = self.enabled;
+        sim.limited = self.limited;
+        sim.progress.clone_from(&self.progress);
+        Ok(())
+    }
+}
+
+impl ProjectCheckpoint {
+    /// Estimated private bytes excluding the shared project and compilation.
+    /// Charge each copy-on-write RAM image in full at its compressed size.
+    pub fn estimated_bytes(&self) -> usize {
+        size_of::<Snapshot>()
+            + self.0.states.capacity() * size_of::<State>()
+            + self.0.states.iter().map(State::buffer_bytes).sum::<usize>()
+            + self.0.error.as_ref().map_or(0, String::capacity)
+    }
+    pub fn template(&self) -> &CompiledTemplate {
+        &self.0.template
+    }
+}
+
+impl ProjectSimulator {
+    /// Includes a partially completed Stable closure even when the drive queue is empty.
+    pub fn is_settled(&self) -> bool {
+        self.pending_count() == 0
+    }
+
+    pub fn checkpoint(&mut self) -> Result<ProjectCheckpoint, String> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        if self.states.is_empty() {
+            return Err("No active simulation root.".into());
+        }
+        if !self.is_settled() {
+            return Err("Simulation has pending propagation.".into());
+        }
+        Ok(ProjectCheckpoint(Arc::new(Snapshot {
+            template: self.current_template(),
+            states: self
+                .states
+                .values()
+                .map(|i| State::capture(&i.sim))
+                .collect(),
+            ticks: self.ticks,
+            enabled: self.enabled,
+            progress: self.progress.clone(),
+            limited: self.limited,
+            error: self.error.clone(),
+            stable_active: self.stable_active,
+        })))
+    }
+
+    /// Reuse the active component VMs when restoring the same compilation.
+    pub fn restore(&mut self, checkpoint: &ProjectCheckpoint) -> Result<(), String> {
+        if !self
+            .template
+            .as_ref()
+            .is_some_and(|t| t.shares_compilation(checkpoint.template()))
+        {
+            *self = Self::from_checkpoint(checkpoint, checkpoint.template().registry())?;
+            return Ok(());
+        }
+        let snapshot = &checkpoint.0;
+        for (instance, saved) in self.states.values_mut().zip(&snapshot.states) {
+            saved.restore(&mut instance.sim)?;
+        }
+        self.links = links::Cache::default();
+        self.cached_roots.clear();
+        self.ticks = snapshot.ticks;
+        self.enabled = snapshot.enabled;
+        self.limited = snapshot.limited;
+        self.progress.clone_from(&snapshot.progress);
+        self.error.clone_from(&snapshot.error);
+        self.stable_active = snapshot.stable_active;
+        Ok(())
+    }
+
+    /// Allocate independent stores directly from the template, without reset events.
+    pub fn from_checkpoint(
+        checkpoint: &ProjectCheckpoint,
+        plugins: Registry,
+    ) -> Result<Self, String> {
+        let mut runtime = checkpoint.template().bind(plugins)?;
+        runtime.restore(checkpoint)?;
+        Ok(runtime)
+    }
+}

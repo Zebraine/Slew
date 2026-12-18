@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 /// State is stored once, sorted for infrequent id-based edits and views.
 /// A stable plan binds each entry to its slot until the next electrical edit.
+#[derive(Clone)]
 pub(crate) struct States<T>(Box<[(Id, T)]>);
 impl<T> FromIterator<(Id, T)> for States<T> {
     fn from_iter<I: IntoIterator<Item = (Id, T)>>(items: I) -> Self {
@@ -20,6 +21,9 @@ impl<T> Default for States<T> {
     }
 }
 impl<T> States<T> {
+    pub fn entries(&self) -> &[(Id, T)] {
+        &self.0
+    }
     pub fn slot(&self, id: &Id) -> Option<usize> {
         self.0.binary_search_by_key(id, |e| e.0).ok()
     }
@@ -40,19 +44,46 @@ impl<T> States<T> {
 impl Simulator {
     /// Recompile edited topology. Selection, input pokes and view changes are not document edits.
     pub fn synchronize(&mut self, circuit: &Circuit) -> bool {
-        if self.circuit == *circuit {
+        if *self.circuit == *circuit {
             return false;
         }
         self.synchronize_displays(circuit);
         self.synchronize_terminals(circuit);
         self.synchronize_plugins(circuit);
         if electrically_equal(&self.circuit, circuit) {
-            self.circuit = circuit.clone();
+            self.circuit = circuit.clone().into();
             // Text insertion/removal can shift indices without changing any nets.
-            self.plan = crate::execution::Plan::compile(circuit, &self.network);
+            self.plan = crate::execution::Plan::compile(circuit, &self.network).into();
             self.update_displays(None);
             return false;
         }
+        self.adapt_state(circuit);
+        self.restore_event_drives();
+        let held = self
+            .drives
+            .iter()
+            .filter(|((id, index), _)| {
+                *index < 7
+                    && circuit.component(*id).is_some_and(|c| {
+                        c.kind == Kind::Plexer(logisim_core::Plexer::DisplayDecoder)
+                            && self
+                                .circuit
+                                .component(*id)
+                                .is_some_and(|old| old.kind == c.kind)
+                    })
+            })
+            .map(|(p, v)| (*p, *v))
+            .collect();
+        self.circuit = circuit.clone().into();
+        self.network = Network::compile(circuit).into();
+        self.initial_resolution = None;
+        self.stable_template = None;
+        self.plan = crate::execution::Plan::compile(circuit, &self.network).into();
+        self.stable_plan = None;
+        self.initialize(held);
+        true
+    }
+    pub(crate) fn adapt_state(&mut self, circuit: &Circuit) {
         self.inputs = circuit
             .components
             .iter()
@@ -107,28 +138,6 @@ impl Simulator {
                 (c.id, state)
             })
             .collect();
-        self.restore_event_drives();
-        let held = self
-            .drives
-            .iter()
-            .filter(|((id, index), _)| {
-                *index < 7
-                    && circuit.component(*id).is_some_and(|c| {
-                        c.kind == Kind::Plexer(logisim_core::Plexer::DisplayDecoder)
-                            && self
-                                .circuit
-                                .component(*id)
-                                .is_some_and(|old| old.kind == c.kind)
-                    })
-            })
-            .map(|(p, v)| (*p, *v))
-            .collect();
-        self.circuit = circuit.clone();
-        self.network = Network::compile(circuit);
-        self.plan = crate::execution::Plan::compile(circuit, &self.network);
-        self.stable_plan = None;
-        self.initialize(held);
-        true
     }
     pub fn reset(&mut self) {
         // Plugin phase VMs (including faulted ones) cannot survive an explicit reset.
@@ -189,7 +198,10 @@ impl Simulator {
             })
             .map(|(id, value)| ((*id, 0), *value))
             .collect();
-        self.resolution = network::Resolution::new(&self.network, &self.drives);
+        self.resolution = match &self.initial_resolution {
+            Some(initial) if self.drives.is_empty() => (**initial).clone(),
+            _ => network::Resolution::new(&self.network, &self.drives),
+        };
         self.values = self.resolution.values(&self.network);
         self.changed_nets = crate::work::WorkSet::new(self.network.nets.len());
         // Held decoder outputs are restored before their first ordinary sample.

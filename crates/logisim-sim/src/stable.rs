@@ -14,6 +14,7 @@ use crate::combinational::{BoundaryReason, CompileStats, Evaluator, Port};
 use crate::work::WorkSet;
 use crate::{Bit, PROPAGATION_LIMIT, Simulator, Value};
 use logisim_core::{Id, Kind, MemoryInterface, Trigger};
+use std::sync::Arc;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -76,19 +77,26 @@ impl Report {
     }
 }
 
-pub(crate) struct Plan {
-    evaluator: Evaluator,
+pub(crate) struct Template {
+    compiled: crate::combinational::CompiledCircuit,
     input_drivers: Vec<usize>,
+    layout: Option<Arc<dense::Layout>>,
     stats: CompileStats,
     pub dependencies: BTreeSet<(Port, Port)>,
+    plugins: BTreeMap<Id, Arc<crate::plugins::stable::Descriptor>>,
+    memories: Vec<Arc<memory::Descriptor>>,
+}
+pub(crate) struct Plan {
+    template: Arc<Template>,
+    evaluator: Evaluator,
     pub plugins: BTreeMap<Id, crate::plugins::stable::Plan>,
     memories: Vec<memory::Plan>,
     materialized: bool,
     state_changes: WorkSet,
     sample_all: bool,
 }
-impl Plan {
-    fn compile(sim: &Simulator) -> Result<Self, Failure> {
+impl Template {
+    pub(crate) fn compile(sim: &Simulator) -> Result<Self, Failure> {
         let compiled = sim.compile_combinational();
         let analysis = compiled.analysis();
         for b in &analysis.boundaries {
@@ -150,7 +158,7 @@ impl Plan {
                 });
             }
         }
-        let input_drivers = compiled
+        let input_drivers: Vec<_> = compiled
             .input_ports()
             .map(|port| sim.network.driver_indices[&port])
             .collect();
@@ -169,16 +177,30 @@ impl Plan {
                     })
             })
             .collect();
-        let plugins = crate::plugins::stable::Plan::compile(sim, &mut dependencies)?;
-        let memories = memory::Plan::compile(sim, &mut dependencies);
+        let plugins = crate::plugins::stable::Descriptor::compile(sim, &mut dependencies)?;
+        let memories = memory::Descriptor::compile(sim, &mut dependencies);
         check_feedback(&dependencies)?;
         Ok(Self {
-            evaluator: compiled.evaluator(),
+            layout: dense::Layout::compile(sim, &compiled, &input_drivers),
             input_drivers,
             stats: compiled.stats(),
             dependencies,
             plugins,
             memories,
+            compiled,
+        })
+    }
+
+    fn bind(self: &Arc<Self>, sim: &Simulator) -> Result<Plan, Failure> {
+        Ok(Plan {
+            template: self.clone(),
+            evaluator: self.compiled.evaluator(),
+            plugins: self
+                .plugins
+                .iter()
+                .map(|(&id, d)| Ok((id, d.bind(sim, id)?)))
+                .collect::<Result<_, Failure>>()?,
+            memories: self.memories.iter().map(memory::Descriptor::bind).collect(),
             materialized: false,
             state_changes: WorkSet::new(sim.network.nets.len()),
             sample_all: true,
@@ -216,7 +238,20 @@ impl Simulator {
     pub(crate) fn release_stable(&mut self) {
         self.restore_event_drives();
         self.stable_plan = None;
+        self.stable_template = None;
         self.changed_nets = WorkSet::new(self.network.nets.len());
+    }
+
+    pub(crate) fn reset_stable_caches(&mut self) {
+        self.dense = None;
+        if self.runtime_plugin_failure().is_some() || matches!(self.stable_plan, Some(Err(_))) {
+            self.stable_plan = None;
+        }
+        self.invalidate_stable_values();
+        if let Some(Ok(plan)) = &mut self.stable_plan {
+            plan.state_changes.clear();
+            plan.evaluator = plan.template.compiled.evaluator();
+        }
     }
 
     pub(crate) fn invalidate_stable_values(&mut self) {
@@ -231,15 +266,22 @@ impl Simulator {
             }
         }
     }
+    pub(crate) fn compile_stable(&mut self) -> Result<Arc<Template>, Failure> {
+        if self.stable_template.is_none() {
+            self.stable_template = Some(Template::compile(self).map(Arc::new));
+        }
+        self.stable_template.as_ref().unwrap().clone()
+    }
     pub(crate) fn prepare_stable(&mut self) -> Result<CompileStats, Failure> {
         if let Some(failure) = self.stable_plugin_error() {
             return Err(failure);
         }
         if self.stable_plan.is_none() {
-            self.stable_plan = Some(Plan::compile(self));
+            let template = self.compile_stable();
+            self.stable_plan = Some(template.and_then(|t| t.bind(self)));
         }
         match self.stable_plan.as_ref().unwrap() {
-            Ok(plan) => Ok(plan.stats),
+            Ok(plan) => Ok(plan.template.stats),
             Err(reason) => Err(reason.clone()),
         }
     }
@@ -275,7 +317,7 @@ impl Simulator {
             .evaluator
             .evaluate_bound(dirty, |index, width| {
                 self.resolution
-                    .drive(plan.input_drivers[index])
+                    .drive(plan.template.input_drivers[index])
                     .unwrap_or_else(|| Value::filled(width, Bit::Unknown))
             })
             .expect("runtime drive widths match compiled topology");
@@ -285,7 +327,7 @@ impl Simulator {
         if let Some(dense) = &mut self.dense {
             if plan.materialized {
                 for (slot, value) in plan.evaluator.changed_slots() {
-                    dense.schedule(&self.resolution, dense.outputs[slot], value);
+                    dense.schedule(&self.resolution, dense.layout.outputs[slot], value);
                 }
             } else {
                 for (port, value) in plan.evaluator.values() {

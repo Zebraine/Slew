@@ -29,7 +29,7 @@ fn pause_step_reset_and_cancelled_input_changes_preserve_batch_boundaries() {
     sim.set_enabled(true);
     sim.advance(16);
     assert_eq!(sim.port_value(output, 0).unwrap().number(), Some(0));
-    assert_eq!(sim.circuit, circuit);
+    assert_eq!(*sim.circuit, circuit);
 }
 
 #[test]

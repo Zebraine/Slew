@@ -2,15 +2,30 @@
 use super::*;
 use logisim_core::MemoryRole;
 
-pub(super) struct Plan {
+pub(super) struct Descriptor {
     entry: usize,
     slot: usize,
     driver: usize,
     read_ports: Vec<usize>,
+}
+pub(super) struct Plan {
+    descriptor: std::sync::Arc<Descriptor>,
     inputs: Vec<Value>,
 }
-impl Plan {
-    pub fn compile(sim: &Simulator, dependencies: &mut BTreeSet<(Port, Port)>) -> Vec<Self> {
+impl Descriptor {
+    pub fn compile(
+        sim: &Simulator,
+        dependencies: &mut BTreeSet<(Port, Port)>,
+    ) -> Vec<std::sync::Arc<Self>> {
+        // Runtime States are sorted by component ID, independent of document order.
+        let mut slots: Vec<_> = sim
+            .circuit
+            .components
+            .iter()
+            .filter(|c| c.kind == Kind::Ram)
+            .map(|c| c.id)
+            .collect();
+        slots.sort_unstable();
         sim.plan
             .memories
             .iter()
@@ -32,16 +47,24 @@ impl Plan {
                         dependencies.insert((source, (c.id, 0)));
                     }
                 }
-                Some(Self {
+                Some(std::sync::Arc::new(Self {
                     entry: index,
-                    slot: sim.memories.slot(&c.id).unwrap(),
+                    slot: slots.binary_search(&c.id).unwrap(),
                     driver: sim.network.driver_indices[&(c.id, 0)],
-                    inputs: Vec::with_capacity(read_ports.len()),
+
                     read_ports,
-                })
+                }))
             })
             .collect()
     }
+    pub fn bind(self: &std::sync::Arc<Self>) -> Plan {
+        Plan {
+            descriptor: self.clone(),
+            inputs: Vec::with_capacity(self.read_ports.len()),
+        }
+    }
+}
+impl Plan {
     pub fn invalidate(&mut self) {
         self.inputs.clear();
     }
@@ -70,13 +93,14 @@ impl Simulator {
                 .as_mut()
                 .unwrap()
                 .memories[i];
-            let entry = &self.plan.memories[read.entry];
+            let desc = &read.descriptor;
+            let entry = &self.plan.memories[desc.entry];
             let c = &self.circuit.components[entry.component];
             if !read.inputs.is_empty()
                 && read
                     .inputs
                     .iter()
-                    .zip(&read.read_ports)
+                    .zip(&desc.read_ports)
                     .all(|(&value, &port)| value == entry.port(port, &self.values))
             {
                 continue;
@@ -84,12 +108,12 @@ impl Simulator {
             let ports = entry.sample_state(&self.values, &mut scratch);
             let value = self
                 .memories
-                .by_slot_mut(read.slot)
+                .by_slot_mut(desc.slot)
                 .read(&c.memory_logic().expect("RAM configuration"), ports);
             read.inputs.clear();
             read.inputs
-                .extend(read.read_ports.iter().map(|&port| ports[port]));
-            let driver = read.driver;
+                .extend(desc.read_ports.iter().map(|&port| ports[port]));
+            let driver = desc.driver;
             self.schedule_indexed(driver, value);
             evaluated += 1;
         }
@@ -106,13 +130,14 @@ impl Simulator {
         }
         let mut scratch = [Value::filled(0, Bit::Unknown); 9];
         for read in &mut plan.memories {
-            let entry = &self.plan.memories[read.entry];
+            let desc = &read.descriptor;
+            let entry = &self.plan.memories[desc.entry];
             let c = &self.circuit.components[entry.component];
             if !entry.affected(changes) {
                 continue;
             }
             sampled += 1;
-            if self.memories.by_slot_mut(read.slot).sample(
+            if self.memories.by_slot_mut(desc.slot).sample(
                 &c.memory_logic().expect("RAM configuration"),
                 entry.sample_state(&self.values, &mut scratch),
             ) {

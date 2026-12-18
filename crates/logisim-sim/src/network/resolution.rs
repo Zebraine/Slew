@@ -33,7 +33,7 @@ impl Network {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Resolution {
     drivers: Vec<Option<Value>>,
     bits: Vec<Bit>,
@@ -56,6 +56,13 @@ impl Resolution {
             dirty_bits: WorkSet::new(network.bit_drivers.len()),
             dirty_nets: WorkSet::new(network.nets.len()),
         }
+    }
+    // Fresh snapshot resolutions have empty dirty queues.
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        self.drivers.capacity() * size_of::<Option<Value>>()
+            + self.bits.capacity() * size_of::<Bit>()
+            + self.dirty_bits.buffer_bytes()
+            + self.dirty_nets.buffer_bytes()
     }
     pub fn drive(&self, driver: usize) -> Option<Value> {
         self.drivers[driver]

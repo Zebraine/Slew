@@ -12,38 +12,35 @@ pub(crate) struct Storage {
     pub output: usize,
     pub secondary: Option<usize>,
 }
-pub(crate) struct Dense {
+pub(super) struct Layout {
     pub storage: Vec<Storage>,
-    pending: Vec<Option<Value>>,
-    queued: WorkSet,
-    pub count: usize,
     routes: Vec<Route>,
     inputs: Vec<usize>,
-    pub(super) dirty_inputs: Vec<usize>,
-    pub(super) outputs: Vec<usize>,
-    pub changed: WorkSet,
+    pub outputs: Vec<usize>,
     _lease: Lease,
 }
-
-impl Dense {
-    pub(super) fn compile(sim: &Simulator, plan: &Plan) -> Option<Box<Self>> {
+impl Layout {
+    pub fn compile(
+        sim: &Simulator,
+        compiled: &crate::combinational::CompiledCircuit,
+        input_drivers: &[usize],
+    ) -> Option<Arc<Self>> {
         let mut budget = Estimate::default();
         let n = sim.network.drivers.len();
-        let nets = sim.network.nets.len();
-        let slots = plan.stats.value_slots;
+        let slots = compiled.stats().value_slots;
         budget.array::<Self>(1)?;
-        budget.array::<Option<Value>>(n)?;
-        budget.array::<(bool, usize)>(n)?;
         budget.array::<Route>(n)?;
         budget.array::<usize>(n)?;
-        budget.array::<usize>(plan.input_drivers.len())?;
         budget.array::<usize>(slots)?;
-        budget.array::<(bool, usize)>(nets)?;
-        // Charge both packed program and working slots conservatively even
-        // though they replace larger mandatory Value arrays.
-        budget.array::<[crate::packed::Packed; 2]>(slots)?;
         budget.array::<Storage>(sim.plan.storage.len())?;
         let lease = budget.reserve()?;
+        let mut ids: Vec<_> = sim
+            .plan
+            .storage
+            .iter()
+            .map(|e| sim.circuit.components[e.component].id)
+            .collect();
+        ids.sort_unstable();
         let storage = sim
             .plan
             .storage
@@ -56,29 +53,63 @@ impl Dense {
                     _ => None,
                 };
                 Storage {
-                    slot: sim.storage.slot(&c.id).expect("sequential state"),
+                    slot: ids.binary_search(&c.id).expect("sequential state"),
                     output: sim.network.driver_indices[&(c.id, 0)],
                     secondary: secondary.map(|port| sim.network.driver_indices[&(c.id, port)]),
                 }
             })
             .collect();
         let mut inputs = vec![usize::MAX; n];
-        for (i, &driver) in plan.input_drivers.iter().enumerate() {
+        for (i, &driver) in input_drivers.iter().enumerate() {
             inputs[driver] = i;
         }
         let mut outputs = vec![usize::MAX; slots];
-        for (port, slot) in plan.evaluator.output_slots() {
+        for (port, slot) in compiled.output_slots() {
             outputs[slot] = *sim.network.driver_indices.get(&port)?;
         }
-        let mut dense = Box::new(Self {
+        Some(Arc::new(Self {
             storage,
+            inputs,
+            outputs,
+            routes: (0..n).map(|d| sim.network.route(d)).collect(),
+            _lease: lease,
+        }))
+    }
+}
+
+pub(crate) struct Dense {
+    pub(super) layout: Arc<Layout>,
+    pending: Vec<Option<Value>>,
+    queued: WorkSet,
+    pub count: usize,
+    pub(super) dirty_inputs: Vec<usize>,
+    pub changed: WorkSet,
+    _lease: Lease,
+}
+impl Dense {
+    pub fn storage(&self, index: usize) -> Storage {
+        self.layout.storage[index]
+    }
+    pub(super) fn compile(sim: &Simulator, plan: &Plan) -> Option<Box<Self>> {
+        let layout = plan.template.layout.as_ref()?.clone();
+        let mut budget = Estimate::default();
+        let n = sim.network.drivers.len();
+        let nets = sim.network.nets.len();
+        budget.array::<Self>(1)?;
+        budget.array::<Option<Value>>(n)?;
+        budget.array::<(bool, usize)>(n)?;
+        budget.array::<usize>(plan.template.input_drivers.len())?;
+        budget.array::<(bool, usize)>(nets)?;
+        budget.array::<[crate::packed::Packed; 2]>(plan.template.stats.value_slots)?;
+        let lease = budget.reserve()?;
+        let mut dense = Box::new(Self {
+            layout,
             pending: vec![None; n],
             queued: WorkSet::reserved(n),
             count: 0,
-            routes: (0..n).map(|d| sim.network.route(d)).collect(),
-            inputs,
-            dirty_inputs: Vec::with_capacity(plan.input_drivers.len()),
-            outputs,
+
+            dirty_inputs: Vec::with_capacity(plan.template.input_drivers.len()),
+
             changed: WorkSet::reserved(nets),
             _lease: lease,
         });
@@ -119,10 +150,10 @@ impl Dense {
         self.dirty_inputs.clear();
         let updates = self.queued.items.iter().filter_map(|&i| {
             let value = self.pending[i].take()?;
-            if self.inputs[i] != usize::MAX {
-                self.dirty_inputs.push(self.inputs[i]);
+            if self.layout.inputs[i] != usize::MAX {
+                self.dirty_inputs.push(self.layout.inputs[i]);
             }
-            Some((i, self.routes[i], value))
+            Some((i, self.layout.routes[i], value))
         });
         resolution.update_indexed(network, updates, values, changed);
         self.queued.clear();

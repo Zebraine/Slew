@@ -283,3 +283,92 @@ fn custom_package_rotation_works_and_visual_edits_preserve_paused_signals() {
     assert_eq!(sim.steps(), steps);
     assert_eq!(sim.view(&[id]).unwrap().port_value(output, 0), value);
 }
+
+#[test]
+fn shared_template_matches_synchronization_and_restores_settled_instances() {
+    fn shared<T: Send + Sync + Clone>() {}
+    shared::<CompiledTemplate>();
+    shared::<ProjectCheckpoint>();
+
+    let mut p = Project::default();
+    let (inv, _, output) = inverter(&mut p, "inv", 1);
+    let mut children = vec![];
+    for y in [100, 200] {
+        let child = p.instance(inv, Point::new(200, y)).unwrap();
+        children.push(p.main_circuit_mut().circuit.add_component(child));
+    }
+    let c = &mut p.main_circuit_mut().circuit;
+    let input = c.add_component(Component::new(Kind::Pin, Point::new(170, 100)));
+    c.add_component(Component::new(Kind::Clock, Point::new(20, 300)));
+    let p = Arc::new(p);
+    let plugins = logisim_plugin::Registry::default();
+    let template = CompiledTemplate::new(p.clone(), p.main, &plugins).unwrap();
+    let new = || ProjectSimulator::from_template(template.clone(), plugins.clone()).unwrap();
+    let a = new();
+    let b = new();
+    let x = a.view(&[children[0]]).unwrap();
+    for y in [
+        a.view(&[children[1]]).unwrap(),
+        b.view(&[children[0]]).unwrap(),
+    ] {
+        assert!(Arc::ptr_eq(&x.circuit, &y.circuit));
+        assert!(Arc::ptr_eq(&x.network, &y.network));
+        assert!(Arc::ptr_eq(
+            x.initial_resolution.as_ref().unwrap(),
+            y.initial_resolution.as_ref().unwrap()
+        ));
+        assert!(Arc::ptr_eq(&x.plan, &y.plan));
+        let stable = |s: &Simulator| s.stable_template.as_ref().unwrap().clone().unwrap();
+        assert!(Arc::ptr_eq(&stable(x), &stable(y)));
+    }
+    for (stable, mut sim) in [(true, a), (false, b)] {
+        let mut reference = ProjectSimulator::default();
+        reference.synchronize(&p, p.main);
+        assert!(sim.checkpoint().is_err());
+        for value in [0, 1, 0] {
+            sim.set_input(input, value);
+            reference.set_input(input, value);
+            if stable {
+                assert_eq!(
+                    sim.settle_compiled().unwrap(),
+                    reference.settle_compiled().unwrap()
+                );
+            } else {
+                sim.advance(64);
+                reference.advance(64);
+            }
+            assert!(sim.is_settled());
+            assert_eq!(sim.steps(), reference.steps());
+            assert_eq!(sim.diagnostics(&[]).len(), reference.diagnostics(&[]).len());
+            for (path, state) in &reference.states {
+                assert_eq!(sim.view(path).unwrap().values, state.sim.values);
+            }
+            assert_eq!(
+                sim.view(&[children[1]])
+                    .unwrap()
+                    .port_value(output, 0)
+                    .unwrap()
+                    .bit(0),
+                Bit::Error
+            );
+        }
+        sim.set_enabled(false);
+        let saved = sim.checkpoint().unwrap();
+        assert!(saved.template().shares_compilation(&template));
+        let mut fork = ProjectSimulator::from_checkpoint(&saved, plugins.clone()).unwrap();
+        sim.set_input(input, 1);
+        assert!(sim.step());
+        assert_eq!(fork.input(input).unwrap().number(), Some(0));
+        sim.restore(&saved).unwrap();
+        assert!(!sim.enabled());
+        assert_eq!(sim.input(input), fork.input(input));
+        for next in [&mut sim, &mut fork] {
+            assert!(next.tick());
+            next.settle_compiled().unwrap();
+            assert_eq!(next.ticks(), 1);
+            next.restore(&saved).unwrap();
+            assert_eq!(next.ticks(), 0);
+            assert_eq!(next.steps(), reference.steps());
+        }
+    }
+}

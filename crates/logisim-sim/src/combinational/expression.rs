@@ -302,6 +302,9 @@ impl CompiledCircuit {
         }))
     }
 
+    pub(crate) fn output_slots(&self) -> impl Iterator<Item = (Port, usize)> + '_ {
+        self.0.outputs.iter().map(|(&port, &slot)| (port, slot))
+    }
     pub fn analysis(&self) -> &Analysis {
         &self.0.analysis
     }

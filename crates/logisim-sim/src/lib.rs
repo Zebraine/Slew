@@ -12,7 +12,7 @@ pub mod stable;
 #[cfg(test)]
 mod tests;
 mod work;
-pub use hierarchy::ProjectSimulator;
+pub use hierarchy::{CompiledTemplate, ProjectCheckpoint, ProjectSimulator};
 mod arithmetic;
 mod bus;
 mod displays;
@@ -46,6 +46,7 @@ pub struct SignalNet<'a> {
 use logisim_core::{Circuit, Id, Point};
 use network::Network;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 const PROPAGATION_LIMIT: usize = 1024;
 
@@ -65,13 +66,15 @@ pub struct Diagnostic {
 pub struct Simulator {
     plugins: logisim_plugin::Registry,
     plugin_states: BTreeMap<Id, plugins::State>,
-    circuit: Circuit,
-    network: Network,
+    circuit: Arc<Circuit>,
+    network: Arc<Network>,
+    initial_resolution: Option<Arc<network::Resolution>>,
     resolution: network::Resolution,
     dense: Option<Box<stable::Dense>>,
     changed_nets: work::WorkSet,
     initial_batch: bool,
-    plan: execution::Plan,
+    plan: Arc<execution::Plan>,
+    stable_template: Option<Result<Arc<stable::Template>, stable::Failure>>,
     stable_plan: Option<Result<stable::Plan, stable::Failure>>,
     inputs: BTreeMap<Id, Value>,
     joysticks: BTreeMap<Id, Point>,
@@ -92,13 +95,15 @@ impl Default for Simulator {
         Self {
             plugins: Default::default(),
             plugin_states: BTreeMap::new(),
-            circuit: Circuit::default(),
-            network: Network::default(),
+            circuit: Arc::default(),
+            network: Arc::default(),
+            initial_resolution: None,
             resolution: network::Resolution::default(),
             dense: None,
             changed_nets: work::WorkSet::default(),
             initial_batch: false,
-            plan: execution::Plan::default(),
+            plan: Arc::default(),
+            stable_template: None,
             stable_plan: None,
             inputs: BTreeMap::new(),
             joysticks: BTreeMap::new(),

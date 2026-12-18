@@ -13,6 +13,14 @@ impl Plugin {
     pub fn instantiate_stable(&self, component: &Component) -> Result<Option<StableInstance>> {
         #[cfg(feature = "plugin-metrics")]
         let _span = metrics::timer("instantiate_stable");
+        self.stable_binding(component)?
+            .map(|b| b.instantiate())
+            .transpose()
+    }
+    pub(super) fn stable_binding(
+        &self,
+        component: &Component,
+    ) -> Result<Option<Arc<StableBinding>>> {
         self.check_component(component)?;
         let mut query = self.instantiate(component)?;
         let response = timed!(
@@ -30,26 +38,38 @@ impl Plugin {
             return Ok(None);
         };
         contract.validate(&component.tool)?;
-        let mut instance = self.instantiate(component)?;
-        instance.bind_frame(component)?;
-        Ok(Some(StableInstance {
+        Ok(Some(Arc::new(StableBinding {
             plugin: self.clone(),
             component: component.clone(),
             contract,
-            instance,
-            fault: None,
-        }))
+        })))
     }
 }
 
-/// A capability-checked VM bound to one immutable component definition and properties.
-/// The caller owns explicit state and is responsible for committing a whole sample
-/// batch atomically. These methods never commit it. Faults persist until reset in a
-/// fresh VM; callers must publish Error drives and discard runtime graphics on failure.
-pub struct StableInstance {
+/// An immutable validated ABI contract tied to its exact module and component.
+pub struct StableBinding {
     plugin: Plugin,
     component: Component,
     contract: StableContract,
+}
+impl StableBinding {
+    pub fn contract(&self) -> &StableContract {
+        &self.contract
+    }
+    pub fn instantiate(self: &Arc<Self>) -> Result<StableInstance> {
+        let mut instance = self.plugin.instantiate(&self.component)?;
+        instance.bind_frame(&self.component)?;
+        Ok(StableInstance {
+            binding: self.clone(),
+            instance,
+            fault: None,
+        })
+    }
+}
+
+/// Each instance has a private execution VM. Faults persist until reset.
+pub struct StableInstance {
+    binding: Arc<StableBinding>,
     instance: Instance,
     fault: Option<String>,
 }
@@ -59,25 +79,25 @@ impl StableInstance {
         self.instance.frame.is_some()
     }
     pub fn contract(&self) -> &StableContract {
-        &self.contract
+        &self.binding.contract
     }
     pub fn reset(&mut self, inputs: &[Signal]) -> Result<Update> {
         let result = (|| {
             #[cfg(feature = "plugin-metrics")]
             metrics::count("stable_reset_vm");
-            self.instance = self.plugin.instantiate(&self.component)?;
-            self.instance.bind_frame(&self.component)?;
+            self.instance = self.binding.plugin.instantiate(&self.binding.component)?;
+            self.instance.bind_frame(&self.binding.component)?;
             let update = self.instance.evaluate(
-                &self.component,
+                &self.binding.component,
                 Evaluation {
-                    tool: self.component.tool.id.clone(),
-                    properties: self.component.properties.clone(),
+                    tool: self.binding.component.tool.id.clone(),
+                    properties: self.binding.component.properties.clone(),
                     inputs: inputs.to_vec(),
                     state: vec![],
                     event: Event::Reset,
                 },
             )?;
-            self.contract.validate_state(&update.state)?;
+            self.binding.contract.validate_state(&update.state)?;
             Ok(update)
         })();
         self.fault = None;
@@ -95,7 +115,7 @@ impl StableInstance {
                 };
                 timed!(
                     "validate",
-                    self.component.tool.validate_stable_outputs(&update)
+                    self.binding.component.tool.validate_stable_outputs(&update)
                 )?;
                 return Ok(update);
             }
@@ -107,7 +127,7 @@ impl StableInstance {
             };
             timed!(
                 "validate",
-                self.component.tool.validate_stable_outputs(&update)
+                self.binding.component.tool.validate_stable_outputs(&update)
             )?;
             Ok(update)
         };
@@ -135,7 +155,7 @@ impl StableInstance {
     pub fn transition(&mut self, inputs: &[Signal], state: &[u8]) -> Result<StateTransition> {
         let mut run = || {
             timed!("validate", self.validate(inputs, state))?;
-            if self.contract.state_inputs.is_none() {
+            if self.binding.contract.state_inputs.is_none() {
                 return Ok(StateTransition {
                     state: vec![],
                     outputs_changed: false,
@@ -149,7 +169,10 @@ impl StableInstance {
                 else {
                     return Err("Plugin did not return a stable-state transition.".into());
                 };
-                timed!("validate", self.contract.validate_state(&next.state))?;
+                timed!(
+                    "validate",
+                    self.binding.contract.validate_state(&next.state)
+                )?;
                 return Ok(next);
             }
             let request = timed!("request_copy", self.request(inputs, state));
@@ -158,7 +181,10 @@ impl StableInstance {
             else {
                 return Err("Plugin did not return a stable-state transition.".into());
             };
-            timed!("validate", self.contract.validate_state(&next.state))?;
+            timed!(
+                "validate",
+                self.binding.contract.validate_state(&next.state)
+            )?;
             Ok(next)
         };
         #[cfg(feature = "plugin-metrics")]
@@ -182,18 +208,18 @@ impl StableInstance {
         if let Some(fault) = &self.fault {
             return Err(fault.clone());
         }
-        self.contract.validate_state(state)?;
-        self.component.tool.validate_stable_values(
-            &self.component.tool.id,
-            &self.component.properties,
+        self.binding.contract.validate_state(state)?;
+        self.binding.component.tool.validate_stable_values(
+            &self.binding.component.tool.id,
+            &self.binding.component.properties,
             inputs,
             state,
         )
     }
     fn request(&self, inputs: &[Signal], state: &[u8]) -> StableEvaluation {
         StableEvaluation {
-            tool: self.component.tool.id.clone(),
-            properties: self.component.properties.clone(),
+            tool: self.binding.component.tool.id.clone(),
+            properties: self.binding.component.properties.clone(),
             inputs: inputs.to_vec(),
             state: state.to_vec(),
         }
@@ -215,7 +241,9 @@ impl StableInstance {
         if let Some(fault) = &self.fault {
             return Err(fault.clone());
         }
-        let result = self.instance.raster(&self.component, state, previous);
+        let result = self
+            .instance
+            .raster(&self.binding.component, state, previous);
         self.finish(result)
     }
 }

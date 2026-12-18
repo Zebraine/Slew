@@ -19,7 +19,54 @@ pub(crate) struct State {
     error: Option<String>,
     event_dirty: bool,
 }
+/// Explicit ABI state only. A checkpoint never transports a Store or guest memory.
+pub(crate) struct Snapshot {
+    state: Vec<u8>,
+    inputs: Option<Vec<api::Signal>>,
+    outputs: Vec<api::Signal>,
+    error: Option<String>,
+    event_dirty: bool,
+    instantiated: bool,
+}
+impl Snapshot {
+    pub fn buffer_bytes(&self) -> usize {
+        self.state.capacity()
+            + self.error.as_ref().map_or(0, String::capacity)
+            + (self.inputs.as_ref().map_or(0, Vec::capacity) + self.outputs.capacity())
+                * size_of::<api::Signal>()
+    }
+}
 impl State {
+    pub(crate) fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            state: self.state.clone(),
+            inputs: self.inputs.clone(),
+            outputs: self.outputs.clone(),
+            error: self.error.clone(),
+            event_dirty: self.event_dirty,
+            instantiated: self.instance.is_some(),
+        }
+    }
+    pub(crate) fn restore(&mut self, saved: &Snapshot) -> Result<(), String> {
+        if saved.instantiated && self.instance.is_none() {
+            return Err(self
+                .error
+                .clone()
+                .unwrap_or_else(|| "Missing plugin instance.".into()));
+        }
+        if !saved.instantiated {
+            self.instance = None;
+        }
+        self.state.clone_from(&saved.state);
+        self.inputs.clone_from(&saved.inputs);
+        self.outputs.clone_from(&saved.outputs);
+        self.error.clone_from(&saved.error);
+        self.event_dirty = saved.event_dirty;
+        self.graphics.clear();
+        self.raster = None;
+        Ok(())
+    }
+
     fn new(definition: api::Component, registry: &Registry) -> Self {
         let instance = registry.instantiate(&definition);
         let error = instance.as_ref().err().cloned();
@@ -130,6 +177,7 @@ impl Simulator {
         self.restore_event_drives();
         self.plugins = plugins;
         self.stable_plan = None;
+        self.stable_template = None;
         self.synchronize_plugins(&self.circuit.clone());
         self.schedule_plugins(None, None);
         self.progress.restart();

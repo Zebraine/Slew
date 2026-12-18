@@ -27,7 +27,7 @@ use backend::Store;
 use logisim_plugin_api::{
     ABI_ENTRY, ABI_VERSION, Component, Evaluation, MAX_MESSAGE, Manifest, Request, Response, Update,
 };
-pub use stable::StableInstance;
+pub use stable::{StableBinding, StableInstance};
 use std::{collections::BTreeMap, sync::Arc};
 use wasmtime::{Memory, Module, TypedFunc};
 pub const MAX_MODULE: usize = 4 * 1024 * 1024;
@@ -303,6 +303,22 @@ impl Registry {
     }
     pub fn instantiate_stable(&self, component: &Component) -> Result<Option<StableInstance>> {
         self.plugin(component)?.instantiate_stable(component)
+    }
+    /// Validate Stable declarations once. The returned binding owns no guest state.
+    pub fn stable_binding(&self, component: &Component) -> Result<Option<Arc<StableBinding>>> {
+        self.plugin(component)?.stable_binding(component)
+    }
+    /// Identical admitted modules or matching missing-dependency diagnostics.
+    pub fn same_modules(&self, other: &Self) -> bool {
+        self.same(other)
+            || (self.failures == other.failures
+                && self.entries.len() == other.entries.len()
+                && self.entries.iter().all(|(key, plugin)| {
+                    other
+                        .entries
+                        .get(key)
+                        .is_some_and(|p| p.module.image_range() == plugin.module.image_range())
+                }))
     }
     fn plugin(&self, component: &Component) -> Result<&Plugin> {
         self.entries

@@ -188,7 +188,7 @@ impl Simulator {
             let c = &self.circuit.components[entry.component];
             let id = c.id;
             let ports = entry.sample_state(&self.values, &mut scratch);
-            let bound = self.dense.as_ref().map(|d| d.storage[index]);
+            let bound = self.dense.as_ref().map(|d| d.storage(index));
             let state = if let Some(b) = bound {
                 self.storage.by_slot_mut(b.slot)
             } else {

@@ -1,7 +1,7 @@
 //! Accounting shared by flat and hierarchical schedulers, independent of their recovery policy.
 use crate::PROPAGATION_LIMIT;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Propagation {
     steps: u64,
     unsettled: usize,

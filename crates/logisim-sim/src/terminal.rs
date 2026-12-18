@@ -76,6 +76,16 @@ pub(crate) struct State {
     screen: TtyScreen,
 }
 impl State {
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        self.buffer.capacity() * size_of::<u16>()
+            + self.screen.lines.capacity() * size_of::<Vec<u16>>()
+            + self
+                .screen
+                .lines
+                .iter()
+                .map(|line| line.capacity() * size_of::<u16>())
+                .sum::<usize>()
+    }
     pub(crate) fn new(c: &Component) -> Self {
         Self {
             kind: c.kind,

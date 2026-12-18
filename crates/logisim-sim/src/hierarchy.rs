@@ -1,5 +1,10 @@
 //! Isolated circuit instances linked by directional, four-state interface signals.
+mod checkpoint;
+pub use checkpoint::ProjectCheckpoint;
 mod control;
+mod template;
+use std::sync::Arc;
+pub use template::CompiledTemplate;
 mod links;
 mod stable;
 #[cfg(test)]
@@ -28,10 +33,11 @@ struct Bridge {
 
 pub struct ProjectSimulator {
     plugins: logisim_plugin::Registry,
-    project: Project,
+    project: Arc<Project>,
+    template: Option<CompiledTemplate>,
     root: Id,
     states: BTreeMap<Path, Instance>,
-    bridges: Vec<Bridge>,
+    bridges: Arc<Vec<Bridge>>,
     links: links::Cache,
     cached_roots: BTreeMap<Id, CachedRoot>,
     ticks: u64,
@@ -46,10 +52,11 @@ impl Default for ProjectSimulator {
     fn default() -> Self {
         Self {
             plugins: Default::default(),
-            project: Project::default(),
+            project: Arc::default(),
+            template: None,
             root: 0,
             states: BTreeMap::new(),
-            bridges: vec![],
+            bridges: Arc::default(),
             links: links::Cache::default(),
             cached_roots: BTreeMap::new(),
             ticks: 0,
@@ -91,6 +98,25 @@ fn visit_hierarchy(
     Ok(())
 }
 
+fn append_bridges(bridges: &mut Vec<Bridge>, path: &[Id], circuit: &logisim_core::Circuit) {
+    for c in &circuit.components {
+        if let Kind::Subcircuit(_) = c.kind {
+            let mut child = path.to_vec();
+            child.push(c.id);
+            for (index, port) in c.interface.ports.iter().enumerate() {
+                bridges.push(Bridge {
+                    parent: path.to_vec(),
+                    instance: c.id,
+                    index,
+                    child: child.clone(),
+                    pin: port.pin,
+                    output: port.output,
+                });
+            }
+        }
+    }
+}
+
 impl ProjectSimulator {
     /// Check expansion budgets for one root of a validated project without creating runtime state.
     pub fn check_hierarchy(project: &Project, root: Id) -> Result<(), String> {
@@ -120,6 +146,7 @@ impl ProjectSimulator {
         }
         self.resume_event();
         self.plugins = plugins;
+        self.template = None;
         self.stable_checked = None;
         for instance in self.states.values_mut().chain(
             self.cached_roots
@@ -142,7 +169,7 @@ impl ProjectSimulator {
         }
     }
     pub fn synchronize(&mut self, project: &Project, root: Id) -> bool {
-        if self.project == *project && self.root == root {
+        if *self.project == *project && self.root == root {
             return false;
         }
         self.links = links::Cache::default();
@@ -171,10 +198,11 @@ impl ProjectSimulator {
         };
         self.cached_roots
             .retain(|id, _| project.circuit(*id).is_some());
-        self.project = project.clone();
+        self.project = Arc::new(project.clone());
+        self.template = None;
         self.root = root;
         self.states.clear();
-        self.bridges.clear();
+        self.bridges = Arc::default();
         self.error = None;
         let compiled = (|| {
             project.validate()?;
@@ -195,22 +223,7 @@ impl ProjectSimulator {
                     });
                 instance.sim.set_plugins(self.plugins.clone());
                 changed |= instance.sim.synchronize(circuit);
-                for c in &circuit.components {
-                    if let Kind::Subcircuit(_) = c.kind {
-                        let mut child = path.clone();
-                        child.push(c.id);
-                        for (index, port) in c.interface.ports.iter().enumerate() {
-                            self.bridges.push(Bridge {
-                                parent: path.clone(),
-                                instance: c.id,
-                                index,
-                                child: child.clone(),
-                                pin: port.pin,
-                                output: port.output,
-                            });
-                        }
-                    }
-                }
+                append_bridges(Arc::get_mut(&mut self.bridges).unwrap(), &path, circuit);
                 self.states.insert(path, instance);
             })?;
             changed |= !old.is_empty();
@@ -231,7 +244,7 @@ impl ProjectSimulator {
                 self.stable_checked = None;
                 self.stable_active = false;
                 self.states.clear();
-                self.bridges.clear();
+                self.bridges = Arc::default();
                 self.error = Some(e);
                 true
             }

@@ -99,7 +99,7 @@ impl Simulator {
         for i in 0..self.plan.clocks.len() {
             let index = self.plan.clocks[i];
             let c = &self.circuit.components[self.plan.storage[index].component];
-            let bound = self.dense.as_ref().map(|d| d.storage[index]);
+            let bound = self.dense.as_ref().map(|d| d.storage(index));
             let state = if let Some(b) = bound {
                 self.storage.by_slot_mut(b.slot)
             } else {

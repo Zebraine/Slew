@@ -1,0 +1,217 @@
+//! A validated expansion. No evaluator slots, Wasmtime stores or live signals.
+use super::*;
+use crate::{execution, network, stable as compiled};
+use logisim_core::Circuit;
+use logisim_plugin::Registry;
+
+struct Definition {
+    circuit: Arc<Circuit>,
+    network: Arc<network::Network>,
+    initial: Arc<network::Resolution>,
+    plan: Arc<execution::Plan>,
+    stable: Result<Arc<compiled::Template>, compiled::Failure>,
+}
+
+impl Definition {
+    fn compile(circuit: &Circuit, plugins: &Registry) -> Self {
+        let network = network::Network::compile(circuit);
+        let plan = execution::Plan::compile(circuit, &network);
+        let mut sim = Simulator {
+            plugins: plugins.clone(),
+            circuit: Arc::new(circuit.clone()),
+            network: Arc::new(network),
+            plan: Arc::new(plan),
+            ..Simulator::default()
+        };
+        Self::capture(&mut sim)
+    }
+
+    fn capture(sim: &mut Simulator) -> Self {
+        let initial = sim
+            .initial_resolution
+            .get_or_insert_with(|| {
+                Arc::new(network::Resolution::new(&sim.network, &BTreeMap::new()))
+            })
+            .clone();
+        Self {
+            circuit: sim.circuit.clone(),
+            network: sim.network.clone(),
+            initial,
+            plan: sim.plan.clone(),
+            stable: sim.compile_stable(),
+        }
+    }
+
+    // Used both for topology-only preflight and as the base for a runtime.
+    fn bind(&self, plugins: &Registry) -> Simulator {
+        Simulator {
+            plugins: plugins.clone(),
+            circuit: self.circuit.clone(),
+            network: self.network.clone(),
+            plan: self.plan.clone(),
+            initial_resolution: Some(self.initial.clone()),
+            stable_template: Some(self.stable.clone()),
+            ..Simulator::default()
+        }
+    }
+}
+
+struct Expansion {
+    project: Arc<Project>,
+    root: Id,
+    plugins: Registry,
+    definitions: BTreeMap<Id, Definition>,
+    instances: Vec<(Path, Id)>,
+    bridges: Arc<Vec<Bridge>>,
+    links: Option<Arc<links::Topology>>,
+    checked: Result<(), compiled::Error>,
+}
+
+/// Immutable compilation for one root and its admitted plugin modules.
+/// Clones share all definition data, including cached Stable rejections.
+#[derive(Clone)]
+pub struct CompiledTemplate(Arc<Expansion>);
+
+impl CompiledTemplate {
+    pub fn new(project: Arc<Project>, root: Id, plugins: &Registry) -> Result<Self, String> {
+        project.validate()?;
+        ProjectSimulator::check_hierarchy(&project, root)?;
+        let mut definitions = BTreeMap::new();
+        let mut bridges = Vec::new();
+        let mut states = BTreeMap::new();
+        visit_hierarchy(&project, root, |path, definition, circuit| {
+            let def = definitions
+                .entry(definition)
+                .or_insert_with(|| Definition::compile(circuit, plugins));
+            append_bridges(&mut bridges, &path, circuit);
+            states.insert(
+                path,
+                Instance {
+                    definition,
+                    sim: def.bind(plugins),
+                },
+            );
+        })?;
+        let topology = ProjectSimulator {
+            plugins: plugins.clone(),
+            project,
+            root,
+            states,
+            bridges: Arc::new(bridges),
+            ..ProjectSimulator::default()
+        };
+        Ok(Self::assemble(&topology, definitions))
+    }
+
+    fn assemble(sim: &ProjectSimulator, definitions: BTreeMap<Id, Definition>) -> Self {
+        let instances = sim
+            .states
+            .iter()
+            .map(|(path, i)| (path.clone(), i.definition))
+            .collect();
+        // A definition rejection always stops prepare_compiled before the bridge check.
+        let checked = if definitions.values().any(|d| d.stable.is_err()) {
+            Ok(())
+        } else {
+            sim.stable_checked
+                .clone()
+                .unwrap_or_else(|| sim.check_stable_bridges())
+        };
+        let links = if sim.bridges.is_empty() {
+            None
+        } else {
+            links::Topology::compile(&sim.states, &sim.bridges)
+        };
+        Self(Arc::new(Expansion {
+            project: sim.project.clone(),
+            root: sim.root,
+            plugins: sim.plugins.clone(),
+            instances,
+            definitions,
+            bridges: sim.bridges.clone(),
+            checked,
+            links,
+        }))
+    }
+
+    pub(super) fn registry(&self) -> Registry {
+        self.0.plugins.clone()
+    }
+    pub(super) fn topology(&self) -> Option<Arc<links::Topology>> {
+        self.0.links.clone()
+    }
+
+    pub fn root(&self) -> Id {
+        self.0.root
+    }
+    pub fn shares_compilation(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(super) fn bind(&self, plugins: Registry) -> Result<ProjectSimulator, String> {
+        let t = &self.0;
+        if !t.plugins.same_modules(&plugins) {
+            return Err("Plugin registry differs from the compiled template.".into());
+        }
+        let states = t
+            .instances
+            .iter()
+            .map(|(path, id)| {
+                let id = *id;
+                (
+                    path.clone(),
+                    Instance {
+                        definition: id,
+                        sim: t.definitions[&id].bind(&plugins),
+                    },
+                )
+            })
+            .collect();
+        Ok(ProjectSimulator {
+            plugins,
+            project: t.project.clone(),
+            template: Some(self.clone()),
+            root: t.root,
+            states,
+            bridges: t.bridges.clone(),
+            stable_checked: Some(t.checked.clone()),
+            ..ProjectSimulator::default()
+        })
+    }
+}
+
+impl ProjectSimulator {
+    /// Create a fresh runtime without recompiling or sharing any guest execution state.
+    pub fn from_template(template: CompiledTemplate, plugins: Registry) -> Result<Self, String> {
+        let mut runtime = template.bind(plugins)?;
+        for state in runtime.states.values_mut() {
+            let sim = &mut state.sim;
+            let circuit = sim.circuit.clone();
+            sim.synchronize_displays(&circuit);
+            sim.synchronize_terminals(&circuit);
+            sim.synchronize_plugins(&circuit);
+            sim.adapt_state(&circuit);
+            sim.initialize(BTreeMap::new());
+        }
+        runtime.refresh_bridges();
+        Ok(runtime)
+    }
+
+    pub(super) fn current_template(&mut self) -> CompiledTemplate {
+        if let Some(template) = &self.template {
+            return template.clone();
+        }
+        // A desktop simulator may have been created through synchronize and never
+        // requested Stable execution. Complete any missing immutable plans once.
+        let mut definitions = BTreeMap::new();
+        for instance in self.states.values_mut() {
+            let def = definitions
+                .entry(instance.definition)
+                .or_insert_with(|| Definition::capture(&mut instance.sim));
+            instance.sim.stable_template = Some(def.stable.clone());
+        }
+        let template = CompiledTemplate::assemble(self, definitions);
+        self.template = Some(template.clone());
+        template
+    }
+}
