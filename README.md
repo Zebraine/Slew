@@ -67,9 +67,17 @@ Choose **Project → Load Wasm Plugin…** to load a separate `.wasm` file. Plug
 
 - Projects resolve relative paths from the circuit directory first, then try the absolute fallback. **Settings → Advanced → Plugin fallback directory** adds one directory for same-name modules.
 - Use **Project → Project Options… → Resolve missing…** to locate dependencies. Missing or mismatched modules stay visibly unavailable until resolved.
-- The desktop, Agent and command-line tools use **Wasmtime with ABI 4 only**. All six bundled modules retain their paths, IDs, version 1.0.0 and tool definitions. Replace incompatible modules with builds from the current SDK.
+- The desktop, Agent and command-line tools use **Wasmtime with ABI 4 only**. The seven bundled modules use version 1.0.0. Replace incompatible modules with builds from the current SDK.
 
 Each instance has at most 16 MiB of linear memory. Each request gets 10 million Wasmtime fuel units. A stable execution fault pauses simulation and discards the pending transition. **Reset Simulation** recreates the instance.
+
+### Lumen I/O
+
+Load [`plugins/lumen-io/lumen-io.wasm`](plugins/lumen-io/lumen-io.wasm) for five LumenSoC devices. All use rising clock edges and active-high reset.
+
+- **ANSI TTY** displays 80×25 characters in 16 colors. Focus **Ext Keyboard** with Poke to send ASCII text, navigation keys and Ctrl+letter codes to its 255-byte FIFO. Press Shift+Escape to release focus. The `keys_hex` action accepts raw bytes such as `6c756d656e0a`.
+- **Pixel Array** displays a 160×120 RGB332 framebuffer at 1× or 2× scale. Up to 128 nonzero words outside the visible area survive pin reset. When full, new off-screen addresses are ignored until you free a slot by writing zero.
+- **RTC Clock** and **Ext Buzzer** use 1,000 clock cycles per millisecond. The clock starts at 2026-01-01 00:00:00 UTC by default. The buzzer shows tone and queue status on the canvas without playing host audio.
 
 ### Wasmtime cache
 

@@ -52,7 +52,7 @@ jobs:
         run: |
           # Keep dependency panic locations independent of the builder's home directory.
           export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
-          cargo build -p logisim-course-plugin -p logisim-ttl-plugin -p logisim-ttl-combinational-plugin -p logisim-ttl-sequential-plugin -p logisim-input-plugin -p logisim-display-plugin --release --target wasm32-unknown-unknown --locked --offline
+          cargo build -p logisim-course-plugin -p logisim-ttl-plugin -p logisim-ttl-combinational-plugin -p logisim-ttl-sequential-plugin -p logisim-input-plugin -p logisim-display-plugin -p logisim-lumen-io-plugin --release --target wasm32-unknown-unknown --locked --offline
           cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_course_plugin.wasm
           cargo run -p logisim-course-plugin --features host-check --bin course-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_course_plugin.wasm
           cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_ttl_plugin.wasm
@@ -65,6 +65,8 @@ jobs:
           cargo run -p logisim-input-plugin --features host-check --bin input-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_input_plugin.wasm
           cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_display_plugin.wasm
           cargo run -p logisim-display-plugin --features host-check --bin display-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_display_plugin.wasm
+          cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_lumen_io_plugin.wasm
+          cargo run -p logisim-lumen-io-plugin --features host-check --bin lumen-io-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_lumen_io_plugin.wasm
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: bundled-wasm
@@ -75,6 +77,7 @@ jobs:
             target/wasm32-unknown-unknown/release/logisim_ttl_sequential_plugin.wasm
             target/wasm32-unknown-unknown/release/logisim_input_plugin.wasm
             target/wasm32-unknown-unknown/release/logisim_display_plugin.wasm
+            target/wasm32-unknown-unknown/release/logisim_lumen_io_plugin.wasm
           if-no-files-found: error
 
   desktop:
@@ -137,7 +140,7 @@ jobs:
       - name: Package desktop and examples
         run: |
           for pass in 1 2; do
-            python .github/scripts/package.py "$BUILD_TARGET" --plugin course=target/release-plugin/logisim_course_plugin.wasm --plugin ttl=target/release-plugin/logisim_ttl_plugin.wasm --plugin ttl-combinational=target/release-plugin/logisim_ttl_combinational_plugin.wasm --plugin ttl-sequential=target/release-plugin/logisim_ttl_sequential_plugin.wasm --plugin input=target/release-plugin/logisim_input_plugin.wasm --plugin display=target/release-plugin/logisim_display_plugin.wasm
+            python .github/scripts/package.py "$BUILD_TARGET" --plugin course=target/release-plugin/logisim_course_plugin.wasm --plugin ttl=target/release-plugin/logisim_ttl_plugin.wasm --plugin ttl-combinational=target/release-plugin/logisim_ttl_combinational_plugin.wasm --plugin ttl-sequential=target/release-plugin/logisim_ttl_sequential_plugin.wasm --plugin input=target/release-plugin/logisim_input_plugin.wasm --plugin display=target/release-plugin/logisim_display_plugin.wasm --plugin lumen-io=target/release-plugin/logisim_lumen_io_plugin.wasm
             if [[ "$pass" == 1 ]]; then
               cp dist/*.sha256 target/first.sha256
             else

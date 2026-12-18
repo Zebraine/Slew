@@ -50,7 +50,7 @@ def check_inventory(root, package, names):
     for rel in expected:
         if (package / rel).read_bytes() != (root / rel).read_bytes():
             raise ValueError(f"Packaged file differs from its source: {rel}")
-    for plugin in ("course", "ttl", "ttl-combinational", "ttl-sequential", "input", "display"):
+    for plugin in ("course", "ttl", "ttl-combinational", "ttl-sequential", "input", "display", "lumen-io"):
         module = Path("plugins") / plugin / f"{plugin}.wasm"
         expected.add(module)
         if (package / module).read_bytes() != (root / module).read_bytes():

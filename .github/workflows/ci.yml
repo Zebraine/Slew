@@ -63,7 +63,7 @@ jobs:
         run: |
           # Keep dependency panic locations independent of the builder's home directory.
           export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
-          cargo build -p logisim-course-plugin -p logisim-ttl-plugin -p logisim-ttl-combinational-plugin -p logisim-ttl-sequential-plugin -p logisim-input-plugin -p logisim-display-plugin --release --target wasm32-unknown-unknown --locked --offline
+          cargo build -p logisim-course-plugin -p logisim-ttl-plugin -p logisim-ttl-combinational-plugin -p logisim-ttl-sequential-plugin -p logisim-input-plugin -p logisim-display-plugin -p logisim-lumen-io-plugin --release --target wasm32-unknown-unknown --locked --offline
           cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_course_plugin.wasm
           cargo run -p logisim-course-plugin --features host-check --bin course-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_course_plugin.wasm
           cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_ttl_plugin.wasm
@@ -76,9 +76,11 @@ jobs:
           cargo run -p logisim-input-plugin --features host-check --bin input-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_input_plugin.wasm
           cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_display_plugin.wasm
           cargo run -p logisim-display-plugin --features host-check --bin display-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_display_plugin.wasm
+          cargo run -p logisim-plugin --bin logisim-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_lumen_io_plugin.wasm
+          cargo run -p logisim-lumen-io-plugin --features host-check --bin lumen-io-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/logisim_lumen_io_plugin.wasm
       - name: Check committed plugin bytes
         run: |
-          for plugin in course ttl ttl-combinational ttl-sequential input display; do
+          for plugin in course ttl ttl-combinational ttl-sequential input display lumen-io; do
             cmp "plugins/$plugin/$plugin.wasm" "target/wasm32-unknown-unknown/release/logisim_${plugin//-/_}_plugin.wasm"
           done
       - name: Verify programmable G16 circuit with built plugins

@@ -114,8 +114,8 @@ def package(target, plugins):
         raise FileNotFoundError(executable)
     if not agent_executable.is_file():
         raise FileNotFoundError(agent_executable)
-    if set(plugins) != {"course", "ttl", "ttl-combinational", "ttl-sequential", "input", "display"}:
-        raise ValueError("Provide the course, ttl, ttl-combinational, ttl-sequential, input and display plugins")
+    if set(plugins) != {"course", "ttl", "ttl-combinational", "ttl-sequential", "input", "display", "lumen-io"}:
+        raise ValueError("Provide the course, ttl, ttl-combinational, ttl-sequential, input, display and lumen-io plugins")
     for plugin, module in plugins.items():
         source = ROOT / "plugins" / plugin / f"{plugin}.wasm"
         if module.read_bytes() != source.read_bytes():

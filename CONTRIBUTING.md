@@ -76,11 +76,13 @@ Use `--agent-cpus` for the transport threads, `--worker-cpus` to assign one logi
 
 ### ABI 4 Plugins and Private Module Cache
 
-Desktop, Agent, checkers and benchmarks all use [Wasmtime 36.0.20 and ABI 4](docs/adr/0005-wasmtime-only-abi4-plugin-runtime.md). The SDK macro `export_plugin!(handler, …)` exports `logisim_abi4_wasmtime` directly. `Describe` returns a manifest with `ABI_VERSION` and `Execution::default()`. When updating bundled modules, rebuild all six modules with the CI command, verify committed bytes, run `logisim-plugin-check MODULE` and each dedicated checker, then run G16 checks. Set this variable in the same shell before building Wasm so panic paths do not embed host Cargo directories:
+Desktop, Agent, checkers and benchmarks all use [Wasmtime 36.0.20 and ABI 4](docs/adr/0005-wasmtime-only-abi4-plugin-runtime.md). The SDK macro `export_plugin!(handler, …)` exports `logisim_abi4_wasmtime` directly. `Describe` returns a manifest with `ABI_VERSION` and `Execution::default()`. When updating bundled modules, rebuild all seven modules with the CI command, verify committed bytes, run `logisim-plugin-check MODULE` and each dedicated checker, then run G16 checks. Set this variable in the same shell before building Wasm so panic paths do not embed host Cargo directories:
 
 ```sh
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
 ```
+
+For [Lumen I/O](plugins/lumen-io/), run `cargo run -p logisim-lumen-io-plugin --features host-check --bin lumen-io-plugin-check --locked --offline -- plugins/lumen-io/lumen-io.wasm`. The checker drives the five MMIO devices in Event and Stable circuits, including a full framebuffer and off-screen word table to exercise the JSON fuel budget.
 
 The host validates every module with `wasmparser` before compilation and forbids host imports. Each instance is capped at 16 MiB linear memory. Agent reserves 16 MiB plus guard pages per instance; desktop uses Wasmtime's default virtual address reservation. Both hosts independently cap memory/table growth and enforce 10,000,000 fuel units per request. The Cranelift compilation pool uses up to 6 threads. Desktop and Agent each keep up to 16 compiled modules in RAM within a 64 MiB budget, while still reading files and validating definitions by project path on every open.
 
@@ -137,11 +139,11 @@ Update the whitelist whenever adding required tracked files; never use `git add 
 
 ## Releases
 
-Complete an audit on the release candidate commit. Package twice independently from the same Linux binaries and six verified Wasm modules, compare archive SHA-256 digests, and validate the extracted Agent, desktop binary, project conversion and recovery. Keep archives, verification logs and draft release notes locally in `experiments/`. Actual publishing requires explicit confirmation after candidate sign-off.
+Complete an audit on the release candidate commit. Package twice independently from the same Linux binaries and seven verified Wasm modules, compare archive SHA-256 digests, and validate the extracted Agent, desktop binary, project conversion and recovery. Keep archives, verification logs and draft release notes locally in `experiments/`. Actual publishing requires explicit confirmation after candidate sign-off.
 
 1. Bump the workspace version, push `release/vX.Y.Z`, and confirm CI builds pass.
 2. Create and push annotated tag `vX.Y.Z` on the exact verified commit, matching the workspace version.
 3. Tag builds publish the Release automatically with short notes, platform archives and SHA-256 checksums.
 
-The release pipeline is defined in [release.yml](.github/workflows/release.yml). Supported targets are Linux/Windows x86-64 and macOS Apple Silicon (Intel macOS was provided only for `v0.1.0` and dropped from `v0.2.0` onward). Each platform builds desktop and Agent separately. Before starting GUI checks, the packager verifies runtime, ABI and Linux private disk cache support via `--print-plugin-runtime` and records `desktop-runtime.json` in the archive. Each platform packages identical artifacts twice and compares SHA-256 digests, pinning tar/gzip/ZIP timestamps, verifying all six ABI 4 modules with their checkers, and replaying examples through the packaged Agent.
+The release pipeline is defined in [release.yml](.github/workflows/release.yml). Supported targets are Linux/Windows x86-64 and macOS Apple Silicon (Intel macOS was provided only for `v0.1.0` and dropped from `v0.2.0` onward). Each platform builds desktop and Agent separately. Before starting GUI checks, the packager verifies runtime, ABI and Linux private disk cache support via `--print-plugin-runtime` and records `desktop-runtime.json` in the archive. Each platform packages identical artifacts twice and compares SHA-256 digests, pinning tar/gzip/ZIP timestamps, verifying all seven ABI 4 modules with their checkers, and replaying examples through the packaged Agent.
 Ordinary branch builds never publish a Release; never force-overwrite existing tags or release assets, and commit fixes on the release branch first.
