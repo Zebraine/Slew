@@ -124,3 +124,109 @@ fn versioned_keyboard_metadata_is_optional_bounded_and_validated() {
     m.tools[0].actions[0].argument = None;
     assert!(value.validate(&m).is_err());
 }
+
+#[test]
+fn wall_clock_negotiation_requires_unique_argument_actions() {
+    use logisim_plugin_api::wall_clock::{WallClock, WallClockEvent};
+    let bytes = br#"{"clocks":[{"tool":"tool","action":"input"}]}"#;
+    let value: WallClock = serde_json::from_slice(bytes).unwrap();
+    assert_eq!(
+        WallClockEvent {
+            unix_seconds: u64::MAX
+        }
+        .argument(),
+        r#"{"unix_seconds":18446744073709551615}"#
+    );
+    let version = r#"(func (export "logisim_wall_clock_version") (result i32) i32.const 1)"#;
+    let exports = format!(
+        r#"{version} (func (export "logisim_wall_clock") (result i64) i64.const {})"#,
+        ((bytes.len() as u64) << 32) | 8192
+    );
+    let plugin = Plugin::load(&module(&exports, bytes)).unwrap();
+    assert_eq!(plugin.wall_clock(), &value);
+    let mut registry = Registry::default();
+    registry.insert(plugin).unwrap();
+    let mut c = manifest().components().remove(0);
+    assert_eq!(registry.wall_clock_binding(&c), Some(&value.clocks[0]));
+    c.tool.actions.clear();
+    assert!(registry.wall_clock_binding(&c).is_none());
+    for absent in ["", &version.replace("const 1", "const 2")] {
+        assert!(
+            Plugin::load(&module(absent, bytes))
+                .unwrap()
+                .wall_clock()
+                .clocks
+                .is_empty()
+        );
+    }
+    assert!(Plugin::load(&module(version, bytes)).is_err());
+    assert!(Plugin::load(&module(&exports, b"{}")).is_err());
+    let mut m = manifest();
+    m.tools[0].actions[0].argument = None;
+    assert!(value.validate(&m).is_err());
+    for case in 0..3 {
+        let mut bad = value.clone();
+        match case {
+            0 => bad.clocks[0].tool = "missing".into(),
+            1 => bad.clocks[0].action = "missing".into(),
+            _ => bad.clocks.push(bad.clocks[0].clone()),
+        }
+        assert!(bad.validate(&manifest()).is_err());
+    }
+}
+
+#[test]
+fn audio_negotiation_enforces_configuration_ranges_and_progress() {
+    use logisim_plugin_api::audio::{self, Command, CommandKind, Output};
+    let version = r#"(func (export "logisim_audio_version") (result i32) i32.const 1)"#;
+    let config = r#"(func (export "logisim_audio_config") (param i32) (result i32) i32.const 0)"#;
+    let call = |packed: u64| {
+        format!(
+            r#"(func (export "logisim_audio_call") (param i32) (result i64) i64.const {packed})"#
+        )
+    };
+    let c = manifest().components().remove(0);
+    let mut data = vec![];
+    let command = Command {
+        seq: 5,
+        kind: CommandKind::Stop,
+    };
+    audio::write_output(
+        &mut data,
+        &Output::Events {
+            latest_seq: 5,
+            commands: vec![command],
+        },
+    )
+    .unwrap();
+    let packed = ((data.len() as u64) << 32) | 8192;
+    let load = |exports: &str| Plugin::load(&module(exports, &data));
+    assert!(load(version).is_err());
+    assert!(load(&format!("{version}{config}")).is_err());
+    let unknown = load(&version.replace("const 1", "const 9")).unwrap();
+    assert!(
+        unknown
+            .instantiate(&c)
+            .unwrap()
+            .audio(&[], 0)
+            .unwrap()
+            .is_none()
+    );
+    let exports = format!("{version}{config}{}", call(packed));
+    let mut vm = load(&exports).unwrap().instantiate(&c).unwrap();
+    assert_eq!(vm.audio(&[], 0).unwrap(), Some((5, vec![command])));
+    assert!(vm.audio(&[], 5).is_err());
+    assert!(
+        load(&exports.replace("const 0)", "const 1)"))
+            .unwrap()
+            .instantiate(&c)
+            .is_err()
+    );
+    for invalid in [packed + 57343, u64::MAX] {
+        let mut vm = load(&format!("{version}{config}{}", call(invalid)))
+            .unwrap()
+            .instantiate(&c)
+            .unwrap();
+        assert!(vm.audio(&[], 0).is_err());
+    }
+}

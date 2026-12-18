@@ -1,4 +1,4 @@
-//! Versioned plugin wire contract. All messages are UTF-8 JSON, enum tags snake_case.
+//! Versioned plugin wire contract. Base messages are UTF-8 JSON, enum tags snake_case.
 //!
 //! ABI 4 modules export memory, logisim_abi4_wasmtime: () -> i32 (returns 4),
 //! logisim_buffer: (i32) -> i32 and logisim_call: (i32) -> i64.
@@ -46,6 +46,7 @@
 //!
 //! See [`StableContract`] for opt-in stable execution and [`StateTransition`]
 //! for explicit cache promises. These capabilities are independent of saved tools.
+pub mod audio;
 pub mod frame;
 pub mod interaction;
 pub mod presentation;
@@ -53,6 +54,7 @@ pub mod raster;
 pub mod reconfiguration;
 mod stable;
 mod validate;
+pub mod wall_clock;
 use serde::{Deserialize, Serialize};
 pub use stable::*;
 use std::collections::BTreeMap;

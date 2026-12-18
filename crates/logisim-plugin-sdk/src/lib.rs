@@ -1,5 +1,6 @@
 //! Rust SDK for the versioned Wasm interface. Only the export macro needs an unsafe
 //! attribute (symbol naming); memory buffers and parsing use safe Rust throughout.
+pub mod audio;
 pub mod frame;
 pub mod raster;
 pub mod stateless;
@@ -48,6 +49,9 @@ pub fn reconfiguration(value: api::reconfiguration::Policy) -> u64 {
 pub fn interaction(value: api::interaction::Interaction) -> u64 {
     metadata(&value)
 }
+pub fn wall_clock(value: api::wall_clock::WallClock) -> u64 {
+    metadata(&value)
+}
 fn metadata(value: &impl serde::Serialize) -> u64 {
     let mut output = OUTPUT.lock().expect("response buffer");
     *output = serde_json::to_vec(value).expect("serializable metadata");
@@ -76,12 +80,38 @@ macro_rules! export_plugin {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! export_plugin_body {
-    ($handler:path, stable_with_flags = $stable:path $(, $key:ident = $value:path)*) => {
-        $crate::export_plugin_body!($handler $(, $key = $value)*);
+    ($handler:path, $($key:ident = $value:path),+) => {
+        $crate::export_plugin_body!($handler);
+        $($crate::export_plugin_body!(@extension $key, $value);)+
+    };
+    (@extension stable_with_flags, $stable:path) => {
         $crate::export_plugin_body!(@stable call_with_flags, $stable);
     };
-    ($handler:path $(, stable = $stable:path)? $(, presentation = $ui:path)? $(, reconfiguration = $policy:path)? $(, interaction = $input:path)?, raster = $raster:path) => {
-        $crate::export_plugin_body!($handler $(, stable = $stable)? $(, presentation = $ui)? $(, reconfiguration = $policy)? $(, interaction = $input)?);
+    (@extension audio, $audio:path) => {
+        #[cfg(target_arch = "wasm32")]
+        #[allow(unsafe_code)]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn logisim_audio_version() -> u32 { $crate::api::audio::VERSION }
+        #[cfg(target_arch = "wasm32")]
+        #[allow(unsafe_code)]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn logisim_audio_config(length: u32) -> u32 { $crate::audio::configure(length) }
+        #[cfg(target_arch = "wasm32")]
+        #[allow(unsafe_code)]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn logisim_audio_call(length: u32) -> u64 { $crate::audio::call(length, $audio) }
+    };
+    (@extension wall_clock, $clock:path) => {
+        #[cfg(target_arch = "wasm32")]
+        #[allow(unsafe_code)]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn logisim_wall_clock_version() -> u32 { $crate::api::wall_clock::VERSION }
+        #[cfg(target_arch = "wasm32")]
+        #[allow(unsafe_code)]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn logisim_wall_clock() -> u64 { $crate::wall_clock($clock()) }
+    };
+    (@extension raster, $raster:path) => {
         #[cfg(target_arch = "wasm32")]
         #[allow(unsafe_code)]
         #[unsafe(no_mangle)]
@@ -95,8 +125,7 @@ macro_rules! export_plugin_body {
         #[unsafe(no_mangle)]
         pub extern "C" fn logisim_raster_call(length: u32) -> u64 { $crate::raster::call(length, $raster) }
     };
-    ($handler:path $(, stable = $stable:path)? $(, presentation = $ui:path)? $(, reconfiguration = $policy:path)?, interaction = $input:path) => {
-        $crate::export_plugin_body!($handler $(, stable = $stable)? $(, presentation = $ui)? $(, reconfiguration = $policy)?);
+    (@extension interaction, $input:path) => {
         #[cfg(target_arch = "wasm32")]
         #[allow(unsafe_code)]
         #[unsafe(no_mangle)]
@@ -106,8 +135,7 @@ macro_rules! export_plugin_body {
         #[unsafe(no_mangle)]
         pub extern "C" fn logisim_interaction() -> u64 { $crate::interaction($input()) }
     };
-    ($handler:path $(, stable = $stable:path)? $(, presentation = $ui:path)?, reconfiguration = $policy:path) => {
-        $crate::export_plugin_body!($handler $(, stable = $stable)? $(, presentation = $ui)?);
+    (@extension reconfiguration, $policy:path) => {
         #[cfg(target_arch = "wasm32")]
         #[allow(unsafe_code)]
         #[unsafe(no_mangle)]
@@ -121,15 +149,7 @@ macro_rules! export_plugin_body {
             $crate::reconfiguration($policy())
         }
     };
-    ($handler:path, stable = $stable:path, presentation = $ui:path) => {
-        $crate::export_plugin_body!($handler, stable = $stable);
-        $crate::export_plugin_body!(@presentation $ui);
-    };
-    ($handler:path, presentation = $ui:path) => {
-        $crate::export_plugin_body!($handler);
-        $crate::export_plugin_body!(@presentation $ui);
-    };
-    (@presentation $ui:path) => {
+    (@extension presentation, $ui:path) => {
         #[cfg(target_arch = "wasm32")]
         #[allow(unsafe_code)]
         #[unsafe(no_mangle)]
@@ -143,8 +163,7 @@ macro_rules! export_plugin_body {
             $crate::presentation($ui())
         }
     };
-    ($handler:path, stable = $stable:path) => {
-        $crate::export_plugin_body!($handler);
+    (@extension stable, $stable:path) => {
         $crate::export_plugin_body!(@stable call, $stable);
     };
     (@stable $call:ident, $stable:path) => {

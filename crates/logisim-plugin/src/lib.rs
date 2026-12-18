@@ -10,6 +10,7 @@ macro_rules! timed {
     }};
 }
 mod admission;
+mod audio;
 mod backend;
 mod frame;
 mod interaction;
@@ -19,6 +20,8 @@ mod presentation;
 mod raster;
 mod reconfiguration;
 mod stable;
+mod state_output;
+use state_output::StateOutput;
 #[cfg(feature = "engine-study")]
 pub mod study;
 #[cfg(test)]
@@ -50,6 +53,7 @@ pub struct Plugin {
     presentation: logisim_plugin_api::presentation::Presentation,
     reconfiguration: logisim_plugin_api::reconfiguration::Policy,
     interaction: logisim_plugin_api::interaction::Interaction,
+    wall_clock: logisim_plugin_api::wall_clock::WallClock,
 }
 impl Plugin {
     pub fn load(bytes: &[u8]) -> Result<Self> {
@@ -82,12 +86,20 @@ impl Plugin {
             instance.interaction.as_ref(),
         )?;
         interaction.validate(&manifest)?;
+        let wall_clock: logisim_plugin_api::wall_clock::WallClock = metadata::read(
+            &mut instance.store,
+            &instance.memory,
+            FUEL,
+            instance.wall_clock.as_ref(),
+        )?;
+        wall_clock.validate(&manifest)?;
         Ok(Self {
             module,
             manifest,
             presentation,
             reconfiguration,
             interaction,
+            wall_clock,
         })
     }
     /// Load only the module with the identity and tool definitions saved in this project.
@@ -126,6 +138,9 @@ impl Plugin {
             interaction: self.interaction.clone(),
         }
     }
+    pub fn wall_clock(&self) -> &logisim_plugin_api::wall_clock::WallClock {
+        &self.wall_clock
+    }
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }
@@ -134,7 +149,7 @@ impl Plugin {
         let _span = metrics::timer("instantiate");
         self.check_component(component)?;
         let mut instance = Instance::new(&self.module)?;
-        instance.bind_raster(component)?;
+        instance.bind_outputs(component)?;
         Ok(instance)
     }
     pub fn check_component(&self, component: &Component) -> Result<()> {
@@ -153,7 +168,9 @@ pub struct Instance {
     interaction: Option<TypedFunc<(), u64>>,
     reconfiguration: Option<TypedFunc<(), u64>>,
     frame: Option<frame::FrameApi>,
-    raster: Option<raster::RasterApi>,
+    wall_clock: Option<TypedFunc<(), u64>>,
+    raster: Option<StateOutput>,
+    audio: Option<StateOutput>,
     store: Store,
     memory: Memory,
     buffer: TypedFunc<u32, u32>,
@@ -188,7 +205,25 @@ impl Instance {
                 "logisim_reconfiguration",
                 logisim_plugin_api::reconfiguration::VERSION,
             )?,
-            raster: raster::RasterApi::load(&instance, &mut store)?,
+            wall_clock: metadata::load(
+                &instance,
+                &mut store,
+                "logisim_wall_clock_version",
+                "logisim_wall_clock",
+                logisim_plugin_api::wall_clock::VERSION,
+            )?,
+            raster: StateOutput::load(
+                &instance,
+                &mut store,
+                "raster",
+                logisim_plugin_api::raster::VERSION,
+            )?,
+            audio: StateOutput::load(
+                &instance,
+                &mut store,
+                "audio",
+                logisim_plugin_api::audio::VERSION,
+            )?,
             frame,
             memory: instance
                 .get_memory(&mut store, "memory")
