@@ -175,6 +175,7 @@ fn snapshots_and_settled_signals_share_ids_and_never_write_the_source() {
         "input"
     );
     s.call(Request::SimulationOpen {
+        circuit: None,
         mode: Default::default(),
         session: session.clone(),
     })
@@ -231,6 +232,7 @@ fn course_modules_are_loaded_only_from_recorded_and_matching_paths() {
         let session = open(&mut service, path);
         let initial = service
             .call(Request::SimulationOpen {
+                circuit: None,
                 mode: Default::default(),
                 session: session.clone(),
             })

@@ -248,6 +248,11 @@ impl ProjectSimulator {
             }
         }
     }
+    /// Circuit selected by the last synchronization, including failed preflight.
+    pub fn root(&self) -> Id {
+        self.root
+    }
+
     pub fn view(&self, path: &[Id]) -> Option<&Simulator> {
         self.states.get(path).map(|s| &s.sim)
     }

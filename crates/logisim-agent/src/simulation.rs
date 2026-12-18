@@ -1,4 +1,4 @@
-//! Session-owned main-circuit simulation and current signal observations.
+//! Session-owned root circuit simulation and current signal observations.
 pub(crate) mod condition;
 pub(crate) mod control;
 pub(crate) mod memory;
@@ -81,12 +81,17 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
-    pub(crate) fn open(project: &Project, path: &Path, mode: SimulationMode) -> Self {
+    pub(crate) fn open(
+        project: &Project,
+        path: &Path,
+        root: logisim_core::Id,
+        mode: SimulationMode,
+    ) -> Self {
         let (registry, plugins) =
             load_dependencies(project, path.parent().expect("absolute project file"));
         let mut sim = ProjectSimulator::default();
         sim.set_plugins(registry.clone());
-        sim.synchronize(project, project.main);
+        sim.synchronize(project, root);
         let mut runtime = Self {
             sim,
             mode,
@@ -101,6 +106,10 @@ impl Runtime {
         };
         runtime.initialize();
         runtime
+    }
+
+    pub(crate) fn root(&self) -> logisim_core::Id {
+        self.sim.root()
     }
 
     fn initialize(&mut self) {
@@ -167,7 +176,7 @@ impl Runtime {
     }
 
     pub(crate) fn state(&self, project: &Project, session: &str) -> Value {
-        self.full_state(project, session, &Scope::root(project))
+        self.full_state(project, session, &Scope::root(project, &self.sim))
     }
 
     pub(crate) fn observe(
@@ -183,11 +192,16 @@ impl Runtime {
         let scope = Scope::resolve(project, &self.sim, path.unwrap_or_default())?;
         if let Some(references) = watch {
             let ports = resolve_watch(project, &self.sim, &scope, references)?;
-            return Ok(self.compact(session, &scope, Some(&ports)));
+            return Ok(self.compact(project, session, &scope, Some(&ports)));
         }
         let mut state = self.full_state(project, session, &scope);
         scope.describe(&mut state);
         Ok(state)
+    }
+
+    fn root_info(&self, project: &Project) -> Value {
+        let def = project.circuit(self.root()).expect("selected circuit");
+        json!({"id":def.id,"name":def.name})
     }
 
     fn engine_info(&self) -> (&'static str, Option<&str>) {
@@ -197,10 +211,16 @@ impl Runtime {
         }
     }
 
-    fn compact(&self, session: &str, scope: &Scope<'_>, watch: Option<&[Port<'_>]>) -> Value {
+    fn compact(
+        &self,
+        project: &Project,
+        session: &str,
+        scope: &Scope<'_>,
+        watch: Option<&[Port<'_>]>,
+    ) -> Value {
         let sim = &self.sim;
         let (engine, fallback) = self.engine_info();
-        let mut data = json!({"session_id":session,"enabled":sim.enabled(),"limited":sim.limited(),
+        let mut data = json!({"session_id":session,"main":project.main,"root":self.root_info(project),"enabled":sim.enabled(),"limited":sim.limited(),
             "steps":sim.steps() - self.step_origin,"ticks":sim.ticks(),"pending_count":sim.pending_count(),
             "mode":self.mode,"engine":engine,"fallback_reason":fallback,"failure":self.failure,
             "diagnostics":self.diagnostics(&scope.path)});
@@ -273,7 +293,7 @@ impl Runtime {
             }
         }
         let diagnostics = self.diagnostics(&scope.path);
-        json!({"session_id":session,"main":project.main,"enabled":sim.enabled(),"limited":sim.limited(),"steps":sim.steps() - self.step_origin,"ticks":sim.ticks(),
+        json!({"session_id":session,"main":project.main,"root":self.root_info(project),"enabled":sim.enabled(),"limited":sim.limited(),"steps":sim.steps() - self.step_origin,"ticks":sim.ticks(),
         "pending_count":sim.pending_count(),"mode":self.mode,"error":self.failure,"engine":engine,"wasm_engine":"wasmtime","fallback_reason":fallback,"components":components,"wires":wires,"pins":pins,"probes":probes,"inputs":inputs,"diagnostics":diagnostics,"plugins":self.plugins})
     }
 

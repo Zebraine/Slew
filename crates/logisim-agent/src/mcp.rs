@@ -86,7 +86,7 @@ const TOOLS: [(&str, &str, Effect); 23] = [
     ),
     (
         "simulation_open",
-        "Open the root simulation and return current state. Reopening retains the first engine selection and current runtime.",
+        "Open main or a named circuit. Selecting a different circuit starts a new simulation. Otherwise retain the active root and mode.",
         Effect::Additive { idempotent: true },
     ),
     (
@@ -284,6 +284,12 @@ pub fn tool_list() -> Value {
             _ => (json!({"session": string}), json!(["session"])),
         };
         let mut schema = json!({"type":"object", "properties":properties, "required":required, "additionalProperties":false});
+        if matches!(
+            name,
+            "simulation_open" | "project_netlist" | "project_check" | "simulation_test"
+        ) {
+            schema["properties"]["circuit"] = json!({"oneOf":[{"type":"integer","minimum":1},{"type":"string","minLength":1}],"description":"Circuit ID, circuit agent_id or exact name."});
+        }
         simulation::extend(name, &mut schema);
         if name == "simulation_plugin_action" {
             schema["oneOf"] = json!([

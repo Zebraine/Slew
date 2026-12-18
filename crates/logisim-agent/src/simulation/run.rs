@@ -137,6 +137,7 @@ impl Runtime {
             return Err(error);
         }
         let mut data = self.compact(
+            project,
             &request.session,
             &scope,
             request.watch.as_ref().map(|_| watch.as_slice()),

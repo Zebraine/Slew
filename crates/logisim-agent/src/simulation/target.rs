@@ -57,11 +57,11 @@ impl Identity {
             .ok_or_else(|| Error::new(code, "Expected a numeric ID, component agent_id or label."))
     }
 
-    pub(super) fn input_id(&self, project: &Project) -> Result<Id> {
+    pub(super) fn input_id(&self, def: &CircuitDefinition) -> Result<Id> {
         // Retain the control's invalid_input error for an unknown numeric ID.
         match self {
             Self::Id(id) => Ok(*id),
-            _ => Ok(self.resolve(project.main_circuit(), false)?.id),
+            _ => Ok(self.resolve(def, false)?.id),
         }
     }
 
@@ -139,11 +139,11 @@ pub(super) struct Scope<'p> {
 }
 
 impl<'p> Scope<'p> {
-    pub fn root(project: &'p Project) -> Self {
+    pub fn root(project: &'p Project, sim: &ProjectSimulator) -> Self {
         Self {
             path: vec![],
             chain: vec![],
-            def: project.main_circuit(),
+            def: project.circuit(sim.root()).expect("selected circuit"),
         }
     }
 
@@ -154,7 +154,7 @@ impl<'p> Scope<'p> {
                 "Instance path exceeds 32 levels.",
             ));
         }
-        let mut scope = Self::root(project);
+        let mut scope = Self::root(project, sim);
         for (index, segment) in path.iter().enumerate() {
             let component = Identity::short(segment, "invalid_path")
                 .and_then(|id| id.resolve(scope.def, true))

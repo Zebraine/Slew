@@ -91,7 +91,8 @@ impl Runtime {
 
     fn set_input(&mut self, project: &Project, id: Id, input: Input) -> Result<bool> {
         let component = project
-            .main_circuit()
+            .circuit(self.root())
+            .expect("selected circuit")
             .circuit
             .component(id)
             .filter(|c| matches!(c.kind, Kind::Pin | Kind::Switch | Kind::DipSwitch))
@@ -149,10 +150,11 @@ impl Runtime {
             )
         };
         let (_, id) = target
-            .resolve(project, AgentIdKind::Component, Some(project.main))
+            .resolve(project, AgentIdKind::Component, Some(self.root()))
             .map_err(|_| invalid_target())?;
         let definition = project
-            .main_circuit()
+            .circuit(self.root())
+            .expect("selected circuit")
             .circuit
             .component(id)
             .filter(|c| c.kind == Kind::Plugin)
@@ -233,7 +235,11 @@ impl Runtime {
             ),
             Action::SetInput(target, input) => (
                 "set_input",
-                self.set_input(project, target.input_id(project)?, input)?,
+                self.set_input(
+                    project,
+                    target.input_id(project.circuit(self.root()).expect("selected circuit"))?,
+                    input,
+                )?,
             ),
             Action::Settle => ("settle", self.settle_pending()),
             Action::Step => {

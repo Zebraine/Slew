@@ -122,6 +122,8 @@ pub enum Request {
     },
     SimulationOpen {
         session: String,
+        #[serde(default, deserialize_with = "supplied")]
+        circuit: Option<Value>,
         #[serde(default)]
         mode: SimulationMode,
     },
@@ -384,15 +386,32 @@ impl Service {
                 .get(&session)
                 .ok_or_else(unknown_session)?
                 .snapshot(&session),
-            Request::SimulationOpen { session, mode } => {
+            Request::SimulationOpen {
+                session,
+                mode,
+                circuit,
+            } => {
                 let doc = self
                     .sessions
                     .get_mut(&session)
                     .ok_or_else(unknown_session)?;
-                let created = doc.simulation.is_none();
-                let runtime = doc.simulation.get_or_insert_with(|| {
-                    simulation::Runtime::open(&doc.project, &doc.path, mode)
-                });
+                let active = doc.simulation.as_ref().map(simulation::Runtime::root);
+                let root = circuit
+                    .as_ref()
+                    .map(|v| doc.circuit_id(v))
+                    .transpose()?
+                    .or(active)
+                    .unwrap_or(doc.project.main);
+                let created = active != Some(root);
+                if created {
+                    doc.simulation = Some(simulation::Runtime::open(
+                        &doc.project,
+                        &doc.path,
+                        root,
+                        mode,
+                    ));
+                }
+                let runtime = doc.simulation.as_ref().expect("opened above");
                 let mut state = runtime.state(&doc.project, &session);
                 state["opened"] = true.into();
                 state["created"] = created.into();

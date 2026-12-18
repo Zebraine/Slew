@@ -20,6 +20,10 @@ fn simulation_tool(command: &std::ffi::OsStr) -> Result<&'static str> {
     })
 }
 
+fn circuit_selector(word: &str) -> serde_json::Value {
+    word.parse::<u64>().map_or_else(|_| word.into(), Into::into)
+}
+
 fn simulation_request(command: &std::ffi::OsStr, options: &[OsString]) -> Result<Request> {
     let tool = simulation_tool(command)?;
     let mut arguments = serde_json::Map::new();
@@ -51,6 +55,7 @@ fn simulation_request(command: &std::ffi::OsStr, options: &[OsString]) -> Result
                 "id" | "value" | "ticks" | "sample-every" | "address" | "count" => {
                     word.parse::<u64>().map_err(Error::invalid)?.into()
                 }
+                "circuit" => circuit_selector(word),
                 "enabled" => word.parse::<bool>().map_err(Error::invalid)?.into(),
                 "watch" | "until" | "path" | "words" => io::json_option(word)?,
                 "fill" if !word.starts_with("0x") && !word.starts_with("0b") => {
@@ -225,7 +230,7 @@ fn help(args: &[OsString]) -> Result<serde_json::Value> {
     data["usage"] = "logisim-agent [--root DIR] cli | mcp | GROUP COMMAND [OPTIONS]. Keep cli open and send one JSON object or argument array per line for session operations.".into();
     data["simulation"] = concat!(
         "simulation open|state|set-input|plugin-action|settle|step|tick|run|memory-read|memory-write|reset|enable --session ID. ",
-        "Use --id N, --agent-id TEXT or --label TEXT. Pass --path, --watch, --until and --words as JSON. ",
+        "Use --circuit ID_OR_NAME when opening. Use --id N, --agent-id TEXT or --label TEXT. Pass --path, --watch, --until and --words as JSON. ",
         "Use --ticks N, --sample-every N, --include-state, --address N, --count N, --fill N, --clear or --hex-path FILE as applicable."
     ).into();
     Ok(data)

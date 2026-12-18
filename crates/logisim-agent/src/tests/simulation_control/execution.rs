@@ -17,6 +17,56 @@ fn session(bytes: &[u8], mode: &str) -> Session {
     s
 }
 
+#[test]
+fn select_an_independent_root_and_keep_it_on_reopen() {
+    let mut p = Project::default();
+    let child = p.add("Inverter".into()).unwrap();
+    let def = &mut p.circuit_mut(child).unwrap().circuit;
+    let mut input = component(Kind::Pin, 0, 0);
+    input.label = "A".into();
+    def.add_component(input);
+    def.add_component(component(Kind::Gate(Gate::Not), 20, 0));
+    let mut output = component(Kind::Pin, 20, 0);
+    output.output = true;
+    output.label = "Y".into();
+    def.add_component(output);
+    let mut s = session(&native(p), "stable");
+    let snapshot = s.call("project_snapshot", json!({})).unwrap();
+    let selected = &snapshot["circuits"][1];
+    let opened = s
+        .call(
+            "simulation_open",
+            json!({"circuit":"Inverter","mode":"event"}),
+        )
+        .unwrap();
+    assert_eq!(opened["main"], snapshot["main"]);
+    assert_eq!(
+        opened["root"],
+        json!({"id":selected["id"],"name":"Inverter"})
+    );
+    assert_eq!(opened["created"], true);
+    s.act("simulation_set_input", json!({"label":"A","value":1}));
+    for args in [
+        json!({}),
+        json!({"circuit":selected["id"]}),
+        json!({"circuit":selected["agent_id"]}),
+    ] {
+        let reopened = s.call("simulation_open", args).unwrap();
+        assert_eq!(reopened["created"], false);
+        assert_eq!(reopened["mode"], "event");
+    }
+    assert!(
+        s.call("simulation_open", json!({"circuit":"missing"}))
+            .is_err()
+    );
+    let state = s
+        .call("simulation_state", json!({"watch":["A","Y"]}))
+        .unwrap();
+    assert_eq!(state["root"], opened["root"]);
+    assert_eq!(state["watch"][0]["number"], 1);
+    assert_eq!(state["watch"][1]["number"], 0);
+}
+
 const COUNTER: &[u8] = include_bytes!("../../../../../examples/agent/counter.lrs");
 
 #[test]
