@@ -123,6 +123,7 @@ impl Session {
                 .collect();
             circuits.push(json!({
                 "id": def.id, "agent_id":AgentIdKind::Circuit.encode(ids.circuit.expect("assigned by the session")), "name": def.name, "main": def.id == self.project.main,
+                "custom_appearance":def.circuit.appearance.is_some(),
                 "components": components, "wires": wires, "interface_ports": interface_ports(&def.interface())
             }));
         }

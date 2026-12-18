@@ -2,6 +2,8 @@ use super::{Request, Service, Temp, json};
 use serde_json::Value;
 use std::{fs, path::Path};
 
+mod subcircuits;
+
 struct Board {
     service: Service,
     session: Value,

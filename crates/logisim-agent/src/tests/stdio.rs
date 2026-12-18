@@ -347,7 +347,7 @@ fn project_edits_have_the_same_outcome_over_cli_flags_and_mcp() {
             .as_array()
             .unwrap()
             .len(),
-        14
+        16
     );
     let add = &patch["inputSchema"]["properties"]["ops"]["items"]["oneOf"][0];
     assert_eq!(add["properties"]["kind"]["type"], "string");
@@ -398,6 +398,19 @@ fn project_edits_have_the_same_outcome_over_cli_flags_and_mcp() {
                 endpoint["properties"]["port"]["oneOf"],
                 json!([{"type":"integer","minimum":0},{"type":"string","minLength":1}])
             );
+        } else if name.ends_with("_appearance") {
+            assert_eq!(variant["oneOf"].as_array().unwrap().len(), 5);
+            assert_eq!(
+                variant["properties"]["agent_id"]["pattern"],
+                "^k-[0-9a-f]{32}$"
+            );
+            if name == "set_appearance" {
+                assert_eq!(variant["properties"]["width"]["multipleOf"], 10);
+                assert_eq!(
+                    variant["properties"]["ports"]["items"]["additionalProperties"],
+                    false
+                );
+            }
         } else if name.starts_with("add_") {
             assert!(variant["properties"].get("agent_id").is_none(), "{name}");
         } else {

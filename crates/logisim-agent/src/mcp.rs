@@ -212,6 +212,17 @@ fn project_operations() -> Value {
                 "description":"Zero-based index or port name. Exact match first, then unique ASCII case-insensitive match."}
         }
     });
+    let mut pin = endpoint.clone();
+    pin.as_object_mut().unwrap().remove("required");
+    pin["properties"].as_object_mut().unwrap().remove("port");
+    pin["description"] =
+        "Identify one Pin. A label must be unique among Pins in this circuit.".into();
+    let coordinate = json!({"type":"integer","minimum":0,"maximum":2000,"multipleOf":10});
+    let placement = json!({"type":"object","additionalProperties":false,"required":["pin"],
+        "properties":{"pin":pin,"side":{"enum":["west","east","north","south"]},"offset":coordinate,
+            "position":{"type":"array","minItems":2,"maxItems":2,"items":coordinate}},
+        "oneOf":[{"required":["side"],"not":{"required":["position"]}},
+                 {"required":["position"],"not":{"anyOf":alternatives(&["side","offset"])}}]});
     let routing = &["fallback", "tunnel_name", "style"][..];
     let mut variants = Vec::new();
     for (op, required, optional, reference) in [
@@ -238,6 +249,21 @@ fn project_operations() -> Value {
         ("rename_circuit", &["name"], &["circuit"], Some('k')),
         ("remove_circuit", &[], &["circuit"], Some('k')),
         ("set_main_circuit", &[], &["circuit"], Some('k')),
+        (
+            "set_appearance",
+            &[],
+            &[
+                "width",
+                "height",
+                "title",
+                "fill",
+                "stroke",
+                "pin_labels",
+                "ports",
+            ],
+            Some('k'),
+        ),
+        ("reset_appearance", &[], &[], Some('k')),
     ] {
         let mut fields = json!({"op":{"const":op}});
         for &key in required.iter().chain(optional) {
@@ -256,6 +282,17 @@ fn project_operations() -> Value {
                     "description":"Fresh tunnel label with fallback tunnel. Defaults to the first unused net_N."})
                 }
                 "position" | "from" | "to" => point.clone(),
+                "width" | "height" => {
+                    json!({"type":"integer","minimum":20,"maximum":2000,"multipleOf":10})
+                }
+                "title" => {
+                    json!({"type":"string","description":"Defaults to the circuit name. An empty title omits the text."})
+                }
+                "fill" | "stroke" => {
+                    json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"integer","minimum":0,"maximum":255}})
+                }
+                "pin_labels" => json!({"type":"boolean","default":true}),
+                "ports" => json!({"type":"array","items":placement}),
                 "properties" => properties.clone(),
                 "kind" => {
                     json!({"type":"string","minLength":1,"description":"Use an addable name or alias from project_catalog. Subcircuit instances require one target circuit reference."})
@@ -281,6 +318,14 @@ fn project_operations() -> Value {
             variant["properties"]["circuit"] = id.clone();
             variant["properties"]["circuit_alias"] = alias.clone();
             variant["oneOf"] = scope.clone();
+        } else if matches!(op, "set_appearance" | "reset_appearance") {
+            variant["properties"]["circuit"] = id.clone();
+            variant["properties"]["circuit_alias"] = alias.clone();
+            variant["oneOf"] =
+                alternatives(&["id", "agent_id", "alias", "circuit", "circuit_alias"]);
+            variant["description"] =
+                "Change the definition's symbol while keeping existing parent wire coordinates."
+                    .into();
         } else if matches!(reference, Some('c' | 'w')) {
             variant["properties"]["circuit_alias"] = alias.clone();
             variant["not"] = json!({"required":["circuit","circuit_alias"]});

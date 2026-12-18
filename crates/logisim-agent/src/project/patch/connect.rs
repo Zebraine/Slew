@@ -18,7 +18,7 @@ pub struct Endpoint {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Target {
+pub(super) enum Target {
     Id(Id),
     AgentId(String),
     Alias(String),
@@ -34,11 +34,24 @@ enum Port {
 
 impl Endpoint {
     fn resolve(&self, project: &Project, owner: Id, aliases: &Aliases) -> Result<(Id, usize)> {
+        self.port
+            .resolve(self.target.component(project, owner, aliases, false)?)
+    }
+}
+
+impl Target {
+    pub(super) fn component<'a>(
+        &self,
+        project: &'a Project,
+        owner: Id,
+        aliases: &Aliases,
+        pins_only: bool,
+    ) -> Result<&'a Component> {
         let circuit = &project
             .circuit(owner)
             .ok_or_else(|| invalid(format!("Unknown circuit {owner}.")))?
             .circuit;
-        let reference = match &self.target {
+        let reference = match self {
             Target::Id(id) => Reference::Id(*id),
             Target::AgentId(id) => Reference::AgentId(id.clone()),
             Target::Alias(alias) => Reference::Alias(alias.clone()),
@@ -46,7 +59,9 @@ impl Endpoint {
                 if label.is_empty() {
                     return Err(invalid("An endpoint label cannot be empty."));
                 }
-                let mut matches = circuit.components.iter().filter(|c| c.label == *label);
+                let mut matches = circuit.components.iter().filter(|c| {
+                    c.label == *label && (!pins_only || c.kind == logisim_core::Kind::Pin)
+                });
                 let c = matches.next().ok_or_else(|| {
                     invalid(format!(
                         "No component labeled {label:?} in circuit {owner}."
@@ -58,13 +73,12 @@ impl Endpoint {
                         format!("Multiple components labeled {label:?} in circuit {owner}."),
                     ));
                 }
-                return self.port.resolve(c);
+                return Ok(c);
             }
         };
         let (_, id) =
             reference.resolve_in(project, AgentIdKind::Component, Some(owner), aliases)?;
-        self.port
-            .resolve(circuit.component(id).expect("resolved component"))
+        Ok(circuit.component(id).expect("resolved component"))
     }
 }
 

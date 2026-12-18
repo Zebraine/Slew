@@ -1,4 +1,5 @@
 //! A batch operates on one disposable clone. Existing core edit policies own all ID allocation and routing.
+mod appearance;
 mod connect;
 use super::{
     Session, edit,
@@ -119,6 +120,11 @@ pub enum ProjectOp {
         #[serde(flatten)]
         target: Reference,
     },
+    SetAppearance(appearance::Layout),
+    ResetAppearance {
+        #[serde(flatten)]
+        target: appearance::Target,
+    },
     SetMainCircuit {
         #[serde(skip_serializing_if = "Option::is_none")]
         circuit: Option<Id>,
@@ -205,6 +211,10 @@ struct Change {
 }
 
 impl ProjectOp {
+    fn is_appearance(&self) -> bool {
+        matches!(self, Self::SetAppearance(_) | Self::ResetAppearance { .. })
+    }
+
     fn apply(
         &self,
         project: &mut Project,
@@ -373,6 +383,12 @@ impl ProjectOp {
                 circuit(project, id)?.agent_ids.circuit = Some(tag);
                 change["agent_id"] = AgentIdKind::Circuit.encode(tag).into();
             }
+            SetAppearance(layout) => {
+                layout
+                    .target
+                    .apply(project, aliases, Some(layout), &mut change)?
+            }
+            ResetAppearance { target } => target.apply(project, aliases, None, &mut change)?,
             RenameCircuit {
                 target, circuit, ..
             }
@@ -444,9 +460,17 @@ fn preview(
         );
     }
     for def in &mut candidate.circuits {
-        let unchanged = original
-            .circuit(def.id)
-            .is_some_and(|old| old.circuit == def.circuit);
+        // Appearance-only refreshes can move a port onto or off a wire interior.
+        // Even normalization would change that parent's segment coordinates and IDs.
+        let unchanged = original.circuit(def.id).is_some_and(|old| {
+            old.circuit == def.circuit
+                || (old.circuit.wires == def.circuit.wires
+                    && ops.iter().any(ProjectOp::is_appearance)
+                    && !ops
+                        .iter()
+                        .zip(&changes)
+                        .any(|(op, c)| !op.is_appearance() && c.value["circuit"] == def.id))
+        });
         let mapped = if unchanged {
             Default::default()
         } else {
