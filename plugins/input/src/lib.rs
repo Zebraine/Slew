@@ -8,7 +8,7 @@ use state::State;
 
 logisim_plugin_sdk::export_plugin!(
     handle,
-    stable = stable_frame,
+    stable_with_flags = stable_frame,
     presentation = presentation,
     interaction = interaction
 );
@@ -40,7 +40,7 @@ fn tool() -> &'static Tool {
 fn capacity(p: &Properties) -> usize {
     p["capacity"].parse().expect("validated capacity")
 }
-fn outputs(p: &Properties, state: &State) -> StableOutputs {
+fn outputs(p: &Properties, state: &State, no_graphics: bool) -> StableOutputs {
     let front = state.queue.front().copied().unwrap_or(0);
     let values = [
         0,
@@ -65,7 +65,11 @@ fn outputs(p: &Properties, state: &State) -> StableOutputs {
                 error: 0,
             })
             .collect(),
-        graphics: model::drawing(p, state),
+        graphics: if no_graphics {
+            vec![]
+        } else {
+            model::drawing(p, state)
+        },
     }
 }
 pub fn stable_frame(
@@ -73,11 +77,14 @@ pub fn stable_frame(
     op: frame::Operation,
     inputs: &[Signal],
     bytes: &[u8],
+    no_graphics: bool,
 ) -> Result<frame::Output, String> {
     tool().validate_stable_values(&config.tool, &config.properties, inputs, bytes)?;
     let mut state = State::decode(bytes, capacity(&config.properties))?;
     Ok(match op {
-        frame::Operation::Outputs => frame::Output::Outputs(outputs(&config.properties, &state)),
+        frame::Operation::Outputs => {
+            frame::Output::Outputs(outputs(&config.properties, &state, no_graphics))
+        }
         frame::Operation::Transition => {
             let before = (state.held, state.queue.clone(), state.overflow);
             state.sample(&config.properties, inputs);
@@ -99,6 +106,7 @@ fn stable(r: StableEvaluation, op: frame::Operation) -> Result<frame::Output, St
         op,
         &r.inputs,
         &r.state,
+        false,
     )
 }
 pub fn handle(request: Request) -> Response {
@@ -116,6 +124,7 @@ fn respond(request: Request) -> Result<Response, String> {
                         inputs: vec![],
                     })
                     .collect(),
+                no_graphics: true,
                 graphics_inputs: vec![],
                 state_inputs: Some(vec![0, 1, 2]),
             }))
@@ -149,7 +158,7 @@ fn respond(request: Request) -> Result<Response, String> {
                     state.input(&r.properties, capacity, event);
                 }
             }
-            let out = outputs(&r.properties, &state);
+            let out = outputs(&r.properties, &state, false);
             Response::Update(Update {
                 outputs: out.outputs,
                 state: state.encode(),

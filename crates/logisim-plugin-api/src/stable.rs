@@ -34,6 +34,10 @@ pub struct StableConfig {
 #[serde(deny_unknown_fields)]
 pub struct StableContract {
     pub outputs: Vec<OutputDependency>,
+    /// Accept REQUEST_NO_GRAPHICS on LSF1 Outputs. Drives must be identical
+    /// and the returned graphics list empty. JSON requests remain unchanged.
+    #[serde(default)]
+    pub no_graphics: bool,
     pub graphics_inputs: Vec<u8>,
     pub state_inputs: Option<Vec<u8>>,
 }

@@ -33,6 +33,9 @@ pub(crate) fn bit(v: Signal) -> u8 {
 pub(crate) fn key_mask(key: Key) -> u32 {
     1 << Key::ALL.iter().position(|k| *k == key).unwrap()
 }
+const CHANNELS: [&str; 8] = [
+    "key0", "key1", "key2", "key3", "key4", "key5", "key6", "key7",
+];
 impl State {
     pub fn decode(bytes: &[u8], capacity: usize) -> Result<Self, String> {
         if bytes.is_empty() {
@@ -96,22 +99,26 @@ impl State {
         } else {
             self.held &= !mask;
         }
-        for channel in 0..8 {
-            if p[&format!("key{channel}")] != key.name() {
+        for (channel, property) in CHANNELS.iter().enumerate() {
+            if p[*property] != key.name() {
                 continue;
             }
             if self.queue.len() == capacity {
                 self.overflow = true;
             } else {
-                self.queue.push_back(channel | (u8::from(pressed) << 3));
+                self.queue
+                    .push_back(channel as u8 | (u8::from(pressed) << 3));
             }
         }
     }
     pub fn mask(&self, p: &Properties) -> u32 {
-        (0..8).fold(0, |out, channel| {
-            let name = &p[&format!("key{channel}")];
-            let key = Key::ALL.iter().find(|k| k.name() == name).unwrap();
-            out | (u32::from(self.held & key_mask(*key) != 0) << channel)
-        })
+        CHANNELS
+            .iter()
+            .enumerate()
+            .fold(0, |out, (channel, property)| {
+                let name = &p[*property];
+                let key = Key::ALL.iter().find(|k| k.name() == name).unwrap();
+                out | (u32::from(self.held & key_mask(*key) != 0) << channel)
+            })
     }
 }

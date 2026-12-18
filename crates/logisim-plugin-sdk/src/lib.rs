@@ -60,6 +60,8 @@ fn metadata(value: &impl serde::Serialize) -> u64 {
 /// instance is reused for simulation. Each component has independent module memory.
 /// Each request has 10M units of Wasmtime fuel. Exhaustion discards the pending
 /// transition and pauses simulation until reset.
+/// Use `stable_with_flags = handler` instead of `stable = handler` to receive
+/// a final `no_graphics: bool` argument for opt-in Stable output requests.
 #[macro_export]
 macro_rules! export_plugin {
     ($($body:tt)+) => {
@@ -74,6 +76,10 @@ macro_rules! export_plugin {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! export_plugin_body {
+    ($handler:path, stable_with_flags = $stable:path $(, $key:ident = $value:path)*) => {
+        $crate::export_plugin_body!($handler $(, $key = $value)*);
+        $crate::export_plugin_body!(@stable call_with_flags, $stable);
+    };
     ($handler:path $(, stable = $stable:path)? $(, presentation = $ui:path)? $(, reconfiguration = $policy:path)? $(, interaction = $input:path)?, raster = $raster:path) => {
         $crate::export_plugin_body!($handler $(, stable = $stable)? $(, presentation = $ui)? $(, reconfiguration = $policy)? $(, interaction = $input)?);
         #[cfg(target_arch = "wasm32")]
@@ -139,6 +145,9 @@ macro_rules! export_plugin_body {
     };
     ($handler:path, stable = $stable:path) => {
         $crate::export_plugin_body!($handler);
+        $crate::export_plugin_body!(@stable call, $stable);
+    };
+    (@stable $call:ident, $stable:path) => {
         #[cfg(target_arch = "wasm32")]
         #[allow(unsafe_code)]
         #[unsafe(no_mangle)]
@@ -155,7 +164,7 @@ macro_rules! export_plugin_body {
         #[allow(unsafe_code)]
         #[unsafe(no_mangle)]
         pub extern "C" fn logisim_frame_call(length: u32) -> u64 {
-            $crate::frame::call(length, $stable)
+            $crate::frame::$call(length, $stable)
         }
     };
     ($handler:path) => {

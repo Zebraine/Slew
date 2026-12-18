@@ -69,12 +69,15 @@ pub fn action(q: &mut VecDeque<u8>, id: &str, argument: &str) -> Result<(), Stri
     Ok(())
 }
 
-pub fn outputs(q: &VecDeque<u8>, i: &[Signal]) -> (u32, Vec<Shape>) {
+pub fn outputs(q: &VecDeque<u8>, i: &[Signal], no_graphics: bool) -> (u32, Vec<Shape>) {
     let value = match (known(i[2]), known(i[3])) {
         (Some(1), Some(0)) => q.front().copied().unwrap_or(0).into(),
         (Some(1), Some(1)) => ((q.len() as u32) << 8) | u32::from(!q.is_empty()),
         _ => 0,
     };
+    if no_graphics {
+        return (value, vec![]);
+    }
     let front = q
         .front()
         .map_or_else(|| "--".to_string(), |k| format!("0x{k:02X}"));

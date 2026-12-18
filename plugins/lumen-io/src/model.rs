@@ -190,6 +190,7 @@ pub fn contract(tool: &Tool) -> StableContract {
     }
     StableContract {
         outputs,
+        no_graphics: true,
         graphics_inputs: vec![],
         state_inputs: Some((0..state_count).collect()),
     }

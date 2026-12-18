@@ -18,7 +18,7 @@ use zerocopy::{FromBytes, IntoBytes};
 
 logisim_plugin_sdk::export_plugin!(
     handle,
-    stable = stable_frame,
+    stable_with_flags = stable_frame,
     presentation = presentation,
     reconfiguration = reconfiguration,
     interaction = interaction,
@@ -189,13 +189,19 @@ impl State {
         }
     }
 
-    fn outputs(&self, tool: &Tool, p: &Properties, i: &[Signal]) -> StableOutputs {
+    fn outputs(
+        &self,
+        tool: &Tool,
+        p: &Properties,
+        i: &[Signal],
+        no_graphics: bool,
+    ) -> StableOutputs {
         let (rdata, graphics) = match &self.device {
             Device::Terminal(_) => (reading(i, 1) as u32, vec![]),
             Device::Pixel(s) => (s.read(i), vec![]),
-            Device::Keyboard(s) => keyboard::outputs(s, i),
-            Device::Clock(s) => s.outputs(p, i),
-            Device::Buzzer(s) => s.outputs(i),
+            Device::Keyboard(s) => keyboard::outputs(s, i, no_graphics),
+            Device::Clock(s) => s.outputs(p, i, no_graphics),
+            Device::Buzzer(s) => s.outputs(i, no_graphics),
         };
         let avail = matches!(&self.device, Device::Keyboard(q) if !q.is_empty());
         let outputs = tool
@@ -239,12 +245,15 @@ pub fn stable_frame(
     op: frame::Operation,
     i: &[Signal],
     bytes: &[u8],
+    no_graphics: bool,
 ) -> Result<frame::Output, String> {
     let tool = model::tool(&c.tool)?;
     tool.validate_stable_values(&c.tool, &c.properties, i, bytes)?;
     let mut s = State::decode(tool, bytes)?;
     Ok(match op {
-        frame::Operation::Outputs => frame::Output::Outputs(s.outputs(tool, &c.properties, i)),
+        frame::Operation::Outputs => {
+            frame::Output::Outputs(s.outputs(tool, &c.properties, i, no_graphics))
+        }
         frame::Operation::Transition => {
             let outputs_changed = s.sample(i, &c.properties)?;
             frame::Output::Transition(StateTransition {
@@ -261,7 +270,7 @@ fn stable(e: StableEvaluation, op: frame::Operation) -> Result<Response, String>
         tool: e.tool,
         properties: e.properties,
     };
-    Ok(match stable_frame(&c, op, &e.inputs, &e.state)? {
+    Ok(match stable_frame(&c, op, &e.inputs, &e.state, false)? {
         frame::Output::Outputs(out) => Response::StableOutputs(out),
         frame::Output::Transition(out) => Response::StableTransition(out),
     })
@@ -295,7 +304,8 @@ fn respond(request: Request) -> Result<Response, String> {
             if let Event::Action { id, argument } = r.event {
                 s.action(&id, &argument, &r.properties)?;
             }
-            let StableOutputs { outputs, graphics } = s.outputs(tool, &r.properties, &r.inputs);
+            let StableOutputs { outputs, graphics } =
+                s.outputs(tool, &r.properties, &r.inputs, false);
             Response::Update(Update {
                 outputs,
                 graphics,

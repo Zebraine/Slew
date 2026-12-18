@@ -34,11 +34,11 @@ fn verify(plugin: &Plugin) -> Result<()> {
                 unknown: 0,
                 error: 0,
             })
-            .collect();
+            .collect::<Vec<_>>();
         let request = Evaluation {
             tool: component.tool.id.clone(),
             properties: component.properties.clone(),
-            inputs,
+            inputs: inputs.clone(),
             state: vec![],
             event: Event::Reset,
         };
@@ -62,7 +62,26 @@ fn verify(plugin: &Plugin) -> Result<()> {
             component.tool.graphics.len(),
             update.graphics.len()
         );
-        if let Some(instance) = plugin.instantiate_stable(&component)? {
+        if let Some(mut instance) = plugin.instantiate_stable(&component)? {
+            if instance.contract().no_graphics {
+                for (value, unknown, error) in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+                    let signals: Vec<_> = inputs
+                        .iter()
+                        .map(|signal| Signal {
+                            width: signal.width,
+                            value,
+                            unknown,
+                            error,
+                        })
+                        .collect();
+                    let visual = instance.outputs(&signals, &update.state)?;
+                    let headless = instance.outputs_headless(&signals, &update.state)?;
+                    if visual.outputs != headless.outputs || !headless.graphics.is_empty() {
+                        return Err(format!("{}: no_graphics mismatch", component.tool.id).into());
+                    }
+                }
+                println!("{}: no_graphics verified", component.tool.id);
+            }
             println!(
                 "{}: stable transport = {}",
                 component.tool.id,

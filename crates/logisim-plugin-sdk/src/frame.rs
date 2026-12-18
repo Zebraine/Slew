@@ -17,6 +17,22 @@ pub fn configure(length: u32) -> u32 {
     u32::from(config.is_none())
 }
 pub fn call(length: u32, handler: Handler) -> u64 {
+    call_with_flags(length, |config, operation, inputs, state, _| {
+        handler(config, operation, inputs, state)
+    })
+}
+
+/// The final argument is true only for an Outputs request with REQUEST_NO_GRAPHICS.
+pub fn call_with_flags(
+    length: u32,
+    handler: impl FnOnce(
+        &StableConfig,
+        frame::Operation,
+        &[api::Signal],
+        &[u8],
+        bool,
+    ) -> Result<frame::Output, String>,
+) -> u64 {
     let result = (|| {
         let input = INPUT.lock().expect("request buffer");
         let input = frame::Input::read(
@@ -30,6 +46,7 @@ pub fn call(length: u32, handler: Handler) -> u64 {
             input.operation,
             input.signals(),
             input.state,
+            input.no_graphics,
         )
     })();
     let mut output = OUTPUT.lock().expect("response buffer");

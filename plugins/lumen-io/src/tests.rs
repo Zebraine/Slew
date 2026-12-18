@@ -47,8 +47,9 @@ fn held_reset_is_a_fixed_point_and_bad_state_is_rejected() {
             tool: e.tool.clone(),
             properties: e.properties.clone(),
         };
-        let sample =
-            |state: &[u8]| stable_frame(&cfg, frame::Operation::Transition, &e.inputs, state);
+        let sample = |state: &[u8]| {
+            stable_frame(&cfg, frame::Operation::Transition, &e.inputs, state, false)
+        };
         let frame::Output::Transition(first) = sample(&[]).unwrap() else {
             unreachable!()
         };
@@ -70,7 +71,14 @@ fn held_reset_is_a_fixed_point_and_bad_state_is_rejected() {
         };
         assert_eq!(
             frame::Output::Outputs(outputs),
-            stable_frame(&cfg, frame::Operation::Outputs, &e.inputs, &second.state).unwrap()
+            stable_frame(
+                &cfg,
+                frame::Operation::Outputs,
+                &e.inputs,
+                &second.state,
+                false
+            )
+            .unwrap()
         );
         assert!(
             serde_json::to_vec(&Response::StableTransition(second))
@@ -177,16 +185,16 @@ fn rtc_rolls_epoch_and_keeps_64_bit_cycles() {
     }
     e.inputs[2].value = 1;
     e.inputs[3].value = 1;
-    assert_eq!(rtc.outputs(&e.properties, &e.inputs).0, u32::MAX);
+    assert_eq!(rtc.outputs(&e.properties, &e.inputs, false).0, u32::MAX);
     assert!(rtc.tick(&e.properties));
-    assert_eq!(rtc.outputs(&e.properties, &e.inputs).0, 0);
+    assert_eq!(rtc.outputs(&e.properties, &e.inputs, false).0, 0);
     let mut bytes = rtc.as_bytes().to_vec();
     bytes[..8].copy_from_slice(&(u64::from(u32::MAX) * 1000 + 999).to_le_bytes());
     let mut rtc = Clock::read_from_bytes(&bytes).unwrap();
     e.inputs[3].value = 0;
-    assert_eq!(rtc.outputs(&e.properties, &e.inputs).0, u32::MAX);
+    assert_eq!(rtc.outputs(&e.properties, &e.inputs, false).0, u32::MAX);
     assert!(rtc.tick(&e.properties));
-    assert_eq!(rtc.outputs(&e.properties, &e.inputs).0, 0);
+    assert_eq!(rtc.outputs(&e.properties, &e.inputs, false).0, 0);
 }
 
 #[test]

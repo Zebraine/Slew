@@ -72,6 +72,30 @@ fn wire_layout_borrowed_state_and_all_graphic_kinds_round_trip() {
     }
 }
 #[test]
+fn only_outputs_accepts_the_no_graphics_request_bit() {
+    let mut bytes = [0; 32];
+    write_request(&mut bytes, Operation::Outputs, &[], &[]).unwrap();
+    assert!(!Input::read(&bytes).unwrap().no_graphics);
+    write_request_with_flags(
+        &mut bytes,
+        Operation::Outputs,
+        REQUEST_NO_GRAPHICS,
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert!(Input::read(&bytes).unwrap().no_graphics);
+    for (op, flags) in [
+        (Operation::Transition, REQUEST_NO_GRAPHICS),
+        (Operation::Outputs, 3),
+    ] {
+        assert!(write_request_with_flags(&mut bytes, op, flags, &[], &[]).is_err());
+        bytes[8..12].copy_from_slice(&op.code().to_le_bytes());
+        bytes[12..16].copy_from_slice(&flags.to_le_bytes());
+        assert!(Input::read(&bytes).is_err());
+    }
+}
+#[test]
 fn hostile_headers_lengths_signals_graphics_and_errors_are_bounded() {
     let signal = Signal {
         width: 1,
@@ -91,7 +115,7 @@ fn hostile_headers_lengths_signals_graphics_and_errors_are_bounded() {
         (0, 0),
         (4, 2),
         (8, 3),
-        (12, 1),
+        (12, 2),
         (16, 65),
         (20, u32::MAX),
         (24, 1),

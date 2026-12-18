@@ -14,7 +14,7 @@ use state::State;
 
 logisim_plugin_sdk::export_plugin!(
     handle,
-    stable = handle_stable_frame,
+    stable_with_flags = handle_stable_frame,
     presentation = ui_metadata,
     reconfiguration = reconfiguration_policy
 );
@@ -52,6 +52,7 @@ fn contract(config: StableConfig) -> Result<Option<StableContract>, String> {
                 inputs: power.clone(),
             })
             .to_vec(),
+        no_graphics: true,
         graphics_inputs: vec![],
         state_inputs: Some(
             tool.ports
@@ -63,14 +64,20 @@ fn contract(config: StableConfig) -> Result<Option<StableContract>, String> {
         ),
     }))
 }
-fn outputs(chip: Chip, properties: &Properties, inputs: &[Signal], state: &State) -> StableOutputs {
+fn outputs(
+    chip: Chip,
+    properties: &Properties,
+    inputs: &[Signal],
+    state: &State,
+    no_graphics: bool,
+) -> StableOutputs {
     let mut values = inputs.to_vec();
     for (pin, value) in OUTPUTS.into_iter().zip(state.outputs(chip, inputs)) {
         values[chip.index(pin)] = Value::filled(1, value).into();
     }
     StableOutputs {
         outputs: values,
-        graphics: if properties["internal"] == "true" {
+        graphics: if !no_graphics && properties["internal"] == "true" {
             graphics::drawing(Some(state))
         } else {
             vec![]
@@ -82,14 +89,19 @@ pub fn handle_stable_frame(
     op: frame::Operation,
     inputs: &[Signal],
     bytes: &[u8],
+    no_graphics: bool,
 ) -> Result<frame::Output, String> {
     tool(&config.tool)?.validate_stable_values(&config.tool, &config.properties, inputs, bytes)?;
     let chip = Chip::parse(&config.tool).expect("validated tool");
     let mut state = State::decode(bytes)?;
     Ok(match op {
-        frame::Operation::Outputs => {
-            frame::Output::Outputs(outputs(chip, &config.properties, inputs, &state))
-        }
+        frame::Operation::Outputs => frame::Output::Outputs(outputs(
+            chip,
+            &config.properties,
+            inputs,
+            &state,
+            no_graphics,
+        )),
         frame::Operation::Transition => {
             let before = state.bits;
             state.sample(chip, inputs);
@@ -110,6 +122,7 @@ fn stable(request: StableEvaluation, op: frame::Operation) -> Result<frame::Outp
         op,
         &request.inputs,
         &request.state,
+        false,
     )
 }
 pub fn handle(request: Request) -> Response {
@@ -143,7 +156,7 @@ fn respond(request: Request) -> Result<Response, String> {
                 State::decode(&r.state)?
             };
             state.sample(chip, &r.inputs);
-            let out = outputs(chip, &r.properties, &r.inputs, &state);
+            let out = outputs(chip, &r.properties, &r.inputs, &state, false);
             Response::Update(Update {
                 outputs: out.outputs,
                 graphics: out.graphics,

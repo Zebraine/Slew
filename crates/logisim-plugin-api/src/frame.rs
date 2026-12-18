@@ -23,7 +23,8 @@
 //! 1 line, 2 ellipse, 3 text), four i32 coordinates, fill RGBA, stroke RGBA, size,
 //! text offset and text length. Offsets are relative to this frame's text section.
 //!
-//! Requests contain signals/state only, flags 0. Outputs have no state, flags 0;
+//! Requests contain signals/state only. Flags are zero except for the negotiated
+//! REQUEST_NO_GRAPHICS bit on Outputs. Output replies have no state, flags 0;
 //! transitions have state only, flags bit0=outputs_changed, bit1=fixed_point.
 //! Error frames (operation 3) contain only UTF-8 text, at most 2048 bytes.
 //! No Rust pointers, enums, Vec headers, usize or native struct layouts cross the ABI.
@@ -69,6 +70,8 @@ macro_rules! state_copy {
     }};
 }
 pub const VERSION: u32 = 1;
+/// Only valid on Outputs when StableContract::no_graphics was advertised.
+pub const REQUEST_NO_GRAPHICS: u32 = 1;
 const INVALID: &str = "Invalid plugin linear-memory frame.";
 type Result<T> = std::result::Result<T, String>;
 
@@ -78,6 +81,13 @@ pub enum Operation {
     Transition,
 }
 impl Operation {
+    fn validate_flags(self, flags: u32) -> Result<()> {
+        if flags == 0 || (self == Self::Outputs && flags == REQUEST_NO_GRAPHICS) {
+            Ok(())
+        } else {
+            Err(INVALID.into())
+        }
+    }
     fn code(self) -> u32 {
         match self {
             Self::Outputs => 1,
@@ -180,6 +190,7 @@ impl Port {
 /// Stack-sized signals and a borrowed opaque state; no decoding allocation.
 pub struct Input<'a> {
     pub operation: Operation,
+    pub no_graphics: bool,
     signals: [Signal; 64],
     count: usize,
     pub state: &'a [u8],
@@ -187,7 +198,7 @@ pub struct Input<'a> {
 impl<'a> Input<'a> {
     pub fn read(bytes: &'a [u8]) -> Result<Self> {
         let p = Parts::read(bytes)?;
-        if p.header.flags.get() != 0 || !p.graphics.is_empty() || !p.text.is_empty() {
+        if !p.graphics.is_empty() || !p.text.is_empty() {
             return Err(INVALID.into());
         }
         let operation = match p.header.operation.get() {
@@ -195,6 +206,8 @@ impl<'a> Input<'a> {
             2 => Operation::Transition,
             _ => return Err(INVALID.into()),
         };
+        let flags = p.header.flags.get();
+        operation.validate_flags(flags)?;
         let mut signals = [Signal {
             width: 1,
             value: 0,
@@ -206,6 +219,7 @@ impl<'a> Input<'a> {
         }
         Ok(Self {
             operation,
+            no_graphics: flags == REQUEST_NO_GRAPHICS,
             signals,
             count: p.signals.len(),
             state: p.state,
@@ -231,10 +245,28 @@ pub fn write_request(
     signals: &[Signal],
     state: &[u8],
 ) -> Result<()> {
+    write_request_with_flags(bytes, operation, 0, signals, state)
+}
+pub fn write_request_with_flags(
+    bytes: &mut [u8],
+    operation: Operation,
+    flags: u32,
+    signals: &[Signal],
+    state: &[u8],
+) -> Result<()> {
+    operation.validate_flags(flags)?;
     if bytes.len() != request_len(signals, state)? {
         return Err(INVALID.into());
     }
-    write_header(bytes, operation.code(), 0, signals.len(), state.len(), 0, 0);
+    write_header(
+        bytes,
+        operation.code(),
+        flags,
+        signals.len(),
+        state.len(),
+        0,
+        0,
+    );
     let mut position = size_of::<Header>();
     write_signals(bytes, &mut position, signals);
     state_copy!(bytes[position..].copy_from_slice(state));

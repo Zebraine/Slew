@@ -104,31 +104,53 @@ impl StableInstance {
         self.finish(result)
     }
     pub fn outputs(&mut self, inputs: &[Signal], state: &[u8]) -> Result<StableOutputs> {
+        self.evaluate_outputs(inputs, state, false)
+    }
+    /// Suppress guest drawing when negotiated. Legacy frames and JSON still
+    /// undergo full validation before their graphics are discarded.
+    pub fn outputs_headless(&mut self, inputs: &[Signal], state: &[u8]) -> Result<StableOutputs> {
+        self.evaluate_outputs(inputs, state, true)
+    }
+    fn evaluate_outputs(
+        &mut self,
+        inputs: &[Signal],
+        state: &[u8],
+        headless: bool,
+    ) -> Result<StableOutputs> {
         let mut run = || {
             timed!("validate", self.validate(inputs, state))?;
-            if self.instance.frame.is_some() {
+            let mut update = if self.instance.frame.is_some() {
+                let flags = if headless && self.binding.contract.no_graphics {
+                    frame::REQUEST_NO_GRAPHICS
+                } else {
+                    0
+                };
                 let frame::Output::Outputs(update) =
                     self.instance
-                        .call_frame(frame::Operation::Outputs, inputs, state)?
+                        .call_frame(frame::Operation::Outputs, flags, inputs, state)?
                 else {
                     return Err("Plugin did not return stable-state outputs.".into());
                 };
-                timed!(
-                    "validate",
-                    self.binding.component.tool.validate_stable_outputs(&update)
-                )?;
-                return Ok(update);
-            }
-            let request = timed!("request_copy", self.request(inputs, state));
-            let Response::StableOutputs(update) =
-                self.instance.call(&Request::StableOutputs(request))?
-            else {
-                return Err("Plugin did not return stable-state outputs.".into());
+                if flags != 0 && !update.graphics.is_empty() {
+                    return Err("Plugin returned graphics for a no_graphics request.".into());
+                }
+                update
+            } else {
+                let request = timed!("request_copy", self.request(inputs, state));
+                let Response::StableOutputs(update) =
+                    self.instance.call(&Request::StableOutputs(request))?
+                else {
+                    return Err("Plugin did not return stable-state outputs.".into());
+                };
+                update
             };
             timed!(
                 "validate",
                 self.binding.component.tool.validate_stable_outputs(&update)
             )?;
+            if headless {
+                update.graphics = Vec::new();
+            }
             Ok(update)
         };
         #[cfg(feature = "plugin-metrics")]
@@ -165,7 +187,7 @@ impl StableInstance {
             if self.instance.frame.is_some() {
                 let frame::Output::Transition(next) =
                     self.instance
-                        .call_frame(frame::Operation::Transition, inputs, state)?
+                        .call_frame(frame::Operation::Transition, 0, inputs, state)?
                 else {
                     return Err("Plugin did not return a stable-state transition.".into());
                 };

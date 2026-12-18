@@ -1,4 +1,10 @@
 use super::*;
+#[test]
+fn legacy_contract_requires_normal_output_frames() {
+    let contract: StableContract =
+        serde_json::from_str(r#"{"outputs":[],"graphics_inputs":[],"state_inputs":null}"#).unwrap();
+    assert!(!contract.no_graphics);
+}
 fn tool() -> Tool {
     Tool {
         id: "test".into(),
@@ -24,6 +30,7 @@ fn contract() -> StableContract {
             port: 2,
             inputs: vec![0],
         }],
+        no_graphics: false,
         graphics_inputs: vec![0, 1],
         state_inputs: Some(vec![1]),
     }

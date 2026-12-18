@@ -40,7 +40,7 @@ impl Clock {
         );
         Ok(())
     }
-    pub fn outputs(&self, p: &Properties, i: &[Signal]) -> (u32, Vec<Shape>) {
+    pub fn outputs(&self, p: &Properties, i: &[Signal], no_graphics: bool) -> (u32, Vec<Shape>) {
         let uptime = self.cycles.get() / 1000;
         let mut epoch = base(p);
         if epoch == self.base.get() {
@@ -52,6 +52,9 @@ impl Clock {
             (Some(1), Some(1)) => epoch,
             _ => 0,
         };
+        if no_graphics {
+            return (value, vec![]);
+        }
         (
             value,
             vec![

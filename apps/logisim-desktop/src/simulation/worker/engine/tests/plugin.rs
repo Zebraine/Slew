@@ -32,6 +32,7 @@ fn module(fail: bool, output_code: &str, sample_code: &str) -> Plugin {
                 port: 0,
                 inputs: vec![],
             }],
+            no_graphics: false,
             graphics_inputs: vec![],
             state_inputs: Some(vec![]),
         })),

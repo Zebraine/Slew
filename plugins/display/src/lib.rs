@@ -117,6 +117,7 @@ fn respond(request: Request) -> Result<Response, String> {
                 .validate_stable_config(&config)?;
             Response::StableContract(Some(StableContract {
                 outputs: vec![],
+                no_graphics: true,
                 graphics_inputs: vec![],
                 state_inputs: Some((0..7).collect()),
             }))

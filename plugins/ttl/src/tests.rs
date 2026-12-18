@@ -75,7 +75,8 @@ fn malformed_requests_do_not_bypass_schema_or_stateless_contract() {
             },
             frame::Operation::Outputs,
             &request.inputs,
-            &[1]
+            &[1],
+            false
         )
         .is_err()
     );

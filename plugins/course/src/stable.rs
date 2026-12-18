@@ -17,6 +17,7 @@ fn describe(tool: &str, properties: &Properties) -> Option<&'static StableContra
         static PROBE: OnceLock<StableContract> = OnceLock::new();
         return Some(PROBE.get_or_init(|| StableContract {
             outputs: vec![],
+            no_graphics: true,
             graphics_inputs: vec![0],
             state_inputs: None,
         }));
@@ -36,6 +37,7 @@ fn describe(tool: &str, properties: &Properties) -> Option<&'static StableContra
                 inputs: vec![7],
             },
         ],
+        no_graphics: true,
         graphics_inputs: vec![],
         state_inputs: Some(vec![2, 3, 4, 5]),
     }))
@@ -61,10 +63,11 @@ pub fn frame(
     operation: frame::Operation,
     inputs: &[Signal],
     state: &[u8],
+    no_graphics: bool,
 ) -> Result<frame::Output, String> {
     match operation {
         frame::Operation::Outputs => {
-            outputs_borrowed(&config.tool, &config.properties, inputs, state)
+            outputs_borrowed(&config.tool, &config.properties, inputs, state, no_graphics)
                 .map(frame::Output::Outputs)
         }
         frame::Operation::Transition => {
@@ -79,6 +82,7 @@ pub fn outputs(request: StableEvaluation) -> Result<StableOutputs, String> {
         &request.properties,
         &request.inputs,
         &request.state,
+        false,
     )
 }
 fn outputs_borrowed(
@@ -86,11 +90,16 @@ fn outputs_borrowed(
     properties: &Properties,
     inputs: &[Signal],
     state: &[u8],
+    no_graphics: bool,
 ) -> Result<StableOutputs, String> {
     validate(tool, properties, inputs, state)?;
     if tool == "riscv-probe" {
         return Ok(StableOutputs {
-            graphics: graphics::probe(Value::from(inputs[0])),
+            graphics: if no_graphics {
+                vec![]
+            } else {
+                graphics::probe(Value::from(inputs[0]))
+            },
             outputs: inputs.to_vec(),
         });
     }
@@ -102,7 +111,11 @@ fn outputs_borrowed(
     }
     Ok(StableOutputs {
         outputs,
-        graphics: graphics::register_words(file.words()),
+        graphics: if no_graphics {
+            vec![]
+        } else {
+            graphics::register_words(file.words())
+        },
     })
 }
 #[cfg(test)]

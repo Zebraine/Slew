@@ -32,21 +32,35 @@ fn observed_sequences_match_event_and_read_only_stable_execution() {
                 let mut hash = HASH_START;
                 for row in &scenario.rows {
                     let inputs = inputs(chip, row);
-                    let frame::Output::Outputs(before) =
-                        handle_stable_frame(&config, frame::Operation::Outputs, &inputs, &bytes)
-                            .unwrap()
-                    else {
+                    let frame::Output::Outputs(before) = handle_stable_frame(
+                        &config,
+                        frame::Operation::Outputs,
+                        &inputs,
+                        &bytes,
+                        false,
+                    )
+                    .unwrap() else {
                         panic!()
                     };
                     assert_eq!(
                         frame::Output::Outputs(before),
-                        handle_stable_frame(&config, frame::Operation::Outputs, &inputs, &bytes)
-                            .unwrap()
+                        handle_stable_frame(
+                            &config,
+                            frame::Operation::Outputs,
+                            &inputs,
+                            &bytes,
+                            false
+                        )
+                        .unwrap()
                     );
-                    let frame::Output::Transition(next) =
-                        handle_stable_frame(&config, frame::Operation::Transition, &inputs, &bytes)
-                            .unwrap()
-                    else {
+                    let frame::Output::Transition(next) = handle_stable_frame(
+                        &config,
+                        frame::Operation::Transition,
+                        &inputs,
+                        &bytes,
+                        false,
+                    )
+                    .unwrap() else {
                         panic!()
                     };
                     let Response::Update(event) = handle(Request::Evaluate(Evaluation {
@@ -64,6 +78,7 @@ fn observed_sequences_match_event_and_read_only_stable_execution() {
                         frame::Operation::Outputs,
                         &inputs,
                         &next.state,
+                        false,
                     )
                     .unwrap() else {
                         panic!()
@@ -76,6 +91,7 @@ fn observed_sequences_match_event_and_read_only_stable_execution() {
                         frame::Operation::Transition,
                         &inputs,
                         &next.state,
+                        false,
                     )
                     .unwrap() else {
                         panic!()
@@ -186,7 +202,7 @@ fn startup_reset_and_invalid_protocol_inputs_are_checked() {
             tool: c.tool.id.clone(),
             properties: c.properties.clone(),
         };
-        assert!(handle_stable_frame(&config, frame::Operation::Outputs, &[], &[]).is_err());
+        assert!(handle_stable_frame(&config, frame::Operation::Outputs, &[], &[], false).is_err());
         for pin in chip.pins() {
             assert_eq!(c.tool.ports[chip.index(pin)].at, model::position(pin));
         }

@@ -26,6 +26,7 @@ pub fn dependencies(tool: &Tool) -> StableContract {
                 }
             })
             .collect(),
+        no_graphics: true,
         graphics_inputs: vec![],
         state_inputs: None,
     }

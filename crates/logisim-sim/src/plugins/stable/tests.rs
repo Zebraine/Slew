@@ -138,6 +138,7 @@ fn contract(combinational: bool, state: bool) -> Option<api::StableContract> {
             port: 0,
             inputs: if combinational { vec![1] } else { vec![] },
         }],
+        no_graphics: false,
         graphics_inputs: vec![],
         state_inputs: state.then_some(vec![1]),
     })

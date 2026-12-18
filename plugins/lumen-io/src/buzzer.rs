@@ -125,13 +125,16 @@ impl Buzzer {
         changed
     }
 
-    pub fn outputs(&self, i: &[Signal]) -> (u32, Vec<Shape>) {
+    pub fn outputs(&self, i: &[Signal], no_graphics: bool) -> (u32, Vec<Shape>) {
         let playing = self.remaining.get() != 0;
         let value = if reading(i, 3) {
             (u32::from(self.waiting) << 8) | u32::from(playing)
         } else {
             0
         };
+        if no_graphics {
+            return (value, vec![]);
+        }
         let mut g = vec![
             text(
                 50,

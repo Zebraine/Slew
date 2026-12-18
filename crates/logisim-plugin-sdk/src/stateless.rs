@@ -58,10 +58,21 @@ impl Library {
         inputs: &[Signal],
         state: &[u8],
     ) -> Result<frame::Output, String> {
+        self.frame_with_outputs(config, operation, inputs, state, self.outputs)
+    }
+    /// Reuse validation and transition handling with a request-specific output callback.
+    pub fn frame_with_outputs(
+        &self,
+        config: &StableConfig,
+        operation: frame::Operation,
+        inputs: &[Signal],
+        state: &[u8],
+        outputs: impl FnOnce(&str, &Properties, &[Signal]) -> StableOutputs,
+    ) -> Result<frame::Output, String> {
         self.validate(&config.tool, &config.properties, inputs, state)?;
         Ok(match operation {
             frame::Operation::Outputs => {
-                frame::Output::Outputs((self.outputs)(&config.tool, &config.properties, inputs))
+                frame::Output::Outputs(outputs(&config.tool, &config.properties, inputs))
             }
             frame::Operation::Transition => frame::Output::Transition(Self::transition()),
         })

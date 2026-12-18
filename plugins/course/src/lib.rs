@@ -14,7 +14,7 @@ use logisim_course::RegisterFile;
 use logisim_plugin_api::*;
 logisim_plugin_sdk::export_plugin!(
     handle,
-    stable = handle_stable_frame,
+    stable_with_flags = handle_stable_frame,
     presentation = ui_metadata
 );
 

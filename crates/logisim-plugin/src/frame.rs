@@ -64,6 +64,7 @@ impl Instance {
     pub(super) fn call_frame(
         &mut self,
         operation: frame::Operation,
+        flags: u32,
         signals: &[Signal],
         state: &[u8],
     ) -> Result<frame::Output> {
@@ -90,7 +91,7 @@ impl Instance {
             .ok_or("Invalid plugin input range.")?;
         timed!(
             "encode",
-            frame::write_request(input, operation, signals, state)
+            frame::write_request_with_flags(input, operation, flags, signals, state)
         )?;
         #[cfg(feature = "plugin-metrics")]
         let copy_after_write = frame::metrics::copied_ns();

@@ -31,6 +31,7 @@ fn contract() -> StableContract {
             port: 0,
             inputs: vec![],
         }],
+        no_graphics: false,
         graphics_inputs: vec![],
         state_inputs: Some(vec![]),
     }
@@ -358,6 +359,52 @@ fn frame_module_bytes(abi: u32, exports: &str) -> Vec<u8> {
         exports,
     )
 }
+#[test]
+fn headless_outputs_negotiate_flags_and_validate_graphics_before_discard() {
+    let mut visual = outputs();
+    visual.graphics.push(logisim_plugin_api::Shape::Line {
+        a: [0, 0],
+        b: [1, 1],
+        color: [0; 4],
+    });
+    let mut out = vec![];
+    frame::write_output(&mut out, &frame::Output::Outputs(visual.clone())).unwrap();
+    let instantiate = |no_graphics, exports: &str| {
+        let mut declared = contract();
+        declared.no_graphics = no_graphics;
+        let plugin = Plugin::load(&module_with_exports(
+            ABI_VERSION,
+            Response::StableContract(Some(declared)),
+            Response::StableOutputs(visual.clone()),
+            Response::StableTransition(StateTransition::conservative(vec![])),
+            "",
+            exports,
+        ))
+        .unwrap();
+        plugin
+            .instantiate_stable(&plugin.manifest().components()[0])
+            .unwrap()
+            .unwrap()
+    };
+    let legacy = frame_exports(&out, &[], "i32.const 12 i32.load if unreachable end");
+    for mut instance in [instantiate(false, &legacy), instantiate(true, "")] {
+        assert_eq!(instance.outputs(&[signal()], &[]).unwrap(), visual);
+        assert_eq!(
+            instance.outputs_headless(&[signal()], &[]).unwrap(),
+            outputs()
+        );
+    }
+    let flagged = frame_exports(
+        &out,
+        &[],
+        "i32.const 12 i32.load i32.const 1 i32.ne if unreachable end",
+    );
+    let mut instance = instantiate(true, &flagged);
+    let fault = instance.outputs_headless(&[signal()], &[]).unwrap_err();
+    assert!(fault.contains("no_graphics"), "{fault}");
+    assert_eq!(instance.outputs(&[signal()], &[]).unwrap_err(), fault);
+}
+
 #[test]
 fn linear_memory_negotiation_binding_state_and_reset_are_independent_of_json() {
     let mut out = vec![];
