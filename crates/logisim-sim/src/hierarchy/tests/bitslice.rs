@@ -186,6 +186,7 @@ fn direct_floating_contention_pulls_and_splitter_match_stable() {
         (ports[0], 4, false),
         (ports[1], 2, false),
         (ports[1], 2, true),
+        (ports[1], 2, true),
         (ports[2], 2, true),
         (Point::ZERO, 1, true),
     ] {
@@ -215,4 +216,26 @@ fn nested_inlined_and_floating_bridge_outputs_match_stable() {
     compare(&p);
     p.circuit_mut(inv).unwrap().circuit.wires.clear();
     compare(&p);
+}
+
+#[test]
+fn feedback_and_width_mismatches_cannot_enter_the_batch_program() {
+    for (feedback, reason) in [(true, "Feedback"), (false, "WidthMismatch")] {
+        let mut project = Project::default();
+        let c = &mut project.main_circuit_mut().circuit;
+        let gate = Component::new(Kind::Gate(Gate::Not), Point::new(100, 100));
+        let ports = gate.ports();
+        c.add_component(gate);
+        if feedback {
+            c.add_wire(ports[0], ports[1]);
+        } else {
+            let mut pin = Component::new(Kind::Pin, ports[0]);
+            pin.bits = 2;
+            c.add_component(pin);
+        }
+        let failure = CombinationalModel::compile(&project, project.main)
+            .err()
+            .unwrap();
+        assert!(failure.to_string().contains(reason), "{failure}");
+    }
 }

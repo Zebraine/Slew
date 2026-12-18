@@ -25,13 +25,21 @@ impl fmt::Display for CombinationalError {
 }
 impl std::error::Error for CombinationalError {}
 
+// Multiple output pins can observe one high-fan-in bus. Resolve it once
+// instead of duplicating the entire source list for every observer.
+enum Observation {
+    Net(Read),
+    Alias(usize),
+}
+
 /// Pin order within each direction is ascending component ID.
 pub struct CombinationalModel {
     program: Arc<Program>,
     inputs: Vec<Pin>,
     outputs: Vec<Pin>,
+    probe_outputs: bool,
     input_slots: Vec<usize>,
-    reads: Vec<Read>,
+    reads: Vec<Observation>,
     initial: Vec<Packed>,
 }
 
@@ -45,6 +53,20 @@ impl CombinationalModel {
 
     /// Reuse the caller's validated compilation without instantiating a runtime.
     pub fn from_template(template: &CompiledTemplate) -> Result<Self, CombinationalError> {
+        Self::build(template, false)
+    }
+
+    /// For document inspection, observe probes with a resolved width if
+    /// the circuit has no output pins. Pin-based models never include probes.
+    pub fn with_probe_fallback(template: &CompiledTemplate) -> Result<Self, CombinationalError> {
+        Self::build(template, true)
+    }
+
+    pub fn uses_probes(&self) -> bool {
+        self.probe_outputs
+    }
+
+    fn build(template: &CompiledTemplate, fallback: bool) -> Result<Self, CombinationalError> {
         let (circuit, network, compiled) =
             template.combinational_parts().map_err(CombinationalError)?;
         let program = compiled.0;
@@ -56,6 +78,16 @@ impl CombinationalModel {
             .iter()
             .filter(|c| c.kind == Kind::Pin)
             .partition(|c| c.output);
+        let probe_outputs = fallback && outputs.is_empty();
+        let width = |id| network.nets[network.ports[&(id, 0)]].width;
+        if probe_outputs {
+            outputs.extend(
+                circuit
+                    .components
+                    .iter()
+                    .filter(|c| c.kind == Kind::Probe && width(c.id) > 0),
+            );
+        }
         inputs.sort_by_key(|c| c.id);
         outputs.sort_by_key(|c| c.id);
         // Inputs that only drive pins (or nothing) need no expression slot in
@@ -70,26 +102,34 @@ impl CombinationalModel {
             })
             .collect();
         let known = vec![false; initial.len()];
+        let mut observed = BTreeMap::new();
         let reads = outputs
             .iter()
-            .map(|c| {
-                Read::compile(
+            .enumerate()
+            .map(|(i, c)| {
+                let net = network.ports[&(c.id, 0)];
+                if let Some(&previous) = observed.get(&net) {
+                    return Observation::Alias(previous);
+                }
+                observed.insert(net, i);
+                Observation::Net(Read::compile(
                     &Input::resolved(network, (c.id, 0)),
                     &slots,
                     &known,
                     &initial,
-                )
+                ))
             })
             .collect();
         let pin = |c: &logisim_core::Component| Pin {
             id: c.id,
             label: c.label.clone(),
-            bits: c.bits,
+            bits: width(c.id),
         };
         Ok(Self {
             program,
             inputs: inputs.into_iter().map(pin).collect(),
             outputs: outputs.into_iter().map(pin).collect(),
+            probe_outputs,
             input_slots,
             reads,
             initial,
@@ -113,6 +153,16 @@ impl CombinationalModel {
         widths
             .map(|w| size_of::<Vec<Plane>>() + w * size_of::<Plane>())
             .sum::<usize>()
+            + self
+                .reads
+                .iter()
+                .map(|read| match read {
+                    Observation::Net(read) => {
+                        size_of::<Observation>() + read.gather_size() * size_of::<BitRead>()
+                    }
+                    Observation::Alias(_) => size_of::<Observation>(),
+                })
+                .sum::<usize>()
             + self.program.max_ports
                 * (size_of::<Vec<Plane>>()
                     + 32 * size_of::<Plane>()
@@ -128,6 +178,14 @@ impl CombinationalModel {
             .chain(&self.outputs)
             .map(|p| usize::from(p.bits))
             .sum::<usize>();
+        let reads = self
+            .reads
+            .iter()
+            .map(|r| match r {
+                Observation::Net(read) => read.gather_size(),
+                Observation::Alias(_) => 0,
+            })
+            .sum::<usize>();
         self.program
             .instructions
             .iter()
@@ -138,9 +196,13 @@ impl CombinationalModel {
                     op if op.scalar() => count,
                     _ => 1,
                 };
-                bits.saturating_mul(scale)
+                let gathered = i.inputs.iter().map(|(_, r)| r.gather_size()).sum::<usize>();
+                bits.saturating_mul(scale).saturating_add(gathered)
             })
-            .fold(io.saturating_mul(count), usize::saturating_add)
+            .fold(
+                io.saturating_mul(count).saturating_add(reads),
+                usize::saturating_add,
+            )
     }
 
     pub fn evaluator(&self) -> CombinationalEvaluator<'_> {
@@ -258,6 +320,20 @@ impl BitRead {
     }
 }
 impl Read {
+    fn gather_size(&self) -> usize {
+        let Self::Gather(bits) = self else {
+            return 0;
+        };
+        bits.len()
+            + bits
+                .iter()
+                .map(|bit| match bit {
+                    BitRead::Resolved(sources, _) => sources.len(),
+                    _ => 0,
+                })
+                .sum::<usize>()
+    }
+
     fn load(&self, slots: &[Word], out: &mut [Plane]) {
         match self {
             Self::Constant(v) => {
@@ -345,8 +421,12 @@ impl CombinationalEvaluator<'_> {
                 }
             }
         }
-        for (read, out) in self.model.reads.iter().zip(&mut self.outputs) {
-            read.load(&self.slots, out);
+        for (index, read) in self.model.reads.iter().enumerate() {
+            let (previous, current) = self.outputs.split_at_mut(index);
+            match read {
+                Observation::Net(read) => read.load(&self.slots, &mut current[0]),
+                Observation::Alias(i) => current[0].copy_from_slice(&previous[*i]),
+            }
         }
     }
 }
