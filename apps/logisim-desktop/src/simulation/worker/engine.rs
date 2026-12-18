@@ -2,6 +2,7 @@ mod input;
 use super::propagation::Propagation;
 use super::*;
 use crate::{
+    audio::AudioSink,
     clocks::Clocks,
     simulation::{
         apply_project,
@@ -9,7 +10,7 @@ use crate::{
     },
 };
 use logisim_sim::ProjectSimulator;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Default)]
 struct Engine {
@@ -17,6 +18,10 @@ struct Engine {
     sim: ProjectSimulator,
     projection: Projection,
     clocks: Clocks,
+    // Hierarchy scans belong to reconfiguration, never the tick loop.
+    has_wall_clock: bool,
+    last_wall_clock: Option<u64>,
+    audio: Box<dyn AudioSink>,
     propagation: Propagation,
     context: Option<Context>,
     suspended: bool,
@@ -81,6 +86,9 @@ impl Engine {
                 }
                 self.resume_after_feedback &= self.sim.limited();
                 if electrical_changed || plugins_changed {
+                    self.audio.clear();
+                    self.has_wall_clock = self.sim.has_wall_clock_plugins();
+                    self.last_wall_clock = None;
                     self.propagation = Propagation::Unselected;
                     self.clocks.suspend();
                 }
@@ -88,12 +96,16 @@ impl Engine {
             }
             Command::Suspend(suspended) => {
                 if suspended {
+                    self.audio.clear();
                     self.release_input();
                 }
                 self.suspended = suspended;
                 self.clocks.suspend();
             }
             Command::NewDocument => {
+                self.audio.clear();
+                self.has_wall_clock = false;
+                self.last_wall_clock = None;
                 self.projection = Projection::default();
                 self.initial_steps = None;
                 self.input = None;
@@ -111,6 +123,8 @@ impl Engine {
                 }
                 match &action {
                     SimulationAction::Reset => {
+                        self.audio.clear();
+                        self.last_wall_clock = None;
                         self.projection = Projection::default();
                         self.initial_steps = None;
                         self.propagation = Propagation::Unselected;
@@ -145,8 +159,42 @@ impl Engine {
                 self.sim.replace_memory(&path, id, contents);
             }
         }
+        if self.suspended {
+            self.sim.drain_audio();
+        } else {
+            forward_audio(&mut self.sim, &mut *self.audio);
+        }
+        self.sync_wall_clock();
         self.dirty = true;
         self.urgent = true;
+    }
+
+    fn clock_enabled(&self) -> bool {
+        self.has_wall_clock && !self.suspended && self.sim.enabled()
+    }
+
+    fn sync_wall_clock(&mut self) {
+        if self.clock_enabled() {
+            let now = unix_time().as_secs();
+            if self.last_wall_clock != Some(now) {
+                self.dirty |= self.sim.sync_wall_clock(now);
+                self.last_wall_clock = Some(now);
+                forward_audio(&mut self.sim, &mut *self.audio);
+            }
+        }
+    }
+
+    fn wall_clock_wait(&self) -> Option<Duration> {
+        if !self.policy.visible || !self.clock_enabled() {
+            return None;
+        }
+        let now = unix_time();
+        // A boundary (or a system time correction) may have occurred while
+        // propagating. Do not sleep through that update.
+        if self.last_wall_clock != Some(now.as_secs()) {
+            return Some(Duration::ZERO);
+        }
+        Some(Duration::from_millis(1002 - u64::from(now.subsec_millis())))
     }
     #[cfg(test)]
     fn advance(&mut self) -> Option<Duration> {
@@ -160,20 +208,20 @@ impl Engine {
             self.initial_steps.get_or_insert(self.sim.steps());
         }
         let before = (self.sim.ticks(), self.sim.steps(), self.sim.enabled());
+        let mut propagate = |sim: &mut ProjectSimulator| {
+            let advanced = self.propagation.step(sim);
+            forward_audio(sim, &mut *self.audio);
+            advanced
+        };
         let delay = self
             .clocks
-            .poll(Instant::now(), &mut self.sim, display, |sim| {
-                self.propagation.step(sim)
-            });
+            .poll(Instant::now(), &mut self.sim, display, &mut propagate);
         self.total_ticks += self.sim.ticks().saturating_sub(before.0);
         let started = Instant::now();
         // Finish pending manual/automatic propagation, yielding between batches so
         // pause and editor commands do not wait for an entire expensive clock edge.
         for _ in 0..4096 {
-            if !self.sim.enabled()
-                || self.sim.pending_count() == 0
-                || !self.propagation.step(&mut self.sim)
-            {
+            if !self.sim.enabled() || self.sim.pending_count() == 0 || !propagate(&mut self.sim) {
                 break;
             }
             if started.elapsed() >= Duration::from_millis(2) {
@@ -269,6 +317,23 @@ impl Engine {
     }
 }
 
+fn unix_time() -> Duration {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+}
+
+fn forward_audio(sim: &mut ProjectSimulator, sink: &mut dyn AudioSink) {
+    let events = sim.drain_audio();
+    if sim.enabled() {
+        for event in events {
+            sink.push(event);
+        }
+    } else {
+        sink.clear();
+    }
+}
+
 pub(super) fn run(shared: Arc<Shared>, wake: impl Fn()) {
     let mut engine = Engine::default();
     let mut next_display = Instant::now();
@@ -291,6 +356,9 @@ pub(super) fn run(shared: Arc<Shared>, wake: impl Fn()) {
             engine.blocked = inbox.outstanding;
             std::mem::take(&mut inbox.commands)
         };
+        if commands.is_empty() && engine.policy.visible {
+            engine.sync_wall_clock();
+        }
         for command in commands {
             engine.dispatch(command, &shared);
         }
@@ -304,6 +372,9 @@ pub(super) fn run(shared: Arc<Shared>, wake: impl Fn()) {
             // deadline. Wake for its snapshot instead of leaving the old view up.
             let display_delay = next_display.saturating_duration_since(Instant::now());
             delay = Some(delay.map_or(display_delay, |d| d.min(display_delay)));
+        }
+        if let Some(clock) = engine.wall_clock_wait() {
+            delay = Some(delay.map_or(clock, |d| d.min(clock)));
         }
         let inbox = shared.inbox.lock().unwrap();
         if inbox.stop {

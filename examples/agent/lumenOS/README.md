@@ -29,7 +29,9 @@ py /demo/art.py
 
 Fibonacci ends at 34. Look for the sky, sun and reflection on the **Pixel
 Array**. The **Ext Buzzer** shows a queued 880 Hz square wave for 120 ms after
-the startup chime. It displays tone information without playing host audio.
+the startup chime. The desktop plays both through the default audio output
+when available. **RTC Clock** follows host UTC while simulation is enabled
+and visible. The Agent stays silent and uses simulated time.
 
 Type `halt` to stop the CPU. **HALT** lights up, the HEX display reads
 `48414C54` and all eight green LEDs are lit. The board clock continues

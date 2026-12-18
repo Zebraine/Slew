@@ -77,7 +77,8 @@ Load [`plugins/lumen-io/lumen-io.wasm`](plugins/lumen-io/lumen-io.wasm) for five
 
 - **ANSI TTY** displays 80×25 characters in 16 colors. Focus **Ext Keyboard** with Poke to send ASCII text, navigation keys and Ctrl+letter codes to its 255-byte FIFO. Press Shift+Escape to release focus. The `keys_hex` action accepts raw bytes such as `6c756d656e0a`.
 - **Pixel Array** displays a 160×120 RGB332 framebuffer at 1× or 2× scale. Up to 128 nonzero words outside the visible area survive pin reset. When full, new off-screen addresses are ignored until you free a slot by writing zero.
-- **RTC Clock** and **Ext Buzzer** use 1,000 clock cycles per millisecond. The clock starts at 2026-01-01 00:00:00 UTC by default. The buzzer shows tone and queue status on the canvas without playing host audio.
+- **RTC Clock** follows host UTC while the desktop simulation is enabled and visible. Uptime still advances by one millisecond per 1,000 simulated clock cycles. The Agent uses the configured epoch, which defaults to 2026-01-01 00:00:00 UTC.
+- **Ext Buzzer** displays tone and queue status. The desktop plays notes in real time through the default audio output when available. Pausing or resetting simulation stops playback. The Agent stays silent.
 
 ### Wasmtime cache
 

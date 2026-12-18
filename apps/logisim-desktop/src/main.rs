@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod analysis;
+mod audio;
 mod background;
 mod clocks;
 mod files;

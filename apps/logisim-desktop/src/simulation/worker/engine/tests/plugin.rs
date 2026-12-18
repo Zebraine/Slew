@@ -3,6 +3,10 @@ use logisim_core::{Component, Point, plugin::api};
 use logisim_plugin::Plugin;
 
 fn module(fail: bool, output_code: &str, sample_code: &str) -> Plugin {
+    module_with_exports(fail, output_code, sample_code, "")
+}
+
+fn module_with_exports(fail: bool, output_code: &str, sample_code: &str, exports: &str) -> Plugin {
     let manifest = api::Manifest {
         execution: Default::default(),
         abi: 4,
@@ -72,7 +76,7 @@ fn module(fail: bool, output_code: &str, sample_code: &str) -> Plugin {
         unreachable!()
     };
     let wasm = wat::parse_str(format!(
-        r#"(module (memory (export "memory") 2) {data}
+        r#"(module (memory (export "memory") 2) {data} {exports}
         (func (export "logisim_abi4_wasmtime") (result i32) i32.const 4)
         (func (export "logisim_buffer") (param i32) (result i32) i32.const 0)
         (func (export "logisim_call") (param i32) (result i64)
@@ -92,9 +96,133 @@ fn module(fail: bool, output_code: &str, sample_code: &str) -> Plugin {
     Plugin::load(&wasm).unwrap()
 }
 
+// Echo the Unix seconds from the action into a text shape, so the test
+// observes the guest response through the same snapshot as the canvas.
+fn clock_plugin() -> Plugin {
+    let manifest = serde_json::json!({
+        "type": "manifest", "data": {
+            "abi": api::ABI_VERSION, "execution": api::Execution::default(),
+            "id": "test.clock", "version": "1", "name": "Clock",
+            "tools": [{
+                "id": "display", "name": "Display", "bounds": [[0,0],[100,20]],
+                "ports": [], "properties": [], "graphics": [],
+                "actions": [{"id": "sync", "label": "Sync", "argument": "UTC"}]
+            }]
+        }
+    });
+    let metadata = r#"{"clocks":[{"tool":"display","action":"sync"}]}"#;
+    let update = serde_json::to_string(&api::Response::Update(api::Update {
+        state: vec![],
+        outputs: vec![],
+        graphics: vec![api::Shape::Text {
+            at: [0, 0],
+            size: 10,
+            color: [0, 0, 0, 255],
+            text: "0000000000".into(),
+        }],
+    }))
+    .unwrap();
+    let digits = 16384 + update.find("0000000000").unwrap();
+    let mut data = String::new();
+    let mut add = |at: usize, json: &str| {
+        let bytes: String = json.bytes().map(|b| format!("\\{b:02x}")).collect();
+        data.push_str(&format!("(data (i32.const {at}) \"{bytes}\")"));
+        ((json.len() as u64) << 32) | at as u64
+    };
+    let manifest = add(8192, &manifest.to_string());
+    let metadata = add(12288, metadata);
+    let update = add(16384, &update);
+    let contract = add(
+        20480,
+        &serde_json::to_string(&api::Response::StableContract(None)).unwrap(),
+    );
+    // Locate "unix" within the escaped {"unix_seconds":...} argument.
+    let marker = u32::from_le_bytes(*b"unix");
+    let skip = r#"unix_seconds\":"#.len();
+    let wasm = wat::parse_str(format!(r#"(module (memory (export "memory") 1) {data}
+        (func (export "logisim_abi4_wasmtime") (result i32) i32.const 4)
+        (func (export "logisim_wall_clock_version") (result i32) i32.const 1)
+        (func (export "logisim_wall_clock") (result i64) i64.const {metadata})
+        (func (export "logisim_buffer") (param i32) (result i32) i32.const 0)
+        (func (export "logisim_call") (param $n i32) (result i64) (local $p i32)
+            i32.const 9 i32.load8_u i32.const 100 i32.eq if i64.const {manifest} return end
+            i32.const 9 i32.load8_u i32.const 101 i32.ne if i64.const {contract} return end
+            loop $scan
+                local.get $p i32.load i32.const {marker} i32.eq if
+                    i32.const {digits} local.get $p i32.const {skip} i32.add i32.const 10 memory.copy
+                    i64.const {update} return
+                end
+                local.get $p i32.const 1 i32.add local.tee $p local.get $n i32.lt_u br_if $scan
+            end
+            i64.const {update}))"#)).unwrap();
+    Plugin::load(&wasm).unwrap()
+}
+
+fn seconds(snapshot: &Snapshot, id: Id) -> u64 {
+    let [api::Shape::Text { text, .. }] = snapshot.view.plugin_graphics[&id].as_ref() else {
+        panic!("Missing clock display");
+    };
+    text.parse().unwrap()
+}
+
 #[test]
-fn replacing_projection_releases_unread_signals_graphics_and_document() {
-    let plugin = module(false, "", "");
+fn clock_arrives_on_open_and_wakes_idle_worker_on_the_next_second() {
+    let (context, id) = context(clock_plugin());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let worker = Worker::new(move || {
+        let _ = sender.send(());
+    });
+    let before = unix_time().as_secs();
+    worker.shared.send(Command::Configure(context));
+    let mut first = None;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        receiver
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        if let Some(snapshot) = worker.shared.latest.lock().unwrap().take() {
+            let now = seconds(&snapshot, id);
+            assert!((before..=unix_time().as_secs()).contains(&now));
+            if now > *first.get_or_insert(now) {
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn clock_deadlines_require_a_visible_running_opted_in_hierarchy() {
+    let mut engine = super::support::pending_engine();
+    super::support::finish(&mut engine);
+    assert_eq!(engine.wall_clock_wait(), None);
+    assert_eq!(engine.last_wall_clock, None);
+    let (context, id) = context(clock_plugin());
+    engine.command(Command::Configure(context));
+    assert!(engine.wall_clock_wait().unwrap() <= Duration::from_millis(1002));
+    engine.policy.visible = false;
+    assert_eq!(engine.wall_clock_wait(), None);
+    engine.policy.visible = true;
+    engine.command(Command::Suspend(true));
+    assert_eq!(engine.wall_clock_wait(), None);
+    engine.command(Command::Suspend(false));
+    engine.command(Command::Action(1, SimulationAction::ToggleEnabled));
+    engine.command(Command::Action(1, SimulationAction::Reset));
+    assert_eq!(engine.wall_clock_wait(), None);
+    assert_eq!(engine.last_wall_clock, None);
+    engine.command(Command::Action(1, SimulationAction::ToggleEnabled));
+    for _ in 0..2 {
+        assert_eq!(
+            seconds(&engine.snapshot().unwrap(), id),
+            engine.last_wall_clock.unwrap()
+        );
+        engine.command(Command::Action(1, SimulationAction::Reset));
+    }
+    engine.command(Command::NewDocument);
+    assert_eq!(engine.wall_clock_wait(), None);
+    assert_eq!(engine.last_wall_clock, None);
+}
+
+fn context(plugin: Plugin) -> (Context, Id) {
     let mut project = Project::default();
     let id = project
         .main_circuit_mut()
@@ -105,15 +233,112 @@ fn replacing_projection_releases_unread_signals_graphics_and_document() {
         ));
     let mut plugins = Registry::default();
     plugins.insert(plugin).unwrap();
-    let context = Context {
-        revision: 1,
-        root: project.main,
-        circuit: project.main,
-        project: Arc::new(project),
-        path: vec![],
-        language: Language::English,
-        plugins,
+    (
+        Context {
+            revision: 1,
+            root: project.main,
+            circuit: project.main,
+            project: Arc::new(project),
+            path: vec![],
+            language: Language::English,
+            plugins,
+        },
+        id,
+    )
+}
+
+#[test]
+fn committed_audio_is_forwarded_in_order_and_lifecycle_changes_silence_it() {
+    use api::audio::{self, CommandKind, Waveform};
+    use logisim_sim::PluginAudioEvent;
+    use std::{cell::RefCell, rc::Rc};
+
+    #[derive(Clone, Default)]
+    struct Recorder(Rc<RefCell<Vec<Option<PluginAudioEvent>>>>);
+    impl AudioSink for Recorder {
+        fn push(&mut self, event: PluginAudioEvent) {
+            self.0.borrow_mut().push(Some(event));
+        }
+        fn clear(&mut self) {
+            self.0.borrow_mut().push(None);
+        }
+    }
+
+    let commands = vec![
+        audio::Command {
+            seq: 1,
+            kind: CommandKind::Play {
+                freq_hz: 440,
+                duration_ms: 250,
+                waveform: Waveform::Sine,
+            },
+        },
+        audio::Command {
+            seq: 2,
+            kind: CommandKind::Stop,
+        },
+    ];
+    let mut bytes = vec![];
+    audio::write_output(
+        &mut bytes,
+        &audio::Output::Events {
+            latest_seq: 2,
+            commands: commands.clone(),
+        },
+    )
+    .unwrap();
+    let encoded: String = bytes.iter().map(|b| format!("\\{b:02x}")).collect();
+    // Empty reset state has no audio. The first Stable transition commits both commands.
+    let exports = format!(
+        r#"
+        (data (i32.const 110000) "LSA1")
+        (data (i32.const 111000) "{encoded}")
+        (func (export "logisim_audio_version") (result i32) i32.const 1)
+        (func (export "logisim_audio_config") (param i32) (result i32) i32.const 0)
+        (func (export "logisim_audio_call") (param $n i32) (result i64)
+            local.get $n i32.const 12 i32.eq
+            if (result i64) i64.const {} else i64.const {} end)"#,
+        (24u64 << 32) | 110000,
+        ((bytes.len() as u64) << 32) | 111000
+    );
+    let (context, component) = context(module_with_exports(false, "", "", &exports));
+    let sink = Recorder::default();
+    let mut engine = Engine {
+        audio: Box::new(sink.clone()),
+        ..Default::default()
     };
+    engine.command(Command::Configure(context.clone()));
+    assert_eq!(sink.0.take(), [None]);
+    super::support::finish(&mut engine);
+    let expected: Vec<_> = commands
+        .into_iter()
+        .map(|command| {
+            Some(PluginAudioEvent {
+                path: vec![],
+                component,
+                command,
+            })
+        })
+        .collect();
+    assert_eq!(sink.0.take(), expected);
+    assert!(engine.sim.drain_audio().is_empty());
+
+    engine.command(Command::Configure(context));
+    assert!(sink.0.take().is_empty());
+    engine.command(Command::Action(1, SimulationAction::Reset));
+    assert_eq!(sink.0.take(), [None]);
+    engine.command(Command::Action(1, SimulationAction::ToggleEnabled));
+    assert_eq!(sink.0.take(), [None]);
+    engine.command(Command::Action(1, SimulationAction::ToggleEnabled));
+    engine.command(Command::Suspend(true));
+    assert_eq!(sink.0.take(), [None]);
+    engine.command(Command::NewDocument);
+    assert_eq!(sink.0.take(), [None]);
+}
+
+#[test]
+fn replacing_projection_releases_unread_signals_graphics_and_document() {
+    let (context, id) = context(module(false, "", ""));
     let document = Arc::downgrade(&context.project);
     let mut engine = Engine::default();
     let shared = Shared::default();
@@ -157,26 +382,7 @@ fn exhausted_outputs_pause_the_worker_before_sampling() {
 }
 
 fn assert_worker_recovery(output_code: &str, sample_code: &str, expected_error: &str) {
-    let plugin = module(true, output_code, sample_code);
-    let mut project = Project::default();
-    let id = project
-        .main_circuit_mut()
-        .circuit
-        .add_component(Component::from_plugin(
-            plugin.manifest().components().remove(0),
-            Point::ZERO,
-        ));
-    let mut plugins = Registry::default();
-    plugins.insert(plugin).unwrap();
-    let mut context = Context {
-        revision: 1,
-        root: project.main,
-        circuit: project.main,
-        project: Arc::new(project),
-        path: vec![],
-        language: Language::English,
-        plugins,
-    };
+    let (mut context, id) = context(module(true, output_code, sample_code));
     let mut engine = Engine::default();
     engine.command(Command::Configure(context.clone()));
     for _ in 0..128 {
