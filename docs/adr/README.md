@@ -12,6 +12,7 @@ Record major architectural changes here. Number each record in sequence and use 
 | [0006](0006-frame-pacing-and-performance.md) | Accepted | Pace snapshots and camera motion per window and retain ordered circuit ink |
 | [0007](0007-headless-agent-v070-platform.md) | Accepted, implemented | Implement v0.7.0 Agent phases 1–4 with shared templates, parallel simulation and memory admission |
 | [0008](0008-agent-native-authoring.md) | Accepted, implemented | Share geometry and connectivity for reproducible Agent authoring, routing, symbol layout and extraction |
+| [0009](0009-stable-hierarchy-scheduling.md) | Accepted, implemented | Inline stateless Stable subcircuits and schedule remaining bridges in dependency order |
 
 Acceptance records a design choice. The [project README](../../README.md) describes the desktop users can run today.
 
