@@ -92,7 +92,7 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 | 目录 | 推荐起点 |
 | --- | --- |
-| [多级中断流水线](examples/agent/pipeline-interrupt/README.md) | 观察五级 RISC-V 流水线如何处理中断嵌套。Agent 为全部 10 个电路自动布线，未使用隧道。 |
+| [多级中断流水线](examples/agent/pipeline-interrupt/README.md) | 观察五级 RISC-V 流水线如何处理中断嵌套。默认的分层电路不使用隧道，主面板有 95 个元件和 5 处导线交叉。可选择三种布局和布线预设重新生成项目。 |
 | [LumenOS 1.0](examples/agent/lumenOS/README.md) | 启动 [LumenSoC RV32IM 电路](examples/agent/lumenOS/lumen_soc.lrs)，登录后运行 `py /demo/art.py`，在像素阵列上绘制湖畔落日。 |
 | [`examples/course/`](examples/course/) | 用课程模块探索[单周期 CPU](examples/course/single-cycle.lrs)、[流水线](examples/course/redirect-pipeline.lrs)、[分支预测](examples/course/dynamic-branch-prediction.lrs)和[中断](examples/course/nested-interrupt.lrs)。 |
 | [`examples/game/`](examples/game/) | 打开[贪吃蛇](examples/game/game.lrs)或[乒乓球](examples/game/ping-pong.lrs)，查看 G16 汇编源码和 `.hex` 镜像。 |
@@ -137,7 +137,7 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 使用 [`extract_subcircuit`](docs/agent.md#extracting-a-subcircuit) 可在一次补丁中将选定元件移入可复用的子电路，并自动为新实例重新连线。紧接着使用 [`set_appearance`](docs/agent.md#subcircuit-appearance)，即可在布线前指定符号尺寸和端口位置。修改已有符号或使用 `reset_appearance` 恢复默认外观时，父电路中的导线坐标保持不变。
 
-使用 [`route_nets`](docs/agent.md#batch-routing) 批量布线，让局部信号直接连线，并为长距离或拥塞的信号选择命名隧道。使用 [`auto_partition`](docs/agent.md#partitioning-a-sheet) 将相互连接的元件分组提取为带标签的子电路。可通过 [`project_metrics`](docs/agent.md#schematic-metrics) 比较导线总长度、交叉点数和隧道数。
+使用 [`layout_circuit`](docs/agent.md#component-layout) 根据逻辑端点列表为尚未布线的元件自动布局。使用 [`route_nets`](docs/agent.md#batch-routing) 批量布线，让局部信号直接连线，并为长距离或拥塞的信号选择命名隧道。使用 [`auto_partition`](docs/agent.md#partitioning-a-sheet) 将相互连接的元件分组提取为带标签的子电路。可通过 [`project_metrics`](docs/agent.md#schematic-metrics) 比较导线总长度、交叉点数和隧道数。
 
 多个会话和测试可以共享编译好的电路模板。仿真稳定后，用 `simulation_checkpoint` 保存检查点，用 `simulation_restore` 恢复状态，或用 `simulation_fork` 创建独立会话。[检查点与分支](docs/agent.md#checkpoints-and-forks)在内存中保留输入、RAM、寄存器、插件状态和时钟计数。
 

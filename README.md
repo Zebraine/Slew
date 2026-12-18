@@ -92,7 +92,7 @@ The Linux desktop checks ownership and permissions before caching compiled code 
 
 | Directory | Try it |
 | --- | --- |
-| [Interrupt pipeline](examples/agent/pipeline-interrupt/README.md) | Trace the five-stage RISC-V CPU through nested interrupts. The Agent routes all ten circuits without tunnels. |
+| [Interrupt pipeline](examples/agent/pipeline-interrupt/README.md) | Trace the five-stage RISC-V CPU through nested interrupts. The tunnel-free dashboard has 95 components and five crossings. Rebuild it with any of three routing and layout presets. |
 | [LumenOS 1.0](examples/agent/lumenOS/README.md) | Boot the [LumenSoC RV32IM board](examples/agent/lumenOS/lumen_soc.lrs), log in and run `py /demo/art.py` to draw a sunset on the Pixel Array. |
 | [`examples/course/`](examples/course/) | Explore a [single-cycle CPU](examples/course/single-cycle.lrs), [pipelines](examples/course/redirect-pipeline.lrs), [branch prediction](examples/course/dynamic-branch-prediction.lrs) and [interrupts](examples/course/nested-interrupt.lrs) with the course module. |
 | [`examples/game/`](examples/game/) | Open [Snake](examples/game/game.lrs) or [Ping-Pong](examples/game/ping-pong.lrs) and inspect the G16 assembly and `.hex` images. |
@@ -137,7 +137,7 @@ To [wire named ports](docs/agent.md#connecting-ports), send these lines to `logi
 
 Use [`extract_subcircuit`](docs/agent.md#extracting-a-subcircuit) to move selected components into a reusable definition and reconnect its instance in one patch. Follow it with [`set_appearance`](docs/agent.md#subcircuit-appearance) to choose the symbol size and port positions before routing. Editing an existing symbol or using `reset_appearance` keeps parent wire coordinates fixed.
 
-Use [`route_nets`](docs/agent.md#batch-routing) to wire local signals directly and choose named tunnels for long or congested nets. [`auto_partition`](docs/agent.md#partitioning-a-sheet) extracts connected groups into labeled subcircuits. Compare wire length, crossings and tunnel counts with [`project_metrics`](docs/agent.md#schematic-metrics).
+Use [`layout_circuit`](docs/agent.md#component-layout) to place unwired components from lists of logical endpoints. Use [`route_nets`](docs/agent.md#batch-routing) to wire local signals directly and choose named tunnels for long or congested nets. [`auto_partition`](docs/agent.md#partitioning-a-sheet) extracts connected groups into labeled subcircuits. Compare wire length, crossings and tunnel counts with [`project_metrics`](docs/agent.md#schematic-metrics).
 
 Sessions and tests can share compiled circuit templates. Save a settled state with `simulation_checkpoint`, replay it with `simulation_restore`, or start an independent session with `simulation_fork`. [Checkpoints and forks](docs/agent.md#checkpoints-and-forks) preserve inputs, RAM, registers, plugin state and clock counters in memory.
 

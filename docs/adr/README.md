@@ -14,7 +14,7 @@ Record major architectural changes here. Number each record in sequence and use 
 | [0008](0008-agent-native-authoring.md) | Accepted, implemented | Share geometry and connectivity for reproducible Agent authoring, routing, symbol layout and extraction |
 | [0009](0009-stable-hierarchy-scheduling.md) | Accepted, implemented | Inline stateless Stable subcircuits and schedule remaining bridges in dependency order |
 | [0010](0010-plugin-wall-clock-and-audio.md) | Accepted | Exchange explicit wall clock actions and state-derived audio commands through optional ABI 4 extensions |
-| [0011](0011-low-zoom-rendering-script-sdk-and-routed-authoring.md) | Accepted (phases 1–3 implemented) | Optimize low-zoom dense rendering, add canonical schema and managed Python script SDK, and support configurable congestion routing and auto-subcircuits |
+| [0011](0011-low-zoom-rendering-script-sdk-and-routed-authoring.md) | Accepted, implemented | Optimize low-zoom rendering and provide schema exports, a managed Python SDK, deterministic layout, batch routing and automatic partitioning |
 
 Acceptance records a design choice. The [project README](../../README.md) describes the desktop users can run today.
 

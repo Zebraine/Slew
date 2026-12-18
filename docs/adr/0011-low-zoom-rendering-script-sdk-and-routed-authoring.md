@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Phases 1 through 3 are implemented. Phase 4 remains open.
+Accepted, implemented
 
 ## Context
 
@@ -33,7 +33,7 @@ Deliver four coordinated phases while preserving all existing crate boundaries (
    - Add `auto_partition` to `project_patch` with an `auto_subcircuits` policy built atop atomic `extract_subcircuit` and `set_appearance` to extract cohesive dense clusters into labeled subcircuits under bounded component/port budgets.
 
 4. **Phase 4 — Reusable layout engine & multi-policy `pipeline-interrupt` showcase**:
-   - Add a reusable `circuit_layout` primitive (topological/staged flow placement, adjacent single-fanout constants, reserved horizontal/vertical routing corridors, collision-free bounds).
+   - Add a reusable `layout_circuit` primitive (topological/staged flow placement, adjacent single-fanout constants, reserved horizontal/vertical routing corridors, collision-free bounds).
    - Upgrade `examples/agent/pipeline-interrupt/build_pipeline_interrupt.py` to run through `logisim-agent script run` with the typed `logisim_agent` SDK and selectable authoring presets (`zero-tunnels`, `balanced-tunnels`, `hierarchical`), preserving full combinational and Stable simulation equivalence against `examples/course/pipeline-interrupt.lrs`.
 
 ### Phase 1 implementation
@@ -62,6 +62,25 @@ Core orders nets by endpoint span, distinct endpoint count and request index. It
 
 Automatic partitioning grows deterministic groups along shared nets and reserves one Pin per cut signal. It leaves interactive devices and all Wasm components on the parent because plugins own their UI. Each group uses the existing directional cut and electrical partition verification on both sides. The generated appearance fixes the instance ports before the parent batch is routed. A child may still need explicit grouping or positioning where no legal directional cut or clear placement exists.
 
+### Phase 4 implementation
+
+The GUI-free [core layout engine](../../crates/logisim-core/src/layout.rs) infers signals from wire and tunnel connectivity or uses caller-supplied nets for unwired components. An iterative strongly connected component traversal keeps feedback groups together. Longest-path levels separate inputs, logic and outputs. Four alternating barycenter sweeps use component IDs to break ties. Placement reserves inclusive grid bounds, including ports, skips pinned obstacles and tries local positions for single-use Constant, Ground and Power sources. Text has a separate header. The plan is applied only after validating all coordinates.
+
+[`layout_circuit`](../agent.md#component-layout) joins the atomic patch API, MCP catalog, schema exports and SDK. It can clear wires after inference. Batch routing retries a blocked initial or recovery search with the opposite endpoint order. Automatic extraction negotiates child boundary routes together as well as parent routes. Its old-to-new component mapping lets the verifier follow nested registers. The SDK exposes explicitly supplied policy fields so host flags can override script presets even when the value equals the host default.
+
+The [interrupt pipeline builder](../../examples/agent/pipeline-interrupt/README.md) uses the same SDK in standalone and managed runs. Measured after reopening, components include tunnels and annotations, total length is in canvas units and errors come from `project_check`. Each definition contributes once.
+
+| Project | Circuits | Main components | Main wires | Main crossings | Total tunnels | Total wires | Total length | Total crossings | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Course | 10 | 1,932 | 1,694 | 28 | 1,603 | 4,118 | 387,990 | 651 | 1 |
+| `zero-tunnels` | 10 | 649 | 3,138 | 4,858 | 0 | 4,759 | 1,016,950 | 5,872 | 0 |
+| `balanced-tunnels` | 10 | 936 | 2,565 | 2,034 | 414 | 4,090 | 666,610 | 2,891 | 0 |
+| `hierarchical` | 13 | 95 | 194 | 5 | 0 | 4,924 | 1,096,970 | 5,140 | 0 |
+
+We ship the hierarchical version. Its 25,420 units of main-sheet wiring and five crossings leave all stage readouts, controls, LEDs and disassemblers visible together. The previous direct build had 3,200 segments and 4,839 crossings on that sheet. The additional interfaces increase total wire length. The balanced version has the shortest total length among the three rebuilds.
+
+The course project connects both copies of the same IF/ID register output to one parent net. The builder checks the shared source and leaves the redundant parent terminal open. The original file stays unchanged. The hierarchical extraction preserves the four combinational definitions from the direct rebuild verbatim.
+
 ## Consequences
 
 - **Benefits**: Smooth low-zoom navigation on dense 3,000+ wire sheets; zero-drift machine-readable API schemas and ergonomic Python scripting for both humans and LLMs; configurable trade-offs between strict zero-tunnel wiring, selective global tunnels, and hierarchical subcircuit extraction.
@@ -73,4 +92,4 @@ Automatic partitioning grows deterministic groups along shared nets and reserves
 - Phase 1: Release Linux GPUI benchmarks and live low-zoom pan/zoom/tick checks on `examples/agent/pipeline-interrupt/pipeline-interrupt.lrs`, plus workspace tests and CPU export parity tests.
 - Phase 2: Schema determinism/sync tests, managed `script run` lifecycle/timeout/policy tests, and isolated `logisim-agent` tests with zero GUI dependencies.
 - Phase 3: Deterministic routing unit tests, crossing/wire-count reductions, `project_metrics` accuracy, hybrid tunnel and auto-subcircuit equivalence checks.
-- Phase 4: End-to-end `logisim-agent script run` builds across all presets with `project_check` 0 errors, `circuit_equivalence`, Stable simulation parity, and live Linux GPUI verification.
+- Phase 4: All three managed builds passed electrical checks and returned zero counterexamples. Three control definitions used exhaustive binary inputs plus four-state corners (1,046, 2,056 and 1,046 vectors). The ALU matched 65,688 sampled and corner vectors. Each build matched 85 watched signals and 16 display inputs for 6,704 Stable ticks, including three nested interrupts and returns. Two consecutive default builds were byte-identical. A release Linux GPUI window showed the complete dashboard at 24% Fit with auto ticks enabled at a 128 Hz target.
