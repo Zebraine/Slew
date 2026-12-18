@@ -120,40 +120,19 @@ Keep `examples/` and `plugins/` in their relative locations when moving projects
 
 ## Headless CLI
 
-The [v0.7.0 CLI showcase](examples/cli/lumenOS/README.md) builds all 14 LumenSoC circuits through the JSON CLI. Run `python3 examples/cli/lumenOS/verify_lumenos.py --jobs 4` to check RV32IM bring-up, boot LumenOS once and run four independent shell sessions from the login checkpoint.
-
-Start with `logisim-cli --help`, then `logisim-cli sim run --help`. Try `logisim-cli sim run examples/cli/counter.lrs --ticks 6`. For persistent sessions, `logisim-cli serve` accepts one JSON request per line for project editing, simulation, [declarative tests](docs/cli.md#declarative-tests) and VCD export.
-
-Use `logisim-cli run build.py` for a trusted [Python script](docs/cli.md#python-scripts) with Python 3.10+. The script chooses layout, routing and partitioning policies. Pass script arguments after `--`. Export the bundled SDK and editor types with `logisim-cli python sdk --output logisim_cli.py` and `logisim-cli python stubs --output logisim_cli.pyi`.
-
-[Create a native project](docs/cli.md#creating-a-native-project) with `project_create`. The optional `id_seed` makes builds reproducible. Use [batch aliases](docs/cli.md#batch-aliases) to define and instantiate circuits in one `project_patch`, inspect component bounds and named ports in `project_snapshot`, then publish with `project_save`.
-
-To [wire named ports](docs/cli.md#connecting-ports), send these lines to `logisim-cli serve`. Replace `ID_FROM_CREATE` with the returned `data.session_id`. This patch places a Pin, an inverter and two LEDs. The router calculates every wire coordinate.
-
-```jsonl
-{"tool":"project_create","arguments":{"path":"lights.lrs","id_seed":"lights/v1"}}
-{"tool":"project_patch","arguments":{"session":"ID_FROM_CREATE","dry_run":false,"ops":[{"op":"add_component","circuit":1,"kind":"Pin","alias":"a","position":[0,0]},{"op":"add_component","circuit":1,"kind":"NOT Gate","alias":"inv","position":[100,0]},{"op":"add_component","circuit":1,"kind":"LED","alias":"top","position":[200,-40]},{"op":"add_component","circuit":1,"kind":"LED","alias":"bottom","position":[200,40]},{"op":"connect_ports","circuit":1,"from":{"alias":"a","port":"io"},"to":{"alias":"inv","port":"in0"}},{"op":"connect_net","circuit":1,"endpoints":[{"alias":"inv","port":"out"},{"alias":"top","port":"in"},{"alias":"bottom","port":"in"}]}]}}
-```
-
-Use [`extract_subcircuit`](docs/cli.md#extracting-a-subcircuit) to move selected components into a reusable definition and reconnect its instance in one patch. Follow it with [`set_appearance`](docs/cli.md#subcircuit-appearance) to choose the symbol size and port positions before routing. Editing an existing symbol or using `reset_appearance` keeps parent wire coordinates fixed.
-
-Use [`layout_circuit`](docs/cli.md#component-layout) to place unwired components from lists of logical endpoints. Use [`route_nets`](docs/cli.md#batch-routing) to wire local signals directly and choose named tunnels for long or congested nets. [`auto_partition`](docs/cli.md#partitioning-a-sheet) extracts connected groups into labeled subcircuits. Compare wire length, crossings and tunnel counts with [`project_metrics`](docs/cli.md#schematic-metrics).
-
-Sessions and tests can share compiled circuit templates. Save a settled state with `simulation_checkpoint`, replay it with `simulation_restore`, or start an independent session with `simulation_fork`. [Checkpoints and forks](docs/cli.md#checkpoints-and-forks) preserve inputs, RAM, registers, plugin state and clock counters in memory.
-
-Use [combinational verification](docs/cli.md#combinational-verification) to generate a truth table with `simulation_truth_table` or compare two circuits with `circuit_equivalence`. The CLI checks all binary inputs through 16 free bits, samples wider designs deterministically and reports the first differing vector. Both modes also check four-state corners by default.
-
-Run [parallel suites](docs/cli.md#parallel-test-suites) with `logisim-cli sim test suite.json --jobs 4` or `simulation_batch` in a session. Each case starts fresh or branches from a checkpoint. Use `logisim-cli serve --jobs 4` to process independent sessions concurrently while preserving line order. The default CLI is sequential. The host can set the [process memory budget](docs/cli.md#memory-budget) with `--memory-limit-mib N` before the command (default 512 MiB).
-
-Use [keyboard events](docs/cli.md#keyboard-events) to press and release keys on a root plugin instance. The plugin catalog lists each keyboard action and its supported keys.
-
-From the extracted package directory, list the catalog (use `.\logisim-cli.exe` on Windows).
+Start with [the CLI guide](docs/cli.md) or `logisim-cli --help`. Append `--help` to any command for examples. From the extracted package or repository root, try the counter and create a Python workspace.
 
 ```sh
-./logisim-cli inspect catalog
+logisim-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
+logisim-cli python init demo
+logisim-cli run demo/circuit.py
 ```
 
-The [CLI reference](docs/cli.md) covers session limits, simulation controls, patch schemas, persistent IDs, plugins and migration from development-era JSON `.lrs` files.
+The [Python SDK guide](docs/python-sdk.md) shows how to edit multiple circuits in one atomic patch, select layout, routing and partition policies per sheet, and verify the result. The starter includes Pyright configuration and editor stubs. Run trusted scripts with Python 3.10+ and the bundled standard-library SDK, or export `logisim_cli.py` with `logisim-cli python sdk --output .` to run your own client.
+
+For other languages, [`logisim-cli serve`](docs/cli.md#stateful-json-protocol) accepts one JSON request per line. Sessions retain unsaved edits, simulation state and checkpoints. Use [declarative tests](docs/cli.md#declarative-tests) for repeatable checks and VCD export.
+
+The [LumenOS showcase](examples/cli/lumenOS/README.md) builds all 14 LumenSoC circuits through the JSON CLI. Run `python3 examples/cli/lumenOS/verify_lumenos.py --jobs 4` to check RV32IM bring-up, boot once and run four independent shell sessions from the login checkpoint.
 
 ## Build from source
 

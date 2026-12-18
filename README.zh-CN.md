@@ -120,40 +120,19 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 ## 无界面 CLI
 
-[v0.7.0 CLI 旗舰示例](examples/cli/lumenOS/README.md)通过 JSON CLI 搭建 LumenSoC 的全部 14 个电路。运行 `python3 examples/cli/lumenOS/verify_lumenos.py --jobs 4` 即可执行 RV32IM 自检，启动一次 LumenOS，再从登录界面的检查点并行运行四个独立的 Shell 会话。
-
-使用 `logisim-cli --help` 查看七组命令，再用 `logisim-cli sim run --help` 查看运行参数。试运行 `logisim-cli sim run examples/cli/counter.lrs --ticks 6`。通过 `logisim-cli serve` 可逐行发送 JSON 请求，编辑工程、运行[声明式测试](docs/cli.md#declarative-tests)和导出 VCD。
-
-运行 `logisim-cli run build.py` 可为可信的 [Python 脚本](docs/cli.md#python-scripts)自动加载 SDK（需要 Python 3.10 或更高版本）。在脚本中选择布局、布线和分区策略。`--` 之后的参数直接传给脚本。可通过 `logisim-cli python sdk --output logisim_cli.py` 和 `logisim-cli python stubs --output logisim_cli.pyi` 导出 SDK 和类型声明。
-
-使用 `project_create` [新建原生工程](docs/cli.md#creating-a-native-project)。可选的 `id_seed`让重复构建生成相同的工程文件。通过[批次内别名](docs/cli.md#batch-aliases)，可在一次 `project_patch` 中定义并实例化子电路，用 `project_snapshot` 查看元件边界和端口名称，再用 `project_save` 保存。
-
-要[按端口名连线](docs/cli.md#connecting-ports)，请将以下两行依次发送给 `logisim-cli serve`，并将 `ID_FROM_CREATE` 替换为第一条命令返回的 `data.session_id`。这个批次放置一个引脚、一个非门和两个 LED，所有导线坐标均由自动布线器计算。
-
-```jsonl
-{"tool":"project_create","arguments":{"path":"lights.lrs","id_seed":"lights/v1"}}
-{"tool":"project_patch","arguments":{"session":"ID_FROM_CREATE","dry_run":false,"ops":[{"op":"add_component","circuit":1,"kind":"Pin","alias":"a","position":[0,0]},{"op":"add_component","circuit":1,"kind":"NOT Gate","alias":"inv","position":[100,0]},{"op":"add_component","circuit":1,"kind":"LED","alias":"top","position":[200,-40]},{"op":"add_component","circuit":1,"kind":"LED","alias":"bottom","position":[200,40]},{"op":"connect_ports","circuit":1,"from":{"alias":"a","port":"io"},"to":{"alias":"inv","port":"in0"}},{"op":"connect_net","circuit":1,"endpoints":[{"alias":"inv","port":"out"},{"alias":"top","port":"in"},{"alias":"bottom","port":"in"}]}]}}
-```
-
-使用 [`extract_subcircuit`](docs/cli.md#extracting-a-subcircuit) 可在一次补丁中将选定元件移入可复用的子电路，并自动为新实例重新连线。紧接着使用 [`set_appearance`](docs/cli.md#subcircuit-appearance)，即可在布线前指定符号尺寸和端口位置。修改已有符号或使用 `reset_appearance` 恢复默认外观时，父电路中的导线坐标保持不变。
-
-使用 [`layout_circuit`](docs/cli.md#component-layout) 根据逻辑端点列表为尚未布线的元件自动布局。使用 [`route_nets`](docs/cli.md#batch-routing) 批量布线，让局部信号直接连线，并为长距离或拥塞的信号选择命名隧道。使用 [`auto_partition`](docs/cli.md#partitioning-a-sheet) 将相互连接的元件分组提取为带标签的子电路。可通过 [`project_metrics`](docs/cli.md#schematic-metrics) 比较导线总长度、交叉点数和隧道数。
-
-多个会话和测试可以共享编译好的电路模板。仿真稳定后，用 `simulation_checkpoint` 保存检查点，用 `simulation_restore` 恢复状态，或用 `simulation_fork` 创建独立会话。[检查点与分支](docs/cli.md#checkpoints-and-forks)在内存中保留输入、RAM、寄存器、插件状态和时钟计数。
-
-使用[组合逻辑验证](docs/cli.md#combinational-verification)工具 `simulation_truth_table` 生成真值表，或用 `circuit_equivalence` 比较两个电路。自由输入位不超过 16 位时，CLI 会穷举所有二进制输入。对于更宽的输入，CLI 使用确定性采样。两种模式默认都会检查四态边界情况，并在发现差异时返回首个反例。
-
-使用 `logisim-cli sim test suite.json --jobs 4` 或会话内的 `simulation_batch` [并行运行测试套件](docs/cli.md#parallel-test-suites)。每个用例可以从初始状态或检查点开始。CLI 默认串行执行，使用 `logisim-cli serve --jobs 4` 可并行处理独立会话，仍按输入顺序返回结果。宿主可在命令前添加 `--memory-limit-mib N` 设置[进程内存预算](docs/cli.md#memory-budget)，默认为 512 MiB。
-
-可向根电路中的插件实例发送[键盘事件](docs/cli.md#keyboard-events)，模拟按键的按下和释放。插件目录列出了键盘动作及其支持的按键。
-
-从解压目录运行以下命令，查看元件目录（Windows 使用 `.\logisim-cli.exe`）。
+阅读 [CLI 指南](docs/cli.md)或运行 `logisim-cli --help`。在任意命令后添加 `--help` 可查看用法示例。在解压目录或仓库根目录下试运行计数器，并创建 Python 工作区。
 
 ```sh
-./logisim-cli inspect catalog
+logisim-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
+logisim-cli python init demo
+logisim-cli run demo/circuit.py
 ```
 
-[CLI 参考手册](docs/cli.md)介绍会话限制、仿真控制、补丁属性、持久 ID、插件和开发阶段 JSON `.lrs` 文件的迁移方法。
+[Python SDK 指南](docs/python-sdk.md)介绍如何在一次原子操作中编辑多个电路，按电路设置布局、布线和分区策略，并验证结果。初始工作区包含 Pyright 配置和编辑器类型声明。使用 Python 3.10 或更高版本和仅依赖标准库的内置 SDK 运行可信脚本，也可以执行 `logisim-cli python sdk --output .` 导出 `logisim_cli.py`，独立运行客户端。
+
+其他语言可以通过 [`logisim-cli serve`](docs/cli.md#stateful-json-protocol) 逐行发送 JSON 请求。会话保留未保存的编辑、仿真状态和检查点。使用[声明式测试](docs/cli.md#declarative-tests)可重复验证电路并导出 VCD 波形。
+
+[LumenOS 示例](examples/cli/lumenOS/README.md)通过 JSON CLI 搭建 LumenSoC 的全部 14 个电路。运行 `python3 examples/cli/lumenOS/verify_lumenos.py --jobs 4` 即可执行 RV32IM 自检，启动一次 LumenOS，再从登录界面的检查点并行运行四个独立的 Shell 会话。
 
 ## 从源码构建
 

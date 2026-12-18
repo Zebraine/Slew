@@ -102,6 +102,7 @@
 # Published guides, architectural decisions, and project specifications.
 !/docs/
 !/docs/cli.md
+!/docs/python-sdk.md
 !/docs/adr/
 !/docs/adr/*.md
 !/docs/architecture/

@@ -23,13 +23,14 @@ git diff --check
 
 `crates/logisim-ui` owns GPUI widgets and rendering while editing behavior lives in `crates/logisim-editor`. When dependencies change, verify the headless boundary with `cargo tree -p logisim-editor --edges normal,build,dev --locked --offline`. Test the CLI and file codecs separately, and build release `logisim-cli` binaries separately so GPUI's `serde_json/preserve_order` feature does not alter CLI JSON key ordering.
 
-CLI integration tests use Python 3.10+ and loopback TCP. Keep the [Python SDK](crates/logisim-cli/python/logisim_cli.py) standard-library only. Keep the [CLI guide](docs/cli.md) and command help current, register error codes in `errors.rs`, and validate script policies in `policy.rs`. The scripting tests compare exported stubs with SDK signatures. Run the focused checks below, including Ruff when installed.
+CLI integration tests use Python 3.10+ and loopback TCP. Keep the [Python SDK](crates/logisim-cli/python/logisim_cli.py) standard-library only. Keep the [editor interface](crates/logisim-cli/python/logisim_cli.pyi), [SDK guide](docs/python-sdk.md), [CLI guide](docs/cli.md) and command help current. Register error codes in `errors.rs` and validate script policies in `policy.rs`. The scripting suite compares SDK and stub ASTs, verifies the component catalog, runs the generated starter and exercises managed and standalone clients. Run the focused checks below. Use Ruff and a type checker when installed.
 
 ```sh
 cargo test --locked --offline -p logisim-cli --test stdio scripting::
 cargo tree -p logisim-cli --locked --offline
-python3 -m py_compile crates/logisim-cli/python/logisim_cli.py
-ruff check crates/logisim-cli/python/logisim_cli.py
+python3 -m py_compile crates/logisim-cli/python/logisim_cli.py crates/logisim-cli/python/logisim_cli.pyi
+ruff check crates/logisim-cli/python
+pyright --pythonversion 3.10 crates/logisim-cli/python/logisim_cli.py crates/logisim-cli/python/logisim_cli.pyi
 ```
 
 Plugin changes also require building the actual Wasm modules and running both the generic ABI checker and each plugin's dedicated checker; see [ci.yml](.github/workflows/ci.yml) for the full command list. UI changes require real-window verification, closing all test windows and background processes afterward.
@@ -137,10 +138,10 @@ git diff --cached --stat
 `.gitignore` ignores all paths by default and permits only:
 
 - Required Rust sources, Cargo/toolchain files, `LICENSE` and Git/build configuration.
-- The embedded Python SDK at `crates/logisim-cli/python/logisim_cli.py`. Generate SDK copies and type stubs locally.
+- The embedded Python SDK and stub at `crates/logisim-cli/python/logisim_cli.py` and `crates/logisim-cli/python/logisim_cli.pyi`. Keep exported copies and generated workspaces local.
 - Build-required locale files under `crates/logisim-editor/locales/` and bundled plugin `locales/`.
 - Root `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `AGENTS.md` and README screenshots in `assets/`.
-- The English CLI guide `docs/cli.md`, plus `docs/adr/*.md` and `docs/architecture/*.md`. Other files in `docs/` stay local.
+- The English guides `docs/cli.md` and `docs/python-sdk.md`, plus `docs/adr/*.md` and `docs/architecture/*.md`. Other files in `docs/` stay local.
 - Explicitly whitelisted comparison records and scripts in `apps/logisim-bench/comparisons/`.
 - `examples/{course,game,cli}/*.lrs`, `examples/course/circ/*.circ`, `examples/game/*.{asm,hex}`, `examples/cli/{README.md,build_showcase.py}` and bundled `plugins/*/*.wasm`.
 - The [tunnel-free pipeline](examples/cli/pipeline-interrupt/README.md) in `examples/cli/pipeline-interrupt/` includes `README.md`, `build_pipeline_interrupt.py` and `pipeline-interrupt.lrs`. Rebuild and compare it to the course project with `python3 examples/cli/pipeline-interrupt/build_pipeline_interrupt.py --verify`.

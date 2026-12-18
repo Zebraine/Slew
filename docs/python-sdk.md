@@ -1,0 +1,176 @@
+# Python SDK
+
+[CLI guide](cli.md) · [Typed interface](../crates/logisim-cli/python/logisim_cli.pyi) · [Implementation](../crates/logisim-cli/python/logisim_cli.py)
+
+Use Python 3.10 or newer. The SDK uses only the standard library. Each client makes synchronous calls to one headless host. Keep project contexts inside the client context so sessions close before the connection.
+
+## Start with a working circuit
+
+```sh
+logisim-cli python init demo
+logisim-cli run demo/circuit.py
+```
+
+Open `demo` as the editor workspace. The starter places two Pins and an inverter, routes both nets in one transaction, checks the circuit, drives both input values and saves `demo/inverter.lrs`. Look in `data.stdout` for `A=0, Y=1` and `A=1, Y=0`. The first save protects an existing destination. Choose a new output filename for another build or open the saved project to edit it.
+
+`pyrightconfig.json` selects standard checking and `typings/logisim_cli.pyi`. Pyright, Basedpyright and Pylance can show component names, argument types, result keys and method documentation before the first run. Enable the Ruff extension or `ruff server` in your editor for linting and formatting. To check locally, run `pyright` and `ruff check circuit.py` inside `demo` with those tools installed. The managed host supplies the implementation at runtime.
+
+For an existing workspace, create its configured stub directory first. Refresh just the interface after upgrading the host.
+
+```sh
+logisim-cli python stubs --output demo/typings --force
+```
+
+Both `python stubs` and `python sdk` print raw source without `--output`. An existing output directory receives `logisim_cli.pyi` or `logisim_cli.py`. Any other path names the output file. Existing files require `--force`. Use `python init DIR --force` only when you want to replace **all three** workspace files, including your script.
+
+## Choose a host
+
+**Managed.** Run trusted scripts with `logisim-cli run build.py --timeout 60 -- --verify`. The host provides a temporary SDK, passes arguments after `--` to the script and captures stdout and stderr. Both `managed()` and `connect()` authenticate to its loopback bridge. The returned context has `client` and an optional `root` path.
+
+```python
+from logisim_cli import managed
+
+with managed() as ctx, ctx.client.open("demo/inverter.lrs") as project:
+    print(project.check()["summary"])
+```
+
+**Standalone.** Export `logisim_cli.py` beside your script with `logisim-cli python sdk --output .` and run `python3 build.py`. `Client` starts `logisim-cli serve` and reaps it on exit. Use an absolute `binary` path if the CLI is outside PATH. The optional `wasm_cache` takes a private absolute directory on Linux.
+
+```python
+from logisim_cli import Client
+
+with Client(binary="logisim-cli", root="demo", memory_limit_mib=256) as client:
+    with client.open("inverter.lrs") as project:
+        print(project.metrics()["totals"])
+```
+
+In both modes, relative service paths start at `--root` or the host working directory. Use `Path(__file__).with_name("board.lrs")` for a sibling output. Python itself retains your account’s filesystem access.
+
+## Author several sheets in one patch
+
+Save this as `build.py` and run `logisim-cli run build.py` from a directory with no `logic.lrs`. The child uses a custom symbol. The parent connects to it through Pin labels.
+
+```python
+from logisim_cli import (
+    AppearancePort, AuthoringPolicy, LayoutConfig, NetSpec,
+    PartitionGroup, RoutingPolicy, SubcircuitPolicy, managed,
+)
+
+policy = AuthoringPolicy(
+    routing=RoutingPolicy(tunnel_policy="auto"),
+    subcircuits=SubcircuitPolicy(max_components_per_sheet=32, max_external_ports=4),
+)
+with managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="logic") as project:
+    with project.edit(policy=policy) as batch:
+        child = batch.add_circuit("Buffer", alias="buf")
+        a = child.add("Pin", (0, 0), label="A")
+        first = child.add("NOT Gate", (200, 0))
+        last = child.add("NOT Gate", (400, 0))
+        b = child.add("Pin", (700, 80), label="B", output=True, facing="west")
+        nets = [
+            NetSpec([a["io"], first["in0"]], name="start", style="wire"),
+            NetSpec([first["out"], last["in0"]]),
+            NetSpec([last[0], b[0]]),
+        ]
+        child.layout(nets, pinned=[b], config=LayoutConfig(origin=(80, 80), column_gap=150))
+        child.route_nets(nets, policy=RoutingPolicy(tunnel_policy="never"))
+        child.set_appearance(
+            width=100, height=60, title="Buffer", pin_labels=True,
+            ports=[AppearancePort(a, "west", 30), AppearancePort(b, position=(100, 30))],
+        )
+        child.partition([PartitionGroup("Pair", [first, last])])
+
+        top = batch.circuit(1)
+        src = top.add("Pin", (40, 80), label="A")
+        sub = top.add_subcircuit(child, (180, 50), label="U")
+        dst = top.add("Pin", (440, 80), label="B", output=True, facing="west")
+        lamp = top.add("LED", (440, 160))
+        top.connect(src[0], sub["A"])
+        top.connect_net([sub["B"], dst[0], lamp["in"]])
+
+    assert batch.result is not None
+    print(len(batch.result["changes"]), project.metrics()["totals"])
+    report = project.check()
+    if not report["ok"]:
+        raise RuntimeError(report["diagnostics"])
+    print(project.save()["source_sha256"])
+```
+
+- `batch.circuit(1)` selects the initial definition. Strings in this builder refer to earlier patch aliases such as `"buf"`. Each `CircuitBuilder` appends to the same ordered patch. Pass `dry_run=True` to `project.edit` to preview, or `expected_sha256` to check the session revision.
+- `add` returns a `ComponentRef`. Explicit `label`, `bits`, `facing`, `output` and `value` override keys in `props`. Use `circuit.component(3)` for an existing local ID. Indexing returns a `PortRef` without a host call. Use zero-based indices or names from `project.snapshot()`. A Pin uses `io`, a gate uses `out` and `in0`, and subcircuits expose unique Pin labels.
+- `add_plugin` accepts a source mapping with `plugin`, `version` and project-relative `path`, or a recorded plugin ID and `version=`. Inspect the module with `logisim-cli inspect catalog --wasm FILE`. Tool properties are strings. Keep the document label separate.
+- Explicit aliases share a batch namespace and expire on exit. The host resolves references after preceding edits. Reuse the same `ComponentRef` only on its owning sheet and patch. For low-level operations, use `batch.patch` or submit a standalone `PatchBuilder` with `project.patch`.
+- A clean exit sends one atomic `project_patch` and stores the reply in `batch.result`. A Python exception skips submission. A rejected operation rolls back the whole batch. Applied edits invalidate the current runtime. Saving remains explicit.
+
+## Tune a circuit
+
+`project.edit(policy=...)` supplies batch defaults. Pass a `RoutingPolicy` to one `route_nets` call or a full `AuthoringPolicy` to one `partition` call to replace those defaults locally. Layout takes a separate `LayoutConfig` on each call.
+
+| `tunnel_policy` | Automatic routing choice |
+| --- | --- |
+| `never` (default) | Require direct wires. A blocked route fails the patch. |
+| `global_only` | Use tunnels at the direct fanout threshold (default 8 distinct endpoints). |
+| `congested` | Try wires first, allowing tunnels on blockage or when explicit limits are exceeded. |
+| `auto` | Apply defaults of 1600 units, 14 crossings and 10 endpoints unless overridden. |
+
+Choose `compact`, `balanced` (default), `low_crossing` or `zero_tunnel` as the preset. The last preset and `never` force wires even for an explicit tunnel request. `max_wire_span` accepts 100–100000, `max_crossings` 0–500, `max_fanout_direct` 2–64 and `congestion_passes` 1–16 (default 4). Use `NetSpec` for per-net `auto`, `wire` or `tunnel` style and a preferred tunnel name. For single connections, `connect` and `connect_net` inherit only blocked-route fallback. Override with `fallback="error"` or `fallback="tunnel"`.
+
+Layout accepts lists of 2–64 endpoints or the same `NetSpec` objects as routing. The default origin is `(40, 40)`. Column and row gaps default to 100 and 60 and accept multiples of 10 from 20 to 1000. Pin fixed components, or disable nearby placement of single-use constants with `place_single_fanout_constants=False`. Relayout of wired sheets requires `clear_wires=True`. Keep logical nets for rerouting. Set child appearances before routing parents because later symbol edits preserve parent wire coordinates.
+
+Partition explicit disjoint groups after routing. To infer groups, omit `groups` and set `SubcircuitPolicy(auto_subcircuits=True)` or a sheet limit. Generated names start at `Block_1` unless you supply `name_prefix`. Automatic budgets default to 128 components and 32 external ports per child. Valid overrides are 16–2000 components and 2–128 ports.
+
+## Inspect and simulate
+
+`snapshot()` returns document geometry and definitions. Coordinates remain `[x, y]` pairs. Use `point_dict` and `bounds_dict` for named coordinates. `netlist()` reports logical endpoints, widths and tunnels. `metrics()` counts each definition once. `check()` reports electrical errors and warnings separately. These three inspections accept an optional numeric ID, persistent circuit ID or exact circuit name.
+
+Run this from the repository or package root after building `logic.lrs` above.
+
+```python
+from logisim_cli import managed
+
+with managed() as ctx:
+    with ctx.client.open("examples/cli/counter.lrs") as counter:
+        sim = counter.simulation
+        sim.open(mode="stable")
+        ckpt = sim.checkpoint("start")["checkpoint_id"]
+        run = sim.run(6, watch=[3], sample_every=2)
+        print(run["ticks_advanced"], run.get("trace"))
+        with sim.fork(ckpt) as branch:
+            print(branch.simulation.run(2)["ticks"])
+        sim.restore(ckpt)
+        suite = sim.batch(
+            [{"name": "six", "steps": [
+                {"tick": {"count": 6}},
+                {"assert": {"target": 3, "op": "eq", "value": 3}},
+            ]}],
+            checkpoint=ckpt,
+        )
+        assert suite["passed"], suite["cases"]
+
+    with ctx.client.open("logic.lrs") as logic:
+        print(logic.simulation.truth_table("Buffer")["rows"])
+        comparison = logic.simulation.equivalence("Top", "Buffer")
+        assert comparison["equivalent"], comparison.get("counterexample")
+        print(comparison["proof"])
+```
+
+Use `state(watch=["Y"])` for an ordered watch list. A watch selector can include an instance `path` and numeric `port`. Four-state signals expose `bits`, `binary` and `number`. An X or E bit makes `number` equal to `None`. To stop early, pass `until={"target": 3, "op": "eq", "value": 3}` to `run` and inspect `stop_reason`. A run can write a new waveform with `vcd={"output": "wave.vcd"}` and watched signals.
+
+Checkpoints retain settled instance state in memory. A fork owns an independent project session. `test` and `batch` use isolated runtimes. Check `passed` for assertion failures. Truth tables and equivalence work directly on combinational definitions. Equivalence exhausts binary assignments through 16 free bits, then uses deterministic sampling for wider designs. Inspect `proof` before interpreting a match.
+
+## Handle failures
+
+Successful methods return the typed `data` payload. A protocol failure raises `CliError`. Catch it outside `project.edit` so Python exceptions also cancel submission.
+
+```python
+from logisim_cli import CliError, managed
+
+try:
+    with managed() as ctx, ctx.client.open("logic.lrs") as project:
+        with project.edit(dry_run=True) as batch:
+            batch.circuit(1).add("Pin", (0, 0), bits=0)
+except CliError as error:
+    print(error.code, error.message, error.details.get("op_index"))
+```
+
+Use `client.call(tool, **arguments)` or `project.call(tool, **arguments)` for raw protocol access. The latter supplies the session ID. See [replies and failures](cli.md#replies-and-failures) and the [stub](../crates/logisim-cli/python/logisim_cli.pyi) for exact return fields.

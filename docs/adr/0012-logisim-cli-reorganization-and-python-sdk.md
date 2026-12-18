@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (in progress: Steps 1–3)
+Accepted (Steps 1 and 2 implemented, Step 3 pending)
 
 ## Context
 
@@ -31,10 +31,11 @@ Reorganize and simplify the headless tool in three focused steps while keeping a
      - `config <catalog|get|patch>` — portable host preference inspection and editing.
    - Global host flags (`--root`, `--wasm-cache`, `--memory-limit-mib`) apply uniformly via `clap`.
 
-2. **Step 2 — High-craft typed `logisim_cli` Python SDK, rich `.pyi` stubs & external docs**:
-   - Upgrade the bundled zero-dependency Python SDK to `logisim_cli` with strongly typed `TypedDict` return schemas, `Literal` enumerations, ergonomic `Circuit`/`ComponentRef`/`PortRef` batch builders, and explicit script-level `RoutingPolicy`, `PartitionPolicy`, and `LayoutConfig` controls.
-   - Make `logisim-cli python stubs --output <PATH>` (and `--init-dir <DIR>` for ready-to-edit LSP workspace setup) emit a thorough, self-contained `logisim_cli.pyi` with complete docstrings, types, and short examples for Pyright/Pylance/Ruff.
-   - Replace `docs/agent.md` with concise repository-hosted English guides: `docs/cli.md` and `docs/python-sdk.md`.
+2. **Step 2 — Typed Python SDK, editor interfaces and repository guides**
+   - The standard-library Python 3.10+ SDK exposes `Client`, `CliError`, typed protocol results and batch-scoped `CircuitBuilder`, `ComponentRef` and `PortRef` helpers. `Project.edit` submits one atomic patch on clean exit. `PatchBuilder` remains available for raw operations.
+   - Scripts choose `RoutingPolicy` and `SubcircuitPolicy` through `AuthoringPolicy`, with per-operation overrides and per-sheet `LayoutConfig`. The host validates the resulting requests.
+   - Embed the [SDK](../../crates/logisim-cli/python/logisim_cli.py) and [documented stub](../../crates/logisim-cli/python/logisim_cli.pyi) as independent files. Compare their declarations via Python ASTs in integration tests. Exports need no interpreter. `python sdk` and `python stubs` print source or write to a file or existing directory. `python init DIR` creates a starter, Pyright configuration and stub. Replacement requires `--force`.
+   - Maintain the [CLI guide](../cli.md) and [Python SDK guide](../python-sdk.md) in the repository. Command help owns flag details and the stub provides editor reference material.
 
 3. **Step 3 — Migrate `examples/cli/` showcase scripts & end-to-end verification**:
    - Update `examples/cli/build_showcase.py`, `examples/cli/lumenOS/`, and `examples/cli/pipeline-interrupt/` to use `logisim-cli run` and the typed `logisim_cli` SDK with script-controlled policies.
@@ -49,5 +50,5 @@ Reorganize and simplify the headless tool in three focused steps while keeping a
 ## Verification
 
 - Step 1: `logisim-cli --help` and subcommand `--help` checks, zero `logisim-agent`/`mcp` references in active code/workflows, workspace + isolated `logisim-cli` tests, GUI-free dependency check, and local Linux package verification.
-- Step 2: Python stub/SDK compilation, `ruff` and type-checker verification, managed & standalone `logisim_cli` tests, and docs audit.
+- Step 2 covers SDK and stub AST parity, compilation, lint and type checks, root and overwrite enforcement, the generated starter, managed multi-sheet editing and standalone plugin use.
 - Step 3: End-to-end `examples/cli/` builds, LumenOS and pipeline-interrupt verification suites, workspace/isolated tests, and reproducible Linux archive check.
