@@ -7,7 +7,6 @@ use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
     panic::{AssertUnwindSafe, catch_unwind},
-    path::PathBuf,
     sync::mpsc::{self, Sender},
     thread::{self, JoinHandle},
 };
@@ -28,7 +27,7 @@ type Notify = Box<dyn Fn(Completion) + Send>;
 type Execute = Box<dyn FnMut(&mut Service, Request) -> crate::Result<Value> + Send>;
 
 enum Start {
-    Open(PathBuf, Value),
+    Open(Box<Request>, Value),
     Fork(Box<ForkSeed>, Sender<crate::Result<Value>>),
 }
 
@@ -96,8 +95,8 @@ impl Worker {
                 let mut registered = state == State::Opening;
                 let run = || {
                     match start {
-                        Start::Open(path, id) => {
-                            let opened = service.open_session(session.clone(), &path);
+                        Start::Open(request, id) => {
+                            let opened = service.open_session(session.clone(), *request);
                             let ready = opened.is_ok();
                             let frame = encode(&id, opened);
                             if !ready {
@@ -220,7 +219,7 @@ impl Router {
     fn open(
         &mut self,
         id: &Value,
-        path: PathBuf,
+        request: Request,
         execute: impl FnMut(&mut Service, Request) -> crate::Result<Value> + Send + 'static,
         notify: impl Fn(Completion) + Send + 'static,
     ) -> crate::Result<()> {
@@ -229,7 +228,7 @@ impl Router {
             &self.service,
             self.encode,
             key.clone(),
-            Start::Open(path, id.clone()),
+            Start::Open(Box::new(request), id.clone()),
             Box::new(execute),
             Box::new(notify),
         )?;
@@ -245,9 +244,9 @@ impl Router {
         session_hint: Option<&str>,
         notify: impl Fn(Completion) + Send + 'static,
     ) -> Option<Vec<u8>> {
-        if let Ok(Request::ProjectOpen { path }) = request {
+        if let Ok(start @ (Request::ProjectOpen { .. } | Request::ProjectCreate { .. })) = request {
             return self
-                .open(id, path, Service::call, notify)
+                .open(id, start, Service::call, notify)
                 .err()
                 .map(|error| (self.encode)(id, Err(error)));
         }

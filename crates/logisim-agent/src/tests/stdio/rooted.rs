@@ -524,3 +524,62 @@ fn run_and_memory_cli_and_mcp_share_schemas_and_results() {
     cli.finish();
     mcp.finish();
 }
+
+#[test]
+fn project_create_stays_open_and_routes_over_parallel_cli_and_mcp() {
+    let fixture = Fixture::new();
+    let root = fixture.0.join("work");
+    let dir = root.to_str().unwrap();
+    let mut bytes = vec![];
+    for (name, transport) in [
+        ("cli.lrs", "project"),
+        ("parallel.lrs", "cli"),
+        ("mcp.lrs", "mcp"),
+    ] {
+        let mut args = vec!["--root", dir, transport];
+        match transport {
+            "project" => args.extend([
+                "create",
+                "--path",
+                name,
+                "--main",
+                "Board",
+                "--id-seed",
+                "example",
+            ]),
+            "cli" => args.extend(["--jobs", "4"]),
+            _ => {}
+        }
+        let mut c = Client::start(&args);
+        if transport == "mcp" {
+            c.initialize("2025-11-25");
+        }
+        let mut call = |tool: &str, arguments: Value| {
+            let reply = if transport == "mcp" {
+                c.tool(tool, arguments)["result"]["structuredContent"].clone()
+            } else {
+                if transport != "project" || tool != "project_create" {
+                    c.send(json!({"tool":tool,"arguments":arguments}));
+                }
+                c.read()
+            };
+            assert_eq!(reply["ok"], true, "{reply}");
+            reply["data"].clone()
+        };
+        let created = call(
+            "project_create",
+            json!({"path":name,"id_seed":"example","main":"Board"}),
+        );
+        let session = &created["session_id"];
+        assert_eq!(created["saved"], false);
+        assert!(!root.join(name).exists());
+        let snapshot = call("project_snapshot", json!({"session":session}));
+        assert_eq!(snapshot["circuits"][0]["name"], "Board");
+        call("project_save", json!({"session":session}));
+        call("project_close", json!({"session":session}));
+        c.finish();
+        bytes.push(fs::read(root.join(name)).unwrap());
+    }
+    assert_eq!(bytes[0], bytes[1]);
+    assert_eq!(bytes[0], bytes[2]);
+}

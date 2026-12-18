@@ -21,7 +21,7 @@ fn stalled_session_cannot_block_its_neighbor_and_a_crash_accounts_for_queued_ids
     router
         .open(
             &1.into(),
-            path.clone(),
+            Request::ProjectOpen { path: path.clone() },
             move |_, _| {
                 gate.recv_timeout(Duration::from_secs(10)).unwrap();
                 panic!("injected worker panic")
@@ -33,7 +33,12 @@ fn stalled_session_cannot_block_its_neighbor_and_a_crash_accounts_for_queued_ids
     let a = slow.session.clone();
     router.finish(slow);
     router
-        .open(&2.into(), path, Service::call, notify())
+        .open(
+            &2.into(),
+            Request::ProjectOpen { path },
+            Service::call,
+            notify(),
+        )
         .unwrap();
     let fast = next();
     let b = fast.session.clone();

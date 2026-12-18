@@ -112,7 +112,26 @@ fn relative(path: &Path, base: &Path) -> Option<PathBuf> {
 }
 /// Preserve dependencies when importing a library or saving into another directory.
 pub fn rebase_plugin_sources(project: &mut Document, from: &Path, to: &Path) {
+    rebase(project, from, to, false);
+}
+
+/// Keep relative dependencies portable when publishing an in-memory project.
+/// A path containing '..' is relative to the old directory, even across symlinks.
+pub fn rebase_portable_plugin_sources(project: &mut Document, from: &Path, to: &Path) {
+    rebase(project, from, to, true);
+}
+
+fn rebase(project: &mut Document, from: &Path, to: &Path, portable: bool) {
     for source in &mut project.plugin_sources {
+        if portable
+            && !source.path.is_empty()
+            && Path::new(&source.path).is_relative()
+            && source.fallback.is_empty()
+            && let Some(base) = relative(from, to)
+        {
+            source.path = base.join(&source.path).to_string_lossy().into_owned();
+            continue;
+        }
         if !source.path.is_empty() {
             let full = from.join(&source.path);
             source.path = relative(&full, to)

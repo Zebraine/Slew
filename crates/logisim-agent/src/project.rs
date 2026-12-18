@@ -28,7 +28,8 @@ pub(crate) struct Session {
     checkpoints: checkpoint::Checkpoints,
     pub path: PathBuf,
     pub wasm_cache: Option<PathBuf>,
-    sha256: String,
+    sha256: Option<String>,
+    id_seed: Option<String>,
     warnings: Vec<String>,
     partial: bool,
     issued: ids::Issued,
@@ -70,10 +71,12 @@ impl Session {
             return Err(e);
         }
         if let Some(hash) = expected {
-            if hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
-                return Err(Error::invalid("Expected 64 hexadecimal SHA-256 digits."));
-            }
-            if !self.sha256.eq_ignore_ascii_case(hash) {
+            save::validate_hash(hash)?;
+            if !self
+                .sha256
+                .as_deref()
+                .is_some_and(|sha| sha.eq_ignore_ascii_case(hash))
+            {
                 return Err(Error::new(
                     "conflict",
                     "Expected SHA-256 differs from the session source.",
@@ -83,10 +86,18 @@ impl Session {
         Ok(())
     }
     pub fn summary(&self, id: &str) -> Value {
-        json!({"session_id":id,"path":self.path,"source_sha256":self.sha256,"schema":1,"main":self.project.main,"partial":self.partial,"warnings":self.warnings})
+        let mut summary = json!({"session_id":id,"path":self.path,"source_sha256":self.sha256,"schema":1,"main":self.project.main,"partial":self.partial,"warnings":self.warnings});
+        if self.sha256.is_none() {
+            summary["saved"] = false.into();
+        }
+        if let Some(seed) = &self.id_seed {
+            summary["id_seed"] = json!(seed);
+        }
+        summary
     }
     pub fn snapshot(&self, id: &str) -> Result<Value> {
         let mut result = self.summary(id);
+        result["saved"] = self.sha256.is_some().into();
         let mut circuits = Vec::with_capacity(self.project.circuits.len());
         let mut manifests = instances::Manifests::new(&self.path, self.wasm_cache.as_deref());
         for def in &self.project.circuits {

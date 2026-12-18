@@ -28,7 +28,7 @@ impl Effect {
     }
 }
 
-const TOOLS: [(&str, &str, Effect); 30] = [
+const TOOLS: [(&str, &str, Effect); 31] = [
     (
         "plugin_catalog",
         "Inspect a Wasm manifest, tool ports, actions, keyboard bindings (action, keys and optional text input) and document property schemas.",
@@ -55,6 +55,11 @@ const TOOLS: [(&str, &str, Effect); 30] = [
         Effect::ReadOnly,
     ),
     (
+        "project_create",
+        "Start an unsaved native project. Supply id_seed for reproducible document IDs. Use project_save to publish.",
+        Effect::Additive { idempotent: false },
+    ),
+    (
         "project_open",
         "Read a circuit file into a session owned by this connection.",
         Effect::Additive { idempotent: false },
@@ -71,7 +76,7 @@ const TOOLS: [(&str, &str, Effect); 30] = [
     ),
     (
         "project_snapshot",
-        "Read the circuit definitions, components, wires and interfaces in a session.",
+        "Read circuit definitions, component bounds and named ports, wires and interfaces.",
         Effect::ReadOnly,
     ),
     (
@@ -313,6 +318,14 @@ pub fn tool_list() -> Value {
             "simulation_set_enabled" => (
                 json!({"session":string, "enabled":{"type":"boolean"}}),
                 json!(["session", "enabled"]),
+            ),
+            "project_create" => (
+                json!({
+                    "path":{"type":"string","pattern":"[.][Ll][Rr][Ss]$"},
+                    "main":{"type":"string","minLength":1,"x-maxUtf8Bytes":1024,"default":"main"},
+                    "id_seed":{"type":"string","minLength":1,"maxLength":128}
+                }),
+                json!(["path"]),
             ),
             "plugin_catalog" | "project_open" => (json!({"path": string}), json!(["path"])),
             _ => (json!({"session": string}), json!(["session"])),

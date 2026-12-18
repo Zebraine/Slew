@@ -63,30 +63,37 @@ impl Issued {
     }
 }
 
-/// Derive provisional identities from the random session nonce and the actual edit.
+fn digest_id(bytes: &[u8]) -> u128 {
+    let hash = crate::digest::sha256(bytes);
+    u128::from_str_radix(&hash[..32], 16).expect("SHA-256 hex")
+}
+
+pub(super) fn initial(seed: &str, main: &str) -> u128 {
+    digest_id(&serde_json::to_vec(&(seed, "init", main)).expect("serializable identity key"))
+}
+
+/// Derive provisional identities from the seed (defaulting to the session nonce) and edit.
 /// A preview consumes no randomness or session state. Committed and retired IDs
 /// remain reserved even when an object is removed later in the same transaction.
 pub(super) struct BatchIds<'a> {
-    session: &'a str,
+    seed: &'a str,
     issued: &'a Issued,
     pub(super) fresh: HashSet<u128>,
 }
 
 impl<'a> BatchIds<'a> {
-    pub(super) fn new(session: &'a str, issued: &'a Issued) -> Self {
+    pub(super) fn new(seed: &'a str, issued: &'a Issued) -> Self {
         Self {
-            session,
+            seed,
             issued,
             fresh: HashSet::new(),
         }
     }
 
     pub(super) fn allocate(&mut self, key: impl serde::Serialize) -> u128 {
-        let mut bytes =
-            serde_json::to_vec(&(self.session, key)).expect("serializable identity key");
+        let mut bytes = serde_json::to_vec(&(self.seed, key)).expect("serializable identity key");
         loop {
-            let hash = crate::digest::sha256(&bytes);
-            let id = u128::from_str_radix(&hash[..32], 16).expect("SHA-256 hex");
+            let id = digest_id(&bytes);
             if !self.issued.0.contains(&id) && self.fresh.insert(id) {
                 return id;
             }

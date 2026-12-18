@@ -162,7 +162,7 @@ fn mcp_handshake_tools_errors_and_session_lifetime_match_cli() {
     m.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let tools = m.call("tools/list", json!({}));
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 30);
+    assert_eq!(tools.len(), 31);
     for (name, field, required) in [
         ("simulation_checkpoint", "label", false),
         ("simulation_restore", "checkpoint", true),
@@ -691,6 +691,7 @@ fn annotations_describe_all_tools_including_in_memory_side_effects() {
             | "simulation_state"
             | "simulation_memory_read" => (true, false, true),
             "project_open"
+            | "project_create"
             | "simulation_test"
             | "simulation_batch"
             | "simulation_checkpoint"

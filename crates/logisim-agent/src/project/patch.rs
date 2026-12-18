@@ -348,7 +348,10 @@ fn preview(
     let candidate = std::sync::Arc::make_mut(&mut edited);
     let mut manifests = Manifests::new(&session.path, session.wasm_cache.as_deref());
     let mut changes = Vec::with_capacity(ops.len());
-    let mut ids = BatchIds::new(session_id, &session.issued);
+    let mut ids = BatchIds::new(
+        session.id_seed.as_deref().unwrap_or(session_id),
+        &session.issued,
+    );
     for (index, op) in ops.iter().enumerate() {
         changes.push(
             op.apply(candidate, &mut manifests, root, &mut ids)

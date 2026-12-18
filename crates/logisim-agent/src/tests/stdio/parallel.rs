@@ -111,6 +111,10 @@ fn failed_open_releases_reservation_and_close_frees_the_sixty_fourth_slot() {
         assert_eq!(state["plugins"][0]["status"], "loaded");
         assert_eq!(state["diagnostics"], json!([]));
     }
+    assert_eq!(
+        tool_error(&c.tool("project_create", json!({"path":"test.lrs"})))["code"],
+        "session_limit"
+    );
     let source = sessions.last().unwrap();
     assert_eq!(
         tool_error(&c.tool("simulation_fork", json!({"session":source})))["code"],

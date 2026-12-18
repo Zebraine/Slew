@@ -318,6 +318,7 @@ fn positional_json_sections_cannot_be_overwritten_as_settings_objects() {
     }
 }
 
+mod create;
 mod project_patch;
 
 #[test]

@@ -9,6 +9,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) fn validate_hash(hash: &str) -> Result<()> {
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::invalid("Expected 64 hexadecimal SHA-256 digits."));
+    }
+    Ok(())
+}
+
 fn write_error(e: WriteError) -> Error {
     match e {
         WriteError::Conflict => Error::new(
@@ -30,11 +37,52 @@ fn backup(path: &Path, original: &[u8]) -> Result<PathBuf> {
         })?;
     Ok(backup)
 }
+pub(super) fn destination(target: &Path) -> Result<PathBuf> {
+    let path = std::path::absolute(target).map_err(io::file_error)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::invalid("Missing destination directory."))?
+        .canonicalize()
+        .map_err(io::file_error)?;
+    if !parent.is_dir() {
+        return Err(Error::invalid("Expected a destination directory."));
+    }
+    Ok(parent.join(
+        path.file_name()
+            .ok_or_else(|| Error::invalid("Missing destination name."))?,
+    ))
+}
+
 impl Session {
     pub fn save(&mut self, id: &str, expected: Option<&str>, with_backup: bool) -> Result<Value> {
-        self.check_editable(expected)?;
+        // Before first publication an explicit hash guards the destination, not a session baseline.
+        if self.sha256.is_some() {
+            self.check_editable(expected)?;
+        } else if let Some(hash) = expected {
+            validate_hash(hash)?;
+        }
         let bytes = super::saveable(&self.project, &self.path)?;
         let _guard = lock_target(&self.path).map_err(write_error)?;
+        let original = self
+            .sha256
+            .as_deref()
+            .or(expected)
+            .map(|hash| self.original(hash))
+            .transpose()?;
+        let backup_path = if with_backup && let Some(old) = &original {
+            Some(backup(&self.path, old)?)
+        } else {
+            None
+        };
+        // None requires absence at publication, even if another session created the target.
+        replace_checked(&self.path, &bytes, original.as_deref(), None).map_err(write_error)?;
+        self.sha256 = Some(digest::sha256(&bytes));
+        Ok(
+            json!({"session_id":id,"saved":true,"path":self.path,"source_sha256":self.sha256,"backup_path":backup_path}),
+        )
+    }
+
+    fn original(&self, hash: &str) -> Result<Vec<u8>> {
         let meta = fs::symlink_metadata(&self.path).map_err(|e| {
             if e.kind() == ErrorKind::NotFound {
                 Error::new("conflict", "Source file was removed.")
@@ -49,7 +97,7 @@ impl Session {
             ));
         }
         let original = io::read(&self.path)?;
-        if digest::sha256(&original) != self.sha256 {
+        if !digest::sha256(&original).eq_ignore_ascii_case(hash) {
             return Err(Error::new("conflict", "Source bytes changed on disk."));
         }
         if meta.permissions().readonly() {
@@ -59,20 +107,9 @@ impl Session {
             .write(true)
             .open(&self.path)
             .map_err(io::file_error)?;
-        let backup_path = if with_backup {
-            Some(backup(&self.path, &original)?)
-        } else {
-            None
-        };
-        replace_checked(&self.path, &bytes, Some(&original), None).map_err(write_error)?;
-        self.sha256 = digest::sha256(&bytes);
-        Ok(
-            json!({"session_id":id,"saved":true,"path":self.path,"source_sha256":self.sha256,"backup_path":backup_path}),
-        )
+        Ok(original)
     }
-}
 
-impl Session {
     pub fn convert(
         &self,
         id: &str,
@@ -82,28 +119,20 @@ impl Session {
         backup: bool,
     ) -> Result<Value> {
         self.check_editable(None)?;
-        let path = std::path::absolute(target).map_err(io::file_error)?;
-        let parent = path
-            .parent()
-            .ok_or_else(|| Error::invalid("Missing destination directory."))?
-            .canonicalize()
-            .map_err(io::file_error)?;
-        let path = parent.join(
-            path.file_name()
-                .ok_or_else(|| Error::invalid("Missing destination name."))?,
-        );
+        let path = destination(target)?;
+        let parent = path.parent().expect("absolute destination");
         if path == self.path || logisim_file::ProjectFormat::from_extension(&path) != Some(format) {
             return Err(Error::invalid(
                 "Choose a separate destination with the requested extension.",
             ));
         }
-        if self.sha256 != digest::sha256(&io::read(&self.path)?) {
+        if let Some(hash) = &self.sha256
+            && *hash != digest::sha256(&io::read(&self.path)?)
+        {
             return Err(Error::new("conflict", "Source bytes changed on disk."));
         }
         let old = if let Some(hash) = expected {
-            if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(Error::invalid("Invalid destination SHA-256."));
-            }
+            validate_hash(hash)?;
             let old = io::read(&path)?;
             if !hash.eq_ignore_ascii_case(&digest::sha256(&old)) {
                 return Err(Error::new("conflict", "Destination SHA-256 differs."));
@@ -115,7 +144,11 @@ impl Session {
         let mut portable = (*self.project).clone();
         let from = self.path.parent().expect("absolute source file");
         if from != parent {
-            logisim_file::rebase_plugin_sources(&mut portable, from, &parent);
+            if self.sha256.is_none() {
+                logisim_file::rebase_portable_plugin_sources(&mut portable, from, parent);
+            } else {
+                logisim_file::rebase_plugin_sources(&mut portable, from, parent);
+            }
         }
         let bytes = format
             .export(&portable)

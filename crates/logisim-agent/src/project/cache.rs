@@ -183,6 +183,50 @@ impl Cache {
 }
 
 impl Session {
+    pub fn create(
+        path: &Path,
+        main: Option<String>,
+        id_seed: Option<String>,
+        wasm_cache: Option<PathBuf>,
+        cache: &Cache,
+    ) -> Result<Self> {
+        let path = super::save::destination(path)?;
+        if logisim_file::ProjectFormat::from_extension(&path)
+            != Some(logisim_file::ProjectFormat::Lrs)
+        {
+            return Err(Error::invalid("Choose a .lrs project path."));
+        }
+        if id_seed
+            .as_ref()
+            .is_some_and(|s| !(1..=128).contains(&s.chars().count()))
+        {
+            return Err(Error::invalid("id_seed requires 1 to 128 characters."));
+        }
+        let mut project = Project::default();
+        if let Some(name) = main {
+            project.rename(project.main, name).map_err(Error::invalid)?;
+        }
+        if let Some(seed) = &id_seed {
+            let main = project.main_circuit_mut();
+            main.circuit.agent_ids.circuit = Some(ids::initial(seed, &main.name));
+        }
+        let issued = ids::Issued::open(&mut project)?;
+        let encoded = super::saveable(&project, &path)?.len();
+        Ok(Self {
+            path,
+            sha256: None,
+            id_seed,
+            wasm_cache,
+            issued,
+            partial: false,
+            source: source_lease(&cache.memory, &project, encoded)?,
+            project: Arc::new(project),
+            warnings: vec![],
+            simulation: None,
+            checkpoints: Default::default(),
+        })
+    }
+
     pub fn open(path: &Path, wasm_cache: Option<PathBuf>, cache: &Cache) -> Result<Self> {
         let path = path.canonicalize().map_err(io::file_error)?;
         let bytes = io::read(&path)?;
@@ -190,7 +234,8 @@ impl Session {
         let source = cache.source(&path, &bytes, &sha256)?;
         Ok(Self {
             path,
-            sha256,
+            sha256: Some(sha256),
+            id_seed: None,
             wasm_cache,
             issued: source.issued,
             partial: source.partial,

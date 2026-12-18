@@ -202,6 +202,8 @@ fn parse(args: &[OsString], service: &Service) -> Result<Request> {
                 | "--config"
                 | "--wasm"
                 | "--path"
+                | "--main"
+                | "--id-seed"
                 | "--ops"
                 | "--session"
                 | "--expected-sha256"),
@@ -243,6 +245,24 @@ fn parse(args: &[OsString], service: &Service) -> Result<Request> {
             path: take("--wasm")?.into(),
         },
         (Some("project"), Some("catalog")) => Request::ProjectCatalog {},
+        (Some("project"), Some("create")) => {
+            let path = take("--path")?.into();
+            let mut text = |key: &str| {
+                flags
+                    .remove(key)
+                    .map(|s| {
+                        s.to_str()
+                            .map(str::to_owned)
+                            .ok_or_else(|| Error::invalid(format!("Invalid UTF-8 for {key}.")))
+                    })
+                    .transpose()
+            };
+            Request::ProjectCreate {
+                path,
+                main: text("--main")?,
+                id_seed: text("--id-seed")?,
+            }
+        }
         (Some("project"), Some("open")) => Request::ProjectOpen {
             path: take("--path")?.into(),
         },
@@ -403,7 +423,7 @@ fn help(args: &[OsString]) -> Result<serde_json::Value> {
     data["memory_limit_mib"]="Host-only budget for estimated resident bytes across all workers, 1 to 16384 MiB (default 512).".into();
     data["jobs"]="Choose 1 to 64. The CLI defaults to one command at a time and emits replies in line order. Batches default to available parallelism, capped at 64 and the case count.".into();
     data["wasm_cache"] = "Optional Linux private Wasmtime cache. Use an absolute directory without '..', independent of --root. Omit for RAM only.".into();
-    data["project"] = "project netlist|check --session ID [--circuit ID_OR_NAME]".into();
+    data["project"] = "project create --path FILE.lrs [--main NAME] [--id-seed SEED] | project netlist|check --session ID [--circuit ID_OR_NAME]".into();
     data["simulation"] = concat!(
         "simulation open|checkpoint|restore|fork|state|set-input|plugin-action|settle|step|tick|run|test|batch|memory-read|memory-write|reset|enable --session ID. ",
         "Use checkpoint [--label TEXT], restore --checkpoint ID or fork [--checkpoint ID] with --session ID. ",
@@ -500,7 +520,10 @@ fn run() -> std::io::Result<bool> {
         }
     } else {
         let req = parse(args, &service);
-        let stays_open = matches!(req, Ok(Request::ProjectOpen { .. }));
+        let stays_open = matches!(
+            req,
+            Ok(Request::ProjectOpen { .. } | Request::ProjectCreate { .. })
+        );
         let result = req.and_then(|r| service.call(r));
         let ok = result.is_ok();
         io::write(&mut out, &envelope(result))?;

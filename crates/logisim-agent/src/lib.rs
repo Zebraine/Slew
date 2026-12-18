@@ -94,6 +94,13 @@ pub enum Request {
     PluginCatalog {
         path: PathBuf,
     },
+    ProjectCreate {
+        path: PathBuf,
+        #[serde(default, deserialize_with = "supplied")]
+        main: Option<String>,
+        #[serde(default, deserialize_with = "supplied")]
+        id_seed: Option<String>,
+    },
     ProjectOpen {
         path: PathBuf,
     },
@@ -275,7 +282,8 @@ impl Request {
             | Self::SimulationTick { session }
             | Self::SimulationReset { session }
             | Self::SimulationSetEnabled { session, .. } => Some(session),
-            Self::ProjectOpen { .. }
+            Self::ProjectCreate { .. }
+            | Self::ProjectOpen { .. }
             | Self::SettingsCatalog {}
             | Self::SettingsGet { .. }
             | Self::SettingsPatch { .. }
@@ -368,12 +376,33 @@ impl Service {
         }
     }
 
-    fn open_session(&mut self, id: String, path: &Path) -> Result<Value> {
-        let session = Session::open(
-            &self.resolve_path(path)?,
-            self.wasm_cache.clone(),
-            &self.cache,
-        )?;
+    fn open_session(&mut self, id: String, request: Request) -> Result<Value> {
+        let session = match request {
+            Request::ProjectOpen { path } => Session::open(
+                &self.resolve_path(&path)?,
+                self.wasm_cache.clone(),
+                &self.cache,
+            )?,
+            Request::ProjectCreate {
+                path,
+                main,
+                id_seed,
+            } => {
+                if logisim_file::ProjectFormat::from_extension(&path)
+                    != Some(logisim_file::ProjectFormat::Lrs)
+                {
+                    return Err(Error::invalid("Choose a .lrs project path."));
+                }
+                Session::create(
+                    &self.resolve_path(&path)?,
+                    main,
+                    id_seed,
+                    self.wasm_cache.clone(),
+                    &self.cache,
+                )?
+            }
+            _ => unreachable!("only open and create start a project session"),
+        };
         let data = session.summary(&id);
         self.sessions.insert(id, session);
         Ok(data)
@@ -414,9 +443,9 @@ impl Service {
                 }
                 settings::patch(&config, expected_sha256.as_deref(), ops, dry_run)
             }
-            Request::ProjectOpen { path } => {
+            Request::ProjectOpen { .. } | Request::ProjectCreate { .. } => {
                 let id = new_session_id(&self.sessions)?;
-                self.open_session(id, &path)
+                self.open_session(id, request)
             }
             Request::ProjectPatch {
                 session,
