@@ -58,6 +58,8 @@ mod wiring;
 pub use wiring::{Extension, Radix, SplitAppearance, Splitter};
 
 mod circuit;
+mod connectivity;
+pub use connectivity::{Connectivity, Terminal};
 mod component;
 mod geometry;
 mod spatial;

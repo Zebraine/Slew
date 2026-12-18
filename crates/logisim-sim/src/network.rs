@@ -1,4 +1,4 @@
-use logisim_core::{Circuit, Id, Kind, WireIndex};
+use logisim_core::{Circuit, Id, Kind};
 use std::collections::{BTreeMap, BTreeSet};
 mod dependencies;
 mod resolution;
@@ -63,75 +63,29 @@ impl Network {
     }
 
     pub fn compile(circuit: &Circuit) -> Self {
-        let ports: Vec<_> = circuit
-            .components
-            .iter()
-            .flat_map(|c| {
-                c.ports()
-                    .into_iter()
-                    .enumerate()
-                    .map(move |(i, p)| (c, i, p))
-            })
-            .collect();
-        let offset = circuit.wires.len();
-        let mut groups = Groups((0..offset + ports.len()).collect());
-        let index = WireIndex::new(&circuit.wires);
-        let mut positions = BTreeMap::new();
-        // Query each connection coordinate once. Repeated endpoints and co-located
-        // ports reuse its representative, without materializing pairwise wire edges.
-        let mut attach = |point, node, groups: &mut Groups| {
-            if let Some(previous) = positions.insert(point, node) {
-                groups.join(node, previous);
-            } else {
-                index.visit(point, |wire, _| groups.join(node, wire));
-            }
-        };
-        for (i, wire) in circuit.wires.iter().enumerate() {
-            for point in [wire.a, wire.b] {
-                attach(point, i, &mut groups);
-            }
-        }
-        let mut tunnels = BTreeMap::new();
-        for (i, (c, _, point)) in ports.iter().enumerate() {
-            let node = offset + i;
-            attach(*point, node, &mut groups);
-            if c.kind == Kind::Tunnel
-                && !c.label.is_empty()
-                && let Some(previous) = tunnels.insert(&c.label, node)
-            {
-                groups.join(node, previous);
-            }
-        }
+        let partition = circuit.connectivity();
         let mut network = Self::default();
-        let mut roots = BTreeMap::new();
-        let mut widths: Vec<BTreeSet<u8>> = vec![];
-        for i in 0..offset + ports.len() {
-            let root = groups.root(i);
-            let net = *roots.entry(root).or_insert_with(|| {
-                widths.push(BTreeSet::new());
-                network.nets.push(Net::default());
-                network.nets.len() - 1
-            });
-            if i < offset {
-                let id = circuit.wires[i].id;
-                network.wires.insert(id, net);
-                network.nets[net].wires.push(id);
-            } else {
-                let (c, index, _) = ports[i - offset];
-                network.ports.insert((c.id, index), net);
-                network.nets[net].ports.push((c.id, index));
-                if let Some(width) = c.port_width(index).filter(|w| *w > 0) {
-                    widths[net].insert(width);
-                }
-                if c.kind == Kind::PullResistor {
-                    network.nets[net]
-                        .pulls
-                        .push(crate::bus::pull_bit(c.bus.pull));
-                }
-                if c.drives_port(index) {
-                    network.nets[net].drivers.push(network.drivers.len());
-                    network.drivers.push((c.id, index));
-                }
+        network.nets.resize_with(partition.net_count, Net::default);
+        let mut widths = vec![BTreeSet::new(); partition.net_count];
+        for (wire, net) in circuit.wires.iter().zip(partition.wire_nets) {
+            network.wires.insert(wire.id, net);
+            network.nets[net].wires.push(wire.id);
+        }
+        for terminal in partition.terminals {
+            let (c, index, net) = (terminal.component, terminal.index, terminal.net);
+            network.ports.insert((c.id, index), net);
+            network.nets[net].ports.push((c.id, index));
+            if let Some(width) = c.port_width(index).filter(|w| *w > 0) {
+                widths[net].insert(width);
+            }
+            if c.kind == Kind::PullResistor {
+                network.nets[net]
+                    .pulls
+                    .push(crate::bus::pull_bit(c.bus.pull));
+            }
+            if c.drives_port(index) {
+                network.nets[net].drivers.push(network.drivers.len());
+                network.drivers.push((c.id, index));
             }
         }
         for (net, widths) in network.nets.iter_mut().zip(widths) {
