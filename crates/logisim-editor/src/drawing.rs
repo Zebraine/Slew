@@ -172,10 +172,11 @@ pub fn circuit(
         }
     }
     if display.show_connection_markers {
+        let marker_clip = p.clip_rect().expand(3.0);
         for &index in &cache.visible_markers {
             let (point, wire) = cache.markers[index];
             let screen = canvas.screen(point);
-            if !p.clip_rect().expand(3.0).contains(screen) {
+            if !marker_clip.contains(screen) {
                 continue;
             }
             let color = wire
@@ -194,6 +195,26 @@ pub fn component(
     p: &Painter,
     canvas: &Viewport,
     c: &Component,
+    selected: bool,
+    ghost: bool,
+    simulation: Option<&SimulationView>,
+    contrast: Option<ArtworkContrast>,
+) {
+    component_with_ports(
+        p,
+        canvas,
+        (c, &c.ports()),
+        selected,
+        ghost,
+        simulation,
+        contrast,
+    );
+}
+
+fn component_with_ports(
+    p: &Painter,
+    canvas: &Viewport,
+    (c, ports): (&Component, &[Point]),
     selected: bool,
     ghost: bool,
     simulation: Option<&SimulationView>,
@@ -223,7 +244,7 @@ pub fn component(
         crate::ThemeMode::Light => accent,
         crate::ThemeMode::Dark => paint.ink,
     };
-    for (index, port) in c.ports().into_iter().enumerate() {
+    for (index, &port) in ports.iter().enumerate() {
         let signal = simulation.and_then(|s| s.ports.style(&(c.id, index)));
         p.circle_filled(
             canvas.screen(port),

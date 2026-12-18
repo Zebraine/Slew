@@ -571,5 +571,41 @@ fn working_geometry_queries_keep_crossing_wires_and_skip_distant_bodies() {
     assert_ne!(cache.working_generation(), generation);
     let old = cache.visual_bounds()[0];
     render(&circuit, &mut cache, 0.75);
-    assert_eq!(cache.visual_bounds()[0], old);
+    assert_ne!(cache.visual_bounds()[0], old);
+}
+
+#[test]
+fn zoom_refreshes_custom_bounds_and_geometry_refreshes_cached_ports() {
+    let sink = RecordingCanvasSink::default();
+    let p = painter(&sink);
+    let mut cache = CircuitCache::default();
+    let mut doc = Circuit::default();
+    // Subcircuit ink can exceed the interface, so even distant instances
+    // enter the candidate set until the first exact measurement at a zoom.
+    doc.add_component(Component::new(Kind::Subcircuit(1), Point::new(9000, 100)));
+    let render = |doc: &Circuit, cache: &mut CircuitCache, zoom| {
+        let mut v = viewport();
+        v.camera.zoom = zoom;
+        circuit(
+            &p,
+            &v,
+            doc,
+            &Default::default(),
+            &Default::default(),
+            cache,
+            crate::Settings::default().editor_display(),
+        );
+        sink.take()
+    };
+    for zoom in [1., 0.2, 0.47] {
+        assert!(!render(&doc, &mut cache, zoom).is_empty());
+        assert!(render(&doc, &mut cache, zoom).is_empty());
+    }
+    doc.add_component(Component::new(Kind::Constant, Point::new(200, 100)));
+    for x in [200, 300] {
+        doc.components[1].position.x = x;
+        let ops = render(&doc, &mut cache, 0.2);
+        assert!(ops.iter().any(|op| matches!(op, DrawOp::Circle{center, ..}
+            if *center == PointF::new(x as f32 * 0.2, 20.))));
+    }
 }

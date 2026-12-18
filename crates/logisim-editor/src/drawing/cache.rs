@@ -49,6 +49,15 @@ impl Index {
     }
     fn query(&self, clip: RectF, result: &mut Vec<usize>) {
         result.clear();
+        if self
+            .nodes
+            .first()
+            .is_some_and(|root| clip.contains_rect(root.bounds))
+        {
+            // A fitted sheet is already in document order before BVH partitioning.
+            result.extend(0..self.entries.len());
+            return;
+        }
         let mut i = 0;
         while i < self.nodes.len() {
             let node = &self.nodes[i];
@@ -71,9 +80,9 @@ impl Index {
     }
 }
 
-fn extent(c: &Component) -> RectF {
+fn extent(c: &Component, ports: &[Point]) -> RectF {
     let mut r = super::bounds(c);
-    for port in c.ports() {
+    for &port in ports {
         r.extend_with(crate::bounds::pos(port));
     }
     // Unknown custom artwork and interface labels can extend beyond the
@@ -101,7 +110,7 @@ pub struct CircuitCache {
     query_rect: Option<RectF>,
     pub(super) badges: Vec<RectF>,
     measured_zoom: Vec<f32>,
-    ports: BTreeSet<Point>,
+    ports: Vec<Vec<Point>>,
     pub(super) markers: Vec<(Point, Option<Id>)>,
     selection: BTreeSet<Id>,
     pub(super) selected_net: BTreeSet<Id>,
@@ -140,11 +149,7 @@ impl CircuitCache {
     pub fn synchronize(&mut self, circuit: &Circuit, selection: &BTreeSet<Id>) {
         let changed = self.document.as_ref() != Some(circuit);
         if changed {
-            let ports = circuit
-                .components
-                .iter()
-                .flat_map(Component::ports)
-                .collect();
+            let ports: Vec<_> = circuit.components.iter().map(Component::ports).collect();
             if self.ports != ports
                 || self
                     .document
@@ -171,7 +176,13 @@ impl CircuitCache {
             // as project replacement, including reused IDs. No mutation hook can be missed.
             self.generation = self.generation.wrapping_add(1);
             self.query_rect = None;
-            self.bodies = Index::build(circuit.components.iter().map(extent));
+            self.bodies = Index::build(
+                circuit
+                    .components
+                    .iter()
+                    .zip(&self.ports)
+                    .map(|(c, ports)| extent(c, ports)),
+            );
             self.segments = Index::build(
                 circuit
                     .wires
@@ -215,17 +226,26 @@ impl CircuitCache {
         contrast: Option<ArtworkContrast>,
     ) {
         let selected = self.selection.contains(&c.id);
+        let draw = || {
+            super::component_with_ports(
+                p,
+                canvas,
+                (c, &self.ports[index]),
+                selected,
+                false,
+                Some(simulation),
+                contrast,
+            )
+        };
         if !static_extent(c) {
-            super::component(p, canvas, c, selected, false, Some(simulation), contrast);
+            draw();
             return;
         }
-        if let Some(bounds) = self.visual_bounds[index] {
-            // Fixed-pixel ink is only exact at its measured zoom. Use the
-            // conservative world index alone during camera scale changes.
-            if self.measured_zoom[index] != canvas.camera.zoom {
-                super::component(p, canvas, c, selected, false, Some(simulation), contrast);
-                return;
-            }
+        // Fixed-pixel ink changes its world extent on zoom. Measure the new
+        // extent once, including for unbounded custom subcircuit artwork.
+        if let Some(bounds) = self.visual_bounds[index]
+            && self.measured_zoom[index] == canvas.camera.zoom
+        {
             let screen = RectF::from_min_max(
                 canvas.screen_vec(bounds.min.to_vec()),
                 canvas.screen_vec(bounds.max.to_vec()),
@@ -236,12 +256,10 @@ impl CircuitCache {
             {
                 return;
             }
-            super::component(p, canvas, c, selected, false, Some(simulation), contrast);
+            draw();
             return;
         }
-        let painted = p.capture_bounds(|| {
-            super::component(p, canvas, c, selected, false, Some(simulation), contrast)
-        });
+        let painted = p.capture_bounds(draw);
         let body = super::bounds(c);
         let selection = RectF::from_min_max(
             canvas.screen_vec(body.min.to_vec()),
