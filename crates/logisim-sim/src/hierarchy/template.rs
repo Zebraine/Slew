@@ -64,7 +64,7 @@ struct Expansion {
     instances: Vec<(Path, Id)>,
     bridges: Arc<Vec<Bridge>>,
     links: Option<Arc<links::Topology>>,
-    checked: Result<(), compiled::Error>,
+    schedule: Result<schedule::Schedule, compiled::Error>,
 }
 
 /// Immutable compilation for one root and its admitted plugin modules.
@@ -88,6 +88,7 @@ impl CompiledTemplate {
                 .iter()
                 .map(|b| (b.parent.len() + b.child.len()) * size_of::<Id>())
                 .sum::<usize>()
+            + t.schedule.as_ref().map_or(0, |s| s.buffer_bytes())
             + t.links.as_ref().map_or(0, |l| l.buffer_bytes())
             + t.definitions
                 .values()
@@ -158,19 +159,23 @@ impl CompiledTemplate {
             .iter()
             .map(|(path, i)| (path.clone(), i.definition))
             .collect();
-        // A definition rejection always stops prepare_compiled before the bridge check.
-        let checked = if definitions.values().any(|d| d.stable.is_err()) {
-            Ok(())
-        } else {
-            sim.stable_checked
-                .clone()
-                .unwrap_or_else(|| sim.check_stable_bridges())
+        let schedule = match sim.states.iter().find_map(|(path, instance)| {
+            definitions[&instance.definition]
+                .stable
+                .as_ref()
+                .err()
+                .map(|reason| compiled::Error {
+                    path: path.clone(),
+                    reason: reason.clone(),
+                })
+        }) {
+            Some(error) => Err(error),
+            None => schedule::Schedule::compile(sim),
         };
-        let links = if sim.bridges.is_empty() {
-            None
-        } else {
-            links::Topology::compile(&sim.states, &sim.bridges)
-        };
+        let links = schedule
+            .as_ref()
+            .ok()
+            .and_then(|s| links::Topology::compile(&sim.states, &sim.bridges, s));
         Self(Arc::new(Expansion {
             project: sim.project.clone(),
             root: sim.root,
@@ -178,13 +183,16 @@ impl CompiledTemplate {
             instances,
             definitions,
             bridges: sim.bridges.clone(),
-            checked,
+            schedule,
             links,
         }))
     }
 
     pub(super) fn registry(&self) -> Registry {
         self.0.plugins.clone()
+    }
+    pub(super) fn schedule(&self) -> Result<&schedule::Schedule, compiled::Error> {
+        self.0.schedule.as_ref().map_err(Clone::clone)
     }
     pub(super) fn topology(&self) -> Option<Arc<links::Topology>> {
         self.0.links.clone()
@@ -223,7 +231,6 @@ impl CompiledTemplate {
             root: t.root,
             states,
             bridges: t.bridges.clone(),
-            stable_checked: Some(t.checked.clone()),
             ..ProjectSimulator::default()
         })
     }

@@ -4,6 +4,7 @@
 //! certify timing-safe substitution into an event-driven parent. Discovery never
 //! changes propagation, samples state, or assumes that a subcircuit is stateless.
 mod expression;
+pub(crate) use expression::InlineFrame;
 pub(crate) mod graph;
 pub use expression::{CompileStats, CompiledCircuit, EvaluationError, EvaluationStats, Evaluator};
 #[cfg(test)]
@@ -206,10 +207,6 @@ fn node(c: &Component, network: &Network, barriers: &mut Vec<Boundary>) -> Optio
     for index in 0..c.ports().len() {
         let port = (c.id, index);
         let net = &network.nets[network.ports[&port]];
-        let mut bits = vec![BTreeSet::new(); usize::from(net.width)];
-        for (bit, port, source) in network.port_sources(port) {
-            bits[usize::from(bit)].insert(Source { port, bit: source });
-        }
         if net.mismatch {
             barriers.push(Boundary {
                 component: c.id,
@@ -220,21 +217,32 @@ fn node(c: &Component, network: &Network, barriers: &mut Vec<Boundary>) -> Optio
         if c.drives_port(index) {
             node.outputs.push(port);
         } else {
-            node.inputs.push(Input {
-                port,
-                connected: network.connected(port),
-                bits: bits
-                    .into_iter()
-                    .zip(network.port_pulls(port))
-                    .map(|(sources, pull)| InputBit {
-                        sources: sources.into_iter().collect(),
-                        pull,
-                    })
-                    .collect(),
-            });
+            node.inputs.push(Input::resolved(network, port));
         }
     }
     (barriers.len() == before).then_some(node)
+}
+
+impl Input {
+    fn resolved(network: &Network, port: Port) -> Self {
+        let width = network.nets[network.ports[&port]].width;
+        let mut bits = vec![BTreeSet::new(); usize::from(width)];
+        for (bit, port, source) in network.port_sources(port) {
+            bits[usize::from(bit)].insert(Source { port, bit: source });
+        }
+        Self {
+            port,
+            connected: network.connected(port),
+            bits: bits
+                .into_iter()
+                .zip(network.port_pulls(port))
+                .map(|(sources, pull)| InputBit {
+                    sources: sources.into_iter().collect(),
+                    pull,
+                })
+                .collect(),
+        }
+    }
 }
 
 pub(crate) enum Classification {

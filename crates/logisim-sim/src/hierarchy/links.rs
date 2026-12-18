@@ -18,6 +18,7 @@ pub(super) enum Cache {
 }
 
 struct Link {
+    bridge: usize,
     next: usize,
     driver: usize,
     pin: Option<usize>,
@@ -43,58 +44,54 @@ impl Topology {
     pub(super) fn compile(
         states: &BTreeMap<Path, Instance>,
         bridges: &[Bridge],
+        schedule: &schedule::Schedule,
     ) -> Option<Arc<Self>> {
-        let nets = states
-            .values()
-            .try_fold(0usize, |sum, s| sum.checked_add(s.sim.network.nets.len()))?;
+        let count = schedule
+            .active
+            .iter()
+            .map(|s| s.outgoing.len())
+            .sum::<usize>();
+        if count == 0 {
+            return None;
+        }
+        let last = schedule.active.last()?;
+        let nets = last.net_base + states[&last.path].sim.network.nets.len();
         let mut budget = Estimate::default();
         budget.array::<Self>(1)?;
         budget.array::<usize>(nets)?;
-        budget.array::<Link>(bridges.len())?;
-
-        budget.array::<(&Path, usize)>(states.len())?;
-        budget.array::<(usize, usize)>(bridges.len())?;
+        budget.array::<Link>(count)?;
+        budget.array::<(&Path, usize)>(count)?;
         let lease = budget.reserve()?;
-        let mut base = 0;
-        let bases: Vec<_> = states
-            .iter()
-            .map(|(path, s)| {
-                let offset = base;
-                base += s.sim.network.nets.len();
-                (path, offset)
-            })
-            .collect();
-        let ordinal = |path: &Path| bases.binary_search_by_key(&path, |&(p, _)| p).ok();
         let mut heads = vec![usize::MAX; nets];
-        let mut destinations = Vec::with_capacity(bridges.len());
-        let mut links = Vec::with_capacity(bridges.len());
-        for b in bridges {
-            let (src, port, dest, key) = if b.output {
-                (&b.child, (b.pin, 0), &b.parent, (b.instance, b.index))
-            } else {
-                (&b.parent, (b.instance, b.index), &b.child, (b.pin, 0))
-            };
-            let net = bases[ordinal(src)?].1 + states[src].sim.network.ports.get(&port)?;
-            let target = &states[dest].sim;
-            let driver = *target.network.driver_indices.get(&key)?;
-            let pin = if b.output {
-                None
-            } else {
-                Some(
-                    target
-                        .circuit
-                        .components
-                        .iter()
-                        .position(|c| c.id == b.pin)?,
-                )
-            };
-            destinations.push((ordinal(dest)?, driver));
-            links.push(Link {
-                next: heads[net],
-                driver,
-                pin,
-            });
-            heads[net] = links.len() - 1;
+        let mut destinations = Vec::with_capacity(count);
+        let mut links = Vec::with_capacity(count);
+        for active in &schedule.active {
+            for &bridge in &active.outgoing {
+                let b = &bridges[bridge];
+                let (src, port, dest, key) = b.endpoints();
+                let net = active.net_base + states[src].sim.network.ports.get(&port)?;
+                let target = &states[dest].sim;
+                let driver = *target.network.driver_indices.get(&key)?;
+                let pin = if b.output {
+                    None
+                } else {
+                    Some(
+                        target
+                            .circuit
+                            .components
+                            .iter()
+                            .position(|c| c.id == b.pin)?,
+                    )
+                };
+                destinations.push((dest, driver));
+                links.push(Link {
+                    bridge,
+                    next: heads[net],
+                    driver,
+                    pin,
+                });
+                heads[net] = links.len() - 1;
+            }
         }
         // Repeated destination writes must replay in full, even if only
         // the earlier source changes.
@@ -138,27 +135,29 @@ impl Links {
         }
     }
 
-    fn refresh(&mut self, states: &mut BTreeMap<Path, Instance>, bridges: &[Bridge]) {
-        let mut base = 0;
+    fn refresh(
+        &mut self,
+        states: &mut BTreeMap<Path, Instance>,
+        bridges: &[Bridge],
+        active: &schedule::Active,
+    ) {
+        let base = active.net_base;
+        let sim = &states[&active.path].sim;
         self.deltas.clear();
-        for state in states.values() {
-            let sim = &state.sim;
-            let changed = &sim.dense.as_ref().expect("bound stable instance").changed;
-            if self.initial {
-                for (i, &value) in sim.values.iter().enumerate() {
-                    self.gather(base + i, value);
-                }
-            } else {
-                for &i in &changed.items {
-                    self.gather(base + i, sim.values[i]);
-                }
+        if !self.initial
+            && let Some(dense) = &sim.dense
+        {
+            for &i in &dense.changed.items {
+                self.gather(base + i, sim.values[i]);
             }
-            base += sim.values.len();
+        } else {
+            for (i, &value) in sim.values.iter().enumerate() {
+                self.gather(base + i, value);
+            }
         }
-        self.initial = false;
         self.deltas.sort_unstable();
         for &i in &self.deltas {
-            let b = &bridges[i];
+            let b = &bridges[self.topology.links[i].bridge];
             let link = &self.topology.links[i];
             let mut value = self.last[i].unwrap();
             let target = if b.output { &b.parent } else { &b.child };
@@ -179,27 +178,43 @@ impl Links {
     }
 }
 
+impl Cache {
+    pub fn begin_pass(&mut self, template: &CompiledTemplate) {
+        if matches!(self, Self::Unbound) {
+            *self = template
+                .topology()
+                .and_then(Links::bind)
+                .map_or(Self::Scan, Self::Bound);
+        }
+    }
+
+    pub fn finish_pass(&mut self) {
+        if let Self::Bound(links) = self {
+            links.initial = false;
+        }
+    }
+}
+
 impl ProjectSimulator {
-    pub(super) fn refresh_stable_bridges(&mut self) {
-        if self.bridges.is_empty() {
+    pub(super) fn propagate(&mut self, active: &schedule::Active) {
+        if active.outgoing.is_empty() {
             return;
         }
-        if matches!(self.links, Cache::Unbound) {
-            let topology = if self.states.values().any(|s| s.sim.dense.is_none()) {
-                None
-            } else if let Some(t) = &self.template {
-                t.topology()
-            } else {
-                Topology::compile(&self.states, &self.bridges)
-            };
-            self.links = topology
-                .and_then(Links::bind)
-                .map_or(Cache::Scan, Cache::Bound);
-        }
         if let Cache::Bound(links) = &mut self.links {
-            links.refresh(&mut self.states, &self.bridges);
+            links.refresh(&mut self.states, &self.bridges, active);
         } else {
-            self.refresh_bridges();
+            for &i in &active.outgoing {
+                let bridge = &self.bridges[i];
+                let (source, port, dest, key) = bridge.endpoints();
+                if let Some(value) = self.states[source].sim.port_value(port.0, port.1) {
+                    let target = &mut self.states.get_mut(dest).unwrap().sim;
+                    if bridge.output {
+                        target.drive_port(key, value);
+                    } else {
+                        target.external_input(bridge.pin, value);
+                    }
+                }
+            }
         }
     }
 }

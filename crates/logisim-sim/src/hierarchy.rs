@@ -2,7 +2,9 @@
 mod checkpoint;
 pub use checkpoint::{ProjectCheckpoint, Savepoint};
 mod control;
+mod schedule;
 mod template;
+mod views;
 use std::sync::Arc;
 pub use template::CompiledTemplate;
 mod links;
@@ -31,6 +33,18 @@ struct Bridge {
     output: bool,
 }
 
+impl Bridge {
+    fn endpoints(&self) -> (&Path, crate::network::Port, &Path, crate::network::Port) {
+        let external = (self.instance, self.index);
+        let internal = (self.pin, 0);
+        if self.output {
+            (&self.child, internal, &self.parent, external)
+        } else {
+            (&self.parent, external, &self.child, internal)
+        }
+    }
+}
+
 pub struct ProjectSimulator {
     headless: bool,
     plugins: logisim_plugin::Registry,
@@ -46,7 +60,7 @@ pub struct ProjectSimulator {
     progress: crate::progress::Propagation,
     limited: bool,
     error: Option<String>,
-    stable_checked: Option<Result<(), crate::stable::Error>>,
+    views: views::Views,
     stable_active: bool,
 }
 impl Default for ProjectSimulator {
@@ -66,7 +80,7 @@ impl Default for ProjectSimulator {
             progress: crate::progress::Propagation::default(),
             limited: false,
             error: None,
-            stable_checked: None,
+            views: views::Views::default(),
             stable_active: false,
         }
     }
@@ -148,6 +162,7 @@ impl ProjectSimulator {
             return;
         }
         self.headless = headless;
+        self.views.clear_cache();
         for instance in self.states.values_mut().chain(
             self.cached_roots
                 .values_mut()
@@ -163,7 +178,6 @@ impl ProjectSimulator {
         self.resume_event();
         self.plugins = plugins;
         self.template = None;
-        self.stable_checked = None;
         for instance in self.states.values_mut().chain(
             self.cached_roots
                 .values_mut()
@@ -188,6 +202,7 @@ impl ProjectSimulator {
         if *self.project == *project && self.root == root {
             return false;
         }
+        self.materialize_views();
         self.links = links::Cache::default();
         let same_root = self.root == root;
         if !same_root {
@@ -251,8 +266,11 @@ impl ProjectSimulator {
         match compiled {
             Ok(changed) => {
                 if changed {
-                    self.stable_checked = None;
                     self.resume_event();
+                    // A descendant edit can change its ancestor's expression program.
+                    for state in self.states.values_mut() {
+                        state.sim.release_stable();
+                    }
                     self.progress.reset();
                     self.limited = false;
                 }
@@ -260,7 +278,6 @@ impl ProjectSimulator {
                 changed
             }
             Err(e) => {
-                self.stable_checked = None;
                 self.stable_active = false;
                 self.states.clear();
                 self.bridges = Arc::default();
@@ -306,7 +323,8 @@ impl ProjectSimulator {
     }
 
     pub fn view(&self, path: &[Id]) -> Option<&Simulator> {
-        self.states.get(path).map(|s| &s.sim)
+        let state = self.states.get(path)?;
+        Some(self.projected_view(path, state).unwrap_or(&state.sim))
     }
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
@@ -324,9 +342,18 @@ impl ProjectSimulator {
         self.pending_drives() + usize::from(self.stable_active)
     }
     fn pending_drives(&self) -> usize {
+        if self.views.active {
+            let schedule = self.template.as_ref().unwrap().schedule().unwrap();
+            return schedule
+                .active
+                .iter()
+                .map(|a| self.states[&a.path].sim.pending_count())
+                .sum();
+        }
         self.states.values().map(|s| s.sim.pending_count()).sum()
     }
     pub fn set_enabled(&mut self, enabled: bool) {
+        self.views.clear_cache();
         self.enabled = enabled;
         if enabled {
             self.limited = false;
@@ -365,6 +392,7 @@ impl ProjectSimulator {
         }
     }
     pub fn reset(&mut self) {
+        self.views = views::Views::default();
         self.links = links::Cache::default();
         self.stable_active = false;
         self.cached_roots.clear();
@@ -399,13 +427,13 @@ impl ProjectSimulator {
     }
     pub fn diagnostics(&self, path: &[Id]) -> Vec<Diagnostic> {
         let mut out = vec![];
-        for (child, state) in &self.states {
+        for child in self.states.keys() {
             if child == path {
-                out.extend(state.sim.diagnostics());
+                out.extend(self.view(child).unwrap().diagnostics());
             } else if child.starts_with(path)
                 && let Some(instance) = child.get(path.len())
             {
-                for issue in state.sim.diagnostics() {
+                for issue in self.view(child).unwrap().diagnostics() {
                     out.push(Diagnostic {
                         problem: issue.problem,
                         components: vec![*instance],

@@ -27,6 +27,7 @@ fn hierarchical_closure_finishes_before_sampling_and_keeps_internal_views() {
     sim.set_input(clock, 1);
     let report = sim.settle_compiled().unwrap();
     assert_eq!(report.instances, 3);
+    assert_eq!(report.inlined_instances, 2);
     assert_eq!(report.compiled_nodes, 32);
     assert_eq!(stored(sim.view(&[]).unwrap(), ff), 1);
     assert_eq!(
@@ -115,7 +116,7 @@ fn feedback_across_subcircuit_ports_is_rejected_before_any_state_advances() {
 }
 
 #[test]
-fn early_clock_and_reset_changes_survive_unrelated_late_hierarchy_batches() {
+fn clock_and_reset_changes_survive_same_pass_hierarchy_updates() {
     let mut p = Project::default();
     let root = p.main;
     let (child, input, output) = buffered_child(&mut p, 4);
@@ -140,7 +141,8 @@ fn early_clock_and_reset_changes_survive_unrelated_late_hierarchy_batches() {
         sim.set_input(unrelated, i & 1);
         let report = sim.settle_compiled().unwrap();
         if i > 0 {
-            assert!(report.combinational_passes >= 3);
+            assert_eq!(report.inlined_instances, 1);
+            assert!(report.combinational_passes <= 2);
         }
         assert_eq!(
             stored(sim.view(&[]).unwrap(), ff),
@@ -165,6 +167,12 @@ fn cooperative_hierarchy_handoff_preserves_an_already_committed_clock() {
     let data = driven(c, (ff, 3));
     let observe = output_pin(c);
     link(c, (inner, op), (observe, 0));
+    // Switching this RAM read on the same edge leaves an unsampled clock,
+    // even though the pure interface itself now settles in one expression pass.
+    let ram = add(c, Kind::Ram, 8);
+    let address = add(c, Kind::Constant, 8);
+    link(c, (address, 0), (ram, 1));
+    link(c, (inner, op), (ram, 2));
     for mode in 0..4 {
         let mut sim = ProjectSimulator::default();
         sim.synchronize(&p, root);
@@ -174,7 +182,7 @@ fn cooperative_hierarchy_handoff_preserves_an_already_committed_clock() {
         sim.set_input(clock, 1);
         sim.set_input(input, 1);
         sim.step_compiled().unwrap();
-        assert!(sim.pending_count() > 0); // Interface still pending, clock already committed.
+        assert!(sim.pending_count() > 0); // RAM read pending, clock already committed.
         assert_eq!(stored(sim.view(&[]).unwrap(), ff), 0);
         sim.set_enabled(false);
         if mode == 2 {

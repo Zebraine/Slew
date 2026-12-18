@@ -168,7 +168,9 @@ impl Evaluator {
         if full {
             for instruction in &self.program.instructions {
                 instruction.execute(&mut self.values, &mut self.scratch, |slot, _, _| {
-                    self.changed.push(slot)
+                    if self.program.output_ports[slot].is_some() {
+                        self.changed.push(slot);
+                    }
                 });
             }
             self.stats.instructions = self.program.instructions.len();
@@ -182,7 +184,9 @@ impl Evaluator {
                     &mut self.values,
                     &mut self.scratch,
                     |slot, old, new| {
-                        self.changed.push(slot);
+                        if self.program.output_ports[slot].is_some() {
+                            self.changed.push(slot);
+                        }
                         self.queue.changed(&self.program.consumers[slot], old, new);
                     },
                 );
@@ -196,6 +200,10 @@ impl Evaluator {
         };
         self.valid = true;
         Ok(refreshed)
+    }
+
+    pub(crate) fn hidden_drive(&self, index: usize) -> Value {
+        self.values[self.program.hidden[index]].into()
     }
 
     pub(crate) fn changed_slots(&self) -> impl Iterator<Item = (usize, Value)> + '_ {

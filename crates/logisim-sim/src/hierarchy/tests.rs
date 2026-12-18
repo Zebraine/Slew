@@ -159,6 +159,17 @@ fn deep_or_recursive_projects_fail_without_partial_simulation() {
 fn parked_hierarchy_releases_accelerators_and_restores_pending_drives() {
     let mut project = Project::default();
     let (child, _, output) = inverter(&mut project, "child", 1);
+    let (active, _, _) = inverter(&mut project, "active", 1);
+    project
+        .circuit_mut(active)
+        .unwrap()
+        .circuit
+        .add_component(Component::new(Kind::Clock, Point::new(100, 300)));
+    let active_part = project.instance(active, Point::new(200, 500)).unwrap();
+    project
+        .main_circuit_mut()
+        .circuit
+        .add_component(active_part);
     let part = project.instance(child, Point::new(200, 100)).unwrap();
     let c = &mut project.main_circuit_mut().circuit;
     let instance = c.add_component(part);
@@ -174,13 +185,20 @@ fn parked_hierarchy_releases_accelerators_and_restores_pending_drives() {
     sim.set_input(pin, 1);
     assert!(sim.pending_count() > 0);
     assert!(matches!(sim.links, links::Cache::Bound(_)));
-    assert!(sim.states.values().all(|i| i.sim.dense.is_some()));
+    assert!(sim.states[&[instance][..]].sim.dense.is_none());
+    assert_eq!(
+        sim.states
+            .values()
+            .filter(|i| i.sim.dense.is_some())
+            .count(),
+        2
+    );
 
     sim.synchronize(&project, child);
     // Dense and Links own the accelerator budget leases.
     assert!(matches!(sim.links, links::Cache::Unbound));
     let parked = &sim.cached_roots[&project.main];
-    assert_eq!(parked.states.len(), 2);
+    assert_eq!(parked.states.len(), 3);
     assert!(
         parked
             .states
@@ -343,8 +361,11 @@ fn shared_template_matches_synchronization_and_restores_settled_instances() {
             assert!(sim.is_settled());
             assert_eq!(sim.steps(), reference.steps());
             assert_eq!(sim.diagnostics(&[]).len(), reference.diagnostics(&[]).len());
-            for (path, state) in &reference.states {
-                assert_eq!(sim.view(path).unwrap().values, state.sim.values);
+            for path in reference.states.keys() {
+                assert_eq!(
+                    sim.view(path).unwrap().values,
+                    reference.view(path).unwrap().values
+                );
             }
             assert_eq!(
                 sim.view(&[children[1]])
@@ -381,4 +402,50 @@ fn shared_template_matches_synchronization_and_restores_settled_instances() {
             assert_eq!(next.steps(), reference.steps());
         }
     }
+}
+
+#[test]
+fn lazy_children_are_cached_per_pass_and_checkpointed_without_prior_reads() {
+    let mut p = Project::default();
+    let (child, _, output) = inverter(&mut p, "child", 1);
+    let part = p.instance(child, Point::new(200, 100)).unwrap();
+    let c = &mut p.main_circuit_mut().circuit;
+    let id = c.add_component(part);
+    let input = c.add_component(Component::new(Kind::Pin, Point::new(170, 100)));
+    let ram = c.add_component(Component::new(Kind::Ram, Point::new(400, 100)));
+    let mut sim = ProjectSimulator::default();
+    sim.synchronize(&p, p.main);
+    for value in [0, 1, 0, 1] {
+        sim.set_input(input, value);
+        assert_eq!(sim.settle_compiled().unwrap().inlined_instances, 1);
+        assert!(sim.states[&[id][..]].sim.stable_plan.is_none());
+        assert_eq!(sim.views.cached().count(), 0);
+    }
+    let saved = sim.checkpoint().unwrap();
+    let read = |s: &ProjectSimulator| {
+        s.view(&[id])
+            .unwrap()
+            .port_value(output, 0)
+            .unwrap()
+            .number()
+    };
+    assert_eq!(read(&sim), Some(0));
+    assert_eq!(sim.views.cached().count(), 1);
+    sim.set_input(input, 0);
+    sim.settle_compiled().unwrap();
+    assert_eq!(sim.views.cached().count(), 0);
+    sim.set_memory_word(&[], ram, 0, 99);
+    assert_eq!(read(&sim), Some(1));
+    assert!(std::ptr::eq(
+        sim.view(&[id]).unwrap(),
+        sim.view(&[id]).unwrap()
+    ));
+    sim.restore(&saved).unwrap();
+    assert_eq!(read(&sim), Some(0));
+    sim.settle_compiled().unwrap();
+    sim.set_input(input, 0);
+    assert!(sim.step());
+    assert_eq!(read(&sim), Some(0));
+    sim.advance(16);
+    assert_eq!(read(&sim), Some(1));
 }

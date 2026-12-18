@@ -86,15 +86,21 @@ fn dirty_fanout_and_initial_x_match_unindexed_batches_across_handoffs() {
                 panic!("expected bound hierarchy")
             };
             if i == 0 && step == 1 {
-                assert_eq!(links.deltas.len(), 2);
-            }
-            if fast.pending_count() == 0 {
-                break;
+                // Both directions now propagate within one pass.
+                assert_eq!(links.last, vec![Some(Value::known(1, 0)); 4]);
+                assert_eq!(fast.pending_count(), 0);
             }
             if step == 3 && i == 0 {
+                fast.set_input_unknown_at(&[], data);
+                slow.set_input_unknown_at(&[], data);
                 assert!(fast.step());
                 assert!(slow.step());
                 compare(&fast, &slow);
+                fast.set_input(data, 0);
+                slow.set_input(data, 0);
+            }
+            if fast.pending_count() == 0 {
+                break;
             }
         }
         assert_eq!(fast.pending_count(), 0);

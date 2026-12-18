@@ -52,6 +52,8 @@ impl std::error::Error for Error {}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     pub instances: usize,
+    /// Instances evaluated inside an ancestor expression program.
+    pub inlined_instances: usize,
     pub compiled_nodes: usize,
     pub folded_nodes: usize,
     /// Whole-design combinational passes, including hierarchy bridge convergence.
@@ -78,7 +80,7 @@ impl Report {
 }
 
 pub(crate) struct Template {
-    compiled: crate::combinational::CompiledCircuit,
+    pub(crate) compiled: crate::combinational::CompiledCircuit,
     input_drivers: Vec<usize>,
     layout: Option<Arc<dense::Layout>>,
     stats: CompileStats,
@@ -214,6 +216,28 @@ impl Template {
         })
     }
 
+    pub(crate) fn expanded(
+        &self,
+        sim: &Simulator,
+        frames: &[crate::combinational::InlineFrame<'_>],
+    ) -> Arc<Self> {
+        let compiled = crate::combinational::CompiledCircuit::inline(frames);
+        let input_drivers: Vec<_> = compiled
+            .input_ports()
+            .map(|p| sim.network.driver_indices[&p])
+            .collect();
+        Arc::new(Self {
+            layout: dense::Layout::compile(sim, &compiled, &input_drivers),
+            input_drivers,
+            stats: compiled.stats(),
+            compiled,
+            // The original templates carry the preflight graph.
+            dependencies: BTreeSet::new(),
+            plugins: self.plugins.clone(),
+            memories: self.memories.clone(),
+        })
+    }
+
     fn bind(self: &Arc<Self>, sim: &Simulator) -> Result<Plan, Failure> {
         Ok(Plan {
             template: self.clone(),
@@ -296,11 +320,18 @@ impl Simulator {
         self.stable_template.as_ref().unwrap().clone()
     }
     pub(crate) fn prepare_stable(&mut self) -> Result<CompileStats, Failure> {
+        self.prepare_stable_program(None)
+    }
+
+    pub(crate) fn prepare_stable_program(
+        &mut self,
+        program: Option<&Arc<Template>>,
+    ) -> Result<CompileStats, Failure> {
         if let Some(failure) = self.stable_plugin_error() {
             return Err(failure);
         }
         if self.stable_plan.is_none() {
-            let template = self.compile_stable();
+            let template = program.map_or_else(|| self.compile_stable(), |t| Ok(t.clone()));
             self.stable_plan = Some(template.and_then(|t| t.bind(self)));
         }
         match self.stable_plan.as_ref().unwrap() {
@@ -309,15 +340,26 @@ impl Simulator {
         }
     }
 
+    pub(crate) fn stable_values(&self) -> Option<&Evaluator> {
+        let plan = self.stable_plan.as_ref()?.as_ref().ok()?;
+        plan.evaluator.stats().map(|_| &plan.evaluator)
+    }
+
     /// One expression pass, without any state evaluation. All node drives are
     /// materialized so ordinary wire/port views and subsequent `step` remain valid.
     pub(crate) fn stable_combinational_pass(&mut self) -> usize {
-        let plan = self.stable_plan.as_ref().unwrap().as_ref().unwrap();
         // Track the union of both commits in this pass for plugin readers
         // and directional links. Storage keeps its separate closure-wide set.
         if let Some(dense) = &mut self.dense {
             dense.changed.clear();
         }
+        self.update_stable_expressions()
+    }
+
+    /// Consume a pure RAM/plugin drive before forwarding bridges, retaining
+    /// earlier net changes in this visit for sparse link and plugin readers.
+    pub(crate) fn update_stable_expressions(&mut self) -> usize {
+        let plan = self.stable_plan.as_ref().unwrap().as_ref().unwrap();
         if plan.materialized && self.pending_count() == 0 {
             return 0;
         }

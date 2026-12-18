@@ -17,6 +17,7 @@ pub(super) enum Operation {
     Rom(MemoryLogic, MemoryContents),
     Pla(Box<logisim_core::Pla>),
     Constant(Value),
+    Interface(logisim_core::PinPull),
     Controlled(ControlledLogic),
     Extend(u8, Extension),
 }
@@ -90,6 +91,7 @@ impl Operation {
             Self::Rom(config, contents) => memory::rom(config, contents, ports),
             Self::Pla(p) => pla::evaluate(p, ports[1], ports[2].bit(0)),
             Self::Constant(value) => *value,
+            Self::Interface(pull) => crate::pins::apply_pull(*pull, ports[0]),
             Self::Controlled(c) => bus::evaluate(c, ports[1], ports[2].bit(0)),
             Self::Extend(width, extension) => {
                 let input = ports[1];

@@ -1,5 +1,7 @@
 //! Dense, immutable expression plans. No event queue, clock or mutable circuit state.
 mod incremental;
+mod inline;
+pub(crate) use inline::InlineFrame;
 mod kernels;
 mod operation;
 use crate::packed::Packed;
@@ -38,6 +40,8 @@ struct Program {
     instructions: Vec<Instruction>,
     consumers: Vec<Box<[incremental::Consumer]>>,
     output_ports: Vec<Option<Port>>,
+    /// Real slots for hidden drives, including aliases of direct input reads.
+    hidden: Vec<usize>,
     stats: CompileStats,
     max_ports: usize,
 }
@@ -50,6 +54,7 @@ impl CompiledCircuit {
             + p.outputs.len() * 2 * size_of::<(Port, usize)>()
             + size_of_val(p.initial.as_slice())
             + size_of_val(p.output_ports.as_slice())
+            + size_of_val(p.hidden.as_slice())
             + size_of_val(p.consumers.as_slice())
             + p.consumers.iter().map(|c| size_of_val(&**c)).sum::<usize>()
             + p.instructions
@@ -264,61 +269,116 @@ impl CompiledCircuit {
             .flat_map(|n| &n.outputs)
             .map(|&p| (p, slot_for(p)))
             .collect();
-        let mut known = vec![false; initial.len()];
-        let mut instructions = vec![];
-        let mut scratch = Scratch::new(0);
-        let mut stats = CompileStats {
-            regions: analysis.regions.len(),
-            boundary_ports: inputs.len(),
-            value_slots: initial.len(),
-            ..CompileStats::default()
-        };
-        let mut max_ports = 0;
+        let mut compiler = Compiler::new(initial);
         for node in analysis.regions.iter().flat_map(|r| &r.nodes) {
-            let component = components[&node.component];
-            let instruction = Instruction {
-                operation: Operation::new(component, node),
-                widths: (0..component.ports().len())
-                    .map(|i| component.port_width(i).expect("pure operation port width"))
-                    .collect(),
-                inputs: node
-                    .inputs
-                    .iter()
-                    .map(|input| (input.port.1, Read::compile(input, &slots, &known, &initial)))
-                    .collect(),
-                outputs: (0..component.ports().len())
-                    .map(|i| {
-                        node.outputs
-                            .contains(&(node.component, i))
-                            .then(|| slots[&(node.component, i)])
-                    })
-                    .collect(),
-            };
-            stats.nodes += 1;
-            stats.output_ports += node.outputs.len();
-            if instruction
+            compiler.node(components[&node.component], node, &slots);
+        }
+        compiler.finish(analysis, inputs, outputs, vec![])
+    }
+}
+
+struct Compiler {
+    initial: Vec<Packed>,
+    known: Vec<bool>,
+    scratch: Scratch,
+    instructions: Vec<Instruction>,
+    stats: CompileStats,
+}
+
+impl Compiler {
+    fn new(initial: Vec<Packed>) -> Self {
+        Self {
+            known: vec![false; initial.len()],
+            initial,
+            scratch: Scratch::new(0),
+            instructions: vec![],
+            stats: CompileStats::default(),
+        }
+    }
+
+    fn node(
+        &mut self,
+        component: &logisim_core::Component,
+        node: &super::Node,
+        slots: &BTreeMap<Port, usize>,
+    ) {
+        let instruction = Instruction {
+            operation: Operation::new(component, node),
+            widths: (0..component.ports().len())
+                .map(|i| component.port_width(i).expect("pure operation port width"))
+                .collect(),
+            inputs: node
                 .inputs
                 .iter()
-                .all(|(_, r)| matches!(r, Read::Constant(_)))
-            {
-                // Use exactly the same four-state kernel; no Boolean identities.
-                instruction.execute(&mut initial, &mut scratch, |_, _, _| {});
-                for slot in instruction.outputs.iter().flatten() {
-                    known[*slot] = true;
-                }
-                stats.folded_nodes += 1;
-            } else {
-                max_ports = max_ports.max(instruction.widths.len());
-                instructions.push(instruction);
-            }
+                .map(|input| {
+                    (
+                        input.port.1,
+                        Read::compile(input, slots, &self.known, &self.initial),
+                    )
+                })
+                .collect(),
+            outputs: (0..component.ports().len())
+                .map(|i| {
+                    node.outputs
+                        .contains(&(node.component, i))
+                        .then(|| slots[&(node.component, i)])
+                })
+                .collect(),
+        };
+
+        self.stats.nodes += 1;
+        if self.emit(instruction) {
+            self.stats.folded_nodes += 1;
         }
+    }
+
+    fn emit(&mut self, instruction: Instruction) -> bool {
+        if instruction
+            .inputs
+            .iter()
+            .all(|(_, r)| matches!(r, Read::Constant(_)))
+        {
+            // Use exactly the same four-state kernel; no Boolean identities.
+            instruction.execute(&mut self.initial, &mut self.scratch, |_, _, _| {});
+            for slot in instruction.outputs.iter().flatten() {
+                self.known[*slot] = true;
+            }
+            true
+        } else {
+            self.instructions.push(instruction);
+            false
+        }
+    }
+
+    fn finish(
+        self,
+        analysis: Analysis,
+        inputs: BTreeMap<Port, usize>,
+        outputs: BTreeMap<Port, usize>,
+        hidden: Vec<usize>,
+    ) -> CompiledCircuit {
+        let Self {
+            initial,
+            instructions,
+            mut stats,
+            ..
+        } = self;
+        stats.regions = analysis.regions.len();
+        stats.boundary_ports = inputs.len();
+        stats.value_slots = initial.len();
+        stats.output_ports = outputs.len();
         stats.instructions = instructions.len();
+        let max_ports = instructions
+            .iter()
+            .map(|i| i.widths.len())
+            .max()
+            .unwrap_or(0);
         let consumers = incremental::consumers(&instructions, &initial);
         let mut output_ports = vec![None; initial.len()];
         for (&port, &slot) in &outputs {
             output_ports[slot] = Some(port);
         }
-        Self(Arc::new(Program {
+        CompiledCircuit(Arc::new(Program {
             analysis,
             inputs: inputs.into_iter().collect(),
             outputs,
@@ -326,11 +386,14 @@ impl CompiledCircuit {
             instructions,
             consumers,
             output_ports,
+            hidden,
             stats,
             max_ports,
         }))
     }
+}
 
+impl CompiledCircuit {
     pub(crate) fn output_slots(&self) -> impl Iterator<Item = (Port, usize)> + '_ {
         self.0.outputs.iter().map(|(&port, &slot)| (port, slot))
     }

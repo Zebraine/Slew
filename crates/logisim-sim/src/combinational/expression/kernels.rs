@@ -32,6 +32,17 @@ impl Operation {
                 };
                 return emit(0, value);
             }
+            Self::Interface(pull) => {
+                let value = ports[0];
+                return emit(
+                    0,
+                    if *pull == logisim_core::PinPull::None || value.defined() {
+                        value
+                    } else {
+                        crate::pins::apply_pull(*pull, value.into()).into()
+                    },
+                );
+            }
             Self::Constant(v) => return emit(0, (*v).into()),
             Self::Extend(width, kind) => {
                 let a = ports[1];

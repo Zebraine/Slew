@@ -1,5 +1,4 @@
 use super::*;
-use crate::combinational::BoundaryReason;
 use crate::stable::{Error, Failure, Report};
 
 impl ProjectSimulator {
@@ -12,18 +11,31 @@ impl ProjectSimulator {
                 reason: Failure::InvalidProject(error.clone()),
             });
         }
+        let template = self.current_template();
+        let schedule = template.schedule()?;
         let mut report = Report::default();
-        for (path, instance) in &mut self.states {
-            report.include(instance.sim.prepare_stable().map_err(|reason| Error {
-                path: path.clone(),
-                reason,
-            })?);
+        for active in &schedule.active {
+            let path = &active.path;
+            let instance = self.states.get_mut(path).unwrap();
+            let program = schedule.programs.get(&instance.definition);
+            report.include(
+                instance
+                    .sim
+                    .prepare_stable_program(program)
+                    .map_err(|reason| Error {
+                        path: path.clone(),
+                        reason,
+                    })?,
+            );
         }
-        if self.stable_checked.is_none() {
-            self.stable_checked = Some(self.check_stable_bridges());
-        }
-        self.stable_checked.as_ref().unwrap().clone()?;
-        if self.limited || self.states.values().any(|s| s.sim.limited()) {
+        report.inlined_instances = schedule.inlined.len();
+        report.instances += report.inlined_instances;
+        if self.limited
+            || schedule
+                .active
+                .iter()
+                .any(|a| self.states[&a.path].sim.limited())
+        {
             return Err(Error {
                 path: vec![],
                 reason: Failure::PropagationLimit,
@@ -57,27 +69,38 @@ impl ProjectSimulator {
             self.progress.restart();
             self.stable_active = true;
         }
-        for (path, instance) in &mut self.states {
-            let sim = &mut instance.sim;
+        let template = self.template.as_ref().unwrap().clone();
+        let schedule = template.schedule()?;
+        self.views.clear_cache();
+        self.views.active = !schedule.inlined.is_empty();
+        self.links.begin_pass(&template);
+        for visit in &schedule.visits {
+            let active = &schedule.active[visit.owner];
+            let path = &active.path;
+            let sim = &mut self.states.get_mut(path).unwrap().sim;
+            if !visit.first && sim.pending_count() == 0 {
+                continue;
+            }
             report.evaluated_instructions += sim.stable_combinational_pass();
-            if !sim.plugin_states.is_empty() {
-                report.evaluated_plugins +=
-                    sim.stable_plugin_outputs().map_err(|reason| Error {
-                        path: path.clone(),
-                        reason,
-                    })?;
+            sim.read_boundaries(path, report)?;
+            if !active.outgoing.is_empty() && sim.pending_count() != 0 {
+                // Publish newly scheduled RAM/plugin drives and their expression
+                // consumers in this visit. Longer local chains retain the usual
+                // cooperative pass budget and must settle before sampling.
+                report.evaluated_instructions += sim.update_stable_expressions();
+                sim.read_boundaries(path, report)?;
             }
-            if !sim.memories.entries().is_empty() {
-                report.evaluated_memories += sim.stable_memory_outputs();
-            }
+            self.propagate(active);
         }
+        self.links.finish_pass();
         report.combinational_passes += 1;
-        self.refresh_stable_bridges();
         if self.pending_drives() == 0 {
             // Stage every plugin first. A Wasm failure must not partially commit
             // this whole-design state sample, including built-in registers.
             let mut error = None;
-            for (path, instance) in &mut self.states {
+            for active in &schedule.active {
+                let path = &active.path;
+                let instance = self.states.get_mut(path).unwrap();
                 if instance.sim.plugin_states.is_empty() {
                     continue;
                 }
@@ -104,7 +127,9 @@ impl ProjectSimulator {
             // None of these calls commits outputs. Tree traversal order cannot
             // make a later register observe an earlier register's next state.
             let mut state_changed = false;
-            for instance in self.states.values_mut() {
+            for active in &schedule.active {
+                let path = &active.path;
+                let instance = self.states.get_mut(path).unwrap();
                 let (sampled, changed) = instance.sim.stable_sample_state();
                 report.sampled_components += sampled;
                 state_changed |= changed;
@@ -134,6 +159,7 @@ impl ProjectSimulator {
     }
 
     pub(super) fn resume_event(&mut self) {
+        self.materialize_views();
         self.links = links::Cache::default();
         if !std::mem::take(&mut self.stable_active) {
             return;
@@ -153,75 +179,18 @@ impl ProjectSimulator {
         }
         self.progress.restart();
     }
+}
 
-    /// Detect cycles crossing definition boundaries. State outputs have no incoming
-    /// edges, so legitimate register feedback does not become combinational feedback.
-    pub(super) fn check_stable_bridges(&self) -> Result<(), Error> {
-        if self.bridges.is_empty() {
-            return Ok(());
+impl Simulator {
+    fn read_boundaries(&mut self, path: &[Id], report: &mut Report) -> Result<(), Error> {
+        if !self.plugin_states.is_empty() {
+            report.evaluated_plugins += self.stable_plugin_outputs().map_err(|reason| Error {
+                path: path.to_vec(),
+                reason,
+            })?;
         }
-        let mut indices = BTreeMap::new();
-        for (path, instance) in &self.states {
-            for c in &instance.sim.circuit.components {
-                for i in 0..c.ports().len() {
-                    if c.drives_port(i) {
-                        let next = indices.len();
-                        indices.insert((path.clone(), (c.id, i)), next);
-                    }
-                }
-            }
-        }
-        let mut edges = vec![vec![]; indices.len()];
-        for (path, instance) in &self.states {
-            let plan = instance
-                .sim
-                .stable_template
-                .as_ref()
-                .unwrap()
-                .as_ref()
-                .unwrap();
-            for &(source, target) in &plan.dependencies {
-                let from = indices[&(path.clone(), source)];
-                edges[from].push(indices[&(path.clone(), target)]);
-            }
-        }
-        for bridge in self.bridges.iter() {
-            let (source_path, source_port, target) = if bridge.output {
-                (
-                    &bridge.child,
-                    (bridge.pin, 0),
-                    (bridge.parent.clone(), (bridge.instance, bridge.index)),
-                )
-            } else {
-                (
-                    &bridge.parent,
-                    (bridge.instance, bridge.index),
-                    (bridge.child.clone(), (bridge.pin, 0)),
-                )
-            };
-            for (_, source, _) in self.states[source_path]
-                .sim
-                .network
-                .port_sources(source_port)
-            {
-                let from = indices[&(source_path.clone(), source)];
-                edges[from].push(indices[&target]);
-            }
-        }
-        for edges in &mut edges {
-            edges.sort_unstable();
-            edges.dedup();
-        }
-        let (feedback, _) = crate::combinational::graph::partition(&edges);
-        if let Some(&index) = feedback.first() {
-            let ((path, port), _) = indices.iter().find(|(_, i)| **i == index).unwrap();
-            return Err(Error {
-                path: path.clone(),
-                reason: Failure::Topology {
-                    component: port.0,
-                    reason: BoundaryReason::Feedback,
-                },
-            });
+        if !self.memories.entries().is_empty() {
+            report.evaluated_memories += self.stable_memory_outputs();
         }
         Ok(())
     }

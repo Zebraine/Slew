@@ -13,7 +13,11 @@ pub(crate) fn initial(c: &Component, bits: u8) -> Value {
 }
 
 pub(crate) fn pulled(c: &Component, value: Value) -> Value {
-    let pull = match c.pin.pull {
+    apply_pull(c.pin.pull, value)
+}
+
+pub(crate) fn apply_pull(pull: PinPull, value: Value) -> Value {
+    let pull = match pull {
         PinPull::None => return value,
         PinPull::Up => Bit::One,
         PinPull::Down => Bit::Zero,

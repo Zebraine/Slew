@@ -245,6 +245,11 @@ impl ProjectSimulator {
     pub fn estimated_bytes(&self) -> usize {
         size_of::<Self>()
             + self.error.as_ref().map_or(0, String::capacity)
+            + self
+                .views
+                .cached()
+                .map(|sim| size_of::<Simulator>() + sim.private_bytes())
+                .sum::<usize>()
             + self.bridges.len() * size_of::<(Option<Value>, usize)>()
             + std::iter::once(&self.states)
                 .chain(self.cached_roots.values().map(|c| &c.states))
@@ -291,8 +296,8 @@ impl ProjectSimulator {
             template,
             states: self
                 .states
-                .values()
-                .map(|i| State::capture(&i.sim))
+                .keys()
+                .map(|path| State::capture(self.view(path).unwrap()))
                 .collect(),
             ticks: self.ticks,
             enabled: self.enabled,
@@ -313,6 +318,7 @@ impl ProjectSimulator {
             *self = Self::from_checkpoint(checkpoint, checkpoint.template().registry())?;
             return Ok(());
         }
+        self.views = views::Views::default();
         let snapshot = &checkpoint.0;
         self.set_headless(snapshot.headless);
         for (instance, saved) in self.states.values_mut().zip(&snapshot.states) {
