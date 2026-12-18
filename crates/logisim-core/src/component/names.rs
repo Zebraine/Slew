@@ -81,12 +81,16 @@ impl Component {
                         Input(0) if matches!(kind, Plexer::BitSelector | Plexer::Demultiplexer) => {
                             "data"
                         }
+                        Input(0) if kind == Plexer::DisplayDecoder && self.plexing.multibit => {
+                            "data"
+                        }
                         Input(n) => return Some(format!("in{n}")),
                         Output(n) => return Some(format!("out{n}")),
+                        Select if kind == Plexer::BitSelector => "group",
                         Select => "sel",
                         Enable => "en",
-                        Group => "group",
-                        EnableOut => "valid",
+                        Group => "valid",
+                        EnableOut => "en_out",
                         LampTest => "lamp_test",
                         Blanking => "blank",
                         ZeroBlanking => "zero_blank",

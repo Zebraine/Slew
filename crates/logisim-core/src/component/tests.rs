@@ -129,3 +129,17 @@ fn all_terminal_names_are_unique_and_world_bounds_include_every_port() {
     );
     check(plugin);
 }
+
+#[test]
+fn selector_group_index_and_encoder_validity_follow_terminal_roles() {
+    let selector = Component::new(Kind::Plexer(Plexer::BitSelector), Point::ZERO);
+    assert_eq!(
+        [0, 1, 2].map(|i| selector.port_name(i).unwrap()),
+        ["out", "data", "group"]
+    );
+    let encoder = Component::new(Kind::Plexer(Plexer::PriorityEncoder), Point::ZERO);
+    assert_eq!(
+        [0, 1, 2, 3, 4].map(|i| encoder.port_name(i).unwrap()),
+        ["out", "valid", "en_out", "en", "in0"]
+    );
+}
