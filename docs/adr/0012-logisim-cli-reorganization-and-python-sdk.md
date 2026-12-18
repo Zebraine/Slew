@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (Steps 1 and 2 implemented, Step 3 pending)
+Accepted, implemented
 
 ## Context
 
@@ -23,7 +23,7 @@ Reorganize and simplify the headless tool in three focused steps while keeping a
    - Remove MCP completely (`src/mcp*` and MCP test suites) and remove the top-level `schema` command and embedded Markdown renderer (`src/schema*`).
    - Adopt `clap` (using existing locked `clap 4.6.10` builder features) with seven cohesive, progressive-help top-level command groups:
      - `run <SCRIPT.py> [--timeout SEC] [--python PATH] [-- <SCRIPT_ARGS...>]` — host-only environment boundary; all routing/tunnel/partition/layout policies are controlled inside the script.
-     - `python <stubs|sdk>` — write Python interface definitions (`.pyi`) and optional standalone SDK to a caller-chosen path for LSP and authoring support.
+     - `python <init|stubs|sdk>` — create an editor workspace or export interface definitions (`.pyi`) and the standalone SDK.
      - `inspect <file|check|netlist|metrics|catalog>` — stateless read-only file and plugin inspection (no manual session lifecycle).
      - `sim <run|test|truth-table|equiv>` — stateless file-oriented simulation, testbench/batch execution, truth tables, and equivalence checks.
      - `convert <INPUT> --output <OUTPUT> [--migrate-legacy]` — `.lrs`/`.circ` conversion and legacy JSON `.lrs` migration.
@@ -37,9 +37,10 @@ Reorganize and simplify the headless tool in three focused steps while keeping a
    - Embed the [SDK](../../crates/logisim-cli/python/logisim_cli.py) and [documented stub](../../crates/logisim-cli/python/logisim_cli.pyi) as independent files. Compare their declarations via Python ASTs in integration tests. Exports need no interpreter. `python sdk` and `python stubs` print source or write to a file or existing directory. `python init DIR` creates a starter, Pyright configuration and stub. Replacement requires `--force`.
    - Maintain the [CLI guide](../cli.md) and [Python SDK guide](../python-sdk.md) in the repository. Command help owns flag details and the stub provides editor reference material.
 
-3. **Step 3 — Migrate `examples/cli/` showcase scripts & end-to-end verification**:
-   - Update `examples/cli/build_showcase.py`, `examples/cli/lumenOS/`, and `examples/cli/pipeline-interrupt/` to use `logisim-cli run` and the typed `logisim_cli` SDK with script-controlled policies.
-   - Verify reproducible builds, equivalence proofs, desktop/CLI test suites, and Linux release packaging cleanly.
+3. **Step 3 — Run the [showcases](../../examples/cli/README.md) through the typed SDK**
+   - The [shared loader](../../examples/cli/showcase_sdk.py) uses `managed()` under `logisim-cli run`. Direct Python uses `Client` and can export the SDK from the local executable to a temporary directory.
+   - The LumenSoC and pipeline builders use `PatchBuilder` for placements where new aliases would change persistent IDs. The pipeline reuses typed port references and net specifications for layout and routing. Its three presets select routing and partition policies inside the script.
+   - Release archives include the scripts and both guides. The [package test](../../.github/scripts/test_package.py) runs the extracted scripts against the packaged host and compares both regenerated projects with the originals.
 
 ## Consequences
 
@@ -51,4 +52,7 @@ Reorganize and simplify the headless tool in three focused steps while keeping a
 
 - Step 1: `logisim-cli --help` and subcommand `--help` checks, zero `logisim-agent`/`mcp` references in active code/workflows, workspace + isolated `logisim-cli` tests, GUI-free dependency check, and local Linux package verification.
 - Step 2 covers SDK and stub AST parity, compilation, lint and type checks, root and overwrite enforcement, the generated starter, managed multi-sheet editing and standalone plugin use.
-- Step 3: End-to-end `examples/cli/` builds, LumenOS and pipeline-interrupt verification suites, workspace/isolated tests, and reproducible Linux archive check.
+- Step 3 passed Python compilation, Ruff and standard Pyright checks against exported stubs. Managed and standalone runs reproduced the three small native projects through legacy XML and rebuilt the default LumenSoC and interrupt pipeline byte for byte.
+- The LumenOS verifier passed RV32IM bring-up and four independent checkpoint workloads. The release fidelity test checked terminal output, sunset pixels and the buzzer tone.
+- All three pipeline presets reported zero electrical errors. Three exhaustive control comparisons and one sampled ALU comparison found no counterexamples. Stable traces matched 85 signals and 16 display inputs over 6,704 ticks.
+- Workspace and isolated CLI/file suites passed. Two Linux x86-64 archives from the same binaries and seven Wasm modules had identical SHA-256 digests. Extracted CLI checks covered all four managed scripts, standalone SDK loading, plugin catalogs and course and game simulations.

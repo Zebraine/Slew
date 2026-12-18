@@ -120,10 +120,12 @@ Keep `examples/` and `plugins/` in their relative locations when moving projects
 
 ## Headless CLI
 
-Start with [the CLI guide](docs/cli.md) or `logisim-cli --help`. Append `--help` to any command for examples. From the extracted package or repository root, try the counter and create a Python workspace.
+Start with [the CLI guide](docs/cli.md) or `logisim-cli --help`. Append `--help` to any command for examples. From the extracted package or repository root, try the counter, verify the small examples and create a Python workspace. Substitute `./logisim-cli` in a Linux or macOS package, `.\logisim-cli.exe` on Windows or `./target/release/logisim-cli` in a source build.
 
 ```sh
+logisim-cli inspect check examples/cli/counter.lrs
 logisim-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
+logisim-cli run examples/cli/build_showcase.py
 logisim-cli python init demo
 logisim-cli run demo/circuit.py
 ```
@@ -132,7 +134,7 @@ The [Python SDK guide](docs/python-sdk.md) shows how to edit multiple circuits i
 
 For other languages, [`logisim-cli serve`](docs/cli.md#stateful-json-protocol) accepts one JSON request per line. Sessions retain unsaved edits, simulation state and checkpoints. Use [declarative tests](docs/cli.md#declarative-tests) for repeatable checks and VCD export.
 
-The [LumenOS showcase](examples/cli/lumenOS/README.md) builds all 14 LumenSoC circuits through the JSON CLI. Run `python3 examples/cli/lumenOS/verify_lumenos.py --jobs 4` to check RV32IM bring-up, boot once and run four independent shell sessions from the login checkpoint.
+The [LumenOS showcase](examples/cli/lumenOS/README.md) builds all 14 LumenSoC circuits with the typed Python SDK. Run `logisim-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4` to check RV32IM bring-up, boot once and run four independent shell sessions from the login checkpoint.
 
 ## Build from source
 

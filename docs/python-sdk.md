@@ -1,6 +1,6 @@
 # Python SDK
 
-[CLI guide](cli.md) · [Typed interface](../crates/logisim-cli/python/logisim_cli.pyi) · [Implementation](../crates/logisim-cli/python/logisim_cli.py)
+[CLI guide](cli.md) · [Typed interface](https://github.com/Zebraine/logisim-rs/blob/main/crates/logisim-cli/python/logisim_cli.pyi) · [Implementation](https://github.com/Zebraine/logisim-rs/blob/main/crates/logisim-cli/python/logisim_cli.py)
 
 Use Python 3.10 or newer. The SDK uses only the standard library. Each client makes synchronous calls to one headless host. Keep project contexts inside the client context so sessions close before the connection.
 
@@ -173,4 +173,4 @@ except CliError as error:
     print(error.code, error.message, error.details.get("op_index"))
 ```
 
-Use `client.call(tool, **arguments)` or `project.call(tool, **arguments)` for raw protocol access. The latter supplies the session ID. See [replies and failures](cli.md#replies-and-failures) and the [stub](../crates/logisim-cli/python/logisim_cli.pyi) for exact return fields.
+Use `client.call(tool, **arguments)` or `project.call(tool, **arguments)` for raw protocol access. The latter supplies the session ID. See [replies and failures](cli.md#replies-and-failures) and the [stub](https://github.com/Zebraine/logisim-rs/blob/main/crates/logisim-cli/python/logisim_cli.pyi) for exact return fields.

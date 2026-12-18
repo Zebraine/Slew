@@ -28,48 +28,54 @@ In a checkout, use `target/release/logisim-rs` instead.
 
 ## Build with the CLI
 
-Use Python 3.10+ with the standard library. From the repository root, build
-the CLI separately from the desktop. In a release package, skip Cargo
-and set `cli=./logisim-cli`.
+Use Python 3.10+ and the standard library. Run from the repository or
+extracted package root with [the CLI for your platform](../README.md).
+The first two commands inspect the bundled project and watch the nesting
+depth. The builder then regenerates the hierarchical dashboard and creates
+two flat variants in separate files.
 
 ```sh
-cargo build --release --locked --offline -p logisim-cli
-cli=./target/release/logisim-cli
+board=examples/cli/pipeline-interrupt/pipeline-interrupt.lrs
 script=examples/cli/pipeline-interrupt/build_pipeline_interrupt.py
-"$cli" run "$script"
-"$cli" run "$script" -- --output flat.lrs --mode zero-tunnels --verify
-"$cli" run "$script" -- --output balanced.lrs --mode balanced-tunnels --verify
-"$cli" run "$script" -- --output boxed.lrs --mode hierarchical --verify
+logisim-cli inspect metrics "$board"
+logisim-cli sim run "$board" --mode stable --ticks 16 --watch '["IRQ.Depth"]'
+logisim-cli run "$script" -- --verify
+logisim-cli run "$script" -- --output flat.lrs --mode zero-tunnels --verify
+logisim-cli run "$script" -- --output balanced.lrs --mode balanced-tunnels --verify
 ```
 
-With no arguments the script regenerates the committed example. Pass script
-options after `--`. Set `--wasm-cache DIR` before `run` to enable the Linux cache.
+Pass script options after `--`. Set `--wasm-cache DIR` before `run` to enable
+the Linux cache. For a new script with editor support, run
+`logisim-cli python init demo` and see the [SDK guide](../../../docs/python-sdk.md).
 
 The [builder](build_pipeline_interrupt.py) reads the
-[course project](../../course/pipeline-interrupt.lrs) through the bundled
-SDK. It supplies logical nets to `layout_circuit` before wiring the nine
-child definitions. The flat processor floor plan uses IDs from this course
-snapshot to keep the five stages in order. Each sheet uses `route_nets`.
+[course project](../../course/pipeline-interrupt.lrs) through the SDK.
+`PatchBuilder` places components without aliases to preserve seeded IDs.
+Each `CircuitBuilder` turns port references into `NetSpec` objects and
+reuses them for layout and routing. `LayoutConfig` sets the gaps on the nine
+child definitions. The flat processor floor plan uses IDs from the course
+snapshot to keep the five stages in order.
 
 - **zero-tunnels** keeps the ten sheets and requires direct wiring with
   `tunnel_policy=never` and `preset=zero_tunnel`.
 - **balanced-tunnels** uses `auto` and the course signal names for selective
   tunnels. Pick this mode for the shortest total wire length of the rebuilds.
-- **hierarchical** starts from the direct wiring, then `auto_partition`
-  extracts Core and Counters and moves Interrupt inside Core. The four
-  combinational definitions remain identical to the zero-tunnel build.
-  Matching ports on the two boxes face each other. The SDK reroutes the
+- **hierarchical** starts from the direct wiring, then `partition()`
+  extracts explicit `PartitionGroup` selections for Core and Counters and
+  moves Interrupt inside Core. The four combinational definitions remain
+  identical to the zero-tunnel build.
+  `AppearancePort` places matching ports on facing edges. The SDK reroutes the
   dashboard using the requested policy after the cuts, keeping the internal
   nets wired so each cut has a directional interface.
 
-To change routing limits, set the fields of `RoutingPolicy` in the script's
-`select_policy` function. A dense sheet can return `route_blocked` if a
-required tunnel label has no room.
+The script's `select_policy` combines `RoutingPolicy` and `SubcircuitPolicy`
+in an `AuthoringPolicy`. Change the routing limits there. A dense sheet can
+return `route_blocked` if a required tunnel label has no room.
 
 ## Run directly with Python
 
-The script loads the matching SDK from `logisim-cli python sdk` in a
-temporary directory. No Python package installation is needed.
+A standalone `Client` uses the local SDK or loads a temporary copy from
+`logisim-cli python sdk`. No Python package installation is needed.
 
 ```sh
 python3 examples/cli/pipeline-interrupt/build_pipeline_interrupt.py --verify

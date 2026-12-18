@@ -1,85 +1,65 @@
 # CLI showcase
 
-Open these native `.lrs` projects in the desktop or headless CLI. Release packages
-ship only native examples. The repository keeps legacy course references in
-`examples/course/circ/`.
+Run these commands from the extracted package or repository root. Keep
+`examples/` and `plugins/` together. For `logisim-cli`, use `./logisim-cli`
+in a Linux or macOS package, `.\logisim-cli.exe` on Windows or
+`./target/release/logisim-cli` after building from source with
+`cargo build --release --locked --offline -p logisim-cli`.
 
-## LumenOS 1.0 on RV32IM
-
-The [v0.7.0 flagship showcase](lumenOS/README.md) builds the complete
-[LumenSoC board](lumenOS/lumen_soc.lrs) through the headless CLI. Run the
-following command from an extracted package or a checkout with a release CLI.
+## Try the counter
 
 ```sh
-python3 examples/cli/lumenOS/verify_lumenos.py --jobs 4
+logisim-cli inspect check examples/cli/counter.lrs
+logisim-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
+logisim-cli run examples/cli/build_showcase.py
 ```
 
-The verifier boots the RV32IM self-test and LumenOS, then forks the Greeter
-checkpoint into four sessions for `uname`, RAMFS, Fibonacci and a pixel-art demo.
-Keep the `examples/` and `plugins/` directories together so Lumen I/O resolves.
-
-## Five-stage interrupt pipeline
-
-Open the [tunnel-free dashboard](pipeline-interrupt/pipeline-interrupt.lrs)
-to follow all five stages through three nested interrupts. Explore the
-processor, counter bank and interrupt controller in their own sheets.
-The [build guide](pipeline-interrupt/README.md) compares the hierarchical
-and two flat presets and shows how to run the SDK builder and trace checks.
-
-## Small examples
+The first two commands work without Python. The third runs the
+[showcase verifier](build_showcase.py) with Python 3.10+ and the matching
+[typed SDK](../../docs/python-sdk.md). Read the script output in `data.stdout`.
+It checks each probe, converts a temporary copy to legacy XML, repeats the
+simulation and converts back to byte-identical native bytes.
 
 | Native project | Verified behavior |
 | --- | --- |
-| [counter.lrs](counter.lrs) | After six clock ticks, the four-bit Count probe reads 3 (`0011`). |
+| [counter.lrs](counter.lrs) | After six ticks, the four-bit Count probe reads 3 (`0011`). |
 | [adder.lrs](adder.lrs) | Set A to 5 and B to 3. The Sum probe reads 8 (`1000`). |
 | [register-file.lrs](register-file.lrs) | Set Read address A to 1 and send the course plugin's `write` action with argument `1 DEADBEEF`. Read A returns `0xDEADBEEF`. |
 
-Conversion preserves the persistent IDs of circuits, components and wires. Use
-`agent_id` from a project snapshot to refer to the same object after reopening.
-Keep the register-file project in its package layout so
-`../../plugins/course/course.wasm` resolves to the bundled module.
-
-## Open and export
-
-From the unpacked Linux package directory:
+Use `--` to pass script arguments. To keep the three legacy copies, choose a
+directory without existing showcase files. To export only one project, use
+`convert`. The CLI rebases plugin paths and preserves persistent IDs.
 
 ```sh
-./logisim-rs examples/cli/counter.lrs
-./logisim-cli serve
+logisim-cli run examples/cli/build_showcase.py -- --export-legacy legacy-copies
+logisim-cli convert examples/cli/adder.lrs --output adder-copy.circ
 ```
 
-In the running CLI, send the first line and substitute its returned
-`data.session_id` for `ID` in the following lines. The export creates a
-separate XML file. Choose a fresh output name.
+## Explore larger designs
 
-```jsonl
-{"tool":"project_open","arguments":{"path":"examples/cli/adder.lrs"}}
-{"tool":"project_snapshot","arguments":{"session":"ID"}}
-{"tool":"project_convert","arguments":{"session":"ID","output":"adder-copy.circ"}}
-{"tool":"project_close","arguments":{"session":"ID"}}
-```
-
-In the desktop, new projects and **Save As** default to `.lrs`. Direct **Save**
-on an opened `.circ` keeps its XML binding. Use **Save As… → Legacy Logisim (*.circ)**
-to switch the working file. Use the CLI’s `project_convert` command above
-for a separate copy. Both paths report properties XML cannot preserve.
-
-## Verify the three small examples
-
-Run these commands from the repository root.
+- [LumenOS on RV32IM](lumenOS/README.md) builds a 14-circuit board, boots a
+  self-test and runs four shell sessions from one login checkpoint.
+- [Interrupt pipeline](pipeline-interrupt/README.md) compares three routing
+  and hierarchy presets against the course CPU through three nested interrupts.
 
 ```sh
-cargo build --release --locked --offline -p logisim-cli
-python3 examples/cli/build_showcase.py
+logisim-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
+logisim-cli run examples/cli/pipeline-interrupt/build_pipeline_interrupt.py -- --verify --output cpu.lrs
 ```
 
-The script opens each native project with the public CLI and checks the
-probe values above. In a temporary directory, it exports a legacy `.circ` copy,
-repeats the simulation and converts the XML back to byte-identical `.lrs`.
-The original projects stay unchanged. To keep three separate
-legacy copies, run the command below with a destination containing no existing
-showcase files. The CLI rebases plugin paths for that destination.
+## Write your own script
 
 ```sh
-python3 examples/cli/build_showcase.py --export-legacy /tmp/logisim-showcase-export
+logisim-cli python init demo
+logisim-cli run demo/circuit.py
 ```
+
+Open the new `demo` directory in your editor for Pyright configuration,
+`typings/logisim_cli.pyi` and a working inverter. Use `managed()` with
+[`logisim-cli run`](../../docs/cli.md) for trusted scripts.
+
+All four examples also run directly, for example
+`python3 examples/cli/build_showcase.py`. The [shared helper](showcase_sdk.py)
+uses an importable `logisim_cli` or exports it with `logisim-cli python sdk`
+in a temporary directory. The SDK's `Client` starts and closes the standalone
+service. No third-party Python packages are required.

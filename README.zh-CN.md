@@ -120,10 +120,12 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 ## 无界面 CLI
 
-阅读 [CLI 指南](docs/cli.md)或运行 `logisim-cli --help`。在任意命令后添加 `--help` 可查看用法示例。在解压目录或仓库根目录下试运行计数器，并创建 Python 工作区。
+阅读 [CLI 指南](docs/cli.md)或运行 `logisim-cli --help`。在任意命令后添加 `--help` 可查看用法示例。在解压目录或仓库根目录下试运行计数器、验证小型示例并创建 Python 工作区。请将下方的 `logisim-cli` 替换为 Linux 或 macOS 发行包中的 `./logisim-cli`、Windows 发行包中的 `.\logisim-cli.exe` 或源码构建后的 `./target/release/logisim-cli`。
 
 ```sh
+logisim-cli inspect check examples/cli/counter.lrs
 logisim-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
+logisim-cli run examples/cli/build_showcase.py
 logisim-cli python init demo
 logisim-cli run demo/circuit.py
 ```
@@ -132,7 +134,7 @@ logisim-cli run demo/circuit.py
 
 其他语言可以通过 [`logisim-cli serve`](docs/cli.md#stateful-json-protocol) 逐行发送 JSON 请求。会话保留未保存的编辑、仿真状态和检查点。使用[声明式测试](docs/cli.md#declarative-tests)可重复验证电路并导出 VCD 波形。
 
-[LumenOS 示例](examples/cli/lumenOS/README.md)通过 JSON CLI 搭建 LumenSoC 的全部 14 个电路。运行 `python3 examples/cli/lumenOS/verify_lumenos.py --jobs 4` 即可执行 RV32IM 自检，启动一次 LumenOS，再从登录界面的检查点并行运行四个独立的 Shell 会话。
+[LumenOS 示例](examples/cli/lumenOS/README.md)通过带类型标注的 Python SDK 搭建 LumenSoC 的全部 14 个电路。运行 `logisim-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4` 即可执行 RV32IM 自检，启动一次 LumenOS，再从登录界面的检查点并行运行四个独立的 Shell 会话。
 
 ## 从源码构建
 

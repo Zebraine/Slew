@@ -60,7 +60,7 @@ Check the outer `ok` first. Then inspect `data.ok` for electrical checks, `data.
 | `plugin_unavailable`, `plugin_error` | Wasm source, tool definition and runtime diagnostics |
 | `python_unavailable`, `script_failed`, `script_timeout` | Interpreter selection and captured output under `error.details` |
 
-Branch on stable [error codes](../crates/logisim-cli/src/errors.rs) and display the message for context.
+Branch on stable [error codes](https://github.com/Zebraine/logisim-rs/blob/main/crates/logisim-cli/src/errors.rs) and display the message for context.
 
 ## Declarative tests
 
@@ -78,7 +78,7 @@ Save the following as `counter-test.json` and run `logisim-cli sim test counter-
 }
 ```
 
-Each step has one operation. Use `setup` to load RAM, drive inputs or invoke plugin actions before sampling. Use `vcd` with a new `output` path for a waveform. For a batch, replace `steps` with `cases` containing individual named step lists. `sim test suite.json --jobs 4` runs independent cases and returns them in input order. Give every waveform its own output path. See the [typed test and simulation interfaces](../crates/logisim-cli/python/logisim_cli.pyi) for step fields and result shapes.
+Each step has one operation. Use `setup` to load RAM, drive inputs or invoke plugin actions before sampling. Use `vcd` with a new `output` path for a waveform. For a batch, replace `steps` with `cases` containing individual named step lists. `sim test suite.json --jobs 4` runs independent cases and returns them in input order. Give every waveform its own output path. See the [typed test and simulation interfaces](https://github.com/Zebraine/logisim-rs/blob/main/crates/logisim-cli/python/logisim_cli.pyi) for step fields and result shapes.
 
 ## Stateful JSON protocol
 

@@ -40,18 +40,20 @@ Use **Reset** to start over. Shell files live in simulated RAM for this session.
 
 ## Verify and compare
 
-Use Python 3.10 or newer with the standard library. Run the scripts from the
-repository root or the extracted archive root. They find the packaged CLI
-or the standalone release binary in `target/release/`. For a source checkout,
-build the CLI separately from the desktop first.
+Run from the package or repository root with Python 3.10+ and the standard
+library. Use [the CLI for your platform](../README.md) in place of
+`logisim-cli`. Inspect the project, run until the Greeter LEDs light up, then
+check the full board with the [typed SDK](../../../docs/python-sdk.md).
 
 ```sh
-cargo build --release --locked --offline -p logisim-cli
+logisim-cli inspect check examples/cli/lumenOS/lumen_soc.lrs
+logisim-cli sim run examples/cli/lumenOS/lumen_soc.lrs --mode stable --ticks 20000 --watch '["HEX","LED","HALT"]' --until '{"target":"LED","op":"eq","value":127}'
+logisim-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 ```
 
-```sh
-python3 examples/cli/lumenOS/verify_lumenos.py --jobs 4
-```
+The last command runs in a managed session. To use a standalone client,
+run `python3 examples/cli/lumenOS/verify_lumenos.py --jobs 4`. Both commands
+use the same verification code and require no SDK installation.
 
 [The verifier](verify_lumenos.py) checks the electrical diagnostics and
 logical netlist, compares both ROMs with the image and checks that all five
@@ -65,16 +67,17 @@ division by zero and signed overflow. Both boots require the Stable engine.
 | LumenOS Greeter | `4C4F5331` | `7F` | 0 |
 | Shell shutdown | `48414C54` | `FF` | 1 |
 
-`simulation_run` stops at the Greeter using an `until` condition on the two
-panel probes. `simulation_checkpoint` saves that state once. Four
-`simulation_batch` cases send text to the keyboard, run their own shell commands
+`Simulation.run()` stops at the Greeter using an `until` condition on the two
+panel probes. `checkpoint()` saves that state once. Four
+`batch()` cases send text to the keyboard, run their own shell commands
 and check shutdown. Their RAM, keyboard queues and other device state are
 independent. The parent stays at the Greeter.
 
 Add `--compare` to replay the same cases with one job and measure the speedup.
 The art script takes more ticks than the other three combined. Timings depend
-on the host. On Linux, both scripts also accept `--wasm-cache DIR` for a
+on the host. On Linux, put `--wasm-cache DIR` before `run` for a
 [private Wasmtime cache](../../../docs/cli.md#private-wasmtime-cache).
+Standalone scripts accept the same option after the script name.
 
 From source, this additional test reads the rendered terminal glyphs, checks
 the shell and Fibonacci output, samples the RGB332 sunset and waits for the
@@ -87,22 +90,26 @@ cargo test --release --locked --offline -p logisim-examples lumenos -- --ignored
 ## Rebuild the circuit
 
 ```sh
-python3 examples/cli/lumenOS/build_lumen_soc.py
-python3 examples/cli/lumenOS/build_lumen_soc.py --hex examples/cli/lumenOS/bringup.hex --output bringup.lrs
+logisim-cli run examples/cli/lumenOS/build_lumen_soc.py
+logisim-cli run examples/cli/lumenOS/build_lumen_soc.py -- --hex examples/cli/lumenOS/bringup.hex --output bringup.lrs
 ```
 
-The first command replaces the bundled board. Use `--output` for a separate
-copy. The [builder](build_lumen_soc.py) calls `project_create` with
-`main="LumenSoC"` and `id_seed="logisim-rs/LumenSoC/v1"`. It adds the 13
-child circuits and their components in one `project_patch` batch using
-circuit aliases. It then routes from the terminal positions and interface
-offsets in `project_snapshot`.
+The first command regenerates the bundled board. The second creates a separate
+diagnostic board. You can also run `python3 examples/cli/lumenOS/build_lumen_soc.py`.
+To start a related project with editor stubs, run `logisim-cli python init board`.
 
-After `project_check`, the builder calls `project_save` directly and reopens
-the board to verify it. When rebuilding an existing file, it supplies the
-SHA-256 read before generation so concurrent changes cause a conflict. The
-same inputs produce byte-identical boards. The Lumen I/O module path stays
-relative with an empty fallback.
+The [builder](build_lumen_soc.py) calls `Client.create()` with
+`main="LumenSoC"` and `id_seed="logisim-rs/LumenSoC/v1"`. A single
+`Project.edit()` batch places all 13 child definitions and their parts.
+Each definition has a temporary alias. `PatchBuilder` places the individual
+parts without aliases to preserve their seeded IDs. Wiring follows the
+terminal positions and interface offsets in `Project.snapshot()`.
+
+The builder checks the board before saving and after reopening. For an
+existing file, `Project.save()` receives its original SHA-256 to detect
+concurrent changes. Rebuilding in the same directory reproduces the file
+byte for byte. A different output directory can change the relative
+Lumen I/O path and the five plugin instance IDs. The fallback stays empty.
 
 ## Explore the hardware
 
