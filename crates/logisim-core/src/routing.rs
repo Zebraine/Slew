@@ -1,0 +1,178 @@
+//! Bounded Manhattan wiring. Plans borrow no circuit state and allocate no document IDs.
+//! Apply a successful plan with Circuit::add_wire and Circuit::add_component.
+mod search;
+mod tunnels;
+
+#[cfg(test)]
+mod tests;
+
+use crate::{Circuit, Component, Connectivity, Facing, GRID, Id, Kind, Point, Terminal, WireIndex};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RouteStyle {
+    Wire,
+    WireOrTunnel,
+    Tunnel,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RouteError {
+    InvalidEndpoint,
+    InvalidTunnelName,
+    WidthMismatch(Vec<Option<u8>>),
+    Blocked,
+}
+
+#[derive(Default, Debug)]
+pub struct Route {
+    pub wires: Vec<(Point, Point)>,
+    pub tunnels: Vec<Component>,
+}
+
+/// Terminals are (component ID, port index) in tree growth order. A tunnel
+/// label must be fresh to avoid silently attaching unrelated named nets.
+pub fn route(
+    circuit: &Circuit,
+    endpoints: &[(Id, usize)],
+    style: RouteStyle,
+    tunnel_name: Option<&str>,
+) -> Result<Route, RouteError> {
+    if !(2..=64).contains(&endpoints.len()) {
+        return Err(RouteError::InvalidEndpoint);
+    }
+    let nets = circuit.connectivity();
+    let mut terminals = Vec::new();
+    let mut widths = Vec::new();
+    let mut seen = BTreeSet::new();
+    for &(id, index) in endpoints {
+        let t = nets
+            .terminals
+            .iter()
+            .find(|t| t.component.id == id && t.index == index)
+            .ok_or(RouteError::InvalidEndpoint)?;
+        widths.push(t.component.port_width(index));
+        if seen.insert(t.net) {
+            terminals.push(t);
+        }
+    }
+    let bits = widths.iter().flatten().copied().next().unwrap_or(1);
+    if widths.iter().flatten().any(|&width| width != bits) {
+        return Err(RouteError::WidthMismatch(widths));
+    }
+    if let Some(name) = tunnel_name
+        && (style == RouteStyle::Wire || name.trim().is_empty() || name.chars().count() > 64)
+    {
+        return Err(RouteError::InvalidTunnelName);
+    }
+    if terminals.len() == 1 {
+        return Ok(Route::default());
+    }
+    let layout = Layout::new(circuit, &nets);
+    if style != RouteStyle::Tunnel {
+        match layout.tree(&terminals) {
+            Err(RouteError::Blocked) if style == RouteStyle::WireOrTunnel => {}
+            result => return result,
+        }
+    }
+    layout.tunnels(&terminals, bits, tunnel_name)
+}
+
+#[derive(Clone, Copy)]
+struct Rect {
+    min: Point,
+    max: Point,
+}
+
+impl Rect {
+    fn new(a: Point, b: Point) -> Self {
+        Self {
+            min: Point::new(a.x.min(b.x), a.y.min(b.y)),
+            max: Point::new(a.x.max(b.x), a.y.max(b.y)),
+        }
+    }
+
+    fn body(c: &Component) -> Self {
+        let (min, max) = c.grid_bounds();
+        Self { min, max }
+    }
+
+    fn contains(self, p: Point) -> bool {
+        (self.min.x..=self.max.x).contains(&p.x) && (self.min.y..=self.max.y).contains(&p.y)
+    }
+
+    fn touches(self, other: Self) -> bool {
+        self.min.x <= other.max.x
+            && self.max.x >= other.min.x
+            && self.min.y <= other.max.y
+            && self.max.y >= other.min.y
+    }
+
+    fn inside(self, p: Point) -> bool {
+        self.min.x < p.x && p.x < self.max.x && self.min.y < p.y && p.y < self.max.y
+    }
+}
+
+// Native documents may contain unsnapped older placements. Never round an
+// endpoint or miss a foreign pin or wire end between two adjacent grid points.
+fn on_grid(p: Point) -> bool {
+    p.x % GRID == 0 && p.y % GRID == 0
+}
+
+fn routable(p: Point) -> bool {
+    on_grid(p) && p.x.unsigned_abs() <= 1_000_000 && p.y.unsigned_abs() <= 1_000_000
+}
+
+struct Layout<'a> {
+    circuit: &'a Circuit,
+    nets: &'a Connectivity<'a>,
+    pins: BTreeMap<Point, usize>,
+    wires: WireIndex<'a>,
+    bodies: Vec<(Id, Rect)>,
+    off_grid: bool,
+}
+
+impl<'a> Layout<'a> {
+    fn new(circuit: &'a Circuit, nets: &'a Connectivity<'a>) -> Self {
+        let off_grid = nets.terminals.iter().any(|t| !on_grid(t.point))
+            || circuit.wires.iter().any(|w| !on_grid(w.a) || !on_grid(w.b));
+        Self {
+            circuit,
+            nets,
+            pins: nets.terminals.iter().map(|t| (t.point, t.net)).collect(),
+            wires: WireIndex::new(&circuit.wires),
+            bodies: circuit
+                .components
+                .iter()
+                .map(|c| (c.id, Rect::body(c)))
+                .collect(),
+            off_grid,
+        }
+    }
+
+    fn clears_bodies(&self, a: Point, b: Point) -> bool {
+        let edge = Rect::new(a, b);
+        self.bodies.iter().all(|&(id, body)| {
+            if edge.max.x <= body.min.x
+                || edge.min.x >= body.max.x
+                || edge.max.y <= body.min.y
+                || edge.min.y >= body.max.y
+            {
+                return true;
+            }
+            // Some terminal bounds include padding (e.g. a splitter). Permit
+            // only a single step clearing its own body, never a path through it.
+            let port = match (body.inside(a), body.inside(b)) {
+                (true, false) => a,
+                (false, true) => b,
+                _ => return false,
+            };
+            self.pins.contains_key(&port)
+                && self
+                    .nets
+                    .terminals
+                    .iter()
+                    .any(|t| t.point == port && t.component.id == id)
+        })
+    }
+}

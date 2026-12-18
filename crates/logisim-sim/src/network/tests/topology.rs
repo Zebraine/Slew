@@ -209,3 +209,36 @@ fn randomized_topology_matches_linear_oracle_including_splitters_and_duplicate_w
         compare(&c);
     }
 }
+
+#[test]
+fn routed_orthogonal_crossing_preserves_two_distinct_buses() {
+    use logisim_core::{
+        Facing,
+        routing::{RouteStyle, route},
+    };
+    let mut c = Circuit::default();
+    let [left, right, top, bottom] = [
+        (0, 0, Facing::East),
+        (120, 0, Facing::West),
+        (60, -80, Facing::South),
+        (60, 80, Facing::North),
+    ]
+    .map(|(x, y, facing)| {
+        let mut pin = Component::new(Kind::Pin, Point::new(x, y));
+        pin.facing = facing;
+        (c.add_component(pin), 0)
+    });
+    c.add_wire(Point::new(60, -80), Point::new(60, 80));
+    let plan = route(&c, &[left, right], RouteStyle::Wire, None).unwrap();
+    assert_eq!(plan.wires, [(Point::ZERO, Point::new(120, 0))]);
+    for (a, b) in plan.wires {
+        c.add_wire(a, b).unwrap();
+    }
+    c.normalize_wires();
+    let topology = Topology::new(&c);
+    let nets: Vec<_> = topology.nets().collect();
+    assert_eq!(nets.len(), 2);
+    assert_eq!(nets[0].ports, [top, bottom]);
+    assert_eq!(nets[1].ports, [left, right]);
+    assert_ne!(nets[0].bit_ids, nets[1].bit_ids);
+}

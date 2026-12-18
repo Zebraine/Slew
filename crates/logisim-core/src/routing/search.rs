@@ -1,0 +1,228 @@
+use super::*;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+const MAX_POPS: usize = 40_000;
+const TURN: u64 = 15;
+const CROSSING: u64 = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Dir {
+    Horizontal,
+    Vertical,
+}
+
+type State = (Point, Dir);
+
+impl Rect {
+    fn distance(self, p: Point) -> u64 {
+        u64::from(p.x.abs_diff(p.x.clamp(self.min.x, self.max.x)))
+            + u64::from(p.y.abs_diff(p.y.clamp(self.min.y, self.max.y)))
+    }
+
+    fn extend(&mut self, p: Point) {
+        self.min.x = self.min.x.min(p.x);
+        self.min.y = self.min.y.min(p.y);
+        self.max.x = self.max.x.max(p.x);
+        self.max.y = self.max.y.max(p.y);
+    }
+}
+
+impl Layout<'_> {
+    pub(super) fn tree(&self, terminals: &[&Terminal<'_>]) -> Result<Route, RouteError> {
+        let first = terminals[0];
+        let mut window = Rect::new(first.point, first.point);
+        let requested: BTreeSet<_> = terminals.iter().map(|t| t.net).collect();
+        for t in &self.nets.terminals {
+            if requested.contains(&t.net) {
+                window.extend(t.point);
+            }
+        }
+        for (wire, net) in self.circuit.wires.iter().zip(&self.nets.wire_nets) {
+            if requested.contains(net) {
+                window.extend(wire.a);
+                window.extend(wire.b);
+            }
+        }
+
+        let mut plan = Route::default();
+        let mut connected = BTreeSet::from([first.net]);
+        for terminal in &terminals[1..] {
+            let mut starts = BTreeSet::new();
+            let mut goals = Vec::new();
+            for t in &self.nets.terminals {
+                if connected.contains(&t.net) {
+                    goals.push(Rect::new(t.point, t.point));
+                } else if t.net == terminal.net {
+                    starts.insert(t.point);
+                }
+            }
+            for (w, &net) in self.circuit.wires.iter().zip(&self.nets.wire_nets) {
+                if connected.contains(&net) {
+                    goals.push(Rect::new(w.a, w.b));
+                } else if net == terminal.net {
+                    starts.extend([w.a, w.b]);
+                }
+            }
+            goals.extend(plan.wires.iter().map(|&(a, b)| Rect::new(a, b)));
+            let leg = Leg {
+                layout: self,
+                source: terminal.net,
+                connected: &connected,
+                goals,
+            };
+            let mut budget = MAX_POPS;
+            let path = [120, 240]
+                .into_iter()
+                .find_map(|padding| {
+                    let delta = Point::new(padding, padding);
+                    leg.search(
+                        &starts,
+                        Rect::new(window.min - delta, window.max + delta),
+                        &mut budget,
+                    )
+                })
+                .ok_or(RouteError::Blocked)?;
+            plan.wires.extend(path);
+            connected.insert(terminal.net);
+        }
+        Ok(plan)
+    }
+}
+
+struct Leg<'a> {
+    layout: &'a Layout<'a>,
+    source: usize,
+    connected: &'a BTreeSet<usize>,
+    // Degenerate rectangles represent both single terminals and full wire
+    // interiors, without rasterizing long wires or inserting phantom junctions.
+    goals: Vec<Rect>,
+}
+
+impl Leg<'_> {
+    fn foreign(&self, net: usize) -> bool {
+        net != self.source && !self.connected.contains(&net)
+    }
+
+    /// None forbids this point. A positive cost allows only a straight crossing.
+    fn cost(&self, p: Point, dir: Dir) -> Option<u64> {
+        if self
+            .layout
+            .pins
+            .get(&p)
+            .is_some_and(|&net| self.foreign(net))
+        {
+            return None;
+        }
+        let mut cost = Some(0);
+        self.layout.wires.visit(p, |i, wire| {
+            if self.foreign(self.layout.nets.wire_nets[i]) {
+                if wire.a == p || wire.b == p || wire.horizontal() == (dir == Dir::Horizontal) {
+                    cost = None;
+                } else if cost.is_some() {
+                    cost = Some(CROSSING);
+                }
+            }
+        });
+        cost
+    }
+
+    fn distance(&self, p: Point) -> u64 {
+        self.goals
+            .iter()
+            .map(|g| g.distance(p))
+            .min()
+            .expect("nonempty tree")
+    }
+
+    fn search(
+        &self,
+        starts: &BTreeSet<Point>,
+        window: Rect,
+        budget: &mut usize,
+    ) -> Option<Vec<(Point, Point)>> {
+        // The full ordering, including point and axis, breaks ties independently
+        // of hashing, allocation order and the platform's heap implementation.
+        let mut queue = BinaryHeap::new();
+        let mut best = BTreeMap::new();
+        for &start in starts {
+            if !routable(start) {
+                continue;
+            }
+            let distance = self.distance(start);
+            if distance > *budget as u64 * GRID as u64 {
+                continue;
+            }
+            for dir in [Dir::Horizontal, Dir::Vertical] {
+                if self.cost(start, dir) == Some(0) {
+                    let state = (start, dir);
+                    queue.push(Reverse((distance, distance, state)));
+                    best.insert(state, (0, None));
+                }
+            }
+        }
+        while let Some(Reverse((total, distance, state @ (p, dir)))) = queue.pop() {
+            *budget = budget.checked_sub(1)?;
+            let cost = total - distance;
+            if cost != best[&state].0 {
+                continue;
+            }
+            let crossing = self.cost(p, dir)? != 0;
+            if distance == 0 && !crossing {
+                return Some(segments(state, &best));
+            }
+            for facing in Facing::ALL {
+                let delta = facing.transform(Point::new(1, 0));
+                let axis = if delta.y == 0 {
+                    Dir::Horizontal
+                } else {
+                    Dir::Vertical
+                };
+                let q = p + facing.transform(Point::new(GRID, 0));
+                if (crossing && axis != dir) || !window.contains(q) || !routable(q) {
+                    continue;
+                }
+                let Some(mut penalty) = self.cost(q, axis) else {
+                    continue;
+                };
+                if !self.layout.clears_bodies(p, q) {
+                    continue;
+                }
+                if self.layout.off_grid {
+                    let Some(extra) = (1..GRID).try_fold(0, |sum, i| {
+                        let at = p + Point::new(delta.x * i, delta.y * i);
+                        self.cost(at, axis).map(|v| sum + v)
+                    }) else {
+                        continue;
+                    };
+                    penalty += extra;
+                }
+                let next = (q, axis);
+                let next_cost = cost + GRID as u64 + penalty + if dir != axis { TURN } else { 0 };
+                if best.get(&next).is_some_and(|&(old, _)| old <= next_cost) {
+                    continue;
+                }
+                best.insert(next, (next_cost, Some(state)));
+                let remaining = self.distance(q);
+                queue.push(Reverse((next_cost + remaining, remaining, next)));
+            }
+        }
+        None
+    }
+}
+
+fn segments(mut state: State, best: &BTreeMap<State, (u64, Option<State>)>) -> Vec<(Point, Point)> {
+    let mut wires = Vec::new();
+    let mut end = state.0;
+    while let Some(previous) = best[&state].1 {
+        if previous.1 != state.1 {
+            wires.push((end, previous.0));
+            end = previous.0;
+        }
+        state = previous;
+    }
+    if state.0 != end {
+        wires.push((end, state.0));
+    }
+    wires
+}

@@ -1,0 +1,189 @@
+use super::*;
+use crate::Wire;
+
+fn pin(circuit: &mut Circuit, x: i32, y: i32, facing: Facing) -> (Id, usize) {
+    let mut component = Component::new(Kind::Pin, Point::new(x, y));
+    component.facing = facing;
+    (circuit.add_component(component), 0)
+}
+
+fn apply(circuit: &mut Circuit, plan: Route) {
+    for (a, b) in plan.wires {
+        assert!(routable(a) && routable(b));
+        circuit.add_wire(a, b).unwrap();
+    }
+    for tunnel in plan.tunnels {
+        circuit.add_component(tunnel);
+    }
+    circuit.normalize_wires();
+}
+
+#[test]
+fn routes_around_an_ic_and_coalesces_steps() {
+    let mut c = Circuit::default();
+    let ports = [
+        pin(&mut c, 0, 0, Facing::East),
+        pin(&mut c, 280, 0, Facing::West),
+    ];
+    let rom = Component::new(Kind::Rom, Point::new(210, 0));
+    let (min, max) = rom.grid_bounds();
+    c.add_component(rom);
+    let plan = route(&c, &ports, RouteStyle::Wire, None).unwrap();
+    assert_eq!(plan.wires.len(), 3);
+    assert_eq!(
+        plan.wires,
+        route(&c, &ports, RouteStyle::Wire, None).unwrap().wires
+    );
+    for &(a, b) in &plan.wires {
+        let w = Rect::new(a, b);
+        assert!(w.max.x <= min.x || w.min.x >= max.x || w.max.y <= min.y || w.min.y >= max.y);
+    }
+    apply(&mut c, plan);
+    assert!(
+        route(&c, &ports, RouteStyle::Wire, None)
+            .unwrap()
+            .wires
+            .is_empty()
+    );
+}
+
+#[test]
+fn no_short_at_a_collinear_obstacle_elbow_or_off_grid_end() {
+    for (x, y) in [(40, 0), (45, 0), (40, 40)] {
+        let mut c = Circuit::default();
+        let ports = [
+            pin(&mut c, 0, 0, Facing::East),
+            pin(&mut c, 120, 0, Facing::West),
+        ];
+        let elbow = Point::new(x, y);
+        c.add_wire(Point::new(x, -50), elbow);
+        c.add_wire(elbow, Point::new(90, y));
+        let plan = route(&c, &ports, RouteStyle::Wire, None).unwrap();
+        for &(a, b) in &plan.wires {
+            let segment = Wire { id: 0, a, b };
+            assert!(!c.wires.iter().any(|w| w.touches(segment)));
+        }
+        apply(&mut c, plan);
+        assert_eq!(c.connectivity().net_count, 2);
+    }
+}
+
+#[test]
+fn four_terminal_tree_branches_on_wire_interiors_and_avoids_foreign_pin() {
+    let mut c = Circuit::default();
+    let ports = [
+        pin(&mut c, 0, 0, Facing::East),
+        pin(&mut c, 200, 0, Facing::West),
+        pin(&mut c, 60, -100, Facing::South),
+        pin(&mut c, 140, 100, Facing::North),
+    ];
+    pin(&mut c, 140, 50, Facing::East);
+    let plan = route(&c, &ports, RouteStyle::Wire, None).unwrap();
+    assert!(
+        plan.wires
+            .contains(&(Point::new(60, 0), Point::new(60, -100)))
+    );
+    apply(&mut c, plan);
+    let nets = c.connectivity();
+    assert!(
+        nets.terminals[..4]
+            .iter()
+            .all(|p| p.net == nets.terminals[0].net)
+    );
+    assert_ne!(nets.terminals[4].net, nets.terminals[0].net);
+    assert!(
+        route(&c, &ports, RouteStyle::Wire, None)
+            .unwrap()
+            .wires
+            .is_empty()
+    );
+}
+
+#[test]
+fn reuses_matching_tunnels_and_branches_away_from_foreign_crossing() {
+    let mut c = Circuit::default();
+    let a = pin(&mut c, 0, 0, Facing::East);
+    let b = pin(&mut c, 600, -100, Facing::South);
+    let mut t = Component::new(Kind::Tunnel, Point::new(100, 0));
+    t.facing = Facing::West;
+    c.add_component(t);
+    c.add_component(Component::new(Kind::Tunnel, Point::new(500, 0)));
+    c.add_wire(Point::ZERO, Point::new(100, 0));
+    c.add_wire(Point::new(500, 0), Point::new(700, 0));
+    c.add_wire(Point::new(600, -40), Point::new(600, 40));
+    let plan = route(&c, &[a, b], RouteStyle::Wire, None).unwrap();
+    assert!(
+        !plan
+            .wires
+            .iter()
+            .any(|&(a, b)| [a, b].contains(&Point::new(600, 0)))
+    );
+    apply(&mut c, plan);
+    let nets = c.connectivity();
+    assert_eq!(nets.net_count, 2);
+    assert_eq!(nets.terminals[0].net, nets.terminals[1].net);
+}
+
+#[test]
+fn blocked_tree_discards_partial_legs_and_falls_back_to_fresh_tunnels() {
+    let mut c = Circuit::default();
+    let ports = [
+        pin(&mut c, 0, 0, Facing::East),
+        pin(&mut c, 100, 0, Facing::West),
+        pin(&mut c, 400, 0, Facing::East),
+    ];
+    for pin in &mut c.components {
+        pin.bits = 8;
+    }
+    let mut used = Component::new(Kind::Tunnel, Point::new(50, 200));
+    used.label = "net_1".into();
+    c.add_component(used);
+    for y in (-280..=280).step_by(70) {
+        c.add_component(Component::new(Kind::Rom, Point::new(300, y)));
+    }
+    assert_eq!(
+        route(&c, &ports, RouteStyle::Wire, None).unwrap_err(),
+        RouteError::Blocked
+    );
+    assert_eq!(
+        route(&c, &ports, RouteStyle::WireOrTunnel, Some("net_1")).unwrap_err(),
+        RouteError::InvalidTunnelName
+    );
+    let plan = route(&c, &ports, RouteStyle::WireOrTunnel, None).unwrap();
+    assert_eq!(plan.wires.len(), 3);
+    assert_eq!(plan.tunnels.len(), 3);
+    for (t, &(a, b)) in plan.tunnels.iter().zip(&plan.wires) {
+        assert_eq!(t.position, b);
+        assert_eq!(t.bits, 8);
+        assert_eq!(t.label, "net_2");
+        assert_eq!(a, b + t.facing.transform(Point::new(20, 0)));
+        assert!(
+            !c.components
+                .iter()
+                .any(|c| Rect::body(c).touches(Rect::body(t)))
+        );
+    }
+    apply(&mut c, plan);
+    assert!(
+        route(&c, &ports, RouteStyle::Tunnel, None)
+            .unwrap()
+            .tunnels
+            .is_empty()
+    );
+}
+
+#[test]
+fn boxed_in_terminal_cannot_escape_by_tunnel() {
+    let mut c = Circuit::default();
+    let ports = [
+        pin(&mut c, 0, 0, Facing::East),
+        pin(&mut c, 200, 0, Facing::West),
+    ];
+    for (x, y) in [(10, 0), (0, -10), (0, 10)] {
+        pin(&mut c, x, y, Facing::East);
+    }
+    assert_eq!(
+        route(&c, &ports, RouteStyle::WireOrTunnel, None).unwrap_err(),
+        RouteError::Blocked
+    );
+}
