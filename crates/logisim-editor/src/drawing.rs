@@ -182,7 +182,7 @@ pub fn circuit(
             let color = wire
                 .and_then(|id| simulation.wires.style(&id))
                 .map_or(paint.ink, |s| palette.ink(s.0));
-            p.circle_filled(screen, 3.0, color);
+            p.connection(screen, 3.0, color);
         }
     }
     for i in 0..cache.visible_bodies.len() {
@@ -229,7 +229,10 @@ fn component_with_ports(
         paint.component_ink(c.color, c.color_alpha)
     };
     let position = canvas.screen(c.position);
-    let retain = !ghost && !selected && cache::static_extent(c);
+    let retain = !ghost
+        && !selected
+        && cache::static_extent(c)
+        && !(c.kind == Kind::Text && p.sink.compact());
     if retain && let Some(r) = p.sink.reuse_body(c.id, position) {
         if let Some(bounds) = p.measuring.get() {
             p.measuring.set(Some(bounds.union(r)));
@@ -246,7 +249,7 @@ fn component_with_ports(
     };
     for (index, &port) in ports.iter().enumerate() {
         let signal = simulation.and_then(|s| s.ports.style(&(c.id, index)));
-        p.circle_filled(
+        p.connection(
             canvas.screen(port),
             2.6,
             if ghost {
@@ -672,11 +675,25 @@ fn body(
             .paint(p, center, Align::Center);
         }
         Kind::Text => {
-            text.paint(
-                p,
-                canvas.screen_vec(text_origin(c).to_vec()),
-                Align::LeftTop,
-            );
+            // Keep large annotations anchored at their authored alignment
+            // when the ordinary scaled font would be hard to read.
+            if p.sink.compact() && c.font.size >= 16 {
+                let zoom = text
+                    .zoom
+                    .max(7. / (p.pixels_per_point * f32::from(c.font.size)));
+                let (x, y) = c.text_offset();
+                Label { zoom, ..text }.paint(
+                    p,
+                    canvas.screen(c.position) + vec2(x, y) * zoom,
+                    Align::LeftTop,
+                );
+            } else {
+                text.paint(
+                    p,
+                    canvas.screen_vec(text_origin(c).to_vec()),
+                    Align::LeftTop,
+                );
+            }
         }
     }
     if !matches!(c.kind, Kind::Text | Kind::Tunnel | Kind::PlaRom) && !c.label.is_empty() {

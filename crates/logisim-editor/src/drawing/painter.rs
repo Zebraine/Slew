@@ -126,6 +126,23 @@ impl<'a> Painter<'a> {
     pub(super) fn circle_filled(&self, center: PointF, radius: f32, fill: Rgba8) {
         self.circle(center, radius, fill, Stroke::default());
     }
+    pub(super) fn connection(&self, center: PointF, radius: f32, fill: Rgba8) {
+        if self.sink.compact() {
+            // One aligned square per contact. Keep junctions a little larger
+            // than ports, and leave other circular artwork untouched.
+            let scale = self.pixels_per_point;
+            let side = (radius * 1.25 * scale).round().max(1.);
+            let edge = |x: f32| (x * scale - side * 0.5).round() / scale;
+            let min = PointF::new(edge(center.x), edge(center.y));
+            self.rect_filled(
+                RectF::from_min_size(min, Vec2F::splat(side / scale)),
+                0.,
+                fill,
+            );
+        } else {
+            self.circle_filled(center, radius, fill);
+        }
+    }
     pub(super) fn measure(&self, text: &TextOp) -> TextMetrics {
         self.sink.measure(text)
     }

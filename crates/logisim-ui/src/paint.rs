@@ -12,7 +12,14 @@ use tiny_skia::{Path, PathBuilder, Rect};
 
 pub(crate) trait Target {
     const TEXT_MODE: RasterMode;
+    fn compact(&self) -> bool {
+        false
+    }
     fn clip(&mut self, rect: RectF);
+    /// Consume a prefix without crossing a clip, stamp or other primitive.
+    fn lines(&mut self, _ops: &[DrawOp], _clip: RectF) -> usize {
+        0
+    }
     // CPU export keeps the original path replay, including antialiasing.
     fn solid(&mut self, _bounds: RectF, _fill: Rgba8, _stroke: Stroke, _offset: f32) -> bool {
         false
@@ -132,7 +139,10 @@ pub(crate) fn replay<T: Target>(
     let mut parents = Vec::new();
     let mut error = None;
     out.clip(clip);
-    for op in ops {
+    let mut remaining = ops;
+    while let Some((op, rest)) = remaining.split_first() {
+        let run = remaining;
+        remaining = rest;
         match op {
             DrawOp::PushClip(r) => {
                 parents.push(clip);
@@ -144,7 +154,14 @@ pub(crate) fn replay<T: Target>(
                 out.clip(clip);
             }
             _ if clip.width() <= 0. || clip.height() <= 0. => continue,
-            DrawOp::Line { points, stroke } => polyline(out, points, false, *stroke),
+            DrawOp::Line { points, stroke } => {
+                let consumed = out.lines(run, clip);
+                if consumed == 0 {
+                    polyline(out, points, false, *stroke);
+                } else {
+                    remaining = &run[consumed..];
+                }
+            }
             DrawOp::Path {
                 points,
                 closed,
@@ -248,6 +265,9 @@ pub(crate) fn replay<T: Target>(
             }
             DrawOp::Image(image) => rasters.draw(image, clip, scale, |p, b| out.bitmap(p, b)),
             DrawOp::Text(label) => {
+                if out.compact() && label.font.size * scale < crate::text::MIN_LIVE_EM {
+                    continue;
+                }
                 let ink = match text.label(label, scale, T::TEXT_MODE) {
                     Ok(ink) => ink,
                     Err(e) => {

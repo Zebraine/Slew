@@ -322,6 +322,11 @@ impl DrawOp {
 /// Backends provide the same layout for measurement and painting. The commands
 /// are owned so the recording backend can retain paths and images without copying.
 pub trait CanvasSink {
+    /// Low-zoom live views can request simplified connection dots and
+    /// a minimum size for headings. Full scene recorders keep all detail.
+    fn compact(&self) -> bool {
+        false
+    }
     /// Identifies changes to working geometry, including previews.
     fn begin_geometry(&self, _generation: u64) {}
     /// A live backend can replay a previous body at this exact position in

@@ -2,6 +2,7 @@
 //! colors, previews and hit testing. Only this layer knows about device pixels.
 mod retained;
 mod sprites;
+mod wires;
 use crate::{
     paint::{self, Target},
     raster::{Bitmap, ImageDrops, RasterCache, budget},
@@ -30,6 +31,7 @@ pub struct GpuiCanvasSink {
     grid: RefCell<GridCache>,
     sprites: RefCell<Sprites>,
     retained: RefCell<retained::Bodies>,
+    wires: RefCell<wires::Wires>,
     drops: ImageDrops,
     pub(crate) hover: RefCell<HoverIndex>,
 }
@@ -51,6 +53,7 @@ impl GpuiCanvasSink {
             grid: RefCell::default(),
             sprites: RefCell::default(),
             retained: RefCell::default(),
+            wires: RefCell::default(),
             drops: ImageDrops::default(),
             hover: RefCell::default(),
         }
@@ -58,6 +61,7 @@ impl GpuiCanvasSink {
 
     fn reset_scene(&self) {
         self.retained.take();
+        self.wires.take();
         self.rasters.take();
         self.cache.take();
         self.hover.take();
@@ -205,21 +209,10 @@ impl GpuiCanvasSink {
         )
     }
 
-    fn paint_run(&self, window: &mut Window, rect: RectF, scene: &[DrawOp]) -> Result<(), String> {
-        let mut out = Live {
-            window,
-            drops: &self.drops,
-            mask: None,
-            grid: &mut self.grid.borrow_mut(),
-            sprites: &mut self.sprites.borrow_mut(),
-            error: None,
-        };
-        self.replay(&mut out, scene, rect, self.scale())?;
-        out.error.map_or(Ok(()), Err)
-    }
     /// Call in the paint phase with the prepared display list.
     pub fn paint(&self, window: &mut Window, rect: RectF, scene: &[DrawOp]) -> Result<(), String> {
         let result = self.paint_scene(window, rect, scene);
+        self.wires.borrow_mut().finish();
         // This includes evictions during prepaint and failed or transient draws.
         self.drops.flush(window);
         result
@@ -232,29 +225,10 @@ impl GpuiCanvasSink {
         scene: &[DrawOp],
     ) -> Result<(), String> {
         let mut first = 0;
-        // A homogeneous run of solid wire segments can share one GPUI
-        // ordering layer. Stop at every dash, badge or other primitive.
         let mut bodies = self.retained.borrow_mut();
-        let limit = bodies
-            .order
-            .first()
-            .map_or(scene.len(), |stamp| stamp.index);
-        let wire = |op: &DrawOp| matches!(op,DrawOp::Line{points,stroke} if paint::segment(*points,*stroke).is_some());
-        if limit > 32
-            && let Some(begin) = scene[..limit].iter().position(wire)
-            && !scene[..begin]
-                .iter()
-                .any(|op| matches!(op, DrawOp::PushClip(_) | DrawOp::PopClip))
-        {
-            let count = scene[begin..limit].iter().take_while(|op| wire(op)).count();
-            if count > 32 {
-                self.paint_run(window, rect, &scene[..begin])?;
-                let moving = self.sprites.borrow().moving;
-                window.paint_layer(|w| wire_run(w, rect, &scene[begin..begin + count], moving));
-                first = begin + count;
-            }
-        }
+        let mut wires = self.wires.borrow_mut();
         let mut out = Live {
+            wires: bodies.low_zoom().then_some(&mut wires),
             window,
             drops: &self.drops,
             mask: None,
@@ -282,6 +256,9 @@ impl GpuiCanvasSink {
 }
 
 impl CanvasSink for GpuiCanvasSink {
+    fn compact(&self) -> bool {
+        self.retained.borrow().low_zoom()
+    }
     fn begin_geometry(&self, generation: u64) {
         self.geometry(generation)
     }
@@ -309,6 +286,7 @@ fn bounds(r: RectF) -> Bounds<Pixels> {
 struct Live<'a> {
     window: &'a mut Window,
     drops: &'a ImageDrops,
+    wires: Option<&'a mut wires::Wires>,
     mask: Option<ContentMask<Pixels>>,
     grid: &'a mut GridCache,
     sprites: &'a mut Sprites,
@@ -318,8 +296,49 @@ struct Live<'a> {
 impl Target for Live<'_> {
     const TEXT_MODE: RasterMode = RasterMode::Live;
 
+    fn compact(&self) -> bool {
+        self.wires.is_some()
+    }
+
     fn clip(&mut self, r: RectF) {
         self.mask = Some(ContentMask { bounds: bounds(r) })
+    }
+
+    fn lines(&mut self, ops: &[DrawOp], clip: RectF) -> usize {
+        if ops.len() <= 32 {
+            return 0;
+        }
+        let count = ops
+            .iter()
+            .take_while(|op| wires::segment(op).is_some())
+            .count();
+        if count <= 32 {
+            if count > 0 {
+                wire_run(self.window, clip, &ops[..count], false);
+            }
+            return count;
+        }
+        let run = &ops[..count];
+        if let Some(wires) = &mut self.wires
+            && let Some((dest, image)) = wires.layer(
+                run,
+                clip,
+                self.window.scale_factor(),
+                self.sprites.moving,
+                self.drops,
+            )
+        {
+            let r = bounds(dest);
+            if let Err(e) = self.window.with_content_mask(self.mask, |w| {
+                w.paint_image(r, r, Default::default(), image, 0, false)
+            }) {
+                self.error = Some(e.to_string());
+            }
+        } else {
+            self.window
+                .paint_layer(|w| wire_run(w, clip, run, self.sprites.moving));
+        }
+        count
     }
 
     fn grid(&mut self, dots: GridDots) -> bool {
@@ -347,6 +366,20 @@ impl Target for Live<'_> {
             return false;
         }
         self.window.with_content_mask(self.mask, |w| {
+            // Compact contacts are already aligned. Avoid re-splitting
+            // them at floating-point noise from a fractional scale.
+            if self.wires.is_some()
+                && stroke.width == 0.
+                && [r.left(), r.right(), r.top(), r.bottom()]
+                    .into_iter()
+                    .all(|x| {
+                        let p = x * w.scale_factor();
+                        (p - p.round()).abs() < 0.001
+                    })
+            {
+                w.paint_quad(gpui::fill(bounds(r), crate::widgets::color(fill)));
+                return;
+            }
             let mut paint = |r, color: Rgba8, border| {
                 coverage(r, w.scale_factor(), border, |rect, alpha| {
                     w.paint_quad(gpui::fill(
@@ -429,6 +462,17 @@ impl Target for Live<'_> {
 fn wire_run(w: &mut Window, clip: RectF, ops: &[DrawOp], moving: bool) {
     let scale = w.scale_factor();
     let snap = |v: f32| (v * scale).round() / scale;
+    // Clip to the enclosing pixels, leaving final mask rounding to GPUI.
+    let outer = RectF::from_min_max(
+        PointF::new(
+            (clip.left() * scale).floor() / scale,
+            (clip.top() * scale).floor() / scale,
+        ),
+        PointF::new(
+            (clip.right() * scale).ceil() / scale,
+            (clip.bottom() * scale).ceil() / scale,
+        ),
+    );
     w.with_content_mask(
         Some(ContentMask {
             bounds: bounds(clip),
@@ -448,11 +492,16 @@ fn wire_run(w: &mut Window, clip: RectF, ops: &[DrawOp], moving: bool) {
                         r.max.x = snap(r.max.x);
                     }
                 }
+                let r = r.intersect(outer);
+                if r.width() <= 0. || r.height() <= 0. {
+                    continue;
+                }
                 coverage(r, scale, 0., |rect, alpha| {
-                    w.paint_quad(gpui::fill(
-                        bounds(rect),
-                        crate::widgets::color(stroke.color.opacity(alpha)),
-                    ))
+                    let color = stroke.color.opacity(alpha);
+                    if color.a == 0 {
+                        return;
+                    }
+                    w.paint_quad(gpui::fill(bounds(rect), crate::widgets::color(color)))
                 });
             }
         },
@@ -475,11 +524,14 @@ fn coverage(r: RectF, scale: f32, border: f32, mut emit: impl FnMut(RectF, f32))
             2
         } else if border > 0. && c < d {
             edges[4..].copy_from_slice(&[c.floor(), c.ceil(), d.floor(), d.ceil()]);
+            edges.sort_unstable_by(f32::total_cmp);
             8
         } else {
+            if edges[1] > edges[2] {
+                edges.swap(1, 2);
+            }
             4
         };
-        edges[..count].sort_unstable_by(f32::total_cmp);
         (1..count).filter_map(move |i| {
             let (lo, hi) = (edges[i - 1], edges[i]);
             if lo >= hi {

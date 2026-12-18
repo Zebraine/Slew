@@ -23,11 +23,19 @@ pub(crate) mod budget {
     pub const GLYPHS: usize = 8 * MIB;
     pub const PLUGINS: usize = 16 * MIB;
     pub const BODIES: usize = 32 * MIB;
+    // Dense wires share the body allowance only at low zoom.
+    pub const SMALL_BODIES: usize = 16 * MIB;
+    pub const WIRES: usize = 23 * MIB;
     pub const GRID: usize = 8 * MIB;
     pub const SPRITES: usize = 4 * MIB;
     pub const SCENE: usize = 8 * MIB;
-    const _: () =
-        assert!(TEXT + LAYOUTS + GLYPHS + PLUGINS + BODIES + GRID + SPRITES + SCENE <= 112 * MIB);
+    const _: () = {
+        assert!(BODIES <= SMALL_BODIES + WIRES);
+        assert!(
+            TEXT + LAYOUTS + GLYPHS + PLUGINS + SMALL_BODIES + WIRES + GRID + SPRITES + SCENE
+                <= 112 * MIB
+        );
+    };
 }
 
 /// The owner may be evicted during layout or CPU composition, without a
@@ -62,7 +70,7 @@ impl Drop for Texture {
 }
 
 impl Texture {
-    fn new(bgra: RgbaImage, drops: &ImageDrops) -> Self {
+    pub(crate) fn new(bgra: RgbaImage, drops: &ImageDrops) -> Self {
         Self {
             image: Arc::new(RenderImage::new(vec![Frame::new(bgra)])),
             drops: drops.clone(),
@@ -149,6 +157,12 @@ impl<K: Eq + Hash + Clone, V, const COUNT: usize, const LIMIT: usize> Cache<K, V
     /// As with removal and replacement, owned textures enqueue themselves.
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    pub fn trim_to(&mut self, bytes: usize) {
+        while self.bytes > bytes {
+            self.remove(self.first.unwrap());
+        }
     }
 
     fn detach(&mut self, i: usize) {

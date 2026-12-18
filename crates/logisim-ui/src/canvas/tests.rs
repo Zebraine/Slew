@@ -1,6 +1,8 @@
 use super::*;
 use logisim_editor::scene::DashPattern;
 
+mod low_zoom;
+
 #[test]
 fn circuit_and_project_boundaries_release_their_own_images() {
     use gpui::TestAppContext;

@@ -116,6 +116,7 @@ pub struct CircuitCache {
     pub(super) selected_net: BTreeSet<Id>,
     visual_bounds: Vec<Option<RectF>>,
     scale: Option<f32>,
+    compact: bool,
     artwork_outline: bool,
     language: Option<crate::i18n::Language>,
 }
@@ -205,12 +206,15 @@ impl CircuitCache {
 
     pub(super) fn prepare_view(&mut self, p: &Painter, artwork_outline: bool) {
         let scale = p.pixels_per_point;
+        let compact = p.sink.compact();
         if self.scale != Some(scale)
+            || self.compact != compact
             || self.language != Some(crate::i18n::current_language())
             || self.artwork_outline != artwork_outline
         {
             self.visual_bounds.fill(None);
             self.scale = Some(scale);
+            self.compact = compact;
             self.artwork_outline = artwork_outline;
             self.language = Some(crate::i18n::current_language());
         }
