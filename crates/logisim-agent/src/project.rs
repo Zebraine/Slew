@@ -162,13 +162,15 @@ fn component(c: &Component) -> Result<Value> {
             data["color"] = json!([c.color[0], c.color[1], c.color[2], c.color_alpha]);
         }
     }
+    let (min, max) = c.grid_bounds();
+    data["bounds"] = json!([point(min), point(max)]);
     let ports: Vec<_> = c
         .ports()
         .into_iter()
         .enumerate()
         .map(|(index, position)| {
             json!({
-                "index": index, "position": point(position), "bits": c.port_width(index)
+                "index": index, "name": c.port_name(index), "position": point(position), "bits": c.port_width(index)
             })
         })
         .collect();
@@ -224,10 +226,11 @@ mod tests {
         pin.bits = 8;
         let p = component(&pin);
         assert_eq!(p["three_state"], true);
+        assert_eq!(p["bounds"], json!([[-10, 54], [30, 86]]));
         assert_eq!(p["pull"], "down");
         assert_eq!(
             p["ports"][0],
-            json!({"index":0,"bits":8,"position":[30,70]})
+            json!({"index":0,"name":"io","bits":8,"position":[30,70]})
         );
         let mut gate = Component::new(Kind::Gate(Gate::Xor), Point::ZERO);
         gate.gate_options.negated = 2;

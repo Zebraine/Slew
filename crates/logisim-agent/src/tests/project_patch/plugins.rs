@@ -49,6 +49,8 @@ fn plugin_document_properties_defaults_identity_and_source_round_trip() {
     );
     assert_eq!(first["source"], source());
     assert_eq!(first["tool"]["ports"], catalog["tools"][0]["ports"]);
+    assert_eq!(first["ports"][0]["name"], first["tool"]["ports"][0]["id"]);
+    assert_eq!(first["bounds"], json!([[0, 200], [200, 320]]));
     assert_eq!(first["tool"]["keyboard"], catalog["tools"][0]["keyboard"]);
     assert_eq!(first["property_types"]["trigger"], "string");
     assert_eq!(first["facing"], "West");

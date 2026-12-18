@@ -1,5 +1,7 @@
 //! Persistent component attributes and defaults. No instance runtime state.
+mod bounds;
 mod connections;
+mod names;
 mod ports;
 
 use crate::{
@@ -152,3 +154,6 @@ impl Component {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

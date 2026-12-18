@@ -28,6 +28,15 @@ fn nested_instances_derive_the_target_interface_and_follow_core_wire_routing() {
     );
     assert_eq!(parent["interface_ports"][0]["pin"], *pin_id);
     let at = &parent["ports"][0]["position"];
+    assert_eq!(parent["ports"][0]["name"], "A");
+    for axis in 0..2 {
+        let at = at[axis].as_i64().unwrap();
+        assert!(
+            (parent["bounds"][0][axis].as_i64().unwrap()
+                ..=parent["bounds"][1][axis].as_i64().unwrap())
+                .contains(&at)
+        );
+    }
     let wire_end = json!([at[0].as_i64().unwrap() - 80, at[1]]);
     f.patch(json!([
         {"op":"add_wire","circuit":1,"from":at,"to":wire_end},
