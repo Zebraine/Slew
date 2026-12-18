@@ -75,6 +75,8 @@ Each instance has at most 16 MiB of linear memory. Each request gets 10 million 
 
 The desktop and Agent each reuse up to 16 compiled modules in memory. Every load checks the selected file and saved definitions. Each component has its own runtime state.
 
+The Agent uses RAM by default. On Linux, start it with `--wasm-cache DIR` before the command to reuse compiled modules across processes. Choose a private absolute path without `..`, independent of `--root`. The Agent and desktop use separate cache keys.
+
 The Linux desktop checks ownership and permissions before caching compiled code in `wasmtime-cache-v1/` beside the preferences file. Keep this private directory on a trusted local filesystem. If storage is unavailable or a record is damaged, Wasmtime compiles from source and the desktop reports the reason on stderr. Close the desktop before deleting the cache. Windows and macOS compile from source on a memory cache miss.
 
 ## Examples
@@ -107,7 +109,9 @@ Keep `examples/` and `plugins/` in their relative locations when moving projects
 
 ## Headless Agent
 
-`logisim-agent` exposes 26 operations over the JSON CLI and MCP for settings, project editing, netlists, electrical checks, simulation and [declarative tests](docs/agent.md#declarative-tests) with VCD export. The catalog has 67 entries, including 66 kinds for `add_component` and one dynamic entry for `add_plugin`.
+`logisim-agent` exposes 29 operations over the JSON CLI and MCP for settings, project editing, netlists, electrical checks, simulation and [declarative tests](docs/agent.md#declarative-tests) with VCD export. The catalog has 67 entries, including 66 kinds for `add_component` and one dynamic entry for `add_plugin`.
+
+Sessions and tests can share compiled circuit templates. Save a settled state with `simulation_checkpoint`, replay it with `simulation_restore`, or start an independent session with `simulation_fork`. [Checkpoints and forks](docs/agent.md#checkpoints-and-forks) preserve inputs, RAM, registers, plugin state and clock counters in memory.
 
 Use [keyboard events](docs/agent.md#keyboard-events) to press and release keys on a root plugin instance. The plugin catalog lists each keyboard action and its supported keys.
 

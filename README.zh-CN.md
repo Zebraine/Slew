@@ -75,6 +75,8 @@ Ubuntu 24.04 构建的 Linux 包需要 Vulkan 驱动、Wayland 或 X11、xkbcomm
 
 桌面端和 Agent 各自在内存中复用最多 16 个已编译模块。每次加载都检查选定的文件和工程保存的定义。各元件实例的运行状态相互独立。
 
+Agent 默认仅使用内存缓存。在 Linux 上，可在子命令前加上 `--wasm-cache DIR`，以便跨进程复用已编译的模块。请选择不含 `..` 的私有绝对路径，该路径独立于 `--root`。Agent 和桌面端使用不同的缓存键。
+
 Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏好文件旁的 `wasmtime-cache-v1/` 目录。请将这个私有目录放在可信本地文件系统上。目录不可用或记录损坏时，Wasmtime 会从源模块编译，桌面向 stderr 报告原因。删除缓存前请先退出桌面。Windows 和 macOS 在内存缓存未命中时从源模块编译。
 
 ## 示例
@@ -107,7 +109,9 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 ## 无界面 Agent
 
-`logisim-agent` 通过 JSON CLI 和 MCP 提供 26 项操作，支持设置、工程编辑、网表、电气检查、仿真、[声明式测试](docs/agent.md#declarative-tests)和 VCD 导出。目录共 67 项，包括可用 `add_component` 添加的 66 个种类和用 `add_plugin` 添加的 1 个动态条目。
+`logisim-agent` 通过 JSON CLI 和 MCP 提供 29 项操作，支持设置、工程编辑、网表、电气检查、仿真、[声明式测试](docs/agent.md#declarative-tests)和 VCD 导出。目录共 67 项，包括可用 `add_component` 添加的 66 个种类和用 `add_plugin` 添加的 1 个动态条目。
+
+多个会话和测试可以共享编译好的电路模板。仿真稳定后，用 `simulation_checkpoint` 保存检查点，用 `simulation_restore` 恢复状态，或用 `simulation_fork` 创建独立会话。[检查点与分支](docs/agent.md#checkpoints-and-forks)在内存中保留输入、RAM、寄存器、插件状态和时钟计数。
 
 可向根电路中的插件实例发送[键盘事件](docs/agent.md#keyboard-events)，模拟按键的按下和释放。插件目录列出了键盘动作及其支持的按键。
 

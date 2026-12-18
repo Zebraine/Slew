@@ -22,6 +22,12 @@ Choose an existing directory managed by trusted local processes. With `--root`, 
 
 MCP negotiates `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. It returns the requested revision when supported and offers `2025-11-25` otherwise. In `tools/call`, read `result.isError` for the tool outcome. Both `structuredContent` and the JSON text in `content[0].text` carry the CLI envelope, including the error code and details on failure. Malformed requests, unknown tools and handshake errors use top-level JSON-RPC errors. A one-shot CLI command prints a top-level `ok:false` envelope and exits unsuccessfully on a request or execution error. A completed [test](#declarative-tests) reports assertion failures in `data.failure`.
 
+### Private Wasmtime cache
+
+Compiled modules stay in RAM by default. On Linux, the host can opt in to disk reuse across processes by putting `--wasm-cache DIR` before the command. For example, run `logisim-agent --root /work/project --wasm-cache /home/me/.cache/logisim-agent mcp`. This startup option works with every command and is unavailable to MCP tools and CLI requests. The path must be absolute, without `..`, and is independent of `--root`.
+
+Choose a trusted local directory owned by your user. The loader checks ancestors, rejects symbolic links and requires a private directory (mode `0700`) with regular records (mode `0600`). It can create missing directories. Disk reuse is bounded to 16 sets of two records, each up to 16 MiB. The Agent retains its compact 16 MiB Wasmtime memory reservation and uses a separate cache key from the desktop. Source files and saved plugin definitions are still checked. Invalid cache permissions, damaged records or unavailable platform support trigger recompilation with a warning on stderr.
+
 ## Portable settings
 
 An edits file such as `{"ops":[{"key":"appearance.theme","value":"dark"}]}` changes portable v19 preferences. Set `appearance.color_scheme` to `default`, `ayu`, `gruvbox`, `nord`, `catppuccin` or `solarized`.
@@ -36,7 +42,7 @@ The Agent accepts only Wasmtime ABI 4 plugins. In `simulation_state`, `wasm_engi
 
 ## Project sessions
 
-For a circuit, run `logisim-agent cli` and send one JSON object per line in the same process. Each process can hold 64 open project sessions. At the limit, `project_open` returns `session_limit`. Use `project_close` to free a slot.
+For a circuit, run `logisim-agent cli` and send one JSON object per line in the same process. Each process can hold 64 open project sessions. At the limit, `project_open` and `simulation_fork` return `session_limit`. Use `project_close` to free a slot.
 
 MCP executes requests in arrival order within each project session. Independent sessions can run concurrently. Simulation within each circuit remains single-threaded. Match replies by JSON-RPC ID. Settings operations and CLI line requests execute sequentially.
 
@@ -50,14 +56,14 @@ Start in the extracted package or repository root. Replace `ID_FROM_OPEN` with t
 {"tool":"project_close","arguments":{"session":"ID_FROM_OPEN"}}
 ```
 
-CLI and MCP expose the same 26 operations. Use `logisim-agent --help` or MCP `tools/list` for their names and schemas. Use `logisim-agent simulation run --help` for one command. The project snapshot covers every circuit definition. Simulation state includes signals from the active root instance, clock and propagation counters, diagnostics and plugin status.
+CLI and MCP expose the same 29 operations. Use `logisim-agent --help` or MCP `tools/list` for their names and schemas. Use `logisim-agent simulation run --help` for one command. The project snapshot covers every circuit definition. Simulation state includes signals from the active root instance, clock and propagation counters, diagnostics and plugin status.
 
 | Group | Tools |
 | --- | --- |
 | Settings | `settings_catalog`, `settings_get`, `settings_patch` |
 | Catalogs | `project_catalog`, `plugin_catalog` |
 | Projects | `project_open`, `project_snapshot`, `project_netlist`, `project_check`, `project_patch`, `project_save`, `project_convert`, `project_close` |
-| Simulation | `simulation_open`, `simulation_state`, `simulation_set_enabled`, `simulation_set_input`, `simulation_plugin_action`, `simulation_step`, `simulation_settle`, `simulation_tick`, `simulation_run`, `simulation_test`, `simulation_memory_read`, `simulation_memory_write`, `simulation_reset` |
+| Simulation | `simulation_open`, `simulation_state`, `simulation_set_enabled`, `simulation_set_input`, `simulation_plugin_action`, `simulation_step`, `simulation_settle`, `simulation_tick`, `simulation_run`, `simulation_test`, `simulation_memory_read`, `simulation_memory_write`, `simulation_reset`, `simulation_checkpoint`, `simulation_restore`, `simulation_fork` |
 
 ## Logical connectivity and electrical checks
 
@@ -113,6 +119,31 @@ Open a project with an input and a clock before sending these argument arrays to
 ```
 
 Select a root input with exactly one of `id`, `agent_id` and `label` (CLI `--id`, `--agent-id` or `--label`). Input Pins, Switches and DipSwitches accept unsigned values within their control width. Three-state input Pins also accept `--unknown`. Enabled inputs propagate immediately. Pausing leaves pending work for a single event batch (`step`), full propagation (`settle`) or resumption (`enable --enabled true`). A `tick` requires a settled network and advances exactly once, including propagation. A clockless hierarchy returns `no_clocks`, and pending work returns `not_settled`. Only `tick` and `run` advance the clock. Reset restores initial signals and reports zero ticks and steps at the settled reset boundary. The single-action controls above and reset return `action`, `changed` and the resulting `state`.
+
+### Checkpoints and forks
+
+Use these tools after opening a simulation. A checkpoint lives in the current session's memory. A fork gets its own session ID and starts with an empty checkpoint list.
+
+| MCP tool | CLI command | Effect |
+| --- | --- | --- |
+| `simulation_checkpoint` | `simulation checkpoint --session ID [--label TEXT]` | Capture a settled state. Returns `checkpoint_id`, the optional label (up to 128 characters), estimated private `bytes` and the stored `checkpoints` count. |
+| `simulation_restore` | `simulation restore --session ID --checkpoint CKPT_ID` | Discard pending work and replace the live state with the saved state. Returns `restored:true` and keeps the checkpoint for reuse. |
+| `simulation_fork` | `simulation fork --session ID [--checkpoint CKPT_ID]` | Branch from a stored checkpoint or, when omitted, the current settled state. Returns the new `session_id`, `parent_session_id`, optional `checkpoint_id`, `path` and `source_sha256`. |
+
+For example, send these lines in a single CLI process with an open clocked simulation. Substitute the session ID and use the checkpoint ID returned by the first call. The fork begins before the 20 ticks. The last call rewinds the parent.
+
+```jsonl
+["simulation","checkpoint","--session","ID","--label","before boot"]
+{"tool":"simulation_run","arguments":{"session":"ID","ticks":20}}
+{"tool":"simulation_fork","arguments":{"session":"ID","checkpoint":"ckpt-1"}}
+["simulation","restore","--session","ID","--checkpoint","ckpt-1"]
+```
+
+All three replies include the selected `root` (ID and name), `root_name`, `mode`, actual `engine`, `ticks`, `steps`, `enabled` and `failure`. The snapshot includes four-state signals, inputs, clocks, registers, RAM and explicit Wasm state across the active hierarchy. You can capture a paused simulation once it settles. If work is pending, capturing the live state returns `not_settled`. Run `simulation_settle` or use an existing checkpoint.
+
+Each session can retain 32 checkpoints and 64 MiB of estimated private snapshot data. The estimate includes compressed RAM at its full cost even when unchanged images are shared. Exceeding either limit returns `resource_limit` with usage and limits. A missing checkpoint returns `invalid_checkpoint`. An applied project change, a switch to a different simulation root or closing the project discards the checkpoints. Reset, save and reopening the same root retain them.
+
+Sessions opening the same unchanged native project share immutable definitions and compiled templates. The service caches up to 16 templates and checks the selected root and plugin modules before reuse. `simulation_test` uses a private runtime over the matching template, with a separate template when it overrides automatic random seeds. Forks share the parent’s document until an edit and always use independent Wasm stores. Both sessions initially refer to the same source file. Explicit saves still check the source hash and acquire the file lock. In MCP a fork sees all preceding commands on its source session, and the child can run concurrently once the reply arrives.
 
 ### Selecting signals and instances
 
