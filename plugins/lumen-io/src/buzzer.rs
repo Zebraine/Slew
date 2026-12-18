@@ -1,5 +1,8 @@
 use crate::{INVALID, model::*, reading, write};
-use logisim_plugin_api::{Shape, Signal};
+use logisim_plugin_api::{
+    Shape, Signal,
+    audio::{Command, CommandKind, Output, Waveform},
+};
 use zerocopy::{
     FromBytes, FromZeros, Immutable, IntoBytes,
     byteorder::little_endian::{U16, U32, U64},
@@ -23,6 +26,34 @@ impl Tone {
     }
 }
 
+const HISTORY: usize = 32;
+
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable)]
+#[repr(C)]
+struct Record {
+    seq: U64,
+    kind: u8,
+    tone: Tone,
+}
+
+impl Record {
+    fn command(&self) -> Result<Command, String> {
+        let kind = match self.kind {
+            0 if self.tone.as_bytes() == [0; 5] => CommandKind::Stop,
+            1 if self.tone.valid() => CommandKind::Play {
+                freq_hz: self.tone.hz.get(),
+                duration_ms: self.tone.ms.get(),
+                waveform: Waveform::try_from(self.tone.wave)?,
+            },
+            _ => return Err(INVALID.into()),
+        };
+        Ok(Command {
+            seq: self.seq.get(),
+            kind,
+        })
+    }
+}
+
 #[derive(FromBytes, IntoBytes, Immutable)]
 #[repr(C)]
 pub struct Buzzer {
@@ -34,6 +65,8 @@ pub struct Buzzer {
     last: Tone,
     waiting: u8,
     queue: [Tone; 255],
+    event_seq: U64,
+    history: [Record; HISTORY],
 }
 impl Default for Buzzer {
     fn default() -> Self {
@@ -44,6 +77,57 @@ impl Default for Buzzer {
     }
 }
 impl Buzzer {
+    pub fn reset(&mut self) {
+        // Pin reset clears MMIO state but stays in the same host sequence space.
+        *self = Self {
+            event_seq: self.event_seq,
+            history: self.history,
+            ..Self::default()
+        };
+    }
+
+    fn record(&mut self, tone: Option<Tone>) -> Result<(), String> {
+        let seq = self
+            .event_seq
+            .get()
+            .checked_add(1)
+            .ok_or("Audio sequence exhausted.")?;
+        self.event_seq.set(seq);
+        self.history[seq as usize % HISTORY] = Record {
+            seq: seq.into(),
+            kind: u8::from(tone.is_some()),
+            tone: tone.unwrap_or_else(Tone::new_zeroed),
+        };
+        Ok(())
+    }
+
+    pub fn audio(&self, previous: u64) -> Result<Output, String> {
+        let latest_seq = self.event_seq.get();
+        if latest_seq == 0 {
+            return Ok(Output::None);
+        }
+        if previous == latest_seq {
+            return Ok(Output::Unchanged(previous));
+        }
+        if previous > latest_seq {
+            return Err(INVALID.into());
+        }
+        let start = previous.max(latest_seq.saturating_sub(HISTORY as u64)) + 1;
+        let commands = (start..=latest_seq)
+            .map(|seq| {
+                let record = &self.history[seq as usize % HISTORY];
+                if record.seq.get() != seq {
+                    return Err(INVALID.into());
+                }
+                record.command()
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Output::Events {
+            latest_seq,
+            commands,
+        })
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let programmed = Tone {
             hz: self.hz,
@@ -86,11 +170,12 @@ impl Buzzer {
         true
     }
 
-    pub fn tick(&mut self, i: &[Signal]) -> bool {
+    pub fn tick(&mut self, i: &[Signal]) -> Result<bool, String> {
         // Time passes for the previous interval. A new PLAY starts with its full duration.
         let register = write(i);
         // STOP cancels even a queued tone due to start on this exact edge.
         let mut changed = if matches!(register,Some((2,cmd)) if cmd&2!=0) {
+            self.record(None)?;
             self.remaining.set(0);
             self.waiting = 0;
             self.queue.fill(Tone::new_zeroed());
@@ -112,9 +197,11 @@ impl Buzzer {
                     wave: ((cmd >> 2) & 3) as u8,
                 };
                 if self.remaining.get() == 0 {
+                    self.record(Some(tone))?;
                     self.start(tone);
                     changed = true;
                 } else if self.waiting < 255 {
+                    self.record(Some(tone))?;
                     self.queue[self.waiting as usize] = tone;
                     self.waiting += 1;
                     changed = true;
@@ -122,7 +209,7 @@ impl Buzzer {
             }
             _ => {}
         }
-        changed
+        Ok(changed)
     }
 
     pub fn outputs(&self, i: &[Signal], no_graphics: bool) -> (u32, Vec<Shape>) {

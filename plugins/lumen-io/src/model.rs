@@ -145,6 +145,11 @@ pub fn manifest() -> &'static Manifest {
         });
         rtc.actions
             .push(action("set_epoch", "Set clock", Some("Unix seconds")));
+        rtc.actions.push(action(
+            "sync_wall_clock",
+            "Sync wall clock",
+            Some("Host UTC JSON"),
+        ));
         let buzzer = panel(
             "ext_buzzer",
             "Ext Buzzer",

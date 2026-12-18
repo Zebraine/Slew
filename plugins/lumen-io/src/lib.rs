@@ -22,7 +22,9 @@ logisim_plugin_sdk::export_plugin!(
     presentation = presentation,
     reconfiguration = reconfiguration,
     interaction = interaction,
-    raster = raster
+    raster = raster,
+    wall_clock = wall_clock,
+    audio = audio_frame
 );
 
 pub fn presentation() -> presentation::Presentation {
@@ -43,6 +45,14 @@ pub fn interaction() -> interaction::Interaction {
             action: "input".into(),
             keys: vec![],
             text: true,
+        }],
+    }
+}
+pub fn wall_clock() -> wall_clock::WallClock {
+    wall_clock::WallClock {
+        clocks: vec![wall_clock::ClockBinding {
+            tool: "rtc_clock".into(),
+            action: "sync_wall_clock".into(),
         }],
     }
 }
@@ -116,7 +126,11 @@ impl State {
                 }
                 Device::Keyboard(bytes.iter().copied().collect())
             }
-            "rtc_clock" => Device::Clock(unpack(data)?),
+            "rtc_clock" => {
+                let rtc: Clock = unpack(data)?;
+                rtc.validate()?;
+                Device::Clock(rtc)
+            }
             "ext_buzzer" => {
                 let buzzer: Buzzer = unpack(data)?;
                 buzzer.validate()?;
@@ -159,9 +173,12 @@ impl State {
                 Device::Pixel(s) => s.reset()?,
                 Device::Keyboard(s) => s.clear(),
                 Device::Clock(s) => *s = Clock::default(),
-                Device::Buzzer(s) => **s = Buzzer::default(),
+                Device::Buzzer(s) => s.reset(),
             }
             return Ok(true);
+        }
+        if !rising && let Device::Clock(s) = &mut self.device {
+            return Ok(s.update_base(properties));
         }
         if reset || !rising {
             return Ok(false);
@@ -173,7 +190,7 @@ impl State {
                 known(i[2]) == Some(1) && known(i[3]) == Some(0) && s.pop_front().is_some()
             }
             Device::Clock(s) => s.tick(properties),
-            Device::Buzzer(s) => s.tick(i),
+            Device::Buzzer(s) => s.tick(i)?,
         })
     }
 
@@ -184,7 +201,8 @@ impl State {
         match &mut self.device {
             Device::Terminal(s) => s.clear(),
             Device::Keyboard(s) => keyboard::action(s, id, argument),
-            Device::Clock(s) => s.set_epoch(properties, argument),
+            Device::Clock(s) if id == "sync_wall_clock" => s.sync_wall_clock(properties, argument),
+            Device::Clock(s) if id == "set_epoch" => s.set_epoch(properties, argument),
             _ => Err("Unsupported action.".into()),
         }
     }
@@ -220,6 +238,22 @@ impl State {
             .collect();
         StableOutputs { outputs, graphics }
     }
+}
+
+pub fn audio_frame(
+    c: &StableConfig,
+    previous_seq: u64,
+    bytes: &[u8],
+) -> Result<audio::Output, String> {
+    let tool = model::tool(&c.tool)?;
+    tool.validate_stable_config(c)?;
+    if c.tool != "ext_buzzer" {
+        return Ok(audio::Output::None);
+    }
+    let Device::Buzzer(buzzer) = State::decode(tool, bytes)?.device else {
+        unreachable!()
+    };
+    buzzer.audio(previous_seq)
 }
 
 pub fn raster(

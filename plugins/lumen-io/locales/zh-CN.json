@@ -14,6 +14,8 @@
   "Clear FIFO": "清空队列",
   "Base epoch (UTC)": "起始时间戳（UTC）",
   "Set clock": "设置时间",
+  "Sync wall clock": "同步系统时间",
+  "Host UTC JSON": "主机 UTC 时间 JSON",
   "Unix seconds": "Unix 时间戳（秒）",
   "IDLE": "空闲",
   "SQUARE": "方波",

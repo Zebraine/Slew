@@ -1,10 +1,15 @@
-//! End-to-end visual acceptance against the shipped board and Wasm, without decoding guest state.
+//! End-to-end visual and audio acceptance against the shipped board and Wasm, without decoding guest state.
 use logisim_core::{
     Value,
-    plugin::api::{Component, Shape, interaction::InputEvent, raster::Image},
+    plugin::api::{
+        Component, Shape,
+        audio::{Command, CommandKind, Waveform},
+        interaction::InputEvent,
+        raster::Image,
+    },
 };
 use logisim_plugin::Registry;
-use logisim_sim::ProjectSimulator;
+use logisim_sim::{PluginAudioEvent, ProjectSimulator};
 use std::{collections::BTreeMap, fs, path::Path};
 
 fn pixel(image: &Image, x: usize, y: usize) -> &[u8] {
@@ -99,6 +104,27 @@ fn lumenos_terminal_sunset_and_tone() {
         )
     };
     advance(&mut sim, 12_000);
+    let note = |seq, freq_hz, duration_ms, waveform| PluginAudioEvent {
+        path: vec![],
+        component: device("ext_buzzer").id,
+        command: Command {
+            seq,
+            kind: CommandKind::Play {
+                freq_hz,
+                duration_ms,
+                waveform,
+            },
+        },
+    };
+    assert_eq!(
+        sim.drain_audio(),
+        [
+            note(1, 523, 85, Waveform::Sine),
+            note(2, 659, 85, Waveform::Sine),
+            note(3, 784, 150, Waveform::Sine),
+        ]
+    );
+    assert!(sim.drain_audio().is_empty());
     let greeting = terminal(&sim);
     assert!(greeting.contains("Welcome to LumenOS 1.0"), "{greeting}");
     let type_text = |sim: &mut ProjectSimulator, text: &str| {
@@ -121,6 +147,7 @@ fn lumenos_terminal_sunset_and_tone() {
     assert!(shell.contains("1:hello v070 1 2 11 /note.txt"), "{shell}");
     type_text(&mut sim, "py /demo/art.py\npy /demo/fib.py\nhalt\n");
     advance(&mut sim, 160_000);
+    assert_eq!(sim.drain_audio(), [note(4, 880, 120, Waveform::Square)]);
     let output = terminal(&sim);
     assert!(output.contains("0 1 1 2 3 5 8 13 21 34"), "{output}");
     assert!(output.contains("System halted."), "{output}");
@@ -139,6 +166,7 @@ fn lumenos_terminal_sunset_and_tone() {
     // HALT stops instruction commits. The board clock keeps draining the boot
     // melody, then the queued LumenPy square wave must become the active tone.
     advance(&mut sim, 500_000);
+    assert!(sim.drain_audio().is_empty());
     let graphics = sim
         .view(&[])
         .unwrap()

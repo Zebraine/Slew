@@ -82,7 +82,7 @@ Desktop, Agent, checkers and benchmarks all use [Wasmtime 36.0.20 and ABI 4](doc
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
 ```
 
-For [Lumen I/O](plugins/lumen-io/), run `cargo run -p logisim-lumen-io-plugin --features host-check --bin lumen-io-plugin-check --locked --offline -- plugins/lumen-io/lumen-io.wasm`. The checker drives the five MMIO devices in Event and Stable circuits, including a full framebuffer and off-screen word table to exercise the JSON fuel budget.
+For [Lumen I/O](plugins/lumen-io/), run `cargo run -p logisim-lumen-io-plugin --features host-check --bin lumen-io-plugin-check --locked --offline -- plugins/lumen-io/lumen-io.wasm`. The checker drives the five MMIO devices in Event and Stable circuits, including a full framebuffer and off-screen word table to exercise the JSON fuel budget. It also checks explicit UTC synchronization and ordered audio delivery. The [time and audio decision](docs/adr/0010-plugin-wall-clock-and-audio.md) describes the optional ABI 4 contracts.
 
 The host validates every module with `wasmparser` before compilation and forbids host imports. Each instance is capped at 16 MiB linear memory. Agent reserves 16 MiB plus guard pages per instance; desktop uses Wasmtime's default virtual address reservation. Both hosts independently cap memory/table growth and enforce 10,000,000 fuel units per request. The Cranelift compilation pool uses up to 6 threads. Desktop and Agent each keep up to 16 compiled modules in RAM within a 64 MiB budget, while still reading files and validating definitions by project path on every open.
 

@@ -1,19 +1,25 @@
 //! Exercise the shipped module through the Event and Stable circuit schedulers.
 #![forbid(unsafe_code)]
 
-use logisim_core::{Circuit, Component as Part, Id, Kind, Point};
+use logisim_core::{Circuit, Component as Part, Id, Kind, Point, Project};
 use logisim_plugin::{Plugin, Registry};
 use logisim_plugin_api::{
     Component, Shape, Signal,
+    audio::{Command, CommandKind, Waveform},
     interaction::{InputEvent, Key, SpecialKey},
     raster::Image,
 };
-use logisim_sim::Simulator;
+use logisim_sim::{ProjectSimulator, Simulator};
 use std::sync::Arc;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args_os().nth(1).ok_or("Expected lumen-io.wasm")?;
     let plugin = Plugin::load(&std::fs::read(path)?)?;
+    let [binding] = plugin.wall_clock().clocks.as_slice() else {
+        panic!("Expected one clock binding")
+    };
+    assert_eq!(binding.tool, "rtc_clock");
+    assert_eq!(binding.action, "sync_wall_clock");
     let library = plugin.library();
     assert_eq!(library.manifest.id, "org.logisim-rs.lumen-io");
     assert_eq!(library.manifest.tools.len(), 5);
@@ -30,6 +36,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             library.presentation.text("zh-CN", &c.tool.name),
             c.tool.name
         );
+        if c.tool.id == "rtc_clock" {
+            clock_hierarchy(&registry, &c);
+        }
         let mut vm = registry
             .instantiate_stable(&c)?
             .ok_or("Missing Stable contract")?;
@@ -58,6 +67,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         for stable in [false, true] {
             let mut rig = Rig::new(&registry, &c, stable);
+            assert_eq!(rig.sim.has_wall_clock_plugins(), c.tool.id == "rtc_clock");
             match c.tool.id.as_str() {
                 "ansi_tty" => terminal(&mut rig),
                 "pixel_array" => pixel(&mut rig),
@@ -311,6 +321,46 @@ fn keyboard_fifo(r: &mut Rig) {
     assert_eq!(r.output(1), 0);
 }
 
+fn clock_hierarchy(registry: &Registry, clock: &Component) {
+    let mut project = Project::default();
+    let child = project.add("Timers".into()).unwrap();
+    let empty = project.add("Empty".into()).unwrap();
+    let rtc = project
+        .circuit_mut(child)
+        .unwrap()
+        .circuit
+        .add_component(Part::from_plugin(clock.clone(), Point::new(100, 100)));
+    let paths = [100, 500].map(|x| {
+        let instance = project.instance(child, Point::new(x, 100)).unwrap();
+        [project.main_circuit_mut().circuit.add_component(instance)]
+    });
+    let mut sim = ProjectSimulator::default();
+    sim.set_plugins(registry.clone());
+    sim.synchronize(&project, project.main);
+    assert!(sim.has_wall_clock_plugins());
+    assert!(sim.sync_wall_clock(1));
+    sim.settle_compiled().unwrap();
+    assert!(!sim.sync_wall_clock(1));
+    sim.synchronize(&project, empty);
+    assert!(!sim.has_wall_clock_plugins());
+    assert!(!sim.sync_wall_clock(2));
+    sim.synchronize(&project, project.main);
+    for path in paths {
+        assert!(
+            sim.view(&path)
+                .unwrap()
+                .plugin_graphics(rtc)
+                .unwrap()
+                .iter()
+                .any(|s| matches!(s, Shape::Text {text, ..} if text == "1970-01-01 00:00:01"))
+        );
+    }
+    sim.set_headless(true);
+    assert!(sim.sync_wall_clock(3));
+    sim.settle_compiled().unwrap();
+    assert!(!sim.sync_wall_clock(3));
+}
+
 fn clock(r: &mut Rig) {
     assert_eq!(r.bus(&[1, 1]), 1767225600);
     r.label("2026-01-01 00:00:00");
@@ -320,28 +370,75 @@ fn clock(r: &mut Rig) {
     assert_eq!(r.bus(&[1, 0]), 0);
     r.tick(&[0, 0]);
     assert_eq!(r.bus(&[1, 0]), 1);
+    assert_eq!(r.bus(&[1, 1]), 1767225600);
+    assert!(r.sim.sync_wall_clock(1_700_000_000));
+    r.label("2023-11-14 22:13:20");
+    r.settle();
+    assert_eq!(r.output(0), 1_700_000_000);
+    assert!(!r.sim.sync_wall_clock(1_700_000_000));
+    assert!(r.sim.sync_wall_clock(1_700_000_001));
+    r.settle();
+    r.label("2023-11-14 22:13:21");
+    assert_eq!(r.output(0), 1_700_000_001);
     r.edit("base_epoch", "4294967295");
     assert_eq!(r.bus(&[1, 0]), 1);
     assert_eq!(r.bus(&[1, 1]), u32::MAX);
     r.label("2106-02-07 06:28:15");
+    assert!(r.sim.sync_wall_clock(1 << 32));
+    r.settle();
+    assert_eq!(r.output(0), 0);
+    r.label("2106-02-07 06:28:16");
     r.action("set_epoch", "0");
     assert_eq!(r.output(0), 0);
     r.label("1970-01-01 00:00:00");
+    assert!(r.sim.sync_wall_clock(42));
+    r.settle();
     r.reset();
     assert_eq!(r.bus(&[1, 0]), 0);
     assert_eq!(r.bus(&[1, 1]), u32::MAX);
 }
 
 fn buzzer(r: &mut Rig) {
+    let play = |seq, freq_hz, duration_ms, waveform| Command {
+        seq,
+        kind: CommandKind::Play {
+            freq_hz,
+            duration_ms,
+            waveform,
+        },
+    };
+    let stop = |seq| Command {
+        seq,
+        kind: CommandKind::Stop,
+    };
+    let drain = |r: &mut Rig| {
+        r.sim
+            .drain_audio()
+            .into_iter()
+            .map(|e| {
+                assert!(e.path.is_empty());
+                assert_eq!(e.component, r.part);
+                e.command
+            })
+            .collect::<Vec<_>>()
+    };
     r.write(0, 1);
     r.write(1, u32::MAX);
     r.write(2, 5);
     r.label("20 Hz · 10000 ms");
     r.label("TRIANGLE");
+    assert_eq!(drain(r), [play(1, 20, 10000, Waveform::Triangle)]);
+    assert!(drain(r).is_empty());
     for _ in 0..256 {
         r.write(2, 1);
     }
     assert_eq!(r.bus(&[1, 0, 3, 0]), 0xff01);
+    assert_eq!(
+        drain(r),
+        (2..=256)
+            .map(|seq| play(seq, 20, 10000, Waveform::Square))
+            .collect::<Vec<_>>()
+    );
     r.write(0, u32::MAX);
     r.write(1, 0);
     r.write(2, 11);
@@ -349,6 +446,14 @@ fn buzzer(r: &mut Rig) {
     r.label("SINE");
     assert_eq!(r.bus(&[1, 0, 3, 0]), 1);
     r.write(2, 13);
+    assert_eq!(
+        drain(r),
+        [
+            stop(257),
+            play(258, 20000, 1, Waveform::Sine),
+            play(259, 20000, 1, Waveform::Noise),
+        ]
+    );
     assert_eq!(r.bus(&[1, 0, 3, 0]), 0x101);
     for _ in 0..998 {
         r.tick(&[0, 0, 0, 0]);
@@ -365,6 +470,28 @@ fn buzzer(r: &mut Rig) {
     assert_eq!(r.output(0), 0);
     r.label("IDLE");
     r.label("3");
+    assert!(
+        drain(r).is_empty(),
+        "starting a queued note must not replay it"
+    );
     r.reset();
     r.label("0");
+    r.write(2, 1);
+    assert_eq!(drain(r), [play(260, 0, 1, Waveform::Square)]);
+    r.sim.set_headless(true);
+    r.write(2, 2);
+    assert!(drain(r).is_empty());
+    r.sim.set_headless(false);
+    r.write(2, 1);
+    assert_eq!(drain(r), [play(262, 0, 1, Waveform::Square)]);
+    for _ in 0..257 {
+        r.write(2, 2);
+    }
+    assert_eq!(drain(r), (264..=519).map(stop).collect::<Vec<_>>());
+    r.write(2, 2);
+    r.sim.reset();
+    r.settle();
+    assert!(drain(r).is_empty());
+    r.write(2, 2);
+    assert_eq!(drain(r), [stop(1)]);
 }

@@ -213,3 +213,59 @@ fn unknown_clock_never_synthesizes_a_rising_edge() {
     e.state = state.encode();
     assert_eq!(tick(&mut e, &[1, 0, 3, 0]).outputs[6].value, 0);
 }
+
+#[test]
+fn audio_ring_returns_only_retained_new_commands_in_order() {
+    use audio::{Command, CommandKind, Output};
+    let mut e = evaluation(&model::manifest().components()[4]);
+    let cfg = StableConfig {
+        tool: e.tool.clone(),
+        properties: e.properties.clone(),
+    };
+    assert_eq!(audio_frame(&cfg, 0, &[]).unwrap(), Output::None);
+    for _ in 0..40 {
+        tick(&mut e, &[1, 1, 2, 2]);
+    }
+    for previous in [0, 8, 31, 39] {
+        let commands = (previous.max(8) + 1..=40)
+            .map(|seq| Command {
+                seq,
+                kind: CommandKind::Stop,
+            })
+            .collect();
+        assert_eq!(
+            audio_frame(&cfg, previous, &e.state).unwrap(),
+            Output::Events {
+                latest_seq: 40,
+                commands
+            }
+        );
+    }
+    assert_eq!(
+        audio_frame(&cfg, 40, &e.state).unwrap(),
+        Output::Unchanged(40)
+    );
+    assert!(audio_frame(&cfg, 41, &e.state).is_err());
+    assert!(e.state.len() < 2048);
+}
+
+#[test]
+fn synchronized_time_is_independent_of_cycles_and_strictly_decoded() {
+    let mut e = evaluation(&model::manifest().components()[3]);
+    e.inputs[2].value = 1;
+    e.inputs[3].value = 1;
+    let mut rtc = Clock::default();
+    assert!(
+        rtc.sync_wall_clock(&e.properties, r#"{"unix_seconds":1,"extra":2}"#)
+            .is_err()
+    );
+    rtc.sync_wall_clock(&e.properties, r#"{"unix_seconds":5}"#)
+        .unwrap();
+    let mut bytes = rtc.as_bytes().to_vec();
+    bytes[..8].copy_from_slice(&999_999u64.to_le_bytes());
+    let mut rtc = Clock::read_from_bytes(&bytes).unwrap();
+    rtc.tick(&e.properties);
+    assert_eq!(rtc.outputs(&e.properties, &e.inputs, true).0, 5);
+    rtc.set_epoch(&e.properties, "123").unwrap();
+    assert_eq!(rtc.outputs(&e.properties, &e.inputs, true).0, 123);
+}
