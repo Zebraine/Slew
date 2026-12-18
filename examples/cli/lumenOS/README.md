@@ -1,8 +1,8 @@
 # LumenOS 1.0 on LumenSoC
 
-The v0.7.0 Agent showcase boots an interactive OS on a single-cycle RV32IM
+The v0.7.0 CLI showcase boots an interactive OS on a single-cycle RV32IM
 processor. [Open the board](lumen_soc.lrs) to use the shell, or drive the same
-board from [the headless Agent](../../../docs/agent.md). Both ROMs already
+board from [the headless CLI](../../../docs/cli.md). Both ROMs already
 contain [LumenOS](lumenos.hex). Keep the `examples/` and `plugins/` directories
 together so the project finds [Lumen I/O](../../../plugins/lumen-io/lumen-io.wasm).
 
@@ -31,7 +31,7 @@ Fibonacci ends at 34. Look for the sky, sun and reflection on the **Pixel
 Array**. The **Ext Buzzer** shows a queued 880 Hz square wave for 120 ms after
 the startup chime. The desktop plays both through the default audio output
 when available. **RTC Clock** follows host UTC while simulation is enabled
-and visible. The Agent stays silent and uses simulated time.
+and visible. The CLI stays silent and uses simulated time.
 
 Type `halt` to stop the CPU. **HALT** lights up, the HEX display reads
 `48414C54` and all eight green LEDs are lit. The board clock continues
@@ -41,9 +41,9 @@ Use **Reset** to start over. Shell files live in simulated RAM for this session.
 ## Verify and compare
 
 Use Python 3.10 or newer with the standard library. Run the scripts from the
-repository root or the extracted archive root. They find the packaged Agent
+repository root or the extracted archive root. They find the packaged CLI
 or the standalone release binary in `target/release/`. For a source checkout,
-build the Agent separately from the desktop first.
+build the CLI separately from the desktop first.
 
 ```sh
 cargo build --release --locked --offline -p logisim-cli
@@ -74,7 +74,7 @@ independent. The parent stays at the Greeter.
 Add `--compare` to replay the same cases with one job and measure the speedup.
 The art script takes more ticks than the other three combined. Timings depend
 on the host. On Linux, both scripts also accept `--wasm-cache DIR` for a
-[private Wasmtime cache](../../../docs/agent.md#private-wasmtime-cache).
+[private Wasmtime cache](../../../docs/cli.md#private-wasmtime-cache).
 
 From source, this additional test reads the rendered terminal glyphs, checks
 the shell and Fibonacci output, samples the RGB332 sunset and waits for the
@@ -115,6 +115,6 @@ relative with an empty fallback.
 
 The ROM, RAM, device registers and graphics memory start at `0x00000000`,
 `0x10000000`, `0x20000000` and `0x30000000` respectively. Only the terminal,
-pixel array, keyboard, real-time clock and buzzer use Wasm. Useful Agent
+pixel array, keyboard, real-time clock and buzzer use Wasm. Useful CLI
 `watch` targets include `HEX`, `LED`, `HALT`, `PC` and `CycleCounter/Cycles`
 (the low 32 bits). Each rising edge advances one cycle.

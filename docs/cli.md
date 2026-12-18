@@ -1,32 +1,38 @@
-# Headless Agent reference
+# Headless CLI reference
 
 [Project README](../README.md) | [Example walkthrough](../examples/cli/README.md)
 
-## CLI and MCP
+## Command line
 
 The examples assume `logisim-cli` is on your PATH. From an extracted archive, use `./logisim-cli` on Linux or macOS and `.\logisim-cli.exe` on Windows.
 
-Release packages include the headless `logisim-cli` binary. Build it from source with `cargo build --release --locked -p logisim-cli`. For production MCP clients, use `logisim-cli` with the arguments `--root /work/project mcp`. The same root can be used in the JSON CLI.
+Build from source with `cargo build --release --locked -p logisim-cli`. Start with
+`logisim-cli --help` and append `--help` at any command level. File commands open
+a fresh project and exit after one operation. Use `serve` to retain unsaved edits
+and simulation state across requests.
 
 ```sh
-logisim-cli --root /work/project mcp
-logisim-cli --root /work/project project open --path examples/course/redirect-pipeline.lrs
-logisim-cli --root /work/project settings get --config preferences.json
-logisim-cli project catalog
-logisim-cli settings catalog
-logisim-cli settings get --config /path/to/preferences.json
-logisim-cli settings patch --config /path/to/preferences.json --ops edits.json --dry-run
+logisim-cli inspect file examples/cli/counter.lrs
+logisim-cli inspect metrics examples/cli/counter.lrs --circuit Counter
+logisim-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
+logisim-cli sim truth-table examples/cli/adder.lrs --vectors '[{"A":5,"B":3}]'
+logisim-cli sim equiv before.lrs after.lrs
+logisim-cli convert board.circ --output board.lrs
+logisim-cli config catalog
+logisim-cli config get preferences.json
+logisim-cli config patch preferences.json --ops edits.json --dry-run
+logisim-cli --root /work/project serve
 ```
 
-Choose an existing directory managed by trusted local processes. With `--root`, relative project, configuration, memory image, test spec, VCD and CLI `--ops` paths start there. The agent checks absolute paths, symbolic links and save sidecars before file I/O. An escape returns `path_outside_root`. Without the option, relative paths start in the working directory and absolute paths are unrestricted. Plugin dependencies recorded in a project follow the project's existing resolution rules.
+Choose an existing directory managed by trusted local processes. With `--root`, relative project, configuration, memory image, test spec, VCD and CLI `--ops` paths start there. The CLI checks absolute paths, symbolic links and save sidecars before file I/O. An escape returns `path_outside_root`. Without the option, relative paths start in the working directory and absolute paths are unrestricted. Plugin dependencies recorded in a project follow the project's existing resolution rules.
 
-MCP negotiates `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. It returns the requested revision when supported and offers `2025-11-25` otherwise. In `tools/call`, read `result.isError` for the tool outcome. Both `structuredContent` and the JSON text in `content[0].text` carry the CLI envelope, including the error code and details on failure. Malformed requests, unknown tools and handshake errors use top-level JSON-RPC errors. A one-shot CLI command prints a top-level `ok:false` envelope and exits unsuccessfully on a request or execution error. A completed [test](#declarative-tests) reports assertion failures in `data.failure`.
+Each JSON reply contains `protocol:1` and either `ok:true` with `data` or `ok:false` with `error.code`, `error.message` and `error.details`.
 
 ### Memory budget
 
-The host can set `--memory-limit-mib N` before any command. The default is 512 MiB and the range is 1–16,384 MiB. For example, `logisim-cli --root . --memory-limit-mib 256 cli --jobs 4` shares one 256 MiB budget across sessions and workers. A tool or spec cannot change this limit.
+The host can set `--memory-limit-mib N` before any command. The default is 512 MiB and the range is 1–16,384 MiB. For example, `logisim-cli --root . --memory-limit-mib 256 serve --jobs 4` shares one 256 MiB budget across sessions and workers. A tool or spec cannot change this limit.
 
-The Agent estimates resident bytes for active simulators (`runtimes`), saved snapshots (`checkpoints`), active case runtimes and combinational verification buffers (`batch`), waveform buffers (`vcd`) and shared project sources and compiled templates (`cache`). Estimates count compressed RAM in each private image, explicit plugin state and a 256 KiB allowance per Wasmtime store. The host releases case allocations as workers finish and retries admission after evicting unused cache entries. Closing a session releases its runtime and checkpoints. Other sessions may still share its document and compilation.
+The CLI estimates resident bytes for active simulators (`runtimes`), saved snapshots (`checkpoints`), active case runtimes and combinational verification buffers (`batch`), waveform buffers (`vcd`) and shared project sources and compiled templates (`cache`). Estimates count compressed RAM in each private image, explicit plugin state and a 256 KiB allowance per Wasmtime store. The host releases case allocations as workers finish and retries admission after evicting unused cache entries. Closing a session releases its runtime and checkpoints. Other sessions may still share its document and compilation.
 
 The budget governs admission. Actual RSS also reflects temporary allocations, allocator behavior, thread stacks and the separately bounded Wasmtime module cache. Virtual memory reservations for guest heaps and guard pages are excluded. The existing per-session checkpoint and per-file waveform limits still apply.
 
@@ -34,28 +40,22 @@ A rejected reservation returns `memory_limit`. Inspect `error.details.category`,
 
 ### Private Wasmtime cache
 
-Compiled modules stay in RAM by default. On Linux, the host can opt in to disk reuse across processes by putting `--wasm-cache DIR` before the command. For example, run `logisim-cli --root /work/project --wasm-cache /home/me/.cache/logisim-cli mcp`. This startup option works with every command and is unavailable to MCP tools and CLI requests. The path must be absolute, without `..`, and is independent of `--root`.
+Compiled modules stay in RAM by default. On Linux, the host can opt in to disk reuse across processes by putting `--wasm-cache DIR` before the command. For example, run `logisim-cli --root /work/project --wasm-cache /home/me/.cache/logisim-cli serve`. This startup option works with every command and is unavailable to session requests. The path must be absolute, without `..`, and is independent of `--root`.
 
-Choose a trusted local directory owned by your user. The loader checks ancestors, rejects symbolic links and requires a private directory (mode `0700`) with regular records (mode `0600`). It can create missing directories. Disk reuse is bounded to 16 sets of two records, each up to 16 MiB. The Agent retains its compact 16 MiB Wasmtime memory reservation and uses a separate cache key from the desktop. Source files and saved plugin definitions are still checked. Invalid cache permissions, damaged records or unavailable platform support trigger recompilation with a warning on stderr.
+Choose a trusted local directory owned by your user. The loader checks ancestors, rejects symbolic links and requires a private directory (mode `0700`) with regular records (mode `0600`). It can create missing directories. Disk reuse is bounded to 16 sets of two records, each up to 16 MiB. The CLI retains its compact 16 MiB Wasmtime memory reservation and uses a separate cache key from the desktop. Source files and saved plugin definitions are still checked. Invalid cache permissions, damaged records or unavailable platform support trigger recompilation with a warning on stderr.
 
-## API exports
-
-`logisim-cli schema` reads the same catalog as MCP `tools/list` and CLI `--help`. The default JSON envelope has `data.protocol`, `schema_version`, `tool_count`, `tools`, `commands`, `error_codes` and `policies`. Each tool includes its name, description, annotations and complete input schema. Use `--tool NAME` to select one tool. An unknown name returns `unknown_tool`.
+## Python exports
 
 ```sh
-logisim-cli schema --format json --tool project_patch
-logisim-cli schema --format markdown --output api.md
-logisim-cli schema --format python-stubs --output logisim_cli.pyi
-logisim-cli sdk python --output logisim_cli.py
+logisim-cli python stubs --output logisim_cli.pyi
+logisim-cli python sdk --output logisim_cli.py
 ```
 
-Markdown, Python stubs and SDK source go directly to stdout by default. For instance, `logisim-cli sdk python > logisim_cli.py` works in a UTF-8 shell. The stubs describe the high-level classes and generate a typed `Agent.call` overload for each selected tool. Exporting any format works without Python.
-
-With `--output FILE`, all four exports atomically create a new file under the usual root rules and return `data.path` and `data.sha256`. The JSON file contains the raw schema object. As with `lrs inspect`, an existing target returns `conflict`.
+Both commands create a new file atomically under the usual root rules and return `data.path` and `data.sha256`. Omit `--output` to print the source directly. Neither command needs an installed interpreter.
 
 ## Python scripts
 
-Run **trusted scripts only**. The script runs with your account's permissions. `--root` checks the script, policy file, output and Agent requests. Python code can still open other files and launch programs directly. The Agent memory budget covers the service and its sessions. Python uses separate memory.
+Run **trusted scripts only**. The interpreter has your account’s permissions. The host checks the script path and service requests against `--root`. Python’s own file operations remain unrestricted.
 
 Save this example as `build.py` in a working directory with no existing `board.lrs`.
 
@@ -63,11 +63,9 @@ Save this example as `build.py` in a working directory with no existing `board.l
 from logisim_cli import PatchBuilder, managed
 
 with managed() as ctx:
-    if ctx.output is None:
-        raise SystemExit("Supply --output board.lrs")
-    with ctx.agent.create(ctx.output, main="Board", id_seed="board/v1") as project:
+    with ctx.agent.create("board.lrs", main="Board", id_seed="board/v1") as project:
         patch = (
-            PatchBuilder(policy=ctx.policy)
+            PatchBuilder()
             .add_component("Pin", (0, 0), alias="a", properties={"label": "A"})
             .add_component("Pin", (200, 0), alias="b",
                            properties={"label": "B", "output": True, "facing": "west"})
@@ -83,34 +81,34 @@ with managed() as ctx:
 ```
 
 ```sh
-logisim-cli --root . script run build.py --output board.lrs --timeout 30
+logisim-cli --root . run build.py --timeout 30
 ```
 
-The host starts `python3` (with a `python` fallback on Windows) and injects the bundled standard-library SDK. Use Python 3.10 or later. Choose an interpreter with `--python PATH`. Arguments after `--` become `sys.argv[1:]`. The working directory stays unchanged. `managed()` and `connect()` return a context with an authenticated loopback client, a typed `ctx.policy` and optional resolved `Path` values `ctx.root` and `ctx.output`. The script decides when to save. Closing a project discards unsaved changes.
+The host starts `python3` (with a `python` fallback on Windows) and injects the bundled standard-library SDK. Use Python 3.10 or later. Choose an interpreter with `--python PATH`. Arguments after `--` become `sys.argv[1:]`. The working directory stays unchanged. `managed()` and `connect()` return a context with an authenticated loopback client and the optional resolved directory `ctx.root`. The script decides when to save. Closing a project discards unsaved changes.
 
-The default timeout is 300 seconds, configurable from 1 to 3600. On expiry the host terminates and reaps the interpreter, closes the bridge and removes the temporary SDK. Scripts should manage any subprocesses they start. A tool already executing can finish during shutdown. A successful run returns `script`, `exit_code`, `output`, `policy`, `requests_served`, `duration_ms`, `stdout` and `stderr` under `data`. Each stream retains its first 64 KiB with `stdout_truncated` and `stderr_truncated` flags. Nonzero exit and timeout return `script_failed` and `script_timeout` with the same fields under `error.details`. An interpreter launch failure returns `python_unavailable`.
+The default timeout is 300 seconds, configurable from 1 to 3600. On expiry the host terminates and reaps the interpreter, closes the bridge and removes the temporary SDK. Scripts should manage any subprocesses they start. A tool already executing can finish during shutdown. A successful run returns `script`, `exit_code`, `requests_served`, `duration_ms`, `stdout` and `stderr` under `data`. Each stream retains its first 64 KiB with `stdout_truncated` and `stderr_truncated` flags. Nonzero exit and timeout return `script_failed` and `script_timeout` with the same fields under `error.details`. An interpreter launch failure returns `python_unavailable`.
 
 ### Authoring policy
 
-Supply either `--policy-json JSON` or `--policy-file FILE.json`. Both accept a partial `AuthoringPolicy` object. Named flags override validated JSON regardless of option order. The SDK exposes `ctx.policy_fields` as a set of the dotted names supplied through JSON or flags, including explicit defaults such as `routing.tunnel_policy` set to `never`. Unknown fields, duplicate options and invalid limits return `invalid_arguments`.
+Choose routing, layout and partitioning in the script. For example, pass the following object to `AuthoringPolicy.from_dict`.
 
 ```json
 {"routing":{"tunnel_policy":"congested","preset":"balanced","max_wire_span":500},"subcircuits":{"auto_subcircuits":true}}
 ```
 
-| Flag | Policy field | Allowed values | Default |
-| --- | --- | --- | --- |
-| `--tunnel-policy` | `routing.tunnel_policy` | `never`, `global_only`, `congested`, `auto` | `never` |
-| `--routing-preset` | `routing.preset` | `compact`, `balanced`, `low_crossing`, `zero_tunnel` | `balanced` |
-| `--max-wire-span` | `routing.max_wire_span` | 100–100000 grid units | `null` |
-| `--max-crossings` | `routing.max_crossings` | 0–500 | `null` |
-| `--max-fanout-direct` | `routing.max_fanout_direct` | 2–64 | `null` |
-| `--congestion-passes` | `routing.congestion_passes` | 1–16 | 4 |
-| `--auto-subcircuits` | `subcircuits.auto_subcircuits` | Flag sets `true` | `false` |
-| `--max-components-per-sheet` | `subcircuits.max_components_per_sheet` | 16–2000 | `null` |
-| `--max-external-ports` | `subcircuits.max_external_ports` | 2–128 | `null` |
+| Policy field | Allowed values | Default |
+| --- | --- | --- |
+| `routing.tunnel_policy` | `never`, `global_only`, `congested`, `auto` | `never` |
+| `routing.preset` | `compact`, `balanced`, `low_crossing`, `zero_tunnel` | `balanced` |
+| `routing.max_wire_span` | 100–100000 grid units | `null` |
+| `routing.max_crossings` | 0–500 | `null` |
+| `routing.max_fanout_direct` | 2–64 | `null` |
+| `routing.congestion_passes` | 1–16 | 4 |
+| `subcircuits.auto_subcircuits` | `true` or `false` | `false` |
+| `subcircuits.max_components_per_sheet` | 16–2000 | `null` |
+| `subcircuits.max_external_ports` | 2–128 | `null` |
 
-`PatchBuilder(policy=ctx.policy)` binds the managed defaults. `route_nets(circuit, nets, policy=None)` uses the routing section. `auto_partition(circuit, groups=None, policy=None, name_prefix=None)` uses the full policy. Pass an explicit policy to replace the bound value for either operation. The older `connect_ports`, `connect_net` and `extract_subcircuit` use only blocked-route fallback. A bound `congested` or `auto` policy enables that fallback unless the preset is `zero_tunnel`. An explicit fallback wins. Unbound builders default to direct wiring.
+`PatchBuilder(policy=policy)` binds the script’s defaults. `route_nets(circuit, nets, policy=None)` uses the routing section. `auto_partition(circuit, groups=None, policy=None, name_prefix=None)` uses the full policy. Pass an explicit policy to replace the bound value for either operation. The older `connect_ports`, `connect_net` and `extract_subcircuit` use only blocked-route fallback. A bound `congested` or `auto` policy enables that fallback unless the preset is `zero_tunnel`. An explicit fallback wins. Unbound builders default to direct wiring.
 
 ### Standalone SDK
 
@@ -124,7 +122,7 @@ with Agent(binary="logisim-cli", root=".", memory_limit_mib=256) as agent:
         print(project.check()["summary"])
 ```
 
-`Agent` owns a `logisim-cli cli` process and also accepts `wasm_cache`. Make one call at a time per client. `agent.call(tool, **arguments)` passes protocol arguments directly and `project.call` adds the session. Successful tools return the envelope's data. Failures raise `AgentError` with `code`, `message` and `details`. Inspect `passed` for test assertions and `ok` for electrical checks.
+`Agent` owns a `logisim-cli serve` process and also accepts `wasm_cache`. Make one call at a time per client. `agent.call(tool, **arguments)` passes protocol arguments directly and `project.call` adds the session. Successful tools return the envelope's data. Failures raise `AgentError` with `code`, `message` and `details`. Inspect `passed` for test assertions and `ok` for electrical checks.
 
 Use `project.patch(builder, dry_run=True)` to preview edits. The builder accepts a numeric circuit ID or a batch-local circuit alias, defaulting to ID 1. Use `set_property(key, value, alias="a")` for component edits. Endpoint dictionaries follow [Connecting ports](#connecting-ports). An applied edit invalidates the simulation. Use `project.simulation.open()` to start again. A simulation fork returns another independently closable `Project`.
 
@@ -134,21 +132,19 @@ An edits file such as `{"ops":[{"key":"appearance.theme","value":"dark"}]}` chan
 
 An operation on `appearance.custom_colors` replaces both modes together. Read the current object first to preserve other colors. For example, `{"light":{},"dark":{"canvas":"#181825","signal_high":"#A6E3A1"}}` customizes Dark only. The catalog lists all slot names.
 
-Set `expected_sha256` to the `source_sha256` from the get response to require that exact revision. Use `--apply` to commit. The desktop and agent coordinate atomic updates using a sibling `.lock` file. Recent files, window geometry, panel layout and the local plugin directory stay in the host configuration.
+Set `expected_sha256` to the `source_sha256` from the get response to require that exact revision. Use `--apply` to commit. The desktop and CLI coordinate atomic updates using a sibling `.lock` file. Recent files, window geometry, panel layout and the local plugin directory stay in the host configuration.
 
-The desktop and Agent accept the retired `simulation.mode` and `plugins.wasm_engine` keys in v17 files and omit them on save. Neither is available in the settings catalog or for patching. The desktop uses Stable, with event propagation for circuits that fail preflight and for paused single steps. Choose the Agent session mode independently with `simulation open --mode auto|stable|event` or the `mode` parameter of MCP `simulation_open`.
+The desktop and CLI accept the retired `simulation.mode` and `plugins.wasm_engine` keys in v17 files and omit them on save. Neither is available in the settings catalog or for patching. The desktop uses Stable, with event propagation for circuits that fail preflight and for paused single steps. Choose the CLI session mode independently with `sim run FILE --mode auto|stable|event` or the `mode` parameter of `simulation_open`.
 
-The Agent accepts only Wasmtime ABI 4 plugins. In `simulation_state`, `wasm_engine` is `wasmtime` and `engine` identifies circuit propagation. Sessions reuse compiled code while keeping their simulation and plugin state separate.
+The CLI accepts only Wasmtime ABI 4 plugins. In `simulation_state`, `wasm_engine` is `wasmtime` and `engine` identifies circuit propagation. Sessions reuse compiled code while keeping their simulation and plugin state separate.
 
-Agent sessions, tests, batches and forks skip plugin raster rendering. Stable execution also skips display-only output calls and requests electrical outputs without drawings from plugins that advertise `no_graphics`. Display devices still sample inputs and retain their state in checkpoints.
+CLI sessions, tests, batches and forks skip plugin raster rendering. Stable execution also skips display-only output calls and requests electrical outputs without drawings from plugins that advertise `no_graphics`. Display devices still sample inputs and retain their state in checkpoints.
 
 ## Project sessions
 
-For a circuit, run `logisim-cli cli` and send one JSON object per line in the same process. Each process can hold 64 open project sessions. At the limit, `project_create`, `project_open` and `simulation_fork` return `session_limit`. Use `project_close` to free a slot.
+For a circuit, run `logisim-cli serve` and send one JSON object per line in the same process. Each process can hold 64 open project sessions. At the limit, `project_create`, `project_open` and `simulation_fork` return `session_limit`. Use `project_close` to free a slot.
 
-MCP executes requests in arrival order within each project session. Independent sessions can run concurrently. Simulation within each circuit remains single-threaded. Match replies by JSON-RPC ID. MCP settings operations execute sequentially.
-
-The CLI defaults to sequential execution. Start `logisim-cli cli --jobs N` with 1–64 jobs to control the number of active commands. Commands in one session run in arrival order, including checkpoints, forks and close. Different sessions and independent global reads can run concurrently. Settings writes wait for earlier commands. Replies always appear in input order, including errors. The first available reply is flushed immediately, so a caller can wait for a session ID before sending another line. EOF drains outstanding work. Each batch has its own case concurrency setting.
+The CLI defaults to sequential execution. Start `logisim-cli serve --jobs N` with 1–64 jobs to control the number of active commands. Commands in one session run in arrival order, including checkpoints, forks and close. Different sessions and independent global reads can run concurrently. Settings writes wait for earlier commands. Replies always appear in input order, including errors. The first available reply is flushed immediately, so a caller can wait for a session ID before sending another line. EOF drains outstanding work. Each batch has its own case concurrency setting.
 
 Start in the extracted package or repository root. Replace `ID_FROM_OPEN` with the returned `data.session_id` before sending each subsequent line. The final request closes the session.
 
@@ -160,7 +156,7 @@ Start in the extracted package or repository root. Replace `ID_FROM_OPEN` with t
 {"tool":"project_close","arguments":{"session":"ID_FROM_OPEN"}}
 ```
 
-CLI and MCP expose the same 34 operations. Use `logisim-cli --help` or MCP `tools/list` for their names and schemas. Use `logisim-cli simulation run --help` for one command. The project snapshot covers every circuit definition. Simulation state includes signals from the active root instance, clock and propagation counters, diagnostics and plugin status.
+The session protocol supports the following operations. A project snapshot covers every definition. Simulation state includes signals from the active root instance, clock and propagation counters, diagnostics and plugin status.
 
 | Group | Tools |
 | --- | --- |
@@ -172,7 +168,7 @@ CLI and MCP expose the same 34 operations. Use `logisim-cli --help` or MCP `tool
 
 ### Creating a native project
 
-Run `logisim-cli project create --path FILE.lrs [--main NAME] [--id-seed SEED]`. Like `project open`, this command prints the session summary and keeps reading requests on stdin. Alternatively, send the following requests to `logisim-cli cli`, replacing `ID_FROM_CREATE` with the returned `data.session_id`.
+Send these requests to `logisim-cli serve`, replacing `ID_FROM_CREATE` with the returned `data.session_id`.
 
 ```jsonl
 {"tool":"project_create","arguments":{"path":"board.lrs","main":"Board","id_seed":"demo/board/v1"}}
@@ -183,7 +179,7 @@ Run `logisim-cli project create --path FILE.lrs [--main NAME] [--id-seed SEED]`.
 
 The `.lrs` path must have an existing parent directory within the configured root. Creation starts one empty circuit with numeric ID 1. Its name defaults to `main` and follows the same rules as `add_circuit`. The target directory is the base for relative plugin sources even before the file exists. The summary has `saved:false` and `source_sha256:null`. Closing the session without saving leaves the target untouched.
 
-Set `id_seed` to a string of 1–128 characters to reproduce document IDs across processes. Repeat the same main name, seed, ordered edits and plugin definitions to generate byte-identical native files. The Agent echoes a supplied seed in the summary and snapshots. The seed is session metadata and stays out of the file. Session handles remain random. Omit the seed for normal random ID allocation.
+Set `id_seed` to a string of 1–128 characters to reproduce document IDs across processes. Repeat the same main name, seed, ordered edits and plugin definitions to generate byte-identical native files. The CLI echoes a supplied seed in the summary and snapshots. The seed is session metadata and stays out of the file. Session handles remain random. Omit the seed for normal random ID allocation.
 
 ### Reading snapshot geometry
 
@@ -193,7 +189,7 @@ Port names are unique within the component. Gates use `out`, `in0`, `in1` and so
 
 ## Schematic metrics
 
-In a CLI session, run `project metrics --session ID [--circuit SEL]`. MCP accepts `project_metrics` with `session` and optional `circuit`. The SDK offers `project.metrics(circuit=None)`. Select by definition ID, persistent circuit ID or exact name. Omit the selector to measure every definition once, regardless of instance count. This read-only operation includes unsaved edits.
+For a file, run `logisim-cli inspect metrics FILE [--circuit SEL]`. Sessions accept `project_metrics` with `session` and optional `circuit`. The SDK offers `project.metrics(circuit=None)`. Select by definition ID, persistent circuit ID or exact name. Omit the selector to measure every definition once, regardless of instance count. This read-only operation includes unsaved edits.
 
 `totals` sums `circuits`, `components`, `non_tunnel_components`, `tunnels`, `wires`, `junctions`, `total_wire_length` and `wire_crossings` over the selection. Each entry in `circuits` gives its identity, counts, `bounds` as two opposite corners (or null for an empty sheet), `multi_endpoint_nets`, `max_net_span` and `top_longest_nets`. Length is Manhattan distance in document coordinates. A grid step is 10 units. Only orthogonal interior crossings of different logical nets count. An electrical junction never counts as a crossing.
 
@@ -206,22 +202,12 @@ Use `project_netlist` to find what drives a port or pick targets for a test. Use
 Try these lines in one CLI process with [single-cycle.lrs](../examples/course/single-cycle.lrs).
 
 ```jsonl
-["project","open","--path","examples/course/single-cycle.lrs"]
-["project","netlist","--session","ID_FROM_OPEN"]
-["project","check","--session","ID_FROM_OPEN","--circuit","◆ALU"]
-["simulation","open","--session","ID_FROM_OPEN","--circuit","◆ALU"]
-["simulation","set-input","--session","ID_FROM_OPEN","--id","27","--value","7"]
-["simulation","state","--session","ID_FROM_OPEN","--watch","[27,22]"]
-```
-
-Equivalent MCP `tools/call` parameters after opening that project follow. In this example, Pin 27 and two tunnels share the label `X`. Using IDs avoids ambiguity. Both Pin 27 and output Pin 22 read 7 with the remaining inputs at their defaults.
-
-```jsonl
-{"name":"project_netlist","arguments":{"session":"ID_FROM_OPEN"}}
-{"name":"project_check","arguments":{"session":"ID_FROM_OPEN","circuit":"◆ALU"}}
-{"name":"simulation_open","arguments":{"session":"ID_FROM_OPEN","circuit":4}}
-{"name":"simulation_set_input","arguments":{"session":"ID_FROM_OPEN","id":27,"value":7}}
-{"name":"simulation_state","arguments":{"session":"ID_FROM_OPEN","watch":[27,22]}}
+{"tool":"project_open","arguments":{"path":"examples/course/single-cycle.lrs"}}
+{"tool":"project_netlist","arguments":{"session":"ID_FROM_OPEN"}}
+{"tool":"project_check","arguments":{"session":"ID_FROM_OPEN","circuit":"◆ALU"}}
+{"tool":"simulation_open","arguments":{"session":"ID_FROM_OPEN","circuit":"◆ALU"}}
+{"tool":"simulation_set_input","arguments":{"session":"ID_FROM_OPEN","id":27,"value":7}}
+{"tool":"simulation_state","arguments":{"session":"ID_FROM_OPEN","watch":[27,22]}}
 ```
 
 Each entry in `data.circuits` identifies the definition by `id`, `agent_id`, `name` and `is_main`. Its `interface` lists Pins with their declared direction, width and three-state setting. `clocks` gives high and low durations in ticks. `subcircuits` maps each instance to its child definition. `nets` groups ports joined by wires, contact or named tunnels. Each entry includes a local `net_id`, `tunnels`, `bits` (or conflicting `widths`) and `endpoints` with component identity, kind, label, port index, port name, role and width. Roles describe the connection inside the circuit, so an input Pin drives an output endpoint. On splitter buses, matching `bit_ids` identify the same electrical bit across nets, least significant bit first. Net and bit IDs are local to this topology. Use component IDs for simulation.
@@ -241,43 +227,43 @@ These checks use static connections. They cannot predict plugin output enables, 
 
 Open the simulation with `mode` set to `auto` (default), `stable` or `event`. Auto and Stable try compiled propagation and report a preflight fallback in `fallback_reason`. A runtime fault pauses execution. The first open selects `main` unless you supply `circuit`. Opening again with the same circuit or omitting it returns `created:false` and retains the current root, state and original mode even if you supply another mode. Explicitly selecting a different circuit replaces the simulation with a fresh one and returns `created:true`. The selected definition’s inputs and outputs become root Pins, and instance paths start there. Both open and state return `root` with its ID and name. The `main` field still identifies the document’s main circuit. Saving the project retains the simulation. An applied project change invalidates it, and closing the session releases it.
 
-Open a project with an input and a clock before sending these argument arrays to the same `logisim-cli cli` process. Replace `ID_FROM_OPEN` with the open session ID and `1` after `--id` with an input ID from its snapshot.
+Open a project with an input and a clock. Replace `ID_FROM_OPEN` with the session ID and `1` with an input ID from its snapshot.
 
 ```jsonl
-["simulation","open","--session","ID_FROM_OPEN","--mode","event"]
-["simulation","enable","--session","ID_FROM_OPEN","--enabled","false"]
-["simulation","set-input","--session","ID_FROM_OPEN","--id","1","--value","1"]
-["simulation","step","--session","ID_FROM_OPEN"]
-["simulation","settle","--session","ID_FROM_OPEN"]
-["simulation","tick","--session","ID_FROM_OPEN"]
+{"tool":"simulation_open","arguments":{"session":"ID_FROM_OPEN","mode":"event"}}
+{"tool":"simulation_set_enabled","arguments":{"session":"ID_FROM_OPEN","enabled":false}}
+{"tool":"simulation_set_input","arguments":{"session":"ID_FROM_OPEN","id":1,"value":1}}
+{"tool":"simulation_step","arguments":{"session":"ID_FROM_OPEN"}}
+{"tool":"simulation_settle","arguments":{"session":"ID_FROM_OPEN"}}
+{"tool":"simulation_tick","arguments":{"session":"ID_FROM_OPEN"}}
 ```
 
-Select a root input with exactly one of `id`, `agent_id` and `label` (CLI `--id`, `--agent-id` or `--label`). Input Pins, Buttons, Switches and DipSwitches accept unsigned values within their control width. Hold a Button with `value:1` and release it with `value:0`. Three-state input Pins also accept `--unknown`. Enabled inputs propagate immediately. Pausing leaves pending work for a single event batch (`step`), full propagation (`settle`) or resumption (`enable --enabled true`). A `tick` requires a settled network and advances exactly once, including propagation. A clockless hierarchy returns `no_clocks`, and pending work returns `not_settled`. Only `tick` and `run` advance the clock. Reset restores initial signals and reports zero ticks and steps at the settled reset boundary. The single-action controls above and reset return `action`, `changed` and the resulting `state`.
+Select a root input with exactly one of `id`, `agent_id` and `label`. Input Pins, Buttons, Switches and DipSwitches accept unsigned values within their control width. Hold a Button with `value:1` and release it with `value:0`. Three-state input Pins also accept `unknown:true`. Enabled inputs propagate immediately. Pausing leaves pending work for a single event batch (`step`), full propagation (`settle`) or resumption (`simulation_set_enabled with enabled:true`). A `tick` requires a settled network and advances exactly once, including propagation. A clockless hierarchy returns `no_clocks`, and pending work returns `not_settled`. Only `tick` and `run` advance the clock. Reset restores initial signals and reports zero ticks and steps at the settled reset boundary. The single-action controls above and reset return `action`, `changed` and the resulting `state`.
 
 ### Checkpoints and forks
 
 Use these tools after opening a simulation. A checkpoint lives in the current session's memory. A fork gets its own session ID and starts with an empty checkpoint list.
 
-| MCP tool | CLI command | Effect |
-| --- | --- | --- |
-| `simulation_checkpoint` | `simulation checkpoint --session ID [--label TEXT]` | Capture a settled state. Returns `checkpoint_id`, the optional label (up to 128 characters), estimated private `bytes` and the stored `checkpoints` count. |
-| `simulation_restore` | `simulation restore --session ID --checkpoint CKPT_ID` | Discard pending work and replace the live state with the saved state. Returns `restored:true` and keeps the checkpoint for reuse. |
-| `simulation_fork` | `simulation fork --session ID [--checkpoint CKPT_ID]` | Branch from a stored checkpoint or, when omitted, the current settled state. Returns the new `session_id`, `parent_session_id`, optional `checkpoint_id`, `path` and `source_sha256`. |
+| Request | Effect |
+| --- | --- |
+| `simulation_checkpoint` | Capture a settled state. Returns `checkpoint_id`, the optional label (up to 128 characters), estimated private `bytes` and the stored `checkpoints` count. |
+| `simulation_restore` | Discard pending work and replace the live state with the saved state. Returns `restored:true` and keeps the checkpoint for reuse. |
+| `simulation_fork` | Branch from a stored checkpoint or, when omitted, the current settled state. Returns the new `session_id`, `parent_session_id`, optional `checkpoint_id`, `path` and `source_sha256`. |
 
 For example, send these lines in a single CLI process with an open clocked simulation. Substitute the session ID and use the checkpoint ID returned by the first call. The fork begins before the 20 ticks. The last call rewinds the parent.
 
 ```jsonl
-["simulation","checkpoint","--session","ID","--label","before boot"]
+{"tool":"simulation_checkpoint","arguments":{"session":"ID","label":"before boot"}}
 {"tool":"simulation_run","arguments":{"session":"ID","ticks":20}}
 {"tool":"simulation_fork","arguments":{"session":"ID","checkpoint":"ckpt-1"}}
-["simulation","restore","--session","ID","--checkpoint","ckpt-1"]
+{"tool":"simulation_restore","arguments":{"session":"ID","checkpoint":"ckpt-1"}}
 ```
 
 All three replies include the selected `root` (ID and name), `root_name`, `mode`, actual `engine`, `ticks`, `steps`, `enabled` and `failure`. The snapshot includes four-state signals, inputs, clocks, registers, RAM and explicit Wasm state across the active hierarchy. You can capture a paused simulation once it settles. If work is pending, capturing the live state returns `not_settled`. Run `simulation_settle` or use an existing checkpoint.
 
 Each session can retain 32 checkpoints and 64 MiB of estimated private snapshot data. The estimate includes compressed RAM at its full cost even when unchanged images are shared. Exceeding either limit returns `resource_limit` with usage and limits. A missing checkpoint returns `invalid_checkpoint`. An applied project change, a switch to a different simulation root or closing the project discards the checkpoints. Reset, save and reopening the same root retain them.
 
-Sessions opening the same unchanged native project share immutable definitions and compiled templates. The service caches up to 16 templates and checks the selected root and plugin modules before reuse. `simulation_test` uses a private runtime over the matching template, with a separate template when it overrides automatic random seeds. Forks share the parent’s document until an edit and always use independent Wasm stores. Both sessions initially refer to the same source file. Explicit saves still check the source hash and acquire the file lock. In MCP a fork sees all preceding commands on its source session, and the child can run concurrently once the reply arrives.
+Sessions opening the same unchanged native project share immutable definitions and compiled templates. The service caches up to 16 templates and checks the selected root and plugin modules before reuse. `simulation_test` uses a private runtime over the matching template, with a separate template when it overrides automatic random seeds. Forks share the parent’s document until an edit and always use independent Wasm stores. Both sessions initially refer to the same source file. Explicit saves still check the source hash and acquire the file lock. A fork sees all preceding commands on its source session, and the child can run concurrently once the reply arrives.
 
 ### Selecting signals and instances
 
@@ -287,10 +273,10 @@ Use `watch` on `simulation_state` or `simulation_run` to read only selected port
 
 Labels are case-sensitive after trimming whitespace. An ambiguous label or instance name returns `ambiguous_target`. Pick an `id` or `agent_id` from `error.details.candidates`, which also lists each candidate's label and kind. Missing instances return `invalid_path`. Missing components or ports return `invalid_target`. The zero-based `path_index` and `watch_index` identify the failing entries when applicable.
 
-For example, send these lines to a CLI session with the corresponding instances. JSON arrays and objects used as command-line option values are encoded as strings.
+For example, send these lines to a session with the corresponding instances.
 
 ```jsonl
-["simulation","state","--session","ID_FROM_OPEN","--path","[\"CPU\",\"ALU\"]","--watch","[\"Result\"]"]
+{"tool":"simulation_state","arguments":{"session":"ID_FROM_OPEN","path":["CPU","ALU"],"watch":["Result"]}}
 {"tool":"simulation_state","arguments":{"session":"ID_FROM_OPEN","watch":["RST","CPU/ALU/Result",{"path":[12,34],"id":5,"port":1}]}}
 ```
 
@@ -301,13 +287,13 @@ A compact result includes `session_id`, `main`, `root`, `path`, `circuit`, `enab
 In [counter.lrs](../examples/cli/counter.lrs), the counter and its probe both have the label `Count`. Probe ID 3 first reads 3 on tick 5. In a freshly opened simulation, this CLI request watches the clock and probe and stops at that value.
 
 ```jsonl
-["simulation","run","--session","ID_FROM_OPEN","--ticks","16","--until","{\"target\":3,\"op\":\"eq\",\"value\":3}","--watch","[\"Clock\",3]","--sample-every","1"]
+{"tool":"simulation_run","arguments":{"session":"ID_FROM_OPEN","ticks":16,"until":{"target":3,"op":"eq","value":3},"watch":["Clock",3],"sample_every":1}}
 ```
 
-The following MCP `tools/call` parameters request the rising edge where the count passes 2.
+This request stops at the rising edge where the count passes 2.
 
 ```json
-{"name":"simulation_run","arguments":{"session":"ID_FROM_OPEN","ticks":16,"until":{"all":[{"target":"Clock","op":"rising"},{"target":{"id":3},"op":"gt","value":"0x2"}]},"watch":["Clock",3]}}
+{"tool":"simulation_run","arguments":{"session":"ID_FROM_OPEN","ticks":16,"until":{"all":[{"target":"Clock","op":"rising"},{"target":{"id":3},"op":"gt","value":"0x2"}]},"watch":["Clock",3]}}
 ```
 
 `ticks` bounds this call to at most 1,000,000 clock ticks. It defaults to one tick without `until` and to 1,000,000 with it. Use `ticks:0` with `until` to test just the current boundary. Positive counts require a clock source (`no_clocks`). Settle pending work first (`not_settled`). Explicit runs also work while paused. The selected engine settles each tick exactly as in `simulation_tick`.
@@ -332,15 +318,8 @@ Use `simulation_memory_read` for live RAM or active ROM. Choose a component by `
 These CLI lines load a RAM named `Data` inside `CPU` and read its first four words. With `--root`, the image path follows the same containment checks as a project path.
 
 ```jsonl
-["simulation","memory-write","--session","ID_FROM_OPEN","--path","[\"CPU\"]","--label","Data","--hex-path","program.hex"]
-["simulation","memory-read","--session","ID_FROM_OPEN","--path","[\"CPU\"]","--label","Data","--count","4"]
-```
-
-Equivalent MCP `tools/call` parameters are shown below.
-
-```jsonl
-{"name":"simulation_memory_write","arguments":{"session":"ID_FROM_OPEN","path":["CPU"],"label":"Data","hex_path":"program.hex"}}
-{"name":"simulation_memory_read","arguments":{"session":"ID_FROM_OPEN","path":["CPU"],"label":"Data","address":0,"count":4}}
+{"tool":"simulation_memory_write","arguments":{"session":"ID_FROM_OPEN","path":["CPU"],"label":"Data","hex_path":"program.hex"}}
+{"tool":"simulation_memory_read","arguments":{"session":"ID_FROM_OPEN","path":["CPU"],"label":"Data","count":4}}
 ```
 
 Each response identifies `session_id`, `path`, `circuit`, `id`, `agent_id`, `label` and `kind`. Reads return `address_bits`, `data_bits`, `address`, `count`, integer `words` and corresponding zero-padded `hex` strings. The whole image's `nonzero` summary reports first `start`, `end_exclusive` and the number of nonzero words (`count`). Both endpoints are null for an all-zero image.
@@ -361,18 +340,18 @@ Writes return `enabled`, `pending_count`, `ticks` and `steps`. Enabled simulatio
 For a root plugin instance, read the action ID, label and argument hint from `tool.actions` in `project_snapshot`. With the simulation open, pass exactly one component reference (`id` or `agent_id`) to `simulation_plugin_action`. For example, the course Register File's `write` action accepts the register address in decimal and the word in hexadecimal.
 
 ```jsonl
-["simulation","plugin-action","--session","ID_FROM_OPEN","--agent-id","COMPONENT_AGENT_ID","--action","write","--argument","1 DEADBEEF"]
+{"tool":"simulation_plugin_action","arguments":{"session":"ID_FROM_OPEN","agent_id":"COMPONENT_AGENT_ID","action":"write","argument":"1 DEADBEEF"}}
 ```
 
-The optional argument is literal UTF-8 text of at most 1024 bytes and defaults to an empty string. Actions without an argument hint accept only the empty string. Actions run in the Agent session’s own simulation, independently of any open desktop window.
+The optional argument is literal UTF-8 text of at most 1024 bytes and defaults to an empty string. Actions without an argument hint accept only the empty string. Actions run in the CLI session’s own simulation, independently of any open desktop window.
 
 A successful call returns `action:"plugin_action"`, `changed` and the full simulation state. A change to private plugin state sets `changed` to true even when the output pins hold the same values. While paused, the action executes and queued signals remain in `pending_count` until an explicit propagation or resume. The tick count and project bytes stay intact. Invalid targets, actions or arguments leave the simulation as it was. A plugin execution fault returns `plugin_error` with the paused state in `error.details.state`. Use `simulation_reset` to recover.
 
 ### Keyboard events
 
-Run `logisim-cli plugin catalog --wasm plugins/input/input.wasm` or call MCP `plugin_catalog` with `{"path":"plugins/input/input.wasm"}`. For each tool with a keyboard binding, `data.tools[].keyboard` lists the `action` ID and the accepted `keys`. A loaded component in `project_snapshot` exposes the same binding under `tool.keyboard`. Use the exact, case-sensitive key names. The bundled `keyboard` tool uses action `key` and maps its first channel to `ArrowUp` by default.
+Run `logisim-cli inspect catalog --wasm plugins/input/input.wasm` or call `plugin_catalog` with `{"path":"plugins/input/input.wasm"}`. For each tool with a keyboard binding, `data.tools[].keyboard` lists the `action` ID and the accepted `keys`. A loaded component in `project_snapshot` exposes the same binding under `tool.keyboard`. Use the exact, case-sensitive key names. The bundled `keyboard` tool uses action `key` and maps its first channel to `ArrowUp` by default.
 
-Send one `InputEvent` per call to a root plugin instance. Both CLI `--argument` and MCP `argument` take a **string containing JSON**. These examples show the string contents before escaping.
+Send one `InputEvent` per call to a root plugin instance. The `argument` field takes a **string containing JSON**. These examples show the string contents before escaping.
 
 | Event | Argument |
 | --- | --- |
@@ -391,16 +370,10 @@ When `tool.keyboard.text` is `true`, the same action also accepts the following 
 For example, replace `ID_FROM_OPEN` and the component ID `1` in this CLI request to press the key.
 
 ```jsonl
-["simulation","plugin-action","--session","ID_FROM_OPEN","--id","1","--action","key","--argument","{\"type\":\"key\",\"key\":\"ArrowUp\",\"pressed\":true}"]
+{"tool":"simulation_plugin_action","arguments":{"session":"ID_FROM_OPEN","id":1,"action":"key","argument":"{\"type\":\"key\",\"key\":\"ArrowUp\",\"pressed\":true}"}}
 ```
 
-For MCP, pass these parameters to `tools/call` to send the same event.
-
-```json
-{"name":"simulation_plugin_action","arguments":{"session":"ID_FROM_OPEN","id":1,"action":"key","argument":"{\"type\":\"key\",\"key\":\"ArrowUp\",\"pressed\":true}"}}
-```
-
-The Agent returns `invalid_argument` before calling Wasm if the JSON is malformed, the event type or key is undeclared, or `pressed` is not a boolean. It also rejects missing, extra or duplicate fields. A nested component’s `agent_id` returns `invalid_plugin_target`. Neither error changes pending signals.
+The CLI returns `invalid_argument` before calling Wasm if the JSON is malformed, the event type or key is undeclared, or `pressed` is not a boolean. It also rejects missing, extra or duplicate fields. A nested component’s `agent_id` returns `invalid_plugin_target`. Neither error changes pending signals.
 
 The bundled controller clears its event queue on `release_all`. To observe queued output changes while paused, call `simulation_settle`.
 
@@ -412,10 +385,10 @@ The `bitslice64` engine evaluates up to 64 independent vectors per batch with St
 
 ### Truth tables
 
-Send these argument arrays or tool requests to the same CLI process after opening [adder.lrs](../examples/cli/adder.lrs). MCP uses the same arguments with the tool name in `name`.
+Send these requests to the same process after opening [adder.lrs](../examples/cli/adder.lrs).
 
 ```jsonl
-["simulation","truth-table","--session","ID_FROM_OPEN","--fixed-inputs","{\"B\":3}","--limit","16"]
+{"tool":"simulation_truth_table","arguments":{"session":"ID_FROM_OPEN","fixed_inputs":{"B":3},"limit":16}}
 {"tool":"simulation_truth_table","arguments":{"session":"ID_FROM_OPEN","vectors":[{"A":5,"B":3},{"A":"01XE","B":0}]}}
 ```
 
@@ -424,14 +397,14 @@ Use `--circuit` to select another definition. Keys in `fixed_inputs` and `vector
 - With no `vectors`, the tool visits every binary assignment of the free pins, starting at zero. Pin order is ascending component ID. The first free pin changes fastest. A constant circuit or fully fixed input set produces one row. The default `limit` is 1,024 rows, adjustable from 1 to 4,096. If the sweep exceeds that limit, the tool returns `resource_limit` without truncating the table. Fix more pins or provide explicit vectors.
 - With `--vectors JSON`, supply 1–4,096 objects in evaluation order. Each object must assign every free pin exactly once. The exhaustive limit does not cap explicit vectors.
 
-The result includes `session_id`, `circuit`, `engine`, `total_input_bits`, `free_input_bits`, `evaluated_vectors`, `input_pins`, `output_pins` and `rows`. Pin entries give `id`, `label` and `bits`. Row inputs are reusable integers or four-state strings. Each output has `bits`, `binary` and `number` (null for X or E). When there are no output pins, the Agent lists probes with known widths in `output_probes` and uses those signals as the row outputs. The example's `Sum` probe reads `1000` for A = 5 and B = 3.
+The result includes `session_id`, `circuit`, `engine`, `total_input_bits`, `free_input_bits`, `evaluated_vectors`, `input_pins`, `output_pins` and `rows`. Pin entries give `id`, `label` and `bits`. Row inputs are reusable integers or four-state strings. Each output has `bits`, `binary` and `number` (null for X or E). When there are no output pins, the CLI lists probes with known widths in `output_probes` and uses those signals as the row outputs. The example's `Sum` probe reads `1000` for A = 5 and B = 3.
 
 ### Circuit equivalence
 
 Compare two definitions in the same session, or compare an edited design with a saved project. The second example checks a wide subcircuit against a second file.
 
 ```jsonl
-["simulation","equivalence","--session","ID_FROM_OPEN","--circuit-a","Flat","--circuit-b","Hierarchical","--four-state-corners","true"]
+{"tool":"circuit_equivalence","arguments":{"session":"ID_FROM_OPEN","circuit_a":"Flat","circuit_b":"Hierarchical","four_state_corners":true}}
 {"tool":"circuit_equivalence","arguments":{"session":"ID_FROM_OPEN","circuit_a":"ControlUnit","other_path":"baseline.lrs","circuit_b":"ControlUnit","samples":16384,"seed":1}}
 ```
 
@@ -443,7 +416,7 @@ Supply `circuit_b` unless `other_path` names a second `.lrs` or `.circ` project 
 | `equivalent:true`, `proof:"sampled"` | More than 16 free bits. The checked vectors match. Other inputs can still differ. |
 | `equivalent:false`, `proof:"counterexample"` | The first differing vector, including `inputs`, `outputs_a`, `outputs_b` and `differing_outputs` in A's order. Replay the input map as one truth-table vector on A without specifying fixed inputs again. |
 
-Wide sweeps start with zeros, ones, alternating masks, each word's sign bit, walking ones and zeros, then individual pins set to all ones. Both modes include all-X, all-E and individual X/E pins with the other free pins zero by default. Set `four_state_corners:false` to skip these. Sampled mode finishes with `samples` SplitMix64 vectors (1–262,144, default 16,384) using the unsigned 64-bit `seed` (default 1). Each free pin takes the low bits of the next word. The sample count excludes the corner vectors. The CLI equivalents are `--other-path`, `--fixed-inputs`, `--samples`, `--seed` and `--four-state-corners true|false`.
+Wide sweeps start with zeros, ones, alternating masks, each word's sign bit, walking ones and zeros, then individual pins set to all ones. Both modes include all-X, all-E and individual X/E pins with the other free pins zero by default. Set `four_state_corners:false` to skip these. Sampled mode finishes with `samples` SplitMix64 vectors (1–262,144, default 16,384) using the unsigned 64-bit `seed` (default 1). Each free pin takes the low bits of the next word. The sample count excludes the corner vectors. The CLI equivalents are the second project path, `--fixed-inputs`, `--samples`, `--seed` and `--four-state-corners true|false`.
 
 The result identifies both circuits and reports `elapsed_ms`, total and free input bit counts and `evaluated_vectors`. The count includes corners and stops at the first failing lane.
 
@@ -469,22 +442,15 @@ Save this standalone spec as `counter-test.json` in the repository or package ro
 ```
 
 ```sh
-logisim-cli --root . test --spec counter-test.json
+logisim-cli --root . sim test counter-test.json
 ```
 
 This example passes two assertions in five ticks. The standalone command exits successfully only if the suite passes. A failed assertion returns a successful protocol envelope with `data.passed:false` and a nonzero exit status. A malformed request or execution error returns `ok:false`. Spec files follow the 8 MiB request limit and duplicate-key rules. Relative paths in the spec start at `--root` or the working directory, independent of the spec file's directory.
 
-For session CLI use, omit `path` from the spec. Choose a fresh VCD output or omit `vcd` when repeating a test. With the same counter project open, either send the session spec file or supply inline steps.
-
-```jsonl
-["simulation","test","--session","ID_FROM_OPEN","--spec","session-test.json"]
-["simulation","test","--session","ID_FROM_OPEN","--steps","[{\"tick\":{}},{\"assert\":{\"target\":3,\"op\":\"eq\",\"value\":1}}]"]
-```
-
-MCP takes the spec fields directly alongside `session`.
+In a session, replace `path` with `session` and send the test fields directly. Choose a fresh VCD output or omit `vcd` when repeating a test.
 
 ```json
-{"name":"simulation_test","arguments":{"session":"ID_FROM_OPEN","watch":[3],"steps":[{"tick":{}},{"assert":{"target":3,"op":"eq","value":1}}],"vcd":{"output":"first.vcd","signals":[3]}}}
+{"tool":"simulation_test","arguments":{"session":"ID_FROM_OPEN","watch":[3],"steps":[{"tick":{}},{"assert":{"target":3,"op":"eq","value":1}}],"vcd":{"output":"first.vcd","signals":[3]}}}
 ```
 
 Use one operation per object. The optional `setup` list runs before the first sample. It accepts `memory_write`, `set_input` and `plugin_action`. A setup RAM load can also use `{"ram":"CPU/Data","hex_path":"program.hex"}`. Include at least one entry in `steps`. The combined limit is 4,096 operations and 1,000,000 requested ticks plus event batches, counting each `run` at its full bound.
@@ -506,7 +472,7 @@ The report includes `passed`, `assertions_passed`, `assertions_total` (all decla
 
 Use `simulation_batch` to run 1–256 isolated [tests](#declarative-tests) in one session. Fresh cases share the project and compiled template for their selected root. Each case owns its RAM, simulation state and plugin instances. A fresh suite needs only an open project. Checkpoint cases require a saved checkpoint in the same session.
 
-For a standalone suite, save the following as `suite.json` in the package or repository root. Run `logisim-cli --root . test --spec suite.json --jobs 4`. The command opens the project once and exits successfully only if every case passes. A standalone single-test file with `steps` still works, including with `--jobs`.
+For a standalone suite, save the following as `suite.json` in the package or repository root. Run `logisim-cli --root . sim test suite.json --jobs 4`. The command opens the project once and exits successfully only if every case passes. A standalone single-test file with `steps` still works, including with `--jobs`.
 
 ```json
 {
@@ -525,18 +491,11 @@ For a standalone suite, save the following as `suite.json` in the package or rep
 }
 ```
 
-In the session CLI, omit `path` from the spec and supply the session separately. These examples show file and inline forms.
-
-```jsonl
-["simulation","batch","--session","ID_FROM_OPEN","--spec","session-suite.json","--jobs","4","--fail-fast"]
-["simulation","batch","--session","ID_FROM_OPEN","--cases","[{\"steps\":[{\"tick\":{}}]}]"]
-```
-
-For MCP, pass the fields directly in `tools/call`. This example compares continuing from a checkpoint with resetting the private branch first.
+In a session, replace `path` with `session`. This example compares continuing from a checkpoint with resetting the private branch first. Send the object on a single line.
 
 ```json
 {
-  "name": "simulation_batch",
+  "tool": "simulation_batch",
   "arguments": {
     "session": "ID_FROM_OPEN",
     "checkpoint": "ckpt-1",
@@ -552,17 +511,17 @@ For MCP, pass the fields directly in `tools/call`. This example compares continu
 - Cases inherit `circuit`, `mode`, `auto_settle`, `reset` and `watch` when omitted. Use `watch:[]` for an empty watch. Each case requires `steps` and can include a `name` of up to 128 characters, `setup` and `vcd`. To compare firmware, vary the `hex_path` in each case’s RAM setup.
 - A case can select or override `checkpoint`. A checkpoint supplies its own circuit and mode, so omit both alongside it and in any case inheriting it. Fresh cases reset by default. Checkpoint cases preserve the saved state by default. Test ticks count elapsed ticks in that case.
 - `jobs` accepts 1–64. The default uses available parallelism up to 64. Worker count is capped at the number of cases. CLI `--jobs` overrides the file. With `fail_fast:true` or `--fail-fast`, a failed assertion or case error skips cases that have yet to start. Already running cases finish, so the skipped set can vary with scheduling. The default runs every case.
-- The Agent checks operation bounds, checkpoint handles and rooted paths before launching workers. Give each VCD a distinct destination using `output` or its alias `path`. Duplicate resolved destinations reject the whole batch with `invalid_arguments`.
+- The CLI checks operation bounds, checkpoint handles and rooted paths before launching workers. Give each VCD a distinct destination using `output` or its alias `path`. Duplicate resolved destinations reject the whole batch with `invalid_arguments`.
 
 A completed batch returns `session_id`, `jobs`, `total`, `passed`, `passed_count`, `failed_count`, `error_count`, `skipped_count` and input-ordered `cases`. Each entry includes a zero-based `index`, optional `name`, `passed` and `status`. A `passed` or `failed` entry includes the test report. An `error` entry carries a structured `error`, including a possible worker `memory_limit`. A `skipped` entry ran no steps. Check `data.passed` even when the envelope has `ok:true`. A batch rejected at preflight returns `ok:false`.
 
 ## VCD waveform export
 
-`simulation_run`, `simulation_test` and individual `simulation_batch` cases accept `vcd` with a new `.vcd` output, optional `signals` (defaults to `watch`) and optional `max_samples`. Select 1–256 signals. The first line is a CLI argument array. The second gives MCP `tools/call` parameters for a different destination on the same counter project.
+`simulation_run`, `simulation_test` and individual `simulation_batch` cases accept `vcd` with a new `.vcd` output, optional `signals` (defaults to `watch`) and optional `max_samples`. Select 1–256 signals. These requests write two traces from the counter project.
 
 ```jsonl
-["simulation","run","--session","ID_FROM_OPEN","--ticks","6","--watch","[\"Clock\",3]","--vcd","{\"output\":\"run.vcd\"}"]
-{"name":"simulation_run","arguments":{"session":"ID_FROM_OPEN","ticks":6,"vcd":{"output":"clock.vcd","signals":["Clock",3],"max_samples":7}}}
+{"tool":"simulation_run","arguments":{"session":"ID_FROM_OPEN","ticks":6,"watch":["Clock",3],"vcd":{"output":"run.vcd"}}}
+{"tool":"simulation_run","arguments":{"session":"ID_FROM_OPEN","ticks":6,"vcd":{"output":"clock.vcd","signals":["Clock",3],"max_samples":7}}}
 ```
 
 The IEEE 1364 dump starts at `#0` with the current values, using one nanosecond per elapsed simulation tick. Instance paths become nested module scopes. Signal identifiers `v0`, `v1` and so on follow request order. Only changes are emitted. Multiple stimuli at the same tick share a timestamp. Both unknown `X` and conflict `E` become `x`, as noted in the VCD comment. Use the JSON trace to distinguish them.
@@ -579,7 +538,7 @@ Pass `project_patch` a `session`, an explicit `dry_run` boolean, and an ordered 
 {"tool":"project_save","arguments":{"session":"ID_FROM_OPEN","expected_sha256":"SHA_FROM_OPEN_OR_LAST_SAVE","backup":true}}
 ```
 
-Use IDs from your snapshot. After reviewing the preview, repeat the patch with `dry_run:false`, then save. The `project_patch` input schema describes the operations for circuits, wires and components, including `add_plugin` and `update_plugin` for Wasm instances. Port positions use canvas coordinates, component colors use RGBA and Splitter mappings use zero-based branch indices or null. Include `circuit` when a numeric item ID occurs in multiple circuits. All wire edits use core's final segment normalization.
+Use IDs from your snapshot. After reviewing the preview, repeat the patch with `dry_run:false`, then save. Use `add_plugin` and `update_plugin` for Wasm instances. Port positions use canvas coordinates, component colors use RGBA and Splitter mappings use zero-based branch indices or null. Include `circuit` when a numeric item ID occurs in multiple circuits. All wire edits use core's final segment normalization.
 
 - Circuits — `layout_circuit`, `add_circuit`, `rename_circuit`, `remove_circuit`, `set_main_circuit`
 - Subcircuits — `set_appearance`, `reset_appearance`, `extract_subcircuit`, `auto_partition`
@@ -601,7 +560,7 @@ Only earlier additions in the same batch can be referenced. A duplicate binding,
 
 ### Connecting ports
 
-Send these lines to one `logisim-cli cli` process. Replace `ID_FROM_CREATE` with the returned `data.session_id`. Only component placement needs coordinates. One patch wires a Pin to an inverter and branches its output to two LEDs.
+Send these lines to one `logisim-cli serve` process. Replace `ID_FROM_CREATE` with the returned `data.session_id`. Only component placement needs coordinates. One patch wires a Pin to an inverter and branches its output to two LEDs.
 
 ```jsonl
 {"tool":"project_create","arguments":{"path":"lights.lrs","id_seed":"lights/v1"}}
@@ -626,11 +585,13 @@ Each entry in `changes` reports the resolved circuit and `mode` (`wire`, `tunnel
 Use `layout_circuit` in a patch with `circuit` or `circuit_alias`. Without a nonempty `nets` list, placement follows the current wires, shared contacts and named tunnels. For unwired components, pass the logical signals as lists of 2–64 [endpoints](#batch-routing) each. These replace inferred connectivity, so temporary positions can coincide. Each terminal may occur only once. Unlike `route_nets`, layout takes the endpoint arrays directly.
 
 ```python
+import logisim_cli as sdk
+
 signals = [
     [{"alias": "a", "port": "io"}, {"alias": "inv", "port": "in0"}],
     [{"alias": "inv", "port": "out"}, {"alias": "lamp", "port": "in"}],
 ]
-patch = (sdk.PatchBuilder(policy=ctx.policy)
+patch = (sdk.PatchBuilder()
          .add_component("Pin", (40, 80), alias="a")
          .add_component("NOT Gate", (0, 0), alias="inv")
          .add_component("LED", (0, 0), alias="lamp")
@@ -689,9 +650,9 @@ Continue the [lights example](#connecting-ports) in the same session. The invert
 
 For `extract_subcircuit`, identify the source with exactly one of `circuit` or `circuit_alias`. Supply a unique circuit `name` and a nonempty `components` array of distinct references, each with one of `id`, `agent_id` or `alias`. Leave the source circuit's Pins in place. Text can move with the selection. Keep all Tunnels sharing a nonempty label on the same side of the cut.
 
-The Agent moves internal wires with the components and trims unused branches in the parent. Each crossing net gets a Pin of the inferred width (one bit for a widthless net). A driver inside makes it an output. External or undriven nets become inputs. A unique attached Pin or Tunnel name supplies the label where possible. Other labels use `in_0`, `out_0` and successive numbers. Conflicting widths return `width_mismatch`. Drivers on both sides require a bidirectional link and return `invalid_edit`.
+The CLI moves internal wires with the components and trims unused branches in the parent. Each crossing net gets a Pin of the inferred width (one bit for a widthless net). A driver inside makes it an output. External or undriven nets become inputs. A unique attached Pin or Tunnel name supplies the label where possible. Other labels use `in_0`, `out_0` and successive numbers. Conflicting widths return `width_mismatch`. Drivers on both sides require a bidirectional link and return `invalid_edit`.
 
-Use `position:[x,y]` to place the instance anchor on the 10-unit grid. Otherwise the Agent centers the symbol near the selection and searches nearby for clearance. Both sheets use the [port router](#connecting-ports) and honor `fallback:"error"` (default) or `fallback:"tunnel"`. To customize the new symbol before routing the parent, put `set_appearance` immediately after extraction. Later operations can use `circuit_target_alias` to place additional instances and `instance_alias` as the first instance's component alias.
+Use `position:[x,y]` to place the instance anchor on the 10-unit grid. Otherwise the CLI centers the symbol near the selection and searches nearby for clearance. Both sheets use the [port router](#connecting-ports) and honor `fallback:"error"` (default) or `fallback:"tunnel"`. To customize the new symbol before routing the parent, put `set_appearance` immediately after extraction. Later operations can use `circuit_target_alias` to place additional instances and `instance_alias` as the first instance's component alias.
 
 The change reports `new_circuit_id`, `new_circuit_agent_id`, `instance_id`, `instance_agent_id`, the chosen `position` and any aliases. Use `moved_components` to map each `source_id` to its new IDs. Inspect `boundary_pins` for names, directions, widths and locations. The normalized `wires` and generated `tunnels` include their owning `circuit`. A failed cut, route or hierarchy check discards the entire patch.
 
@@ -708,31 +669,31 @@ All layout fields are optional. The box starts at `[0,0]` relative to the anchor
 | `fill`, `stroke` | RGB byte triples. Defaults are `[244,248,252]` and `[23,39,56]`. |
 | `ports` | Each entry identifies a `pin` by one of `id`, `agent_id`, `alias` or a unique exact `label`. Supply either `side` with optional `offset`, or `position:[x,y]` on the box boundary. |
 
-Offsets run down from the top on `west` and `east`, and right from the left on `north` and `south`. Coordinates and offsets must be multiples of 10. The Agent reserves explicit locations first, then fills free slots at a preferred pitch of 20. Omitted Pins go west for inputs and east for outputs. Repeated Pins, overlapping ports, out-of-bounds locations and off-grid edits return `invalid_edit`.
+Offsets run down from the top on `west` and `east`, and right from the left on `north` and `south`. Coordinates and offsets must be multiples of 10. The CLI reserves explicit locations first, then fills free slots at a preferred pitch of 20. Omitted Pins go west for inputs and east for outputs. Repeated Pins, overlapping ports, out-of-bounds locations and off-grid edits return `invalid_edit`.
 
 ### Saving and converting projects
 
-Use native `.lrs` for new projects. Release packages include only native examples. The repository keeps legacy course copies in `examples/course/circ/` for compatibility checks. The Agent can still read, save and export the supported legacy `.circ` subset.
+Use native `.lrs` for new projects. Release packages include only native examples. The repository keeps legacy course copies in `examples/course/circ/` for compatibility checks. The CLI can still read, save and export the supported legacy `.circ` subset.
 
-For CLI flags, put `{"ops":[...],"expected_sha256":"..."}` in an edits file (the hash is optional). A running `logisim-cli cli`, `project create` or `project open` process also accepts argument arrays on stdin.
+To preview a change, set `dry_run` to true. Apply it with false, then save with the last disk hash.
 
 ```jsonl
-["project","patch","--session","ID_FROM_OPEN","--ops","edits.json","--dry-run"]
-["project","patch","--session","ID_FROM_OPEN","--ops","edits.json","--apply"]
-["project","save","--session","ID_FROM_OPEN","--expected-sha256","SHA_FROM_OPEN_OR_LAST_SAVE"]
+{"tool":"project_patch","arguments":{"session":"ID_FROM_OPEN","dry_run":true,"ops":[{"op":"add_circuit","name":"Child"}]}}
+{"tool":"project_patch","arguments":{"session":"ID_FROM_OPEN","dry_run":false,"ops":[{"op":"add_circuit","name":"Child"}]}}
+{"tool":"project_save","arguments":{"session":"ID_FROM_OPEN","expected_sha256":"SHA_FROM_OPEN_OR_LAST_SAVE"}}
 ```
 
 On the first `project_save` after `project_create`, omit `expected_sha256` to create a new file. An existing target returns `conflict`. To replace it deliberately, supply its current SHA-256. A missing or mismatched target then returns `conflict`. A new file has `backup_path:null`. After a successful save, snapshots report `saved:true` and the new `source_sha256`. This indicates a disk baseline even if later edits remain in memory.
 
-For opened and previously saved projects, explicit save checks the current file against the session's last disk SHA even when the caller omits the hash. By default it atomically rotates the original bytes to `<file>.bak`. Use `--no-backup` or `backup:false` to skip rotation. A backup failure stops the save. A later target-write failure may leave a complete backup. Agent writers coordinate on a persistent empty `<file>.lock` sidecar. Partial imports are read-only. Saving preserves the current numeric IDs. Reopening allocates numeric IDs for the new session.
+For opened and previously saved projects, explicit save checks the current file against the session's last disk SHA even when the caller omits the hash. By default it atomically rotates the original bytes to `<file>.bak`. Use `backup:false` to skip rotation. For `logisim-cli convert`, pass `--no-backup`. A backup failure stops the save. A later target-write failure may leave a complete backup. CLI writers coordinate on a persistent empty `<file>.lock` sidecar. Partial imports are read-only. Saving preserves the current numeric IDs. Reopening allocates numeric IDs for the new session.
 
-Use `project_convert` with `session` and `output` to write a separate `.lrs` or `.circ` copy. Conversion works before the first save, rebases plugin paths to the copy’s directory, and leaves the original session unsaved. The equivalent command in a running CLI session is `["project","convert","--session","ID","--output","board.lrs"]`. A new target is create-only. To replace an existing target, pass its byte SHA-256 as `expected_output_sha256` (CLI `--expected-output-sha256`). Replacement keeps a one-generation backup by default. The response identifies the copy by `path`, `format` and `sha256`. In both CLI and MCP, `project_save` continues to write the path and format opened by that session, including XML for an open `.circ`.
+Use `project_convert` with `session` and `output` to write a separate `.lrs` or `.circ` copy. Conversion works before the first save, rebases plugin paths to the copy’s directory, and leaves the original session unsaved. For a saved source, use `logisim-cli convert INPUT --output board.lrs`. A new target is create-only. To replace an existing target, pass its byte SHA-256 as `expected_output_sha256` (CLI `--expected-output-sha256`). Replacement keeps a one-generation backup by default. The response identifies the copy by `path`, `format` and `sha256`. In a session, `project_save` continues to write the path and format opened by that session, including XML for an open `.circ`.
 
-For an unreleased JSON `.lrs`, run `logisim-cli lrs migrate --input old.lrs --output new.lrs` to create a separate binary copy. To view a binary project as JSON, use `logisim-cli lrs inspect --input new.lrs --output project.json`. Both commands require a fresh output file.
+For an unreleased JSON `.lrs`, run `logisim-cli convert --migrate-legacy old.lrs --output new.lrs` to create a separate binary copy. To view a binary project as JSON, use `logisim-cli inspect file new.lrs --output project.json`. Both commands require a fresh output file.
 
 ## Component catalog and editable properties
 
-Run `logisim-cli project catalog` or call the MCP tool `project_catalog` with no arguments to discover component kinds before opening a file. The response’s `data.kinds` lists core names, accepted aliases, and the `addable`, `editable` and `requires_circuit_id` flags. Only subcircuit instances need a target circuit ID. The plugin entry has `requires_plugin_source:true` and takes its properties from the selected module and tool.
+Run `logisim-cli inspect catalog` or call the tool `project_catalog` with no arguments to discover component kinds before opening a file. The response’s `data.kinds` lists core names, accepted aliases, and the `addable`, `editable` and `requires_circuit_id` flags. Only subcircuit instances need a target circuit ID. The plugin entry has `requires_plugin_source:true` and takes its properties from the selected module and tool.
 
 Of the 67 catalog entries, 66 have static schemas and `addable:true` for `add_component`. Use `add_plugin` for the remaining entry, `Plugin component`.
 
@@ -775,11 +736,11 @@ For example, `{"op":"update_component","agent_id":"c-0123456789abcdef0123456789a
 
 The optional XML attribute `agent-id` is a logisim-rs extension. Its value has a type prefix (`k-` circuit, `c-` component, `w-` wire) followed by 32 lowercase hexadecimal digits. Opening an older file allocates missing IDs in memory. The next explicit save writes them to the project, and a copy of that file carries the same IDs. The backup contains the original bytes. New split segments get fresh IDs, and a merged wire retains one surviving identity.
 
-An invalid ID or a repeated occurrence produces a warning. The first valid occurrence is retained, and the agent assigns fresh IDs to the affected objects. These repairs can be saved when the import has no omissions. External tools may ignore or discard the attribute, including on resave. Its handling by Logisim-ITA has not been verified.
+An invalid ID or a repeated occurrence produces a warning. The first valid occurrence is retained, and the CLI assigns fresh IDs to the affected objects. These repairs can be saved when the import has no omissions. External tools may ignore or discard the attribute, including on resave. Its handling by Logisim-ITA has not been verified.
 
 ## Wasm plugin instances
 
-Run `logisim-cli plugin catalog --wasm plugins/input/input.wasm` or call `plugin_catalog` with `{"path":"plugins/input/input.wasm"}` to inspect the manifest, ports, actions and property defaults. For each tool, `properties` describes the Boolean, Integer and Choice controls. Its `property_schema` describes the strings accepted in a patch. For example, a queue capacity of eight is `"8"`. The same schema appears in a loaded instance's snapshot.
+Run `logisim-cli inspect catalog --wasm plugins/input/input.wasm` or call `plugin_catalog` with `{"path":"plugins/input/input.wasm"}` to inspect the manifest, ports, actions and property defaults. For each tool, `properties` describes the Boolean, Integer and Choice controls. Its `property_schema` describes the strings accepted in a patch. For example, a queue capacity of eight is `"8"`. The same schema appears in a loaded instance's snapshot.
 
 This batch places a keyboard in circuit 1, using a module path relative to the project file. A successful patch returns the new instance’s `id` and `agent_id` in `changes[0]`.
 

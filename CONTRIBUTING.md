@@ -21,9 +21,9 @@ cargo test -p logisim-cli -p logisim-file --locked --offline
 git diff --check
 ```
 
-`crates/logisim-ui` owns GPUI widgets and rendering while editing behavior lives in `crates/logisim-editor`. When dependencies change, verify the headless boundary with `cargo tree -p logisim-editor --edges normal,build,dev --locked --offline`. Test the Agent and file codecs separately, and build release `logisim-cli` binaries separately so GPUI's `serde_json/preserve_order` feature does not alter Agent JSON key ordering.
+`crates/logisim-ui` owns GPUI widgets and rendering while editing behavior lives in `crates/logisim-editor`. When dependencies change, verify the headless boundary with `cargo tree -p logisim-editor --edges normal,build,dev --locked --offline`. Test the CLI and file codecs separately, and build release `logisim-cli` binaries separately so GPUI's `serde_json/preserve_order` feature does not alter CLI JSON key ordering.
 
-Agent integration tests use Python 3.10+ and loopback TCP. Keep the [Python SDK](crates/logisim-cli/python/logisim_cli.py) standard-library only. For changes to the [Agent API](docs/agent.md#api-exports), maintain tool inputs and descriptions in the MCP catalog, register error codes in `errors.rs`, and keep policy bounds in `policy.rs`. The scripting tests compare exports with CLI help, SDK signatures and the guide. Run the focused checks below, including Ruff when installed.
+CLI integration tests use Python 3.10+ and loopback TCP. Keep the [Python SDK](crates/logisim-cli/python/logisim_cli.py) standard-library only. Keep the [CLI guide](docs/cli.md) and command help current, register error codes in `errors.rs`, and validate script policies in `policy.rs`. The scripting tests compare exported stubs with SDK signatures. Run the focused checks below, including Ruff when installed.
 
 ```sh
 cargo test --locked --offline -p logisim-cli --test stdio scripting::
@@ -47,11 +47,11 @@ To benchmark codecs, run `cargo run --release --locked --offline -p logisim-file
 
 The payload format tag is `logisim-rs-project`. Top-level `version`, `main`, `circuits`, `plugin_sources` and `format` are all required. Circuits are stored by persistent ID with `display_order` preserving UI ordering. Subcircuits and custom appearance ports reference persistent IDs; interfaces and appearance bounds are reconstructed from definitions. ROM `contents` store half-open non-zero ranges, and PLAs store row-wise input/output connections. See [native.rs](crates/logisim-file/src/native.rs) and [component.rs](crates/logisim-file/src/native/component.rs).
 
-When document fields change, run both round-trip paths. Native save must reopen and produce identical bytes. Legacy export must reconstruct the same document and fail before writing if conversion would be lossy. Desktop verification covers first save of an unnamed project, direct save of a bound project, and Save As rebinding in both formats. Check actual encoding and extension, recent files, backup of overwritten bytes, and both native and legacy recovery slots. Agent verification saves directly in the same session after conversion, checking original path and format.
+When document fields change, run both round-trip paths. Native save must reopen and produce identical bytes. Legacy export must reconstruct the same document and fail before writing if conversion would be lossy. Desktop verification covers first save of an unnamed project, direct save of a bound project, and Save As rebinding in both formats. Check actual encoding and extension, recent files, backup of overwritten bytes, and both native and legacy recovery slots. CLI verification saves directly in the same session after conversion, checking original path and format.
 
 For recovery changes, run `cargo test -p logisim-rs --bin logisim-rs recovery --locked --offline` to check both formats and lock handoff. An active lock must exclude other writers, and after release the next window must take over immediately even if a child process inherited a copy of the file descriptor. Run full desktop tests both with default parallelism and with `-- --test-threads=1`, checking restored contents, dirty state, target format and recent files.
 
-Examples must be generated through the project codec—never hand-edited binaries. Inspect document fields with `logisim-cli lrs inspect --input FILE.lrs`. After building a standalone release `logisim-cli`, run `python3 examples/cli/build_showcase.py` and `cargo test -p logisim-file showcase --locked --offline`. The script opens native examples, explicitly exports and reopens legacy copies in a temporary directory, and checks probe values and full bytes after converting back to native format. After packaging, run `python3 .github/scripts/test_package.py <archive-path>` to verify examples and plugins with the packaged Agent.
+Examples must be generated through the project codec—never hand-edited binaries. Inspect document fields with `logisim-cli inspect file FILE.lrs`. After building a standalone release `logisim-cli`, run `python3 examples/cli/build_showcase.py` and `cargo test -p logisim-file showcase --locked --offline`. The script opens native examples, explicitly exports and reopens legacy copies in a temporary directory, and checks probe values and full bytes after converting back to native format. After packaging, run `python3 .github/scripts/test_package.py <archive-path>` to verify examples and plugins with the packaged CLI.
 
 Build the G16 tool with `cargo build -p logisim-examples --release --locked --offline`. After editing assembly sources, update images with `target/release/cpu-tool assemble PROGRAM.asm PROGRAM.hex`, then regenerate and verify both projects:
 
@@ -67,7 +67,7 @@ From the repository root, build with `cargo build -p logisim-bench --release --l
 
 Each process records one `cold_ms` sample from load to first convergence (including module loading, sync and Stable plan compilation); `plugin_instance_ms` samples instantiating an already-loaded module. Each run resets, warms up 3 runs, then times. Clocked traces run 128 and 512 ticks respectively; combinational workloads apply 512 inputs per run. Register-file ticks settle newly written data first, then toggle the clock and settle again. Compute nearest-rank p50/p95 for each settle and full iteration, grouping clocked workloads by odd/even tick to separate edge costs. Throughput is effective iterations divided by elapsed time (`ticks_per_s` for clocked workloads, `iterations_per_s` for combinational). State reads, four-state trace checks, resets and JSON output remain outside the hot timer. Steps, ticks and plugin read/sample counts are reported per run. Target cross-process spread (range / median) ≤ 5%; timing numbers are not CI assertions.
 
-Only `logisim-bench` enables `plugin-metrics` by default. Verify uninstrumented throughput with `cargo run -p logisim-bench --release --no-default-features --locked --offline -- plugin --runs 20`. Desktop and Agent builds disable metrics by default. When comparing candidates, keep both binaries and alternate them on the same core, comparing full tick throughput as well as `outputs` and `transition` p95.
+Only `logisim-bench` enables `plugin-metrics` by default. Verify uninstrumented throughput with `cargo run -p logisim-bench --release --no-default-features --locked --offline -- plugin --runs 20`. Desktop and CLI builds disable metrics by default. When comparing candidates, keep both binaries and alternate them on the same core, comparing full tick throughput as well as `outputs` and `transition` p95.
 
 JSON `plugin_phases` separates `cold`, `reset` and `hot`. `reset` accumulates pre-timing initialization and input reset. `hot` `plugin_schedule_ns` covers `outputs`, `transition` and `commit` scheduling; `guest_ns` is wall time inside guest buffer allocation and dispatch. Each operation reports latency, signal slots, call counts per transport, wire bytes and active state bytes. Frame state copy time is nested under encode/decode; cold `load_dependency` and `instantiate_stable` also contain sub-phases. Missing spans mean zero calls; sum only non-overlapping intervals at the same level.
 
@@ -77,15 +77,15 @@ Measure desktop snapshot construction independently with `cargo test --release -
 
 [evaluator-hotpath.md](apps/logisim-bench/comparisons/evaluator-hotpath.md) records Stage 5 single-thread hotspots, pinned-core alternating methodology and cold/hot workload results.
 
-### Reproducing Multi-Session Agent Measurements
+### Reproducing Multi-Session CLI Measurements
 
-On Linux, build with `cargo build --release --locked --offline -p logisim-cli`, then run `python3 apps/logisim-bench/comparisons/cli-sessions.py`. The script runs 1, 2 and 4 MCP sessions over one connection using copies of the course CPU project (five repeats each). Each session alternates 32 tick/state request pairs waiting for each response. Project open and plugin-enabled simulation setup are timed separately. Both MCP response representations are checked, and digests are validated against the sequential CLI trace after the timed section.
+On Linux, build with `cargo build --release --locked --offline -p logisim-cli`, then run `python3 apps/logisim-bench/comparisons/cli-sessions.py`. The script runs 1, 2 and 4 CLI sessions over one connection using copies of the course CPU project (five repeats each). Each session alternates 32 tick/state request pairs waiting for each response. Project open and plugin-enabled simulation setup are timed separately. Reply order and digests are validated against the sequential CLI trace after the timed section.
 
-Use `--agent-cpus` for the transport threads, `--worker-cpus` to assign one logical core per session, and `taskset` to pin the client to another physical core. JSON output includes per-run throughput, per-session p50/p95, server peak RSS and worker scheduling time; summaries take the median across five runs and tail latency from the slowest session's p95.
+Use `--cli-cpus` for the transport threads, `--worker-cpus` to assign one logical core per session, and `taskset` to pin the client to another physical core. JSON output includes per-run throughput, per-session p50/p95, server peak RSS and worker scheduling time; summaries take the median across five runs and tail latency from the slowest session's p95.
 
 ### ABI 4 Plugins and Private Module Cache
 
-Desktop, Agent, checkers and benchmarks all use [Wasmtime 36.0.20 and ABI 4](docs/adr/0005-wasmtime-only-abi4-plugin-runtime.md). The SDK macro `export_plugin!(handler, …)` exports `logisim_abi4_wasmtime` directly. `Describe` returns a manifest with `ABI_VERSION` and `Execution::default()`. When updating bundled modules, rebuild all seven modules with the CI command, verify committed bytes, run `logisim-plugin-check MODULE` and each dedicated checker, then run G16 checks. Set this variable in the same shell before building Wasm so panic paths do not embed host Cargo directories:
+Desktop, CLI, checkers and benchmarks all use [Wasmtime 36.0.20 and ABI 4](docs/adr/0005-wasmtime-only-abi4-plugin-runtime.md). The SDK macro `export_plugin!(handler, …)` exports `logisim_abi4_wasmtime` directly. `Describe` returns a manifest with `ABI_VERSION` and `Execution::default()`. When updating bundled modules, rebuild all seven modules with the CI command, verify committed bytes, run `logisim-plugin-check MODULE` and each dedicated checker, then run G16 checks. Set this variable in the same shell before building Wasm so panic paths do not embed host Cargo directories:
 
 ```sh
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
@@ -93,7 +93,7 @@ export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARG
 
 For [Lumen I/O](plugins/lumen-io/), run `cargo run -p logisim-lumen-io-plugin --features host-check --bin lumen-io-plugin-check --locked --offline -- plugins/lumen-io/lumen-io.wasm`. The checker drives the five MMIO devices in Event and Stable circuits, including a full framebuffer and off-screen word table to exercise the JSON fuel budget. It also checks explicit UTC synchronization and ordered audio delivery. The [time and audio decision](docs/adr/0010-plugin-wall-clock-and-audio.md) describes the optional ABI 4 contracts.
 
-The host validates every module with `wasmparser` before compilation and forbids host imports. Each instance is capped at 16 MiB linear memory. Agent reserves 16 MiB plus guard pages per instance; desktop uses Wasmtime's default virtual address reservation. Both hosts independently cap memory/table growth and enforce 10,000,000 fuel units per request. The Cranelift compilation pool uses up to 6 threads. Desktop and Agent each keep up to 16 compiled modules in RAM within a 64 MiB budget, while still reading files and validating definitions by project path on every open.
+The host validates every module with `wasmparser` before compilation and forbids host imports. Each instance is capped at 16 MiB linear memory. CLI reserves 16 MiB plus guard pages per instance; desktop uses Wasmtime's default virtual address reservation. Both hosts independently cap memory/table growth and enforce 10,000,000 fuel units per request. The Cranelift compilation pool uses up to 6 threads. Desktop and CLI each keep up to 16 compiled modules in RAM within a 64 MiB budget, while still reading files and validating definitions by project path on every open.
 
 On Linux, only local directories controlled by the current user and root are trusted. Ancestors are validated up the tree, the cache root must be mode `0700`, and records must be regular `0600` files owned by the current user. Standard sticky `/tmp` allows creating private measurement directories underneath. Shared accounts, mounts writable by other principals and compromised current accounts are outside the trust model.
 
@@ -137,10 +137,10 @@ git diff --cached --stat
 `.gitignore` ignores all paths by default and permits only:
 
 - Required Rust sources, Cargo/toolchain files, `LICENSE` and Git/build configuration.
-- The embedded Python SDK at `crates/logisim-cli/python/logisim_cli.py`. Generate API exports and type stubs locally.
+- The embedded Python SDK at `crates/logisim-cli/python/logisim_cli.py`. Generate SDK copies and type stubs locally.
 - Build-required locale files under `crates/logisim-editor/locales/` and bundled plugin `locales/`.
 - Root `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `AGENTS.md` and README screenshots in `assets/`.
-- The English Agent guide `docs/agent.md`, plus `docs/adr/*.md` and `docs/architecture/*.md`. Other files in `docs/` stay local.
+- The English CLI guide `docs/cli.md`, plus `docs/adr/*.md` and `docs/architecture/*.md`. Other files in `docs/` stay local.
 - Explicitly whitelisted comparison records and scripts in `apps/logisim-bench/comparisons/`.
 - `examples/{course,game,cli}/*.lrs`, `examples/course/circ/*.circ`, `examples/game/*.{asm,hex}`, `examples/cli/{README.md,build_showcase.py}` and bundled `plugins/*/*.wasm`.
 - The [tunnel-free pipeline](examples/cli/pipeline-interrupt/README.md) in `examples/cli/pipeline-interrupt/` includes `README.md`, `build_pipeline_interrupt.py` and `pipeline-interrupt.lrs`. Rebuild and compare it to the course project with `python3 examples/cli/pipeline-interrupt/build_pipeline_interrupt.py --verify`.
@@ -151,11 +151,11 @@ Update the whitelist whenever adding required tracked files; never use `git add 
 
 ## Releases
 
-Complete an audit on the release candidate commit. Package twice independently from the same Linux binaries and seven verified Wasm modules, compare archive SHA-256 digests, and validate the extracted Agent, desktop binary, project conversion and recovery. Keep archives, verification logs and draft release notes locally in `experiments/`. Actual publishing requires explicit confirmation after candidate sign-off.
+Complete an audit on the release candidate commit. Package twice independently from the same Linux binaries and seven verified Wasm modules, compare archive SHA-256 digests, and validate the extracted CLI, desktop binary, project conversion and recovery. Keep archives, verification logs and draft release notes locally in `experiments/`. Actual publishing requires explicit confirmation after candidate sign-off.
 
 1. Bump the workspace version, push `release/vX.Y.Z`, and confirm CI builds pass.
 2. Create and push annotated tag `vX.Y.Z` on the exact verified commit, matching the workspace version.
 3. Tag builds publish the Release automatically with short notes, platform archives and SHA-256 checksums.
 
-The release pipeline is defined in [release.yml](.github/workflows/release.yml). Supported targets are Linux/Windows x86-64 and macOS Apple Silicon (Intel macOS was provided only for `v0.1.0` and dropped from `v0.2.0` onward). Each platform builds desktop and Agent separately. Before starting GUI checks, the packager verifies runtime, ABI and Linux private disk cache support via `--print-plugin-runtime` and records `desktop-runtime.json` in the archive. Each platform packages identical artifacts twice and compares SHA-256 digests, pinning tar/gzip/ZIP timestamps, verifying all seven ABI 4 modules with their checkers, and replaying examples through the packaged Agent.
+The release pipeline is defined in [release.yml](.github/workflows/release.yml). Supported targets are Linux/Windows x86-64 and macOS Apple Silicon (Intel macOS was provided only for `v0.1.0` and dropped from `v0.2.0` onward). Each platform builds desktop and CLI separately. Before starting GUI checks, the packager verifies runtime, ABI and Linux private disk cache support via `--print-plugin-runtime` and records `desktop-runtime.json` in the archive. Each platform packages identical artifacts twice and compares SHA-256 digests, pinning tar/gzip/ZIP timestamps, verifying all seven ABI 4 modules with their checkers, and replaying examples through the packaged CLI.
 Ordinary branch builds never publish a Release; never force-overwrite existing tags or release assets, and commit fixes on the release branch first.

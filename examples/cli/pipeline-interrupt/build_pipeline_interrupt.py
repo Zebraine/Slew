@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild and verify the course interrupt pipeline with the bundled Agent SDK."""
+"""Rebuild and verify the course interrupt pipeline with the bundled CLI SDK."""
 
 import argparse
 import hashlib
@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 BINARY = "logisim-cli.exe" if os.name == "nt" else "logisim-cli"
-AGENT = ROOT / BINARY if (ROOT / BINARY).is_file() else ROOT / "target/release" / BINARY
+CLI = ROOT / BINARY if (ROOT / BINARY).is_file() else ROOT / "target/release" / BINARY
 MODULE = ROOT / "plugins/course/course.wasm"
 PROJECT = HERE / "pipeline-interrupt.lrs"
 GOLDEN = ROOT / "examples/course/pipeline-interrupt.lrs"
@@ -28,7 +28,7 @@ else:
     # Always load the SDK matching the binary, including in extracted packages.
     with TemporaryDirectory() as directory:
         subprocess.run(
-            [AGENT, "sdk", "python", "--output", Path(directory) / "logisim_cli.py"],
+            [CLI, "python", "sdk", "--output", Path(directory) / "logisim_cli.py"],
             stdout=subprocess.DEVNULL,
             check=True,
         )
@@ -915,22 +915,16 @@ def build(agent, output, verify, policy):
                 verify_behavior(original.simulation, run.simulation, sheets[MAIN])
 
 
-def select_policy(ctx, mode):
-    """Script presets supply defaults. Explicit host settings win."""
-    policy = ctx.policy
-    supplied = ctx.policy_fields
-    if mode is None:
-        if "routing.tunnel_policy" in supplied or "routing.preset" in supplied:
-            mode = "zero-tunnels" if policy.routing.tunnel_policy == "never" else "balanced-tunnels"
-        else:
-            mode = "hierarchical"
-    if "subcircuits.auto_subcircuits" not in supplied:
-        policy.subcircuits.auto_subcircuits = mode == "hierarchical"
-    if "routing.tunnel_policy" not in supplied and mode == "balanced-tunnels":
-        policy.routing.tunnel_policy = "auto"
-    if "routing.preset" not in supplied and policy.routing.tunnel_policy == "never":
-        policy.routing.preset = "zero_tunnel"
-    return policy
+def select_policy(mode):
+    """Define routing and hierarchy inside the builder for either launch method."""
+    routing = (
+        sdk.RoutingPolicy(tunnel_policy="auto")
+        if mode == "balanced-tunnels"
+        else sdk.RoutingPolicy(preset="zero_tunnel")
+    )
+    return sdk.AuthoringPolicy(
+        routing, sdk.SubcircuitPolicy(auto_subcircuits=mode == "hierarchical")
+    )
 
 
 def main():
@@ -938,18 +932,18 @@ def main():
     parser.add_argument("--output", type=Path)
     if not MANAGED:
         parser.add_argument("--wasm-cache", type=Path)
-    parser.add_argument("--mode", choices=["zero-tunnels", "balanced-tunnels", "hierarchical"])
+    parser.add_argument("--mode", default="hierarchical", choices=["zero-tunnels", "balanced-tunnels", "hierarchical"])
     parser.add_argument("--verify", action="store_true")
     args = parser.parse_args()
     context = (
         sdk.managed()
         if MANAGED
-        else sdk.Context(sdk.Agent(AGENT, wasm_cache=args.wasm_cache), sdk.AuthoringPolicy(), None, None)
+        else sdk.Context(sdk.Agent(CLI, wasm_cache=args.wasm_cache), None)
     )
     with context as ctx:
-        policy = select_policy(ctx, args.mode)
+        policy = select_policy(args.mode)
         print(f"Authoring policy: {policy.to_dict()}", flush=True)
-        build(ctx.agent, ctx.output or args.output or PROJECT, args.verify, policy)
+        build(ctx.agent, args.output or PROJECT, args.verify, policy)
 
 
 if __name__ == "__main__":

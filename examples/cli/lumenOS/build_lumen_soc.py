@@ -13,17 +13,17 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 BINARY = "logisim-cli.exe" if os.name == "nt" else "logisim-cli"
-AGENT = ROOT / BINARY if (ROOT / BINARY).is_file() else ROOT / "target/release" / BINARY
+CLI = ROOT / BINARY if (ROOT / BINARY).is_file() else ROOT / "target/release" / BINARY
 MODULE = ROOT / "plugins/lumen-io/lumen-io.wasm"
 PROJECT = HERE / "lumen_soc.lrs"
 
 
 @contextmanager
-def agent(cache=None):
-    command = [AGENT]
+def cli(cache=None):
+    command = [CLI]
     if cache:
         command.extend(["--wasm-cache", cache.resolve()])
-    command.append("cli")
+    command.append("serve")
     with subprocess.Popen(
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8"
     ) as process:
@@ -33,7 +33,7 @@ def agent(cache=None):
             print(json.dumps(request, separators=(",", ":")), file=process.stdin, flush=True)
             line = process.stdout.readline()
             if not line:
-                raise RuntimeError(f"Agent exited during {tool}")
+                raise RuntimeError(f"CLI exited during {tool}")
             reply = json.loads(line)
             if not reply["ok"]:
                 error = reply["error"]
@@ -45,7 +45,7 @@ def agent(cache=None):
         yield call
         process.stdin.close()
         if process.wait():
-            raise RuntimeError("Agent exited unsuccessfully")
+            raise RuntimeError("CLI exited unsuccessfully")
 
 
 @contextmanager
@@ -79,7 +79,7 @@ def component(kind, x, y, **properties):
 
 
 class Sheet:
-    """Place components first, then route from the Agent's exact terminal positions."""
+    """Place components first, then route from the CLI's exact terminal positions."""
 
     def __init__(self):
         self.parts = []
@@ -88,7 +88,7 @@ class Sheet:
         self.x = 130
 
     def part(self, item, sides="", nets=()):
-        """One side per terminal in Agent order. None leaves a port for direct wiring or unused."""
+        """One side per terminal in CLI order. None leaves a port for direct wiring or unused."""
         self.parts.append(item)
         self.connections.append((sides, nets))
 
@@ -929,7 +929,7 @@ def construct(run, contents, source):
 
 
 def build(call, firmware, output):
-    # The Agent resolves the parent directory before looking up dependencies.
+    # The CLI resolves the parent directory before looking up dependencies.
     output = output.parent.resolve() / output.name
     if output.suffix != ".lrs":
         raise ValueError("Expected a .lrs output path")
@@ -965,7 +965,7 @@ def main():
     parser.add_argument("--output", type=Path, default=PROJECT)
     parser.add_argument("--wasm-cache", type=Path)
     args = parser.parse_args()
-    with agent(args.wasm_cache) as call:
+    with cli(args.wasm_cache) as call:
         build(call, args.hex, args.output)
 
 

@@ -100,7 +100,7 @@
 
 # Published guides, architectural decisions, and project specifications.
 !/docs/
-!/docs/agent.md
+!/docs/cli.md
 !/docs/adr/
 !/docs/adr/*.md
 !/docs/architecture/

@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 from time import perf_counter
 
-from build_lumen_soc import BLOCKS, HERE, PROJECT, agent, build, check, image, session
+from build_lumen_soc import BLOCKS, HERE, PROJECT, build, check, cli, image, session
 
 DEVICES = {"ansi_tty", "pixel_array", "ext_keyboard", "rtc_clock", "ext_buzzer"}
 WORKLOADS = {
@@ -160,7 +160,7 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.jobs <= 64:
         parser.error("--jobs must be in 1..64")
-    with agent(args.wasm_cache) as call:
+    with cli(args.wasm_cache) as call:
         verify(call, args.jobs, args.compare)
 
 

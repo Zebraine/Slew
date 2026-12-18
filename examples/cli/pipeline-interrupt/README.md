@@ -3,7 +3,7 @@
 [Open the CPU](pipeline-interrupt.lrs) to follow nested interrupts on a
 single dashboard. The committed **hierarchical** build has 95 components,
 194 wire segments and five crossings on the main sheet. All 13 circuits
-are tunnel-free. Keep `examples/` and `plugins/` together so the Agent and
+are tunnel-free. Keep `examples/` and `plugins/` together so the CLI and
 desktop can load the course Wasm module.
 
 ## Try it in the desktop
@@ -26,26 +26,24 @@ In a checkout, use `target/release/logisim-rs` instead.
    arbitration and the saved PC stack, or **Counters** for the statistics
    displayed along the bottom.
 
-## Build with the Agent
+## Build with the CLI
 
 Use Python 3.10+ with the standard library. From the repository root, build
-the Agent separately from the desktop. In a release package, skip Cargo
-and set `agent=./logisim-cli`.
+the CLI separately from the desktop. In a release package, skip Cargo
+and set `cli=./logisim-cli`.
 
 ```sh
 cargo build --release --locked --offline -p logisim-cli
-agent=./target/release/logisim-cli
+cli=./target/release/logisim-cli
 script=examples/cli/pipeline-interrupt/build_pipeline_interrupt.py
-"$agent" script run "$script"
-"$agent" script run "$script" --output flat.lrs --tunnel-policy never -- --verify
-"$agent" script run "$script" --output balanced.lrs --tunnel-policy auto -- --verify
-"$agent" script run "$script" --output boxed.lrs --auto-subcircuits -- --verify
+"$cli" run "$script"
+"$cli" run "$script" -- --output flat.lrs --mode zero-tunnels --verify
+"$cli" run "$script" -- --output balanced.lrs --mode balanced-tunnels --verify
+"$cli" run "$script" -- --output boxed.lrs --mode hierarchical --verify
 ```
 
-With no arguments the script regenerates the committed example. The host
-requires a new path for `--output`. Pass script options after `--`, for example
-`-- --mode balanced-tunnels --verify`. Explicit host settings override mode
-defaults. Set `--wasm-cache DIR` before `script run` to enable the Linux cache.
+With no arguments the script regenerates the committed example. Pass script
+options after `--`. Set `--wasm-cache DIR` before `run` to enable the Linux cache.
 
 The [builder](build_pipeline_interrupt.py) reads the
 [course project](../../course/pipeline-interrupt.lrs) through the bundled
@@ -64,20 +62,13 @@ snapshot to keep the five stages in order. Each sheet uses `route_nets`.
   dashboard using the requested policy after the cuts, keeping the internal
   nets wired so each cut has a directional interface.
 
-This example allows selective dashboard tunnels with explicit limits.
-
-```sh
-"$agent" script run "$script" --output custom.lrs --auto-subcircuits \
-  --tunnel-policy auto --max-wire-span 1200 --max-crossings 8 --max-fanout-direct 4
-```
-
-Explicit limits are binding. A dense sheet can return `route_blocked` if a
-required tunnel label has no room. Omit the limits to use the router's
-automatic thresholds.
+To change routing limits, set the fields of `RoutingPolicy` in the script's
+`select_policy` function. A dense sheet can return `route_blocked` if a
+required tunnel label has no room.
 
 ## Run directly with Python
 
-The script loads the matching SDK from `logisim-cli sdk python` in a
+The script loads the matching SDK from `logisim-cli python sdk` in a
 temporary directory. No Python package installation is needed.
 
 ```sh
@@ -93,7 +84,7 @@ dependency for every destination. Standalone runs also accept `--wasm-cache DIR`
 
 ## Measured results
 
-The Agent measured each reopened project with `project.metrics()` and
+The CLI measured each reopened project with `project.metrics()` and
 `project.check()`. Components include annotations and tunnels. Totals count
 each definition once. Length is the sum of Manhattan distances in canvas
 units. Crossings exclude junctions and intersections on the same net.

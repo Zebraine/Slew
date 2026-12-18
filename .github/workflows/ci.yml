@@ -51,8 +51,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
       - name: Test workspace
         run: cargo test --workspace --all-features --locked --offline
-      # Keep GPUI's serde_json/preserve_order out of the Agent's JSON contract.
-      - name: Test Agent and file codecs in isolation
+      # Keep GPUI's serde_json/preserve_order out of the CLI's JSON contract.
+      - name: Test CLI and file codecs in isolation
         run: cargo test -p logisim-cli -p logisim-file --locked --offline
       - name: Verify Linux desktop runtime
         shell: bash
@@ -131,8 +131,8 @@ jobs:
           shared-key: ci-native-${{ matrix.os }}
       - name: Fetch locked dependencies
         run: cargo fetch --locked
-      # Check only. Shipped Agent binaries always use their own build invocation.
-      - name: Check native desktop and Agent
+      # Check only. Shipped CLI binaries always use their own build invocation.
+      - name: Check native desktop and CLI
         run: |
           cargo check -p logisim-rs --locked --offline
           cargo check -p logisim-cli --locked --offline

@@ -16,7 +16,7 @@ Current features are documented in [README.md](README.md). Checks, branching, co
 - `core` must not depend on GUI, filesystem or simulation runtime crates. `sim`, `file` and `ui` each depend on `core` and are assembled by the desktop host.
 - `logisim-editor` owns editing transactions, interactions and canvas scenes and—like the other 17 headless crates—must not introduce GUI dependencies. `logisim-ui` owns platform input, widgets and rendering.
 - Desktop uses Rust 1.100.0 and standalone GPUI 0.3.0 with native per-platform backends and project-owned widgets. Linux build dependencies and Vulkan driver requirements are listed in [Build from source](README.md#build-from-source).
-- Build release `logisim-cli` binaries in a separate Cargo invocation so GPUI's `serde_json/preserve_order` feature does not alter Agent JSON key ordering.
+- Build release `logisim-cli` binaries in a separate Cargo invocation so GPUI's `serde_json/preserve_order` feature does not alter CLI JSON key ordering.
 - Reuse modules along existing responsibilities and extend general mechanisms rather than patching around specific test circuits. Reused dependencies such as `craft-libs` must be version-pinned, retain licenses and verify GUI compatibility.
 - Separate document data from runtime state; runtime state is isolated per instance and never written to project files. ROM contents, PLA programming tables and slider values belong to the document.
 - Property and appearance edit wire/state retention rules follow observed contracts; modifying custom ports or restoring default appearance preserves existing wire coordinates.
@@ -31,7 +31,7 @@ Current features are documented in [README.md](README.md). Checks, branching, co
 
 ## Plugins
 
-- Desktop, Agent and tools use Wasmtime exclusively and follow `logisim-plugin-api` Wasm32 ABI 4. Graphics, ports, properties, actions and behavior are plugin-defined and handled generically by the host without exposing host Rust or GUI framework types.
+- Desktop, CLI and tools use Wasmtime exclusively and follow `logisim-plugin-api` Wasm32 ABI 4. Graphics, ports, properties, actions and behavior are plugin-defined and handled generically by the host without exposing host Rust or GUI framework types.
 - No Java/JAR execution, WASI or host imports; resources, inputs/outputs, graphics and state must undergo bounded validation. Host pointers never cross the boundary, and linear-memory references never outlive a guest call.
 - Negotiate Stable support and caching explicitly via ABI capabilities. Missing or unknown linear-memory extensions may fall back to JSON; errors in a recognized extension must fail explicitly without silent fallback.
 - Opening a circuit resolves persisted plugin paths relative to the circuit directory first and absolute fallback second, without borrowing modules from other circuits to hide missing files. Missing or mismatched identity/version/definitions trigger centralized relinking; unresolved items render static graphics, report property errors and output `E`.

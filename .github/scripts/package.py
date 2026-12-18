@@ -5,7 +5,6 @@ import gzip
 import hashlib
 import json
 import os
-from pathlib import Path
 import plistlib
 import re
 import shutil
@@ -14,7 +13,7 @@ import tarfile
 import tempfile
 import tomllib
 import zipfile
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGETS = (
@@ -23,7 +22,7 @@ TARGETS = (
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
 )
-AGENT_EXAMPLES = ("counter", "adder", "register-file")
+CLI_EXAMPLES = ("counter", "adder", "register-file")
 PIPELINE_FILES = ("README.md", "pipeline-interrupt.lrs", "build_pipeline_interrupt.py")
 LUMEN_FILES = (
     "README.md", "lumen_soc.lrs", "lumenos.hex", "bringup.hex",
@@ -60,11 +59,11 @@ def check_plugin_paths(dependencies, plugin_paths, circuit):
             raise ValueError(f"Non-portable plugin dependency: {circuit.name}")
 
 
-def check_native_example(agent, circuit, plugin_paths):
+def check_native_example(cli, circuit, plugin_paths):
     # Use the same native codec as the desktop before accepting the packaged bytes.
     result = subprocess.run(
-        [agent, "lrs", "inspect", "--input", circuit],
-        input="", capture_output=True, text=True, encoding="utf-8",
+        [cli, "inspect", "file", circuit],
+        check=False, input="", capture_output=True, text=True, encoding="utf-8",
     )
     if result.returncode:
         raise ValueError(f"Cannot open {circuit.name}: {result.stdout or result.stderr}")
@@ -112,21 +111,21 @@ def package(target, plugins):
     windows = "windows" in target
     macos = "apple" in target
     binary = "logisim-rs.exe" if windows else "logisim-rs"
-    agent_binary = "logisim-cli.exe" if windows else "logisim-cli"
+    cli_binary = "logisim-cli.exe" if windows else "logisim-cli"
     executable = ROOT / "target" / target / "release" / binary
-    agent_executable = ROOT / "target" / target / "release" / agent_binary
+    cli_executable = ROOT / "target" / target / "release" / cli_binary
     if not executable.is_file():
         raise FileNotFoundError(executable)
-    if not agent_executable.is_file():
-        raise FileNotFoundError(agent_executable)
+    if not cli_executable.is_file():
+        raise FileNotFoundError(cli_executable)
     if set(plugins) != {"course", "ttl", "ttl-combinational", "ttl-sequential", "input", "display", "lumen-io"}:
         raise ValueError("Provide the course, ttl, ttl-combinational, ttl-sequential, input, display and lumen-io plugins")
     for plugin, module in plugins.items():
         source = ROOT / "plugins" / plugin / f"{plugin}.wasm"
         if module.read_bytes() != source.read_bytes():
             raise ValueError(f"Built module differs from committed bytes: {plugin}")
-        # The isolated Agent performs the same ABI and manifest validation as the desktop.
-        subprocess.run([agent_executable, "plugin", "catalog", "--wasm", module.resolve()],
+        # The isolated CLI performs the same ABI and manifest validation as the desktop.
+        subprocess.run([cli_executable, "inspect", "catalog", "--wasm", module.resolve()],
                        check=True, stdout=subprocess.DEVNULL, timeout=60)
     name = f"logisim-rs-v{release}-{target}"
     destination = ROOT / "dist"
@@ -139,7 +138,7 @@ def package(target, plugins):
         )
         (staging / "docs").mkdir()
         for document in (
-            "README.md", "README.zh-CN.md", "LICENSE", "docs/agent.md",
+            "README.md", "README.zh-CN.md", "LICENSE", "docs/cli.md",
         ):
             shutil.copyfile(ROOT / document, staging / document)
         shutil.copytree(ROOT / "assets", staging / "assets")
@@ -149,7 +148,7 @@ def package(target, plugins):
             examples.mkdir(parents=True)
             source_dir = ROOT / "examples" / group
             if group == "cli":
-                circuits = [source_dir / f"{stem}.lrs" for stem in AGENT_EXAMPLES]
+                circuits = [source_dir / f"{stem}.lrs" for stem in CLI_EXAMPLES]
             else:
                 circuits = sorted(source_dir.glob("*.lrs"))
             if not circuits:
@@ -157,7 +156,7 @@ def package(target, plugins):
             for circuit in circuits:
                 destination_file = examples / circuit.name
                 shutil.copyfile(circuit, destination_file)
-                check_native_example(agent_executable, destination_file, plugin_paths)
+                check_native_example(cli_executable, destination_file, plugin_paths)
             if group == "cli":
                 shutil.copyfile(source_dir / "README.md", examples / "README.md")
                 lumen = examples / "lumenOS"
@@ -165,14 +164,14 @@ def package(target, plugins):
                 for filename in LUMEN_FILES:
                     shutil.copyfile(source_dir / "lumenOS" / filename, lumen / filename)
                 check_native_example(
-                    agent_executable, lumen / "lumen_soc.lrs", {"../../../plugins/lumen-io/lumen-io.wasm"},
+                    cli_executable, lumen / "lumen_soc.lrs", {"../../../plugins/lumen-io/lumen-io.wasm"},
                 )
                 pipeline = examples / "pipeline-interrupt"
                 pipeline.mkdir()
                 for filename in PIPELINE_FILES:
                     shutil.copyfile(source_dir / "pipeline-interrupt" / filename, pipeline / filename)
                 check_native_example(
-                    agent_executable, pipeline / "pipeline-interrupt.lrs", {"../../../plugins/course/course.wasm"},
+                    cli_executable, pipeline / "pipeline-interrupt.lrs", {"../../../plugins/course/course.wasm"},
                 )
             if group == "game":
                 sources = sorted((ROOT / "examples" / group).glob("*.asm"))
@@ -204,9 +203,9 @@ def package(target, plugins):
             output = staging / binary
         shutil.copyfile(executable, output)
         output.chmod(0o755)
-        agent_output = staging / agent_binary
-        shutil.copyfile(agent_executable, agent_output)
-        agent_output.chmod(0o755)
+        cli_output = staging / cli_binary
+        shutil.copyfile(cli_executable, cli_output)
+        cli_output.chmod(0o755)
         if windows:
             archive = destination / f"{name}.zip"
             write_zip(staging, archive)

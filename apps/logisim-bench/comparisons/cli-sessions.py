@@ -1,10 +1,9 @@
-"""Linux release MCP stdio benchmark. Run from any cwd; emits one JSON report."""
+"""Linux release CLI stdio benchmark. Run from any cwd; emits one JSON report."""
 import argparse
 import hashlib
 import json
 import math
 import os
-from pathlib import Path
 import re
 import shutil
 import signal
@@ -12,14 +11,13 @@ import statistics
 import subprocess
 import tempfile
 import time
+from collections import deque
 from contextlib import contextmanager
+from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 PROJECT = Path("examples/course/single-cycle.lrs")
 PLUGIN = Path("plugins/course/course.wasm")
-# Read the correlation ID without decoding two full states inside the timing loop.
-# A different object field order takes the general JSON path.
-FIRST_ID = re.compile(rb'^\{"id":([0-9]+),')
 TIMEOUT = 30
 
 
@@ -44,50 +42,35 @@ def read(server):
     finally:
         signal.alarm(0)
     if not raw.endswith(b"\n"):
-        raise RuntimeError("agent closed stdout mid-request")
+        raise RuntimeError("cli closed stdout mid-request")
     return raw
 
 
 @contextmanager
-def agent(args, root, mode):
-    command = [args.agent, "--root", root, mode]
-    if args.agent_cpus:
-        command = ["taskset", "-c", args.agent_cpus, *command]
+def cli(args, root, jobs):
+    command = [args.cli, "--root", root, "serve", "--jobs", str(jobs)]
+    if args.cli_cpus:
+        command = ["taskset", "-c", args.cli_cpus, *command]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as server:
         try:
             yield server
             server.stdin.close()
             if server.wait(timeout=TIMEOUT):
-                raise RuntimeError("agent exited unsuccessfully")
+                raise RuntimeError("cli exited unsuccessfully")
         finally:
             if server.poll() is None:
                 server.kill()
                 server.wait()
 
 
-def rpc(server, request_id, method, params):
-    send(server, {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
-
-
-def tool(server, request_id, name, arguments):
-    rpc(server, request_id, "tools/call", {"name": name, "arguments": arguments})
+def tool(server, name, arguments):
+    send(server, {"tool": name, "arguments": arguments})
 
 
 def data(envelope):
     if not envelope["ok"]:
         raise RuntimeError(envelope["error"])
     return envelope["data"]
-
-
-def checked_reply(raw, expected_id):
-    reply = json.loads(raw)
-    if reply["id"] != expected_id or reply["jsonrpc"] != "2.0":
-        raise RuntimeError("misrouted JSON-RPC response")
-    result = reply["result"]
-    envelope = result["structuredContent"]
-    if result["isError"] or json.loads(result["content"][0]["text"]) != envelope:
-        raise RuntimeError(f"MCP result mismatch or tool failure for {expected_id}")
-    return data(envelope)
 
 
 def names(index):
@@ -115,7 +98,7 @@ def update_digest(digest, result, index, session, root):
 
 
 def reference(args, root):
-    with agent(args, root, "cli") as server:
+    with cli(args, root, 1) as server:
         def call(name, arguments):
             send(server, {"tool": name, "arguments": arguments})
             return data(json.loads(read(server)))
@@ -136,12 +119,10 @@ def scheduling(threads):
 
 
 def run(args, root, count, expected):
-    with agent(args, root, "mcp") as server:
-        rpc(server, 0, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
-                                      "clientInfo": {"name": "bench", "version": "1"}})
-        if json.loads(read(server))["result"]["protocolVersion"] != "2025-11-25":
-            raise RuntimeError("MCP handshake failed")
-        send(server, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+    # Even the single-session measurement uses a dedicated session worker.
+    with cli(args, root, max(2, count)) as server:
+        tool(server, "settings_catalog", {})
+        data(json.loads(read(server)))
         sessions, opens, loads = [], [], []
         workers = []
         threads = Path(f"/proc/{server.pid}/task")
@@ -150,14 +131,15 @@ def run(args, root, count, expected):
 
             def cold(name, arguments, timings):
                 start = time.perf_counter_ns()
-                tool(server, 0, name, arguments)
+                tool(server, name, arguments)
                 raw = read(server)
                 timings.append(ms(start))
-                return checked_reply(raw, 0)
+                return data(json.loads(raw))
 
             session = cold("project_open", {"path": str(PROJECT.with_name(f"cpu-{lane}.lrs"))},
                            opens)["session_id"]
-            worker, = set(threads.iterdir()) - before
+            worker, = [t for t in set(threads.iterdir()) - before
+                       if (t / "comm").read_text().startswith("session-")]
             workers.append(worker)
             if args.worker_cpus:
                 os.sched_setaffinity(int(worker.name), {args.worker_cpus[lane]})
@@ -167,13 +149,12 @@ def run(args, root, count, expected):
             sessions.append(session)
 
         length = args.pairs * 2
-        pending, captured = {}, []
+        pending, captured = deque(), []
         latency = [[] for _ in sessions]
 
         def submit(lane, index):
-            request_id = 1 + lane * length + index
-            pending[request_id] = (lane, index, time.perf_counter_ns())
-            tool(server, request_id, names(index), {"session": sessions[lane]})
+            pending.append((lane, index, time.perf_counter_ns()))
+            tool(server, names(index), {"session": sessions[lane]})
 
         scheduler_before = scheduling(workers)
         start = time.perf_counter_ns()
@@ -182,28 +163,26 @@ def run(args, root, count, expected):
         while pending:
             raw = read(server)
             completed = time.perf_counter_ns()
-            match = FIRST_ID.match(raw)
-            request_id = int(match[1]) if match else json.loads(raw)["id"]
-            lane, index, submitted = pending.pop(request_id)
+            lane, index, submitted = pending.popleft()
             latency[lane].append((completed - submitted) / 1e6)
-            captured.append((raw, request_id, lane, index))
+            captured.append((raw, lane, index))
             if index + 1 < length:
                 submit(lane, index + 1)
         seconds = (completed - start) / 1e9
         scheduler_ms = [[(a - b) / 1e6 for a, b in zip(after, before)]
                         for after, before in zip(scheduling(workers), scheduler_before)]
         status = Path(f"/proc/{server.pid}/status").read_text()
-        rss = int(re.search(r"^VmHWM:\s+(\d+) kB$", status, re.M)[1])
+        rss = int(re.search(r"^VmHWM:\s+(\d+) kB$", status, re.MULTILINE)[1])
         hashes = [hashlib.sha256() for _ in sessions]
-        for raw, request_id, lane, index in captured:
-            result = checked_reply(raw, request_id)
+        for raw, lane, index in captured:
+            result = data(json.loads(raw))
             update_digest(hashes[lane], result, index, sessions[lane], root)
         digests = [digest.hexdigest() for digest in hashes]
         if any(digest != expected for digest in digests):
             raise RuntimeError("concurrent trajectory diverged from serial CLI")
         for session in sessions:
-            tool(server, 0, "project_close", {"session": session})
-            checked_reply(read(server), 0)
+            tool(server, "project_close", {"session": session})
+            data(json.loads(read(server)))
         return {"sessions": count, "requests_per_s": count * length / seconds,
                 "pairs_per_s": count * args.pairs / seconds, "peak_rss_kib": rss,
                 "wall_ms": seconds * 1000, "worker_cpu_ms": [cpu for cpu, _ in scheduler_ms],
@@ -216,8 +195,8 @@ def run(args, root, count, expected):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--agent", type=Path, default=REPO / "target/release/logisim-cli")
-    parser.add_argument("--agent-cpus", help="Linux taskset CPU list for server only")
+    parser.add_argument("--cli", type=Path, default=REPO / "target/release/logisim-cli")
+    parser.add_argument("--cli-cpus", help="Linux taskset CPU list for server only")
     parser.add_argument("--worker-cpus", type=lambda s: [int(cpu) for cpu in s.split(",")],
                         help="pin the four session workers to distinct Linux CPUs, in lane order")
     parser.add_argument("--runs", type=int, default=5)
@@ -232,7 +211,7 @@ def main():
         raise TimeoutError(f"no complete response within {TIMEOUT}s")
 
     signal.signal(signal.SIGALRM, timeout)
-    with tempfile.TemporaryDirectory(prefix="logisim-mcp-bench-") as directory:
+    with tempfile.TemporaryDirectory(prefix="logisim-cli-bench-") as directory:
         root = Path(directory).resolve()
         for file in (PROJECT, PLUGIN):
             (root / file).parent.mkdir(parents=True, exist_ok=True)
@@ -264,7 +243,7 @@ def main():
                               "worst_lane_p95_ms": tail,
                               "speedup": rate / summary[1]["pairs_per_s"] if count > 1 else 1,
                               "p95_ratio": tail / summary[1]["worst_lane_p95_ms"] if count > 1 else 1}
-        print(json.dumps({"pairs_per_session": args.pairs, "agent_cpus": args.agent_cpus,
+        print(json.dumps({"pairs_per_session": args.pairs, "cli_cpus": args.cli_cpus,
                           "worker_cpus": args.worker_cpus, "client_cpus": sorted(os.sched_getaffinity(0)), "cli_digest": digest,
                           "summary": summary, "trials": rows, "failures": failures}, indent=2))
 

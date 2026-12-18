@@ -1,10 +1,9 @@
-"""Exercise the shipped Agent and showcase from a freshly extracted native archive."""
+"""Exercise the shipped CLI and showcase from a freshly extracted native archive."""
 
 import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import runpy
 import shutil
 import subprocess
@@ -12,6 +11,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+from pathlib import Path
 
 
 def check_archive_metadata(archive):
@@ -41,7 +41,7 @@ def check_archive_metadata(archive):
 def check_inventory(root, package, names):
     expected = {Path(p) for p in (
         "README.md", "README.zh-CN.md", "LICENSE", "examples/cli/README.md",
-        "docs/agent.md",
+        "docs/cli.md",
     )}
     expected.update(p.relative_to(root) for p in (root / "assets").glob("*.png"))
     for group, suffixes in [("course", {".lrs"}), ("game", {".lrs", ".asm", ".hex"})]:
@@ -90,7 +90,7 @@ def check_inventory(root, package, names):
 
 def check_archive(archive, plugin_check=None):
     root = Path(__file__).resolve().parents[2]
-    # Exercise the same probe and input trajectories with the Agent in the archive.
+    # Exercise the same probe and input trajectories with the CLI in the archive.
     showcase = runpy.run_path(str(root / "examples/cli/build_showcase.py"))
     names = showcase["NAMES"]
     session, call = showcase["session"], showcase["call"]
@@ -104,7 +104,7 @@ def check_archive(archive, plugin_check=None):
         binary = package / ("logisim-cli.exe" if os.name == "nt" else "logisim-cli")
         lumen = examples / "lumenOS"
         inspected = json.loads(subprocess.check_output(
-            [binary, "lrs", "inspect", "--input", lumen / "lumen_soc.lrs"], cwd=package,
+            [binary, "inspect", "file", lumen / "lumen_soc.lrs"], cwd=package,
         ))
         source, = inspected["data"]["plugin_sources"]
         if source["path"] != "../../../plugins/lumen-io/lumen-io.wasm" or source.get("fallback"):
@@ -117,8 +117,8 @@ def check_archive(archive, plugin_check=None):
         )
         project = pipeline / "pipeline-interrupt.lrs"
         if project.read_bytes() != (root / project.relative_to(package)).read_bytes():
-            raise ValueError("Packaged Agent did not reproduce the interrupt pipeline")
-        with subprocess.Popen([binary, "cli"], cwd=package, stdin=subprocess.PIPE,
+            raise ValueError("Packaged CLI did not reproduce the interrupt pipeline")
+        with subprocess.Popen([binary, "serve"], cwd=package, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True, encoding="utf-8") as process:
             for module in sorted((package / "plugins").glob("*/*.wasm")):
                 call(process, "plugin_catalog", path=str(module))
@@ -135,7 +135,7 @@ def check_archive(archive, plugin_check=None):
             showcase["check_showcase"](process, examples)
             process.stdin.close()
             if process.wait():
-                raise RuntimeError("Packaged Agent exited unsuccessfully")
+                raise RuntimeError("Packaged CLI exited unsuccessfully")
 
 
 if __name__ == "__main__":

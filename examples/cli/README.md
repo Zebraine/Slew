@@ -1,14 +1,14 @@
-# Agent showcase
+# CLI showcase
 
-Open these native `.lrs` projects in the desktop or headless Agent. Release packages
+Open these native `.lrs` projects in the desktop or headless CLI. Release packages
 ship only native examples. The repository keeps legacy course references in
 `examples/course/circ/`.
 
 ## LumenOS 1.0 on RV32IM
 
 The [v0.7.0 flagship showcase](lumenOS/README.md) builds the complete
-[LumenSoC board](lumenOS/lumen_soc.lrs) through the headless Agent. Run the
-following command from an extracted package or a checkout with a release Agent.
+[LumenSoC board](lumenOS/lumen_soc.lrs) through the headless CLI. Run the
+following command from an extracted package or a checkout with a release CLI.
 
 ```sh
 python3 examples/cli/lumenOS/verify_lumenos.py --jobs 4
@@ -45,10 +45,10 @@ From the unpacked Linux package directory:
 
 ```sh
 ./logisim-rs examples/cli/counter.lrs
-./logisim-cli cli
+./logisim-cli serve
 ```
 
-In the running Agent, send the first line and substitute its returned
+In the running CLI, send the first line and substitute its returned
 `data.session_id` for `ID` in the following lines. The export creates a
 separate XML file. Choose a fresh output name.
 
@@ -61,7 +61,7 @@ separate XML file. Choose a fresh output name.
 
 In the desktop, new projects and **Save As** default to `.lrs`. Direct **Save**
 on an opened `.circ` keeps its XML binding. Use **Save As… → Legacy Logisim (*.circ)**
-to switch the working file. Use the Agent’s `project_convert` command above
+to switch the working file. Use the CLI’s `project_convert` command above
 for a separate copy. Both paths report properties XML cannot preserve.
 
 ## Verify the three small examples
@@ -73,12 +73,12 @@ cargo build --release --locked --offline -p logisim-cli
 python3 examples/cli/build_showcase.py
 ```
 
-The script opens each native project with the public Agent CLI and checks the
+The script opens each native project with the public CLI and checks the
 probe values above. In a temporary directory, it exports a legacy `.circ` copy,
 repeats the simulation and converts the XML back to byte-identical `.lrs`.
 The original projects stay unchanged. To keep three separate
 legacy copies, run the command below with a destination containing no existing
-showcase files. The Agent rebases plugin paths for that destination.
+showcase files. The CLI rebases plugin paths for that destination.
 
 ```sh
 python3 examples/cli/build_showcase.py --export-legacy /tmp/logisim-showcase-export

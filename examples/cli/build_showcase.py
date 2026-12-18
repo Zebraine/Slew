@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""Verify the native Agent showcase, probe values and explicit legacy round trips."""
+"""Verify the native CLI showcase, probe values and explicit legacy round trips."""
 
 import argparse
-from contextlib import contextmanager
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-
+from contextlib import contextmanager
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-AGENT = HERE.parents[1] / "target/release" / ("logisim-cli.exe" if os.name == "nt" else "logisim-cli")
+CLI = HERE.parents[1] / "target/release" / ("logisim-cli.exe" if os.name == "nt" else "logisim-cli")
 NAMES = ("counter", "adder", "register-file")
 
 
@@ -23,7 +22,7 @@ def call(process, tool, **arguments):
     process.stdin.flush()
     line = process.stdout.readline()
     if not line:
-        raise RuntimeError(f"Agent exited during {tool}")
+        raise RuntimeError(f"CLI exited during {tool}")
     reply = json.loads(line)
     if not reply["ok"]:
         raise RuntimeError(f"{tool}: {reply['error']}")
@@ -131,7 +130,7 @@ def main():
         if any((directory / f"{name}.circ").exists() for name in NAMES):
             parser.error("Choose a directory without existing showcase .circ files.")
         directory.mkdir(parents=True, exist_ok=True)
-    with subprocess.Popen([AGENT, "cli"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    with subprocess.Popen([CLI, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, encoding="utf-8") as process:
         check_showcase(process, HERE)
         if args.export_legacy:
@@ -139,7 +138,7 @@ def main():
                 export_legacy(process, HERE / f"{name}.lrs", directory / f"{name}.circ")
         process.stdin.close()
         if process.wait():
-            raise RuntimeError("Agent exited unsuccessfully")
+            raise RuntimeError("CLI exited unsuccessfully")
 
 
 if __name__ == "__main__":
