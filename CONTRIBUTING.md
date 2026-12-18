@@ -6,7 +6,7 @@ All project documentation and dispatched task specifications are written in Engl
 
 ## Environment and Checks
 
-Use the Rust 1.100.0 toolchain pinned in `rust-toolchain.toml` and `Cargo.lock`. Linux builds for standalone GPUI 0.3.0 require Wayland, X11/XCB, xkbcommon, Fontconfig and Noto fonts, plus a Vulkan driver to run the desktop app. See [Build from source](README.md#build-from-source) for Debian/Ubuntu package commands.
+Use the Rust 1.100.0 toolchain pinned in `rust-toolchain.toml` and `Cargo.lock`. Linux desktop builds require Wayland, X11/XCB, xkbcommon, Fontconfig, Noto fonts and ALSA development headers, plus a Vulkan driver to run the desktop app. See [Build from source](README.md#build-from-source) for Debian/Ubuntu package commands.
 macOS requires full Xcode with Metal tools. Windows x64 uses MSVC and requires `fxc.exe` from the Windows SDK for both debug and release builds.
 
 Run these checks for Rust code changes:

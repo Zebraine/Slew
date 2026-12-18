@@ -37,7 +37,7 @@ From [Releases](https://github.com/Zebraine/logisim-rs/releases), download the a
 | Windows x86-64 | `logisim-rs.exe` | `logisim-agent.exe` |
 | macOS 15+ (Apple Silicon) | Open `Logisim rs.app` | `./logisim-agent` |
 
-The Ubuntu 24.04 build needs a Vulkan driver, Wayland or X11, xkbcommon and Fontconfig. Install Noto Sans, Noto Sans Mono and Noto Sans CJK SC for Latin text, code and Chinese. Windows and macOS packages are unsigned and unnotarized.
+The Ubuntu 24.04 build needs a Vulkan driver, Wayland or X11, xkbcommon, Fontconfig and the ALSA runtime library. Install Noto Sans, Noto Sans Mono and Noto Sans CJK SC for Latin text, code and Chinese. Windows and macOS packages are unsigned and unnotarized.
 
 ### First circuit
 
@@ -155,7 +155,7 @@ Use the pinned Rust 1.100.0 toolchain. GPUI 0.3 needs full Xcode with Metal tool
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y build-essential pkg-config libfontconfig-dev libwayland-dev \
+sudo apt-get install -y build-essential pkg-config libasound2-dev libfontconfig-dev libwayland-dev \
   libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 fontconfig \
   fonts-noto-core fonts-noto-mono fonts-noto-cjk
 ```

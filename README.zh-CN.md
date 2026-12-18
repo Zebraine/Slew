@@ -37,7 +37,7 @@
 | Windows x86-64 | `logisim-rs.exe` | `logisim-agent.exe` |
 | macOS 15+（Apple Silicon） | 打开 `Logisim rs.app` | `./logisim-agent` |
 
-Ubuntu 24.04 构建的 Linux 包需要 Vulkan 驱动、Wayland 或 X11、xkbcommon 和 Fontconfig。建议安装 Noto Sans、Noto Sans Mono 和 Noto Sans CJK SC，分别用于西文、代码和中文。Windows 和 macOS 包未经签名或公证。
+Ubuntu 24.04 构建的 Linux 包需要 Vulkan 驱动、Wayland 或 X11、xkbcommon、Fontconfig 和 ALSA 运行库。建议安装 Noto Sans、Noto Sans Mono 和 Noto Sans CJK SC，分别用于西文、代码和中文。Windows 和 macOS 包未经签名或公证。
 
 ### 第一个电路
 
@@ -155,7 +155,7 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y build-essential pkg-config libfontconfig-dev libwayland-dev \
+sudo apt-get install -y build-essential pkg-config libasound2-dev libfontconfig-dev libwayland-dev \
   libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 fontconfig \
   fonts-noto-core fonts-noto-mono fonts-noto-cjk
 ```
