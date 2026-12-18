@@ -91,7 +91,17 @@ fn trusted_cache_recovers_from_misses_changed_compiler_and_unavailable_storage()
     struct Directory(PathBuf);
     impl Drop for Directory {
         fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).unwrap();
+            // Wasmtime's maintenance thread can still be writing cache stats by absolute path.
+            // Detach the directory namespace before walking it for deletion.
+            let retired = self.0.with_extension("retired");
+            let target = if fs::rename(&self.0, &retired).is_ok() {
+                retired
+            } else {
+                self.0.clone()
+            };
+            let _ =
+                fs::set_permissions(target.join("read-only"), fs::Permissions::from_mode(0o700));
+            let _ = fs::remove_dir_all(&target);
         }
     }
     let stamp = SystemTime::now()
