@@ -19,6 +19,8 @@ mod memory_project;
 mod parallel;
 #[path = "stdio/rooted.rs"]
 mod rooted;
+#[path = "stdio/routing.rs"]
+mod routing;
 #[path = "stdio/testbench.rs"]
 mod testbench;
 
@@ -345,7 +347,7 @@ fn project_edits_have_the_same_outcome_over_cli_flags_and_mcp() {
             .as_array()
             .unwrap()
             .len(),
-        12
+        14
     );
     let add = &patch["inputSchema"]["properties"]["ops"]["items"]["oneOf"][0];
     assert_eq!(add["properties"]["kind"]["type"], "string");
@@ -372,7 +374,31 @@ fn project_edits_have_the_same_outcome_over_cli_flags_and_mcp() {
         .unwrap()
     {
         let name = variant["properties"]["op"]["const"].as_str().unwrap();
-        if name.starts_with("add_") {
+        if matches!(name, "connect_ports" | "connect_net") {
+            assert_eq!(variant["oneOf"], add["oneOf"]);
+            let fields = &variant["properties"];
+            assert_eq!(fields["fallback"]["enum"], json!(["error", "tunnel"]));
+            assert_eq!(fields["tunnel_name"]["maxLength"], 64);
+            assert_eq!(variant["then"]["properties"]["fallback"]["const"], "tunnel");
+            let endpoint = if name == "connect_net" {
+                assert_eq!(fields["endpoints"]["minItems"], 2);
+                assert_eq!(fields["endpoints"]["maxItems"], 64);
+                &fields["endpoints"]["items"]
+            } else {
+                assert_eq!(fields["from"], fields["to"]);
+                &fields["from"]
+            };
+            assert_eq!(endpoint["additionalProperties"], false);
+            assert_eq!(
+                endpoint["oneOf"],
+                json!([{"required":["id"]},{"required":["agent_id"]},{"required":["alias"]},{"required":["label"]}])
+            );
+            assert_eq!(endpoint["required"], json!(["port"]));
+            assert_eq!(
+                endpoint["properties"]["port"]["oneOf"],
+                json!([{"type":"integer","minimum":0},{"type":"string","minLength":1}])
+            );
+        } else if name.starts_with("add_") {
             assert!(variant["properties"].get("agent_id").is_none(), "{name}");
         } else {
             let prefix = if name.ends_with("_circuit") {

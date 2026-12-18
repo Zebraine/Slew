@@ -320,6 +320,7 @@ fn positional_json_sections_cannot_be_overwritten_as_settings_objects() {
 
 mod create;
 mod project_patch;
+mod routing;
 
 #[test]
 fn repeat_open_and_save_retain_the_initialized_engine_and_observations() {

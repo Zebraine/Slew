@@ -81,7 +81,7 @@ const TOOLS: [(&str, &str, Effect); 31] = [
     ),
     (
         "project_patch",
-        "Preview or apply an atomic batch. Bind aliases on add_circuit, add_component or add_plugin for later operations in this batch only. Use project_save to write it.",
+        "Preview or apply an atomic batch. Route named ports with connect_ports or connect_net. Bind aliases on add_circuit, add_component or add_plugin for later operations in this batch only. Use project_save to write it.",
         Effect::Modifies { idempotent: false },
     ),
     (
@@ -201,6 +201,18 @@ fn project_operations() -> Value {
     let alias = json!({"type":"string","pattern":"^[A-Za-z0-9_.-]{1,64}$"});
     let scope = alternatives(&["circuit", "circuit_alias"]);
     let target = alternatives(&["id", "agent_id", "alias"]);
+    let endpoint = json!({
+        "type":"object", "additionalProperties":false, "required":["port"],
+        "description":"Select one component in this circuit and one port from project_snapshot.",
+        "oneOf":alternatives(&["id","agent_id","alias","label"]),
+        "properties":{
+            "id":id, "agent_id":persistent_id('c'), "alias":alias,
+            "label":{"type":"string","minLength":1,"description":"Exact unique component label."},
+            "port":{"oneOf":[{"type":"integer","minimum":0},{"type":"string","minLength":1}],
+                "description":"Zero-based index or port name. Exact match first, then unique ASCII case-insensitive match."}
+        }
+    });
+    let routing = &["fallback", "tunnel_name", "style"][..];
     let mut variants = Vec::new();
     for (op, required, optional, reference) in [
         (
@@ -219,6 +231,8 @@ fn project_operations() -> Value {
         ("update_component", &["properties"], &["circuit"], Some('c')),
         ("remove_component", &[], &["circuit"], Some('c')),
         ("add_wire", &["from", "to"], &[], None),
+        ("connect_ports", &["from", "to"], routing, None),
+        ("connect_net", &["endpoints"], routing, None),
         ("remove_wire", &[], &["circuit"], Some('w')),
         ("add_circuit", &["name"], &["alias"], None),
         ("rename_circuit", &["name"], &["circuit"], Some('k')),
@@ -231,6 +245,16 @@ fn project_operations() -> Value {
                 "circuit" | "circuit_id" => id.clone(),
                 "alias" | "circuit_target_alias" => alias.clone(),
                 "circuit_agent_id" => persistent_id('k'),
+                "from" | "to" if op == "connect_ports" => endpoint.clone(),
+                "endpoints" => json!({"type":"array","minItems":2,"maxItems":64,"items":endpoint}),
+                "fallback" => json!({"type":"string","enum":["error","tunnel"],"default":"error",
+                    "description":"If the wire tree is blocked, fail the batch or try labeled tunnel stubs."}),
+                "style" => json!({"type":"string","enum":["auto","tunnel"],"default":"auto",
+                    "description":"Use tunnel to request stubs without attempting direct wiring."}),
+                "tunnel_name" => {
+                    json!({"type":"string","minLength":1,"maxLength":64,"pattern":"\\S",
+                    "description":"Fresh tunnel label with fallback tunnel. Defaults to the first unused net_N."})
+                }
                 "position" | "from" | "to" => point.clone(),
                 "properties" => properties.clone(),
                 "kind" => {
@@ -250,13 +274,21 @@ fn project_operations() -> Value {
             variant["properties"]["alias"] = alias.clone();
             variant["oneOf"] = target.clone();
         }
-        if matches!(op, "add_component" | "add_wire") {
+        if matches!(
+            op,
+            "add_component" | "add_wire" | "connect_ports" | "connect_net"
+        ) {
             variant["properties"]["circuit"] = id.clone();
             variant["properties"]["circuit_alias"] = alias.clone();
             variant["oneOf"] = scope.clone();
         } else if matches!(reference, Some('c' | 'w')) {
             variant["properties"]["circuit_alias"] = alias.clone();
             variant["not"] = json!({"required":["circuit","circuit_alias"]});
+        }
+        if matches!(op, "connect_ports" | "connect_net") {
+            variant["if"] = json!({"required":["tunnel_name"]});
+            variant["then"] =
+                json!({"required":["fallback"],"properties":{"fallback":{"const":"tunnel"}}});
         }
         if op == "add_component" {
             variant["if"] = json!({"properties":{"kind":{"pattern":"^[Ss][Uu][Bb][Cc][Ii][Rr][Cc][Uu][Ii][Tt]$"}}});

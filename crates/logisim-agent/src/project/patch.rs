@@ -1,4 +1,5 @@
 //! A batch operates on one disposable clone. Existing core edit policies own all ID allocation and routing.
+mod connect;
 use super::{
     Session, edit,
     ids::BatchIds,
@@ -74,6 +75,21 @@ pub enum ProjectOp {
         scope: Scope,
         from: [i32; 2],
         to: [i32; 2],
+    },
+    ConnectPorts {
+        #[serde(flatten)]
+        scope: Scope,
+        from: connect::Endpoint,
+        to: connect::Endpoint,
+        #[serde(flatten)]
+        options: connect::Options,
+    },
+    ConnectNet {
+        #[serde(flatten)]
+        scope: Scope,
+        endpoints: Vec<connect::Endpoint>,
+        #[serde(flatten)]
+        options: connect::Options,
     },
     RemoveWire {
         #[serde(flatten)]
@@ -182,6 +198,12 @@ fn apply_properties(
     Ok(())
 }
 
+struct Change {
+    value: Value,
+    // Final wire IDs and coordinates are only known after batch normalization.
+    routed: Vec<Id>,
+}
+
 impl ProjectOp {
     fn apply(
         &self,
@@ -190,8 +212,9 @@ impl ProjectOp {
         root: Option<&Root>,
         ids: &mut BatchIds,
         aliases: &mut Aliases,
-    ) -> Result<Value> {
+    ) -> Result<Change> {
         use ProjectOp::*;
+        let mut routed = Vec::new();
         let mut change = serde_json::to_value(self).expect("JSON edit");
         let mut pin_edit = false;
         match self {
@@ -308,6 +331,29 @@ impl ProjectOp {
                 change["wire_ids"] = json!([]);
                 change["wire_agent_ids"] = json!([]);
             }
+            ConnectPorts {
+                scope,
+                from,
+                to,
+                options,
+            } => {
+                routed = options.apply(
+                    project,
+                    scope,
+                    [from, to].into_iter(),
+                    aliases,
+                    ids,
+                    &mut change,
+                )?;
+            }
+            ConnectNet {
+                scope,
+                endpoints,
+                options,
+            } => {
+                routed =
+                    options.apply(project, scope, endpoints.iter(), aliases, ids, &mut change)?;
+            }
             RemoveWire { scope, target } => {
                 let (cid, id) = target.resolve_in(
                     project,
@@ -359,7 +405,10 @@ impl ProjectOp {
         if total > logisim_file::MAX_ITEMS {
             return Err(invalid("Project item limit exceeded."));
         }
-        Ok(change)
+        Ok(Change {
+            value: change,
+            routed,
+        })
     }
 }
 
@@ -403,7 +452,27 @@ fn preview(
         } else {
             ids.normalize_wires(def.id, &mut def.circuit)
         };
-        for (op, change) in ops.iter().zip(&mut changes) {
+        for (
+            op,
+            Change {
+                value: change,
+                routed,
+            },
+        ) in ops.iter().zip(&mut changes)
+        {
+            if !routed.is_empty() && change["circuit"] == def.id {
+                let survivors: BTreeSet<_> = routed
+                    .iter()
+                    .flat_map(|id| mapped.get(id).into_iter().flatten().copied())
+                    .collect();
+                change["wires"] = def
+                    .circuit
+                    .wires
+                    .iter()
+                    .filter(|w| survivors.contains(&w.id))
+                    .map(|w| super::wire_summary(w, &def.circuit.agent_ids))
+                    .collect();
+            }
             if let ProjectOp::AddWire { .. } = op
                 && change["circuit"] == def.id
             {
@@ -432,7 +501,7 @@ fn preview(
     Ok(Preview {
         encoded,
         project: edited,
-        changes,
+        changes: changes.into_iter().map(|c| c.value).collect(),
         allocated: ids.fresh,
     })
 }

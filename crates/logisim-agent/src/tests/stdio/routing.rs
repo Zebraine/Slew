@@ -1,0 +1,117 @@
+use super::Client;
+use serde_json::{Value, json};
+use std::fs;
+
+fn full_adder() -> Vec<Value> {
+    let mut ops = Vec::new();
+    for (label, x, y, output) in [
+        ("A", 0, 0, false),
+        ("B", 0, 80, false),
+        ("Cin", 0, 200, false),
+        ("Sum", 520, 40, true),
+        ("Cout", 620, 180, true),
+    ] {
+        ops.push(json!({"op":"add_component","circuit":1,"kind":"Pin","alias":label,"position":[x,y],
+            "properties":{"label":label,"output":output,"facing":if output {"west"} else {"east"}}}));
+    }
+    for (alias, kind, x, y) in [
+        ("p", "XOR Gate", 160, 20),
+        ("g", "AND Gate", 160, 120),
+        ("sum", "XOR Gate", 340, 40),
+        ("h", "AND Gate", 340, 160),
+        ("carry", "OR Gate", 500, 180),
+    ] {
+        ops.push(json!({"op":"add_component","circuit":1,"kind":kind,"alias":alias,"position":[x,y],"properties":{"inputs":2}}));
+    }
+    for (a, port, b, c, input) in [
+        ("A", "io", "p", "g", "in0"),
+        ("B", "io", "p", "g", "in1"),
+        ("p", "out", "sum", "h", "in0"),
+        ("Cin", "IO", "sum", "h", "in1"),
+    ] {
+        ops.push(json!({"op":"connect_net","circuit":1,"endpoints":[
+            {"alias":a,"port":port},{"alias":b,"port":input},{"alias":c,"port":input}]}));
+    }
+    for (a, b, port) in [
+        ("g", "carry", "in0"),
+        ("h", "carry", "in1"),
+        ("sum", "Sum", "io"),
+        ("carry", "Cout", "io"),
+    ] {
+        ops.push(json!({"op":"connect_ports","circuit":1,"from":{"alias":a,"port":0},"to":{"alias":b,"port":port}}));
+    }
+    ops
+}
+
+#[test]
+fn seeded_full_adder_routes_and_simulates_identically_over_cli_and_mcp() {
+    let dir = std::env::temp_dir().join(format!("adder-{:016x}", getrandom::u64().unwrap()));
+    fs::create_dir(&dir).unwrap();
+    let build = |transport: &str| {
+        let mut client = Client::start(&["--root", dir.to_str().unwrap(), transport]);
+        if transport == "mcp" {
+            client.initialize("2025-11-25");
+        }
+        let mut call = |tool: &str, args: Value| {
+            let reply = if transport == "mcp" {
+                client.tool(tool, args)["result"]["structuredContent"].clone()
+            } else {
+                client.send(json!({"tool":tool,"arguments":args}));
+                client.read()
+            };
+            assert_eq!(reply["ok"], true, "{tool} {reply}");
+            reply["data"].clone()
+        };
+        let path = format!("{transport}.lrs");
+        let created = call(
+            "project_create",
+            json!({"path":path,"id_seed":"full-adder"}),
+        );
+        let id = &created["session_id"];
+        let snapshot = json!({"session":id});
+        let before = call("project_snapshot", snapshot.clone());
+        let patch = |dry| json!({"session":id,"ops":full_adder(),"dry_run":dry});
+        let preview = call("project_patch", patch(true));
+        assert_eq!(before, call("project_snapshot", snapshot.clone()));
+        let applied = call("project_patch", patch(false));
+        assert_eq!(preview["changes"], applied["changes"]);
+        let after = call("project_snapshot", snapshot.clone());
+        let wires = after["circuits"][0]["wires"].as_array().unwrap();
+        let mut reported = Vec::new();
+        for change in &applied["changes"].as_array().unwrap()[10..] {
+            assert_eq!(change["mode"], "wire");
+            assert_eq!(change["tunnels"], json!([]));
+            let segments = change["wires"].as_array().unwrap();
+            assert!(!segments.is_empty());
+            reported.extend(segments.iter().cloned());
+        }
+        reported.sort_by_key(|w| w["id"].as_u64());
+        assert_eq!(&reported, wires);
+        let check = call("project_check", snapshot.clone());
+        assert_eq!(
+            check["summary"],
+            json!({"errors":0,"warnings":0}),
+            "{check}"
+        );
+        let mut steps = Vec::new();
+        for input in 0..8u32 {
+            for (bit, label) in ["A", "B", "Cin"].iter().enumerate() {
+                steps.push(json!({"set_input":{"target":label,"value":(input>>bit)&1}}));
+            }
+            for (bit, label) in ["Sum", "Cout"].iter().enumerate() {
+                steps.push(json!({"assert":{"target":label,"op":"eq","value":(input.count_ones()>>bit)&1}}));
+            }
+        }
+        let result = call("simulation_test", json!({"session":id,"steps":steps}));
+        assert_eq!(result["passed"], true, "{result}");
+        assert_eq!(result["assertions_passed"], 16);
+        call("project_save", snapshot);
+        client.finish();
+        (
+            applied["changes"].clone(),
+            fs::read(dir.join(path)).unwrap(),
+        )
+    };
+    assert_eq!(build("cli"), build("mcp"));
+    fs::remove_dir_all(dir).unwrap();
+}

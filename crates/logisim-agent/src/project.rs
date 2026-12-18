@@ -119,11 +119,7 @@ impl Session {
                 .circuit
                 .wires
                 .iter()
-                .map(|wire| {
-                    json!({
-                        "id": wire.id, "agent_id":AgentIdKind::Wire.encode(ids.items[&wire.id]), "from": point(wire.a), "to": point(wire.b)
-                    })
-                })
+                .map(|wire| wire_summary(wire, ids))
                 .collect();
             circuits.push(json!({
                 "id": def.id, "agent_id":AgentIdKind::Circuit.encode(ids.circuit.expect("assigned by the session")), "name": def.name, "main": def.id == self.project.main,
@@ -154,6 +150,12 @@ fn saveable(project: &Project, path: &Path) -> Result<Vec<u8>> {
         return Err(error);
     }
     Ok(xml.into_bytes())
+}
+
+fn wire_summary(wire: &logisim_core::Wire, ids: &logisim_core::AgentIds) -> Value {
+    json!({
+        "id":wire.id, "agent_id":AgentIdKind::Wire.encode(ids.items[&wire.id]), "from":point(wire.a), "to":point(wire.b)
+    })
 }
 
 fn point(p: Point) -> [i32; 2] {
