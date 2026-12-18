@@ -81,7 +81,7 @@ const TOOLS: [(&str, &str, Effect); 31] = [
     ),
     (
         "project_patch",
-        "Preview or apply an ordered batch to the in-memory project. Use project_save to write it.",
+        "Preview or apply an atomic batch. Bind aliases on add_circuit, add_component or add_plugin for later operations in this batch only. Use project_save to write it.",
         Effect::Modifies { idempotent: false },
     ),
     (
@@ -190,28 +190,37 @@ fn persistent_id(prefix: char) -> Value {
     json!({"type":"string","pattern":format!("^{prefix}-[0-9a-f]{{32}}$")})
 }
 
-fn alternatives(numeric: &str, persistent: &str) -> Value {
-    json!([{"required":[numeric]},{"required":[persistent]}])
+fn alternatives(keys: &[&str]) -> Value {
+    keys.iter().map(|key| json!({"required":[key]})).collect()
 }
 
 fn project_operations() -> Value {
     let id = json!({"type":"integer","minimum":1});
     let point = json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":-1000000,"maximum":1000000}});
     let properties = json!({"type":"object","description":"Use project_catalog or the component snapshot's property_schema for allowed fields and values."});
+    let alias = json!({"type":"string","pattern":"^[A-Za-z0-9_.-]{1,64}$"});
+    let scope = alternatives(&["circuit", "circuit_alias"]);
+    let target = alternatives(&["id", "agent_id", "alias"]);
     let mut variants = Vec::new();
     for (op, required, optional, reference) in [
         (
             "add_component",
-            &["circuit", "kind", "position"][..],
-            &["properties", "circuit_id", "circuit_agent_id"][..],
+            &["kind", "position"][..],
+            &[
+                "properties",
+                "circuit_id",
+                "circuit_agent_id",
+                "circuit_target_alias",
+                "alias",
+            ][..],
             None,
         ),
         ("move_component", &["position"], &["circuit"], Some('c')),
         ("update_component", &["properties"], &["circuit"], Some('c')),
         ("remove_component", &[], &["circuit"], Some('c')),
-        ("add_wire", &["circuit", "from", "to"], &[], None),
+        ("add_wire", &["from", "to"], &[], None),
         ("remove_wire", &[], &["circuit"], Some('w')),
-        ("add_circuit", &["name"], &[], None),
+        ("add_circuit", &["name"], &["alias"], None),
         ("rename_circuit", &["name"], &["circuit"], Some('k')),
         ("remove_circuit", &[], &["circuit"], Some('k')),
         ("set_main_circuit", &[], &["circuit"], Some('k')),
@@ -220,6 +229,7 @@ fn project_operations() -> Value {
         for &key in required.iter().chain(optional) {
             fields[key] = match key {
                 "circuit" | "circuit_id" => id.clone(),
+                "alias" | "circuit_target_alias" => alias.clone(),
                 "circuit_agent_id" => persistent_id('k'),
                 "position" | "from" | "to" => point.clone(),
                 "properties" => properties.clone(),
@@ -237,11 +247,20 @@ fn project_operations() -> Value {
         if let Some(prefix) = reference {
             variant["properties"]["id"] = id.clone();
             variant["properties"]["agent_id"] = persistent_id(prefix);
-            variant["oneOf"] = alternatives("id", "agent_id");
+            variant["properties"]["alias"] = alias.clone();
+            variant["oneOf"] = target.clone();
+        }
+        if matches!(op, "add_component" | "add_wire") {
+            variant["properties"]["circuit"] = id.clone();
+            variant["properties"]["circuit_alias"] = alias.clone();
+            variant["oneOf"] = scope.clone();
+        } else if matches!(reference, Some('c' | 'w')) {
+            variant["properties"]["circuit_alias"] = alias.clone();
+            variant["not"] = json!({"required":["circuit","circuit_alias"]});
         }
         if op == "add_component" {
             variant["if"] = json!({"properties":{"kind":{"pattern":"^[Ss][Uu][Bb][Cc][Ii][Rr][Cc][Uu][Ii][Tt]$"}}});
-            let targets = alternatives("circuit_id", "circuit_agent_id");
+            let targets = alternatives(&["circuit_id", "circuit_agent_id", "circuit_target_alias"]);
             variant["then"] = json!({"oneOf":targets});
             variant["else"] = json!({"not":{"anyOf":targets}});
         }
@@ -256,6 +275,8 @@ fn project_operations() -> Value {
     plugin_fields["properties"] = json!({"type":"object","additionalProperties":{"type":"string","maxLength":1024},
         "description":"String values keyed by property ID. Use plugin_catalog or the instance property_schema."});
     plugin_fields["circuit"] = id.clone();
+    plugin_fields["alias"] = alias.clone();
+    plugin_fields["circuit_alias"] = alias;
     let mut add = plugin_fields.clone();
     add["op"] = json!({"const":"add_plugin"});
     add["position"] = point;
@@ -264,11 +285,11 @@ fn project_operations() -> Value {
     add["version"] = identity;
     add["source"] = source;
     variants.push(json!({"type":"object","additionalProperties":false,"properties":add,
-        "required":["op","circuit","position","tool"],"anyOf":[{"required":["source"]},{"required":["plugin","version"]}]}));
+        "required":["op","position","tool"],"oneOf":scope,"anyOf":[{"required":["source"]},{"required":["plugin","version"]}]}));
     plugin_fields["op"] = json!({"const":"update_plugin"});
     plugin_fields["id"] = id;
     plugin_fields["agent_id"] = persistent_id('c');
-    variants.push(json!({"type":"object","additionalProperties":false,"properties":plugin_fields,"required":["op"],"oneOf":alternatives("id","agent_id")}));
+    variants.push(json!({"type":"object","additionalProperties":false,"properties":plugin_fields,"required":["op"],"oneOf":target,"not":{"required":["circuit","circuit_alias"]}}));
     json!({"type":"array","items":{"oneOf":variants}})
 }
 

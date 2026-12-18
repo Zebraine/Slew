@@ -127,9 +127,12 @@ fn seeded_creation_is_reproducible_across_services_and_previews() {
         let before = call(&mut service, "project_snapshot", json!({"session":id})).unwrap();
         let patch = |dry_run| {
             json!({"session":id,"dry_run":dry_run,"ops":[
-                {"op":"add_circuit","name":"Child"},
-                {"op":"add_component","kind":"Pin","position":[40,0],"circuit":1},
-                {"op":"add_wire","circuit":1,"from":[0,0],"to":[80,0]}
+                {"op":"add_circuit","name":"Child","alias":"unit"},
+                {"op":"add_component","kind":"Pin","position":[40,0],"circuit_alias":"unit","alias":"a.0-pin"},
+                {"op":"add_component","kind":"subcircuit","circuit":1,"circuit_target_alias":"unit","position":[100,0]},
+                {"op":"update_component","alias":"a.0-pin","properties":{"label":"Data"}},
+                {"op":"set_main_circuit","alias":"unit"},
+                {"op":"add_wire","circuit_alias":"unit","from":[0,0],"to":[80,0]}
             ]})
         };
         let dry = call(&mut service, "project_patch", patch(true)).unwrap();
@@ -139,6 +142,26 @@ fn seeded_creation_is_reproducible_across_services_and_previews() {
         );
         let changes = call(&mut service, "project_patch", patch(false)).unwrap();
         assert_eq!(dry["changes"], changes["changes"]);
+        let edits = &changes["changes"];
+        assert_eq!(edits[0]["alias"], "unit");
+        assert_eq!(edits[1]["alias"], "a.0-pin");
+        assert_eq!(edits[1]["id"], edits[3]["id"]);
+        assert_eq!(edits[2]["circuit_id"], edits[0]["id"]);
+        assert_eq!(edits[5]["wire_ids"].as_array().unwrap().len(), 2);
+        let snap = call(&mut service, "project_snapshot", json!({"session":id})).unwrap();
+        assert_eq!(snap["main"], edits[0]["id"]);
+        assert_eq!(
+            snap["circuits"][0]["components"][0]["ports"][0]["name"],
+            "Data"
+        );
+        assert!(!snap.to_string().contains("a.0-pin"));
+        let error = call(
+            &mut service,
+            "project_patch",
+            json!({"session":id,"dry_run":false,"ops":[{"op":"set_main_circuit","alias":"unit"}]}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "invalid_edit");
         let saved = call(&mut service, "project_save", json!({"session":id})).unwrap();
         assert_eq!(saved.get("backup_path"), Some(&Value::Null));
         let bytes = fs::read(dir.0.join(path)).unwrap();
@@ -174,7 +197,9 @@ fn convert_unsaved_rebases_relative_plugin_without_publishing_source() {
         &mut service,
         "project_patch",
         json!({"session":session,"dry_run":false,"ops":[
-            {"op":"add_plugin","circuit":1,"position":[0,0],"source":source,"tool":"keyboard"}
+            {"op":"add_circuit","name":"Child","alias":"child"},
+            {"op":"add_plugin","circuit_alias":"child","alias":"keyboard","position":[0,0],"source":source,"tool":"keyboard"},
+            {"op":"update_plugin","circuit_alias":"child","alias":"keyboard","properties":{"capacity":"5"}}
         ]}),
     )
     .unwrap();
@@ -202,9 +227,101 @@ fn convert_unsaved_rebases_relative_plugin_without_publishing_source() {
         Path::new(snap["plugin_sources"][0]["path"].as_str().unwrap()),
         Path::new("../input.wasm")
     );
+    assert_eq!(
+        snap["circuits"][1]["components"][0]["plugin"]["properties"]["capacity"],
+        "5"
+    );
     assert!(
-        snap["circuits"][0]["components"][0]
+        snap["circuits"][1]["components"][0]
             .get("plugin_error")
             .is_none()
     );
+}
+
+#[test]
+fn invalid_aliases_and_mixed_references_roll_back_at_the_failing_operation() {
+    let dir = Temp::new();
+    let mut service = Service::with_root(&dir.0).unwrap();
+    let created = call(&mut service, "project_create", json!({"path":"test.lrs"})).unwrap();
+    let session = &created["session_id"];
+    let before = call(&mut service, "project_snapshot", json!({"session":session})).unwrap();
+    let child = json!({"op":"add_circuit","name":"Child","alias":"child"});
+    let pin = json!({"op":"add_component","kind":"Pin","position":[0,0],"circuit_alias":"child","alias":"pin"});
+    for (bad, code) in [
+        (
+            json!({"op":"add_component","circuit":1,"alias":"child","kind":"Pin","position":[0,0]}),
+            "invalid_edit",
+        ),
+        (
+            json!({"op":"set_main_circuit","alias":"later"}),
+            "invalid_edit",
+        ),
+        (
+            json!({"op":"set_main_circuit","alias":"pin"}),
+            "invalid_edit",
+        ),
+        (
+            json!({"op":"remove_component","alias":"pin","circuit":1}),
+            "invalid_edit",
+        ),
+        (json!({"op":"remove_wire","alias":"pin"}), "invalid_edit"),
+        (
+            json!({"op":"move_component","alias":"child","position":[20,20]}),
+            "invalid_edit",
+        ),
+        (
+            json!({"op":"add_wire","circuit_alias":"pin","from":[0,0],"to":[20,0]}),
+            "invalid_edit",
+        ),
+        (
+            json!({"op":"add_component","circuit":1,"kind":"subcircuit","circuit_target_alias":"pin","position":[0,0]}),
+            "invalid_edit",
+        ),
+        (
+            json!({"op":"add_component","circuit":1,"kind":"subcircuit","circuit_id":2,"circuit_target_alias":"child","position":[0,0]}),
+            "invalid_arguments",
+        ),
+        (
+            json!({"op":"remove_component","id":1,"alias":"pin"}),
+            "invalid_arguments",
+        ),
+        (
+            json!({"op":"remove_component","circuit":2,"circuit_alias":"child","alias":"pin"}),
+            "invalid_arguments",
+        ),
+        (
+            json!({"op":"add_wire","circuit":2,"circuit_alias":"child","from":[0,0],"to":[20,0]}),
+            "invalid_arguments",
+        ),
+        (
+            json!({"op":"add_wire","alias":"wire","circuit":1,"from":[0,0],"to":[20,0]}),
+            "invalid_arguments",
+        ),
+        (
+            json!({"op":"add_circuit","name":"More","alias":"x".repeat(65)}),
+            "invalid_edit",
+        ),
+        (
+            json!({"op":"add_circuit","name":"More","alias":"a/b"}),
+            "invalid_edit",
+        ),
+        (
+            json!({"op":"add_circuit","name":"More","alias":""}),
+            "invalid_edit",
+        ),
+    ] {
+        let error = call(
+            &mut service,
+            "project_patch",
+            json!({"session":session,"dry_run":false,
+            "ops":[child,pin,bad,{"op":"add_circuit","name":"Later","alias":"later"}]}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, code, "{bad}: {error:?}");
+        assert_eq!(error.details["op_index"], 2, "{bad}");
+        assert_eq!(
+            call(&mut service, "project_snapshot", json!({"session":session})).unwrap(),
+            before
+        );
+    }
 }

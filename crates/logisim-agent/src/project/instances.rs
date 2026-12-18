@@ -7,7 +7,7 @@ use super::{
 use crate::{Error, Result, paths::Root, plugins};
 use logisim_core::plugin::api::presentation::Library;
 use logisim_core::{
-    Component, Id, Project,
+    Component, Project,
     plugin::{PluginSource, api},
 };
 use serde::{Deserialize, Serialize};
@@ -106,7 +106,14 @@ const DOCUMENT_FIELDS: [(&str, Rule); 4] = [
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct NewPlugin {
-    pub(super) circuit: Id,
+    #[serde(flatten)]
+    pub(super) scope: super::reference::Scope,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) alias: Option<String>,
     position: [i32; 2],
     tool: String,
     #[serde(
@@ -133,7 +140,8 @@ pub struct NewPlugin {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct PluginUpdate {
-    pub(super) circuit: Option<Id>,
+    #[serde(flatten)]
+    pub(super) scope: super::reference::Scope,
     #[serde(flatten)]
     pub(super) target: super::reference::Reference,
     #[serde(flatten)]

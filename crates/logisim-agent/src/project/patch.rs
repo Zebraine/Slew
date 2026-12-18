@@ -3,7 +3,7 @@ use super::{
     Session, edit,
     ids::BatchIds,
     instances::{Manifests, NewPlugin, PluginUpdate},
-    reference::{self, Reference},
+    reference::{self, Aliases, Reference, Scope},
 };
 use crate::paths::Root;
 use crate::{Error, Result};
@@ -16,7 +16,14 @@ use std::collections::{BTreeSet, HashSet};
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProjectOp {
     AddComponent {
-        circuit: Id,
+        #[serde(
+            default,
+            deserialize_with = "crate::supplied",
+            skip_serializing_if = "Option::is_none"
+        )]
+        alias: Option<String>,
+        #[serde(flatten)]
+        scope: Scope,
         kind: String,
         #[serde(
             default,
@@ -30,6 +37,12 @@ pub enum ProjectOp {
             skip_serializing_if = "Option::is_none"
         )]
         circuit_agent_id: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "crate::supplied",
+            skip_serializing_if = "Option::is_none"
+        )]
+        circuit_target_alias: Option<String>,
         position: [i32; 2],
         #[serde(default)]
         properties: Map<String, Value>,
@@ -37,33 +50,44 @@ pub enum ProjectOp {
     AddPlugin(Box<NewPlugin>),
     UpdatePlugin(Box<PluginUpdate>),
     MoveComponent {
-        circuit: Option<Id>,
+        #[serde(flatten)]
+        scope: Scope,
         #[serde(flatten)]
         target: Reference,
         position: [i32; 2],
     },
     UpdateComponent {
-        circuit: Option<Id>,
+        #[serde(flatten)]
+        scope: Scope,
         #[serde(flatten)]
         target: Reference,
         properties: Map<String, Value>,
     },
     RemoveComponent {
-        circuit: Option<Id>,
+        #[serde(flatten)]
+        scope: Scope,
         #[serde(flatten)]
         target: Reference,
     },
     AddWire {
-        circuit: Id,
+        #[serde(flatten)]
+        scope: Scope,
         from: [i32; 2],
         to: [i32; 2],
     },
     RemoveWire {
-        circuit: Option<Id>,
+        #[serde(flatten)]
+        scope: Scope,
         #[serde(flatten)]
         target: Reference,
     },
     AddCircuit {
+        #[serde(
+            default,
+            deserialize_with = "crate::supplied",
+            skip_serializing_if = "Option::is_none"
+        )]
+        alias: Option<String>,
         name: String,
     },
     RenameCircuit {
@@ -119,7 +143,7 @@ fn new_component(
             (None, Some(text)) => reference::by_agent_id(project, AgentIdKind::Circuit, text)?.1,
             _ => {
                 return Err(Error::invalid(
-                    "A subcircuit instance requires exactly one of circuit_id and circuit_agent_id.",
+                    "A subcircuit instance requires exactly one of circuit_id, circuit_agent_id and circuit_target_alias.",
                 ));
             }
         };
@@ -134,7 +158,7 @@ fn new_component(
     }
     if target.is_some() || persistent_target.is_some() {
         return Err(invalid(
-            "Only a subcircuit instance accepts circuit_id or circuit_agent_id.",
+            "Only a subcircuit instance accepts circuit_id, circuit_agent_id or circuit_target_alias.",
         ));
     }
     Ok(Component::new(entry.kind, at))
@@ -165,50 +189,65 @@ impl ProjectOp {
         manifests: &mut Manifests,
         root: Option<&Root>,
         ids: &mut BatchIds,
+        aliases: &mut Aliases,
     ) -> Result<Value> {
         use ProjectOp::*;
         let mut change = serde_json::to_value(self).expect("JSON edit");
         let mut pin_edit = false;
         match self {
             AddComponent {
-                circuit: cid,
+                scope,
+                alias,
+                circuit_target_alias,
                 kind: name,
                 circuit_id,
                 circuit_agent_id,
                 position,
                 properties,
             } => {
+                let cid = scope.required(project, aliases)?;
+                change["circuit"] = cid.into();
+                let target = if let Some(name) = circuit_target_alias {
+                    if circuit_id.is_some() || circuit_agent_id.is_some() {
+                        return Err(Error::invalid("Supply only one subcircuit target."));
+                    }
+                    let id = aliases.circuit(project, name)?;
+                    change["circuit_id"] = id.into();
+                    Some(id)
+                } else {
+                    *circuit_id
+                };
                 let at = point(*position)?;
-                let mut c = new_component(
-                    project,
-                    *cid,
-                    name,
-                    *circuit_id,
-                    circuit_agent_id.as_deref(),
-                    at,
-                )?;
+                let mut c =
+                    new_component(project, cid, name, target, circuit_agent_id.as_deref(), at)?;
                 apply_properties(&mut c, properties, &mut change)?;
                 if c.position != at {
                     return Err(invalid("Conflicting component positions in add_component."));
                 }
                 logisim_file::validate_component(&c, project).map_err(invalid)?;
                 pin_edit = c.kind == Kind::Pin;
-                let circuit = circuit(project, *cid)?;
+                let circuit = circuit(project, cid)?;
                 let id = circuit.add_component(c);
                 ids.add_item(circuit, AgentIdKind::Component, id, &mut change);
+                aliases.bind(alias.as_deref(), AgentIdKind::Component, cid, id)?;
             }
             AddPlugin(add) => {
+                let cid = add.scope.required(project, aliases)?;
+                change["circuit"] = cid.into();
                 let c = add.build(project, manifests, root)?;
                 logisim_file::validate_component(&c, project).map_err(invalid)?;
-                let circuit = circuit(project, add.circuit)?;
+                let circuit = circuit(project, cid)?;
                 let id = circuit.add_component(c);
                 ids.add_item(circuit, AgentIdKind::Component, id, &mut change);
+                aliases.bind(add.alias.as_deref(), AgentIdKind::Component, cid, id)?;
             }
             UpdatePlugin(update) => {
-                let (cid, id) =
-                    update
-                        .target
-                        .resolve(project, AgentIdKind::Component, update.circuit)?;
+                let (cid, id) = update.target.resolve_in(
+                    project,
+                    AgentIdKind::Component,
+                    update.scope.resolve(project, aliases)?,
+                    aliases,
+                )?;
                 change["id"] = id.into();
                 let old = project
                     .circuit(cid)
@@ -221,21 +260,15 @@ impl ProjectOp {
                 circuit(project, cid)?.replace_component(c);
                 change["circuit"] = cid.into();
             }
-            MoveComponent {
-                circuit: scope,
-                target,
-                ..
-            }
-            | UpdateComponent {
-                circuit: scope,
-                target,
-                ..
-            }
-            | RemoveComponent {
-                circuit: scope,
-                target,
-            } => {
-                let (cid, id) = target.resolve(project, AgentIdKind::Component, *scope)?;
+            MoveComponent { scope, target, .. }
+            | UpdateComponent { scope, target, .. }
+            | RemoveComponent { scope, target } => {
+                let (cid, id) = target.resolve_in(
+                    project,
+                    AgentIdKind::Component,
+                    scope.resolve(project, aliases)?,
+                    aliases,
+                )?;
                 change["id"] = id.into();
                 change["circuit"] = cid.into();
                 let old = project
@@ -263,12 +296,10 @@ impl ProjectOp {
                     _ => unreachable!(),
                 }
             }
-            AddWire {
-                circuit: cid,
-                from,
-                to,
-            } => {
-                let circuit = circuit(project, *cid)?;
+            AddWire { scope, from, to } => {
+                let cid = scope.required(project, aliases)?;
+                change["circuit"] = cid.into();
+                let circuit = circuit(project, cid)?;
                 let id = circuit
                     .add_wire(point(*from)?, point(*to)?)
                     .ok_or_else(|| invalid("A wire requires distinct orthogonal endpoints."))?;
@@ -277,18 +308,21 @@ impl ProjectOp {
                 change["wire_ids"] = json!([]);
                 change["wire_agent_ids"] = json!([]);
             }
-            RemoveWire {
-                circuit: scope,
-                target,
-            } => {
-                let (cid, id) = target.resolve(project, AgentIdKind::Wire, *scope)?;
+            RemoveWire { scope, target } => {
+                let (cid, id) = target.resolve_in(
+                    project,
+                    AgentIdKind::Wire,
+                    scope.resolve(project, aliases)?,
+                    aliases,
+                )?;
                 change["id"] = id.into();
                 change["circuit"] = cid.into();
                 circuit(project, cid)?.remove(&BTreeSet::from([id]));
             }
-            AddCircuit { name } => {
+            AddCircuit { name, alias } => {
                 let id = project.add(name.clone()).map_err(invalid)?;
                 change["id"] = id.into();
+                aliases.bind(alias.as_deref(), AgentIdKind::Circuit, id, id)?;
                 let tag = ids.allocate(&change);
                 circuit(project, id)?.agent_ids.circuit = Some(tag);
                 change["agent_id"] = AgentIdKind::Circuit.encode(tag).into();
@@ -298,7 +332,8 @@ impl ProjectOp {
             }
             | RemoveCircuit { target, circuit }
             | SetMainCircuit { target, circuit } => {
-                let (_, id) = target.resolve(project, AgentIdKind::Circuit, *circuit)?;
+                let (_, id) =
+                    target.resolve_in(project, AgentIdKind::Circuit, *circuit, aliases)?;
                 change["id"] = id.into();
                 match self {
                     RenameCircuit { name, .. } => {
@@ -352,9 +387,10 @@ fn preview(
         session.id_seed.as_deref().unwrap_or(session_id),
         &session.issued,
     );
+    let mut aliases = Aliases::default();
     for (index, op) in ops.iter().enumerate() {
         changes.push(
-            op.apply(candidate, &mut manifests, root, &mut ids)
+            op.apply(candidate, &mut manifests, root, &mut ids, &mut aliases)
                 .map_err(|e| indexed(e, index))?,
         );
     }
@@ -368,8 +404,8 @@ fn preview(
             ids.normalize_wires(def.id, &mut def.circuit)
         };
         for (op, change) in ops.iter().zip(&mut changes) {
-            if let ProjectOp::AddWire { circuit, .. } = op
-                && *circuit == def.id
+            if let ProjectOp::AddWire { .. } = op
+                && change["circuit"] == def.id
             {
                 let id = change["id"].as_u64().expect("added wire ID");
                 let segments = if let Some(survivors) = mapped.get(&id) {

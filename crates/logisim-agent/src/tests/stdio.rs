@@ -352,7 +352,15 @@ fn project_edits_have_the_same_outcome_over_cli_flags_and_mcp() {
     assert!(add["properties"]["kind"].get("enum").is_none());
     assert_eq!(add["properties"]["circuit_id"]["type"], "integer");
     assert!(add["if"]["properties"]["kind"]["pattern"].is_string());
-    let target_choices = json!([{"required":["circuit_id"]},{"required":["circuit_agent_id"]}]);
+    assert_eq!(
+        add["oneOf"],
+        json!([{"required":["circuit"]},{"required":["circuit_alias"]}])
+    );
+    assert_eq!(
+        add["properties"]["alias"]["pattern"],
+        "^[A-Za-z0-9_.-]{1,64}$"
+    );
+    let target_choices = json!([{"required":["circuit_id"]},{"required":["circuit_agent_id"]},{"required":["circuit_target_alias"]}]);
     assert_eq!(add["then"]["oneOf"], target_choices);
     assert_eq!(add["else"]["not"]["anyOf"], target_choices);
     assert_eq!(
@@ -381,7 +389,7 @@ fn project_edits_have_the_same_outcome_over_cli_flags_and_mcp() {
             );
             assert_eq!(
                 variant["oneOf"],
-                json!([{"required":["id"]},{"required":["agent_id"]}]),
+                json!([{"required":["id"]},{"required":["agent_id"]},{"required":["alias"]}]),
                 "{name}"
             );
             assert!(

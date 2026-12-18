@@ -1,4 +1,4 @@
-//! Object references use either a circuit-local number or a project-wide typed document ID.
+//! Numeric, persistent and transaction-local references share scope and existence checks.
 use crate::{Error, Result};
 use logisim_core::{AgentIdKind, Id, Project};
 use serde::{Deserialize, Serialize};
@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 pub enum Reference {
     Id(Id),
     AgentId(String),
+    Alias(String),
 }
 
 #[derive(Deserialize)]
@@ -16,13 +17,20 @@ struct Fields {
     id: Option<Id>,
     #[serde(default, deserialize_with = "crate::supplied")]
     agent_id: Option<String>,
+    #[serde(default, deserialize_with = "crate::supplied")]
+    alias: Option<String>,
 }
 
 impl TryFrom<Fields> for Reference {
     type Error = &'static str;
 
     fn try_from(fields: Fields) -> std::result::Result<Self, Self::Error> {
-        Self::from_ids(fields.id, fields.agent_id)
+        match (fields.id, fields.agent_id, fields.alias) {
+            (Some(id), None, None) => Ok(Self::Id(id)),
+            (None, Some(id), None) => Ok(Self::AgentId(id)),
+            (None, None, Some(alias)) => Ok(Self::Alias(alias)),
+            _ => Err("Supply exactly one of id, agent_id and alias."),
+        }
     }
 }
 
@@ -45,7 +53,18 @@ impl Reference {
         kind: AgentIdKind,
         scope: Option<Id>,
     ) -> Result<(Id, Id)> {
+        self.resolve_in(project, kind, scope, &Aliases::default())
+    }
+
+    pub(super) fn resolve_in(
+        &self,
+        project: &Project,
+        kind: AgentIdKind,
+        scope: Option<Id>,
+        aliases: &Aliases,
+    ) -> Result<(Id, Id)> {
         match self {
+            Self::Alias(name) => aliases.lookup(project, name, kind, scope),
             Self::Id(id) => by_numeric(project, kind, scope, *id),
             Self::AgentId(text) => {
                 let (owner, id) = by_agent_id(project, kind, text)?;
@@ -123,4 +142,105 @@ pub(super) fn by_agent_id(project: &Project, kind: AgentIdKind, text: &str) -> R
         }
     }
     found.ok_or_else(|| Error::new("invalid_edit", format!("Unknown agent_id {text}.")))
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Scope {
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    circuit: Option<Id>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    circuit_alias: Option<String>,
+}
+
+impl Scope {
+    pub(super) fn resolve(&self, project: &Project, aliases: &Aliases) -> Result<Option<Id>> {
+        match (self.circuit, self.circuit_alias.as_deref()) {
+            (None, Some(name)) => aliases.circuit(project, name).map(Some),
+            (id, None) => Ok(id),
+            _ => Err(Error::invalid(
+                "Supply only one of circuit and circuit_alias.",
+            )),
+        }
+    }
+
+    pub(super) fn required(&self, project: &Project, aliases: &Aliases) -> Result<Id> {
+        self.resolve(project, aliases)?
+            .ok_or_else(|| Error::invalid("Supply circuit or circuit_alias."))
+    }
+}
+
+struct Binding {
+    kind: AgentIdKind,
+    owner: Id,
+    id: Id,
+}
+
+/// Owned by one preview. A retired binding stays reserved until the batch ends.
+#[derive(Default)]
+pub(super) struct Aliases(std::collections::HashMap<String, Binding>);
+
+impl Aliases {
+    pub(super) fn bind(
+        &mut self,
+        name: Option<&str>,
+        kind: AgentIdKind,
+        owner: Id,
+        id: Id,
+    ) -> Result<()> {
+        let Some(name) = name else { return Ok(()) };
+        if !(1..=64).contains(&name.len())
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        {
+            return Err(Error::new(
+                "invalid_edit",
+                "An alias needs 1 to 64 ASCII letters, digits, dots, underscores or hyphens.",
+            ));
+        }
+        if self
+            .0
+            .insert(name.into(), Binding { kind, owner, id })
+            .is_some()
+        {
+            return Err(Error::new(
+                "invalid_edit",
+                format!("Duplicate alias {name}."),
+            ));
+        }
+        Ok(())
+    }
+
+    fn lookup(
+        &self,
+        project: &Project,
+        name: &str,
+        kind: AgentIdKind,
+        scope: Option<Id>,
+    ) -> Result<(Id, Id)> {
+        let binding = self
+            .0
+            .get(name)
+            .filter(|b| b.kind == kind && scope.is_none_or(|s| s == b.owner))
+            .ok_or_else(|| {
+                Error::new(
+                    "invalid_edit",
+                    format!("No {kind:?} alias {name} in scope."),
+                )
+            })?;
+        by_numeric(project, kind, Some(binding.owner), binding.id)
+    }
+
+    pub(super) fn circuit(&self, project: &Project, name: &str) -> Result<Id> {
+        self.lookup(project, name, AgentIdKind::Circuit, None)
+            .map(|(_, id)| id)
+    }
 }
