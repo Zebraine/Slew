@@ -55,9 +55,15 @@ fn versioned_keyboard_metadata_is_optional_bounded_and_validated() {
             tool: "tool".into(),
             action: "input".into(),
             keys: vec![Key::A, Key::ArrowUp],
+            text: false,
         }],
     };
     value.validate(&manifest()).unwrap();
+    let mut text = value.clone();
+    text.keyboards[0].keys.clear();
+    assert!(text.validate(&manifest()).is_err());
+    text.keyboards[0].text = true;
+    text.validate(&manifest()).unwrap();
     let bytes = serde_json::to_vec(&value).unwrap();
     let packed = ((bytes.len() as u64) << 32) | 8192;
     let ext = format!(

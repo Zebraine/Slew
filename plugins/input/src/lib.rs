@@ -19,6 +19,7 @@ pub fn interaction() -> interaction::Interaction {
             tool: "keyboard".into(),
             action: "key".into(),
             keys: interaction::Key::ALL.to_vec(),
+            text: false,
         }],
     }
 }
@@ -143,6 +144,7 @@ fn respond(request: Request) -> Result<Response, String> {
             if let Event::Action { argument, .. } = r.event {
                 let event: interaction::InputEvent =
                     serde_json::from_str(&argument).map_err(|e| e.to_string())?;
+                event.validate_for(&interaction().keyboards[0])?;
                 if state::bit(r.inputs[2]) != 1 {
                     state.input(&r.properties, capacity, event);
                 }

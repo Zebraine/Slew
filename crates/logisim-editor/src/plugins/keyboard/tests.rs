@@ -33,6 +33,7 @@ fn keyboard_fixture() -> (EditSession, Id, [Library; 1]) {
         tool: "pad".into(),
         action: "input".into(),
         keys: Key::ALL.to_vec(),
+        text: false,
     });
     let libraries = [library];
 

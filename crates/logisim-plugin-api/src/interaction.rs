@@ -6,14 +6,17 @@
 //! A poke click focuses one instance. The host sends [`InputEvent`] as JSON in the
 //! declared existing Action's argument. Keys are logical, layout-aware keys (letters
 //! are case independent); text/IME input and OS repeat are not key transitions.
-//! Escape/Tab, window/modal/context changes release capture. ReleaseAll clears held
-//! input even when a corresponding key-up cannot arrive. Command shortcuts stay with
-//! the application. Events are ordered, instance-bound runtime input, never document
-//! edits. Plugins must handle duplicate transitions and ReleaseAll idempotently.
+//! A text binding also receives committed UTF-8, special keys (including Escape
+//! and Tab) and Ctrl+letter presses, including repeats. Explicitly declared keys
+//! take precedence over unmodified text or special presses. Shift+Escape releases
+//! text capture, Escape/Tab release key-only capture. Losing focus releases both.
+//! Events are ordered, instance-bound runtime input. Plugins must handle duplicate
+//! transitions and ReleaseAll idempotently.
 use crate::{MAX_MESSAGE, Manifest};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 pub const VERSION: u32 = 1;
+pub const MAX_TEXT_BYTES: usize = 256;
 
 /// Stable wire names, deliberately independent of GUI and operating-system types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -86,6 +89,9 @@ impl Key {
         Self::Space,
         Self::Enter,
     ];
+    pub fn is_letter(self) -> bool {
+        (Self::A..=Self::Z).contains(&self)
+    }
     pub fn name(self) -> &'static str {
         const NAMES: [&str; 32] = [
             "A",
@@ -124,13 +130,54 @@ impl Key {
         NAMES[Self::ALL.iter().position(|k| *k == self).unwrap()]
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpecialKey {
+    Enter,
+    Backspace,
+    Tab,
+    Escape,
+    Delete,
+    Home,
+    End,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InputEvent {
     Key { key: Key, pressed: bool },
+    Text { text: String },
+    Special { key: SpecialKey },
+    Ctrl { key: Key },
     ReleaseAll {},
 }
 impl InputEvent {
+    pub fn validate_for(&self, binding: &Keyboard) -> Result<(), String> {
+        match self {
+            Self::Key { key, .. } if !binding.keys.contains(key) => Err(format!(
+                "The keyboard binding does not declare key {}.",
+                key.name()
+            )),
+            Self::Key { .. } | Self::ReleaseAll {} => Ok(()),
+            _ if !binding.text => Err("The keyboard binding does not accept text input.".into()),
+            Self::Text { text }
+                if text.is_empty() || text.len() > MAX_TEXT_BYTES || text.contains('\0') =>
+            {
+                Err(format!(
+                    "Keyboard text must contain 1 to {MAX_TEXT_BYTES} UTF-8 bytes without NUL."
+                ))
+            }
+            Self::Ctrl { key } if !key.is_letter() => {
+                Err("Ctrl requires a letter from A to Z.".into())
+            }
+            Self::Text { .. } | Self::Special { .. } | Self::Ctrl { .. } => Ok(()),
+        }
+    }
+
     pub fn argument(&self) -> String {
         serde_json::to_string(self).expect("serializable input event")
     }
@@ -146,6 +193,8 @@ pub struct Keyboard {
     pub tool: String,
     pub action: String,
     pub keys: Vec<Key>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text: bool,
 }
 impl Interaction {
     pub fn validate(&self, manifest: &Manifest) -> Result<(), String> {
@@ -163,7 +212,7 @@ impl Interaction {
                 .and_then(|t| t.actions.iter().find(|a| a.id == keyboard.action));
             if !seen.insert(&keyboard.tool)
                 || action.is_none_or(|a| a.argument.is_none())
-                || keyboard.keys.is_empty()
+                || (keyboard.keys.is_empty() && !keyboard.text)
                 || keyboard.keys.len() > Key::ALL.len()
                 || keyboard.keys.iter().collect::<BTreeSet<_>>().len() != keyboard.keys.len()
             {
@@ -173,3 +222,6 @@ impl Interaction {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

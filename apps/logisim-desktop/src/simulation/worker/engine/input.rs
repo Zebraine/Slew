@@ -19,7 +19,7 @@ impl Engine {
                 .context
                 .as_ref()
                 .is_none_or(|c| !Self::input_matches(&target, c))
-            || matches!(event, InputEvent::Key { key, .. } if !target.binding.keys.contains(&key))
+            || event.validate_for(&target.binding).is_err()
         {
             return;
         }
