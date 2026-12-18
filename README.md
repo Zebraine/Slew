@@ -92,6 +92,7 @@ The Linux desktop checks ownership and permissions before caching compiled code 
 
 | Directory | Try it |
 | --- | --- |
+| [Interrupt pipeline](examples/agent/pipeline-interrupt/README.md) | Trace the five-stage RISC-V CPU through nested interrupts. The Agent routes all ten circuits without tunnels. |
 | [LumenOS 1.0](examples/agent/lumenOS/README.md) | Boot the [LumenSoC RV32IM board](examples/agent/lumenOS/lumen_soc.lrs), log in and run `py /demo/art.py` to draw a sunset on the Pixel Array. |
 | [`examples/course/`](examples/course/) | Explore a [single-cycle CPU](examples/course/single-cycle.lrs), [pipelines](examples/course/redirect-pipeline.lrs), [branch prediction](examples/course/dynamic-branch-prediction.lrs) and [interrupts](examples/course/nested-interrupt.lrs) with the course module. |
 | [`examples/game/`](examples/game/) | Open [Snake](examples/game/game.lrs) or [Ping-Pong](examples/game/ping-pong.lrs) and inspect the G16 assembly and `.hex` images. |

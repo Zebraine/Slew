@@ -85,6 +85,10 @@
 !/examples/agent/*.lrs
 !/examples/agent/README.md
 !/examples/agent/build_showcase.py
+!/examples/agent/pipeline-interrupt/
+!/examples/agent/pipeline-interrupt/README.md
+!/examples/agent/pipeline-interrupt/build_pipeline_interrupt.py
+!/examples/agent/pipeline-interrupt/pipeline-interrupt.lrs
 !/examples/agent/lumenOS/
 !/examples/agent/lumenOS/README.md
 !/examples/agent/lumenOS/build_lumen_soc.py

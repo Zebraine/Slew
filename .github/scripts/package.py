@@ -24,6 +24,7 @@ TARGETS = (
     "x86_64-apple-darwin",
 )
 AGENT_EXAMPLES = ("counter", "adder", "register-file")
+PIPELINE_FILES = ("README.md", "pipeline-interrupt.lrs", "build_pipeline_interrupt.py")
 LUMEN_FILES = (
     "README.md", "lumen_soc.lrs", "lumenos.hex", "bringup.hex",
     "build_lumen_soc.py", "verify_lumenos.py",
@@ -165,6 +166,13 @@ def package(target, plugins):
                     shutil.copyfile(source_dir / "lumenOS" / filename, lumen / filename)
                 check_native_example(
                     agent_executable, lumen / "lumen_soc.lrs", {"../../../plugins/lumen-io/lumen-io.wasm"},
+                )
+                pipeline = examples / "pipeline-interrupt"
+                pipeline.mkdir()
+                for filename in PIPELINE_FILES:
+                    shutil.copyfile(source_dir / "pipeline-interrupt" / filename, pipeline / filename)
+                check_native_example(
+                    agent_executable, pipeline / "pipeline-interrupt.lrs", {"../../../plugins/course/course.wasm"},
                 )
             if group == "game":
                 sources = sorted((ROOT / "examples" / group).glob("*.asm"))

@@ -52,6 +52,9 @@ def check_inventory(root, package, names):
         "README.md", "lumen_soc.lrs", "lumenos.hex", "bringup.hex",
         "build_lumen_soc.py", "verify_lumenos.py",
     ))
+    expected.update(Path("examples/agent/pipeline-interrupt") / name for name in (
+        "README.md", "pipeline-interrupt.lrs", "build_pipeline_interrupt.py",
+    ))
     for rel in expected:
         if (package / rel).read_bytes() != (root / rel).read_bytes():
             raise ValueError(f"Packaged file differs from its source: {rel}")
@@ -107,6 +110,14 @@ def check_archive(archive, plugin_check=None):
         if source["path"] != "../../../plugins/lumen-io/lumen-io.wasm" or source.get("fallback"):
             raise ValueError("Expected the package-relative Lumen I/O module")
         subprocess.run([sys.executable, "-B", lumen / "verify_lumenos.py"], cwd=package, check=True)
+        pipeline = examples / "pipeline-interrupt"
+        subprocess.run(
+            [sys.executable, "-X", "utf8", "-B", pipeline / "build_pipeline_interrupt.py", "--verify"],
+            cwd=package, check=True,
+        )
+        project = pipeline / "pipeline-interrupt.lrs"
+        if project.read_bytes() != (root / project.relative_to(package)).read_bytes():
+            raise ValueError("Packaged Agent did not reproduce the interrupt pipeline")
         with subprocess.Popen([binary, "cli"], cwd=package, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True, encoding="utf-8") as process:
             for module in sorted((package / "plugins").glob("*/*.wasm")):

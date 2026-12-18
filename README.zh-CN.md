@@ -92,6 +92,7 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 | 目录 | 推荐起点 |
 | --- | --- |
+| [多级中断流水线](examples/agent/pipeline-interrupt/README.md) | 观察五级 RISC-V 流水线如何处理中断嵌套。Agent 为全部 10 个电路自动布线，未使用隧道。 |
 | [LumenOS 1.0](examples/agent/lumenOS/README.md) | 启动 [LumenSoC RV32IM 电路](examples/agent/lumenOS/lumen_soc.lrs)，登录后运行 `py /demo/art.py`，在像素阵列上绘制湖畔落日。 |
 | [`examples/course/`](examples/course/) | 用课程模块探索[单周期 CPU](examples/course/single-cycle.lrs)、[流水线](examples/course/redirect-pipeline.lrs)、[分支预测](examples/course/dynamic-branch-prediction.lrs)和[中断](examples/course/nested-interrupt.lrs)。 |
 | [`examples/game/`](examples/game/) | 打开[贪吃蛇](examples/game/game.lrs)或[乒乓球](examples/game/ping-pong.lrs)，查看 G16 汇编源码和 `.hex` 镜像。 |

@@ -18,6 +18,13 @@ The verifier boots the RV32IM self-test and LumenOS, then forks the Greeter
 checkpoint into four sessions for `uname`, RAMFS, Fibonacci and a pixel-art demo.
 Keep the `examples/` and `plugins/` directories together so Lumen I/O resolves.
 
+## Five-stage interrupt pipeline
+
+Open the [tunnel-free CPU](pipeline-interrupt/pipeline-interrupt.lrs) to follow
+the datapath and interrupt stack. The [build guide](pipeline-interrupt/README.md)
+explains how the Agent routes all ten circuits and compares them to the course
+project, including three nested interrupts.
+
 ## Small examples
 
 | Native project | Verified behavior |

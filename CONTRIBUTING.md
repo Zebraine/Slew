@@ -133,6 +133,7 @@ git diff --cached --stat
 - The English Agent guide `docs/agent.md`, plus `docs/adr/*.md` and `docs/architecture/*.md`. Other files in `docs/` stay local.
 - Explicitly whitelisted comparison records and scripts in `apps/logisim-bench/comparisons/`.
 - `examples/{course,game,agent}/*.lrs`, `examples/course/circ/*.circ`, `examples/game/*.{asm,hex}`, `examples/agent/{README.md,build_showcase.py}` and bundled `plugins/*/*.wasm`.
+- The [tunnel-free pipeline](examples/agent/pipeline-interrupt/README.md) in `examples/agent/pipeline-interrupt/` includes `README.md`, `build_pipeline_interrupt.py` and `pipeline-interrupt.lrs`. Rebuild and compare it to the course project with `python3 examples/agent/pipeline-interrupt/build_pipeline_interrupt.py --verify`.
 - The LumenOS showcase in `examples/agent/lumenOS/` includes `README.md`, `build_lumen_soc.py`, `verify_lumenos.py`, `lumen_soc.lrs`, `lumenos.hex` and `bringup.hex`.
 
 `specs/`, `experiments/`, `fixtures/`, `resources/`, caches and build artifacts stay local and must not be build dependencies.
