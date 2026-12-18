@@ -140,8 +140,8 @@ git diff --cached --stat
 - Required Rust sources, Cargo/toolchain files, `LICENSE` and Git/build configuration.
 - The embedded Python SDK and stub at `crates/logisim-cli/python/logisim_cli.py` and `crates/logisim-cli/python/logisim_cli.pyi`. Keep exported copies and generated workspaces local.
 - Build-required locale files under `crates/logisim-editor/locales/` and bundled plugin `locales/`.
-- Root `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `AGENTS.md` and README screenshots in `assets/`.
-- The English guides `docs/cli.md` and `docs/python-sdk.md`, plus `docs/adr/*.md` and `docs/architecture/*.md`. Other files in `docs/` stay local.
+- Root `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `AGENTS.md`, `assets/logo.svg` and README screenshots in `assets/`.
+- The English guides under `docs/` (`README.md`, `desktop.md`, `cli.md`, `python-sdk.md`, `plugins.md`, `formats.md`, `roadmap.md`), plus `docs/adr/*.md` and `docs/architecture/*.md`. Other files in `docs/` stay local.
 - Explicitly whitelisted comparison records and scripts in `apps/logisim-bench/comparisons/`.
 - `examples/{course,game,cli}/*.lrs`, `examples/course/circ/*.circ`, `examples/game/*.{asm,hex}`, `examples/cli/{README.md,build_showcase.py,showcase_sdk.py}` and bundled `plugins/*/*.wasm`.
 - The [tunnel-free pipeline](examples/cli/pipeline-interrupt/README.md) in `examples/cli/pipeline-interrupt/` includes `README.md`, `build_pipeline_interrupt.py` and `pipeline-interrupt.lrs`. Rebuild and compare it to the course project with `python3 examples/cli/pipeline-interrupt/build_pipeline_interrupt.py --verify`.

@@ -14,6 +14,7 @@
 !/README.zh-CN.md
 !/assets/
 !/assets/*.png
+!/assets/*.svg
 
 # Git and build-check configuration; do not allow arbitrary dotfiles.
 !/.gitignore
@@ -102,8 +103,13 @@
 
 # Published guides, architectural decisions, and project specifications.
 !/docs/
+!/docs/README.md
+!/docs/desktop.md
 !/docs/cli.md
 !/docs/python-sdk.md
+!/docs/plugins.md
+!/docs/formats.md
+!/docs/roadmap.md
 !/docs/adr/
 !/docs/adr/*.md
 !/docs/architecture/

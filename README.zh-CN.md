@@ -1,178 +1,113 @@
-# logisim-rs
-
-[English](README.md) | [简体中文](README.zh-CN.md)
-
-[![Rust 1.100.0](https://img.shields.io/badge/Rust-1.100.0-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![CI](https://github.com/Zebraine/logisim-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Zebraine/logisim-rs/actions/workflows/ci.yml)
-[![GitHub Downloads](https://img.shields.io/github/downloads/Zebraine/logisim-rs/total?logo=github)](https://github.com/Zebraine/logisim-rs/releases)
-[![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-
-**logisim-rs** 是用 Rust 净室开发（cleanroom）的数字逻辑电路编辑与仿真工具。你可以在桌面上搭建电路、观察实时信号、逐拍推进时钟，也可以用无界面 CLI 自动操作同一工程。
-
-桌面使用独立的 **GPUI 0.3** 实现工作台、电路画布和实时仿真控件。
-
 <p align="center">
-  <img src="assets/workbench-light.png" alt="浅色工作台中正在编辑的流水线 CPU" width="49%">
-  <img src="assets/workbench-dark.png" alt="深色工作台上实时变化的信号颜色" width="49%">
+  <img src="assets/logo.svg" width="96" height="96" alt="Slew logo">
 </p>
 
-## 功能
+<p align="center">
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.100.0-orange?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 1.100.0"></a>
+  <a href="https://github.com/Zebraine/logisim-rs/releases"><img src="https://img.shields.io/github/v/release/Zebraine/logisim-rs?include_prereleases&style=for-the-badge&label=version" alt="当前版本"></a>
+  <a href="https://github.com/Zebraine/logisim-rs/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Zebraine/logisim-rs/ci.yml?style=for-the-badge&label=CI" alt="CI"></a>
+  <a href="https://github.com/Zebraine/logisim-rs/releases"><img src="https://img.shields.io/github/downloads/Zebraine/logisim-rs/total?style=for-the-badge&logo=github" alt="下载数"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="MIT 许可证"></a>
+</p>
 
-- 用门电路、导线、算术、复用与译码、时序、存储和输入输出元件搭建层次化电路，自定义子电路外观和端口。
-- 从真值表（最多 **12 个输入**）或表达式（最多 **32 个输入**）生成组合电路，两者都支持 **32 个输出**。
-- 仿真四态信号，实时查看导线值和信号颜色。
-- 导入可编辑的旧版 `.circ` 库和供 ROM 或 RAM 使用的 Logisim `v2.0 raw` 格式 `.hex` 镜像。用 Wasm 插件扩展元件目录。
-- 可选英语或简体中文、浅色或深色主题、三种强调色和两种界面密度，支持自定义快捷键。
-- 支持自动保存、崩溃恢复和可选的单代 `.bak` 备份。可在电路或外观编辑器中调整取景范围，按自定义倍率导出 PNG。
+<p align="center">
+  <a href="README.md">English</a> | <strong>简体中文</strong>
+</p>
+
+# Slew
+
+使用 Rust 与 [GPUI](https://www.gpui.rs/) 净室开发的现代化数字逻辑电路编辑器与仿真器，同时提供原生桌面工作台与可脚本化的无界面 CLI（`logisim-cli`）。
+
+既可以在桌面端搭建层次化电路、观察实时四态信号与逐拍推进时钟，也可以通过带类型标注的 Python SDK 和命令行自动化构建、布线、等价性验证并仿真同一份 `.lrs` 工程。*（原名 `logisim-rs`；更名过渡期二进制与 crate 名称暂保留为 `logisim-rs` / `logisim-cli`，详见[路线图](docs/roadmap.md)。）*
+
+## 特性
+
+- **层次化原理图编辑**：内置门电路、导线、算术、复用译码、时序、存储与 I/O 元件，支持自定义子电路符号以及真值表/表达式综合
+- **高速稳定态仿真**：四态信号实时着色、无环组合子电路内联、64 路位切片组合等价性验证与多核并行批量仿真
+- **可脚本化 CLI 与强类型 Python SDK**：七组 `clap` 命令（`logisim-cli`）、面向 LSP 的 `.pyi` 类型导出（`python init`）、确定性分层布局、拥塞感知布线与原子子电路拆分
+- **Wasmtime ABI 4 插件体系**：零 WASI/宿主导入的沙箱 WebAssembly 外设（含 ANSI 终端、像素帧缓冲、键盘、实时时钟与桌面 PCM 蜂鸣器）
+- **原生桌面工作台**：独立 GPUI 0.3 界面，支持 60/120 Hz/VSync 帧率限制、6 套浅/深色配色与自定义颜色、中英双语、可预览 PNG 导出及崩溃恢复
+
+## 界面预览
+
+<p align="center">
+  <img src="assets/workbench-light.png" alt="Slew 浅色工作台编辑流水线 CPU" width="49%">
+  <img src="assets/workbench-dark.png" alt="Slew 深色工作台显示实时信号颜色" width="49%">
+</p>
 
 ## 快速开始
 
-### 下载与运行
+### 下载运行
 
-从 [Releases](https://github.com/Zebraine/logisim-rs/releases) 下载对应平台的压缩包和 `.sha256` 文件。核对校验和后，先**完整解压**再启动。
+前往 [Releases](https://github.com/Zebraine/logisim-rs/releases) 下载 Linux x86-64、Windows x86-64 或 macOS Apple Silicon 压缩包及 `.sha256` 校验文件，核对后**完整解压**，即可启动 `./logisim-rs`（macOS 为 `Logisim rs.app`，Windows 为 `logisim-rs.exe`）与 `./logisim-cli`。
 
-| 平台 | 桌面 | 无界面 CLI |
-| --- | --- | --- |
-| Linux x86-64 | `./logisim-rs` | `./logisim-cli` |
-| Windows x86-64 | `logisim-rs.exe` | `logisim-cli.exe` |
-| macOS 15+（Apple Silicon） | 打开 `Logisim rs.app` | `./logisim-cli` |
+### CLI 与 Python 脚本
 
-Ubuntu 24.04 构建的 Linux 包需要 Vulkan 驱动、Wayland 或 X11、xkbcommon、Fontconfig 和 ALSA 运行库。建议安装 Noto Sans、Noto Sans Mono 和 Noto Sans CJK SC，分别用于西文、代码和中文。Windows 和 macOS 包未经签名或公证。
-
-### 第一个电路
-
-1. 选择**文件 → 新建**。从左侧目录将**按钮**和 **LED** 放到画布上，选中元件即可查看属性。
-2. 选择**导线**工具（`W`），从按钮输出端拖到 LED 输入端。也可以从导线中段拖出分支。
-3. 选择**交互**工具（`P`）并按住按钮。LED 会亮起，松开后熄灭。
-4. 按 `Ctrl+S` 保存，文件名以 `.lrs` 结尾。标题栏会提示是否有未保存的修改。
-
-要试用时钟，请通过 **文件 → 打开…** 打开[计数器](examples/cli/counter.lrs)。执行六次**仿真 → 时钟步进**（`Ctrl+T`），`Count` 探针应显示 **3**。
-
-- **自动时钟**（`Ctrl+K`）启动时钟。工具栏显示目标频率（默认 4 Hz）和实际频率。
-- **就绪**表示已启用传播且电路已稳定。选择**暂停**，再用**单步仿真**（`Ctrl+I`）传播一批事件。选中元件即可在检查器中查看实时值和操作控件。
-- `V` 选择，`W` 导线，`T` 文字，`U` 隧道，`R` 旋转。`Ctrl+Z` 撤销，`Ctrl+Shift+Z` 重做。macOS 上这些快捷键中的 `Ctrl` 用 `Cmd` 代替。
-- 打开**文件 → 设置**可调整语言、时钟步进频率、主题、密度、编辑器默认值、快捷键、自动保存和恢复。`Ctrl+F` 在当前聚焦的目录或设置面板内搜索。
-
-桌面端固定使用**稳定态**仿真，先收敛组合逻辑，再采样状态。如果以前选用事件传播，当数据和时钟输入同时变化时，触发器现在可能采样到不同的值。预检不支持的电路回退到事件传播。
-
-在**设置 → 外观 → 最大帧率**中可选择 60 Hz、120 Hz（默认）或垂直同步。实时画布更新和镜头移动受所选上限和屏幕刷新率限制，垂直同步跟随屏幕刷新率。仿真时钟独立运行。
-
-在**设置 → 外观**中选择浅色或深色模式及配色方案（默认、Ayu、Gruvbox、Nord、Catppuccin 或 Solarized）。默认方案沿用所选强调色，其他方案自带强调色。**自定义颜色**优先级最高，按模式分别保存 8 种工作台与画布颜色和 6 种信号颜色。点击色块调节 RGB 滑块，或输入 `#RRGGBB` 即可实时预览。可重置单项或当前模式下的全部自定义颜色。
-
-桌面端与 CLI 保存 v19 偏好。读取 v18 及更早支持的版本时使用默认配色方案，无自定义颜色。旧版偏好缺少 `appearance.max_frame_rate` 时默认使用 120 Hz。保存时移除已停用的运行时和仿真模式字段。[CLI 会话](docs/cli.md)通过 `--mode auto|stable|event` 独立选择模式。
-
-## 插件
-
-选择 **项目 → 加载 Wasm 插件…** 打开独立的 `.wasm` 文件。插件定义图形、端口、属性、动作和行为。宿主负责校验模块与定义，不执行 Java 或分析 JAR 文件。
-
-- 工程先从电路目录解析相对路径，再尝试备用绝对路径。**设置 → 高级 → 插件备用目录**可额外指定一个查找同名模块的目录。
-- 在 **项目 → 项目选项… → 修复缺失插件…** 中定位依赖。缺失或不匹配的模块会明确显示为不可用，直至修复。
-- 桌面端、CLI 和命令行工具仅支持 **Wasmtime 与 ABI 4**。七个随附模块的版本均为 1.0.0。请用当前 SDK 构建的模块替换不兼容的模块。
-
-每个实例的线性内存上限为 16 MiB，每次请求的预算为 1,000 万个 Wasmtime fuel 单位。稳定态执行故障会暂停仿真并丢弃待提交的状态转换。**重置仿真**会重建实例。
-
-### Lumen 输入输出
-
-加载 [`plugins/lumen-io/lumen-io.wasm`](plugins/lumen-io/lumen-io.wasm) 即可使用五个 LumenSoC 外设。它们均在时钟上升沿采样，高电平复位。
-
-- **ANSI 终端**以 16 色显示 80×25 个字符。用交互工具点击**扩展键盘**后，可将 ASCII 文本、导航键及 Ctrl+字母组合键送入其 255 字节的队列。按 Shift+Escape 释放焦点。`keys_hex` 动作可直接输入十六进制字节，例如 `6c756d656e0a`。
-- **像素阵列**以 1 倍或 2 倍比例显示 160×120 的 RGB332 帧缓冲区。可见区域外最多保留 128 个非零字，引脚复位后仍保留。存满后会忽略对新地址的写入，向已有地址写零可释放空间。
-- **实时时钟**在桌面窗口可见且仿真启用时与主机的 UTC 时间同步。运行时间仍按每 1,000 个仿真时钟周期一毫秒累加。CLI 使用设置的起始时间，默认为 2026-01-01 00:00:00 UTC。
-- **扩展蜂鸣器**显示音调和队列状态。默认音频输出设备可用时，桌面版会实时播放音符。暂停或重置仿真会停止播放。CLI 不播放声音。
-
-### Wasmtime 缓存
-
-桌面端和 CLI 各自在内存中复用最多 16 个已编译模块。每次加载都检查选定的文件和工程保存的定义。各元件实例的运行状态相互独立。
-
-CLI 默认仅使用内存缓存。在 Linux 上，可在子命令前加上 `--wasm-cache DIR`，以便跨进程复用已编译的模块。请选择不含 `..` 的私有绝对路径，该路径独立于 `--root`。CLI 和桌面端使用不同的缓存键。
-
-Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏好文件旁的 `wasmtime-cache-v1/` 目录。请将这个私有目录放在可信本地文件系统上。目录不可用或记录损坏时，Wasmtime 会从源模块编译，桌面向 stderr 报告原因。删除缓存前请先退出桌面。Windows 和 macOS 在内存缓存未命中时从源模块编译。
-
-## 示例
-
-| 目录 | 推荐起点 |
-| --- | --- |
-| [多级中断流水线](examples/cli/pipeline-interrupt/README.md) | 观察五级 RISC-V 流水线如何处理中断嵌套。默认的分层电路不使用隧道，主面板有 95 个元件和 5 处导线交叉。可选择三种布局和布线预设重新生成项目。 |
-| [LumenOS 1.0](examples/cli/lumenOS/README.md) | 启动 [LumenSoC RV32IM 电路](examples/cli/lumenOS/lumen_soc.lrs)，登录后运行 `py /demo/art.py`，在像素阵列上绘制湖畔落日。 |
-| [`examples/course/`](examples/course/) | 用课程模块探索[单周期 CPU](examples/course/single-cycle.lrs)、[流水线](examples/course/redirect-pipeline.lrs)、[分支预测](examples/course/dynamic-branch-prediction.lrs)和[中断](examples/course/nested-interrupt.lrs)。 |
-| [`examples/game/`](examples/game/) | 打开[贪吃蛇](examples/game/game.lrs)或[乒乓球](examples/game/ping-pong.lrs)，查看 G16 汇编源码和 `.hex` 镜像。 |
-| [`examples/cli/`](examples/cli/) | 按[示例指南](examples/cli/README.md)试用计数器、[加法器](examples/cli/adder.lrs)和[插件寄存器文件](examples/cli/register-file.lrs)。 |
-
-发布包中的电路示例全部采用原生 `.lrs` 格式。源码仓库在 `examples/course/circ/` 下保留十份旧版课程电路，供兼容性回归使用。
-
-移动工程时请保持 `examples/` 与 `plugins/` 的相对位置，或在项目选项中重新定位插件。
-
-## 导出图片
-
-1. 在电路或外观编辑器中选择 **文件 → 导出图片…**。预览沿用当前视角和主题。按住鼠标左键或中键拖动即可平移，滚动或双指捏合可围绕指针缩放。
-2. 在 **视图缩放** 中输入百分比，或选择 **适应窗口**、**100%**。点击 **匹配当前视图** 可恢复画布视角。**显示网格** 只影响本次导出。
-3. 选择 **1×** 至 **4×**，或输入 `0.25` 至 `8` 之间的 **导出倍率**。像素尺寸会实时更新。每边最多 32,768 像素，总计最多 33,554,432 像素。
-4. 点击 **选择路径…**，由 CPU 渲染当前画面。使用建议的 `<电路名>.png` 或输入新文件名后保存。在路径选择器中点击 **取消** 可返回预览，保留取景范围和倍率。覆盖已有图片前需要确认。
-
-## 工程格式
-
-**文件 → 打开…** 和 **最近项目** 都能打开 `.lrs` 和旧版 `.circ` 文件。新功能和性能测试仅面向原生 **`.lrs`**。
-
-- **原生 `.lrs` v1** 使用二进制 CBOR，为电路、元件和导线保留持久 ID。子电路实例和自定义外观端口通过这些 ID 引用对象，导线端点保留坐标。新工程和 **另存为…** 默认使用该格式。Wasm 模块仍是外部依赖。
-- **旧版 `.circ`（legacy）** 继续读写已冻结的 Logisim-ITA v2.16.2.2 XML 子集。导入不完整时会报告省略内容并保护原文件。导入的库成为可编辑快照。其他编辑器可能丢弃 `agent-id` 等扩展属性。
-- **保存**和崩溃恢复沿用打开时的格式。**另存为…** 会切换当前文件。要保存为 XML，请选择 **旧版 Logisim (*.circ)** 并确认，扩展名须与格式一致。
-- 另存为旧版格式时会先检查 XML 能否完整保留工程内容，若有丢失则停止写入并报告原因。要转换出独立副本并保持原文件绑定，请使用 [CLI](docs/cli.md) 的 `logisim-cli convert INPUT --output OUTPUT` 命令。
-
-## 无界面 CLI
-
-阅读 [CLI 指南](docs/cli.md)或运行 `logisim-cli --help`。在任意命令后添加 `--help` 可查看用法示例。在解压目录或仓库根目录下试运行计数器、验证小型示例并创建 Python 工作区。请将下方的 `logisim-cli` 替换为 Linux 或 macOS 发行包中的 `./logisim-cli`、Windows 发行包中的 `.\logisim-cli.exe` 或源码构建后的 `./target/release/logisim-cli`。
-
-```sh
+```bash
 logisim-cli inspect check examples/cli/counter.lrs
 logisim-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
-logisim-cli run examples/cli/build_showcase.py
-logisim-cli python init demo
-logisim-cli run demo/circuit.py
+logisim-cli python init demo && logisim-cli run demo/circuit.py
+logisim-cli run examples/cli/pipeline-interrupt/build_pipeline_interrupt.py -- --verify
+logisim-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 ```
 
-[Python SDK 指南](docs/python-sdk.md)介绍如何在一次原子操作中编辑多个电路，按电路设置布局、布线和分区策略，并验证结果。初始工作区包含 Pyright 配置和编辑器类型声明。使用 Python 3.10 或更高版本和仅依赖标准库的内置 SDK 运行可信脚本，也可以执行 `logisim-cli python sdk --output .` 导出 `logisim_cli.py`，独立运行客户端。
+执行 `logisim-cli --help`（或在任意子命令后加 `--help`）可逐层查看 `run`、`python`、`inspect`、`sim`、`convert`、`serve` 与 `config` 的用法与示例。
 
-其他语言可以通过 [`logisim-cli serve`](docs/cli.md#stateful-json-protocol) 逐行发送 JSON 请求。会话保留未保存的编辑、仿真状态和检查点。使用[声明式测试](docs/cli.md#declarative-tests)可重复验证电路并导出 VCD 波形。
+### 精选示例
 
-[LumenOS 示例](examples/cli/lumenOS/README.md)通过带类型标注的 Python SDK 搭建 LumenSoC 的全部 14 个电路。运行 `logisim-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4` 即可执行 RV32IM 自检，启动一次 LumenOS，再从登录界面的检查点并行运行四个独立的 Shell 会话。
+| 示例 | 亮点 |
+| --- | --- |
+| [多级中断流水线](examples/cli/pipeline-interrupt/README.md) | 五级 RISC-V 嵌套中断 CPU：主面板仅 95 个元件、5 处交叉、全图 0 隧道，支持三种 Python SDK 预设一键重建。 |
+| [LumenOS 1.0](examples/cli/lumenOS/README.md) | 基于 RV32IM 与 Wasm 外设启动的交互式极简系统，可体验 Shell、RAMFS、斐波那契与像素阵列日落演示。 |
+| [`examples/course/`](examples/course/) 与 [`examples/game/`](examples/game/) | 原生 `.lrs` 单周期/流水线 CPU、动态分支预测以及 G16 贪吃蛇/乒乓球游戏。 |
+| [`examples/cli/`](examples/cli/) | 计数器、加法器与插件寄存器文件入门示例。 |
+
+## 文档索引
+
+仓库内的详细文档统一使用英文维护于 [`docs/`](docs/README.md)：
+
+| 文档 | 内容 |
+| --- | --- |
+| [桌面工作台指南](docs/desktop.md) | 入门操作、快捷键、稳定态仿真、帧率控制、配色主题、偏好设置与 PNG 导出 |
+| [无界面 CLI 指南](docs/cli.md) | 七组命令、宿主参数、Wasmtime 缓存、声明式测试与长连接 JSON 协议 |
+| [Python SDK 指南](docs/python-sdk.md) | 强类型电路建模（`logisim_cli`）、LSP `.pyi` 配置与脚本内布局/布线/分区策略 |
+| [Wasm 插件指南](docs/plugins.md) | ABI 4 加载与依赖解析、内存与 fuel 限制、Lumen I/O 外设与模块缓存 |
+| [工程格式说明](docs/formats.md) | 原生 `.lrs` v1 二进制 CBOR 契约、冻结的旧版 `.circ` 兼容范围与转换命令 |
+| [路线图](docs/roadmap.md) 与 [架构决策](docs/adr/README.md) | 已完成里程碑、Slew 后续更名计划与完整 ADR 记录 |
 
 ## 从源码构建
 
-使用仓库固定的 Rust 1.100.0 工具链。GPUI 0.3 在 macOS 上需要带 Metal 工具链的完整 Xcode，在 Windows 上需要 MSVC 和含 `fxc.exe` 的 Windows SDK。Debian 或 Ubuntu 用户请安装 Vulkan 驱动和以下依赖。
+使用仓库固定的 **Rust 1.100.0** 工具链（`rust-toolchain.toml`）。请分开构建桌面端与 CLI，避免 GPUI 特性影响 CLI 的 JSON 键顺序：
 
-```sh
-sudo apt-get update
-sudo apt-get install -y build-essential pkg-config libasound2-dev libfontconfig-dev libwayland-dev \
-  libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 fontconfig \
-  fonts-noto-core fonts-noto-mono fonts-noto-cjk
-```
-
-在仓库根目录获取依赖并运行桌面。省略 `--offline` 后的参数即可在启动时跳过示例。
-
-```sh
+```bash
 cargo fetch --locked
+cargo build --release --locked --offline -p logisim-cli
 cargo run -p logisim-rs --release --locked --offline -- examples/course/redirect-pipeline.lrs
 ```
 
-获取依赖后可运行工作区检查。插件验证和发布检查见 [CONTRIBUTING.md](https://github.com/Zebraine/logisim-rs/blob/main/CONTRIBUTING.md)。
+<details>
+<summary>各平台编译桌面 GUI 所需系统依赖</summary>
 
-```sh
-cargo fmt --all -- --check
-cargo check --workspace --all-targets --all-features --locked --offline
-cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
-cargo test --workspace --all-features --locked --offline
-```
+仅编译桌面端时需要（单独编译 `logisim-cli` 无需以下依赖）：
 
-## 架构与文档
+- **Debian / Ubuntu：** `sudo apt-get update && sudo apt-get install -y build-essential pkg-config libasound2-dev libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 fontconfig fonts-noto-core fonts-noto-mono fonts-noto-cjk`（另需 Vulkan 驱动）
+- **macOS：** 带 Metal 工具链的完整 Xcode
+- **Windows x64：** MSVC 与包含 `fxc.exe` 的 Windows SDK
 
-桌面宿主把 `logisim-ui` 工作台与无界面的 `logisim-editor`、仿真器、文件编解码器和插件宿主连接起来。CLI 共享同一电路模型。详见[架构决策](https://github.com/Zebraine/logisim-rs/tree/main/docs/adr/)和[项目约定](https://github.com/Zebraine/logisim-rs/blob/main/AGENTS.md)。
+完整测试、插件校验与发布打包步骤见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
-## 已知限制
+</details>
 
-- **设置 → 编辑器** 可设置新标签的字体（界面字体、等宽或衬线）、字号、粗体和斜体。已记住的模板保留手动编辑的字体。找不到系统衬线字体时，衬线选项会回退到比例字体并发出警告。
-- 深色模式为自定义封装图形和插件边界增加轮廓。插件内部的对比度由插件作者控制。
-- 人工验证覆盖 Linux Wayland 和 X11 桌面以及 Linux x86-64 CLI。Windows 和 macOS 的界面尚未验证。
+## Acknowledgements（致谢）
 
-## 许可证
+Slew 离不开以下项目的启发与支持：
+
+- **Logisim-ITA**（`v2.16.2.2`）：本项目的历史行为参考来源与旧版 `.circ` 兼容目标。
+- **[GPUI](https://www.gpui.rs/)**（Zed Industries）：驱动当前原生桌面工作台、电路画布渲染与实时仿真交互。
+- **[egui](https://github.com/emilk/egui)**：在迁移至独立 GPUI 之前，曾驱动本项目早期版本的桌面界面。
+
+感谢这些项目的作者与所有贡献者。
+
+## License（许可证）
 
 原创代码采用 [MIT 许可证](LICENSE)。

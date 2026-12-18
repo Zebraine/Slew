@@ -1,0 +1,39 @@
+# Wasm Plugins
+
+[Docs index](README.md) · [Project README](../README.md) · [Desktop](desktop.md) · [CLI](cli.md)
+
+Slew extends its component catalogue with standalone WebAssembly modules built against `logisim-plugin-api` **Wasm32 ABI 4**. Graphics, ports, properties, actions and behavior are defined by the plugin and handled generically by the host.
+
+- The desktop, CLI and checkers use **Wasmtime with ABI 4 only**.
+- The host validates every module before compilation and forbids WASI and host imports. It never executes Java or inspects JAR files.
+- The seven bundled modules under `plugins/` use version `1.0.0`: `course`, `ttl`, `ttl-combinational`, `ttl-sequential`, `input`, `display` and `lumen-io`.
+
+## Loading and dependency resolution
+
+- Choose **Project → Load Wasm Plugin…** in the desktop to load a `.wasm` module.
+- Projects resolve persisted plugin paths relative to the circuit directory first, then try the stored absolute fallback.
+- **Settings → Advanced → Plugin fallback directory** adds one extra search directory for same-name modules.
+- Missing or mismatched modules render static graphics, report errors and output `E` until resolved via **Project → Project Options… → Resolve missing…**.
+- Keep `examples/` and `plugins/` in their relative locations when moving bundled example projects.
+
+## Resource limits and faults
+
+- Each plugin instance is capped at **16 MiB** of linear memory and **10,000,000** Wasmtime fuel units per request.
+- A Stable-mode runtime fault pauses simulation and discards the pending transition; **Reset Simulation** recreates the instance.
+
+## Lumen I/O peripherals
+
+Load [`plugins/lumen-io/lumen-io.wasm`](../plugins/lumen-io/lumen-io.wasm) for the five peripherals used by [LumenOS 1.0](../examples/cli/lumenOS/README.md). All devices sample on rising clock edges and use active-high reset:
+
+- **ANSI TTY**: 80×25 character display in 16 colors.
+- **Ext Keyboard**: focus with Poke to send ASCII text, navigation keys and Ctrl+letter codes into its 255-byte FIFO (`Shift+Escape` releases focus). The `keys_hex` action accepts raw hex bytes such as `6c756d656e0a`.
+- **Pixel Array**: 160×120 RGB332 framebuffer at 1× or 2× scale. Up to 128 nonzero off-screen words survive pin reset; writing zero frees an occupied off-screen slot.
+- **RTC Clock**: follows host UTC while desktop simulation is enabled and visible (uptime advances 1 ms per 1,000 simulated clock cycles). The CLI uses the configured epoch (default `2026-01-01 00:00:00 UTC`).
+- **Ext Buzzer**: displays queued tone state and plays audio in real time on the desktop through the default output device when available; pausing or resetting stops playback. The CLI stays silent.
+
+## Wasmtime module cache
+
+- Both desktop and CLI reuse up to **16** compiled modules in RAM within a **64 MiB** budget. Every open still checks the selected file and saved tool definitions, and every component instance keeps isolated runtime state.
+- **Linux desktop**: after validating ownership and permissions, compiled machine code is cached in `wasmtime-cache-v1/` beside the preferences file on a trusted local filesystem. Storage or checksum failures fall back to source compilation with a warning on stderr. Close the desktop before deleting the cache directory.
+- **Linux CLI**: defaults to RAM only. Pass `--wasm-cache DIR` before the subcommand (using a private absolute path without `..`, independent of `--root`) to reuse compiled modules across processes. Desktop and CLI maintain separate cache keys.
+- **Windows and macOS**: compile from source on a memory cache miss.

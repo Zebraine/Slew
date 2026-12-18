@@ -40,10 +40,12 @@ def check_archive_metadata(archive):
 def check_inventory(root, package):
     expected = {Path(p) for p in (
         "README.md", "README.zh-CN.md", "LICENSE", "examples/cli/README.md",
-        "docs/cli.md", "docs/python-sdk.md",
+        "docs/README.md", "docs/desktop.md", "docs/cli.md",
+        "docs/python-sdk.md", "docs/plugins.md", "docs/formats.md", "docs/roadmap.md",
         "examples/cli/build_showcase.py", "examples/cli/showcase_sdk.py",
     )}
-    expected.update(p.relative_to(root) for p in (root / "assets").glob("*.png"))
+    expected.update(p.relative_to(root) for p in (root / "assets").iterdir()
+                    if p.suffix in {".png", ".svg"})
     for group, suffixes in [("course", {".lrs"}), ("game", {".lrs", ".asm", ".hex"})]:
         expected.update(p.relative_to(root) for p in (root / "examples" / group).iterdir()
                         if p.suffix in suffixes)
