@@ -16,10 +16,10 @@ fn circuit_and_project_boundaries_release_their_own_images() {
     let rect = RectF::from_min_size(PointF::ZERO, Vec2F::new(640., 480.));
     let image = Arc::new(PluginRaster {
         revision: 1,
-        width: 1,
-        height: 1,
+        width: 640,
+        height: 350,
         bounds: [[0, 0], [8, 8]],
-        pixels: vec![255; 4],
+        pixels: vec![255; 640 * 350 * 4],
     });
     let scene = [
         DrawOp::Grid(GridDots {

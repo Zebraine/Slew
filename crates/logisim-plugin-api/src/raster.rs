@@ -16,7 +16,8 @@
 //! previous revision u64, then opaque state. Response header: LSR1, kind u32
 //! (0 none, 1 unchanged, 2 image, 3 UTF-8 error), revision u64, width/height u32,
 //! min-x/min-y/max-x/max-y i32. Only image has geometry; only image/error has a
-//! payload. Reserved fields must be zero. Errors <=2048 bytes, dimensions <=128.
+//! payload. Reserved fields must be zero. Errors <=2048 bytes. Each dimension
+//! is at most [`MAX_SIDE`] and the total area is at most [`MAX_PIXELS`].
 use crate::{MAX_STATE, Tool};
 use zerocopy::byteorder::little_endian::{I32, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
@@ -24,8 +25,9 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 mod tests;
 
 pub const VERSION: u32 = 1;
-pub const MAX_SIDE: u32 = 128;
-pub const MAX_RESPONSE: usize = 40 + (MAX_SIDE * MAX_SIDE * 4) as usize;
+pub const MAX_SIDE: u32 = 640;
+pub const MAX_PIXELS: usize = 640 * 480;
+pub const MAX_RESPONSE: usize = 40 + MAX_PIXELS * 4;
 const INVALID: &str = "Invalid plugin raster frame.";
 type Result<T> = std::result::Result<T, String>;
 
@@ -43,7 +45,9 @@ impl Image {
             || self.height == 0
             || self.width > MAX_SIDE
             || self.height > MAX_SIDE
-            || self.pixels.len() != (self.width * self.height * 4) as usize
+            || !(self.width as usize)
+                .checked_mul(self.height as usize)
+                .is_some_and(|area| area <= MAX_PIXELS && self.pixels.len() == area * 4)
             || self
                 .bounds
                 .iter()

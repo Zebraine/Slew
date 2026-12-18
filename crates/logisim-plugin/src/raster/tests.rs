@@ -34,6 +34,55 @@ fn module(version: u32, call: &str, bytes: &[u8]) -> Vec<u8> {
     .unwrap()
 }
 #[test]
+fn full_frame_renders_within_guest_limits_and_reuses_revision() {
+    // Grow the one-page fixture and write every RGBA pixel in the guest.
+    let mut bytes = vec![];
+    raster::write_output(
+        &mut bytes,
+        &raster::Output::Image(raster::Image {
+            revision: 7,
+            width: 640,
+            height: 480,
+            bounds: [[0, 0], [10, 10]],
+            pixels: vec![0; raster::MAX_PIXELS * 4],
+        }),
+    )
+    .unwrap();
+    assert_eq!(bytes.len(), raster::MAX_RESPONSE);
+    bytes.truncate(40);
+    let mut unchanged = vec![];
+    raster::write_output(&mut unchanged, &raster::Output::Unchanged(7)).unwrap();
+    unchanged.extend(bytes);
+    let call = format!(
+        r#"(func (export "logisim_raster_call") (param i32) (result i64)
+        (local $p i32)
+        (if (i32.load (i32.const 4)) (then (return (i64.const {}))))
+        (drop (memory.grow (i32.const 18)))
+        (local.set $p (i32.const 8272))
+        (loop $pixel
+            (i32.store (local.get $p) (i32.const 0xff332211))
+            (local.set $p (i32.add (local.get $p) (i32.const 4)))
+            (br_if $pixel (i32.lt_u (local.get $p) (i32.const {}))))
+        i64.const {})"#,
+        (40u64 << 32) | 8192,
+        8232 + raster::MAX_RESPONSE,
+        ((raster::MAX_RESPONSE as u64) << 32) | 8232
+    );
+    let plugin = Plugin::load(&module(1, &call, &unchanged)).unwrap();
+    let c = plugin.manifest().components().remove(0);
+    let mut vm = plugin.instantiate(&c).unwrap();
+    let image = vm.raster(&c, &[], None).unwrap().unwrap();
+    let (pixels, tail) = image.pixels.as_chunks::<4>();
+    assert!(tail.is_empty());
+    assert_eq!(pixels.len(), raster::MAX_PIXELS);
+    assert!(pixels.iter().all(|p| *p == [17, 34, 51, 255]));
+    assert!(Arc::ptr_eq(
+        &image,
+        &vm.raster(&c, &[], Some(&image)).unwrap().unwrap()
+    ));
+}
+
+#[test]
 fn negotiation_memory_bounds_revision_and_geometry_are_checked() {
     let mut bytes = vec![];
     let mut image = raster::Image {

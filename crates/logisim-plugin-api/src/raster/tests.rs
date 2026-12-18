@@ -1,4 +1,25 @@
 use super::*;
+
+#[test]
+fn dimensions_area_and_exact_rgba_length_are_independent_limits() {
+    let frame = |width: u32, height: u32| Image {
+        revision: 3,
+        width,
+        height,
+        bounds: [[0, 0], [100, 100]],
+        pixels: vec![255; (width * height * 4) as usize],
+    };
+    for (w, h) in [(160, 120), (640, 350), (640, 480), (480, 640)] {
+        let mut image = frame(w, h);
+        image.validate().unwrap();
+        image.pixels.pop();
+        assert!(image.validate().is_err());
+    }
+    for (w, h) in [(0, 1), (1, 0), (641, 10), (10, 641), (640, 481)] {
+        assert!(frame(w, h).validate().is_err());
+    }
+}
+
 #[test]
 fn wire_roundtrip_and_rejected_ranges() {
     let mut bytes = vec![];
