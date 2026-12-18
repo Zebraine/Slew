@@ -13,6 +13,7 @@ Record major architectural changes here. Number each record in sequence and use 
 | [0007](0007-headless-agent-v070-platform.md) | Accepted, implemented | Complete Agent phases 1–6 with shared templates, parallel simulation, native authoring and 64-lane combinational verification |
 | [0008](0008-agent-native-authoring.md) | Accepted, implemented | Share geometry and connectivity for reproducible Agent authoring, routing, symbol layout and extraction |
 | [0009](0009-stable-hierarchy-scheduling.md) | Accepted, implemented | Inline stateless Stable subcircuits and schedule remaining bridges in dependency order |
+| [0010](0010-plugin-wall-clock-and-audio.md) | Accepted | Exchange explicit wall clock actions and state-derived audio commands through optional ABI 4 extensions |
 
 Acceptance records a design choice. The [project README](../../README.md) describes the desktop users can run today.
 

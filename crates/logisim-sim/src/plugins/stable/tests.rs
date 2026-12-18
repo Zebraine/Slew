@@ -110,9 +110,46 @@ fn module(id: &str, contract: Option<api::StableContract>, fault: &str) -> Plugi
     } else {
         ""
     };
+    let audio = if matches!(fault, "tone" | "audio-trap") {
+        let mut bytes = vec![];
+        api::audio::write_output(
+            &mut bytes,
+            &api::audio::Output::Events {
+                latest_seq: 1,
+                commands: vec![api::audio::Command {
+                    seq: 1,
+                    kind: api::audio::CommandKind::Stop,
+                }],
+            },
+        )
+        .unwrap();
+        let encoded = bytes
+            .iter()
+            .map(|b| format!("\\{b:02x}"))
+            .collect::<String>();
+        let trap = if fault == "audio-trap" {
+            "unreachable"
+        } else {
+            ""
+        };
+        format!(
+            r#"(data (i32.const 200000) "LSA1")
+            (data (i32.const 200100) "{encoded}")
+            (func (export "logisim_audio_version") (result i32) i32.const 1)
+            (func (export "logisim_audio_config") (param i32) (result i32) i32.const 0)
+            (func (export "logisim_audio_call") (param $n i32) (result i64)
+                {trap}
+                local.get $n i32.const 12 i32.eq
+                if (result i64) i64.const {} else i64.const {} end)"#,
+            (24u64 << 32) | 200000,
+            (40u64 << 32) | 200100
+        )
+    } else {
+        String::new()
+    };
     let bytes = wat::parse_str(format!(
         r#"(module (memory (export "memory") 8)
-      (global $outputs (mut i32) (i32.const 0)) {data} {raster}
+      (global $outputs (mut i32) (i32.const 0)) {data} {raster} {audio}
       (func (export "{ABI_ENTRY}") (result i32) i32.const {ABI_VERSION})
       (func (export "logisim_buffer") (param i32) (result i32) i32.const 0)
       (func (export "logisim_call") (param $n i32) (result i64)
@@ -309,7 +346,7 @@ fn check_failed_sample(accelerated: bool) {
     let (good, g, _, _) = child(
         &mut p,
         &mut registry,
-        module("good", contract(false, true), ""),
+        module("good", contract(false, true), "tone"),
     );
     let (bad, b, _, _) = child(
         &mut p,
@@ -348,6 +385,7 @@ fn check_failed_sample(accelerated: bool) {
     sim.set_input(clock, 1);
     let error = sim.settle_compiled().unwrap_err();
     assert_eq!(error.path, vec![bad]);
+    assert!(sim.drain_audio().is_empty());
     let first = sim.view(&[good]).unwrap();
     assert_eq!(first.dense.is_some(), accelerated);
     let phase = &first
@@ -657,4 +695,58 @@ fn exhausted_phase_returns_before_state_commit_and_retries_the_same_fault() {
             }
         }
     }
+}
+
+#[test]
+fn headless_skips_audio_even_on_reset_and_history_only_commit() {
+    let mut c = Circuit::default();
+    let mut registry = Registry::default();
+    let id = library(
+        &mut c,
+        &mut registry,
+        module("sound", contract(false, true), "audio-trap"),
+    );
+    let mut sim = Simulator::default();
+    sim.set_headless(true);
+    sim.set_plugins(registry);
+    sim.synchronize(&c);
+    sim.settle_compiled().unwrap();
+    assert_eq!(sim.plugin_states[&id].state, [1]);
+    assert!(sim.drain_audio().is_empty());
+    sim.set_headless(false);
+    sim.reset();
+    assert!(sim.runtime_plugin_failure().is_some());
+}
+
+#[test]
+fn history_only_audio_is_path_scoped_and_cleared_on_restore_and_root_switch() {
+    let mut project = Project::default();
+    let mut registry = Registry::default();
+    let (def, component, _, _) = child(
+        &mut project,
+        &mut registry,
+        module("sound", contract(false, true), "tone"),
+    );
+    let part = project.instance(def, Point::new(100, 100)).unwrap();
+    let path = project.main_circuit_mut().circuit.add_component(part);
+    let mut sim = ProjectSimulator::default();
+    sim.set_plugins(registry);
+    sim.synchronize(&project, project.main);
+    sim.settle_compiled().unwrap();
+    let events = sim.drain_audio();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].path, vec![path]);
+    assert_eq!(events[0].component, component);
+    assert_eq!(events[0].command.seq, 1);
+    let checkpoint = sim.checkpoint().unwrap();
+    sim.reset();
+    sim.settle_compiled().unwrap();
+    sim.restore(&checkpoint).unwrap();
+    assert!(sim.drain_audio().is_empty());
+    sim.reset();
+    sim.settle_compiled().unwrap();
+    sim.synchronize(&project, def);
+    assert!(sim.drain_audio().is_empty());
+    sim.synchronize(&project, project.main);
+    assert!(sim.drain_audio().is_empty());
 }

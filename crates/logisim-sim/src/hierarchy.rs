@@ -46,6 +46,7 @@ impl Bridge {
 }
 
 pub struct ProjectSimulator {
+    audio_events: crate::plugins::audio::AudioQueue,
     headless: bool,
     plugins: logisim_plugin::Registry,
     project: Arc<Project>,
@@ -66,6 +67,7 @@ pub struct ProjectSimulator {
 impl Default for ProjectSimulator {
     fn default() -> Self {
         Self {
+            audio_events: Default::default(),
             headless: false,
             plugins: Default::default(),
             project: Arc::default(),
@@ -188,6 +190,27 @@ impl ProjectSimulator {
         self.progress.restart();
         self.limited = false;
     }
+    /// Consume events once, in commit order across all active instance paths.
+    pub fn drain_audio(&mut self) -> Vec<crate::PluginAudioEvent> {
+        self.audio_events.drain()
+    }
+
+    pub fn has_wall_clock_plugins(&self) -> bool {
+        self.states.values().any(|s| s.sim.has_wall_clock_plugins())
+    }
+
+    pub fn sync_wall_clock(&mut self, unix_seconds: u64) -> bool {
+        let mut changed = false;
+        for instance in self.states.values_mut() {
+            changed |= instance.sim.sync_wall_clock(unix_seconds);
+        }
+        if changed {
+            self.progress.restart();
+            self.limited = false;
+        }
+        changed
+    }
+
     pub fn plugin_action(&mut self, path: &[Id], id: Id, action: String, argument: String) -> bool {
         if let Some(instance) = self.states.get_mut(path) {
             let changed = instance.sim.plugin_action(id, action, argument);
@@ -202,6 +225,7 @@ impl ProjectSimulator {
         if *self.project == *project && self.root == root {
             return false;
         }
+        self.audio_events.clear();
         self.materialize_views();
         self.links = links::Cache::default();
         let same_root = self.root == root;
@@ -251,6 +275,7 @@ impl ProjectSimulator {
                             definition,
                             sim: Simulator {
                                 headless: self.headless,
+                                audio_events: self.audio_events.at(&path),
                                 ..Simulator::default()
                             },
                         }
@@ -397,8 +422,9 @@ impl ProjectSimulator {
         self.stable_active = false;
         self.cached_roots.clear();
         self.ticks = 0;
+        self.audio_events.clear();
         for state in self.states.values_mut() {
-            state.sim.reset();
+            state.sim.reset_devices();
         }
         self.progress.reset();
         self.limited = false;

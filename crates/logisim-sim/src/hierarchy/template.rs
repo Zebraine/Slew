@@ -262,6 +262,7 @@ impl CompiledTemplate {
         if !t.plugins.same_modules(&plugins) {
             return Err("Plugin registry differs from the compiled template.".into());
         }
+        let audio_events = crate::plugins::audio::AudioQueue::default();
         let states = t
             .instances
             .iter()
@@ -271,12 +272,16 @@ impl CompiledTemplate {
                     path.clone(),
                     Instance {
                         definition: id,
-                        sim: t.definitions[&id].bind(&plugins),
+                        sim: Simulator {
+                            audio_events: audio_events.at(path),
+                            ..t.definitions[&id].bind(&plugins)
+                        },
                     },
                 )
             })
             .collect();
         Ok(ProjectSimulator {
+            audio_events,
             plugins,
             project: t.project.clone(),
             template: Some(self.clone()),

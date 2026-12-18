@@ -20,7 +20,7 @@ pub(crate) struct Plan {
     descriptor: Arc<Descriptor>,
     output_inputs: Option<Vec<api::Signal>>,
     sample_inputs: Option<Vec<api::Signal>>,
-    next_state: Option<api::StateTransition>,
+    next_state: Option<(api::StateTransition, audio::AudioBatch)>,
 }
 impl Descriptor {
     pub fn compile(
@@ -242,9 +242,22 @@ impl Simulator {
             let state = self.plugin_states.get_mut(&id).unwrap();
             let inputs: Vec<_> = entry.values(&self.values).map(Into::into).collect();
             sampled += 1;
-            match phase.vm.transition(&inputs, &state.state) {
+            let result = phase.vm.transition(&inputs, &state.state).and_then(|next| {
+                if next.state == state.state {
+                    return Ok(None);
+                }
+                // History-only transitions can contain commands even when no
+                // electrical or graphical output requires another pass.
+                let audio = if self.headless {
+                    None
+                } else {
+                    state.stage_audio(&next.state)?
+                };
+                Ok(Some((next, audio)))
+            });
+            match result {
                 Ok(next) => {
-                    phase.next_state = (next.state != state.state).then_some(next);
+                    phase.next_state = next;
                     phase.sample_inputs = Some(ports.iter().map(|&i| inputs[i]).collect());
                 }
                 Err(message) => {
@@ -283,11 +296,12 @@ impl Simulator {
         let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
         let mut changed = false;
         for (&id, phase) in &mut plan.plugins {
-            if let Some(next) = phase.next_state.take() {
+            if let Some((next, audio)) = phase.next_state.take() {
                 #[cfg(feature = "plugin-metrics")]
                 metrics::count("state_commits");
                 let state = self.plugin_states.get_mut(&id).unwrap();
                 state.state = next.state;
+                self.audio_events.publish(id, state, audio);
                 state.event_dirty = true;
                 if next.outputs_changed {
                     phase.output_inputs = None;

@@ -140,6 +140,10 @@ impl Simulator {
             .collect();
     }
     pub fn reset(&mut self) {
+        self.audio_events.clear();
+        self.reset_devices();
+    }
+    pub(crate) fn reset_devices(&mut self) {
         // Plugin phase VMs (including faulted ones) cannot survive an explicit reset.
         if !self.plugin_states.is_empty() {
             self.stable_plan = None;

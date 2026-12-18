@@ -1,4 +1,5 @@
 //! Generic plugin scheduling. No library-specific component behavior or drawing.
+pub(crate) mod audio;
 pub(crate) mod stable;
 use crate::{Bit, Simulator, Value};
 use logisim_core::{
@@ -11,6 +12,9 @@ use std::sync::Arc;
 pub(crate) struct State {
     definition: api::Component,
     instance: Option<Instance>,
+    wall_clock_action: Option<String>,
+    audio_seq: u64,
+    rebase_audio: bool,
     state: Vec<u8>,
     inputs: Option<Vec<api::Signal>>,
     outputs: Vec<api::Signal>,
@@ -88,6 +92,7 @@ impl State {
         self.event_dirty = saved.event_dirty;
         self.graphics.clear();
         self.raster = None;
+        self.invalidate_audio();
         Ok(())
     }
 
@@ -101,8 +106,13 @@ impl State {
             .map(|p| api::Signal::from(Value::filled(p.width, Bit::Error)))
             .collect();
         Self {
+            wall_clock_action: registry
+                .wall_clock_binding(&definition)
+                .map(|c| c.action.clone()),
             definition,
             instance: instance.ok(),
+            audio_seq: 0,
+            rebase_audio: false,
             state: vec![],
             inputs: None,
             outputs,
@@ -112,7 +122,14 @@ impl State {
             event_dirty: false,
         }
     }
-    fn evaluate(&mut self, inputs: Vec<api::Signal>, event: Event, headless: bool) -> bool {
+    fn evaluate(
+        &mut self,
+        id: Id,
+        inputs: Vec<api::Signal>,
+        event: Event,
+        headless: bool,
+        audio_events: &mut audio::AudioQueue,
+    ) -> bool {
         if self.error.is_some()
             || (matches!(event, Event::Propagate)
                 && !self.event_dirty
@@ -121,7 +138,10 @@ impl State {
             return false;
         }
         let action = matches!(event, Event::Action { .. });
-        if matches!(event, Event::Reset) {
+        let reset = matches!(event, Event::Reset);
+        if reset {
+            self.audio_seq = 0;
+            self.rebase_audio = false;
             self.raster = None;
         }
         let request = Evaluation {
@@ -146,6 +166,17 @@ impl State {
                     && (self.state != update.state
                         || self.outputs != update.outputs
                         || (!headless && self.graphics != update.graphics));
+                let batch = if !headless && (reset || self.state != update.state) {
+                    match self.stage_audio(&update.state) {
+                        Ok(batch) => batch,
+                        Err(message) => {
+                            self.fail(message);
+                            return true;
+                        }
+                    }
+                } else {
+                    None
+                };
                 self.state = update.state;
                 self.outputs = update.outputs;
                 self.graphics = update.graphics;
@@ -159,6 +190,7 @@ impl State {
                             && self.raster.as_ref().map(|i| i.revision)
                                 != image.as_ref().map(|i| i.revision);
                         self.raster = image;
+                        audio_events.publish(id, self, batch);
                         changed || raster_changed
                     }
                     Err(error) => {
@@ -203,10 +235,16 @@ impl Simulator {
             return;
         }
         self.headless = headless;
+        if headless {
+            self.audio_events.clear();
+        }
         self.invalidate_plugin_outputs();
         self.refresh_event_rasters = !headless && !self.plugin_states.is_empty();
         for state in self.plugin_states.values_mut() {
             state.raster = None;
+            if !headless {
+                state.invalidate_audio();
+            }
         }
     }
 
@@ -266,6 +304,7 @@ impl Simulator {
                                 s.instance = Some(instance);
                                 s.event_dirty = true;
                                 s.raster = None;
+                                s.invalidate_audio();
                                 s
                             }
                             Err(_) => State::new(p.clone(), &self.plugins),
@@ -281,6 +320,21 @@ impl Simulator {
         &mut self,
         action: Option<(Id, Event)>,
         changed: Option<&crate::work::WorkSet>,
+    ) -> bool {
+        self.schedule_plugin_events(changed, |id, _| {
+            Some(
+                action
+                    .as_ref()
+                    .filter(|(target, _)| *target == id)
+                    .map_or(Event::Propagate, |(_, event)| event.clone()),
+            )
+        })
+    }
+
+    fn schedule_plugin_events(
+        &mut self,
+        changed: Option<&crate::work::WorkSet>,
+        event_for: impl Fn(Id, &State) -> Option<Event>,
     ) -> bool {
         let samples: Vec<_> = self
             .plan
@@ -301,15 +355,14 @@ impl Simulator {
             let Some(state) = self.plugin_states.get_mut(&id) else {
                 continue;
             };
-            let event = if state.inputs.is_none() {
-                Event::Reset
-            } else {
-                action
-                    .as_ref()
-                    .filter(|(target, _)| *target == id)
-                    .map_or(Event::Propagate, |(_, event)| event.clone())
+            let Some(mut event) = event_for(id, state) else {
+                continue;
             };
-            action_changed |= state.evaluate(inputs, event, self.headless);
+            if state.inputs.is_none() {
+                event = Event::Reset;
+            }
+            action_changed |=
+                state.evaluate(id, inputs, event, self.headless, &mut self.audio_events);
             let drives: Vec<_> = state.drives().collect();
             for (i, v) in drives {
                 self.drive_port((id, i), v);
@@ -317,6 +370,32 @@ impl Simulator {
         }
         action_changed
     }
+    pub fn has_wall_clock_plugins(&self) -> bool {
+        self.plugin_states
+            .values()
+            .any(|s| s.wall_clock_action.is_some())
+    }
+
+    /// Only an explicit host request can advance a plugin's wall clock.
+    pub fn sync_wall_clock(&mut self, unix_seconds: u64) -> bool {
+        if !self.has_wall_clock_plugins() {
+            return false;
+        }
+        let argument = api::wall_clock::WallClockEvent { unix_seconds }.argument();
+        let changed = self.schedule_plugin_events(None, |_, state| {
+            Some(Event::Action {
+                id: state.wall_clock_action.clone()?,
+                argument: argument.clone(),
+            })
+        });
+        if changed {
+            self.invalidate_stable_values();
+            self.progress.restart();
+            self.limited = false;
+        }
+        changed
+    }
+
     pub fn plugin_action(&mut self, id: Id, action: String, argument: String) -> bool {
         let Some(state) = self.plugin_states.get(&id) else {
             return false;

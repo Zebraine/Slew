@@ -29,6 +29,7 @@ mod pins;
 mod pla;
 mod plexers;
 mod plugins;
+pub use plugins::audio::PluginAudioEvent;
 mod random;
 mod sequential;
 mod transistors;
@@ -68,6 +69,7 @@ pub struct Simulator {
     refresh_event_rasters: bool,
     plugins: logisim_plugin::Registry,
     plugin_states: BTreeMap<Id, plugins::State>,
+    audio_events: plugins::audio::AudioQueue,
     circuit: Arc<Circuit>,
     network: Arc<Network>,
     initial_resolution: Option<Arc<network::Resolution>>,
@@ -99,6 +101,7 @@ impl Default for Simulator {
             refresh_event_rasters: false,
             plugins: Default::default(),
             plugin_states: BTreeMap::new(),
+            audio_events: Default::default(),
             circuit: Arc::default(),
             network: Arc::default(),
             initial_resolution: None,

@@ -318,6 +318,7 @@ impl ProjectSimulator {
             *self = Self::from_checkpoint(checkpoint, checkpoint.template().registry())?;
             return Ok(());
         }
+        self.audio_events.clear();
         self.views = views::Views::default();
         let snapshot = &checkpoint.0;
         self.set_headless(snapshot.headless);
