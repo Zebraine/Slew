@@ -56,7 +56,7 @@ pub fn json_option(text: &str) -> Result<Value> {
     parse_json(text.as_bytes()).map_err(Error::invalid)
 }
 
-pub(crate) fn parse_json(bytes: &[u8]) -> serde_json::Result<Value> {
+pub fn parse_json(bytes: &[u8]) -> serde_json::Result<Value> {
     serde_json::from_slice::<json::Message>(bytes).map(|message| message.0)
 }
 

@@ -1,6 +1,8 @@
 //! Schemas for simulation arguments shared by the CLI and MCP.
 use crate::simulation::{condition, memory::MAX_WORDS, run::MAX_TICKS, target};
 use serde_json::{Value, json};
+mod test_schema;
+use test_schema::testbench;
 
 fn id() -> Value {
     json!({"type":"integer","minimum":1,"maximum":u64::MAX})
@@ -72,8 +74,24 @@ fn vcd() -> Value {
         "max_samples":{"type":"integer","minimum":1,"maximum":crate::simulation::vcd::MAX_SAMPLES,"description":"Includes the initial sample."}}})
 }
 
+fn memory_edit(schema: &mut Value) {
+    let fields = &mut schema["properties"];
+    fields["words"] =
+        json!({"type":"array","items":literal(false),"minItems":1,"maxItems":MAX_WORDS});
+    fields["fill"] = literal(false);
+    fields["clear"] = json!({"const":true});
+    fields["hex_path"] = json!({"type":"string","minLength":1,"description":"Replace the whole RAM from a v2.0 raw file under --root."});
+
+    schema["allOf"] = json!([
+        {"oneOf":[{"required":["words"]},{"required":["fill"]},{"required":["clear"]},{"required":["hex_path"]}]},
+        {"if":{"required":["fill"]},"then":{"required":["count"]},"else":{"not":{"required":["count"]}}},
+        {"if":{"required":["address"]},"then":{"anyOf":[{"required":["words"]},{"required":["fill"]}]}}
+    ]);
+}
+
 pub(super) fn extend(tool: &str, schema: &mut Value) {
     match tool {
+        "simulation_test" => testbench(schema),
         "simulation_set_input" => {
             identity(schema);
             schema["properties"]["value"] = unsigned();
@@ -87,7 +105,7 @@ pub(super) fn extend(tool: &str, schema: &mut Value) {
             fields["path"] = path();
             fields["watch"] = json!({"type":"array","maxItems":target::MAX_WATCH,"items":{"$ref":"#/$defs/signal"},
                 "description":"Returns only these signals with path, circuit, id, agent_id, label, kind, port, bits, binary, number, tone and stored for sequential components."});
-            let summary = "Compact results contain session_id, path, circuit, enabled, limited, steps, ticks, pending_count, mode, engine, fallback_reason, failure and diagnostics.";
+            let summary = "Compact results contain session_id, main, root, path, circuit, enabled, limited, steps, ticks, pending_count, mode, engine, fallback_reason, failure and diagnostics.";
             if tool == "simulation_state" {
                 schema["description"] = format!("{summary} With watch, adds watch. Otherwise returns the full state, with path and circuit for an explicit instance.").into();
                 return;
@@ -118,17 +136,8 @@ pub(super) fn extend(tool: &str, schema: &mut Value) {
                 schema["description"] = "Returns session_id, path, circuit, id, agent_id, label, kind, address_bits, data_bits, address, count, integer words, matching hex strings and nonzero (start, end_exclusive, count for the whole image).".into();
                 return;
             }
-            fields["words"] =
-                json!({"type":"array","items":literal(false),"minItems":1,"maxItems":MAX_WORDS});
-            fields["fill"] = literal(false);
-            fields["clear"] = json!({"const":true});
-            fields["hex_path"] = json!({"type":"string","minLength":1,"description":"Replace the whole RAM from a v2.0 raw file under --root."});
             schema["description"] = "Returns session_id, path, circuit, id, agent_id, label, kind, enabled, pending_count, ticks and steps.".into();
-            schema["allOf"] = json!([
-                {"oneOf":[{"required":["words"]},{"required":["fill"]},{"required":["clear"]},{"required":["hex_path"]}]},
-                {"if":{"required":["fill"]},"then":{"required":["count"]},"else":{"not":{"required":["count"]}}},
-                {"if":{"required":["address"]},"then":{"anyOf":[{"required":["words"]},{"required":["fill"]}]}}
-            ]);
+            memory_edit(schema);
         }
         _ => {}
     }

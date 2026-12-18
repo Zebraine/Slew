@@ -208,6 +208,16 @@ struct Target {
     port: Option<usize>,
 }
 
+pub(super) fn component_target(item: &Value) -> Result<(Identity, Vec<Value>)> {
+    let target = Target::parse(item)?;
+    if target.port.is_some() {
+        return Err(Error::invalid(
+            "A component target cannot specify a signal port.",
+        ));
+    }
+    Ok((target.identity, target.path.unwrap_or_default()))
+}
+
 impl Target {
     fn parse(item: &Value) -> Result<Self> {
         if item.is_object() {

@@ -28,7 +28,7 @@ impl Effect {
     }
 }
 
-const TOOLS: [(&str, &str, Effect); 25] = [
+const TOOLS: [(&str, &str, Effect); 26] = [
     (
         "plugin_catalog",
         "Inspect a Wasm manifest, tool ports, actions, keyboard bindings (action and keys) and document property schemas.",
@@ -128,6 +128,11 @@ const TOOLS: [(&str, &str, Effect); 25] = [
         "simulation_tick",
         "Advance one tick in a settled hierarchy containing a clock, then settle.",
         Effect::Modifies { idempotent: false },
+    ),
+    (
+        "simulation_test",
+        "Run isolated setup and declarative steps on a fresh simulator. Returns pass counts, first failure with recent trace, final watch and optional create-only VCD.",
+        Effect::Additive { idempotent: false },
     ),
     (
         "simulation_run",

@@ -89,7 +89,17 @@ impl Runtime {
         Ok(())
     }
 
-    fn set_input(&mut self, project: &Project, id: Id, input: Input) -> Result<bool> {
+    pub(super) fn reset_runtime(&mut self) {
+        self.sim.reset();
+        self.step_origin = 0;
+        self.initialize();
+        // Initialization itself propagates. Start the user-visible counter at the settled reset boundary.
+        if self.failure.is_none() {
+            self.step_origin = self.sim.steps();
+        }
+    }
+
+    pub(super) fn set_input(&mut self, project: &Project, id: Id, input: Input) -> Result<bool> {
         let component = project
             .circuit(self.root())
             .expect("selected circuit")
@@ -135,7 +145,7 @@ impl Runtime {
         Ok(target != current || propagated)
     }
 
-    fn plugin_action(
+    pub(super) fn plugin_action(
         &mut self,
         project: &Project,
         session: &str,
@@ -259,13 +269,7 @@ impl Runtime {
             }
             Action::Reset => {
                 before_reset = Some(self.state(project, session));
-                self.sim.reset();
-                self.step_origin = 0;
-                self.initialize();
-                // Initialization itself propagates. Start the user-visible counter at the settled reset boundary.
-                if self.failure.is_none() {
-                    self.step_origin = self.sim.steps();
-                }
+                self.reset_runtime();
                 ("reset", true)
             }
             Action::SetEnabled(enabled) => {

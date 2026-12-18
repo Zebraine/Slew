@@ -49,7 +49,7 @@ fn operand(value: &Value, width: u8) -> Result<Signal> {
 }
 
 impl Test {
-    fn compile(op: &str, value: Option<&Value>, initial: Signal) -> Result<Self> {
+    pub(super) fn compile(op: &str, value: Option<&Value>, initial: Signal) -> Result<Self> {
         if let Some(value) = value {
             let expected = operand(value, initial.width())?;
             let number = || {
@@ -88,7 +88,7 @@ impl Test {
         })
     }
 
-    fn sample(&mut self, current: Signal) -> bool {
+    pub(super) fn sample(&mut self, current: Signal) -> bool {
         match self {
             Self::Equal(expected, equal) => (current == *expected) == *equal,
             Self::Less(n) => current.number().is_some_and(|v| v < *n),

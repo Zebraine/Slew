@@ -15,6 +15,8 @@ mod memory_project;
 mod parallel;
 #[path = "stdio/rooted.rs"]
 mod rooted;
+#[path = "stdio/testbench.rs"]
+mod testbench;
 
 struct Client {
     process: Child,
@@ -155,7 +157,7 @@ fn mcp_handshake_tools_errors_and_session_lifetime_match_cli() {
     assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
     m.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let tools = m.call("tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 25);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 26);
     assert_eq!(
         tool_error(&m.tool("settings_patch", json!({"config":"whatever","ops":[]})))["code"],
         "invalid_arguments"
@@ -656,11 +658,13 @@ fn annotations_describe_all_tools_including_in_memory_side_effects() {
             "plugin_catalog"
             | "project_catalog"
             | "project_snapshot"
+            | "project_netlist"
+            | "project_check"
             | "settings_catalog"
             | "settings_get"
             | "simulation_state"
             | "simulation_memory_read" => (true, false, true),
-            "project_open" => (false, false, false),
+            "project_open" | "simulation_test" => (false, false, false),
             "simulation_open" => (false, false, true),
             "settings_patch" | "project_close" | "simulation_set_input" | "simulation_settle" => {
                 (false, true, true)

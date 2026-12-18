@@ -225,6 +225,47 @@ fn vcd_reports_only_changes_in_nested_scopes_and_obeys_publication_limits() {
     assert_eq!(s.state()["ticks"], 2);
 }
 
+#[test]
+fn isolated_suites_bound_work_and_preserve_failure_context_across_reset() {
+    let mut s = session(&memory_project(), "stable");
+    let initial = s.state();
+    let result = s
+        .call(
+            "simulation_test",
+            json!({
+                "circuit":"Bank","setup":[{"ram":"Data","fill":"0x11","count":2}],
+                "watch":["Clk","Output"],
+                "steps":[
+                    {"assert_memory":{"target":"Data","words":[17,17]}},
+                    {"tick":{"count":24}},
+                    {"reset":{}},
+                    {"memory_write":{"target":"Data","address":1,"words":[99]}},
+                    {"assert_memory":{"target":"Data","address":1,"words":[98]}}
+                ]
+            }),
+        )
+        .unwrap();
+    let failure = &result["failure"];
+    assert_eq!(failure["tick"], 24, "{result}");
+    assert_eq!(failure["actual"], json!([99]));
+    assert_eq!(failure["recent_trace"].as_array().unwrap().len(), 16);
+    for steps in [
+        json!([{"run":{"ticks":1000000}},{"tick":{}}]),
+        json!(vec![json!({"settle":{}}); 4097]),
+        json!([{"tick":{}},{"assert":{"target":"Left/Clk","op":"rising"}}]),
+    ] {
+        let e = s
+            .call(
+                "simulation_test",
+                json!({"steps":steps,"vcd":{"output":"error.vcd","signals":["Left/Clk"]}}),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, "invalid_arguments", "{e:?}");
+        assert!(!s.temp.0.join("error.vcd").exists());
+    }
+    assert_eq!(s.state(), initial);
+}
+
 const COUNTER: &[u8] = include_bytes!("../../../../../examples/agent/counter.lrs");
 
 #[test]

@@ -27,9 +27,16 @@ pub struct MemoryRead {
 pub struct MemoryWrite {
     pub(crate) session: String,
     #[serde(flatten)]
-    target: Identity,
+    pub(super) target: Identity,
     #[serde(default)]
-    path: Vec<Value>,
+    pub(super) path: Vec<Value>,
+    #[serde(flatten)]
+    pub(crate) edit: MemoryEdit,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MemoryEdit {
     #[serde(default, deserialize_with = "supplied")]
     address: Option<u32>,
     #[serde(default, deserialize_with = "supplied")]
@@ -44,7 +51,7 @@ pub struct MemoryWrite {
     pub(crate) hex_path: Option<PathBuf>,
 }
 
-fn range_end(c: &Component, address: u32, count: u32) -> Result<u32> {
+pub(super) fn range_end(c: &Component, address: u32, count: u32) -> Result<u32> {
     address
         .checked_add(count)
         .filter(|&end| (1..=MAX_WORDS).contains(&count) && end <= c.memory_capacity())
@@ -73,9 +80,11 @@ fn nonzero(contents: &MemoryContents) -> Value {
 }
 
 impl Runtime {
-    pub(crate) fn memory_read(&self, project: &Project, request: MemoryRead) -> Result<Value> {
-        let scope = Scope::resolve(project, &self.sim, &request.path)?;
-        let c = scope.component(&request.target)?;
+    pub(super) fn contents<'a>(
+        &'a self,
+        scope: &Scope<'_>,
+        c: &'a Component,
+    ) -> Result<&'a MemoryContents> {
         let contents = match c.kind {
             Kind::Ram => self
                 .sim
@@ -90,6 +99,13 @@ impl Runtime {
                 ));
             }
         };
+        Ok(contents)
+    }
+
+    pub(crate) fn memory_read(&self, project: &Project, request: MemoryRead) -> Result<Value> {
+        let scope = Scope::resolve(project, &self.sim, &request.path)?;
+        let c = scope.component(&request.target)?;
+        let contents = self.contents(&scope, c)?;
         let count = request.count.unwrap_or(1);
         let end = range_end(c, request.address, count)?;
         let words: Vec<_> = (request.address..end).map(|a| contents.get(a)).collect();
@@ -127,13 +143,13 @@ impl Runtime {
             .view(path)
             .and_then(|s| s.memory_contents(c.id))
             .ok_or_else(|| Error::new("invalid_target", "Expected a live RAM component."))?;
-        let address = request.address.unwrap_or(0);
+        let address = request.edit.address.unwrap_or(0);
         match (
-            request.words,
-            request.fill,
-            request.clear,
-            request.hex_path,
-            request.count,
+            request.edit.words,
+            request.edit.fill,
+            request.edit.clear,
+            request.edit.hex_path,
+            request.edit.count,
         ) {
             (Some(words), None, None, None, None) => {
                 range_end(c, address, words.len().try_into().map_err(Error::invalid)?)?;
@@ -154,10 +170,10 @@ impl Runtime {
                 self.sim
                     .fill_memory(path, c.id, address, end, word(&fill, c.bits)?);
             }
-            (None, None, Some(true), None, None) if request.address.is_none() => {
+            (None, None, Some(true), None, None) if request.edit.address.is_none() => {
                 self.sim.clear_memory(path, c.id);
             }
-            (None, None, None, Some(file), None) if request.address.is_none() => {
+            (None, None, None, Some(file), None) if request.edit.address.is_none() => {
                 let bytes = io::read_limited(&file, logisim_file::MAX_BYTES)?;
                 let text = std::str::from_utf8(&bytes).map_err(|e| Error::new("invalid_hex", e))?;
                 let image = logisim_file::parse_hex(text, c.memory.address_bits, c.bits)

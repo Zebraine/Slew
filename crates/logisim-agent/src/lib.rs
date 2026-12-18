@@ -145,6 +145,11 @@ pub enum Request {
         watch: Option<Vec<Value>>,
     },
     SimulationRun(Run),
+    SimulationTest {
+        session: String,
+        #[serde(flatten)]
+        spec: Box<simulation::testbench::Spec>,
+    },
     SimulationMemoryRead(MemoryRead),
     SimulationMemoryWrite(MemoryWrite),
     SimulationPluginAction {
@@ -238,6 +243,7 @@ impl Request {
             | Self::ProjectClose { session }
             | Self::SimulationOpen { session, .. }
             | Self::SimulationState { session, .. }
+            | Self::SimulationTest { session, .. }
             | Self::SimulationRun(Run { session, .. })
             | Self::SimulationMemoryRead(MemoryRead { session, .. })
             | Self::SimulationMemoryWrite(MemoryWrite { session, .. })
@@ -489,6 +495,10 @@ impl Service {
                 let (project, runtime) = self.runtime(&session)?;
                 runtime.observe(project, &session, path.as_deref(), watch.as_deref())
             }
+            Request::SimulationTest { session, spec } => {
+                let doc = self.sessions.get(&session).ok_or_else(unknown_session)?;
+                spec.execute(self, doc, &session)
+            }
             Request::SimulationRun(mut request) => {
                 if let Some(vcd) = &mut request.vcd {
                     vcd.prepare(self)?;
@@ -501,7 +511,7 @@ impl Service {
                 runtime.memory_read(project, request)
             }
             Request::SimulationMemoryWrite(mut request) => {
-                if let Some(file) = &mut request.hex_path {
+                if let Some(file) = &mut request.edit.hex_path {
                     *file = self.resolve_path(file)?;
                 }
                 let (project, runtime) = self.runtime(&request.session)?;

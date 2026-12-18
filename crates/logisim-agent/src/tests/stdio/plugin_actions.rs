@@ -87,6 +87,14 @@ fn keyboard_events_drive_held_and_queue_signals_over_cli_and_mcp() {
         let press = r#"{"key":"ArrowUp","pressed":true,"type":"key"}"#;
         let release = r#"{"type":"key","key":"ArrowUp","pressed":false}"#;
         let clear = r#"{"type":"release_all"}"#;
+        let suite = call(
+            "simulation_test",
+            json!({"session":session,"circuit":"child","steps":[
+                {"plugin_action":{"target":nested["agent_id"],"action":"key","argument":press}},
+                {"assert":{"target":{"id":1,"port":3},"op":"eq","value":1}}
+            ]}),
+        );
+        assert_eq!(suite["data"]["passed"], true, "{suite}");
         let down = call(action, event(root, press));
         assert_eq!(down["data"]["changed"], true);
         signals(&down["data"]["state"], 1, 1);
