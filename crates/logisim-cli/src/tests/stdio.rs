@@ -92,6 +92,7 @@ fn progressive_help_covers_every_command() {
         "python",
         "python sdk",
         "python stubs",
+        "python init",
         "inspect",
         "inspect file",
         "inspect catalog",

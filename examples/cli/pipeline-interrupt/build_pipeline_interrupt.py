@@ -938,12 +938,12 @@ def main():
     context = (
         sdk.managed()
         if MANAGED
-        else sdk.Context(sdk.Agent(CLI, wasm_cache=args.wasm_cache), None)
+        else sdk.Context(sdk.Client(CLI, wasm_cache=args.wasm_cache), None)
     )
     with context as ctx:
         policy = select_policy(args.mode)
         print(f"Authoring policy: {policy.to_dict()}", flush=True)
-        build(ctx.agent, args.output or PROJECT, args.verify, policy)
+        build(ctx.client, args.output or PROJECT, args.verify, policy)
 
 
 if __name__ == "__main__":

@@ -255,9 +255,13 @@ fn run() -> std::io::Result<bool> {
         ),
         "python" => {
             let (cmd, args) = args.subcommand().unwrap();
-            let source = match cmd {
-                "sdk" => python::SDK,
-                "stubs" => &python::stubs(),
+            let force = args.get_flag("force");
+            let (source, filename) = match cmd {
+                "init" => {
+                    return respond(&mut out, python::init(&service, &path(args, "DIR"), force));
+                }
+                "sdk" => (python::SDK, "logisim_cli.py"),
+                "stubs" => (python::STUBS, "logisim_cli.pyi"),
                 _ => unreachable!(),
             };
             let Some(output) = args.get_one::<PathBuf>("output") else {
@@ -265,7 +269,7 @@ fn run() -> std::io::Result<bool> {
                 out.flush()?;
                 return Ok(true);
             };
-            python::write(&service, output, source)
+            python::write(&service, output, filename, source, force)
         }
         "inspect" => inspect(&mut service, args),
         "sim" => sim(&mut service, args),

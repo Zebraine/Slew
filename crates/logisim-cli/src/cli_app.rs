@@ -172,22 +172,40 @@ pub fn app() -> Command {
 }
 
 fn python() -> Command {
+    let force = || flag("force", "Replace existing output files");
+    let destination = || {
+        option(
+            "output",
+            "PATH",
+            "Write to a file or existing directory and report SHA-256",
+        )
+        .value_parser(value_parser!(PathBuf))
+    };
     group(command(
         "python",
-        "Export the Python SDK or type stubs",
-        "Export the standalone Python client or its type signatures without launching Python.",
-        "Examples\n  \
-        logisim-cli python sdk --output logisim_cli.py\n  \
-        logisim-cli python stubs --output logisim_cli.pyi",
+        "Set up a Python workspace or export the SDK and stubs",
+        "Create a starter and editor configuration or export individual files without launching Python.",
+        "Examples\n  logisim-cli python init demo\n  logisim-cli python stubs --output demo/typings",
     ))
+    .subcommand(
+        command(
+            "init",
+            "Create a managed script and Pyright workspace",
+            "Create DIR with circuit.py, pyrightconfig.json and typings/logisim_cli.pyi. Existing files require --force.",
+            "Example\n  logisim-cli python init demo\n  logisim-cli run demo/circuit.py",
+        )
+        .arg(path("DIR", "Workspace directory"))
+        .arg(force()),
+    )
     .subcommand(
         command(
             "stubs",
             "Export logisim_cli.pyi for editors and type checkers",
-            "Print Python type stubs to stdout or write them alongside logisim_cli.py.",
+            "Print Python type stubs to stdout or save logisim_cli.pyi for editor completion.",
             "Example\n  logisim-cli python stubs --output logisim_cli.pyi",
         )
-        .arg(output("PATH")),
+        .arg(destination())
+        .arg(force()),
     )
     .subcommand(
         command(
@@ -196,7 +214,8 @@ fn python() -> Command {
             "Print the standard-library Python 3.10+ client to stdout or save it for import.",
             "Example\n  logisim-cli python sdk --output logisim_cli.py",
         )
-        .arg(output("PATH")),
+        .arg(destination())
+        .arg(force()),
     )
 }
 

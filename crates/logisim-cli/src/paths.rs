@@ -41,7 +41,11 @@ impl Root {
     /// A recorded fallback can have missing parent directories. Authorize its whole
     /// path before persisting it, even when a different candidate already exists.
     pub fn check_candidate(&self, path: &Path) -> Result<()> {
-        self.checked(path, true).map(|_| ())
+        self.resolve_for_creation(path).map(|_| ())
+    }
+
+    pub(crate) fn resolve_for_creation(&self, path: &Path) -> Result<PathBuf> {
+        self.checked(path, true)
     }
 
     fn checked(&self, input: &Path, allow_missing_parents: bool) -> Result<PathBuf> {

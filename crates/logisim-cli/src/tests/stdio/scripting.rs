@@ -53,12 +53,17 @@ fn bundled_sdk_and_stubs_match_and_run_standalone() {
         fs::read_to_string(fixture.0.join("logisim_cli.pyi")).unwrap(),
         raw(&["python", "stubs"])
     );
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/input/input.wasm"),
+        fixture.0.join("input.wasm"),
+    )
+    .unwrap();
     let result = Command::new(if cfg!(windows) { "python" } else { "python3" })
         .current_dir(&fixture.0)
         .arg("-c")
         .arg(
             r#"
-import ast, hashlib, sys
+import ast, hashlib, sys, typing
 from pathlib import Path
 import logisim_cli as sdk
 
@@ -68,28 +73,56 @@ def signatures(src):
     result = {}
     def visit(nodes, prefix):
         for node in nodes:
-            if isinstance(node, ast.ClassDef):
-                visit(node.body, node.name + ".")
-            if isinstance(node, ast.FunctionDef) and (
-                not node.name.startswith("_") or node.name.startswith("__")
-            ):
-                result[prefix + node.name] = ast.dump(node.args), ast.dump(node.returns)
+            if isinstance(node, ast.AnnAssign):
+                if node.target.id.startswith("_"):
+                    continue
+                # Stub ellipses stand for the two dataclass default factories.
+                if isinstance(node.value, ast.Call) and ast.unparse(node.value.func) == "field":
+                    node.value = ast.Constant(Ellipsis)
+                result[prefix + node.target.id] = ast.dump(node)
+            elif isinstance(node, ast.Assign):  # Functional TypedDict for keyword keys.
+                result[prefix + ast.unparse(node.targets[0])] = ast.dump(node)
+            elif isinstance(node, (ast.ClassDef, ast.FunctionDef)):
+                if node.name.startswith("_") and not node.name.startswith("__") and not isinstance(node, ast.ClassDef):
+                    continue
+                key = prefix + node.name
+                assert ast.get_docstring(node), key
+                decorators = tuple(map(ast.dump, node.decorator_list))
+                if isinstance(node, ast.ClassDef):
+                    # Stub bases can omit quotes around forward references.
+                    bases = tuple(ast.unparse(base).replace("'", "") for base in node.bases)
+                    fields = tuple(item.target.id for item in node.body
+                                   if isinstance(item, ast.AnnAssign) and not item.target.id.startswith("_"))
+                    result[key] = decorators, bases, tuple(map(ast.dump, node.keywords)), fields
+                    visit(node.body, key + ".")
+                else:
+                    result[key] = decorators, ast.dump(node.args), ast.dump(node.returns)
     visit(ast.parse(src).body, "")
     return result
-stubs = signatures(Path("logisim_cli.pyi").read_bytes())
-assert signatures(source) == stubs
-assert {"Project.metrics", "PatchBuilder.layout_circuit", "PatchBuilder.route_nets", "PatchBuilder.auto_partition"} <= stubs.keys()
 
-with sdk.Agent(sys.argv[1], root=Path.cwd(), memory_limit_mib=256) as agent:
-    with agent.create("test.lrs", main="Top", id_seed="test") as project:
+stubs = signatures(Path("logisim_cli.pyi").read_bytes())
+runtime = signatures(source)
+assert runtime.keys() == stubs.keys(), runtime.keys() ^ stubs.keys()
+for name, signature in runtime.items():
+    assert signature == stubs[name], (name, signature, stubs[name])
+with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", memory_limit_mib=256) as client:
+    names = {kind["name"] for kind in client.call("project_catalog")["kinds"]}
+    assert set(typing.get_args(sdk.BuiltinKind)) == names
+    with client.create("test.lrs", main="Top", id_seed="test") as project:
         assert project.snapshot()["circuits"][0]["name"] == "Top"
+        with project.edit() as batch:
+            source = {"plugin": "org.logisim-rs.input", "version": "1.0.0", "path": "input.wasm"}
+            batch.circuit(1).add_plugin(source, "keyboard", (100, 100), label="Keys", props={"capacity": "8"})
+        keyboard = project.snapshot()["circuits"][0]["components"][0]
+        assert keyboard["facing"] in typing.get_args(sdk.SnapshotFacing)
+        assert keyboard["label"] == "Keys" and keyboard["plugin"]["properties"]["capacity"] == "8"
         project.save()
         project.convert("copy.lrs")
-    with agent.open("copy.lrs") as project:
+    with client.open("copy.lrs") as project:
         assert project.check()["ok"]
     try:
-        agent.open("../outside.lrs")
-    except sdk.AgentError as error:
+        client.open("../outside.lrs")
+    except sdk.CliError as error:
         assert error.code == "path_outside_root"
     else:
         raise AssertionError("root ignored")
@@ -123,7 +156,7 @@ with sdk.managed() as ctx:
             assert sock.recv(1) == b""
         except ConnectionResetError:
             pass
-    with ctx.agent.create("board.lrs", main="Top", id_seed="board") as project:
+    with ctx.client.create("board.lrs", main="Top", id_seed="board") as project:
         patch = (sdk.PatchBuilder(policy=policy)
                  .add_component("Pin", (0, 0), alias="a", properties={"label":"A"})
                  .add_component("Pin", (200, 0), alias="b",
@@ -144,8 +177,8 @@ with sdk.managed() as ctx:
         sim.restore(checkpoint)
         assert sim.state(watch=["B"])["watch"][0]["number"] == 1
     try:
-        ctx.agent.open("../outside.lrs")
-    except sdk.AgentError as error:
+        ctx.client.open("../outside.lrs")
+    except sdk.CliError as error:
         assert error.code == "path_outside_root"
     else:
         raise AssertionError("root ignored")
@@ -208,6 +241,7 @@ fn script_options_validate_before_launch_and_contain_host_paths() {
     }
     for args in [
         &["run", "../outside.py"][..],
+        &["python", "init", "../outside", "--force"],
         &["python", "sdk", "--output", "../outside.py"],
         &["python", "stubs", "--output", "../outside.pyi"],
     ] {
@@ -288,7 +322,7 @@ fn managed_policy_routes_partitions_measures_and_runs_stable() {
         r#"
 import logisim_cli as sdk
 
-with sdk.managed() as ctx, ctx.agent.create("batch.lrs") as project:
+with sdk.managed() as ctx, ctx.client.create("batch.lrs") as project:
     policy = sdk.AuthoringPolicy(sdk.RoutingPolicy(tunnel_policy="auto"),
                                  sdk.SubcircuitPolicy(auto_subcircuits=True))
     patch = (sdk.PatchBuilder(policy=policy)
@@ -325,4 +359,167 @@ with sdk.managed() as ctx, ctx.agent.create("batch.lrs") as project:
     .unwrap();
     let reply = fixture.run(&["run", "batch.py"]);
     assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
+fn python_exports_and_workspace_respect_root_and_overwrite_policy() {
+    let fixture = Fixture::new();
+    let init = ["python", "init", "work/demo"];
+    let dir = fixture.0.join("work/demo");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("circuit.py"), "local edits").unwrap();
+    assert_eq!(fixture.run(&init)["error"]["code"], "conflict");
+    assert!(!dir.join("pyrightconfig.json").exists());
+    assert!(!dir.join("typings/logisim_cli.pyi").exists());
+    assert_eq!(
+        fs::read_to_string(dir.join("circuit.py")).unwrap(),
+        "local edits"
+    );
+
+    let reply = fixture.run(&["python", "init", "work/demo", "--force"]);
+    let files = reply["data"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 3);
+    for file in files {
+        let path = PathBuf::from(file["path"].as_str().unwrap());
+        assert!(path.starts_with(&dir));
+        assert_eq!(file["sha256"].as_str().unwrap().len(), 64);
+    }
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(dir.join("pyrightconfig.json")).unwrap())
+            .unwrap(),
+        serde_json::json!({"stubPath":"typings","typeCheckingMode":"standard"})
+    );
+    let starter = fixture.run(&["run", "work/demo/circuit.py"]);
+    assert_eq!(starter["ok"], true, "{starter}");
+    assert!(
+        starter["data"]["stdout"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .take(2)
+            .eq(["A=0, Y=1", "A=1, Y=0"])
+    );
+    assert!(dir.join("inverter.lrs").is_file());
+
+    for (command, filename) in [("stubs", "logisim_cli.pyi"), ("sdk", "logisim_cli.py")] {
+        let args = ["python", command, "--output", "work/demo"];
+        let target = dir.join(filename);
+        let result = fixture.run(&args);
+        assert_eq!(result["data"]["path"], target.to_str().unwrap());
+        if command == "stubs" {
+            assert_eq!(result["data"]["sha256"], files[0]["sha256"]);
+        }
+        fs::write(&target, "local edits").unwrap();
+        assert_eq!(fixture.run(&args)["error"]["code"], "conflict");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "local edits");
+        let forced = fixture.run(&[&args[..], &["--force"]].concat());
+        assert_eq!(forced["data"], result["data"]);
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            raw(&["python", command])
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn python_force_rejects_symlink_escapes_before_publishing() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new();
+    let outside = Fixture::new();
+    symlink(&outside.0, fixture.0.join("typings")).unwrap();
+    for args in [
+        &["python", "init", ".", "--force"][..],
+        &["python", "init", "typings/new/dir", "--force"],
+        &["python", "stubs", "--output", "typings", "--force"],
+    ] {
+        assert_eq!(fixture.run(args)["error"]["code"], "path_outside_root");
+    }
+    assert_eq!(fs::read_dir(&outside.0).unwrap().count(), 0);
+    assert!(!fixture.0.join("circuit.py").exists());
+}
+
+#[test]
+fn typed_edit_batches_build_and_verify_a_hierarchy_atomically() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("typed.py"),
+        r#"
+import logisim_cli as sdk
+
+with sdk.managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="logic") as project:
+    with project.edit(dry_run=True) as preview:
+        preview.circuit(1).add("Constant", (0, 0), value=0, props={"value": 1})
+    assert preview.result["dry_run"] and preview.result["changes"][0]["properties"]["value"] == 0
+
+    try:
+        with project.edit() as invalid:
+            bad = invalid.add_circuit("Discard")
+            invalid.circuit(1).connect(bad.add("Pin", (0, 0))[0], bad.component(1)[0])
+    except ValueError:
+        assert invalid.result is None
+    else:
+        raise AssertionError("accepted a foreign reference")
+    try:
+        with project.edit() as broken:
+            broken.add_circuit("Discard")
+            broken.circuit(1).add("Pin", (0, 0), bits=0)
+    except sdk.CliError as error:
+        assert error.details["op_index"] == 1 and broken.result is None
+    else:
+        raise AssertionError("expected an invalid width")
+    assert project.metrics()["totals"]["circuits"] == 1
+    assert not project.snapshot()["circuits"][0]["components"]
+
+    policy = sdk.AuthoringPolicy(
+        sdk.RoutingPolicy(tunnel_policy="auto"),
+        sdk.SubcircuitPolicy(max_components_per_sheet=32, max_external_ports=4),
+    )
+    with project.edit(policy=policy) as batch:
+        child = batch.add_circuit("Buffer", alias="buf")
+        a = child.add("Pin", at=(0, 0), label="A")
+        first = child.add("NOT Gate", (200, 0))
+        last = child.add("NOT Gate", (400, 0))
+        b = child.add("Pin", (700, 80), label="B", output=True, facing="west")
+        nets = [
+            sdk.NetSpec([a["io"], first["in0"]], name="start", style="wire"),
+            [first["out"], last["in0"]],
+            [last[0], b[0]],
+        ]
+        child.layout(nets, pinned=[b], config=sdk.LayoutConfig(origin=(80, 80), column_gap=150))
+        child.route_nets(nets, policy=sdk.RoutingPolicy(tunnel_policy="never"))
+        child.set_appearance(width=100, height=60, title="Buffer", fill=(255,255,255),
+                             stroke=(0,0,0), pin_labels=True,
+                             ports=[sdk.AppearancePort(a, "west", 30),
+                                    sdk.AppearancePort(b, position=(100, 30))])
+        child.partition([sdk.PartitionGroup("Pair", [first, last])], policy=policy)
+        top = batch.circuit(1)
+        src = top.add("Pin", (40, 80), label="A", alias="src")
+        sub = top.add_subcircuit(batch.circuit("buf"), (180, 50), label="U")
+        dst = top.add("Pin", (440, 80), label="B", facing="west", output=True)
+        lamp = top.add("LED", (440, 160))
+        top.connect(src[0], sub["A"])
+        top.connect_net([sub["B"], dst[0], lamp["in"]])
+
+    changes = batch.result["changes"]
+    assert len(changes) == 15 and changes[5]["moved_components"] == 3
+    assert changes[6]["summary"]["routed_wire"] == 3
+    assert changes[8]["extracted"][0]["name"] == "Pair"
+    assert project.check()["ok"]
+    assert project.metrics()["totals"]["circuits"] == 3
+    assert project.netlist(1)["circuits"][0]["subcircuits"][0]["target_circuit_name"] == "Buffer"
+    assert project.save()["saved"]
+    sim = project.simulation
+    sim.open(mode="stable")
+    sim.set_input(1, label="A")
+    assert sim.state(["B"])["watch"][0]["number"] == 1
+    assert sim.truth_table("Buffer")["rows"][0]["outputs"]["B"]["number"] == 0
+    assert sim.equivalence("Top", "Buffer")["equivalent"]
+    assert sim.batch([{"steps":[{"assert":{"target":"B","op":"eq","value":0}}]}])["passed"]
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "typed.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["data"]["requests_served"], 17);
 }

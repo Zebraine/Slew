@@ -5,6 +5,7 @@
 *.yml text eol=lf
 *.circ text eol=lf
 *.py text eol=lf
+*.pyi text eol=lf
 *.json text eol=lf
 *.asm text eol=lf
 *.hex text eol=lf
