@@ -18,9 +18,9 @@ logisim-agent settings get --config /path/to/preferences.json
 logisim-agent settings patch --config /path/to/preferences.json --ops edits.json --dry-run
 ```
 
-Choose an existing directory managed by trusted local processes. With `--root`, relative project, configuration, memory image and CLI `--ops` paths start there. The agent checks absolute paths, symbolic links and save sidecars before file I/O. An escape returns `path_outside_root`. Without the option, relative paths start in the working directory and absolute paths are unrestricted. Plugin dependencies recorded in a project follow the project's existing resolution rules.
+Choose an existing directory managed by trusted local processes. With `--root`, relative project, configuration, memory image, test spec, VCD and CLI `--ops` paths start there. The agent checks absolute paths, symbolic links and save sidecars before file I/O. An escape returns `path_outside_root`. Without the option, relative paths start in the working directory and absolute paths are unrestricted. Plugin dependencies recorded in a project follow the project's existing resolution rules.
 
-MCP negotiates `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. It returns the requested revision when supported and offers `2025-11-25` otherwise. In `tools/call`, read `result.isError` for the tool outcome. Both `structuredContent` and the JSON text in `content[0].text` carry the CLI envelope, including the error code and details on failure. Malformed requests, unknown tools and handshake errors use top-level JSON-RPC errors. A one-shot CLI command prints a top-level `ok:false` envelope and exits unsuccessfully on failure.
+MCP negotiates `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. It returns the requested revision when supported and offers `2025-11-25` otherwise. In `tools/call`, read `result.isError` for the tool outcome. Both `structuredContent` and the JSON text in `content[0].text` carry the CLI envelope, including the error code and details on failure. Malformed requests, unknown tools and handshake errors use top-level JSON-RPC errors. A one-shot CLI command prints a top-level `ok:false` envelope and exits unsuccessfully on a request or execution error. A completed [test](#declarative-tests) reports assertion failures in `data.failure`.
 
 ## Portable settings
 
@@ -50,18 +50,56 @@ Start in the extracted package or repository root. Replace `ID_FROM_OPEN` with t
 {"tool":"project_close","arguments":{"session":"ID_FROM_OPEN"}}
 ```
 
-CLI and MCP expose the same 23 operations. Use `logisim-agent --help` or MCP `tools/list` for their names and schemas. Use `logisim-agent simulation run --help` for one command. The project snapshot covers every circuit definition. Simulation state includes signals from the active root instance, clock and propagation counters, diagnostics and plugin status.
+CLI and MCP expose the same 26 operations. Use `logisim-agent --help` or MCP `tools/list` for their names and schemas. Use `logisim-agent simulation run --help` for one command. The project snapshot covers every circuit definition. Simulation state includes signals from the active root instance, clock and propagation counters, diagnostics and plugin status.
 
 | Group | Tools |
 | --- | --- |
 | Settings | `settings_catalog`, `settings_get`, `settings_patch` |
 | Catalogs | `project_catalog`, `plugin_catalog` |
-| Projects | `project_open`, `project_snapshot`, `project_patch`, `project_save`, `project_convert`, `project_close` |
-| Simulation | `simulation_open`, `simulation_state`, `simulation_set_enabled`, `simulation_set_input`, `simulation_plugin_action`, `simulation_step`, `simulation_settle`, `simulation_tick`, `simulation_run`, `simulation_memory_read`, `simulation_memory_write`, `simulation_reset` |
+| Projects | `project_open`, `project_snapshot`, `project_netlist`, `project_check`, `project_patch`, `project_save`, `project_convert`, `project_close` |
+| Simulation | `simulation_open`, `simulation_state`, `simulation_set_enabled`, `simulation_set_input`, `simulation_plugin_action`, `simulation_step`, `simulation_settle`, `simulation_tick`, `simulation_run`, `simulation_test`, `simulation_memory_read`, `simulation_memory_write`, `simulation_reset` |
+
+## Logical connectivity and electrical checks
+
+Use `project_netlist` to find what drives a port or pick targets for a test. Use `project_check` before starting a simulation. Both inspect the in-memory document, including unsaved edits, and leave any live simulation alone. Omit `circuit` for all definitions. Supply a numeric circuit ID, a persistent `k-…` ID or the exact circuit name to select one. CLI `--circuit` interprets decimal numbers as IDs. Use the JSON object form to select a numeric name.
+
+Try these lines in one CLI process with [single-cycle.lrs](../examples/course/single-cycle.lrs).
+
+```jsonl
+["project","open","--path","examples/course/single-cycle.lrs"]
+["project","netlist","--session","ID_FROM_OPEN"]
+["project","check","--session","ID_FROM_OPEN","--circuit","◆ALU"]
+["simulation","open","--session","ID_FROM_OPEN","--circuit","◆ALU"]
+["simulation","set-input","--session","ID_FROM_OPEN","--id","27","--value","7"]
+["simulation","state","--session","ID_FROM_OPEN","--watch","[27,22]"]
+```
+
+Equivalent MCP `tools/call` parameters after opening that project follow. In this example, Pin 27 and two tunnels share the label `X`. Using IDs avoids ambiguity. Both Pin 27 and output Pin 22 read 7 with the remaining inputs at their defaults.
+
+```jsonl
+{"name":"project_netlist","arguments":{"session":"ID_FROM_OPEN"}}
+{"name":"project_check","arguments":{"session":"ID_FROM_OPEN","circuit":"◆ALU"}}
+{"name":"simulation_open","arguments":{"session":"ID_FROM_OPEN","circuit":4}}
+{"name":"simulation_set_input","arguments":{"session":"ID_FROM_OPEN","id":27,"value":7}}
+{"name":"simulation_state","arguments":{"session":"ID_FROM_OPEN","watch":[27,22]}}
+```
+
+Each entry in `data.circuits` identifies the definition by `id`, `agent_id`, `name` and `is_main`. Its `interface` lists Pins with their declared direction, width and three-state setting. `clocks` gives high and low durations in ticks. `subcircuits` maps each instance to its child definition. `nets` groups ports joined by wires, contact or named tunnels. Each entry includes a local `net_id`, `tunnels`, `bits` (or conflicting `widths`) and `endpoints` with component identity, kind, label, port index, port name, role and width. Roles describe the connection inside the circuit, so an input Pin drives an output endpoint. On splitter buses, matching `bit_ids` identify the same electrical bit across nets, least significant bit first. Net and bit IDs are local to this topology. Use component IDs for simulation.
+
+For `project_check`, the envelope's `ok` indicates a successful tool call. `data.ok` is true when `summary.errors` is zero. Each diagnostic gives severity, code, circuit ID and name, affected component IDs, a message and applicable net or port details.
+
+| Severity | Codes and interpretation |
+| --- | --- |
+| Error | `invalid_project` for validation failures including missing or recursive references, `hierarchy_limit` for expansion budgets and `plugin_unavailable` for missing or incompatible recorded Wasm dependencies. Invalid files may already be rejected by `project_open`. |
+| Error | `width_mismatch` lists incompatible widths. `multiple_drivers` flags continuously driven outputs sharing a bit. |
+| Warning | `floating_input` identifies a port and its undriven bit indices. Optional controls may intentionally be left open. `unpulled_tri_state` flags a bit whose drivers can all release it without a pull resistor. |
+| Warning | `combinational_feedback` lists components in possible dependency cycles within the definition. State, plugins and child instances are analysis boundaries. |
+
+These checks use static connections. They cannot predict plugin output enables, prove oscillation or exclude contention under every input sequence. The full project is validated before checking a selected definition.
 
 ## Controlling a simulation
 
-Open the simulation with `mode` set to `auto` (default), `stable` or `event`. Auto and Stable try compiled propagation and report a preflight fallback in `fallback_reason`. A runtime fault pauses execution. Opening the same session again returns `created:false` and its current mode and state. Saving the project retains the simulation. An applied project change invalidates it, and closing the session releases it.
+Open the simulation with `mode` set to `auto` (default), `stable` or `event`. Auto and Stable try compiled propagation and report a preflight fallback in `fallback_reason`. A runtime fault pauses execution. The first open selects `main` unless you supply `circuit`. Opening again with the same circuit or omitting it returns `created:false` and retains the current root, state and original mode even if you supply another mode. Explicitly selecting a different circuit replaces the simulation with a fresh one and returns `created:true`. The selected definition’s inputs and outputs become root Pins, and instance paths start there. Both open and state return `root` with its ID and name. The `main` field still identifies the document’s main circuit. Saving the project retains the simulation. An applied project change invalidates it, and closing the session releases it.
 
 Open a project with an input and a clock before sending these argument arrays to the same `logisim-agent cli` process. Replace `ID_FROM_OPEN` with the open session ID and `1` after `--id` with an input ID from its snapshot.
 
@@ -91,7 +129,7 @@ For example, send these lines to a CLI session with the corresponding instances.
 {"tool":"simulation_state","arguments":{"session":"ID_FROM_OPEN","watch":["RST","CPU/ALU/Result",{"path":[12,34],"id":5,"port":1}]}}
 ```
 
-A compact result includes `session_id`, `path`, `circuit`, `enabled`, `limited`, `steps`, `ticks`, `pending_count`, `mode`, `engine`, `fallback_reason`, `failure` and `diagnostics`. The `watch` array preserves request order and accepts up to 256 entries. Each entry includes `path`, `circuit`, `id`, `agent_id`, `label`, `kind`, `port`, `bits`, `binary`, `number` and `tone`. The number is null for unknown or error bits. Sequential components also report `stored` with `bits`, `binary` and `number`. Use `watch:[]` for counters and diagnostics alone.
+A compact result includes `session_id`, `main`, `root`, `path`, `circuit`, `enabled`, `limited`, `steps`, `ticks`, `pending_count`, `mode`, `engine`, `fallback_reason`, `failure` and `diagnostics`. The `watch` array preserves request order and accepts up to 256 entries. Each entry includes `path`, `circuit`, `id`, `agent_id`, `label`, `kind`, `port`, `bits`, `binary`, `number` and `tone`. The number is null for unknown or error bits. Sequential components also report `stored` with `bits`, `binary` and `number`. Use `watch:[]` for counters and diagnostics alone.
 
 ### Running to a breakpoint
 
@@ -192,6 +230,74 @@ For MCP, pass these parameters to `tools/call` to send the same event.
 The Agent returns `invalid_argument` before calling Wasm if the JSON is malformed, the event type or key is undeclared, or `pressed` is not a boolean. It also rejects missing, extra or duplicate fields. A nested component’s `agent_id` returns `invalid_plugin_target`. Neither error changes pending signals.
 
 The bundled controller clears its event queue on `release_all`. To observe queued output changes while paused, call `simulation_settle`.
+
+## Declarative tests
+
+A test runs in a fresh, private simulation of the selected circuit (default `main`). Session tests use the current in-memory project. They require only `project_open`. Success, assertion failure and execution errors all leave the session's interactive simulation, RAM, input values and plugin state untouched. The default `reset:true` resets the new simulator before setup. `reset:false` uses its initial open state. For repeatability, tests use seed 1 for Random components whose document seed is automatic (zero).
+
+Save this standalone spec as `counter-test.json` in the repository or package root.
+
+```json
+{
+  "path": "examples/agent/counter.lrs",
+  "circuit": "Counter",
+  "mode": "auto",
+  "watch": ["Clock", 3],
+  "steps": [
+    {"assert": {"target": 3, "op": "eq", "value": 0}},
+    {"run": {"ticks": 16, "until": {"target": 3, "op": "eq", "value": 3}}},
+    {"assert": {"target": 3, "op": "eq", "value": 3, "message": "Counter did not reach 3"}}
+  ],
+  "vcd": {"output": "counter.vcd", "signals": ["Clock", 3], "max_samples": 17}
+}
+```
+
+```sh
+logisim-agent --root . test --spec counter-test.json
+```
+
+This example passes two assertions in five ticks. The standalone command exits successfully only if the suite passes. A failed assertion returns a successful protocol envelope with `data.passed:false` and a nonzero exit status. A malformed request or execution error returns `ok:false`. Spec files follow the 8 MiB request limit and duplicate-key rules. Relative paths in the spec start at `--root` or the working directory, independent of the spec file's directory.
+
+For session CLI use, omit `path` from the spec. Choose a fresh VCD output or omit `vcd` when repeating a test. With the same counter project open, either send the session spec file or supply inline steps.
+
+```jsonl
+["simulation","test","--session","ID_FROM_OPEN","--spec","session-test.json"]
+["simulation","test","--session","ID_FROM_OPEN","--steps","[{\"tick\":{}},{\"assert\":{\"target\":3,\"op\":\"eq\",\"value\":1}}]"]
+```
+
+MCP takes the spec fields directly alongside `session`.
+
+```json
+{"name":"simulation_test","arguments":{"session":"ID_FROM_OPEN","watch":[3],"steps":[{"tick":{}},{"assert":{"target":3,"op":"eq","value":1}}],"vcd":{"output":"first.vcd","signals":[3]}}}
+```
+
+Use one operation per object. The optional `setup` list runs before the first sample. It accepts `memory_write`, `set_input` and `plugin_action`. A setup RAM load can also use `{"ram":"CPU/Data","hex_path":"program.hex"}`. Include at least one entry in `steps`. The combined limit is 4,096 operations and 1,000,000 requested ticks plus event batches, counting each `run` at its full bound.
+
+| Step example | Effect |
+| --- | --- |
+| `{"set_input":{"target":"Start","value":1}}` | Drive a root input. Use `unknown:true` instead of a value for a three-state Pin. |
+| `{"plugin_action":{"target":1,"action":"key","argument":"{\"type\":\"release_all\"}"}}` | Invoke a declared root plugin action with the same argument and keyboard validation as interactive control. |
+| `{"memory_write":{"target":"CPU/Data","address":2,"words":[1,"0xAB"]}}` | Edit live RAM. The same fill, count, clear and hex file rules apply as for `simulation_memory_write`. |
+| `{"step":{"count":2}}`, `{"settle":{}}` | Propagate up to two pending event batches or settle fully. Set top-level `auto_settle:false` to queue stimuli after setup for manual propagation. |
+| `{"tick":{"count":2}}`, `{"run":{"ticks":16}}` | Advance settled clocks. Step and tick default to one. A run accepts the same optional `until` tree as `simulation_run`. Follow it with an assertion to require a particular result. |
+| `{"assert":{"target":"CPU/Result","op":"eq","value":"10X1"}}` | Compare the current port value with `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `has_x`, `has_e` or `is_known`. The last three omit `value`. |
+| `{"assert_memory":{"target":"CPU/Code","address":0,"words":[5,6]}}` | Compare a RAM or ROM range. Both assertion forms accept an optional `message`. |
+| `{"reset":{}}` | Reset and settle the private simulator. Elapsed test ticks remain cumulative. |
+
+The report includes `passed`, `assertions_passed`, `assertions_total` (all declared assertions), elapsed `ticks`, executed `steps` excluding setup, `root`, final `watch.signals`, `vcd` and `failure`. The first failing assertion ends the test. Its report includes the zero-based `step_index`, elapsed `tick`, original `assertion`, `target`, `message`, `expected`, `actual` and `recent_trace`. Actual signal values contain width, four-state binary and nullable number. Memory mismatches show word arrays. The last 16 samples give binary values in watch order, starting after setup and sampling each settled tick and each non-clock stimulus, step, settle or reset. Assertions do not consume samples.
+
+## VCD waveform export
+
+Both `simulation_run` and `simulation_test` accept `vcd` with a new `.vcd` output, optional `signals` (defaults to `watch`) and optional `max_samples`. Select 1–256 signals. The first line is a CLI argument array. The second gives MCP `tools/call` parameters for a different destination on the same counter project.
+
+```jsonl
+["simulation","run","--session","ID_FROM_OPEN","--ticks","6","--watch","[\"Clock\",3]","--vcd","{\"output\":\"run.vcd\"}"]
+{"name":"simulation_run","arguments":{"session":"ID_FROM_OPEN","ticks":6,"vcd":{"output":"clock.vcd","signals":["Clock",3],"max_samples":7}}}
+```
+
+The IEEE 1364 dump starts at `#0` with the current values, using one nanosecond per elapsed simulation tick. Instance paths become nested module scopes. Signal identifiers `v0`, `v1` and so on follow request order. Only changes are emitted. Multiple stimuli at the same tick share a timestamp. Both unknown `X` and conflict `E` become `x`, as noted in the VCD comment. Use the JSON trace to distinguish them.
+
+The initial sample counts toward the maximum of 100,000 samples. VCD sampling is independent of `sample_every`. Output is limited to 16 MiB, checked under `--root`, then published atomically with the project's create-only lock protocol. The response reports `path`, number of `signals`, `samples` and `bytes`. A failed assertion still produces its waveform. Export errors leave no partial waveform. An interactive run may already have advanced if it reaches a limit during capture.
 
 ## Editing a project session
 
