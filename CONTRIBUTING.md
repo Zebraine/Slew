@@ -23,6 +23,15 @@ git diff --check
 
 `crates/logisim-ui` owns GPUI widgets and rendering while editing behavior lives in `crates/logisim-editor`. When dependencies change, verify the headless boundary with `cargo tree -p logisim-editor --edges normal,build,dev --locked --offline`. Test the Agent and file codecs separately, and build release `logisim-agent` binaries separately so GPUI's `serde_json/preserve_order` feature does not alter Agent JSON key ordering.
 
+Agent integration tests use Python 3.10+ and loopback TCP. Keep the [Python SDK](crates/logisim-agent/python/logisim_agent.py) standard-library only. For changes to the [Agent API](docs/agent.md#api-exports), maintain tool inputs and descriptions in the MCP catalog, register error codes in `errors.rs`, and keep policy bounds in `policy.rs`. The scripting tests compare exports with CLI help, SDK signatures and the guide. Run the focused checks below, including Ruff when installed.
+
+```sh
+cargo test --locked --offline -p logisim-agent --test stdio scripting::
+cargo tree -p logisim-agent --locked --offline
+python3 -m py_compile crates/logisim-agent/python/logisim_agent.py
+ruff check crates/logisim-agent/python/logisim_agent.py
+```
+
 Plugin changes also require building the actual Wasm modules and running both the generic ABI checker and each plugin's dedicated checker; see [ci.yml](.github/workflows/ci.yml) for the full command list. UI changes require real-window verification, closing all test windows and background processes afterward.
 For documentation-only changes, verify formatting, links and consistency. Report only actually executed verification, and keep verification lean and targeted rather than over-testing.
 
@@ -128,6 +137,7 @@ git diff --cached --stat
 `.gitignore` ignores all paths by default and permits only:
 
 - Required Rust sources, Cargo/toolchain files, `LICENSE` and Git/build configuration.
+- The embedded Python SDK at `crates/logisim-agent/python/logisim_agent.py`. Generate API exports and type stubs locally.
 - Build-required locale files under `crates/logisim-editor/locales/` and bundled plugin `locales/`.
 - Root `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `AGENTS.md` and README screenshots in `assets/`.
 - The English Agent guide `docs/agent.md`, plus `docs/adr/*.md` and `docs/architecture/*.md`. Other files in `docs/` stay local.

@@ -127,8 +127,7 @@ impl AuthoringPolicy {
 pub(crate) fn schemas() -> Value {
     use RoutingPreset::*;
     use TunnelPolicy::*;
-    let limit =
-        |(min, max): (u32, u32)| json!({"type":["integer","null"],"minimum":min,"maximum":max});
+    let limit = |(min, max): (u32, u32), description: &str| json!({"type":["integer","null"],"minimum":min,"maximum":max,"description":description});
     let object = |mut properties: Value, defaults: Value| {
         for (key, field) in properties.as_object_mut().unwrap() {
             field["default"] = defaults[key].clone();
@@ -137,20 +136,20 @@ pub(crate) fn schemas() -> Value {
     };
     let routing = object(
         json!({
-            "tunnel_policy":{"type":"string","enum":[Never,GlobalOnly,Congested,Auto]},
-            "preset":{"type":"string","enum":[Compact,Balanced,LowCrossing,ZeroTunnel]},
-            "max_wire_span":limit(SPAN),
-            "max_crossings":limit(CROSSINGS),
-            "max_fanout_direct":limit(FANOUT),
-            "congestion_passes":{"type":"integer","minimum":PASSES.0,"maximum":PASSES.1}
+            "tunnel_policy":{"type":"string","enum":[Never,GlobalOnly,Congested,Auto],"description":"When the script may use tunnels."},
+            "preset":{"type":"string","enum":[Compact,Balanced,LowCrossing,ZeroTunnel],"description":"Requested routing strategy."},
+            "max_wire_span":limit(SPAN,"Maximum wire span in grid units."),
+            "max_crossings":limit(CROSSINGS,"Requested crossing budget."),
+            "max_fanout_direct":limit(FANOUT,"Fan-out limit for direct wiring."),
+            "congestion_passes":{"type":"integer","minimum":PASSES.0,"maximum":PASSES.1,"description":"Requested number of congestion passes."}
         }),
         json!(RoutingPolicy::default()),
     );
     let subcircuits = object(
         json!({
-            "auto_subcircuits":{"type":"boolean"},
-            "max_components_per_sheet":limit(COMPONENTS),
-            "max_external_ports":limit(PORTS)
+            "auto_subcircuits":{"type":"boolean","description":"Request automatic partitioning."},
+            "max_components_per_sheet":limit(COMPONENTS,"Component budget per sheet."),
+            "max_external_ports":limit(PORTS,"External port budget per extracted definition.")
         }),
         json!(SubcircuitPolicy::default()),
     );

@@ -38,6 +38,96 @@ Compiled modules stay in RAM by default. On Linux, the host can opt in to disk r
 
 Choose a trusted local directory owned by your user. The loader checks ancestors, rejects symbolic links and requires a private directory (mode `0700`) with regular records (mode `0600`). It can create missing directories. Disk reuse is bounded to 16 sets of two records, each up to 16 MiB. The Agent retains its compact 16 MiB Wasmtime memory reservation and uses a separate cache key from the desktop. Source files and saved plugin definitions are still checked. Invalid cache permissions, damaged records or unavailable platform support trigger recompilation with a warning on stderr.
 
+## API exports
+
+`logisim-agent schema` reads the same catalog as MCP `tools/list` and CLI `--help`. The default JSON envelope has `data.protocol`, `schema_version`, `tool_count`, `tools`, `commands`, `error_codes` and `policies`. Each tool includes its name, description, annotations and complete input schema. Use `--tool NAME` to select one tool. An unknown name returns `unknown_tool`.
+
+```sh
+logisim-agent schema --format json --tool project_patch
+logisim-agent schema --format markdown --output api.md
+logisim-agent schema --format python-stubs --output logisim_agent.pyi
+logisim-agent sdk python --output logisim_agent.py
+```
+
+Markdown, Python stubs and SDK source go directly to stdout by default. For instance, `logisim-agent sdk python > logisim_agent.py` works in a UTF-8 shell. The stubs describe the high-level classes and generate a typed `Agent.call` overload for each selected tool. Exporting any format works without Python.
+
+With `--output FILE`, all four exports atomically create a new file under the usual root rules and return `data.path` and `data.sha256`. The JSON file contains the raw schema object. As with `lrs inspect`, an existing target returns `conflict`.
+
+## Python scripts
+
+Run **trusted scripts only**. The script runs with your account's permissions. `--root` checks the script, policy file, output and Agent requests. Python code can still open other files and launch programs directly. The Agent memory budget covers the service and its sessions. Python uses separate memory.
+
+Save this example as `build.py` in a working directory with no existing `board.lrs`.
+
+```python
+from logisim_agent import PatchBuilder, managed
+
+with managed() as ctx:
+    if ctx.output is None:
+        raise SystemExit("Supply --output board.lrs")
+    with ctx.agent.create(ctx.output, main="Board", id_seed="board/v1") as project:
+        patch = (
+            PatchBuilder(policy=ctx.policy)
+            .add_component("Pin", (0, 0), alias="a", properties={"label": "A"})
+            .add_component("Pin", (200, 0), alias="b",
+                           properties={"label": "B", "output": True, "facing": "west"})
+            .connect_ports({"alias": "a", "port": "io"}, {"alias": "b", "port": "io"})
+        )
+        project.patch(patch)
+        assert project.check()["ok"]
+        sim = project.simulation
+        sim.open(mode="stable")
+        sim.set_input(label="A", value=1)
+        assert sim.state(watch=["B"])["watch"][0]["number"] == 1
+        print(project.save()["source_sha256"])
+```
+
+```sh
+logisim-agent --root . script run build.py --output board.lrs --timeout 30
+```
+
+The host starts `python3` (with a `python` fallback on Windows) and injects the bundled standard-library SDK. Use Python 3.10 or later. Choose an interpreter with `--python PATH`. Arguments after `--` become `sys.argv[1:]`. The working directory stays unchanged. `managed()` and `connect()` return a context with an authenticated loopback client, a typed `ctx.policy` and optional resolved `Path` values `ctx.root` and `ctx.output`. The script decides when to save. Closing a project discards unsaved changes.
+
+The default timeout is 300 seconds, configurable from 1 to 3600. On expiry the host terminates and reaps the interpreter, closes the bridge and removes the temporary SDK. Scripts should manage any subprocesses they start. A tool already executing can finish during shutdown. A successful run returns `script`, `exit_code`, `output`, `policy`, `requests_served`, `duration_ms`, `stdout` and `stderr` under `data`. Each stream retains its first 64 KiB with `stdout_truncated` and `stderr_truncated` flags. Nonzero exit and timeout return `script_failed` and `script_timeout` with the same fields under `error.details`. An interpreter launch failure returns `python_unavailable`.
+
+### Authoring policy
+
+Supply either `--policy-json JSON` or `--policy-file FILE.json`. Both accept a partial `AuthoringPolicy` object. Named flags override validated JSON regardless of option order. Unknown fields, duplicate options and invalid limits return `invalid_arguments`.
+
+```json
+{"routing":{"tunnel_policy":"congested","preset":"balanced","max_wire_span":500},"subcircuits":{"auto_subcircuits":true}}
+```
+
+| Flag | Policy field | Allowed values | Default |
+| --- | --- | --- | --- |
+| `--tunnel-policy` | `routing.tunnel_policy` | `never`, `global_only`, `congested`, `auto` | `never` |
+| `--routing-preset` | `routing.preset` | `compact`, `balanced`, `low_crossing`, `zero_tunnel` | `balanced` |
+| `--max-wire-span` | `routing.max_wire_span` | 100–100000 grid units | `null` |
+| `--max-crossings` | `routing.max_crossings` | 0–500 | `null` |
+| `--max-fanout-direct` | `routing.max_fanout_direct` | 2–64 | `null` |
+| `--congestion-passes` | `routing.congestion_passes` | 1–16 | 4 |
+| `--auto-subcircuits` | `subcircuits.auto_subcircuits` | Flag sets `true` | `false` |
+| `--max-components-per-sheet` | `subcircuits.max_components_per_sheet` | 16–2000 | `null` |
+| `--max-external-ports` | `subcircuits.max_external_ports` | 2–128 | `null` |
+
+`PatchBuilder()` uses `fallback="error"`. Passing `policy=ctx.policy` selects `"tunnel"` for blocked connections and extraction under `congested` or `auto`, unless the preset is `zero_tunnel`. An explicit per-operation fallback takes priority. With `global_only`, mark global connections explicitly. The remaining limits and partitioning options are available to scripts for their own decisions. Automatic congestion passes and partitioning are planned for [Phase 3](adr/0011-low-zoom-rendering-script-sdk-and-routed-authoring.md).
+
+### Standalone SDK
+
+Place the exported `logisim_agent.py` beside a Python script. Run it directly with `python3`. The optional `.pyi` supports editors and type checkers.
+
+```python
+from logisim_agent import Agent
+
+with Agent(binary="logisim-agent", root=".", memory_limit_mib=256) as agent:
+    with agent.open("board.lrs") as project:
+        print(project.check()["summary"])
+```
+
+`Agent` owns a `logisim-agent cli` process and also accepts `wasm_cache`. Make one call at a time per client. `agent.call(tool, **arguments)` passes protocol arguments directly and `project.call` adds the session. Successful tools return the envelope's data. Failures raise `AgentError` with `code`, `message` and `details`. Inspect `passed` for test assertions and `ok` for electrical checks.
+
+Use `project.patch(builder, dry_run=True)` to preview edits. The builder accepts a numeric circuit ID or a batch-local circuit alias, defaulting to ID 1. Use `set_property(key, value, alias="a")` for component edits. Endpoint dictionaries follow [Connecting ports](#connecting-ports). An applied edit invalidates the simulation. Use `project.simulation.open()` to start again. A simulation fork returns another independently closable `Project`.
+
 ## Portable settings
 
 An edits file such as `{"ops":[{"key":"appearance.theme","value":"dark"}]}` changes portable v19 preferences. Set `appearance.color_scheme` to `default`, `ayu`, `gruvbox`, `nord`, `catppuccin` or `solarized`.

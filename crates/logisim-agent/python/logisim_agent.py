@@ -27,6 +27,8 @@ Fallback = Literal["error", "tunnel"]
 
 
 class AgentError(Exception):
+    """A protocol failure. Inspect details for the operation index or candidates."""
+
     code: str
     message: str
     details: Data
@@ -40,6 +42,8 @@ class AgentError(Exception):
 
 @dataclass
 class RoutingPolicy:
+    """Routing preferences forwarded by the host. Optional limits default to None."""
+
     tunnel_policy: Literal["never", "global_only", "congested", "auto"] = "never"
     preset: Literal["compact", "balanced", "low_crossing", "zero_tunnel"] = "balanced"
     max_wire_span: int | None = None
@@ -57,6 +61,8 @@ class RoutingPolicy:
 
 @dataclass
 class SubcircuitPolicy:
+    """Optional partitioning limits for script authors."""
+
     auto_subcircuits: bool = False
     max_components_per_sheet: int | None = None
     max_external_ports: int | None = None
@@ -71,6 +77,8 @@ class SubcircuitPolicy:
 
 @dataclass
 class AuthoringPolicy:
+    """Typed options corresponding to the host's validated policy JSON."""
+
     routing: RoutingPolicy = field(default_factory=RoutingPolicy)
     subcircuits: SubcircuitPolicy = field(default_factory=SubcircuitPolicy)
 
@@ -174,6 +182,7 @@ class Agent(AbstractContextManager["Agent"]):
     def create(
         self, path: File, main: str | None = None, id_seed: str | None = None
     ) -> Project:
+        """Start an unsaved .lrs project. Supply id_seed for repeatable IDs."""
         return Project(
             self,
             self.call(
@@ -187,6 +196,8 @@ class Agent(AbstractContextManager["Agent"]):
 
 @dataclass
 class Context(AbstractContextManager["Context"]):
+    """Managed connection and the resolved paths supplied to script run."""
+
     agent: Agent
     policy: AuthoringPolicy
     output: Path | None
@@ -257,6 +268,7 @@ class Project(AbstractContextManager["Project"]):
         return self.call("project_netlist", **_supplied(circuit=circuit))
 
     def check(self, circuit: Selector | None = None) -> Data:
+        """Read electrical diagnostics. Check result["ok"] for circuit errors."""
         return self.call("project_check", **_supplied(circuit=circuit))
 
     def patch(
@@ -265,6 +277,7 @@ class Project(AbstractContextManager["Project"]):
         dry_run: bool = False,
         expected_sha256: str | None = None,
     ) -> Data:
+        """Preview or commit an atomic batch. Applied edits invalidate simulation."""
         return self.call(
             "project_patch",
             ops=ops.ops if isinstance(ops, PatchBuilder) else ops,
@@ -283,6 +296,7 @@ class Project(AbstractContextManager["Project"]):
         expected_output_sha256: str | None = None,
         backup: bool = True,
     ) -> Data:
+        """Write a separate copy while keeping the current session binding."""
         return self.call(
             "project_convert",
             output=output,
@@ -321,8 +335,11 @@ class PatchBuilder:
         owner = self._circuit if circuit is None else circuit
         if op != "add_circuit":
             fields["circuit_alias" if isinstance(owner, str) else "circuit"] = owner
-        if op in ("connect_ports", "connect_net", "extract_subcircuit"):
-            fields["fallback"] = fields.get("fallback") or self.fallback
+        if (
+            op in ("connect_ports", "connect_net", "extract_subcircuit")
+            and fields.get("fallback") is None
+        ):
+            fields["fallback"] = self.fallback
         self.ops.append({"op": op, **_supplied(**fields)})
         return self
 
@@ -476,6 +493,7 @@ class Simulation:
         return self._call("restore", checkpoint=checkpoint)
 
     def fork(self, checkpoint: str | None = None) -> Project:
+        """Create an independent session from a checkpoint or current settled state."""
         return Project(self.project.agent, self._call("fork", checkpoint=checkpoint))
 
     def state(
@@ -533,6 +551,7 @@ class Simulation:
         return self._call("run", ticks=ticks, watch=watch, until=until, **options)
 
     def test(self, steps: Sequence[Data], **options: Any) -> Data:
+        """Run isolated vectors. Check result["passed"] for assertion failures."""
         return self._call("test", steps=steps, **options)
 
     def batch(

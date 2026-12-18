@@ -124,6 +124,8 @@ The [v0.7.0 Agent showcase](examples/agent/lumenOS/README.md) builds all 14 Lume
 
 `logisim-agent` exposes 33 operations over the JSON CLI and MCP for settings, project editing, netlists, electrical checks, simulation and [declarative tests](docs/agent.md#declarative-tests) with VCD export. The catalog has 67 entries, including 66 kinds for `add_component` and one dynamic entry for `add_plugin`.
 
+Export the [API reference](docs/agent.md#api-exports) with `logisim-agent schema --format markdown`. For [Python automation](docs/agent.md#python-scripts), use `logisim-agent script run build.py --output board.lrs` with a trusted script and Python 3.10+. The host supplies the typed SDK automatically. Export it for standalone use with `logisim-agent sdk python --output logisim_agent.py`.
+
 [Create a native project](docs/agent.md#creating-a-native-project) with `logisim-agent project create --path board.lrs --main Board --id-seed demo/v1`. The optional seed makes builds reproducible. Use [batch aliases](docs/agent.md#batch-aliases) to define and instantiate circuits in one `project_patch`, inspect component bounds and named ports in `project_snapshot`, then publish with `project_save`.
 
 To [wire named ports](docs/agent.md#connecting-ports), send these lines to `logisim-agent cli`. Replace `ID_FROM_CREATE` with the returned `data.session_id`. This patch places a Pin, an inverter and two LEDs. The router calculates every wire coordinate.

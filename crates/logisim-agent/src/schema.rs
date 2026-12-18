@@ -13,8 +13,9 @@ pub fn commands() -> Value {
         "mcp":"mcp — Serve Model Context Protocol over stdio.",
         "test":"test --spec FILE.json [--jobs N] — Run a simulation test or batch with a project path in place of session. A failed assertion returns passed:false and exits unsuccessfully.",
         "lrs":"lrs inspect --input FILE [--output JSON] | lrs migrate --input OLD --output NEW",
-        "schema":"schema [--format json|markdown|python-stubs] [--tool NAME] [--output FILE]",
+        "schema":"schema [--format json|markdown|python-stubs] [--tool NAME] [--output FILE] — Export the Agent API. JSON is the default.",
         "sdk":"sdk python [--output FILE] — Export the bundled Python 3.10+ SDK.",
+        "script":crate::script::usage(),
     })
 }
 

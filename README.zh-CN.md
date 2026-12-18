@@ -124,6 +124,8 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 `logisim-agent` 通过 JSON CLI 和 MCP 提供 33 项操作，支持设置、工程编辑、网表、电气检查、仿真、[声明式测试](docs/agent.md#declarative-tests)和 VCD 导出。目录共 67 项，包括可用 `add_component` 添加的 66 个种类和用 `add_plugin` 添加的 1 个动态条目。
 
+运行 `logisim-agent schema --format markdown` 可导出 [API 参考手册](docs/agent.md#api-exports)。使用 Python 3.10 或更高版本时，可通过 `logisim-agent script run build.py --output board.lrs` 运行可信的 [Python 脚本](docs/agent.md#python-scripts)。宿主会自动提供带类型提示的 SDK。如需独立使用，可运行 `logisim-agent sdk python --output logisim_agent.py` 导出 SDK。
+
 使用 `logisim-agent project create --path board.lrs --main Board --id-seed demo/v1` [新建原生工程](docs/agent.md#creating-a-native-project)。可选的种子让重复构建生成相同的工程文件。通过[批次内别名](docs/agent.md#batch-aliases)，可在一次 `project_patch` 中定义并实例化子电路，用 `project_snapshot` 查看元件边界和端口名称，再用 `project_save` 保存。
 
 要[按端口名连线](docs/agent.md#connecting-ports)，请将以下两行依次发送给 `logisim-agent cli`，并将 `ID_FROM_CREATE` 替换为第一条命令返回的 `data.session_id`。这个批次放置一个引脚、一个非门和两个 LED，所有导线坐标均由自动布线器计算。

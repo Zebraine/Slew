@@ -69,8 +69,16 @@ pub(super) fn render(data: &Value) -> String {
         "# Logisim Agent API\n\nProtocol {} · Schema {} · {} tools\n\n## Commands\n\n",
         data["protocol"], data["schema_version"], data["tool_count"]
     );
+    out.push_str(
+        "Place `--root DIR`, `--wasm-cache DIR` and `--memory-limit-mib N` before the command.\n\n",
+    );
     for usage in data["commands"].as_object().unwrap().values() {
-        writeln!(out, "- `logisim-agent {}`", usage.as_str().unwrap()).unwrap();
+        let text = usage.as_str().unwrap();
+        if let Some((command, description)) = text.split_once(" — ") {
+            writeln!(out, "- `logisim-agent {command}` — {description}").unwrap();
+        } else {
+            writeln!(out, "- `logisim-agent {text}`").unwrap();
+        }
     }
     out.push_str("\n## Tools\n\nRequired marks unconditional fields. Use the JSON schema for alternative selectors, nested objects and conditional constraints.\n\n");
     let mut last = "";

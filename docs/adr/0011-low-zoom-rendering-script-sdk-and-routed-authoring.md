@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Phase 1 is implemented. Phases 2–4 remain in progress.
+Accepted. Phases 1 and 2 are implemented. Phases 3 and 4 remain open.
 
 ## Context
 
@@ -45,6 +45,14 @@ This updates [ADR 0006](0006-frame-pacing-and-performance.md). Low zoom reserves
 Low-zoom contacts use aligned squares. Live text below 3 physical pixels per em is skipped, including in retained bodies. Standalone annotations with authored sizes of at least 16 keep a minimum of 7 physical pixels per em. Normal zoom and CPU export retain full detail.
 
 In a 1256 × 997 Linux Xwayland release window at a 32,000 Hz clock target, the tunnel-free pipeline stayed near 60 canvas paints/s. Median canvas preparation plus submission changed from 2.74 to 2.31 ms during pan, 1.96 to 1.75 ms in a 20–35% wheel sweep, and 2.78 to 2.14 ms at 26.6%. At steady 20% Fit it changed from 3.55 to 3.62 ms. Peak RSS changed from 246.6 to 244.9 MiB. These are local observations on an i5-12600KF and RX 7700 XT.
+
+### Phase 2 implementation
+
+The [Agent API exports](../agent.md#api-exports) share the MCP catalog, CLI command summaries, error registry and typed policy definitions. Markdown and JSON expose the same tools. The stub generator combines public declarations from the embedded SDK with catalog-derived overloads. Tests compare Python signatures, policy fields and defaults, guide entries and all three formats. Exporting the SDK and schema requires no interpreter.
+
+The [script host](../agent.md#python-scripts) launches trusted Python 3.10+ code with an SDK in a per-run temporary directory. An OS-random token authenticates the first line of every loopback connection. Each run shares one in-process Agent service, preserving startup root, cache and memory settings. The supervisor drains both pipes concurrently, retains 64 KiB per stream, reaps the interpreter on timeout and closes sockets before joining workers. The root restricts Agent paths only. Scripts run with the caller's permissions and manage their own descendants.
+
+Policy flags override a validated policy file or inline object. Scripts can inspect all options. Passing a policy to the SDK builder opts into the existing blocked-route tunnel fallback for `congested` or `auto` unless the preset is `zero_tunnel`. Direct requests retain their existing defaults. Core routing, automatic partitioning and the native document format are unchanged in Phase 2.
 
 ## Consequences
 

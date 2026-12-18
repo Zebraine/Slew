@@ -401,7 +401,7 @@ fn startup(mut args: &[OsString]) -> Result<(Service, &[OsString])> {
 fn help(args: &[OsString]) -> Result<serde_json::Value> {
     let mut data = mcp::tool_list();
     let commands = schema::commands();
-    if args.len() > 1 && !matches!(args[0].to_str(), Some("sdk" | "schema")) {
+    if args.len() > 1 && !matches!(args[0].to_str(), Some("sdk" | "schema" | "script")) {
         let group = args[0].to_str().unwrap_or_default();
         let selected = match args {
             [_, command, _] if group == "simulation" => Some(simulation_tool(command)?.to_owned()),
@@ -470,8 +470,8 @@ fn run() -> std::io::Result<bool> {
         }
     };
     if args == [OsString::from("--help")]
-        || matches!(args, [group, flag] if matches!(group.to_str(), Some("sdk"|"schema")) && flag == "--help")
-        || matches!(args, [group, cmd, flag] if (group=="sdk" && cmd=="python") && flag=="--help")
+        || matches!(args, [group, flag] if matches!(group.to_str(), Some("sdk"|"schema"|"script")) && flag == "--help")
+        || matches!(args, [group, cmd, flag] if ((group=="sdk" && cmd=="python") || (group=="script" && cmd=="run")) && flag=="--help")
         || matches!(args, [group, .., flag] if (group == "simulation" || group=="project" || (group=="test" && args.len()==2)) && flag == "--help" && args.len() <= 3)
     {
         let help = help(args);
@@ -482,6 +482,14 @@ fn run() -> std::io::Result<bool> {
     if args == [OsString::from("mcp")] {
         mcp::run(service, std::io::BufReader::new(std::io::stdin()), out)?;
         return Ok(true);
+    }
+    if let [group, rest @ ..] = args
+        && group == "script"
+    {
+        let result = logisim_agent::script::run(service, rest);
+        let ok = result.is_ok();
+        io::write(&mut out, &envelope(result))?;
+        return Ok(ok);
     }
     if matches!(
         args.first().and_then(|arg| arg.to_str()),

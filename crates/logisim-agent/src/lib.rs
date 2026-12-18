@@ -18,6 +18,7 @@ mod plugins;
 pub mod policy;
 mod project;
 pub mod schema;
+pub mod script;
 mod settings;
 mod simulation;
 use project::Session;
