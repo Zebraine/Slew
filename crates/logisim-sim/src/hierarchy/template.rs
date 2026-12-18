@@ -73,6 +73,55 @@ struct Expansion {
 pub struct CompiledTemplate(Arc<Expansion>);
 
 impl CompiledTemplate {
+    /// Shared topology, cloned definitions and compiled programs, excluding
+    /// the separately owned source project and the module cache.
+    pub fn estimated_bytes(&self) -> usize {
+        let t = &self.0;
+        size_of::<Expansion>()
+            + size_of_val(t.instances.as_slice())
+            + t.instances
+                .iter()
+                .map(|(p, _)| size_of_val(p.as_slice()))
+                .sum::<usize>()
+            + size_of_val(t.bridges.as_slice())
+            + t.bridges
+                .iter()
+                .map(|b| (b.parent.len() + b.child.len()) * size_of::<Id>())
+                .sum::<usize>()
+            + t.links.as_ref().map_or(0, |l| l.buffer_bytes())
+            + t.definitions
+                .values()
+                .map(|d| {
+                    size_of::<Definition>()
+                        + size_of_val(d.circuit.components.as_slice())
+                        + size_of_val(d.circuit.wires.as_slice())
+                        + d.network.buffer_bytes()
+                        + d.initial.buffer_bytes()
+                        + d.stable.as_ref().map_or(0, |s| s.buffer_bytes())
+                        + d.circuit.components.len() * size_of::<execution::Entry>()
+                        + d.network.ports.len() * size_of::<(usize, Option<u8>, bool)>()
+                })
+                .sum::<usize>()
+    }
+
+    /// Reserve the major per-instance allocations before binding any stores.
+    /// The live estimator refines this once initialization selects an engine.
+    pub fn initial_runtime_bytes(&self) -> usize {
+        size_of::<ProjectSimulator>()
+            + self
+                .0
+                .instances
+                .iter()
+                .map(|(_, id)| {
+                    let d = &self.0.definitions[id];
+                    size_of::<Instance>()
+                        + d.initial.buffer_bytes()
+                        + d.network.nets.len() * size_of::<Value>()
+                        + d.plan.plugins.len() * crate::plugins::STORE_BYTES
+                })
+                .sum::<usize>()
+    }
+
     pub fn new(project: Arc<Project>, root: Id, plugins: &Registry) -> Result<Self, String> {
         project.validate()?;
         ProjectSimulator::check_hierarchy(&project, root)?;

@@ -42,6 +42,35 @@ struct Program {
     max_ports: usize,
 }
 
+impl CompiledCircuit {
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        let p = &self.0;
+        size_of::<Program>()
+            + size_of_val(p.inputs.as_slice())
+            + p.outputs.len() * 2 * size_of::<(Port, usize)>()
+            + size_of_val(p.initial.as_slice())
+            + size_of_val(p.output_ports.as_slice())
+            + size_of_val(p.consumers.as_slice())
+            + p.consumers.iter().map(|c| size_of_val(&**c)).sum::<usize>()
+            + p.instructions
+                .iter()
+                .map(|i| {
+                    size_of::<Instruction>()
+                        + i.widths.len()
+                        + size_of_val(&*i.outputs)
+                        + size_of_val(i.inputs.as_slice())
+                        + i.inputs
+                            .iter()
+                            .map(|(_, r)| match r {
+                                Read::Gather(bits) => size_of_val(&**bits),
+                                _ => 0,
+                            })
+                            .sum::<usize>()
+                })
+                .sum::<usize>()
+    }
+}
+
 struct Instruction {
     operation: Operation,
     widths: Box<[u8]>,

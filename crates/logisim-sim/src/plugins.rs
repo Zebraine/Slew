@@ -36,7 +36,19 @@ impl Snapshot {
                 * size_of::<api::Signal>()
     }
 }
+/// Estimated resident overhead per instantiated VM, excluding virtual guards.
+pub(crate) const STORE_BYTES: usize = 256 * 1024;
+
 impl State {
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        self.state.capacity()
+            + self.graphics.capacity() * size_of::<api::Shape>()
+            + self.error.as_ref().map_or(0, String::capacity)
+            + (self.inputs.as_ref().map_or(0, Vec::capacity) + self.outputs.capacity())
+                * size_of::<api::Signal>()
+            + usize::from(self.instance.is_some()) * STORE_BYTES
+    }
+
     pub(crate) fn snapshot(&self) -> Snapshot {
         Snapshot {
             state: self.state.clone(),

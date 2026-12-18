@@ -7,6 +7,13 @@ pub struct MemoryContents {
     changes: Arc<BTreeMap<u32, u32>>,
 }
 impl MemoryContents {
+    /// Estimated bytes of a private copy, allowing for half-full tree nodes.
+    pub fn estimated_bytes(&self) -> usize {
+        if self.changes.is_empty() {
+            return 0;
+        }
+        (self.changes.len() * 2).max(11) * (size_of::<(u32, u32)>() + size_of::<usize>())
+    }
     pub fn get(&self, address: u32) -> u32 {
         self.changes
             .range(..=address)

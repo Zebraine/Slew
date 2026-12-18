@@ -122,7 +122,7 @@ impl State {
                 .memories
                 .entries()
                 .iter()
-                .map(|(_, state)| tree_bytes::<u32, u32>(state.contents().boundaries().count()))
+                .map(|(_, state)| state.contents().estimated_bytes())
                 .sum::<usize>()
     }
 
@@ -171,7 +171,72 @@ impl ProjectCheckpoint {
     }
 }
 
+impl Simulator {
+    fn private_bytes(&self) -> usize {
+        map_bytes(&self.inputs)
+            + map_bytes(&self.joysticks)
+            + map_bytes(&self.drives)
+            + map_bytes(&self.pending)
+            + map_bytes(&self.plugin_states)
+            + self
+                .plugin_states
+                .values()
+                .map(plugins::State::buffer_bytes)
+                .sum::<usize>()
+            + map_bytes(&self.terminals)
+            + self
+                .terminals
+                .values()
+                .map(terminal::State::buffer_bytes)
+                .sum::<usize>()
+            + map_bytes(&self.matrices)
+            + self
+                .matrices
+                .values()
+                .map(displays::MatrixState::buffer_bytes)
+                .sum::<usize>()
+            + self.values.capacity() * size_of::<Value>()
+            + self.resolution.buffer_bytes()
+            + self.changed_nets.buffer_bytes()
+            + self.dense.as_ref().map_or(0, |d| d.buffer_bytes())
+            + self
+                .stable_plan
+                .as_ref()
+                .and_then(|p| p.as_ref().ok())
+                .map_or(0, crate::stable::Plan::buffer_bytes)
+            + size_of_val(self.storage.entries())
+            + size_of_val(self.memories.entries())
+            + self
+                .memories
+                .entries()
+                .iter()
+                .map(|(_, m)| m.contents().estimated_bytes())
+                .sum::<usize>()
+    }
+}
+
 impl ProjectSimulator {
+    /// Private resident estimate. Count compressed copy-on-write RAM in full,
+    /// but exclude the immutable template, document and module images.
+    pub fn estimated_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.error.as_ref().map_or(0, String::capacity)
+            + self.bridges.len() * size_of::<(Option<Value>, usize)>()
+            + std::iter::once(&self.states)
+                .chain(self.cached_roots.values().map(|c| &c.states))
+                .map(|states| {
+                    states
+                        .iter()
+                        .map(|(p, i)| {
+                            size_of::<(Path, Instance)>()
+                                + size_of_val(p.as_slice())
+                                + i.sim.private_bytes()
+                        })
+                        .sum::<usize>()
+                })
+                .sum::<usize>()
+    }
+
     /// Includes a partially completed Stable closure even when the drive queue is empty.
     pub fn is_settled(&self) -> bool {
         self.pending_count() == 0

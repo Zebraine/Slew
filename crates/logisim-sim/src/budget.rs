@@ -42,6 +42,11 @@ impl Estimate {
         Some(Lease(self.0))
     }
 }
+impl Lease {
+    pub(crate) fn bytes(&self) -> usize {
+        self.0
+    }
+}
 impl Drop for Lease {
     fn drop(&mut self) {
         LIVE.fetch_sub(self.0, Ordering::Relaxed);

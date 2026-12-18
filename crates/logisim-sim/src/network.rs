@@ -32,6 +32,36 @@ pub(crate) struct Net {
     pulls: Vec<crate::Bit>,
 }
 impl Network {
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        fn lists<T>(rows: &[Vec<T>]) -> usize {
+            size_of_val(rows)
+                + rows
+                    .iter()
+                    .map(|v| v.capacity() * size_of::<T>())
+                    .sum::<usize>()
+        }
+        size_of::<Self>()
+            + lists(&self.bit_drivers)
+            + lists(&self.driver_bits)
+            + lists(&self.bit_nets)
+            + size_of_val(self.bit_pulls.as_slice())
+            + size_of_val(self.drivers.as_slice())
+            + self.nets.capacity() * size_of::<Net>()
+            + self
+                .nets
+                .iter()
+                .map(|n| {
+                    size_of_val(n.ports.as_slice())
+                        + size_of_val(n.wires.as_slice())
+                        + size_of_val(n.drivers.as_slice())
+                        + size_of_val(n.bits.as_slice())
+                        + size_of_val(n.pulls.as_slice())
+                })
+                .sum::<usize>()
+            + 2 * ((self.ports.len() + self.driver_indices.len()) * size_of::<(Port, usize)>()
+                + self.wires.len() * size_of::<(Id, usize)>())
+    }
+
     pub fn compile(circuit: &Circuit) -> Self {
         let ports: Vec<_> = circuit
             .components

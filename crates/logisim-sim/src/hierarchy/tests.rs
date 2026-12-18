@@ -306,6 +306,9 @@ fn shared_template_matches_synchronization_and_restores_settled_instances() {
     let new = || ProjectSimulator::from_template(template.clone(), plugins.clone()).unwrap();
     let a = new();
     let b = new();
+    assert!(template.estimated_bytes() > size_of::<logisim_core::Circuit>());
+    assert!(a.estimated_bytes() >= template.initial_runtime_bytes());
+    assert_eq!(a.estimated_bytes(), b.estimated_bytes());
     let x = a.view(&[children[0]]).unwrap();
     for y in [
         a.view(&[children[1]]).unwrap(),

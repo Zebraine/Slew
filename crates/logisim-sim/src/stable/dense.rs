@@ -20,6 +20,9 @@ pub(super) struct Layout {
     _lease: Lease,
 }
 impl Layout {
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        self._lease.bytes()
+    }
     pub fn compile(
         sim: &Simulator,
         compiled: &crate::combinational::CompiledCircuit,
@@ -87,6 +90,9 @@ pub(crate) struct Dense {
     _lease: Lease,
 }
 impl Dense {
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        self._lease.bytes()
+    }
     pub fn storage(&self, index: usize) -> Storage {
         self.layout.storage[index]
     }

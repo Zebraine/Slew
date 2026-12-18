@@ -96,6 +96,29 @@ pub(crate) struct Plan {
     sample_all: bool,
 }
 impl Template {
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.compiled.buffer_bytes()
+            + size_of_val(self.input_drivers.as_slice())
+            + self.layout.as_ref().map_or(0, |l| l.buffer_bytes())
+            + self.dependencies.len() * 2 * size_of::<(Port, Port)>()
+            + self.plugins.len() * size_of::<crate::plugins::stable::Descriptor>()
+            + self.memories.len() * size_of::<memory::Descriptor>()
+    }
+}
+impl Plan {
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        let stats = self.template.stats;
+        self.plugins.len()
+            * (crate::plugins::STORE_BYTES + size_of::<crate::plugins::stable::Plan>())
+            + stats.value_slots * size_of::<crate::packed::Packed>()
+            + (stats.instructions + stats.output_ports) * size_of::<usize>()
+            + self.state_changes.buffer_bytes()
+            + size_of_val(self.memories.as_slice())
+    }
+}
+
+impl Template {
     pub(crate) fn compile(sim: &Simulator) -> Result<Self, Failure> {
         let compiled = sim.compile_combinational();
         let analysis = compiled.analysis();

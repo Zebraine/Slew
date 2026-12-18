@@ -37,6 +37,9 @@ pub(super) struct Links {
 }
 
 impl Topology {
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        self._lease.bytes()
+    }
     pub(super) fn compile(
         states: &BTreeMap<Path, Instance>,
         bridges: &[Bridge],
