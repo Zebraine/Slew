@@ -36,6 +36,7 @@ fn key(engine: &wasmtime::Engine, source: Key) -> [u8; 32] {
     let mut hash = Fingerprint(Sha256::new_with_prefix(DOMAIN));
     engine.precompile_compatibility_hash().hash(&mut hash);
     hash.write(&source.fuel.to_le_bytes());
+    hash.write(&[u8::from(source.compact)]);
     hash.write(&source.digest);
     hash.0.finalize().into()
 }
@@ -116,6 +117,7 @@ pub(super) struct Cache {
     uid: u32,
     cache: wasmtime::Cache,
     engine: backend::Engine,
+    compact: bool,
 }
 
 // Pass only a newly created private directory to Wasmtime. Its asynchronous housekeeping
@@ -133,7 +135,11 @@ pub(super) fn prepare(root: &Path, source: Key) -> io::Result<Cache> {
     options.with_directory(scratch.upstream());
     let cache = wasmtime::Cache::new(options)
         .map_err(|_| io::Error::other("Could not initialize private Wasmtime cache"))?;
-    let mut config = backend::wasmtime_config();
+    let mut config = if source.compact {
+        backend::compact_wasmtime_config()
+    } else {
+        backend::wasmtime_config()
+    };
     config.cache(Some(cache.clone()));
     let engine = wasmtime::Engine::new(&config)
         .map_err(|_| io::Error::other("Could not initialize cache-enabled Wasmtime engine"))?;
@@ -141,6 +147,7 @@ pub(super) fn prepare(root: &Path, source: Key) -> io::Result<Cache> {
     Ok(Cache {
         root: root.to_owned(),
         scratch,
+        compact: source.compact,
         key,
         uid,
         cache,
@@ -370,7 +377,10 @@ impl Cache {
         if let Err(e) = &restored
             && e.kind() != ErrorKind::InvalidData
         {
-            return Ok((Plugin::compile(wasm)?, Outcome::Bypassed(e.to_string())));
+            return Ok((
+                super::compile_uncached(wasm, self.compact)?,
+                Outcome::Bypassed(e.to_string()),
+            ));
         }
         let plugin = Plugin::from_module(backend::compile(&self.engine, wasm)?)?;
         let status = if self.cache.cache_hits() == 1 {
@@ -397,6 +407,16 @@ mod tests {
         let initial = wasmtime::Engine::new(&config).unwrap();
         let source = Key::new(b"module one");
         let id = key(&initial, source);
+        assert_ne!(
+            id,
+            key(
+                &initial,
+                Key {
+                    compact: true,
+                    ..source
+                }
+            )
+        );
         assert_ne!(id, key(&initial, Key::new(b"module two")));
         assert_ne!(
             id,

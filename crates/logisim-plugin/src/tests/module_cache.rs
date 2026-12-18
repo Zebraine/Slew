@@ -33,6 +33,33 @@ fn record(root: &Path) -> PathBuf {
 }
 
 #[test]
+fn compact_disk_records_are_private_and_distinct_from_desktop() {
+    use crate::module_cache::ModuleMemoryCache;
+    let tmp = Private::new("compact");
+    let root = tmp.0.join("cache");
+    let bytes = wasm(&Response::Manifest(manifest()), 4, "");
+    let compact = || {
+        ModuleMemoryCache::default()
+            .load_compact_with_cache(&bytes, Some(&root))
+            .unwrap()
+            .1
+    };
+    assert_eq!(compact(), Outcome::Miss);
+    let entry = record(&root);
+    assert_eq!(
+        fs::metadata(&entry).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(load(&bytes, &root).unwrap().1, Outcome::Miss);
+    assert_eq!(compact(), Outcome::Hit);
+    assert_eq!(load(&bytes, &root).unwrap().1, Outcome::Hit);
+    fs::write(&entry, b"damaged").unwrap();
+    assert!(matches!(compact(), Outcome::Rebuilt(_)));
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(compact(), Outcome::Bypassed(_)));
+}
+
+#[test]
 fn validated_module_is_reused_and_corruption_is_rebuilt_from_wasm() {
     let tmp = Private::new("restore");
     let root = tmp.0.join("cache");

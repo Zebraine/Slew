@@ -52,13 +52,13 @@ pub(super) fn wasmtime_config() -> wasmtime::Config {
 // A service holding many live projects trades explicit bounds checks for a
 // smaller address-space footprint. Keep Wasmtime's guards and the same limiter.
 // Interactive simulations retain Wasmtime's default guard-based fast path.
-pub(super) fn compact_engine() -> Result<Engine> {
+pub(super) fn compact_wasmtime_config() -> wasmtime::Config {
     let mut config = wasmtime_config();
     config
         .memory_reservation(MEMORY_BYTES as u64)
         .memory_reservation_for_growth(0)
         .memory_may_move(false);
-    Engine::new(&config).map_err(error)
+    config
 }
 
 pub(super) fn instantiate(module: &wasmtime::Module) -> Result<(Instance, Store)> {
