@@ -91,6 +91,7 @@ The Linux desktop checks ownership and permissions before caching compiled code 
 
 | Directory | Try it |
 | --- | --- |
+| [LumenOS 1.0](examples/agent/lumenOS/README.md) | Boot the [LumenSoC RV32IM board](examples/agent/lumenOS/lumen_soc.lrs), log in and run `py /demo/art.py` to draw a sunset on the Pixel Array. |
 | [`examples/course/`](examples/course/) | Explore a [single-cycle CPU](examples/course/single-cycle.lrs), [pipelines](examples/course/redirect-pipeline.lrs), [branch prediction](examples/course/dynamic-branch-prediction.lrs) and [interrupts](examples/course/nested-interrupt.lrs) with the course module. |
 | [`examples/game/`](examples/game/) | Open [Snake](examples/game/game.lrs) or [Ping-Pong](examples/game/ping-pong.lrs) and inspect the G16 assembly and `.hex` images. |
 | [`examples/agent/`](examples/agent/) | Follow the [showcase guide](examples/agent/README.md) for the counter, [adder](examples/agent/adder.lrs) and [plugin register file](examples/agent/register-file.lrs). |
@@ -116,6 +117,8 @@ Keep `examples/` and `plugins/` in their relative locations when moving projects
 - Legacy Save As checks that the XML can preserve the project and reports any loss before writing. To convert a separate copy while keeping the original binding, use the [Agent](docs/agent.md) command `project_convert`.
 
 ## Headless Agent
+
+The [v0.7.0 Agent showcase](examples/agent/lumenOS/README.md) builds all 14 LumenSoC circuits through the JSON CLI. Run `python3 examples/agent/lumenOS/verify_lumenos.py --jobs 4` to check RV32IM bring-up, boot LumenOS once and run four independent shell sessions from the login checkpoint.
 
 `logisim-agent` exposes 30 operations over the JSON CLI and MCP for settings, project editing, netlists, electrical checks, simulation and [declarative tests](docs/agent.md#declarative-tests) with VCD export. The catalog has 67 entries, including 66 kinds for `add_component` and one dynamic entry for `add_plugin`.
 

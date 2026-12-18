@@ -91,6 +91,7 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 | 目录 | 推荐起点 |
 | --- | --- |
+| [LumenOS 1.0](examples/agent/lumenOS/README.md) | 启动 [LumenSoC RV32IM 电路](examples/agent/lumenOS/lumen_soc.lrs)，登录后运行 `py /demo/art.py`，在像素阵列上绘制湖畔落日。 |
 | [`examples/course/`](examples/course/) | 用课程模块探索[单周期 CPU](examples/course/single-cycle.lrs)、[流水线](examples/course/redirect-pipeline.lrs)、[分支预测](examples/course/dynamic-branch-prediction.lrs)和[中断](examples/course/nested-interrupt.lrs)。 |
 | [`examples/game/`](examples/game/) | 打开[贪吃蛇](examples/game/game.lrs)或[乒乓球](examples/game/ping-pong.lrs)，查看 G16 汇编源码和 `.hex` 镜像。 |
 | [`examples/agent/`](examples/agent/) | 按[示例指南](examples/agent/README.md)试用计数器、[加法器](examples/agent/adder.lrs)和[插件寄存器文件](examples/agent/register-file.lrs)。 |
@@ -116,6 +117,8 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 - 另存为旧版格式时会先检查 XML 能否完整保留工程内容，若有丢失则停止写入并报告原因。要转换出独立副本并保持原文件绑定，请使用 [Agent](docs/agent.md) 的 `project_convert` 命令。
 
 ## 无界面 Agent
+
+[v0.7.0 Agent 旗舰示例](examples/agent/lumenOS/README.md)通过 JSON CLI 搭建 LumenSoC 的全部 14 个电路。运行 `python3 examples/agent/lumenOS/verify_lumenos.py --jobs 4` 即可执行 RV32IM 自检，启动一次 LumenOS，再从登录界面的检查点并行运行四个独立的 Shell 会话。
 
 `logisim-agent` 通过 JSON CLI 和 MCP 提供 30 项操作，支持设置、工程编辑、网表、电气检查、仿真、[声明式测试](docs/agent.md#declarative-tests)和 VCD 导出。目录共 67 项，包括可用 `add_component` 添加的 66 个种类和用 `add_plugin` 添加的 1 个动态条目。
 

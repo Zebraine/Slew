@@ -4,6 +4,22 @@ Open these native `.lrs` projects in the desktop or headless Agent. Release pack
 ship only native examples. The repository keeps legacy course references in
 `examples/course/circ/`.
 
+## LumenOS 1.0 on RV32IM
+
+The [v0.7.0 flagship showcase](lumenOS/README.md) builds the complete
+[LumenSoC board](lumenOS/lumen_soc.lrs) through the headless Agent. Run the
+following command from an extracted package or a checkout with a release Agent.
+
+```sh
+python3 examples/agent/lumenOS/verify_lumenos.py --jobs 4
+```
+
+The verifier boots the RV32IM self-test and LumenOS, then forks the Greeter
+checkpoint into four sessions for `uname`, RAMFS, Fibonacci and a pixel-art demo.
+Keep the `examples/` and `plugins/` directories together so Lumen I/O resolves.
+
+## Small examples
+
 | Native project | Verified behavior |
 | --- | --- |
 | [counter.lrs](counter.lrs) | After six clock ticks, the four-bit Count probe reads 3 (`0011`). |
@@ -40,7 +56,7 @@ on an opened `.circ` keeps its XML binding. Use **Save As… → Legacy Logisim 
 to switch the working file. Use the Agent’s `project_convert` command above
 for a separate copy. Both paths report properties XML cannot preserve.
 
-## Verify the showcase
+## Verify the three small examples
 
 Run these commands from the repository root.
 
