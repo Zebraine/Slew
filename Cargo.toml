@@ -26,7 +26,7 @@ members = [
 default-members = ["apps/logisim-desktop"]
 
 [workspace.package]
-version = "0.6.2"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT"
