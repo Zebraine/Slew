@@ -211,6 +211,14 @@ fn check_feedback(dependencies: &BTreeSet<(Port, Port)>) -> Result<(), Failure> 
 }
 
 impl Simulator {
+    /// Parking can happen between stimuli, when the hierarchy has finished
+    /// settling but dense storage still owns committed and pending drives.
+    pub(crate) fn release_stable(&mut self) {
+        self.restore_event_drives();
+        self.stable_plan = None;
+        self.changed_nets = WorkSet::new(self.network.nets.len());
+    }
+
     pub(crate) fn invalidate_stable_values(&mut self) {
         if let Some(Ok(plan)) = &mut self.stable_plan {
             plan.materialized = false;

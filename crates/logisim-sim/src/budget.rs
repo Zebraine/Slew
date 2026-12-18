@@ -1,5 +1,5 @@
-//! Process-wide admission for optional tables, including inactive roots and
-//! concurrent preparations. The lease follows the allocation through moves.
+//! Process-wide admission for optional tables, including concurrent
+//! preparations. Parking a root drops its tables and their leases.
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const LIMIT: usize = 176 * 1024 * 1024;

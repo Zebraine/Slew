@@ -119,7 +119,10 @@ impl ProjectSimulator {
         let mut old = if same_root {
             std::mem::take(&mut self.states)
         } else {
-            if !self.states.is_empty() {
+            if !self.states.is_empty() && project.circuit(self.root).is_some() {
+                for instance in self.states.values_mut() {
+                    instance.sim.release_stable();
+                }
                 self.cached_roots.insert(
                     self.root,
                     CachedRoot {

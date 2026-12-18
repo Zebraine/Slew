@@ -156,6 +156,56 @@ fn deep_or_recursive_projects_fail_without_partial_simulation() {
     assert!(sim.error().unwrap().contains("recursive"));
 }
 #[test]
+fn parked_hierarchy_releases_accelerators_and_restores_pending_drives() {
+    let mut project = Project::default();
+    let (child, _, output) = inverter(&mut project, "child", 1);
+    let part = project.instance(child, Point::new(200, 100)).unwrap();
+    let c = &mut project.main_circuit_mut().circuit;
+    let instance = c.add_component(part);
+    let pin = c.add_component(Component::new(Kind::Pin, Point::new(170, 100)));
+    let ram = c.add_component(Component::new(Kind::Ram, Point::new(400, 100)));
+    c.add_component(Component::new(Kind::Clock, Point::new(100, 300)));
+    let mut sim = ProjectSimulator::default();
+    sim.synchronize(&project, project.main);
+    sim.settle_compiled().unwrap();
+    assert!(sim.tick());
+    sim.settle_compiled().unwrap();
+    sim.set_memory_word(&[], ram, 0, 42);
+    sim.set_input(pin, 1);
+    assert!(sim.pending_count() > 0);
+    assert!(matches!(sim.links, links::Cache::Bound(_)));
+    assert!(sim.states.values().all(|i| i.sim.dense.is_some()));
+
+    sim.synchronize(&project, child);
+    // Dense and Links own the accelerator budget leases.
+    assert!(matches!(sim.links, links::Cache::Unbound));
+    let parked = &sim.cached_roots[&project.main];
+    assert_eq!(parked.states.len(), 2);
+    assert!(
+        parked
+            .states
+            .values()
+            .all(|i| i.sim.stable_plan.is_none() && i.sim.dense.is_none())
+    );
+    sim.synchronize(&project, project.main);
+    assert_eq!(sim.ticks(), 1);
+    assert_eq!(
+        sim.view(&[]).unwrap().memory_contents(ram).unwrap().get(0),
+        42
+    );
+    assert_eq!(sim.input(pin), Some(Value::known(1, 1)));
+    sim.settle_compiled().unwrap();
+    assert_eq!(
+        sim.view(&[instance]).unwrap().port_value(output, 0),
+        Some(Value::known(1, 0))
+    );
+    assert!(matches!(sim.links, links::Cache::Bound(_)));
+    sim.synchronize(&project, child);
+    sim.reset();
+    assert!(sim.cached_roots.is_empty());
+}
+
+#[test]
 fn standalone_navigation_retains_inputs_and_reset_clears_them() {
     let mut p = Project::default();
     let (child, _, _) = inverter(&mut p, "child", 1);
