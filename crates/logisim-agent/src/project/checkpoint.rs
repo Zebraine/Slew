@@ -40,6 +40,10 @@ impl Checkpoints {
 }
 
 impl Session {
+    pub(crate) fn saved(&self, id: &str) -> Result<Saved> {
+        self.checkpoints.get(id).cloned()
+    }
+
     pub(crate) fn clear_checkpoints(&mut self) {
         self.checkpoints.clear();
     }

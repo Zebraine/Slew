@@ -19,14 +19,11 @@ use crate::{
 use logisim_core::{Kind, Project};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
 pub(crate) const MAX_STEPS: usize = 4096;
 const WINDOW: usize = 16;
 
-fn yes() -> bool {
-    true
-}
 fn one() -> u64 {
     1
 }
@@ -35,18 +32,18 @@ fn one() -> u64 {
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     #[serde(default, deserialize_with = "supplied")]
-    circuit: Option<Value>,
-    #[serde(default)]
-    mode: SimulationMode,
-    #[serde(default = "yes")]
-    reset: bool,
-    #[serde(default = "yes")]
-    auto_settle: bool,
+    pub(super) circuit: Option<Value>,
+    #[serde(default, deserialize_with = "supplied")]
+    pub(super) mode: Option<SimulationMode>,
+    #[serde(default, deserialize_with = "supplied")]
+    pub(super) reset: Option<bool>,
+    #[serde(default, deserialize_with = "supplied")]
+    pub(super) auto_settle: Option<bool>,
     #[serde(default)]
     setup: Vec<Value>,
     steps: Vec<Value>,
-    #[serde(default)]
-    watch: Vec<Value>,
+    #[serde(default, deserialize_with = "supplied")]
+    pub(super) watch: Option<Vec<Value>>,
     #[serde(default, deserialize_with = "supplied")]
     vcd: Option<Vcd>,
 }
@@ -161,24 +158,59 @@ fn parse(item: &Value, setup: bool, service: &Service) -> Result<Step> {
     Ok(step)
 }
 
-impl Spec {
-    pub(crate) fn execute(
-        mut self,
-        service: &Service,
-        doc: &Session,
-        session: &str,
-    ) -> Result<Value> {
-        if self.steps.is_empty() || self.steps.len() + self.setup.len() > MAX_STEPS {
-            return Err(Error::invalid(
-                "Provide steps and at most 4096 operations including setup.",
-            ));
+pub(super) fn seeded_project(doc: &Session) -> Arc<Project> {
+    // A zero seed normally consults the host clock. Pin it in the test copy only.
+    let mut project = doc.project.clone();
+    let automatic =
+        |c: &logisim_core::Component| c.kind == Kind::Random && c.sequential.random_seed == 0;
+    if project
+        .circuits
+        .iter()
+        .flat_map(|d| &d.circuit.components)
+        .any(automatic)
+    {
+        for c in std::sync::Arc::make_mut(&mut project)
+            .circuits
+            .iter_mut()
+            .flat_map(|d| &mut d.circuit.components)
+        {
+            if automatic(c) {
+                c.sequential.random_seed = 1;
+            }
         }
+    }
+
+    project
+}
+
+pub(super) struct Plan {
+    spec: Spec,
+    operations: Vec<(bool, usize, Step)>,
+    total: usize,
+}
+
+impl Spec {
+    pub(crate) fn execute(self, service: &Service, doc: &Session, session: &str) -> Result<Value> {
         let root = self
             .circuit
             .as_ref()
             .map(|v| doc.circuit_id(v))
             .transpose()?
             .unwrap_or(doc.project.main);
+        let mode = self.mode.unwrap_or_default();
+        let plan = self.prepare(service)?;
+        let project = seeded_project(doc);
+        let template = super::Template::prepare(&service.cache, doc, &project, root)?;
+        let runtime = Runtime::open_template(template, mode, crate::memory::Category::Runtimes)?;
+        plan.execute(runtime, session, &[])
+    }
+
+    pub(super) fn prepare(mut self, service: &Service) -> Result<Plan> {
+        if self.steps.is_empty() || self.steps.len() + self.setup.len() > MAX_STEPS {
+            return Err(Error::invalid(
+                "Provide steps and at most 4096 operations including setup.",
+            ));
+        }
         if let Some(spec) = &mut self.vcd {
             spec.prepare(service)?;
         }
@@ -209,39 +241,37 @@ impl Spec {
                 operations.push((setup, index, step));
             }
         }
-        // A zero seed normally consults the host clock. Pin it in the test copy only.
-        let mut project = doc.project.clone();
-        let automatic =
-            |c: &logisim_core::Component| c.kind == Kind::Random && c.sequential.random_seed == 0;
-        if project
-            .circuits
-            .iter()
-            .flat_map(|d| &d.circuit.components)
-            .any(automatic)
-        {
-            for c in std::sync::Arc::make_mut(&mut project)
-                .circuits
-                .iter_mut()
-                .flat_map(|d| &mut d.circuit.components)
-            {
-                if automatic(c) {
-                    c.sequential.random_seed = 1;
-                }
-            }
-        }
-        let template = super::Template::prepare(&service.cache, doc, &project, root)?;
-        let mut runtime =
-            Runtime::open_template(template, self.mode, crate::memory::Category::Runtimes)?;
+
+        Ok(Plan {
+            spec: self,
+            operations,
+            total,
+        })
+    }
+}
+
+impl Plan {
+    pub(super) fn output(&self) -> Option<&std::path::Path> {
+        self.spec.vcd.as_ref().map(|v| v.output.as_path())
+    }
+    pub(super) fn execute(
+        mut self,
+        mut runtime: Runtime,
+        session: &str,
+        default_watch: &[Value],
+    ) -> Result<Value> {
         runtime.require_ready()?;
-        if self.reset {
+        if self.spec.reset.unwrap_or(true) {
             runtime.reset_runtime()?;
             runtime.require_ready()?;
         }
+        let project = runtime.template.project.clone();
+        let watch = self.spec.watch.as_deref().unwrap_or(default_watch);
         let scope = Scope::root(&project, &runtime.sim);
         let mut bench = Bench {
             project: &project,
             session,
-            watch: resolve_watch(&project, &runtime.sim, &scope, &self.watch)?,
+            watch: resolve_watch(&project, &runtime.sim, &scope, watch)?,
             wave: None,
             trace: VecDeque::new(),
             runtime,
@@ -250,10 +280,14 @@ impl Spec {
         let mut passed = 0;
         let mut failure = Value::Null;
         let mut executed = 0;
-        for (setup, index, step) in operations {
+        for (setup, index, step) in self.operations {
             if !setup && index == 0 {
-                bench.runtime.sim.set_enabled(self.auto_settle);
+                bench
+                    .runtime
+                    .sim
+                    .set_enabled(self.spec.auto_settle.unwrap_or(true));
                 bench.wave = self
+                    .spec
                     .vcd
                     .take()
                     .map(|spec| {
@@ -263,7 +297,7 @@ impl Spec {
                             &project,
                             &bench.runtime.sim,
                             &scope,
-                            &self.watch,
+                            watch,
                         )
                     })
                     .transpose()?;
@@ -279,7 +313,7 @@ impl Spec {
             if let Some(mut mismatch) = result {
                 mismatch["step_index"] = index.into();
                 mismatch["tick"] = bench.ticks.into();
-                mismatch["assertion"] = self.steps[index].clone();
+                mismatch["assertion"] = self.spec.steps[index].clone();
                 mismatch["recent_trace"] = bench.recent();
                 failure = mismatch;
                 break;
@@ -295,7 +329,7 @@ impl Spec {
             .collect();
         let wave = bench.wave.map(Wave::finish).transpose()?;
         Ok(
-            json!({"passed":failure.is_null(),"assertions_passed":passed,"assertions_total":total,
+            json!({"passed":failure.is_null(),"assertions_passed":passed,"assertions_total":self.total,
             "ticks":bench.ticks,"steps":executed,"failure":failure,"root":bench.runtime.root_info(&project),
             "watch":{"signals":final_values},"vcd":wave}),
         )

@@ -10,6 +10,7 @@ fn simulation_tool(command: &std::ffi::OsStr) -> Result<&'static str> {
         Some("fork") => "simulation_fork",
         Some("state") => "simulation_state",
         Some("test") => "simulation_test",
+        Some("batch") => "simulation_batch",
         Some("run") => "simulation_run",
         Some("memory-read") => "simulation_memory_read",
         Some("memory-write") => "simulation_memory_write",
@@ -41,14 +42,35 @@ fn spec_file(service: &Service, file: &Path) -> Result<serde_json::Map<String, s
     Ok(spec)
 }
 
+fn jobs(word: &std::ffi::OsStr) -> Result<usize> {
+    word.to_str()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|n| (1..=64).contains(n))
+        .ok_or_else(|| Error::invalid("--jobs requires an integer from 1 to 64."))
+}
+
 fn standalone(service: &mut Service, args: &[OsString]) -> Result<serde_json::Value> {
-    let [_, flag, path] = args else {
-        return Err(Error::invalid("Use test --spec FILE.json."));
-    };
-    if flag != "--spec" {
-        return Err(Error::invalid("Use test --spec FILE.json."));
+    let (mut file, mut workers) = (None, None);
+    let mut options = args[1..].chunks(2);
+    for pair in &mut options {
+        match pair {
+            [key, value] if key == "--spec" && file.is_none() => file = Some(Path::new(value)),
+            [key, value] if key == "--jobs" && workers.is_none() => workers = Some(jobs(value)?),
+            _ => return Err(Error::invalid("Use test --spec FILE.json [--jobs N].")),
+        }
     }
-    let mut spec = spec_file(service, Path::new(path))?;
+    let mut spec = spec_file(
+        service,
+        file.ok_or_else(|| Error::invalid("Missing --spec."))?,
+    )?;
+    let tool = if spec.contains_key("cases") {
+        if let Some(n) = workers {
+            spec.insert("jobs".into(), n.into());
+        }
+        "simulation_batch"
+    } else {
+        "simulation_test"
+    };
     let path = spec
         .remove("path")
         .and_then(|v| v.as_str().map(std::path::PathBuf::from))
@@ -56,7 +78,7 @@ fn standalone(service: &mut Service, args: &[OsString]) -> Result<serde_json::Va
     let opened = service.call(Request::ProjectOpen { path })?;
     spec.insert("session".into(), opened["session_id"].clone());
     service.call(Request::from_json(
-        serde_json::json!({"tool":"simulation_test","arguments":spec}),
+        serde_json::json!({"tool":tool,"arguments":spec}),
     )?)
 }
 
@@ -68,12 +90,31 @@ fn simulation_request(
     let tool = simulation_tool(command)?;
     let mut arguments = serde_json::Map::new();
     let mut has_spec = false;
+    let (mut workers, mut fail_fast) = (None, false);
     let mut words = options.iter();
     while let Some(option) = words.next() {
         let key = option
             .to_str()
             .and_then(|s| s.strip_prefix("--"))
             .ok_or_else(|| Error::invalid("Expected a named simulation option."))?;
+        if tool == "simulation_batch" {
+            match key {
+                "jobs" if workers.is_none() => {
+                    workers = Some(jobs(
+                        words
+                            .next()
+                            .ok_or_else(|| Error::invalid("Missing --jobs value."))?,
+                    )?);
+                    continue;
+                }
+                "fail-fast" if !fail_fast => {
+                    fail_fast = true;
+                    continue;
+                }
+                "cases" if has_spec => return Err(Error::invalid("Choose --spec or --cases.")),
+                _ => {}
+            }
+        }
         let field = match key {
             "agent-id" => "agent_id",
             "auto-settle" => "auto_settle",
@@ -101,7 +142,11 @@ fn simulation_request(
                 "id" | "value" | "ticks" | "sample-every" | "address" | "count" => {
                     word.parse::<u64>().map_err(Error::invalid)?.into()
                 }
-                "spec" if tool == "simulation_test" && !has_spec => {
+                "spec"
+                    if matches!(tool, "simulation_test" | "simulation_batch")
+                        && !has_spec
+                        && !arguments.contains_key("cases") =>
+                {
                     has_spec = true;
                     let spec = spec_file(service, Path::new(word))?;
                     for (key, value) in spec {
@@ -111,7 +156,7 @@ fn simulation_request(
                     }
                     continue;
                 }
-                "steps" | "setup" => io::json_option(word)?,
+                "steps" | "setup" | "cases" => io::json_option(word)?,
                 "circuit" => circuit_selector(word),
                 "reset" | "auto-settle" | "enabled" => {
                     word.parse::<bool>().map_err(Error::invalid)?.into()
@@ -126,6 +171,12 @@ fn simulation_request(
             }
         };
         arguments.insert(field.into(), value);
+    }
+    if let Some(n) = workers {
+        arguments.insert("jobs".into(), n.into());
+    }
+    if fail_fast {
+        arguments.insert("fail_fast".into(), true.into());
     }
     Request::from_json(serde_json::json!({"tool":tool, "arguments":arguments}))
 }
@@ -345,14 +396,15 @@ fn help(args: &[OsString]) -> Result<serde_json::Value> {
     if data["tools"].as_array().unwrap().is_empty() {
         return Err(Error::invalid("Unknown command."));
     }
-    data["test"]="test --spec FILE.json accepts the simulation_test arguments with a project path in place of session. An assertion failure returns passed:false and exits unsuccessfully.".into();
-    data["usage"] = "logisim-agent [--root DIR] [--wasm-cache DIR] [--memory-limit-mib N] cli | mcp | test --spec FILE.json | GROUP COMMAND [OPTIONS]. Keep cli open and send one JSON object or argument array per line for session operations.".into();
+    data["test"]="test --spec FILE.json [--jobs N] accepts simulation_test or simulation_batch arguments with a project path in place of session. An assertion failure returns passed:false and exits unsuccessfully.".into();
+    data["usage"] = "logisim-agent [--root DIR] [--wasm-cache DIR] [--memory-limit-mib N] cli [--jobs N] | mcp | test --spec FILE.json [--jobs N] | GROUP COMMAND [OPTIONS]. Keep cli open and send one JSON object or argument array per line for session operations.".into();
     data["wasm_cache"] = "Optional Linux private Wasmtime cache. Use an absolute directory without '..', independent of --root. Omit for RAM only.".into();
     data["project"] = "project netlist|check --session ID [--circuit ID_OR_NAME]".into();
     data["simulation"] = concat!(
-        "simulation open|checkpoint|restore|fork|state|set-input|plugin-action|settle|step|tick|run|test|memory-read|memory-write|reset|enable --session ID. ",
+        "simulation open|checkpoint|restore|fork|state|set-input|plugin-action|settle|step|tick|run|test|batch|memory-read|memory-write|reset|enable --session ID. ",
         "Use checkpoint [--label TEXT], restore --checkpoint ID or fork [--checkpoint ID] with --session ID. ",
         "Use simulation test --session ID --spec FILE.json or --steps JSON. ",
+        "Use simulation batch --session ID (--spec FILE.json | --cases JSON) [--jobs N] [--fail-fast]. ",
         "Use --circuit ID_OR_NAME when opening. Use --id N, --agent-id TEXT or --label TEXT. Pass --path, --watch, --until, --vcd and --words as JSON. ",
         "Use --ticks N, --sample-every N, --include-state, --address N, --count N, --fill N, --clear or --hex-path FILE as applicable."
     ).into();

@@ -160,6 +160,7 @@ pub enum Request {
         watch: Option<Vec<Value>>,
     },
     SimulationRun(Run),
+    SimulationBatch(Box<simulation::batch::Batch>),
     SimulationTest {
         session: String,
         #[serde(flatten)]
@@ -249,6 +250,7 @@ impl<T: serde::de::DeserializeOwned> Patch<T> {
 impl Request {
     fn session(&self) -> Option<&str> {
         match self {
+            Self::SimulationBatch(batch) => Some(&batch.session),
             Self::ProjectNetlist { session, .. }
             | Self::ProjectCheck { session, .. }
             | Self::ProjectSnapshot { session }
@@ -582,6 +584,13 @@ impl Service {
             } => {
                 let (project, runtime) = self.runtime(&session)?;
                 runtime.observe(project, &session, path.as_deref(), watch.as_deref())
+            }
+            Request::SimulationBatch(batch) => {
+                let doc = self
+                    .sessions
+                    .get(&batch.session)
+                    .ok_or_else(unknown_session)?;
+                batch.execute(self, doc)
             }
             Request::SimulationTest { session, spec } => {
                 let doc = self.sessions.get(&session).ok_or_else(unknown_session)?;

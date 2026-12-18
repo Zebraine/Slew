@@ -1,0 +1,303 @@
+use super::{
+    BIN, Client,
+    action_project::register_file,
+    memory_project::{memory_project, native},
+};
+use logisim_core::{Component, Kind, MemoryInterface, Point, Project};
+use serde_json::{Value, json};
+use std::{fs, path::PathBuf, process::Command};
+
+struct Files(PathBuf);
+impl Files {
+    fn new(bytes: Vec<u8>) -> Self {
+        let path = std::env::temp_dir().join(format!("batch-{:016x}", getrandom::u64().unwrap()));
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("test.lrs"), bytes).unwrap();
+        Self(path)
+    }
+    fn root(&self) -> &str {
+        self.0.to_str().unwrap()
+    }
+}
+impl Drop for Files {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn ram_project(mut p: Project) -> Vec<u8> {
+    let c = &mut p.main_circuit_mut().circuit;
+    let mut ram = Component::new(Kind::Ram, Point::new(900, 200));
+    ram.label = "Data".into();
+    ram.memory.address_bits = 16;
+    ram.memory.interface = MemoryInterface::Separate;
+    c.add_component(ram);
+    let mut clock = Component::new(Kind::Clock, Point::new(800, 500));
+    clock.label = "Clock".into();
+    c.add_component(clock);
+    native(p)
+}
+
+#[test]
+fn fresh_and_checkpoint_cases_share_code_but_isolate_wasm_ram_and_vcd() {
+    let files = Files::new(ram_project(register_file()));
+    fs::write(files.0.join("test.hex"), "v2.0 raw\na5 01\n").unwrap();
+    let mut client = Client::start(&["--root", files.root(), "mcp"]);
+    client.initialize("2025-11-25");
+    let tools = client.call("tools/list", json!({}));
+    let schema = &tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["name"] == "simulation_batch")
+        .unwrap()["inputSchema"];
+    assert_eq!(schema["required"], json!(["session", "cases"]));
+    let cases = &schema["properties"]["cases"];
+    assert_eq!(cases["maxItems"], 256);
+    assert_eq!(schema["properties"]["jobs"]["maximum"], 64);
+    assert_eq!(
+        cases["items"]["properties"]["steps"]["items"]["$ref"],
+        "#/$defs/step"
+    );
+    let mut call = |name: &str, args: Value| {
+        let response = client.tool(name, args);
+        let result = &response["result"];
+        assert_eq!(
+            result["content"][0]["text"],
+            result["structuredContent"].to_string()
+        );
+        assert_eq!(result["isError"], false, "{response}");
+        result["structuredContent"]["data"].clone()
+    };
+    let id = call("project_open", json!({"path":"test.lrs"}))["session_id"].clone();
+    let args = json!({"session":id});
+    let opened = call("simulation_open", args.clone());
+    assert_eq!(opened["plugins"][0]["status"], "loaded");
+    call(
+        "simulation_plugin_action",
+        json!({"session":id,"id":1,"action":"write","argument":"1 ABC"}),
+    );
+    call(
+        "simulation_memory_write",
+        json!({"session":id,"label":"Data","words":[77]}),
+    );
+    let checkpoint = call("simulation_checkpoint", args.clone())["checkpoint_id"].clone();
+    let baseline = call("simulation_state", args.clone());
+    for fork in [false, true] {
+        let cases: Vec<_> = (0..8)
+            .map(|i| {
+                let setup = if fork {
+                    json!([])
+                } else {
+                    json!([{"ram":"Data","hex_path":"test.hex"}])
+                };
+                let mut case = json!({"name":format!("case-{i}"),"setup":setup,"steps":[
+                {"assert_memory":{"target":"Data","words":[if fork{77}else{165}]}},
+                {"assert":{"target":3,"op":"eq","value":if fork {0xabc}else{0}}},
+                {"plugin_action":{"target":1,"action":"write","argument":format!("1 {:X}",i+1)}},
+                {"tick":{"count":8-i}},
+                {"assert":{"target":3,"op":"eq","value":i+1}}]});
+                if i == 0 {
+                    case["vcd"] = json!({"path":"trace.vcd"});
+                }
+                case
+            })
+            .collect();
+        let mut spec = json!({"session":id,"jobs":1,"watch":["Clock",3],"cases":cases});
+        if fork {
+            spec["checkpoint"] = checkpoint.clone();
+        }
+        let one = call("simulation_batch", spec.clone());
+        assert_eq!(one["passed_count"], 8, "{one}");
+        let wave = files.0.join("trace.vcd");
+        let bytes = fs::read(&wave).unwrap();
+        fs::remove_file(&wave).unwrap();
+        spec["jobs"] = 4.into();
+        let four = call("simulation_batch", spec);
+        assert_eq!(four["jobs"], 4);
+        assert_eq!(one["cases"].to_string(), four["cases"].to_string());
+        assert_eq!(bytes, fs::read(&wave).unwrap());
+        fs::remove_file(wave).unwrap();
+        for i in 0..8 {
+            assert_eq!(four["cases"][i]["name"], format!("case-{i}"));
+            assert_eq!(four["cases"][i]["ticks"], 8 - i);
+        }
+        assert_eq!(call("simulation_state", args.clone()), baseline);
+    }
+    let reset = call(
+        "simulation_batch",
+        json!({"session":id,"cases":[{"checkpoint":checkpoint,"reset":true,"steps":[{"assert_memory":{"target":"Data","words":[0]}}]}]}),
+    );
+    assert_eq!(reset["passed"], true, "{reset}");
+    client.finish();
+}
+
+#[test]
+fn standalone_exit_codes_cli_overrides_and_preflight() {
+    let files = Files::new(memory_project());
+    let mut suite = json!({"jobs":1,"circuit":"Bank","watch":["Clk"],"cases":vec![json!({"steps":[{"assert_memory":{"target":"Data","words":[0]}}]});4]});
+    let run = |suite: &Value, passed: bool| {
+        let mut input = suite.clone();
+        input["path"] = "test.lrs".into();
+        fs::write(files.0.join("suite.json"), input.to_string()).unwrap();
+        let result = Command::new(BIN)
+            .args([
+                "--root",
+                files.root(),
+                "test",
+                "--spec",
+                "suite.json",
+                "--jobs",
+                "4",
+            ])
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(v["data"]["passed"], passed, "{v}");
+        assert_eq!(v["data"]["jobs"], 4);
+        assert_eq!(result.status.success(), passed);
+    };
+    run(&suite, true);
+    suite["cases"][0]["steps"][0]["assert_memory"]["words"] = json!([1]);
+    run(&suite, false);
+    suite["jobs"] = 2.into();
+    fs::write(files.0.join("batch.json"), suite.to_string()).unwrap();
+    let mut client = Client::start(&["--root", files.root(), "cli"]);
+    client.send(json!(["project", "open", "--path", "test.lrs"]));
+    let id = client.read()["data"]["session_id"].clone();
+    client.send(json!([
+        "simulation",
+        "batch",
+        "--session",
+        id,
+        "--jobs",
+        "1",
+        "--spec",
+        "batch.json",
+        "--fail-fast"
+    ]));
+    let report = client.read();
+    assert_eq!(report["data"]["failed_count"], 1, "{report}");
+    assert_eq!(report["data"]["skipped_count"], 3);
+    client.send(json!([
+        "simulation",
+        "batch",
+        "--session",
+        id,
+        "--cases",
+        r#"[{"steps":[{"tick":{}}]}]"#
+    ]));
+    assert_eq!(client.read()["data"]["passed"], true);
+    let wave = json!({"steps":[{"tick":{}}],"vcd":{"output":"trace.vcd"}});
+    for (case, code) in [
+        (
+            json!({"steps":[{"tick":{}}],"vcd":{"path":"./trace.vcd"}}),
+            "invalid_arguments",
+        ),
+        (json!({"steps":[]}), "invalid_arguments"),
+        (
+            json!({"steps":[{"reset":{}}],"checkpoint":"absent"}),
+            "invalid_checkpoint",
+        ),
+        (
+            json!({"steps":[{"memory_write":{"target":"Left/Data","hex_path":"../outside.hex"}}]}),
+            "path_outside_root",
+        ),
+        (
+            json!({"steps":[{"settle":{}}],"memory_limit_mib":2}),
+            "invalid_arguments",
+        ),
+    ] {
+        client.send(json!({"tool":"simulation_batch","arguments":{"session":id,"watch":["Left/Clk"],"cases":[wave,case]}}));
+        let response = client.read();
+        assert_eq!(response["error"]["code"], code, "{response}");
+        assert!(!files.0.join("trace.vcd").exists());
+    }
+    client.finish();
+}
+
+#[test]
+fn low_limit_rejects_growth_and_preserves_the_parent() {
+    let files = Files::new(ram_project(Project::default()));
+    for (name, n) in [("small", 7000), ("large", 20000)] {
+        fs::write(
+            files.0.join(format!("{name}.hex")),
+            format!("v2.0 raw\n{}", "1 0 ".repeat(n)),
+        )
+        .unwrap();
+    }
+    let mut c = Client::start(&["--memory-limit-mib", "1", "--root", files.root(), "cli"]);
+    c.send(json!(["project", "open", "--path", "test.lrs"]));
+    let id = c.read()["data"]["session_id"].clone();
+    let mut call = |tool: &str, mut args: Value| {
+        args["session"] = id.clone();
+        c.send(json!({"tool":tool,"arguments":args}));
+        c.read()
+    };
+    let check = |e: &Value, category: &str| {
+        assert_eq!(e["code"], "memory_limit", "{e}");
+        let d = &e["details"];
+        assert_eq!(d["category"], category);
+        assert_eq!(d["limit_bytes"], 1048576);
+        assert_eq!(d["breakdown"].as_object().unwrap().len(), 5);
+        assert!(
+            d["used_bytes"].as_u64().unwrap() + d["requested_bytes"].as_u64().unwrap() > 1048576
+        );
+    };
+    assert_eq!(call("simulation_open", json!({}))["ok"], true);
+    assert_eq!(
+        call(
+            "simulation_memory_write",
+            json!({"label":"Data","hex_path":"small.hex"})
+        )["ok"],
+        true
+    );
+    let saved = call("simulation_checkpoint", json!({}))["data"]["checkpoint_id"].clone();
+    assert!(saved.is_string());
+    let branch = json!({"checkpoint":saved});
+    check(
+        &call("simulation_checkpoint", json!({}))["error"],
+        "checkpoints",
+    );
+    check(
+        &call("simulation_fork", branch.clone())["error"],
+        "runtimes",
+    );
+    check(
+        &call(
+            "simulation_memory_write",
+            json!({"label":"Data","hex_path":"large.hex"}),
+        )["error"],
+        "runtimes",
+    );
+    let report = call(
+        "simulation_batch",
+        json!({"jobs":1,"checkpoint":saved,"fail_fast":true,"cases":vec![json!({"steps":[{"tick":{}}]});2]}),
+    );
+    assert_eq!(report["data"]["error_count"], 1, "{report}");
+    assert_eq!(report["data"]["skipped_count"], 1);
+    check(&report["data"]["cases"][0]["error"], "batch");
+    let failed = call(
+        "simulation_run",
+        json!({"ticks":20000,"watch":["Clock"],"vcd":{"output":"failed.vcd"}}),
+    );
+    check(&failed["error"], "vcd");
+    assert!(!files.0.join("failed.vcd").exists());
+    assert_eq!(call("simulation_state", json!({}))["data"]["ticks"], 0);
+    assert_eq!(
+        call("simulation_memory_read", json!({"label":"Data","count":2}))["data"]["words"],
+        json!([1, 0])
+    );
+    assert_eq!(call("simulation_restore", branch)["ok"], true);
+    assert_eq!(
+        call(
+            "simulation_memory_write",
+            json!({"label":"Data","clear":true})
+        )["ok"],
+        true
+    );
+    assert_eq!(
+        call("simulation_fork", json!({"checkpoint":saved}))["ok"],
+        true
+    );
+    c.finish();
+}

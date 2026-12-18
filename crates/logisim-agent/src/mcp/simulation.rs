@@ -68,8 +68,8 @@ fn condition() -> Value {
 }
 
 fn vcd() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["output"],
-        "properties":{"output":{"type":"string","minLength":1,"description":"New .vcd under --root, up to 16 MiB."},
+    json!({"type":"object","additionalProperties":false,"oneOf":[{"required":["output"]},{"required":["path"]}],
+        "properties":{"path":{"type":"string","minLength":1,"description":"Alias for output."},"output":{"type":"string","minLength":1,"description":"New .vcd under --root, up to 16 MiB."},
         "signals":{"type":"array","minItems":1,"maxItems":target::MAX_WATCH,"items":{"$ref":"#/$defs/signal"},"description":"Defaults to watch."},
         "max_samples":{"type":"integer","minimum":1,"maximum":crate::simulation::vcd::MAX_SAMPLES,"description":"Includes the initial sample."}}})
 }
@@ -102,6 +102,7 @@ pub(super) fn extend(tool: &str, schema: &mut Value) {
             }
         }
         "simulation_test" => testbench(schema),
+        "simulation_batch" => test_schema::batch(schema),
         "simulation_set_input" => {
             identity(schema);
             schema["properties"]["value"] = unsigned();

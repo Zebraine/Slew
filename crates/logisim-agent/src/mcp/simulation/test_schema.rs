@@ -75,3 +75,29 @@ pub(super) fn testbench(schema: &mut Value) {
     schema["required"] = json!(["session", "steps"]);
     schema["description"]="Up to 4096 operations including setup and 1000000 requested ticks plus event batches. Stops on the first assertion failure, with its zero-based index and the last 16 watch samples.".into();
 }
+
+pub(super) fn batch(schema: &mut Value) {
+    use crate::simulation::batch::{MAX_CASES, MAX_JOBS};
+    testbench(schema);
+    let fields = &mut schema["properties"];
+    fields["checkpoint"] = json!({"type":"string","description":"Fork a settled checkpoint in this session. It selects both circuit and mode."});
+    fields["reset"] = json!({"type":"boolean","description":"Defaults to true for fresh cases and false for checkpoint cases."});
+    fields["mode"].as_object_mut().unwrap().remove("default");
+    let pinned = json!({"not":{"required":["checkpoint"],"anyOf":[{"required":["circuit"]},{"required":["mode"]}]}});
+    let mut case = args(&["steps"], fields.clone());
+    case["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("session");
+    case["properties"]["name"] = json!({"type":"string","maxLength":128});
+    case["allOf"] = json!([pinned]);
+    for key in ["setup", "steps", "vcd"] {
+        fields.as_object_mut().unwrap().remove(key);
+    }
+    fields["cases"] = json!({"type":"array","items":case,"minItems":1,"maxItems":MAX_CASES});
+    fields["jobs"] = json!({"type":"integer","minimum":1,"maximum":MAX_JOBS});
+    fields["fail_fast"] = json!({"type":"boolean","default":false});
+    schema["allOf"] = json!([pinned,{"if":{"required":["checkpoint"]},"then":{"properties":{"cases":{"items":{"not":{"anyOf":[{"required":["circuit"]},{"required":["mode"]}]}}}}}}]);
+    schema["required"] = json!(["session", "cases"]);
+    schema["description"]="Cases inherit defaults and can override a checkpoint. Each VCD requires a unique destination. Results follow input order.".into();
+}

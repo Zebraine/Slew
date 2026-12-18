@@ -28,7 +28,7 @@ impl Effect {
     }
 }
 
-const TOOLS: [(&str, &str, Effect); 29] = [
+const TOOLS: [(&str, &str, Effect); 30] = [
     (
         "plugin_catalog",
         "Inspect a Wasm manifest, tool ports, actions, keyboard bindings (action and keys) and document property schemas.",
@@ -147,6 +147,11 @@ const TOOLS: [(&str, &str, Effect); 29] = [
     (
         "simulation_test",
         "Run isolated setup and declarative steps on a fresh simulator. Returns pass counts, first failure with recent trace, final watch and optional create-only VCD.",
+        Effect::Additive { idempotent: false },
+    ),
+    (
+        "simulation_batch",
+        "Run isolated fresh or checkpoint-based tests in parallel. Results follow input order. Each case can create a separate VCD.",
         Effect::Additive { idempotent: false },
     ),
     (
@@ -316,7 +321,11 @@ pub fn tool_list() -> Value {
         let mut schema = json!({"type":"object", "properties":properties, "required":required, "additionalProperties":false});
         if matches!(
             name,
-            "simulation_open" | "project_netlist" | "project_check" | "simulation_test"
+            "simulation_open"
+                | "project_netlist"
+                | "project_check"
+                | "simulation_test"
+                | "simulation_batch"
         ) {
             schema["properties"]["circuit"] = json!({"oneOf":[{"type":"integer","minimum":1},{"type":"string","minLength":1}],"description":"Circuit ID, circuit agent_id or exact name."});
         }
