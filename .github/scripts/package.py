@@ -24,6 +24,10 @@ TARGETS = (
     "x86_64-apple-darwin",
 )
 AGENT_EXAMPLES = ("counter", "adder", "register-file")
+LUMEN_FILES = (
+    "README.md", "lumen_soc.lrs", "lumenos.hex", "bringup.hex",
+    "build_lumen_soc.py", "verify_lumenos.py",
+)
 
 
 def build_matrix(release, macos_runner="macos-latest"):
@@ -155,6 +159,13 @@ def package(target, plugins):
                 check_native_example(agent_executable, destination_file, plugin_paths)
             if group == "agent":
                 shutil.copyfile(source_dir / "README.md", examples / "README.md")
+                lumen = examples / "lumenOS"
+                lumen.mkdir()
+                for filename in LUMEN_FILES:
+                    shutil.copyfile(source_dir / "lumenOS" / filename, lumen / filename)
+                check_native_example(
+                    agent_executable, lumen / "lumen_soc.lrs", {"../../../plugins/lumen-io/lumen-io.wasm"},
+                )
             if group == "game":
                 sources = sorted((ROOT / "examples" / group).glob("*.asm"))
                 images = sorted((ROOT / "examples" / group).glob("*.hex"))

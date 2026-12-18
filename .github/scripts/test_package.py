@@ -8,6 +8,7 @@ from pathlib import Path
 import runpy
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zipfile
@@ -47,6 +48,10 @@ def check_inventory(root, package, names):
         expected.update(p.relative_to(root) for p in (root / "examples" / group).iterdir()
                         if p.suffix in suffixes)
     expected.update(Path("examples/agent") / f"{name}.lrs" for name in names)
+    expected.update(Path("examples/agent/lumenOS") / name for name in (
+        "README.md", "lumen_soc.lrs", "lumenos.hex", "bringup.hex",
+        "build_lumen_soc.py", "verify_lumenos.py",
+    ))
     for rel in expected:
         if (package / rel).read_bytes() != (root / rel).read_bytes():
             raise ValueError(f"Packaged file differs from its source: {rel}")
@@ -94,6 +99,14 @@ def check_archive(archive, plugin_check=None):
         examples = package / "examples/agent"
 
         binary = package / ("logisim-agent.exe" if os.name == "nt" else "logisim-agent")
+        lumen = examples / "lumenOS"
+        inspected = json.loads(subprocess.check_output(
+            [binary, "lrs", "inspect", "--input", lumen / "lumen_soc.lrs"], cwd=package,
+        ))
+        source, = inspected["data"]["plugin_sources"]
+        if source["path"] != "../../../plugins/lumen-io/lumen-io.wasm" or source.get("fallback"):
+            raise ValueError("Expected the package-relative Lumen I/O module")
+        subprocess.run([sys.executable, "-B", lumen / "verify_lumenos.py"], cwd=package, check=True)
         with subprocess.Popen([binary, "cli"], cwd=package, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True, encoding="utf-8") as process:
             for module in sorted((package / "plugins").glob("*/*.wasm")):
