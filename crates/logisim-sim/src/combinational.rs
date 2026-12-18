@@ -5,6 +5,10 @@
 //! changes propagation, samples state, or assumes that a subcircuit is stateless.
 mod expression;
 pub(crate) use expression::InlineFrame;
+pub use expression::bitslice::{
+    CombinationalError, CombinationalEvaluator, CombinationalModel, Mismatch, Pin,
+    check_equivalence,
+};
 pub(crate) mod graph;
 pub use expression::{CompileStats, CompiledCircuit, EvaluationError, EvaluationStats, Evaluator};
 #[cfg(test)]
@@ -268,6 +272,8 @@ pub(crate) fn classify(c: &Component) -> Classification {
         | Kind::Constant
         | Kind::Power
         | Kind::Ground
+        | Kind::Transistor
+        | Kind::TransmissionGate
         | Kind::ControlledBuffer
         | Kind::ControlledInverter
         | Kind::BitExtender
@@ -291,7 +297,6 @@ pub(crate) fn classify(c: &Component) -> Classification {
         }
         Kind::Plugin => Boundary(B::Plugin),
         Kind::Subcircuit(_) => Boundary(B::Hierarchy),
-        Kind::Transistor | Kind::TransmissionGate => Boundary(B::UnsupportedComponent),
         Kind::Pin
         | Kind::PullResistor
         | Kind::Tunnel

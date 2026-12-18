@@ -19,6 +19,7 @@ pub(super) enum Operation {
     Constant(Value),
     Interface(logisim_core::PinPull),
     Controlled(ControlledLogic),
+    Switch(u8, Option<logisim_core::TransistorType>),
     Extend(u8, Extension),
 }
 
@@ -50,6 +51,10 @@ impl Operation {
             Kind::Constant => Self::Constant(Value::known(c.bits, c.constant)),
             Kind::Power => Self::Constant(Value::filled(c.bits, Bit::One)),
             Kind::Ground => Self::Constant(Value::known(c.bits, 0)),
+            Kind::Transistor | Kind::TransmissionGate => Self::Switch(
+                c.bits,
+                (c.kind == Kind::Transistor).then_some(c.transistor.transistor_type),
+            ),
             Kind::ControlledBuffer | Kind::ControlledInverter => {
                 Self::Controlled(c.controlled_logic().expect("matched component kind"))
             }
@@ -92,6 +97,13 @@ impl Operation {
             Self::Pla(p) => pla::evaluate(p, ports[1], ports[2].bit(0)),
             Self::Constant(value) => *value,
             Self::Interface(pull) => crate::pins::apply_pull(*pull, ports[0]),
+            Self::Switch(bits, kind) => crate::transistors::evaluate_switch(
+                *bits,
+                *kind,
+                ports[1],
+                ports[2].bit(0),
+                ports.get(3).map_or(Bit::Unknown, |p| p.bit(0)),
+            ),
             Self::Controlled(c) => bus::evaluate(c, ports[1], ports[2].bit(0)),
             Self::Extend(width, extension) => {
                 let input = ports[1];

@@ -1,3 +1,4 @@
+mod bitslice;
 use super::*;
 use crate::Bit;
 use logisim_core::{Component, Facing, Gate, Point};

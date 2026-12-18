@@ -198,6 +198,58 @@ impl CompiledTemplate {
         self.0.links.clone()
     }
 
+    pub(crate) fn combinational_parts(
+        &self,
+    ) -> Result<
+        (
+            &Circuit,
+            &network::Network,
+            crate::combinational::CompiledCircuit,
+        ),
+        String,
+    > {
+        use crate::combinational::{BoundaryReason, Classification, classify};
+        for (&id, d) in &self.0.definitions {
+            for c in &d.circuit.components {
+                if let Classification::Boundary(reason) = classify(c)
+                    && !matches!(
+                        reason,
+                        BoundaryReason::Hierarchy | BoundaryReason::ExternalInput
+                    )
+                {
+                    return Err(format!(
+                        "Circuit {id}, component {} ({:?}): {reason:?}",
+                        c.id, c.kind
+                    ));
+                }
+                if id != self.root()
+                    && c.kind == Kind::Pin
+                    && !c.output
+                    && c.pin.three_state
+                    && c.pin.pull != logisim_core::PinPull::None
+                {
+                    return Err(format!(
+                        "Circuit {id}, pulled three-state input {} retains initial state",
+                        c.id
+                    ));
+                }
+            }
+        }
+        let schedule = self.schedule().map_err(|e| e.to_string())?;
+        let root = &self.0.definitions[&self.root()];
+        let compiled = if schedule.active.len() > 1 {
+            schedule::Schedule::flatten(&self.bind(self.registry())?).map_err(|e| e.to_string())?
+        } else {
+            schedule
+                .programs
+                .get(&self.root())
+                .unwrap_or_else(|| root.stable.as_ref().expect("preflighted definition"))
+                .compiled
+                .clone()
+        };
+        Ok((&root.circuit, &root.network, compiled))
+    }
+
     pub fn root(&self) -> Id {
         self.0.root
     }

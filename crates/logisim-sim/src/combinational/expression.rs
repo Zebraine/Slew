@@ -1,4 +1,6 @@
 //! Dense, immutable expression plans. No event queue, clock or mutable circuit state.
+#[path = "bitslice.rs"]
+pub(super) mod bitslice;
 mod incremental;
 mod inline;
 pub(crate) use inline::InlineFrame;

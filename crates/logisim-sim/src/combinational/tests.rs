@@ -248,7 +248,6 @@ fn hidden_state_and_opaque_components_are_boundaries_while_rom_is_pure() {
         Kind::Plugin,
         Kind::Subcircuit(123),
         Kind::Button,
-        Kind::Transistor,
     ]
     .into_iter()
     .enumerate()
@@ -272,7 +271,6 @@ fn hidden_state_and_opaque_components_are_boundaries_while_rom_is_pure() {
             BoundaryReason::Plugin,
             BoundaryReason::Hierarchy,
             BoundaryReason::Interaction,
-            BoundaryReason::UnsupportedComponent
         ]
     );
 }

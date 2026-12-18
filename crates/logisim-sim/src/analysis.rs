@@ -204,7 +204,15 @@ fn validate_stateless(project: &Project, root: Id, cancelled: &impl Fn() -> bool
                 stack.push((child, depth + 1));
                 continue;
             }
-            if let Classification::Boundary(reason) = classify(component) {
+            // Boolean synthesis retains its original component subset even
+            // though four-state simulation also evaluates pass transistors.
+            let class = match component.kind {
+                Kind::Transistor | Kind::TransmissionGate => {
+                    Classification::Boundary(BoundaryReason::UnsupportedComponent)
+                }
+                _ => classify(component),
+            };
+            if let Classification::Boundary(reason) = class {
                 let message = match reason {
                     BoundaryReason::ExternalInput => continue,
                     BoundaryReason::State => {

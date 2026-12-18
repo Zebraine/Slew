@@ -189,33 +189,60 @@ impl Schedule {
             if paths.len() == 1 || schedule.programs.contains_key(&state.definition) {
                 continue;
             }
-            let mut indices = BTreeMap::new();
-            let frames: Vec<_> = paths
-                .iter()
-                .enumerate()
-                .map(|(index, &path)| {
-                    indices.insert(path.clone(), index);
-                    let local = &sim.states[path].sim;
-                    let parent = (path != root).then(|| {
-                        let (id, parent) = path.split_last().unwrap();
-                        (
-                            indices[parent],
-                            sim.states[parent].sim.circuit.component(*id).unwrap(),
-                        )
-                    });
-                    InlineFrame {
-                        network: &local.network,
-                        circuit: &local.circuit,
-                        analysis: plan(local).compiled.analysis(),
-                        parent,
-                        ranks: &ranks[path],
-                    }
-                })
-                .collect();
+            let frames = Self::frames(sim, &paths, &ranks);
             let expanded = plan(&state.sim).expanded(&state.sim, &frames);
             schedule.programs.insert(state.definition, expanded);
         }
         Ok(schedule)
+    }
+
+    // A verification pass can flatten stateless bridges left by the interactive
+    // inlining policy (floating outputs, passive displays and large assemblies).
+    // The validated project-wide expansion limits still apply.
+    pub(super) fn flatten(sim: &ProjectSimulator) -> Result<combinational::CompiledCircuit, Error> {
+        let owners = sim.states.keys().map(|p| (p.clone(), 0)).collect();
+        let mut schedule = Self::default();
+        schedule.active.push(Active {
+            path: vec![],
+            net_base: 0,
+            outgoing: vec![],
+        });
+        let ranks = schedule.check_stable_bridges(sim, &owners)?;
+        let paths: Vec<_> = sim.states.keys().collect();
+        Ok(combinational::CompiledCircuit::inline(&Self::frames(
+            sim, &paths, &ranks,
+        )))
+    }
+
+    fn frames<'a>(
+        sim: &'a ProjectSimulator,
+        paths: &[&Path],
+        ranks: &'a BTreeMap<Path, Vec<usize>>,
+    ) -> Vec<InlineFrame<'a>> {
+        let root = paths[0];
+        let mut indices = BTreeMap::new();
+        paths
+            .iter()
+            .enumerate()
+            .map(|(index, &path)| {
+                indices.insert(path.clone(), index);
+                let local = &sim.states[path].sim;
+                let parent = (path != root).then(|| {
+                    let (id, parent) = path.split_last().unwrap();
+                    (
+                        indices[parent],
+                        sim.states[parent].sim.circuit.component(*id).unwrap(),
+                    )
+                });
+                InlineFrame {
+                    network: &local.network,
+                    circuit: &local.circuit,
+                    analysis: plan(local).compiled.analysis(),
+                    parent,
+                    ranks: &ranks[path],
+                }
+            })
+            .collect()
     }
 
     // Check the uncontracted graph first. A state output has no incoming
