@@ -119,11 +119,16 @@ fn only_supported_root_inputs_accept_their_actual_control_width_and_unknown() {
     s.act("simulation_set_input", json!({"id":2,"value":1}));
     let dip = s.act("simulation_set_input", json!({"id":3,"value":15}));
     assert_eq!(dip["state"]["inputs"][2]["value"]["number"], 15);
+    let pressed = s.act("simulation_set_input", json!({"id":4,"value":1}));
+    assert_eq!(pressed["state"]["inputs"][3]["value"]["number"], 1);
+    let released = s.act("simulation_set_input", json!({"id":4,"value":0}));
+    assert_eq!(released["state"]["inputs"][3]["value"]["number"], 0);
     for args in [
         json!({"id":2,"value":2}),
         json!({"id":2,"unknown":true}),
         json!({"id":3,"value":16}),
-        json!({"id":4,"value":0}),
+        json!({"id":4,"value":2}),
+        json!({"id":4,"unknown":true}),
         json!({"id":5,"value":0}),
         json!({"id":6,"value":0}),
         json!({"id":99,"value":0}),
@@ -133,11 +138,11 @@ fn only_supported_root_inputs_accept_their_actual_control_width_and_unknown() {
             "invalid_input"
         );
     }
-    assert_eq!(s.state(), dip["state"]);
+    assert_eq!(s.state(), released["state"]);
     let tick = s.act("simulation_tick", json!({}));
     assert_eq!(tick["reason"], "no_clocks");
     assert_eq!(tick["changed"], false);
-    assert_eq!(tick["state"], dip["state"]);
+    assert_eq!(tick["state"], released["state"]);
     assert_eq!(fs::read(s.temp.0.join("test.circ")).unwrap(), old);
 }
 

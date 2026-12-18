@@ -101,11 +101,16 @@ impl Runtime {
             .expect("selected circuit")
             .circuit
             .component(id)
-            .filter(|c| matches!(c.kind, Kind::Pin | Kind::Switch | Kind::DipSwitch))
+            .filter(|c| {
+                matches!(
+                    c.kind,
+                    Kind::Pin | Kind::Button | Kind::Switch | Kind::DipSwitch
+                )
+            })
             .ok_or_else(|| {
                 Error::new(
                     "invalid_input",
-                    "Expected a root input Pin, Switch or DipSwitch.",
+                    "Expected a root input Pin, Button, Switch or DipSwitch.",
                 )
             })?;
         let current = self

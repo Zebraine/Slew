@@ -126,7 +126,7 @@ const TOOLS: [(&str, &str, Effect); 33] = [
     ),
     (
         "simulation_set_input",
-        "Set a root Pin, Switch or DipSwitch input by id, agent_id or label. Enabled propagation settles immediately.",
+        "Set a root Pin, Button, Switch or DipSwitch input by id, agent_id or label. Enabled propagation settles immediately.",
         Effect::Modifies { idempotent: true },
     ),
     (
