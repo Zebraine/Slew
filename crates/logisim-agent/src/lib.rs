@@ -8,13 +8,16 @@ use std::{
 
 pub mod cli;
 mod digest;
+mod errors;
 pub mod io;
 pub mod mcp;
 mod memory;
 mod native;
 mod paths;
 mod plugins;
+pub mod policy;
 mod project;
+pub mod schema;
 mod settings;
 mod simulation;
 use project::Session;
@@ -36,6 +39,10 @@ pub struct Error {
 }
 impl Error {
     pub fn new(code: &'static str, message: impl ToString) -> Self {
+        debug_assert!(
+            errors::CODES.iter().any(|(name, _)| *name == code),
+            "Unregistered Agent error {code}"
+        );
         Self {
             code,
             message: message.to_string(),

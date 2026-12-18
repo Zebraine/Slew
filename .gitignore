@@ -45,6 +45,7 @@
 !/crates/**/Cargo.toml
 !/crates/**/build.rs
 !/crates/**/src/**/*.rs
+!/crates/logisim-agent/python/logisim_agent.py
 !/crates/logisim-ui/examples/*.rs
 
 # Bundled plugin source packages and their portable runtime modules.

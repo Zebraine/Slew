@@ -395,7 +395,53 @@ fn project_operations() -> Value {
     json!({"type":"array","items":{"oneOf":variants}})
 }
 
-/// Shared operation catalog for MCP tools/list and CLI help.
+fn describe_parameters(tool: &str, schema: &mut Value) {
+    for (key, field) in schema["properties"].as_object_mut().unwrap() {
+        if field.get("description").is_some() {
+            continue;
+        }
+        let description = match key.as_str() {
+            "action" => "Action ID declared by the plugin.",
+            "agent_id" => "Persistent component ID.",
+            "backup" => "Back up the previous file before replacing it.",
+            "cases" => "Ordered tests with optional per-case setup and overrides.",
+            "clear" => "Clear the entire RAM image.",
+            "config" => "Portable preferences file.",
+            "count" => "Number of memory words.",
+            "dry_run" => "Preview without committing the batch.",
+            "enabled" => "Enable automatic propagation.",
+            "expected_output_sha256" => "Required revision when replacing an existing output.",
+            "expected_sha256" => "Require this file revision before proceeding.",
+            "fail_fast" => "Stop scheduling cases after failure.",
+            "fill" => "Word to repeat over the requested range.",
+            "id" => "Numeric component ID in the selected circuit.",
+            "id_seed" => "Seed for reproducible document IDs.",
+            "jobs" => "Maximum concurrent workers.",
+            "label" if tool == "simulation_checkpoint" => "Optional checkpoint label.",
+            "label" => "Exact component label.",
+            "main" => "Name of the initial circuit.",
+            "mode" => "Simulation execution mode.",
+            "ops" => "Ordered edits to validate and commit atomically.",
+            "output" => "Destination project path.",
+            "path" if tool == "plugin_catalog" => "Wasm module path.",
+            "path" => "Project file path.",
+            "samples" => "Sample count for wide inputs.",
+            "seed" => "Seed for reproducible sampling.",
+            "session" => "Session ID returned by create, open or fork.",
+            "setup" => "Initial input, plugin and RAM operations.",
+            "steps" => "Ordered simulation operations and assertions.",
+            "unknown" => "Drive a three-state input with X.",
+            "value" => "Unsigned value within the input width.",
+            "vcd" => "Waveform output and signals to record.",
+            "watch" => "Signals to observe in request order.",
+            "words" => "Consecutive binary or hexadecimal words.",
+            _ => continue,
+        };
+        field["description"] = description.into();
+    }
+}
+
+/// Shared operation catalog for MCP tools/list, CLI help and schema exports.
 pub fn tool_list() -> Value {
     let string = json!({"type":"string","minLength":1});
     let mut tools = Vec::with_capacity(TOOLS.len());
@@ -465,6 +511,7 @@ pub fn tool_list() -> Value {
             schema["properties"]["circuit"] = json!({"oneOf":[{"type":"integer","minimum":1},{"type":"string","minLength":1}],"description":"Circuit ID, circuit agent_id or exact name."});
         }
         simulation::extend(name, &mut schema);
+        describe_parameters(name, &mut schema);
         if name == "simulation_plugin_action" {
             schema["oneOf"] = json!([
                 {"required":["id"],"properties":{"id":{"type":"integer"}}},

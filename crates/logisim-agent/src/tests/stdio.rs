@@ -23,6 +23,8 @@ mod parallel;
 mod rooted;
 #[path = "stdio/routing.rs"]
 mod routing;
+#[path = "stdio/scripting.rs"]
+mod scripting;
 #[path = "stdio/testbench.rs"]
 mod testbench;
 

@@ -7,10 +7,15 @@ use std::path::{Path, PathBuf};
 
 impl Service {
     pub(crate) fn new_output(&self, output: &Path, extension: &str) -> Result<PathBuf> {
+        self.output_path(output, Some(extension))
+    }
+
+    pub(crate) fn output_path(&self, output: &Path, extension: Option<&str>) -> Result<PathBuf> {
         let path = std::path::absolute(self.resolve_path(output)?).map_err(io::file_error)?;
-        if !path
-            .extension()
-            .is_some_and(|s| s.eq_ignore_ascii_case(extension))
+        if let Some(extension) = extension
+            && !path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case(extension))
         {
             return Err(Error::invalid(format!(
                 "Expected a .{extension} output file."
@@ -66,7 +71,7 @@ impl Service {
 fn invalid(e: logisim_file::Error) -> Error {
     Error::new("invalid_project", e)
 }
-fn write_new(path: &Path, bytes: &[u8]) -> Result<Value> {
+pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<Value> {
     publish(path, bytes, logisim_file::MAX_BYTES)?;
     Ok(json!({"path":path,"sha256":digest::sha256(bytes)}))
 }

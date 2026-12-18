@@ -1,5 +1,5 @@
-use logisim_agent::mcp;
 use logisim_agent::{Error, Patch, ProjectOp, Request, Result, Service, envelope, io};
+use logisim_agent::{mcp, schema};
 use std::{ffi::OsString, path::Path, process::ExitCode};
 
 fn simulation_tool(command: &std::ffi::OsStr) -> Result<&'static str> {
@@ -400,7 +400,8 @@ fn startup(mut args: &[OsString]) -> Result<(Service, &[OsString])> {
 
 fn help(args: &[OsString]) -> Result<serde_json::Value> {
     let mut data = mcp::tool_list();
-    if args.len() > 1 {
+    let commands = schema::commands();
+    if args.len() > 1 && !matches!(args[0].to_str(), Some("sdk" | "schema")) {
         let group = args[0].to_str().unwrap_or_default();
         let selected = match args {
             [_, command, _] if group == "simulation" => Some(simulation_tool(command)?.to_owned()),
@@ -428,8 +429,9 @@ fn help(args: &[OsString]) -> Result<serde_json::Value> {
     if data["tools"].as_array().unwrap().is_empty() {
         return Err(Error::invalid("Unknown command."));
     }
-    data["test"]="test --spec FILE.json [--jobs N] accepts simulation_test or simulation_batch arguments with a project path in place of session. An assertion failure returns passed:false and exits unsuccessfully.".into();
-    data["usage"] = "logisim-agent [--root DIR] [--wasm-cache DIR] [--memory-limit-mib N] cli [--jobs N] | mcp | test --spec FILE.json [--jobs N] | GROUP COMMAND [OPTIONS]. Keep cli open and send one JSON object or argument array per line for session operations.".into();
+    data["test"] = commands["test"].clone();
+    data["usage"] = format!("logisim-agent [--root DIR] [--wasm-cache DIR] [--memory-limit-mib N] {} | GROUP COMMAND [OPTIONS]",commands.as_object().unwrap().keys().cloned().collect::<Vec<_>>().join(" | ")).into();
+    data["commands"] = commands;
     data["memory_limit_mib"]="Host-only budget for estimated resident bytes across all workers, 1 to 16384 MiB (default 512).".into();
     data["jobs"]="Choose 1 to 64. The CLI defaults to one command at a time and emits replies in line order. Batches default to available parallelism, capped at 64 and the case count.".into();
     data["wasm_cache"] = "Optional Linux private Wasmtime cache. Use an absolute directory without '..', independent of --root. Omit for RAM only.".into();
@@ -468,6 +470,8 @@ fn run() -> std::io::Result<bool> {
         }
     };
     if args == [OsString::from("--help")]
+        || matches!(args, [group, flag] if matches!(group.to_str(), Some("sdk"|"schema")) && flag == "--help")
+        || matches!(args, [group, cmd, flag] if (group=="sdk" && cmd=="python") && flag=="--help")
         || matches!(args, [group, .., flag] if (group == "simulation" || group=="project" || (group=="test" && args.len()==2)) && flag == "--help" && args.len() <= 3)
     {
         let help = help(args);
@@ -478,6 +482,24 @@ fn run() -> std::io::Result<bool> {
     if args == [OsString::from("mcp")] {
         mcp::run(service, std::io::BufReader::new(std::io::stdin()), out)?;
         return Ok(true);
+    }
+    if matches!(
+        args.first().and_then(|arg| arg.to_str()),
+        Some("schema" | "sdk")
+    ) {
+        use std::io::Write;
+        let result = match schema::export(&service, args) {
+            Ok(schema::Export::Text(source)) => {
+                out.write_all(source.as_bytes())?;
+                out.flush()?;
+                return Ok(true);
+            }
+            Ok(schema::Export::Data(data)) => Ok(data),
+            Err(error) => Err(error),
+        };
+        let ok = result.is_ok();
+        io::write(&mut out, &envelope(result))?;
+        return Ok(ok);
     }
     if args.first().is_some_and(|group| group == "test") {
         let result = standalone(&mut service, args);
