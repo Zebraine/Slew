@@ -435,11 +435,11 @@ Pass `project_patch` a `session`, an explicit `dry_run` boolean, and an ordered 
 {"tool":"project_save","arguments":{"session":"ID_FROM_OPEN","expected_sha256":"SHA_FROM_OPEN_OR_LAST_SAVE","backup":true}}
 ```
 
-Use IDs from your snapshot. After reviewing the preview, repeat the patch with `dry_run:false`, then save. The `project_patch` input schema describes the operations for circuits, wires and components, including `add_plugin` and `update_plugin` for Wasm instances. Port positions use canvas coordinates, colors use RGBA and Splitter mappings use zero-based branch indices or null. Include `circuit` when a numeric item ID occurs in multiple circuits. Wire edits use the editor's routing and normalization rules.
+Use IDs from your snapshot. After reviewing the preview, repeat the patch with `dry_run:false`, then save. The `project_patch` input schema describes the operations for circuits, wires and components, including `add_plugin` and `update_plugin` for Wasm instances. Port positions use canvas coordinates, colors use RGBA and Splitter mappings use zero-based branch indices or null. Include `circuit` when a numeric item ID occurs in multiple circuits. All wire edits use core's final segment normalization.
 
 - Circuits — `add_circuit`, `rename_circuit`, `remove_circuit`, `set_main_circuit`
 - Components — `add_component`, `move_component`, `update_component`, `remove_component`
-- Wires — `add_wire`, `remove_wire`
+- Wires — `add_wire`, `remove_wire`, `connect_ports`, `connect_net`
 - Wasm instances — `add_plugin`, `update_plugin`
 
 ### Batch aliases
@@ -448,11 +448,33 @@ Bind an optional `alias` on `add_circuit`, `add_component` or `add_plugin`. Name
 
 | Purpose | Choose one field |
 | --- | --- |
-| Owning circuit of a component, plugin or wire operation | `circuit` or `circuit_alias`. Required for additions. Optional when the target identifies its owner unambiguously. |
+| Owning circuit of a component, plugin or wire operation | `circuit` or `circuit_alias`. Required for additions and semantic connections. Optional when the target identifies its owner unambiguously. |
 | Definition to instantiate with `add_component` of kind `subcircuit` | `circuit_id`, `circuit_agent_id` or `circuit_target_alias` |
 | Existing item or circuit to change | `id`, `agent_id` or `alias`. Wires have no alias binding operation, so use one of their IDs. |
 
 Only earlier additions in the same batch can be referenced. A duplicate binding, unknown name, wrong kind or mismatched owner returns `invalid_edit` at the failing operation and discards the entire patch. [The creation example](#creating-a-native-project) places a child instance and updates a Pin without a snapshot between edits.
+
+### Connecting ports
+
+Send these lines to one `logisim-agent cli` process. Replace `ID_FROM_CREATE` with the returned `data.session_id`. Only component placement needs coordinates. One patch wires a Pin to an inverter and branches its output to two LEDs.
+
+```jsonl
+{"tool":"project_create","arguments":{"path":"lights.lrs","id_seed":"lights/v1"}}
+{"tool":"project_patch","arguments":{"session":"ID_FROM_CREATE","dry_run":false,"ops":[{"op":"add_component","circuit":1,"kind":"Pin","alias":"a","position":[0,0]},{"op":"add_component","circuit":1,"kind":"NOT Gate","alias":"inv","position":[100,0]},{"op":"add_component","circuit":1,"kind":"LED","alias":"top","position":[200,-40]},{"op":"add_component","circuit":1,"kind":"LED","alias":"bottom","position":[200,40]},{"op":"connect_ports","circuit":1,"from":{"alias":"a","port":"io"},"to":{"alias":"inv","port":"in0"}},{"op":"connect_net","circuit":1,"endpoints":[{"alias":"inv","port":"out"},{"alias":"top","port":"in"},{"alias":"bottom","port":"in"}]}]}}
+```
+
+Use `connect_ports` with `from` and `to`, or `connect_net` with an ordered array of 2–64 `endpoints`. Both operations require exactly one of `circuit` and `circuit_alias`. Each endpoint needs two fields.
+
+| Field | Meaning |
+| --- | --- |
+| One of `id`, `agent_id`, `alias`, `label` | Select a component in that circuit. Labels must be nonempty, exact and unique. Duplicates return `ambiguous_target`. |
+| `port` | Use a zero-based index or a name from `project_snapshot`, including subcircuit pin names and Wasm port IDs. An exact name wins, then a unique ASCII case-insensitive match. An unknown name returns `invalid_edit` with `details.available_ports`. |
+
+The router checks concrete widths before searching. A mismatch returns `width_mismatch` with `details.widths` in endpoint order. Widthless ports such as Probes appear as `null`. Routes grow from the first endpoint on a 10-unit grid. They can branch from existing wires on that net and cross unrelated wires straight through their interiors. Place components on the grid with space around terminals.
+
+By default, `fallback:"error"` rolls back the patch with `route_blocked` if the bounded search fails. Set `fallback:"tunnel"` to try short, collision-checked stubs with matching tunnels instead. Use `style:"tunnel"` to skip direct routing. With `fallback:"tunnel"`, an optional `tunnel_name` supplies a fresh, nonblank label of at most 64 characters. The default is the first unused `net_1`, `net_2`, and so on. Tunnels use the concrete endpoint width or one bit if all endpoints are widthless. Blocked stubs also roll back the patch.
+
+Each entry in `changes` reports the resolved circuit and `mode` (`wire`, `tunnel` or `already_connected`). The `wires` array includes normalized endpoints and both IDs. The `tunnels` array includes IDs, labels, positions and widths. Reconnecting a complete net adds nothing. Preview with `dry_run:true` to see the same changes before applying and saving.
 
 ### Saving and converting projects
 

@@ -11,7 +11,7 @@ Record major architectural changes here. Number each record in sequence and use 
 | [0005](0005-wasmtime-only-abi4-plugin-runtime.md) | Accepted | Use Wasmtime and ABI 4 for all plugin hosts |
 | [0006](0006-frame-pacing-and-performance.md) | Accepted | Pace snapshots and camera motion per window and retain ordered circuit ink |
 | [0007](0007-headless-agent-v070-platform.md) | Accepted, implemented | Implement v0.7.0 Agent phases 1–4 with shared templates, parallel simulation and memory admission |
-| [0008](0008-agent-native-authoring.md) | Accepted, implemented | Share component geometry and create reproducible native projects in the Agent |
+| [0008](0008-agent-native-authoring.md) | Accepted, implemented | Share geometry and connectivity for reproducible Agent authoring and routing |
 
 Acceptance records a design choice. The [project README](../../README.md) describes the desktop users can run today.
 

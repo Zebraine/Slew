@@ -124,6 +124,13 @@ The [v0.7.0 Agent showcase](examples/agent/lumenOS/README.md) builds all 14 Lume
 
 [Create a native project](docs/agent.md#creating-a-native-project) with `logisim-agent project create --path board.lrs --main Board --id-seed demo/v1`. The optional seed makes builds reproducible. Use [batch aliases](docs/agent.md#batch-aliases) to define and instantiate circuits in one `project_patch`, inspect component bounds and named ports in `project_snapshot`, then publish with `project_save`.
 
+To [wire named ports](docs/agent.md#connecting-ports), send these lines to `logisim-agent cli`. Replace `ID_FROM_CREATE` with the returned `data.session_id`. This patch places a Pin, an inverter and two LEDs. The router calculates every wire coordinate.
+
+```jsonl
+{"tool":"project_create","arguments":{"path":"lights.lrs","id_seed":"lights/v1"}}
+{"tool":"project_patch","arguments":{"session":"ID_FROM_CREATE","dry_run":false,"ops":[{"op":"add_component","circuit":1,"kind":"Pin","alias":"a","position":[0,0]},{"op":"add_component","circuit":1,"kind":"NOT Gate","alias":"inv","position":[100,0]},{"op":"add_component","circuit":1,"kind":"LED","alias":"top","position":[200,-40]},{"op":"add_component","circuit":1,"kind":"LED","alias":"bottom","position":[200,40]},{"op":"connect_ports","circuit":1,"from":{"alias":"a","port":"io"},"to":{"alias":"inv","port":"in0"}},{"op":"connect_net","circuit":1,"endpoints":[{"alias":"inv","port":"out"},{"alias":"top","port":"in"},{"alias":"bottom","port":"in"}]}]}}
+```
+
 Sessions and tests can share compiled circuit templates. Save a settled state with `simulation_checkpoint`, replay it with `simulation_restore`, or start an independent session with `simulation_fork`. [Checkpoints and forks](docs/agent.md#checkpoints-and-forks) preserve inputs, RAM, registers, plugin state and clock counters in memory.
 
 Run [parallel suites](docs/agent.md#parallel-test-suites) with `logisim-agent test --spec suite.json --jobs 4` or `simulation_batch` in a session. Each case starts fresh or branches from a checkpoint. Use `logisim-agent cli --jobs 4` to process independent sessions concurrently while preserving line order. The default CLI is sequential. The host can set the [process memory budget](docs/agent.md#memory-budget) with `--memory-limit-mib N` before the command (default 512 MiB).

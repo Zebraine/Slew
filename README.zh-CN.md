@@ -124,6 +124,13 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 使用 `logisim-agent project create --path board.lrs --main Board --id-seed demo/v1` [新建原生工程](docs/agent.md#creating-a-native-project)。可选的种子让重复构建生成相同的工程文件。通过[批次内别名](docs/agent.md#batch-aliases)，可在一次 `project_patch` 中定义并实例化子电路，用 `project_snapshot` 查看元件边界和端口名称，再用 `project_save` 保存。
 
+要[按端口名连线](docs/agent.md#connecting-ports)，请将以下两行依次发送给 `logisim-agent cli`，并将 `ID_FROM_CREATE` 替换为第一条命令返回的 `data.session_id`。这个批次放置一个引脚、一个非门和两个 LED，所有导线坐标均由自动布线器计算。
+
+```jsonl
+{"tool":"project_create","arguments":{"path":"lights.lrs","id_seed":"lights/v1"}}
+{"tool":"project_patch","arguments":{"session":"ID_FROM_CREATE","dry_run":false,"ops":[{"op":"add_component","circuit":1,"kind":"Pin","alias":"a","position":[0,0]},{"op":"add_component","circuit":1,"kind":"NOT Gate","alias":"inv","position":[100,0]},{"op":"add_component","circuit":1,"kind":"LED","alias":"top","position":[200,-40]},{"op":"add_component","circuit":1,"kind":"LED","alias":"bottom","position":[200,40]},{"op":"connect_ports","circuit":1,"from":{"alias":"a","port":"io"},"to":{"alias":"inv","port":"in0"}},{"op":"connect_net","circuit":1,"endpoints":[{"alias":"inv","port":"out"},{"alias":"top","port":"in"},{"alias":"bottom","port":"in"}]}]}}
+```
+
 多个会话和测试可以共享编译好的电路模板。仿真稳定后，用 `simulation_checkpoint` 保存检查点，用 `simulation_restore` 恢复状态，或用 `simulation_fork` 创建独立会话。[检查点与分支](docs/agent.md#checkpoints-and-forks)在内存中保留输入、RAM、寄存器、插件状态和时钟计数。
 
 使用 `logisim-agent test --spec suite.json --jobs 4` 或会话内的 `simulation_batch` [并行运行测试套件](docs/agent.md#parallel-test-suites)。每个用例可以从初始状态或检查点开始。CLI 默认串行执行，使用 `logisim-agent cli --jobs 4` 可并行处理独立会话，仍按输入顺序返回结果。宿主可在命令前添加 `--memory-limit-mib N` 设置[进程内存预算](docs/agent.md#memory-budget)，默认为 512 MiB。

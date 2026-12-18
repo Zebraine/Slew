@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted, implemented for Phase 5A of the [Agent roadmap](0007-headless-agent-v070-platform.md).
+Accepted, implemented for Phases 5A and 5B of the [Agent roadmap](0007-headless-agent-v070-platform.md).
 
 ## Context
 
@@ -16,10 +16,19 @@ Give a newly created session a native path with a canonical parent and no disk h
 
 An optional seed replaces the session nonce for document ID derivation. The initial ID incorporates the main name. Later allocations include the edit context and respect all previously issued IDs. Each preview owns a fresh alias table with typed, circuit-scoped bindings. Aliases expire at the end of the patch.
 
+Phase 5B keeps electrical net partitioning in core so the simulator and router share the same wire, terminal and tunnel rules. The simulator retains bit-level splitter aliases. A bounded Manhattan A* search tracks the incoming axis to distinguish a straight crossing from a bend. It grows a tree in endpoint order and plans the entire connection before assigning document IDs. An optional tunnel plan starts from the original partition if a leg fails. The Agent resolves aliases and names, applies the plan to the patch clone and reports surviving segments after normalization.
+
+For example, send the following requests in one CLI session, substituting the returned session ID for `ID_FROM_CREATE`. The patch supplies only component positions.
+
+```jsonl
+{"tool":"project_create","arguments":{"path":"lights.lrs","id_seed":"lights/v1"}}
+{"tool":"project_patch","arguments":{"session":"ID_FROM_CREATE","dry_run":false,"ops":[{"op":"add_component","circuit":1,"kind":"Pin","alias":"a","position":[0,0]},{"op":"add_component","circuit":1,"kind":"NOT Gate","alias":"inv","position":[100,0]},{"op":"add_component","circuit":1,"kind":"LED","alias":"top","position":[200,-40]},{"op":"add_component","circuit":1,"kind":"LED","alias":"bottom","position":[200,40]},{"op":"connect_ports","circuit":1,"from":{"alias":"a","port":"io"},"to":{"alias":"inv","port":"in0"}},{"op":"connect_net","circuit":1,"endpoints":[{"alias":"inv","port":"out"},{"alias":"top","port":"in"},{"alias":"bottom","port":"in"}]}]}}
+```
+
 ## Consequences
 
-The native format stays unchanged. The same inputs and operation sequence can regenerate identical bytes. Editing a reopened file uses the existing session identity policy. A generator that changes its patch sequence may change IDs. Removing these authoring tools would leave generated documents readable.
+The native format stays unchanged. The same inputs and operation sequence can regenerate identical bytes. Editing a reopened file uses the existing session identity policy. A generator that changes its patch sequence may change IDs. A legal route may exceed the search window or budget. Callers can request tunnels or adjust placement after a `route_blocked` response. Removing these authoring tools would leave generated documents readable.
 
 ## Verification
 
-Core tests cover port uniqueness and containment for every component family. Agent tests cover first publication, unsaved conversion, deterministic previews, rollback, root checks and both transports. Rebuild [LumenSoC](../../examples/agent/lumenOS/README.md) twice, compare file digests, inspect dependency paths and run its boot and checkpoint workloads.
+Routing tests check body clearance, foreign contacts, clean crossings in simulator topology, fan-out and tunnel fallback. CLI and MCP build a full adder from the same seed, check all eight inputs and compare native bytes. Core tests cover port uniqueness and containment for every component family. Agent tests cover first publication, unsaved conversion, deterministic previews, rollback, root checks and both transports. Rebuild [LumenSoC](../../examples/agent/lumenOS/README.md) twice, compare file digests, inspect dependency paths and run its boot and checkpoint workloads.
