@@ -1,6 +1,7 @@
 //! A batch operates on one disposable clone. Existing core edit policies own all ID allocation and routing.
 mod appearance;
 mod connect;
+mod extract;
 use super::{
     Session, edit,
     ids::BatchIds,
@@ -12,7 +13,7 @@ use crate::{Error, Result};
 use logisim_core::{AgentIdKind, Circuit, Component, Id, Kind, Point, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -120,6 +121,7 @@ pub enum ProjectOp {
         #[serde(flatten)]
         target: Reference,
     },
+    ExtractSubcircuit(extract::Spec),
     SetAppearance(appearance::Layout),
     ResetAppearance {
         #[serde(flatten)]
@@ -207,7 +209,7 @@ fn apply_properties(
 struct Change {
     value: Value,
     // Final wire IDs and coordinates are only known after batch normalization.
-    routed: Vec<Id>,
+    routed: BTreeMap<Id, Vec<Id>>,
 }
 
 impl ProjectOp {
@@ -222,10 +224,16 @@ impl ProjectOp {
         root: Option<&Root>,
         ids: &mut BatchIds,
         aliases: &mut Aliases,
-    ) -> Result<Change> {
+        previous: &mut [Change],
+    ) -> Result<(Change, Option<extract::Reconnect>)> {
         use ProjectOp::*;
-        let mut routed = Vec::new();
-        let mut change = serde_json::to_value(self).expect("JSON edit");
+
+        let mut reconnect = None;
+        let mut result = Change {
+            value: serde_json::to_value(self).expect("JSON edit"),
+            routed: BTreeMap::new(),
+        };
+        let change = &mut result.value;
         let mut pin_edit = false;
         match self {
             AddComponent {
@@ -253,7 +261,7 @@ impl ProjectOp {
                 let at = point(*position)?;
                 let mut c =
                     new_component(project, cid, name, target, circuit_agent_id.as_deref(), at)?;
-                apply_properties(&mut c, properties, &mut change)?;
+                apply_properties(&mut c, properties, change)?;
                 if c.position != at {
                     return Err(invalid("Conflicting component positions in add_component."));
                 }
@@ -261,7 +269,7 @@ impl ProjectOp {
                 pin_edit = c.kind == Kind::Pin;
                 let circuit = circuit(project, cid)?;
                 let id = circuit.add_component(c);
-                ids.add_item(circuit, AgentIdKind::Component, id, &mut change);
+                ids.add_item(circuit, AgentIdKind::Component, id, change);
                 aliases.bind(alias.as_deref(), AgentIdKind::Component, cid, id)?;
             }
             AddPlugin(add) => {
@@ -271,7 +279,7 @@ impl ProjectOp {
                 logisim_file::validate_component(&c, project).map_err(invalid)?;
                 let circuit = circuit(project, cid)?;
                 let id = circuit.add_component(c);
-                ids.add_item(circuit, AgentIdKind::Component, id, &mut change);
+                ids.add_item(circuit, AgentIdKind::Component, id, change);
                 aliases.bind(add.alias.as_deref(), AgentIdKind::Component, cid, id)?;
             }
             UpdatePlugin(update) => {
@@ -316,7 +324,7 @@ impl ProjectOp {
                     }
                     UpdateComponent { properties, .. } => {
                         let mut c = old.clone();
-                        apply_properties(&mut c, properties, &mut change)?;
+                        apply_properties(&mut c, properties, change)?;
                         logisim_file::validate_component(&c, project).map_err(invalid)?;
                         let delta = c.position - old.position;
                         let circuit = circuit(project, cid)?;
@@ -336,8 +344,9 @@ impl ProjectOp {
                 let id = circuit
                     .add_wire(point(*from)?, point(*to)?)
                     .ok_or_else(|| invalid("A wire requires distinct orthogonal endpoints."))?;
-                ids.add_item(circuit, AgentIdKind::Wire, id, &mut change);
+                ids.add_item(circuit, AgentIdKind::Wire, id, change);
                 // The owner itself may be removed before final normalization.
+                result.routed.insert(cid, vec![id]);
                 change["wire_ids"] = json!([]);
                 change["wire_agent_ids"] = json!([]);
             }
@@ -347,22 +356,21 @@ impl ProjectOp {
                 to,
                 options,
             } => {
-                routed = options.apply(
-                    project,
-                    scope,
-                    [from, to].into_iter(),
-                    aliases,
-                    ids,
-                    &mut change,
-                )?;
+                let (owner, wires) =
+                    options.apply(project, scope, [from, to].into_iter(), aliases, ids, change)?;
+                result.routed.insert(owner, wires);
             }
             ConnectNet {
                 scope,
                 endpoints,
                 options,
             } => {
-                routed =
-                    options.apply(project, scope, endpoints.iter(), aliases, ids, &mut change)?;
+                let (owner, wires) =
+                    options.apply(project, scope, endpoints.iter(), aliases, ids, change)?;
+                result.routed.insert(owner, wires);
+            }
+            ExtractSubcircuit(spec) => {
+                reconnect = Some(spec.prepare(project, aliases, ids, &mut result, previous)?);
             }
             RemoveWire { scope, target } => {
                 let (cid, id) = target.resolve_in(
@@ -379,16 +387,14 @@ impl ProjectOp {
                 let id = project.add(name.clone()).map_err(invalid)?;
                 change["id"] = id.into();
                 aliases.bind(alias.as_deref(), AgentIdKind::Circuit, id, id)?;
-                let tag = ids.allocate(&change);
+                let tag = ids.allocate(&*change);
                 circuit(project, id)?.agent_ids.circuit = Some(tag);
                 change["agent_id"] = AgentIdKind::Circuit.encode(tag).into();
             }
-            SetAppearance(layout) => {
-                layout
-                    .target
-                    .apply(project, aliases, Some(layout), &mut change)?
-            }
-            ResetAppearance { target } => target.apply(project, aliases, None, &mut change)?,
+            SetAppearance(layout) => layout
+                .target
+                .apply(project, aliases, Some(layout), change)?,
+            ResetAppearance { target } => target.apply(project, aliases, None, change)?,
             RenameCircuit {
                 target, circuit, ..
             }
@@ -410,21 +416,35 @@ impl ProjectOp {
         if pin_edit {
             project.refresh_interfaces(true);
         }
-        let mut total = 0;
-        for def in &project.circuits {
-            let count = def.circuit.components.len() + def.circuit.wires.len();
-            if count > logisim_file::MAX_CIRCUIT_ITEMS {
-                return Err(invalid("Circuit item limit exceeded."));
-            }
-            total += count;
+        check_limits(project)?;
+        Ok((result, reconnect))
+    }
+}
+
+fn check_limits(project: &Project) -> Result<()> {
+    let mut total = 0;
+    for def in &project.circuits {
+        let count = def.circuit.components.len() + def.circuit.wires.len();
+        if count > logisim_file::MAX_CIRCUIT_ITEMS {
+            return Err(invalid("Circuit item limit exceeded."));
         }
-        if total > logisim_file::MAX_ITEMS {
-            return Err(invalid("Project item limit exceeded."));
+        total += count;
+    }
+    if total > logisim_file::MAX_ITEMS {
+        return Err(invalid("Project item limit exceeded."));
+    }
+    Ok(())
+}
+
+fn remap(owner: Id, changes: &mut [Change], mapped: &BTreeMap<Id, BTreeSet<Id>>) {
+    for change in changes {
+        if let Some(wires) = change.routed.get_mut(&owner) {
+            let survivors: BTreeSet<_> = wires
+                .iter()
+                .flat_map(|id| mapped.get(id).into_iter().flatten().copied())
+                .collect();
+            *wires = survivors.into_iter().collect();
         }
-        Ok(Change {
-            value: change,
-            routed,
-        })
     }
 }
 
@@ -453,11 +473,31 @@ fn preview(
         &session.issued,
     );
     let mut aliases = Aliases::default();
+    let mut pending = None;
     for (index, op) in ops.iter().enumerate() {
-        changes.push(
-            op.apply(candidate, &mut manifests, root, &mut ids, &mut aliases)
-                .map_err(|e| indexed(e, index))?,
-        );
+        let (change, plan) = op
+            .apply(
+                candidate,
+                &mut manifests,
+                root,
+                &mut ids,
+                &mut aliases,
+                &mut changes,
+            )
+            .map_err(|e| indexed(e, index))?;
+        changes.push(change);
+        if let Some(plan) = plan {
+            pending = Some((index, plan));
+        }
+        // An immediately following symbol layout determines this new instance's
+        // ports before the first parent route. Existing wires never follow a style edit.
+        if !ops.get(index + 1).is_some_and(ProjectOp::is_appearance)
+            && let Some((i, plan)) = pending.take()
+        {
+            plan.finish(candidate, &mut aliases, &mut ids, &mut changes[i])
+                .and_then(|_| check_limits(candidate))
+                .map_err(|e| indexed(e, i))?;
+        }
     }
     for def in &mut candidate.circuits {
         // Appearance-only refreshes can move a port onto or off a wire interior.
@@ -471,43 +511,19 @@ fn preview(
                         .zip(&changes)
                         .any(|(op, c)| !op.is_appearance() && c.value["circuit"] == def.id))
         });
-        let mapped = if unchanged {
-            Default::default()
-        } else {
-            ids.normalize_wires(def.id, &mut def.circuit)
-        };
-        for (
-            op,
-            Change {
-                value: change,
-                routed,
-            },
-        ) in ops.iter().zip(&mut changes)
-        {
-            if !routed.is_empty() && change["circuit"] == def.id {
-                let survivors: BTreeSet<_> = routed
-                    .iter()
-                    .flat_map(|id| mapped.get(id).into_iter().flatten().copied())
-                    .collect();
-                change["wires"] = def
-                    .circuit
-                    .wires
-                    .iter()
-                    .filter(|w| survivors.contains(&w.id))
-                    .map(|w| super::wire_summary(w, &def.circuit.agent_ids))
-                    .collect();
-            }
-            if let ProjectOp::AddWire { .. } = op
-                && change["circuit"] == def.id
-            {
-                let id = change["id"].as_u64().expect("added wire ID");
-                let segments = if let Some(survivors) = mapped.get(&id) {
-                    survivors.iter().copied().collect::<Vec<_>>()
-                } else if unchanged && def.circuit.agent_ids.items.contains_key(&id) {
-                    vec![id]
-                } else {
-                    Vec::new()
-                };
+        if !unchanged {
+            remap(
+                def.id,
+                &mut changes,
+                &ids.normalize_wires(def.id, &mut def.circuit),
+            );
+        }
+        for (op, result) in ops.iter().zip(&mut changes) {
+            let Some(segments) = result.routed.get(&def.id) else {
+                continue;
+            };
+            let change = &mut result.value;
+            if let ProjectOp::AddWire { .. } = op {
                 let tags: Vec<_> = segments
                     .iter()
                     .map(|id| AgentIdKind::Wire.encode(def.circuit.agent_ids.items[id]))
@@ -518,7 +534,27 @@ fn preview(
                 }
                 change["wire_ids"] = json!(segments);
                 change["wire_agent_ids"] = json!(tags);
+            } else {
+                let wires = change["wires"].as_array_mut().expect("routed wires");
+                for w in &def.circuit.wires {
+                    if segments.binary_search(&w.id).is_ok() {
+                        let mut item = super::wire_summary(w, &def.circuit.agent_ids);
+                        if matches!(op, ProjectOp::ExtractSubcircuit(_)) {
+                            item["circuit"] = def.id.into();
+                        }
+                        wires.push(item);
+                    }
+                }
             }
+        }
+    }
+    if ops
+        .iter()
+        .any(|op| matches!(op, ProjectOp::ExtractSubcircuit(_)))
+    {
+        // Expanded budgets include all segments created by final normalization.
+        for def in &candidate.circuits {
+            logisim_sim::ProjectSimulator::check_hierarchy(candidate, def.id).map_err(invalid)?;
         }
     }
     let encoded = super::saveable(candidate, &session.path)?.len();

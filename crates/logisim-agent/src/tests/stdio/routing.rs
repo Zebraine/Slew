@@ -105,10 +105,79 @@ fn seeded_full_adder_routes_and_simulates_identically_over_cli_and_mcp() {
         let result = call("simulation_test", json!({"session":id,"steps":steps}));
         assert_eq!(result["passed"], true, "{result}");
         assert_eq!(result["assertions_passed"], 16);
+        call("project_save", snapshot.clone());
+        let flat = fs::read(dir.join(&path)).unwrap();
+        let extract = |dry| {
+            json!({"session":id,"dry_run":dry,"ops":[
+                {"op":"extract_subcircuit","circuit":1,"name":"HalfAdder","alias":"ha","instance_alias":"stage",
+                    "components":[{"id":applied["changes"][5]["id"]},{"agent_id":applied["changes"][6]["agent_id"]}]},
+                {"op":"set_appearance","circuit_alias":"ha","width":100,"height":100,"title":"HA",
+                    "ports":[{"pin":{"label":"A"},"side":"west","offset":20},{"pin":{"label":"B"},"position":[0,80]},
+                             {"pin":{"label":"out_0"},"side":"east","offset":20},{"pin":{"label":"out_1"},"position":[100,80]}]},
+                {"op":"update_component","alias":"stage","properties":{"label":"first"}}
+            ]})
+        };
+        let saved = call("project_snapshot", snapshot.clone());
+        let preview = call("project_patch", extract(true));
+        assert_eq!(saved, call("project_snapshot", snapshot.clone()));
+        let extracted = call("project_patch", extract(false));
+        assert_eq!(preview["changes"], extracted["changes"]);
+        let change = &extracted["changes"][0];
+        let circuits = call("project_snapshot", snapshot.clone())["circuits"].clone();
+        assert_eq!(circuits[1]["custom_appearance"], true);
+        assert_eq!(circuits[1]["agent_id"], change["new_circuit_agent_id"]);
+        assert_eq!(circuits[1]["id"], change["new_circuit_id"]);
+        assert_eq!(change["boundary_pins"].as_array().unwrap().len(), 4);
+        assert_eq!(change["tunnels"], json!([]));
+        let instance = circuits[0]["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == change["instance_id"])
+            .unwrap();
+        assert_eq!(instance["agent_id"], change["instance_agent_id"]);
+        assert_eq!(instance["label"], "first");
+        for def in circuits.as_array().unwrap() {
+            let wires = change["wires"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|w| w["circuit"] == def["id"])
+                .collect::<Vec<_>>();
+            assert!(!wires.is_empty());
+            for wire in wires {
+                assert!(
+                    def["wires"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|w| w["agent_id"] == wire["agent_id"]
+                            && w["from"] == wire["from"]
+                            && w["to"] == wire["to"])
+                );
+            }
+        }
+        let check = call("project_check", snapshot.clone());
+        assert_eq!(
+            check["summary"],
+            json!({"errors":0,"warnings":0}),
+            "{check}"
+        );
+        let result = call("simulation_test", json!({"session":id,"steps":steps}));
+        assert_eq!(result["passed"], true, "{result}");
+        assert_eq!(result["assertions_passed"], 16);
         call("project_save", snapshot);
+        let reopened = call("project_open", json!({"path":path}));
+        let result = call(
+            "simulation_test",
+            json!({"session":reopened["session_id"],"steps":steps}),
+        );
+        assert_eq!(result["assertions_passed"], 16, "{result}");
         client.finish();
         (
             applied["changes"].clone(),
+            extracted["changes"].clone(),
+            flat,
             fs::read(dir.join(path)).unwrap(),
         )
     };

@@ -119,9 +119,9 @@ impl Port {
     }
 }
 
-#[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Default, Deserialize, Serialize, PartialEq, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
-enum RouteFallback {
+pub enum RouteFallback {
     #[default]
     Error,
     Tunnel,
@@ -158,7 +158,7 @@ impl Options {
         aliases: &Aliases,
         ids: &mut BatchIds,
         change: &mut Value,
-    ) -> Result<Vec<Id>> {
+    ) -> Result<(Id, Vec<Id>)> {
         let owner = scope.required(project, aliases)?;
         if !(2..=64).contains(&endpoints.len()) {
             return Err(invalid("connect_net requires 2 to 64 endpoints."));
@@ -169,64 +169,100 @@ impl Options {
         let ports = endpoints
             .map(|e| e.resolve(project, owner, aliases))
             .collect::<Result<Vec<_>>>()?;
-        let style = match (&self.style, &self.fallback) {
-            (Style::Tunnel, _) => RouteStyle::Tunnel,
-            (_, RouteFallback::Tunnel) => RouteStyle::WireOrTunnel,
-            _ => RouteStyle::Wire,
+        let style = if self.style == Style::Tunnel {
+            RouteStyle::Tunnel
+        } else {
+            self.fallback.style()
         };
-        let c = circuit(project, owner)?;
-        let plan =
-            routing::route(c, &ports, style, self.tunnel_name.as_deref()).map_err(|error| {
-                match error {
-                    RouteError::WidthMismatch(widths) => {
-                        let mut e = Error::new(
-                            "width_mismatch",
-                            "The selected ports have incompatible bit widths.",
-                        );
-                        e.details["widths"] = json!(widths);
-                        e
-                    }
-                    RouteError::InvalidEndpoint => invalid("Invalid routing endpoint."),
-                    RouteError::InvalidTunnelName => {
-                        invalid("Use a fresh, nonblank tunnel label of at most 64 characters.")
-                    }
-                    RouteError::Blocked => {
-                        let mut e = Error::new(
-                            "route_blocked",
-                            "No clear route within the grid search limits.",
-                        );
-                        e.details["circuit"] = owner.into();
-                        e.details["ports"] = json!(ports);
-                        e
-                    }
-                }
-            })?;
-        let mode = if !plan.tunnels.is_empty() {
+        let route = route(
+            project,
+            owner,
+            &ports,
+            style,
+            self.tunnel_name.as_deref(),
+            ids,
+        )?;
+        change["circuit"] = owner.into();
+        change["mode"] = if !route.tunnels.is_empty() {
             "tunnel"
-        } else if plan.wires.is_empty() {
+        } else if route.wires.is_empty() {
             "already_connected"
         } else {
             "wire"
-        };
-        let mut tunnels = Vec::new();
-        for t in plan.tunnels {
-            let mut item = json!({"label":t.label,"position":point(t.position),"bits":t.bits});
-            let id = c.add_component(t);
-            ids.add_item(c, AgentIdKind::Component, id, &mut item);
-            tunnels.push(item);
         }
-        let wires = plan
-            .wires
-            .into_iter()
-            .map(|(a, b)| {
-                c.add_wire(a, b)
-                    .expect("distinct axis-aligned router segment")
-            })
-            .collect();
-        change["circuit"] = owner.into();
-        change["mode"] = mode.into();
-        change["tunnels"] = Value::Array(tunnels);
+        .into();
+        change["tunnels"] = Value::Array(route.tunnels);
         change["wires"] = json!([]);
-        Ok(wires)
+        Ok((owner, route.wires))
     }
+}
+
+impl RouteFallback {
+    pub(super) fn style(self) -> RouteStyle {
+        match self {
+            Self::Tunnel => RouteStyle::WireOrTunnel,
+            Self::Error => RouteStyle::Wire,
+        }
+    }
+}
+
+pub(super) struct Routed {
+    pub wires: Vec<Id>,
+    pub tunnels: Vec<Value>,
+}
+
+pub(super) fn route(
+    project: &mut Project,
+    owner: Id,
+    ports: &[(Id, usize)],
+    style: RouteStyle,
+    name: Option<&str>,
+    ids: &mut BatchIds,
+) -> Result<Routed> {
+    let plan =
+        routing::route(circuit(project, owner)?, ports, style, name).map_err(
+            |error| match error {
+                RouteError::WidthMismatch(widths) => {
+                    let mut e = Error::new(
+                        "width_mismatch",
+                        "The selected ports have incompatible bit widths.",
+                    );
+                    e.details["widths"] = json!(widths);
+                    e
+                }
+                RouteError::InvalidEndpoint => invalid("Invalid routing endpoint."),
+                RouteError::InvalidTunnelName => {
+                    invalid("Use a fresh, nonblank tunnel label of at most 64 characters.")
+                }
+                RouteError::Blocked => {
+                    let mut e = Error::new(
+                        "route_blocked",
+                        "No clear route within the grid search limits.",
+                    );
+                    e.details["circuit"] = owner.into();
+                    e.details["ports"] = json!(ports);
+                    e
+                }
+            },
+        )?;
+    for t in &plan.tunnels {
+        logisim_file::validate_component(t, project).map_err(invalid)?;
+    }
+    let c = circuit(project, owner)?;
+    let mut tunnels = Vec::new();
+    for t in plan.tunnels {
+        let mut item = json!({"label":t.label,"position":point(t.position),"bits":t.bits});
+        let id = c.add_component(t);
+        ids.add_item(c, AgentIdKind::Component, id, &mut item);
+        tunnels.push(item);
+    }
+    let wires = plan
+        .wires
+        .into_iter()
+        .map(|(a, b)| {
+            c.add_wire(a, b)
+                .expect("distinct axis-aligned router segment")
+        })
+        .collect();
+    Ok(Routed { wires, tunnels })
 }

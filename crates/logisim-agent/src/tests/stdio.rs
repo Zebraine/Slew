@@ -347,7 +347,7 @@ fn project_edits_have_the_same_outcome_over_cli_flags_and_mcp() {
             .as_array()
             .unwrap()
             .len(),
-        16
+        17
     );
     let add = &patch["inputSchema"]["properties"]["ops"]["items"]["oneOf"][0];
     assert_eq!(add["properties"]["kind"]["type"], "string");
@@ -397,6 +397,17 @@ fn project_edits_have_the_same_outcome_over_cli_flags_and_mcp() {
             assert_eq!(
                 endpoint["properties"]["port"]["oneOf"],
                 json!([{"type":"integer","minimum":0},{"type":"string","minLength":1}])
+            );
+        } else if name == "extract_subcircuit" {
+            assert_eq!(variant["oneOf"], add["oneOf"]);
+            assert_eq!(
+                variant["properties"]["components"]["items"]["additionalProperties"],
+                false
+            );
+            assert_eq!(variant["properties"]["fallback"]["default"], "error");
+            assert_eq!(
+                variant["properties"]["instance_alias"],
+                add["properties"]["alias"]
             );
         } else if name.ends_with("_appearance") {
             assert_eq!(variant["oneOf"].as_array().unwrap().len(), 5);

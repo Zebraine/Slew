@@ -12,6 +12,7 @@ pub enum Reference {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Fields {
     #[serde(default, deserialize_with = "crate::supplied")]
     id: Option<Id>,

@@ -81,7 +81,7 @@ const TOOLS: [(&str, &str, Effect); 31] = [
     ),
     (
         "project_patch",
-        "Preview or apply an atomic batch. Route named ports with connect_ports or connect_net. Bind aliases on add_circuit, add_component or add_plugin for later operations in this batch only. Use project_save to write it.",
+        "Preview or apply an atomic batch. Route named ports with connect_ports or connect_net. Extract components with extract_subcircuit and style symbols with set_appearance or reset_appearance. Bind aliases on extract_subcircuit, add_circuit, add_component or add_plugin for later operations in this batch only. Use project_save to write it.",
         Effect::Modifies { idempotent: false },
     ),
     (
@@ -201,22 +201,20 @@ fn project_operations() -> Value {
     let alias = json!({"type":"string","pattern":"^[A-Za-z0-9_.-]{1,64}$"});
     let scope = alternatives(&["circuit", "circuit_alias"]);
     let target = alternatives(&["id", "agent_id", "alias"]);
-    let endpoint = json!({
-        "type":"object", "additionalProperties":false, "required":["port"],
-        "description":"Select one component in this circuit and one port from project_snapshot.",
+    let pin = json!({
+        "type":"object","additionalProperties":false,
+        "description":"Identify one Pin. A label must be unique among Pins in this circuit.",
         "oneOf":alternatives(&["id","agent_id","alias","label"]),
-        "properties":{
-            "id":id, "agent_id":persistent_id('c'), "alias":alias,
-            "label":{"type":"string","minLength":1,"description":"Exact unique component label."},
-            "port":{"oneOf":[{"type":"integer","minimum":0},{"type":"string","minLength":1}],
-                "description":"Zero-based index or port name. Exact match first, then unique ASCII case-insensitive match."}
-        }
+        "properties":{"id":id,"agent_id":persistent_id('c'),"alias":alias,
+            "label":{"type":"string","minLength":1}}
     });
-    let mut pin = endpoint.clone();
-    pin.as_object_mut().unwrap().remove("required");
-    pin["properties"].as_object_mut().unwrap().remove("port");
-    pin["description"] =
-        "Identify one Pin. A label must be unique among Pins in this circuit.".into();
+    let mut endpoint = pin.clone();
+    endpoint["description"] =
+        "Select one component in this circuit and one port from project_snapshot.".into();
+    endpoint["required"] = json!(["port"]);
+    endpoint["properties"]["label"]["description"] = "Exact unique component label.".into();
+    endpoint["properties"]["port"] = json!({"oneOf":[{"type":"integer","minimum":0},{"type":"string","minLength":1}],
+        "description":"Zero-based index or port name. Exact match first, then unique ASCII case-insensitive match."});
     let coordinate = json!({"type":"integer","minimum":0,"maximum":2000,"multipleOf":10});
     let placement = json!({"type":"object","additionalProperties":false,"required":["pin"],
         "properties":{"pin":pin,"side":{"enum":["west","east","north","south"]},"offset":coordinate,
@@ -264,12 +262,26 @@ fn project_operations() -> Value {
             Some('k'),
         ),
         ("reset_appearance", &[], &[], Some('k')),
+        (
+            "extract_subcircuit",
+            &["name", "components"],
+            &["alias", "instance_alias", "position", "fallback"],
+            None,
+        ),
     ] {
         let mut fields = json!({"op":{"const":op}});
         for &key in required.iter().chain(optional) {
             fields[key] = match key {
                 "circuit" | "circuit_id" => id.clone(),
-                "alias" | "circuit_target_alias" => alias.clone(),
+                "alias" | "instance_alias" | "circuit_target_alias" => alias.clone(),
+                "components" => json!({"type":"array","minItems":1,"uniqueItems":true,
+                    "items":{"type":"object","additionalProperties":false,"oneOf":target,
+                        "properties":{"id":id,"agent_id":persistent_id('c'),"alias":alias}}}),
+                "position" if op == "extract_subcircuit" => {
+                    let mut grid = point.clone();
+                    grid["items"]["multipleOf"] = 10.into();
+                    grid
+                }
                 "circuit_agent_id" => persistent_id('k'),
                 "from" | "to" if op == "connect_ports" => endpoint.clone(),
                 "endpoints" => json!({"type":"array","minItems":2,"maxItems":64,"items":endpoint}),
@@ -313,7 +325,7 @@ fn project_operations() -> Value {
         }
         if matches!(
             op,
-            "add_component" | "add_wire" | "connect_ports" | "connect_net"
+            "add_component" | "add_wire" | "connect_ports" | "connect_net" | "extract_subcircuit"
         ) {
             variant["properties"]["circuit"] = id.clone();
             variant["properties"]["circuit_alias"] = alias.clone();
@@ -334,6 +346,9 @@ fn project_operations() -> Value {
             variant["if"] = json!({"required":["tunnel_name"]});
             variant["then"] =
                 json!({"required":["fallback"],"properties":{"fallback":{"const":"tunnel"}}});
+        }
+        if op == "extract_subcircuit" {
+            variant["description"] = "Move distinct non-Pin components to a new definition, infer directional Pins and reconnect one instance. Use alias for the definition and instance_alias for the instance.".into();
         }
         if op == "add_component" {
             variant["if"] = json!({"properties":{"kind":{"pattern":"^[Ss][Uu][Bb][Cc][Ii][Rr][Cc][Uu][Ii][Tt]$"}}});

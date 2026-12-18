@@ -200,7 +200,8 @@ impl Layout {
                 .unwrap_or_else(|| match position {
                     Some(p) if p.x == 0 => Facing::West,
                     Some(p) if p.y == 0 => Facing::North,
-                    Some(p) if p.x == self.width.unwrap_or(max.x) => Facing::East,
+                    Some(p) if self.height == Some(p.y) => Facing::South,
+                    Some(p) if p.x >= 20 && p.x == self.width.unwrap_or(max.x) => Facing::East,
                     Some(_) => Facing::South,
                     None if pin.output => Facing::East,
                     None => Facing::West,
