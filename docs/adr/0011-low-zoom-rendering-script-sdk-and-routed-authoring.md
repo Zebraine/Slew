@@ -1,0 +1,50 @@
+# 0011 — Low-Zoom Dense Canvas Rendering, Script SDK and Configurable Auto-Routing
+
+## Status
+
+Accepted (in progress: Phases 1–4)
+
+## Context
+
+The tunnel-free rebuild of `examples/agent/pipeline-interrupt/pipeline-interrupt.lrs` (649 non-tunnel components and 3,200 normalized wire segments on the main sheet) exposed four coupled bottlenecks across the desktop renderer and headless authoring stack:
+
+1. **Low-zoom dense wire stutter**: At low zoom (including Fit view), viewport culling admits thousands of wire segments, hundreds of junction markers, and hundreds of components in a single frame. `logisim-ui`'s `wire_run` splits every segment through 2D subpixel `coverage()` into up to nine GPUI quads per segment, turning 3,200 segments into tens of thousands of quads every frame, while hundreds of tiny junction markers emit individual image stamps.
+2. **Script authoring boilerplate and schema drift**: Python builders (`build_lumen_soc.py`, `build_pipeline_interrupt.py`) repeat subprocess framing, JSONL plumbing, session lifecycle, and hand-copied tool schemas. Tool documentation in `docs/agent.md` can drift from Rust request types unless generated or validated from a single source of truth.
+3. **Single-pass router and all-or-nothing tunneling**: `logisim-core::routing` runs a single sequential pass with no congestion negotiation, no post-route collinear simplification, and no selective thresholds. Authors face an extreme choice between hundreds of manual tunnels or thousands of long cross-sheet wires.
+4. **Manual floor-planning in external scripts**: Large sheets still require hundreds of lines of ad-hoc coordinate placement in Python instead of reusable layout and hierarchical partitioning primitives.
+
+## Decision
+
+Deliver four coordinated phases while preserving all existing crate boundaries (`logisim-core` and all 18 headless crates remain GUI-free and `#![forbid(unsafe_code)]`; `logisim-agent` stays standalone from GPUI):
+
+1. **Phase 1 — Low-zoom dense canvas rendering (`logisim-ui` & `logisim-editor`)**:
+   - Optimize dense wire submission (viewport clipping, reduced quad amplification, and bounded cached/composited dense wire layers for steady/moving low-zoom views while preserving settled-frame sharpness and live signal coloring).
+   - Apply low-zoom LOD for tiny junction markers and unreadable sub-threshold labels without hiding large section headers or affecting CPU PNG export fidelity.
+   - Verify frame pacing and low-zoom interactivity on `examples/agent/pipeline-interrupt/pipeline-interrupt.lrs` alongside existing course and LumenOS circuits.
+
+2. **Phase 2 — Canonical API schema & managed Python script host (`logisim-agent`)**:
+   - Add `logisim-agent schema --format json|markdown|python-stubs` generated from the single-source Rust tool/parameter registry, keeping `docs/agent.md` synchronized and verifiable in tests.
+   - Add `logisim-agent script run <script.py>` (Option A: supervised host `python3` execution with zero embedded CPython/PyO3 dependencies) plus `logisim-agent sdk python` to emit/inject the stdlib-only typed `logisim_agent` Python SDK.
+   - Forward structured authoring/routing policy flags (`--tunnel-policy`, `--max-wire-span`, `--max-crossings`, `--max-fanout-direct`, `--auto-subcircuits`, `--output`, `--wasm-cache`, `--timeout`) cleanly into the managed script session.
+
+3. **Phase 3 — Congestion-aware routing, hybrid tunnels & auto-subcircuits (`logisim-core` & `logisim-agent`)**:
+   - Upgrade `logisim-core::routing` with bounded multi-pass congestion-aware rip-up/reroute, trunk-and-branch bus awareness, and post-route collinear segment merging / redundant bend cleanup.
+   - Add `circuit_route` (batch whole-circuit routing under a configurable `RoutingPolicy`: `tunnel_policy: never | global_only | congested | auto`, `max_wire_span`, `max_crossings`, `max_fanout_direct`, crossing/turn weights, congestion passes) and `project_metrics` (wire count, total Manhattan length, crossing count, tunnel count, max span, top longest nets).
+   - Add `circuit_auto_partition` / `auto_subcircuits` policy built atop atomic `extract_subcircuit` and `set_appearance` to extract cohesive dense clusters into labeled subcircuits under bounded component/port budgets.
+
+4. **Phase 4 — Reusable layout engine & multi-policy `pipeline-interrupt` showcase**:
+   - Add a reusable `circuit_layout` primitive (topological/staged flow placement, adjacent single-fanout constants, reserved horizontal/vertical routing corridors, collision-free bounds).
+   - Upgrade `examples/agent/pipeline-interrupt/build_pipeline_interrupt.py` to run through `logisim-agent script run` with the typed `logisim_agent` SDK and selectable authoring presets (`zero-tunnels`, `balanced-tunnels`, `hierarchical`), preserving full combinational and Stable simulation equivalence against `examples/course/pipeline-interrupt.lrs`.
+
+## Consequences
+
+- **Benefits**: Smooth low-zoom navigation on dense 3,000+ wire sheets; zero-drift machine-readable API schemas and ergonomic Python scripting for both humans and LLMs; configurable trade-offs between strict zero-tunnel wiring, selective global tunnels, and hierarchical subcircuit extraction.
+- **Costs and Risks**: Managed `python3` execution requires Python 3.10+ on the host for `script run` (JSONL CLI, MCP, and `test` remain completely Python-free). Congestion passes and auto-partitioning must remain strictly bounded and deterministic so builds stay fast and byte-reproducible.
+- **Rollback**: Each phase lands in self-contained commits with additive CLI/MCP operations and preserved defaults (`fallback: "error"` on existing `connect_net` calls, unchanged `.lrs` schema).
+
+## Verification
+
+- Phase 1: Release Linux GPUI benchmarks and live low-zoom pan/zoom/tick checks on `examples/agent/pipeline-interrupt/pipeline-interrupt.lrs`, plus workspace tests and CPU export parity tests.
+- Phase 2: Schema determinism/sync tests, managed `script run` lifecycle/timeout/policy tests, and isolated `logisim-agent` tests with zero GUI dependencies.
+- Phase 3: Deterministic routing unit tests, crossing/wire-count reductions, `project_metrics` accuracy, hybrid tunnel and auto-subcircuit equivalence checks.
+- Phase 4: End-to-end `logisim-agent script run` builds across all presets with `project_check` 0 errors, `circuit_equivalence`, Stable simulation parity, and live Linux GPUI verification.
