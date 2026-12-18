@@ -28,7 +28,7 @@ impl Effect {
     }
 }
 
-const TOOLS: [(&str, &str, Effect); 33] = [
+const TOOLS: [(&str, &str, Effect); 34] = [
     (
         "plugin_catalog",
         "Inspect a Wasm manifest, tool ports, actions, keyboard bindings (action, keys and optional text input) and document property schemas.",
@@ -70,6 +70,11 @@ const TOOLS: [(&str, &str, Effect); 33] = [
         Effect::ReadOnly,
     ),
     (
+        "project_metrics",
+        "Measure wire length, crossings, junctions, tunnels and longest nets for one definition or all project definitions.",
+        Effect::ReadOnly,
+    ),
+    (
         "project_check",
         "Check hierarchy, electrical rules, combinational feedback and Wasm dependencies without simulation. Returns ok, summary and diagnostics.",
         Effect::ReadOnly,
@@ -81,7 +86,7 @@ const TOOLS: [(&str, &str, Effect); 33] = [
     ),
     (
         "project_patch",
-        "Preview or apply an atomic batch. Route named ports with connect_ports or connect_net. Extract components with extract_subcircuit and style symbols with set_appearance or reset_appearance. Bind aliases on extract_subcircuit, add_circuit, add_component or add_plugin for later operations in this batch only. Use project_save to write it.",
+        "Preview or apply an atomic batch. Route named ports with connect_ports, connect_net or policy-driven route_nets. Extract components with extract_subcircuit or auto_partition and style symbols with set_appearance or reset_appearance. Bind aliases on extract_subcircuit, add_circuit, add_component or add_plugin for later operations in this batch only. Use project_save to write it.",
         Effect::Modifies { idempotent: false },
     ),
     (
@@ -232,6 +237,13 @@ fn project_operations() -> Value {
         "oneOf":[{"required":["side"],"not":{"required":["position"]}},
                  {"required":["position"],"not":{"anyOf":alternatives(&["side","offset"])}}]});
     let routing = &["fallback", "tunnel_name", "style"][..];
+    let components = json!({"type":"array","minItems":1,"uniqueItems":true,
+                    "items":{"type":"object","additionalProperties":false,"oneOf":target,
+                        "properties":{"id":id,"agent_id":persistent_id('c'),"alias":alias}}});
+    let mut grid = point.clone();
+    grid["items"]["multipleOf"] = 10.into();
+    let endpoints = json!({"type":"array","minItems":2,"maxItems":64,"items":endpoint});
+    let policies = crate::policy::schemas();
     let mut variants = Vec::new();
     for (op, required, optional, reference) in [
         (
@@ -252,6 +264,13 @@ fn project_operations() -> Value {
         ("add_wire", &["from", "to"], &[], None),
         ("connect_ports", &["from", "to"], routing, None),
         ("connect_net", &["endpoints"], routing, None),
+        ("route_nets", &["nets"], &["policy"], None),
+        (
+            "auto_partition",
+            &[],
+            &["groups", "policy", "name_prefix"],
+            None,
+        ),
         ("remove_wire", &[], &["circuit"], Some('w')),
         ("add_circuit", &["name"], &["alias"], None),
         ("rename_circuit", &["name"], &["circuit"], Some('k')),
@@ -284,17 +303,24 @@ fn project_operations() -> Value {
             fields[key] = match key {
                 "circuit" | "circuit_id" => id.clone(),
                 "alias" | "instance_alias" | "circuit_target_alias" => alias.clone(),
-                "components" => json!({"type":"array","minItems":1,"uniqueItems":true,
-                    "items":{"type":"object","additionalProperties":false,"oneOf":target,
-                        "properties":{"id":id,"agent_id":persistent_id('c'),"alias":alias}}}),
-                "position" if op == "extract_subcircuit" => {
-                    let mut grid = point.clone();
-                    grid["items"]["multipleOf"] = 10.into();
-                    grid
+                "components" => components.clone(),
+                "position" if op == "extract_subcircuit" => grid.clone(),
+                "policy" if op == "route_nets" => policies["RoutingPolicy"].clone(),
+                "policy" => policies["AuthoringPolicy"].clone(),
+                "name_prefix" => json!({"type":"string","minLength":1,"default":"Block"}),
+                "groups" => {
+                    json!({"type":"array","minItems":1,"description":"Disjoint groups of components. Omit to cluster eligible logic under the subcircuit policy.",
+                    "items":{"type":"object","additionalProperties":false,"required":["name","components"],
+                        "properties":{"name":{"type":"string","minLength":1},"components":components,
+                            "alias":alias,"instance_alias":alias,"position":grid}}})
                 }
+                "nets" => json!({"type":"array","minItems":1,
+                    "items":{"type":"object","additionalProperties":false,"required":["endpoints"],
+                        "properties":{"endpoints":endpoints,"name":{"type":"string","description":"Preferred tunnel label. Conflicts receive a numeric suffix."},
+                            "style":{"type":"string","enum":["auto","wire","tunnel"],"default":"auto"}}}}),
                 "circuit_agent_id" => persistent_id('k'),
                 "from" | "to" if op == "connect_ports" => endpoint.clone(),
-                "endpoints" => json!({"type":"array","minItems":2,"maxItems":64,"items":endpoint}),
+                "endpoints" => endpoints.clone(),
                 "fallback" => json!({"type":"string","enum":["error","tunnel"],"default":"error",
                     "description":"If the wire tree is blocked, fail the batch or try labeled tunnel stubs."}),
                 "style" => json!({"type":"string","enum":["auto","tunnel"],"default":"auto",
@@ -335,7 +361,13 @@ fn project_operations() -> Value {
         }
         if matches!(
             op,
-            "add_component" | "add_wire" | "connect_ports" | "connect_net" | "extract_subcircuit"
+            "add_component"
+                | "add_wire"
+                | "connect_ports"
+                | "connect_net"
+                | "extract_subcircuit"
+                | "route_nets"
+                | "auto_partition"
         ) {
             variant["properties"]["circuit"] = id.clone();
             variant["properties"]["circuit_alias"] = alias.clone();
@@ -356,6 +388,14 @@ fn project_operations() -> Value {
             variant["if"] = json!({"required":["tunnel_name"]});
             variant["then"] =
                 json!({"required":["fallback"],"properties":{"fallback":{"const":"tunnel"}}});
+        }
+        if op == "auto_partition" {
+            variant["description"]="Extract disjoint groups or automatically cluster internal logic, label each symbol and reconnect the parent.".into();
+            variant["if"] = json!({"not":{"required":["groups"]}});
+            variant["then"] = json!({"required":["policy"],"properties":{"policy":{"required":["subcircuits"],"properties":{"subcircuits":{"anyOf":[
+                {"required":["auto_subcircuits"],"properties":{"auto_subcircuits":{"const":true}}},
+                {"required":["max_components_per_sheet"],"properties":{"max_components_per_sheet":{"type":"integer"}}}
+            ]}}}}});
         }
         if op == "extract_subcircuit" {
             variant["description"] = "Move distinct non-Pin components to a new definition, infer directional Pins and reconnect one instance. Use alias for the definition and instance_alias for the instance.".into();
@@ -504,6 +544,7 @@ pub fn tool_list() -> Value {
             name,
             "simulation_open"
                 | "project_netlist"
+                | "project_metrics"
                 | "project_check"
                 | "simulation_test"
                 | "simulation_batch"

@@ -10,6 +10,7 @@ pub(crate) const SDK: &str = include_str!("../python/logisim_agent.py");
 pub fn commands() -> Value {
     json!({
         "cli":"cli [--jobs N] — Send one JSON object or argument array per line. Keep the process open for session operations.",
+        "project":"project create --path FILE.lrs [--main NAME] [--id-seed SEED] | project netlist|check|metrics --session ID [--circuit ID_OR_NAME]",
         "mcp":"mcp — Serve Model Context Protocol over stdio.",
         "test":"test --spec FILE.json [--jobs N] — Run a simulation test or batch with a project path in place of session. A failed assertion returns passed:false and exits unsuccessfully.",
         "lrs":"lrs inspect --input FILE [--output JSON] | lrs migrate --input OLD --output NEW",

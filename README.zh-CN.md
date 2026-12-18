@@ -122,7 +122,7 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 [v0.7.0 Agent 旗舰示例](examples/agent/lumenOS/README.md)通过 JSON CLI 搭建 LumenSoC 的全部 14 个电路。运行 `python3 examples/agent/lumenOS/verify_lumenos.py --jobs 4` 即可执行 RV32IM 自检，启动一次 LumenOS，再从登录界面的检查点并行运行四个独立的 Shell 会话。
 
-`logisim-agent` 通过 JSON CLI 和 MCP 提供 33 项操作，支持设置、工程编辑、网表、电气检查、仿真、[声明式测试](docs/agent.md#declarative-tests)和 VCD 导出。目录共 67 项，包括可用 `add_component` 添加的 66 个种类和用 `add_plugin` 添加的 1 个动态条目。
+`logisim-agent` 通过 JSON CLI 和 MCP 提供 34 项操作，支持设置、工程编辑、网表、电气检查、仿真、[声明式测试](docs/agent.md#declarative-tests)和 VCD 导出。目录共 67 项，包括可用 `add_component` 添加的 66 个种类和用 `add_plugin` 添加的 1 个动态条目。
 
 运行 `logisim-agent schema --format markdown` 可导出 [API 参考手册](docs/agent.md#api-exports)。使用 Python 3.10 或更高版本时，可通过 `logisim-agent script run build.py --output board.lrs` 运行可信的 [Python 脚本](docs/agent.md#python-scripts)。宿主会自动提供带类型提示的 SDK。如需独立使用，可运行 `logisim-agent sdk python --output logisim_agent.py` 导出 SDK。
 
@@ -136,6 +136,8 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 ```
 
 使用 [`extract_subcircuit`](docs/agent.md#extracting-a-subcircuit) 可在一次补丁中将选定元件移入可复用的子电路，并自动为新实例重新连线。紧接着使用 [`set_appearance`](docs/agent.md#subcircuit-appearance)，即可在布线前指定符号尺寸和端口位置。修改已有符号或使用 `reset_appearance` 恢复默认外观时，父电路中的导线坐标保持不变。
+
+使用 [`route_nets`](docs/agent.md#batch-routing) 批量布线，让局部信号直接连线，并为长距离或拥塞的信号选择命名隧道。使用 [`auto_partition`](docs/agent.md#partitioning-a-sheet) 将相互连接的元件分组提取为带标签的子电路。可通过 [`project_metrics`](docs/agent.md#schematic-metrics) 比较导线总长度、交叉点数和隧道数。
 
 多个会话和测试可以共享编译好的电路模板。仿真稳定后，用 `simulation_checkpoint` 保存检查点，用 `simulation_restore` 恢复状态，或用 `simulation_fork` 创建独立会话。[检查点与分支](docs/agent.md#checkpoints-and-forks)在内存中保留输入、RAM、寄存器、插件状态和时钟计数。
 

@@ -110,7 +110,7 @@ Supply either `--policy-json JSON` or `--policy-file FILE.json`. Both accept a p
 | `--max-components-per-sheet` | `subcircuits.max_components_per_sheet` | 16–2000 | `null` |
 | `--max-external-ports` | `subcircuits.max_external_ports` | 2–128 | `null` |
 
-`PatchBuilder()` uses `fallback="error"`. Passing `policy=ctx.policy` selects `"tunnel"` for blocked connections and extraction under `congested` or `auto`, unless the preset is `zero_tunnel`. An explicit per-operation fallback takes priority. With `global_only`, mark global connections explicitly. The remaining limits and partitioning options are available to scripts for their own decisions. Automatic congestion passes and partitioning are planned for [Phase 3](adr/0011-low-zoom-rendering-script-sdk-and-routed-authoring.md).
+`PatchBuilder(policy=ctx.policy)` binds the managed defaults. `route_nets(circuit, nets, policy=None)` uses the routing section. `auto_partition(circuit, groups=None, policy=None, name_prefix=None)` uses the full policy. Pass an explicit policy to replace the bound value for either operation. The older `connect_ports`, `connect_net` and `extract_subcircuit` use only blocked-route fallback. A bound `congested` or `auto` policy enables that fallback unless the preset is `zero_tunnel`. An explicit fallback wins. Unbound builders default to direct wiring.
 
 ### Standalone SDK
 
@@ -160,13 +160,13 @@ Start in the extracted package or repository root. Replace `ID_FROM_OPEN` with t
 {"tool":"project_close","arguments":{"session":"ID_FROM_OPEN"}}
 ```
 
-CLI and MCP expose the same 33 operations. Use `logisim-agent --help` or MCP `tools/list` for their names and schemas. Use `logisim-agent simulation run --help` for one command. The project snapshot covers every circuit definition. Simulation state includes signals from the active root instance, clock and propagation counters, diagnostics and plugin status.
+CLI and MCP expose the same 34 operations. Use `logisim-agent --help` or MCP `tools/list` for their names and schemas. Use `logisim-agent simulation run --help` for one command. The project snapshot covers every circuit definition. Simulation state includes signals from the active root instance, clock and propagation counters, diagnostics and plugin status.
 
 | Group | Tools |
 | --- | --- |
 | Settings | `settings_catalog`, `settings_get`, `settings_patch` |
 | Catalogs | `project_catalog`, `plugin_catalog` |
-| Projects | `project_create`, `project_open`, `project_snapshot`, `project_netlist`, `project_check`, `project_patch`, `project_save`, `project_convert`, `project_close` |
+| Projects | `project_create`, `project_open`, `project_snapshot`, `project_netlist`, `project_metrics`, `project_check`, `project_patch`, `project_save`, `project_convert`, `project_close` |
 | Simulation | `simulation_open`, `simulation_state`, `simulation_set_enabled`, `simulation_set_input`, `simulation_plugin_action`, `simulation_step`, `simulation_settle`, `simulation_tick`, `simulation_run`, `simulation_test`, `simulation_batch`, `simulation_memory_read`, `simulation_memory_write`, `simulation_reset`, `simulation_checkpoint`, `simulation_restore`, `simulation_fork` |
 | [Verification](#combinational-verification) | `simulation_truth_table`, `circuit_equivalence` |
 
@@ -190,6 +190,14 @@ Set `id_seed` to a string of 1–128 characters to reproduce document IDs across
 Each circuit in `project_snapshot` reports `custom_appearance` and `interface_ports`. The latter lists the Pin ID, label, width (`bits`), direction (`output`) and offset from an east-facing instance anchor. Each component has inclusive `bounds` in world coordinates, written as `[[min_x,min_y],[max_x,max_y]]`. They enclose the body and every terminal after rotation. External labels are excluded. For example, an 8-bit east-facing Pin at `[30,70]` has bounds `[[-10,54],[30,86]]` and a single port `{"index":0,"name":"io","position":[30,70],"bits":8}`.
 
 Port names are unique within the component. Gates use `out`, `in0`, `in1` and so on. Wasm ports use their declared IDs. Subcircuit instances use trimmed, unique Pin labels. Empty or repeated labels use `pin_<pin ID>` with trailing underscores if needed to avoid a label collision. Use the associated numeric index with simulation tools.
+
+## Schematic metrics
+
+In a CLI session, run `project metrics --session ID [--circuit SEL]`. MCP accepts `project_metrics` with `session` and optional `circuit`. The SDK offers `project.metrics(circuit=None)`. Select by definition ID, persistent circuit ID or exact name. Omit the selector to measure every definition once, regardless of instance count. This read-only operation includes unsaved edits.
+
+`totals` sums `circuits`, `components`, `non_tunnel_components`, `tunnels`, `wires`, `junctions`, `total_wire_length` and `wire_crossings` over the selection. Each entry in `circuits` gives its identity, counts, `bounds` as two opposite corners (or null for an empty sheet), `multi_endpoint_nets`, `max_net_span` and `top_longest_nets`. Length is Manhattan distance in document coordinates. A grid step is 10 units. Only orthogonal interior crossings of different logical nets count. An electrical junction never counts as a crossing.
+
+Span is the width plus height of the net's bounding box, including wires and tunnel anchors. Up to ten nets are sorted by decreasing span, decreasing wire length and increasing local ID. Entries include `id`, `label`, `bits`, `fanout` (non-tunnel terminals), `span`, `wire_length` and `crossings`. Missing labels and indeterminate widths are null. Measurements use logical nets before bit-level splitter aliases.
 
 ## Logical connectivity and electrical checks
 
@@ -574,9 +582,9 @@ Pass `project_patch` a `session`, an explicit `dry_run` boolean, and an ordered 
 Use IDs from your snapshot. After reviewing the preview, repeat the patch with `dry_run:false`, then save. The `project_patch` input schema describes the operations for circuits, wires and components, including `add_plugin` and `update_plugin` for Wasm instances. Port positions use canvas coordinates, component colors use RGBA and Splitter mappings use zero-based branch indices or null. Include `circuit` when a numeric item ID occurs in multiple circuits. All wire edits use core's final segment normalization.
 
 - Circuits — `add_circuit`, `rename_circuit`, `remove_circuit`, `set_main_circuit`
-- Subcircuits — `set_appearance`, `reset_appearance`, `extract_subcircuit`
+- Subcircuits — `set_appearance`, `reset_appearance`, `extract_subcircuit`, `auto_partition`
 - Components — `add_component`, `move_component`, `update_component`, `remove_component`
-- Wires — `add_wire`, `remove_wire`, `connect_ports`, `connect_net`
+- Wires — `add_wire`, `remove_wire`, `connect_ports`, `connect_net`, `route_nets`
 - Wasm instances — `add_plugin`, `update_plugin`
 
 ### Batch aliases
@@ -612,6 +620,41 @@ The router checks concrete widths before searching. A mismatch returns `width_mi
 By default, `fallback:"error"` rolls back the patch with `route_blocked` if the bounded search fails. Set `fallback:"tunnel"` to try short, collision-checked stubs with matching tunnels instead. Use `style:"tunnel"` to skip direct routing. With `fallback:"tunnel"`, an optional `tunnel_name` supplies a fresh, nonblank label of at most 64 characters. The default is the first unused `net_1`, `net_2`, and so on. Tunnels use the concrete endpoint width or one bit if all endpoints are widthless. Blocked stubs also roll back the patch.
 
 Each entry in `changes` reports the resolved circuit and `mode` (`wire`, `tunnel` or `already_connected`). The `wires` array includes normalized endpoints and both IDs. The `tunnels` array includes IDs, labels, positions and widths. Reconnecting a complete net adds nothing. Preview with `dry_run:true` to see the same changes before applying and saving.
+
+### Batch routing
+
+Use `route_nets` within `project_patch` to route a nonempty list of signals together. Supply `circuit` or `circuit_alias`. Each request takes 2–64 endpoints with the same addressing as `connect_net`. The optional `policy` is a [RoutingPolicy](#authoring-policy). For example, after placing components in a patch, add this operation using their aliases.
+
+```json
+{"op":"route_nets","circuit":1,"policy":{"tunnel_policy":"auto","max_wire_span":1200},"nets":[{"name":"enable","endpoints":[{"alias":"a","port":"io"},{"alias":"inv","port":"in0"}]},{"style":"wire","endpoints":[{"alias":"inv","port":"out"},{"alias":"top","port":"in"},{"alias":"bottom","port":"in"}]}]}
+```
+
+| Tunnel policy | Selection with the default `style:"auto"` |
+| --- | --- |
+| `never` | Wire every net directly. A blocked route fails the patch. |
+| `global_only` | Use tunnels when the distinct endpoint count reaches `max_fanout_direct` (default 8). Smaller nets require direct wiring. |
+| `congested` | Try wires first. Use tunnels on blockage or when endpoint span, crossings against existing routes or distinct endpoint count exceed an explicit limit. |
+| `auto` | Apply the same thresholds with defaults of 1600 units, 14 crossings and 10 endpoints. Skip direct search when span or endpoint count already exceeds the limit. |
+
+`style:"wire"` requires direct wiring. `style:"tunnel"` requests stubs where tunnels are enabled. The `never` policy and `zero_tunnel` preset always require wires. Supply `name` for a preferred tunnel label of up to 64 characters. Collisions receive suffixes such as `_2`, shortening the base as needed. Missing or unusable names use the first free `net_N`. In `auto`, crowded pins can reach a nearby tunnel by wire. If the labels cannot fit, a direct route may exceed a default threshold. Explicit thresholds and forced tunnel requests remain binding. If no permitted route succeeds, the entire patch rolls back.
+
+The router starts with short local nets, grows branches from existing trunks, and retries congested or blocked routes for up to `congestion_passes` passes. `compact` discourages turns, `low_crossing` raises crossing costs and `balanced` is the default. The result's `nets` follow request order and report `mode`, `wires_added`, `tunnels_added`, `crossings`, `span` and `tunnel_label`. The `summary` includes `routed_wire`, `routed_tunnel`, `already_connected`, `total_wires_added`, `total_tunnels_added` and `total_crossings`. Shared crossings count once in the total. Added segments describe the plan before final normalization. Use `wires` for surviving segment IDs.
+
+### Partitioning a sheet
+
+Use `auto_partition` with `circuit` or `circuit_alias` and an optional [AuthoringPolicy](#authoring-policy). To choose groups explicitly, give each a unique definition `name`, a disjoint selection of `components` by ID, persistent ID or alias, and optional `alias`, `instance_alias` and grid `position`. The same directional cut and Pin restrictions as [manual extraction](#extracting-a-subcircuit) apply.
+
+```json
+{"op":"auto_partition","circuit":1,"groups":[{"name":"Decode","components":[{"alias":"decoder"},{"alias":"enable_gate"}],"alias":"decode","instance_alias":"stage"}],"policy":{"routing":{"tunnel_policy":"congested","max_crossings":3}}}
+```
+
+Omit `groups` and enable `subcircuits.auto_subcircuits` or supply `subcircuits.max_components_per_sheet` to infer connected groups. Shared low-fanout nets get priority. Pins, controls, clocks, displays, probes, text, tunnels and Wasm components remain on the parent. Automatic extraction skips singletons. The default automatic budgets are 128 components including generated Pins and 32 external ports per child. Explicit limits apply to both modes. The sheet limit constrains children and does not guarantee a particular parent size.
+
+```json
+{"op":"auto_partition","circuit":1,"name_prefix":"Stage","policy":{"subcircuits":{"auto_subcircuits":true,"max_components_per_sheet":64,"max_external_ports":12},"routing":{"tunnel_policy":"auto"}}}
+```
+
+Automatic names start at `Block_1` by default and skip existing names. Each extraction creates a labeled symbol before reconnecting the parent under `policy.routing`. The operation reports `before` and `after` parent counts for components, wires and tunnels. Each entry in `extracted` gives `circuit_id`, `name`, moved `component_count`, `port_count`, `instance_id` and `position`. A failed cut, layout or route rolls back every group.
 
 ### Extracting a subcircuit
 

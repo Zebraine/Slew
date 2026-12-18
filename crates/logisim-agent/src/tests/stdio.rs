@@ -168,7 +168,7 @@ fn mcp_handshake_tools_errors_and_session_lifetime_match_cli() {
     m.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let tools = m.call("tools/list", json!({}));
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 33);
+    assert_eq!(tools.len(), 34);
     for (name, field, required) in [
         ("simulation_checkpoint", "label", false),
         ("simulation_restore", "checkpoint", true),
@@ -351,7 +351,7 @@ fn project_edits_have_the_same_outcome_over_cli_flags_and_mcp() {
             .as_array()
             .unwrap()
             .len(),
-        17
+        19
     );
     let add = &patch["inputSchema"]["properties"]["ops"]["items"]["oneOf"][0];
     assert_eq!(add["properties"]["kind"]["type"], "string");
@@ -401,6 +401,28 @@ fn project_edits_have_the_same_outcome_over_cli_flags_and_mcp() {
             assert_eq!(
                 endpoint["properties"]["port"]["oneOf"],
                 json!([{"type":"integer","minimum":0},{"type":"string","minLength":1}])
+            );
+        } else if name == "route_nets" {
+            let fields = &variant["properties"];
+            assert_eq!(variant["oneOf"], add["oneOf"]);
+            assert_eq!(
+                fields["nets"]["items"]["properties"]["style"]["enum"],
+                json!(["auto", "wire", "tunnel"])
+            );
+            assert_eq!(
+                fields["policy"]["properties"]["congestion_passes"]["maximum"],
+                16
+            );
+        } else if name == "auto_partition" {
+            let fields = &variant["properties"];
+            assert_eq!(variant["oneOf"], add["oneOf"]);
+            assert_eq!(
+                fields["groups"]["items"]["properties"]["position"]["items"]["multipleOf"],
+                10
+            );
+            assert_eq!(
+                fields["policy"]["properties"]["subcircuits"]["properties"]["max_external_ports"]["maximum"],
+                128
             );
         } else if name == "extract_subcircuit" {
             assert_eq!(variant["oneOf"], add["oneOf"]);
@@ -746,6 +768,7 @@ fn annotations_describe_all_tools_including_in_memory_side_effects() {
             "plugin_catalog"
             | "project_catalog"
             | "project_snapshot"
+            | "project_metrics"
             | "project_netlist"
             | "project_check"
             | "settings_catalog"

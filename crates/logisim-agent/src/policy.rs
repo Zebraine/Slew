@@ -1,26 +1,21 @@
-//! Script authoring options. The current router only understands explicit patch fallbacks.
+//! Validated authoring options shared by patch operations and scripts.
 use crate::{Error, Result};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Value, json};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TunnelPolicy {
-    #[default]
-    Never,
-    GlobalOnly,
-    Congested,
-    Auto,
-}
+pub use logisim_core::routing::{RoutePreset as RoutingPreset, TunnelMode as TunnelPolicy};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RoutingPreset {
-    Compact,
-    #[default]
-    Balanced,
-    LowCrossing,
-    ZeroTunnel,
+impl From<&RoutingPolicy> for logisim_core::routing::BatchConfig {
+    fn from(p: &RoutingPolicy) -> Self {
+        Self {
+            preset: p.preset,
+            tunnel_policy: p.tunnel_policy,
+            max_wire_span: p.max_wire_span,
+            max_crossings: p.max_crossings,
+            max_fanout_direct: p.max_fanout_direct,
+            congestion_passes: p.congestion_passes,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

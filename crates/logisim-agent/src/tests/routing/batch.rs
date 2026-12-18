@@ -1,0 +1,154 @@
+use super::{Board, Value, json};
+
+fn chain(count: usize, policy: Value) -> Vec<Value> {
+    let mut ops = vec![
+        json!({"op":"add_component","circuit":1,"kind":"Pin","alias":"a","position":[0,0],"properties":{"label":"A"}}),
+        json!({"op":"add_component","circuit":1,"kind":"Pin","alias":"b","position":[count*200+2000,0],"properties":{"output":true,"facing":"west","label":"B"}}),
+        json!({"op":"add_component","circuit":1,"kind":"Probe","position":[count*200+2000,200],"properties":{"facing":"west","label":"Watch"}}),
+    ];
+    let mut nets = Vec::new();
+    let mut source = json!({"label":"A","port":"io"});
+    for i in 1..=count {
+        let alias = format!("g{i}");
+        ops.push(json!({"op":"add_component","circuit":1,"kind":"NOT Gate","position":[i*200,0],"alias":alias}));
+        nets.push(json!({"endpoints":[source,{"alias":alias,"port":"in0"}]}));
+        source = json!({"alias":alias,"port":"out"});
+    }
+    nets.push(
+        json!({"name":"result","endpoints":[source,{"alias":"b","port":0},{"id":3,"port":"in"}]}),
+    );
+    ops.push(json!({"op":"route_nets","circuit":1,"policy":policy,"nets":nets}));
+    ops
+}
+
+fn verify(board: &mut Board) {
+    let check = board.call("project_check", json!({})).unwrap();
+    assert_eq!(check["summary"]["errors"], 0, "{check}");
+    let proof = board
+        .call("circuit_equivalence", json!({"other_path":"board.lrs"}))
+        .unwrap();
+    assert_eq!(proof["proof"], "exhaustive", "{proof}");
+    assert_eq!(proof["equivalent"], true, "{proof}");
+}
+
+#[test]
+fn hybrid_policies_preserve_all_outputs() {
+    for policy in ["never", "global_only", "congested", "auto"] {
+        let mut board = Board::new();
+        let mut ops = chain(
+            2,
+            json!({"tunnel_policy":policy,"max_fanout_direct":3,"max_wire_span":800}),
+        );
+        let mut baseline = ops.clone();
+        baseline.last_mut().unwrap()["policy"] = json!({});
+        board.patch(json!(baseline), false).unwrap();
+        board.call("project_save", json!({})).unwrap();
+        // Compare to an independently wired, saved flat project.
+        board.session = board
+            .service
+            .call(
+                super::Request::from_json(
+                    json!({"tool":"project_create","arguments":{"path":"routed.lrs"}}),
+                )
+                .unwrap(),
+            )
+            .unwrap()["session_id"]
+            .clone();
+        let before = board.snapshot();
+        let mut bad = ops.clone();
+        bad.last_mut().unwrap()["nets"][1]["endpoints"][0]["port"] = "missing".into();
+        assert!(board.patch(json!(bad), false).is_err());
+        assert_eq!(before, board.snapshot());
+        ops.push(json!({"op":"route_nets","circuit":1,"nets":[{"endpoints":[{"alias":"a","port":0},{"alias":"g1","port":"in0"}]}]}));
+        let reply = board.patch(json!(ops), false).unwrap();
+        let change = &reply["changes"][5];
+        let expected = usize::from(policy != "never");
+        assert_eq!(change["summary"]["routed_tunnel"], expected, "{change}");
+        assert_eq!(change["summary"]["routed_wire"], 3 - expected);
+        assert_eq!(change["summary"]["total_tunnels_added"], 3 * expected);
+        if expected > 0 {
+            assert_eq!(change["nets"][2]["tunnel_label"], "result");
+        }
+        assert_eq!(reply["changes"][6]["summary"]["already_connected"], 1);
+        verify(&mut board);
+    }
+}
+
+#[test]
+fn grouped_and_automatic_partitions_preserve_the_root_and_truth_table() {
+    for automatic in [false, true] {
+        let mut board = Board::new();
+        let count = if automatic { 18 } else { 4 };
+        board.patch(json!(chain(count, json!({}))), false).unwrap();
+        board.call("project_save", json!({})).unwrap();
+        let before = board.snapshot();
+        let mut partition = json!({"op":"auto_partition","circuit":1,"name_prefix":"Stage",
+            "policy":{"subcircuits":{"max_components_per_sheet":16,"max_external_ports":2},
+                "routing":{"tunnel_policy":if automatic {"never"}else{"auto"},"max_wire_span":800}}});
+        if !automatic {
+            partition["groups"] = json!([
+                {"name":"Stage_1","alias":"first","instance_alias":"front","components":[{"id":4},{"agent_id":before["circuits"][0]["components"][4]["agent_id"]}]},
+                {"name":"Stage_2","components":[{"id":6},{"id":7}]}
+            ]);
+            for bad in [
+                json!({"op":"auto_partition","circuit":1}),
+                json!({"op":"auto_partition","circuit":1,"groups":[{"name":"One","components":[{"id":4}]},{"name":"Two","components":[{"id":4}]}]}),
+                json!({"op":"auto_partition","circuit":1,"groups":[{"name":"One","components":[{"id":4}]},{"name":"One","components":[{"id":6}]}]}),
+            ] {
+                assert!(board.patch(json!([bad]), false).is_err());
+                assert_eq!(before, board.snapshot());
+            }
+        }
+        let ops = json!([partition]);
+        let preview = board.patch(ops.clone(), true).unwrap();
+        assert_eq!(before, board.snapshot());
+        let result = board.patch(ops, false).unwrap();
+        assert_eq!(preview["changes"], result["changes"]);
+        let change = &result["changes"][0];
+        let extracted = change["extracted"].as_array().unwrap();
+        assert_eq!(extracted.len(), 2, "{change}");
+        assert_eq!(extracted[0]["name"], "Stage_1");
+        assert_eq!(change["before"]["components"], count + 3);
+        assert_eq!(
+            change["after"]["tunnels"].as_u64().unwrap() > 0,
+            !automatic,
+            "{change}"
+        );
+        let after = board.snapshot();
+        for i in 0..3 {
+            assert_eq!(
+                before["circuits"][0]["components"][i]["agent_id"],
+                after["circuits"][0]["components"][i]["agent_id"]
+            );
+        }
+        for (i, item) in extracted.iter().enumerate() {
+            assert_eq!(item["port_count"], 2);
+            assert_eq!(after["circuits"][i + 1]["custom_appearance"], true);
+            assert!(
+                after["circuits"][i + 1]["components"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+                    <= 16
+            );
+        }
+        verify(&mut board);
+    }
+}
+
+#[test]
+fn batch_operations_require_named_fields_and_validate_policy_bounds() {
+    let mut board = Board::new();
+    for op in [
+        json!({"op":"route_nets","circuit":1,"nets":[],"policy":[]}),
+        json!({"op":"route_nets","circuit":1,"nets":[[[]]]}),
+        json!({"op":"route_nets","circuit":1,"nets":[],"policy":{"congestion_passes":17}}),
+        json!({"op":"auto_partition","circuit":1,"groups":[["Cell",[{"id":1}]]]}),
+        json!({"op":"auto_partition","circuit":1,"policy":{"routing":[]}}),
+        json!({"op":"auto_partition","circuit":1,"policy":{"subcircuits":{"max_external_ports":1}}}),
+    ] {
+        let error = board.patch(json!([op]), false).unwrap_err();
+        assert_eq!(error.code, "invalid_arguments", "{op}");
+        assert_eq!(error.details["op_index"], 0);
+    }
+}

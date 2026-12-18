@@ -122,7 +122,7 @@ Keep `examples/` and `plugins/` in their relative locations when moving projects
 
 The [v0.7.0 Agent showcase](examples/agent/lumenOS/README.md) builds all 14 LumenSoC circuits through the JSON CLI. Run `python3 examples/agent/lumenOS/verify_lumenos.py --jobs 4` to check RV32IM bring-up, boot LumenOS once and run four independent shell sessions from the login checkpoint.
 
-`logisim-agent` exposes 33 operations over the JSON CLI and MCP for settings, project editing, netlists, electrical checks, simulation and [declarative tests](docs/agent.md#declarative-tests) with VCD export. The catalog has 67 entries, including 66 kinds for `add_component` and one dynamic entry for `add_plugin`.
+`logisim-agent` exposes 34 operations over the JSON CLI and MCP for settings, project editing, netlists, electrical checks, simulation and [declarative tests](docs/agent.md#declarative-tests) with VCD export. The catalog has 67 entries, including 66 kinds for `add_component` and one dynamic entry for `add_plugin`.
 
 Export the [API reference](docs/agent.md#api-exports) with `logisim-agent schema --format markdown`. For [Python automation](docs/agent.md#python-scripts), use `logisim-agent script run build.py --output board.lrs` with a trusted script and Python 3.10+. The host supplies the typed SDK automatically. Export it for standalone use with `logisim-agent sdk python --output logisim_agent.py`.
 
@@ -136,6 +136,8 @@ To [wire named ports](docs/agent.md#connecting-ports), send these lines to `logi
 ```
 
 Use [`extract_subcircuit`](docs/agent.md#extracting-a-subcircuit) to move selected components into a reusable definition and reconnect its instance in one patch. Follow it with [`set_appearance`](docs/agent.md#subcircuit-appearance) to choose the symbol size and port positions before routing. Editing an existing symbol or using `reset_appearance` keeps parent wire coordinates fixed.
+
+Use [`route_nets`](docs/agent.md#batch-routing) to wire local signals directly and choose named tunnels for long or congested nets. [`auto_partition`](docs/agent.md#partitioning-a-sheet) extracts connected groups into labeled subcircuits. Compare wire length, crossings and tunnel counts with [`project_metrics`](docs/agent.md#schematic-metrics).
 
 Sessions and tests can share compiled circuit templates. Save a settled state with `simulation_checkpoint`, replay it with `simulation_restore`, or start an independent session with `simulation_fork`. [Checkpoints and forks](docs/agent.md#checkpoints-and-forks) preserve inputs, RAM, registers, plugin state and clock counters in memory.
 

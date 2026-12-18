@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Phases 1 and 2 are implemented. Phases 3 and 4 remain open.
+Accepted. Phases 1 through 3 are implemented. Phase 4 remains open.
 
 ## Context
 
@@ -29,8 +29,8 @@ Deliver four coordinated phases while preserving all existing crate boundaries (
 
 3. **Phase 3 — Congestion-aware routing, hybrid tunnels & auto-subcircuits (`logisim-core` & `logisim-agent`)**:
    - Upgrade `logisim-core::routing` with bounded multi-pass congestion-aware rip-up/reroute, trunk-and-branch bus awareness, and post-route collinear segment merging / redundant bend cleanup.
-   - Add `circuit_route` (batch whole-circuit routing under a configurable `RoutingPolicy`: `tunnel_policy: never | global_only | congested | auto`, `max_wire_span`, `max_crossings`, `max_fanout_direct`, crossing/turn weights, congestion passes) and `project_metrics` (wire count, total Manhattan length, crossing count, tunnel count, max span, top longest nets).
-   - Add `circuit_auto_partition` / `auto_subcircuits` policy built atop atomic `extract_subcircuit` and `set_appearance` to extract cohesive dense clusters into labeled subcircuits under bounded component/port budgets.
+   - Add `route_nets` to `project_patch` (batch routing under a configurable `RoutingPolicy`: `tunnel_policy: never | global_only | congested | auto`, `max_wire_span`, `max_crossings`, `max_fanout_direct`, crossing/turn weights, congestion passes) and `project_metrics` (wire count, total Manhattan length, crossing count, tunnel count, max span, top longest nets).
+   - Add `auto_partition` to `project_patch` with an `auto_subcircuits` policy built atop atomic `extract_subcircuit` and `set_appearance` to extract cohesive dense clusters into labeled subcircuits under bounded component/port budgets.
 
 4. **Phase 4 — Reusable layout engine & multi-policy `pipeline-interrupt` showcase**:
    - Add a reusable `circuit_layout` primitive (topological/staged flow placement, adjacent single-fanout constants, reserved horizontal/vertical routing corridors, collision-free bounds).
@@ -53,6 +53,14 @@ The [Agent API exports](../agent.md#api-exports) share the MCP catalog, CLI comm
 The [script host](../agent.md#python-scripts) launches trusted Python 3.10+ code with an SDK in a per-run temporary directory. An OS-random token authenticates the first line of every loopback connection. Each run shares one in-process Agent service, preserving startup root, cache and memory settings. The supervisor drains both pipes concurrently, retains 64 KiB per stream, reaps the interpreter on timeout and closes sockets before joining workers. The root restricts Agent paths only. Scripts run with the caller's permissions and manage their own descendants.
 
 Policy flags override a validated policy file or inline object. Scripts can inspect all options. Passing a policy to the SDK builder opts into the existing blocked-route tunnel fallback for `congested` or `auto` unless the preset is `zero_tunnel`. Direct requests retain their existing defaults. Core routing, automatic partitioning and the native document format are unchanged in Phase 2.
+
+### Phase 3 implementation
+
+The Agent exposes [batch routing and partitioning](../agent.md#batch-routing) as atomic patch operations. Both share the existing alias, identity, normalization and rollback machinery. The read-only [metrics tool](../agent.md#schematic-metrics) measures each selected definition once. A sweep of open wire intervals excludes contacts and same-net crossings.
+
+Core orders nets by endpoint span, distinct endpoint count and request index. It reuses existing trees for branch taps and simplifies new legs before further taps. Later passes raise crossing costs and penalize previously crossed cells, retrying blocked legs, nearby routes, crossed wires and unusually long detours. A dependent tap moves with its trunk. Candidate comparison minimizes blocked nets, crossings, added segments and length in that order. The planner recovers blocked legs before increasing crossing penalties. Automatic tunnels can share a wired branch where individual labels cannot fit. Search is bounded to 40,000 heap removals per leg during initial routing and recovery, 12,000 during crossing optimization and 16 passes, stopping after two passes without improvement.
+
+Automatic partitioning grows deterministic groups along shared nets and reserves one Pin per cut signal. It leaves interactive devices and all Wasm components on the parent because plugins own their UI. Each group uses the existing directional cut and electrical partition verification on both sides. The generated appearance fixes the instance ports before the parent batch is routed. A child may still need explicit grouping or positioning where no legal directional cut or clear placement exists.
 
 ## Consequences
 

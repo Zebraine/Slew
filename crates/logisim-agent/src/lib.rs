@@ -117,6 +117,11 @@ pub enum Request {
         #[serde(default, deserialize_with = "supplied")]
         circuit: Option<Value>,
     },
+    ProjectMetrics {
+        session: String,
+        #[serde(default, deserialize_with = "supplied")]
+        circuit: Option<Value>,
+    },
     ProjectCheck {
         session: String,
         #[serde(default, deserialize_with = "supplied")]
@@ -236,13 +241,33 @@ fn check_arguments(arguments: &Value) -> Result<()> {
             "Expected a JSON object with named arguments.",
         ));
     }
-    if let Some(ops) = arguments.get("ops").and_then(Value::as_array)
-        && let Some(index) = ops.iter().position(|op| !op.is_object())
-    {
-        return Err(project::patch::indexed(
-            Error::invalid("Each operation must be a named JSON object."),
-            index,
-        ));
+    if let Some(ops) = arguments.get("ops").and_then(Value::as_array) {
+        for (index, op) in ops.iter().enumerate() {
+            if !op.is_object() {
+                return Err(project::patch::indexed(
+                    Error::invalid("Each operation must be a named JSON object."),
+                    index,
+                ));
+            }
+            if matches!(op["op"].as_str(), Some("route_nets" | "auto_partition")) {
+                let policy = &op["policy"];
+                if op.get("policy").is_some_and(|v| !v.is_object())
+                    || ["routing", "subcircuits"]
+                        .iter()
+                        .any(|key| policy.get(key).is_some_and(|v| !v.is_object()))
+                    || ["nets", "groups"].iter().any(|key| {
+                        op[key]
+                            .as_array()
+                            .is_some_and(|items| items.iter().any(|item| !item.is_object()))
+                    })
+                {
+                    return Err(project::patch::indexed(
+                        Error::invalid("Use named objects for policies, nets and groups."),
+                        index,
+                    ));
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -272,6 +297,7 @@ impl Request {
             Self::CircuitEquivalence(request) => Some(&request.session),
             Self::SimulationBatch(batch) => Some(&batch.session),
             Self::ProjectNetlist { session, .. }
+            | Self::ProjectMetrics { session, .. }
             | Self::ProjectCheck { session, .. }
             | Self::ProjectSnapshot { session }
             | Self::ProjectPatch { session, .. }
@@ -521,6 +547,11 @@ impl Service {
                 .get(&session)
                 .ok_or_else(unknown_session)?
                 .netlist(circuit.as_ref()),
+            Request::ProjectMetrics { session, circuit } => self
+                .sessions
+                .get(&session)
+                .ok_or_else(unknown_session)?
+                .metrics(circuit.as_ref()),
             Request::ProjectCheck { session, circuit } => self
                 .sessions
                 .get(&session)

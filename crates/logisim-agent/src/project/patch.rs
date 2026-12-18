@@ -121,6 +121,8 @@ pub enum ProjectOp {
         #[serde(flatten)]
         target: Reference,
     },
+    RouteNets(connect::Batch),
+    AutoPartition(extract::AutoPartition),
     ExtractSubcircuit(extract::Spec),
     SetAppearance(appearance::Layout),
     ResetAppearance {
@@ -369,6 +371,8 @@ impl ProjectOp {
                     options.apply(project, scope, endpoints.iter(), aliases, ids, change)?;
                 result.routed.insert(owner, wires);
             }
+            RouteNets(batch) => batch.apply(project, aliases, ids, &mut result)?,
+            AutoPartition(spec) => spec.apply(project, aliases, ids, &mut result, previous)?,
             ExtractSubcircuit(spec) => {
                 reconnect = Some(spec.prepare(project, aliases, ids, &mut result, previous)?);
             }
@@ -494,7 +498,7 @@ fn preview(
         if !ops.get(index + 1).is_some_and(ProjectOp::is_appearance)
             && let Some((i, plan)) = pending.take()
         {
-            plan.finish(candidate, &mut aliases, &mut ids, &mut changes[i])
+            plan.finish(candidate, &mut aliases, &mut ids, &mut changes[i], None)
                 .and_then(|_| check_limits(candidate))
                 .map_err(|e| indexed(e, i))?;
         }
@@ -548,10 +552,12 @@ fn preview(
             }
         }
     }
-    if ops
-        .iter()
-        .any(|op| matches!(op, ProjectOp::ExtractSubcircuit(_)))
-    {
+    if ops.iter().any(|op| {
+        matches!(
+            op,
+            ProjectOp::ExtractSubcircuit(_) | ProjectOp::AutoPartition(_)
+        )
+    }) {
         // Expanded budgets include all segments created by final normalization.
         for def in &candidate.circuits {
             logisim_sim::ProjectSimulator::check_hierarchy(candidate, def.id).map_err(invalid)?;

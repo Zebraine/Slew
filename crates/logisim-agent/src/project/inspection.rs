@@ -29,6 +29,38 @@ impl Session {
         Ok(json!({"circuits":circuits}))
     }
 
+    pub fn metrics(&self, circuit: Option<&Value>) -> Result<Value> {
+        let mut circuits = Vec::new();
+        let mut totals = BTreeMap::<&str, u64>::new();
+        for def in self.definitions(circuit)? {
+            let mut item = json!(def.circuit.metrics());
+            item["id"] = def.id.into();
+            item["agent_id"] = json!(
+                def.circuit
+                    .agent_ids
+                    .circuit
+                    .map(|id| AgentIdKind::Circuit.encode(id))
+            );
+            item["name"] = json!(def.name);
+            item["is_main"] = (def.id == self.project.main).into();
+            for field in [
+                "components",
+                "non_tunnel_components",
+                "tunnels",
+                "wires",
+                "junctions",
+                "total_wire_length",
+                "wire_crossings",
+            ] {
+                *totals.entry(field).or_default() +=
+                    item[field].as_u64().expect("integer geometry metric");
+            }
+            circuits.push(item);
+        }
+        totals.insert("circuits", circuits.len() as u64);
+        Ok(json!({"totals":totals,"circuits":circuits}))
+    }
+
     pub fn check(&self, circuit: Option<&Value>) -> Result<Value> {
         let definitions = self.definitions(circuit)?;
         let mut diagnostics = Vec::new();

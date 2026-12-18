@@ -147,6 +147,19 @@ fn edge(side: Facing, offset: i32, size: Point) -> Point {
 }
 
 impl Layout {
+    pub(super) fn labeled(owner: Id) -> Self {
+        Self {
+            target: Target::Circuit(owner),
+            width: None,
+            height: None,
+            title: None,
+            fill: None,
+            stroke: None,
+            pin_labels: Some(true),
+            ports: Vec::new(),
+        }
+    }
+
     fn build(&self, project: &Project, owner: Id, aliases: &Aliases) -> Result<Appearance> {
         let def = project.circuit(owner).expect("resolved circuit");
         let title = self.title.as_deref().unwrap_or(&def.name);

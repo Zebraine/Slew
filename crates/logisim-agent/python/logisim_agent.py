@@ -267,6 +267,10 @@ class Project(AbstractContextManager["Project"]):
     def netlist(self, circuit: Selector | None = None) -> Data:
         return self.call("project_netlist", **_supplied(circuit=circuit))
 
+    def metrics(self, circuit: Selector | None = None) -> Data:
+        """Measure one circuit or all definitions in the current document."""
+        return self.call("project_metrics", **_supplied(circuit=circuit))
+
     def check(self, circuit: Selector | None = None) -> Data:
         """Read electrical diagnostics. Check result["ok"] for circuit errors."""
         return self.call("project_check", **_supplied(circuit=circuit))
@@ -321,6 +325,7 @@ class PatchBuilder:
     ) -> None:
         self.ops = []
         self._circuit = circuit
+        self._policy = policy
         self.fallback = "error"
         if (
             policy
@@ -421,6 +426,40 @@ class PatchBuilder:
     ) -> PatchBuilder:
         return self._add(
             "connect_net", circuit, endpoints=endpoints, fallback=fallback, **options
+        )
+
+    def route_nets(
+        self,
+        circuit: Selector,
+        nets: Sequence[Data],
+        policy: RoutingPolicy | Data | None = None,
+    ) -> PatchBuilder:
+        """Route a batch using the bound routing policy unless overridden."""
+        if policy is None and self._policy is not None:
+            policy = self._policy.routing
+        return self._add(
+            "route_nets",
+            circuit,
+            nets=nets,
+            policy=policy.to_dict() if isinstance(policy, RoutingPolicy) else policy,
+        )
+
+    def auto_partition(
+        self,
+        circuit: Selector,
+        groups: Sequence[Data] | None = None,
+        policy: AuthoringPolicy | Data | None = None,
+        name_prefix: str | None = None,
+    ) -> PatchBuilder:
+        """Extract explicit groups or infer connected groups under the policy."""
+        if policy is None:
+            policy = self._policy
+        return self._add(
+            "auto_partition",
+            circuit,
+            groups=groups,
+            policy=policy.to_dict() if isinstance(policy, AuthoringPolicy) else policy,
+            name_prefix=name_prefix,
         )
 
     def extract_subcircuit(

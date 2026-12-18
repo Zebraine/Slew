@@ -204,3 +204,64 @@ fn seeded_full_adder_routes_and_simulates_identically_over_cli_and_mcp() {
     assert_eq!(build("cli"), build("mcp"));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn project_metrics_match_over_cli_and_mcp_on_both_pipeline_projects() {
+    let mut cli = Client::start(&["cli"]);
+    let mut mcp = Client::start(&["mcp"]);
+    mcp.initialize("2025-11-25");
+    for (relative, tunnels) in [
+        ("agent/pipeline-interrupt/pipeline-interrupt.lrs", false),
+        ("course/pipeline-interrupt.lrs", true),
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples")
+            .join(relative)
+            .canonicalize()
+            .unwrap();
+        cli.send(json!(["project", "open", "--path", path]));
+        let id = cli.read()["data"]["session_id"].clone();
+        let peer=mcp.tool("project_open",json!({"path":path}))["result"]["structuredContent"]["data"]["session_id"].clone();
+        cli.send(json!(["project", "metrics", "--session", id]));
+        let report = cli.read()["data"].clone();
+        assert_eq!(
+            report,
+            mcp.tool("project_metrics", json!({"session":peer}))["result"]["structuredContent"]["data"]
+        );
+        let main = report["circuits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["is_main"] == true)
+            .unwrap();
+        assert_eq!(main["non_tunnel_components"], 649);
+        assert_eq!(main["multi_endpoint_nets"], 601);
+        assert_eq!(main["top_longest_nets"].as_array().unwrap().len(), 10);
+        assert_eq!(main["tunnels"].as_u64().unwrap() > 0, tunnels);
+        assert_eq!(main["wire_crossings"], if tunnels { 28 } else { 4839 });
+        cli.send(json!([
+            "project",
+            "metrics",
+            "--session",
+            id,
+            "--circuit",
+            main["name"]
+        ]));
+        let selected = cli.read()["data"].clone();
+        assert_eq!(selected["circuits"], json!([main]));
+        assert_eq!(selected["totals"]["circuits"], 1);
+        assert_eq!(
+            selected["totals"]["total_wire_length"],
+            main["total_wire_length"]
+        );
+        assert_eq!(
+            selected,
+            mcp.tool(
+                "project_metrics",
+                json!({"session":peer,"circuit":main["agent_id"]})
+            )["result"]["structuredContent"]["data"]
+        );
+    }
+    cli.finish();
+    mcp.finish();
+}

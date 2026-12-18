@@ -1,6 +1,8 @@
 //! Extract one selection on the disposable batch clone. Build the definition
 //! first so a following symbol edit can choose the new instance's terminals.
+mod auto;
 mod cut;
+pub use auto::AutoPartition;
 
 use super::{
     Aliases, BatchIds, Change, Reference, Scope, check_limits, circuit,
@@ -237,6 +239,7 @@ impl Reconnect {
         aliases: &mut Aliases,
         ids: &mut BatchIds,
         change: &mut Change,
+        policy: Option<&crate::policy::RoutingPolicy>,
     ) -> Result<()> {
         let mut instance = project
             .instance(self.child, Point::ZERO)
@@ -264,18 +267,39 @@ impl Reconnect {
         )?;
         value["instance_id"] = id.into();
         value["instance_agent_id"] = item["agent_id"].take();
+        let mut requests = Vec::new();
         for (pin, external) in self.links {
             let port = (id, ports[&pin]);
             self.parent.insert(port, self.parent[&external[0]]);
-            route(
-                project,
-                self.owner,
-                port,
-                &external,
-                self.fallback,
-                ids,
-                change,
-            )?;
+            if policy.is_some() {
+                let name = circuit(project, self.child)?
+                    .component(pin)
+                    .unwrap()
+                    .label
+                    .clone();
+                for chunk in external.chunks(63) {
+                    let mut endpoints = vec![port];
+                    endpoints.extend_from_slice(chunk);
+                    requests.push(logisim_core::routing::NetRequest {
+                        endpoints,
+                        name: Some(name.clone()),
+                        style: None,
+                    });
+                }
+            } else {
+                route(
+                    project,
+                    self.owner,
+                    port,
+                    &external,
+                    self.fallback,
+                    ids,
+                    change,
+                )?;
+            }
+        }
+        if let Some(policy) = policy {
+            connect::batch(project, self.owner, &requests, policy, ids, change)?;
         }
         cut::verify(circuit(project, self.owner)?, &self.parent)?;
         Ok(())

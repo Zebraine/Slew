@@ -145,7 +145,7 @@ pub(super) fn by_agent_id(project: &Project, kind: AgentIdKind, text: &str) -> R
     found.ok_or_else(|| Error::new("invalid_edit", format!("Unknown agent_id {text}.")))
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Scope {
     #[serde(
         default,

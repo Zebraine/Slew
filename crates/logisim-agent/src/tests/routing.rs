@@ -2,6 +2,7 @@ use super::{Request, Service, Temp, json};
 use serde_json::Value;
 use std::{fs, path::Path};
 
+mod batch;
 mod subcircuits;
 
 struct Board {

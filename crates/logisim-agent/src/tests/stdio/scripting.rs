@@ -111,6 +111,9 @@ fn schema_exports_match_help_mcp_and_guide() {
                 1
             );
         }
+        if format == "python-stubs" {
+            assert!(text.contains("ops: Sequence[Data]"));
+        }
         for tool in tools.as_array().unwrap() {
             let name = tool["name"].as_str().unwrap();
             assert!(guide.contains(name), "{name}");
@@ -192,7 +195,15 @@ def signatures(src):
                 result[prefix + node.name] = ast.dump(node.args), ast.dump(node.returns)
     visit(ast.parse(src).body, "")
     return result
-assert signatures(source) == signatures(Path("logisim_agent.pyi").read_bytes())
+stubs = signatures(Path("logisim_agent.pyi").read_bytes())
+assert signatures(source) == stubs
+assert {"Project.metrics", "PatchBuilder.route_nets", "PatchBuilder.auto_partition"} <= stubs.keys()
+assert schema["tool_count"] == 34
+patch = next(tool for tool in schema["tools"] if tool["name"] == "project_patch")
+ops = {v["properties"]["op"]["const"]: v["properties"]
+       for v in patch["inputSchema"]["properties"]["ops"]["items"]["oneOf"]}
+assert ops["auto_partition"]["policy"] == schema["policies"]["AuthoringPolicy"]
+assert ops["route_nets"]["policy"] == schema["policies"]["RoutingPolicy"]
 
 with sdk.Agent(sys.argv[1], root=Path.cwd(), memory_limit_mib=256) as agent:
     with agent.create("test.lrs", main="Top", id_seed="test") as project:
@@ -431,4 +442,50 @@ time.sleep(30)
     #[cfg(target_os = "linux")]
     assert!(!PathBuf::from(format!("/proc/{_pid}")).exists());
     assert!(!PathBuf::from(output.next().unwrap()).exists());
+}
+
+#[test]
+fn managed_policy_routes_partitions_measures_and_runs_stable() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("batch.py"),
+        r#"
+import logisim_agent as sdk
+
+with sdk.managed() as ctx, ctx.agent.create("batch.lrs") as project:
+    patch = (sdk.PatchBuilder(policy=ctx.policy)
+        .add_component("Pin", (0,0), alias="a", properties={"label":"A"})
+        .add_component("NOT Gate", (200,0), alias="first")
+        .add_component("NOT Gate", (400,0), alias="last")
+        .add_component("Pin", (2500,0), alias="b",
+                       properties={"label":"B","output":True,"facing":"west"})
+        .route_nets(1, [
+            {"endpoints":[{"alias":"a","port":0},{"alias":"first","port":"in0"}]},
+            {"endpoints":[{"alias":"first","port":0},{"alias":"last","port":"in0"}]},
+            {"endpoints":[{"alias":"last","port":0},{"alias":"b","port":0}], "name":"done"},
+        ])
+        .auto_partition(1))
+    changes = project.patch(patch)["changes"]
+    assert changes[-2]["summary"]["routed_tunnel"] == 1
+    assert changes[-1]["extracted"][0]["name"] == "Block_1"
+    assert project.metrics()["totals"]["circuits"] == 2
+    assert project.metrics(1)["totals"]["tunnels"] >= 2
+    assert project.check()["summary"]["errors"] == 0
+    sim = project.simulation
+    sim.open(mode="stable")
+    for value in [0, 1]:
+        sim.set_input(label="A", value=value)
+        assert sim.state(watch=["B"])["watch"][0]["number"] == value
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&[
+        "script",
+        "run",
+        "batch.py",
+        "--tunnel-policy",
+        "auto",
+        "--auto-subcircuits",
+    ]);
+    assert_eq!(reply["ok"], true, "{reply}");
 }

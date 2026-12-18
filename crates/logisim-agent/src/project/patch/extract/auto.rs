@@ -1,0 +1,302 @@
+//! Plan disjoint groups against one snapshot. Each cut then uses the same
+//! interface construction, symbol layout and topology checks as manual edits.
+use super::*;
+use crate::policy::{AuthoringPolicy, RoutingPreset, TunnelPolicy};
+use crate::project::patch::appearance::Layout;
+use std::cmp::Reverse;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutoPartition {
+    #[serde(flatten)]
+    scope: Scope,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    groups: Option<Vec<Group>>,
+    #[serde(default)]
+    policy: AuthoringPolicy,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    name_prefix: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Group {
+    name: String,
+    components: Vec<Reference>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    alias: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    instance_alias: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    position: Option<[i32; 2]>,
+}
+
+const AUTO_COMPONENTS: u32 = 128;
+const AUTO_PORTS: u32 = 32;
+
+fn counts(c: &Circuit) -> Value {
+    json!({"components":c.components.len(),"wires":c.wires.len(),"tunnels":c.components.iter().filter(|p|p.kind==Kind::Tunnel).count()})
+}
+
+impl AutoPartition {
+    fn selections(&self, project: &Project, owner: Id, aliases: &Aliases) -> Result<Vec<Group>> {
+        let mut groups = Vec::new();
+        if let Some(explicit) = &self.groups {
+            if explicit.is_empty() {
+                return Err(invalid("Select at least one group."));
+            }
+            let mut seen = BTreeSet::new();
+            for group in explicit {
+                let mut components = Vec::new();
+                for reference in &group.components {
+                    let (_, id) = reference.resolve_in(
+                        project,
+                        AgentIdKind::Component,
+                        Some(owner),
+                        aliases,
+                    )?;
+                    if !seen.insert(id) {
+                        return Err(invalid("Extraction groups must be disjoint."));
+                    }
+                    components.push(Reference::Id(id));
+                }
+                groups.push(Group {
+                    name: group.name.clone(),
+                    components,
+                    alias: group.alias.clone(),
+                    instance_alias: group.instance_alias.clone(),
+                    position: group.position,
+                });
+            }
+        } else {
+            let limits = &self.policy.subcircuits;
+            if !limits.auto_subcircuits && limits.max_components_per_sheet.is_none() {
+                return Err(invalid(
+                    "Supply groups, enable auto_subcircuits or specify max_components_per_sheet.",
+                ));
+            }
+            let prefix = self.name_prefix.as_deref().unwrap_or("Block");
+            if prefix.trim().is_empty() {
+                return Err(invalid("Use a nonempty name prefix."));
+            }
+            let mut suffix = 1;
+            let c = &project.circuit(owner).unwrap().circuit;
+            for ids in clusters(
+                c,
+                limits.max_components_per_sheet.unwrap_or(AUTO_COMPONENTS) as usize,
+                limits.max_external_ports.unwrap_or(AUTO_PORTS) as usize,
+            ) {
+                let name = loop {
+                    let name = format!("{prefix}_{suffix}");
+                    suffix += 1;
+                    if !project.circuits.iter().any(|d| d.name == name) {
+                        break name;
+                    }
+                };
+                groups.push(Group {
+                    name,
+                    components: ids.into_iter().map(Reference::Id).collect(),
+                    alias: None,
+                    instance_alias: None,
+                    position: None,
+                });
+            }
+        }
+        Ok(groups)
+    }
+
+    pub(in crate::project::patch) fn apply(
+        &self,
+        project: &mut Project,
+        aliases: &mut Aliases,
+        ids: &mut BatchIds,
+        result: &mut Change,
+        previous: &mut [Change],
+    ) -> Result<()> {
+        let owner = self.scope.required(project, aliases)?;
+        let parent = circuit(project, owner)?;
+        super::super::remap(owner, previous, &ids.normalize_wires(owner, parent));
+        let before = counts(parent);
+        let groups = self.selections(project, owner, aliases)?;
+        let limits = &self.policy.subcircuits;
+        let automatic = self.groups.is_none();
+        let component_limit = limits
+            .max_components_per_sheet
+            .or(automatic.then_some(AUTO_COMPONENTS));
+        let port_limit = limits
+            .max_external_ports
+            .or(automatic.then_some(AUTO_PORTS));
+        let routing = &self.policy.routing;
+        let fallback = if routing.preset != RoutingPreset::ZeroTunnel
+            && matches!(
+                routing.tunnel_policy,
+                TunnelPolicy::Auto | TunnelPolicy::Congested
+            ) {
+            RouteFallback::Tunnel
+        } else {
+            RouteFallback::Error
+        };
+        let mut extracted = Vec::new();
+        for group in groups {
+            let spec = Spec {
+                scope: self.scope.clone(),
+                components: group.components,
+                name: group.name,
+                alias: group.alias,
+                instance_alias: group.instance_alias,
+                position: group.position,
+                fallback,
+            };
+            let mut step = Change {
+                value: json!({}),
+                routed: BTreeMap::new(),
+            };
+            let plan = spec.prepare(project, aliases, ids, &mut step, previous)?;
+            let child = plan.child;
+            let ports = plan.links.len();
+            let count = circuit(project, child)?.components.len();
+            if port_limit.is_some_and(|n| ports > n as usize)
+                || component_limit.is_some_and(|n| count > n as usize)
+            {
+                return Err(invalid(format!(
+                    "{} exceeds the component or external port budget.",
+                    spec.name
+                )));
+            }
+            let layout = Layout::labeled(child);
+            layout
+                .target
+                .apply(project, aliases, Some(&layout), &mut json!({}))?;
+            plan.finish(project, aliases, ids, &mut step, Some(routing))?;
+            extracted.push(json!({"circuit_id":child,"name":spec.name,"component_count":spec.components.len(),"port_count":ports,
+                "instance_id":step.value["instance_id"],"position":step.value["position"]}));
+        }
+        let parent = circuit(project, owner)?;
+        super::super::remap(owner, previous, &ids.normalize_wires(owner, parent));
+        result.value["circuit"] = owner.into();
+        result.value["before"] = before;
+        result.value["after"] = counts(parent);
+        result.value["extracted"] = extracted.into();
+        Ok(())
+    }
+}
+
+fn internal(kind: Kind) -> bool {
+    // A plugin can own interactive graphics without declaring a host kind.
+    !matches!(
+        kind,
+        Kind::Pin
+            | Kind::Button
+            | Kind::Clock
+            | Kind::Switch
+            | Kind::DipSwitch
+            | Kind::Led
+            | Kind::HexDisplay
+            | Kind::Probe
+            | Kind::Text
+            | Kind::Tunnel
+            | Kind::Plugin
+            | Kind::Slider
+            | Kind::Joystick
+            | Kind::Keyboard
+            | Kind::Tty
+            | Kind::SevenSegment
+            | Kind::RgbLed
+            | Kind::DotMatrix
+    )
+}
+
+/// Grow a connected region from the lowest remaining ID. Favor shared
+/// low-fanout nets over global buses. Count each cut net once, including
+/// contacts to ineligible parts, and reserve one child Pin per cut.
+fn clusters(c: &Circuit, limit: usize, max_ports: usize) -> Vec<Vec<Id>> {
+    let topology = c.connectivity();
+    let mut remaining: BTreeSet<_> = c
+        .components
+        .iter()
+        .filter(|p| internal(p.kind))
+        .map(|p| p.id)
+        .collect();
+    let mut members = vec![BTreeSet::new(); topology.net_count];
+    let mut incident = BTreeMap::<Id, BTreeSet<usize>>::new();
+    for t in topology.terminals {
+        members[t.net].insert(t.component.id);
+        incident.entry(t.component.id).or_default().insert(t.net);
+    }
+    // Sparse edges between successive members keep high fanout linear.
+    let mut edges = BTreeMap::<Id, Vec<(Id, usize)>>::new();
+    for net in &members {
+        let logic: Vec<_> = net.intersection(&remaining).copied().collect();
+        for pair in logic.windows(2) {
+            let weight = 1 + 1024 / net.len();
+            edges.entry(pair[0]).or_default().push((pair[1], weight));
+            edges.entry(pair[1]).or_default().push((pair[0], weight));
+        }
+    }
+    let mut groups = Vec::new();
+    while let Some(&seed) = remaining.first() {
+        let mut frontier = BTreeSet::from([(Reverse(0usize), seed)]);
+        let mut weights = BTreeMap::<Id, usize>::new();
+        let mut inside = BTreeMap::<usize, usize>::new();
+        let mut group = Vec::new();
+        let mut ports = 0;
+        let mut best = 0;
+        while let Some((_, id)) = frontier.pop_first() {
+            remaining.remove(&id);
+            group.push(id);
+            for &net in incident.get(&id).into_iter().flatten() {
+                let count = inside.entry(net).or_default();
+                if *count == 0 {
+                    ports += 1;
+                }
+                *count += 1;
+                if *count == members[net].len() {
+                    ports -= 1;
+                }
+            }
+            if ports <= max_ports && group.len() + ports <= limit {
+                best = group.len();
+            }
+            if group.len() >= limit {
+                break;
+            }
+            for &(next, weight) in edges.get(&id).into_iter().flatten() {
+                if remaining.contains(&next) {
+                    let score = weights.entry(next).or_default();
+                    frontier.remove(&(Reverse(*score), next));
+                    *score += weight;
+                    frontier.insert((Reverse(*score), next));
+                }
+            }
+        }
+        if best >= 2 {
+            remaining.extend(group.drain(best..));
+            groups.push(group);
+        } else {
+            // A seed with too many cut signals need not disqualify its
+            // neighbors. Retire only this seed and try the remainder.
+            remaining.extend(group.into_iter().skip(1));
+        }
+    }
+    groups
+}

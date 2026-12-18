@@ -323,7 +323,7 @@ fn parse(args: &[OsString], service: &Service) -> Result<Request> {
                         backup: !std::mem::take(&mut no_backup),
                     }
                 }
-                ("project", "netlist" | "check") => {
+                ("project", "netlist" | "metrics" | "check") => {
                     let circuit = flags
                         .remove("--circuit")
                         .map(|value| {
@@ -333,7 +333,9 @@ fn parse(args: &[OsString], service: &Service) -> Result<Request> {
                                 .ok_or_else(|| Error::invalid("Invalid circuit."))
                         })
                         .transpose()?;
-                    if action == "netlist" {
+                    if action == "metrics" {
+                        Request::ProjectMetrics { session, circuit }
+                    } else if action == "netlist" {
                         Request::ProjectNetlist { session, circuit }
                     } else {
                         Request::ProjectCheck { session, circuit }
@@ -435,7 +437,7 @@ fn help(args: &[OsString]) -> Result<serde_json::Value> {
     data["memory_limit_mib"]="Host-only budget for estimated resident bytes across all workers, 1 to 16384 MiB (default 512).".into();
     data["jobs"]="Choose 1 to 64. The CLI defaults to one command at a time and emits replies in line order. Batches default to available parallelism, capped at 64 and the case count.".into();
     data["wasm_cache"] = "Optional Linux private Wasmtime cache. Use an absolute directory without '..', independent of --root. Omit for RAM only.".into();
-    data["project"] = "project create --path FILE.lrs [--main NAME] [--id-seed SEED] | project netlist|check --session ID [--circuit ID_OR_NAME]".into();
+    data["project"] = data["commands"]["project"].clone();
     data["simulation"] = concat!(
         "simulation open|checkpoint|restore|fork|state|set-input|plugin-action|settle|step|tick|run|test|batch|truth-table|equivalence|memory-read|memory-write|reset|enable --session ID. ",
         "Use checkpoint [--label TEXT], restore --checkpoint ID or fork [--checkpoint ID] with --session ID. ",

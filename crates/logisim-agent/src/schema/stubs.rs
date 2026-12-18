@@ -25,6 +25,14 @@ fn annotation(field: &Value) -> String {
         Some("integer") => "int",
         Some("boolean") => "bool",
         Some("object") => "Data",
+        // Project patches include structured net lists and partition groups.
+        Some("array")
+            if field["items"]["oneOf"]
+                .as_array()
+                .is_some_and(|variants| variants.iter().all(|item| item["type"] == "object")) =>
+        {
+            "Sequence[Data]"
+        }
         Some("array") => "Sequence[Any]",
         _ => "Any",
     }
