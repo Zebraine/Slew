@@ -360,6 +360,13 @@ fn shared_template_matches_synchronization_and_restores_settled_instances() {
         assert!(saved.template().shares_compilation(&template));
         let mut fork = ProjectSimulator::from_checkpoint(&saved, plugins.clone()).unwrap();
         sim.set_input(input, 1);
+        let pending = sim.pending_count();
+        assert!(pending > 0);
+        assert!(sim.checkpoint().is_err());
+        let rollback = sim.savepoint().unwrap();
+        assert!(sim.step());
+        rollback.rollback(&mut sim).unwrap();
+        assert_eq!(sim.pending_count(), pending);
         assert!(sim.step());
         assert_eq!(fork.input(input).unwrap().number(), Some(0));
         sim.restore(&saved).unwrap();

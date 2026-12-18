@@ -164,6 +164,33 @@ impl Runtime {
         Ok(runtime)
     }
 
+    /// Simulation-driven RAM, plugin and waveform growth may only be known
+    /// after applying a stimulus. Restore both queued and settled state on
+    /// admission failure. Isolated tests simply discard their private runtime.
+    pub(crate) fn admitted(
+        &mut self,
+        command: impl FnOnce(&mut Self) -> Result<Value>,
+    ) -> Result<Value> {
+        let before = self.sim.savepoint();
+        let bytes = self.lease.bytes();
+        let engine = self.engine.clone();
+        let failure = self.failure.clone();
+        let origin = self.step_origin;
+        let result = command(self);
+        if result.as_ref().is_err_and(|e| e.code == "memory_limit")
+            && let Some(before) = before
+        {
+            before
+                .rollback(&mut self.sim)
+                .map_err(|e| crate::Error::new("invalid_state", e))?;
+            self.engine = engine;
+            self.failure = failure;
+            self.step_origin = origin;
+            self.lease.resize(bytes)?;
+        }
+        result
+    }
+
     fn reserve_growth(&mut self) -> Result<()> {
         self.lease
             .resize(self.lease.bytes().max(self.sim.estimated_bytes()))

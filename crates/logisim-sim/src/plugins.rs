@@ -43,6 +43,18 @@ impl State {
     pub(crate) fn buffer_bytes(&self) -> usize {
         self.state.capacity()
             + self.graphics.capacity() * size_of::<api::Shape>()
+            + self
+                .graphics
+                .iter()
+                .map(|shape| match shape {
+                    api::Shape::Text { text, .. } => text.capacity(),
+                    _ => 0,
+                })
+                .sum::<usize>()
+            + self
+                .raster
+                .as_ref()
+                .map_or(0, |image| image.pixels.capacity())
             + self.error.as_ref().map_or(0, String::capacity)
             + (self.inputs.as_ref().map_or(0, Vec::capacity) + self.outputs.capacity())
                 * size_of::<api::Signal>()

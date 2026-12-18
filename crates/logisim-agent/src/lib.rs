@@ -392,7 +392,7 @@ impl Service {
 
     fn control(&mut self, session: &str, action: Action) -> Result<Value> {
         let (project, runtime) = self.runtime(session)?;
-        runtime.control(project, session, action)
+        runtime.admitted(|rt| rt.control(project, session, action))
     }
     pub fn call(&mut self, request: Request) -> Result<Value> {
         match request {
@@ -611,7 +611,7 @@ impl Service {
                     vcd.prepare(self)?;
                 }
                 let (project, runtime) = self.runtime(&request.session)?;
-                runtime.run(project, request)
+                runtime.admitted(|rt| rt.run(project, request))
             }
             Request::SimulationMemoryRead(request) => {
                 let (project, runtime) = self.runtime(&request.session)?;
@@ -622,7 +622,7 @@ impl Service {
                     *file = self.resolve_path(file)?;
                 }
                 let (project, runtime) = self.runtime(&request.session)?;
-                runtime.memory_write(project, request)
+                runtime.admitted(|rt| rt.memory_write(project, request))
             }
         }
     }

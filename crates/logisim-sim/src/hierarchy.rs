@@ -1,6 +1,6 @@
 //! Isolated circuit instances linked by directional, four-state interface signals.
 mod checkpoint;
-pub use checkpoint::ProjectCheckpoint;
+pub use checkpoint::{ProjectCheckpoint, Savepoint};
 mod control;
 mod template;
 use std::sync::Arc;

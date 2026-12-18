@@ -244,6 +244,15 @@ fn low_limit_rejects_growth_and_preserves_the_parent() {
         );
     };
     assert_eq!(call("simulation_open", json!({}))["ok"], true);
+    let many = call(
+        "simulation_batch",
+        json!({"jobs":4,"cases":vec![json!({"steps":[{"tick":{}}]});256]}),
+    );
+    assert_eq!(
+        many["data"]["passed_count"], 256,
+        "{}",
+        many["data"]["error_count"]
+    );
     assert_eq!(
         call(
             "simulation_memory_write",
@@ -300,4 +309,46 @@ fn low_limit_rejects_growth_and_preserves_the_parent() {
         true
     );
     c.finish();
+}
+
+#[test]
+fn mcp_and_parallel_cli_share_one_budget_across_session_workers() {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for mcp in [false, true] {
+        let mut client = if mcp {
+            let mut client = Client::start(&["--memory-limit-mib", "1", "mcp"]);
+            client.initialize("2025-11-25");
+            client
+        } else {
+            Client::start(&["--memory-limit-mib", "1", "cli", "--jobs", "4"])
+        };
+        let mut call = |tool: &str, args: Value| {
+            if mcp {
+                client.tool(tool, args)["result"]["structuredContent"].clone()
+            } else {
+                client.send(json!({"tool":tool,"arguments":args}));
+                client.read()
+            }
+        };
+        let huge = call(
+            "project_open",
+            json!({"path":base.join("course/pipeline-interrupt.lrs")}),
+        );
+        assert_eq!(huge["error"]["code"], "memory_limit");
+        assert_eq!(huge["error"]["details"]["category"], "cache");
+        let path = base.join("agent/register-file.lrs");
+        let first = call("project_open", json!({"path":path}))["data"]["session_id"].clone();
+        let second = call("project_open", json!({"path":path}))["data"]["session_id"].clone();
+        let a = json!({"session":first});
+        let b = json!({"session":second});
+        let opened = call("simulation_open", a.clone());
+        assert_eq!(opened["ok"], true, "{opened}");
+        let rejected = call("simulation_open", b.clone());
+        assert_eq!(rejected["error"]["code"], "memory_limit", "{rejected}");
+        assert_eq!(rejected["error"]["details"]["category"], "runtimes");
+        assert_eq!(call("simulation_state", a.clone())["data"]["ticks"], 0);
+        assert_eq!(call("project_close", a)["data"]["closed"], true);
+        assert_eq!(call("simulation_open", b)["ok"], true);
+        client.finish();
+    }
 }

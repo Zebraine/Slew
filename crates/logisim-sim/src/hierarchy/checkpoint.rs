@@ -12,6 +12,23 @@ use logisim_plugin::Registry;
 #[derive(Clone)]
 pub struct ProjectCheckpoint(Arc<Snapshot>);
 
+/// A one-use undo point for a command on a bound runtime. It can include
+/// pending drives and therefore cannot be published or forked as a checkpoint.
+pub struct Savepoint(ProjectCheckpoint);
+
+impl Savepoint {
+    pub fn rollback(self, sim: &mut ProjectSimulator) -> Result<(), String> {
+        if !sim
+            .template
+            .as_ref()
+            .is_some_and(|t| t.shares_compilation(self.0.template()))
+        {
+            return Err("Runtime compilation changed during the command.".into());
+        }
+        sim.restore(&self.0)
+    }
+}
+
 struct Snapshot {
     template: CompiledTemplate,
     states: Vec<State>,
@@ -82,7 +99,13 @@ impl State {
             memories: sim.memories.clone(),
             resolution: network::Resolution::new(&sim.network, &drives),
             drives,
-            pending: sim.pending.clone(),
+            pending: match &sim.dense {
+                Some(dense) => dense
+                    .pending()
+                    .map(|(i, v)| (sim.network.drivers[i], v))
+                    .collect(),
+                None => sim.pending.clone(),
+            },
             values: sim.values.clone(),
             initial_batch: sim.initial_batch,
             enabled: sim.enabled,
@@ -252,8 +275,18 @@ impl ProjectSimulator {
         if !self.is_settled() {
             return Err("Simulation has pending propagation.".into());
         }
-        Ok(ProjectCheckpoint(Arc::new(Snapshot {
-            template: self.current_template(),
+        let template = self.current_template();
+        Ok(self.capture(template))
+    }
+
+    /// Only a runtime bound to an immutable compilation supports local rollback.
+    pub fn savepoint(&self) -> Option<Savepoint> {
+        Some(Savepoint(self.capture(self.template.clone()?)))
+    }
+
+    fn capture(&self, template: CompiledTemplate) -> ProjectCheckpoint {
+        ProjectCheckpoint(Arc::new(Snapshot {
+            template,
             states: self
                 .states
                 .values()
@@ -265,7 +298,7 @@ impl ProjectSimulator {
             limited: self.limited,
             error: self.error.clone(),
             stable_active: self.stable_active,
-        })))
+        }))
     }
 
     /// Reuse the active component VMs when restoring the same compilation.
