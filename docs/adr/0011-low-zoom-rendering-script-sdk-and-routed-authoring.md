@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (in progress: Phases 1–4)
+Accepted. Phase 1 is implemented. Phases 2–4 remain in progress.
 
 ## Context
 
@@ -35,6 +35,16 @@ Deliver four coordinated phases while preserving all existing crate boundaries (
 4. **Phase 4 — Reusable layout engine & multi-policy `pipeline-interrupt` showcase**:
    - Add a reusable `circuit_layout` primitive (topological/staged flow placement, adjacent single-fanout constants, reserved horizontal/vertical routing corridors, collision-free bounds).
    - Upgrade `examples/agent/pipeline-interrupt/build_pipeline_interrupt.py` to run through `logisim-agent script run` with the typed `logisim_agent` SDK and selectable authoring presets (`zero-tunnels`, `balanced-tunnels`, `hierarchical`), preserving full combinational and Stable simulation equivalence against `examples/course/pipeline-interrupt.lrs`.
+
+### Phase 1 implementation
+
+Below 75% zoom the live canvas clips solid orthogonal runs in display-list order. Runs of at least 128 segments can use one device-pixel image. The upload limit is 512 pixels per segment at rest and 320 in motion, when snapping end caps makes quads cheaper. Dashes, clips, retained bodies and other operations break runs. Exact segment rectangles and colors, camera, clip, scale, theme and geometry generation govern reuse. Replacements and resets release textures through `ImageDrops`.
+
+This updates [ADR 0006](0006-frame-pacing-and-performance.md). Low zoom reserves up to 16 MiB for bodies and 23 MiB for wire images, keys and reusable pixels within 112 MiB per sink. Normal zoom retains the original 32 MiB body allowance. Fit stops at 20%. Wheel steps that land one representable float above a low zoom level reuse its tiles. The editor caches port positions and refreshes measured bounds after zoom changes.
+
+Low-zoom contacts use aligned squares. Live text below 3 physical pixels per em is skipped, including in retained bodies. Standalone annotations with authored sizes of at least 16 keep a minimum of 7 physical pixels per em. Normal zoom and CPU export retain full detail.
+
+In a 1256 × 997 Linux Xwayland release window at a 32,000 Hz clock target, the tunnel-free pipeline stayed near 60 canvas paints/s. Median canvas preparation plus submission changed from 2.74 to 2.31 ms during pan, 1.96 to 1.75 ms in a 20–35% wheel sweep, and 2.78 to 2.14 ms at 26.6%. At steady 20% Fit it changed from 3.55 to 3.62 ms. Peak RSS changed from 246.6 to 244.9 MiB. These are local observations on an i5-12600KF and RX 7700 XT.
 
 ## Consequences
 

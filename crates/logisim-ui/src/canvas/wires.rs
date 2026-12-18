@@ -71,7 +71,7 @@ impl Wires {
         let len = width * height;
         // Upload cost follows pixel area, quad cost follows segment count.
         // Snapped end caps make the quad path cheaper during motion.
-        let pixels_per_segment = if moving { 320 } else { 768 };
+        let pixels_per_segment = if moving { 320 } else { 512 };
         if len > run.len() * pixels_per_segment {
             return None;
         }
