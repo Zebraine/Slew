@@ -7,8 +7,6 @@ import itertools
 import json
 import os
 import subprocess
-import tempfile
-import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -51,8 +49,11 @@ def agent(cache=None):
 
 
 @contextmanager
-def session(call, path):
-    opened = call("project_open", path=str(path))
+def session(call, path, *, create=False):
+    if create:
+        opened = call("project_create", path=str(path), main="LumenSoC", id_seed="logisim-rs/LumenSoC/v1")
+    else:
+        opened = call("project_open", path=str(path))
     sid = opened["session_id"]
     try:
         if opened["partial"] or opened["warnings"]:
@@ -80,8 +81,7 @@ def component(kind, x, y, **properties):
 class Sheet:
     """Place components first, then route from the Agent's exact terminal positions."""
 
-    def __init__(self, circuit):
-        self.circuit = circuit
+    def __init__(self):
         self.parts = []
         self.connections = []
         self.routes = []
@@ -89,7 +89,7 @@ class Sheet:
 
     def part(self, item, sides="", nets=()):
         """One side per terminal in Agent order. None leaves a port for direct wiring or unused."""
-        self.parts.append(dict(item, circuit=self.circuit))
+        self.parts.append(item)
         self.connections.append((sides, nets))
 
     def text(self, x, y, title, size=15):
@@ -181,7 +181,7 @@ class Sheet:
                 # Leave horizontal room for splitter branch numbers.
                 gap = 40 if part["kind"] == "Splitter" and side == "R" else 0
                 self.fan(side, sorted(pins, key=lambda p: p[1]), first, gap)
-        return [dict(op, circuit=self.circuit) for op in self.routes]
+        return [dict(op, circuit=snapshot["id"]) for op in self.routes]
 
     def fan(self, side, pins, first=None, gap=0):
         """Expand dense rows, leaving room for the width annotation below each bus."""
@@ -908,96 +908,24 @@ def image(path):
     return [[i, w] for i, w in enumerate(words) if i == 0 or w != words[i - 1]]
 
 
-def migrate(document, path):
-    """Ask the Agent's native codec to create a new binary beside its JSON input."""
-    with tempfile.NamedTemporaryFile(
-        dir=path.parent, suffix=".json", mode="w", encoding="utf-8", delete=False
-    ) as file:
-        json.dump(document, file, separators=(",", ":"))
-    try:
-        result = subprocess.run(
-            [AGENT, "lrs", "migrate", "--input", file.name, "--output", path],
-            check=False,
-            stdout=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-        )
-        if result.returncode:
-            raise ValueError(f"lrs migrate: {result.stdout}")
-    finally:
-        Path(file.name).unlink()
-
-
-def blank(path):
-    # project_open needs a file. Remove this placeholder once the real circuits exist.
-    key = "k-" + "0" * 32
-    label = {
-        "text": "",
-        "color": [0, 0, 0],
-        "up": "east",
-        "font": {"family": "Dialog", "size": 12, "bold": False, "italic": False},
-    }
-    empty = {
-        "display_order": 0,
-        "agent_id": key,
-        "name": "Empty",
-        "label": label,
-        "appearance": None,
-        "components": [],
-        "wires": [],
-    }
-    migrate(
-        {
-            "format": "logisim-rs-project",
-            "version": 1,
-            "main": key,
-            "plugin_sources": [],
-            "circuits": [empty],
-        },
-        path,
-    )
-
-
-def canonical_ids(document):
-    """Normalize only session-generated identities and their references, by circuit name and item order."""
-    names = {}
-    circuits = document["circuits"]
-    for circuit in circuits:
-        name = circuit["name"]
-        for group in [[circuit], circuit["components"], circuit["wires"]]:
-            for i, item in enumerate(group):
-                key = item["agent_id"]
-                tag = uuid.uuid5(uuid.NAMESPACE_URL, f"logisim-rs/LumenSoC/{name}/{key[0]}/{i}")
-                names[key] = item["agent_id"] = key[:2] + tag.hex
-    document["main"] = names[document["main"]]
-    for circuit in circuits:
-        for part in circuit["components"]:
-            kind = part["kind"]
-            if isinstance(kind, dict) and "subcircuit" in kind:
-                kind["subcircuit"] = names[kind["subcircuit"]]
-
-
 def construct(run, contents, source):
-    names = ["LumenSoC", *BLOCKS]
-    empty = run("project_snapshot")["main"]
-    changes = patch(run, [{"op": "add_circuit", "name": name} for name in names])
-    ids = {change["name"]: change["id"] for change in changes}
-    patch(run, [{"op": "set_main_circuit", "id": ids["LumenSoC"]}, {"op": "remove_circuit", "id": empty}])
     sheets = {}
+    placements = []
     for name, (builder, inputs, outputs) in BLOCKS.items():
-        sheet = sheets[name] = Sheet(ids[name])
+        sheet = sheets[name] = Sheet()
         builder(sheet)
         sheet.pins(name, inputs, outputs)
-    patch(run, [item for sheet in sheets.values() for item in sheet.parts])
+        placements.append({"op": "add_circuit", "name": name, "alias": name})
+        placements.extend(dict(item, circuit_alias=name) for item in sheet.parts)
+    patch(run, placements)
     definitions = {c["name"]: c for c in run("project_snapshot")["circuits"]}
     patch(run, [op for name, sheet in sheets.items() for op in sheet.route(definitions[name])])
-    main = Sheet(ids["LumenSoC"])
+    main = Sheet()
     board(main, definitions, contents, source)
-    patch(run, main.parts)
+    patch(run, [dict(item, circuit=definitions["LumenSoC"]["id"]) for item in main.parts])
     top = next(c for c in run("project_snapshot")["circuits"] if c["name"] == "LumenSoC")
     patch(run, main.route(top))
     check(run)
-    run("project_save", backup=False)
 
 
 def build(call, firmware, output):
@@ -1007,39 +935,28 @@ def build(call, firmware, output):
         raise ValueError("Expected a .lrs output path")
     destination = {}
     if output.exists():
-        destination["expected_output_sha256"] = hashlib.sha256(output.read_bytes()).hexdigest()
+        destination["expected_sha256"] = hashlib.sha256(output.read_bytes()).hexdigest()
     source = {
         "plugin": "org.logisim-rs.lumen-io",
         "version": "1.0.0",
         "fallback": "",
         "path": Path(os.path.relpath(MODULE, output.parent)).as_posix(),
     }
-    # Stage beside the destination to keep the authoritative plugin path relative.
-    draft, ready = [output.with_name(f".{uuid.uuid4().hex}.lrs") for _ in range(2)]
-    try:
-        blank(draft)
-        with session(call, draft) as run:
-            construct(run, image(firmware), source)
-        project = json.loads(subprocess.check_output([AGENT, "lrs", "inspect", "--input", draft]))["data"]
+    with session(call, output, create=True) as run:
+        construct(run, image(firmware), source)
+        project = run("project_snapshot")
         if project["plugin_sources"] != [source]:
             raise ValueError(f"Non-portable source: {project['plugin_sources']}")
-        canonical_ids(project)
-        migrate(project, ready)
-        with session(call, ready) as run:
-            check(run)
-            # Use the Agent's locked, hash-checked publication even on a rebuild.
-            run("project_convert", output=str(output), backup=False, **destination)
-        circuits = project["circuits"]
-        parts = sum(len(c["components"]) for c in circuits)
-        wires = sum(len(c["wires"]) for c in circuits)
-        print(
-            f"{output.name}: {len(circuits)} circuits, {parts} components, {wires} wires, "
-            f"{output.stat().st_size} bytes, 0 errors, 0 warnings"
-        )
-    finally:
-        for path in (draft, ready):
-            path.unlink(missing_ok=True)
-            Path(str(path) + ".lock").unlink(missing_ok=True)
+        run("project_save", backup=False, **destination)
+    with session(call, output) as run:
+        check(run)
+    circuits = project["circuits"]
+    parts = sum(len(c["components"]) for c in circuits)
+    wires = sum(len(c["wires"]) for c in circuits)
+    print(
+        f"{output.name}: {len(circuits)} circuits, {parts} components, {wires} wires, "
+        f"{output.stat().st_size} bytes, 0 errors, 0 warnings"
+    )
 
 
 def main():

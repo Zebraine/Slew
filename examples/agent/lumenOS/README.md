@@ -90,14 +90,17 @@ python3 examples/agent/lumenOS/build_lumen_soc.py --hex examples/agent/lumenOS/b
 ```
 
 The first command replaces the bundled board. Use `--output` for a separate
-copy. The [builder](build_lumen_soc.py) uses the Agent's `lrs migrate` command
-to create an empty native file for `project_open`. It creates all 14 definitions,
-components and wires with `project_patch`, routing from the terminal positions
-and interface offsets in `project_snapshot`. After `project_check` and
-`project_save`, it uses `lrs inspect` and `lrs migrate` to give session-generated
-identities and references reproducible IDs. It reopens and rechecks that
-project before publishing it through `project_convert` in the same directory.
-The module path stays relative with an empty fallback.
+copy. The [builder](build_lumen_soc.py) calls `project_create` with
+`main="LumenSoC"` and `id_seed="logisim-rs/LumenSoC/v1"`. It adds the 13
+child circuits and their components in one `project_patch` batch using
+circuit aliases. It then routes from the terminal positions and interface
+offsets in `project_snapshot`.
+
+After `project_check`, the builder calls `project_save` directly and reopens
+the board to verify it. When rebuilding an existing file, it supplies the
+SHA-256 read before generation so concurrent changes cause a conflict. The
+same inputs produce byte-identical boards. The Lumen I/O module path stays
+relative with an empty fallback.
 
 ## Explore the hardware
 
