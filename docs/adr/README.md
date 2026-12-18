@@ -10,7 +10,7 @@ Record major architectural changes here. Number each record in sequence and use 
 | [0004](0004-desktop-project-preparation.md) | Accepted, implemented | Prepare project loads on a cancellable desktop worker |
 | [0005](0005-wasmtime-only-abi4-plugin-runtime.md) | Accepted | Use Wasmtime and ABI 4 for all plugin hosts |
 | [0006](0006-frame-pacing-and-performance.md) | Accepted | Pace snapshots and camera motion per window and retain ordered circuit ink |
-| [0007](0007-headless-agent-v070-platform.md) | Accepted, implemented | Implement v0.7.0 Agent phases 1–4 with shared templates, parallel simulation and memory admission |
+| [0007](0007-headless-agent-v070-platform.md) | Accepted, implemented | Complete Agent phases 1–6 with shared templates, parallel simulation, native authoring and 64-lane combinational verification |
 | [0008](0008-agent-native-authoring.md) | Accepted, implemented | Share geometry and connectivity for reproducible Agent authoring, routing, symbol layout and extraction |
 | [0009](0009-stable-hierarchy-scheduling.md) | Accepted, implemented | Inline stateless Stable subcircuits and schedule remaining bridges in dependency order |
 

@@ -120,7 +120,7 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 [v0.7.0 Agent 旗舰示例](examples/agent/lumenOS/README.md)通过 JSON CLI 搭建 LumenSoC 的全部 14 个电路。运行 `python3 examples/agent/lumenOS/verify_lumenos.py --jobs 4` 即可执行 RV32IM 自检，启动一次 LumenOS，再从登录界面的检查点并行运行四个独立的 Shell 会话。
 
-`logisim-agent` 通过 JSON CLI 和 MCP 提供 31 项操作，支持设置、工程编辑、网表、电气检查、仿真、[声明式测试](docs/agent.md#declarative-tests)和 VCD 导出。目录共 67 项，包括可用 `add_component` 添加的 66 个种类和用 `add_plugin` 添加的 1 个动态条目。
+`logisim-agent` 通过 JSON CLI 和 MCP 提供 33 项操作，支持设置、工程编辑、网表、电气检查、仿真、[声明式测试](docs/agent.md#declarative-tests)和 VCD 导出。目录共 67 项，包括可用 `add_component` 添加的 66 个种类和用 `add_plugin` 添加的 1 个动态条目。
 
 使用 `logisim-agent project create --path board.lrs --main Board --id-seed demo/v1` [新建原生工程](docs/agent.md#creating-a-native-project)。可选的种子让重复构建生成相同的工程文件。通过[批次内别名](docs/agent.md#batch-aliases)，可在一次 `project_patch` 中定义并实例化子电路，用 `project_snapshot` 查看元件边界和端口名称，再用 `project_save` 保存。
 
@@ -134,6 +134,8 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 使用 [`extract_subcircuit`](docs/agent.md#extracting-a-subcircuit) 可在一次补丁中将选定元件移入可复用的子电路，并自动为新实例重新连线。紧接着使用 [`set_appearance`](docs/agent.md#subcircuit-appearance)，即可在布线前指定符号尺寸和端口位置。修改已有符号或使用 `reset_appearance` 恢复默认外观时，父电路中的导线坐标保持不变。
 
 多个会话和测试可以共享编译好的电路模板。仿真稳定后，用 `simulation_checkpoint` 保存检查点，用 `simulation_restore` 恢复状态，或用 `simulation_fork` 创建独立会话。[检查点与分支](docs/agent.md#checkpoints-and-forks)在内存中保留输入、RAM、寄存器、插件状态和时钟计数。
+
+使用[组合逻辑验证](docs/agent.md#combinational-verification)工具 `simulation_truth_table` 生成真值表，或用 `circuit_equivalence` 比较两个电路。自由输入位不超过 16 位时，Agent 会穷举所有二进制输入。对于更宽的输入，Agent 使用确定性采样。两种模式默认都会检查四态边界情况，并在发现差异时返回首个反例。
 
 使用 `logisim-agent test --spec suite.json --jobs 4` 或会话内的 `simulation_batch` [并行运行测试套件](docs/agent.md#parallel-test-suites)。每个用例可以从初始状态或检查点开始。CLI 默认串行执行，使用 `logisim-agent cli --jobs 4` 可并行处理独立会话，仍按输入顺序返回结果。宿主可在命令前添加 `--memory-limit-mib N` 设置[进程内存预算](docs/agent.md#memory-budget)，默认为 512 MiB。
 

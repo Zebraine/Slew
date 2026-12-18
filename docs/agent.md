@@ -26,7 +26,7 @@ MCP negotiates `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. It ret
 
 The host can set `--memory-limit-mib N` before any command. The default is 512 MiB and the range is 1–16,384 MiB. For example, `logisim-agent --root . --memory-limit-mib 256 cli --jobs 4` shares one 256 MiB budget across sessions and workers. A tool or spec cannot change this limit.
 
-The Agent estimates resident bytes for active simulators (`runtimes`), saved snapshots (`checkpoints`), active case runtimes (`batch`), waveform buffers (`vcd`) and shared project sources and compiled templates (`cache`). Estimates count compressed RAM in each private image, explicit plugin state and a 256 KiB allowance per Wasmtime store. The host releases case allocations as workers finish and retries admission after evicting unused cache entries. Closing a session releases its runtime and checkpoints. Other sessions may still share its document and compilation.
+The Agent estimates resident bytes for active simulators (`runtimes`), saved snapshots (`checkpoints`), active case runtimes and combinational verification buffers (`batch`), waveform buffers (`vcd`) and shared project sources and compiled templates (`cache`). Estimates count compressed RAM in each private image, explicit plugin state and a 256 KiB allowance per Wasmtime store. The host releases case allocations as workers finish and retries admission after evicting unused cache entries. Closing a session releases its runtime and checkpoints. Other sessions may still share its document and compilation.
 
 The budget governs admission. Actual RSS also reflects temporary allocations, allocator behavior, thread stacks and the separately bounded Wasmtime module cache. Virtual memory reservations for guest heaps and guard pages are excluded. The existing per-session checkpoint and per-file waveform limits still apply.
 
@@ -70,7 +70,7 @@ Start in the extracted package or repository root. Replace `ID_FROM_OPEN` with t
 {"tool":"project_close","arguments":{"session":"ID_FROM_OPEN"}}
 ```
 
-CLI and MCP expose the same 31 operations. Use `logisim-agent --help` or MCP `tools/list` for their names and schemas. Use `logisim-agent simulation run --help` for one command. The project snapshot covers every circuit definition. Simulation state includes signals from the active root instance, clock and propagation counters, diagnostics and plugin status.
+CLI and MCP expose the same 33 operations. Use `logisim-agent --help` or MCP `tools/list` for their names and schemas. Use `logisim-agent simulation run --help` for one command. The project snapshot covers every circuit definition. Simulation state includes signals from the active root instance, clock and propagation counters, diagnostics and plugin status.
 
 | Group | Tools |
 | --- | --- |
@@ -78,6 +78,7 @@ CLI and MCP expose the same 31 operations. Use `logisim-agent --help` or MCP `to
 | Catalogs | `project_catalog`, `plugin_catalog` |
 | Projects | `project_create`, `project_open`, `project_snapshot`, `project_netlist`, `project_check`, `project_patch`, `project_save`, `project_convert`, `project_close` |
 | Simulation | `simulation_open`, `simulation_state`, `simulation_set_enabled`, `simulation_set_input`, `simulation_plugin_action`, `simulation_step`, `simulation_settle`, `simulation_tick`, `simulation_run`, `simulation_test`, `simulation_batch`, `simulation_memory_read`, `simulation_memory_write`, `simulation_reset`, `simulation_checkpoint`, `simulation_restore`, `simulation_fork` |
+| [Verification](#combinational-verification) | `simulation_truth_table`, `circuit_equivalence` |
 
 ### Creating a native project
 
@@ -304,6 +305,49 @@ For MCP, pass these parameters to `tools/call` to send the same event.
 The Agent returns `invalid_argument` before calling Wasm if the JSON is malformed, the event type or key is undeclared, or `pressed` is not a boolean. It also rejects missing, extra or duplicate fields. A nested component’s `agent_id` returns `invalid_plugin_target`. Neither error changes pending signals.
 
 The bundled controller clears its event queue on `release_all`. To observe queued output changes while paused, call `simulation_settle`.
+
+## Combinational verification
+
+Open the project once. Both read-only tools evaluate the current document, including unsaved edits, without opening, resetting or stepping a simulation. A circuit selector accepts a numeric ID, circuit `agent_id` or exact name. The default is the document's main circuit, even when a live simulation has a different root. A pure child can be selected inside a clocked project.
+
+The `bitslice64` engine evaluates up to 64 independent vectors per batch with Stable four-state semantics. A reachable clock, stateful device, RAM, plugin, interactive input, history-dependent child pin, width mismatch or feedback loop returns `not_combinational`. A partial import returns `partial_project`. Shared templates and private batch buffers use the [memory budget](#memory-budget). A separate work estimate charges input and output bits, resolved sources, instruction widths and scalar operations. Excess work returns `resource_limit`.
+
+### Truth tables
+
+Send these argument arrays or tool requests to the same CLI process after opening [adder.lrs](../examples/agent/adder.lrs). MCP uses the same arguments with the tool name in `name`.
+
+```jsonl
+["simulation","truth-table","--session","ID_FROM_OPEN","--fixed-inputs","{\"B\":3}","--limit","16"]
+{"tool":"simulation_truth_table","arguments":{"session":"ID_FROM_OPEN","vectors":[{"A":5,"B":3},{"A":"01XE","B":0}]}}
+```
+
+Use `--circuit` to select another definition. Keys in `fixed_inputs` and `vectors` are exact unique input pin labels or decimal IDs. Use the ID for empty or ambiguous labels. A decimal ID takes precedence over a colliding label. Values accept unsigned integers within the pin width, binary strings, `0x` hexadecimal or exact-width strings containing `0`, `1`, `X` and `E` with the most significant bit first.
+
+- With no `vectors`, the tool visits every binary assignment of the free pins, starting at zero. Pin order is ascending component ID. The first free pin changes fastest. A constant circuit or fully fixed input set produces one row. The default `limit` is 1,024 rows, adjustable from 1 to 4,096. If the sweep exceeds that limit, the tool returns `resource_limit` without truncating the table. Fix more pins or provide explicit vectors.
+- With `--vectors JSON`, supply 1–4,096 objects in evaluation order. Each object must assign every free pin exactly once. The exhaustive limit does not cap explicit vectors.
+
+The result includes `session_id`, `circuit`, `engine`, `total_input_bits`, `free_input_bits`, `evaluated_vectors`, `input_pins`, `output_pins` and `rows`. Pin entries give `id`, `label` and `bits`. Row inputs are reusable integers or four-state strings. Each output has `bits`, `binary` and `number` (null for X or E). When there are no output pins, the Agent lists probes with known widths in `output_probes` and uses those signals as the row outputs. The example's `Sum` probe reads `1000` for A = 5 and B = 3.
+
+### Circuit equivalence
+
+Compare two definitions in the same session, or compare an edited design with a saved project. The second example checks a wide subcircuit against a second file.
+
+```jsonl
+["simulation","equivalence","--session","ID_FROM_OPEN","--circuit-a","Flat","--circuit-b","Hierarchical","--four-state-corners","true"]
+{"tool":"circuit_equivalence","arguments":{"session":"ID_FROM_OPEN","circuit_a":"ControlUnit","other_path":"baseline.lrs","circuit_b":"ControlUnit","samples":16384,"seed":1}}
+```
+
+Supply `circuit_b` unless `other_path` names a second `.lrs` or `.circ` project under `--root`. In that case B defaults to the other project's main circuit. Input and output pins match separately by exact unique label. If a direction has an unlabeled pin, both lists for that direction match in ascending ID order. Counts and corresponding widths must agree. Probe comparison requires both circuits to have no output pins and at least one observable probe each. A mismatch in the interface returns `interface_mismatch`. Use A's input keys for `fixed_inputs`. The same constraints apply to B's matched inputs.
+
+| Result | Coverage |
+| --- | --- |
+| `equivalent:true`, `proof:"exhaustive"` | At most 16 free bits. All binary assignments match, plus the enabled four-state corners. This does not enumerate every possible combination of X and E. |
+| `equivalent:true`, `proof:"sampled"` | More than 16 free bits. The checked vectors match. Other inputs can still differ. |
+| `equivalent:false`, `proof:"counterexample"` | The first differing vector, including `inputs`, `outputs_a`, `outputs_b` and `differing_outputs` in A's order. Replay the input map as one truth-table vector on A without specifying fixed inputs again. |
+
+Wide sweeps start with zeros, ones, alternating masks, each word's sign bit, walking ones and zeros, then individual pins set to all ones. Both modes include all-X, all-E and individual X/E pins with the other free pins zero by default. Set `four_state_corners:false` to skip these. Sampled mode finishes with `samples` SplitMix64 vectors (1–262,144, default 16,384) using the unsigned 64-bit `seed` (default 1). Each free pin takes the low bits of the next word. The sample count excludes the corner vectors. The CLI equivalents are `--other-path`, `--fixed-inputs`, `--samples`, `--seed` and `--four-state-corners true|false`.
+
+The result identifies both circuits and reports `elapsed_ms`, total and free input bit counts and `evaluated_vectors`. The count includes corners and stops at the first failing lane.
 
 ## Declarative tests
 

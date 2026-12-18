@@ -120,7 +120,7 @@ Keep `examples/` and `plugins/` in their relative locations when moving projects
 
 The [v0.7.0 Agent showcase](examples/agent/lumenOS/README.md) builds all 14 LumenSoC circuits through the JSON CLI. Run `python3 examples/agent/lumenOS/verify_lumenos.py --jobs 4` to check RV32IM bring-up, boot LumenOS once and run four independent shell sessions from the login checkpoint.
 
-`logisim-agent` exposes 31 operations over the JSON CLI and MCP for settings, project editing, netlists, electrical checks, simulation and [declarative tests](docs/agent.md#declarative-tests) with VCD export. The catalog has 67 entries, including 66 kinds for `add_component` and one dynamic entry for `add_plugin`.
+`logisim-agent` exposes 33 operations over the JSON CLI and MCP for settings, project editing, netlists, electrical checks, simulation and [declarative tests](docs/agent.md#declarative-tests) with VCD export. The catalog has 67 entries, including 66 kinds for `add_component` and one dynamic entry for `add_plugin`.
 
 [Create a native project](docs/agent.md#creating-a-native-project) with `logisim-agent project create --path board.lrs --main Board --id-seed demo/v1`. The optional seed makes builds reproducible. Use [batch aliases](docs/agent.md#batch-aliases) to define and instantiate circuits in one `project_patch`, inspect component bounds and named ports in `project_snapshot`, then publish with `project_save`.
 
@@ -134,6 +134,8 @@ To [wire named ports](docs/agent.md#connecting-ports), send these lines to `logi
 Use [`extract_subcircuit`](docs/agent.md#extracting-a-subcircuit) to move selected components into a reusable definition and reconnect its instance in one patch. Follow it with [`set_appearance`](docs/agent.md#subcircuit-appearance) to choose the symbol size and port positions before routing. Editing an existing symbol or using `reset_appearance` keeps parent wire coordinates fixed.
 
 Sessions and tests can share compiled circuit templates. Save a settled state with `simulation_checkpoint`, replay it with `simulation_restore`, or start an independent session with `simulation_fork`. [Checkpoints and forks](docs/agent.md#checkpoints-and-forks) preserve inputs, RAM, registers, plugin state and clock counters in memory.
+
+Use [combinational verification](docs/agent.md#combinational-verification) to generate a truth table with `simulation_truth_table` or compare two circuits with `circuit_equivalence`. The Agent checks all binary inputs through 16 free bits, samples wider designs deterministically and reports the first differing vector. Both modes also check four-state corners by default.
 
 Run [parallel suites](docs/agent.md#parallel-test-suites) with `logisim-agent test --spec suite.json --jobs 4` or `simulation_batch` in a session. Each case starts fresh or branches from a checkpoint. Use `logisim-agent cli --jobs 4` to process independent sessions concurrently while preserving line order. The default CLI is sequential. The host can set the [process memory budget](docs/agent.md#memory-budget) with `--memory-limit-mib N` before the command (default 512 MiB).
 

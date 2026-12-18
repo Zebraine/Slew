@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted, implemented. Phases 1–4 are complete for `v0.7.0`. [Phase 5](0008-agent-native-authoring.md) adds native authoring, routing, symbol layout and extraction for `v0.7.x`. Phases 6A and [6B](0009-stable-hierarchy-scheduling.md) are complete. The remaining Phase 6 work is deferred.
+Accepted, implemented. Phases 1–6 are complete. Phases 1–4 are implemented for `v0.7.0`. The `v0.7.x` work adds [native authoring](0008-agent-native-authoring.md), headless plugin execution, [Stable hierarchy scheduling](0009-stable-hierarchy-scheduling.md) and [combinational verification](../agent.md#combinational-verification).
 
 ## Context
 
@@ -15,7 +15,7 @@ Accepted, implemented. Phases 1–4 are complete for `v0.7.0`. [Phase 5](0008-ag
 
 ## Decision
 
-Deliver the `v0.7.0` `logisim-agent` upgrade in four dependency-ordered phases prioritizing immediate LLM usability and end-to-end throughput, while deferring Phases 5–6 to `v0.7.x`:
+The first four phases improve Agent usability and throughput in `v0.7.0`. Phases 5 and 6 extend authoring, simulation and verification in `v0.7.x`.
 
 ### v0.7.0 Scope (Phases 1–4)
 
@@ -45,8 +45,9 @@ A host-configured budget defaults to 512 MiB. Shared source and template allocat
 5. **Phase 5 — LLM circuit authoring ergonomics**: `connect_ports` collision-aware Manhattan auto-routing and structured subcircuit interface/extraction helpers.
 6. **Phase 6A — Headless plugin execution (complete)**. The Agent and simulator benchmarks skip raster rendering. Stable skips output evaluation for tools with no electrical outputs and caches the rest by electrical dependencies. All sampling, state commits and actions still run under the existing contract. Checkpoints preserve the mode. Returning to visual mode invalidates the output cache.
 7. **Phase 6B — Stable hierarchy scheduling (complete)**. The shared template inlines bounded, stateless acyclic subcircuits into the nearest active ancestor's expression program. A driver-level topological schedule forwards remaining bridges during the pass. Immutable child views, diagnostics, checkpoints and Event handoff resolve internal nets from the committed expression slots. [ADR 0009](0009-stable-hierarchy-scheduling.md) specifies eligibility and observability.
+8. **Phase 6C — Combinational verification (complete)**. `simulation_truth_table` and `circuit_equivalence` share the validated Stable template and reuse its driver ordering to flatten acyclic pure hierarchies. Safe Rust represents each bus bit with three `u64` planes for ones, unknowns and errors. Each lane is an independent stimulus. The interpreter resolves raw drivers before applying pulls and invokes the existing scalar operation for less common kernels. A combined difference mask identifies the first mismatching lane without decoding matching outputs.
 
-The rest of Phase 6 remains deferred. It covers safe-Rust 64-way bit-sliced combinational evaluation and `circuit_equivalence` verification.
+Verification is read-only. It runs against document definitions, with no guest execution or live runtime state. The host checks the second project against its root and admits shared compilations and private buffers under the process budget. Enumerate up to 4,096 table rows or supply explicit vectors. For equivalence, exhaust binary assignments through 16 free bits and sample wider inputs deterministically. Both modes add four-state corners by default. Only the binary subspace is exhaustive.
 
 In ABI 4, `StableContract.no_graphics` defaults to false. Only opted-in LSF1 v1 tools receive request bit 0 on headless `Outputs`. They must return identical four-state signals and empty graphics. Transition requests retain zero flags. The host validates ordinary JSON and legacy frame responses before discarding graphics. Desktop simulation stays visual by default.
 
@@ -54,7 +55,7 @@ In ABI 4, `StableContract.no_graphics` defaults to false. Only opted-in LSF1 v1 
 
 - Keep `logisim-agent` and all 18 headless crates GUI-free and build release `logisim-agent` separately from GPUI so `serde_json/preserve_order` never alters Agent JSON key ordering.
 - Maintain `#![forbid(unsafe_code)]`, Wasmtime + ABI 4 exclusivity, native `.lrs` focus, exact four-state semantics (`0`/`1`/`X`/`E`), `--root` path containment, and atomic save/lock protocols.
-- Preserve backward compatibility with all existing 20 CLI/MCP tools and response envelopes.
+- Preserve existing CLI/MCP operations and response envelopes as the catalog expands to 33 tools.
 
 ## Consequences
 
@@ -65,3 +66,5 @@ In ABI 4, `StableContract.no_graphics` defaults to false. Only opted-in LSF1 v1 
 ## Verification
 
 Verify each phase with targeted unit, CLI and MCP integration tests in `logisim-agent`, `logisim-sim` and `logisim-file` (keeping the standalone `cargo test -p logisim-agent -p logisim-file` gate green), four-state parity against existing single-step/single-tick traces on native `.lrs` course and game circuits, bounded resource/error checks, and paired before/after throughput and RSS measurements for Phases 1, 3 and 4.
+
+Compare all four output states against `ProjectSimulator::settle_compiled()` on full and partial batches. Verify flat and extracted hierarchies, exact counterexamples, isolated sessions and root containment through CLI and MCP. Measure 65,536-vector release comparisons on an adder pair and a LumenSoC combinational definition against scalar Stable evaluation.
