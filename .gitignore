@@ -60,6 +60,8 @@
 !/plugins/ttl-combinational/locales/zh-CN.json
 !/plugins/display/display.wasm
 !/plugins/display/locales/zh-CN.json
+!/plugins/lumen-io/lumen-io.wasm
+!/plugins/lumen-io/locales/zh-CN.json
 !/plugins/input/input.wasm
 !/plugins/input/locales/zh-CN.json
 !/plugins/ttl-sequential/ttl-sequential.wasm

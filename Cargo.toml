@@ -17,6 +17,7 @@ members = [
     "plugins/ttl-sequential",
     "plugins/input",
     "plugins/display",
+    "plugins/lumen-io",
     "crates/logisim-sim",
     "crates/logisim-file",
     "crates/logisim-editor",

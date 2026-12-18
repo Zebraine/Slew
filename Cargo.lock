@@ -3341,6 +3341,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "logisim-lumen-io-plugin"
+version = "0.6.2"
+dependencies = [
+ "logisim-core",
+ "logisim-plugin",
+ "logisim-plugin-api",
+ "logisim-plugin-sdk",
+ "logisim-sim",
+ "serde_json",
+ "zerocopy",
+]
+
+[[package]]
 name = "logisim-plugin"
 version = "0.6.2"
 dependencies = [
