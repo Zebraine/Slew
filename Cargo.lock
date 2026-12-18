@@ -5398,7 +5398,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slew"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "async-channel",
  "cpal",
@@ -5420,7 +5420,7 @@ dependencies = [
 
 [[package]]
 name = "slew-bench"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -5432,7 +5432,7 @@ dependencies = [
 
 [[package]]
 name = "slew-cli"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "clap",
  "getrandom 0.4.3",
@@ -5448,7 +5448,7 @@ dependencies = [
 
 [[package]]
 name = "slew-core"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "serde",
  "slew-plugin-api",
@@ -5456,14 +5456,14 @@ dependencies = [
 
 [[package]]
 name = "slew-course"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "slew-core",
 ]
 
 [[package]]
 name = "slew-course-plugin"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "roxmltree 0.20.0",
  "serde_json",
@@ -5478,7 +5478,7 @@ dependencies = [
 
 [[package]]
 name = "slew-display-plugin"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "serde_json",
  "slew-core",
@@ -5491,7 +5491,7 @@ dependencies = [
 
 [[package]]
 name = "slew-editor"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -5501,7 +5501,7 @@ dependencies = [
 
 [[package]]
 name = "slew-examples"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "slew-core",
  "slew-file",
@@ -5511,7 +5511,7 @@ dependencies = [
 
 [[package]]
 name = "slew-file"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "getrandom 0.4.3",
  "postcard",
@@ -5524,7 +5524,7 @@ dependencies = [
 
 [[package]]
 name = "slew-input-plugin"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "serde_json",
  "slew-core",
@@ -5537,7 +5537,7 @@ dependencies = [
 
 [[package]]
 name = "slew-lumen-io-plugin"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "serde_json",
  "slew-core",
@@ -5550,7 +5550,7 @@ dependencies = [
 
 [[package]]
 name = "slew-plugin"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libc",
  "rayon",
@@ -5565,7 +5565,7 @@ dependencies = [
 
 [[package]]
 name = "slew-plugin-api"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -5574,7 +5574,7 @@ dependencies = [
 
 [[package]]
 name = "slew-plugin-sdk"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -5583,7 +5583,7 @@ dependencies = [
 
 [[package]]
 name = "slew-preferences"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -5592,7 +5592,7 @@ dependencies = [
 
 [[package]]
 name = "slew-sim"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "serde_json",
  "slew-core",
@@ -5602,7 +5602,7 @@ dependencies = [
 
 [[package]]
 name = "slew-ttl-combinational-plugin"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "serde_json",
  "slew-core",
@@ -5615,7 +5615,7 @@ dependencies = [
 
 [[package]]
 name = "slew-ttl-plugin"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "roxmltree 0.20.0",
  "serde_json",
@@ -5631,7 +5631,7 @@ dependencies = [
 
 [[package]]
 name = "slew-ttl-sequential-plugin"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "serde_json",
  "slew-core",
@@ -5644,7 +5644,7 @@ dependencies = [
 
 [[package]]
 name = "slew-ui"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "async-channel",
  "cosmic-text",
