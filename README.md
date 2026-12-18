@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.100.0-orange?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 1.100.0"></a>
-  <a href="https://github.com/Zebraine/logisim-rs/releases"><img src="https://img.shields.io/github/v/release/Zebraine/logisim-rs?include_prereleases&style=for-the-badge&label=version" alt="Version"></a>
-  <a href="https://github.com/Zebraine/logisim-rs/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Zebraine/logisim-rs/ci.yml?style=for-the-badge&label=CI" alt="CI"></a>
-  <a href="https://github.com/Zebraine/logisim-rs/releases"><img src="https://img.shields.io/github/downloads/Zebraine/logisim-rs/total?style=for-the-badge&logo=github" alt="Downloads"></a>
+  <a href="https://github.com/Zebraine/slew/releases"><img src="https://img.shields.io/github/v/release/Zebraine/slew?include_prereleases&style=for-the-badge&label=version" alt="Version"></a>
+  <a href="https://github.com/Zebraine/slew/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Zebraine/slew/ci.yml?style=for-the-badge&label=CI" alt="CI"></a>
+  <a href="https://github.com/Zebraine/slew/releases"><img src="https://img.shields.io/github/downloads/Zebraine/slew/total?style=for-the-badge&logo=github" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="MIT License"></a>
 </p>
 
@@ -39,7 +39,7 @@ Design hierarchical circuits, inspect live four-state signals and step through c
 
 ### Download
 
-Grab the archive and `.sha256` checksum for Linux x86-64, Windows x86-64 or macOS Apple Silicon from [Releases](https://github.com/Zebraine/logisim-rs/releases), verify the checksum and extract the entire archive before running `./slew` (or `Slew.app` / `slew.exe`) and `./slew-cli`.
+Grab the archive and `.sha256` checksum for Linux x86-64, Windows x86-64 or macOS Apple Silicon from [Releases](https://github.com/Zebraine/slew/releases), verify the checksum and extract the entire archive before running `./slew` (or `Slew.app` / `slew.exe`) and `./slew-cli`.
 
 ### CLI & Python
 

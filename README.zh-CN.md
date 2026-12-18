@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.100.0-orange?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 1.100.0"></a>
-  <a href="https://github.com/Zebraine/logisim-rs/releases"><img src="https://img.shields.io/github/v/release/Zebraine/logisim-rs?include_prereleases&style=for-the-badge&label=version" alt="当前版本"></a>
-  <a href="https://github.com/Zebraine/logisim-rs/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Zebraine/logisim-rs/ci.yml?style=for-the-badge&label=CI" alt="CI"></a>
-  <a href="https://github.com/Zebraine/logisim-rs/releases"><img src="https://img.shields.io/github/downloads/Zebraine/logisim-rs/total?style=for-the-badge&logo=github" alt="下载数"></a>
+  <a href="https://github.com/Zebraine/slew/releases"><img src="https://img.shields.io/github/v/release/Zebraine/slew?include_prereleases&style=for-the-badge&label=version" alt="当前版本"></a>
+  <a href="https://github.com/Zebraine/slew/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Zebraine/slew/ci.yml?style=for-the-badge&label=CI" alt="CI"></a>
+  <a href="https://github.com/Zebraine/slew/releases"><img src="https://img.shields.io/github/downloads/Zebraine/slew/total?style=for-the-badge&logo=github" alt="下载数"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="MIT 许可证"></a>
 </p>
 
@@ -39,7 +39,7 @@
 
 ### 下载运行
 
-前往 [Releases](https://github.com/Zebraine/logisim-rs/releases) 下载 Linux x86-64、Windows x86-64 或 macOS Apple Silicon 压缩包及 `.sha256` 校验文件，核对后**完整解压**，即可启动 `./slew`（macOS 为 `Slew.app`，Windows 为 `slew.exe`）与 `./slew-cli`。
+前往 [Releases](https://github.com/Zebraine/slew/releases) 下载 Linux x86-64、Windows x86-64 或 macOS Apple Silicon 压缩包及 `.sha256` 校验文件，核对后**完整解压**，即可启动 `./slew`（macOS 为 `Slew.app`，Windows 为 `slew.exe`）与 `./slew-cli`。
 
 ### CLI 与 Python 脚本
 
