@@ -33,10 +33,12 @@ impl Form {
                 }
             }
             let keyboard = plugins::keyboard::binding(&m.libraries, c);
-            if keyboard.is_some() {
-                self.note(tr(
-                    "Poke to capture keyboard input. Escape or Tab releases it.",
-                ))
+            if let Some(binding) = keyboard {
+                self.note(if binding.text {
+                    tr("Poke to capture keyboard input. Click outside or press Shift+Esc to release.")
+                } else {
+                    tr("Poke to capture keyboard input. Escape or Tab releases it.")
+                })
             }
             for a in &p.tool.actions {
                 if keyboard.is_some_and(|k| k.action == a.id) {

@@ -100,7 +100,7 @@ impl<const ART: bool> EntityInputHandler for CanvasView<ART> {
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let editor = &self.model.read(cx).editor;
-        let id = editor.simulation.keyboard_focus?;
+        let id = editor.simulation.text_target()?;
         let p = self
             .viewport()
             .screen(editor.session.circuit.component(id)?.position);
@@ -110,7 +110,7 @@ impl<const ART: bool> EntityInputHandler for CanvasView<ART> {
         let m = self.model.read(cx);
         !ART && self.focus.is_focused(w)
             && !m.disabled()
-            && m.editor.simulation.keyboard_focus.is_some()
+            && m.editor.simulation.text_target().is_some()
     }
     fn character_index_for_point(
         &mut self,

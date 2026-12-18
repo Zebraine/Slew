@@ -173,7 +173,7 @@ impl<const ART: bool> CanvasView<ART> {
             if m.disabled() || m.editor.session.context.appearance_mode != ART {
                 v.pointer = Pointer::default();
             }
-            if m.editor.simulation.keyboard_focus.is_none() {
+            if m.editor.simulation.text_target().is_none() {
                 v.ime = Composition::default()
             }
             if ART && m.appearance.fit_requested {
@@ -316,6 +316,16 @@ impl<const ART: bool> CanvasView<ART> {
         cx.stop_propagation();
     }
 
+    fn captures_plugin_text(&self, cx: &App) -> bool {
+        self.model
+            .read(cx)
+            .editor
+            .simulation
+            .plugin_keyboard
+            .as_ref()
+            .is_some_and(|f| f.target.binding.text)
+    }
+
     fn key(
         &mut self,
         k: &gpui::Keystroke,
@@ -336,6 +346,7 @@ impl<const ART: bool> CanvasView<ART> {
             return;
         }
         let typing = m.editor.simulation.typing();
+        let plugin_text = self.captures_plugin_text(cx);
         self.pointer.mods = event.modifiers;
         if !typing
             && event.key.name() == "Space"
@@ -386,6 +397,9 @@ impl<const ART: bool> CanvasView<ART> {
             used
         });
         if consumed {
+            if plugin_text {
+                w.prevent_default();
+            }
             cx.stop_propagation()
         }
     }
@@ -469,6 +483,12 @@ impl<const ART: bool> Render for CanvasView<ART> {
                 crate::widgets::value_hint(d, skin, h)
             })
             .on_any_mouse_down(cx.listener(Self::press))
+            .on_mouse_down_out(cx.listener(|v, _, _, cx| {
+                // The sidebar and toolbar can handle a click without taking focus.
+                if v.captures_plugin_text(cx) {
+                    v.blur(cx);
+                }
+            }))
             .on_mouse_move(cx.listener(|v, e, _, cx| {
                 if !v.pointer.captured() {
                     v.motion(e, cx)
@@ -495,7 +515,12 @@ impl<const ART: bool> Render for CanvasView<ART> {
                 }
             }))
             .on_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
-                if !e.prefer_character_input && v.ime.text.is_empty() {
+                let plugin_text = v.captures_plugin_text(cx);
+                let release = plugin_text
+                    && e.keystroke.modifiers.shift
+                    && input::control_key(&e.keystroke.key) == "escape";
+                if release || ((!e.prefer_character_input || plugin_text) && v.ime.text.is_empty())
+                {
                     v.key(&e.keystroke, true, e.is_held, w, cx)
                 }
             }))
@@ -535,7 +560,7 @@ impl<const ART: bool> Render for CanvasView<ART> {
                                 view.update(cx, |v, cx| v.release(e, cx));
                             }
                         });
-                        if !ART && v.model.read(cx).editor.simulation.keyboard_focus.is_some() {
+                        if !ART && v.model.read(cx).editor.simulation.text_target().is_some() {
                             let handle = v.focus.clone();
                             w.handle_input(&handle, ElementInputHandler::new(bounds, entity), cx);
                         }

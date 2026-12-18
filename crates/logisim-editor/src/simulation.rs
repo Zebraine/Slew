@@ -333,6 +333,15 @@ impl SimulationControls {
     pub fn typing(&self) -> bool {
         self.keyboard_focus.is_some() || self.plugin_keyboard.is_some()
     }
+    /// Only committed-text consumers should install a platform IME handler.
+    pub fn text_target(&self) -> Option<Id> {
+        self.keyboard_focus.or_else(|| {
+            self.plugin_keyboard
+                .as_ref()
+                .filter(|f| f.target.binding.text)
+                .map(|f| f.target.id)
+        })
+    }
     /// Deliver one ordered event to the captured component. Return true to consume it.
     pub fn keyboard_event(&mut self, event: crate::workspace::shortcuts::Event<'_>) -> bool {
         use crate::{KeyId, plugins::keyboard::KeyResponse, workspace::shortcuts::Event};
@@ -346,7 +355,7 @@ impl SimulationControls {
                         true
                     }
                 },
-                Event::Text(_) | Event::Paste(_) => true,
+                Event::Text(text) | Event::Paste(text) => focus.text(text, &mut self.actions),
                 _ => false,
             };
         }

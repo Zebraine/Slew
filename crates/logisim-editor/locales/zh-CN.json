@@ -729,6 +729,7 @@
     "Plugin ready": "插件已就绪",
     "Plugins": "插件",
     "Poke": "交互",
+    "Poke to capture keyboard input. Click outside or press Shift+Esc to release.": "使用交互工具点击以接收键盘输入，点击外部或按 Shift+Esc 退出。",
     "Poke to capture keyboard input. Escape or Tab releases it.": "使用交互工具点击以接收键盘输入，按 Esc 或 Tab 退出。",
     "Poke · toggle inputs / inspect signals": "交互 · 切换输入 / 查看信号",
     "Poke: click each switch to toggle its output.": "交互工具：点击每个拨码开关以切换输出。",

@@ -7,7 +7,7 @@ use logisim_core::{
     Id, Project,
     plugin::api::{
         self,
-        interaction::{InputEvent, Key, Keyboard},
+        interaction::{InputEvent, Key, Keyboard, MAX_TEXT_BYTES, SpecialKey},
         presentation::Library,
     },
 };
@@ -110,34 +110,97 @@ impl Focus {
         self.target.action(InputEvent::ReleaseAll {})
     }
 
+    pub fn text(&self, input: &str, actions: &mut Vec<SimulationAction>) -> bool {
+        if !self.target.binding.text || input.is_empty() || input.contains('\0') {
+            return false;
+        }
+        // Native input may echo control characters already sent on key-down.
+        let mut text = String::new();
+        for ch in input.chars().filter(|ch| !ch.is_control()) {
+            if text.len() + ch.len_utf8() > MAX_TEXT_BYTES {
+                actions.push(self.target.action(InputEvent::Text {
+                    text: std::mem::take(&mut text),
+                }));
+            }
+            text.push(ch);
+        }
+        if !text.is_empty() {
+            actions.push(self.target.action(InputEvent::Text { text }));
+        }
+        true
+    }
+
     pub fn handle(&mut self, event: KeyEvent, actions: &mut Vec<SimulationAction>) -> KeyResponse {
-        if event.pressed && matches!(event.key, KeyId::Named("Escape" | "Tab")) {
+        let binding = &self.target.binding;
+        let mods = event.modifiers;
+        let plain = !mods.ctrl && !mods.alt && !mods.command;
+        let release = if binding.text {
+            event.key == KeyId::Named("Escape") && mods.shift && plain
+        } else {
+            matches!(event.key, KeyId::Named("Escape" | "Tab"))
+        };
+        if event.pressed && release {
             return KeyResponse::Release;
         }
-        let Some(key) = self
-            .target
-            .binding
+        if binding.text
+            && event.pressed
+            && mods.ctrl
+            && !mods.alt
+            && !mods.command
+            && let Some(key) = Key::ALL
+                .into_iter()
+                .find(|k| k.is_letter() && logical_key(*k) == event.key)
+        {
+            actions.push(self.target.action(InputEvent::Ctrl { key }));
+            return KeyResponse::Consumed;
+        }
+        // Explicit transitions own the press and matching release in mixed bindings.
+        let Some(key) = binding
             .keys
             .iter()
             .copied()
             .find(|&k| logical_key(k) == event.key)
         else {
+            if binding.text
+                && event.pressed
+                && plain
+                && let Some(key) = special_key(event.key)
+            {
+                actions.push(self.target.action(InputEvent::Special { key }));
+                return KeyResponse::Consumed;
+            }
             return KeyResponse::Pass;
         };
         // A modifier pressed after key-down must not swallow the matching key-up.
-        let mods = event.modifiers;
         if !event.pressed && self.held.remove(&key) {
             actions.push(self.target.action(InputEvent::Key {
                 key,
                 pressed: false,
             }));
-        } else if mods.command || mods.ctrl || mods.alt {
+        } else if !plain {
             return KeyResponse::Pass;
         } else if event.pressed && !event.repeat && self.held.insert(key) {
             actions.push(self.target.action(InputEvent::Key { key, pressed: true }));
         }
         KeyResponse::Consumed
     }
+}
+
+fn special_key(key: KeyId) -> Option<SpecialKey> {
+    Some(match key {
+        KeyId::Named("Enter") => SpecialKey::Enter,
+        KeyId::Named("Backspace") => SpecialKey::Backspace,
+        KeyId::Named("Tab") => SpecialKey::Tab,
+        KeyId::Named("Escape") => SpecialKey::Escape,
+        KeyId::Named("Delete") => SpecialKey::Delete,
+        KeyId::Named("Home") => SpecialKey::Home,
+        KeyId::Named("End") => SpecialKey::End,
+        KeyId::Named("Up") => SpecialKey::ArrowUp,
+        KeyId::Named("Down") => SpecialKey::ArrowDown,
+        KeyId::Named("Left") => SpecialKey::ArrowLeft,
+        KeyId::Named("Right") => SpecialKey::ArrowRight,
+        _ => return None,
+    })
 }
 
 fn logical_key(key: Key) -> KeyId {

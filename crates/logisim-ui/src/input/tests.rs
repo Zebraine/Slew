@@ -71,6 +71,136 @@ fn portable_keys_include_navigation_function_and_punctuation() {
 }
 
 #[test]
+fn text_keyboard_receives_ime_keys_and_shortcuts_through_workspace() {
+    use crate::GpuiWorkspace;
+    use gpui::{AppContext, TestAppContext, VisualTestContext, px, size};
+    use logisim_plugin_api::interaction::SpecialKey;
+
+    let mut app = TestAppContext::single();
+    let window = app.open_window(size(px(900.), px(600.)), |w, cx| {
+        let model = cx.new(|_| CanvasModel::default());
+        GpuiWorkspace::new(model, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(window.into(), &app);
+    let id = window
+        .update(&mut ui, |ws, w, cx| {
+            ws.focus_canvas(w, cx);
+            ws.model.update(cx, |m, cx| {
+                let plugin = logisim_plugin::Plugin::load(include_bytes!(
+                    "../../../../plugins/input/input.wasm"
+                ))
+                .unwrap();
+                let mut library = plugin.library();
+                let binding = &mut library.interaction.keyboards[0];
+                binding.keys.clear();
+                binding.text = true;
+                m.libraries.push(library);
+                let id = m
+                    .editor
+                    .session
+                    .circuit
+                    .add_component(Component::from_plugin(
+                        plugin.manifest().components().remove(0),
+                        Grid::ZERO,
+                    ));
+                m.editor.set_tool(Tool::Poke);
+                assert!(m.editor.focus_plugin_keyboard(id, &m.libraries));
+                cx.notify();
+                id
+            })
+        })
+        .unwrap();
+    ui.run_until_parked();
+    ui.simulate_input("Hi界");
+    ui.simulate_keystrokes(
+        "tab escape enter backspace delete home end up down left right ctrl-s ctrl-q ctrl-c ctrl-l",
+    );
+    ui.run_until_parked();
+    window
+        .update(&mut ui, |ws, _, cx| {
+            let m = ws.model.read(cx);
+            assert_eq!(m.editor.simulation.text_target(), Some(id));
+            assert!(m.file_actions.is_empty());
+            assert_eq!(m.editor.tool, Tool::Poke);
+            let mut expected: Vec<_> = "Hi界"
+                .chars()
+                .map(|ch| InputEvent::Text {
+                    text: ch.to_string(),
+                })
+                .collect();
+            expected.extend(
+                [
+                    SpecialKey::Tab,
+                    SpecialKey::Escape,
+                    SpecialKey::Enter,
+                    SpecialKey::Backspace,
+                    SpecialKey::Delete,
+                    SpecialKey::Home,
+                    SpecialKey::End,
+                    SpecialKey::ArrowUp,
+                    SpecialKey::ArrowDown,
+                    SpecialKey::ArrowLeft,
+                    SpecialKey::ArrowRight,
+                ]
+                .map(|key| InputEvent::Special { key }),
+            );
+            expected.extend([Key::S, Key::Q, Key::C, Key::L].map(|key| InputEvent::Ctrl { key }));
+            let events: Vec<_> = m
+                .editor
+                .simulation
+                .actions
+                .iter()
+                .map(|a| {
+                    let SimulationAction::PluginInput { event, .. } = a else {
+                        panic!()
+                    };
+                    event.clone()
+                })
+                .collect();
+            assert_eq!(events, expected);
+        })
+        .unwrap();
+    ui.simulate_keystrokes("shift-escape");
+    window
+        .update(&mut ui, |ws, _, cx| {
+            ws.model.update(cx, |m, cx| {
+                assert!(!m.editor.simulation.typing());
+                assert!(m.editor.focus_plugin_keyboard(id, &m.libraries));
+                m.interact(&CanvasInput {
+                    clicked: true,
+                    pointer: Some(PointF::new(500., 500.)),
+                    ..Default::default()
+                });
+                assert!(!m.editor.simulation.typing());
+                assert!(m.editor.focus_plugin_keyboard(id, &m.libraries));
+                cx.notify();
+            })
+        })
+        .unwrap();
+    ui.run_until_parked();
+    ui.simulate_click(gpui::point(px(4.), px(200.)), gpui::Modifiers::none());
+    window
+        .update(&mut ui, |ws, _, cx| {
+            let sim = &ws.model.read(cx).editor.simulation;
+            assert!(!sim.typing());
+            assert_eq!(
+                sim.actions
+                    .iter()
+                    .filter(|a| matches!(
+                        a,
+                        SimulationAction::PluginInput {
+                            event: InputEvent::ReleaseAll {},
+                            ..
+                        }
+                    ))
+                    .count(),
+                3
+            );
+        })
+        .unwrap();
+}
+
+#[test]
 fn wasm_held_keys_and_release_all_follow_focus_and_ignore_repeats() {
     let plugin =
         logisim_plugin::Plugin::load(include_bytes!("../../../../plugins/input/input.wasm"))

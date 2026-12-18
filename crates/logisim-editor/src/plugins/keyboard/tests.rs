@@ -93,6 +93,89 @@ fn plugin_focus_blocks_workspace_commands_until_released() {
 }
 
 #[test]
+fn text_capture_chunks_commits_and_keeps_transitions_distinct() {
+    use crate::{Editor, workspace::shortcuts::Event};
+    let (session, id, mut libraries) = keyboard_fixture();
+    let binding = &mut libraries[0].interaction.keyboards[0];
+    binding.text = true;
+    binding.keys = vec![Key::ArrowLeft];
+    let mut editor: Editor = Editor::default();
+    editor.session = session;
+    assert!(editor.focus_plugin_keyboard(id, &libraries));
+    let sim = &mut editor.simulation;
+    assert_eq!(sim.text_target(), Some(id));
+    assert!(!sim.keyboard_event(Event::Text("")));
+    assert!(!sim.keyboard_event(Event::Text("a\0b")));
+    let prefix = "x".repeat(255);
+    assert!(sim.keyboard_event(Event::Text(&format!("{prefix}🌊\r\n\t\u{8}z"))));
+    let mut key = KeyEvent {
+        key: KeyId::Named("Left"),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::default(),
+    };
+    assert!(sim.keyboard_event(Event::Key(key)));
+    key.repeat = true;
+    assert!(sim.keyboard_event(Event::Key(key)));
+    key.pressed = false;
+    assert!(sim.keyboard_event(Event::Key(key)));
+    key.pressed = true;
+    key.key = KeyId::Named("Escape");
+    assert!(sim.keyboard_event(Event::Key(key)));
+    key.key = KeyId::Named("Tab");
+    assert!(sim.keyboard_event(Event::Key(key)));
+    key.key = KeyId::Named("S");
+    key.modifiers.ctrl = true;
+    assert!(sim.keyboard_event(Event::Key(key)));
+    key.modifiers.alt = true;
+    assert!(!sim.keyboard_event(Event::Key(key)));
+    assert_eq!(sim.text_target(), Some(id));
+    key.key = KeyId::Named("Escape");
+    key.modifiers = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    assert!(sim.keyboard_event(Event::Key(key)));
+    assert!(!sim.typing());
+    let events: Vec<_> = sim
+        .actions
+        .drain(..)
+        .map(|a| {
+            let SimulationAction::PluginInput { target, event } = a else {
+                panic!()
+            };
+            event.validate_for(&target.binding).unwrap();
+            event
+        })
+        .collect();
+    assert_eq!(
+        events,
+        [
+            InputEvent::Text { text: prefix },
+            InputEvent::Text {
+                text: "🌊z".into()
+            },
+            InputEvent::Key {
+                key: Key::ArrowLeft,
+                pressed: true
+            },
+            InputEvent::Key {
+                key: Key::ArrowLeft,
+                pressed: false
+            },
+            InputEvent::Special {
+                key: SpecialKey::Escape
+            },
+            InputEvent::Special {
+                key: SpecialKey::Tab
+            },
+            InputEvent::Ctrl { key: Key::S },
+            InputEvent::ReleaseAll {},
+        ]
+    );
+}
+
+#[test]
 fn captured_keys_preserve_order_and_release_even_when_modifiers_change() {
     let (session, id, libraries) = keyboard_fixture();
     let mut view = SimulationView::default();

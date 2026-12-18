@@ -729,6 +729,7 @@
     "Plugin ready": "Plugin ready",
     "Plugins": "Plugins",
     "Poke": "Poke",
+    "Poke to capture keyboard input. Click outside or press Shift+Esc to release.": "Poke to capture keyboard input. Click outside or press Shift+Esc to release.",
     "Poke to capture keyboard input. Escape or Tab releases it.": "Poke to capture keyboard input. Escape or Tab releases it.",
     "Poke · toggle inputs / inspect signals": "Poke · toggle inputs / inspect signals",
     "Poke: click each switch to toggle its output.": "Poke: click each switch to toggle its output.",

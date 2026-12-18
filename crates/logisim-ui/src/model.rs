@@ -243,7 +243,7 @@ impl CanvasModel {
         self.refresh_focus();
     }
 
-    pub fn key(&mut self, event: KeyEvent, mac: bool) -> bool {
+    pub fn key(&mut self, mut event: KeyEvent, mac: bool) -> bool {
         self.refresh_focus();
         if self.disabled() {
             return false;
@@ -263,6 +263,11 @@ impl CanvasModel {
         );
         let mut consumed = events.is_empty();
         if !consumed && self.editor.simulation.typing() {
+            // The shortcut layer aliases Control to the primary command modifier
+            // on Linux and Windows. Plugin input needs physical modifiers.
+            if !mac && event.modifiers.ctrl && self.editor.simulation.plugin_keyboard.is_some() {
+                event.modifiers.command = false;
+            }
             consumed = self.editor.simulation.keyboard_event(Event::Key(event));
         } else if !consumed
             && event.pressed
