@@ -3,6 +3,7 @@ mod builtins;
 pub(crate) mod catalog;
 mod edit;
 mod ids;
+mod inspection;
 mod instances;
 mod memory;
 pub(crate) mod patch;

@@ -62,7 +62,41 @@ impl Default for ProjectSimulator {
         }
     }
 }
+fn visit_hierarchy(
+    project: &Project,
+    root: Id,
+    mut visit: impl FnMut(Path, Id, &logisim_core::Circuit),
+) -> Result<(), String> {
+    let mut stack = vec![(vec![], root)];
+    let (mut items, mut instances) = (0, 0);
+    while let Some((path, id)) = stack.pop() {
+        instances += 1;
+        if path.len() > 32 || instances > 1024 {
+            return Err("Hierarchy exceeds 32 levels or 1024 instances.".into());
+        }
+        let circuit = &project.circuit(id).ok_or("Missing circuit")?.circuit;
+        items += circuit.components.len() + circuit.wires.len();
+        if items > logisim_core::MAX_PROJECT_ITEMS {
+            return Err("Expanded hierarchy exceeds 65536 items.".into());
+        }
+        for component in &circuit.components {
+            if let Kind::Subcircuit(child) = component.kind {
+                let mut next = path.clone();
+                next.push(component.id);
+                stack.push((next, child));
+            }
+        }
+        visit(path, id, circuit);
+    }
+    Ok(())
+}
+
 impl ProjectSimulator {
+    /// Check expansion budgets for one root of a validated project without creating runtime state.
+    pub fn check_hierarchy(project: &Project, root: Id) -> Result<(), String> {
+        visit_hierarchy(project, root, |_, _, _| {})
+    }
+
     /// First execution fault across active instances, excluding missing modules.
     pub fn runtime_plugin_failure(&self) -> Option<&str> {
         self.states
@@ -147,21 +181,8 @@ impl ProjectSimulator {
             if project.circuit(root).is_none() {
                 return Err("Missing simulation root.".into());
             }
-            let mut stack = vec![(vec![], root)];
-            let mut items = 0;
             let mut changed = !same_root;
-            while let Some((path, definition)) = stack.pop() {
-                if path.len() > 32 || self.states.len() >= 1024 {
-                    return Err("Hierarchy exceeds 32 levels or 1024 instances.".into());
-                }
-                let circuit = &project
-                    .circuit(definition)
-                    .ok_or("Missing circuit")?
-                    .circuit;
-                items += circuit.components.len() + circuit.wires.len();
-                if items > 65_536 {
-                    return Err("Expanded hierarchy exceeds 65536 items.".into());
-                }
+            visit_hierarchy(project, root, |path, definition, circuit| {
                 let mut instance = old
                     .remove(&path)
                     .filter(|s| s.definition == definition)
@@ -175,10 +196,9 @@ impl ProjectSimulator {
                 instance.sim.set_plugins(self.plugins.clone());
                 changed |= instance.sim.synchronize(circuit);
                 for c in &circuit.components {
-                    if let Kind::Subcircuit(id) = c.kind {
+                    if let Kind::Subcircuit(_) = c.kind {
                         let mut child = path.clone();
                         child.push(c.id);
-                        stack.push((child.clone(), id));
                         for (index, port) in c.interface.ports.iter().enumerate() {
                             self.bridges.push(Bridge {
                                 parent: path.clone(),
@@ -192,7 +212,7 @@ impl ProjectSimulator {
                     }
                 }
                 self.states.insert(path, instance);
-            }
+            })?;
             changed |= !old.is_empty();
             Ok(changed)
         })();

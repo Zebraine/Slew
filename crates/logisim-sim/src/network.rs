@@ -165,6 +165,57 @@ impl Network {
         })
     }
 }
+/// Static, read-only connectivity compiled with the simulator's electrical rules.
+pub struct Topology<'a> {
+    circuit: &'a Circuit,
+    network: Network,
+}
+
+/// A bus joined by wires, touching ports and tunnels. Equal bit IDs across buses
+/// denote electrical aliases through splitters, in least-significant-bit order.
+pub struct LogicalNet<'a> {
+    pub ports: &'a [(Id, usize)],
+    pub bit_ids: &'a [usize],
+    pub mismatch: bool,
+    network: &'a Network,
+}
+
+impl LogicalNet<'_> {
+    /// Driver component, port and source bit, including aliases.
+    pub fn drivers(&self, bit: usize) -> impl Iterator<Item = (Id, usize, u8)> + '_ {
+        self.network.bit_drivers[self.bit_ids[bit]]
+            .iter()
+            .map(|&(driver, index)| {
+                let (id, port) = self.network.drivers[driver];
+                (id, port, index)
+            })
+    }
+
+    pub fn pull(&self, bit: usize) -> crate::Bit {
+        self.network.bit_pulls[self.bit_ids[bit]]
+    }
+}
+
+impl<'a> Topology<'a> {
+    pub fn new(circuit: &'a Circuit) -> Self {
+        Self {
+            circuit,
+            network: Network::compile(circuit),
+        }
+    }
+    pub fn nets(&self) -> impl Iterator<Item = LogicalNet<'_>> {
+        self.network.nets.iter().map(|net| LogicalNet {
+            ports: &net.ports,
+            bit_ids: &net.bits,
+            mismatch: net.mismatch,
+            network: &self.network,
+        })
+    }
+    pub fn combinational_analysis(&self) -> crate::combinational::Analysis {
+        crate::combinational::Analysis::compile(self.circuit, &self.network)
+    }
+}
+
 struct Groups(Vec<usize>);
 impl Groups {
     fn root(&mut self, mut i: usize) -> usize {

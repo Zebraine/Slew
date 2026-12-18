@@ -67,6 +67,119 @@ fn select_an_independent_root_and_keep_it_on_reopen() {
     assert_eq!(state["watch"][1]["number"], 0);
 }
 
+#[test]
+fn logical_nets_expose_scoped_ports_tunnels_and_splitter_aliases() {
+    let mut s = session(
+        include_bytes!("../../../../../examples/agent/adder.lrs"),
+        "stable",
+    );
+    let saved = s.state();
+    let netlist = s.call("project_netlist", json!({})).unwrap();
+    let first = &netlist["circuits"][0]["nets"][0];
+    assert_eq!(first["bits"], 4);
+    assert_eq!(first["endpoints"][0]["label"], "A");
+    assert_eq!(first["endpoints"][1]["port_name"], "A");
+    assert_eq!(first["endpoints"][1]["role"], "input");
+    assert_eq!(
+        s.call("project_check", json!({})).unwrap()["summary"]["errors"],
+        0
+    );
+    assert_eq!(s.state(), saved);
+
+    let mut p = Project::default();
+    let child = p.add("Split".into()).unwrap();
+    let c = &mut p.circuit_mut(child).unwrap().circuit;
+    let splitter = component(Kind::Splitter, 200, 100);
+    let ports = splitter.ports();
+    let mut pin = component(Kind::Pin, 0, 100);
+    pin.bits = splitter.bits;
+    c.add_component(pin);
+    for x in [50, 200] {
+        let mut tunnel = component(Kind::Tunnel, x, 100);
+        tunnel.bits = splitter.bits;
+        tunnel.label = "Data".into();
+        c.add_component(tunnel);
+    }
+    c.add_wire(Point::new(0, 100), Point::new(50, 100));
+    c.add_component(splitter);
+    let mut out = Component::new(Kind::Pin, ports[1]);
+    out.output = true;
+    c.add_component(out);
+    let instance = p.instance(child, Point::ZERO).unwrap();
+    p.main_circuit_mut().circuit.add_component(instance);
+    let mut s = session(&native(p), "event");
+    let all = s.call("project_netlist", json!({})).unwrap();
+    let child = &all["circuits"][1];
+    assert_eq!(
+        all["circuits"][0]["subcircuits"][0]["target_circuit_id"],
+        child["id"]
+    );
+    let filtered = s
+        .call("project_netlist", json!({"circuit":child["agent_id"]}))
+        .unwrap();
+    assert_eq!(filtered["circuits"], json!([child]));
+    let nets = &child["nets"];
+    assert_eq!(nets[0]["tunnels"], json!(["Data"]));
+    assert_eq!(nets[0]["bits"], 4);
+    assert_eq!(nets[0]["endpoints"].as_array().unwrap().len(), 4);
+    assert_eq!(nets[1]["bit_ids"][0], nets[0]["bit_ids"][0]);
+    let clean = s.call("project_check", json!({"circuit":"Split"})).unwrap();
+    assert_eq!(
+        clean["summary"],
+        json!({"errors":0,"warnings":0}),
+        "{clean}"
+    );
+}
+
+#[test]
+fn electrical_findings_distinguish_errors_and_potential_risks() {
+    let mut p = Project::default();
+    let c = &mut p.main_circuit_mut().circuit;
+    c.add_component(component(Kind::Ground, 0, 0));
+    c.add_component(component(Kind::Power, 0, 0));
+    let mut wide = component(Kind::Pin, 100, 0);
+    wide.bits = 4;
+    c.add_component(wide);
+    c.add_component(component(Kind::Led, 100, 0));
+    c.add_component(component(Kind::ControlledBuffer, 200, 0));
+    let gate = component(Kind::Gate(Gate::Not), 300, 0);
+    let ports = gate.ports();
+    c.add_component(gate);
+    c.add_wire(ports[0], ports[1]);
+    let mut s = session(&native(p), "event");
+    let check = s.call("project_check", json!({})).unwrap();
+    assert_eq!(check["ok"], false);
+    assert_eq!(check["summary"]["errors"], 2, "{check}");
+    for code in [
+        "floating_input",
+        "width_mismatch",
+        "multiple_drivers",
+        "unpulled_tri_state",
+        "combinational_feedback",
+    ] {
+        assert!(
+            check["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == code),
+            "{check}"
+        );
+    }
+    assert_eq!(s.call("project_check", json!({})).unwrap(), check);
+}
+
+#[test]
+fn check_identifies_missing_dependency_before_simulation() {
+    let mut p = super::action_project::register_file();
+    p.plugin_sources[0].path = "absent.wasm".into();
+    let mut s = session(&native(p), "event");
+    let check = s.call("project_check", json!({})).unwrap();
+    let missing = &check["diagnostics"][0];
+    assert_eq!(missing["code"], "plugin_unavailable");
+    assert_eq!(missing["components"], json!([1]));
+}
+
 const COUNTER: &[u8] = include_bytes!("../../../../../examples/agent/counter.lrs");
 
 #[test]

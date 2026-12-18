@@ -264,6 +264,10 @@ fn hierarchy_initialization_error_preserves_requested_mode_and_rejects_controls(
         .unwrap();
     assert_eq!(initial["engine"], "event");
     assert!(initial["error"].as_str().unwrap().contains("Hierarchy"));
+    let check = session
+        .call("project_check", json!({"circuit":initial["main"]}))
+        .unwrap();
+    assert_eq!(check["diagnostics"][0]["code"], "hierarchy_limit");
     assert_eq!(initial["enabled"], false);
     for action in [
         "simulation_step",

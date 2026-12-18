@@ -95,6 +95,16 @@ pub enum Request {
     ProjectOpen {
         path: PathBuf,
     },
+    ProjectNetlist {
+        session: String,
+        #[serde(default, deserialize_with = "supplied")]
+        circuit: Option<Value>,
+    },
+    ProjectCheck {
+        session: String,
+        #[serde(default, deserialize_with = "supplied")]
+        circuit: Option<Value>,
+    },
     ProjectSnapshot {
         session: String,
     },
@@ -219,7 +229,9 @@ impl<T: serde::de::DeserializeOwned> Patch<T> {
 impl Request {
     fn session(&self) -> Option<&str> {
         match self {
-            Self::ProjectSnapshot { session }
+            Self::ProjectNetlist { session, .. }
+            | Self::ProjectCheck { session, .. }
+            | Self::ProjectSnapshot { session }
             | Self::ProjectPatch { session, .. }
             | Self::ProjectConvert { session, .. }
             | Self::ProjectSave { session, .. }
@@ -381,6 +393,16 @@ impl Service {
                 self.sessions.remove(&session).ok_or_else(unknown_session)?;
                 Ok(json!({"session_id":session,"closed":true}))
             }
+            Request::ProjectNetlist { session, circuit } => self
+                .sessions
+                .get(&session)
+                .ok_or_else(unknown_session)?
+                .netlist(circuit.as_ref()),
+            Request::ProjectCheck { session, circuit } => self
+                .sessions
+                .get(&session)
+                .ok_or_else(unknown_session)?
+                .check(circuit.as_ref()),
             Request::ProjectSnapshot { session } => self
                 .sessions
                 .get(&session)

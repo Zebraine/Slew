@@ -89,6 +89,7 @@ fn parse(args: &[OsString], service: &Service) -> Result<Request> {
             Some(
                 s @ ("--output"
                 | "--expected-output-sha256"
+                | "--circuit"
                 | "--config"
                 | "--wasm"
                 | "--path"
@@ -187,6 +188,22 @@ fn parse(args: &[OsString], service: &Service) -> Result<Request> {
                         backup: !std::mem::take(&mut no_backup),
                     }
                 }
+                ("project", "netlist" | "check") => {
+                    let circuit = flags
+                        .remove("--circuit")
+                        .map(|value| {
+                            value
+                                .to_str()
+                                .map(circuit_selector)
+                                .ok_or_else(|| Error::invalid("Invalid circuit."))
+                        })
+                        .transpose()?;
+                    if action == "netlist" {
+                        Request::ProjectNetlist { session, circuit }
+                    } else {
+                        Request::ProjectCheck { session, circuit }
+                    }
+                }
                 ("project", "snapshot") => Request::ProjectSnapshot { session },
                 ("project", "close") => Request::ProjectClose { session },
                 _ => return Err(Error::invalid("Unknown command.")),
@@ -228,6 +245,7 @@ fn help(args: &[OsString]) -> Result<serde_json::Value> {
             });
     }
     data["usage"] = "logisim-agent [--root DIR] cli | mcp | GROUP COMMAND [OPTIONS]. Keep cli open and send one JSON object or argument array per line for session operations.".into();
+    data["project"] = "project netlist|check --session ID [--circuit ID_OR_NAME]".into();
     data["simulation"] = concat!(
         "simulation open|state|set-input|plugin-action|settle|step|tick|run|memory-read|memory-write|reset|enable --session ID. ",
         "Use --circuit ID_OR_NAME when opening. Use --id N, --agent-id TEXT or --label TEXT. Pass --path, --watch, --until and --words as JSON. ",

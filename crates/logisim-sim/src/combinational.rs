@@ -99,7 +99,7 @@ impl Analysis {
         Self::compile(circuit, &Network::compile(circuit))
     }
 
-    fn compile(circuit: &Circuit, network: &Network) -> Self {
+    pub(crate) fn compile(circuit: &Circuit, network: &Network) -> Self {
         let mut analysis = Self::default();
         let mut nodes = BTreeMap::new();
         let mut readers: BTreeMap<Source, BTreeSet<Id>> = BTreeMap::new();

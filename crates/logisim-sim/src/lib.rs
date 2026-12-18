@@ -23,6 +23,7 @@ pub use terminal::TtyScreen;
 mod latches;
 mod memory;
 mod network;
+pub use network::{LogicalNet, Topology};
 mod parity;
 mod pins;
 mod pla;

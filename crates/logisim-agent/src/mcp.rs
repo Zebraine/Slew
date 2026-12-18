@@ -28,7 +28,7 @@ impl Effect {
     }
 }
 
-const TOOLS: [(&str, &str, Effect); 23] = [
+const TOOLS: [(&str, &str, Effect); 25] = [
     (
         "plugin_catalog",
         "Inspect a Wasm manifest, tool ports, actions, keyboard bindings (action and keys) and document property schemas.",
@@ -58,6 +58,16 @@ const TOOLS: [(&str, &str, Effect); 23] = [
         "project_open",
         "Read a circuit file into a session owned by this connection.",
         Effect::Additive { idempotent: false },
+    ),
+    (
+        "project_netlist",
+        "Read logical nets, ports, splitter bit aliases, clocks and hierarchy for all circuits or one selected definition.",
+        Effect::ReadOnly,
+    ),
+    (
+        "project_check",
+        "Check hierarchy, electrical rules, combinational feedback and Wasm dependencies without simulation. Returns ok, summary and diagnostics.",
+        Effect::ReadOnly,
     ),
     (
         "project_snapshot",
