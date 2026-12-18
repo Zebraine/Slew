@@ -1,147 +1,100 @@
 #!/usr/bin/env python3
-"""Build the LumenSoC RV32IM board with JSON patches to logisim-cli."""
+"""Build the LumenSoC RV32IM board with the typed logisim-cli SDK."""
 
 import argparse
 import hashlib
 import itertools
-import json
 import os
-import subprocess
-from contextlib import contextmanager
+import sys
+from collections.abc import Sequence
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from showcase_sdk import MANAGED, ROOT, host, open_project, sdk
+
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[2]
-BINARY = "logisim-cli.exe" if os.name == "nt" else "logisim-cli"
-CLI = ROOT / BINARY if (ROOT / BINARY).is_file() else ROOT / "target/release" / BINARY
 MODULE = ROOT / "plugins/lumen-io/lumen-io.wasm"
 PROJECT = HERE / "lumen_soc.lrs"
 
 
-@contextmanager
-def cli(cache=None):
-    command = [CLI]
-    if cache:
-        command.extend(["--wasm-cache", cache.resolve()])
-    command.append("serve")
-    with subprocess.Popen(
-        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8"
-    ) as process:
-
-        def call(tool, **arguments):
-            request = {"tool": tool, "arguments": arguments}
-            print(json.dumps(request, separators=(",", ":")), file=process.stdin, flush=True)
-            line = process.stdout.readline()
-            if not line:
-                raise RuntimeError(f"CLI exited during {tool}")
-            reply = json.loads(line)
-            if not reply["ok"]:
-                error = reply["error"]
-                index = error.get("details", {}).get("op_index")
-                op = str(arguments["ops"][index])[:300] if index is not None else ""
-                raise ValueError(f"{tool}: {error} {op}")
-            return reply["data"]
-
-        yield call
-        process.stdin.close()
-        if process.wait():
-            raise RuntimeError("CLI exited unsuccessfully")
-
-
-@contextmanager
-def session(call, path, *, create=False):
-    if create:
-        opened = call("project_create", path=str(path), main="LumenSoC", id_seed="logisim-rs/LumenSoC/v1")
-    else:
-        opened = call("project_open", path=str(path))
-    sid = opened["session_id"]
-    try:
-        if opened["partial"] or opened["warnings"]:
-            raise ValueError(f"Incomplete import: {opened}")
-        yield lambda tool, **args: call(tool, session=sid, **args)
-    finally:
-        call("project_close", session=sid)
-
-
-def check(run):
-    result = run("project_check")
+def check(project: sdk.Project) -> sdk.CheckSummary:
+    result = project.check()
     if not result["ok"] or result["summary"]["warnings"]:
         raise ValueError(f"Electrical checks: {str(result)[:3000]}")
     return result["summary"]
 
 
-def patch(run, ops):
-    return run("project_patch", ops=ops, dry_run=False)["changes"]
-
-
-def component(kind, x, y, **properties):
-    return {"op": "add_component", "kind": kind, "position": [x, y], "properties": properties}
+Net = str | int
+Pin = tuple[int, int, Net, int]
 
 
 class Sheet:
-    """Place components first, then route from the CLI's exact terminal positions."""
+    """Place components now and defer wiring until the host reports exact terminal positions."""
 
-    def __init__(self):
-        self.parts = []
-        self.connections = []
-        self.routes = []
+    def __init__(self, patch: sdk.PatchBuilder, circuit: sdk.Selector):
+        # Generated component aliases affect persistent IDs. Place unaliased parts with PatchBuilder.
+        self.patch = patch
+        self.circuit = circuit
+        self.connections: list[tuple[str, Sequence[Net | None]]] = []
+        self.routes = sdk.PatchBuilder()
         self.x = 130
 
-    def part(self, item, sides="", nets=()):
+    def part(
+        self,
+        kind: sdk.BuiltinKind | str,
+        at: sdk.Point,
+        sides: str = "",
+        nets: Sequence[Net | None] = (),
+        **props: object,
+    ) -> None:
         """One side per terminal in CLI order. None leaves a port for direct wiring or unused."""
-        self.parts.append(item)
+        self.patch.add_component(kind, at, circuit=self.circuit, properties=props)
         self.connections.append((sides, nets))
 
-    def text(self, x, y, title, size=15):
+    def text(self, x: int, y: int, title: str, size: int = 15) -> None:
         self.part(
-            component(
-                "Text",
-                x,
-                y,
-                text=title,
-                font={"size": size, "bold": True},
-                halign="center",
-                color=[43, 121, 153, 255],
-            )
+            "Text",
+            (x, y),
+            text=title,
+            font={"size": size, "bold": True},
+            halign="center",
+            color=[43, 121, 153, 255],
         )
 
-    def column(self, title, pitch=410):
+    def column(self, title: str, pitch: int = 410) -> None:
         self.x += pitch
         self.y = 110
         self.text(self.x - 20, 30, title)
 
-    def place(self, above=50, below=60):
+    def place(self, above: int = 50, below: int = 60) -> tuple[int, int]:
         center = self.y + above
         self.y = center + below + 60
         return self.x, center
 
-    def pins(self, name, inputs, outputs):
+    def pins(self, name: str, inputs: str, outputs: str) -> None:
         self.text(130, 30, name)
         self.column("Outputs", 380)
         for output, pins in [(False, inputs), (True, outputs)]:
             for i, spec in enumerate(pins.split()):
                 net, _, bits = spec.partition(":")
                 self.part(
-                    component(
-                        "Pin",
-                        self.x - 60 if output else 130,
-                        120 + 90 * i,
-                        label=net,
-                        output=output,
-                        bits=int(bits or 1),
-                        facing="west" if output else "east",
-                        three_state=False,
-                    ),
+                    "Pin",
+                    (self.x - 60 if output else 130, 120 + 90 * i),
                     "L" if output else "R",
                     [net],
+                    label=net,
+                    output=output,
+                    bits=int(bits or 1),
+                    facing="west" if output else "east",
+                    three_state=False,
                 )
 
-    def wire(self, *points):
+    def wire(self, *points: sdk.Point) -> None:
         for a, b in itertools.pairwise(points):
             if a != b:
-                self.routes.append({"op": "add_wire", "from": a, "to": b})
+                self.routes.add_wire(a, b)
 
-    def tap(self, x, y, side, net, bits, length=20):
+    def tap(self, x: int, y: int, side: str, net: Net, bits: int, length: int = 20) -> None:
         dx, dy, facing = {
             "L": (-1, 0, "east"),
             "R": (1, 0, "west"),
@@ -151,12 +104,19 @@ class Sheet:
         u, v = x + dx * length, y + dy * length
         self.wire((x, y), (u, v))
         if isinstance(net, int):
-            item = component("Constant", u, v, bits=bits, facing=facing, value=net & ((1 << bits) - 1))
+            self.routes.add_component(
+                "Constant",
+                (u, v),
+                properties={"bits": bits, "facing": facing, "value": net & ((1 << bits) - 1)},
+            )
         else:
-            item = component("Tunnel", u, v, bits=bits, facing=facing, label=net, font={"size": 10})
-        self.routes.append(item)
+            self.routes.add_component(
+                "Tunnel",
+                (u, v),
+                properties={"bits": bits, "facing": facing, "label": net, "font": {"size": 10}},
+            )
 
-    def route(self, snapshot):
+    def route(self, snapshot: sdk.CircuitSnapshot, patch: sdk.PatchBuilder) -> None:
         for part, (sides, nets) in zip(snapshot["components"], self.connections, strict=True):
             if not sides:
                 continue
@@ -164,13 +124,17 @@ class Sheet:
             if part["kind"] in ("Register", "ROM", "RAM"):
                 x, y = part["position"]
                 self.wire((x, y), (x + 60, y))
-                self.routes.append(component("Pull Resistor", x + 30, y, pull="0"))
+                self.routes.add_component("Pull Resistor", (x + 30, y), properties={"pull": "0"})
+                if nets[0] is None:
+                    raise ValueError("Missing switched bus")
                 self.tap(x + 60, y, "R", nets[0], part["bits"])
                 nets = [None, *nets[1:]]
-            rows = {"L": [], "R": []}
+            rows: dict[str, list[Pin]] = {"L": [], "R": []}
             for port, side, net in zip(part["ports"], sides, nets, strict=True):
                 if net is None:
                     continue
+                if port["bits"] is None:
+                    raise ValueError(f"Unknown width for {port}")
                 x, y = port["position"]
                 if side in rows:
                     rows[side].append((x, y, net, port["bits"]))
@@ -181,9 +145,10 @@ class Sheet:
                 # Leave horizontal room for splitter branch numbers.
                 gap = 40 if part["kind"] == "Splitter" and side == "R" else 0
                 self.fan(side, sorted(pins, key=lambda p: p[1]), first, gap)
-        return [dict(op, circuit=snapshot["id"]) for op in self.routes]
+        # Placement aliases expire after the first batch. Bind the queued routes to the resolved ID.
+        patch.ops.extend(dict(op, circuit=snapshot["id"]) for op in self.routes.ops)
 
-    def fan(self, side, pins, first=None, gap=0):
+    def fan(self, side: str, pins: list[Pin], first: int | None = None, gap: int = 0) -> None:
         """Expand dense rows, leaving room for the width annotation below each bus."""
         if not pins:
             return
@@ -202,125 +167,135 @@ class Sheet:
             self.wire((x, y), (bend, y), (bend, target))
             self.tap(bend, target, side, net, bits, abs(end - bend))
 
-    def split(self, src, bits, *fields):
-        mapping = [None] * bits
+    def split(self, src: Net, bits: int, *fields: tuple[str, int, int]) -> None:
+        mapping: list[int | None] = [None] * bits
         for i, (_, first, width) in enumerate(fields):
             mapping[first : first + width] = [i] * width
         n = len(fields)
         self.part(
-            component("Splitter", *self.place(40 * n, 30 * n), input_bits=bits, fanout=n, mapping=mapping),
+            "Splitter",
+            self.place(40 * n, 30 * n),
             "L" + "R" * n,
             [src] + [name for name, _, _ in fields],
+            input_bits=bits,
+            fanout=n,
+            mapping=mapping,
         )
 
-    def join(self, dst, *parts):
+    def join(self, dst: str, *parts: tuple[Net, int]) -> None:
         mapping = [i for i, (_, bits) in enumerate(parts) for _ in range(bits)]
         n = len(parts)
         self.part(
-            component(
-                "Splitter",
-                *self.place(30 * n, 40 * n),
-                facing="west",
-                input_bits=len(mapping),
-                fanout=n,
-                mapping=mapping,
-            ),
+            "Splitter",
+            self.place(30 * n, 40 * n),
             "R" + "L" * n,
             [dst] + [name for name, _ in parts],
+            facing="west",
+            input_bits=len(mapping),
+            fanout=n,
+            mapping=mapping,
         )
 
-    def gate(self, op, dst, *args, bits=1):
+    def gate(self, op: str, dst: str, *args: Net, bits: int = 1) -> None:
         n = len(args)
         pad = 20 * n + 20
         self.part(
-            component(
-                op + " Gate",
-                *self.place(pad, pad),
-                bits=bits,
-                size="Narrow",
-                **({"inputs": n} if n > 1 else {}),
-            ),
+            op + " Gate",
+            self.place(pad, pad),
             "R" + "L" * n,
             [dst, *args],
+            bits=bits,
+            size="Narrow",
+            **{"inputs": n} if n > 1 else {},
         )
 
-    def both(self, dst, *args):
+    def both(self, dst: str, *args: Net) -> None:
         self.gate("AND", dst, *args)
 
-    def either(self, dst, *args):
+    def either(self, dst: str, *args: Net) -> None:
         self.gate("OR", dst, *args)
 
-    def inv(self, dst, src):
+    def inv(self, dst: str, src: Net) -> None:
         self.gate("NOT", dst, src)
 
-    def cmp(self, a, b, bits, eq=None, lt=None, gt=None, signed=False):
-        self.part(
-            component("Comparator", *self.place(), bits=bits, signed=signed), "RLLRR", [eq, a, b, gt, lt]
-        )
+    def cmp(
+        self,
+        a: Net,
+        b: Net,
+        bits: int,
+        eq: str | None = None,
+        lt: str | None = None,
+        gt: str | None = None,
+        signed: bool = False,
+    ) -> None:
+        self.part("Comparator", self.place(), "RLLRR", [eq, a, b, gt, lt], bits=bits, signed=signed)
 
-    def mux(self, dst, select, values, bits=32):
+    def mux(self, dst: str, select: Net, values: Sequence[Net], bits: int = 32) -> None:
         n = len(values)
         pad = 30 * n + 30
         self.part(
-            component(
-                "Multiplexer",
-                *self.place(pad, pad + 20),
-                bits=bits,
-                select_bits=n.bit_length() - 1,
-                enable=False,
-            ),
+            "Multiplexer",
+            self.place(pad, pad + 20),
             "RD" + "L" * n,
             [dst, select, *values],
+            bits=bits,
+            select_bits=n.bit_length() - 1,
+            enable=False,
         )
 
-    def decode(self, select, bits, outputs):
+    def decode(self, select: Net, bits: int, outputs: dict[int, str]) -> None:
         n = 1 << bits
         self.part(
-            component(
-                "Decoder",
-                *self.place(n * 30 + 10, n * 20 + 40),
-                select_bits=bits,
-                enable=False,
-                three_state=False,
-            ),
+            "Decoder",
+            self.place(n * 30 + 10, n * 20 + 40),
             "D" + "R" * n,
             [select] + [outputs.get(i) for i in range(n)],
+            select_bits=bits,
+            enable=False,
+            three_state=False,
         )
 
-    def negate(self, dst, src):
-        self.part(component("Negator", *self.place(), bits=32), "RL", [dst, src])
+    def negate(self, dst: str, src: Net) -> None:
+        self.part("Negator", self.place(), "RL", [dst, src], bits=32)
 
-    def extend(self, dst, src, bits, signed=False):
+    def extend(self, dst: str, src: Net, bits: int, signed: bool = False) -> None:
         self.part(
-            component(
-                "Bit Extender", *self.place(), in_width=bits, out_width=32, type="sign" if signed else "zero"
-            ),
+            "Bit Extender",
+            self.place(),
             "RL",
             [dst, src],
+            in_width=bits,
+            out_width=32,
+            type="sign" if signed else "zero",
         )
 
-    def arithmetic(self, op, dst, a, b, carry=0, high=None):
-        self.part(
-            component(op, *self.place(160, 160 if high else 70), bits=32), "RLLUD", [dst, a, b, carry, high]
-        )
+    def arithmetic(
+        self, op: sdk.BuiltinKind, dst: str, a: Net, b: Net, carry: Net = 0, high: str | None = None
+    ) -> None:
+        self.part(op, self.place(160, 160 if high else 70), "RLLUD", [dst, a, b, carry, high], bits=32)
 
-    def shift(self, dst, a, distance, mode):
+    def shift(self, dst: str, a: Net, distance: Net, mode: str) -> None:
         shift = {"ll": "logical_left", "lr": "logical_right", "ar": "arithmetic_right"}
-        self.part(component("Shifter", *self.place(), bits=32, shift=shift[mode]), "RLL", [dst, a, distance])
+        self.part("Shifter", self.place(), "RLL", [dst, a, distance], bits=32, shift=shift[mode])
 
-    def register(self, q, d, enable, bits=32, label=""):
+    def register(self, q: str, d: Net, enable: Net, bits: int = 32, label: str = "") -> None:
         x, y = self.place(110, 160)
         self.part(
-            component("Register", x, y, bits=bits, trigger="rising", select_high=True, label=label),
+            "Register",
+            (x, y),
             "RLDLLUD",
             [q, d, None, enable, 1, 0, None],
+            bits=bits,
+            trigger="rising",
+            select_high=True,
+            label=label,
         )
         for dx, side, net in [(-20, "L", "CLK"), (-10, "R", "RST")]:
             self.wire((x + dx, y + 20), (x + dx, y + 130))
             self.tap(x + dx, y + 130, side, net, 1)
 
 
-def control(c):
+def control(c: Sheet) -> None:
     c.column("Instruction fields")
     c.split(
         "IR", 32, ("op", 0, 7), ("dst", 7, 5), ("f", 12, 3), ("src1", 15, 5), ("src2", 20, 5), ("hi", 25, 7)
@@ -396,7 +371,7 @@ def control(c):
     c.mux("rd", "writes", [0, "dst"], 5)
 
 
-def immediates(c):
+def immediates(c: Sheet) -> None:
     c.column("Instruction slices")
     c.split(
         "IR",
@@ -422,7 +397,14 @@ def immediates(c):
     for name, size in [("I", 12), ("S", 12), ("B", 13), ("J", 21)]:
         c.extend(name, name.lower() + str(size), size, signed=True)
     c.column("Format")
-    for code, name in [(0x23, "st"), (0x63, "br"), (0x37, "lui"), (0x17, "au"), (0x6F, "jal"), (0x33, "reg")]:
+    for code, name in [
+        (0x23, "st"),
+        (0x63, "br"),
+        (0x37, "lui"),
+        (0x17, "au"),
+        (0x6F, "jal"),
+        (0x33, "reg"),
+    ]:
         c.cmp("op", code, 7, name)
     c.column("Immediate select")
     c.either("fmt0", "st", "lui", "au", "reg")
@@ -432,7 +414,7 @@ def immediates(c):
     c.mux("Imm", "fmt", ["I", "S", "B", "U", "J", 0, 0, 0])
 
 
-def registers(c):
+def registers(c: Sheet) -> None:
     c.column("Destination")
     c.decode("rd", 5, {i: f"d{i}" for i in range(1, 32)})
     for i in range(1, 32):
@@ -445,7 +427,7 @@ def registers(c):
         c.mux(port, select, [0] + [f"x{i}" for i in range(1, 32)])
 
 
-def alu(c):
+def alu(c: Sheet) -> None:
     c.column("Operands")
     c.split("ALUop", 7, ("fn", 0, 3), ("alt", 3, 1), ("M", 4, 1), ("useI", 5, 1), ("useP", 6, 1))
     c.mux("lhs", "useP", ["A", "PC"])
@@ -509,7 +491,7 @@ def alu(c):
     c.mux("Y", "M", ["base", "ext"])
 
 
-def branch(c):
+def branch(c: Sheet) -> None:
     c.column("Predicates")
     c.cmp("A", "B", 32, eq="eq", lt="lt", signed=True)
     c.cmp("A", "B", 32, lt="ltu")
@@ -525,7 +507,7 @@ def branch(c):
     c.mux("NextPC", "take", ["PC4", "target"])
 
 
-def writeback(c):
+def writeback(c: Sheet) -> None:
     c.column("Register write data")
     c.mux("WB", "WBsel", [0, 0, "Y", "Load", "PC4", "Imm", 0, 0])
 
@@ -533,7 +515,7 @@ def writeback(c):
 DEVICES = ("TTY", "Key", "Cycle", "RTC", "Buzz", "Sys", "Gfx", "VRAM")
 
 
-def address(c):
+def address(c: Sheet) -> None:
     c.column("Execution checks")
     c.gate("AND", "badPC", "PC", 0xFFFC0003, bits=32)
     c.cmp("badPC", 0, 32, "fetch")
@@ -618,7 +600,7 @@ def address(c):
     c.mux("Device", "mmio", [0, "id"], 4)
 
 
-def ram(c):
+def ram(c: Sheet) -> None:
     c.column("Little-endian lanes")
     c.split("WDATA", 32, *((f"d{i}", 8 * i, 8) for i in range(4)))
     c.split("BYTE_EN", 4, *((f"be{i}", i, 1) for i in range(4)))
@@ -628,19 +610,16 @@ def ram(c):
     for i in range(4):
         x, y = c.place(100, 210)
         c.part(
-            component(
-                "RAM",
-                x,
-                y,
-                bits=8,
-                address_bits=16,
-                interface="separate",
-                simple=False,
-                select_high=True,
-                label=f"Lane {i}",
-            ),
+            "RAM",
+            (x, y),
             "RLLDDDD",
             [f"q{i}", "Index", f"d{i}", 1, None, None, 0],
+            bits=8,
+            address_bits=16,
+            interface="separate",
+            simple=False,
+            select_high=True,
+            label=f"Lane {i}",
         )
         c.tap(x - 70, y + 40, "D", "CLK", 1, 100)
         c.wire((x - 110, y + 40), (x - 110, y + 100))
@@ -649,7 +628,7 @@ def ram(c):
     c.join("RDATA", *((f"q{i}", 8) for i in range(4)))
 
 
-def lanes(c):
+def lanes(c: Sheet) -> None:
     c.column("Access type")
     c.split("Mem", 5, ("fn", 0, 3), ("rd", 3, 1), ("wr", 4, 1))
     c.split("fn", 3, ("size", 0, 2))
@@ -681,7 +660,7 @@ def lanes(c):
     c.mux("Load", "fn", ["byteS", "halfS", "raw", 0, "byteU", "halfU", 0, 0])
 
 
-def mmio(c):
+def mmio(c: Sheet) -> None:
     c.column("Peripheral select")
     c.decode("Device", 4, dict(enumerate(DEVICES, 1)))
     c.column("Word offsets")
@@ -696,12 +675,12 @@ def mmio(c):
     c.both("Sel", "single", "lsb")
 
 
-def read_bus(c):
+def read_bus(c: Sheet) -> None:
     c.column("Selected read data")
     c.gate("OR", "IO", "Cycle", "RTC", "TTY", "Key", "Pixel", "Buzz", "Sys", bits=32)
 
 
-def system(c):
+def system(c: Sheet) -> None:
     c.column("System registers")
     c.decode("ADDR", 2, dict(enumerate(["ctrl", "hex", "led", "features"])))
     c.both("write", "EN", "WE")
@@ -727,7 +706,7 @@ def system(c):
     c.register("LED_OUT", "low", "ledEn", 8)
 
 
-def counter(c):
+def counter(c: Sheet) -> None:
     c.column("64-bit increment")
     c.arithmetic("Adder", "nextLo", "lo", 1, high="carry")
     c.arithmetic("Adder", "nextHi", "hi", 0, carry="carry")
@@ -761,18 +740,15 @@ BLOCKS = {
 }
 
 
-def panel(c, x, y, width, bus):
+def panel(c: Sheet, x: int, y: int, width: int, bus: str) -> None:
     """Eight digits or lamps, MSB on the left. Keep the decimal points dark."""
     pitch = 60 if width == 4 else 40
     c.part(
-        component(
-            "Splitter",
-            x,
-            y,
-            input_bits=width * 8,
-            fanout=8,
-            mapping=[7 - i // width for i in range(8 * width)],
-        )
+        "Splitter",
+        (x, y),
+        input_bits=width * 8,
+        fanout=8,
+        mapping=[7 - i // width for i in range(8 * width)],
     )
     c.tap(x, y, "L", bus, width * 8)
     for i in range(8):
@@ -781,34 +757,36 @@ def panel(c, x, y, width, bus):
         top = y - 140
         if width == 4:
             c.part(
-                component(
-                    "Hex Digit Display",
-                    lamp,
-                    top,
-                    on_color=[16, 135, 117, 255],
-                    off_color=[220, 233, 234, 255],
-                )
+                "Hex Digit Display",
+                (lamp, top),
+                on_color=[16, 135, 117, 255],
+                off_color=[220, 233, 234, 255],
             )
             c.tap(lamp + 10, top, "D", 0, 1, 10)
         else:
-            c.part(component("LED", lamp, top, facing="south", on_color=[28, 189, 148, 255]))
+            c.part("LED", (lamp, top), facing="south", on_color=[28, 189, 148, 255])
         c.wire((x + 20, pin), (lamp, pin), (lamp, top))
 
 
-def board(c, definitions, contents, source):
-    def device(tool, x, y, sides, nets):
-        c.part(
-            {"op": "add_plugin", "position": [x, y], "source": source, "tool": tool},
-            sides,
-            [None if net == "-" else net for net in nets.split()],
-        )
+def board(
+    c: Sheet,
+    definitions: dict[str, sdk.CircuitSnapshot],
+    contents: list[list[int]],
+    source: sdk.PluginSourceInfo,
+) -> None:
+    def device(tool: str, x: int, y: int, sides: str, nets: str) -> None:
+        c.patch.add_plugin(tool, (x, y), source=dict(source), circuit=c.circuit)
+        c.connections.append((sides, [None if net == "-" else net for net in nets.split()]))
 
-    def block(name, x, y, **bindings):
+    def block(name: str, x: int, y: int, **bindings: str) -> None:
         definition = definitions[name]
-        c.part(dict(component("Subcircuit", x, y), circuit_id=definition["id"]))
+        c.patch.add_component(
+            "Subcircuit", (x, y), properties={}, circuit=c.circuit, circuit_id=definition["id"]
+        )
+        c.connections.append(("", ()))
         height = max(len(pins.split()) for pins in BLOCKS[name][1:])
         c.text(x - 10, y - height * 30 - 40, name)
-        rows = {"L": [], "R": []}
+        rows: dict[str, list[Pin]] = {"L": [], "R": []}
         for pin in definition["interface_ports"]:
             dx, dy = pin["offset"]
             net = bindings.pop(pin["label"], pin["label"])
@@ -825,24 +803,20 @@ def board(c, definitions, contents, source):
     device("ext_keyboard", 170, 450, "LLLLRR", "CLK RST Key Sel RxD -")
     device("rtc_clock", 1510, 70, "LLLLR", "CLK RST RTC Sel TimeD")
     device("ext_buzzer", 1510, 320, "LLLLLLR", "CLK RST Buzz IOWE Off2 WD BuzzD")
-    c.part(component("Probe", 540, 500, label="Ready", facing="west"))
+    c.part("Probe", (540, 500), label="Ready", facing="west")
     c.wire((380, 500), (540, 500))
-    c.part(
-        component("Clock", 130, 650, label="CLK", label_facing="north", high_ticks=1, low_ticks=1),
-        "R",
-        ["CLK"],
-    )
-    c.part(component("Button", 130, 750, label="Reset", label_facing="north"))
-    c.part(component("OR Gate", 260, 760, size="Narrow", inputs=2))
+    c.part("Clock", (130, 650), "R", ["CLK"], label="CLK", label_facing="north", high_ticks=1, low_ticks=1)
+    c.part("Button", (130, 750), label="Reset", label_facing="north")
+    c.part("OR Gate", (260, 760), size="Narrow", inputs=2)
     c.wire((130, 750), (230, 750))
     c.tap(230, 770, "L", "REBOOT", 1)
     c.tap(260, 760, "R", "RST", 1)
 
     panel(c, 440, 800, 4, "HexBus")
     panel(c, 1070, 800, 1, "LedBus")
-    c.part(component("LED", 1480, 600, label="HALT"), "L", ["Stopped"])
+    c.part("LED", (1480, 600), "L", ["Stopped"], label="HALT")
     for x, label, net, bits in [(890, "HEX", "HexBus", 32), (1160, "LED", "LedBus", 8)]:
-        c.part(component("Probe", x, 550, label=label, facing="west", radix="hex"))
+        c.part("Probe", (x, 550), label=label, facing="west", radix="hex")
         c.tap(x, 550, "L", net, bits)
 
     block(
@@ -879,11 +853,15 @@ def board(c, definitions, contents, source):
     c.split("P", 32, ("Fetch", 2, 16))
     for y, label, data, address in [(1120, "Instruction", "IR", "Fetch"), (1550, "Data", "ROM", "Index")]:
         c.part(
-            component(
-                "ROM", 670, y, label=label, address_bits=16, bits=32, contents=contents, select_high=True
-            ),
+            "ROM",
+            (670, y),
             "RLD",
             [data, address, 1],
+            label=label,
+            address_bits=16,
+            bits=32,
+            contents=contents,
+            select_high=True,
         )
 
     block("ControlUnit", 960, 1210)
@@ -898,7 +876,7 @@ def board(c, definitions, contents, source):
     block("Writeback", 1670, 2760)
 
 
-def image(path):
+def image(path: Path) -> list[list[int]]:
     header, *lines = path.read_text(encoding="ascii").splitlines()
     if header != "v2.0 raw" or not 0 < len(lines) <= 65536:
         raise ValueError(f"Expected a 64K-word v2.0 raw image: {path}")
@@ -908,49 +886,50 @@ def image(path):
     return [[i, w] for i, w in enumerate(words) if i == 0 or w != words[i - 1]]
 
 
-def construct(run, contents, source):
+def construct(project: sdk.Project, contents: list[list[int]], source: sdk.PluginSourceInfo) -> None:
     sheets = {}
-    placements = []
-    for name, (builder, inputs, outputs) in BLOCKS.items():
-        sheet = sheets[name] = Sheet()
-        builder(sheet)
-        sheet.pins(name, inputs, outputs)
-        placements.append({"op": "add_circuit", "name": name, "alias": name})
-        placements.extend(dict(item, circuit_alias=name) for item in sheet.parts)
-    patch(run, placements)
-    definitions = {c["name"]: c for c in run("project_snapshot")["circuits"]}
-    patch(run, [op for name, sheet in sheets.items() for op in sheet.route(definitions[name])])
-    main = Sheet()
-    board(main, definitions, contents, source)
-    patch(run, [dict(item, circuit=definitions["LumenSoC"]["id"]) for item in main.parts])
-    top = next(c for c in run("project_snapshot")["circuits"] if c["name"] == "LumenSoC")
-    patch(run, main.route(top))
-    check(run)
+    with project.edit() as batch:
+        for name, (builder, inputs, outputs) in BLOCKS.items():
+            child = batch.add_circuit(name, alias=name)
+            sheet = Sheet(batch.patch, child.selector)
+            builder(sheet)
+            sheet.pins(name, inputs, outputs)
+            sheets[name] = sheet
+    definitions = {c["name"]: c for c in project.snapshot()["circuits"]}
+    with project.edit() as batch:
+        for name, sheet in sheets.items():
+            sheet.route(definitions[name], batch.patch)
+
+    with project.edit() as batch:
+        main = Sheet(batch.patch, definitions["LumenSoC"]["id"])
+        board(main, definitions, contents, source)
+    top = next(c for c in project.snapshot()["circuits"] if c["name"] == "LumenSoC")
+    with project.edit() as batch:
+        main.route(top, batch.patch)
+    check(project)
 
 
-def build(call, firmware, output):
+def build(client: sdk.Client, firmware: Path, output: Path) -> None:
     # The CLI resolves the parent directory before looking up dependencies.
     output = output.parent.resolve() / output.name
     if output.suffix != ".lrs":
         raise ValueError("Expected a .lrs output path")
-    destination = {}
-    if output.exists():
-        destination["expected_sha256"] = hashlib.sha256(output.read_bytes()).hexdigest()
-    source = {
+    expected = hashlib.sha256(output.read_bytes()).hexdigest() if output.exists() else None
+    source: sdk.PluginSourceInfo = {
         "plugin": "org.logisim-rs.lumen-io",
         "version": "1.0.0",
         "fallback": "",
         "path": Path(os.path.relpath(MODULE, output.parent)).as_posix(),
     }
-    with session(call, output, create=True) as run:
-        construct(run, image(firmware), source)
-        project = run("project_snapshot")
-        if project["plugin_sources"] != [source]:
-            raise ValueError(f"Non-portable source: {project['plugin_sources']}")
-        run("project_save", backup=False, **destination)
-    with session(call, output) as run:
-        check(run)
-    circuits = project["circuits"]
+    with client.create(output, main="LumenSoC", id_seed="logisim-rs/LumenSoC/v1") as project:
+        construct(project, image(firmware), source)
+        snapshot = project.snapshot()
+        if snapshot["plugin_sources"] != [source]:
+            raise ValueError(f"Non-portable source: {snapshot['plugin_sources']}")
+        project.save(expected_sha256=expected, backup=False)
+    with open_project(client, output) as saved:
+        check(saved)
+    circuits = snapshot["circuits"]
     parts = sum(len(c["components"]) for c in circuits)
     wires = sum(len(c["wires"]) for c in circuits)
     print(
@@ -959,14 +938,15 @@ def build(call, firmware, output):
     )
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hex", type=Path, default=HERE / "lumenos.hex")
     parser.add_argument("--output", type=Path, default=PROJECT)
-    parser.add_argument("--wasm-cache", type=Path)
+    if not MANAGED:
+        parser.add_argument("--wasm-cache", type=Path)
     args = parser.parse_args()
-    with cli(args.wasm_cache) as call:
-        build(call, args.hex, args.output)
+    with host(None if MANAGED else args.wasm_cache) as ctx:
+        build(ctx.client, args.hex, args.output)
 
 
 if __name__ == "__main__":

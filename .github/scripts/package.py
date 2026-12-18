@@ -138,7 +138,7 @@ def package(target, plugins):
         )
         (staging / "docs").mkdir()
         for document in (
-            "README.md", "README.zh-CN.md", "LICENSE", "docs/cli.md",
+            "README.md", "README.zh-CN.md", "LICENSE", "docs/cli.md", "docs/python-sdk.md",
         ):
             shutil.copyfile(ROOT / document, staging / document)
         shutil.copytree(ROOT / "assets", staging / "assets")
@@ -158,7 +158,8 @@ def package(target, plugins):
                 shutil.copyfile(circuit, destination_file)
                 check_native_example(cli_executable, destination_file, plugin_paths)
             if group == "cli":
-                shutil.copyfile(source_dir / "README.md", examples / "README.md")
+                for filename in ("README.md", "build_showcase.py", "showcase_sdk.py"):
+                    shutil.copyfile(source_dir / filename, examples / filename)
                 lumen = examples / "lumenOS"
                 lumen.mkdir()
                 for filename in LUMEN_FILES:

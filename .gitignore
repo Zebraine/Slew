@@ -87,6 +87,7 @@
 !/examples/cli/*.lrs
 !/examples/cli/README.md
 !/examples/cli/build_showcase.py
+!/examples/cli/showcase_sdk.py
 !/examples/cli/pipeline-interrupt/
 !/examples/cli/pipeline-interrupt/README.md
 !/examples/cli/pipeline-interrupt/build_pipeline_interrupt.py

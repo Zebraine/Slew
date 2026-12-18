@@ -4,16 +4,15 @@
 import argparse
 import hashlib
 import os
-import subprocess
 import sys
 from collections import Counter, defaultdict
+from collections.abc import Iterator, Sequence
 from pathlib import Path
-from tempfile import TemporaryDirectory
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from showcase_sdk import MANAGED, ROOT, host, open_project, sdk
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[2]
-BINARY = "logisim-cli.exe" if os.name == "nt" else "logisim-cli"
-CLI = ROOT / BINARY if (ROOT / BINARY).is_file() else ROOT / "target/release" / BINARY
 MODULE = ROOT / "plugins/course/course.wasm"
 PROJECT = HERE / "pipeline-interrupt.lrs"
 GOLDEN = ROOT / "examples/course/pipeline-interrupt.lrs"
@@ -21,62 +20,58 @@ MAIN = "◇流水多级中断"
 SEED = "logisim-rs/pipeline-interrupt-minimal-tunnels/v1"
 
 
-MANAGED = "LOGISIM_CLI_ADDR" in os.environ
-if MANAGED:
-    import logisim_cli as sdk
-else:
-    # Always load the SDK matching the binary, including in extracted packages.
-    with TemporaryDirectory() as directory:
-        subprocess.run(
-            [CLI, "python", "sdk", "--output", Path(directory) / "logisim_cli.py"],
-            stdout=subprocess.DEVNULL,
-            check=True,
-        )
-        sys.path.insert(0, directory)
-        import logisim_cli as sdk
+Endpoint = tuple[int, int]
 
-        sys.path.pop(0)
+
+def added_id(change: sdk.PatchChange) -> int:
+    if "id" not in change:
+        raise ValueError(f"Missing ID in {change['op']}")
+    return change["id"]
 
 
 class Layout:
     """Floor plans use the numeric IDs of the unmodified course snapshot."""
 
     def __init__(self):
-        self.positions = {}
-        self.headers = []
-        self.facing = {}
+        self.positions: dict[int, list[int]] = {}
+        self.headers: list[tuple[int, int, str]] = []
+        self.facing: dict[int, str] = {}
 
-    def row(self, x, y, *ids, pitch=200):
+    def row(self, x: int, y: int, *ids: int, pitch: int = 200) -> None:
         for i, key in enumerate(ids):
             if key:
                 if key in self.positions:
                     raise ValueError(f"Duplicate placement {key}")
                 self.positions[key] = [x + i * pitch, y]
 
-    def block(self, x, y, title, rows, dx=200, dy=140):
+    def block(
+        self, x: int, y: int, title: str, rows: Sequence[Sequence[int]], dx: int = 200, dy: int = 140
+    ) -> None:
         if title:
             self.title(x, y - 30, title)
         for i, row in enumerate(rows):
             self.row(x, y + 100 + i * dy, *row, pitch=dx)
 
-    def title(self, x, y, text):
-        self.headers.append(
-            {
-                "op": "add_component",
-                "kind": "Text",
-                "position": [x, y],
-                "properties": {
+    def title(self, x: int, y: int, text: str) -> None:
+        self.headers.append((x, y, text))
+
+    def add_titles(self, patch: sdk.PatchBuilder, circuit: int) -> None:
+        for x, y, text in self.headers:
+            patch.add_component(
+                "Text",
+                (x, y),
+                circuit=circuit,
+                properties={
                     "text": text,
                     "halign": "left",
                     "valign": "center",
                     "font": {"size": 19, "bold": True},
                     "color": [33, 123, 157, 255],
                 },
-            }
-        )
+            )
 
 
-def dashboard(p):
+def dashboard(p: Layout) -> None:
     p.block(100, 50, "RESET     GO", [(1043, 318)], dx=140)
     p.block(100, 220, "IRQ      WAIT", [(63, 391), (439, 608), (39, 798)], dx=140, dy=90)
     p.title(390, 50, "LedData  /  32-bit display")
@@ -106,14 +101,18 @@ def dashboard(p):
         dy=150,
     )
     p.block(
-        5350, 50, "Branches  /  taken, jump, system", [(93, 462), (232, 835), (640, 510), (954, 157)], dy=150
+        5350,
+        50,
+        "Branches  /  taken, jump, system",
+        [(93, 462), (232, 835), (640, 510), (954, 157)],
+        dy=150,
     )
     p.block(
         5920, 50, "Interrupt accounting", [(1883, 1875), (1896, 1888), (1909, 1901), (1868, 1871)], dy=150
     )
 
 
-def stage_readouts(p, start, pitch):
+def stage_readouts(p: Layout, start: int, pitch: int) -> None:
     stages = [
         ("IF", 404, 128, 5, 91, 242, 976),
         ("ID", 365, 931, 765, 909, 491, 1071),
@@ -130,7 +129,7 @@ def stage_readouts(p, start, pitch):
         p.row(x + 50, 580, pin)
 
 
-def pipeline(p):
+def pipeline(p: Layout) -> None:
     p.block(
         140,
         910,
@@ -170,7 +169,12 @@ def pipeline(p):
     )
     p.row(5160, 980, 115)
     p.block(
-        5720, 910, "04   MEMORY   /   RAM", [(797, 1054, 186), (482, 417, 485), (1088, 1096)], dx=230, dy=200
+        5720,
+        910,
+        "04   MEMORY   /   RAM",
+        [(797, 1054, 186), (482, 417, 485), (1088, 1096)],
+        dx=230,
+        dy=200,
     )
     p.block(5720, 1590, "Store enable", [(980, 1207, 1814)])
     p.row(6470, 980, 1053)
@@ -179,7 +183,7 @@ def pipeline(p):
     p.block(7020, 1610, "Pause and resume", [(1842, 1850, 1853), (1857, 1860, 1864), (249, 947, 127)])
 
 
-def hazards(p):
+def hazards(p: Layout) -> None:
     p.block(140, 2210, "Kill and hold", [(181, 158, 10), (92, 1233, 1797), (429, 1225, 1789), (1793,)])
     p.block(820, 2210, "Flush", [(385, 440, 146), (1229, 1801), (1237, 1805)])
     p.block(
@@ -226,7 +230,7 @@ def hazards(p):
     p.block(6450, 2910, "Spare constants", [(776, 712, 974, 187, 1269)])
 
 
-def interrupts(p):
+def interrupts(p: Layout) -> None:
     for i in range(3):
         base = 1311 + i * 51
         p.block(
@@ -260,13 +264,15 @@ def interrupts(p):
         dx=250,
         dy=260,
     )
-    p.block(5210, 3450, "Interrupted service IDs", [(1613, 1618), (1641, 1646), (1669, 1674)], dx=250, dy=260)
+    p.block(
+        5210, 3450, "Interrupted service IDs", [(1613, 1618), (1641, 1646), (1669, 1674)], dx=250, dy=260
+    )
     p.block(
         6090, 3450, "Active service and nesting depth", [(1584, 1589), (1687, 1692, 1697)], dx=250, dy=260
     )
 
 
-def floor_plan():
+def floor_plan() -> Layout:
     p = Layout()
     dashboard(p)
     pipeline(p)
@@ -275,7 +281,7 @@ def floor_plan():
     return p
 
 
-def appearance(name, circuit, parts, ids):
+def appearance(circuit: sdk.CircuitBuilder, sheet: "Sheet") -> None:
     titles = {
         "◆单周期硬布线控制器": "Decode",
         "◇运算控制器自动生成": "ALU decode",
@@ -304,11 +310,11 @@ def appearance(name, circuit, parts, ids):
         "rs2Fwd",
         "PredictJump",
     ]
-    sides = defaultdict(list)
-    for key, c in parts.items():
+    sides: dict[sdk.Facing, list[tuple[int, int, int]]] = defaultdict(list)
+    for key, c in sheet.parts.items():
         if c["kind"] == "Pin":
-            label = c["label"]
-            side = "east" if c["output"] else "west"
+            label = c.get("label", "")
+            side: sdk.Facing = "east" if c.get("output") else "west"
             if label.upper() == "CLK":
                 side = "south"
             elif label in ("气泡", "EN(低电平有效)", "AluOP", "WE"):
@@ -321,28 +327,28 @@ def appearance(name, circuit, parts, ids):
     for side, pins in sides.items():
         for i, (_, _, key) in enumerate(sorted(pins), 1):
             offset = 40 * i if side in ("west", "east") else width // (len(pins) + 1) // 10 * 10 * i
-            ports.append({"pin": {"id": ids[key]}, "side": side, "offset": offset})
-    return {
-        "op": "set_appearance",
-        "circuit": circuit,
-        "width": width,
-        "height": height,
-        "title": titles.get(name, name[1:]),
-        "ports": ports,
-        "pin_labels": True,
-    }
+            ports.append(sdk.AppearancePort(circuit.component(sheet.ids[key]), side, offset))
+    circuit.set_appearance(
+        width=width,
+        height=height,
+        title=titles.get(sheet.name, sheet.name[1:]),
+        ports=ports,
+        pin_labels=True,
+    )
 
 
-def nets(sheet):
+def nets(sheet: sdk.CircuitNetlist) -> Iterator[list[Endpoint]]:
     for net in sheet["nets"]:
         group = [(e["component_id"], e["port_index"]) for e in net["endpoints"] if e["kind"] != "Tunnel"]
         if group:
             yield group
 
 
-def split_duplicate(sheets):
+def split_duplicate(sheets: dict[str, "Sheet"]) -> None:
     parent = sheets[MAIN]
     (instance,) = [c for c in parent.parts.values() if c.get("circuit_name") == "◆IF/ID"]
+    if "interface_ports" not in instance:
+        raise ValueError("Missing IF/ID interface")
     outputs = [
         (i, port["pin"])
         for i, port in enumerate(instance["interface_ports"])
@@ -363,33 +369,35 @@ def split_duplicate(sheets):
     parent.groups.append([duplicate])
 
 
-def clear_of_wires(bounds, wires, dx=0):
+def clear_of_wires(bounds: list[list[int]], wires: list[sdk.WireSnapshot], dx: int = 0) -> bool:
     (x, y), (u, v) = bounds
     for wire in wires:
         (a, b), (c, d) = wire["from"], wire["to"]
-        if min(a, c) <= u + dx + 2 and max(a, c) >= x + dx - 2 and min(b, d) <= v + 2 and max(b, d) >= y - 2:
+        if (
+            min(a, c) <= u + dx + 2
+            and max(a, c) >= x + dx - 2
+            and min(b, d) <= v + 2
+            and max(b, d) >= y - 2
+        ):
             return False
     return True
 
 
-def finish_titles(run):
-    # The router allows a wire along a body edge. Reserve slightly oversize
-    # titles during routing, then inset the lettering off these edges.
-    run.patch(
-        [
-            {
-                "op": "update_component",
-                "circuit": sheet["id"],
-                "id": c["id"],
-                "properties": {"font": {"size": 17}},
-            }
-            for sheet in indexed(run).values()
-            for c in sheet["components"]
-            if c["kind"] == "Text"
-        ],
-    )
-    moves = []
-    for sheet in indexed(run).values():
+def move_component(patch: sdk.PatchBuilder, circuit: int, key: int, position: sdk.Point) -> None:
+    # Text has no writable position property. Use the dedicated move operation.
+    patch.ops.append({"op": "move_component", "circuit": circuit, "id": key, "position": position})
+
+
+def finish_titles(project: sdk.Project) -> None:
+    # Reserve oversized titles during routing, then inset lettering off the body edges.
+    patch = sdk.PatchBuilder()
+    for sheet in indexed(project).values():
+        for c in sheet["components"]:
+            if c["kind"] == "Text":
+                patch.set_property("font", {"size": 17}, circuit=sheet["id"], id=c["id"])
+    project.patch(patch)
+    moves = sdk.PatchBuilder()
+    for sheet in indexed(project).values():
         for c in sheet["components"]:
             if c["kind"] != "Text":
                 continue
@@ -397,20 +405,13 @@ def finish_titles(run):
             for dx in (0, 10, -10, 20, -20, 30, -30, 40, -40):
                 if clear_of_wires(c["bounds"], sheet["wires"], dx):
                     if dx:
-                        moves.append(
-                            {
-                                "op": "move_component",
-                                "circuit": sheet["id"],
-                                "id": c["id"],
-                                "position": [x + dx, y],
-                            }
-                        )
+                        move_component(moves, sheet["id"], c["id"], (x + dx, y))
                     break
-    if moves:
-        run.patch(moves)
+    if moves.ops:
+        project.patch(moves)
 
 
-def check_bounds(sheet):
+def check_bounds(sheet: sdk.CircuitSnapshot) -> None:
     occupied = []
     for c in sheet["components"]:
         (x, y), (u, v) = c["bounds"]
@@ -418,11 +419,11 @@ def check_bounds(sheet):
             if x <= d and y <= e and a <= u and b <= v:
                 raise ValueError(f"{sheet['name']}: collision {other} with {c['kind']} at {c['position']}")
         if c["kind"] == "Text" and not clear_of_wires(c["bounds"], sheet["wires"]):
-            raise ValueError(f"Wire touches title {c['text']}")
+            raise ValueError(f"Wire touches title {c.get('text')}")
         occupied.append((x, y, u, v, (c["kind"], c["position"])))
 
 
-def tie_position(c, port):
+def tie_position(c: sdk.ComponentSnapshot, port: int) -> tuple[list[int], str]:
     """Face a local constant into the nearest edge of its consumer."""
     x, y = c["ports"][port]["position"]
     (left, top), (right, bottom) = c["bounds"]
@@ -438,11 +439,13 @@ def tie_position(c, port):
 
 
 class Sheet:
-    def __init__(self, original, netlist):
+    def __init__(self, original: sdk.CircuitSnapshot, netlist: sdk.CircuitNetlist):
+        self.id: int
         self.name = original["name"]
         self.parts = {c["id"]: c for c in original["components"] if c["kind"] not in ("Tunnel", "Text")}
         self.groups = list(nets(netlist))
-        self.ids = {}
+        self.ids: dict[int, int] = {}
+        self.moved: dict[int, sdk.SignalTarget] = {}
         self.names = {
             (e["component_id"], e["port_index"]): net["tunnels"][0]
             for net in netlist["nets"]
@@ -450,7 +453,7 @@ class Sheet:
             for e in net["endpoints"]
         }
         self.plan = floor_plan() if self.name == MAIN else Layout()
-        self.ties = {}
+        self.ties: dict[int, Endpoint] = {}
         if self.name != MAIN:
             return
         for group in self.groups:
@@ -464,37 +467,49 @@ class Sheet:
                 f"{self.plan.positions.keys() ^ (self.parts.keys() - self.ties.keys())}"
             )
 
-    def add(self, key, sheets, source):
+    def add(
+        self, patch: sdk.PatchBuilder, key: int, sheets: dict[str, "Sheet"], source: sdk.PluginSourceInfo
+    ) -> None:
+        # Preserve the original seeded IDs by placing components without new aliases.
         c = self.parts[key]
         pos = self.plan.positions.get(key, [0, 0])
         if "plugin" in c:
             plugin = c["plugin"]
-            return {
-                "op": "add_plugin",
-                "source": source,
-                "position": pos,
-                "tool": plugin["tool"],
-                "properties": plugin["properties"],
-            }
-        props = {k: c[k] for k in c["patchable_properties"] if k != "position"}
+            patch.add_plugin(plugin["tool"], pos, source=dict(source), properties=plugin["properties"])
+            return
+        props = {k: v for k, v in c.items() if k in c["patchable_properties"] and k != "position"}
         if key in self.plan.facing:
             props["facing"] = self.plan.facing[key]
-        op = {"op": "add_component", "kind": c["kind"], "position": pos, "properties": props}
-        if "circuit_name" in c:
-            op["circuit_id"] = sheets[c["circuit_name"]].id
-        return op
+        target = sheets[c["circuit_name"]].id if "circuit_name" in c else None
+        patch.add_component(c["kind"], pos, properties=props, circuit_id=target)
 
-    def place(self, run, sheets, source, instances=False):
-        keys = [k for k, c in self.parts.items() if k not in self.ties and ("circuit_name" in c) == instances]
-        ops = [self.add(k, sheets, source) for k in keys]
+    def place(
+        self,
+        project: sdk.Project,
+        sheets: dict[str, "Sheet"],
+        source: sdk.PluginSourceInfo,
+        instances: bool = False,
+    ) -> None:
+        keys = [
+            k for k, c in self.parts.items() if k not in self.ties and ("circuit_name" in c) == instances
+        ]
+        patch = sdk.PatchBuilder(self.id)
+        for k in keys:
+            self.add(patch, k, sheets, source)
         if not instances:
-            ops.extend(self.plan.headers)
-        if ops:
-            changes = run.patch([dict(op, circuit=self.id) for op in ops])["changes"]
+            self.plan.add_titles(patch, self.id)
+        if patch.ops:
+            changes = project.patch(patch)["changes"]
             for k, change in zip(keys, changes):
-                self.ids[k] = change["id"]
+                self.ids[k] = added_id(change)
 
-    def populate_ties(self, run, snapshot, sheets, source):
+    def populate_ties(
+        self,
+        project: sdk.Project,
+        snapshot: sdk.CircuitSnapshot,
+        sheets: dict[str, "Sheet"],
+        source: sdk.PluginSourceInfo,
+    ) -> None:
         parts = {c["id"]: c for c in snapshot["components"]}
         fanin = Counter(target for target, _ in self.ties.values())
         for k, (target, port) in self.ties.items():
@@ -506,53 +521,62 @@ class Sheet:
             self.plan.positions[k] = pos
             self.plan.facing[k] = facing
         if self.ties:
-            ops = [dict(self.add(k, sheets, source), circuit=self.id) for k in self.ties]
-            for k, change in zip(self.ties, run.patch(ops)["changes"], strict=True):
-                self.ids[k] = change["id"]
+            patch = sdk.PatchBuilder(self.id)
+            for k in self.ties:
+                self.add(patch, k, sheets, source)
+            for k, change in zip(self.ties, project.patch(patch)["changes"], strict=True):
+                self.ids[k] = added_id(change)
 
-    def requests(self):
-        result = []
-        for group in self.groups:
-            if len(group) > 1:
-                request = {"endpoints": [{"id": self.ids[k], "port": i} for k, i in group]}
-                if name := self.names.get(group[0]):
-                    request["name"] = name
-                result.append(request)
-        return result
-
-    def route(self, run, policy):
-        requests = self.requests()
-        print(f"Routing {self.name} ({len(requests)} nets)", flush=True)
-        patch = sdk.PatchBuilder(policy=policy)
-        if self.name != MAIN:
-            patch.layout_circuit(self.id, [net["endpoints"] for net in requests], column_gap=180, row_gap=80)
-        run.patch(patch.route_nets(self.id, requests))
-
-
-def indexed(run):
-    return {c["name"]: c for c in run.snapshot()["circuits"]}
+    def route(self, project: sdk.Project, policy: sdk.AuthoringPolicy) -> None:
+        with project.edit(policy=policy) as batch:
+            circuit = batch.circuit(self.id)
+            requests = [
+                sdk.NetSpec(
+                    [circuit.component(self.ids[k])[port] for k, port in group],
+                    name=self.names.get(group[0]),
+                )
+                for group in self.groups
+                if len(group) > 1
+            ]
+            print(f"Routing {self.name} ({len(requests)} nets)", flush=True)
+            if self.name != MAIN:
+                circuit.layout(requests, config=sdk.LayoutConfig(column_gap=180, row_gap=80))
+            circuit.route_nets(requests)
 
 
-def partition(run, main, policy):
+def indexed(project: sdk.Project) -> dict[str, sdk.CircuitSnapshot]:
+    return {c["name"]: c for c in project.snapshot()["circuits"]}
+
+
+def extracted(batch: sdk.EditBatch) -> list[sdk.ExtractedGroup]:
+    if batch.result is None or "extracted" not in batch.result["changes"][0]:
+        raise ValueError("Missing partition result")
+    return batch.result["changes"][0]["extracted"]
+
+
+def partition(project: sdk.Project, main: Sheet, policy: sdk.AuthoringPolicy) -> None:
     """Extract the CPU and instrumentation, then order ports by their readouts."""
-    root = indexed(run)[MAIN]
-    core, counters, irq = [], [], set()
-    for part in root["components"]:
-        x, y = part["position"]
-        if y >= 780:
-            core.append({"id": part["id"]})
-            if y >= 3320:
-                irq.add(part["id"])
-        elif x >= 4550:
-            counters.append({"id": part["id"]})
-    groups = [
-        {"name": "Core", "components": core, "position": [1800, 1250]},
-        {"name": "Counters", "components": counters, "position": [3450, 1250]},
-    ]
+    root = indexed(project)[MAIN]
     print("Extracting processor and counters", flush=True)
     fixed = sdk.AuthoringPolicy(sdk.RoutingPolicy(preset="zero_tunnel"), policy.subcircuits)
-    change = run.patch(sdk.PatchBuilder(policy=fixed).auto_partition(main.id, groups))["changes"][0]
-    cpu, stats = change["extracted"]
+    with project.edit(policy=fixed) as batch:
+        board = batch.circuit(main.id)
+        core, counters, irq = [], [], set()
+        for part in root["components"]:
+            x, y = part["position"]
+            if y >= 780:
+                core.append(board.component(part["id"]))
+                if y >= 3320:
+                    irq.add(part["id"])
+            elif x >= 4550:
+                counters.append(board.component(part["id"]))
+        board.partition(
+            [
+                sdk.PartitionGroup("Core", core, position=(1800, 1250)),
+                sdk.PartitionGroup("Counters", counters, position=(3450, 1250)),
+            ]
+        )
+    cpu, stats = extracted(batch)
     moved = {
         part["source_id"]: ([group["name"]], part)
         for group in (cpu, stats)
@@ -560,29 +584,35 @@ def partition(run, main, policy):
     }
     irq_ids = {moved[i][1]["id"]: i for i in irq}
     print("Extracting interrupt controller", flush=True)
-    block = {
-        "name": "Interrupt",
-        "components": [{"id": i} for i in sorted(irq_ids)],
-        "position": [4200, 3300],
-    }
-    patch = sdk.PatchBuilder(policy=fixed).auto_partition(cpu["circuit_id"], [block])
-    (nested,) = run.patch(patch)["changes"][0]["extracted"]
+    with project.edit(policy=fixed) as batch:
+        processor = batch.circuit(cpu["circuit_id"])
+        block = [processor.component(i) for i in sorted(irq_ids)]
+        processor.partition([sdk.PartitionGroup("Interrupt", block, position=(4200, 3300))])
+    (nested,) = extracted(batch)
     for part in nested["moved_components"]:
         moved[irq_ids[part["source_id"]]] = ([cpu["name"], nested["name"]], part)
     for key, i in main.ids.items():
         if i in moved:
             path, part = moved[i]
-            main.ids[key] = {"agent_id": part["agent_id"], "path": path}
-    arrange_dashboard(run, main, policy, cpu, stats)
+            main.moved[key] = {"agent_id": part["agent_id"], "path": path}
+    arrange_dashboard(project, main, policy, cpu, stats)
 
 
-def arrange_dashboard(run, main, policy, cpu, stats):
+def arrange_dashboard(
+    project: sdk.Project,
+    main: Sheet,
+    policy: sdk.AuthoringPolicy,
+    cpu: sdk.ExtractedGroup,
+    stats: sdk.ExtractedGroup,
+) -> None:
     """Face the two banks of shared ports toward one another."""
-    root = indexed(run)[MAIN]
+    root = indexed(project)[MAIN]
     parts = {c["id"]: c for c in root["components"]}
-    signals = list(nets(run.netlist(main.id)["circuits"][0]))
-    patch = sdk.PatchBuilder(main.id, policy=policy).layout_circuit(
-        main.id, clear_wires=True, pinned=[{"id": i} for i in parts]
+    signals = list(nets(project.netlist(main.id)["circuits"][0]))
+    patch = sdk.PatchBuilder(main.id, policy=policy)
+    dashboard = sdk.CircuitBuilder(patch, main.id)
+    dashboard.layout(
+        pinned=[dashboard.component(i) for i in parts], config=sdk.LayoutConfig(clear_wires=True)
     )
     # Keep the dashboard's controls and readouts. Redistribute them around
     # the two boxes so each stage's PC and instruction have short local runs.
@@ -618,10 +648,10 @@ def arrange_dashboard(run, main, policy, cpu, stats):
         if c["kind"] == "Text":
             patch.remove_component(id=i)
         else:
-            patch.ops.append({"op": "move_component", "circuit": main.id, "id": i, "position": positions[i]})
-    patch.ops.extend(dict(op, circuit=main.id) for op in plan.headers)
+            move_component(patch, main.id, i, positions[i])
+    plan.add_titles(patch, main.id)
     shared = []
-    sides = defaultdict(list)
+    sides: dict[sdk.Facing, list[tuple[int, int]]] = defaultdict(list)
     for net in signals:
         ports = dict(net)
         if cpu_id in ports and stats_id in ports:
@@ -636,11 +666,12 @@ def arrange_dashboard(run, main, policy, cpu, stats):
         elif stats_id in ports:
             x = min(positions[i][0] for i in ports if i != stats_id)
             sides["south"].append((x, ports[stats_id]))
-    bindings = defaultdict(list)
+    children = {g["instance_id"]: sdk.CircuitBuilder(patch, g["circuit_id"]) for g in (cpu, stats)}
+    bindings: dict[int, list[sdk.AppearancePort]] = defaultdict(list)
 
-    def bind(i, port, side, offset):
-        pin = parts[i]["interface_ports"][port]["pin"]
-        bindings[i].append({"pin": {"id": pin}, "side": side, "offset": offset})
+    def bind(i: int, port: int, side: sdk.Facing, offset: int) -> None:
+        pin = parts[i].get("interface_ports", [])[port]["pin"]
+        bindings[i].append(sdk.AppearancePort(children[i].component(pin), side, offset))
 
     for j, (_, a, b) in enumerate(sorted(shared)):
         offset = 100 + j * 150
@@ -655,56 +686,67 @@ def arrange_dashboard(run, main, policy, cpu, stats):
             else:
                 bind(cpu_id, port, side, 50 + 80 * j)
     for group, height in ((cpu, 820), (stats, 210)):
-        patch.set_appearance(
-            group["circuit_id"],
+        children[group["instance_id"]].set_appearance(
             width=2000,
             height=height,
             ports=bindings[group["instance_id"]],
             title=group["name"],
             pin_labels=True,
         )
-    patch.route_nets(
-        main.id,
-        [{"endpoints": [{"id": k, "port": i} for k, i in group]} for group in signals if len(group) > 1],
+    dashboard.route_nets(
+        [sdk.NetSpec([dashboard.component(k)[i] for k, i in group]) for group in signals if len(group) > 1]
     )
     print("Routing dashboard", flush=True)
-    run.patch(patch)
+    project.patch(patch)
     main.plan.positions.update(plan.positions)
-    finish_titles(run)
-    if set(map(frozenset, nets(run.netlist(main.id)["circuits"][0]))) != set(map(frozenset, signals)):
+    finish_titles(project)
+    if set(map(frozenset, nets(project.netlist(main.id)["circuits"][0]))) != set(map(frozenset, signals)):
         raise ValueError("Dashboard connections changed")
 
 
-def construct(run, sheets, source, policy):
+def construct(
+    project: sdk.Project,
+    sheets: dict[str, Sheet],
+    source: sdk.PluginSourceInfo,
+    policy: sdk.AuthoringPolicy,
+) -> None:
     children = [s for s in sheets.values() if s.name != MAIN]
     main = sheets[MAIN]
     main.id = 1
-    changes = run.patch([{"op": "add_circuit", "name": s.name} for s in children])["changes"]
+    patch = sdk.PatchBuilder()
+    for child in children:
+        patch.add_circuit(child.name)
+    changes = project.patch(patch)["changes"]
     for s, change in zip(children, changes, strict=True):
-        s.id = change["id"]
+        s.id = added_id(change)
     for s in sheets.values():
-        s.place(run, sheets, source)
-    run.patch([appearance(s.name, s.id, s.parts, s.ids) for s in children])
+        s.place(project, sheets, source)
+    with project.edit() as batch:
+        for s in children:
+            appearance(batch.circuit(s.id), s)
     for s in sheets.values():
-        s.place(run, sheets, source, instances=True)
-    main.populate_ties(run, indexed(run)[MAIN], sheets, source)
+        s.place(project, sheets, source, instances=True)
+    main.populate_ties(project, indexed(project)[MAIN], sheets, source)
     for s in children + [main]:
-        s.route(run, policy)
-    finish_titles(run)
-    for name, circuit in indexed(run).items():
+        s.route(project, policy)
+    finish_titles(project)
+    for name, circuit in indexed(project).items():
         sheet = sheets[name]
         parts = {c["id"]: c for c in circuit["components"]}
         sheet.plan.positions = {k: parts[i]["position"] for k, i in sheet.ids.items()}
         for key, original in sheet.parts.items():
             if "circuit_name" in original:
                 child = sheets[original["circuit_name"]]
+                placed = parts[sheet.ids[key]]
+                if "interface_ports" not in original or "interface_ports" not in placed:
+                    raise ValueError(f"Missing interface for {child.name}")
                 before = [child.ids[p["pin"]] for p in original["interface_ports"]]
-                after = [p["pin"] for p in parts[sheet.ids[key]]["interface_ports"]]
+                after = [p["pin"] for p in placed["interface_ports"]]
                 if before != after:
                     raise ValueError(f"Changed port order for {child.name}")
 
 
-def connections(netlist):
+def connections(netlist: dict[str, sdk.CircuitNetlist]):
     # Numeric IDs can change on save. Include every port, even floating ones.
     return {
         name: {
@@ -714,15 +756,17 @@ def connections(netlist):
     }
 
 
-def inspect(run, sheets, source, hierarchy=False):
-    project = run.snapshot()
-    if project["plugin_sources"] != [source]:
-        raise ValueError(f"Unexpected dependencies: {project['plugin_sources']}")
-    netlist = {c["name"]: c for c in run.netlist()["circuits"]}
+def inspect(
+    project: sdk.Project, sheets: dict[str, Sheet], source: sdk.PluginSourceInfo, hierarchy: bool = False
+):
+    snapshot = project.snapshot()
+    if snapshot["plugin_sources"] != [source]:
+        raise ValueError(f"Unexpected dependencies: {snapshot['plugin_sources']}")
+    netlist = {c["name"]: c for c in project.netlist()["circuits"]}
     extra = {"Core", "Counters", "Interrupt"} if hierarchy else set()
     if sheets.keys() | extra != netlist.keys():
         raise ValueError("Changed circuit definitions")
-    for circuit in project["circuits"]:
+    for circuit in snapshot["circuits"]:
         name = circuit["name"]
         check_bounds(circuit)
         if any("plugin_error" in c for c in circuit["components"]):
@@ -735,7 +779,7 @@ def inspect(run, sheets, source, hierarchy=False):
         if hierarchy and name == MAIN:
             by_pos = {tuple(c["position"]): c for c in circuit["components"]}
             for k, pos in sheet.plan.positions.items():
-                if not isinstance(sheet.ids[k], dict):
+                if k not in sheet.moved:
                     sheet.ids[k] = by_pos[tuple(pos)]["id"]
             continue
         by_pos = {
@@ -755,14 +799,14 @@ def inspect(run, sheets, source, hierarchy=False):
         actual = set(map(frozenset, nets(netlist[name])))
         if actual != expected:
             raise ValueError(f"{name} changed nets: {expected ^ actual}")
-    result = run.check()
+    result = project.check()
     if not result["ok"]:
         raise ValueError([d for d in result["diagnostics"] if d["severity"] == "error"])
     print(f"project_check: {result['summary']}")
-    return project, connections(netlist)
+    return snapshot, connections(netlist)
 
 
-def parity(original, rebuilt, main):
+def parity(original: sdk.Simulation, rebuilt: sdk.Simulation, main: Sheet) -> None:
     observed = {"Pin", "Probe", "LED", "Register", "Counter", "Button", "Plugin component", "Clock"}
     keys = [k for k, c in main.parts.items() if c["kind"] in observed]
     # Keep the original 85-signal trace and also sample both data and
@@ -776,31 +820,37 @@ def parity(original, rebuilt, main):
     if len(keys) != 85 or len(displays) != 16:
         raise ValueError("Unexpected dashboard signal inventory")
     status_indices = [keys.index(k) for k in (1916, 1918, 1925, 1927, 391, 608, 798)]
-    source = keys + [{"id": k, "port": i} for k, i in displays]
-    target = [main.ids[k] for k in keys] + [{"id": main.ids[k], "port": i} for k, i in displays]
+    source: list[sdk.Watch] = list(keys)
+    target: list[sdk.Watch] = [main.moved.get(k, main.ids[k]) for k in keys]
+    for k, i in displays:
+        source.append({"id": k, "port": i})
+        target.append({"id": main.ids[k], "port": i})
     sessions = [(original, source), (rebuilt, target)]
-    for run, _ in sessions:
-        state = run.open(mode="stable")
+    for sim, _ in sessions:
+        state = sim.open(mode="stable")
         if state["engine"] != "stable" or state["fallback_reason"] or state["diagnostics"]:
             raise ValueError(f"Stable initialization failed: {str(state)[:500]}")
-    transitions = []
+    transitions: list[tuple[int, tuple[int, ...]]] = []
     elapsed = 0
 
-    def advance(ticks):
+    def advance(ticks: int) -> None:
         nonlocal elapsed
         while ticks:
             count = min(ticks, 512)
-            results = [run.run(ticks=count, sample_every=1, watch=watch) for run, watch in sessions]
-            for state in results:
+            traces: list[list[sdk.TraceSample]] = []
+            for sim, watch in sessions:
+                state = sim.run(count, sample_every=1, watch=watch)
                 if (
                     state["engine"] != "stable"
                     or state["failure"]
                     or state["diagnostics"]
                     or state["ticks_advanced"] != count
+                    or "trace" not in state
                     or len(state["trace"]) != count
                 ):
                     raise ValueError(f"Stable simulation failed at tick {elapsed}")
-            for a, b in zip(results[0]["trace"], results[1]["trace"], strict=True):
+                traces.append(state["trace"])
+            for a, b in zip(traces[0], traces[1], strict=True):
                 elapsed += 1
                 if a["tick"] != elapsed or b["tick"] != elapsed:
                     raise ValueError("Out-of-order sample")
@@ -821,7 +871,7 @@ def parity(original, rebuilt, main):
                     transitions.append((elapsed, status))
             ticks -= count
 
-    def pulse(key):
+    def pulse(key: int) -> None:
         for level in (1, 0):
             original.set_input(id=key, value=level)
             rebuilt.set_input(id=main.ids[key], value=level)
@@ -850,12 +900,12 @@ def parity(original, rebuilt, main):
     print(f"IRQ transitions: {transitions}")
 
 
-def verify_behavior(original, rebuilt, main):
+def verify_behavior(original: sdk.Simulation, rebuilt: sdk.Simulation, main: Sheet) -> None:
     for name in ("◇运算控制器自动生成", "◆ALU", "◆单周期硬布线控制器", "◇控制信号自动生成"):
         result = rebuilt.equivalence(
             circuit_a=name,
             circuit_b=name,
-            other_path=str(GOLDEN),
+            other_path=GOLDEN,
             samples=65536,
             seed=1,
         )
@@ -865,38 +915,38 @@ def verify_behavior(original, rebuilt, main):
     parity(original, rebuilt, main)
 
 
-def build(agent, output, verify, policy):
+def build(client: sdk.Client, output: Path, verify: bool, policy: sdk.AuthoringPolicy) -> None:
     output = output.resolve()
     if output.suffix != ".lrs" or output == GOLDEN or output.exists() and output.samefile(GOLDEN):
         raise ValueError("Choose a .lrs file distinct from the course project")
-    destination = {}
-    if output.exists():
-        destination["expected_sha256"] = hashlib.sha256(output.read_bytes()).hexdigest()
-    with agent.open(GOLDEN) as original:
-        if original.info["partial"] or original.info["warnings"]:
-            raise ValueError("Incomplete course import")
-        project = original.snapshot()
+    expected_hash = hashlib.sha256(output.read_bytes()).hexdigest() if output.exists() else None
+    with open_project(client, GOLDEN) as original:
+        snapshot = original.snapshot()
         netlist = {c["name"]: c for c in original.netlist()["circuits"]}
-        sheets = {c["name"]: Sheet(c, netlist[c["name"]]) for c in project["circuits"]}
+        sheets = {c["name"]: Sheet(c, netlist[c["name"]]) for c in snapshot["circuits"]}
         split_duplicate(sheets)
-        (dependency,) = project["plugin_sources"]
-        source = dict(dependency, path=Path(os.path.relpath(MODULE, output.parent)).as_posix(), fallback="")
-        with agent.create(output, main=MAIN, id_seed=SEED) as run:
+        (dependency,) = snapshot["plugin_sources"]
+        source: sdk.PluginSourceInfo = {
+            **dependency,
+            "path": Path(os.path.relpath(MODULE, output.parent)).as_posix(),
+            "fallback": "",
+        }
+        with client.create(output, main=MAIN, id_seed=SEED) as project:
             hierarchy = policy.subcircuits.auto_subcircuits
             # Extraction needs directional cuts. Keep the source nets wired
             # across boundaries and apply the selected policy on the dashboard.
             flat = sdk.AuthoringPolicy(sdk.RoutingPolicy(preset="zero_tunnel")) if hierarchy else policy
-            construct(run, sheets, source, flat)
-            _, expected = inspect(run, sheets, source)
+            construct(project, sheets, source, flat)
+            _, expected = inspect(project, sheets, source)
             if hierarchy:
-                partition(run, sheets[MAIN], policy)
-                _, expected = inspect(run, sheets, source, True)
-            run.save(backup=False, **destination)
-        with agent.open(output) as run:
-            saved, actual = inspect(run, sheets, source, hierarchy)
-            if run.info["partial"] or run.info["warnings"] or actual != expected:
+                partition(project, sheets[MAIN], policy)
+                _, expected = inspect(project, sheets, source, True)
+            project.save(expected_sha256=expected_hash, backup=False)
+        with open_project(client, output) as project:
+            saved, actual = inspect(project, sheets, source, hierarchy)
+            if actual != expected:
                 raise ValueError("Saved project failed to preserve connectivity")
-            report = run.metrics()
+            report = project.metrics()
             total = report["totals"]
             root = next(c for c in report["circuits"] if c["is_main"])
             if policy.routing.tunnel_policy == "never" and total["tunnels"]:
@@ -912,35 +962,30 @@ def build(agent, output, verify, policy):
                 f"{root['total_wire_length']} units, {root['wire_crossings']} crossings"
             )
             if verify:
-                verify_behavior(original.simulation, run.simulation, sheets[MAIN])
+                verify_behavior(original.simulation, project.simulation, sheets[MAIN])
 
 
-def select_policy(mode):
+def select_policy(mode: str) -> sdk.AuthoringPolicy:
     """Define routing and hierarchy inside the builder for either launch method."""
     routing = (
         sdk.RoutingPolicy(tunnel_policy="auto")
         if mode == "balanced-tunnels"
         else sdk.RoutingPolicy(preset="zero_tunnel")
     )
-    return sdk.AuthoringPolicy(
-        routing, sdk.SubcircuitPolicy(auto_subcircuits=mode == "hierarchical")
-    )
+    return sdk.AuthoringPolicy(routing, sdk.SubcircuitPolicy(auto_subcircuits=mode == "hierarchical"))
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
     if not MANAGED:
         parser.add_argument("--wasm-cache", type=Path)
-    parser.add_argument("--mode", default="hierarchical", choices=["zero-tunnels", "balanced-tunnels", "hierarchical"])
+    parser.add_argument(
+        "--mode", default="hierarchical", choices=["zero-tunnels", "balanced-tunnels", "hierarchical"]
+    )
     parser.add_argument("--verify", action="store_true")
     args = parser.parse_args()
-    context = (
-        sdk.managed()
-        if MANAGED
-        else sdk.Context(sdk.Client(CLI, wasm_cache=args.wasm_cache), None)
-    )
-    with context as ctx:
+    with host(None if MANAGED else args.wasm_cache) as ctx:
         policy = select_policy(args.mode)
         print(f"Authoring policy: {policy.to_dict()}", flush=True)
         build(ctx.client, args.output or PROJECT, args.verify, policy)

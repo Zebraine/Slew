@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import json
 import os
-import runpy
 import shutil
 import subprocess
 import sys
@@ -38,16 +37,17 @@ def check_archive_metadata(archive):
                     raise ValueError(f"Unexpected archive metadata for {entry.name}")
 
 
-def check_inventory(root, package, names):
+def check_inventory(root, package):
     expected = {Path(p) for p in (
         "README.md", "README.zh-CN.md", "LICENSE", "examples/cli/README.md",
-        "docs/cli.md",
+        "docs/cli.md", "docs/python-sdk.md",
+        "examples/cli/build_showcase.py", "examples/cli/showcase_sdk.py",
     )}
     expected.update(p.relative_to(root) for p in (root / "assets").glob("*.png"))
     for group, suffixes in [("course", {".lrs"}), ("game", {".lrs", ".asm", ".hex"})]:
         expected.update(p.relative_to(root) for p in (root / "examples" / group).iterdir()
                         if p.suffix in suffixes)
-    expected.update(Path("examples/cli") / f"{name}.lrs" for name in names)
+    expected.update(Path("examples/cli") / f"{name}.lrs" for name in ("counter", "adder", "register-file"))
     expected.update(Path("examples/cli/lumenOS") / name for name in (
         "README.md", "lumen_soc.lrs", "lumenos.hex", "bringup.hex",
         "build_lumen_soc.py", "verify_lumenos.py",
@@ -90,52 +90,58 @@ def check_inventory(root, package, names):
 
 def check_archive(archive, plugin_check=None):
     root = Path(__file__).resolve().parents[2]
-    # Exercise the same probe and input trajectories with the CLI in the archive.
-    showcase = runpy.run_path(str(root / "examples/cli/build_showcase.py"))
-    names = showcase["NAMES"]
-    session, call = showcase["session"], showcase["call"]
     check_archive_metadata(archive)
     with tempfile.TemporaryDirectory(prefix="logisim-package-test-") as tmp:
         shutil.unpack_archive(archive, tmp)
         package, = Path(tmp).iterdir()
-        check_inventory(root, package, names)
+        check_inventory(root, package)
         examples = package / "examples/cli"
 
         binary = package / ("logisim-cli.exe" if os.name == "nt" else "logisim-cli")
+
+        def cli(*args):
+            result = subprocess.run([binary, *args], check=False, cwd=package, stdout=subprocess.PIPE)
+            reply = json.loads(result.stdout)
+            if result.returncode or not reply["ok"]:
+                raise ValueError(f"Packaged CLI failed for {args}: {reply}")
+            return reply["data"]
+
+        def managed(script, *args):
+            data = cli("run", script, "--python", sys.executable, "--", *args)
+            if not data["requests_served"] or data["exit_code"]:
+                raise ValueError(f"Script did not use the managed CLI: {script}")
+
+        # The extracted scripts must work without the checkout or a Python install of the SDK.
+        showcase = examples / "build_showcase.py"
+        managed(showcase)
+        subprocess.run([sys.executable, "-E", "-s", "-B", showcase], cwd=package, check=True)
         lumen = examples / "lumenOS"
-        inspected = json.loads(subprocess.check_output(
-            [binary, "inspect", "file", lumen / "lumen_soc.lrs"], cwd=package,
-        ))
-        source, = inspected["data"]["plugin_sources"]
-        if source["path"] != "../../../plugins/lumen-io/lumen-io.wasm" or source.get("fallback"):
-            raise ValueError("Expected the package-relative Lumen I/O module")
-        subprocess.run([sys.executable, "-B", lumen / "verify_lumenos.py"], cwd=package, check=True)
         pipeline = examples / "pipeline-interrupt"
-        subprocess.run(
-            [sys.executable, "-X", "utf8", "-B", pipeline / "build_pipeline_interrupt.py", "--verify"],
-            cwd=package, check=True,
-        )
-        project = pipeline / "pipeline-interrupt.lrs"
-        if project.read_bytes() != (root / project.relative_to(package)).read_bytes():
-            raise ValueError("Packaged CLI did not reproduce the interrupt pipeline")
-        with subprocess.Popen([binary, "serve"], cwd=package, stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, text=True, encoding="utf-8") as process:
-            for module in sorted((package / "plugins").glob("*/*.wasm")):
-                call(process, "plugin_catalog", path=str(module))
-                if plugin_check:
-                    subprocess.run([plugin_check, module], check=True)
-            for group in ("course", "game"):
-                for project in sorted((package / "examples" / group).glob("*.lrs")):
-                    with session(process, project) as sid:
-                        state = call(process, "simulation_open", session=sid)
-                        if (state["error"] or state["diagnostics"] or state["pending_count"]
-                                or state["limited"] or not state["plugins"]
-                                or any(p["status"] != "loaded" for p in state["plugins"])):
-                            raise ValueError(f"Packaged simulation failed for {project.name}")
-            showcase["check_showcase"](process, examples)
-            process.stdin.close()
-            if process.wait():
-                raise RuntimeError("Packaged CLI exited unsuccessfully")
+        managed(lumen / "build_lumen_soc.py")
+        managed(lumen / "verify_lumenos.py", "--jobs", "4")
+        managed(pipeline / "build_pipeline_interrupt.py", "--verify")
+        for project, plugin in (
+            (lumen / "lumen_soc.lrs", "lumen-io"),
+            (pipeline / "pipeline-interrupt.lrs", "course"),
+        ):
+            if project.read_bytes() != (root / project.relative_to(package)).read_bytes():
+                raise ValueError(f"Packaged CLI did not reproduce {project.name}")
+            source, = cli("inspect", "file", project)["plugin_sources"]
+            if source["path"] != f"../../../plugins/{plugin}/{plugin}.wasm" or source["fallback"] != "":
+                raise ValueError(f"Non-portable dependency in {project.name}")
+
+        for module in sorted((package / "plugins").glob("*/*.wasm")):
+            cli("inspect", "catalog", "--wasm", module)
+            if plugin_check:
+                subprocess.run([plugin_check, module], check=True)
+        for group in ("course", "game"):
+            for project in sorted((package / "examples" / group).glob("*.lrs")):
+                run = cli("sim", "run", project, "--ticks", "1", "--include-state")
+                state = run["state"]
+                if (run["failure"] or run["ticks_advanced"] != 1 or state["error"]
+                        or state["diagnostics"] or state["pending_count"] or state["limited"]
+                        or not state["plugins"] or any(p["status"] != "loaded" for p in state["plugins"])):
+                    raise ValueError(f"Packaged simulation failed for {project.name}")
 
 
 if __name__ == "__main__":
