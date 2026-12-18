@@ -116,6 +116,9 @@ pub(super) fn render(data: &Value) -> String {
                     op["properties"]["op"]["const"].as_str().unwrap()
                 )
                 .unwrap();
+                if let Some(description) = op["description"].as_str() {
+                    writeln!(out, "{description}\n").unwrap();
+                }
                 table(&mut out, op);
             }
         }

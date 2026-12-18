@@ -104,6 +104,7 @@ impl Spec {
         ids: &mut BatchIds,
         result: &mut Change,
         previous: &mut [Change],
+        policy: Option<&crate::policy::RoutingPolicy>,
     ) -> Result<Reconnect> {
         let owner = self.scope.required(project, aliases)?;
         let change = &mut result.value;
@@ -214,8 +215,16 @@ impl Spec {
         change["boundary_pins"] = pins.into();
         check_limits(project)?;
         // Place every body before routing so later Pins cannot obscure earlier paths.
+        let mut requests = Vec::new();
         for (id, ports) in inside {
-            route(project, child, (id, 0), &ports, self.fallback, ids, result)?;
+            if policy.is_some() {
+                add_requests(&mut requests, (id, 0), &ports, None);
+            } else {
+                route(project, child, (id, 0), &ports, self.fallback, ids, result)?;
+            }
+        }
+        if let Some(policy) = policy {
+            connect::batch(project, child, &requests, policy, ids, result)?;
         }
         cut::verify(circuit(project, child)?, &expected)?;
         project.refresh_interfaces(false);
@@ -277,15 +286,7 @@ impl Reconnect {
                     .unwrap()
                     .label
                     .clone();
-                for chunk in external.chunks(63) {
-                    let mut endpoints = vec![port];
-                    endpoints.extend_from_slice(chunk);
-                    requests.push(logisim_core::routing::NetRequest {
-                        endpoints,
-                        name: Some(name.clone()),
-                        style: None,
-                    });
-                }
+                add_requests(&mut requests, port, &external, Some(name));
             } else {
                 route(
                     project,
@@ -303,6 +304,25 @@ impl Reconnect {
         }
         cut::verify(circuit(project, self.owner)?, &self.parent)?;
         Ok(())
+    }
+}
+
+// Both sides of an automatic extraction can have dense banks of new
+// terminals. Negotiate each bank together, sharing the root on wide nets.
+fn add_requests(
+    requests: &mut Vec<logisim_core::routing::NetRequest>,
+    root: Port,
+    ports: &[Port],
+    name: Option<String>,
+) {
+    for chunk in ports.chunks(63) {
+        let mut endpoints = vec![root];
+        endpoints.extend_from_slice(chunk);
+        requests.push(logisim_core::routing::NetRequest {
+            endpoints,
+            name: name.clone(),
+            style: None,
+        });
     }
 }
 

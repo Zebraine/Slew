@@ -351,7 +351,7 @@ fn project_edits_have_the_same_outcome_over_cli_flags_and_mcp() {
             .as_array()
             .unwrap()
             .len(),
-        19
+        20
     );
     let add = &patch["inputSchema"]["properties"]["ops"]["items"]["oneOf"][0];
     assert_eq!(add["properties"]["kind"]["type"], "string");
@@ -402,6 +402,18 @@ fn project_edits_have_the_same_outcome_over_cli_flags_and_mcp() {
                 endpoint["properties"]["port"]["oneOf"],
                 json!([{"type":"integer","minimum":0},{"type":"string","minLength":1}])
             );
+        } else if name == "layout_circuit" {
+            let fields = &variant["properties"];
+            assert_eq!(variant["oneOf"], add["oneOf"]);
+            assert_eq!(
+                fields["nets"]["items"]["items"]["required"],
+                json!(["port"])
+            );
+            assert_eq!(fields["origin"]["items"]["multipleOf"], 10);
+            assert_eq!(fields["column_gap"]["default"], 100);
+            assert_eq!(fields["row_gap"]["default"], 60);
+            assert_eq!(fields["place_single_fanout_constants"]["default"], true);
+            assert_eq!(fields["clear_wires"]["default"], false);
         } else if name == "route_nets" {
             let fields = &variant["properties"];
             assert_eq!(variant["oneOf"], add["oneOf"]);

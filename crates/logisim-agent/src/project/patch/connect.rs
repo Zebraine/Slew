@@ -33,7 +33,12 @@ enum Port {
 }
 
 impl Endpoint {
-    fn resolve(&self, project: &Project, owner: Id, aliases: &Aliases) -> Result<(Id, usize)> {
+    pub(super) fn resolve(
+        &self,
+        project: &Project,
+        owner: Id,
+        aliases: &Aliases,
+    ) -> Result<(Id, usize)> {
         self.port
             .resolve(self.target.component(project, owner, aliases, false)?)
     }

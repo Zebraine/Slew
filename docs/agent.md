@@ -92,7 +92,7 @@ The default timeout is 300 seconds, configurable from 1 to 3600. On expiry the h
 
 ### Authoring policy
 
-Supply either `--policy-json JSON` or `--policy-file FILE.json`. Both accept a partial `AuthoringPolicy` object. Named flags override validated JSON regardless of option order. Unknown fields, duplicate options and invalid limits return `invalid_arguments`.
+Supply either `--policy-json JSON` or `--policy-file FILE.json`. Both accept a partial `AuthoringPolicy` object. Named flags override validated JSON regardless of option order. The SDK exposes `ctx.policy_fields` as a set of the dotted names supplied through JSON or flags, including explicit defaults such as `routing.tunnel_policy` set to `never`. Unknown fields, duplicate options and invalid limits return `invalid_arguments`.
 
 ```json
 {"routing":{"tunnel_policy":"congested","preset":"balanced","max_wire_span":500},"subcircuits":{"auto_subcircuits":true}}
@@ -581,7 +581,7 @@ Pass `project_patch` a `session`, an explicit `dry_run` boolean, and an ordered 
 
 Use IDs from your snapshot. After reviewing the preview, repeat the patch with `dry_run:false`, then save. The `project_patch` input schema describes the operations for circuits, wires and components, including `add_plugin` and `update_plugin` for Wasm instances. Port positions use canvas coordinates, component colors use RGBA and Splitter mappings use zero-based branch indices or null. Include `circuit` when a numeric item ID occurs in multiple circuits. All wire edits use core's final segment normalization.
 
-- Circuits — `add_circuit`, `rename_circuit`, `remove_circuit`, `set_main_circuit`
+- Circuits — `layout_circuit`, `add_circuit`, `rename_circuit`, `remove_circuit`, `set_main_circuit`
 - Subcircuits — `set_appearance`, `reset_appearance`, `extract_subcircuit`, `auto_partition`
 - Components — `add_component`, `move_component`, `update_component`, `remove_component`
 - Wires — `add_wire`, `remove_wire`, `connect_ports`, `connect_net`, `route_nets`
@@ -621,6 +621,28 @@ By default, `fallback:"error"` rolls back the patch with `route_blocked` if the 
 
 Each entry in `changes` reports the resolved circuit and `mode` (`wire`, `tunnel` or `already_connected`). The `wires` array includes normalized endpoints and both IDs. The `tunnels` array includes IDs, labels, positions and widths. Reconnecting a complete net adds nothing. Preview with `dry_run:true` to see the same changes before applying and saving.
 
+### Component layout
+
+Use `layout_circuit` in a patch with `circuit` or `circuit_alias`. Without a nonempty `nets` list, placement follows the current wires, shared contacts and named tunnels. For unwired components, pass the logical signals as lists of 2–64 [endpoints](#batch-routing) each. These replace inferred connectivity, so temporary positions can coincide. Each terminal may occur only once. Unlike `route_nets`, layout takes the endpoint arrays directly.
+
+```python
+signals = [
+    [{"alias": "a", "port": "io"}, {"alias": "inv", "port": "in0"}],
+    [{"alias": "inv", "port": "out"}, {"alias": "lamp", "port": "in"}],
+]
+patch = (sdk.PatchBuilder(policy=ctx.policy)
+         .add_component("Pin", (40, 80), alias="a")
+         .add_component("NOT Gate", (0, 0), alias="inv")
+         .add_component("LED", (0, 0), alias="lamp")
+         .layout_circuit(1, signals, pinned=[{"alias": "a"}], origin=(160, 40))
+         .route_nets(1, [{"endpoints": group} for group in signals]))
+project.patch(patch)
+```
+
+The engine orders logic left to right, keeps feedback groups together and makes four ordering passes to reduce crossings. Text occupies a header above the logic. Placement uses inclusive body and port bounds. External labels may need additional space. The default `origin` is `[40,40]`. Both coordinates must align to the 10-unit grid. `column_gap` and `row_gap` default to 100 and 60 and accept multiples of 10 from 20 through 1000. `pinned` accepts distinct component references by `id`, `agent_id` or `alias`. Overlapping fixed bodies fail the patch. Set `place_single_fanout_constants:false` to disable placing and orienting single-use Constant, Ground and Power sources near their consumers.
+
+**Layout can disconnect existing wiring.** It keeps wire coordinates by default. To rebuild a wired sheet, capture its endpoints before editing, pass `clear_wires:true` and follow layout with `route_nets` in the same patch. Clearing removes wires after inference and keeps Tunnel components. The change reports `moved_components` (including facing changes) and `cleared_wires`.
+
 ### Batch routing
 
 Use `route_nets` within `project_patch` to route a nonempty list of signals together. Supply `circuit` or `circuit_alias`. Each request takes 2–64 endpoints with the same addressing as `connect_net`. The optional `policy` is a [RoutingPolicy](#authoring-policy). For example, after placing components in a patch, add this operation using their aliases.
@@ -638,7 +660,7 @@ Use `route_nets` within `project_patch` to route a nonempty list of signals toge
 
 `style:"wire"` requires direct wiring. `style:"tunnel"` requests stubs where tunnels are enabled. The `never` policy and `zero_tunnel` preset always require wires. Supply `name` for a preferred tunnel label of up to 64 characters. Collisions receive suffixes such as `_2`, shortening the base as needed. Missing or unusable names use the first free `net_N`. In `auto`, crowded pins can reach a nearby tunnel by wire. If the labels cannot fit, a direct route may exceed a default threshold. Explicit thresholds and forced tunnel requests remain binding. If no permitted route succeeds, the entire patch rolls back.
 
-The router starts with short local nets, grows branches from existing trunks, and retries congested or blocked routes for up to `congestion_passes` passes. `compact` discourages turns, `low_crossing` raises crossing costs and `balanced` is the default. The result's `nets` follow request order and report `mode`, `wires_added`, `tunnels_added`, `crossings`, `span` and `tunnel_label`. The `summary` includes `routed_wire`, `routed_tunnel`, `already_connected`, `total_wires_added`, `total_tunnels_added` and `total_crossings`. Shared crossings count once in the total. Added segments describe the plan before final normalization. Use `wires` for surviving segment IDs.
+The router starts with short local nets, grows branches from existing trunks, tries the opposite endpoint order on a blocked initial or recovery search, and retries congested or blocked routes for up to `congestion_passes` passes. `compact` discourages turns, `low_crossing` raises crossing costs and `balanced` is the default. The result's `nets` follow request order and report `mode`, `wires_added`, `tunnels_added`, `crossings`, `span` and `tunnel_label`. The `summary` includes `routed_wire`, `routed_tunnel`, `already_connected`, `total_wires_added`, `total_tunnels_added` and `total_crossings`. Shared crossings count once in the total. Added segments describe the plan before final normalization. Use `wires` for surviving segment IDs.
 
 ### Partitioning a sheet
 
@@ -654,7 +676,7 @@ Omit `groups` and enable `subcircuits.auto_subcircuits` or supply `subcircuits.m
 {"op":"auto_partition","circuit":1,"name_prefix":"Stage","policy":{"subcircuits":{"auto_subcircuits":true,"max_components_per_sheet":64,"max_external_ports":12},"routing":{"tunnel_policy":"auto"}}}
 ```
 
-Automatic names start at `Block_1` by default and skip existing names. Each extraction creates a labeled symbol before reconnecting the parent under `policy.routing`. The operation reports `before` and `after` parent counts for components, wires and tunnels. Each entry in `extracted` gives `circuit_id`, `name`, moved `component_count`, `port_count`, `instance_id` and `position`. A failed cut, layout or route rolls back every group.
+Automatic names start at `Block_1` by default and skip existing names. Each extraction routes the child boundary as a batch, creates a labeled symbol and reconnects the parent as a second batch under `policy.routing`. The operation reports `before` and `after` parent counts for components, wires and tunnels. Each entry in `extracted` gives `circuit_id`, `name`, moved `component_count`, `port_count`, `instance_id` and `position`. Its `moved_components` list pairs each old `source_id` with its child `id`, `agent_id` and `position`, so a script can follow a watched signal into the new instance. A failed cut, layout or route rolls back every group.
 
 ### Extracting a subcircuit
 

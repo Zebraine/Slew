@@ -155,6 +155,10 @@ pub fn run(service: Service, args: &[OsString]) -> Result<Value> {
             .env("PYTHONIOENCODING", "utf-8")
             .env("LOGISIM_AGENT_ADDR", &address)
             .env("LOGISIM_AGENT_TOKEN", &token)
+            .env(
+                "LOGISIM_AGENT_POLICY_FIELDS",
+                json!(opts.policy_fields).to_string(),
+            )
             .env("LOGISIM_AGENT_POLICY", json!(opts.policy).to_string());
         for (key, path) in [
             ("LOGISIM_AGENT_OUTPUT", &opts.output),

@@ -86,7 +86,7 @@ const TOOLS: [(&str, &str, Effect); 34] = [
     ),
     (
         "project_patch",
-        "Preview or apply an atomic batch. Route named ports with connect_ports, connect_net or policy-driven route_nets. Extract components with extract_subcircuit or auto_partition and style symbols with set_appearance or reset_appearance. Bind aliases on extract_subcircuit, add_circuit, add_component or add_plugin for later operations in this batch only. Use project_save to write it.",
+        "Preview or apply an atomic batch. Place components with layout_circuit. Route named ports with connect_ports, connect_net or policy-driven route_nets. Extract components with extract_subcircuit or auto_partition and style symbols with set_appearance or reset_appearance. Bind aliases on extract_subcircuit, add_circuit, add_component or add_plugin for later operations in this batch only. Use project_save to write it.",
         Effect::Modifies { idempotent: false },
     ),
     (
@@ -264,6 +264,20 @@ fn project_operations() -> Value {
         ("add_wire", &["from", "to"], &[], None),
         ("connect_ports", &["from", "to"], routing, None),
         ("connect_net", &["endpoints"], routing, None),
+        (
+            "layout_circuit",
+            &[],
+            &[
+                "nets",
+                "pinned",
+                "origin",
+                "column_gap",
+                "row_gap",
+                "place_single_fanout_constants",
+                "clear_wires",
+            ],
+            None,
+        ),
         ("route_nets", &["nets"], &["policy"], None),
         (
             "auto_partition",
@@ -313,6 +327,21 @@ fn project_operations() -> Value {
                     "items":{"type":"object","additionalProperties":false,"required":["name","components"],
                         "properties":{"name":{"type":"string","minLength":1},"components":components,
                             "alias":alias,"instance_alias":alias,"position":grid}}})
+                }
+                "nets" if op == "layout_circuit" => {
+                    json!({"type":"array","items":endpoints,"description":"Explicit endpoint lists replace inferred connectivity."})
+                }
+                "pinned" => json!({"type":"array","uniqueItems":true,"items":components["items"]}),
+                "origin" => {
+                    let mut p = grid.clone();
+                    p["default"] = json!([40, 40]);
+                    p
+                }
+                "column_gap" | "row_gap" => {
+                    json!({"type":"integer","minimum":20,"maximum":1000,"multipleOf":10,"default":if key=="column_gap" {100} else {60}})
+                }
+                "place_single_fanout_constants" | "clear_wires" => {
+                    json!({"type":"boolean","default":key=="place_single_fanout_constants"})
                 }
                 "nets" => json!({"type":"array","minItems":1,
                     "items":{"type":"object","additionalProperties":false,"required":["endpoints"],
@@ -366,6 +395,7 @@ fn project_operations() -> Value {
                 | "connect_ports"
                 | "connect_net"
                 | "extract_subcircuit"
+                | "layout_circuit"
                 | "route_nets"
                 | "auto_partition"
         ) {
@@ -388,6 +418,9 @@ fn project_operations() -> Value {
             variant["if"] = json!({"required":["tunnel_name"]});
             variant["then"] =
                 json!({"required":["fallback"],"properties":{"fallback":{"const":"tunnel"}}});
+        }
+        if op == "layout_circuit" {
+            variant["description"] = "Place components on the grid using logical nets or existing connectivity. Wire coordinates remain fixed unless cleared. Use route_nets to reconnect.".into();
         }
         if op == "auto_partition" {
             variant["description"]="Extract disjoint groups or automatically cluster internal logic, label each symbol and reconnect the parent.".into();

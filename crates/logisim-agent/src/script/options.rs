@@ -14,6 +14,7 @@ pub(super) struct Options<'a> {
     pub script: PathBuf,
     pub output: Option<PathBuf>,
     pub policy: AuthoringPolicy,
+    pub policy_fields: Vec<String>,
     pub timeout: Duration,
     pub python: Option<&'a OsStr>,
     pub args: &'a [OsString],
@@ -142,8 +143,17 @@ impl<'a> Options<'a> {
             (None, Some(text)) => io::json_option(text)?,
             _ => json!({}),
         };
-        let mut policy = json!(AuthoringPolicy::from_json(base)?);
+        // Retain explicit defaults so a script preset can distinguish, for
+        // example, --tunnel-policy never from an omitted tunnel policy.
+        let mut policy = json!(AuthoringPolicy::from_json(base.clone())?);
+        let mut policy_fields = Vec::new();
+        for (section, fields) in base.as_object().unwrap() {
+            for field in fields.as_object().unwrap().keys() {
+                policy_fields.push(format!("{section}.{field}"));
+            }
+        }
         for (flag, value) in overrides {
+            policy_fields.push(format!("{}.{}", flag.section, flag.field));
             policy[flag.section][flag.field] = value;
         }
         let policy = AuthoringPolicy::from_json(policy)?;
@@ -166,6 +176,7 @@ impl<'a> Options<'a> {
             script,
             output,
             policy,
+            policy_fields,
             timeout: Duration::from_secs(seconds),
             python: options.get("--python").copied().map(OsStr::new),
             args: iter.as_slice(),

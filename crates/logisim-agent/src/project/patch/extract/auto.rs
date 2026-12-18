@@ -171,7 +171,7 @@ impl AutoPartition {
                 value: json!({}),
                 routed: BTreeMap::new(),
             };
-            let plan = spec.prepare(project, aliases, ids, &mut step, previous)?;
+            let plan = spec.prepare(project, aliases, ids, &mut step, previous, Some(routing))?;
             let child = plan.child;
             let ports = plan.links.len();
             let count = circuit(project, child)?.components.len();
@@ -189,6 +189,7 @@ impl AutoPartition {
                 .apply(project, aliases, Some(&layout), &mut json!({}))?;
             plan.finish(project, aliases, ids, &mut step, Some(routing))?;
             extracted.push(json!({"circuit_id":child,"name":spec.name,"component_count":spec.components.len(),"port_count":ports,
+                "moved_components":step.value["moved_components"].take(),
                 "instance_id":step.value["instance_id"],"position":step.value["position"]}));
         }
         let parent = circuit(project, owner)?;

@@ -123,6 +123,24 @@ fn grouped_and_automatic_partitions_preserve_the_root_and_truth_table() {
         }
         for (i, item) in extracted.iter().enumerate() {
             assert_eq!(item["port_count"], 2);
+            let moved = item["moved_components"].as_array().unwrap();
+            assert_eq!(item["component_count"], moved.len());
+            for mapping in moved {
+                assert!(
+                    before["circuits"][0]["components"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|c| c["id"] == mapping["source_id"])
+                );
+                assert!(
+                    after["circuits"][i + 1]["components"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|c| c["id"] == mapping["id"] && c["agent_id"] == mapping["agent_id"])
+                );
+            }
             assert_eq!(after["circuits"][i + 1]["custom_appearance"], true);
             assert!(
                 after["circuits"][i + 1]["components"]
@@ -151,4 +169,41 @@ fn batch_operations_require_named_fields_and_validate_policy_bounds() {
         assert_eq!(error.code, "invalid_arguments", "{op}");
         assert_eq!(error.details["op_index"], 0);
     }
+}
+
+#[test]
+fn layout_resolves_aliases_and_rolls_back_on_invalid_endpoints_or_geometry() {
+    let mut board = Board::new();
+    let mut ops = json!([
+        {"op":"add_circuit","name":"Stage","alias":"unit"},
+        {"op":"add_component","kind":"Pin","position":[0,0],"circuit_alias":"unit","alias":"x"},
+        {"op":"add_component","kind":"LED","position":[0,0],"circuit_alias":"unit","alias":"y"},
+        {"op":"add_wire","from":[0,0],"to":[100,0],"circuit_alias":"unit"},
+        {"op":"layout_circuit","circuit_alias":"unit","nets":[[{"alias":"x","port":"io"},{"alias":"y","port":0}]],"clear_wires":true,"pinned":[{"alias":"x"}]}
+    ]);
+    let before = board.snapshot();
+    let preview = board.patch(ops.clone(), true).unwrap();
+    assert_eq!(preview["changes"][4]["cleared_wires"], 1);
+    assert_eq!(preview["changes"][3]["wire_ids"], json!([]));
+    assert_eq!(preview["changes"][4]["moved_components"], 1);
+    for field in [
+        json!({"row_gap":13}),
+        json!({"origin":[100,11]}),
+        json!({"pinned":[{"alias":"x"},{"alias":"y"}]}),
+        json!({"nets":[[{"alias":"x","port":7},{"alias":"y","port":0}]]}),
+    ] {
+        let mut bad = ops.clone();
+        bad[4]
+            .as_object_mut()
+            .unwrap()
+            .extend(field.as_object().unwrap().clone());
+        assert_eq!(board.patch(bad, false).unwrap_err().details["op_index"], 4);
+        assert_eq!(board.snapshot(), before);
+    }
+    ops[4]["row_gap"] = json!(60);
+    board.patch(ops, false).unwrap();
+    let saved = board.snapshot();
+    let child = &saved["circuits"][1];
+    assert_eq!(child["components"][0]["position"], json!([0, 0]));
+    assert_eq!(child["wires"], json!([]));
 }

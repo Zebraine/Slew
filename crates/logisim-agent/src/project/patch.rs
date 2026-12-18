@@ -2,6 +2,7 @@
 mod appearance;
 mod connect;
 mod extract;
+mod layout;
 use super::{
     Session, edit,
     ids::BatchIds,
@@ -121,6 +122,7 @@ pub enum ProjectOp {
         #[serde(flatten)]
         target: Reference,
     },
+    LayoutCircuit(layout::Layout),
     RouteNets(connect::Batch),
     AutoPartition(extract::AutoPartition),
     ExtractSubcircuit(extract::Spec),
@@ -371,10 +373,15 @@ impl ProjectOp {
                     options.apply(project, scope, endpoints.iter(), aliases, ids, change)?;
                 result.routed.insert(owner, wires);
             }
+            LayoutCircuit(layout) => {
+                layout.apply(project, aliases, change)?;
+                pin_edit = true;
+            }
             RouteNets(batch) => batch.apply(project, aliases, ids, &mut result)?,
             AutoPartition(spec) => spec.apply(project, aliases, ids, &mut result, previous)?,
             ExtractSubcircuit(spec) => {
-                reconnect = Some(spec.prepare(project, aliases, ids, &mut result, previous)?);
+                reconnect =
+                    Some(spec.prepare(project, aliases, ids, &mut result, previous, None)?);
             }
             RemoveWire { scope, target } => {
                 let (cid, id) = target.resolve_in(

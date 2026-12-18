@@ -202,6 +202,7 @@ class Context(AbstractContextManager["Context"]):
     policy: AuthoringPolicy
     output: Path | None
     root: Path | None
+    policy_fields: frozenset[str] = frozenset()
 
     def __exit__(self, *exc: object) -> None:
         self.close()
@@ -228,6 +229,7 @@ def connect() -> Context:
         policy,
         Path(output) if output else None,
         Path(root) if root else None,
+        frozenset(json.loads(env.get("LOGISIM_AGENT_POLICY_FIELDS", "[]"))),
     )
 
 
@@ -426,6 +428,31 @@ class PatchBuilder:
     ) -> PatchBuilder:
         return self._add(
             "connect_net", circuit, endpoints=endpoints, fallback=fallback, **options
+        )
+
+    def layout_circuit(
+        self,
+        circuit: Selector,
+        nets: Sequence[Sequence[Data]] | None = None,
+        *,
+        pinned: Sequence[Data] | None = None,
+        origin: Point | None = None,
+        column_gap: int | None = None,
+        row_gap: int | None = None,
+        place_single_fanout_constants: bool | None = None,
+        clear_wires: bool | None = None,
+    ) -> PatchBuilder:
+        """Place components using explicit endpoint lists or current connectivity."""
+        return self._add(
+            "layout_circuit",
+            circuit,
+            nets=nets,
+            pinned=pinned,
+            origin=origin,
+            column_gap=column_gap,
+            row_gap=row_gap,
+            place_single_fanout_constants=place_single_fanout_constants,
+            clear_wires=clear_wires,
         )
 
     def route_nets(

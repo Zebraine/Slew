@@ -111,6 +111,10 @@ fn schema_exports_match_help_mcp_and_guide() {
                 1
             );
         }
+        if format == "markdown" {
+            assert!(text.contains("##### `layout_circuit`"));
+            assert!(text.contains("place_single_fanout_constants"));
+        }
         if format == "python-stubs" {
             assert!(text.contains("ops: Sequence[Data]"));
         }
@@ -197,11 +201,13 @@ def signatures(src):
     return result
 stubs = signatures(Path("logisim_agent.pyi").read_bytes())
 assert signatures(source) == stubs
-assert {"Project.metrics", "PatchBuilder.route_nets", "PatchBuilder.auto_partition"} <= stubs.keys()
+assert {"Project.metrics", "PatchBuilder.layout_circuit", "PatchBuilder.route_nets", "PatchBuilder.auto_partition"} <= stubs.keys()
 assert schema["tool_count"] == 34
 patch = next(tool for tool in schema["tools"] if tool["name"] == "project_patch")
 ops = {v["properties"]["op"]["const"]: v["properties"]
        for v in patch["inputSchema"]["properties"]["ops"]["items"]["oneOf"]}
+assert len(ops) == 20
+assert ops["layout_circuit"]["nets"]["items"] == ops["connect_net"]["endpoints"]
 assert ops["auto_partition"]["policy"] == schema["policies"]["AuthoringPolicy"]
 assert ops["route_nets"]["policy"] == schema["policies"]["RoutingPolicy"]
 
@@ -244,6 +250,8 @@ with sdk.managed() as ctx:
     assert ctx.policy.routing.tunnel_policy == "auto"
     assert ctx.policy.subcircuits.auto_subcircuits
     assert ctx.policy.to_dict() == json.loads(os.environ["LOGISIM_AGENT_POLICY"])
+    assert ctx.policy_fields == {"routing.max_crossings", "routing.max_wire_span",
+                                 "routing.tunnel_policy", "subcircuits.auto_subcircuits"}
     assert sys.argv[1:] == ["--hello", "two words"]
     host, port = os.environ["LOGISIM_AGENT_ADDR"].split(":")
     with socket.create_connection((host, int(port)), timeout=2) as sock:
@@ -459,6 +467,11 @@ with sdk.managed() as ctx, ctx.agent.create("batch.lrs") as project:
         .add_component("NOT Gate", (400,0), alias="last")
         .add_component("Pin", (2500,0), alias="b",
                        properties={"label":"B","output":True,"facing":"west"})
+        .layout_circuit(1, [
+            [{"alias":"a","port":0},{"alias":"first","port":"in0"}],
+            [{"alias":"first","port":0},{"alias":"last","port":"in0"}],
+            [{"alias":"last","port":0},{"label":"B","port":0}],
+        ], pinned=[{"alias":"b"}], origin=(80,80), column_gap=150)
         .route_nets(1, [
             {"endpoints":[{"alias":"a","port":0},{"alias":"first","port":"in0"}]},
             {"endpoints":[{"alias":"first","port":0},{"alias":"last","port":"in0"}]},
@@ -466,6 +479,7 @@ with sdk.managed() as ctx, ctx.agent.create("batch.lrs") as project:
         ])
         .auto_partition(1))
     changes = project.patch(patch)["changes"]
+    assert changes[-3]["moved_components"] == 3
     assert changes[-2]["summary"]["routed_tunnel"] == 1
     assert changes[-1]["extracted"][0]["name"] == "Block_1"
     assert project.metrics()["totals"]["circuits"] == 2

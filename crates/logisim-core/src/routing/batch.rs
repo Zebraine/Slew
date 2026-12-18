@@ -106,9 +106,18 @@ impl BatchConfig {
         job: &Job<'_>,
         history: &BTreeMap<Point, u64>,
         pass: u8,
+        reverse: bool,
     ) -> Result<Route, RouteError> {
         let topology = c.connectivity();
-        let (terminals, bits) = resolve(&topology, &job.request.endpoints)?;
+        let endpoints = &job.request.endpoints;
+        let reversed;
+        let endpoints = if reverse {
+            reversed = endpoints.iter().rev().copied().collect::<Vec<_>>();
+            &reversed
+        } else {
+            endpoints
+        };
+        let (terminals, bits) = resolve(&topology, endpoints)?;
         if terminals.len() == 1 {
             return Ok(Route::default());
         }
@@ -402,7 +411,17 @@ pub fn route_batch(
         for &i in &order {
             let net = &mut candidate.plan.nets[i];
             net.span = jobs[i].span;
-            match config.plan(&c, &jobs[i], &history, negotiation) {
+            let job = &jobs[i];
+            let route = config
+                .plan(&c, job, &history, negotiation, false)
+                .or_else(|error| {
+                    if error != RouteError::Blocked || negotiation != 0 {
+                        return Err(error);
+                    }
+                    // A different root changes both the first leg and subsequent taps.
+                    config.plan(&c, job, &history, negotiation, true)
+                });
+            match route {
                 Ok(route) => {
                     apply(&mut c, &mut owners, i, &route);
                     net.route = route;

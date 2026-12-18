@@ -249,6 +249,16 @@ fn check_arguments(arguments: &Value) -> Result<()> {
                     index,
                 ));
             }
+            if op["op"] == "layout_circuit"
+                && op["pinned"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| !item.is_object()))
+            {
+                return Err(project::patch::indexed(
+                    Error::invalid("Use named component references for pinned."),
+                    index,
+                ));
+            }
             if matches!(op["op"].as_str(), Some("route_nets" | "auto_partition")) {
                 let policy = &op["policy"];
                 if op.get("policy").is_some_and(|v| !v.is_object())
