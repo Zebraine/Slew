@@ -22,6 +22,16 @@ Choose an existing directory managed by trusted local processes. With `--root`, 
 
 MCP negotiates `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. It returns the requested revision when supported and offers `2025-11-25` otherwise. In `tools/call`, read `result.isError` for the tool outcome. Both `structuredContent` and the JSON text in `content[0].text` carry the CLI envelope, including the error code and details on failure. Malformed requests, unknown tools and handshake errors use top-level JSON-RPC errors. A one-shot CLI command prints a top-level `ok:false` envelope and exits unsuccessfully on a request or execution error. A completed [test](#declarative-tests) reports assertion failures in `data.failure`.
 
+### Memory budget
+
+The host can set `--memory-limit-mib N` before any command. The default is 512 MiB and the range is 1–16,384 MiB. For example, `logisim-agent --root . --memory-limit-mib 256 cli --jobs 4` shares one 256 MiB budget across sessions and workers. A tool or spec cannot change this limit.
+
+The Agent estimates resident bytes for active simulators (`runtimes`), saved snapshots (`checkpoints`), active case runtimes (`batch`), waveform buffers (`vcd`) and shared project sources and compiled templates (`cache`). Estimates count compressed RAM in each private image, explicit plugin state and a 256 KiB allowance per Wasmtime store. The host releases case allocations as workers finish and retries admission after evicting unused cache entries. Closing a session releases its runtime and checkpoints. Other sessions may still share its document and compilation.
+
+The budget governs admission. Actual RSS also reflects temporary allocations, allocator behavior, thread stacks and the separately bounded Wasmtime module cache. Virtual memory reservations for guest heaps and guard pages are excluded. The existing per-session checkpoint and per-file waveform limits still apply.
+
+A rejected reservation returns `memory_limit`. Inspect `error.details.category`, `limit_bytes`, `used_bytes`, `requested_bytes` and the five counters under `breakdown`. A failed open or fork preserves existing sessions. A rejected checkpoint leaves previous checkpoints usable. Reduce concurrency, close idle sessions or choose a larger budget at startup.
+
 ### Private Wasmtime cache
 
 Compiled modules stay in RAM by default. On Linux, the host can opt in to disk reuse across processes by putting `--wasm-cache DIR` before the command. For example, run `logisim-agent --root /work/project --wasm-cache /home/me/.cache/logisim-agent mcp`. This startup option works with every command and is unavailable to MCP tools and CLI requests. The path must be absolute, without `..`, and is independent of `--root`.
@@ -44,7 +54,9 @@ The Agent accepts only Wasmtime ABI 4 plugins. In `simulation_state`, `wasm_engi
 
 For a circuit, run `logisim-agent cli` and send one JSON object per line in the same process. Each process can hold 64 open project sessions. At the limit, `project_open` and `simulation_fork` return `session_limit`. Use `project_close` to free a slot.
 
-MCP executes requests in arrival order within each project session. Independent sessions can run concurrently. Simulation within each circuit remains single-threaded. Match replies by JSON-RPC ID. Settings operations and CLI line requests execute sequentially.
+MCP executes requests in arrival order within each project session. Independent sessions can run concurrently. Simulation within each circuit remains single-threaded. Match replies by JSON-RPC ID. MCP settings operations execute sequentially.
+
+The CLI defaults to sequential execution. Start `logisim-agent cli --jobs N` with 1–64 jobs to control the number of active commands. Commands in one session run in arrival order, including checkpoints, forks and close. Different sessions and independent global reads can run concurrently. Settings writes wait for earlier commands. Replies always appear in input order, including errors. The first available reply is flushed immediately, so a caller can wait for a session ID before sending another line. EOF drains outstanding work. Each batch has its own case concurrency setting.
 
 Start in the extracted package or repository root. Replace `ID_FROM_OPEN` with the returned `data.session_id` before sending each subsequent line. The final request closes the session.
 
@@ -56,14 +68,14 @@ Start in the extracted package or repository root. Replace `ID_FROM_OPEN` with t
 {"tool":"project_close","arguments":{"session":"ID_FROM_OPEN"}}
 ```
 
-CLI and MCP expose the same 29 operations. Use `logisim-agent --help` or MCP `tools/list` for their names and schemas. Use `logisim-agent simulation run --help` for one command. The project snapshot covers every circuit definition. Simulation state includes signals from the active root instance, clock and propagation counters, diagnostics and plugin status.
+CLI and MCP expose the same 30 operations. Use `logisim-agent --help` or MCP `tools/list` for their names and schemas. Use `logisim-agent simulation run --help` for one command. The project snapshot covers every circuit definition. Simulation state includes signals from the active root instance, clock and propagation counters, diagnostics and plugin status.
 
 | Group | Tools |
 | --- | --- |
 | Settings | `settings_catalog`, `settings_get`, `settings_patch` |
 | Catalogs | `project_catalog`, `plugin_catalog` |
 | Projects | `project_open`, `project_snapshot`, `project_netlist`, `project_check`, `project_patch`, `project_save`, `project_convert`, `project_close` |
-| Simulation | `simulation_open`, `simulation_state`, `simulation_set_enabled`, `simulation_set_input`, `simulation_plugin_action`, `simulation_step`, `simulation_settle`, `simulation_tick`, `simulation_run`, `simulation_test`, `simulation_memory_read`, `simulation_memory_write`, `simulation_reset`, `simulation_checkpoint`, `simulation_restore`, `simulation_fork` |
+| Simulation | `simulation_open`, `simulation_state`, `simulation_set_enabled`, `simulation_set_input`, `simulation_plugin_action`, `simulation_step`, `simulation_settle`, `simulation_tick`, `simulation_run`, `simulation_test`, `simulation_batch`, `simulation_memory_read`, `simulation_memory_write`, `simulation_reset`, `simulation_checkpoint`, `simulation_restore`, `simulation_fork` |
 
 ## Logical connectivity and electrical checks
 
@@ -317,9 +329,63 @@ Use one operation per object. The optional `setup` list runs before the first sa
 
 The report includes `passed`, `assertions_passed`, `assertions_total` (all declared assertions), elapsed `ticks`, executed `steps` excluding setup, `root`, final `watch.signals`, `vcd` and `failure`. The first failing assertion ends the test. Its report includes the zero-based `step_index`, elapsed `tick`, original `assertion`, `target`, `message`, `expected`, `actual` and `recent_trace`. Actual signal values contain width, four-state binary and nullable number. Memory mismatches show word arrays. The last 16 samples give binary values in watch order, starting after setup and sampling each settled tick and each non-clock stimulus, step, settle or reset. Assertions do not consume samples.
 
+## Parallel test suites
+
+Use `simulation_batch` to run 1–256 isolated [tests](#declarative-tests) in one session. Fresh cases share the project and compiled template for their selected root. Each case owns its RAM, simulation state and plugin instances. A fresh suite needs only an open project. Checkpoint cases require a saved checkpoint in the same session.
+
+For a standalone suite, save the following as `suite.json` in the package or repository root. Run `logisim-agent --root . test --spec suite.json --jobs 4`. The command opens the project once and exits successfully only if every case passes. A standalone single-test file with `steps` still works, including with `--jobs`.
+
+```json
+{
+  "path": "examples/agent/counter.lrs",
+  "watch": ["Clock", 3],
+  "cases": [
+    {"name": "first edge", "steps": [
+      {"tick": {}},
+      {"assert": {"target": 3, "op": "eq", "value": 1}}
+    ]},
+    {"name": "three counts", "steps": [
+      {"run": {"ticks": 5}},
+      {"assert": {"target": 3, "op": "eq", "value": 3}}
+    ]}
+  ]
+}
+```
+
+In the session CLI, omit `path` from the spec and supply the session separately. These examples show file and inline forms.
+
+```jsonl
+["simulation","batch","--session","ID_FROM_OPEN","--spec","session-suite.json","--jobs","4","--fail-fast"]
+["simulation","batch","--session","ID_FROM_OPEN","--cases","[{\"steps\":[{\"tick\":{}}]}]"]
+```
+
+For MCP, pass the fields directly in `tools/call`. This example compares continuing from a checkpoint with resetting the private branch first.
+
+```json
+{
+  "name": "simulation_batch",
+  "arguments": {
+    "session": "ID_FROM_OPEN",
+    "checkpoint": "ckpt-1",
+    "watch": [3],
+    "cases": [
+      {"name": "continue", "steps": [{"tick": {}}]},
+      {"name": "reset", "reset": true, "steps": [{"tick": {}}]}
+    ]
+  }
+}
+```
+
+- Cases inherit `circuit`, `mode`, `auto_settle`, `reset` and `watch` when omitted. Use `watch:[]` for an empty watch. Each case requires `steps` and can include a `name` of up to 128 characters, `setup` and `vcd`. To compare firmware, vary the `hex_path` in each case’s RAM setup.
+- A case can select or override `checkpoint`. A checkpoint supplies its own circuit and mode, so omit both alongside it and in any case inheriting it. Fresh cases reset by default. Checkpoint cases preserve the saved state by default. Test ticks count elapsed ticks in that case.
+- `jobs` accepts 1–64. The default uses available parallelism up to 64. Worker count is capped at the number of cases. CLI `--jobs` overrides the file. With `fail_fast:true` or `--fail-fast`, a failed assertion or case error skips cases that have yet to start. Already running cases finish, so the skipped set can vary with scheduling. The default runs every case.
+- The Agent checks operation bounds, checkpoint handles and rooted paths before launching workers. Give each VCD a distinct destination using `output` or its alias `path`. Duplicate resolved destinations reject the whole batch with `invalid_arguments`.
+
+A completed batch returns `session_id`, `jobs`, `total`, `passed`, `passed_count`, `failed_count`, `error_count`, `skipped_count` and input-ordered `cases`. Each entry includes a zero-based `index`, optional `name`, `passed` and `status`. A `passed` or `failed` entry includes the test report. An `error` entry carries a structured `error`, including a possible worker `memory_limit`. A `skipped` entry ran no steps. Check `data.passed` even when the envelope has `ok:true`. A batch rejected at preflight returns `ok:false`.
+
 ## VCD waveform export
 
-Both `simulation_run` and `simulation_test` accept `vcd` with a new `.vcd` output, optional `signals` (defaults to `watch`) and optional `max_samples`. Select 1–256 signals. The first line is a CLI argument array. The second gives MCP `tools/call` parameters for a different destination on the same counter project.
+`simulation_run`, `simulation_test` and individual `simulation_batch` cases accept `vcd` with a new `.vcd` output, optional `signals` (defaults to `watch`) and optional `max_samples`. Select 1–256 signals. The first line is a CLI argument array. The second gives MCP `tools/call` parameters for a different destination on the same counter project.
 
 ```jsonl
 ["simulation","run","--session","ID_FROM_OPEN","--ticks","6","--watch","[\"Clock\",3]","--vcd","{\"output\":\"run.vcd\"}"]

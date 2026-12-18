@@ -109,9 +109,11 @@ Linux 桌面检查所有者和权限后，将编译后的机器码缓存在偏�
 
 ## 无界面 Agent
 
-`logisim-agent` 通过 JSON CLI 和 MCP 提供 29 项操作，支持设置、工程编辑、网表、电气检查、仿真、[声明式测试](docs/agent.md#declarative-tests)和 VCD 导出。目录共 67 项，包括可用 `add_component` 添加的 66 个种类和用 `add_plugin` 添加的 1 个动态条目。
+`logisim-agent` 通过 JSON CLI 和 MCP 提供 30 项操作，支持设置、工程编辑、网表、电气检查、仿真、[声明式测试](docs/agent.md#declarative-tests)和 VCD 导出。目录共 67 项，包括可用 `add_component` 添加的 66 个种类和用 `add_plugin` 添加的 1 个动态条目。
 
 多个会话和测试可以共享编译好的电路模板。仿真稳定后，用 `simulation_checkpoint` 保存检查点，用 `simulation_restore` 恢复状态，或用 `simulation_fork` 创建独立会话。[检查点与分支](docs/agent.md#checkpoints-and-forks)在内存中保留输入、RAM、寄存器、插件状态和时钟计数。
+
+使用 `logisim-agent test --spec suite.json --jobs 4` 或会话内的 `simulation_batch` [并行运行测试套件](docs/agent.md#parallel-test-suites)。每个用例可以从初始状态或检查点开始。CLI 默认串行执行，使用 `logisim-agent cli --jobs 4` 可并行处理独立会话，仍按输入顺序返回结果。宿主可在命令前添加 `--memory-limit-mib N` 设置[进程内存预算](docs/agent.md#memory-budget)，默认为 512 MiB。
 
 可向根电路中的插件实例发送[键盘事件](docs/agent.md#keyboard-events)，模拟按键的按下和释放。插件目录列出了键盘动作及其支持的按键。
 

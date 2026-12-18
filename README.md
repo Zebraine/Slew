@@ -109,9 +109,11 @@ Keep `examples/` and `plugins/` in their relative locations when moving projects
 
 ## Headless Agent
 
-`logisim-agent` exposes 29 operations over the JSON CLI and MCP for settings, project editing, netlists, electrical checks, simulation and [declarative tests](docs/agent.md#declarative-tests) with VCD export. The catalog has 67 entries, including 66 kinds for `add_component` and one dynamic entry for `add_plugin`.
+`logisim-agent` exposes 30 operations over the JSON CLI and MCP for settings, project editing, netlists, electrical checks, simulation and [declarative tests](docs/agent.md#declarative-tests) with VCD export. The catalog has 67 entries, including 66 kinds for `add_component` and one dynamic entry for `add_plugin`.
 
 Sessions and tests can share compiled circuit templates. Save a settled state with `simulation_checkpoint`, replay it with `simulation_restore`, or start an independent session with `simulation_fork`. [Checkpoints and forks](docs/agent.md#checkpoints-and-forks) preserve inputs, RAM, registers, plugin state and clock counters in memory.
+
+Run [parallel suites](docs/agent.md#parallel-test-suites) with `logisim-agent test --spec suite.json --jobs 4` or `simulation_batch` in a session. Each case starts fresh or branches from a checkpoint. Use `logisim-agent cli --jobs 4` to process independent sessions concurrently while preserving line order. The default CLI is sequential. The host can set the [process memory budget](docs/agent.md#memory-budget) with `--memory-limit-mib N` before the command (default 512 MiB).
 
 Use [keyboard events](docs/agent.md#keyboard-events) to press and release keys on a root plugin instance. The plugin catalog lists each keyboard action and its supported keys.
 

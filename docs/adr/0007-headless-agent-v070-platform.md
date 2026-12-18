@@ -2,11 +2,11 @@
 
 ## Status
 
-Accepted. Defines the phased architecture for `v0.7.0` (Phases 1–4) and defers authoring/advanced engine extensions (Phases 5–6) to `v0.7.x`.
+Accepted, implemented. Phases 1–4 are complete for `v0.7.0`. Phases 5–6 remain deferred to `v0.7.x`.
 
 ## Context
 
-`logisim-agent` currently provides 20 JSON CLI and MCP operations with per-session thread isolation in MCP (up to 64 sessions) and a shared process-level `ModuleMemoryCache` for Wasmtime ABI 4 modules. Four structural limits restrict both LLM agent workflows and headless simulation throughput:
+`logisim-agent` originally provided 20 JSON CLI and MCP operations with per-session thread isolation in MCP (up to 64 sessions) and a shared process-level `ModuleMemoryCache` for Wasmtime ABI 4 modules. Four structural limits restrict both LLM agent workflows and headless simulation throughput:
 
 1. **Per-tick IPC and JSON overhead**: Running long clock sequences requires one request per tick, each serializing the entire root circuit state into JSON.
 2. **Shallow observability and rigid addressing**: `simulation_state` inspects only the root circuit (`path: []`), requires numeric IDs or persistent UUIDs instead of labels or hierarchy paths, cannot read/write runtime RAM or load `.hex` images during a session, and `project_snapshot` requires inferring connectivity from raw canvas coordinates.
@@ -35,6 +35,10 @@ Deliver the `v0.7.0` `logisim-agent` upgrade in four dependency-ordered phases p
    - `simulation_batch` multi-core fan-out across test cases, `.hex` images or forked branches sharing `Arc<CompiledTemplate>` and `ModuleMemoryCache`.
    - Parallel execution in `logisim-agent cli` and `logisim-agent test --jobs N`.
    - Process-wide resident memory budget governance across concurrent sessions, forks, RAM buffers and Wasmtime stores with explicit admission rejection.
+
+The session router owns each live simulator on one thread. Parallel CLI dispatch limits active commands, preserves each session’s order and buffers completed replies until all earlier lines have been written. A batch validates paths and checkpoint handles and resolves shared templates before distributing cases to scoped workers. Outputs retain their input indices. Each case owns its runtime and Wasmtime stores.
+
+A host-configured budget defaults to 512 MiB. Shared source and template allocations retain their leases while referenced. Private runtimes, checkpoints, batch cases and VCD buffers hold separate leases. Admission retries after evicting idle cache entries. The budget is an estimate of resident allocations and excludes virtual address reservations.
 
 ### Deferred to v0.7.x (Phases 5–6)
 
