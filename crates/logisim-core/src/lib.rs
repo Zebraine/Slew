@@ -4,6 +4,7 @@ mod agent_ids;
 pub use agent_ids::{AgentIdKind, AgentIds};
 
 pub mod generation;
+pub mod layout;
 pub mod plugin;
 pub mod routing;
 mod signal;
