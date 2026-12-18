@@ -332,18 +332,22 @@ impl Ui<'_> {
                         .bg(color(s.p.inset))
                         .child(label(text).font_family(mono()))
                 });
-            tail = tail.child(hint(
+            tail = tail.child(live_hint(
                 row()
                     .id("telemetry")
+                    .debug_selector(|| "telemetry".into())
                     .gap(px(2.))
                     .text_color(color(s.p.muted))
                     .children(rates),
                 s,
-                telemetry
-                    .iter()
-                    .map(|(t, h)| format!("{t}  {}", tr(h)))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
+                &self.ws.model,
+                |v| {
+                    v.telemetry()
+                        .iter()
+                        .map(|(t, h)| format!("{t}  {}", tr(h)))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                },
             ));
         }
         let error = v.limited || v.plugin_error_count > 0 || !v.issues.is_empty();
@@ -355,10 +359,6 @@ impl Ui<'_> {
             s.p.success
         };
         let status = tr(v.state_label());
-        let tip = v
-            .issues
-            .first()
-            .map_or_else(|| v.status(), |i| i.message.clone());
         let action = if let Some(issue) = v.issues.first() {
             Action::Issue(issue.targets.clone())
         } else if let Some(id) = v.plugin_errors.keys().next() {
@@ -367,7 +367,13 @@ impl Ui<'_> {
             Action::Menu(Trigger::Status, Vec::new())
         };
         let badge = self
-            .button("", Button::Ghost, true, action)
+            .button_at(
+                "toolbar-status".into(),
+                String::new(),
+                Button::Ghost,
+                true,
+                action,
+            )
             .debug_selector(|| "toolbar-status".into())
             .bg(color(s.p.panel))
             .border_1()
@@ -377,7 +383,11 @@ impl Ui<'_> {
             .max_w(s.px(if compact { 96. } else { 128. }))
             .child(div().size(s.px(7.)).flex_shrink_0().bg(color(tone)))
             .child(label(status));
-        tools.child(tail.child(hint(badge, s, tip)))
+        tools.child(tail.child(live_hint(badge, s, &self.ws.model, |v| {
+            v.issues
+                .first()
+                .map_or_else(|| v.status(), |i| i.message.clone())
+        })))
     }
 }
 

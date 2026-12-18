@@ -759,7 +759,7 @@ impl Ui<'_> {
                     cx.stop_propagation()
                 });
         };
-        self.visible_draft.set(true);
+        self.ws.visible_draft.set(true);
         let out = owner.clone();
         let problem = if draft.invalid()
             && let Some(n) = draft.color_len

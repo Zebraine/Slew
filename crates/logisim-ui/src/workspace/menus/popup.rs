@@ -79,6 +79,9 @@ pub(in crate::workspace) struct Popup {
     pending: Option<((usize, usize), gpui::Task<()>)>,
 }
 impl Popup {
+    pub(in crate::workspace) fn anchored(&self) -> bool {
+        self.trigger.is_some()
+    }
     fn new(
         trigger: Option<Trigger>,
         origin: Point<Pixels>,
@@ -417,7 +420,7 @@ impl Ui<'_> {
     }
     pub(crate) fn measured(&self, b: ControlDiv, id: Trigger) -> ControlDiv {
         if self.ws.is_open(id) {
-            self.has_trigger.set(true)
+            self.ws.has_trigger.set(true)
         }
         let owner = self.owner.clone();
         b.child(
@@ -509,10 +512,7 @@ impl Ui<'_> {
                     w.prevent_default();
                 }),
         );
-        let Some(mut b) = p
-            .root_bounds(&self.ws.anchors)
-            .filter(|_| p.trigger.is_none() || self.has_trigger.get())
-        else {
+        let Some(mut b) = p.root_bounds(&self.ws.anchors) else {
             // A resized toolbar can replace an open control with overflow.
             let owner = self.owner.clone();
             let trigger = p.trigger;

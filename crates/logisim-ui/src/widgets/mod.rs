@@ -137,7 +137,10 @@ pub(crate) fn mono() -> &'static str {
     }
 }
 pub(crate) fn keycap(s: Skin, text: String) -> Div {
-    label(text)
+    keycap_frame(s, label(text))
+}
+fn keycap_frame(s: Skin, content: Div) -> Div {
+    content
         .font_family(mono())
         .text_size(s.px(11.))
         .line_height(s.px(16.))
@@ -150,38 +153,112 @@ pub(crate) fn keycap(s: Skin, text: String) -> Div {
         .bg(color(s.p.inset))
 }
 #[derive(Clone)]
+enum HintTitle {
+    Text(String),
+    Live(
+        gpui::Entity<crate::CanvasModel>,
+        fn(&crate::SimulationView) -> String,
+    ),
+}
+#[derive(Clone)]
 struct Hint {
     mono: bool,
     skin: Skin,
-    title: String,
+    title: HintTitle,
     detail: Option<String>,
     chord: String,
 }
 impl Render for Hint {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.skin;
-        column()
+        let title = match &self.title {
+            HintTitle::Text(text) => text.clone(),
+            HintTitle::Live(model, format) => {
+                let m = model.read(cx);
+                logisim_editor::i18n::with_language(m.settings.language, || {
+                    format(&m.editor.simulation.view)
+                })
+            }
+        };
+        // GPUI lays out floating views at min-content size. Give the text a
+        // definite wrap width, including when a shortcut shares the first row.
+        let measure = |text: &str, size: Pixels, monospace: bool| {
+            let mut style = w.text_style();
+            if monospace {
+                style.font_family = mono().into();
+            }
+            text.split('\n')
+                .map(|line| {
+                    w.text_system()
+                        .shape_line(
+                            line.to_owned().into(),
+                            size,
+                            &[style.to_run(line.len())],
+                            None,
+                        )
+                        .width
+                })
+                .max()
+                .unwrap_or_default()
+                .ceil()
+        };
+        let padding = s.px(7.);
+        let inset = padding * 2. + px(2.);
+        let font = s.px(12.);
+        let gap = s.px(10.);
+        let limit = s.px(360.).min(w.viewport_size().width - s.px(12.));
+        let cap = (!self.chord.is_empty()).then(|| {
+            let natural = measure(&self.chord, s.px(11.), true) + s.px(8.) + px(4.);
+            let available = (limit - inset - gap - font * 2.).max(s.px(24.));
+            (
+                natural.min(available),
+                gpui::StyledText::new(self.chord.clone()),
+            )
+        });
+        let reserved = cap.as_ref().map_or(px(0.), |(width, _)| *width + gap);
+        let first = measure(&title, font, self.mono) + reserved;
+        let detail = self
+            .detail
+            .as_deref()
+            .map_or(px(0.), |t| measure(t, font, self.mono));
+        let width = (first.max(detail) + inset + px(2.))
+            .ceil()
+            .min(limit)
+            .max(inset + reserved + font);
+        let inner = width - inset;
+        let title = gpui::StyledText::new(title);
+        let detail = self.detail.clone().map(gpui::StyledText::new);
+        #[cfg(test)]
+        tests::tooltip::capture(cx, &title, cap.as_ref().map(|(_, t)| t), detail.as_ref());
+        div()
+            .flex()
+            .flex_col()
+            .debug_selector(|| "tooltip".into())
             .when(self.mono, |v| v.font_family(mono()))
-            .max_w(s.px(360.))
+            .w(width)
+            .overflow_hidden()
             .rounded(s.small())
             .shadow_md()
-            .p(s.px(7.))
+            .p(padding)
             .border_1()
             .border_color(color(s.p.hairline))
             .bg(color(s.p.elevated))
             .text_color(color(s.p.ink))
-            .text_size(s.px(12.))
+            .text_size(font)
+            .line_height(s.px(17.))
             .gap(s.gap())
             .child(
                 row()
-                    .gap(s.px(10.))
-                    .child(div().child(self.title.clone()))
-                    .when(!self.chord.is_empty(), |r| {
-                        r.child(keycap(s, self.chord.clone()))
+                    .w(inner)
+                    .gap(gap)
+                    .items_start()
+                    .child(div().w(inner - reserved).child(title))
+                    .when_some(cap, |r, (width, chord)| {
+                        r.child(keycap_frame(s, div().w(width).child(chord)))
                     }),
             )
-            .when_some(self.detail.clone(), |d, t| {
-                d.child(div().text_color(color(s.p.muted)).child(t))
+            .when_some(detail, |d, t| {
+                d.child(div().w(inner).text_color(color(s.p.muted)).child(t))
             })
     }
 }
@@ -189,7 +266,7 @@ pub(crate) fn value_hint(button: ControlDiv, skin: Skin, title: String) -> Contr
     let tip = Hint {
         mono: true,
         skin,
-        title,
+        title: HintTitle::Text(title),
         detail: None,
         chord: String::new(),
     };
@@ -197,6 +274,24 @@ pub(crate) fn value_hint(button: ControlDiv, skin: Skin, title: String) -> Contr
 }
 pub(crate) fn hint(button: ControlDiv, s: Skin, text: String) -> ControlDiv {
     tooltip(button, s, text, None, String::new())
+}
+pub(crate) fn live_hint(
+    button: ControlDiv,
+    skin: Skin,
+    model: &gpui::Entity<crate::CanvasModel>,
+    format: fn(&crate::SimulationView) -> String,
+) -> ControlDiv {
+    let model = model.clone();
+    button.tooltip(move |_, cx| {
+        cx.new(|_| Hint {
+            mono: false,
+            skin,
+            title: HintTitle::Live(model.clone(), format),
+            detail: None,
+            chord: String::new(),
+        })
+        .into()
+    })
 }
 pub(crate) fn tooltip(
     button: ControlDiv,
@@ -208,7 +303,7 @@ pub(crate) fn tooltip(
     let tip = Hint {
         mono: false,
         skin,
-        title,
+        title: HintTitle::Text(title),
         detail,
         chord,
     };
@@ -265,7 +360,7 @@ impl Ui<'_> {
         self.button_at(id, title.into(), style, enabled, action)
             .when(focused, |b| b.shadow(self.skin.ring()))
     }
-    fn button_at(
+    pub(crate) fn button_at(
         &self,
         id: gpui::ElementId,
         title: String,
@@ -697,6 +792,7 @@ impl Ui<'_> {
 
 #[cfg(test)]
 mod tests {
+    pub(super) mod tooltip;
     use super::*;
     use logisim_editor::{Accent, Density, ThemeMode, UiScale};
     #[test]

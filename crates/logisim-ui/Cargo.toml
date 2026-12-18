@@ -32,6 +32,7 @@ gpui_platform_windows = "=0.3.0"
 gpui = { version = "=0.3.0", default-features = false, features = ["windows-manifest"] }
 
 [dev-dependencies]
+gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
 logisim-file.workspace = true
 logisim-sim.workspace = true
 logisim-plugin.workspace = true
