@@ -15,8 +15,12 @@ use std::{
 static MODULES: std::sync::LazyLock<logisim_plugin::module_cache::ModuleMemoryCache> =
     std::sync::LazyLock::new(Default::default);
 
-fn load(bytes: &[u8]) -> std::result::Result<Plugin, String> {
-    MODULES.load_compact(bytes)
+fn load(bytes: &[u8], cache: Option<&Path>) -> std::result::Result<Plugin, String> {
+    let (plugin, outcome) = MODULES.load_compact_with_cache(bytes, cache)?;
+    if let Some(reason) = outcome.warning() {
+        eprintln!("Wasmtime cache {}: {reason}", outcome.label());
+    }
+    Ok(plugin)
 }
 
 pub(crate) fn unavailable(message: impl ToString) -> Error {
@@ -29,6 +33,7 @@ pub(crate) fn no_source() -> Error {
 pub(crate) fn resolve<'a>(
     source: &PluginSource,
     base: &Path,
+    cache: Option<&Path>,
     components: impl Iterator<Item = &'a api::Component> + Clone,
 ) -> Result<(Plugin, PathBuf)> {
     let mut paths: Vec<_> = [&source.path, &source.fallback]
@@ -44,7 +49,7 @@ pub(crate) fn resolve<'a>(
         let loaded = io::read_limited(&path, MAX_MODULE)
             .map_err(|e| e.message)
             .and_then(|bytes| {
-                let plugin = load(&bytes)?;
+                let plugin = load(&bytes, cache)?;
                 plugin.check_dependency(&source.plugin, &source.version, components.clone())?;
                 Ok(plugin)
             });
@@ -99,9 +104,9 @@ fn tool_metadata(tool: &api::Tool, interaction: &api::interaction::Interaction) 
     metadata["property_schema"] = wire_schema(tool);
     metadata
 }
-pub(crate) fn catalog(path: &Path) -> Result<Value> {
+pub(crate) fn catalog(path: &Path, cache: Option<&Path>) -> Result<Value> {
     let bytes = io::read_limited(path, MAX_MODULE)?;
-    let library = load(&bytes).map_err(unavailable)?.library();
+    let library = load(&bytes, cache).map_err(unavailable)?.library();
     let manifest = &library.manifest;
     Ok(
         json!({"id":manifest.id,"version":manifest.version,"name":manifest.name,
@@ -115,7 +120,11 @@ struct Dependency<'a> {
     components: Vec<&'a api::Component>,
 }
 
-pub(crate) fn load_dependencies(project: &Project, base: &Path) -> (Registry, Vec<Value>) {
+pub(crate) fn load_dependencies(
+    project: &Project,
+    base: &Path,
+    cache: Option<&Path>,
+) -> (Registry, Vec<Value>) {
     let mut dependencies = BTreeMap::new();
     for source in &project.plugin_sources {
         dependencies.insert(
@@ -144,7 +153,7 @@ pub(crate) fn load_dependencies(project: &Project, base: &Path) -> (Registry, Ve
         match dep
             .source
             .ok_or_else(no_source)
-            .and_then(|source| resolve(source, base, dep.components.iter().copied()))
+            .and_then(|source| resolve(source, base, cache, dep.components.iter().copied()))
         {
             Ok((plugin, path)) => {
                 registry

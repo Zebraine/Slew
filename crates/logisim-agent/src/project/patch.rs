@@ -344,7 +344,7 @@ fn preview(
 ) -> Result<Preview> {
     let original = &session.project;
     let mut candidate = original.clone();
-    let mut manifests = Manifests::new(&session.path);
+    let mut manifests = Manifests::new(&session.path, session.wasm_cache.as_deref());
     let mut changes = Vec::with_capacity(ops.len());
     let mut ids = BatchIds::new(session_id, &session.issued);
     for (index, op) in ops.iter().enumerate() {

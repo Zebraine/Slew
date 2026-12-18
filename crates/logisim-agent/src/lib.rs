@@ -279,6 +279,7 @@ const MAX_SESSIONS: usize = 64;
 
 #[derive(Default)]
 pub struct Service {
+    wasm_cache: Option<PathBuf>,
     root: Option<paths::Root>,
     sessions: HashMap<String, Session>,
 }
@@ -290,6 +291,22 @@ impl Service {
         })
     }
 
+    /// Host policy only. Tool requests cannot select or change the cache directory.
+    pub fn with_wasm_cache(mut self, path: &Path) -> Result<Self> {
+        if !path.is_absolute()
+            || path.parent().is_none()
+            || path
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+        {
+            return Err(Error::invalid(
+                "--wasm-cache requires an absolute directory without '..'.",
+            ));
+        }
+        self.wasm_cache = Some(path.to_owned());
+        Ok(self)
+    }
+
     /// Check a caller-supplied path, including CLI patch files read before dispatch.
     pub fn resolve_path(&self, path: &Path) -> Result<PathBuf> {
         match &self.root {
@@ -299,7 +316,7 @@ impl Service {
     }
 
     fn open_session(&mut self, id: String, path: &Path) -> Result<Value> {
-        let session = Session::open(&self.resolve_path(path)?)?;
+        let session = Session::open(&self.resolve_path(path)?, self.wasm_cache.clone())?;
         let data = session.summary(&id);
         self.sessions.insert(id, session);
         Ok(data)
@@ -322,7 +339,9 @@ impl Service {
     }
     pub fn call(&mut self, request: Request) -> Result<Value> {
         match request {
-            Request::PluginCatalog { path } => plugins::catalog(&self.resolve_path(&path)?),
+            Request::PluginCatalog { path } => {
+                plugins::catalog(&self.resolve_path(&path)?, self.wasm_cache.as_deref())
+            }
             Request::ProjectCatalog {} => Ok(project::catalog::catalog()),
             Request::SettingsCatalog {} => Ok(settings::catalog()),
             Request::SettingsGet { config } => settings::get(&self.resolve_path(&config)?),
@@ -435,6 +454,7 @@ impl Service {
                     doc.simulation = Some(simulation::Runtime::open(
                         &doc.project,
                         &doc.path,
+                        doc.wasm_cache.as_deref(),
                         root,
                         mode,
                     ));

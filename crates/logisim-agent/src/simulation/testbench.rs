@@ -231,7 +231,13 @@ impl Spec {
                 }
             }
         }
-        let mut runtime = Runtime::open(&project, &doc.path, root, self.mode);
+        let mut runtime = Runtime::open(
+            &project,
+            &doc.path,
+            doc.wasm_cache.as_deref(),
+            root,
+            self.mode,
+        );
         runtime.require_ready()?;
         if self.reset {
             runtime.reset_runtime();

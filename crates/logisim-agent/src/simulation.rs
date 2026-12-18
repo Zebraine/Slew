@@ -86,11 +86,15 @@ impl Runtime {
     pub(crate) fn open(
         project: &Project,
         path: &Path,
+        cache: Option<&Path>,
         root: logisim_core::Id,
         mode: SimulationMode,
     ) -> Self {
-        let (registry, plugins) =
-            load_dependencies(project, path.parent().expect("absolute project file"));
+        let (registry, plugins) = load_dependencies(
+            project,
+            path.parent().expect("absolute project file"),
+            cache,
+        );
         let mut sim = ProjectSimulator::default();
         sim.set_plugins(registry.clone());
         sim.synchronize(project, root);

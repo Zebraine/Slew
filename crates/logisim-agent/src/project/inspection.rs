@@ -48,6 +48,7 @@ impl Session {
         let (_, dependencies) = plugins::load_dependencies(
             &self.project,
             self.path.parent().expect("absolute project file"),
+            self.wasm_cache.as_deref(),
         );
         let mut reported = BTreeSet::new();
         for def in definitions {

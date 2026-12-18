@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Session {
     pub project: Project,
     pub path: PathBuf,
+    pub wasm_cache: Option<PathBuf>,
     sha256: String,
     warnings: Vec<String>,
     partial: bool,
@@ -28,7 +29,7 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub fn open(path: &Path) -> Result<Self> {
+    pub fn open(path: &Path, wasm_cache: Option<PathBuf>) -> Result<Self> {
         let path = path.canonicalize().map_err(io::file_error)?;
         let bytes = io::read(&path)?;
         let mut imported = logisim_file::ProjectFormat::binding(&path)
@@ -37,6 +38,7 @@ impl Session {
         let issued = ids::Issued::open(&mut imported.document)?;
         Ok(Self {
             issued,
+            wasm_cache,
             partial: imported.partial,
             project: imported.document,
             path,
@@ -97,7 +99,7 @@ impl Session {
     pub fn snapshot(&self, id: &str) -> Result<Value> {
         let mut result = self.summary(id);
         let mut circuits = Vec::with_capacity(self.project.circuits.len());
-        let mut manifests = instances::Manifests::new(&self.path);
+        let mut manifests = instances::Manifests::new(&self.path, self.wasm_cache.as_deref());
         for def in &self.project.circuits {
             let ids = &def.circuit.agent_ids;
             let components: Vec<_> = def

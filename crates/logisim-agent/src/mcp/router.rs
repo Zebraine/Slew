@@ -76,6 +76,7 @@ impl Router {
         let session = key.clone();
         let open_id = id.clone();
         let root = self.service.root.clone();
+        let wasm_cache = self.service.wasm_cache.clone();
         let (jobs, mailbox) = mpsc::channel::<Job>();
         let thread = thread::Builder::new()
             .name(format!("session-{}", &key[..8]))
@@ -91,6 +92,7 @@ impl Router {
                     // dispatcher for root checks, saves, edits and simulation.
                     let mut service = Service {
                         root,
+                        wasm_cache,
                         ..Service::default()
                     };
                     let opened = service.open_session(session.clone(), &path);

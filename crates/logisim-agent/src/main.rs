@@ -269,15 +269,32 @@ fn parse(args: &[OsString], service: &Service) -> Result<Request> {
     Ok(req)
 }
 
-fn startup(args: &[OsString]) -> Result<(Service, &[OsString])> {
-    if args.first().is_some_and(|word| word == "--root") {
-        let [_, directory, rest @ ..] = args else {
-            return Err(Error::invalid("--root requires an existing directory."));
+fn startup(mut args: &[OsString]) -> Result<(Service, &[OsString])> {
+    let (mut root, mut cache) = (None, None);
+    while let Some(flag) = args.first() {
+        let option = match flag.to_str() {
+            Some("--root") => &mut root,
+            Some("--wasm-cache") => &mut cache,
+            _ => break,
         };
-        Ok((Service::with_root(Path::new(directory))?, rest))
-    } else {
-        Ok((Service::default(), args))
+        let [_, directory, rest @ ..] = args else {
+            return Err(Error::invalid(
+                "Expected a directory for the startup option.",
+            ));
+        };
+        if directory.is_empty() || option.replace(Path::new(directory)).is_some() {
+            return Err(Error::invalid("Empty or duplicate startup option."));
+        }
+        args = rest;
     }
+    let mut service = root
+        .map(Service::with_root)
+        .transpose()?
+        .unwrap_or_default();
+    if let Some(path) = cache {
+        service = service.with_wasm_cache(path)?;
+    }
+    Ok((service, args))
 }
 
 fn help(args: &[OsString]) -> Result<serde_json::Value> {
@@ -304,7 +321,8 @@ fn help(args: &[OsString]) -> Result<serde_json::Value> {
         return Err(Error::invalid("Unknown command."));
     }
     data["test"]="test --spec FILE.json accepts the simulation_test arguments with a project path in place of session. An assertion failure returns passed:false and exits unsuccessfully.".into();
-    data["usage"] = "logisim-agent [--root DIR] cli | mcp | test --spec FILE.json | GROUP COMMAND [OPTIONS]. Keep cli open and send one JSON object or argument array per line for session operations.".into();
+    data["usage"] = "logisim-agent [--root DIR] [--wasm-cache DIR] cli | mcp | test --spec FILE.json | GROUP COMMAND [OPTIONS]. Keep cli open and send one JSON object or argument array per line for session operations.".into();
+    data["wasm_cache"] = "Optional Linux private Wasmtime cache. Use an absolute directory without '..', independent of --root. Omit for RAM only.".into();
     data["project"] = "project netlist|check --session ID [--circuit ID_OR_NAME]".into();
     data["simulation"] = concat!(
         "simulation open|state|set-input|plugin-action|settle|step|tick|run|test|memory-read|memory-write|reset|enable --session ID. ",
@@ -402,3 +420,6 @@ fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod startup_tests;
