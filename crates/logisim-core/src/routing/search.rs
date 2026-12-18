@@ -5,6 +5,24 @@ use std::collections::BinaryHeap;
 const MAX_POPS: usize = 40_000;
 const TURN: u64 = 15;
 const CROSSING: u64 = 8;
+pub(super) struct Costs<'a> {
+    pub crossing: u64,
+    pub turn: u64,
+    pub history: Option<&'a BTreeMap<Point, u64>>,
+    pub pops: usize,
+}
+
+impl Default for Costs<'_> {
+    fn default() -> Self {
+        Self {
+            crossing: CROSSING,
+            turn: TURN,
+            history: None,
+            pops: MAX_POPS,
+        }
+    }
+}
+
 const PIN_TURN: u64 = 50;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -23,12 +41,12 @@ impl Rect {
         )
     }
 
-    fn distance(self, p: Point) -> u64 {
+    pub(super) fn distance(self, p: Point) -> u64 {
         let q = self.nearest(p);
         u64::from(p.x.abs_diff(q.x)) + u64::from(p.y.abs_diff(q.y))
     }
 
-    fn extend(&mut self, p: Point) {
+    pub(super) fn extend(&mut self, p: Point) {
         self.min.x = self.min.x.min(p.x);
         self.min.y = self.min.y.min(p.y);
         self.max.x = self.max.x.max(p.x);
@@ -124,8 +142,8 @@ impl Layout<'_> {
                 connected: &connected,
                 goals,
             };
-            let mut budget = MAX_POPS;
-            let path = [120, 240]
+            let mut budget = self.costs.pops;
+            let mut path = [120, 240]
                 .into_iter()
                 .find_map(|padding| {
                     let delta = Point::new(padding, padding);
@@ -136,6 +154,7 @@ impl Layout<'_> {
                     )
                 })
                 .ok_or(RouteError::Blocked)?;
+            self.simplify(&mut path, &plan.wires);
             plan.wires.extend(path);
             connected.insert(terminal.net);
         }
@@ -173,7 +192,7 @@ impl Leg<'_> {
                 if wire.a == p || wire.b == p || wire.horizontal() == (dir == Dir::Horizontal) {
                     cost = None;
                 } else if cost.is_some() {
-                    cost = Some(CROSSING);
+                    cost = Some(self.layout.costs.crossing);
                 }
             }
         });
@@ -270,7 +289,21 @@ impl Leg<'_> {
                     penalty += PIN_TURN;
                 }
                 let next = (q, axis);
-                let next_cost = cost + GRID as u64 + penalty + if dir != axis { TURN } else { 0 };
+                penalty += self
+                    .layout
+                    .costs
+                    .history
+                    .and_then(|h| h.get(&q))
+                    .copied()
+                    .unwrap_or(0);
+                let next_cost = cost
+                    + GRID as u64
+                    + penalty
+                    + if dir != axis {
+                        self.layout.costs.turn
+                    } else {
+                        0
+                    };
                 if best.get(&next).is_some_and(|&(old, _)| old <= next_cost) {
                     continue;
                 }

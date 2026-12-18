@@ -1,6 +1,13 @@
 //! Bounded Manhattan wiring. Plans borrow no circuit state and allocate no document IDs.
 //! Apply a successful plan with Circuit::add_wire and Circuit::add_component.
+mod batch;
+mod metrics;
 mod search;
+mod simplify;
+pub use batch::{
+    BatchConfig, BatchRoute, NetRequest, NetRoute, RoutePreset, TunnelMode, route_batch,
+};
+pub use metrics::{CircuitMetrics, NetMetrics};
 mod tunnels;
 
 #[cfg(test)]
@@ -24,7 +31,7 @@ pub enum RouteError {
     Blocked,
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct Route {
     pub wires: Vec<(Point, Point)>,
     pub tunnels: Vec<Component>,
@@ -42,6 +49,29 @@ pub fn route(
         return Err(RouteError::InvalidEndpoint);
     }
     let nets = circuit.connectivity();
+    let (terminals, bits) = resolve(&nets, endpoints)?;
+    if let Some(name) = tunnel_name
+        && (style == RouteStyle::Wire || name.trim().is_empty() || name.chars().count() > 64)
+    {
+        return Err(RouteError::InvalidTunnelName);
+    }
+    if terminals.len() == 1 {
+        return Ok(Route::default());
+    }
+    let layout = Layout::new(circuit, &nets);
+    if style != RouteStyle::Tunnel {
+        match layout.tree(&terminals) {
+            Err(RouteError::Blocked) if style == RouteStyle::WireOrTunnel => {}
+            result => return result,
+        }
+    }
+    layout.tunnels(&terminals, bits, tunnel_name)
+}
+
+fn resolve<'a>(
+    nets: &'a Connectivity<'a>,
+    endpoints: &[(Id, usize)],
+) -> Result<(Vec<&'a Terminal<'a>>, u8), RouteError> {
     let mut terminals = Vec::new();
     let mut widths = Vec::new();
     let mut seen = BTreeSet::new();
@@ -60,22 +90,7 @@ pub fn route(
     if widths.iter().flatten().any(|&width| width != bits) {
         return Err(RouteError::WidthMismatch(widths));
     }
-    if let Some(name) = tunnel_name
-        && (style == RouteStyle::Wire || name.trim().is_empty() || name.chars().count() > 64)
-    {
-        return Err(RouteError::InvalidTunnelName);
-    }
-    if terminals.len() == 1 {
-        return Ok(Route::default());
-    }
-    let layout = Layout::new(circuit, &nets);
-    if style != RouteStyle::Tunnel {
-        match layout.tree(&terminals) {
-            Err(RouteError::Blocked) if style == RouteStyle::WireOrTunnel => {}
-            result => return result,
-        }
-    }
-    layout.tunnels(&terminals, bits, tunnel_name)
+    Ok((terminals, bits))
 }
 
 #[derive(Clone, Copy)]
@@ -130,49 +145,74 @@ struct Layout<'a> {
     wires: WireIndex<'a>,
     bodies: Vec<(Id, Rect)>,
     off_grid: bool,
+    costs: search::Costs<'a>,
+    body_columns: BTreeMap<i32, Vec<usize>>,
+    wide: Vec<usize>,
 }
 
 impl<'a> Layout<'a> {
     fn new(circuit: &'a Circuit, nets: &'a Connectivity<'a>) -> Self {
         let off_grid = nets.terminals.iter().any(|t| !on_grid(t.point))
             || circuit.wires.iter().any(|w| !on_grid(w.a) || !on_grid(w.b));
+        let mut body_columns = BTreeMap::<_, Vec<_>>::new();
+        let mut wide = Vec::new();
+        let bodies: Vec<_> = circuit
+            .components
+            .iter()
+            .map(|c| (c.id, Rect::body(c)))
+            .collect();
+        for (i, (_, body)) in bodies.iter().enumerate() {
+            let lo = body.min.x.div_euclid(100);
+            let hi = body.max.x.div_euclid(100);
+            if hi - lo > 32 {
+                wide.push(i);
+            } else {
+                for col in lo..=hi {
+                    body_columns.entry(col).or_default().push(i);
+                }
+            }
+        }
         Self {
             circuit,
+            costs: search::Costs::default(),
+            body_columns,
+            wide,
             nets,
             pins: nets.terminals.iter().map(|t| (t.point, t.net)).collect(),
             wires: WireIndex::new(&circuit.wires),
-            bodies: circuit
-                .components
-                .iter()
-                .map(|c| (c.id, Rect::body(c)))
-                .collect(),
+            bodies,
             off_grid,
         }
     }
 
     fn clears_bodies(&self, a: Point, b: Point) -> bool {
         let edge = Rect::new(a, b);
-        self.bodies.iter().all(|&(id, body)| {
-            if edge.max.x <= body.min.x
-                || edge.min.x >= body.max.x
-                || edge.max.y <= body.min.y
-                || edge.min.y >= body.max.y
-            {
-                return true;
-            }
-            // Some terminal bounds include padding (e.g. a splitter). Permit
-            // only a single step clearing its own body, never a path through it.
-            let port = match (body.inside(a), body.inside(b)) {
-                (true, false) => a,
-                (false, true) => b,
-                _ => return false,
-            };
-            self.pins.contains_key(&port)
-                && self
-                    .nets
-                    .terminals
-                    .iter()
-                    .any(|t| t.point == port && t.component.id == id)
-        })
+        self.body_columns
+            .range(edge.min.x.div_euclid(100)..=edge.max.x.div_euclid(100))
+            .flat_map(|(_, v)| v)
+            .chain(&self.wide)
+            .all(|&i| {
+                let (id, body) = self.bodies[i];
+                if edge.max.x <= body.min.x
+                    || edge.min.x >= body.max.x
+                    || edge.max.y <= body.min.y
+                    || edge.min.y >= body.max.y
+                {
+                    return true;
+                }
+                // Some terminal bounds include padding (e.g. a splitter). Permit
+                // only a single step clearing its own body, never a path through it.
+                let port = match (body.inside(a), body.inside(b)) {
+                    (true, false) => a,
+                    (false, true) => b,
+                    _ => return false,
+                };
+                self.pins.contains_key(&port)
+                    && self
+                        .nets
+                        .terminals
+                        .iter()
+                        .any(|t| t.point == port && t.component.id == id)
+            })
     }
 }

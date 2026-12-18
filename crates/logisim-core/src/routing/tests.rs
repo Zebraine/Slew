@@ -272,3 +272,203 @@ fn bends_keep_foreign_pin_exits_open_when_both_elbows_are_clear() {
         assert!(elbow.x.abs_diff(x) + elbow.y.abs_diff(y) > GRID as u32);
     }
 }
+
+#[test]
+fn simplification_keeps_pins_and_branch_points() {
+    let mut c = Circuit::default();
+    pin(&mut c, 0, 0, Facing::East);
+    pin(&mut c, 120, 0, Facing::West);
+    let p = Point::new;
+    let mut path = vec![
+        (p(0, 0), p(20, 0)),
+        (p(20, 0), p(40, 0)),
+        (p(40, 0), p(40, 30)),
+        (p(40, 30), p(120, 30)),
+        (p(120, 30), p(120, 0)),
+    ];
+    let mut before = c.clone();
+    apply(
+        &mut before,
+        Route {
+            wires: path.clone(),
+            ..Default::default()
+        },
+    );
+    Layout::new(&c, &c.connectivity()).simplify(&mut path, &[]);
+    assert_eq!(path, [(Point::ZERO, p(120, 0))]);
+    apply(
+        &mut c,
+        Route {
+            wires: path,
+            ..Default::default()
+        },
+    );
+    assert_eq!(before.connectivity().net_count, c.connectivity().net_count);
+    assert_eq!(c.connectivity().net_count, 1);
+    let mut path = vec![(p(0, 0), p(40, 0)), (p(40, 0), p(120, 0))];
+    Layout::new(&c, &c.connectivity()).simplify(&mut path, &[(p(40, 0), p(40, 30))]);
+    assert_eq!(path.len(), 2);
+}
+
+fn request(endpoints: Vec<(Id, usize)>) -> NetRequest {
+    NetRequest {
+        endpoints,
+        name: Some("enable".into()),
+        style: None,
+    }
+}
+
+#[test]
+fn negotiated_crossings_improve_deterministically() {
+    let mut c = Circuit::default();
+    let mut jobs = vec![];
+    for x in [80, 160, 240] {
+        jobs.push(request(vec![
+            pin(&mut c, x, -40, Facing::South),
+            pin(&mut c, x, 40, Facing::North),
+        ]));
+    }
+    jobs.push(request(vec![
+        pin(&mut c, 0, 0, Facing::East),
+        pin(&mut c, 320, 0, Facing::West),
+    ]));
+    let plan = |passes| {
+        route_batch(
+            &c,
+            &jobs,
+            &BatchConfig {
+                congestion_passes: passes,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let first = plan(1);
+    let best = plan(4);
+    assert_eq!(first.total_crossings, 3);
+    assert!(best.total_crossings < first.total_crossings);
+    assert_eq!(best, plan(4));
+    let hybrid = route_batch(
+        &c,
+        &jobs,
+        &BatchConfig {
+            tunnel_policy: TunnelMode::Congested,
+            max_crossings: Some(0),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(hybrid.nets[3].route.tunnels.len(), 2);
+    for net in best.nets {
+        apply(&mut c, net.route);
+    }
+    assert_eq!(c.metrics().wire_crossings, best.total_crossings);
+    assert_eq!(c.connectivity().net_count, 4);
+}
+
+#[test]
+fn hybrid_thresholds_and_named_tunnels() {
+    let mut c = Circuit::default();
+    let mut jobs = vec![];
+    for (y, x) in [(0, 200), (200, 2000), (400, 500)] {
+        let mut ends = vec![
+            pin(&mut c, 0, y, Facing::East),
+            pin(&mut c, x, y, Facing::West),
+        ];
+        if y == 400 {
+            ends.push(pin(&mut c, 250, 600, Facing::North));
+        }
+        jobs.push(request(ends));
+    }
+    let config = BatchConfig {
+        max_fanout_direct: Some(3),
+        max_wire_span: Some(400),
+        ..Default::default()
+    };
+    for (policy, expected) in [
+        (TunnelMode::Never, [0, 0, 0]),
+        (TunnelMode::GlobalOnly, [0, 0, 3]),
+        (TunnelMode::Congested, [0, 2, 3]),
+        (TunnelMode::Auto, [0, 2, 0]),
+    ] {
+        let config = BatchConfig {
+            tunnel_policy: policy,
+            ..if policy == TunnelMode::Auto {
+                BatchConfig::default()
+            } else {
+                config
+            }
+        };
+        let plan = route_batch(&c, &jobs, &config).unwrap();
+        let mut sheet = c.clone();
+        for (net, count) in plan.nets.into_iter().zip(expected) {
+            assert_eq!(net.route.tunnels.len(), count);
+            apply(&mut sheet, net.route);
+        }
+        assert_eq!(sheet.connectivity().net_count, 3);
+        let labels: BTreeSet<_> = sheet
+            .components
+            .iter()
+            .filter(|c| c.kind == Kind::Tunnel)
+            .map(|c| c.label.as_str())
+            .collect();
+        if policy == TunnelMode::Congested {
+            assert_eq!(labels, BTreeSet::from(["enable", "enable_2"]));
+        }
+    }
+}
+
+#[test]
+fn metrics_distinguish_crossings_junctions_and_tunnel_links() {
+    let mut c = Circuit::default();
+    assert_eq!(c.metrics(), CircuitMetrics::default());
+    let p = Point::new;
+    pin(&mut c, 0, 0, Facing::East);
+    pin(&mut c, 300, 0, Facing::West);
+    c.add_wire(p(0, 0), p(300, 0));
+    c.add_wire(p(100, -50), p(100, 50));
+    c.add_wire(p(200, 0), p(200, 50));
+    for x in [0, 300] {
+        let mut tunnel = Component::new(Kind::Tunnel, p(x, 0));
+        tunnel.label = "Bus".into();
+        c.add_component(tunnel);
+    }
+    let m = c.metrics();
+    assert_eq!(
+        (m.components, m.tunnels, m.non_tunnel_components),
+        (4, 2, 2)
+    );
+    assert_eq!(
+        (m.wires, m.total_wire_length, m.wire_crossings, m.junctions),
+        (3, 450, 1, 1)
+    );
+    assert_eq!(m.multi_endpoint_nets, 1);
+    let n = &m.top_longest_nets[0];
+    assert_eq!(n.label.as_deref(), Some("Bus"));
+    assert_eq!(
+        (n.span, n.wire_length, n.crossings, n.fanout),
+        (350, 350, 1, 2)
+    );
+    assert_eq!(m, c.metrics());
+}
+
+#[test]
+#[ignore = "release throughput check"]
+fn six_hundred_local_nets() {
+    let mut c = Circuit::default();
+    let mut jobs = vec![];
+    for row in 0..30 {
+        for col in 0..20 {
+            let x = col * 600;
+            let y = row * 100;
+            jobs.push(request(vec![
+                pin(&mut c, x, y, Facing::East),
+                pin(&mut c, x + 400, y + 30, Facing::West),
+            ]));
+        }
+    }
+    let batch = route_batch(&c, &jobs, &BatchConfig::default()).unwrap();
+    assert_eq!(batch.nets.len(), 600);
+    assert_eq!(batch.total_crossings, 0);
+    assert!(batch.nets.iter().all(|r| r.route.wires.len() == 2));
+}
