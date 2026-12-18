@@ -354,6 +354,11 @@ impl GpuiWorkspace {
     /// Reset view-local state after a host transaction installed a document
     /// into the shared model, even when all component IDs were reused.
     pub fn document_replaced(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.circuit.update(cx, |v, _| v.clear_project_caches(w));
+        self.appearance.update(cx, |v, _| v.clear_project_caches(w));
+        self.chrome.clear_project_caches(w);
+        self.navigation.clear_project_caches(w);
+        self.panels.clear_preview(w);
         self.edit = None;
         self.drag = None;
         self.preview = None;
@@ -363,7 +368,6 @@ impl GpuiWorkspace {
         self.popup = None;
         self.dialogs.clear();
         self.panels.reset();
-        self.navigation = Default::default();
         self.catalogue_drag = None;
         self.model.update(cx, |m, cx| {
             m.set_blocked(self.host_busy);
@@ -635,6 +639,9 @@ impl GpuiWorkspace {
             }
         }
         if context != self.context {
+            self.circuit.update(cx, |v, _| v.clear_circuit_caches(w));
+            self.appearance.update(cx, |v, _| v.clear_circuit_caches(w));
+            self.chrome.clear_circuit_caches(w);
             self.context = context;
             self.navigation.reveal(self.model.read(cx));
             self.catalogue_drag = None;

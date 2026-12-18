@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     export,
-    raster::{Cache, texture},
+    raster::{Cache, Texture, texture},
 };
 use logisim_core::Id;
 use std::sync::Arc;
@@ -17,7 +17,7 @@ struct Body {
     bytes: usize,
     offset: Vec2F,
     size: Vec2F,
-    image: Arc<gpui::RenderImage>,
+    texture: Texture,
 }
 pub(super) struct Stamp {
     pub index: usize,
@@ -45,7 +45,7 @@ impl Bodies {
             self.order.push(Stamp {
                 index: self.start,
                 rect,
-                image: entry.image.clone(),
+                image: entry.texture.image.clone(),
             });
         }
         rect
@@ -76,7 +76,7 @@ impl GpuiCanvasSink {
             self.scale().to_bits(),
         );
         if b.key != Some(key) {
-            b.cache = Cache::default();
+            b.cache.clear();
             b.key = Some(key);
         }
         b.viewport = viewport;
@@ -85,7 +85,7 @@ impl GpuiCanvasSink {
     pub(super) fn geometry(&self, generation: u64) {
         let mut b = self.retained.borrow_mut();
         if b.generation != generation {
-            b.cache = Cache::default();
+            b.cache.clear();
             b.generation = generation;
         }
     }
@@ -146,7 +146,7 @@ impl GpuiCanvasSink {
                 bytes,
                 offset: offset / self.scale(),
                 size: size / self.scale(),
-                image: texture(&map),
+                texture: texture(&map, &self.drops),
             },
             bytes,
         );

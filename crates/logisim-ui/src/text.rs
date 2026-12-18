@@ -395,6 +395,20 @@ impl Strip {
 }
 
 impl TextSystem {
+    pub fn clear_circuit_caches(&mut self) {
+        self.cache.clear();
+        self.layouts.clear();
+        self.glyphs = GlyphCache {
+            swash: SwashCache::new(),
+            bytes: 0,
+        };
+    }
+
+    pub fn clear_project_caches(&mut self) {
+        self.clear_circuit_caches();
+        self.digits.take();
+    }
+
     pub fn new(fonts: Fonts) -> Self {
         Self {
             fonts,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::raster::{Cache, ImageDrops, Texture};
 use logisim_editor::{
     RectF, Rgba8, Vec2F,
     drawing::{
@@ -19,9 +20,16 @@ pub(super) struct Navigation {
     scroll: [gpui::ScrollHandle; 4],
     reveal: Cell<Option<Id>>,
     toggled: BTreeSet<String>,
-    symbols: RefCell<crate::raster::Cache<Key, Arc<gpui::RenderImage>, 256, { 8 * 1024 * 1024 }>>,
+    symbols: RefCell<Cache<Key, Texture, 256, { 8 * 1024 * 1024 }>>,
+    drops: ImageDrops,
 }
 impl Navigation {
+    pub(super) fn clear_project_caches(&mut self, w: &mut Window) {
+        self.symbols.get_mut().clear();
+        self.drops.flush(w);
+        *self = Self::default();
+    }
+
     pub fn query(&self, tab: LayoutTab) -> &str {
         &self.queries[tab as usize]
     }
@@ -122,7 +130,7 @@ impl Navigation {
             scale: scale.to_bits(),
         };
         if let Some(image) = self.symbols.borrow_mut().get(&key) {
-            return Ok(Arc::clone(&image));
+            return Ok(image.image.clone());
         }
         let r = RectF::from_min_size(logisim_editor::PointF::default(), size);
         let painter = sink.painter(r, &m.display_settings());
@@ -157,11 +165,12 @@ impl Navigation {
             Symbol::Plugin(..) => unreachable!(),
         }
         let map = export::render(sink, r, &sink.take())?;
-        let image = crate::raster::texture(&map);
-        self.symbols
+        let texture = crate::raster::texture(&map, &self.drops);
+        let cached = self
+            .symbols
             .borrow_mut()
-            .insert(key, image.clone(), map.data().len());
-        Ok(image)
+            .insert(key, texture, map.data().len());
+        Ok(cached.image.clone())
     }
 }
 impl Ui<'_> {
@@ -203,6 +212,8 @@ impl Ui<'_> {
                     }
                     Err(e) => eprintln!("Catalogue paint failed: {e}"),
                 }
+                ws.navigation.drops.flush(w);
+                sink.flush_images(w);
             },
         )
         .w(s.px(sz.x))
@@ -788,7 +799,7 @@ mod tests {
         let mut m = CanvasModel::default();
         let id = m.editor.session.context.active;
         let sink = GpuiCanvasSink::new(1.);
-        let nav = Navigation::default();
+        let mut nav = Navigation::default();
         let image = |m: &CanvasModel, size| {
             nav.image(m, &sink, Symbol::Circuit(id), Rgba8::WHITE, size)
                 .unwrap()
@@ -828,5 +839,10 @@ mod tests {
         assert!(!Arc::ptr_eq(&scaled, &image(&m, SIZE * 1.5)));
         m.replace_project(Project::default());
         assert!(!Arc::ptr_eq(&scaled, &image(&m, SIZE)));
+        let mut app = gpui::TestAppContext::single();
+        assert!(Arc::strong_count(&scaled) > 1);
+        app.add_empty_window()
+            .update(|w, _| nav.clear_project_caches(w));
+        assert_eq!(Arc::strong_count(&scaled), 1);
     }
 }

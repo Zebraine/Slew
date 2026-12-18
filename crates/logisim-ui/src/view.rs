@@ -133,6 +133,23 @@ impl<const ART: bool> Focusable for CanvasView<ART> {
 }
 
 impl<const ART: bool> CanvasView<ART> {
+    #[cfg(test)]
+    pub(crate) fn sink(&self) -> &GpuiCanvasSink {
+        &self.live.sink
+    }
+
+    pub(crate) fn clear_circuit_caches(&mut self, w: &mut Window) {
+        self.hover = Hover::default();
+        self.live.sink.clear_circuit_caches(w);
+    }
+
+    pub(crate) fn clear_project_caches(&mut self, w: &mut Window) {
+        self.hover = Hover::default();
+        self.pointer = Pointer::default();
+        self.ime = Composition::default();
+        self.live.sink.clear_project_caches(w);
+    }
+
     pub fn new(model: Entity<CanvasModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::with_fonts(model, window, cx, Default::default())
     }

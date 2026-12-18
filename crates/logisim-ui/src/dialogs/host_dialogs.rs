@@ -189,6 +189,7 @@ impl GpuiWorkspace {
     pub fn present_host(&mut self, dialog: HostDialog, w: &mut Window, cx: &mut Context<Self>) {
         self.finish_edit(w, cx);
         self.panels.stop_capture();
+        self.panels.clear_preview(w);
         self.panels.preview = matches!(dialog, HostDialog::ExportPreview(_))
             .then(|| Box::new(crate::view::LiveCanvas::new(self.preview_sink(w))));
         self.panels.pan = Default::default();
@@ -211,7 +212,7 @@ impl GpuiWorkspace {
         let Some(dialog) = self.panels.host.take() else {
             return;
         };
-        self.panels.preview = None;
+        self.panels.clear_preview(w);
         self.panels.pan = Default::default();
         self.panels.responses.push((dialog, r));
         self.edit = None;

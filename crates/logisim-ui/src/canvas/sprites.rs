@@ -208,7 +208,12 @@ impl GridCache {
             self.moving = yes;
         }
     }
-    pub fn paint(&mut self, window: &mut Window, d: GridDots) -> Result<(), String> {
+    pub fn paint(
+        &mut self,
+        window: &mut Window,
+        d: GridDots,
+        drops: &ImageDrops,
+    ) -> Result<(), String> {
         let scale = window.scale_factor();
         let transient;
         let rows = if let Some((old, s, rows)) = &self.last
@@ -233,7 +238,7 @@ impl GridCache {
                     bounds(row.visible),
                     bounds(rect),
                     Default::default(),
-                    row.bitmap.texture(),
+                    row.bitmap.texture(drops),
                     0,
                     false,
                 )

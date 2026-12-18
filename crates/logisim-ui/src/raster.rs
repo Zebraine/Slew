@@ -1,12 +1,18 @@
 //! Destination pixels are sampled at their centres before GPUI's linear sampler.
 //! A tile also bounds work when a large, zoomed image barely intersects the view.
-use gpui::RenderImage;
+use gpui::{RenderImage, Window};
 use image::{Frame, Rgba, RgbaImage};
 use logisim_editor::{
     PointF, RectF, Rgba8,
     scene::{ImageOp, PluginRaster},
 };
-use std::{cell::OnceCell, collections::HashMap, hash::Hash, rc::Rc, sync::Arc};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+    hash::Hash,
+    rc::Rc,
+    sync::Arc,
+};
 
 // Per-sink retained payloads. The three persistent workbench sinks share
 // one font inventory. The same ceilings apply to a temporary export sink.
@@ -24,21 +30,62 @@ pub(crate) mod budget {
         assert!(TEXT + LAYOUTS + GLYPHS + PLUGINS + BODIES + GRID + SPRITES + SCENE <= 112 * MIB);
 }
 
+/// The owner may be evicted during layout or CPU composition, without a
+/// window. Queue the last cache owner's image until paint or explicit reset.
+#[derive(Clone, Default)]
+pub(crate) struct ImageDrops(Rc<RefCell<Vec<Arc<RenderImage>>>>);
+
+impl ImageDrops {
+    pub fn flush(&self, window: &mut Window) -> usize {
+        let images = self.0.take();
+        let count = images.len();
+        for image in images {
+            if let Err(e) = window.drop_image(image) {
+                eprintln!("Failed to release canvas image: {e}");
+            }
+        }
+        count
+    }
+}
+
+/// One eviction callback per image, even for shared grid rows and for
+/// oversized entries that are painted once without entering the LRU.
+pub(crate) struct Texture {
+    pub image: Arc<RenderImage>,
+    drops: ImageDrops,
+}
+
+impl Drop for Texture {
+    fn drop(&mut self) {
+        self.drops.0.borrow_mut().push(self.image.clone());
+    }
+}
+
+impl Texture {
+    fn new(bgra: RgbaImage, drops: &ImageDrops) -> Self {
+        Self {
+            image: Arc::new(RenderImage::new(vec![Frame::new(bgra)])),
+            drops: drops.clone(),
+        }
+    }
+}
+
 /// GPUI samples straight BGRA. tiny-skia stores premultiplied RGBA.
-pub(crate) fn texture(map: &tiny_skia::Pixmap) -> Arc<RenderImage> {
+pub(crate) fn texture(map: &tiny_skia::Pixmap, drops: &ImageDrops) -> Texture {
     let (w, h) = (map.width(), map.height());
     let step = w.max(h).div_ceil(4096);
     let display = RgbaImage::from_fn(w.div_ceil(step), h.div_ceil(step), |x, y| {
         let p = map.pixels()[((y * step) * w + x * step) as usize].demultiply();
         Rgba([p.blue(), p.green(), p.red(), p.alpha()])
     });
-    Arc::new(RenderImage::new(vec![Frame::new(display)]))
+    Texture::new(display, drops)
 }
 
 #[derive(Default)]
 pub(crate) struct Bitmap {
     pub rgba: RgbaImage,
-    texture: OnceCell<Arc<RenderImage>>,
+    // Dropping an uninitialized cell never constructs a GPU copy.
+    texture: OnceCell<Texture>,
 }
 
 impl Bitmap {
@@ -49,15 +96,16 @@ impl Bitmap {
         }
     }
 
-    pub fn texture(&self) -> Arc<RenderImage> {
+    pub fn texture(&self, drops: &ImageDrops) -> Arc<RenderImage> {
         self.texture
             .get_or_init(|| {
                 let mut bgra = self.rgba.clone();
                 for p in bgra.pixels_mut() {
                     p.0.swap(0, 2);
                 }
-                Arc::new(RenderImage::new(vec![Frame::new(bgra)]))
+                Texture::new(bgra, drops)
             })
+            .image
             .clone()
     }
 
@@ -98,6 +146,11 @@ impl<K, V, const COUNT: usize, const LIMIT: usize> Default for Cache<K, V, COUNT
     }
 }
 impl<K: Eq + Hash + Clone, V, const COUNT: usize, const LIMIT: usize> Cache<K, V, COUNT, LIMIT> {
+    /// As with removal and replacement, owned textures enqueue themselves.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
     fn detach(&mut self, i: usize) {
         let e = self.slots[i].as_ref().unwrap();
         let (prev, next) = (e.prev, e.next);

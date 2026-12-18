@@ -2,6 +2,30 @@ use super::*;
 use logisim_editor::{Font, PointF, Rgba8, scene::Align};
 
 #[test]
+fn circuit_switch_keeps_only_the_digit_template_and_font_inventory() {
+    let mut text = TextSystem::new(Fonts::default());
+    let label = TextOp::new(
+        PointF::ZERO,
+        Align::Center,
+        "123",
+        Font::monospace(12.),
+        Rgba8::WHITE,
+    );
+    let ink = text.label(&label, 1., RasterMode::Live).unwrap();
+    let layout = text.layout(&label);
+    assert!(text.glyphs.bytes > 0);
+    assert!(text.digits.get().is_some());
+    text.clear_circuit_caches();
+    assert_eq!(Rc::strong_count(&ink), 1);
+    assert_eq!(Rc::strong_count(&layout), 1);
+    assert_eq!(text.glyphs.bytes, 0);
+    assert!(text.glyphs.swash.image_cache.is_empty());
+    assert!(text.digits.get().is_some());
+    text.clear_project_caches();
+    assert!(text.digits.get().is_none());
+}
+
+#[test]
 fn digit_strip_preserves_advanced_shaping_metrics_and_pixels() {
     let fonts = Fonts::default();
     let mut fast = TextSystem::new(fonts.clone());

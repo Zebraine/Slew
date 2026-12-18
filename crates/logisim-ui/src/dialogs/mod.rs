@@ -96,6 +96,12 @@ pub(crate) enum Event {
     Picker(picker::Op),
 }
 impl State {
+    pub(crate) fn clear_preview(&mut self, w: &mut Window) {
+        if let Some(preview) = self.preview.take() {
+            preview.sink.clear_project_caches(w);
+        }
+    }
+
     pub fn open(&self) -> bool {
         self.page.is_some() || self.host.is_some()
     }

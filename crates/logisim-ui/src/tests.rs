@@ -241,8 +241,9 @@ fn nearest_raster_rotation_tint_and_same_revision_replacement() {
     assert_eq!(draw(&op).pixel(0, 0).unwrap().green(), 115);
     let mut cache = raster::RasterCache::default();
     let mut textures = Vec::new();
+    let drops = raster::ImageDrops::default();
     for _ in 0..2 {
-        cache.draw(&op, view, 1.5, |_, b| textures.push(b.texture()));
+        cache.draw(&op, view, 1.5, |_, b| textures.push(b.texture(&drops)));
     }
     assert!(Arc::ptr_eq(&textures[0], &textures[1]));
     assert_eq!(
@@ -357,7 +358,8 @@ fn text_cache_reuses_translations_and_preserves_every_turned_pixel() {
     );
     let ink = fonts.label(&op, 1., text::RasterMode::Live).unwrap();
     let bitmap = &ink.tiles[0].1;
-    let bgra = bitmap.texture();
+    let drops = raster::ImageDrops::default();
+    let bgra = bitmap.texture(&drops);
     let p = bgra
         .as_bytes(0)
         .unwrap()
@@ -373,13 +375,13 @@ fn text_cache_reuses_translations_and_preserves_every_turned_pixel() {
         &bgra,
         &fonts.label(&op, 1., text::RasterMode::Live).unwrap().tiles[0]
             .1
-            .texture()
+            .texture(&drops)
     ));
     assert!(!Arc::ptr_eq(
         &bgra,
         &fonts.label(&op, 1.5, text::RasterMode::Live).unwrap().tiles[0]
             .1
-            .texture()
+            .texture(&drops)
     ));
     for (turn, expected) in [
         (Rotation::Clockwise, image::imageops::rotate90(&bitmap.rgba)),

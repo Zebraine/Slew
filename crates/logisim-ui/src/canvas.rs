@@ -4,7 +4,7 @@ mod retained;
 mod sprites;
 use crate::{
     paint::{self, Target},
-    raster::{Bitmap, RasterCache, budget},
+    raster::{Bitmap, ImageDrops, RasterCache, budget},
     text::{Fonts, RasterMode, TextSystem},
 };
 use gpui::{Bounds, ContentMask, PathBuilder, Pixels, Window, point, px, rgba, size};
@@ -30,6 +30,7 @@ pub struct GpuiCanvasSink {
     grid: RefCell<GridCache>,
     sprites: RefCell<Sprites>,
     retained: RefCell<retained::Bodies>,
+    drops: ImageDrops,
     pub(crate) hover: RefCell<HoverIndex>,
 }
 
@@ -50,8 +51,36 @@ impl GpuiCanvasSink {
             grid: RefCell::default(),
             sprites: RefCell::default(),
             retained: RefCell::default(),
+            drops: ImageDrops::default(),
             hover: RefCell::default(),
         }
+    }
+
+    fn reset_scene(&self) {
+        self.retained.take();
+        self.rasters.take();
+        self.cache.take();
+        self.hover.take();
+        self.ops.take();
+    }
+
+    pub(crate) fn flush_images(&self, window: &mut Window) {
+        self.drops.flush(window);
+    }
+
+    pub(crate) fn clear_circuit_caches(&self, window: &mut Window) -> usize {
+        self.reset_scene();
+        self.text.borrow_mut().clear_circuit_caches();
+        self.drops.flush(window)
+    }
+
+    pub(crate) fn clear_project_caches(&self, window: &mut Window) -> usize {
+        self.reset_scene();
+        self.text.borrow_mut().clear_project_caches();
+        self.grid.take();
+        self.sprites.take();
+        self.theme.take();
+        self.drops.flush(window)
     }
 
     pub fn scale(&self) -> f32 {
@@ -179,6 +208,7 @@ impl GpuiCanvasSink {
     fn paint_run(&self, window: &mut Window, rect: RectF, scene: &[DrawOp]) -> Result<(), String> {
         let mut out = Live {
             window,
+            drops: &self.drops,
             mask: None,
             grid: &mut self.grid.borrow_mut(),
             sprites: &mut self.sprites.borrow_mut(),
@@ -189,6 +219,18 @@ impl GpuiCanvasSink {
     }
     /// Call in the paint phase with the prepared display list.
     pub fn paint(&self, window: &mut Window, rect: RectF, scene: &[DrawOp]) -> Result<(), String> {
+        let result = self.paint_scene(window, rect, scene);
+        // This includes evictions during prepaint and failed or transient draws.
+        self.drops.flush(window);
+        result
+    }
+
+    fn paint_scene(
+        &self,
+        window: &mut Window,
+        rect: RectF,
+        scene: &[DrawOp],
+    ) -> Result<(), String> {
         let mut first = 0;
         // A homogeneous run of solid wire segments can share one GPUI
         // ordering layer. Stop at every dash, badge or other primitive.
@@ -214,6 +256,7 @@ impl GpuiCanvasSink {
         }
         let mut out = Live {
             window,
+            drops: &self.drops,
             mask: None,
             grid: &mut self.grid.borrow_mut(),
             sprites: &mut self.sprites.borrow_mut(),
@@ -265,6 +308,7 @@ fn bounds(r: RectF) -> Bounds<Pixels> {
 
 struct Live<'a> {
     window: &'a mut Window,
+    drops: &'a ImageDrops,
     mask: Option<ContentMask<Pixels>>,
     grid: &'a mut GridCache,
     sprites: &'a mut Sprites,
@@ -279,10 +323,9 @@ impl Target for Live<'_> {
     }
 
     fn grid(&mut self, dots: GridDots) -> bool {
-        if let Err(e) = self
-            .window
-            .with_content_mask(self.mask, |w| w.paint_layer(|w| self.grid.paint(w, dots)))
-        {
+        if let Err(e) = self.window.with_content_mask(self.mask, |w| {
+            w.paint_layer(|w| self.grid.paint(w, dots, self.drops))
+        }) {
             self.error = Some(e);
         }
         true
@@ -366,7 +409,14 @@ impl Target for Live<'_> {
     fn bitmap_scaled(&mut self, dest: RectF, bitmap: &Bitmap) {
         let r = bounds(dest);
         if let Err(e) = self.window.with_content_mask(self.mask, |win| {
-            win.paint_image(r, r, Default::default(), bitmap.texture(), 0, false)
+            win.paint_image(
+                r,
+                r,
+                Default::default(),
+                bitmap.texture(self.drops),
+                0,
+                false,
+            )
         }) {
             self.error = Some(e.to_string());
         }
