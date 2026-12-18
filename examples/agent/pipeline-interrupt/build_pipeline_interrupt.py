@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Route the course interrupt pipeline without tunnels using logisim-agent."""
+"""Rebuild and verify the course interrupt pipeline with the bundled Agent SDK."""
 
 import argparse
 import hashlib
-import json
 import os
 import subprocess
+import sys
 from collections import Counter, defaultdict
-from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -21,61 +21,21 @@ MAIN = "◇流水多级中断"
 SEED = "logisim-rs/pipeline-interrupt-minimal-tunnels/v1"
 
 
-class RouteBlocked(ValueError):
-    def __init__(self, index, op):
-        super().__init__(f"Blocked route: {op}")
-        self.index = index
+MANAGED = "LOGISIM_AGENT_ADDR" in os.environ
+if MANAGED:
+    import logisim_agent as sdk
+else:
+    # Always load the SDK matching the binary, including in extracted packages.
+    with TemporaryDirectory() as directory:
+        subprocess.run(
+            [AGENT, "sdk", "python", "--output", Path(directory) / "logisim_agent.py"],
+            stdout=subprocess.DEVNULL,
+            check=True,
+        )
+        sys.path.insert(0, directory)
+        import logisim_agent as sdk
 
-
-@contextmanager
-def agent(cache=None):
-    command = [AGENT]
-    if cache:
-        command.extend(["--wasm-cache", cache.resolve()])
-    command.append("cli")
-    with subprocess.Popen(
-        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8"
-    ) as process:
-
-        def call(tool, **arguments):
-            request = {"tool": tool, "arguments": arguments}
-            print(json.dumps(request, separators=(",", ":")), file=process.stdin, flush=True)
-            line = process.stdout.readline()
-            if not line:
-                raise RuntimeError(f"Agent exited during {tool}")
-            reply = json.loads(line)
-            if not reply["ok"]:
-                error = reply["error"]
-                index = error.get("details", {}).get("op_index")
-                op = str(arguments["ops"][index])[:300] if index is not None else ""
-                if error["code"] == "route_blocked":
-                    raise RouteBlocked(index, op)
-                raise ValueError(f"{tool}: {error} {op}")
-            return reply["data"]
-
-        yield call
-        process.stdin.close()
-        if process.wait():
-            raise RuntimeError("Agent exited unsuccessfully")
-
-
-@contextmanager
-def session(call, path, *, create=False):
-    if create:
-        opened = call("project_create", path=str(path), main=MAIN, id_seed=SEED)
-    else:
-        opened = call("project_open", path=str(path))
-    sid = opened["session_id"]
-    try:
-        if opened["partial"] or opened["warnings"]:
-            raise ValueError(f"Incomplete import: {opened}")
-        yield lambda tool, **args: call(tool, session=sid, **args)
-    finally:
-        call("project_close", session=sid)
-
-
-def patch(run, ops):
-    return run("project_patch", ops=ops, dry_run=False)["changes"]
+        sys.path.pop(0)
 
 
 class Layout:
@@ -134,20 +94,7 @@ def dashboard(p):
         dx=170,
     )
     p.block(1250, 500, "Cycle taps", [(190, 105, 480)], dx=150)
-    stages = [
-        ("IF", 404, 128, 5, 91, 242, 976),
-        ("ID", 365, 931, 765, 909, 491, 1071),
-        ("EX", 717, 646, 625, 542, 745, 970),
-        ("MEM", 320, 925, 747, 908, 169, 180),
-        ("WB", 358, 571, 635, 450, 1069, 378),
-    ]
-    for i, (name, a, b, c, d, probe, pin) in enumerate(stages):
-        x = 1840 + 340 * i
-        p.title(x, 50, f"{name}   /   PC + IR")
-        p.row(x, 150, a, b, pitch=110)
-        p.row(x, 330, c, d, pitch=110)
-        p.row(x + 80, 450, probe)
-        p.row(x + 50, 580, pin)
+    stage_readouts(p, 1840, 340)
     p.block(3700, 50, "Commit", [(40, 185), (1072, 744)])
     p.block(3700, 370, "Interrupt status", [(1914, 1916, 1918), (1920, 1922)])
     p.block(4330, 50, "IRQ totals", [(1925,), (1927,), (1929,)])
@@ -164,6 +111,23 @@ def dashboard(p):
     p.block(
         5920, 50, "Interrupt accounting", [(1883, 1875), (1896, 1888), (1909, 1901), (1868, 1871)], dy=150
     )
+
+
+def stage_readouts(p, start, pitch):
+    stages = [
+        ("IF", 404, 128, 5, 91, 242, 976),
+        ("ID", 365, 931, 765, 909, 491, 1071),
+        ("EX", 717, 646, 625, 542, 745, 970),
+        ("MEM", 320, 925, 747, 908, 169, 180),
+        ("WB", 358, 571, 635, 450, 1069, 378),
+    ]
+    for i, (name, a, b, c, d, probe, pin) in enumerate(stages):
+        x = start + pitch * i
+        p.title(x, 50, f"{name}   /   PC + IR")
+        p.row(x, 150, a, b, pitch=110)
+        p.row(x, 330, c, d, pitch=110)
+        p.row(x + 80, 450, probe)
+        p.row(x + 50, 580, pin)
 
 
 def pipeline(p):
@@ -302,108 +266,12 @@ def interrupts(p):
     )
 
 
-def decode_logic(p, parts):
-    # Preserve the source truth-table columns. Move the result pins to the right.
-    columns = defaultdict(list)
-    for key, c in parts.items():
-        x, y = c["position"]
-        if c["kind"] == "Pin":
-            p.row(2180 if c["output"] else 120, y + 100, key)
-        elif c["kind"] == "Splitter":
-            p.row(370, y + 100, key)
-        elif c["kind"] != "Constant":
-            columns[x].append((y, key))
-    for i, x in enumerate(sorted(columns)):
-        for y, key in columns[x]:
-            p.row(680 + 310 * i, y + 50, key)
-    p.title(90, 50, "Opcode and function")
-
-
-def stage_registers(p, parts):
-    # The three register banks use the same row structure. Separate the
-    # control-bus breakouts from the address and data lanes.
-    p.title(240, 60, "Data in")
-    p.title(590, 60, "Flush")
-    p.title(810, 60, "Latch")
-    p.title(1060, 60, "Data out")
-    p.title(1530, 60, "Control bus")
-    p.title(1510, 2770, "Spare splitters")
-    for key, c in parts.items():
-        x, y = c["position"]
-        if x >= 1900:
-            if y == 2960:
-                x = 1510 + (x - 1980) * 2
-            else:
-                # Fan out inputs above outputs in ascending branch order.
-                start = 920 if y < 1400 else 1440
-                x, y = (
-                    (2150 if c["kind"] == "Pin" else 1910),
-                    (y - start) * 5 + (250 if start == 920 else 1400),
-                )
-        elif x == 1550:
-            y = 810 if y == 1240 else 1960
-        elif x < 500:
-            x = 420 if c["kind"] == "Pull Resistor" else 260
-        if y >= 2880 and x < 1000:
-            if c["kind"] == "Pin":
-                x = {"CLK": 1010, "气泡": 260}.get(c["label"], 700)
-            elif c["kind"] == "Pull Resistor":
-                x = 410 if y == 2940 else 610
-        p.row(x, y, key)
-
-
-def floor_plan(name, parts):
+def floor_plan():
     p = Layout()
-    if name == MAIN:
-        dashboard(p)
-        pipeline(p)
-        hazards(p)
-        interrupts(p)
-    elif name.startswith("◇"):
-        decode_logic(p, parts)
-    elif name == "◆单周期硬布线控制器":
-        p.block(120, 50, "", [(20, 32), (28, 8), (16,)], dy=190)
-        p.row(320, 800, 25)
-        p.row(320, 1080, 10)
-        p.title(550, 50, "ALU control")
-        p.row(550, 140, 26)
-        p.row(1050, 300, 27, 4)
-        p.title(550, 660, "Datapath control")
-        p.row(550, 750, 1)
-        p.block(1070, 570, "", [(3,), (30,), (12,), (21,), (17,), (24,), (29,), (7,), (15,)], dy=80)
-        p.block(1350, 570, "", [(23, 34), (33, 2)])
-    elif name == "◆ALU":
-        p.block(120, 60, "Operands", [(27,), (41, 46), (55,)])
-        p.block(630, 60, "Operation", [(k,) for k in (31, 16, 29, 17, 56, 39, 26, 40, 9, 53, 36, 47, 4)])
-        p.row(940, 1700, 11)
-        p.row(940, 1840, 34)
-        p.title(1370, 70, "Result select")
-        p.block(1370, 260, "", [(12, 22), (30, 14), (1, 24)], dy=540)
-        p.row(1190, 560, 8)
-        p.row(1190, 1100, 23)
-        p.row(1190, 1640, 49)
-        p.row(1570, 1660, 42, 18)
-        p.title(540, 1630, "Compare")
-        p.title(1520, 1550, "Flags")
-        p.row(1570, 1830, 28)
-        p.facing.update({22: "West", 14: "West"})
-    elif name == "◆Regifile":
-        p.row(160, 200, 4)
-        p.row(160, 290, 9)
-        p.row(500, 210, 1)
-        p.row(670, 160, 3)
-        p.row(670, 260, 6)
-        p.row(240, 470, 7, 5, 2, 8, pitch=110)
-    elif name == "◆IF/ID":
-        p.block(190, 50, "", [(1, 15, 11, 9), (16, 18, 3, 20), (14, 10, 21, 2)], dx=240, dy=210)
-        p.row(300, 230, 7)
-        p.row(300, 440, 22)
-        p.row(910, 430, 8)
-        p.block(190, 740, "", [(12, 13, 19, 17), (6, 4, 5)])
-    else:
-        stage_registers(p, parts)
-        if name == "◆ID/EX":
-            p.title(220, 2170, "Destination and ALU")
+    dashboard(p)
+    pipeline(p)
+    hazards(p)
+    interrupts(p)
     return p
 
 
@@ -507,8 +375,7 @@ def clear_of_wires(bounds, wires, dx=0):
 def finish_titles(run):
     # The router allows a wire along a body edge. Reserve slightly oversize
     # titles during routing, then inset the lettering off these edges.
-    patch(
-        run,
+    run.patch(
         [
             {
                 "op": "update_component",
@@ -540,7 +407,7 @@ def finish_titles(run):
                         )
                     break
     if moves:
-        patch(run, moves)
+        run.patch(moves)
 
 
 def check_bounds(sheet):
@@ -576,9 +443,16 @@ class Sheet:
         self.parts = {c["id"]: c for c in original["components"] if c["kind"] not in ("Tunnel", "Text")}
         self.groups = list(nets(netlist))
         self.ids = {}
-        self.component_count = sum(c["kind"] != "Tunnel" for c in original["components"])
-        self.plan = floor_plan(self.name, self.parts)
+        self.names = {
+            (e["component_id"], e["port_index"]): net["tunnels"][0]
+            for net in netlist["nets"]
+            if net["tunnels"]
+            for e in net["endpoints"]
+        }
+        self.plan = floor_plan() if self.name == MAIN else Layout()
         self.ties = {}
+        if self.name != MAIN:
+            return
         for group in self.groups:
             if len(group) == 2:
                 for i, (key, _) in enumerate(group):
@@ -592,7 +466,7 @@ class Sheet:
 
     def add(self, key, sheets, source):
         c = self.parts[key]
-        pos = self.plan.positions[key]
+        pos = self.plan.positions.get(key, [0, 0])
         if "plugin" in c:
             plugin = c["plugin"]
             return {
@@ -616,7 +490,7 @@ class Sheet:
         if not instances:
             ops.extend(self.plan.headers)
         if ops:
-            changes = patch(run, [dict(op, circuit=self.id) for op in ops])
+            changes = run.patch([dict(op, circuit=self.id) for op in ops])["changes"]
             for k, change in zip(keys, changes):
                 self.ids[k] = change["id"]
 
@@ -633,104 +507,240 @@ class Sheet:
             self.plan.facing[k] = facing
         if self.ties:
             ops = [dict(self.add(k, sheets, source), circuit=self.id) for k in self.ties]
-            for k, change in zip(self.ties, patch(run, ops), strict=True):
+            for k, change in zip(self.ties, run.patch(ops)["changes"], strict=True):
                 self.ids[k] = change["id"]
 
-    def route(self, run, snapshot, sheets):
-        check_bounds(snapshot)
-        parts = {c["id"]: c for c in snapshot["components"]}
-        for key, original in self.parts.items():
-            if "circuit_name" in original:
-                child = sheets[original["circuit_name"]]
-                before = [child.ids[p["pin"]] for p in original["interface_ports"]]
-                after = [p["pin"] for p in parts[self.ids[key]]["interface_ports"]]
-                if before != after:
-                    raise ValueError(f"Changed port order for {child.name}")
-
-        def span(group):
-            xs, ys = zip(*(parts[self.ids[k]]["ports"][i]["position"] for k, i in group))
-            return max(xs) - min(xs) + max(ys) - min(ys)
-
-        # Wire local paths first. Reserve exits from dense splitter banks
-        # and long bus corridors before filling in interstage connections.
-        def priority(group):
-            distance = span(group)
-            if self.name == MAIN and any(
-                self.parts[k]["kind"] == "Splitter" and self.parts[k]["fanout"] >= 8 for k, _ in group
-            ):
-                return min(1000, distance), distance
-            if self.name == MAIN and (distance >= 5000 or len(group) >= 12):
-                return 1200, -distance
-            return distance, 0
-
-        ops = []
-        for group in sorted(self.groups, key=priority):
+    def requests(self):
+        result = []
+        for group in self.groups:
             if len(group) > 1:
-                endpoints = [{"id": self.ids[k], "port": i} for k, i in group]
-                ops.append(
-                    {"op": "connect_net", "circuit": self.id, "endpoints": endpoints, "fallback": "error"}
-                )
-        print(f"Routing {self.name}: {len(ops)} nets", flush=True)
-        # A failed patch is atomic. Retain successful prefixes and try the
-        # opposite search direction once, still requiring real wires.
-        for start in range(0, len(ops), 64):
-            pending = ops[start : start + 64]
-            while pending:
-                try:
-                    patch(run, pending)
-                    break
-                except RouteBlocked as error:
-                    i = error.index
-                    pending[i]["endpoints"].reverse()
-                    patch(run, pending[: i + 1])
-                    pending = pending[i + 1 :]
+                request = {"endpoints": [{"id": self.ids[k], "port": i} for k, i in group]}
+                if name := self.names.get(group[0]):
+                    request["name"] = name
+                result.append(request)
+        return result
+
+    def route(self, run, policy):
+        requests = self.requests()
+        print(f"Routing {self.name} ({len(requests)} nets)", flush=True)
+        patch = sdk.PatchBuilder(policy=policy)
+        if self.name != MAIN:
+            patch.layout_circuit(self.id, [net["endpoints"] for net in requests], column_gap=180, row_gap=80)
+        run.patch(patch.route_nets(self.id, requests))
 
 
-def indexed(run, tool="project_snapshot"):
-    return {c["name"]: c for c in run(tool)["circuits"]}
+def indexed(run):
+    return {c["name"]: c for c in run.snapshot()["circuits"]}
 
 
-def construct(run, sheets, source):
+def partition(run, main, policy):
+    """Extract the CPU and instrumentation, then order ports by their readouts."""
+    root = indexed(run)[MAIN]
+    core, counters, irq = [], [], set()
+    for part in root["components"]:
+        x, y = part["position"]
+        if y >= 780:
+            core.append({"id": part["id"]})
+            if y >= 3320:
+                irq.add(part["id"])
+        elif x >= 4550:
+            counters.append({"id": part["id"]})
+    groups = [
+        {"name": "Core", "components": core, "position": [1800, 1250]},
+        {"name": "Counters", "components": counters, "position": [3450, 1250]},
+    ]
+    print("Extracting processor and counters", flush=True)
+    fixed = sdk.AuthoringPolicy(sdk.RoutingPolicy(preset="zero_tunnel"), policy.subcircuits)
+    change = run.patch(sdk.PatchBuilder(policy=fixed).auto_partition(main.id, groups))["changes"][0]
+    cpu, stats = change["extracted"]
+    moved = {
+        part["source_id"]: ([group["name"]], part)
+        for group in (cpu, stats)
+        for part in group["moved_components"]
+    }
+    irq_ids = {moved[i][1]["id"]: i for i in irq}
+    print("Extracting interrupt controller", flush=True)
+    block = {
+        "name": "Interrupt",
+        "components": [{"id": i} for i in sorted(irq_ids)],
+        "position": [4200, 3300],
+    }
+    patch = sdk.PatchBuilder(policy=fixed).auto_partition(cpu["circuit_id"], [block])
+    (nested,) = run.patch(patch)["changes"][0]["extracted"]
+    for part in nested["moved_components"]:
+        moved[irq_ids[part["source_id"]]] = ([cpu["name"], nested["name"]], part)
+    for key, i in main.ids.items():
+        if i in moved:
+            path, part = moved[i]
+            main.ids[key] = {"agent_id": part["agent_id"], "path": path}
+    arrange_dashboard(run, main, policy, cpu, stats)
+
+
+def arrange_dashboard(run, main, policy, cpu, stats):
+    """Face the two banks of shared ports toward one another."""
+    root = indexed(run)[MAIN]
+    parts = {c["id"]: c for c in root["components"]}
+    signals = list(nets(run.netlist(main.id)["circuits"][0]))
+    patch = sdk.PatchBuilder(main.id, policy=policy).layout_circuit(
+        main.id, clear_wires=True, pinned=[{"id": i} for i in parts]
+    )
+    # Keep the dashboard's controls and readouts. Redistribute them around
+    # the two boxes so each stage's PC and instruction have short local runs.
+    plan = Layout()
+    plan.title(100, 70, "LedData  /  32-bit display")
+    plan.row(100, 220, 998, 867, 182, 313, 1074, 276, 341, 100, pitch=70)
+    plan.row(340, 380, 139)
+    plan.row(550, 400, 678)
+    plan.block(230, 660, "RESET         GO", [(1043, 318)], dx=210)
+    plan.block(230, 860, "IRQ          WAIT", [(63, 391), (439, 608), (39, 798)], dx=210, dy=130)
+    plan.block(
+        160,
+        1460,
+        "Clock  /  pause after N ticks",
+        [(939, 292, 856), (734, 413, 1098), (833, 1020, 488)],
+        dx=190,
+    )
+    stage_readouts(plan, 900, 400)
+    plan.block(3020, 670, "Commit", [(40,), (185,), (1072,), (744,)], dy=80)
+    plan.block(3020, 1100, "Interrupt status", [(1914,), (1916,), (1918,), (1920,), (1922,)], dy=80)
+    plan.title(1100, 670, "01    /    Five-stage processor")
+    plan.title(2860, 1830, "02    /    Performance counters")
+    plan.title(850, 2240, "Cycles           Branch hits        Jumps            Bubbles         Load-use")
+    plan.block(850, 2080, "", [(854, 344, 64, 245, 34)], dx=200)
+    plan.block(850, 2380, "Cycle taps", [(190, 105, 480)], dx=200)
+    plan.title(1930, 2240, "Interrupts    /    accepted, returned, draining")
+    plan.block(1930, 2080, "", [(1925, 1927, 1929)], dx=260)
+    positions = {main.ids[k]: p for k, p in plan.positions.items()}
+    cpu_id, stats_id = cpu["instance_id"], stats["instance_id"]
+    positions[cpu_id] = [780, 730]
+    positions[stats_id] = [780, 1740]
+    for i, c in parts.items():
+        if c["kind"] == "Text":
+            patch.remove_component(id=i)
+        else:
+            patch.ops.append({"op": "move_component", "circuit": main.id, "id": i, "position": positions[i]})
+    patch.ops.extend(dict(op, circuit=main.id) for op in plan.headers)
+    shared = []
+    sides = defaultdict(list)
+    for net in signals:
+        ports = dict(net)
+        if cpu_id in ports and stats_id in ports:
+            # Include shared reset, clock and drain lines, ordered by the
+            # associated readout so they can leave the bus on either side.
+            xs = [positions[i][0] for i in ports if i not in (cpu_id, stats_id)]
+            shared.append((sum(xs) // len(xs) if xs else 1800, ports[cpu_id], ports[stats_id]))
+        elif cpu_id in ports:
+            x, y = min(positions[i] for i in ports if i != cpu_id)
+            side = "west" if x < 780 else "east" if x > 2780 else "north"
+            sides[side].append((x if side == "north" else y, ports[cpu_id]))
+        elif stats_id in ports:
+            x = min(positions[i][0] for i in ports if i != stats_id)
+            sides["south"].append((x, ports[stats_id]))
+    bindings = defaultdict(list)
+
+    def bind(i, port, side, offset):
+        pin = parts[i]["interface_ports"][port]["pin"]
+        bindings[i].append({"pin": {"id": pin}, "side": side, "offset": offset})
+
+    for j, (_, a, b) in enumerate(sorted(shared)):
+        offset = 100 + j * 150
+        bind(cpu_id, a, "south", offset)
+        bind(stats_id, b, "north", offset)
+    for side, pads in sides.items():
+        for j, (coordinate, port) in enumerate(sorted(pads)):
+            if side == "north":
+                bind(cpu_id, port, side, coordinate - 780)
+            elif side == "south":
+                bind(stats_id, port, side, coordinate - 780)
+            else:
+                bind(cpu_id, port, side, 50 + 80 * j)
+    for group, height in ((cpu, 820), (stats, 210)):
+        patch.set_appearance(
+            group["circuit_id"],
+            width=2000,
+            height=height,
+            ports=bindings[group["instance_id"]],
+            title=group["name"],
+            pin_labels=True,
+        )
+    patch.route_nets(
+        main.id,
+        [{"endpoints": [{"id": k, "port": i} for k, i in group]} for group in signals if len(group) > 1],
+    )
+    print("Routing dashboard", flush=True)
+    run.patch(patch)
+    main.plan.positions.update(plan.positions)
+    finish_titles(run)
+    if set(map(frozenset, nets(run.netlist(main.id)["circuits"][0]))) != set(map(frozenset, signals)):
+        raise ValueError("Dashboard connections changed")
+
+
+def construct(run, sheets, source, policy):
     children = [s for s in sheets.values() if s.name != MAIN]
-    sheets[MAIN].id = 1
-    changes = patch(run, [{"op": "add_circuit", "name": s.name} for s in children])
+    main = sheets[MAIN]
+    main.id = 1
+    changes = run.patch([{"op": "add_circuit", "name": s.name} for s in children])["changes"]
     for s, change in zip(children, changes, strict=True):
         s.id = change["id"]
     for s in sheets.values():
         s.place(run, sheets, source)
-    patch(run, [appearance(s.name, s.id, s.parts, s.ids) for s in children])
+    run.patch([appearance(s.name, s.id, s.parts, s.ids) for s in children])
     for s in sheets.values():
         s.place(run, sheets, source, instances=True)
-    snapshot = indexed(run)
-    for s in sheets.values():
-        s.populate_ties(run, snapshot[s.name], sheets, source)
-    snapshot = indexed(run)
-    for s in children + [sheets[MAIN]]:
-        s.route(run, snapshot[s.name], sheets)
+    main.populate_ties(run, indexed(run)[MAIN], sheets, source)
+    for s in children + [main]:
+        s.route(run, policy)
     finish_titles(run)
+    for name, circuit in indexed(run).items():
+        sheet = sheets[name]
+        parts = {c["id"]: c for c in circuit["components"]}
+        sheet.plan.positions = {k: parts[i]["position"] for k, i in sheet.ids.items()}
+        for key, original in sheet.parts.items():
+            if "circuit_name" in original:
+                child = sheets[original["circuit_name"]]
+                before = [child.ids[p["pin"]] for p in original["interface_ports"]]
+                after = [p["pin"] for p in parts[sheet.ids[key]]["interface_ports"]]
+                if before != after:
+                    raise ValueError(f"Changed port order for {child.name}")
 
 
-def inspect(run, sheets, source):
-    project = run("project_snapshot")
+def connections(netlist):
+    # Numeric IDs can change on save. Include every port, even floating ones.
+    return {
+        name: {
+            frozenset((e["agent_id"], e["port_index"]) for e in net["endpoints"]) for net in circuit["nets"]
+        }
+        for name, circuit in netlist.items()
+    }
+
+
+def inspect(run, sheets, source, hierarchy=False):
+    project = run.snapshot()
     if project["plugin_sources"] != [source]:
         raise ValueError(f"Unexpected dependencies: {project['plugin_sources']}")
-    netlist = indexed(run, "project_netlist")
-    if sheets.keys() != netlist.keys():
+    netlist = {c["name"]: c for c in run.netlist()["circuits"]}
+    extra = {"Core", "Counters", "Interrupt"} if hierarchy else set()
+    if sheets.keys() | extra != netlist.keys():
         raise ValueError("Changed circuit definitions")
     for circuit in project["circuits"]:
         name = circuit["name"]
-        sheet = sheets[name]
         check_bounds(circuit)
-        if len(circuit["components"]) != sheet.component_count or any(
-            c["kind"] == "Tunnel" or "plugin_error" in c for c in circuit["components"]
-        ):
-            raise ValueError(f"Unexpected components in {name}")
+        if any("plugin_error" in c for c in circuit["components"]):
+            raise ValueError(f"Unexpected plugin error in {name}")
         if name != MAIN and not circuit["custom_appearance"]:
             raise ValueError(f"Missing symbol for {name}")
-        # Opening a saved document allocates new numeric IDs. Match by our
-        # unique anchors and check the complete terminal partition, including
-        # floating pins, against the source netlist with the one IR split.
-        by_pos = {tuple(c["position"]): c for c in circuit["components"] if c["kind"] != "Text"}
+        if name in extra:
+            continue
+        sheet = sheets[name]
+        if hierarchy and name == MAIN:
+            by_pos = {tuple(c["position"]): c for c in circuit["components"]}
+            for k, pos in sheet.plan.positions.items():
+                if not isinstance(sheet.ids[k], dict):
+                    sheet.ids[k] = by_pos[tuple(pos)]["id"]
+            continue
+        by_pos = {
+            tuple(c["position"]): c for c in circuit["components"] if c["kind"] not in ("Text", "Tunnel")
+        }
         if len(by_pos) != len(sheet.parts):
             raise ValueError(f"Component count changed in {name}")
         for k, pos in sheet.plan.positions.items():
@@ -745,20 +755,32 @@ def inspect(run, sheets, source):
         actual = set(map(frozenset, nets(netlist[name])))
         if actual != expected:
             raise ValueError(f"{name} changed nets: {expected ^ actual}")
-    result = run("project_check")
+    result = run.check()
     if not result["ok"]:
         raise ValueError([d for d in result["diagnostics"] if d["severity"] == "error"])
     print(f"project_check: {result['summary']}")
-    return project
+    return project, connections(netlist)
 
 
 def parity(original, rebuilt, main):
     observed = {"Pin", "Probe", "LED", "Register", "Counter", "Button", "Plugin component", "Clock"}
     keys = [k for k, c in main.parts.items() if c["kind"] in observed]
+    # Keep the original 85-signal trace and also sample both data and
+    # decimal point pins of every hex display, including unconnected pins.
+    displays = [
+        (k, port["index"])
+        for k, c in main.parts.items()
+        if c["kind"] == "Hex Digit Display"
+        for port in c["ports"]
+    ]
+    if len(keys) != 85 or len(displays) != 16:
+        raise ValueError("Unexpected dashboard signal inventory")
     status_indices = [keys.index(k) for k in (1916, 1918, 1925, 1927, 391, 608, 798)]
-    sessions = [(original, keys), (rebuilt, [main.ids[k] for k in keys])]
+    source = keys + [{"id": k, "port": i} for k, i in displays]
+    target = [main.ids[k] for k in keys] + [{"id": main.ids[k], "port": i} for k, i in displays]
+    sessions = [(original, source), (rebuilt, target)]
     for run, _ in sessions:
-        state = run("simulation_open", mode="stable")
+        state = run.open(mode="stable")
         if state["engine"] != "stable" or state["fallback_reason"] or state["diagnostics"]:
             raise ValueError(f"Stable initialization failed: {str(state)[:500]}")
     transitions = []
@@ -768,9 +790,7 @@ def parity(original, rebuilt, main):
         nonlocal elapsed
         while ticks:
             count = min(ticks, 512)
-            results = [
-                run("simulation_run", ticks=count, sample_every=1, watch=watch) for run, watch in sessions
-            ]
+            results = [run.run(ticks=count, sample_every=1, watch=watch) for run, watch in sessions]
             for state in results:
                 if (
                     state["engine"] != "stable"
@@ -790,7 +810,7 @@ def parity(original, rebuilt, main):
                         + str(
                             [
                                 (k, x, y)
-                                for k, x, y in zip(keys, a["values"], b["values"], strict=True)
+                                for k, x, y in zip(source, a["values"], b["values"], strict=True)
                                 if x != y
                             ]
                         )
@@ -803,8 +823,8 @@ def parity(original, rebuilt, main):
 
     def pulse(key):
         for level in (1, 0):
-            original("simulation_set_input", id=key, value=level)
-            rebuilt("simulation_set_input", id=main.ids[key], value=level)
+            original.set_input(id=key, value=level)
+            rebuilt.set_input(id=main.ids[key], value=level)
             advance(4)
 
     advance(2048)
@@ -824,14 +844,15 @@ def parity(original, rebuilt, main):
         or not any(s[4:] == (1, 1, 1) for _, s in levels)
     ):
         raise ValueError(f"Incomplete interrupt exercise: {transitions}")
-    print(f"Stable: {elapsed} ticks x {len(keys)} signals, exact four-state match")
+    print(
+        f"Stable: {elapsed} ticks x {len(keys)} signals + {len(displays)} display inputs, exact four-state match"
+    )
     print(f"IRQ transitions: {transitions}")
 
 
 def verify_behavior(original, rebuilt, main):
     for name in ("◇运算控制器自动生成", "◆ALU", "◆单周期硬布线控制器", "◇控制信号自动生成"):
-        result = rebuilt(
-            "circuit_equivalence",
+        result = rebuilt.equivalence(
             circuit_a=name,
             circuit_b=name,
             other_path=str(GOLDEN),
@@ -844,41 +865,91 @@ def verify_behavior(original, rebuilt, main):
     parity(original, rebuilt, main)
 
 
-def build(call, output, verify):
+def build(agent, output, verify, policy):
     output = output.resolve()
     if output.suffix != ".lrs" or output == GOLDEN or output.exists() and output.samefile(GOLDEN):
         raise ValueError("Choose a .lrs file distinct from the course project")
     destination = {}
     if output.exists():
         destination["expected_sha256"] = hashlib.sha256(output.read_bytes()).hexdigest()
-    with session(call, GOLDEN) as original:
-        project = original("project_snapshot")
-        netlist = indexed(original, "project_netlist")
+    with agent.open(GOLDEN) as original:
+        if original.info["partial"] or original.info["warnings"]:
+            raise ValueError("Incomplete course import")
+        project = original.snapshot()
+        netlist = {c["name"]: c for c in original.netlist()["circuits"]}
         sheets = {c["name"]: Sheet(c, netlist[c["name"]]) for c in project["circuits"]}
         split_duplicate(sheets)
         (dependency,) = project["plugin_sources"]
         source = dict(dependency, path=Path(os.path.relpath(MODULE, output.parent)).as_posix(), fallback="")
-        with session(call, output, create=True) as run:
-            construct(run, sheets, source)
-            inspect(run, sheets, source)
-            run("project_save", backup=False, **destination)
-        with session(call, output) as run:
-            saved = inspect(run, sheets, source)
-            for c in saved["circuits"]:
-                print(f"{c['name']}: {len(c['components'])} components, {len(c['wires'])} wires")
+        with agent.create(output, main=MAIN, id_seed=SEED) as run:
+            hierarchy = policy.subcircuits.auto_subcircuits
+            # Extraction needs directional cuts. Keep the source nets wired
+            # across boundaries and apply the selected policy on the dashboard.
+            flat = sdk.AuthoringPolicy(sdk.RoutingPolicy(preset="zero_tunnel")) if hierarchy else policy
+            construct(run, sheets, source, flat)
+            _, expected = inspect(run, sheets, source)
+            if hierarchy:
+                partition(run, sheets[MAIN], policy)
+                _, expected = inspect(run, sheets, source, True)
+            run.save(backup=False, **destination)
+        with agent.open(output) as run:
+            saved, actual = inspect(run, sheets, source, hierarchy)
+            if run.info["partial"] or run.info["warnings"] or actual != expected:
+                raise ValueError("Saved project failed to preserve connectivity")
+            report = run.metrics()
+            total = report["totals"]
+            root = next(c for c in report["circuits"] if c["is_main"])
+            if policy.routing.tunnel_policy == "never" and total["tunnels"]:
+                raise ValueError("Unexpected tunnel in a wire-only build")
             print(f"{output}: {saved['source_sha256']}")
+            print(
+                f"Project: {total['components']} components, {total['circuits'] - 1} subcircuits, "
+                f"{total['tunnels']} tunnels, {total['wires']} wires, "
+                f"{total['total_wire_length']} units, {total['wire_crossings']} crossings"
+            )
+            print(
+                f"Main: {root['components']} components, {root['wires']} wires, "
+                f"{root['total_wire_length']} units, {root['wire_crossings']} crossings"
+            )
             if verify:
-                verify_behavior(original, run, sheets[MAIN])
+                verify_behavior(original.simulation, run.simulation, sheets[MAIN])
+
+
+def select_policy(ctx, mode):
+    """Script presets supply defaults. Explicit host settings win."""
+    policy = ctx.policy
+    supplied = ctx.policy_fields
+    if mode is None:
+        if "routing.tunnel_policy" in supplied or "routing.preset" in supplied:
+            mode = "zero-tunnels" if policy.routing.tunnel_policy == "never" else "balanced-tunnels"
+        else:
+            mode = "hierarchical"
+    if "subcircuits.auto_subcircuits" not in supplied:
+        policy.subcircuits.auto_subcircuits = mode == "hierarchical"
+    if "routing.tunnel_policy" not in supplied and mode == "balanced-tunnels":
+        policy.routing.tunnel_policy = "auto"
+    if "routing.preset" not in supplied and policy.routing.tunnel_policy == "never":
+        policy.routing.preset = "zero_tunnel"
+    return policy
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=PROJECT)
-    parser.add_argument("--wasm-cache", type=Path)
+    parser.add_argument("--output", type=Path)
+    if not MANAGED:
+        parser.add_argument("--wasm-cache", type=Path)
+    parser.add_argument("--mode", choices=["zero-tunnels", "balanced-tunnels", "hierarchical"])
     parser.add_argument("--verify", action="store_true")
     args = parser.parse_args()
-    with agent(args.wasm_cache) as call:
-        build(call, args.output, args.verify)
+    context = (
+        sdk.managed()
+        if MANAGED
+        else sdk.Context(sdk.Agent(AGENT, wasm_cache=args.wasm_cache), sdk.AuthoringPolicy(), None, None)
+    )
+    with context as ctx:
+        policy = select_policy(ctx, args.mode)
+        print(f"Authoring policy: {policy.to_dict()}", flush=True)
+        build(ctx.agent, ctx.output or args.output or PROJECT, args.verify, policy)
 
 
 if __name__ == "__main__":

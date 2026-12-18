@@ -210,9 +210,15 @@ fn project_metrics_match_over_cli_and_mcp_on_both_pipeline_projects() {
     let mut cli = Client::start(&["cli"]);
     let mut mcp = Client::start(&["mcp"]);
     mcp.initialize("2025-11-25");
-    for (relative, tunnels) in [
-        ("agent/pipeline-interrupt/pipeline-interrupt.lrs", false),
-        ("course/pipeline-interrupt.lrs", true),
+    for (relative, components, nets, tunnels, crossings) in [
+        (
+            "agent/pipeline-interrupt/pipeline-interrupt.lrs",
+            95,
+            72,
+            0,
+            5,
+        ),
+        ("course/pipeline-interrupt.lrs", 649, 601, 1283, 28),
     ] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples")
@@ -234,11 +240,11 @@ fn project_metrics_match_over_cli_and_mcp_on_both_pipeline_projects() {
             .iter()
             .find(|c| c["is_main"] == true)
             .unwrap();
-        assert_eq!(main["non_tunnel_components"], 649);
-        assert_eq!(main["multi_endpoint_nets"], 601);
+        assert_eq!(main["non_tunnel_components"], components);
+        assert_eq!(main["multi_endpoint_nets"], nets);
         assert_eq!(main["top_longest_nets"].as_array().unwrap().len(), 10);
-        assert_eq!(main["tunnels"].as_u64().unwrap() > 0, tunnels);
-        assert_eq!(main["wire_crossings"], if tunnels { 28 } else { 4839 });
+        assert_eq!(main["tunnels"], tunnels);
+        assert_eq!(main["wire_crossings"], crossings);
         cli.send(json!([
             "project",
             "metrics",

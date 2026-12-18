@@ -20,10 +20,11 @@ Keep the `examples/` and `plugins/` directories together so Lumen I/O resolves.
 
 ## Five-stage interrupt pipeline
 
-Open the [tunnel-free CPU](pipeline-interrupt/pipeline-interrupt.lrs) to follow
-the datapath and interrupt stack. The [build guide](pipeline-interrupt/README.md)
-explains how the Agent routes all ten circuits and compares them to the course
-project, including three nested interrupts.
+Open the [tunnel-free dashboard](pipeline-interrupt/pipeline-interrupt.lrs)
+to follow all five stages through three nested interrupts. Explore the
+processor, counter bank and interrupt controller in their own sheets.
+The [build guide](pipeline-interrupt/README.md) compares the hierarchical
+and two flat presets and shows how to run the SDK builder and trace checks.
 
 ## Small examples
 

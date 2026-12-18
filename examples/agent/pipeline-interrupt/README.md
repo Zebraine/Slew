@@ -1,87 +1,137 @@
 # Five-stage RISC-V interrupt pipeline
 
-[Open the CPU](pipeline-interrupt.lrs) to trace a program through fetch, decode,
-execute, memory and writeback. The Agent rebuilds all ten circuits from the
-[course project](../../course/pipeline-interrupt.lrs) with **zero tunnels**.
-The two projects use the same ROM image and course Wasm plugin. Keep the
-`examples/` and `plugins/` directories together.
+[Open the CPU](pipeline-interrupt.lrs) to follow nested interrupts on a
+single dashboard. The committed **hierarchical** build has 95 components,
+194 wire segments and five crossings on the main sheet. All 13 circuits
+are tunnel-free. Keep `examples/` and `plugins/` together so the Agent and
+desktop can load the course Wasm module.
 
 ## Try it in the desktop
 
-Open the project with **File → Open** or run this command from an extracted
-Linux package. In a checkout, use `target/release/logisim-rs` instead.
+Use **File → Open** or run this command from an extracted Linux package.
+In a checkout, use `target/release/logisim-rs` instead.
 
 ```sh
 ./logisim-rs examples/agent/pipeline-interrupt/pipeline-interrupt.lrs
 ```
 
-1. Zoom into the upper left. Click **Tick** once to advance the cycle counter,
-   then try **Auto ticks** at 32 Hz. Watch the eight hex digits change.
-2. With **Poke**, press the numbered interrupt buttons in order. Give each
-   handler time to re-enable interrupts before the next request. The adjacent
-   LEDs show pending requests. Follow `IRQ.Active`, `IRQ.Depth` and `IRQ.EPC`
-   on the dashboard to see each return.
-3. Pan right for the five PC and instruction readouts, writeback pins and
-   counters. The datapath runs left to right below the dashboard. Hazard and
-   forwarding logic occupy the next band. The lower bank holds the interrupt
-   arbiter, saved PCs and interrupted service IDs.
+1. Click **Tick** to advance the cycle counter, then enable **Auto ticks**
+   at 32 Hz. Look for the eight hex digits at the upper left and the five
+   PC and instruction readouts across the top.
+2. With **Poke**, press the numbered interrupt buttons on the left in order.
+   Give each handler time to re-enable interrupts before the next request.
+   The LEDs show pending requests. Watch `IRQ.Active`, `IRQ.Depth` and
+   `IRQ.EPC` on the right as the CPU returns from each handler.
+3. Open **Core** for the pipeline and forwarding logic, **Interrupt** for
+   arbitration and the saved PC stack, or **Counters** for the statistics
+   displayed along the bottom.
 
-## Rebuild and verify
+## Build with the Agent
 
-Use Python 3.10 or later with the standard library. From a checkout, build
-the Agent separately from the desktop. Skip the Cargo command in an extracted
-package that already includes the Agent.
+Use Python 3.10+ with the standard library. From the repository root, build
+the Agent separately from the desktop. In a release package, skip Cargo
+and set `agent=./logisim-agent`.
 
 ```sh
 cargo build --release --locked --offline -p logisim-agent
-python3 examples/agent/pipeline-interrupt/build_pipeline_interrupt.py
-python3 examples/agent/pipeline-interrupt/build_pipeline_interrupt.py --verify
+agent=./target/release/logisim-agent
+script=examples/agent/pipeline-interrupt/build_pipeline_interrupt.py
+"$agent" script run "$script"
+"$agent" script run "$script" --output flat.lrs --tunnel-policy never -- --verify
+"$agent" script run "$script" --output balanced.lrs --tunnel-policy auto -- --verify
+"$agent" script run "$script" --output boxed.lrs --auto-subcircuits -- --verify
 ```
 
-Both invocations regenerate this example. Use `--output PATH` to write a
-different `.lrs` file in an existing directory. The script rebases the plugin
-path and refuses to overwrite the course project. `--wasm-cache DIR` enables
-the Agent's private Linux module cache.
+With no arguments the script regenerates the committed example. The host
+requires a new path for `--output`. Pass script options after `--`, for example
+`-- --mode balanced-tunnels --verify`. Explicit host settings override mode
+defaults. Set `--wasm-cache DIR` before `script run` to enable the Linux cache.
 
-The [builder](build_pipeline_interrupt.py) reads snapshots and logical nets
-through `logisim-agent cli`. The floor plan refers to component IDs in the
-bundled course snapshot. It replaces the section notes with English headings,
-sets nine labeled symbols, places local constants beside their inputs and
-routes each multi-terminal net with `connect_net` and `fallback: "error"`.
-If a search fails, the builder tries the opposite direction once. The script
-checks component bounds, title clearance, editable properties, connectivity
-and electrical diagnostics before saving and again after reopening.
+The [builder](build_pipeline_interrupt.py) reads the
+[course project](../../course/pipeline-interrupt.lrs) through the bundled
+SDK. It supplies logical nets to `layout_circuit` before wiring the nine
+child definitions. The flat processor floor plan uses IDs from this course
+snapshot to keep the five stages in order. Each sheet uses `route_nets`.
 
-In the course project, both `IR` output pins in `◆IF/ID` share the same
-register output. The builder checks that connection, retains both pins and
-uses only port 3 in the parent. Port 9 stays open. This clears the duplicate
-driver on `ID.IR`. The rebuilt project has zero errors and 197 warnings for
-floating inputs and unpulled tri-state buses. The checker groups shared bits
-by the first splitter net it visits, so one bus can produce several warnings.
+- **zero-tunnels** keeps the ten sheets and requires direct wiring with
+  `tunnel_policy=never` and `preset=zero_tunnel`.
+- **balanced-tunnels** uses `auto` and the course signal names for selective
+  tunnels. Pick this mode for the shortest total wire length of the rebuilds.
+- **hierarchical** starts from the direct wiring, then `auto_partition`
+  extracts Core and Counters and moves Interrupt inside Core. The four
+  combinational definitions remain identical to the zero-tunnel build.
+  Matching ports on the two boxes face each other. The SDK reroutes the
+  dashboard using the requested policy after the cuts, keeping the internal
+  nets wired so each cut has a directional interface.
 
-With `--verify`, the Agent compares three control circuits exhaustively on
-binary inputs and checks the 68-input-bit ALU with 65,536 seeded samples plus
-corner vectors. All four comparisons include four-state corners. Stable
-simulation compares 85 signals on every one of 6,704 ticks, including all
-root outputs, probes, register outputs, stage instruction words and wait
-LEDs. After 2,048 free-running ticks it pulses reset and Go, nests three
-interrupts and checks that all three return.
+This example allows selective dashboard tunnels with explicit limits.
 
-## Circuit inventory
+```sh
+"$agent" script run "$script" --output custom.lrs --auto-subcircuits \
+  --tunnel-policy auto --max-wire-span 1200 --max-crossings 8 --max-fanout-direct 4
+```
 
-Wire counts are normalized segments. Each rebuilt sheet retains its original
-non-tunnel component count.
+Explicit limits are binding. A dense sheet can return `route_blocked` if a
+required tunnel label has no room. Omit the limits to use the router's
+automatic thresholds.
 
-| Circuit | Rebuilt components | Course tunnels | Rebuilt tunnels | Course wires | Rebuilt wires |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| ◇流水多级中断 | 649 | 1,283 | 0 | 1,694 | 3,200 |
-| ◆单周期硬布线控制器 | 26 | 8 | 0 | 122 | 111 |
-| ◇运算控制器自动生成 | 88 | 167 | 0 | 435 | 329 |
-| ◇控制信号自动生成 | 74 | 115 | 0 | 308 | 213 |
-| ◆ALU | 38 | 18 | 0 | 374 | 183 |
-| ◆Regifile | 9 | 0 | 0 | 25 | 12 |
-| ◆IF/ID | 22 | 0 | 0 | 72 | 42 |
-| ◆ID/EX | 92 | 4 | 0 | 398 | 204 |
-| ◆EX/MEM | 70 | 4 | 0 | 345 | 138 |
-| ◆MEM/WB | 68 | 4 | 0 | 345 | 133 |
-| **Total** | **1,136** | **1,603** | **0** | **4,118** | **4,565** |
+## Run directly with Python
+
+The script loads the matching SDK from `logisim-agent sdk python` in a
+temporary directory. No Python package installation is needed.
+
+```sh
+python3 examples/agent/pipeline-interrupt/build_pipeline_interrupt.py --verify
+python3 examples/agent/pipeline-interrupt/build_pipeline_interrupt.py --mode zero-tunnels --output flat.lrs
+python3 examples/agent/pipeline-interrupt/build_pipeline_interrupt.py --mode balanced-tunnels --output balanced.lrs
+python3 examples/agent/pipeline-interrupt/build_pipeline_interrupt.py --mode hierarchical --output boxed.lrs
+```
+
+Standalone `--output` can replace a file in an existing directory after
+checking its hash. The script refuses the course path and rebases the plugin
+dependency for every destination. Standalone runs also accept `--wasm-cache DIR`.
+
+## Measured results
+
+The Agent measured each reopened project with `project.metrics()` and
+`project.check()`. Components include annotations and tunnels. Totals count
+each definition once. Length is the sum of Manhattan distances in canvas
+units. Crossings exclude junctions and intersections on the same net.
+
+| Project | Circuits | Main components | Main wires | Main crossings | Total tunnels | Total wires | Total length | Total crossings | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Course | 10 | 1,932 | 1,694 | 28 | 1,603 | 4,118 | 387,990 | 651 | 1 |
+| `zero-tunnels` | 10 | 649 | 3,138 | 4,858 | 0 | 4,759 | 1,016,950 | 5,872 | 0 |
+| `balanced-tunnels` | 10 | 936 | 2,565 | 2,034 | 414 | 4,090 | 666,610 | 2,891 | 0 |
+| `hierarchical` | 13 | 95 | 194 | 5 | 0 | 4,924 | 1,096,970 | 5,140 | 0 |
+
+Hierarchy keeps most wiring inside the processor. Its main sheet uses
+25,420 units of wire compared with 752,270 in the flat zero-tunnel build.
+The extra boundary pins and their routes increase the project-wide length.
+
+The course project drives `ID.IR` twice from the same register. The builder
+checks that both `IR` pins in `◆IF/ID` share the same register output, retains
+both pins and connects only port 3 in the parent, leaving port 9 open.
+This removes the multiple-driver error. Electrical checks report 185
+warnings in each flat build and 186 in the hierarchical build.
+
+## Verification
+
+Every build checks bounds, port order, dependencies and connectivity, saves,
+then reopens and validates the file. Add `--verify` for the comparisons below.
+All three presets returned zero counterexamples against the course project.
+
+| Definition | Method | Vectors |
+| --- | --- | ---: |
+| ◇运算控制器自动生成 | Exhaustive binary plus four-state corners | 1,046 |
+| ◆ALU | 65,536 samples with seed 1 plus corners | 65,688 |
+| ◆单周期硬布线控制器 | Exhaustive binary plus four-state corners | 2,056 |
+| ◇控制信号自动生成 | Exhaustive binary plus four-state corners | 1,046 |
+
+Stable simulation matched every four-state value on 6,704 ticks for 85
+signals, including all root pins, probes, register outputs, disassembler
+inputs and wait LEDs. The comparison also checks the 16 data and decimal
+point inputs of the eight hex displays. The script follows moved registers
+through their instance paths. After 2,048 boot ticks it pulses reset and Go,
+then requests IR1, IR2 and IR3. Nesting reached depth three at tick 2,471
+and all three handlers had returned by tick 5,233.
