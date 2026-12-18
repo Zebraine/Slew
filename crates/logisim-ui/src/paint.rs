@@ -2,7 +2,7 @@
 //! here, while contrast rims are already device-adjusted by the editor.
 use crate::{
     raster::{Bitmap, RasterCache},
-    text::TextSystem,
+    text::{RasterMode, TextSystem},
 };
 use logisim_editor::{
     PointF, RectF, Rgba8, Vec2F,
@@ -11,6 +11,7 @@ use logisim_editor::{
 use tiny_skia::{Path, PathBuilder, Rect};
 
 pub(crate) trait Target {
+    const TEXT_MODE: RasterMode;
     fn clip(&mut self, rect: RectF);
     // CPU export keeps the original path replay, including antialiasing.
     fn solid(&mut self, _bounds: RectF, _fill: Rgba8, _stroke: Stroke, _offset: f32) -> bool {
@@ -24,6 +25,7 @@ pub(crate) trait Target {
     }
     fn path(&mut self, path: &Path, color: Rgba8, stroke: Option<Stroke>);
     fn bitmap(&mut self, origin: PointF, bitmap: &Bitmap);
+    fn bitmap_scaled(&mut self, dest: RectF, bitmap: &Bitmap);
 }
 
 pub(crate) fn dash(pattern: DashPattern) -> Vec<f32> {
@@ -118,8 +120,8 @@ fn oval(out: &mut impl Target, center: PointF, radii: Vec2F, fill: Rgba8, stroke
     shape(out, path, fill, stroke);
 }
 
-pub(crate) fn replay(
-    out: &mut impl Target,
+pub(crate) fn replay<T: Target>(
+    out: &mut T,
     ops: &[DrawOp],
     viewport: RectF,
     scale: f32,
@@ -246,7 +248,7 @@ pub(crate) fn replay(
             }
             DrawOp::Image(image) => rasters.draw(image, clip, scale, |p, b| out.bitmap(p, b)),
             DrawOp::Text(label) => {
-                let ink = match text.label(label, scale) {
+                let ink = match text.label(label, scale, T::TEXT_MODE) {
                     Ok(ink) => ink,
                     Err(e) => {
                         // Keep the remaining live canvas usable. Export will
@@ -255,10 +257,9 @@ pub(crate) fn replay(
                         continue;
                     }
                 };
-                let bounds = ink.metrics(label, scale).ink;
-                if bounds.width() > 0. && bounds.intersects(clip) {
-                    for (offset, bitmap) in &ink.tiles {
-                        out.bitmap(bounds.min + *offset / scale, bitmap);
+                for (dest, bitmap) in ink.destinations(label, scale) {
+                    if dest.intersects(clip) {
+                        out.bitmap_scaled(dest, bitmap);
                     }
                 }
             }

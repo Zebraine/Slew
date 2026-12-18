@@ -3,6 +3,7 @@ use crate::{
     GpuiCanvasSink,
     paint::{self, Target},
     raster::Bitmap,
+    text::RasterMode,
 };
 use logisim_editor::{
     PointF, RectF, Rgba8,
@@ -37,6 +38,8 @@ struct Cpu {
 }
 
 impl Target for Cpu {
+    const TEXT_MODE: RasterMode = RasterMode::Exact;
+
     fn clip(&mut self, r: RectF) {
         self.clipped = self.viewport != r;
         if !self.clipped || r.width() <= 0. || r.height() <= 0. {
@@ -74,6 +77,11 @@ impl Target for Cpu {
         }
     }
 
+    fn bitmap_scaled(&mut self, dest: RectF, bitmap: &Bitmap) {
+        // Exact mode has already rasterized one texel per output pixel.
+        self.bitmap(dest.min, bitmap);
+    }
+
     fn bitmap(&mut self, origin: PointF, bitmap: &Bitmap) {
         let dest = (origin - self.viewport.min) * self.scale;
         let (w, h) = bitmap.rgba.dimensions();
@@ -99,7 +107,7 @@ impl Target for Cpu {
 /// start at any logical origin, including negative viewport coordinates.
 pub fn render(sink: &GpuiCanvasSink, viewport: RectF, scene: &[DrawOp]) -> Result<Pixmap, String> {
     let (w, h) = dimensions(viewport, sink.scale());
-    render_sized(sink, viewport, scene, w, h)
+    render_sized(sink, viewport, scene, w, h, sink.scale())
 }
 
 /// A retained body already has integer physical bounds. Recomputing its size
@@ -110,8 +118,8 @@ pub(crate) fn render_sized(
     scene: &[DrawOp],
     w: u32,
     h: u32,
+    scale: f32,
 ) -> Result<Pixmap, String> {
-    let scale = sink.scale();
     if !viewport.is_finite() || !supported(w, h) {
         return Err("Invalid or oversized export viewport".into());
     }
@@ -130,7 +138,7 @@ pub(crate) fn render_sized(
             -viewport.top() * scale,
         ),
     };
-    sink.replay(&mut target, scene, viewport)?;
+    sink.replay(&mut target, scene, viewport, scale)?;
     Ok(target.buffer)
 }
 

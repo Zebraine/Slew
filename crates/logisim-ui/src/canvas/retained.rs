@@ -8,10 +8,13 @@ use crate::{
 use logisim_core::Id;
 use std::sync::Arc;
 
+const ZOOMS: &[f32] = &[
+    0.2, 0.25, 0.35, 0.5, 0.65, 0.8, 1., 1.25, 1.5, 2., 2.5, 3., 4.,
+];
+
 struct Body {
     zoom: f32,
-    preview: bool,
-    phase: Vec2F,
+    bytes: usize,
     offset: Vec2F,
     size: Vec2F,
     image: Arc<gpui::RenderImage>,
@@ -27,13 +30,26 @@ pub(super) struct Bodies {
     frame_bytes: usize,
     key: Option<(Id, ResolvedTheme, logisim_editor::Language, bool, u32)>,
     generation: u64,
-    cache: Cache<Id, Body, 4096, { budget::BODIES }>,
+    cache: Cache<(Id, u32), Body, 4096, { budget::BODIES }>,
     pub order: Vec<Stamp>,
     start: usize,
     viewport: Viewport,
+    bucket: Option<f32>,
 }
-fn phase(p: PointF, s: f32) -> Vec2F {
-    Vec2F::new((p.x * s).rem_euclid(1.), (p.y * s).rem_euclid(1.))
+impl Bodies {
+    fn stamp(&mut self, entry: &Body, position: PointF) -> RectF {
+        let ratio = self.viewport.camera.zoom / entry.zoom;
+        let rect = RectF::from_min_size(position + entry.offset * ratio, entry.size * ratio);
+        if rect.intersects(self.viewport.rect) {
+            self.frame_bytes += entry.bytes;
+            self.order.push(Stamp {
+                index: self.start,
+                rect,
+                image: entry.image.clone(),
+            });
+        }
+        rect
+    }
 }
 impl GpuiCanvasSink {
     pub(crate) fn enable_retention(&self, yes: bool) {
@@ -64,6 +80,7 @@ impl GpuiCanvasSink {
             b.key = Some(key);
         }
         b.viewport = viewport;
+        b.bucket = ZOOMS.iter().copied().find(|&z| z >= viewport.camera.zoom);
     }
     pub(super) fn geometry(&self, generation: u64) {
         let mut b = self.retained.borrow_mut();
@@ -78,39 +95,19 @@ impl GpuiCanvasSink {
             return None;
         }
         b.start = self.ops.borrow().len();
-        let entry = b.cache.get(&id)?;
-        let bytes = (entry.size.x * self.scale()).round() as usize
-            * (entry.size.y * self.scale()).round() as usize
-            * 4;
-        if b.frame_bytes + bytes > budget::BODIES {
+        let zoom = b.bucket?;
+        let entry = b.cache.get(&(id, zoom.to_bits()))?;
+        if b.frame_bytes + entry.bytes > budget::BODIES {
             return None;
         }
-        let ratio = b.viewport.camera.zoom / entry.zoom;
-        let moving = self.text.borrow().moving;
-        if !(if moving {
-            (0.65..=1.55).contains(&ratio)
-        } else {
-            !entry.preview && ratio == 1. && phase(position, self.scale()) == entry.phase
-        }) {
-            return None;
-        }
-        let rect = RectF::from_min_size(position + entry.offset * ratio, entry.size * ratio);
-        if rect.intersects(b.viewport.rect) {
-            b.frame_bytes += bytes;
-            let index = b.start;
-            b.order.push(Stamp {
-                index,
-                rect,
-                image: entry.image.clone(),
-            });
-        }
-        Some(rect)
+        Some(b.stamp(&entry, position))
     }
     pub(super) fn record_body(&self, id: Id, position: PointF) {
         let mut b = self.retained.borrow_mut();
         if !b.enabled {
             return;
         }
+        let Some(zoom) = b.bucket else { return };
         let mut ops = self.ops.borrow_mut();
         let start = b.start;
         let body = &ops[start..];
@@ -123,13 +120,13 @@ impl GpuiCanvasSink {
         if !r.is_finite() || !r.intersects(b.viewport.rect) {
             return;
         }
-        let s = self.scale();
-        let left = (r.left() * s).floor() - 2.;
-        let top = (r.top() * s).floor() - 2.;
-        let size = Vec2F::new(
-            (r.right() * s).ceil() + 2. - left,
-            (r.bottom() * s).ceil() + 2. - top,
-        );
+        // Rasterize the whole display list at the upper zoom. Quantize only
+        // the tile edges relative to the component, independent of pan.
+        let scale = self.scale() * (zoom / b.viewport.camera.zoom);
+        let min = (r.min - position) * scale;
+        let max = (r.max - position) * scale;
+        let offset = Vec2F::new(min.x.floor(), min.y.floor()) - Vec2F::splat(2.);
+        let size = Vec2F::new(max.x.ceil(), max.y.ceil()) + Vec2F::splat(2.) - offset;
         if size.x.max(size.y) > 512. || size.x * size.y > 65536. {
             return;
         }
@@ -137,31 +134,23 @@ impl GpuiCanvasSink {
         if b.frame_bytes + bytes > budget::BODIES {
             return;
         }
-        let origin = PointF::new(left / s, top / s);
-        let rect = RectF::from_min_size(origin, size / s);
-        let Ok(map) = export::render_sized(self, rect, body, size.x as u32, size.y as u32) else {
+        let rect = RectF::from_min_size(position + offset / scale, size / scale);
+        let Ok(map) = export::render_sized(self, rect, body, size.x as u32, size.y as u32, scale)
+        else {
             return;
         };
-        b.frame_bytes += bytes;
-        let image = texture(&map);
-        let zoom = b.viewport.camera.zoom;
-        b.cache.insert(
-            id,
+        let entry = b.cache.insert(
+            (id, zoom.to_bits()),
             Body {
-                phase: phase(position, s),
                 zoom,
-                preview: self.text.borrow().moving,
-                offset: origin - position,
-                size: size / s,
-                image: image.clone(),
+                bytes,
+                offset: offset / self.scale(),
+                size: size / self.scale(),
+                image: texture(&map),
             },
-            map.data().len(),
+            bytes,
         );
         ops.truncate(start);
-        b.order.push(Stamp {
-            index: start,
-            rect,
-            image,
-        });
+        b.stamp(&entry, position);
     }
 }

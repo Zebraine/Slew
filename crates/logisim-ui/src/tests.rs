@@ -103,6 +103,7 @@ fn signed_rotated_ink_matches_exact_export_extents() {
     label.bold_offset = 1.;
     let view = rect(0., 0., 300., 300.);
     let mut original = None;
+    let mut text = text::TextSystem::new(Default::default());
     for rotation in [
         Rotation::Zero,
         Rotation::Clockwise,
@@ -122,8 +123,18 @@ fn signed_rotated_ink_matches_exact_export_extents() {
                 alphas.push(p.alpha());
             }
         }
-        assert!((bounds.min - metrics.ink.min).length() < 0.001);
-        assert!((bounds.max - metrics.ink.max).length() < 0.001);
+        // Canonical ink scales continuously. The exact output also includes
+        // the raster's fractional edge coverage and integer pixel placement.
+        let exact = text.label(&label, 1.5, text::RasterMode::Exact).unwrap();
+        let (offset, bitmap) = &exact.tiles[0];
+        let origin = label.origin(metrics.size).to_vec() * 1.5;
+        let min = (Vec2F::new(origin.x.round(), origin.y.round()) + *offset) / 1.5;
+        let (w, h) = bitmap.rgba.dimensions();
+        let max = min + Vec2F::new(w as f32, h as f32) / 1.5;
+        assert!((bounds.min.to_vec() - min).length() < 0.001);
+        assert!((bounds.max.to_vec() - max).length() < 0.001);
+        assert!((bounds.min - metrics.ink.min).length() < 2.);
+        assert!((bounds.max - metrics.ink.max).length() < 2.);
         alphas.sort_unstable();
         assert_eq!(alphas.last(), Some(&175));
         assert!(alphas.len() > 800);
@@ -344,7 +355,7 @@ fn text_cache_reuses_translations_and_preserves_every_turned_pixel() {
         Font::proportional(20.),
         Rgba8::new(10, 40, 90, 255),
     );
-    let ink = fonts.label(&op, 1.).unwrap();
+    let ink = fonts.label(&op, 1., text::RasterMode::Live).unwrap();
     let bitmap = &ink.tiles[0].1;
     let bgra = bitmap.texture();
     let p = bgra
@@ -360,11 +371,15 @@ fn text_cache_reuses_translations_and_preserves_every_turned_pixel() {
     op.align = Align::LeftBottom;
     assert!(Arc::ptr_eq(
         &bgra,
-        &fonts.label(&op, 1.).unwrap().tiles[0].1.texture()
+        &fonts.label(&op, 1., text::RasterMode::Live).unwrap().tiles[0]
+            .1
+            .texture()
     ));
     assert!(!Arc::ptr_eq(
         &bgra,
-        &fonts.label(&op, 1.5).unwrap().tiles[0].1.texture()
+        &fonts.label(&op, 1.5, text::RasterMode::Live).unwrap().tiles[0]
+            .1
+            .texture()
     ));
     for (turn, expected) in [
         (Rotation::Clockwise, image::imageops::rotate90(&bitmap.rgba)),
@@ -375,10 +390,15 @@ fn text_cache_reuses_translations_and_preserves_every_turned_pixel() {
         ),
     ] {
         op.rotation = turn;
-        assert_eq!(fonts.label(&op, 1.).unwrap().tiles[0].1.rgba, expected);
+        assert_eq!(
+            fonts.label(&op, 1., text::RasterMode::Live).unwrap().tiles[0]
+                .1
+                .rgba,
+            expected
+        );
     }
     op.text = "简体中文".repeat(32);
-    let long = fonts.label(&op, 1.).unwrap();
+    let long = fonts.label(&op, 1., text::RasterMode::Live).unwrap();
     assert!(long.tiles.len() > 1);
     assert!(long.tiles.iter().all(|(_, b)| b.rgba.height() <= 1024));
 }

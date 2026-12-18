@@ -10,7 +10,10 @@ fn rgba_key(c: Rgba8) -> u32 {
 }
 
 #[derive(Default)]
-pub(super) struct Sprites(Cache<[u32; 7], Bitmap, 1024, { budget::SPRITES }>, pub bool);
+pub(super) struct Sprites {
+    cache: Cache<[u32; 7], Bitmap, 1024, { budget::SPRITES }>,
+    pub moving: bool,
+}
 impl Sprites {
     pub fn circle(
         &mut self,
@@ -29,7 +32,11 @@ impl Sprites {
         let origin = PointF::new((x.floor() - pad) / scale, (y.floor() - pad) / scale);
         let phase = |p: f32| {
             let a = p - p.floor();
-            if self.1 { (a * 4.).round() * 0.25 } else { a }
+            if self.moving {
+                (a * 4.).round() * 0.25
+            } else {
+                a
+            }
         };
         let x = pad + phase(x);
         let y = pad + phase(y);
@@ -42,7 +49,7 @@ impl Sprites {
             s.width.to_bits(),
             rgba_key(s.color),
         ];
-        if let Some(b) = self.0.get(&key) {
+        if let Some(b) = self.cache.get(&key) {
             return Some((origin, b));
         }
         let n = pad as u32 * 2 + 1;
@@ -78,7 +85,7 @@ impl Sprites {
             Rgba([p.red(), p.green(), p.blue(), p.alpha()])
         }));
         let cost = b.cost();
-        Some((origin, self.0.insert(key, b, cost)))
+        Some((origin, self.cache.insert(key, b, cost)))
     }
 }
 

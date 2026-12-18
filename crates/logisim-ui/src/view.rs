@@ -42,7 +42,8 @@ pub struct CanvasView<const ART: bool> {
 /// Camera pacing and cache refinement shared by the workbench and export frame.
 pub(crate) struct LiveCanvas {
     pub sink: GpuiCanvasSink,
-    settle: Option<gpui::Task<()>>,
+    // Only grid, circle and wire coverage depends on motion.
+    settle_coverage: Option<gpui::Task<()>>,
     motion_frame: Option<gpui::Task<()>>,
     motion_pending: Cell<bool>,
     motion_deadline: Option<std::time::Instant>,
@@ -52,7 +53,7 @@ impl LiveCanvas {
     pub fn new(sink: GpuiCanvasSink) -> Self {
         Self {
             sink,
-            settle: None,
+            settle_coverage: None,
             motion_frame: None,
             motion_pending: Cell::new(false),
             motion_deadline: None,
@@ -73,7 +74,7 @@ impl LiveCanvas {
     ) {
         use std::time::{Duration, Instant};
         self.sink.moving(true);
-        self.settle = Some(cx.spawn(async move |weak, cx| {
+        self.settle_coverage = Some(cx.spawn(async move |weak, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(95))
                 .await;

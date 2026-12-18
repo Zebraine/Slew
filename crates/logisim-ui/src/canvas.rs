@@ -5,7 +5,7 @@ mod sprites;
 use crate::{
     paint::{self, Target},
     raster::{Bitmap, RasterCache, budget},
-    text::{Fonts, TextSystem},
+    text::{Fonts, RasterMode, TextSystem},
 };
 use gpui::{Bounds, ContentMask, PathBuilder, Pixels, Window, point, px, rgba, size};
 use logisim_editor::{
@@ -70,12 +70,8 @@ impl GpuiCanvasSink {
         }
     }
     pub(crate) fn moving(&self, yes: bool) {
-        self.text.borrow_mut().moving = yes;
-        self.sprites.borrow_mut().1 = yes;
+        self.sprites.borrow_mut().moving = yes;
         self.grid.borrow_mut().motion(yes);
-        if !yes {
-            self.cache.borrow_mut().invalidate_bounds();
-        }
     }
     pub fn take(&self) -> Vec<DrawOp> {
         self.ops.take()
@@ -168,12 +164,13 @@ impl GpuiCanvasSink {
         out: &mut impl Target,
         scene: &[DrawOp],
         rect: RectF,
+        scale: f32,
     ) -> Result<(), &'static str> {
         paint::replay(
             out,
             scene,
             rect,
-            self.scale(),
+            scale,
             &mut self.text.borrow_mut(),
             &mut self.rasters.borrow_mut(),
         )
@@ -187,7 +184,7 @@ impl GpuiCanvasSink {
             sprites: &mut self.sprites.borrow_mut(),
             error: None,
         };
-        self.replay(&mut out, scene, rect)?;
+        self.replay(&mut out, scene, rect, self.scale())?;
         out.error.map_or(Ok(()), Err)
     }
     /// Call in the paint phase with the prepared display list.
@@ -210,7 +207,7 @@ impl GpuiCanvasSink {
             let count = scene[begin..limit].iter().take_while(|op| wire(op)).count();
             if count > 32 {
                 self.paint_run(window, rect, &scene[..begin])?;
-                let moving = self.text.borrow().moving;
+                let moving = self.sprites.borrow().moving;
                 window.paint_layer(|w| wire_run(w, rect, &scene[begin..begin + count], moving));
                 first = begin + count;
             }
@@ -225,7 +222,7 @@ impl GpuiCanvasSink {
         for stamp in bodies.order.drain(..) {
             let ops = &scene[first..stamp.index];
             if !ops.is_empty() {
-                self.replay(&mut out, ops, rect)?;
+                self.replay(&mut out, ops, rect, self.scale())?;
             }
             first = stamp.index;
             let r = bounds(stamp.rect);
@@ -236,7 +233,7 @@ impl GpuiCanvasSink {
                 out.error = Some(e.to_string());
             }
         }
-        self.replay(&mut out, &scene[first..], rect)?;
+        self.replay(&mut out, &scene[first..], rect, self.scale())?;
         out.error.map_or(Ok(()), Err)
     }
 }
@@ -255,13 +252,7 @@ impl CanvasSink for GpuiCanvasSink {
         self.ops.borrow_mut().push(op)
     }
     fn measure(&self, op: &TextOp) -> TextMetrics {
-        self.text.borrow_mut().label(op, self.scale()).map_or(
-            TextMetrics {
-                size: Vec2F::ZERO,
-                ink: RectF::EMPTY,
-            },
-            |ink| ink.metrics(op, self.scale()),
-        )
+        self.text.borrow_mut().measure(op, self.scale())
     }
 }
 
@@ -281,6 +272,8 @@ struct Live<'a> {
 }
 
 impl Target for Live<'_> {
+    const TEXT_MODE: RasterMode = RasterMode::Live;
+
     fn clip(&mut self, r: RectF) {
         self.mask = Some(ContentMask { bounds: bounds(r) })
     }
@@ -361,10 +354,17 @@ impl Target for Live<'_> {
         let scale = self.window.scale_factor();
         let snap = |v: f32| (v * scale).round() / scale;
         let (w, h) = bitmap.rgba.dimensions();
-        let r = bounds(RectF::from_min_size(
-            PointF::new(snap(origin.x), snap(origin.y)),
-            Vec2F::new(w as f32, h as f32) / scale,
-        ));
+        self.bitmap_scaled(
+            RectF::from_min_size(
+                PointF::new(snap(origin.x), snap(origin.y)),
+                Vec2F::new(w as f32, h as f32) / scale,
+            ),
+            bitmap,
+        );
+    }
+
+    fn bitmap_scaled(&mut self, dest: RectF, bitmap: &Bitmap) {
+        let r = bounds(dest);
         if let Err(e) = self.window.with_content_mask(self.mask, |win| {
             win.paint_image(r, r, Default::default(), bitmap.texture(), 0, false)
         }) {

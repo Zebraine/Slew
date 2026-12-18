@@ -13,17 +13,15 @@ use std::{cell::OnceCell, collections::HashMap, hash::Hash, rc::Rc, sync::Arc};
 pub(crate) mod budget {
     const MIB: usize = 1024 * 1024;
     pub const TEXT: usize = 20 * MIB;
-    pub const PREVIEW: usize = 8 * MIB;
-    pub const DIGITS: usize = MIB;
+    pub const LAYOUTS: usize = 9 * MIB;
     pub const GLYPHS: usize = 8 * MIB;
     pub const PLUGINS: usize = 16 * MIB;
     pub const BODIES: usize = 32 * MIB;
     pub const GRID: usize = 8 * MIB;
     pub const SPRITES: usize = 4 * MIB;
     pub const SCENE: usize = 8 * MIB;
-    const _: () = assert!(
-        TEXT + PREVIEW + DIGITS + GLYPHS + PLUGINS + BODIES + GRID + SPRITES + SCENE <= 112 * MIB
-    );
+    const _: () =
+        assert!(TEXT + LAYOUTS + GLYPHS + PLUGINS + BODIES + GRID + SPRITES + SCENE <= 112 * MIB);
 }
 
 /// GPUI samples straight BGRA. tiny-skia stores premultiplied RGBA.
