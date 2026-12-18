@@ -86,6 +86,7 @@ impl Batch {
         {
             return Err(Error::invalid("Provide 1 to 256 cases and 1 to 64 jobs."));
         }
+        super::target::validate_watch(&self.watch)?;
         let jobs = self
             .jobs
             .unwrap_or_else(|| {
@@ -113,12 +114,12 @@ impl Batch {
         let mut project = None;
         let mut outputs = HashSet::new();
         let mut prepared = Vec::with_capacity(total);
-        let mut prepare = |Case {
-                               name,
-                               checkpoint,
-                               mut spec,
-                           }: Case|
-         -> Result<Prepared> {
+        let mut prepare = |case: Case| -> Result<Prepared> {
+            let Case {
+                name,
+                checkpoint,
+                mut spec,
+            } = case;
             if name.as_ref().is_some_and(|s| s.chars().count() > 128) {
                 return Err(Error::invalid("Case name exceeds 128 characters."));
             }
@@ -146,7 +147,11 @@ impl Batch {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::hash_map::Entry::Vacant(entry) => {
                         let project = project.get_or_insert_with(|| testbench::seeded_project(doc));
-                        entry.insert(Template::prepare(&service.cache, doc, project, root)?)
+                        let template = Template::prepare(&service.cache, doc, project, root)?;
+                        if let Err(reason) = &template.compilation.template {
+                            return Err(Error::new("invalid_state", reason));
+                        }
+                        entry.insert(template)
                     }
                 };
                 Seed::Fresh(
@@ -190,10 +195,10 @@ fn execute(
     let queue = Mutex::new(cases.into_iter().enumerate());
     let stop = AtomicBool::new(false);
     let worker = || loop {
-        let Some((index, case)) = queue.lock().unwrap().next() else {
+        let Some((index, mut case)) = queue.lock().unwrap().next() else {
             break;
         };
-        let name = case.name.clone();
+        let name = case.name.take();
         let mut result = if stop.load(Ordering::Acquire) {
             json!({"status":"skipped","passed":false})
         } else {

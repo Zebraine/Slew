@@ -187,6 +187,10 @@ fn standalone_exit_codes_cli_overrides_and_preflight() {
         r#"[{"steps":[{"tick":{}}]}]"#
     ]));
     assert_eq!(client.read()["data"]["passed"], true);
+    for jobs in [0, 65] {
+        client.send(json!({"tool":"simulation_batch","arguments":{"session":id,"jobs":jobs,"cases":[{"steps":[{"tick":{}}]}]}}));
+        assert_eq!(client.read()["error"]["code"], "invalid_arguments");
+    }
     let wave = json!({"steps":[{"tick":{}}],"vcd":{"output":"trace.vcd"}});
     for (case, code) in [
         (

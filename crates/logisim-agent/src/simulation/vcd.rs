@@ -23,6 +23,12 @@ pub struct Vcd {
 
 impl Vcd {
     pub(crate) fn prepare(&mut self, service: &Service) -> Result<()> {
+        if let Some(signals) = &self.signals {
+            if signals.is_empty() {
+                return Err(Error::invalid("VCD requires nonempty signals or watch."));
+            }
+            super::target::validate_watch(signals)?;
+        }
         self.output = service.new_output(&self.output, "vcd")?;
         if self.output.try_exists().map_err(crate::io::file_error)? {
             return Err(Error::new("conflict", "Choose a new output file."));

@@ -132,12 +132,24 @@ fn parse(item: &Value, setup: bool, service: &Service) -> Result<Step> {
     }
     let mut step = Step::deserialize(item).map_err(Error::invalid)?;
     match &mut step {
-        Step::MemoryWrite { edit, .. } => {
+        Step::MemoryWrite { target, edit } => {
+            component_target(target)?;
             if let Some(path) = &mut edit.hex_path {
                 *path = service.resolve_path(path)?;
             }
         }
-        Step::SetInput { .. } | Step::PluginAction { .. } => {}
+        Step::SetInput { value, unknown, .. }
+            if !matches!((*value, *unknown), (Some(_), None) | (None, Some(true))) =>
+        {
+            return Err(Error::invalid("Specify value or unknown:true."));
+        }
+        Step::SetInput { target, .. } | Step::PluginAction { target, .. } => {
+            if !component_target(target)?.1.is_empty() {
+                return Err(Error::invalid(
+                    "Inputs and plugin actions require root components.",
+                ));
+            }
+        }
         _ if setup => {
             return Err(Error::invalid(
                 "Setup accepts memory_write, set_input or plugin_action.",
@@ -211,6 +223,9 @@ impl Spec {
                 "Provide steps and at most 4096 operations including setup.",
             ));
         }
+        if let Some(watch) = &self.watch {
+            super::target::validate_watch(watch)?;
+        }
         if let Some(spec) = &mut self.vcd {
             spec.prepare(service)?;
         }
@@ -264,6 +279,10 @@ impl Plan {
         if self.spec.reset.unwrap_or(true) {
             runtime.reset_runtime()?;
             runtime.require_ready()?;
+        }
+        // Setup always propagates, including when the source checkpoint was paused.
+        if !self.spec.setup.is_empty() && !runtime.sim.enabled() {
+            runtime.sim.set_enabled(true);
         }
         let project = runtime.template.project.clone();
         let watch = self.spec.watch.as_deref().unwrap_or(default_watch);

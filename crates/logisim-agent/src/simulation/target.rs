@@ -309,6 +309,19 @@ impl<'p> Port<'p> {
     }
 }
 
+pub(super) fn validate_watch(items: &[Value]) -> Result<()> {
+    if items.len() > MAX_WATCH {
+        return Err(Error::invalid("watch accepts at most 256 targets."));
+    }
+    for (i, item) in items.iter().enumerate() {
+        Target::parse(item).map_err(|mut e| {
+            e.details["watch_index"] = i.into();
+            e
+        })?;
+    }
+    Ok(())
+}
+
 pub(super) fn resolve_watch<'p>(
     project: &'p Project,
     sim: &ProjectSimulator,

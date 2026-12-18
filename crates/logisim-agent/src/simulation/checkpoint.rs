@@ -30,16 +30,16 @@ impl Saved {
 
     pub(crate) fn fork(self, category: Category) -> Result<Runtime> {
         // Keep the settled size reserved even while Stable tables are lazy.
-        let lease = self
+        let mut lease = self
             .template
             .memory
             .try_reserve(self.runtime_bytes, category)?;
+        let sim =
+            ProjectSimulator::from_checkpoint(&self.checkpoint, self.template.registry.clone())
+                .map_err(|e| Error::new("invalid_state", e))?;
+        lease.resize(self.runtime_bytes.max(sim.estimated_bytes()))?;
         Ok(Runtime {
-            sim: ProjectSimulator::from_checkpoint(
-                &self.checkpoint,
-                self.template.registry.clone(),
-            )
-            .map_err(|e| Error::new("invalid_state", e))?,
+            sim,
             mode: self.mode,
             engine: self.engine,
             template: self.template,

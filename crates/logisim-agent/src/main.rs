@@ -51,8 +51,7 @@ fn jobs(word: &std::ffi::OsStr) -> Result<usize> {
 
 fn standalone(service: &mut Service, args: &[OsString]) -> Result<serde_json::Value> {
     let (mut file, mut workers) = (None, None);
-    let mut options = args[1..].chunks(2);
-    for pair in &mut options {
+    for pair in args[1..].chunks(2) {
         match pair {
             [key, value] if key == "--spec" && file.is_none() => file = Some(Path::new(value)),
             [key, value] if key == "--jobs" && workers.is_none() => workers = Some(jobs(value)?),
@@ -380,7 +379,7 @@ fn help(args: &[OsString]) -> Result<serde_json::Value> {
         let selected = match args {
             [_, command, _] if group == "simulation" => Some(simulation_tool(command)?.to_owned()),
             [_, command, _] => Some(format!("{group}_{}", command.to_string_lossy())),
-            _ if group == "test" => Some("simulation_test".to_owned()),
+            _ if group == "test" => None,
             _ => None,
         };
         data["tools"]
@@ -388,6 +387,9 @@ fn help(args: &[OsString]) -> Result<serde_json::Value> {
             .expect("tool catalog")
             .retain(|tool| {
                 let name = tool["name"].as_str().expect("tool name");
+                if group == "test" {
+                    return matches!(name, "simulation_test" | "simulation_batch");
+                }
                 selected
                     .as_ref()
                     .map_or_else(|| name.starts_with(group), |key| name == key)
@@ -398,6 +400,8 @@ fn help(args: &[OsString]) -> Result<serde_json::Value> {
     }
     data["test"]="test --spec FILE.json [--jobs N] accepts simulation_test or simulation_batch arguments with a project path in place of session. An assertion failure returns passed:false and exits unsuccessfully.".into();
     data["usage"] = "logisim-agent [--root DIR] [--wasm-cache DIR] [--memory-limit-mib N] cli [--jobs N] | mcp | test --spec FILE.json [--jobs N] | GROUP COMMAND [OPTIONS]. Keep cli open and send one JSON object or argument array per line for session operations.".into();
+    data["memory_limit_mib"]="Host-only budget for estimated resident bytes across all workers, 1 to 16384 MiB (default 512).".into();
+    data["jobs"]="Choose 1 to 64. The CLI defaults to one command at a time and emits replies in line order. Batches default to available parallelism, capped at 64 and the case count.".into();
     data["wasm_cache"] = "Optional Linux private Wasmtime cache. Use an absolute directory without '..', independent of --root. Omit for RAM only.".into();
     data["project"] = "project netlist|check --session ID [--circuit ID_OR_NAME]".into();
     data["simulation"] = concat!(
