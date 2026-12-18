@@ -48,6 +48,7 @@ struct Open {
 fn open(fixture: Result<Fixture>) -> Result<Open> {
     let fixture = fixture?;
     let mut sim = ProjectSimulator::default();
+    sim.set_headless(true);
     sim.set_plugins(fixture.plugins.clone());
     let syncing = Instant::now();
     sim.synchronize(&fixture.project, fixture.project.main);

@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) struct Descriptor {
     binding: Arc<logisim_plugin::StableBinding>,
+    electrical_output_ports: Vec<usize>,
     output_ports: Vec<usize>,
     sample_ports: Option<Vec<usize>>,
 }
@@ -50,15 +51,15 @@ impl Descriptor {
                     }
                 }
             }
-            let output_ports = contract
+            let mut ports = contract
                 .outputs
                 .iter()
                 .flat_map(|o| &o.inputs)
-                .chain(&contract.graphics_inputs)
                 .map(|&i| usize::from(i))
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
+                .collect::<BTreeSet<_>>();
+            let electrical_output_ports = ports.iter().copied().collect();
+            ports.extend(contract.graphics_inputs.iter().copied().map(usize::from));
+            let output_ports = ports.into_iter().collect();
             let sample_ports = contract
                 .state_inputs
                 .as_ref()
@@ -67,6 +68,7 @@ impl Descriptor {
                 c.id,
                 Arc::new(Self {
                     binding,
+                    electrical_output_ports,
                     output_ports,
                     sample_ports,
                 }),
@@ -120,6 +122,13 @@ fn unchanged(
 }
 
 impl Simulator {
+    pub(super) fn invalidate_plugin_outputs(&mut self) {
+        if let Some(Ok(plan)) = &mut self.stable_plan {
+            for phase in plan.plugins.values_mut() {
+                phase.output_inputs = None;
+            }
+        }
+    }
     pub(crate) fn stable_plugin_error(&self) -> Option<Failure> {
         self.plugin_errors()
             .next()
@@ -130,6 +139,7 @@ impl Simulator {
     pub(crate) fn stable_plugin_outputs(&mut self) -> Result<usize, Failure> {
         #[cfg(feature = "plugin-metrics")]
         let _span = metrics::timer("output_schedule");
+        self.refresh_event_rasters = false;
         let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
         let mut evaluated = 0;
         let mut drives = vec![];
@@ -137,6 +147,21 @@ impl Simulator {
         for entry in &self.plan.plugins {
             let id = self.circuit.components[entry.component].id;
             let phase = plan.plugins.get_mut(&id).unwrap();
+            let ports = if self.headless {
+                if phase.vm.contract().outputs.is_empty() {
+                    // Reset and actions still use Event. Drop any drawing they produced.
+                    if phase.output_inputs.is_none() {
+                        let state = self.plugin_states.get_mut(&id).unwrap();
+                        state.graphics = Vec::new();
+                        state.event_dirty = true;
+                        phase.output_inputs = Some(Vec::new());
+                    }
+                    continue;
+                }
+                &phase.descriptor.electrical_output_ports
+            } else {
+                &phase.descriptor.output_ports
+            };
             // Even a clean net set must respect explicit state invalidation.
             // If a port changed twice, compare the final declared inputs.
             let clean = phase.output_inputs.is_some()
@@ -144,14 +169,7 @@ impl Simulator {
                     .dense
                     .as_ref()
                     .is_some_and(|dense| !entry.affected(Some(&dense.changed)));
-            if clean
-                || unchanged(
-                    &phase.output_inputs,
-                    &phase.descriptor.output_ports,
-                    entry,
-                    &self.values,
-                )
-            {
+            if clean || unchanged(&phase.output_inputs, ports, entry, &self.values) {
                 #[cfg(feature = "plugin-metrics")]
                 metrics::count("output_cache_hit");
                 continue;
@@ -159,25 +177,26 @@ impl Simulator {
             let inputs: Vec<_> = entry.values(&self.values).map(Into::into).collect();
             let state = self.plugin_states.get_mut(&id).unwrap();
             evaluated += 1;
-            match phase.vm.outputs(&inputs, &state.state).and_then(|output| {
+            let result = if self.headless {
                 phase
                     .vm
-                    .raster(&state.state, state.raster.as_ref())
-                    .map(|image| (output, image))
-            }) {
+                    .outputs_headless(&inputs, &state.state)
+                    .map(|output| (output, None))
+            } else {
+                phase.vm.outputs(&inputs, &state.state).and_then(|output| {
+                    phase
+                        .vm
+                        .raster(&state.state, state.raster.as_ref())
+                        .map(|image| (output, image))
+                })
+            };
+            match result {
                 Ok((update, image)) => {
                     state.raster = image;
                     state.outputs = update.outputs;
                     state.graphics = update.graphics;
                     state.event_dirty = true;
-                    phase.output_inputs = Some(
-                        phase
-                            .descriptor
-                            .output_ports
-                            .iter()
-                            .map(|&i| inputs[i])
-                            .collect(),
-                    );
+                    phase.output_inputs = Some(ports.iter().map(|&i| inputs[i]).collect());
                 }
                 Err(message) => {
                     state.fail(message.clone());

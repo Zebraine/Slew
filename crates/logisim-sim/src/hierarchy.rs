@@ -32,6 +32,7 @@ struct Bridge {
 }
 
 pub struct ProjectSimulator {
+    headless: bool,
     plugins: logisim_plugin::Registry,
     project: Arc<Project>,
     template: Option<CompiledTemplate>,
@@ -51,6 +52,7 @@ pub struct ProjectSimulator {
 impl Default for ProjectSimulator {
     fn default() -> Self {
         Self {
+            headless: false,
             plugins: Default::default(),
             project: Arc::default(),
             template: None,
@@ -140,6 +142,20 @@ impl ProjectSimulator {
             })
             .collect()
     }
+    /// Select the presentation policy for this hierarchy, including inactive roots.
+    pub fn set_headless(&mut self, headless: bool) {
+        if self.headless == headless {
+            return;
+        }
+        self.headless = headless;
+        for instance in self.states.values_mut().chain(
+            self.cached_roots
+                .values_mut()
+                .flat_map(|root| root.states.values_mut()),
+        ) {
+            instance.sim.set_headless(headless);
+        }
+    }
     pub fn set_plugins(&mut self, plugins: logisim_plugin::Registry) {
         if self.plugins.same(&plugins) {
             return;
@@ -218,7 +234,10 @@ impl ProjectSimulator {
                         changed = true;
                         Instance {
                             definition,
-                            sim: Simulator::default(),
+                            sim: Simulator {
+                                headless: self.headless,
+                                ..Simulator::default()
+                            },
                         }
                     });
                 instance.sim.set_plugins(self.plugins.clone());

@@ -30,6 +30,7 @@ impl Savepoint {
 }
 
 struct Snapshot {
+    headless: bool,
     template: CompiledTemplate,
     states: Vec<State>,
     ticks: u64,
@@ -286,6 +287,7 @@ impl ProjectSimulator {
 
     fn capture(&self, template: CompiledTemplate) -> ProjectCheckpoint {
         ProjectCheckpoint(Arc::new(Snapshot {
+            headless: self.headless,
             template,
             states: self
                 .states
@@ -312,6 +314,7 @@ impl ProjectSimulator {
             return Ok(());
         }
         let snapshot = &checkpoint.0;
+        self.set_headless(snapshot.headless);
         for (instance, saved) in self.states.values_mut().zip(&snapshot.states) {
             saved.restore(&mut instance.sim)?;
         }

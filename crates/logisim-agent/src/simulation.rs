@@ -137,11 +137,16 @@ impl Runtime {
             category,
         )?;
         let sim = match compiled {
-            Ok(plan) => ProjectSimulator::from_template(plan.clone(), template.registry.clone())
-                .expect("matching module registry"),
+            Ok(plan) => ProjectSimulator::from_template_with_headless(
+                plan.clone(),
+                template.registry.clone(),
+                true,
+            )
+            .expect("matching module registry"),
             Err(_) => {
                 // Keep the existing failed-open diagnostic envelope on invalid hierarchies.
                 let mut sim = ProjectSimulator::default();
+                sim.set_headless(true);
                 sim.set_plugins(template.registry.clone());
                 sim.synchronize(&template.project, template.root);
                 sim

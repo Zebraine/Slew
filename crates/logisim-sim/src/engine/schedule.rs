@@ -241,6 +241,9 @@ impl Simulator {
     }
     /// Commit one batch of driver changes, then schedule resulting component changes.
     pub fn step(&mut self) -> bool {
+        if std::mem::take(&mut self.refresh_event_rasters) {
+            self.refresh_event_rasters();
+        }
         if self.pending_count() == 0 {
             return false;
         }

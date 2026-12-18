@@ -232,7 +232,17 @@ impl CompiledTemplate {
 impl ProjectSimulator {
     /// Create a fresh runtime without recompiling or sharing any guest execution state.
     pub fn from_template(template: CompiledTemplate, plugins: Registry) -> Result<Self, String> {
+        Self::from_template_with_headless(template, plugins, false)
+    }
+
+    /// Choose the policy before initialization, including plugin reset events.
+    pub fn from_template_with_headless(
+        template: CompiledTemplate,
+        plugins: Registry,
+        headless: bool,
+    ) -> Result<Self, String> {
         let mut runtime = template.bind(plugins)?;
+        runtime.set_headless(headless);
         for state in runtime.states.values_mut() {
             let sim = &mut state.sim;
             let circuit = sim.circuit.clone();

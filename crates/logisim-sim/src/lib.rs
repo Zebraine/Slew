@@ -64,6 +64,8 @@ pub struct Diagnostic {
 }
 
 pub struct Simulator {
+    headless: bool,
+    refresh_event_rasters: bool,
     plugins: logisim_plugin::Registry,
     plugin_states: BTreeMap<Id, plugins::State>,
     circuit: Arc<Circuit>,
@@ -93,6 +95,8 @@ pub struct Simulator {
 impl Default for Simulator {
     fn default() -> Self {
         Self {
+            headless: false,
+            refresh_event_rasters: false,
             plugins: Default::default(),
             plugin_states: BTreeMap::new(),
             circuit: Arc::default(),

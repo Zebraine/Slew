@@ -521,6 +521,80 @@ fn cooperative_batches_keep_state_only_work_pending_and_bound_convergence() {
 }
 
 #[test]
+fn headless_cache_ignores_only_graphics_inputs_and_restores_visual_dependencies() {
+    let mut circuit = Circuit::default();
+    let mut registry = Registry::default();
+    let mut visual = contract(false, false).unwrap();
+    visual.graphics_inputs.push(1);
+    let display = library(
+        &mut circuit,
+        &mut registry,
+        module("visual", Some(visual), ""),
+    );
+    let logic = library(
+        &mut circuit,
+        &mut registry,
+        module("logic", contract(true, false), ""),
+    );
+    let input = add(&mut circuit, Kind::Pin);
+    link(&mut circuit, (input, 0), (display, 1));
+    link(&mut circuit, (input, 0), (logic, 1));
+    let mut sim = Simulator::default();
+    sim.set_headless(true);
+    sim.set_plugins(registry);
+    sim.synchronize(&circuit);
+    assert_eq!(sim.settle_compiled().unwrap().evaluated_plugins, 2);
+    sim.set_input(input, 1);
+    assert_eq!(sim.settle_compiled().unwrap().evaluated_plugins, 1);
+    sim.set_headless(false);
+    assert_eq!(sim.settle_compiled().unwrap().evaluated_plugins, 2);
+    sim.set_input(input, 0);
+    assert_eq!(sim.settle_compiled().unwrap().evaluated_plugins, 2);
+}
+
+#[test]
+fn headless_hierarchy_preserves_sampling_and_mode_through_forks_and_root_changes() {
+    let mut project = Project::default();
+    let mut registry = Registry::default();
+    // This module traps on a second raster call in each VM. A visual settle
+    // from reset would fault after its first state transition.
+    let (root, plugin, _, _) = child(
+        &mut project,
+        &mut registry,
+        module("raster.test", contract(false, true), "raster"),
+    );
+    let part = project.instance(root, Point::new(100, 100)).unwrap();
+    let instance = project.main_circuit_mut().circuit.add_component(part);
+    let main = project.main;
+    let template =
+        crate::CompiledTemplate::new(Arc::new(project.clone()), main, &registry).unwrap();
+    let mut sim =
+        ProjectSimulator::from_template_with_headless(template, registry.clone(), true).unwrap();
+    sim.settle_compiled().unwrap();
+    let saved = sim.checkpoint().unwrap();
+    let mut fork = ProjectSimulator::from_checkpoint(&saved, registry).unwrap();
+    sim.set_headless(false);
+    sim.restore(&saved).unwrap();
+    for runtime in [&mut sim, &mut fork] {
+        runtime.settle_compiled().unwrap();
+        let child = runtime.view(&[instance]).unwrap();
+        assert!(child.headless);
+        assert_eq!(child.plugin_states[&plugin].state, [1]);
+        assert_eq!(child.port_value(plugin, 0), Some(Value::known(1, 1)));
+        runtime.synchronize(&project, root);
+        assert!(runtime.view(&[]).unwrap().headless);
+        runtime.set_headless(false);
+        runtime.synchronize(&project, main);
+        assert!(!runtime.view(&[instance]).unwrap().headless);
+        assert_eq!(runtime.settle_compiled().unwrap().evaluated_plugins, 1);
+        assert_eq!(
+            runtime.view(&[instance]).unwrap().plugin_states[&plugin].state,
+            [1]
+        );
+    }
+}
+
+#[test]
 fn raster_fault_after_state_commit_publishes_error_and_stops_stable_execution() {
     let mut c = Circuit::default();
     let mut registry = Registry::default();

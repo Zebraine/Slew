@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted, implemented. Phases 1–4 are complete for `v0.7.0`. [Phase 5](0008-agent-native-authoring.md) adds native authoring, routing, symbol layout and extraction for `v0.7.x`. Phase 6 remains deferred.
+Accepted, implemented. Phases 1–4 are complete for `v0.7.0`. [Phase 5](0008-agent-native-authoring.md) adds native authoring, routing, symbol layout and extraction for `v0.7.x`. Phase 6A is complete. The remaining Phase 6 work is deferred.
 
 ## Context
 
@@ -40,10 +40,14 @@ The session router owns each live simulator on one thread. Parallel CLI dispatch
 
 A host-configured budget defaults to 512 MiB. Shared source and template allocations retain their leases while referenced. Private runtimes, checkpoints, batch cases and VCD buffers hold separate leases. Admission retries after evicting idle cache entries. The budget is an estimate of resident allocations and excludes virtual address reservations.
 
-### Deferred to v0.7.x (Phases 5–6)
+### v0.7.x scope (Phases 5–6)
 
 5. **Phase 5 — LLM circuit authoring ergonomics**: `connect_ports` collision-aware Manhattan auto-routing and structured subcircuit interface/extraction helpers.
-6. **Phase 6 — Peak headless throughput & formal combinational checks**: ABI 4 opt-in headless `no_graphics` capability, safe-Rust 64-way bit-sliced combinational evaluation and `circuit_equivalence` verification, and selective acyclic subcircuit inlining.
+6. **Phase 6A — Headless plugin execution (complete)**. The Agent and simulator benchmarks skip raster rendering. Stable skips output evaluation for tools with no electrical outputs and caches the rest by electrical dependencies. All sampling, state commits and actions still run under the existing contract. Checkpoints preserve the mode. Returning to visual mode invalidates the output cache.
+
+The rest of Phase 6 remains deferred. It covers safe-Rust 64-way bit-sliced combinational evaluation, `circuit_equivalence` verification and selective acyclic subcircuit inlining.
+
+In ABI 4, `StableContract.no_graphics` defaults to false. Only opted-in LSF1 v1 tools receive request bit 0 on headless `Outputs`. They must return identical four-state signals and empty graphics. Transition requests retain zero flags. The host validates ordinary JSON and legacy frame responses before discarding graphics. Desktop simulation stays visual by default.
 
 ### Stable Contracts
 

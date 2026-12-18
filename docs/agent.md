@@ -50,6 +50,8 @@ The desktop and Agent accept the retired `simulation.mode` and `plugins.wasm_eng
 
 The Agent accepts only Wasmtime ABI 4 plugins. In `simulation_state`, `wasm_engine` is `wasmtime` and `engine` identifies circuit propagation. Sessions reuse compiled code while keeping their simulation and plugin state separate.
 
+Agent sessions, tests, batches and forks skip plugin raster rendering. Stable execution also skips display-only output calls and requests electrical outputs without drawings from plugins that advertise `no_graphics`. Display devices still sample inputs and retain their state in checkpoints.
+
 ## Project sessions
 
 For a circuit, run `logisim-agent cli` and send one JSON object per line in the same process. Each process can hold 64 open project sessions. At the limit, `project_create`, `project_open` and `simulation_fork` return `session_limit`. Use `project_close` to free a slot.

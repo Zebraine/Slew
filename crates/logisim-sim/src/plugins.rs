@@ -112,7 +112,7 @@ impl State {
             event_dirty: false,
         }
     }
-    fn evaluate(&mut self, inputs: Vec<api::Signal>, event: Event) -> bool {
+    fn evaluate(&mut self, inputs: Vec<api::Signal>, event: Event, headless: bool) -> bool {
         if self.error.is_some()
             || (matches!(event, Event::Propagate)
                 && !self.event_dirty
@@ -145,16 +145,15 @@ impl State {
                 let changed = action
                     && (self.state != update.state
                         || self.outputs != update.outputs
-                        || self.graphics != update.graphics);
+                        || (!headless && self.graphics != update.graphics));
                 self.state = update.state;
                 self.outputs = update.outputs;
                 self.graphics = update.graphics;
-                match self
-                    .instance
-                    .as_mut()
-                    .expect("valid plugin instance")
-                    .raster(&self.definition, &self.state, self.raster.as_ref())
-                {
+                if headless {
+                    self.raster = None;
+                    return changed;
+                }
+                match self.render_raster() {
                     Ok(image) => {
                         let raster_changed = action
                             && self.raster.as_ref().map(|i| i.revision)
@@ -174,6 +173,12 @@ impl State {
             }
         }
     }
+    fn render_raster(&mut self) -> Result<Option<Arc<api::raster::Image>>, String> {
+        self.instance
+            .as_mut()
+            .expect("valid plugin instance")
+            .raster(&self.definition, &self.state, self.raster.as_ref())
+    }
     fn fail(&mut self, error: String) {
         self.error = Some(error);
         self.graphics.clear();
@@ -192,6 +197,40 @@ impl State {
     }
 }
 impl Simulator {
+    /// Skip presentation without resetting guest state or resampling clock edges.
+    pub fn set_headless(&mut self, headless: bool) {
+        if self.headless == headless {
+            return;
+        }
+        self.headless = headless;
+        self.invalidate_plugin_outputs();
+        self.refresh_event_rasters = !headless && !self.plugin_states.is_empty();
+        for state in self.plugin_states.values_mut() {
+            state.raster = None;
+        }
+    }
+
+    // Event has no pure vector-output request. Keep its last drawing and only
+    // refresh the state-only raster on return, even if no net changed.
+    pub(crate) fn refresh_event_rasters(&mut self) {
+        let mut failed = Vec::new();
+        for (&id, state) in &mut self.plugin_states {
+            if state.error.is_some() || state.raster.is_some() {
+                continue;
+            }
+            match state.render_raster() {
+                Ok(image) => state.raster = image,
+                Err(message) => {
+                    state.fail(message);
+                    failed.extend(state.drives().map(|(i, v)| ((id, i), v)));
+                }
+            }
+        }
+        for (port, value) in failed {
+            self.drive_port(port, value);
+        }
+    }
+
     pub fn set_plugins(&mut self, plugins: Registry) {
         if self.plugins.same(&plugins) {
             return;
@@ -270,7 +309,7 @@ impl Simulator {
                     .filter(|(target, _)| *target == id)
                     .map_or(Event::Propagate, |(_, event)| event.clone())
             };
-            action_changed |= state.evaluate(inputs, event);
+            action_changed |= state.evaluate(inputs, event, self.headless);
             let drives: Vec<_> = state.drives().collect();
             for (i, v) in drives {
                 self.drive_port((id, i), v);
@@ -304,7 +343,13 @@ impl Simulator {
         self.plugin_states.get(&id).and_then(|s| s.raster.as_ref())
     }
     pub fn plugin_graphics(&self, id: Id) -> Option<&[api::Shape]> {
-        self.plugin_states.get(&id).map(|s| s.graphics.as_slice())
+        self.plugin_states.get(&id).map(|s| {
+            if self.headless {
+                &[][..]
+            } else {
+                s.graphics.as_slice()
+            }
+        })
     }
     /// An instantiated module failed during execution. Unavailable modules remain diagnostic-only.
     pub(crate) fn runtime_plugin_failure(&self) -> Option<&str> {
