@@ -58,16 +58,18 @@ impl ProjectSimulator {
             self.stable_active = true;
         }
         for (path, instance) in &mut self.states {
-            report.evaluated_instructions += instance.sim.stable_combinational_pass();
-            report.evaluated_plugins +=
-                instance
-                    .sim
-                    .stable_plugin_outputs()
-                    .map_err(|reason| Error {
+            let sim = &mut instance.sim;
+            report.evaluated_instructions += sim.stable_combinational_pass();
+            if !sim.plugin_states.is_empty() {
+                report.evaluated_plugins +=
+                    sim.stable_plugin_outputs().map_err(|reason| Error {
                         path: path.clone(),
                         reason,
                     })?;
-            report.evaluated_memories += instance.sim.stable_memory_outputs();
+            }
+            if !sim.memories.entries().is_empty() {
+                report.evaluated_memories += sim.stable_memory_outputs();
+            }
         }
         report.combinational_passes += 1;
         self.refresh_stable_bridges();
@@ -76,6 +78,9 @@ impl ProjectSimulator {
             // this whole-design state sample, including built-in registers.
             let mut error = None;
             for (path, instance) in &mut self.states {
+                if instance.sim.plugin_states.is_empty() {
+                    continue;
+                }
                 match instance.sim.stage_stable_plugins() {
                     Ok(sampled) => {
                         report.sampled_plugins += sampled;
@@ -103,7 +108,9 @@ impl ProjectSimulator {
                 let (sampled, changed) = instance.sim.stable_sample_state();
                 report.sampled_components += sampled;
                 state_changed |= changed;
-                state_changed |= instance.sim.commit_stable_plugins();
+                if !instance.sim.plugin_states.is_empty() {
+                    state_changed |= instance.sim.commit_stable_plugins();
+                }
             }
             report.state_samples += 1;
             if self.pending_drives() == 0 && !state_changed {
