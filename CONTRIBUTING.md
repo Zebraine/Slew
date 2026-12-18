@@ -133,6 +133,7 @@ git diff --cached --stat
 - The English Agent guide `docs/agent.md`, plus `docs/adr/*.md` and `docs/architecture/*.md`. Other files in `docs/` stay local.
 - Explicitly whitelisted comparison records and scripts in `apps/logisim-bench/comparisons/`.
 - `examples/{course,game,agent}/*.lrs`, `examples/course/circ/*.circ`, `examples/game/*.{asm,hex}`, `examples/agent/{README.md,build_showcase.py}` and bundled `plugins/*/*.wasm`.
+- The LumenOS showcase in `examples/agent/lumenOS/` includes `README.md`, `build_lumen_soc.py`, `verify_lumenos.py`, `lumen_soc.lrs`, `lumenos.hex` and `bringup.hex`.
 
 `specs/`, `experiments/`, `fixtures/`, `resources/`, caches and build artifacts stay local and must not be build dependencies.
 Update the whitelist whenever adding required tracked files; never use `git add -f`. Examples use relative plugin paths; re-verify definition matching and examples after updating modules.

@@ -85,6 +85,13 @@
 !/examples/agent/*.lrs
 !/examples/agent/README.md
 !/examples/agent/build_showcase.py
+!/examples/agent/lumenOS/
+!/examples/agent/lumenOS/README.md
+!/examples/agent/lumenOS/build_lumen_soc.py
+!/examples/agent/lumenOS/verify_lumenos.py
+!/examples/agent/lumenOS/lumen_soc.lrs
+!/examples/agent/lumenOS/lumenos.hex
+!/examples/agent/lumenOS/bringup.hex
 
 # Published guides, architectural decisions, and project specifications.
 !/docs/
