@@ -30,7 +30,7 @@ The Agent estimates resident bytes for active simulators (`runtimes`), saved sna
 
 The budget governs admission. Actual RSS also reflects temporary allocations, allocator behavior, thread stacks and the separately bounded Wasmtime module cache. Virtual memory reservations for guest heaps and guard pages are excluded. The existing per-session checkpoint and per-file waveform limits still apply.
 
-A rejected reservation returns `memory_limit`. Inspect `error.details.category`, `limit_bytes`, `used_bytes`, `requested_bytes` and the five counters under `breakdown`. A failed open or fork preserves existing sessions. A rejected checkpoint leaves previous checkpoints usable. Reduce concurrency, close idle sessions or choose a larger budget at startup.
+A rejected reservation returns `memory_limit`. Inspect `error.details.category`, `limit_bytes`, `used_bytes`, `requested_bytes` and the five counters under `breakdown`. A failed create, open or fork preserves existing sessions. A rejected checkpoint leaves previous checkpoints usable. Reduce concurrency, close idle sessions or choose a larger budget at startup.
 
 ### Private Wasmtime cache
 
@@ -52,7 +52,7 @@ The Agent accepts only Wasmtime ABI 4 plugins. In `simulation_state`, `wasm_engi
 
 ## Project sessions
 
-For a circuit, run `logisim-agent cli` and send one JSON object per line in the same process. Each process can hold 64 open project sessions. At the limit, `project_open` and `simulation_fork` return `session_limit`. Use `project_close` to free a slot.
+For a circuit, run `logisim-agent cli` and send one JSON object per line in the same process. Each process can hold 64 open project sessions. At the limit, `project_create`, `project_open` and `simulation_fork` return `session_limit`. Use `project_close` to free a slot.
 
 MCP executes requests in arrival order within each project session. Independent sessions can run concurrently. Simulation within each circuit remains single-threaded. Match replies by JSON-RPC ID. MCP settings operations execute sequentially.
 
@@ -68,14 +68,35 @@ Start in the extracted package or repository root. Replace `ID_FROM_OPEN` with t
 {"tool":"project_close","arguments":{"session":"ID_FROM_OPEN"}}
 ```
 
-CLI and MCP expose the same 30 operations. Use `logisim-agent --help` or MCP `tools/list` for their names and schemas. Use `logisim-agent simulation run --help` for one command. The project snapshot covers every circuit definition. Simulation state includes signals from the active root instance, clock and propagation counters, diagnostics and plugin status.
+CLI and MCP expose the same 31 operations. Use `logisim-agent --help` or MCP `tools/list` for their names and schemas. Use `logisim-agent simulation run --help` for one command. The project snapshot covers every circuit definition. Simulation state includes signals from the active root instance, clock and propagation counters, diagnostics and plugin status.
 
 | Group | Tools |
 | --- | --- |
 | Settings | `settings_catalog`, `settings_get`, `settings_patch` |
 | Catalogs | `project_catalog`, `plugin_catalog` |
-| Projects | `project_open`, `project_snapshot`, `project_netlist`, `project_check`, `project_patch`, `project_save`, `project_convert`, `project_close` |
+| Projects | `project_create`, `project_open`, `project_snapshot`, `project_netlist`, `project_check`, `project_patch`, `project_save`, `project_convert`, `project_close` |
 | Simulation | `simulation_open`, `simulation_state`, `simulation_set_enabled`, `simulation_set_input`, `simulation_plugin_action`, `simulation_step`, `simulation_settle`, `simulation_tick`, `simulation_run`, `simulation_test`, `simulation_batch`, `simulation_memory_read`, `simulation_memory_write`, `simulation_reset`, `simulation_checkpoint`, `simulation_restore`, `simulation_fork` |
+
+### Creating a native project
+
+Run `logisim-agent project create --path FILE.lrs [--main NAME] [--id-seed SEED]`. Like `project open`, this command prints the session summary and keeps reading requests on stdin. Alternatively, send the following requests to `logisim-agent cli`, replacing `ID_FROM_CREATE` with the returned `data.session_id`.
+
+```jsonl
+{"tool":"project_create","arguments":{"path":"board.lrs","main":"Board","id_seed":"demo/board/v1"}}
+{"tool":"project_patch","arguments":{"session":"ID_FROM_CREATE","dry_run":false,"ops":[{"op":"add_circuit","name":"Unit","alias":"unit"},{"op":"add_component","kind":"Pin","position":[20,10],"circuit_alias":"unit","alias":"input"},{"op":"add_component","kind":"subcircuit","position":[100,100],"circuit":1,"circuit_target_alias":"unit"},{"op":"update_component","alias":"input","properties":{"label":"Data"}}]}}
+{"tool":"project_snapshot","arguments":{"session":"ID_FROM_CREATE"}}
+{"tool":"project_save","arguments":{"session":"ID_FROM_CREATE"}}
+```
+
+The `.lrs` path must have an existing parent directory within the configured root. Creation starts one empty circuit with numeric ID 1. Its name defaults to `main` and follows the same rules as `add_circuit`. The target directory is the base for relative plugin sources even before the file exists. The summary has `saved:false` and `source_sha256:null`. Closing the session without saving leaves the target untouched.
+
+Set `id_seed` to a string of 1–128 characters to reproduce document IDs across processes. Repeat the same main name, seed, ordered edits and plugin definitions to generate byte-identical native files. The Agent echoes a supplied seed in the summary and snapshots. The seed is session metadata and stays out of the file. Session handles remain random. Omit the seed for normal random ID allocation.
+
+### Reading snapshot geometry
+
+Each component in `project_snapshot` has inclusive `bounds` in world coordinates, written as `[[min_x,min_y],[max_x,max_y]]`. They enclose the body and every terminal after rotation. External labels are excluded. For example, an 8-bit east-facing Pin at `[30,70]` has bounds `[[-10,54],[30,86]]` and a single port `{"index":0,"name":"io","position":[30,70],"bits":8}`.
+
+Port names are unique within the component. Gates use `out`, `in0`, `in1` and so on. Wasm ports use their declared IDs. Subcircuit instances use trimmed, unique Pin labels. Empty or repeated labels use `pin_<pin ID>` with trailing underscores if needed to avoid a label collision. Use the associated numeric index with simulation tools.
 
 ## Logical connectivity and electrical checks
 
@@ -284,7 +305,7 @@ The bundled controller clears its event queue on `release_all`. To observe queue
 
 ## Declarative tests
 
-A test runs in a fresh, private simulation of the selected circuit (default `main`). Session tests use the current in-memory project. They require only `project_open`. Success, assertion failure and execution errors all leave the session's interactive simulation, RAM, input values and plugin state untouched. The default `reset:true` resets the new simulator before setup. `reset:false` uses its initial open state. For repeatability, tests use seed 1 for Random components whose document seed is automatic (zero).
+A test runs in a fresh, private simulation of the selected circuit (default `main`). Session tests use the current in-memory project. Start a session with `project_open` or `project_create`. Success, assertion failure and execution errors all leave the session's interactive simulation, RAM, input values and plugin state untouched. The default `reset:true` resets the new simulator before setup. `reset:false` uses its initial open state. For repeatability, tests use seed 1 for Random components whose document seed is automatic (zero).
 
 Save this standalone spec as `counter-test.json` in the repository or package root.
 
@@ -421,11 +442,23 @@ Use IDs from your snapshot. After reviewing the preview, repeat the patch with `
 - Wires — `add_wire`, `remove_wire`
 - Wasm instances — `add_plugin`, `update_plugin`
 
+### Batch aliases
+
+Bind an optional `alias` on `add_circuit`, `add_component` or `add_plugin`. Names are case-sensitive, match `[A-Za-z0-9_.-]{1,64}` and share one namespace. The corresponding `changes` entry includes the alias and assigned IDs. Bindings last for that patch only. They are absent from snapshots and saved files.
+
+| Purpose | Choose one field |
+| --- | --- |
+| Owning circuit of a component, plugin or wire operation | `circuit` or `circuit_alias`. Required for additions. Optional when the target identifies its owner unambiguously. |
+| Definition to instantiate with `add_component` of kind `subcircuit` | `circuit_id`, `circuit_agent_id` or `circuit_target_alias` |
+| Existing item or circuit to change | `id`, `agent_id` or `alias`. Wires have no alias binding operation, so use one of their IDs. |
+
+Only earlier additions in the same batch can be referenced. A duplicate binding, unknown name, wrong kind or mismatched owner returns `invalid_edit` at the failing operation and discards the entire patch. [The creation example](#creating-a-native-project) places a child instance and updates a Pin without a snapshot between edits.
+
 ### Saving and converting projects
 
 Use native `.lrs` for new projects. Release packages include only native examples. The repository keeps legacy course copies in `examples/course/circ/` for compatibility checks. The Agent can still read, save and export the supported legacy `.circ` subset.
 
-For CLI flags, put `{"ops":[...],"expected_sha256":"..."}` in an edits file (the hash is optional). A running `logisim-agent cli` or `project open` process also accepts argument arrays on stdin.
+For CLI flags, put `{"ops":[...],"expected_sha256":"..."}` in an edits file (the hash is optional). A running `logisim-agent cli`, `project create` or `project open` process also accepts argument arrays on stdin.
 
 ```jsonl
 ["project","patch","--session","ID_FROM_OPEN","--ops","edits.json","--dry-run"]
@@ -433,9 +466,11 @@ For CLI flags, put `{"ops":[...],"expected_sha256":"..."}` in an edits file (the
 ["project","save","--session","ID_FROM_OPEN","--expected-sha256","SHA_FROM_OPEN_OR_LAST_SAVE"]
 ```
 
-Only explicit save writes the original path. It checks the current file against the session's last disk SHA even when the caller omits the hash. By default it atomically rotates the original bytes to `<file>.bak`. Use `--no-backup` or `backup:false` to skip rotation. A backup failure stops the save. A later target-write failure may leave a complete backup. Agent writers coordinate on a persistent empty `<file>.lock` sidecar. Partial imports are read-only. Saving preserves the current numeric IDs. Reopening allocates numeric IDs for the new session.
+On the first `project_save` after `project_create`, omit `expected_sha256` to create a new file. An existing target returns `conflict`. To replace it deliberately, supply its current SHA-256. A missing or mismatched target then returns `conflict`. A new file has `backup_path:null`. After a successful save, snapshots report `saved:true` and the new `source_sha256`. This indicates a disk baseline even if later edits remain in memory.
 
-Use `project_convert` with `session` and `output` to write a separate `.lrs` or `.circ` copy. The equivalent command in a running CLI session is `["project","convert","--session","ID","--output","board.lrs"]`. A new target is create-only. To replace an existing target, pass its byte SHA-256 as `expected_output_sha256` (CLI `--expected-output-sha256`). Replacement keeps a one-generation backup by default. The response identifies the copy by `path`, `format` and `sha256`. In both CLI and MCP, `project_save` continues to write the path and format opened by that session, including XML for an open `.circ`.
+For opened and previously saved projects, explicit save checks the current file against the session's last disk SHA even when the caller omits the hash. By default it atomically rotates the original bytes to `<file>.bak`. Use `--no-backup` or `backup:false` to skip rotation. A backup failure stops the save. A later target-write failure may leave a complete backup. Agent writers coordinate on a persistent empty `<file>.lock` sidecar. Partial imports are read-only. Saving preserves the current numeric IDs. Reopening allocates numeric IDs for the new session.
+
+Use `project_convert` with `session` and `output` to write a separate `.lrs` or `.circ` copy. Conversion works before the first save, rebases plugin paths to the copy’s directory, and leaves the original session unsaved. The equivalent command in a running CLI session is `["project","convert","--session","ID","--output","board.lrs"]`. A new target is create-only. To replace an existing target, pass its byte SHA-256 as `expected_output_sha256` (CLI `--expected-output-sha256`). Replacement keeps a one-generation backup by default. The response identifies the copy by `path`, `format` and `sha256`. In both CLI and MCP, `project_save` continues to write the path and format opened by that session, including XML for an open `.circ`.
 
 For an unreleased JSON `.lrs`, run `logisim-agent lrs migrate --input old.lrs --output new.lrs` to create a separate binary copy. To view a binary project as JSON, use `logisim-agent lrs inspect --input new.lrs --output project.json`. Both commands require a fresh output file.
 
@@ -472,13 +507,13 @@ ROM `contents` replaces the complete image with at most 65,536 strictly increasi
 
 PLA planes have one row per term. Input cells are `disconnected`, `direct` or `inverted`. Output cells are booleans. Supplied planes must match the final dimensions. Resizing preserves overlapping cells and returns both complete planes in the patch result.
 
-For a subcircuit, pass the owning circuit and the existing target definition separately, for example `{"op":"add_component","circuit":1,"kind":"subcircuit","circuit_id":2,"position":[100,100]}`. You can substitute the target definition’s `circuit_agent_id` for `circuit_id`. The owning `circuit` stays numeric. Its snapshot includes the target name and pin bindings in `circuit_name` and `interface_ports`. Edit its label, font, facing or position. Editing the target Pins updates instance interfaces. Recursive references and removal of a referenced definition are rejected.
+For a subcircuit, pass the owning circuit and the existing target definition separately, for example `{"op":"add_component","circuit":1,"kind":"subcircuit","circuit_id":2,"position":[100,100]}`. You can substitute the target definition’s `circuit_agent_id` or `circuit_target_alias` for `circuit_id`. The owner can also use `circuit_alias`. Its snapshot includes the target name and pin bindings in `circuit_name` and `interface_ports`. Edit its label, font, facing or position. Editing the target Pins updates instance interfaces. Recursive references and removal of a referenced definition are rejected.
 
 Storage patches edit the document attributes. Use the simulation tools for live state. When narrowing a Counter below its current maximum, supply a fitting `counter_max` in the same operation.
 
 ## Persistent object IDs
 
-Each circuit, component and wire in `project_snapshot` has a persistent `agent_id` alongside its numeric `id`. For example, a Pin snapshot includes `{"id":3,"agent_id":"c-0123456789abcdef0123456789abcdef","kind":"Pin"}`. Pass exactly one of `id` and `agent_id` when moving, updating or removing a component, removing a wire, updating a plugin instance, or renaming, removing or setting the main circuit. Across sessions, use the saved `agent_id` directly. If you also supply `circuit`, it must match the owner. A new snapshot maps each persistent ID to its current numeric ID.
+Each circuit, component and wire in `project_snapshot` has a persistent `agent_id` alongside its numeric `id`. For example, a Pin snapshot includes `{"id":3,"agent_id":"c-0123456789abcdef0123456789abcdef","kind":"Pin"}`. Pass exactly one of `id`, `agent_id` or an available [batch alias](#batch-aliases) when moving, updating or removing a component, removing a wire, updating a plugin instance, or renaming, removing or setting the main circuit. Across sessions, use the saved `agent_id` directly. If you also supply `circuit`, it must match the owner. A new snapshot maps each persistent ID to its current numeric ID.
 
 For example, `{"op":"update_component","agent_id":"c-0123456789abcdef0123456789abcdef","properties":{"label":"DATA"}}` updates that Pin even if its numeric ID changed on reopen. Each addition returns both IDs in its change. After wire normalization, `wire_ids` and `wire_agent_ids` list surviving segments in matching order. The first pair is the primary `id` and `agent_id`. If the same batch removes the wire or its circuit, the addition reports its creation IDs and empty segment lists. Repeating a dry-run or applying the same batch to the same session state gives the same IDs.
 

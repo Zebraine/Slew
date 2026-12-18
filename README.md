@@ -120,7 +120,9 @@ Keep `examples/` and `plugins/` in their relative locations when moving projects
 
 The [v0.7.0 Agent showcase](examples/agent/lumenOS/README.md) builds all 14 LumenSoC circuits through the JSON CLI. Run `python3 examples/agent/lumenOS/verify_lumenos.py --jobs 4` to check RV32IM bring-up, boot LumenOS once and run four independent shell sessions from the login checkpoint.
 
-`logisim-agent` exposes 30 operations over the JSON CLI and MCP for settings, project editing, netlists, electrical checks, simulation and [declarative tests](docs/agent.md#declarative-tests) with VCD export. The catalog has 67 entries, including 66 kinds for `add_component` and one dynamic entry for `add_plugin`.
+`logisim-agent` exposes 31 operations over the JSON CLI and MCP for settings, project editing, netlists, electrical checks, simulation and [declarative tests](docs/agent.md#declarative-tests) with VCD export. The catalog has 67 entries, including 66 kinds for `add_component` and one dynamic entry for `add_plugin`.
+
+[Create a native project](docs/agent.md#creating-a-native-project) with `logisim-agent project create --path board.lrs --main Board --id-seed demo/v1`. The optional seed makes builds reproducible. Use [batch aliases](docs/agent.md#batch-aliases) to define and instantiate circuits in one `project_patch`, inspect component bounds and named ports in `project_snapshot`, then publish with `project_save`.
 
 Sessions and tests can share compiled circuit templates. Save a settled state with `simulation_checkpoint`, replay it with `simulation_restore`, or start an independent session with `simulation_fork`. [Checkpoints and forks](docs/agent.md#checkpoints-and-forks) preserve inputs, RAM, registers, plugin state and clock counters in memory.
 

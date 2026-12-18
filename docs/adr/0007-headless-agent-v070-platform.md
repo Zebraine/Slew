@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted, implemented. Phases 1–4 are complete for `v0.7.0`. Phases 5–6 remain deferred to `v0.7.x`.
+Accepted, implemented. Phases 1–4 are complete for `v0.7.0`. [Phase 5A](0008-agent-native-authoring.md) adds native authoring for `v0.7.x`. Routing, extraction and Phase 6 remain deferred.
 
 ## Context
 
