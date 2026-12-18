@@ -42,7 +42,11 @@ fn module(fail: bool, output_code: &str, sample_code: &str) -> Plugin {
         }),
         api::Response::StableOutputs(api::StableOutputs {
             outputs: vec![logisim_sim::Value::known(1, 1).into()],
-            graphics: vec![],
+            graphics: vec![api::Shape::Line {
+                a: [0, 0],
+                b: [10, 0],
+                color: [0, 0, 0, 255],
+            }],
         }),
         if fail {
             api::Response::Error("sample failed".into())
@@ -85,6 +89,55 @@ fn module(fail: bool, output_code: &str, sample_code: &str) -> Plugin {
     ))
     .unwrap();
     Plugin::load(&wasm).unwrap()
+}
+
+#[test]
+fn replacing_projection_releases_unread_signals_graphics_and_document() {
+    let plugin = module(false, "", "");
+    let mut project = Project::default();
+    let id = project
+        .main_circuit_mut()
+        .circuit
+        .add_component(Component::from_plugin(
+            plugin.manifest().components().remove(0),
+            Point::ZERO,
+        ));
+    let mut plugins = Registry::default();
+    plugins.insert(plugin).unwrap();
+    let context = Context {
+        revision: 1,
+        root: project.main,
+        circuit: project.main,
+        project: Arc::new(project),
+        path: vec![],
+        language: Language::English,
+        plugins,
+    };
+    let document = Arc::downgrade(&context.project);
+    let mut engine = Engine::default();
+    let shared = Shared::default();
+    engine.dispatch(Command::Configure(context.clone()), &shared);
+    for command in [
+        Command::Configure(Context {
+            revision: 2,
+            ..context
+        }),
+        Command::Action(2, SimulationAction::Reset),
+        Command::NewDocument,
+    ] {
+        super::support::finish(&mut engine);
+        let snapshot = engine.snapshot().unwrap();
+        let signal = Arc::downgrade(&snapshot.view.ports[&(id, 0)]);
+        let graphics = Arc::downgrade(&snapshot.view.plugin_graphics[&id]);
+        *shared.latest.lock().unwrap() = Some(snapshot);
+        engine.dispatch(command, &shared);
+        assert!(shared.latest.lock().unwrap().is_none());
+        assert!(signal.upgrade().is_none());
+        assert!(graphics.upgrade().is_none());
+    }
+    assert!(document.upgrade().is_none());
+    assert!(engine.sim.view(&[]).is_none());
+    assert!(engine.snapshot().is_none());
 }
 
 #[test]

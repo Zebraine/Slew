@@ -34,6 +34,24 @@ struct Engine {
     unsettled_since: Option<Instant>,
 }
 impl Engine {
+    fn dispatch(&mut self, command: Command, shared: &Shared) {
+        // Invalidate on the producer thread so an in-flight publication cannot
+        // leave the old projection alive while the next circuit settles.
+        let invalidate = match &command {
+            Command::NewDocument | Command::Configure(_) => true,
+            Command::Action(revision, SimulationAction::Reset) => self
+                .context
+                .as_ref()
+                .is_some_and(|context| context.revision == *revision),
+            _ => false,
+        };
+        if invalidate {
+            let old = shared.latest.lock().unwrap().take();
+            drop(old);
+        }
+        self.command(command);
+    }
+
     fn command(&mut self, command: Command) {
         let before = self.sim.ticks();
         match command {
@@ -274,7 +292,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: impl Fn()) {
             std::mem::take(&mut inbox.commands)
         };
         for command in commands {
-            engine.command(command);
+            engine.dispatch(command, &shared);
         }
         // Observe a settled boundary before the scheduler can start another edge.
         // Paused/stepped and faulted states remain eligible even with pending work.
