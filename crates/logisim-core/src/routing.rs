@@ -4,11 +4,11 @@ mod batch;
 mod metrics;
 mod search;
 mod simplify;
+mod tunnels;
 pub use batch::{
     BatchConfig, BatchRoute, NetRequest, NetRoute, RoutePreset, TunnelMode, route_batch,
 };
 pub use metrics::{CircuitMetrics, NetMetrics};
-mod tunnels;
 
 #[cfg(test)]
 mod tests;
@@ -65,7 +65,7 @@ pub fn route(
             result => return result,
         }
     }
-    layout.tunnels(&terminals, bits, tunnel_name)
+    layout.tunnels(&terminals, bits, tunnel_name, false)
 }
 
 fn resolve<'a>(

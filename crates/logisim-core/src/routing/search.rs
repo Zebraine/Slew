@@ -2,9 +2,10 @@ use super::*;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-const MAX_POPS: usize = 40_000;
+pub(super) const MAX_POPS: usize = 40_000;
 const TURN: u64 = 15;
 const CROSSING: u64 = 8;
+#[derive(Clone, Copy)]
 pub(super) struct Costs<'a> {
     pub crossing: u64,
     pub turn: u64,

@@ -6,6 +6,7 @@ impl Layout<'_> {
         terminals: &[&Terminal<'_>],
         bits: u8,
         name: Option<&str>,
+        allow_taps: bool,
     ) -> Result<Route, RouteError> {
         if bits == 0 {
             return Err(RouteError::Blocked);
@@ -29,7 +30,7 @@ impl Layout<'_> {
         for t in terminals {
             // Prefer the requested terminal. An already wired group may have
             // another accessible terminal even if this one is boxed in.
-            let (start, tunnel) = std::iter::once(*t)
+            let Some((start, tunnel)) = std::iter::once(*t)
                 .chain(
                     self.nets
                         .terminals
@@ -37,9 +38,37 @@ impl Layout<'_> {
                         .filter(|p| p.net == t.net && p.point != t.point),
                 )
                 .find_map(|p| self.stub(p, &label, bits, &plan).map(|c| (p.point, c)))
-                .ok_or(RouteError::Blocked)?;
+            else {
+                if allow_taps {
+                    continue;
+                }
+                return Err(RouteError::Blocked);
+            };
             plan.wires.push((start, tunnel.position));
             plan.tunnels.push(tunnel);
+        }
+        // In auto mode, a crowded terminal can still reach a nearby stub
+        // by wire. Place the stubs first so their entire label footprints
+        // become obstacles and all their anchors form one logical trunk.
+        if plan.tunnels.len() != terminals.len() {
+            if plan.tunnels.len() < 2 {
+                return Err(RouteError::Blocked);
+            }
+            let mut c = self.circuit.clone();
+            let mut anchor = None;
+            for t in &plan.tunnels {
+                anchor = Some(c.add_component(t.clone()));
+            }
+            for &(a, b) in &plan.wires {
+                c.add_wire(a, b);
+            }
+            let mut endpoints = vec![(anchor.expect("two or more stubs"), 0)];
+            endpoints.extend(terminals.iter().map(|t| (t.component.id, t.index)));
+            let nets = c.connectivity();
+            let (remaining, _) = resolve(&nets, &endpoints)?;
+            let mut layout = Layout::new(&c, &nets);
+            layout.costs = self.costs;
+            plan.wires.extend(layout.tree(&remaining)?.wires);
         }
         Ok(plan)
     }

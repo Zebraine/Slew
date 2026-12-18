@@ -121,8 +121,8 @@ impl BatchConfig {
         layout.costs = search::Costs {
             crossing: crossing + u64::from(pass) * 80,
             turn,
-            history: Some(history),
-            pops: 12_000,
+            history: (pass > 0).then_some(history),
+            pops: if pass == 0 { search::MAX_POPS } else { 12_000 },
         };
         let policy = self.tunnel_policy;
         let wire_only = self.preset == RoutePreset::ZeroTunnel
@@ -134,47 +134,73 @@ impl BatchConfig {
         if wire_only || (policy == TunnelMode::GlobalOnly && !tunnel_only) {
             return layout.tree(&terminals);
         }
-        let auto = policy == TunnelMode::Auto;
-        let exceeds = job.span
-            > u64::from(
-                self.max_wire_span
-                    .unwrap_or(if auto { 1600 } else { u32::MAX }),
-            )
-            || job.fanout
-                > self
-                    .max_fanout_direct
-                    .unwrap_or(if auto { 10 } else { u32::MAX });
-        if !(tunnel_only || auto && exceeds) {
-            match layout.tree(&terminals) {
-                Ok(route) if !exceeds => {
-                    let max = self
+        let automatic = policy == TunnelMode::Auto && !tunnel_only;
+        let tunnels = || {
+            let name = label(c, job.request.name.as_deref());
+            layout.tunnels(&terminals, bits, name.as_deref(), automatic)
+        };
+        if tunnel_only {
+            return tunnels();
+        }
+
+        let exceeds_limit = self
+            .max_wire_span
+            .is_some_and(|max| job.span > u64::from(max))
+            || self.max_fanout_direct.is_some_and(|max| job.fanout > max);
+        let exceeds_default = automatic
+            && ((self.max_wire_span.is_none() && job.span > 1600)
+                || (self.max_fanout_direct.is_none() && job.fanout > 10));
+        // Try preferred stubs first on long/global Auto nets. If labels
+        // cannot fit, keep direct wiring available within explicit limits.
+        if automatic && (exceeds_limit || exceeds_default) {
+            match tunnels() {
+                Err(RouteError::Blocked) if !exceeds_limit => {
+                    let route = layout.tree(&terminals)?;
+                    if self
                         .max_crossings
-                        .unwrap_or(if auto { 14 } else { u32::MAX });
-                    if max == u32::MAX {
-                        return Ok(route);
+                        .is_some_and(|limit| layout.over_budget(&route, &terminals, limit))
+                    {
+                        return Err(RouteError::Blocked);
                     }
-                    let foreign =
-                        |i: usize| !terminals.iter().any(|t| t.net == topology.wire_nets[i]);
-                    let count = route
-                        .wires
-                        .iter()
-                        .flat_map(|&(a, b)| {
-                            c.wires.iter().enumerate().filter_map(move |(i, &w)| {
-                                metrics::intersection(a, b, w).filter(|_| foreign(i))
-                            })
-                        })
-                        .take(max as usize + 1)
-                        .count();
-                    if count <= max as usize {
-                        return Ok(route);
-                    }
+                    return Ok(route);
                 }
-                Ok(_) | Err(RouteError::Blocked) => {}
-                Err(e) => return Err(e),
+                result => return result,
             }
         }
-        let name = label(c, job.request.name.as_deref());
-        layout.tunnels(&terminals, bits, name.as_deref())
+        match layout.tree(&terminals) {
+            Ok(route) if !exceeds_limit => {
+                let limit = self.max_crossings.or(automatic.then_some(14));
+                if limit.is_none_or(|max| !layout.over_budget(&route, &terminals, max)) {
+                    return Ok(route);
+                }
+                match tunnels() {
+                    Err(RouteError::Blocked) if automatic && self.max_crossings.is_none() => {
+                        Ok(route)
+                    }
+                    result => result,
+                }
+            }
+            Ok(_) | Err(RouteError::Blocked) => tunnels(),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl Layout<'_> {
+    fn over_budget(&self, route: &Route, terminals: &[&Terminal<'_>], limit: u32) -> bool {
+        let mut crossed = BTreeSet::new();
+        for &(a, b) in &route.wires {
+            for (i, &wire) in self.circuit.wires.iter().enumerate() {
+                if let Some(p) = metrics::intersection(a, b, wire)
+                    && !terminals.iter().any(|t| t.net == self.nets.wire_nets[i])
+                    && crossed.insert(p)
+                    && crossed.len() > limit as usize
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -295,7 +321,7 @@ pub fn route_batch(
     let mut best: Option<Candidate> = None;
     let mut history = BTreeMap::new();
     let mut stale = 0;
-    for pass in 0..config.congestion_passes.clamp(1, 16) {
+    'passes: for pass in 0..config.congestion_passes.clamp(1, 16) {
         let mut c = circuit.clone();
         let mut owners = vec![None; c.wires.len()];
         let mut candidate = Candidate::default();
@@ -307,7 +333,11 @@ pub fn route_batch(
             if old.retry.is_empty() || stale >= 2 {
                 break;
             }
-            order = old.retry.iter().copied().take(48).collect();
+            order = if !old.blocked.is_empty() {
+                old.blocked.iter().copied().collect()
+            } else {
+                old.retry.iter().copied().take(48).collect()
+            };
             // If a leg failed, free nearby routes too so it gets first choice.
             for &i in &old.blocked {
                 if order.len() >= 64 {
@@ -362,16 +392,28 @@ pub fn route_batch(
                 apply(&mut c, &mut owners, i, &net.route);
             }
         }
+        // Recover feasibility before spending search effort on crossing
+        // reductions. Inflate costs only after obtaining a complete plan.
+        let negotiation = if best.as_ref().is_some_and(|b| !b.blocked.is_empty()) {
+            0
+        } else {
+            pass
+        };
         for &i in &order {
             let net = &mut candidate.plan.nets[i];
             net.span = jobs[i].span;
-            match config.plan(&c, &jobs[i], &history, pass) {
+            match config.plan(&c, &jobs[i], &history, negotiation) {
                 Ok(route) => {
                     apply(&mut c, &mut owners, i, &route);
                     net.route = route;
                 }
                 Err(RouteError::Blocked) => {
                     candidate.blocked.insert(i);
+                    // A partial plan can never beat a complete one.
+                    if best.as_ref().is_some_and(|b| b.blocked.is_empty()) {
+                        stale += 1;
+                        continue 'passes;
+                    }
                 }
                 Err(error) => return Err(error),
             }

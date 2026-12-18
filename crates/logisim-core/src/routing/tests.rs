@@ -472,3 +472,49 @@ fn six_hundred_local_nets() {
     assert_eq!(batch.total_crossings, 0);
     assert!(batch.nets.iter().all(|r| r.route.wires.len() == 2));
 }
+
+#[test]
+fn auto_can_tap_a_remote_stub_when_one_label_would_hit_a_foreign_wire() {
+    let mut c = Circuit::default();
+    let crowded = pin(&mut c, 0, 0, Facing::East);
+    let local = pin(&mut c, 200, 0, Facing::West);
+    let remote = pin(&mut c, 2500, 0, Facing::West);
+    c.add_wire(Point::new(10, -80), Point::new(10, 80));
+    let auto = BatchConfig {
+        tunnel_policy: TunnelMode::Auto,
+        ..Default::default()
+    };
+    let job = request(vec![crowded, local, remote]);
+    let direct = route_batch(
+        &c,
+        std::slice::from_ref(&job),
+        &BatchConfig {
+            preset: RoutePreset::ZeroTunnel,
+            ..auto
+        },
+    )
+    .unwrap();
+    assert!(direct.nets[0].route.tunnels.is_empty());
+    let pair = request(vec![crowded, remote]);
+    let flexible = route_batch(&c, std::slice::from_ref(&pair), &auto).unwrap();
+    assert!(flexible.nets[0].route.tunnels.is_empty());
+    assert_eq!(
+        route_batch(
+            &c,
+            &[pair],
+            &BatchConfig {
+                max_wire_span: Some(1000),
+                ..auto
+            }
+        ),
+        Err(RouteError::Blocked)
+    );
+    let mut batch = route_batch(&c, &[job], &auto).unwrap();
+    let net = batch.nets.pop().unwrap();
+    assert_eq!(net.route.tunnels.len(), 2);
+    assert_eq!(net.crossings, 1);
+    apply(&mut c, net.route);
+    let nets = c.connectivity();
+    assert_eq!(nets.net_count, 2);
+    assert!(nets.terminals.iter().all(|p| p.net != nets.wire_nets[0]));
+}
