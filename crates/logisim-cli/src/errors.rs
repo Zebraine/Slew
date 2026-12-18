@@ -1,9 +1,5 @@
-//! Stable codes returned by the Agent, with explanations for the public reference.
+//! Stable codes returned by the CLI.
 pub(crate) const CODES: &[(&str, &str)] = &[
-    (
-        "already_initialized",
-        "MCP has already negotiated this connection.",
-    ),
     ("ambiguous_id", "Qualify the item ID with its circuit."),
     (
         "ambiguous_target",
@@ -58,7 +54,6 @@ pub(crate) const CODES: &[(&str, &str)] = &[
         "invalid_property",
         "A property name or value is invalid for this component.",
     ),
-    ("invalid_request", "The JSON-RPC request is malformed."),
     (
         "invalid_settings",
         "The preference data or patch is invalid.",
@@ -76,7 +71,6 @@ pub(crate) const CODES: &[(&str, &str)] = &[
         "memory_limit",
         "The estimated resident memory would exceed the host budget.",
     ),
-    ("method_not_found", "The JSON-RPC method is unknown."),
     (
         "no_clocks",
         "The selected hierarchy has no clock to advance.",
@@ -86,10 +80,6 @@ pub(crate) const CODES: &[(&str, &str)] = &[
         "This circuit cannot use combinational verification.",
     ),
     ("not_found", "The requested file or directory is missing."),
-    (
-        "not_initialized",
-        "Complete MCP initialization before using tools.",
-    ),
     ("not_settled", "Settle pending propagation first."),
     (
         "partial_project",
@@ -135,10 +125,6 @@ pub(crate) const CODES: &[(&str, &str)] = &[
         "The key does not exist in the portable settings catalog.",
     ),
     (
-        "unknown_tool",
-        "The requested tool is absent from the catalog.",
-    ),
-    (
         "unsupported_component",
         "The component does not support this edit.",
     ),
@@ -146,5 +132,5 @@ pub(crate) const CODES: &[(&str, &str)] = &[
         "width_mismatch",
         "The connected ports require incompatible widths.",
     ),
-    ("worker_stopped", "An Agent worker stopped unexpectedly."),
+    ("worker_stopped", "A CLI worker stopped unexpectedly."),
 ];

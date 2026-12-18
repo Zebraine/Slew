@@ -20,49 +20,9 @@ fn replay_and_branch_register_ram_and_opaque_wasm_state() {
         std::env::temp_dir().join(format!("checkpoint-{:016x}.lrs", getrandom::u64().unwrap()));
     fs::write(&path, native(project)).unwrap();
 
-    for (transport, mode) in [("cli", "event"), ("mcp", "stable")] {
-        let mut client = Client::start(&[transport]);
-        if transport == "mcp" {
-            client.initialize("2025-11-25");
-        }
-        let mut call = |tool: &str, args: Value| {
-            let result = if transport == "mcp" {
-                client.tool(tool, args)["result"]["structuredContent"].clone()
-            } else {
-                let id = &args["session"];
-                let request = match tool {
-                    "simulation_checkpoint" => json!([
-                        "simulation",
-                        "checkpoint",
-                        "--session",
-                        id,
-                        "--label",
-                        args["label"]
-                    ]),
-                    "simulation_restore" => json!([
-                        "simulation",
-                        "restore",
-                        "--session",
-                        id,
-                        "--checkpoint",
-                        args["checkpoint"]
-                    ]),
-                    "simulation_fork" => json!([
-                        "simulation",
-                        "fork",
-                        "--session",
-                        id,
-                        "--checkpoint",
-                        args["checkpoint"]
-                    ]),
-                    _ => json!({"tool":tool,"arguments":args}),
-                };
-                client.send(request);
-                client.read()
-            };
-            assert_eq!(result["ok"], true, "{tool}: {result}");
-            result["data"].clone()
-        };
+    for (jobs, mode) in [("1", "event"), ("4", "stable")] {
+        let mut client = Client::start(&["serve", "--jobs", jobs]);
+        let mut call = |tool: &str, args: Value| client.data(tool, args);
         let parent = call("project_open", json!({"path":path}))["session_id"].clone();
         let args = json!({"session":parent});
         let opened = call("simulation_open", json!({"session":parent,"mode":mode}));

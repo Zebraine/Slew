@@ -1,12 +1,8 @@
-//! Supervise a trusted Python script. Root checks apply to Agent file operations.
+//! Supervise a trusted Python script. Root checks apply to CLI file operations.
 //! The interpreter itself runs with the caller's OS permissions.
 mod bridge;
-mod options;
-pub(crate) use options::usage;
-
-use crate::{Error, Result, Service, io, schema::SDK};
+use crate::{Error, Result, Service, io, python::SDK};
 use bridge::Bridge;
-use options::Options;
 use serde_json::{Value, json};
 use std::{
     env,
@@ -125,8 +121,26 @@ sys.path[0] = os.path.dirname(sys.argv[0])
 runpy.run_path(sys.argv[0], run_name="__main__")
 "#;
 
-pub fn run(service: Service, args: &[OsString]) -> Result<Value> {
-    let opts = Options::parse(&service, args)?;
+pub fn run(
+    service: Service,
+    script: &std::path::Path,
+    python: Option<&OsStr>,
+    timeout: Duration,
+    args: &[OsString],
+) -> Result<Value> {
+    let script = std::path::absolute(service.resolve_path(script)?).map_err(io::file_error)?;
+    if script.to_str().is_none()
+        || !script
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("py"))
+    {
+        return Err(Error::invalid(
+            "Expected a UTF-8 script path ending in .py.",
+        ));
+    }
+    if !script.metadata().map_err(io::file_error)?.is_file() {
+        return Err(Error::invalid("Expected a regular script file."));
+    }
     let directory = Directory::create()?;
     let mut paths = vec![directory.0.clone()];
     if let Some(existing) = env::var_os("PYTHONPATH") {
@@ -141,41 +155,31 @@ pub fn run(service: Service, args: &[OsString]) -> Result<Value> {
     let token = random_hex()?;
     let mut bridge = Bridge::bind(service, token.clone()).map_err(io::file_error)?;
     let address = bridge.address().map_err(io::file_error)?;
-    let spawn = |python: &OsStr| {
-        let mut command = Command::new(python);
+    let spawn = |interpreter: &OsStr| {
+        let mut command = Command::new(interpreter);
         command
             .args(["-B", "-u", "-c", BOOTSTRAP])
             .arg(&directory.0)
-            .arg(&opts.script)
-            .args(opts.args)
+            .arg(&script)
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("PYTHONPATH", &python_path)
             .env("PYTHONIOENCODING", "utf-8")
             .env("LOGISIM_CLI_ADDR", &address)
-            .env("LOGISIM_CLI_TOKEN", &token)
-            .env(
-                "LOGISIM_CLI_POLICY_FIELDS",
-                json!(opts.policy_fields).to_string(),
-            )
-            .env("LOGISIM_CLI_POLICY", json!(opts.policy).to_string());
-        for (key, path) in [
-            ("LOGISIM_CLI_OUTPUT", &opts.output),
-            ("LOGISIM_CLI_ROOT", &root),
-        ] {
-            if let Some(path) = path {
-                command.env(key, path);
-            } else {
-                command.env_remove(key);
-            }
+            .env("LOGISIM_CLI_TOKEN", &token);
+        if let Some(path) = &root {
+            command.env("LOGISIM_CLI_ROOT", path);
+        } else {
+            command.env_remove("LOGISIM_CLI_ROOT");
         }
         command.spawn()
     };
     let start = Instant::now();
-    let child = spawn(opts.python.unwrap_or(OsStr::new("python3")))
+    let child = spawn(python.unwrap_or(OsStr::new("python3")))
         .or_else(|e| {
-            if cfg!(windows) && opts.python.is_none() && e.kind() == stdio::ErrorKind::NotFound {
+            if cfg!(windows) && python.is_none() && e.kind() == stdio::ErrorKind::NotFound {
                 spawn(OsStr::new("python"))
             } else {
                 Err(e)
@@ -190,11 +194,11 @@ pub fn run(service: Service, args: &[OsString]) -> Result<Value> {
     let mut child = Interpreter(child);
     let stdout = Capture::start(child.0.stdout.take().unwrap())?;
     let stderr = Capture::start(child.0.stderr.take().unwrap())?;
-    let (status, timeout) = loop {
+    let (status, timed_out) = loop {
         if let Some(status) = child.0.try_wait().map_err(io::file_error)? {
             break (status, false);
         }
-        if start.elapsed() >= opts.timeout {
+        if start.elapsed() >= timeout {
             child.0.kill().map_err(io::file_error)?;
             break (child.0.wait().map_err(io::file_error)?, true);
         }
@@ -205,14 +209,14 @@ pub fn run(service: Service, args: &[OsString]) -> Result<Value> {
     let (stdout, stdout_truncated) = stdout.finish();
     let (stderr, stderr_truncated) = stderr.finish();
     let result = json!({
-        "script":opts.script, "exit_code":status.code(), "output":opts.output,
-        "policy":opts.policy, "requests_served":requests, "duration_ms":start.elapsed().as_millis(),
+        "script":script, "exit_code":status.code(),
+        "requests_served":requests, "duration_ms":start.elapsed().as_millis(),
         "stdout":stdout,"stderr":stderr, "stdout_truncated":stdout_truncated,"stderr_truncated":stderr_truncated
     });
-    let mut error = if timeout {
+    let mut error = if timed_out {
         Error::new(
             "script_timeout",
-            format!("Script exceeded {} seconds.", opts.timeout.as_secs()),
+            format!("Script exceeded {} seconds.", timeout.as_secs()),
         )
     } else if !status.success() {
         Error::new("script_failed", format!("Python exited with {status}."))

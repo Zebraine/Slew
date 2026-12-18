@@ -27,7 +27,7 @@ pub(super) fn assert_equivalent_circuits(left: &Value, right: &Value) {
     assert_eq!(design(left.clone()), design(right.clone()));
 }
 
-/// Independent sessions propose independent tags. Compare both transports' complete
+/// Independent sessions propose independent tags. Compare both servers' complete
 /// change lists after checking and replacing only addition tags with their numeric references.
 pub(super) fn assert_equivalent_changes(left: &Value, right: &Value) {
     let normalized = |mut changes: Value| {
@@ -87,11 +87,10 @@ pub(super) fn assert_equivalent_files(left: &Path, right: &Path) {
 }
 
 #[test]
-fn cli_save_and_mcp_open_copy_share_persistent_ids_even_after_numeric_reassignment() {
+fn save_and_open_copy_share_persistent_ids_even_after_numeric_reassignment() {
     use super::Client;
     use serde_json::json;
-    let tmp =
-        std::env::temp_dir().join(format!("agent-persist-{:016x}", getrandom::u64().unwrap()));
+    let tmp = std::env::temp_dir().join(format!("cli-persist-{:016x}", getrandom::u64().unwrap()));
     fs::create_dir(&tmp).unwrap();
     let small = tmp.join("small.circ");
     let copy = tmp.join("copy.circ");
@@ -100,23 +99,17 @@ fn cli_save_and_mcp_open_copy_share_persistent_ids_even_after_numeric_reassignme
     <circuit name="child"><comp lib="w" name="Pin" loc="(0,0)"/></circuit></project>"##;
     fs::write(&small, xml).unwrap();
     let root = tmp.to_str().unwrap();
-    let mut first = Client::start(&["--root", root, "project", "open", "--path", "small.circ"]);
+    let mut first = Client::start(&["--root", root, "serve"]);
+    first.send(json!({"tool":"project_open","arguments":{"path":"small.circ"}}));
     let opened = first.read()["data"].clone();
     let id = &opened["session_id"];
     let snapshot = |cli: &mut Client| {
-        cli.send(json!(["project", "snapshot", "--session", id]));
+        cli.send(json!({"tool":"project_snapshot","arguments":{"session":id}}));
         cli.read()["data"]["circuits"].clone()
     };
     let before = snapshot(&mut first);
     assert_eq!(fs::read(&small).unwrap(), xml.as_bytes());
-    first.send(json!([
-        "project",
-        "save",
-        "--session",
-        id,
-        "--expected-sha256",
-        opened["source_sha256"]
-    ]));
+    first.send(json!({"tool":"project_save","arguments":{"session":id,"expected_sha256":opened["source_sha256"]}}));
     let saved = first.read()["data"].clone();
     assert_eq!(saved["saved"], true);
     assert_eq!(snapshot(&mut first), before);
@@ -127,16 +120,15 @@ fn cli_save_and_mcp_open_copy_share_persistent_ids_even_after_numeric_reassignme
     );
     fs::copy(&small, &copy).unwrap();
 
-    let mut mcp = Client::start(&["--root", root, "mcp"]);
-    mcp.initialize("2025-11-25");
+    let mut parallel = Client::start(&["--root", root, "serve", "--jobs", "4"]);
     for file in ["small.circ", "copy.circ"] {
-        let opened = mcp.tool("project_open", json!({"path":file}));
-        let data = &opened["result"]["structuredContent"]["data"];
+        let opened = parallel.tool("project_open", json!({"path":file}));
+        let data = &opened["data"];
         let args = json!({"session":data["session_id"]});
         assert_eq!(data["source_sha256"], saved["source_sha256"]);
-        let response = mcp.tool("project_snapshot", args.clone());
-        assert_eq!(response["result"]["isError"], false);
-        let after = &response["result"]["structuredContent"]["data"]["circuits"];
+        let response = parallel.tool("project_snapshot", args.clone());
+        assert_eq!(response["ok"], true);
+        let after = &response["data"]["circuits"];
         for (a, b) in before
             .as_array()
             .unwrap()
@@ -161,13 +153,10 @@ fn cli_save_and_mcp_open_copy_share_persistent_ids_even_after_numeric_reassignme
             before[0]["components"][0]["id"],
             after[0]["components"][0]["id"]
         );
-        let again = mcp.tool("project_save", args);
-        assert_eq!(
-            again["result"]["structuredContent"]["data"]["source_sha256"],
-            saved["source_sha256"]
-        );
+        let again = parallel.tool("project_save", args);
+        assert_eq!(again["data"]["source_sha256"], saved["source_sha256"]);
     }
-    mcp.finish();
+    parallel.finish();
     assert_eq!(fs::read(&copy).unwrap(), fs::read(&small).unwrap());
     assert_eq!(
         fs::read(copy.with_extension("circ.bak")).unwrap(),
@@ -177,71 +166,63 @@ fn cli_save_and_mcp_open_copy_share_persistent_ids_even_after_numeric_reassignme
 }
 
 #[test]
-fn saved_ids_target_the_same_objects_through_cli_ops_files_and_mcp_after_reopen() {
+fn saved_ids_target_the_same_objects_through_preview_and_apply_after_reopen() {
     use super::Client;
     use serde_json::json;
-    let dir = std::env::temp_dir().join(format!("agent-refs-{:016x}", getrandom::u64().unwrap()));
+    let dir = std::env::temp_dir().join(format!("cli-refs-{:016x}", getrandom::u64().unwrap()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("test.circ");
     let source = r##"<project version="1.0" source="logisim-rs-plugin-v1"><lib name="w" desc="#Wiring"/><main name="main"/><circuit name="main"><comp lib="w" loc="(0,0)" name="Pin"/><wire from="(0,0)" to="(50,0)"/></circuit></project>"##;
     fs::write(&path, source).unwrap();
     let root = dir.to_str().unwrap();
-    let mut first = Client::start(&["--root", root, "project", "open", "--path", "test.circ"]);
+    let mut first = Client::start(&["--root", root, "serve"]);
+    first.send(json!({"tool":"project_open","arguments":{"path":"test.circ"}}));
     let opened = first.read();
     assert_eq!(opened["data"]["partial"], false, "{opened}");
     let first_id = opened["data"]["session_id"].clone();
-    first.send(json!(["project", "snapshot", "--session", first_id]));
+    first.send(json!({"tool":"project_snapshot","arguments":{"session":first_id}}));
     let initial = first.read()["data"]["circuits"][0].clone();
     let pin = &initial["components"][0];
     let wire = &initial["wires"][0];
-    first.send(json!(["project", "save", "--session", first_id]));
+    first.send(json!({"tool":"project_save","arguments":{"session":first_id}}));
     assert_eq!(first.read()["ok"], true);
     first.finish();
 
     let ops = json!([{"op":"remove_wire","agent_id":wire["agent_id"]},
         {"op":"move_component","agent_id":pin["agent_id"],"position":[100,50]},
         {"op":"update_component","agent_id":pin["agent_id"],"properties":{"label":"saved pin"}}]);
-    fs::write(dir.join("edits.json"), json!({"ops":ops}).to_string()).unwrap();
     let saved = fs::read(&path).unwrap();
-    let mut cli = Client::start(&["--root", root, "project", "open", "--path", "test.circ"]);
+    let mut cli = Client::start(&["--root", root, "serve"]);
+    cli.send(json!({"tool":"project_open","arguments":{"path":"test.circ"}}));
     let session = cli.read()["data"]["session_id"].clone();
-    cli.send(json!([
-        "project",
-        "patch",
-        "--session",
-        session,
-        "--ops",
-        "edits.json",
-        "--dry-run"
-    ]));
+    cli.send(
+        json!({"tool":"project_patch","arguments":{"session":session,"ops":ops,"dry_run":true}}),
+    );
     let preview = cli.read()["data"]["changes"].clone();
     assert_eq!(preview[1]["agent_id"], pin["agent_id"]);
     assert_ne!(preview[1]["id"], pin["id"]);
     cli.finish();
 
-    let mut mcp = Client::start(&["--root", root, "mcp"]);
-    mcp.initialize("2025-11-25");
-    let open = mcp.tool("project_open", json!({"path":"test.circ"}));
-    let session = &open["result"]["structuredContent"]["data"]["session_id"];
-    let patch = mcp.tool(
+    let mut parallel = Client::start(&["--root", root, "serve", "--jobs", "4"]);
+    let open = parallel.tool("project_open", json!({"path":"test.circ"}));
+    let session = &open["data"]["session_id"];
+    let patch = parallel.tool(
         "project_patch",
         json!({"session":session,"ops":ops,"dry_run":false}),
     );
-    assert_eq!(patch["result"]["isError"], false);
-    assert_eq!(
-        patch["result"]["structuredContent"]["data"]["changes"],
-        preview
-    );
+    assert_eq!(patch["ok"], true);
+    assert_eq!(patch["data"]["changes"], preview);
     assert_eq!(fs::read(&path).unwrap(), saved);
     assert_eq!(
-        mcp.tool("project_save", json!({"session":session}))["result"]["isError"],
-        false
+        parallel.tool("project_save", json!({"session":session}))["ok"],
+        true
     );
-    mcp.finish();
+    parallel.finish();
     assert_eq!(fs::read(path.with_extension("circ.bak")).unwrap(), saved);
-    let mut last = Client::start(&["--root", root, "project", "open", "--path", "test.circ"]);
+    let mut last = Client::start(&["--root", root, "serve"]);
+    last.send(json!({"tool":"project_open","arguments":{"path":"test.circ"}}));
     let session = last.read()["data"]["session_id"].clone();
-    last.send(json!(["project", "snapshot", "--session", session]));
+    last.send(json!({"tool":"project_snapshot","arguments":{"session":session}}));
     let circuit = last.read()["data"]["circuits"][0].clone();
     assert_eq!(circuit["wires"], json!([]));
     assert_eq!(circuit["components"][0]["label"], "saved pin");

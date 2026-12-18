@@ -1,4 +1,4 @@
-//! Local agent protocol. A service owns its sessions for the lifetime of one transport.
+//! Local CLI protocol. A service owns its sessions for the lifetime of one transport.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -10,14 +10,13 @@ pub mod cli;
 mod digest;
 mod errors;
 pub mod io;
-pub mod mcp;
 mod memory;
 mod native;
 mod paths;
 mod plugins;
 pub mod policy;
 mod project;
-pub mod schema;
+pub mod python;
 pub mod script;
 mod settings;
 mod simulation;
@@ -42,7 +41,7 @@ impl Error {
     pub fn new(code: &'static str, message: impl ToString) -> Self {
         debug_assert!(
             errors::CODES.iter().any(|(name, _)| *name == code),
-            "Unregistered Agent error {code}"
+            "Unregistered CLI error {code}"
         );
         Self {
             code,

@@ -40,7 +40,7 @@ impl State {
             let mut service = self
                 .service
                 .lock()
-                .map_err(|_| stdio::Error::other("Agent stopped"))?;
+                .map_err(|_| stdio::Error::other("CLI stopped"))?;
             if self.stopped.load(Ordering::Acquire) {
                 return Err(stdio::ErrorKind::Interrupted.into());
             }
@@ -87,7 +87,7 @@ impl Bridge {
                     .swap_remove(i)
                     .1
                     .join()
-                    .map_err(|_| stdio::Error::other("Agent bridge stopped"))?;
+                    .map_err(|_| stdio::Error::other("CLI bridge stopped"))?;
             }
         }
         let (socket, _) = match self.listener.accept() {
@@ -106,7 +106,7 @@ impl Bridge {
             let shutdown = socket.try_clone()?;
             let state = self.state.clone();
             let worker = thread::Builder::new()
-                .name("agent-script".into())
+                .name("cli-script".into())
                 .spawn(move || {
                     // Malformed authentication and disconnects only end this peer.
                     let _ = state.serve(&socket);

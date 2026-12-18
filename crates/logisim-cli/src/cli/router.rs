@@ -1,7 +1,7 @@
 //! One FIFO mailbox and owner per session. A fork reserves its ID on the
 //! connection thread, takes its snapshot in source order, and binds new VMs
 //! on the child thread. Only the source waits for that child's startup.
-use super::tool_frame;
+use super::frame;
 use crate::{Error, Request, Service, new_session_id, project::ForkSeed, unknown_session};
 use serde_json::Value;
 use std::{
@@ -22,23 +22,21 @@ enum State {
     Closing,
 }
 
-type Encode = fn(&Value, crate::Result<Value>) -> Vec<u8>;
 type Notify = Box<dyn Fn(Completion) + Send>;
 type Execute = Box<dyn FnMut(&mut Service, Request) -> crate::Result<Value> + Send>;
 
 enum Start {
-    Open(Box<Request>, Value),
+    Open(Box<Request>, u64),
     Fork(Box<ForkSeed>, Sender<crate::Result<Value>>),
 }
 
 struct Job {
-    id: Value,
     request: crate::Result<Request>,
     fork: Option<(String, Notify)>,
 }
 
 struct Pending {
-    id: Value,
+    id: u64,
     reserved: Option<String>,
 }
 
@@ -64,7 +62,6 @@ enum Outcome {
 impl Worker {
     fn spawn(
         host: &Service,
-        encode: Encode,
         session: String,
         start: Start,
         mut execute: Execute,
@@ -76,7 +73,7 @@ impl Worker {
         let state = match &start {
             Start::Open(_, id) => {
                 pending.push_back(Pending {
-                    id: id.clone(),
+                    id: *id,
                     reserved: None,
                 });
                 State::Opening
@@ -95,10 +92,10 @@ impl Worker {
                 let mut registered = state == State::Opening;
                 let run = || {
                     match start {
-                        Start::Open(request, id) => {
+                        Start::Open(request, _) => {
                             let opened = service.open_session(session.clone(), *request);
                             let ready = opened.is_ok();
-                            let frame = encode(&id, opened);
+                            let frame = frame(opened);
                             if !ready {
                                 return Some(frame);
                             }
@@ -120,12 +117,10 @@ impl Worker {
                             };
                             let result = service
                                 .fork_seed(&session, checkpoint)
-                                .and_then(|seed| Self::fork(&service, encode, key, seed, notify));
+                                .and_then(|seed| Self::fork(&service, key, seed, notify));
                             let outcome = match result {
-                                Ok((worker, data)) => {
-                                    Outcome::Reply(encode(&job.id, Ok(data)), Some(worker))
-                                }
-                                Err(error) => Outcome::Reply(encode(&job.id, Err(error)), None),
+                                Ok((worker, data)) => Outcome::Reply(frame(Ok(data)), Some(worker)),
+                                Err(error) => Outcome::Reply(frame(Err(error)), None),
                             };
                             report(outcome);
                             continue;
@@ -134,7 +129,7 @@ impl Worker {
                         let result = job
                             .request
                             .and_then(|request| execute(&mut service, request));
-                        let frame = encode(&job.id, result);
+                        let frame = frame(result);
                         if closing {
                             return Some(frame);
                         }
@@ -160,7 +155,6 @@ impl Worker {
 
     fn fork(
         host: &Service,
-        encode: Encode,
         key: String,
         seed: ForkSeed,
         notify: Notify,
@@ -168,7 +162,6 @@ impl Worker {
         let (ready, rx) = mpsc::channel();
         let worker = Self::spawn(
             host,
-            encode,
             key,
             Start::Fork(Box::new(seed), ready),
             Box::new(Service::call),
@@ -190,7 +183,6 @@ impl Worker {
 }
 
 pub(crate) struct Router {
-    encode: Encode,
     service: Service,
     // None is a reserved slot, counted immediately against the session limit.
     workers: HashMap<String, Option<Worker>>,
@@ -198,13 +190,8 @@ pub(crate) struct Router {
 
 impl Router {
     pub fn new(service: Service) -> Self {
-        Self::with_encoder(service, tool_frame)
-    }
-
-    pub fn with_encoder(service: Service, encode: Encode) -> Self {
         Self {
             service,
-            encode,
             workers: HashMap::new(),
         }
     }
@@ -218,7 +205,7 @@ impl Router {
 
     fn open(
         &mut self,
-        id: &Value,
+        id: u64,
         request: Request,
         execute: impl FnMut(&mut Service, Request) -> crate::Result<Value> + Send + 'static,
         notify: impl Fn(Completion) + Send + 'static,
@@ -226,9 +213,8 @@ impl Router {
         let key = new_session_id(&self.workers)?;
         let worker = Worker::spawn(
             &self.service,
-            self.encode,
             key.clone(),
-            Start::Open(Box::new(request), id.clone()),
+            Start::Open(Box::new(request), id),
             Box::new(execute),
             Box::new(notify),
         )?;
@@ -239,30 +225,27 @@ impl Router {
     /// An immediate frame or one outstanding reply delivered via notify.
     pub fn submit(
         &mut self,
-        id: &Value,
-        mut request: crate::Result<Request>,
-        session_hint: Option<&str>,
+        id: u64,
+        request: Request,
         notify: impl Fn(Completion) + Send + 'static,
     ) -> Option<Vec<u8>> {
-        if let Ok(start @ (Request::ProjectOpen { .. } | Request::ProjectCreate { .. })) = request {
+        if matches!(
+            request,
+            Request::ProjectOpen { .. } | Request::ProjectCreate { .. }
+        ) {
             return self
-                .open(id, start, Service::call, notify)
+                .open(id, request, Service::call, notify)
                 .err()
-                .map(|error| (self.encode)(id, Err(error)));
+                .map(|error| frame(Err(error)));
         }
-        let key = match &request {
-            Ok(request) => request.session(),
-            Err(_) => session_hint,
-        };
+        let key = request.session();
         let Some((key, state)) = key
             .and_then(|key| Some((key.to_owned(), self.workers.get(key)?.as_ref()?.state)))
             .filter(|(_, state)| *state != State::Opening)
         else {
-            return Some((self.encode)(
-                id,
-                request.and_then(|r| self.service.call(r)),
-            ));
+            return Some(frame(self.service.call(request)));
         };
+        let mut request = Ok(request);
         // Rejections, including session_limit, follow earlier source commands.
         let mut fork = None;
         let mut reserved = None;
@@ -277,32 +260,18 @@ impl Router {
             }
         }
         let worker = self.workers.get_mut(&key).unwrap().as_mut().unwrap();
-        worker.pending.push_back(Pending {
-            id: id.clone(),
-            reserved,
-        });
+        worker.pending.push_back(Pending { id, reserved });
         if state != State::Closing {
             if matches!(request, Ok(Request::ProjectClose { .. })) {
                 worker.state = State::Closing;
             }
             // A disconnected receiver has already posted a terminal completion.
-            let _ = worker.jobs.send(Job {
-                id: id.clone(),
-                request,
-                fork,
-            });
+            let _ = worker.jobs.send(Job { request, fork });
         }
         None
     }
 
-    pub fn finish(&mut self, done: Completion) -> Vec<Vec<u8>> {
-        self.finish_tagged(done)
-            .into_iter()
-            .map(|(_, frame)| frame)
-            .collect()
-    }
-
-    pub fn finish_tagged(&mut self, done: Completion) -> Vec<(Value, Vec<u8>)> {
+    pub fn finish(&mut self, done: Completion) -> Vec<(u64, Vec<u8>)> {
         if let Outcome::Reply(frame, child) = done.outcome {
             let worker = self
                 .workers
@@ -339,7 +308,7 @@ impl Router {
             if let Some(key) = pending.reserved {
                 self.workers.remove(&key);
             }
-            let frame = (self.encode)(&pending.id, Err(error()));
+            let frame = frame(Err(error()));
             frames.push((pending.id, frame));
         }
         worker.join();

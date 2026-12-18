@@ -1,4 +1,4 @@
-//! Agent counters and mode selection belong to the same boundary as simulator state.
+//! CLI counters and mode selection belong to the same boundary as simulator state.
 use super::*;
 use crate::Error;
 use logisim_sim::ProjectCheckpoint;

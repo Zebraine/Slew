@@ -1,6 +1,6 @@
-"""Typed, synchronous Logisim Agent client for Python 3.10+.
+"""Typed, synchronous Logisim CLI client for Python 3.10+.
 
-Use 'with managed() as ctx' under 'logisim-cli script run', or
+Use 'with managed() as ctx' under 'logisim-cli run', or
 'with Agent(binary=...) as agent' to own a standalone CLI process.
 Make one call at a time per client. Close project contexts before the client.
 All tool results are the envelope's data. Tool failures raise AgentError.
@@ -42,7 +42,7 @@ class AgentError(Exception):
 
 @dataclass
 class RoutingPolicy:
-    """Routing preferences forwarded by the host. Optional limits default to None."""
+    """Routing preferences for route_nets. Optional limits default to None."""
 
     tunnel_policy: Literal["never", "global_only", "congested", "auto"] = "never"
     preset: Literal["compact", "balanced", "low_crossing", "zero_tunnel"] = "balanced"
@@ -77,7 +77,7 @@ class SubcircuitPolicy:
 
 @dataclass
 class AuthoringPolicy:
-    """Typed options corresponding to the host's validated policy JSON."""
+    """Script-defined routing and partitioning options."""
 
     routing: RoutingPolicy = field(default_factory=RoutingPolicy)
     subcircuits: SubcircuitPolicy = field(default_factory=SubcircuitPolicy)
@@ -124,7 +124,7 @@ class Agent(AbstractContextManager["Agent"]):
             if value is not None:
                 command.extend((flag, str(value)))
         self._process = subprocess.Popen(
-            [*command, "cli"], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+            [*command, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE
         )
         assert self._process.stdout is not None and self._process.stdin is not None
         self._reader = self._process.stdout
@@ -134,7 +134,7 @@ class Agent(AbstractContextManager["Agent"]):
     def _connect(cls, address: str, token: str) -> Agent:
         host, port = address.rsplit(":", 1)
         if host != "127.0.0.1":
-            raise AgentError("invalid_arguments", "Expected a local Agent bridge.")
+            raise AgentError("invalid_arguments", "Expected a local CLI bridge.")
         client = cls.__new__(cls)
         client._process = None
         with socket.create_connection((host, int(port))) as connection:
@@ -169,7 +169,7 @@ class Agent(AbstractContextManager["Agent"]):
         self._writer.flush()
         line = self._reader.readline()
         if not line:
-            raise AgentError("worker_stopped", "The Agent closed the connection.")
+            raise AgentError("worker_stopped", "The CLI closed the connection.")
         reply = json.loads(line)
         if not reply["ok"]:
             raise AgentError(**reply["error"])
@@ -196,13 +196,10 @@ class Agent(AbstractContextManager["Agent"]):
 
 @dataclass
 class Context(AbstractContextManager["Context"]):
-    """Managed connection and the resolved paths supplied to script run."""
+    """Managed connection and optional CLI root directory."""
 
     agent: Agent
-    policy: AuthoringPolicy
-    output: Path | None
     root: Path | None
-    policy_fields: frozenset[str] = frozenset()
 
     def __exit__(self, *exc: object) -> None:
         self.close()
@@ -217,20 +214,12 @@ def connect() -> Context:
     try:
         address = env["LOGISIM_CLI_ADDR"]
         token = env["LOGISIM_CLI_TOKEN"]
-        policy = AuthoringPolicy.from_dict(json.loads(env["LOGISIM_CLI_POLICY"]))
     except KeyError as exc:
         raise AgentError(
-            "unavailable", "Launch with logisim-cli script run."
+            "unavailable", "Launch with logisim-cli run."
         ) from exc
-    output = env.get("LOGISIM_CLI_OUTPUT")
     root = env.get("LOGISIM_CLI_ROOT")
-    return Context(
-        Agent._connect(address, token),
-        policy,
-        Path(output) if output else None,
-        Path(root) if root else None,
-        frozenset(json.loads(env.get("LOGISIM_CLI_POLICY_FIELDS", "[]"))),
-    )
+    return Context(Agent._connect(address, token), Path(root) if root else None)
 
 
 def managed() -> Context:
@@ -315,8 +304,8 @@ class PatchBuilder:
     """Build a single atomic batch. A string circuit is a batch-local alias.
 
     Use endpoint dictionaries such as {"alias": "a", "port": "io"}.
-    Pass policy=ctx.policy to opt into tunnel fallback on blocked routes
-    under congested or auto. Per-operation fallback always wins.
+    Pass an AuthoringPolicy with congested or auto routing to allow
+    tunnel fallback on blocked routes. Per-operation fallback always wins.
     """
 
     ops: list[Data]

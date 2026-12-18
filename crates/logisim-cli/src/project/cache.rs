@@ -1,4 +1,4 @@
-//! Bounded per-service reuse shared by MCP workers. Project and Wasm files
+//! Bounded per-service reuse shared by session workers. Project and Wasm files
 //! are still read from the selected paths before consulting these entries.
 use super::*;
 use crate::memory::{Category, MemoryGovernor, MemoryLease};

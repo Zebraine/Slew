@@ -41,33 +41,8 @@ fn ram_project(mut p: Project) -> Vec<u8> {
 fn fresh_and_checkpoint_cases_share_code_but_isolate_wasm_ram_and_vcd() {
     let files = Files::new(ram_project(register_file()));
     fs::write(files.0.join("test.hex"), "v2.0 raw\na5 01\n").unwrap();
-    let mut client = Client::start(&["--root", files.root(), "mcp"]);
-    client.initialize("2025-11-25");
-    let tools = client.call("tools/list", json!({}));
-    let schema = &tools["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|v| v["name"] == "simulation_batch")
-        .unwrap()["inputSchema"];
-    assert_eq!(schema["required"], json!(["session", "cases"]));
-    let cases = &schema["properties"]["cases"];
-    assert_eq!(cases["maxItems"], 256);
-    assert_eq!(schema["properties"]["jobs"]["maximum"], 64);
-    assert_eq!(
-        cases["items"]["properties"]["steps"]["items"]["$ref"],
-        "#/$defs/step"
-    );
-    let mut call = |name: &str, args: Value| {
-        let response = client.tool(name, args);
-        let result = &response["result"];
-        assert_eq!(
-            result["content"][0]["text"],
-            result["structuredContent"].to_string()
-        );
-        assert_eq!(result["isError"], false, "{response}");
-        result["structuredContent"]["data"].clone()
-    };
+    let mut client = Client::start(&["--root", files.root(), "serve", "--jobs", "4"]);
+    let mut call = |name: &str, args: Value| client.data(name, args);
     let id = call("project_open", json!({"path":"test.lrs"}))["session_id"].clone();
     let args = json!({"session":id});
     let opened = call("simulation_open", args.clone());
@@ -143,8 +118,8 @@ fn standalone_exit_codes_cli_overrides_and_preflight() {
             .args([
                 "--root",
                 files.root(),
+                "sim",
                 "test",
-                "--spec",
                 "suite.json",
                 "--jobs",
                 "4",
@@ -159,34 +134,27 @@ fn standalone_exit_codes_cli_overrides_and_preflight() {
     run(&suite, true);
     suite["cases"][0]["steps"][0]["assert_memory"]["words"] = json!([1]);
     run(&suite, false);
-    suite["jobs"] = 2.into();
+    suite["path"] = "test.lrs".into();
     fs::write(files.0.join("batch.json"), suite.to_string()).unwrap();
-    let mut client = Client::start(&["--root", files.root(), "cli"]);
-    client.send(json!(["project", "open", "--path", "test.lrs"]));
-    let id = client.read()["data"]["session_id"].clone();
-    client.send(json!([
-        "simulation",
-        "batch",
-        "--session",
-        id,
-        "--jobs",
-        "1",
-        "--spec",
-        "batch.json",
-        "--fail-fast"
-    ]));
-    let report = client.read();
+    let result = Command::new(BIN)
+        .args([
+            "--root",
+            files.root(),
+            "sim",
+            "test",
+            "batch.json",
+            "--jobs",
+            "1",
+            "--fail-fast",
+        ])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["data"]["failed_count"], 1, "{report}");
     assert_eq!(report["data"]["skipped_count"], 3);
-    client.send(json!([
-        "simulation",
-        "batch",
-        "--session",
-        id,
-        "--cases",
-        r#"[{"steps":[{"tick":{}}]}]"#
-    ]));
-    assert_eq!(client.read()["data"]["passed"], true);
+    let mut client = Client::start(&["--root", files.root(), "serve"]);
+    let id = client.data("project_open", json!({"path":"test.lrs"}))["session_id"].clone();
     for jobs in [0, 65] {
         client.send(json!({"tool":"simulation_batch","arguments":{"session":id,"jobs":jobs,"cases":[{"steps":[{"tick":{}}]}]}}));
         assert_eq!(client.read()["error"]["code"], "invalid_arguments");
@@ -229,8 +197,8 @@ fn low_limit_rejects_growth_and_preserves_the_parent() {
         )
         .unwrap();
     }
-    let mut c = Client::start(&["--memory-limit-mib", "1", "--root", files.root(), "cli"]);
-    c.send(json!(["project", "open", "--path", "test.lrs"]));
+    let mut c = Client::start(&["--memory-limit-mib", "1", "--root", files.root(), "serve"]);
+    c.send(json!({"tool":"project_open","arguments":{"path":"test.lrs"}}));
     let id = c.read()["data"]["session_id"].clone();
     let mut call = |tool: &str, mut args: Value| {
         args["session"] = id.clone();
@@ -316,24 +284,11 @@ fn low_limit_rejects_growth_and_preserves_the_parent() {
 }
 
 #[test]
-fn mcp_and_parallel_cli_share_one_budget_across_session_workers() {
+fn serial_and_parallel_servers_share_one_budget_across_session_workers() {
     let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    for mcp in [false, true] {
-        let mut client = if mcp {
-            let mut client = Client::start(&["--memory-limit-mib", "1", "mcp"]);
-            client.initialize("2025-11-25");
-            client
-        } else {
-            Client::start(&["--memory-limit-mib", "1", "cli", "--jobs", "4"])
-        };
-        let mut call = |tool: &str, args: Value| {
-            if mcp {
-                client.tool(tool, args)["result"]["structuredContent"].clone()
-            } else {
-                client.send(json!({"tool":tool,"arguments":args}));
-                client.read()
-            }
-        };
+    for jobs in ["1", "4"] {
+        let mut client = Client::start(&["--memory-limit-mib", "1", "serve", "--jobs", jobs]);
+        let mut call = |tool: &str, args: Value| client.tool(tool, args);
         let huge = call(
             "project_open",
             json!({"path":base.join("course/pipeline-interrupt.lrs")}),

@@ -299,7 +299,7 @@ fn validate_label(l: &CircuitLabel) -> Result<()> {
     }
     Ok(())
 }
-/// Explicit migration only. Desktop and Agent document opens use the binary reader.
+/// Explicit migration only. Desktop and CLI document opens use the binary reader.
 pub fn parse_legacy_json(bytes: &[u8]) -> Result<Project> {
     if bytes.len() > MAX_BYTES {
         return Err(Error("Native project exceeds 8 MiB".into()));

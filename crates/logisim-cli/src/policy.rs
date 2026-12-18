@@ -1,7 +1,7 @@
 //! Validated authoring options shared by patch operations and scripts.
 use crate::{Error, Result};
 use serde::{Deserialize, Deserializer, Serialize, de};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 pub use logisim_core::routing::{RoutePreset as RoutingPreset, TunnelMode as TunnelPolicy};
 
@@ -63,7 +63,7 @@ pub struct AuthoringPolicy {
     pub subcircuits: SubcircuitPolicy,
 }
 
-// Keep the bounds in one place for deserialization, CLI overrides and exports.
+// Keep the bounds in one place for script-supplied policy fields.
 const SPAN: (u32, u32) = (100, 100_000);
 const CROSSINGS: (u32, u32) = (0, 500);
 const FANOUT: (u32, u32) = (2, 64);
@@ -119,68 +119,33 @@ impl AuthoringPolicy {
     }
 }
 
-pub(crate) fn schemas() -> Value {
-    use RoutingPreset::*;
-    use TunnelPolicy::*;
-    let limit = |(min, max): (u32, u32), description: &str| json!({"type":["integer","null"],"minimum":min,"maximum":max,"description":description});
-    let object = |mut properties: Value, defaults: Value| {
-        for (key, field) in properties.as_object_mut().unwrap() {
-            field["default"] = defaults[key].clone();
-        }
-        json!({"type":"object","additionalProperties":false,"properties":properties,"default":defaults})
-    };
-    let routing = object(
-        json!({
-            "tunnel_policy":{"type":"string","enum":[Never,GlobalOnly,Congested,Auto],"description":"When the script may use tunnels."},
-            "preset":{"type":"string","enum":[Compact,Balanced,LowCrossing,ZeroTunnel],"description":"Requested routing strategy."},
-            "max_wire_span":limit(SPAN,"Maximum wire span in grid units."),
-            "max_crossings":limit(CROSSINGS,"Requested crossing budget."),
-            "max_fanout_direct":limit(FANOUT,"Fan-out limit for direct wiring."),
-            "congestion_passes":{"type":"integer","minimum":PASSES.0,"maximum":PASSES.1,"description":"Requested number of congestion passes."}
-        }),
-        json!(RoutingPolicy::default()),
-    );
-    let subcircuits = object(
-        json!({
-            "auto_subcircuits":{"type":"boolean","description":"Request automatic partitioning."},
-            "max_components_per_sheet":limit(COMPONENTS,"Component budget per sheet."),
-            "max_external_ports":limit(PORTS,"External port budget per extracted definition.")
-        }),
-        json!(SubcircuitPolicy::default()),
-    );
-    json!({
-        "RoutingPolicy":routing,
-        "SubcircuitPolicy":subcircuits,
-        "AuthoringPolicy":object(json!({"routing":routing,"subcircuits":subcircuits}),json!(AuthoringPolicy::default()))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn defaults_and_bounds_match_export() {
+    fn defaults_and_bounds() {
+        use serde_json::json;
         let policy = AuthoringPolicy::from_json(json!({})).unwrap();
         assert_eq!(policy.routing.tunnel_policy, TunnelPolicy::Never);
         assert_eq!(policy.routing.preset, RoutingPreset::Balanced);
         assert_eq!(policy.routing.congestion_passes, 4);
         assert!(!policy.subcircuits.auto_subcircuits);
-        let schema = &schemas()["AuthoringPolicy"];
-        assert_eq!(schema["default"], json!(policy));
-        for (section, object) in schema["properties"].as_object().unwrap() {
-            for (name, field) in object["properties"].as_object().unwrap() {
-                if let (Some(min), Some(max)) =
-                    (field["minimum"].as_i64(), field["maximum"].as_i64())
-                {
-                    for n in [min - 1, min, max, max + 1] {
-                        let parsed = AuthoringPolicy::from_json(json!({section:{name:n}}));
-                        assert_eq!(parsed.is_ok(), (min..=max).contains(&n), "{name}={n}");
-                        if let Err(e) = parsed {
-                            assert_eq!(e.code, "invalid_arguments");
-                            assert!(e.message.contains(name));
-                        }
-                    }
+        for (section, name, (min, max)) in [
+            ("routing", "max_wire_span", SPAN),
+            ("routing", "max_crossings", CROSSINGS),
+            ("routing", "max_fanout_direct", FANOUT),
+            ("routing", "congestion_passes", PASSES),
+            ("subcircuits", "max_components_per_sheet", COMPONENTS),
+            ("subcircuits", "max_external_ports", PORTS),
+        ] {
+            let (min, max) = (i64::from(min), i64::from(max));
+            for n in [min - 1, min, max, max + 1] {
+                let parsed = AuthoringPolicy::from_json(json!({section:{name:n}}));
+                assert_eq!(parsed.is_ok(), (min..=max).contains(&n), "{name}={n}");
+                if let Err(e) = parsed {
+                    assert_eq!(e.code, "invalid_arguments");
+                    assert!(e.message.contains(name));
                 }
             }
         }

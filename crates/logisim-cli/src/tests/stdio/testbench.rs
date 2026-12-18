@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::{fs, process::Command};
 
 #[test]
-fn one_shot_cli_session_and_mcp_agree_on_isolated_tests() {
+fn one_shot_and_session_agree_on_isolated_tests() {
     let dir = std::env::temp_dir().join(format!("bench-{:016x}", getrandom::u64().unwrap()));
     fs::create_dir(&dir).unwrap();
     let mut project = logisim_file::parse_native(&memory_project()).unwrap();
@@ -26,14 +26,13 @@ fn one_shot_cli_session_and_mcp_agree_on_isolated_tests() {
         {"assert_memory":{"target":"Left/Data","address":0,"words":[165,16]}},
         {"assert_memory":{"target":"Right/Code","address":2,"words":["0x81"]}}
     ]});
-    fs::write(dir.join("session.json"), suite.to_string()).unwrap();
     let root = dir.to_str().unwrap();
     let standalone = |spec: &Value| {
         let mut spec = spec.clone();
         spec["path"] = "suite.lrs".into();
         fs::write(dir.join("test.json"), spec.to_string()).unwrap();
         let result = Command::new(BIN)
-            .args(["--root", root, "test", "--spec", "test.json"])
+            .args(["--root", root, "sim", "test", "test.json"])
             .output()
             .unwrap();
         let report: Value = serde_json::from_slice(&result.stdout).unwrap();
@@ -45,55 +44,43 @@ fn one_shot_cli_session_and_mcp_agree_on_isolated_tests() {
     assert_eq!(report["data"]["assertions_passed"], 4);
     assert_eq!(report["data"]["ticks"], 2);
 
-    let mut cli = Client::start(&["--root", root, "project", "open", "--path", "suite.lrs"]);
-    let a = cli.read()["data"]["session_id"].clone();
-    cli.send(json!([
-        "simulation",
-        "test",
-        "--session",
-        a,
-        "--spec",
-        "session.json"
-    ]));
-    assert_eq!(cli.read(), report);
-    let mut mcp = Client::start(&["--root", root, "mcp"]);
-    mcp.initialize("2025-11-25");
-    let b=mcp.tool("project_open",json!({"path":"suite.lrs"}))["result"]["structuredContent"]["data"]["session_id"].clone();
+    let mut cli = Client::start(&["--root", root, "serve"]);
+    let a = cli.data("project_open", json!({"path":"suite.lrs"}))["session_id"].clone();
     for action in ["netlist", "check"] {
-        cli.send(json!([
-            "project",
-            action,
-            "--circuit",
-            "Bank",
-            "--session",
-            a
-        ]));
-        let result = mcp.tool(
+        let output = Command::new(BIN)
+            .args([
+                "--root",
+                root,
+                "inspect",
+                action,
+                "suite.lrs",
+                "--circuit",
+                "Bank",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let result = cli.tool(
             &format!("project_{action}"),
-            json!({"session":b,"circuit":"Bank"}),
+            json!({"session":a,"circuit":"Bank"}),
         );
-        assert_eq!(cli.read(), result["result"]["structuredContent"]);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+            result
+        );
     }
-    cli.send(json!([
-        "simulation",
-        "open",
-        "--session",
-        a,
-        "--circuit",
-        "Bank"
-    ]));
-    let opened = cli.read();
+    let opened = cli.tool("simulation_open", json!({"session":a,"circuit":"Bank"}));
     assert_eq!(opened["data"]["root"]["name"], "Bank");
     let call = |client: &mut Client, spec: &Value| {
         let mut args = spec.clone();
-        args["session"] = b.clone();
-        client.tool("simulation_test", args)["result"]["structuredContent"].clone()
+        args["session"] = a.clone();
+        client.tool("simulation_test", args)
     };
-    assert_eq!(call(&mut mcp, &suite), report);
+    assert_eq!(call(&mut cli, &suite), report);
     suite["steps"][3]["assert"]["value"] = 12.into();
     suite["steps"][3]["assert"]["message"] = "Incorrect byte".into();
     let failed = standalone(&suite);
-    assert_eq!(call(&mut mcp, &suite), failed);
+    assert_eq!(call(&mut cli, &suite), failed);
     let failure = &failed["data"]["failure"];
     assert_eq!(failed["ok"], true);
     assert_eq!(failed["data"]["passed"], false);
@@ -117,19 +104,18 @@ fn one_shot_cli_session_and_mcp_agree_on_isolated_tests() {
     let result = cli.read();
     assert_eq!(result["data"]["vcd"]["samples"], 4, "{result}");
     assert!(dir.join("failed.vcd").is_file());
-    cli.send(json!(["simulation", "state", "--session", a]));
+    cli.send(json!({"tool":"simulation_state","arguments":{"session":a}}));
     let current = cli.read();
     assert_eq!(current["data"]["ticks"], 0);
     assert_eq!(current["data"]["root"], opened["data"]["root"]);
     assert_eq!(current["data"]["probes"], opened["data"]["probes"]);
     assert_eq!(
         call(
-            &mut mcp,
+            &mut cli,
             &json!({"setup":[{"memory_write":{"target":"Left/Data","hex_path":"../load.hex"}}],"steps":[{"reset":{}}]})
         )["error"]["code"],
         "path_outside_root"
     );
-    mcp.finish();
     cli.finish();
     fs::remove_dir_all(dir).unwrap();
 }

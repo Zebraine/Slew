@@ -1,4 +1,4 @@
-//! Only agent sessions allocate persistent IDs. A preview reserves nothing in the live session.
+//! Only CLI sessions allocate persistent IDs. A preview reserves nothing in the live session.
 use crate::{Error, Result};
 use logisim_core::{AgentIdKind, Circuit, Id, Project};
 use serde_json::Value;

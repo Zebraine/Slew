@@ -44,25 +44,13 @@ fn full_adder() -> Vec<Value> {
 }
 
 #[test]
-fn seeded_full_adder_routes_and_simulates_identically_over_cli_and_mcp() {
+fn seeded_full_adder_routes_and_simulates_identically_with_one_or_four_workers() {
     let dir = std::env::temp_dir().join(format!("adder-{:016x}", getrandom::u64().unwrap()));
     fs::create_dir(&dir).unwrap();
-    let build = |transport: &str| {
-        let mut client = Client::start(&["--root", dir.to_str().unwrap(), transport]);
-        if transport == "mcp" {
-            client.initialize("2025-11-25");
-        }
-        let mut call = |tool: &str, args: Value| {
-            let reply = if transport == "mcp" {
-                client.tool(tool, args)["result"]["structuredContent"].clone()
-            } else {
-                client.send(json!({"tool":tool,"arguments":args}));
-                client.read()
-            };
-            assert_eq!(reply["ok"], true, "{tool} {reply}");
-            reply["data"].clone()
-        };
-        let path = format!("{transport}.lrs");
+    let build = |jobs: &str| {
+        let mut client = Client::start(&["--root", dir.to_str().unwrap(), "serve", "--jobs", jobs]);
+        let mut call = |tool: &str, args: Value| client.data(tool, args);
+        let path = format!("{jobs}.lrs");
         let created = call(
             "project_create",
             json!({"path":path,"id_seed":"full-adder"}),
@@ -201,15 +189,13 @@ fn seeded_full_adder_routes_and_simulates_identically_over_cli_and_mcp() {
             fs::read(dir.join(path)).unwrap(),
         )
     };
-    assert_eq!(build("cli"), build("mcp"));
+    assert_eq!(build("1"), build("4"));
     fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
-fn project_metrics_match_over_cli_and_mcp_on_both_pipeline_projects() {
-    let mut cli = Client::start(&["cli"]);
-    let mut mcp = Client::start(&["mcp"]);
-    mcp.initialize("2025-11-25");
+fn project_metrics_match_between_inspect_and_serve_on_both_pipeline_projects() {
+    let mut peer = Client::start(&["serve"]);
     for (relative, components, nets, tunnels, crossings) in [
         (
             "cli/pipeline-interrupt/pipeline-interrupt.lrs",
@@ -225,15 +211,10 @@ fn project_metrics_match_over_cli_and_mcp_on_both_pipeline_projects() {
             .join(relative)
             .canonicalize()
             .unwrap();
-        cli.send(json!(["project", "open", "--path", path]));
-        let id = cli.read()["data"]["session_id"].clone();
-        let peer=mcp.tool("project_open",json!({"path":path}))["result"]["structuredContent"]["data"]["session_id"].clone();
-        cli.send(json!(["project", "metrics", "--session", id]));
-        let report = cli.read()["data"].clone();
-        assert_eq!(
-            report,
-            mcp.tool("project_metrics", json!({"session":peer}))["result"]["structuredContent"]["data"]
-        );
+        let id = peer.data("project_open", json!({"path":path}))["session_id"].clone();
+        let file = path.to_str().unwrap();
+        let report = super::command(&["inspect", "metrics", file]);
+        assert_eq!(report, peer.data("project_metrics", json!({"session":id})));
         let main = report["circuits"]
             .as_array()
             .unwrap()
@@ -245,15 +226,13 @@ fn project_metrics_match_over_cli_and_mcp_on_both_pipeline_projects() {
         assert_eq!(main["top_longest_nets"].as_array().unwrap().len(), 10);
         assert_eq!(main["tunnels"], tunnels);
         assert_eq!(main["wire_crossings"], crossings);
-        cli.send(json!([
-            "project",
+        let selected = super::command(&[
+            "inspect",
             "metrics",
-            "--session",
-            id,
+            file,
             "--circuit",
-            main["name"]
-        ]));
-        let selected = cli.read()["data"].clone();
+            main["name"].as_str().unwrap(),
+        ]);
         assert_eq!(selected["circuits"], json!([main]));
         assert_eq!(selected["totals"]["circuits"], 1);
         assert_eq!(
@@ -262,12 +241,11 @@ fn project_metrics_match_over_cli_and_mcp_on_both_pipeline_projects() {
         );
         assert_eq!(
             selected,
-            mcp.tool(
+            peer.data(
                 "project_metrics",
-                json!({"session":peer,"circuit":main["agent_id"]})
-            )["result"]["structuredContent"]["data"]
+                json!({"session":id,"circuit":main["agent_id"]})
+            )
         );
     }
-    cli.finish();
-    mcp.finish();
+    peer.finish();
 }

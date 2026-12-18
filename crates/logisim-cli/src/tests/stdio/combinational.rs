@@ -84,34 +84,24 @@ fn cli_sweeps_and_finds_the_first_bad_lane() {
     let path =
         std::env::temp_dir().join(format!("bitslice-{:016x}.lrs", getrandom::u64().unwrap()));
     std::fs::write(&path, super::memory_project::native(fixture())).unwrap();
-    let mut c = Client::start(&["cli"]);
-    let id = &cli(&mut c, json!(["project", "open", "--path", path]))["session_id"];
-    let proof = cli(
+    let mut c = Client::start(&["serve"]);
+    let id = &cli(
         &mut c,
-        json!([
-            "simulation",
-            "equivalence",
-            "--session",
-            id,
-            "--circuit-b",
-            "Other",
-            "--four-state-corners",
-            "false"
-        ]),
-    );
+        json!({"tool":"project_open","arguments":{"path":path}}),
+    )["session_id"];
+    let file = path.to_str().unwrap();
+    let proof = super::command(&[
+        "sim",
+        "equiv",
+        file,
+        "--circuit-b",
+        "Other",
+        "--four-state-corners",
+        "false",
+    ]);
     assert_eq!(proof["proof"], "exhaustive", "{proof}");
     assert_eq!(proof["evaluated_vectors"], 65536);
-    let bad = cli(
-        &mut c,
-        json!([
-            "simulation",
-            "equivalence",
-            "--session",
-            id,
-            "--circuit-b",
-            "Bug"
-        ]),
-    );
+    let bad = super::command(&["sim", "equiv", file, file, "--circuit-b", "Bug"]);
     assert_eq!(bad["equivalent"], false, "{bad}");
     assert_eq!(bad["proof"], "counterexample");
     assert_eq!(bad["evaluated_vectors"], 33);
@@ -119,19 +109,15 @@ fn cli_sweeps_and_finds_the_first_bad_lane() {
     assert_eq!(bad["counterexample"]["outputs_a"]["Sum"]["number"], 32);
     assert_eq!(bad["counterexample"]["outputs_b"]["Sum"]["number"], 0);
     assert_eq!(bad["counterexample"]["differing_outputs"], json!(["Sum"]));
-    let slice = cli(
-        &mut c,
-        json!([
-            "simulation",
-            "truth-table",
-            "--session",
-            id,
-            "--fixed-inputs",
-            r#"{"B":3}"#,
-            "--limit",
-            "256"
-        ]),
-    );
+    let slice = super::command(&[
+        "sim",
+        "truth-table",
+        file,
+        "--fixed-inputs",
+        r#"{"B":3}"#,
+        "--limit",
+        "256",
+    ]);
     assert_eq!(slice["free_input_bits"], 8);
     assert_eq!(slice["evaluated_vectors"], 256);
     assert_eq!(
@@ -139,37 +125,29 @@ fn cli_sweeps_and_finds_the_first_bad_lane() {
         json!({"bits":8,"binary":"00000010","number":2})
     );
     let a_id = slice["input_pins"][0]["id"].to_string();
-    let vectors = cli(
-        &mut c,
-        json!([
-            "simulation",
-            "truth-table",
-            "--session",
-            id,
-            "--circuit",
-            slice["circuit"]["id"].to_string(),
-            "--vectors",
-            json!([{(a_id):"0000000X","B":0},{"A":1,"B":"0000000E"}]).to_string()
-        ]),
-    );
+    let vectors = super::command(&[
+        "sim",
+        "truth-table",
+        file,
+        "--circuit",
+        &slice["circuit"]["id"].to_string(),
+        "--vectors",
+        &json!([{(a_id):"0000000X","B":0},{"A":1,"B":"0000000E"}]).to_string(),
+    ]);
     assert_eq!(vectors["rows"][0]["outputs"]["Sum"]["binary"], "XXXXXXXX");
     assert_eq!(vectors["rows"][1]["outputs"]["Sum"]["binary"], "EEEEEEEE");
     for corners in [false, true] {
-        let result = cli(
-            &mut c,
-            json!([
-                "simulation",
-                "equivalence",
-                "--session",
-                id,
-                "--circuit-a",
-                "Wire",
-                "--circuit-b",
-                "Double",
-                "--four-state-corners",
-                corners.to_string()
-            ]),
-        );
+        let result = super::command(&[
+            "sim",
+            "equiv",
+            file,
+            "--circuit-a",
+            "Wire",
+            "--circuit-b",
+            "Double",
+            "--four-state-corners",
+            &corners.to_string(),
+        ]);
         assert_eq!(result["equivalent"], !corners, "{result}");
         if corners {
             assert_eq!(result["counterexample"]["inputs"], json!({"I":"X"}));
@@ -215,17 +193,16 @@ fn cli_sweeps_and_finds_the_first_bad_lane() {
 }
 
 #[test]
-fn mcp_rooted_read_only_verification_and_sampling() {
+fn rooted_read_only_verification_and_sampling() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli");
-    let mut client = Client::start(&["--root", root.to_str().unwrap(), "mcp"]);
-    client.initialize("2025-11-25");
+    let mut client = Client::start(&["--root", root.to_str().unwrap(), "serve", "--jobs", "4"]);
     let open = |client: &mut Client, path: &str| {
-        client.tool("project_open",json!({"path":path}))["result"]["structuredContent"]["data"]["session_id"].clone()
+        client.tool("project_open", json!({"path":path}))["data"]["session_id"].clone()
     };
     let counter = open(&mut client, "counter.lrs");
     let args = json!({"session":counter});
     let before = client.tool("simulation_open", args.clone());
-    assert_eq!(before["result"]["isError"], false);
+    assert_eq!(before["ok"], true);
     let before = client.tool("simulation_state", args.clone());
     assert_eq!(
         tool_error(&client.tool("simulation_truth_table", args.clone()))["code"],
@@ -242,18 +219,15 @@ fn mcp_rooted_read_only_verification_and_sampling() {
     assert_eq!(before, after);
     let adder = open(&mut client, "adder.lrs");
     let table = client.tool("simulation_truth_table", json!({"session":adder}));
-    assert_eq!(
-        table["result"]["structuredContent"]["data"]["evaluated_vectors"], 256,
-        "{table}"
-    );
-    let data = &table["result"]["structuredContent"]["data"];
+    assert_eq!(table["data"]["evaluated_vectors"], 256, "{table}");
+    let data = &table["data"];
     assert_eq!(data["output_probes"][0]["label"], "Sum");
     assert_eq!(data["rows"][53]["outputs"]["Sum"]["number"], 8);
     let path = "lumenOS/lumen_soc.lrs";
     let id = open(&mut client, path);
     let args = json!({"session":id,"circuit_a":"ControlUnit","other_path":path,"circuit_b":"ControlUnit","samples":123,"seed":42});
     let proof = client.tool("circuit_equivalence", args);
-    let data = &proof["result"]["structuredContent"]["data"];
+    let data = &proof["data"];
     assert_eq!(data["proof"], "sampled", "{proof}");
     assert_eq!(data["equivalent"], true);
     assert_eq!(data["free_input_bits"], 32);
@@ -265,23 +239,20 @@ fn mcp_rooted_read_only_verification_and_sampling() {
 fn a_rejected_table_releases_admission_and_preserves_the_simulation() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/adder.lrs");
-    let mut c = Client::start(&["--memory-limit-mib", "1", "cli"]);
-    let id = &cli(&mut c, json!(["project", "open", "--path", path]))["session_id"];
-    cli(&mut c, json!(["simulation", "open", "--session", id]));
+    let mut c = Client::start(&["--memory-limit-mib", "1", "serve"]);
+    let id = &cli(
+        &mut c,
+        json!({"tool":"project_open","arguments":{"path":path}}),
+    )["session_id"];
     cli(
         &mut c,
-        json!([
-            "simulation",
-            "set-input",
-            "--session",
-            id,
-            "--label",
-            "A",
-            "--value",
-            "9"
-        ]),
+        json!({"tool":"simulation_open","arguments":{"session":id}}),
     );
-    let state = json!(["simulation", "state", "--session", id]);
+    c.data(
+        "simulation_set_input",
+        json!({"session":id,"label":"A","value":9}),
+    );
+    let state = json!({"tool":"simulation_state","arguments":{"session":id}});
     let before = cli(&mut c, state.clone());
     c.send(json!({"tool":"simulation_truth_table","arguments":{"session":id,"vectors":vec![json!({"A":5,"B":3});1024]}}));
     let error = c.read();

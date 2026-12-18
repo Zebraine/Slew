@@ -8,13 +8,14 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+clap = { version = "=4.6.10", default-features = false, features = ["std", "help", "usage", "error-context"] }
 logisim-preferences.workspace = true
 logisim-core.workspace = true
 logisim-file.workspace = true
 logisim-sim.workspace = true
 logisim-plugin.workspace = true
 serde.workspace = true
-serde_json = { workspace = true, features = ["raw_value"] }
+serde_json.workspace = true
 getrandom = "=0.4.3"
 
 [dev-dependencies]

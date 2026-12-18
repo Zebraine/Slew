@@ -107,7 +107,7 @@ pub(crate) fn reader<E: Send + 'static>(
         credits.send(()).expect("reader permit channel");
     }
     let reader = thread::Builder::new()
-        .name("agent-stdin".into())
+        .name("cli-stdin".into())
         .spawn(move || {
             let result = lines(input, |value| {
                 permits.recv().map_err(|_| ErrorKind::BrokenPipe)?;

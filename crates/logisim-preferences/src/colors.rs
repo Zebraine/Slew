@@ -70,7 +70,7 @@ where
     d.deserialize_map(Object(std::marker::PhantomData))
 }
 
-// Keep the JSON field names, Agent catalogue and editable slots in sync.
+// Keep the JSON field names, CLI catalogue and editable slots in sync.
 macro_rules! slots {
     ($($variant:ident => $field:ident),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

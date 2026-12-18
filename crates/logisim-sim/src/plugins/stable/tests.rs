@@ -686,7 +686,7 @@ fn exhausted_phase_returns_before_state_commit_and_retries_the_same_fault() {
                 matches!(failure.reason, Failure::Plugin{component, ref message} if component == bad && message.contains("fuel")),
                 "{failure:?}"
             );
-            // The caller receives the fault; the worker and Agent own the pause control.
+            // The caller receives the fault; the worker and CLI own the pause control.
             assert_eq!(sim.ticks(), 0);
             let view = sim.view(&[]).unwrap();
             assert_eq!(view.port_value(bad, 0), Some(Value::filled(1, Bit::Error)));

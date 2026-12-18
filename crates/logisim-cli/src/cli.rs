@@ -1,9 +1,8 @@
-//! The idless CLI assigns local sequence numbers. A command waiting for
+//! Serve JSON lines in order, even when workers finish out of order. A command waiting for
 //! its session never occupies one of the active execution slots.
-use crate::{
-    Error, Request, Service, envelope, io,
-    mcp::router::{Completion, Router},
-};
+mod router;
+use crate::{Error, Request, Service, envelope, io};
+use router::{Completion, Router};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -19,7 +18,7 @@ enum Event {
     Global(u64, Vec<u8>),
 }
 
-fn frame(_: &Value, result: crate::Result<Value>) -> Vec<u8> {
+fn frame(result: crate::Result<Value>) -> Vec<u8> {
     let mut frame = serde_json::to_vec(&envelope(result)).expect("JSON envelope");
     frame.push(b'\n');
     frame
@@ -44,12 +43,20 @@ pub fn run(
     jobs: usize,
     input: impl BufRead + Send + 'static,
     mut out: impl Write,
-    parse: fn(&Service, Value) -> crate::Result<Request>,
 ) -> std::io::Result<()> {
     if !(1..=64).contains(&jobs) {
         return Err(std::io::Error::other("Invalid worker count."));
     }
-    let mut router = Router::with_encoder(service.peer(), frame);
+    if jobs == 1 {
+        let mut service = service;
+        return io::lines(input, |line| {
+            let result = line
+                .and_then(Request::from_json)
+                .and_then(|r| service.call(r));
+            io::write(&mut out, &envelope(result))
+        });
+    }
+    let mut router = Router::new(service.peer());
     let (events, inbox) = mpsc::channel();
     let (credits, reader) = io::reader(input, events.clone(), Event::Line, Event::Eof)?;
     let mut queue = VecDeque::new();
@@ -63,17 +70,17 @@ pub fn run(
                 Event::Line(line) => {
                     let seq = issued;
                     issued += 1;
-                    match line.and_then(|v| parse(&service, v)) {
+                    match line.and_then(Request::from_json) {
                         Ok(request) => queue.push_back((seq, request)),
                         Err(e) => {
-                            replies.insert(seq, frame(&Value::Null, Err(e)));
+                            replies.insert(seq, frame(Err(e)));
                         }
                     }
                 }
                 Event::Eof(result) => eof = Some(result),
                 Event::Session(done) => {
-                    for (id, reply) in router.finish_tagged(done) {
-                        replies.insert(id.as_u64().expect("CLI sequence number"), reply);
+                    for (id, reply) in router.finish(done) {
+                        replies.insert(id, reply);
                         active -= 1;
                     }
                 }
@@ -103,14 +110,12 @@ pub fn run(
                         .unwrap_or_else(|_| {
                             Err(Error::new("worker_stopped", "CLI worker stopped."))
                         });
-                        let _ = tx.send(Event::Global(seq, frame(&Value::Null, result)));
+                        let _ = tx.send(Event::Global(seq, frame(result)));
                     });
                     active += 1;
-                } else if let Some(reply) =
-                    router.submit(&seq.into(), Ok(request), None, move |done| {
-                        let _ = tx.send(Event::Session(done));
-                    })
-                {
+                } else if let Some(reply) = router.submit(seq, request, move |done| {
+                    let _ = tx.send(Event::Session(done));
+                }) {
                     replies.insert(seq, reply);
                 } else {
                     active += 1;

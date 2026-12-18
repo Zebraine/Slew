@@ -3331,21 +3331,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "logisim-cli"
-version = "0.7.2"
-dependencies = [
- "getrandom 0.4.3",
- "logisim-core",
- "logisim-file",
- "logisim-plugin",
- "logisim-preferences",
- "logisim-sim",
- "serde",
- "serde_json",
- "wat",
-]
-
-[[package]]
 name = "logisim-bench"
 version = "0.7.2"
 dependencies = [
@@ -3355,6 +3340,22 @@ dependencies = [
  "logisim-sim",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "logisim-cli"
+version = "0.7.2"
+dependencies = [
+ "clap",
+ "getrandom 0.4.3",
+ "logisim-core",
+ "logisim-file",
+ "logisim-plugin",
+ "logisim-preferences",
+ "logisim-sim",
+ "serde",
+ "serde_json",
+ "wat",
 ]
 
 [[package]]
