@@ -411,6 +411,16 @@ fn help(args: &[OsString]) -> Result<serde_json::Value> {
     Ok(data)
 }
 
+fn parse_line(service: &Service, value: serde_json::Value) -> Result<Request> {
+    if value.is_array() {
+        let words: Vec<String> = serde_json::from_value(value).map_err(Error::invalid)?;
+        let args: Vec<_> = words.into_iter().map(OsString::from).collect();
+        parse(&args, service)
+    } else {
+        Request::from_json(value)
+    }
+}
+
 fn run() -> std::io::Result<bool> {
     let words: Vec<_> = std::env::args_os().skip(1).collect();
     let mut out = std::io::stdout().lock();
@@ -461,7 +471,30 @@ fn run() -> std::io::Result<bool> {
         io::write(&mut out, &envelope(result))?;
         return Ok(ok);
     }
-    if args != [OsString::from("cli")] {
+    if args.first().is_some_and(|arg| arg == "cli") {
+        let workers = match args {
+            [_] => Ok(1),
+            [_, flag, n] if flag == "--jobs" => jobs(n),
+            _ => Err(Error::invalid("Use cli [--jobs N].")),
+        };
+        match workers {
+            Err(e) => {
+                io::write(&mut out, &envelope(Err(e)))?;
+                return Ok(false);
+            }
+            Ok(1) => {}
+            Ok(n) => {
+                logisim_agent::cli::run(
+                    service,
+                    n,
+                    std::io::BufReader::new(std::io::stdin()),
+                    out,
+                    parse_line,
+                )?;
+                return Ok(true);
+            }
+        }
+    } else {
         let req = parse(args, &service);
         let stays_open = matches!(req, Ok(Request::ProjectOpen { .. }));
         let result = req.and_then(|r| service.call(r));
@@ -473,16 +506,7 @@ fn run() -> std::io::Result<bool> {
     }
     io::lines(std::io::stdin().lock(), |line| {
         let result = line
-            .and_then(|value| {
-                if value.is_array() {
-                    let words: Vec<String> =
-                        serde_json::from_value(value).map_err(Error::invalid)?;
-                    let args: Vec<_> = words.into_iter().map(OsString::from).collect();
-                    parse(&args, &service)
-                } else {
-                    Request::from_json(value)
-                }
-            })
+            .and_then(|value| parse_line(&service, value))
             .and_then(|r| service.call(r));
         io::write(&mut out, &envelope(result))
     })?;

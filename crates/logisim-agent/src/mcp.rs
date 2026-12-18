@@ -1,5 +1,5 @@
 //! MCP stdio transport. Only requests with a JSON-RPC ID can perform an operation.
-mod router;
+pub(crate) mod router;
 mod simulation;
 use crate::{Error, Request, Service, envelope, io};
 use router::Router;
@@ -561,35 +561,16 @@ enum Event {
     Eof(std::io::Result<()>),
 }
 
-/// The reader may block in stdin while the connection thread dispatches or writes.
-/// Credits bound accepted requests (including finished frames waiting for stdout).
-const REQUEST_WINDOW: usize = 64;
-
 pub fn run(
     service: Service,
     input: impl BufRead + Send + 'static,
     mut out: impl Write,
 ) -> std::io::Result<()> {
-    use std::{io::ErrorKind, sync::mpsc, thread};
+    use std::sync::mpsc;
     let mut connection = Connection { phase: Phase::New };
     let mut router = Router::new(service);
     let (events, inbox) = mpsc::channel();
-    let (credits, permits) = mpsc::channel();
-    for _ in 0..REQUEST_WINDOW {
-        credits.send(()).expect("reader permit channel");
-    }
-    let input_events = events.clone();
-    let reader = thread::Builder::new()
-        .name("mcp-stdin".into())
-        .spawn(move || {
-            let result = io::lines(input, |line| {
-                permits.recv().map_err(|_| ErrorKind::BrokenPipe)?;
-                input_events
-                    .send(Event::Line(line))
-                    .map_err(|_| ErrorKind::BrokenPipe.into())
-            });
-            let _ = input_events.send(Event::Eof(result));
-        })?;
+    let (credits, reader) = io::reader(input, events.clone(), Event::Line, Event::Eof)?;
     let mut eof = None;
     let mut pending = 0;
     while eof.is_none() || pending != 0 {

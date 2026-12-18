@@ -243,3 +243,74 @@ fn fork_observes_source_fifo_and_branches_run_concurrently() {
     assert_eq!(tool_error(&c.read())["code"], "unknown_session");
     c.finish();
 }
+
+#[test]
+fn parallel_cli_publishes_ids_promptly_then_drains_in_line_order() {
+    use std::io::Write;
+    let mut cli = Client::start(&["cli", "--jobs", "4"]);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/agent/counter.lrs");
+    cli.send(json!(["project", "open", "--path", path]));
+    let first = cli.read()["data"]["session_id"].clone();
+    assert!(first.is_string());
+    cli.send(json!(["simulation", "open", "--session", first]));
+    cli.send(json!(["simulation", "tick", "--session", first]));
+    cli.send(json!(["simulation", "fork", "--session", first]));
+    assert_eq!(cli.read()["data"]["ticks"], 0);
+    assert_eq!(cli.read()["data"]["state"]["ticks"], 1);
+    let fork = cli.read();
+    assert_eq!(fork["data"]["ticks"], 1, "{fork}");
+    let second = fork["data"]["session_id"].clone();
+    cli.send(json!([
+        "simulation",
+        "run",
+        "--session",
+        first,
+        "--ticks",
+        "1024",
+        "--watch",
+        "[3]"
+    ]));
+    cli.send(json!(["simulation", "checkpoint", "--session", first]));
+    writeln!(cli.process.stdin.as_mut().unwrap(), "bad-json").unwrap();
+    cli.send(json!([
+        "simulation",
+        "batch",
+        "--session",
+        second,
+        "--cases",
+        r#"[{"steps":[{"tick":{}}]}]"#
+    ]));
+    cli.send(json!([
+        "project",
+        "open",
+        "--path",
+        path.with_extension("missing")
+    ]));
+    cli.send(json!(["settings", "catalog"]));
+    for _ in 0..36 {
+        for session in [&second, &first] {
+            cli.send(json!({"tool":"simulation_run","arguments":{"session":session,"watch":[3]}}));
+        }
+    }
+    cli.send(json!(["project", "close", "--session", first]));
+    cli.send(json!(["simulation", "state", "--session", first]));
+    cli.send(json!(["project", "close", "--session", second]));
+    drop(cli.process.stdin.take());
+    assert_eq!(cli.read()["data"]["ticks"], 1025);
+    assert_eq!(cli.read()["data"]["checkpoint_id"], "ckpt-1");
+    assert_eq!(cli.read()["error"]["code"], "invalid_json");
+    assert_eq!(cli.read()["data"]["passed_count"], 1);
+    assert_eq!(cli.read()["error"]["code"], "not_found");
+    assert_eq!(cli.read()["ok"], true);
+    for i in 1..=36 {
+        for (session, offset) in [(&second, 1), (&first, 1025)] {
+            let reply = cli.read();
+            assert_eq!(&reply["data"]["session_id"], session, "{reply}");
+            assert_eq!(reply["data"]["ticks"], i + offset);
+        }
+    }
+    assert_eq!(cli.read()["data"]["session_id"], first);
+    assert_eq!(cli.read()["error"]["code"], "unknown_session");
+    assert_eq!(cli.read()["data"]["session_id"], second);
+    cli.finish();
+}

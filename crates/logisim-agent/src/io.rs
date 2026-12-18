@@ -92,3 +92,30 @@ pub fn lines(
         handle(value)?;
     }
 }
+
+/// A blocking reader independent of dispatch and stdout. Return a credit
+/// only after writing the reply, bounding even an out-of-order backlog.
+pub(crate) fn reader<E: Send + 'static>(
+    input: impl BufRead + Send + 'static,
+    events: std::sync::mpsc::Sender<E>,
+    line: fn(Result<Value>) -> E,
+    eof: fn(std::io::Result<()>) -> E,
+) -> std::io::Result<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)> {
+    use std::{io::ErrorKind, sync::mpsc, thread};
+    let (credits, permits) = mpsc::channel();
+    for _ in 0..64 {
+        credits.send(()).expect("reader permit channel");
+    }
+    let reader = thread::Builder::new()
+        .name("agent-stdin".into())
+        .spawn(move || {
+            let result = lines(input, |value| {
+                permits.recv().map_err(|_| ErrorKind::BrokenPipe)?;
+                events
+                    .send(line(value))
+                    .map_err(|_| ErrorKind::BrokenPipe.into())
+            });
+            let _ = events.send(eof(result));
+        })?;
+    Ok((credits, reader))
+}

@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod cli;
 mod digest;
 pub mod io;
 pub mod mcp;
@@ -314,6 +315,15 @@ impl Default for Service {
     }
 }
 impl Service {
+    fn peer(&self) -> Self {
+        Self {
+            cache: self.cache.clone(),
+            root: self.root.clone(),
+            wasm_cache: self.wasm_cache.clone(),
+            sessions: HashMap::new(),
+        }
+    }
+
     /// Host policy. Set before dispatching any requests.
     pub fn with_memory_limit_mib(mut self, mib: usize) -> Result<Self> {
         let bytes = mib
