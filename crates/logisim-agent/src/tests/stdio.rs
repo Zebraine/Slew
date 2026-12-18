@@ -747,6 +747,7 @@ fn wasm_catalog_cli_and_mcp_return_matching_metadata_inside_root() {
     assert!(!tool["ports"].as_array().unwrap().is_empty());
     assert_eq!(tool["actions"][0]["id"], "key");
     assert_eq!(tool["keyboard"]["action"], "key");
+    assert!(tool["keyboard"].get("text").is_none());
     assert_eq!(
         tool["keyboard"]["keys"],
         json!(logisim_core::plugin::api::interaction::Key::ALL)

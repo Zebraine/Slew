@@ -4,6 +4,11 @@ use serde_json::{Value, json};
 mod test_schema;
 use test_schema::testbench;
 
+pub(super) fn plugin_argument() -> Value {
+    json!({"type":"string","maxLength":1024,"x-maxUtf8Bytes":1024,"default":"",
+        "description":r#"Literal text. Keyboard actions require a JSON string encoding an InputEvent such as {"type":"key","key":"ArrowUp","pressed":true} (false to release) or {"type":"release_all"}. Use an exact declared key name. With keyboard.text true, also accept {"type":"text","text":"Hello"} (1–256 UTF-8 bytes, no NUL), {"type":"special","key":"Enter"} or {"type":"ctrl","key":"C"} (A–Z)."#})
+}
+
 fn id() -> Value {
     json!({"type":"integer","minimum":1,"maximum":u64::MAX})
 }

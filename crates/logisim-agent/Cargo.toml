@@ -17,6 +17,9 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 getrandom = "=0.4.3"
 
+[dev-dependencies]
+wat = "=1.245.1"
+
 [lints]
 workspace = true
 

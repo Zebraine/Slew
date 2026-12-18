@@ -24,7 +24,7 @@ pub(super) fn testbench(schema: &mut Value) {
     input["oneOf"] = json!([{"required":["value"]},{"required":["unknown"]}]);
     let plugin = args(
         &["target", "action"],
-        json!({"target":target,"action":name(),"argument":{"type":"string","maxLength":1024,"x-maxUtf8Bytes":1024,"description":"Keyboard input requires a JSON-encoded InputEvent."}}),
+        json!({"target":target,"action":name(),"argument":plugin_argument()}),
     );
     let address = json!({"type":"integer","minimum":0,"maximum":16777215});
     let mut write = args(

@@ -2,6 +2,123 @@ use super::{Session, action_project::register_file};
 use serde_json::json;
 
 #[test]
+fn text_keyboard_actions_use_the_loaded_binding_in_sessions_tests_and_batches() {
+    use super::{Temp, memory_project::native, open};
+    use logisim_core::{
+        Component, Point, Project,
+        plugin::{PluginSource, api},
+    };
+    use std::{fs, path::Path};
+
+    let manifest = api::Manifest {
+        abi: api::ABI_VERSION,
+        execution: Default::default(),
+        id: "test.text".into(),
+        version: "1".into(),
+        name: "Text".into(),
+        tools: vec![api::Tool {
+            id: "console".into(),
+            name: "Console".into(),
+            bounds: [[0, 0], [10, 10]],
+            ports: vec![],
+            graphics: vec![],
+            properties: vec![],
+            actions: vec![api::Action {
+                id: "input".into(),
+                label: "Input".into(),
+                argument: Some("Event".into()),
+            }],
+        }],
+    };
+    let mut project = Project::default();
+    let id = project
+        .main_circuit_mut()
+        .circuit
+        .add_component(Component::from_plugin(
+            manifest.components().remove(0),
+            Point::ZERO,
+        ));
+    project.plugin_sources.push(PluginSource {
+        plugin: manifest.id.clone(),
+        version: manifest.version.clone(),
+        path: "text.wasm".into(),
+        fallback: String::new(),
+    });
+    // This event-only guest accepts every evaluation. The host must reject
+    // malformed events before they reach it.
+    let describe = serde_json::to_string(&api::Response::Manifest(manifest)).unwrap();
+    let binding = r#"{"keyboards":[{"tool":"console","action":"input","keys":[],"text":true}]}"#;
+    let update = r#"{"type":"update","data":{"outputs":[],"state":[],"graphics":[]}}"#;
+    let packed = |s: &str, offset: u64| (s.len() as u64) << 32 | offset;
+    let wasm = wat::parse_str(format!(
+        r#"(module
+        (memory (export "memory") 1)
+        (data (i32.const 4096) {describe:?})
+        (data (i32.const 8192) {binding:?})
+        (data (i32.const 12288) {update:?})
+        (func (export "logisim_abi4_wasmtime") (result i32) i32.const 4)
+        (func (export "logisim_interaction_version") (result i32) i32.const 1)
+        (func (export "logisim_interaction") (result i64) i64.const {})
+        (func (export "logisim_buffer") (param i32) (result i32) i32.const 0)
+        (func (export "logisim_call") (param i32) (result i64)
+            (select (i64.const {}) (i64.const {}) (i32.eq (local.get 0) (i32.const {})))))"#,
+        packed(binding, 8192),
+        packed(&describe, 4096),
+        packed(update, 12288),
+        serde_json::to_vec(&api::Request::Describe).unwrap().len()
+    ))
+    .unwrap();
+    let temp = Temp::new();
+    fs::write(temp.0.join("text.wasm"), wasm).unwrap();
+    fs::write(temp.0.join("test.lrs"), native(project)).unwrap();
+    let mut service = crate::Service::with_root(&temp.0).unwrap();
+    let mut s = Session {
+        id: open(&mut service, Path::new("test.lrs")),
+        service,
+        temp,
+    };
+    let snapshot = s.call("project_snapshot", json!({})).unwrap();
+    assert_eq!(
+        snapshot["circuits"][0]["components"][0]["tool"]["keyboard"],
+        json!({"action":"input","keys":[],"text":true})
+    );
+    s.call("simulation_open", json!({"mode":"event"})).unwrap();
+    let args =
+        |event: serde_json::Value| json!({"id":id,"action":"input","argument":event.to_string()});
+    let mut steps = vec![];
+    for event in [
+        json!({"type":"text","text":"Hello 界"}),
+        json!({"type":"special","key":"Tab"}),
+        json!({"type":"ctrl","key":"Q"}),
+        json!({"type":"release_all"}),
+    ] {
+        s.act("simulation_plugin_action", args(event.clone()));
+        steps.push(
+            json!({"plugin_action":{"target":id,"action":"input","argument":event.to_string()}}),
+        );
+    }
+    for event in [
+        json!({"type":"text","text":"x".repeat(257)}),
+        json!({"type":"ctrl","key":"Enter"}),
+        json!({"type":"key","key":"Q","pressed":true}),
+    ] {
+        assert_eq!(
+            s.call("simulation_plugin_action", args(event))
+                .unwrap_err()
+                .code,
+            "invalid_argument"
+        );
+    }
+    let case = json!({"mode":"event","steps":steps});
+    assert_eq!(
+        s.call("simulation_test", case.clone()).unwrap()["passed"],
+        true
+    );
+    let batch = s.call("simulation_batch", json!({"cases":[case]})).unwrap();
+    assert_eq!(batch["passed"], true, "{batch}");
+}
+
+#[test]
 fn register_file_actions_change_private_state_and_drive_the_selected_register() {
     for mode in ["stable", "event", "auto"] {
         let mut s = Session::new(&register_file());

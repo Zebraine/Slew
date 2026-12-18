@@ -258,6 +258,14 @@ Send one `InputEvent` per call to a root plugin instance. Both CLI `--argument` 
 | Release | `{"type":"key","key":"ArrowUp","pressed":false}` |
 | Release all held keys | `{"type":"release_all"}` |
 
+When `tool.keyboard.text` is `true`, the same action also accepts the following events in interactive sessions, tests and batches. Text arrives in order. Split longer strings at UTF-8 character boundaries.
+
+| Event | Argument | Accepted values |
+| --- | --- | --- |
+| Text | `{"type":"text","text":"Hello"}` | 1–256 UTF-8 bytes without NUL |
+| Special key | `{"type":"special","key":"Tab"}` | `Enter`, `Backspace`, `Tab`, `Escape`, `Delete`, `Home`, `End`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight` |
+| Ctrl+letter | `{"type":"ctrl","key":"C"}` | `A` through `Z`, independent of the declared `keys` |
+
 For example, replace `ID_FROM_OPEN` and the component ID `1` in this CLI request to press the key.
 
 ```jsonl

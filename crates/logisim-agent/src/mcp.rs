@@ -31,7 +31,7 @@ impl Effect {
 const TOOLS: [(&str, &str, Effect); 30] = [
     (
         "plugin_catalog",
-        "Inspect a Wasm manifest, tool ports, actions, keyboard bindings (action and keys) and document property schemas.",
+        "Inspect a Wasm manifest, tool ports, actions, keyboard bindings (action, keys and optional text input) and document property schemas.",
         Effect::ReadOnly,
     ),
     (
@@ -126,7 +126,7 @@ const TOOLS: [(&str, &str, Effect); 30] = [
     ),
     (
         "simulation_plugin_action",
-        "Invoke a declared action on a root plugin instance by id or agent_id. For keyboard input, use tool.keyboard.action and tool.keyboard.keys from project_snapshot or plugin_catalog. Returns changed and the full simulation state.",
+        "Invoke a declared action on a root plugin instance by id or agent_id. For keyboard input, check tool.keyboard.action, tool.keyboard.keys and tool.keyboard.text in project_snapshot or plugin_catalog. Returns changed and the full simulation state.",
         Effect::Modifies { idempotent: false },
     ),
     (
@@ -307,8 +307,7 @@ pub fn tool_list() -> Value {
                     "id":{"type":["integer","null"],"minimum":1},
                     "agent_id":{"type":["string","null"],"pattern":"^c-[0-9a-f]{32}$"},
                     "action":{"type":"string","minLength":1},
-                    "argument":{"type":"string","maxLength":1024,"x-maxUtf8Bytes":1024,"default":"",
-                        "description":r#"Literal text. Keyboard actions require a JSON string encoding an InputEvent such as {"type":"key","key":"ArrowUp","pressed":true} (false to release) or {"type":"release_all"}. Use an exact declared key name."#}}),
+                    "argument":simulation::plugin_argument()}),
                 json!(["session", "action"]),
             ),
             "simulation_set_enabled" => (

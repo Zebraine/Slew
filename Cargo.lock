@@ -3236,6 +3236,7 @@ dependencies = [
  "logisim-sim",
  "serde",
  "serde_json",
+ "wat",
 ]
 
 [[package]]

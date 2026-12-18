@@ -1,7 +1,7 @@
 //! Explicit stimuli and propagation boundaries for a single headless session.
 use super::{Runtime, target::Identity};
 use crate::{Error, Result, project::reference::Reference};
-use logisim_core::plugin::api::interaction::{InputEvent, Key};
+use logisim_core::plugin::api::interaction::{InputEvent, Keyboard};
 use logisim_core::{AgentIdKind, Bit, Id, Kind, Project, Value as Signal};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,7 +26,7 @@ pub(crate) enum Action {
     SetEnabled(bool),
 }
 
-fn keyboard_argument(argument: &str, keys: &[Key]) -> Result<String> {
+fn keyboard_argument(argument: &str, binding: &Keyboard) -> Result<String> {
     let invalid = |e| {
         Error::new(
             "invalid_argument",
@@ -42,14 +42,9 @@ fn keyboard_argument(argument: &str, keys: &[Key]) -> Result<String> {
             "Expected an InputEvent JSON object with string key names.",
         ));
     }
-    if let InputEvent::Key { key, .. } = event
-        && !keys.contains(&key)
-    {
-        return Err(Error::new(
-            "invalid_argument",
-            format!("The keyboard binding does not declare key {}.", key.name()),
-        ));
-    }
+    event
+        .validate_for(binding)
+        .map_err(|message| Error::new("invalid_argument", message))?;
     Ok(event.argument())
 }
 
@@ -200,7 +195,7 @@ impl Runtime {
             .keyboard(definition)
             .filter(|binding| binding.action == action)
         {
-            keyboard_argument(&argument, &binding.keys)?
+            keyboard_argument(&argument, binding)?
         } else {
             argument
         };
@@ -305,13 +300,19 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use logisim_core::plugin::api::interaction::Key;
 
     #[test]
     fn keyboard_arguments_are_canonical_and_limited_to_the_declared_keys() {
-        let keys = [Key::A];
+        let binding = Keyboard {
+            tool: "pad".into(),
+            action: "input".into(),
+            keys: vec![Key::A],
+            text: false,
+        };
         let press = r#"{ "pressed":true, "key":"A", "type":"key" }"#;
         assert_eq!(
-            keyboard_argument(press, &keys).unwrap(),
+            keyboard_argument(press, &binding).unwrap(),
             InputEvent::Key {
                 key: Key::A,
                 pressed: true
@@ -324,7 +325,7 @@ mod tests {
                 pressed,
             };
             assert_eq!(
-                keyboard_argument(&event.argument(), &keys)
+                keyboard_argument(&event.argument(), &binding)
                     .unwrap_err()
                     .code,
                 "invalid_argument"

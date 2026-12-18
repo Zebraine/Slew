@@ -69,6 +69,9 @@ pub(crate) fn tool_info(tool: &api::Tool, interaction: &api::interaction::Intera
     let mut info = json!({"id":tool.id,"name":tool.name,"ports":tool.ports,"actions":tool.actions});
     if let Some(binding) = interaction.keyboards.iter().find(|b| b.tool == tool.id) {
         info["keyboard"] = json!({"action":binding.action,"keys":binding.keys});
+        if binding.text {
+            info["keyboard"]["text"] = true.into();
+        }
     }
     info
 }
