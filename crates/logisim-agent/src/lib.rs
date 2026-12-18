@@ -489,7 +489,10 @@ impl Service {
                 let (project, runtime) = self.runtime(&session)?;
                 runtime.observe(project, &session, path.as_deref(), watch.as_deref())
             }
-            Request::SimulationRun(request) => {
+            Request::SimulationRun(mut request) => {
+                if let Some(vcd) = &mut request.vcd {
+                    vcd.prepare(self)?;
+                }
                 let (project, runtime) = self.runtime(&request.session)?;
                 runtime.run(project, request)
             }

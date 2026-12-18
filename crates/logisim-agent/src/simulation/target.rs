@@ -134,7 +134,7 @@ fn identity(def: &CircuitDefinition, c: &Component) -> Value {
 #[derive(Clone)]
 pub(super) struct Scope<'p> {
     pub path: Vec<Id>,
-    chain: Vec<(&'p CircuitDefinition, &'p Component)>,
+    pub(super) chain: Vec<(&'p CircuitDefinition, &'p Component)>,
     pub def: &'p CircuitDefinition,
 }
 
@@ -236,9 +236,9 @@ impl Target {
 }
 
 pub(super) struct Port<'p> {
-    scope: Scope<'p>,
-    component: &'p Component,
-    port: usize,
+    pub(super) scope: Scope<'p>,
+    pub(super) component: &'p Component,
+    pub(super) port: usize,
 }
 
 impl<'p> Port<'p> {

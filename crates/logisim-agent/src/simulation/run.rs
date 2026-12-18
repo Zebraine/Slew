@@ -3,6 +3,7 @@ use super::{
     ProjectSimulator, Runtime, Scope, Signal,
     condition::{Condition, MAX_PREDICATES},
     resolve_watch,
+    vcd::{Vcd, Wave},
 };
 use crate::{Error, Result, supplied};
 use logisim_core::Project;
@@ -29,6 +30,8 @@ pub struct Run {
     sample_every: Option<u64>,
     #[serde(default)]
     include_state: bool,
+    #[serde(default, deserialize_with = "supplied")]
+    pub(crate) vcd: Option<Vcd>,
 }
 
 struct Trace {
@@ -88,7 +91,7 @@ impl Runtime {
             request.watch.as_deref().unwrap_or_default(),
         )?;
         let mut budget = MAX_PREDICATES;
-        let mut condition = request
+        let condition = request
             .until
             .as_ref()
             .map(|spec| Condition::compile(project, &self.sim, &scope, spec, 1, &mut budget))
@@ -97,36 +100,37 @@ impl Runtime {
             .sample_every
             .map(|n| Trace::new(n, ticks, watch.len()))
             .transpose()?;
-        if ticks > 0 && !self.sim.has_clock_source() {
-            return Err(Error::new(
-                "no_clocks",
-                "No clock source in the active hierarchy.",
-            ));
+        let mut wave = request
+            .vcd
+            .map(|spec| {
+                Wave::new(
+                    spec,
+                    project,
+                    &self.sim,
+                    &scope,
+                    request.watch.as_deref().unwrap_or_default(),
+                )
+            })
+            .transpose()?;
+        if let Some(wave) = &wave
+            && condition.is_none()
+        {
+            wave.check_capacity(ticks)?;
         }
-
         let start = self.sim.ticks();
-        let mut advanced = 0;
-        let mut matches =
-            |sim: &ProjectSimulator| condition.as_mut().is_some_and(|c| c.sample(sim));
-        let mut matched = matches(&self.sim);
-        let mut outcome = Ok(());
-        while !matched && advanced < ticks {
-            outcome = self.advance_tick();
-            advanced += 1;
-            if outcome.is_err() || self.sim.limited() || self.sim.runtime_plugin_failure().is_some()
-            {
-                break;
-            }
+        let (advanced, matched) = self.run_ticks(ticks, condition, |sim, advanced| {
             if let Some(trace) = &mut trace
                 && advanced.is_multiple_of(trace.interval)
             {
                 trace
                     .samples
-                    .extend(watch.iter().map(|port| port.read(&self.sim)));
+                    .extend(watch.iter().map(|port| port.read(sim)));
             }
-            matched = matches(&self.sim);
-        }
-        self.finish_propagation(outcome);
+            if let Some(wave) = &mut wave {
+                wave.capture(sim, advanced)?;
+            }
+            Ok(())
+        })?;
 
         if let Some(reason) = &self.failure
             && !self.sim.limited()
@@ -162,6 +166,43 @@ impl Runtime {
         if request.include_state {
             data["state"] = self.state(project, &request.session);
         }
+        if let Some(wave) = wave {
+            data["vcd"] = wave.finish()?;
+        }
         Ok(data)
+    }
+
+    /// Shared settled-boundary loop. The observer receives relative tick numbers.
+    pub(super) fn run_ticks(
+        &mut self,
+        ticks: u64,
+        mut condition: Option<Condition<'_>>,
+        mut sample: impl FnMut(&ProjectSimulator, u64) -> Result<()>,
+    ) -> Result<(u64, bool)> {
+        self.require_settled()?;
+        if ticks > 0 && !self.sim.has_clock_source() {
+            return Err(Error::new(
+                "no_clocks",
+                "No clock source in the active hierarchy.",
+            ));
+        }
+
+        let mut advanced = 0;
+        let mut matches =
+            |sim: &ProjectSimulator| condition.as_mut().is_some_and(|c| c.sample(sim));
+        let mut matched = matches(&self.sim);
+        let mut outcome = Ok(());
+        while !matched && advanced < ticks {
+            outcome = self.advance_tick();
+            advanced += 1;
+            if outcome.is_err() || self.sim.limited() || self.sim.runtime_plugin_failure().is_some()
+            {
+                break;
+            }
+            sample(&self.sim, advanced)?;
+            matched = matches(&self.sim);
+        }
+        self.finish_propagation(outcome);
+        Ok((advanced, matched))
     }
 }

@@ -57,7 +57,7 @@ fn simulation_request(command: &std::ffi::OsStr, options: &[OsString]) -> Result
                 }
                 "circuit" => circuit_selector(word),
                 "enabled" => word.parse::<bool>().map_err(Error::invalid)?.into(),
-                "watch" | "until" | "path" | "words" => io::json_option(word)?,
+                "watch" | "until" | "path" | "words" | "vcd" => io::json_option(word)?,
                 "fill" if !word.starts_with("0x") && !word.starts_with("0b") => {
                     word.parse::<u32>().map_err(Error::invalid)?.into()
                 }
@@ -248,7 +248,7 @@ fn help(args: &[OsString]) -> Result<serde_json::Value> {
     data["project"] = "project netlist|check --session ID [--circuit ID_OR_NAME]".into();
     data["simulation"] = concat!(
         "simulation open|state|set-input|plugin-action|settle|step|tick|run|memory-read|memory-write|reset|enable --session ID. ",
-        "Use --circuit ID_OR_NAME when opening. Use --id N, --agent-id TEXT or --label TEXT. Pass --path, --watch, --until and --words as JSON. ",
+        "Use --circuit ID_OR_NAME when opening. Use --id N, --agent-id TEXT or --label TEXT. Pass --path, --watch, --until, --vcd and --words as JSON. ",
         "Use --ticks N, --sample-every N, --include-state, --address N, --count N, --fill N, --clear or --hex-path FILE as applicable."
     ).into();
     Ok(data)

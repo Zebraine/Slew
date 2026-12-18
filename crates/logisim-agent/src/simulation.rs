@@ -4,6 +4,7 @@ pub(crate) mod control;
 pub(crate) mod memory;
 pub(crate) mod run;
 pub(crate) mod target;
+pub(crate) mod vcd;
 use crate::Result;
 use crate::plugins::load_dependencies;
 use logisim_core::{Kind, Project};

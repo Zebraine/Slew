@@ -180,6 +180,51 @@ fn check_identifies_missing_dependency_before_simulation() {
     assert_eq!(missing["components"], json!([1]));
 }
 
+#[test]
+fn vcd_reports_only_changes_in_nested_scopes_and_obeys_publication_limits() {
+    let mut s = session(&memory_project(), "stable");
+    let before = s.state();
+    for (spec, code) in [
+        (json!({"output":"../leak.vcd"}), "path_outside_root"),
+        (json!({"output":"bad.vcd","max_samples":2}), "too_large"),
+        (
+            json!({"output":"bad.vcd","max_samples":100001}),
+            "invalid_arguments",
+        ),
+    ] {
+        assert_eq!(
+            s.call(
+                "simulation_run",
+                json!({"watch":["Left/Clk"],"ticks":2,"vcd":spec})
+            )
+            .unwrap_err()
+            .code,
+            code
+        );
+    }
+    assert_eq!(s.state(), before);
+    assert!(!s.temp.0.join("bad.vcd").exists());
+    let request = json!({"ticks":2,"watch":["Left/Clk","Right/Output"],"vcd":{"output":"wave.vcd","max_samples":3}});
+    let data = s.call("simulation_run", request.clone()).unwrap();
+    let dump = fs::read_to_string(s.temp.0.join("wave.vcd")).unwrap();
+    assert_eq!(data["vcd"]["samples"], 3);
+    assert_eq!(data["vcd"]["bytes"], dump.len());
+    assert!(dump.contains("$scope module Left_1 $end"));
+    assert!(dump.contains("$scope module Right_2 $end"));
+    assert!(dump.contains("$var wire 8 v1 Output_3_p0_v1 [7:0] $end"));
+    assert!(
+        dump.ends_with(
+            "$enddefinitions $end\n#0\n$dumpvars\n0v0\nb00000000 v1\n$end\n#1\n1v0\n#2\n0v0\n"
+        ),
+        "{dump}"
+    );
+    assert_eq!(
+        s.call("simulation_run", request).unwrap_err().code,
+        "conflict"
+    );
+    assert_eq!(s.state()["ticks"], 2);
+}
+
 const COUNTER: &[u8] = include_bytes!("../../../../../examples/agent/counter.lrs");
 
 #[test]
@@ -318,6 +363,14 @@ fn exact_unknown_and_error_patterns_and_semantic_input_targets() {
         .unwrap();
     assert_eq!(run["stop_reason"], "condition_matched");
     assert_eq!(run["watch"][1]["tone"], "error");
+    s.call(
+        "simulation_run",
+        json!({"ticks":0,"until":{"target":"Short","op":"has_e"},
+        "vcd":{"output":"states.vcd","signals":["Bus","Short"]}}),
+    )
+    .unwrap();
+    let dump = fs::read_to_string(s.temp.0.join("states.vcd")).unwrap();
+    assert!(dump.contains("bxxxx v0\nxv1\n"), "{dump}");
     assert!(run["watch"][0]["number"].is_null());
     s.act(
         "simulation_set_input",

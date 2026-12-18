@@ -65,6 +65,13 @@ fn condition() -> Value {
     ]})
 }
 
+fn vcd() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["output"],
+        "properties":{"output":{"type":"string","minLength":1,"description":"New .vcd under --root, up to 16 MiB."},
+        "signals":{"type":"array","minItems":1,"maxItems":target::MAX_WATCH,"items":{"$ref":"#/$defs/signal"},"description":"Defaults to watch."},
+        "max_samples":{"type":"integer","minimum":1,"maximum":crate::simulation::vcd::MAX_SAMPLES,"description":"Includes the initial sample."}}})
+}
+
 pub(super) fn extend(tool: &str, schema: &mut Value) {
     match tool {
         "simulation_set_input" => {
@@ -85,6 +92,7 @@ pub(super) fn extend(tool: &str, schema: &mut Value) {
                 schema["description"] = format!("{summary} With watch, adds watch. Otherwise returns the full state, with path and circuit for an explicit instance.").into();
                 return;
             }
+            fields["vcd"] = vcd();
             fields["ticks"] = json!({"type":"integer","minimum":0,"maximum":MAX_TICKS,
                 "description":"Defaults to 1 or 1000000 with until. Zero requires until and checks only the current boundary."});
             fields["until"] = json!({"$ref":"#/$defs/condition",

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 impl Service {
-    fn new_output(&self, output: &Path, extension: &str) -> Result<PathBuf> {
+    pub(crate) fn new_output(&self, output: &Path, extension: &str) -> Result<PathBuf> {
         let path = std::path::absolute(self.resolve_path(output)?).map_err(io::file_error)?;
         if !path
             .extension()
@@ -67,11 +67,15 @@ fn invalid(e: logisim_file::Error) -> Error {
     Error::new("invalid_project", e)
 }
 fn write_new(path: &Path, bytes: &[u8]) -> Result<Value> {
-    write_project_copy(path, bytes, None, false, logisim_file::MAX_BYTES).map_err(|e| match e {
+    publish(path, bytes, logisim_file::MAX_BYTES)?;
+    Ok(json!({"path":path,"sha256":digest::sha256(bytes)}))
+}
+
+pub(crate) fn publish(path: &Path, bytes: &[u8], limit: usize) -> Result<()> {
+    write_project_copy(path, bytes, None, false, limit).map_err(|e| match e {
         CopyError::Destination(WriteError::Conflict) => {
             Error::new("conflict", "Choose a new output file.")
         }
         _ => Error::new("io", e),
-    })?;
-    Ok(json!({"path":path,"sha256":digest::sha256(bytes)}))
+    })
 }
