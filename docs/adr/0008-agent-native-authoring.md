@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted, implemented for Phases 5A and 5B of the [Agent roadmap](0007-headless-agent-v070-platform.md).
+Accepted, implemented for Phases 5A through 5C of the [Agent roadmap](0007-headless-agent-v070-platform.md).
 
 ## Context
 
@@ -18,6 +18,10 @@ An optional seed replaces the session nonce for document ID derivation. The init
 
 Phase 5B keeps electrical net partitioning in core so the simulator and router share the same wire, terminal and tunnel rules. The simulator retains bit-level splitter aliases. A bounded Manhattan A* search tracks the incoming axis to distinguish a straight crossing from a bend. It grows a tree in endpoint order and plans the entire connection before assigning document IDs. An optional tunnel plan starts from the original partition if a leg fails. The Agent resolves aliases and names, applies the plan to the patch clone and reports surviving segments after normalization.
 
+Phase 5C builds symbols directly from core artwork, with the anchor at the top left and bindings keyed by Pin identity. Explicit positions take precedence over automatic spacing. Refreshing a custom or restored interface preserves parent wire coordinates. A layout-only refresh skips wire normalization because a new port on a wire interior could otherwise split that segment.
+
+Extraction runs on the same patch clone. Normalize the source at terminals and junctions, classify core nets, and use simulator bit aliases to identify indirect drives through splitters. Keep external terminals fixed while pruning unused branches. Move internal wiring with the selected components, generate directional Pins and route both sides with the existing router. An immediately following appearance operation sets the new instance geometry before the parent routes exist. Check the correspondence between old and new terminal groups on each sheet to detect splits and accidental contacts. Validate expanded hierarchy budgets after final segment normalization.
+
 For example, send the following requests in one CLI session, substituting the returned session ID for `ID_FROM_CREATE`. The patch supplies only component positions.
 
 ```jsonl
@@ -27,8 +31,8 @@ For example, send the following requests in one CLI session, substituting the re
 
 ## Consequences
 
-The native format stays unchanged. The same inputs and operation sequence can regenerate identical bytes. Editing a reopened file uses the existing session identity policy. A generator that changes its patch sequence may change IDs. A legal route may exceed the search window or budget. Callers can request tunnels or adjust placement after a `route_blocked` response. Removing these authoring tools would leave generated documents readable.
+The native format stays unchanged. The same inputs and operation sequence can regenerate identical bytes. Editing a reopened file uses the existing session identity policy. A generator that changes its patch sequence may change IDs. A legal route may exceed the search window or budget. Callers can request tunnels or adjust placement after a `route_blocked` response. Changing an existing symbol may require the caller to reconnect wires. Extraction rejects cuts with incompatible widths, opposing drivers or a named tunnel group split between sheets. Moved items receive new identities in the definition. Removing these authoring tools would leave generated documents readable.
 
 ## Verification
 
-Routing tests check body clearance, foreign contacts, clean crossings in simulator topology, fan-out and tunnel fallback. CLI and MCP build a full adder from the same seed, check all eight inputs and compare native bytes. Core tests cover port uniqueness and containment for every component family. Agent tests cover first publication, unsaved conversion, deterministic previews, rollback, root checks and both transports. Rebuild [LumenSoC](../../examples/agent/lumenOS/README.md) twice, compare file digests, inspect dependency paths and run its boot and checkpoint workloads.
+Routing tests check body clearance, foreign contacts, clean crossings in simulator topology, fan-out and tunnel fallback. CLI and MCP build a full adder from the same seed, check all eight inputs before and after extracting a styled half adder and compare native bytes. Regression cases cover symbol reset and native round trips, branch retention across all four signal states, splitter direction, register ticks, blocked routing and atomic rollback. Core tests cover port uniqueness and containment for every component family. Agent tests cover first publication, unsaved conversion, deterministic previews, rollback, root checks and both transports. Rebuild [LumenSoC](../../examples/agent/lumenOS/README.md) twice, compare file digests, inspect dependency paths and run its boot and checkpoint workloads.

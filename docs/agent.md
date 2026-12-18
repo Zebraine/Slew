@@ -94,7 +94,7 @@ Set `id_seed` to a string of 1–128 characters to reproduce document IDs across
 
 ### Reading snapshot geometry
 
-Each component in `project_snapshot` has inclusive `bounds` in world coordinates, written as `[[min_x,min_y],[max_x,max_y]]`. They enclose the body and every terminal after rotation. External labels are excluded. For example, an 8-bit east-facing Pin at `[30,70]` has bounds `[[-10,54],[30,86]]` and a single port `{"index":0,"name":"io","position":[30,70],"bits":8}`.
+Each circuit in `project_snapshot` reports `custom_appearance` and `interface_ports`. The latter lists the Pin ID, label, width (`bits`), direction (`output`) and offset from an east-facing instance anchor. Each component has inclusive `bounds` in world coordinates, written as `[[min_x,min_y],[max_x,max_y]]`. They enclose the body and every terminal after rotation. External labels are excluded. For example, an 8-bit east-facing Pin at `[30,70]` has bounds `[[-10,54],[30,86]]` and a single port `{"index":0,"name":"io","position":[30,70],"bits":8}`.
 
 Port names are unique within the component. Gates use `out`, `in0`, `in1` and so on. Wasm ports use their declared IDs. Subcircuit instances use trimmed, unique Pin labels. Empty or repeated labels use `pin_<pin ID>` with trailing underscores if needed to avoid a label collision. Use the associated numeric index with simulation tools.
 
@@ -435,16 +435,17 @@ Pass `project_patch` a `session`, an explicit `dry_run` boolean, and an ordered 
 {"tool":"project_save","arguments":{"session":"ID_FROM_OPEN","expected_sha256":"SHA_FROM_OPEN_OR_LAST_SAVE","backup":true}}
 ```
 
-Use IDs from your snapshot. After reviewing the preview, repeat the patch with `dry_run:false`, then save. The `project_patch` input schema describes the operations for circuits, wires and components, including `add_plugin` and `update_plugin` for Wasm instances. Port positions use canvas coordinates, colors use RGBA and Splitter mappings use zero-based branch indices or null. Include `circuit` when a numeric item ID occurs in multiple circuits. All wire edits use core's final segment normalization.
+Use IDs from your snapshot. After reviewing the preview, repeat the patch with `dry_run:false`, then save. The `project_patch` input schema describes the operations for circuits, wires and components, including `add_plugin` and `update_plugin` for Wasm instances. Port positions use canvas coordinates, component colors use RGBA and Splitter mappings use zero-based branch indices or null. Include `circuit` when a numeric item ID occurs in multiple circuits. All wire edits use core's final segment normalization.
 
 - Circuits — `add_circuit`, `rename_circuit`, `remove_circuit`, `set_main_circuit`
+- Subcircuits — `set_appearance`, `reset_appearance`, `extract_subcircuit`
 - Components — `add_component`, `move_component`, `update_component`, `remove_component`
 - Wires — `add_wire`, `remove_wire`, `connect_ports`, `connect_net`
 - Wasm instances — `add_plugin`, `update_plugin`
 
 ### Batch aliases
 
-Bind an optional `alias` on `add_circuit`, `add_component` or `add_plugin`. Names are case-sensitive, match `[A-Za-z0-9_.-]{1,64}` and share one namespace. The corresponding `changes` entry includes the alias and assigned IDs. Bindings last for that patch only. They are absent from snapshots and saved files.
+Bind an optional `alias` on `add_circuit`, `add_component`, `add_plugin` or `extract_subcircuit`. Extraction binds the definition and can also bind its new instance with `instance_alias`. Names are case-sensitive, match `[A-Za-z0-9_.-]{1,64}` and share one namespace. The corresponding `changes` entry includes the alias and assigned IDs. Bindings last for that patch only. They are absent from snapshots and saved files.
 
 | Purpose | Choose one field |
 | --- | --- |
@@ -475,6 +476,38 @@ The router checks concrete widths before searching. A mismatch returns `width_mi
 By default, `fallback:"error"` rolls back the patch with `route_blocked` if the bounded search fails. Set `fallback:"tunnel"` to try short, collision-checked stubs with matching tunnels instead. Use `style:"tunnel"` to skip direct routing. With `fallback:"tunnel"`, an optional `tunnel_name` supplies a fresh, nonblank label of at most 64 characters. The default is the first unused `net_1`, `net_2`, and so on. Tunnels use the concrete endpoint width or one bit if all endpoints are widthless. Blocked stubs also roll back the patch.
 
 Each entry in `changes` reports the resolved circuit and `mode` (`wire`, `tunnel` or `already_connected`). The `wires` array includes normalized endpoints and both IDs. The `tunnels` array includes IDs, labels, positions and widths. Reconnecting a complete net adds nothing. Preview with `dry_run:true` to see the same changes before applying and saving.
+
+### Extracting a subcircuit
+
+Continue the [lights example](#connecting-ports) in the same session. The inverter has numeric ID 2. This patch moves it into a reusable definition, styles the symbol and connects the new instance to both LEDs. Replace `ID_FROM_CREATE` with the session ID.
+
+```jsonl
+{"tool":"project_patch","arguments":{"session":"ID_FROM_CREATE","dry_run":false,"ops":[{"op":"extract_subcircuit","circuit":1,"components":[{"id":2}],"name":"Inverter","alias":"inv","instance_alias":"stage","position":[50,-30]},{"op":"set_appearance","circuit_alias":"inv","width":80,"height":60,"title":"NOT","pin_labels":false,"ports":[{"pin":{"label":"in_0"},"side":"west","offset":30},{"pin":{"label":"out_0"},"position":[80,30]}]}]}}
+{"tool":"project_check","arguments":{"session":"ID_FROM_CREATE"}}
+```
+
+For `extract_subcircuit`, identify the source with exactly one of `circuit` or `circuit_alias`. Supply a unique circuit `name` and a nonempty `components` array of distinct references, each with one of `id`, `agent_id` or `alias`. Leave the source circuit's Pins in place. Text can move with the selection. Keep all Tunnels sharing a nonempty label on the same side of the cut.
+
+The Agent moves internal wires with the components and trims unused branches in the parent. Each crossing net gets a Pin of the inferred width (one bit for a widthless net). A driver inside makes it an output. External or undriven nets become inputs. A unique attached Pin or Tunnel name supplies the label where possible. Other labels use `in_0`, `out_0` and successive numbers. Conflicting widths return `width_mismatch`. Drivers on both sides require a bidirectional link and return `invalid_edit`.
+
+Use `position:[x,y]` to place the instance anchor on the 10-unit grid. Otherwise the Agent centers the symbol near the selection and searches nearby for clearance. Both sheets use the [port router](#connecting-ports) and honor `fallback:"error"` (default) or `fallback:"tunnel"`. To customize the new symbol before routing the parent, put `set_appearance` immediately after extraction. Later operations can use `circuit_target_alias` to place additional instances and `instance_alias` as the first instance's component alias.
+
+The change reports `new_circuit_id`, `new_circuit_agent_id`, `instance_id`, `instance_agent_id`, the chosen `position` and any aliases. Use `moved_components` to map each `source_id` to its new IDs. Inspect `boundary_pins` for names, directions, widths and locations. The normalized `wires` and generated `tunnels` include their owning `circuit`. A failed cut, route or hierarchy check discards the entire patch.
+
+### Subcircuit appearance
+
+Use `set_appearance` to replace a definition's symbol. Use `reset_appearance` with the same target to restore the derived interface. Choose exactly one of `circuit`, `circuit_alias`, `id`, `agent_id` or `alias`. Both operations report `circuit`, `bounds` and `interface_ports`. Existing parent wires keep their coordinates. Moving a port can therefore disconnect a wire or make a new contact. Check the parent after editing and reconnect ports as needed.
+
+All layout fields are optional. The box starts at `[0,0]` relative to the anchor and faces east.
+
+| Field | Meaning |
+| --- | --- |
+| `width`, `height` | Multiples of 10 from 20 through 2000. Omitted dimensions are sized from the text and ports. |
+| `title`, `pin_labels` | The centered title defaults to the circuit name. Use `""` to omit it. Pin labels are shown by default. |
+| `fill`, `stroke` | RGB byte triples. Defaults are `[244,248,252]` and `[23,39,56]`. |
+| `ports` | Each entry identifies a `pin` by one of `id`, `agent_id`, `alias` or a unique exact `label`. Supply either `side` with optional `offset`, or `position:[x,y]` on the box boundary. |
+
+Offsets run down from the top on `west` and `east`, and right from the left on `north` and `south`. Coordinates and offsets must be multiples of 10. The Agent reserves explicit locations first, then fills free slots at a preferred pitch of 20. Omitted Pins go west for inputs and east for outputs. Repeated Pins, overlapping ports, out-of-bounds locations and off-grid edits return `invalid_edit`.
 
 ### Saving and converting projects
 
