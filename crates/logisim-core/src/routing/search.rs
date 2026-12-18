@@ -5,6 +5,7 @@ use std::collections::BinaryHeap;
 const MAX_POPS: usize = 40_000;
 const TURN: u64 = 15;
 const CROSSING: u64 = 8;
+const PIN_TURN: u64 = 50;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Dir {
@@ -54,26 +55,49 @@ impl Layout<'_> {
 
         let mut plan = Route::default();
         let mut connected = BTreeSet::from([first.net]);
-        for terminal in &terminals[1..] {
-            let mut starts = BTreeSet::new();
+        let mut remaining = terminals[1..].to_vec();
+        while !remaining.is_empty() {
             let mut goals = Vec::new();
-            let mut source_wires = Vec::new();
             for t in &self.nets.terminals {
                 if connected.contains(&t.net) {
                     goals.push(Rect::new(t.point, t.point));
-                } else if t.net == terminal.net {
+                }
+            }
+            for (w, net) in self.circuit.wires.iter().zip(&self.nets.wire_nets) {
+                if connected.contains(net) {
+                    goals.push(Rect::new(w.a, w.b));
+                }
+            }
+            goals.extend(plan.wires.iter().map(|&(a, b)| Rect::new(a, b)));
+
+            // Preserve the first endpoint as the root. Grow toward the closest
+            // remaining terminal, allowing taps anywhere on the current tree.
+            let (index, _) = remaining
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, t)| {
+                    let distance = goals
+                        .iter()
+                        .map(|g| g.distance(t.point))
+                        .min()
+                        .expect("nonempty tree");
+                    (distance, t.point, t.net)
+                })
+                .expect("remaining terminal");
+            let terminal = remaining.swap_remove(index);
+            let mut starts = BTreeSet::new();
+            let mut source_wires = Vec::new();
+            for t in &self.nets.terminals {
+                if t.net == terminal.net {
                     starts.insert(t.point);
                 }
             }
             for (w, &net) in self.circuit.wires.iter().zip(&self.nets.wire_nets) {
-                if connected.contains(&net) {
-                    goals.push(Rect::new(w.a, w.b));
-                } else if net == terminal.net {
+                if net == terminal.net {
                     starts.extend([w.a, w.b]);
                     source_wires.push(Rect::new(w.a, w.b));
                 }
             }
-            goals.extend(plan.wires.iter().map(|&(a, b)| Rect::new(a, b)));
             // A source wire can extend far beyond the search budget in both
             // directions. Seed near the tree too, without walking its length.
             // Adjacent taps allow a branch beside a crossing, never on it.
@@ -170,6 +194,10 @@ impl Leg<'_> {
         window: Rect,
         budget: &mut usize,
     ) -> Option<Vec<(Point, Point)>> {
+        // On long legs a broad front of nearly equal-cost paths can
+        // exhaust the pop budget before reaching even a simple obstacle.
+        // Weight progress outside the final local routing neighborhood.
+        let estimate = |d: u64| d + d.saturating_sub(1_000) / 2;
         // The full ordering, including point and axis, breaks ties independently
         // of hashing, allocation order and the platform's heap implementation.
         let mut queue = BinaryHeap::new();
@@ -187,14 +215,14 @@ impl Leg<'_> {
             for dir in [Dir::Horizontal, Dir::Vertical] {
                 if self.cost(start, dir) == Some(0) {
                     let state = (start, dir);
-                    queue.push(Reverse((distance, distance, state)));
+                    queue.push(Reverse((estimate(distance), distance, state)));
                     best.insert(state, (0, None));
                 }
             }
         }
         while let Some(Reverse((total, distance, state @ (p, dir)))) = queue.pop() {
             *budget = budget.checked_sub(1)?;
-            let cost = total - distance;
+            let cost = total - estimate(distance);
             if cost != best[&state].0 {
                 continue;
             }
@@ -228,6 +256,19 @@ impl Leg<'_> {
                     };
                     penalty += extra;
                 }
+                // A turn beside a foreign pin can seal its only exit.
+                // A straight crossing here leaves the exit usable.
+                if axis != dir
+                    && Facing::ALL.iter().any(|f| {
+                        let adjacent = p + f.transform(Point::new(GRID, 0));
+                        self.layout
+                            .pins
+                            .get(&adjacent)
+                            .is_some_and(|&net| self.foreign(net))
+                    })
+                {
+                    penalty += PIN_TURN;
+                }
                 let next = (q, axis);
                 let next_cost = cost + GRID as u64 + penalty + if dir != axis { TURN } else { 0 };
                 if best.get(&next).is_some_and(|&(old, _)| old <= next_cost) {
@@ -235,7 +276,7 @@ impl Leg<'_> {
                 }
                 best.insert(next, (next_cost, Some(state)));
                 let remaining = self.distance(q);
-                queue.push(Reverse((next_cost + remaining, remaining, next)));
+                queue.push(Reverse((next_cost + estimate(remaining), remaining, next)));
             }
         }
         None

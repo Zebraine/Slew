@@ -30,7 +30,7 @@ pub struct Route {
     pub tunnels: Vec<Component>,
 }
 
-/// Terminals are (component ID, port index) in tree growth order. A tunnel
+/// Terminals are (component ID, port index) with the tree root first. A tunnel
 /// label must be fresh to avoid silently attaching unrelated named nets.
 pub fn route(
     circuit: &Circuit,

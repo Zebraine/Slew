@@ -218,3 +218,57 @@ fn joining_crossing_interiors_requires_an_actual_junction() {
     assert_eq!(c.connectivity().net_count, 1);
     assert_eq!(c.junctions(), [Point::ZERO]);
 }
+
+#[test]
+fn fanout_grows_from_nearest_points_regardless_of_tail_order() {
+    let mut c = Circuit::default();
+    let root = pin(&mut c, 0, 0, Facing::East);
+    let far = pin(&mut c, 900, 240, Facing::West);
+    let above = pin(&mut c, 100, -100, Facing::South);
+    let below = pin(&mut c, 100, 100, Facing::North);
+    let plan = route(&c, &[root, far, below, above], RouteStyle::Wire, None).unwrap();
+    assert_eq!(
+        plan.wires,
+        route(&c, &[root, above, far, below], RouteStyle::Wire, None)
+            .unwrap()
+            .wires
+    );
+    assert_eq!(plan.wires[0].0, Point::ZERO);
+    assert_eq!(plan.wires[1].1, Point::new(100, -100));
+    apply(&mut c, plan);
+    assert_eq!(c.connectivity().net_count, 1);
+}
+
+#[test]
+fn long_diagonal_route_progresses_across_a_bank_of_buses() {
+    let mut c = Circuit::default();
+    let ports = [
+        pin(&mut c, 0, 0, Facing::East),
+        pin(&mut c, 5000, 5000, Facing::West),
+    ];
+    for x in (100..5000).step_by(100) {
+        c.add_wire(Point::new(x, -500), Point::new(x, 5500));
+    }
+    let plan = route(&c, &ports, RouteStyle::Wire, None).unwrap();
+    assert_eq!(plan.wires.len(), 2);
+    apply(&mut c, plan);
+    let nets = c.connectivity();
+    assert_eq!(nets.terminals[0].net, nets.terminals[1].net);
+    assert_eq!(nets.net_count, 50);
+}
+
+#[test]
+fn bends_keep_foreign_pin_exits_open_when_both_elbows_are_clear() {
+    for (x, y, facing) in [(110, 0, Facing::West), (-10, 100, Facing::East)] {
+        let mut c = Circuit::default();
+        let ports = [
+            pin(&mut c, 0, 0, Facing::East),
+            pin(&mut c, 100, 100, Facing::West),
+        ];
+        pin(&mut c, x, y, facing);
+        let plan = route(&c, &ports, RouteStyle::Wire, None).unwrap();
+        assert_eq!(plan.wires.len(), 2);
+        let elbow = plan.wires[0].1;
+        assert!(elbow.x.abs_diff(x) + elbow.y.abs_diff(y) > GRID as u32);
+    }
+}
