@@ -240,3 +240,107 @@ fn cached_symbols_follow_the_document_and_display() {
     ));
     w.close();
 }
+
+impl TestWindow {
+    fn drop_at(&mut self, key: &str, at: (f32, f32), escape: bool) {
+        self.hover_key(key);
+        let (x, y) = self.rt.find(key).unwrap();
+        self.rt.pointer_down(x, y);
+        self.rt.pointer_move(x + 2., y);
+        self.frame(None);
+        assert!(self.rt.presented("dragGhost").is_none());
+        self.rt.pointer_move(at.0, at.1);
+        self.frame(None);
+        assert!(self.rt.presented("dragGhost").is_some());
+        if escape {
+            self.key(Key::Escape, Mods::NONE);
+        }
+        self.rt.pointer_up(at.0, at.1);
+        self.frame(None);
+        assert!(self.rt.state.placement.is_none() && self.rt.presented("dragGhost").is_none());
+    }
+}
+#[test]
+fn catalogue_threshold_drop_undo_and_cancel() {
+    use slew_app::workspace::Action;
+    use slew_editor::shortcuts::Command;
+    let mut w = TestWindow::new(0);
+    w.click("components");
+    w.click("groupWiring");
+    let start = w.rt.state.m.editor.session.revision();
+    let original = w.rt.state.m.editor.session.circuit.clone();
+    let pos = (910., 512.);
+    let s = &w.rt.state;
+    let [x, y] = s.slot;
+    let snap = s.m.editor.snap(
+        s.view
+            .camera
+            .world_at(slew_editor::Vec2F::new(pos.0 - x, pos.1 - y)),
+        7. / s.view.camera.zoom,
+    );
+    let art = w.rt.state.m.editor.tool;
+    w.drop_at("kindPin", (180., 390.), false);
+    w.drop_at("kindPin", pos, true);
+    assert_eq!(w.rt.state.m.editor.tool, art);
+    assert_eq!(w.rt.state.m.editor.session.revision(), start);
+    w.drop_at("kindPin", pos, false);
+    let session = &w.rt.state.m.editor.session;
+    assert_eq!(
+        session.circuit.components.len(),
+        original.components.len() + 1
+    );
+    let placed = session
+        .circuit
+        .component(*session.selection.first().unwrap())
+        .unwrap();
+    assert_eq!((placed.kind, placed.position), (slew_core::Kind::Pin, snap));
+    w.act(Action::Command(Command::Undo));
+    assert_eq!(w.rt.state.m.editor.session.circuit, original);
+    w.click("kindPin");
+    assert_eq!(w.rt.state.m.editor.tool, Tool::Place(slew_core::Kind::Pin));
+    w.close()
+}
+
+#[test]
+fn place_circuit_and_plugin_without_opening_the_source() {
+    use slew_app::workspace::Action;
+    use slew_core::Kind;
+    use slew_editor::shortcuts::Command;
+    let mut w = TestWindow::new(1);
+    let m = &w.rt.state.m;
+    let active = m.active_circuit();
+    let target = m
+        .project()
+        .circuits
+        .iter()
+        .find(|c| m.project().can_instantiate(active, c.id))
+        .unwrap()
+        .id;
+    let plugin = &m.libraries[0].manifest;
+    let group = format!("group{}", plugin.id);
+    let key = format!("plugin-{}-{}", plugin.id, plugin.tools[0].id);
+    let circuit = format!("circuit{target}");
+    for (key, kind) in [(circuit, Kind::Subcircuit(target)), (key, Kind::Plugin)] {
+        if kind == Kind::Plugin {
+            w.click("components");
+            w.reveal_and_click(&group);
+        }
+        w.rt.update(|_, tx| tx.scroll_center_unless_visible_in_instant("sidebar", &key));
+        w.frame(None);
+        w.drop_at(&key, (980., 720.), false);
+        let m = &w.rt.state.m;
+        assert_eq!(m.active_circuit(), active);
+        let session = &m.editor.session;
+        assert_eq!(
+            session
+                .circuit
+                .component(*session.selection.first().unwrap())
+                .unwrap()
+                .kind,
+            kind
+        );
+        w.act(Action::Command(Command::Undo));
+        assert!(!w.rt.state.doc.dirty);
+    }
+    w.close()
+}

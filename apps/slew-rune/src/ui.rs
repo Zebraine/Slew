@@ -1147,6 +1147,34 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(background(footer(s, t, w).key("footer")));
         if s.blocked() || s.popup.is_some() {
             root = root.child(overlay(s, t, w, h).key("overlay"));
+        } else if let Some(drag) = s.placement {
+            if let Some(at) = drag.at {
+                let inside = crate::placement::Placement::snapped(s, at).is_some();
+                root = root.child(
+                    row()
+                        .key("dragGhost")
+                        .inert()
+                        .center_y()
+                        .gap(5.)
+                        .radius(6.)
+                        .padding(5.)
+                        .fill(t.card)
+                        .border(1., t.indicator)
+                        .shadow(5., 12., t.shadow)
+                        .anchored_rect(
+                            [at[0], at[1], 0., 0.],
+                            rune::Side::Bottom,
+                            rune::Align::Start,
+                            12.,
+                        )
+                        .child(
+                            label(t, if inside { "+" } else { "×" })
+                                .key("mark")
+                                .color(t.indicator),
+                        )
+                        .child(drag.symbol.view(s, false)),
+                );
+            }
         } else if let Some(tip) = tooltip(s, t, w, h) {
             root = root.child(tip);
         }

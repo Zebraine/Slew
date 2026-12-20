@@ -38,6 +38,7 @@ pub enum Edit {
     Number(usize, Number),
 }
 pub struct State {
+    pub placement: Option<crate::placement::Placement>,
     pub symbols: std::cell::RefCell<crate::symbols::Symbols>,
     pub shell: crate::shell::Shell,
     pub revision: u64,
@@ -99,6 +100,7 @@ impl State {
         })
         .expect("desktop startup");
         let mut s = Self {
+            placement: None,
             symbols: Default::default(),
             shell: Default::default(),
             revision: session.snapshot_revision(),
@@ -269,6 +271,7 @@ impl State {
         redraw
     }
     pub fn recenter(&mut self) {
+        self.placement = None;
         self.popup = None;
         self.generation += 1;
         self.fit = true;

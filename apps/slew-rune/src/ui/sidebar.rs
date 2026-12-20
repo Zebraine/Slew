@@ -194,7 +194,11 @@ fn project(s: &State, t: Theme, width: f32) -> El {
             } else {
                 29.
             };
-            b = b.h(height).min_h(height).child(symbol.view(s, false));
+            b = crate::placement::source(
+                s,
+                b.h(height).min_h(height).child(symbol.view(s, false)),
+                symbol,
+            );
         }
         b.child(
             label(t, name)
