@@ -60,14 +60,14 @@ pub(super) fn tooltip(s: &State, t: Theme, w: f32, h: f32) -> Option<El> {
         .shadow(5., 14., t.shadow);
     let (panel, content) = if let Some((anchor, hint)) = &s.chrome_tip {
         (
-            tip.anchored(anchor, Side::Bottom, Align::Start, 6.),
+            tip.anchored_fit(anchor, Side::Bottom, Align::Start, 6.),
             hint.text(s),
         )
     } else {
         let p = s.pointer.at?;
         let at = [p.x + s.slot[0], p.y + s.slot[1], 0., 0.];
         (
-            tip.anchored_rect(at, Side::Bottom, Align::Start, 14.),
+            tip.anchored_rect_fit(at, Side::Bottom, Align::Start, 14.),
             s.hover.tooltip.clone()?,
         )
     };

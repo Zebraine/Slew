@@ -7,11 +7,11 @@ const HANDLE: f32 = 6.;
 pub(super) fn workspace(s: &State, t: Theme, width: f32, height: f32) -> El {
     let layout = slew_app::workspace::layout::bounded(s.m.layout);
     let metrics = s.m.settings.density.metrics();
-    let width = slew_editor::Density::Comfortable
-        .metrics()
-        .sidebar
+    let canonical = slew_editor::Density::Comfortable.metrics().sidebar;
+    let limit = width * 0.46;
+    let width = canonical
         .project(layout.sidebar_width, metrics.sidebar)
-        .min(width * 0.46);
+        .min(limit);
     let usable = (height - HANDLE).max(1.);
     let top = (usable * layout.split)
         .round()
@@ -52,6 +52,13 @@ pub(super) fn workspace(s: &State, t: Theme, width: f32, height: f32) -> El {
                     s.shell.layout = Some(if d.cancelled() {
                         start
                     } else {
+                        // Pulling a clamped sidebar inward must move the visible handle
+                        // immediately, even when a wider saved width is in effect.
+                        if across && d.dx < 0. {
+                            start.sidebar_width = start
+                                .sidebar_width
+                                .min(metrics.sidebar.project(limit, canonical));
+                        }
                         slew_app::workspace::layout::resize(
                             start,
                             across,

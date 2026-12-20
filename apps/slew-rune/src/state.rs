@@ -599,9 +599,11 @@ impl State {
         down && text && matches!(&e.key,Key::Text(t) if self.text(t))
     }
     pub fn drag(&mut self, phase: rune::Phase, b: PointerButton, at: PointF, clicks: usize) {
-        self.edit = None;
-        self.ime.unmark();
-        self.shell.nav.focused = None;
+        if b != PointerButton::Right {
+            self.edit = None;
+            self.ime.unmark();
+            self.shell.nav.focused = None;
+        }
         let v = &mut self.view;
         let sample = match phase {
             rune::Phase::Down => self.pointer.press(b, at, v.camera, v.rect),

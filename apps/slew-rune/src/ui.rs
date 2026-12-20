@@ -74,7 +74,7 @@ fn control(t: Theme, name: &str, on: bool) -> El {
         .label(name)
 }
 fn button(t: Theme, name: &str, on: bool) -> El {
-    control(t, name, on).child(text(name).font(type_::LABEL).color(if on {
+    control(t, name, on).child(text(name).key("caption").font(type_::LABEL).color(if on {
         t.knob
     } else {
         t.text
@@ -100,7 +100,13 @@ fn bar(s: &State, t: Theme) -> El {
         .px(9.)
         .gap(2.)
         .fill(t.card);
-    r = r.child(text("SLEW").font(type_::SECTION).color(t.indicator).mr(11.));
+    r = r.child(
+        text("SLEW")
+            .key("brand")
+            .font(type_::SECTION)
+            .color(t.indicator)
+            .mr(11.),
+    );
     if s.bar_index().is_some() {
         r = r
             .preserve_focus_on_press(true)
@@ -390,6 +396,7 @@ fn canvas(s: &State) -> El {
         .hit()
         .cursor(cursor)
         .label(tr("Circuit layout"))
+        .preserve_focus_on_press(true)
         .pointer_buttons([PointerButton::Middle])
         .on_drag(|s: &mut State, d, tx| {
             if d.cancelled() {
@@ -413,8 +420,7 @@ fn canvas(s: &State) -> El {
                 d.clicks as usize,
             );
         })
-        .on_secondary_press_local(|s: &mut State, p, tx| {
-            tx.blur();
+        .on_secondary_press_local(|s: &mut State, p, _| {
             let pos = PointF::new(p.x, p.y);
             s.drag(Phase::Down, B::Right, pos, 1);
             s.drag(Phase::Up, B::Right, pos, 1);
@@ -501,7 +507,9 @@ fn inspector(s: &State, t: Theme) -> El {
                 .radius(5.)
                 .fill(t.bg)
                 .child(
-                    label(t, tr(if placement { "Placement" } else { "Live" })).color(t.indicator),
+                    label(t, tr(if placement { "Placement" } else { "Live" }))
+                        .key("caption")
+                        .color(t.indicator),
                 ),
         );
     }

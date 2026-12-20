@@ -15,6 +15,14 @@ impl TestWindow {
     fn drag_by(&mut self, key: &str, dx: f32, dy: f32) {
         let (x, y) = self.rt.find(key).unwrap();
         self.rt.pointer_move(x, y);
+        assert_eq!(
+            self.rt.cursor(),
+            if dx == 0. {
+                rune::Cursor::ResizeRow
+            } else {
+                rune::Cursor::ResizeColumn
+            }
+        );
         self.rt.pointer_down(x, y);
         self.rt.pointer_move(x + dx * 0.5, y + dy * 0.5);
         self.frame(None);
@@ -42,6 +50,12 @@ fn split_workspace_survives_resize_and_resets() {
         w.resize(660., 500.);
         assert!(w.bounds("canvas")[2] > 320.);
         assert!(w.bounds("toolbar")[3] > 60.);
+        if x == 380. {
+            let clamped = w.bounds("project")[2];
+            w.drag_by("columnSplitter", -20., 0.);
+            assert!((clamped - w.bounds("project")[2] - 20.).abs() <= 1.);
+            w.drag_by("columnSplitter", 500., 0.);
+        }
         w.resize(860., 700.);
         assert_eq!(layout, w.rt.state.m.layout);
         assert_eq!(w.bounds("project")[2], x);
@@ -140,6 +154,14 @@ fn scrub_bar_hover_and_keyboard_menus() {
     w.click("canvas");
     w.stack(0);
     assert!(w.rt.state.edit == Some(crate::state::Edit::Catalogue));
+    let (cx, cy) = w.rt.find("canvas").unwrap();
+    w.rt.secondary_down(cx, cy);
+    w.rt.secondary_up(cx, cy);
+    w.frame(None);
+    w.stack(1);
+    w.key(Key::Escape, Mods::NONE);
+    w.stack(0);
+    assert!(w.rt.state.edit == Some(crate::state::Edit::Catalogue));
     w.click("toolsMenu");
     w.stack(1);
     assert!((w.bounds("toolsMenu")[0] - w.bounds("popup")[0]).abs() < 1.);
@@ -147,6 +169,12 @@ fn scrub_bar_hover_and_keyboard_menus() {
     w.key(Key::Enter, Mods::NONE);
     w.stack(0);
     assert_eq!(w.rt.state.m.editor.tool, Tool::Place(slew_core::Kind::Text));
+    w.click("simulationMenu");
+    w.stack(1);
+    w.hover_key("menuRow-0-5");
+    w.stack(2);
+    w.click("zoom3");
+    w.stack(0);
     w.click("status");
     w.stack(1);
     w.key(Key::Down, Mods::NONE);
@@ -206,7 +234,15 @@ fn cached_symbols_follow_the_document_and_display() {
         Symbol::Icon(slew_editor::drawing::icons::Icon::Select),
     ] {
         let a = cache.image(s, symbol, false).unwrap();
-        assert!(a.rgba().chunks_exact(4).filter(|p| p[3] != 0).count() > 8);
+        assert!(
+            a.rgba()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[3] != 0)
+                .count()
+                > 8
+        );
         assert!(Rc::ptr_eq(&a, &cache.image(s, symbol, false).unwrap()));
     }
     let a = cache.image(s, builtin, false).unwrap();
@@ -244,6 +280,7 @@ fn cached_symbols_follow_the_document_and_display() {
 impl TestWindow {
     fn drop_at(&mut self, key: &str, at: (f32, f32), escape: bool) {
         self.hover_key(key);
+        assert_eq!(self.rt.cursor(), rune::Cursor::Grab);
         let (x, y) = self.rt.find(key).unwrap();
         self.rt.pointer_down(x, y);
         self.rt.pointer_move(x + 2., y);
@@ -252,6 +289,7 @@ impl TestWindow {
         self.rt.pointer_move(at.0, at.1);
         self.frame(None);
         assert!(self.rt.presented("dragGhost").is_some());
+        assert_eq!(self.rt.cursor(), rune::Cursor::Grabbing);
         if escape {
             self.key(Key::Escape, Mods::NONE);
         }

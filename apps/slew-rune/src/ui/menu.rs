@@ -33,20 +33,25 @@ pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32) -> El {
         panel = if depth > 0 {
             let parent = p.levels[depth - 1].cursor.unwrap();
             path.push_str(&format!("-{parent}"));
-            panel.anchored(row_key(depth - 1, parent), Side::Right, Align::Start, 2.)
+            panel.anchored_fit(row_key(depth - 1, parent), Side::Right, Align::Start, 2.)
         } else {
             match p.trigger {
                 Some(Trigger::Bar(i)) => {
-                    panel.anchored(format!("menu{i}"), Side::Bottom, Align::Start, 3.)
+                    panel.anchored_fit(format!("menu{i}"), Side::Bottom, Align::Start, 3.)
                 }
-                Some(Trigger::Tools) => panel.anchored("toolsMenu", Side::Bottom, Align::Start, 3.),
+                Some(Trigger::Tools) => {
+                    panel.anchored_fit("toolsMenu", Side::Bottom, Align::Start, 3.)
+                }
                 Some(Trigger::Simulation | Trigger::Rate) => {
-                    panel.anchored("simulationMenu", Side::Bottom, Align::End, 3.)
+                    panel.anchored_fit("simulationMenu", Side::Bottom, Align::End, 3.)
                 }
-                Some(Trigger::Status) => panel.anchored("status", Side::Top, Align::Start, 3.),
-                _ => {
-                    panel.anchored_rect([p.at[0], p.at[1], 0., 0.], Side::Bottom, Align::Start, 1.)
-                }
+                Some(Trigger::Status) => panel.anchored_fit("status", Side::Top, Align::Start, 3.),
+                _ => panel.anchored_rect_fit(
+                    [p.at[0], p.at[1], 0., 0.],
+                    Side::Bottom,
+                    Align::Start,
+                    1.,
+                ),
             }
         };
         let mut list = col()
