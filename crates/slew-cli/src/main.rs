@@ -261,6 +261,17 @@ fn respond(out: &mut impl Write, result: Result<Value>) -> std::io::Result<bool>
 
 fn run() -> std::io::Result<bool> {
     let mut out = std::io::stdout().lock();
+    // Match the desktop's standalone packaging probe before opening a service.
+    if std::env::args_os().skip(1).eq(["--print-plugin-runtime"]) {
+        io::write(
+            &mut out,
+            &json!({
+                "abi": slew_core::plugin::api::ABI_VERSION,
+                "private_disk_cache": cfg!(target_os = "linux"),
+            }),
+        )?;
+        return Ok(true);
+    }
     let matches = match cli_app::app().try_get_matches() {
         Ok(matches) => matches,
         Err(e)

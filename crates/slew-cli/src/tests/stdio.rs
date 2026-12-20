@@ -28,6 +28,21 @@ mod scripting;
 #[path = "stdio/testbench.rs"]
 mod testbench;
 
+#[test]
+fn runtime_probe_prints_the_standalone_packaging_record() {
+    let output = Command::new(BIN)
+        .arg("--print-plugin-runtime")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let cache = cfg!(target_os = "linux");
+    assert_eq!(
+        output.stdout,
+        format!("{{\"abi\":5,\"private_disk_cache\":{cache}}}\n").as_bytes()
+    );
+}
+
 struct Client {
     process: Child,
     output: BufReader<ChildStdout>,
