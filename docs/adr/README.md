@@ -20,6 +20,7 @@ Record major architectural changes here. Number each record in sequence and use 
 | [0014](0014-single-stable-engine-and-abi5.md) | Accepted, implemented | Use one Stable simulator across hosts, require plugin ABI 5 and reject retired preference fields |
 | [0015](0015-gpu-batch-and-wgpu-backend.md) | Accepted, implemented | Add a pure-Rust GPU batch IR in `slew-render` and a standalone `slew-render-wgpu` backend with borrowed host resources and CPU pixel-parity benchmarks |
 | [0016](0016-multi-backend-shell-preparation.md) | Accepted, implemented | Extract GUI-free `slew-app` runtime, add dynamic texture atlasing and live-overlay parity to `slew-render-wgpu`, and separate framework-agnostic UI ViewModels and input handling |
+| [0017](0017-shared-canvas-replay-and-workspace-dispatch.md) | Accepted, implemented | Share canvas atlas and replay planning, observe session snapshot revisions and route workspace actions across shells |
 
 Acceptance records a design choice. The [project README](../../README.md) describes the desktop users can run today.
 
