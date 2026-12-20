@@ -1,7 +1,32 @@
 use super::*;
 use image::RgbaImage;
 use slew_app::workspace::Action;
-use slew_editor::{FileAction, Vec2F};
+use slew_editor::{
+    FileAction, Vec2F,
+    scene::{CanvasSink, DrawOp, TextMetrics, TextOp},
+};
+
+// Match the live detail contract independently of the retained tile and
+// GPU replay paths. The CPU still rasterizes all visible ink from scratch.
+struct Reference<'a> {
+    sink: &'a slew_render::SceneSink,
+    compact: bool,
+}
+
+impl CanvasSink for Reference<'_> {
+    fn compact(&self) -> bool {
+        self.compact
+    }
+    fn emit(&self, op: DrawOp) {
+        if self.compact && matches!(&op, DrawOp::Text(t) if t.font.size * self.sink.scale() < 3.) {
+            return;
+        }
+        self.sink.emit(op);
+    }
+    fn measure(&self, op: &TextOp) -> TextMetrics {
+        self.sink.measure(op)
+    }
+}
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -74,6 +99,27 @@ fn motion_coalesces_without_losing_drag_release_or_wheel_samples() {
 }
 
 impl TestWindow {
+    // A retained list omits the ink replaced by stamps. Record the CPU
+    // scene independently so missing stamps still fail pixel parity.
+    fn reference(&self, scale: f32, compact: bool) -> slew_render::SceneSink {
+        let scene = slew_render::SceneSink::new(scale);
+        let s = &self.rt.state;
+        let input = s.pointer.sample(s.view.camera, s.view.rect);
+        let settings = s.m.display_settings();
+        slew_editor::i18n::with_language(settings.language, || {
+            if s.art() {
+                scene.appearance(&s.m.editor, &s.m.appearance, &settings, &input);
+            } else {
+                let reference = Reference {
+                    sink: &scene,
+                    compact,
+                };
+                scene.circuit_into(&reference, &s.m.editor, &settings, s.view, Some(&input));
+            }
+        });
+        scene
+    }
+
     fn damage(&mut self, rects: &[[u32; 4]]) -> Result<rune::render::KeptDraw, &'static str> {
         self.rt.frame(1. / 60.);
         self.ui.arm_for_compositor(true);
@@ -117,8 +163,9 @@ impl TestWindow {
     fn compare_canvas(&self, name: &str, min_close: f64, max_mean: f64) {
         let picture = self.canvas.picture.as_ref().unwrap();
         let [x, y, width, height] = picture.slot.map(|v| v.round() as u32);
-        let scene = self.canvas.scene.as_ref().unwrap();
-        let cpu = slew_render::cpu::render(scene, self.rt.state.view.rect, &picture.ops).unwrap();
+        let scene = self.reference(picture.scale, picture.compact);
+        let ops = scene.take();
+        let cpu = slew_render::cpu::render(&scene, self.rt.state.view.rect, &ops).unwrap();
         assert_eq!((cpu.width(), cpu.height()), (width, height));
         let gpu = image::imageops::crop_imm(&self.pixels(), x, y, width, height).to_image();
         let mut delta = RgbaImage::new(width, height);
@@ -140,7 +187,7 @@ impl TestWindow {
         }
         // A small peripheral could disappear without moving the aggregate
         // score much. Its nearest-sampled interior should be pixel exact.
-        for op in &picture.ops {
+        for op in &ops {
             let slew_editor::scene::DrawOp::Image(image) = op else {
                 continue;
             };
@@ -174,11 +221,13 @@ impl TestWindow {
             self.rt.state.view.camera.zoom,
             f64::from(exact) * 100. / n
         );
-        let dir = "target/parity";
-        fs::create_dir_all(dir).unwrap();
-        gpu.save(format!("{dir}/{name}-gpu.png")).unwrap();
-        cpu.save_png(format!("{dir}/{name}-cpu.png")).unwrap();
-        delta.save(format!("{dir}/{name}-diff.png")).unwrap();
+        if std::env::var_os("SLEW_NO_TEST_IMAGES").is_none() {
+            let dir = "target/parity";
+            fs::create_dir_all(dir).unwrap();
+            gpu.save(format!("{dir}/{name}-gpu.png")).unwrap();
+            cpu.save_png(format!("{dir}/{name}-cpu.png")).unwrap();
+            delta.save(format!("{dir}/{name}-diff.png")).unwrap();
+        }
         // Live glyph levels and analytic edge coverage differ from exact
         // tiny-skia rasterization, especially on dense subpixel geometry.
         assert!(
@@ -186,6 +235,107 @@ impl TestWindow {
             "{name} {percent} {mean}"
         );
     }
+}
+
+#[test]
+fn dense_canvas_reuses_bodies_and_invalidates_changed_ink() {
+    use std::rc::Rc;
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/course/pipeline-interrupt.lrs")
+        .canonicalize()
+        .unwrap();
+    let mut w = TestWindow::open(path);
+    let picture = w.canvas.picture.as_ref().unwrap();
+    let full = w.reference(picture.scale, true).take();
+    assert!(picture.compact && picture.ops.len() < full.len());
+    assert!(!picture.stamps.is_empty());
+    let first = picture.stamps.clone();
+    w.frame(None);
+    let picture = w.canvas.picture.as_ref().unwrap();
+    assert!(first == picture.stamps);
+    assert!(
+        w.canvas
+            .frame
+            .textures
+            .iter()
+            .any(|q| Rc::ptr_eq(&q.bitmap, &first[0].texture))
+    );
+
+    // Keep each prior handle alive so allocator address reuse cannot mask a miss.
+    let mut previous = first[0].texture.clone();
+    let mut check = |w: &mut TestWindow| {
+        w.frame(None);
+        let stamps = &w.canvas.picture.as_ref().unwrap().stamps;
+        assert!(!stamps.iter().any(|s| Rc::ptr_eq(&s.texture, &previous)));
+        previous = stamps[0].texture.clone();
+    };
+    w.rt.state.generation += 1;
+    check(&mut w);
+    w.rt.state.m.settings.theme = ThemeMode::Dark;
+    check(&mut w);
+    w.rt.state.m.settings.language = Language::SimplifiedChinese;
+    check(&mut w);
+    let contrast = &mut w.rt.state.m.editor.display.dark_artwork_contrast;
+    *contrast = !*contrast;
+    check(&mut w);
+    w.rt.state.m.editor.session.circuit.components[0].position.x += 10;
+    check(&mut w);
+    w.rt.set_viewport(SIZE, 1.25);
+    w.off = Offscreen::new(
+        &w.gpu.device,
+        (SIZE.0 * 1.25) as u32,
+        (SIZE.1 * 1.25) as u32,
+    );
+    check(&mut w);
+    w.rt.state.m.settings.language = Language::English;
+    w.rt.state.m.editor.session.circuit.components[0].position.x -= 10;
+    w.close();
+}
+
+#[test]
+fn compact_live_canvas_keeps_full_detail_in_export_preview() {
+    use slew_render::text::RasterMode;
+    let mut w = TestWindow::new(1);
+    for z in [1., 0.75, 0.74, 0.2] {
+        w.rt.state.zoom(Zoom::Set(z));
+        w.frame(None);
+        assert_eq!(w.canvas.picture.as_ref().unwrap().compact, z < 0.75);
+    }
+    w.act(Action::File(FileAction::ExportImage));
+    let Some(slew_app::dialogs::HostDialog::ExportPreview(v)) = &mut w.rt.state.panels.host else {
+        panic!("missing export preview")
+    };
+    v.camera = w.rt.state.view.camera;
+    w.frame(None);
+    assert_eq!(w.canvas.slots, 3);
+    assert!(w.canvas.picture.is_none());
+    let s = &w.rt.state;
+    let Some(slew_app::dialogs::HostDialog::ExportPreview(v)) = &s.panels.host else {
+        unreachable!()
+    };
+    let scene = slew_render::SceneSink::new(1.);
+    let mut settings = s.m.display_settings();
+    settings.show_grid = v.grid;
+    scene.circuit(&s.m.editor, &settings, v.viewport(), None);
+    let ops = scene.take();
+    let mut batcher = GpuBatcher::new();
+    let mut compact = GpuFrame::default();
+    batcher
+        .record_live_into(&scene, v.rect.get(), &ops, &[], true, &mut compact)
+        .unwrap();
+    for mode in [RasterMode::Exact, RasterMode::Live] {
+        let full = batcher.record(&scene, v.rect.get(), &ops, mode).unwrap();
+        assert!(full.textures.len() > compact.textures.len());
+        if matches!(mode, RasterMode::Live) {
+            let preview = w.canvas.preview.as_ref().unwrap();
+            assert_eq!(
+                preview.last_frame_stats().texture_quads,
+                full.textures.len()
+            );
+        }
+    }
+    w.key(Key::Escape, Mods::NONE);
+    w.close();
 }
 
 #[test]

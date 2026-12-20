@@ -57,9 +57,12 @@ env -u DISPLAY -u WAYLAND_DISPLAY XDG_CONFIG_HOME="$sandbox/config" \
   cargo test --manifest-path apps/slew-rune/Cargo.toml --locked
 ```
 
-The compositor records the main schematic before drawing. Rune may reuse
-unchanged regions only when the slot geometry, scale, document generation,
-snapshot revision and ordered drawing operations still match. Export Image
+The live schematic caches static component bodies and keeps ports and wires
+live. Below 75% zoom it uses compact contacts and omits labels below three
+physical pixels per em. Export Image and its preview retain full detail.
+Rune compares pictures only when partial damage is enabled. Reusing a region
+requires matching slot geometry, scale, document generation, snapshot
+revision, detail level, ordered operations and retained stamps. Export Image
 draws both canvases in full, including the first full redraw on return to the
 workbench. Rune currently draws whole frames on discrete GPUs. The damage
 test also exercises partial redraws on these systems by explicitly arming
@@ -70,6 +73,7 @@ fourfold amplified RGB difference to `apps/slew-rune/target/parity/`.
 Run `cargo test --manifest-path apps/slew-rune/Cargo.toml verification::canvas -- --nocapture`
 with the isolated environment above for the per-scene measurements. Each
 pixel must match in all four channels to count toward the ±4 percentage.
+Set `SLEW_NO_TEST_IMAGES=1` to run pixel assertions without writing diagnostic PNGs.
 Live glyphs and analytic stroke coverage can differ from tiny-skia at low zoom.
 
 ## Native Linux checks
@@ -86,6 +90,8 @@ rune=apps/slew-rune/target/release/slew-rune
 "$rune" --verify observe examples/cli/counter.lrs
 "$rune" --verify sunset examples/cli/lumenOS/lumen_soc.lrs
 "$rune" --verify metrics examples/cli/pipeline-interrupt/pipeline-interrupt.lrs
+"$rune" --verify metrics-fit examples/course/pipeline-interrupt.lrs
+"$rune" --verify metrics-100 examples/course/pipeline-interrupt.lrs
 ```
 
 Smoke checks text editing, a clock hit and a menu on the mapped window.
@@ -96,4 +102,13 @@ automatic ticks and reports actual focus, visibility and presentation counts
 while you switch workspaces. Sunset runs the LumenOS art demo. Metrics logs
 elapsed time for canvas preparation and encoding, and the total runtime update
 plus compositor time. These times exclude queue submission and presentation.
-Close the last three modes through the window manager.
+Close observe, sunset and metrics through the window manager.
+
+`metrics-fit` and `metrics-100` select Fit or a centered 100% view, use the
+foreground VSync policy with a 32,768 Hz tick target and exit after six
+seconds. These probes keep the publisher active across keyboard focus changes.
+Use a visible window on the intended output. Discard the first second, then
+divide the change in frame count by the change in elapsed seconds (`time`).
+`canvas_ms` covers scene recording, batching and `encode_ms`, which includes
+`prepare_ms`. The refresh timer includes hover work. The log also records
+submitted draws and instances, atlas occupancy and dedicated texture counts.

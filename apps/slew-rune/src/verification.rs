@@ -60,7 +60,9 @@ impl TestWindow {
         rt.on_key = Some(|s, e, tx| s.key(e, true, tx));
         rt.hooks.on_key_up_capture = Some(|s, e, tx| s.key(e, false, tx));
         rt.hooks.on_ime = Some(|s, e, _| s.composition(e));
-        let ui = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+        let mut ui = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+        // The offscreen harness explicitly arms damage even on discrete GPUs.
+        ui.set_retained_damage_policy(Default::default());
         ui.attach_text(&mut rt.text.atlas);
         let off = Offscreen::new(&gpu.device, SIZE.0 as u32, SIZE.1 as u32);
         Self {
@@ -111,14 +113,16 @@ impl TestWindow {
         if let Some(name) = snap {
             let pixels = off.read(&gpu.device);
             fs::create_dir_all("target/screenshots").unwrap();
-            image::save_buffer(
-                format!("target/screenshots/{name}.png"),
-                &pixels,
-                off.width,
-                off.height,
-                image::ColorType::Rgba8,
-            )
-            .unwrap();
+            if std::env::var_os("SLEW_NO_TEST_IMAGES").is_none() {
+                image::save_buffer(
+                    format!("target/screenshots/{name}.png"),
+                    &pixels,
+                    off.width,
+                    off.height,
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
+            }
             let nodes = rt.elements();
             fs::create_dir_all("target/trees").unwrap();
             let mut tree = String::new();
