@@ -92,8 +92,8 @@ impl Modal {
     }
 }
 impl WorkspaceState {
-    /// Apply model actions after the shell has routed window and widget actions.
-    /// The shell presents any returned modal and publishes clipboard changes.
+    /// Apply a model action. Shells use [super::dispatch_action] to route
+    /// window and widget actions and collect any clipboard marker as well.
     pub fn apply_action(&mut self, a: Action) -> Option<Modal> {
         let m = self;
         let mut modal = None;

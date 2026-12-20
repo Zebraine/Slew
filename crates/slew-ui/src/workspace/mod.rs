@@ -18,8 +18,8 @@ use gpui::{
 };
 use menus::Popup;
 pub(crate) use slew_app::menus::{Item, Trigger};
-use slew_app::workspace::interaction::Modal;
 pub use slew_app::workspace::{LayoutTab, WorkspaceLayout};
+use slew_app::workspace::{drain_requests, interaction::Modal};
 use slew_core::{Id, Kind, Project};
 use slew_editor::{
     DefaultZoom, Density, DocumentView, FileAction, Settings, SimulationAction,
@@ -323,14 +323,13 @@ impl GpuiWorkspace {
         })
     }
     pub fn take_requests(&mut self, cx: &mut Context<Self>) -> Requests {
-        self.model.update(cx, |m, _| Requests {
-            cancel_load: std::mem::take(&mut self.cancel_load),
-            files: std::mem::take(&mut m.file_actions),
-            simulation: std::mem::take(&mut m.editor.simulation.actions),
-            dialogs: std::mem::take(&mut self.dialogs),
-            analysis: self.panels.take_analysis(),
-            responses: std::mem::take(&mut self.panels.responses),
-            preferences: std::mem::take(&mut self.panels.preferences),
+        self.model.update(cx, |m, _| {
+            drain_requests(
+                m,
+                &mut self.panels,
+                &mut self.dialogs,
+                &mut self.cancel_load,
+            )
         })
     }
     /// Keep the current canvas (and its live simulation) visible, but do

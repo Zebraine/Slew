@@ -1,12 +1,14 @@
 //! Shared state for the circuit and appearance views of one document.
 mod actions;
 pub mod catalogue;
+mod dispatch;
 pub mod interaction;
 pub mod layout;
-pub use actions::{Action, Field, Zoom};
 mod transactions;
 use crate::dialogs::{self, HostDialog};
 pub(crate) use WorkspaceState as Workspace;
+pub use actions::{Action, Field, Zoom};
+pub use dispatch::{ActionContext, ActionEffect, dispatch_action, drain_requests};
 use slew_core::{Id, Project};
 use slew_editor::SimulationAction;
 pub use transactions::WorkspaceExt;

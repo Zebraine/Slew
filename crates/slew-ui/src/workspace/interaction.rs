@@ -1,5 +1,8 @@
 use super::*;
-use slew_app::workspace::interaction::{Layer, parse_color, top_layer};
+use slew_app::workspace::{
+    ActionContext, ActionEffect, dispatch_action,
+    interaction::{Layer, parse_color, top_layer},
+};
 impl GpuiWorkspace {
     fn next_field(&mut self, old: Field, back: bool, w: &mut Window, cx: &mut Context<Self>) {
         let fields = Form::build(self.model.read(cx))
@@ -545,83 +548,60 @@ impl GpuiWorkspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.host_blocked() {
-            return;
+        let host_blocked = self.host_blocked();
+        let effect = self.model.update(cx, |model, cx| {
+            let sidebar_only = a.sidebar_only();
+            let effect = dispatch_action(
+                ActionContext {
+                    model,
+                    layout: &mut self.layout,
+                    navigation: &mut self.navigation,
+                    modal: &mut self.modal,
+                    collapsed: &mut self.collapsed,
+                    host_blocked,
+                    loading: self.loading,
+                    cancel_load: &mut self.cancel_load,
+                },
+                a,
+            );
+            if !sidebar_only && matches!(effect, ActionEffect::Applied { .. }) {
+                cx.notify();
+            }
+            effect
+        });
+        if effect.dismisses_popup() {
+            self.popup = None;
         }
-        if matches!(a, Action::CancelLoad) {
-            self.cancel_load = self.loading;
-            cx.notify();
-            return;
-        }
-        match a {
-            Action::Popup(items) => return self.open_popup(None, at, items, w, cx),
-            Action::Menu(id, items) => return self.open_popup(Some(id), at, items, w, cx),
-            Action::MenuRow(depth, n) => return self.activate_row(depth, n, w, cx),
-            _ => {}
-        }
-        self.popup = None;
-        match a {
-            Action::Panel(event) => {
+        match effect {
+            ActionEffect::Ignored => return,
+            ActionEffect::CancelLoad => return cx.notify(),
+            ActionEffect::OpenPopup { trigger, items } => {
+                return self.open_popup(trigger, at, items, w, cx);
+            }
+            ActionEffect::ActivateMenuRow { depth, index } => {
+                return self.activate_row(depth, index, w, cx);
+            }
+            ActionEffect::PanelEvent(event) => {
                 let lang = self.settings(cx).language;
                 return i18n::with_language(lang, || self.panel_event(event, w, cx));
             }
-            Action::Dialog(dialog) => return self.open_dialog(dialog, w, cx),
-            Action::Close => return self.close(w, cx),
-            Action::Accept => return self.accept(w, cx),
-            Action::About => return self.show_modal(Modal::About, w, cx),
-            Action::PickColor(slot, bytes) => {
-                return self.show_modal(Modal::Color(slot, bytes.clone(), bytes), w, cx);
-            }
-            Action::Rate(rate) if matches!(self.modal, Some(Modal::Rate(_))) => {
+            ActionEffect::OpenDialog(dialog) => return self.open_dialog(dialog, w, cx),
+            ActionEffect::CloseOverlay => return self.close(w, cx),
+            ActionEffect::AcceptModal => return self.accept(w, cx),
+            ActionEffect::ShowModal(modal) => return self.show_modal(modal, w, cx),
+            ActionEffect::FocusModal => {
                 self.edit = None;
-                self.modal = Some(Modal::Rate(rate.get().to_string()));
                 return self.focus_modal(w, cx);
             }
-            Action::CustomRate => {
-                return self.show_modal(
-                    Modal::Rate(self.settings(cx).tick_hz.get().to_string()),
-                    w,
-                    cx,
-                );
-            }
-            Action::Section(n) => {
-                if !self.collapsed.remove(&n) {
-                    self.collapsed.insert(n);
+            ActionEffect::RevealIssues => self.reveal_issues.set(true),
+            ActionEffect::MinimizeWindow => w.minimize_window(),
+            ActionEffect::MaximizeWindow => w.zoom_window(),
+            ActionEffect::Zoom(z) => self.zoom(z, cx),
+            ActionEffect::RenameCircuit(id) => return self.rename(id, w, cx),
+            ActionEffect::Applied { clipboard, modal } => {
+                if let Some(marker) = clipboard {
+                    cx.write_to_clipboard(ClipboardItem::new_string(marker))
                 }
-            }
-            Action::Issues => {
-                self.collapsed.remove(&4);
-                self.reveal_issues.set(true);
-            }
-            Action::Generate | Action::Revert => {
-                return self.show_modal(Modal::Package(matches!(a, Action::Generate)), w, cx);
-            }
-            Action::Minimize => w.minimize_window(),
-            Action::Maximize => w.zoom_window(),
-            Action::Zoom(z) => self.zoom(z, cx),
-            Action::Project(id, CircuitCommand::Rename) => return self.rename(id, w, cx),
-            Action::Tab(t) => {
-                self.layout.tab = t;
-                self.navigation.focused = None;
-            }
-            Action::Clear => self.navigation.set_query(self.layout.tab, String::new()),
-            Action::Group(k) => self.navigation.toggle(k),
-            _ => {
-                let mut modal = None;
-                let lang = self.settings(cx).language;
-                i18n::with_language(lang, || {
-                    self.model.update(cx, |m, cx| {
-                        modal = m.apply_action(a);
-                        if let Some(marker) = m
-                            .editor
-                            .take_clipboard()
-                            .or_else(|| m.appearance.take_clipboard())
-                        {
-                            cx.write_to_clipboard(ClipboardItem::new_string(marker.into()))
-                        }
-                        cx.notify()
-                    })
-                });
                 if let Some(modal) = modal {
                     return self.show_modal(modal, w, cx);
                 }
