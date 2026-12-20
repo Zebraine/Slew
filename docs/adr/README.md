@@ -8,7 +8,7 @@ Record major architectural changes here. Number each record in sequence and use 
 | [0002](0002-editor-core-extraction.md) | Accepted, implemented | Extract a GUI-free editor before replacing the desktop shell |
 | [0003](0003-gpui-rendering-and-platform-architecture.md) | Accepted, implemented | Pin GPUI 0.3.0, CPU export, Rust 1.100.0 and native platform crates |
 | [0004](0004-desktop-project-preparation.md) | Accepted, implemented | Prepare project loads on a cancellable desktop worker |
-| [0005](0005-wasmtime-only-abi4-plugin-runtime.md) | Accepted | Use Wasmtime and ABI 4 for all plugin hosts |
+| [0005](0005-wasmtime-only-abi4-plugin-runtime.md) | Superseded by [ADR 0014](0014-single-stable-engine-and-abi5.md) | Use Wasmtime and ABI 4 for all plugin hosts |
 | [0006](0006-frame-pacing-and-performance.md) | Accepted | Pace snapshots and camera motion per window and retain ordered circuit ink |
 | [0007](0007-headless-agent-v070-platform.md) | Accepted, implemented | Complete Agent phases 1–6 with shared templates, parallel simulation, native authoring and 64-lane combinational verification |
 | [0008](0008-agent-native-authoring.md) | Accepted, implemented | Share geometry and connectivity for reproducible Agent authoring, routing, symbol layout and extraction |
@@ -17,7 +17,7 @@ Record major architectural changes here. Number each record in sequence and use 
 | [0011](0011-low-zoom-rendering-script-sdk-and-routed-authoring.md) | Accepted, implemented | Optimize low-zoom rendering and provide schema exports, a managed Python SDK, deterministic layout, batch routing and automatic partitioning |
 | [0012](0012-logisim-cli-reorganization-and-python-sdk.md) | Accepted, implemented | Rename to `logisim-cli`, adopt `clap` progressive help, remove MCP and embedded docs, and move circuit policies into typed Python scripts |
 | [0013](0013-slew-render-extraction-and-headless-rendering.md) | Accepted, implemented | Extract pure-Rust `slew-render` from `slew-ui` and add standalone `tiny-skia` headless rendering and `slew-cli render` |
-| [0014](0014-single-stable-engine-and-abi5.md) | Accepted (in progress) | Complete Stable simulation coverage, upgrade plugins to ABI 5, and remove Event propagation, desktop Step, and retired preference shims |
+| [0014](0014-single-stable-engine-and-abi5.md) | Accepted, implemented | Use one Stable simulator across hosts, require plugin ABI 5 and reject retired preference fields |
 
 Acceptance records a design choice. The [project README](../../README.md) describes the desktop users can run today.
 

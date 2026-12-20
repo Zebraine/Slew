@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Supersedes the plugin compatibility decision and two preference keys in [ADR 0001](0001-gpui-backend-migration.md).
+Superseded by [ADR 0014](0014-single-stable-engine-and-abi5.md).
 
 ## Context
 
