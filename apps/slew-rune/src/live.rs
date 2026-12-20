@@ -190,7 +190,7 @@ impl Live {
     }
     pub fn poll(&mut self, s: &mut State, tx: &mut rune::Tx) -> bool {
         match self.mode.as_str() {
-            "audit" | "smoke" | "clipboard" => {
+            "audit" | "smoke" | "clipboard" | "chrome" => {
                 tx.wake_after_key(rune::WakeKey::new(4), Duration::from_millis(85));
                 return true;
             }

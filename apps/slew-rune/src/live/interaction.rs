@@ -1,5 +1,6 @@
 //! Opt-in window checks. Queue local Rune events after a presented frame so
 //! each transition reaches the real window without global keyboard injection.
+mod chrome;
 use super::*;
 use crate::state::Edit;
 use rune::{Ime, Key, KeyEvent, Mods, Runtime};
@@ -24,8 +25,10 @@ fn key(rt: &mut Runtime<State>, key: Key) {
 
 impl Live {
     pub(crate) fn after_frame(&mut self, rt: &mut Runtime<State>) {
-        if !matches!(self.mode.as_str(), "audit" | "smoke" | "clipboard")
-            || rt.state.session.closed()
+        if !matches!(
+            self.mode.as_str(),
+            "audit" | "smoke" | "clipboard" | "chrome"
+        ) || rt.state.session.closed()
         {
             return;
         }
@@ -42,7 +45,9 @@ impl Live {
         }
         // Let the window manager finish focusing the new text client before
         // sending composition events. An IME disable cancels pending preedit.
-        let delay = if self.step == 1 && self.mode != "audit" {
+        let delay = if self.mode == "chrome" {
+            self.chrome_delay()
+        } else if self.step == 1 && self.mode != "audit" {
             if !rt.state.active || !rt.state.visible {
                 return;
             }
@@ -57,11 +62,12 @@ impl Live {
         {
             return;
         }
-        if self.mode == "audit" {
-            if !self.audit(rt) {
-                return;
-            }
-        } else if !self.input(rt) {
+        let advance = match self.mode.as_str() {
+            "chrome" => self.chrome(rt),
+            "audit" => self.audit(rt),
+            _ => self.input(rt),
+        };
+        if !advance {
             return;
         }
         self.step += 1;
