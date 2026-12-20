@@ -16,7 +16,7 @@ Record major architectural changes here. Number each record in sequence and use 
 | [0010](0010-plugin-wall-clock-and-audio.md) | Accepted | Exchange explicit wall clock actions and state-derived audio commands through optional ABI 4 extensions |
 | [0011](0011-low-zoom-rendering-script-sdk-and-routed-authoring.md) | Accepted, implemented | Optimize low-zoom rendering and provide schema exports, a managed Python SDK, deterministic layout, batch routing and automatic partitioning |
 | [0012](0012-logisim-cli-reorganization-and-python-sdk.md) | Accepted, implemented | Rename to `logisim-cli`, adopt `clap` progressive help, remove MCP and embedded docs, and move circuit policies into typed Python scripts |
-| [0013](0013-slew-render-extraction-and-headless-rendering.md) | Accepted (in progress) | Extract pure-Rust `slew-render` from `slew-ui` and add standalone `tiny-skia` headless rendering and `slew-cli render` |
+| [0013](0013-slew-render-extraction-and-headless-rendering.md) | Accepted, implemented | Extract pure-Rust `slew-render` from `slew-ui` and add standalone `tiny-skia` headless rendering and `slew-cli render` |
 
 Acceptance records a design choice. The [project README](../../README.md) describes the desktop users can run today.
 

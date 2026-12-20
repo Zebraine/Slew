@@ -21,6 +21,9 @@ The [architecture decision records](adr/README.md) describe the design choices b
   - Introduced the [Slew logo](../assets/logo.svg), bilingual READMEs and [user guides](README.md).
   - Renamed workspace crates, the desktop (`slew` or `Slew.app`), the CLI (`slew-cli`), the Python module (`slew`) and release archives (`slew-v<version>-<target>`).
   - Rebuilt the seven [Wasm plugins](plugins.md) with `slew_` ABI 4 exports and `org.slew.*` IDs. Regenerated native [examples](../examples/cli/README.md) with the `slew-project` payload tag.
+- **Headless PNG rendering** ([ADR 0013](adr/0013-slew-render-extraction-and-headless-rendering.md))
+  - Extracted scene recording, text, raster caches and CPU export into `slew-render`, shared with the GPUI desktop.
+  - Added `slew-cli render`, `project_render` and Python `project.render()` for native circuits, custom appearances and live simulation frames with Wasm displays.
 
 ## Active & upcoming
 

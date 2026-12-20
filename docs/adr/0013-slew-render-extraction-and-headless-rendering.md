@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (in progress)
+Accepted, implemented
 
 ## Context
 
@@ -41,7 +41,15 @@ The [scene sink](../../crates/slew-render/src/scene.rs) records full-detail edit
 
 The [tile caches](../../crates/slew-render/src/tile/) pass straight RGBA wire pixels or a premultiplied body pixmap to backend upload callbacks. Body stamps keep a submission handle while the cache owns the release guard. For text, plugin, grid and sprite bitmaps, a lazy attachment owns the guard. The [GPUI texture helpers](../../crates/slew-ui/src/gpu.rs) convert pixels to straight BGRA and queue each evicted image for release once. CPU-only replay allocates no texture.
 
-Step 1 added one local package and no external packages. The standalone project renderer and CLI commands remain scheduled for Step 2.
+Step 1 added one local package and no external packages. Step 2 reused only locked packages.
+
+### Step 2 implementation
+
+The [standalone API](../../crates/slew-render/src/headless.rs) measures circuit geometry and recorded ink, including shaped labels and custom appearance artwork. It fits a centered camera or accepts an explicit logical crop. Desktop and headless PNG exports share the same full-detail drawing functions, exact text rasterization, bounded CPU pixmap and straight sRGBA8 encoder. Font availability can affect measured text and pixels.
+
+The [CLI projection](../../crates/slew-cli/src/simulation/view.rs) reads one hierarchy instance and uses [editor formatting](../../crates/slew-editor/src/simulation/values.rs) for signals and probes. A [plugin frame](../../crates/slew-sim/src/plugins.rs) uses an isolated Wasmtime instance to request Stable outputs from committed inputs and state. Event uses the last update’s vector drawing, preserved across checkpoints. Both paths request rasters on demand. Rendering leaves live guest stores, clocks, propagation and audio untouched.
+
+[`slew-cli render`](../cli.md#render-a-png) opens a simulation only for `--simulate` or `--ticks`. The same `project_render` request backs [Python `project.render()`](../python-sdk.md#render-a-png) for unsaved edits and live instances. The CLI retains independent dependency and feature resolution from the desktop.
 
 ## Consequences
 
@@ -55,4 +63,6 @@ Step 1 passed the editor and renderer dependency audits, formatting, workspace c
 
 The CLI and desktop release builds succeeded in separate Cargo invocations. At 1280 × 720 on Linux Xwayland, the original and extracted desktops produced identical pixels for the pipeline main circuit, its controller, the return to main and the counter. Both builds reported a median 59.9 FPS across three samples with a 128 Hz tick target. Automatic ticks updated both examples. In an extended run of 64 circuit switches, RSS varied by 156 KiB and stayed flat for the last 29 samples.
 
-For Step 2, audit `cargo tree -p slew-cli` for GUI, GPU, display and audio dependencies and `serde_json/preserve_order`. Verify `slew-cli render` PNGs for static and simulated circuits, dark themes, Wasm rasters and subcircuit appearances. Test Python SDK `project.render(...)`, run AST, Ruff and Pyright checks and both Rust test suites, and verify reproducible Linux packages.
+Step 2 passed the CLI, renderer and editor dependency audits. The release builds succeeded separately. The workspace suite passed 1,107 tests with 3 ignored, and the isolated CLI, file and renderer suite passed all 253 tests. With no display server, the counter showed 3 after six ticks. The dark interrupt pipeline and ◆ALU appearance rendered successfully. The LumenOS shell and art demo produced terminal glyphs and the expected RGB332 sunset pixels. Stable and Event checkpoint restores reproduced the same plugin frames.
+
+The Python SDK and stub ASTs matched. Managed scripts captured an unsaved circuit, a running counter and a nested instance without changing simulation state. Two Linux packages were byte-identical and the extracted CLI produced the same counter PNG as the standalone binary.

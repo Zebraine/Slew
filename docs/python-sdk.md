@@ -160,6 +160,26 @@ Use `state(watch=["Y"])` for an ordered watch list. A watch selector can include
 
 Checkpoints retain settled instance state in memory. A fork owns an independent project session. `test` and `batch` use isolated runtimes. Check `passed` for assertion failures. Truth tables and equivalence work directly on combinational definitions. Equivalence exhausts binary assignments through 16 free bits, then uses deterministic sampling for wider designs. Inspect `proof` before interpreting a match.
 
+## Render a PNG
+
+`Project.render(output, ...)` captures the current native project, including committed edits before you save. Its `RenderResult` contains `path`, `sha256`, `bytes`, pixel `width` and `height`, `circuit_id`, `circuit_name`, `simulated` and `ticks`.
+
+```python
+from slew import managed
+
+with managed() as ctx, ctx.client.open("examples/cli/counter.lrs") as project:
+    project.render("schematic.png", show_grid=False)
+    project.simulation.open(mode="stable")
+    project.simulation.run(6)
+    frame = project.render("live.png", width=800, theme="dark", scheme="nord")
+    print(frame["ticks"], frame["sha256"])
+```
+
+- With no simulation open, select a `circuit` by name or ID, or omit it for the main circuit. Use `appearance=True` for its symbol and port markers.
+- An open simulation supplies live signals and Wasm graphics without advancing time. For a child instance, pass `instance_path=["U1", "U2"]` using labels, numeric IDs or persistent component IDs. A supplied circuit must match that instance. Set `include_simulation=False` to capture a static definition, or `True` to require a live session.
+- `width` and `height` are pixel dimensions. Automatic framing includes `padding=40.0` world units. Set `zoom=1.5` for 150% or crop with `viewport=(x, y, width, height)` in zoomed logical points. A crop defaults to 1× zoom and ignores padding. Explicit pixel dimensions override the crop size. `scale` ranges from 0.25 to 8.0.
+- Choose `theme="light"` or `"dark"`, any of the six color schemes, and `language="en"` or `"zh-CN"`. Set `force=True` to replace an existing PNG. [CLI rendering](cli.md#render-a-png) describes image limits.
+
 ## Handle failures
 
 Successful methods return the typed `data` payload. A protocol failure raises `CliError`. Catch it outside `project.edit` so Python exceptions also cancel submission.

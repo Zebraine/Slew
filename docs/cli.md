@@ -10,6 +10,7 @@ Run `slew-cli --help` to discover commands. Append `--help` at any level, for ex
 | --- | --- |
 | `inspect` | Read a file, check electrical diagnostics, list logical nets, measure a sheet or browse component and Wasm catalogs. |
 | `sim` | Run a circuit, execute a test or batch, enumerate a truth table or compare two files. Each invocation starts fresh. |
+| `render` | Export a native schematic, symbol or live simulation frame as a PNG without a display server. |
 | `python` | Create an editor workspace or export the embedded Python SDK and type stubs. |
 | `run` | Execute a trusted Python 3.10+ script with the matching SDK and a private local connection. Pass script arguments after `--`. |
 | `serve` | Retain unsaved projects, simulation state and checkpoints across newline-delimited JSON requests. |
@@ -29,11 +30,22 @@ slew-cli run demo/circuit.py
 
 The counter reaches 3. The starter prints both input/output pairs and saves `demo/inverter.lrs`. See [Python authoring](python-sdk.md) for layout, routing and partition policies, typed results and editor setup. Run only trusted scripts. Python runs with your account’s permissions.
 
+## Render a PNG
+
+```sh
+slew-cli render examples/cli/counter.lrs --ticks 6 --output counter.png
+slew-cli render examples/cli/pipeline-interrupt/pipeline-interrupt.lrs --circuit ◆ALU --appearance --theme dark --output alu.png
+```
+
+The default is a static view of the main circuit. Select a definition by name or ID with `--circuit`. Add `--simulate` for its initial signals and Wasm displays, or `--ticks N` to simulate through tick N, including zero. `--mode auto|stable|event` selects the execution mode. A PNG is created atomically in an existing directory. Use `--force` to replace it.
+
+The camera fits the content with `--padding 40` world units on each side. Specify `--width` or `--height` in pixels to derive the other dimension, or set both to center the circuit in a fixed box. `--zoom 150` fixes magnification at 150% and can crop a fixed box. `--scale` sets pixels per logical point (0.25–8, default 1). The limit is 32,768 pixels per side and 33,554,432 pixels total. Use `--no-grid`, `--theme`, `--scheme` and `--language` to customize the view. Document text uses system fonts.
+
 ## Host options
 
 Put host options before the command, for example `slew-cli --root . --memory-limit-mib 256 serve --jobs 4`. Session requests cannot change these options.
 
-- `--root DIR` selects an existing directory for relative service paths, including scripts, SDK exports, test files, memory images and VCD outputs. Without it, paths start in the working directory. Absolute paths, symlinks and write sidecars are checked against the root. Choose a directory controlled by trusted processes. Python’s own filesystem calls remain unrestricted. Dependencies already recorded in projects retain their project-relative lookup and absolute fallback.
+- `--root DIR` selects an existing directory for relative service paths, including scripts, SDK exports, test files, memory images, PNGs and VCD outputs. Without it, paths start in the working directory. Absolute paths, symlinks and write sidecars are checked against the root. Choose a directory controlled by trusted processes. Python’s own filesystem calls remain unrestricted. Dependencies already recorded in projects retain their project-relative lookup and absolute fallback.
 - `--memory-limit-mib N` sets a shared admission budget of 1–16384 MiB, default 512. It estimates runtime, checkpoint, batch, waveform and cache allocations. Actual process memory can differ. For `memory_limit` inspect `error.details.breakdown`, close unused sessions or reduce concurrency.
 
 ### Private Wasmtime cache
@@ -89,6 +101,7 @@ Start `slew-cli serve`. Send one JSON object per line on stdin and read one enve
 {"tool":"project_snapshot","arguments":{"session":"SESSION"}}
 {"tool":"simulation_open","arguments":{"session":"SESSION","mode":"stable"}}
 {"tool":"simulation_run","arguments":{"session":"SESSION","ticks":6,"watch":[3]}}
+{"tool":"project_render","arguments":{"session":"SESSION","output":"frame.png","width":800,"show_grid":false}}
 {"tool":"project_close","arguments":{"session":"SESSION"}}
 ```
 
@@ -97,5 +110,7 @@ The default server is sequential. With `serve --jobs N` (1–64), independent se
 For a new native project, use `project_create` with a `path` ending in `.lrs` and optional `main` and `id_seed`. The parent directory must exist. For reproducible document IDs, keep the seed, main name, edit order and plugin definitions fixed. The initial definition has numeric ID 1. Snapshot numeric IDs are session-local. Use `agent_id` for persistent references.
 
 Submit edits as `project_patch` with `session`, `ops` and `dry_run`. An operation can bind a temporary alias for later operations in the same patch. Errors discard the whole patch. A committed change invalidates the interactive simulation and checkpoints. Use `project_check`, `project_netlist` and `project_metrics` on unsaved edits. The [SDK guide](python-sdk.md) shows how to compose one patch across multiple sheets.
+
+`project_render` uses the in-memory native document. It accepts the [Python render options](python-sdk.md#render-a-png) as named JSON fields, including `zoom` as a factor, `viewport` as `[x,y,width,height]` and `instance_path` as an array. An open simulation is included by default. Rendering does not advance the clock.
 
 Call `project_save` explicitly before closing. First publication requires a new destination unless you supply its existing `expected_sha256`. Later saves check the previous disk revision and keep a `.bak` by default. A persistent `.lock` sidecar coordinates writers. `project_convert` writes a separate copy and keeps the current binding. Partial imports are read-only. Use native `.lrs` for new work.

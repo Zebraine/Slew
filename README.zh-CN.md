@@ -24,7 +24,7 @@
 
 - **层次化原理图编辑**：内置门电路、导线、算术、复用译码、时序、存储与 I/O 元件，支持自定义子电路符号以及真值表/表达式综合
 - **高速稳定态仿真**：四态信号实时着色、无环组合子电路内联、64 路位切片组合等价性验证与多核并行批量仿真
-- **可脚本化 CLI 与强类型 Python SDK**：七组 `clap` 命令（`slew-cli`）、面向 LSP 的 `.pyi` 类型导出（`python init`）、确定性分层布局、拥塞感知布线与原子子电路拆分
+- **可脚本化 CLI 与强类型 Python SDK**：八组 `slew-cli` 命令，支持将电路图、子电路符号与实时仿真帧无界面导出为 PNG，提供面向 LSP 的 `.pyi` 类型导出（`python init`）、确定性分层布局、拥塞感知布线与原子子电路拆分
 - **Wasmtime ABI 4 插件体系**：零 WASI/宿主导入的沙箱 WebAssembly 外设（含 ANSI 终端、像素帧缓冲、键盘、实时时钟与桌面 PCM 蜂鸣器）
 - **原生桌面工作台**：独立 GPUI 0.3 界面，支持 60/120 Hz/VSync 帧率限制、6 套浅/深色配色与自定义颜色、中英双语、可预览 PNG 导出及崩溃恢复
 
@@ -48,12 +48,13 @@
 ```bash
 slew-cli inspect check examples/cli/counter.lrs
 slew-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
+slew-cli render examples/cli/counter.lrs --ticks 6 --output counter.png
 slew-cli python init demo && slew-cli run demo/circuit.py
 slew-cli run examples/cli/pipeline-interrupt/build_pipeline_interrupt.py -- --verify
 slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 ```
 
-执行 `slew-cli --help`（或在任意子命令后加 `--help`）可逐层查看 `run`、`python`、`inspect`、`sim`、`convert`、`serve` 与 `config` 的用法与示例。
+执行 `slew-cli --help`（或在任意子命令后加 `--help`）可逐层查看 `run`、`python`、`inspect`、`sim`、`render`、`convert`、`serve` 与 `config` 的用法与示例。
 
 ### 精选示例
 
@@ -71,7 +72,7 @@ slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 | 文档 | 内容 |
 | --- | --- |
 | [桌面工作台指南](docs/desktop.md) | 入门操作、快捷键、稳定态仿真、帧率控制、配色主题、偏好设置与 PNG 导出 |
-| [无界面 CLI 指南](docs/cli.md) | 七组命令、宿主参数、Wasmtime 缓存、声明式测试与长连接 JSON 协议 |
+| [无界面 CLI 指南](docs/cli.md) | 八组命令、宿主参数、Wasmtime 缓存、声明式测试与长连接 JSON 协议 |
 | [Python SDK 指南](docs/python-sdk.md) | 强类型电路建模（`slew`）、LSP `.pyi` 配置与脚本内布局/布线/分区策略 |
 | [Wasm 插件指南](docs/plugins.md) | ABI 4 加载与依赖解析、内存与 fuel 限制、Lumen I/O 外设与模块缓存 |
 | [工程格式说明](docs/formats.md) | 原生 `.lrs` v1 二进制 CBOR 契约、冻结的旧版 `.circ` 兼容范围与转换命令 |

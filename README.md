@@ -24,7 +24,7 @@ Design hierarchical circuits, inspect live four-state signals and step through c
 
 - **Hierarchical schematic editor:** gates, wiring, arithmetic, plexers, sequential logic, memory, I/O, custom subcircuit symbols and truth-table/expression synthesis
 - **Fast Stable simulation:** four-state evaluation, live signal coloring, acyclic subcircuit inlining, 64-way bit-sliced combinational equivalence and parallel headless batches
-- **Scriptable CLI & typed Python SDK:** seven-group `clap` CLI (`slew-cli`), LSP-ready `.pyi` stubs (`python init`), deterministic layered layout, congestion-aware routing and atomic subcircuit partitioning
+- **Scriptable CLI & typed Python SDK:** eight `slew-cli` command groups, headless PNG export of circuits, symbols and live simulation frames, LSP-ready `.pyi` stubs (`python init`), deterministic layered layout, congestion-aware routing and atomic subcircuit partitioning
 - **Wasmtime ABI 4 plugins:** sandboxed WebAssembly peripherals (including ANSI TTY, pixel framebuffer, keyboard, RTC clock and live desktop PCM buzzer) with zero WASI or host imports
 - **Modern native desktop:** standalone GPUI 0.3 workbench with 60/120 Hz/VSync frame pacing, six light/dark themes with per-mode custom colors, bilingual UI, interactive PNG export and crash recovery
 
@@ -48,12 +48,13 @@ These commands assume `slew-cli` is on your PATH. In the extracted archive use `
 ```bash
 slew-cli inspect check examples/cli/counter.lrs
 slew-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
+slew-cli render examples/cli/counter.lrs --ticks 6 --output counter.png
 slew-cli python init demo && slew-cli run demo/circuit.py
 slew-cli run examples/cli/pipeline-interrupt/build_pipeline_interrupt.py -- --verify
 slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 ```
 
-Run `slew-cli --help` (or `<command> --help`) to explore `run`, `python`, `inspect`, `sim`, `convert`, `serve` and `config`.
+Run `slew-cli --help` (or `<command> --help`) to explore `run`, `python`, `inspect`, `sim`, `render`, `convert`, `serve` and `config`.
 
 ### Featured Examples
 
