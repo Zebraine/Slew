@@ -111,7 +111,7 @@ impl DesktopApp {
             files.startup(cli, &mut model, &mut simulator)
         });
         model.simulation_mut().awaiting_snapshot = true;
-        let model = cx.new(|_| model);
+        let model = cx.new(|_| slew_ui::CanvasModel::from(model));
         let view = cx.new(|cx| {
             let mut view = GpuiWorkspace::new(model, w, cx);
             view.use_host_generation();

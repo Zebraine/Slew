@@ -13,10 +13,10 @@ mod preview;
 mod project_options;
 pub(crate) mod settings;
 pub use generation::AnalysisRequest;
-pub use host_dialogs::{HostDialog, PluginRow, Response};
-pub use picker::{Format, Mode, Picker};
-pub use preview::ExportPreview;
-pub use settings::{HostInfo, PreferenceRequest};
+pub use slew_app::dialogs::{
+    ExportPreview, Format, HostDialog, HostInfo, Mode, Picker, PluginRow, PreferenceRequest,
+    Response,
+};
 
 use crate::{
     Dialog, FileAction, GpuiWorkspace,
@@ -135,7 +135,11 @@ impl State {
             Input::Query => self.settings.search(text),
             Input::ViewZoom | Input::ExportScale => {
                 if let Some(HostDialog::ExportPreview(p)) = &mut self.host {
-                    p.edit(field, text)
+                    if field == Input::ExportScale {
+                        p.scale = text.into();
+                    } else {
+                        p.edit_zoom(text)
+                    }
                 }
             }
             Input::Variable(input) => {
@@ -198,6 +202,7 @@ impl GpuiWorkspace {
                 .collect();
         }
         let ready = self.model.update(cx, |m, _| {
+            let m = &mut m.state;
             let e = &mut m.editor;
             match d {
                 Dialog::Memory { placing, id } => {
@@ -268,7 +273,7 @@ impl GpuiWorkspace {
         state.discard = false;
         state.hex.confirm = None;
         self.model.update(cx, |m, _| match state.page.take() {
-            Some(Dialog::Memory { .. }) => m.memory.close(&mut m.editor),
+            Some(Dialog::Memory { .. }) => m.state.memory.close(&mut m.state.editor),
             Some(Dialog::Pla { .. }) => state.pla.close(&mut m.editor),
             Some(Dialog::Analysis(_) | Dialog::Generator) => {
                 state.analysis.cancel();

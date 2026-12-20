@@ -12,7 +12,7 @@ workspace = true
 [dependencies]
 gpui = { version = "=0.3.0", default-features = false }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
-async-channel = "=2.5.0"
+slew-app.workspace = true
 tiny-skia = "=0.12.0"
 slew-editor.workspace = true
 slew-render.workspace = true

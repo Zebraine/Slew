@@ -124,8 +124,9 @@ fn artwork_shape_and_port_move_keep_pin_identity_and_undo() {
         .unwrap();
     m.editor.session.circuit.appearance = Some(a.clone());
     m.editor.sync_project();
-    m.appearance
-        .select_target(&mut m.editor, Target::Shape(shape));
+    m.state
+        .appearance
+        .select_target(&mut m.state.editor, Target::Shape(shape));
     let i = slot(&m, "Corner radius ");
     for n in [2, 5, 8] {
         Form::apply(&mut m, i, Value::Number(n), true)
@@ -138,7 +139,9 @@ fn artwork_shape_and_port_move_keep_pin_identity_and_undo() {
             .iter()
             .any(|s| s.id == shape && matches!(s.geometry, Geometry::Rect { radius: 8, .. }))
     );
-    m.appearance.select_target(&mut m.editor, Target::Port(id));
+    m.state
+        .appearance
+        .select_target(&mut m.state.editor, Target::Port(id));
     change(&mut m, "X", Value::Number(113));
     assert_eq!(AppearanceEditor::current(&m.editor).ports[&id].x, 110);
     assert_eq!(

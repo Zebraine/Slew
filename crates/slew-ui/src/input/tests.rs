@@ -104,7 +104,7 @@ fn text_keyboard_receives_ime_keys_and_shortcuts_through_workspace() {
                         Grid::ZERO,
                     ));
                 m.editor.set_tool(Tool::Poke);
-                assert!(m.editor.focus_plugin_keyboard(id, &m.libraries));
+                assert!(m.state.editor.focus_plugin_keyboard(id, &m.state.libraries));
                 cx.notify();
                 id
             })
@@ -165,14 +165,14 @@ fn text_keyboard_receives_ime_keys_and_shortcuts_through_workspace() {
         .update(&mut ui, |ws, _, cx| {
             ws.model.update(cx, |m, cx| {
                 assert!(!m.editor.simulation.typing());
-                assert!(m.editor.focus_plugin_keyboard(id, &m.libraries));
+                assert!(m.state.editor.focus_plugin_keyboard(id, &m.state.libraries));
                 m.interact(&CanvasInput {
                     clicked: true,
                     pointer: Some(PointF::new(500., 500.)),
                     ..Default::default()
                 });
                 assert!(!m.editor.simulation.typing());
-                assert!(m.editor.focus_plugin_keyboard(id, &m.libraries));
+                assert!(m.state.editor.focus_plugin_keyboard(id, &m.state.libraries));
                 cx.notify();
             })
         })
@@ -213,7 +213,7 @@ fn wasm_held_keys_and_release_all_follow_focus_and_ignore_repeats() {
         .add_component(Component::from_plugin(c.clone(), Grid::ZERO));
     m.libraries.push(plugin.library());
     m.editor.set_tool(Tool::Poke);
-    assert!(m.editor.focus_plugin_keyboard(id, &m.libraries));
+    assert!(m.state.editor.focus_plugin_keyboard(id, &m.state.libraries));
     assert!(m.key(down("up"), false));
     assert!(m.key(
         KeyEvent {
@@ -264,7 +264,7 @@ fn wasm_held_keys_and_release_all_follow_focus_and_ignore_repeats() {
         request.state = result.state;
     }
     for release in ["tab", "blur", "fault"] {
-        assert!(m.editor.focus_plugin_keyboard(id, &m.libraries));
+        assert!(m.state.editor.focus_plugin_keyboard(id, &m.state.libraries));
         m.key(down("a"), false);
         match release {
             "tab" => assert!(m.key(down("tab"), false)),
@@ -364,7 +364,9 @@ fn drag_preview_commits_one_route_and_undo_redo_share_history() {
 fn appearance_drag_and_undo_emit_the_editor_preview_and_handles() {
     let mut m = CanvasModel::default();
     m.editor.session.context.appearance_mode = true;
-    m.appearance.set_tool(&mut m.editor, appearance::Tool::Rect);
+    m.state
+        .appearance
+        .set_tool(&mut m.state.editor, appearance::Tool::Rect);
     let mut pointer = Pointer::default();
     let mut camera = Camera::default();
     let rect = RectF::from_min_size(PointF::new(2., 2.), Vec2F::splat(240.));

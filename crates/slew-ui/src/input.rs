@@ -3,7 +3,7 @@ use gpui::{Keystroke, MouseButton, Pixels, Point, ScrollDelta};
 use slew_editor::{
     Camera, KeyEvent, KeyId, Modifiers, PointF, RectF,
     geometry::ZoomEvent,
-    input::{CanvasInput, EditKey},
+    input::CanvasInput,
     shortcuts::{self, Chord},
 };
 use slew_preferences::shortcuts::canonical_key;
@@ -50,22 +50,6 @@ pub fn key_event(stroke: &Keystroke, mac: bool, pressed: bool, repeat: bool) -> 
 pub fn chord(stroke: &Keystroke, mac: bool) -> Option<Chord> {
     let e = key_event(stroke, mac, true, false)?;
     Some(shortcuts::chord(e.key, e.modifiers, mac))
-}
-
-pub(crate) fn edit_key(key: KeyId) -> Option<EditKey> {
-    Some(match key.name() {
-        "Escape" => EditKey::Escape,
-        "Backspace" => EditKey::Backspace,
-        "Delete" => EditKey::Delete,
-        "Enter" => EditKey::Enter,
-        "Up" => EditKey::Up,
-        "Left" => EditKey::Left,
-        "Right" => EditKey::Right,
-        "Down" => EditKey::Down,
-        "0" => EditKey::Zero,
-        "1" => EditKey::One,
-        _ => return None,
-    })
 }
 
 pub(crate) fn logical(p: Point<Pixels>) -> PointF {

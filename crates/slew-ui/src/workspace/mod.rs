@@ -19,6 +19,7 @@ use gpui::{
 use interaction::Modal;
 use menus::Popup;
 pub(crate) use menus::{Item, Trigger};
+pub use slew_app::workspace::{LayoutTab, WorkspaceLayout};
 use slew_core::{Id, Kind, Project};
 use slew_editor::{
     Camera, DefaultZoom, Density, DocumentView, FileAction, Settings, SimulationAction, TickHz,
@@ -33,7 +34,6 @@ use slew_editor::{
     workspace::shortcuts::Commands,
 };
 use slew_plugin_api::presentation::Library;
-pub use slew_preferences::host::{LayoutTab, WorkspaceLayout};
 use std::{cell::Cell, collections::BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

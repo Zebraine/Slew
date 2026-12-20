@@ -2,7 +2,7 @@ mod colors;
 use super::bindings::Bindings;
 use super::*;
 use crate::workspace::{Item, Trigger, WorkspaceLayout};
-use slew_core::{GateSize, Radix, plugin::PluginSource};
+use slew_core::{GateSize, Radix};
 use slew_editor::theme::{ColorScheme, ColorSlot};
 use slew_editor::{
     Accent, DefaultZoom, Density, FontPreset, Language, RecoveryView, Settings, SettingsFileAction,
@@ -13,7 +13,7 @@ use slew_editor::{
     },
     shortcuts::Command,
 };
-use std::{cell::Cell, path::PathBuf};
+use std::cell::Cell;
 fn indexed(q: &str, keys: &[&str]) -> bool {
     Language::ALL.into_iter().any(|lang| {
         keys.iter()
@@ -82,23 +82,6 @@ fn recovery_visible(category: Category, q: &str) -> bool {
     }
 }
 
-/// Host-local status. Never written to the project or undo history.
-#[derive(Default)]
-pub struct HostInfo {
-    pub recovery: RecoveryView,
-    pub config_path: Option<String>,
-    pub config_error: Option<String>,
-    pub fallback_directory: Option<PathBuf>,
-    pub fallback_sources: Vec<PluginSource>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PreferenceRequest {
-    Retry,
-    ResetLayout,
-    UndoLayout,
-    ClearPluginFallback,
-}
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Confirm {
     Defaults,

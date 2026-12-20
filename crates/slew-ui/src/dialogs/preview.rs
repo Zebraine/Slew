@@ -6,11 +6,9 @@ use crate::{
 };
 use gpui::{CursorStyle, MouseButton, MouseMoveEvent, MouseUpEvent, canvas, px};
 use slew_editor::{
-    Camera, RectF, Vec2F,
-    drawing::Viewport,
+    RectF, Vec2F,
     geometry::{MAX_ZOOM, MIN_ZOOM, ZoomEvent},
 };
-use std::cell::Cell;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Op {
@@ -24,88 +22,9 @@ pub(crate) enum Op {
     ChoosePath,
 }
 
-/// The picker retains just these settings for Back, never the live canvas caches.
-#[derive(Clone)]
-pub struct ExportPreview {
-    camera: Camera,
-    rect: Cell<RectF>,
-    grid: bool,
-    zoom: String,
-    scale: String,
-}
-
-fn decimal(text: &str) -> Option<f32> {
-    let text = text.trim();
-    if !text.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-        return None;
-    }
-    text.parse().ok()
-}
-
-impl ExportPreview {
-    pub fn viewport(&self) -> Viewport {
-        Viewport {
-            camera: self.camera,
-            rect: self.rect.get(),
-        }
-    }
-
-    fn update_zoom(&mut self) {
-        self.zoom = format!("{:.2}", self.camera.zoom * 100.)
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .into();
-    }
-
-    fn zoom_factor(&self) -> Option<f32> {
-        let text = self.zoom.trim();
-        let factor = decimal(text.strip_suffix('%').unwrap_or(text))? / 100.;
-        (MIN_ZOOM..=MAX_ZOOM).contains(&factor).then_some(factor)
-    }
-
-    fn factor(&self) -> Option<f32> {
-        decimal(&self.scale).filter(|s| (0.25..=8.).contains(s))
-    }
-
-    pub(super) fn edit(&mut self, field: Input, text: &str) {
-        if field == Input::ExportScale {
-            self.scale = text.into();
-        } else if text != self.zoom {
-            self.zoom = text.into();
-            if let Some(zoom) = self.zoom_factor() {
-                self.camera.set_zoom(zoom, self.rect.get().size());
-            }
-        }
-    }
-
-    fn validate(&self) -> Result<f32, &'static str> {
-        if self.zoom_factor().is_none() {
-            return Err("Enter a view zoom from 20% to 400%.");
-        }
-        let scale = self
-            .factor()
-            .ok_or("Enter an export scale from 0.25 to 8.")?;
-        let (w, h) = export::dimensions(self.rect.get(), scale);
-        if !export::supported(w, h) {
-            return Err(
-                "Reduce the scale. Limit of 32,768 px per side and 33,554,432 pixels total.",
-            );
-        }
-        Ok(scale)
-    }
-}
-
 impl GpuiWorkspace {
     pub fn export_preview(&self, cx: &App) -> ExportPreview {
-        let mut preview = ExportPreview {
-            camera: self.viewport(cx).camera,
-            rect: Cell::default(),
-            grid: self.settings(cx).show_grid,
-            zoom: String::new(),
-            scale: "1".into(),
-        };
-        preview.update_zoom();
-        preview
+        ExportPreview::new(self.viewport(cx).camera, self.settings(cx).show_grid)
     }
 
     pub(super) fn preview_action(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {

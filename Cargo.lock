@@ -5406,6 +5406,7 @@ dependencies = [
  "image",
  "serde",
  "serde_json",
+ "slew-app",
  "slew-cli",
  "slew-core",
  "slew-editor",
@@ -5416,6 +5417,18 @@ dependencies = [
  "slew-ui",
  "tiny-skia",
  "wat",
+]
+
+[[package]]
+name = "slew-app"
+version = "0.7.4"
+dependencies = [
+ "async-channel",
+ "slew-core",
+ "slew-editor",
+ "slew-plugin-api",
+ "slew-preferences",
+ "slew-render",
 ]
 
 [[package]]
@@ -5677,12 +5690,12 @@ dependencies = [
 name = "slew-ui"
 version = "0.7.4"
 dependencies = [
- "async-channel",
  "gpui",
  "gpui_platform_linux",
  "gpui_platform_macos",
  "gpui_platform_windows",
  "image",
+ "slew-app",
  "slew-core",
  "slew-editor",
  "slew-file",

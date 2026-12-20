@@ -23,6 +23,7 @@ members = [
     "crates/slew-editor",
     "crates/slew-render",
     "crates/slew-render-wgpu",
+    "crates/slew-app",
     "crates/slew-ui",
 ]
 default-members = ["apps/slew-desktop"]
@@ -48,6 +49,7 @@ slew-sim = { path = "crates/slew-sim" }
 slew-file = { path = "crates/slew-file" }
 slew-editor = { path = "crates/slew-editor" }
 slew-render = { path = "crates/slew-render" }
+slew-app = { path = "crates/slew-app" }
 slew-ui = { path = "crates/slew-ui" }
 
 [workspace.lints.rust]

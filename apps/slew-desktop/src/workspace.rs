@@ -1,10 +1,10 @@
 //! Desktop transactions on the same model owned by both GPUI canvases.
+pub(crate) use slew_app::workspace::WorkspaceState as Workspace;
 use slew_core::{Id, LibraryImport, MemoryContents, Project, plugin::PluginSource};
 use slew_editor::{
     Language, PluginImportTarget, Settings, SimulationView, libraries::LibraryGroup,
     project::options::ProjectOptions,
 };
-pub(crate) use slew_ui::CanvasModel as Workspace;
 
 pub(crate) trait WorkspaceExt {
     fn project(&self) -> &Project;

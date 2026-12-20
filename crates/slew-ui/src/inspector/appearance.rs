@@ -252,6 +252,7 @@ impl Form {
         );
     }
     pub(super) fn edit_artwork(&mut self, m: &mut CanvasModel, editing: bool) {
+        let m = &mut m.state;
         let original = AppearanceEditor::current(&m.editor);
         let mut a = original.clone();
         self.art_fields(&mut m.appearance, &m.editor, &mut a);

@@ -3,7 +3,7 @@ use crate::GpuiCanvasSink;
 use slew_editor::{RectF, scene::DrawOp};
 use slew_render::cpu;
 pub use slew_render::cpu::MAX_PIXELS;
-pub(crate) use slew_render::cpu::{dimensions, supported};
+pub(crate) use slew_render::cpu::dimensions;
 
 pub fn render(
     sink: &GpuiCanvasSink,

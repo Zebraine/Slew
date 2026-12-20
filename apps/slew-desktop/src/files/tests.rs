@@ -49,7 +49,7 @@ impl Harness {
         let (cx, handle) = self.window.get_or_insert_with(|| {
             let mut cx = TestAppContext::single();
             let handle = cx.open_window(size(px(self.size.0), px(self.size.1)), |w, cx| {
-                let m = cx.new(|_| Workspace::default());
+                let m = cx.new(|_| slew_ui::CanvasModel::default());
                 GpuiWorkspace::new(m, w, cx)
             });
             (cx, handle)
@@ -66,7 +66,7 @@ impl Harness {
             .update(cx, |v, w, cx| {
                 v.set_document(self.files.present(&self.ws), cx);
                 v.model.update(cx, |m, cx| {
-                    std::mem::swap(m, &mut self.ws);
+                    std::mem::swap(&mut **m, &mut self.ws);
                     cx.notify()
                 });
                 v.set_loading(self.files.loading(), w, cx);
@@ -104,7 +104,8 @@ impl Harness {
         cx.run_until_parked();
         handle
             .update(cx, |v, _, cx| {
-                v.model.update(cx, |m, _| std::mem::swap(m, &mut self.ws));
+                v.model
+                    .update(cx, |m, _| std::mem::swap(&mut **m, &mut self.ws));
             })
             .unwrap();
         result

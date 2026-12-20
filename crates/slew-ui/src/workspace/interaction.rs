@@ -601,9 +601,9 @@ impl GpuiWorkspace {
         let ok = self.model.update(cx, |m, _| match &mut modal {
             Modal::Package(generate) => {
                 if *generate {
-                    m.appearance.generate_package(&mut m.editor)
+                    m.state.appearance.generate_package(&mut m.state.editor)
                 } else {
-                    m.appearance.revert(&mut m.editor)
+                    m.state.appearance.revert(&mut m.state.editor)
                 }
                 m.editor.sync_after_frame();
                 true
@@ -614,9 +614,10 @@ impl GpuiWorkspace {
             }
             Modal::Rate(n) => {
                 if let Some(rate) = rate(n) {
-                    m.editor
+                    m.state
+                        .editor
                         .simulation
-                        .set_tick_rate(&mut m.settings.tick_hz, rate);
+                        .set_tick_rate(&mut m.state.settings.tick_hz, rate);
                     true
                 } else {
                     false
@@ -753,9 +754,10 @@ impl GpuiWorkspace {
                                 }
                             }
                             Action::Rate(rate) => m
+                                .state
                                 .editor
                                 .simulation
-                                .set_tick_rate(&mut m.settings.tick_hz, rate),
+                                .set_tick_rate(&mut m.state.settings.tick_hz, rate),
                             Action::Main(id) => m.editor.set_main_circuit(id),
                             Action::Open(id, art) => {
                                 m.commands().finish_edit();
@@ -770,8 +772,9 @@ impl GpuiWorkspace {
                             Action::Instance(id) => m.editor.enter_instance(id),
                             Action::Delete => {
                                 if ctx.appearance_mode {
-                                    m.appearance
-                                        .command(&mut m.editor, appearance::Command::Delete)
+                                    m.state
+                                        .appearance
+                                        .command(&mut m.state.editor, appearance::Command::Delete)
                                 } else {
                                     m.editor.delete()
                                 }
@@ -807,11 +810,15 @@ impl GpuiWorkspace {
                                     })
                                 }
                             }
-                            Action::Artwork(cmd) => m.appearance.command(&mut m.editor, cmd),
-                            Action::Draw(t) => m.appearance.set_tool(&mut m.editor, t),
+                            Action::Artwork(cmd) => {
+                                m.state.appearance.command(&mut m.state.editor, cmd)
+                            }
+                            Action::Draw(t) => m.state.appearance.set_tool(&mut m.state.editor, t),
                             Action::Snap => m.appearance.snap = !m.appearance.snap,
                             Action::Vertex(id, i) => m.appearance.vertex = Some((id, i)),
-                            Action::Target(t) => m.appearance.select_target(&mut m.editor, t),
+                            Action::Target(t) => {
+                                m.state.appearance.select_target(&mut m.state.editor, t)
+                            }
                             Action::Property(i, v) => Form::apply(m, i, v, false),
                             _ => unreachable!("window action"),
                         }

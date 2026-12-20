@@ -30,7 +30,7 @@ pub(super) struct Drafts {
     pub failed: bool,
 }
 impl Drafts {
-    pub fn reset(&mut self, m: &crate::CanvasModel, c: &slew_core::Component) {
+    pub fn reset(&mut self, m: &slew_app::workspace::WorkspaceState, c: &slew_core::Component) {
         let d = &m.memory;
         let digits = c.memory.address_bits.div_ceil(4) as usize;
         self.address = format!("{:0digits$X}", d.address);
@@ -57,7 +57,7 @@ impl Drafts {
             .ok_or_else(|| tf!("Enter a hexadecimal value within {} bits.", c.bits))?;
         Ok((a, z, v))
     }
-    fn write(&mut self, m: &mut crate::CanvasModel, op: Write) -> bool {
+    fn write(&mut self, m: &mut slew_app::workspace::WorkspaceState, op: Write) -> bool {
         let Some(target) = m.editor.memory_import_target() else {
             return false;
         };
@@ -98,6 +98,7 @@ impl GpuiWorkspace {
         cx: &mut Context<Self>,
     ) -> bool {
         self.model.update(cx, |m, cx| {
+            let m = &mut m.state;
             let ok = m
                 .memory
                 .complete_memory_import(&mut m.editor, target, contents);
@@ -182,7 +183,7 @@ impl GpuiWorkspace {
                 cx.notify()
             }
             Op::Page(_) | Op::Select(_) => {
-                if let Some((c, data)) = m.memory.prepare(&mut m.editor) {
+                if let Some((c, data)) = m.state.memory.prepare(&mut m.state.editor) {
                     let addr = match op {
                         Op::Page(n) => n * 32 + m.memory.address % 32,
                         Op::Select(addr) => addr,
@@ -394,7 +395,7 @@ mod tests {
             let id = m.editor.session.circuit.add_component(c);
             m.editor.sync_project();
             m.editor.memory_target = Some((false, id));
-            let (_, data) = m.memory.prepare(&mut m.editor).unwrap();
+            let (_, data) = m.state.memory.prepare(&mut m.state.editor).unwrap();
             m.memory.select_address(2, &data);
             let mut drafts = Drafts {
                 address: "100".into(),

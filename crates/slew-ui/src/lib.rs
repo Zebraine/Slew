@@ -37,7 +37,8 @@ pub mod input;
 mod model;
 mod view;
 pub use canvas::GpuiCanvasSink;
-pub use model::{CanvasModel, SnapshotSender};
+pub use model::CanvasModel;
+pub use slew_app::workspace::{SnapshotReceiver, SnapshotSender};
 pub use view::{AppearanceCanvasView, CanvasView, CircuitCanvasView};
 
 /// Start GPUI with the native desktop backend.
