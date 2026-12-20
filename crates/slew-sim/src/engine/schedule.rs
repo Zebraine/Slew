@@ -116,13 +116,6 @@ impl Simulator {
             .multiple
             .iter()
             .filter(|entry| entry.affected(changed))
-            // Restore held outputs before sampling freshly compiled inputs.
-            .filter(|entry| {
-                let c = &self.circuit.components[entry.component];
-                !(initializing
-                    && c.kind == Kind::Plexer(slew_core::Plexer::DisplayDecoder)
-                    && self.drives.contains_key(&(c.id, 0)))
-            })
             .flat_map(|entry| {
                 let c = &self.circuit.components[entry.component];
                 let ports = entry.sample(&self.values);
@@ -145,6 +138,7 @@ impl Simulator {
         for (port, value) in multiple_outputs {
             self.drive_port(port, value);
         }
+        self.schedule_decoders(initializing, changed);
         self.schedule_controls(changed);
         self.schedule_storage(changed);
         self.schedule_plugins(None, changed);
@@ -174,7 +168,11 @@ impl Simulator {
             self.drive_port((c.id, 0), output);
         }
     }
-    pub(crate) fn schedule_storage(&mut self, changed: Option<&crate::work::WorkSet>) -> usize {
+    pub(crate) fn schedule_storage(
+        &mut self,
+        changed: Option<&crate::work::WorkSet>,
+    ) -> (usize, bool) {
+        let mut repeat = false;
         let mut sampled = 0;
         let mut scratch = [Value::filled(0, Bit::Unknown); 9];
         // All reads use the unchanged resolved snapshot. Scheduling writes
@@ -194,7 +192,16 @@ impl Simulator {
             } else {
                 self.storage.get_mut(&id).expect("sequential state")
             };
-            let output = state.evaluate(c, ports);
+            // A masked level output (or a narrow random output) can conceal
+            // another transition even if no resolved net changes.
+            let output = if entry.per_batch {
+                let before = (state.value, state.random);
+                let output = state.evaluate(c, ports);
+                repeat |= before != (state.value, state.random);
+                output
+            } else {
+                state.evaluate(c, ports)
+            };
             let secondary = match c.kind {
                 Kind::Counter => Some((5, state.carry(c, ports))),
                 Kind::FlipFlop(_) | Kind::Latch(_) => {
@@ -214,7 +221,7 @@ impl Simulator {
                 }
             }
         }
-        sampled
+        (sampled, repeat)
     }
     /// Resolve a driver batch without evaluating any component or sampling state.
     pub(crate) fn commit_pending(&mut self) -> bool {

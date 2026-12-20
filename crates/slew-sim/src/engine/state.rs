@@ -2,7 +2,6 @@
 use crate::network::Network;
 use crate::{Simulator, Value, io, memory, network, pins, sequential, terminal};
 use slew_core::{Circuit, Id, Kind, Point};
-use std::collections::BTreeMap;
 
 /// State is stored once, sorted for infrequent id-based edits and views.
 /// A stable plan binds each entry to its slot until the next electrical edit.
@@ -58,29 +57,13 @@ impl Simulator {
             return false;
         }
         self.adapt_state(circuit);
-        self.restore_event_drives();
-        let held = self
-            .drives
-            .iter()
-            .filter(|((id, index), _)| {
-                *index < 7
-                    && circuit.component(*id).is_some_and(|c| {
-                        c.kind == Kind::Plexer(slew_core::Plexer::DisplayDecoder)
-                            && self
-                                .circuit
-                                .component(*id)
-                                .is_some_and(|old| old.kind == c.kind)
-                    })
-            })
-            .map(|(p, v)| (*p, *v))
-            .collect();
         self.circuit = circuit.clone().into();
         self.network = Network::compile(circuit).into();
         self.initial_resolution = None;
         self.stable_template = None;
         self.plan = crate::execution::Plan::compile(circuit, &self.network).into();
         self.stable_plan = None;
-        self.initialize(held);
+        self.initialize();
         true
     }
     pub(crate) fn adapt_state(&mut self, circuit: &Circuit) {
@@ -186,12 +169,18 @@ impl Simulator {
                 )
             })
             .collect();
-        self.initialize(BTreeMap::new());
+        self.initialize();
     }
-    pub(crate) fn initialize(&mut self, held: BTreeMap<network::Port, Value>) {
+    pub(crate) fn initialize(&mut self) {
         self.invalidate_stable_values();
         self.dense = None;
-        self.drives = held;
+        self.drives = self
+            .display_decoders
+            .iter()
+            .flat_map(|(&id, segments)| {
+                segments.iter().enumerate().map(move |(i, &v)| ((id, i), v))
+            })
+            .collect();
         self.pending = self
             .inputs
             .iter()

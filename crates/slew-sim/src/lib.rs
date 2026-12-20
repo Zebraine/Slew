@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Bounded signal propagation and sequential state, independent of the GUI.
 pub mod analysis;
 mod budget;
@@ -84,6 +85,7 @@ pub struct Simulator {
     joysticks: BTreeMap<Id, Point>,
     terminals: BTreeMap<Id, terminal::State>,
     matrices: BTreeMap<Id, displays::MatrixState>,
+    display_decoders: BTreeMap<Id, [Value; 7]>,
     display_ticks: u64,
     storage: engine::States<sequential::State>,
     memories: engine::States<memory::State>,
@@ -116,6 +118,7 @@ impl Default for Simulator {
             joysticks: BTreeMap::new(),
             terminals: BTreeMap::new(),
             matrices: BTreeMap::new(),
+            display_decoders: BTreeMap::new(),
             display_ticks: 0,
             storage: Default::default(),
             memories: Default::default(),

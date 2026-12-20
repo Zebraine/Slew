@@ -13,6 +13,7 @@ pub(crate) struct Plan {
     pub memories: Vec<Entry>,
     pub plugins: Vec<Entry>,
     pub matrices: Vec<Entry>,
+    pub decoders: Vec<Entry>,
     pub terminals: Vec<Entry>,
     /// Ordinals in storage, including clock sources.
     pub clocks: Vec<usize>,
@@ -22,7 +23,7 @@ pub(crate) struct Plan {
 pub(crate) struct Entry {
     pub component: usize,
     ports: Vec<Reader>,
-    per_batch: bool,
+    pub per_batch: bool,
 }
 struct Reader {
     net: usize,
@@ -117,6 +118,7 @@ impl Plan {
                 | Kind::Power
                 | Kind::Ground
                 | Kind::BitExtender => &mut plan.single,
+                Kind::Plexer(slew_core::Plexer::DisplayDecoder) => &mut plan.decoders,
                 Kind::Plexer(_) | Kind::Arithmetic(_) => &mut plan.multiple,
                 Kind::Switch | Kind::DipSwitch | Kind::Joystick | Kind::Slider => {
                     &mut plan.controls

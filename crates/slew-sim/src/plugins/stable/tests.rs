@@ -292,6 +292,40 @@ fn child(p: &mut Project, registry: &mut Registry, plugin: Plugin) -> (Id, Id, I
     (definition, id, input, output)
 }
 #[test]
+fn missing_child_contract_rejects_before_any_instance_advances() {
+    let mut p = Project::default();
+    let mut registry = Registry::default();
+    let (definition, unsupported, _, _) =
+        child(&mut p, &mut registry, module("unsupported", None, ""));
+    let c = p.instance(definition, Point::ZERO).unwrap();
+    let instance = p.main_circuit_mut().circuit.add_component(c);
+    let pin = add(&mut p.main_circuit_mut().circuit, Kind::Pin);
+    let mut sim = ProjectSimulator::default();
+    sim.set_plugins(registry);
+    sim.synchronize(&p, p.main);
+    sim.set_input(pin, 1);
+    let before = (
+        sim.steps(),
+        sim.pending_count(),
+        sim.view(&[]).unwrap().port_value(pin, 0),
+    );
+    assert_eq!(
+        sim.settle_compiled().unwrap_err(),
+        crate::stable::Error {
+            path: vec![instance],
+            reason: Failure::UnsupportedComponent(unsupported)
+        }
+    );
+    assert_eq!(
+        (
+            sim.steps(),
+            sim.pending_count(),
+            sim.view(&[]).unwrap().port_value(pin, 0)
+        ),
+        before
+    );
+}
+#[test]
 fn hierarchical_feedback_check_is_invalidated_when_only_module_capabilities_change() {
     let mut p = Project::default();
     let mut registry = Registry::default();

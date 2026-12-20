@@ -130,7 +130,9 @@ impl Simulator {
         s.buffer.push_back(value);
         self.limited = false;
         self.progress.restart();
-        self.schedule_terminals(None);
+        let data = Value::known(c.bits, u32::from(s.buffer[0]));
+        self.drive_port((id, 0), data);
+        self.drive_port((id, 1), Value::known(1, 1));
     }
     pub(crate) fn synchronize_terminals(&mut self, circuit: &Circuit) {
         self.terminals = circuit
@@ -150,7 +152,10 @@ impl Simulator {
             })
             .collect();
     }
-    pub(crate) fn schedule_terminals(&mut self, changed: Option<&crate::work::WorkSet>) {
+    pub(crate) fn schedule_terminals(
+        &mut self,
+        changed: Option<&crate::work::WorkSet>,
+    ) -> (usize, bool) {
         // Sample all input nets before changing any runtime state or queuing outputs.
         let samples: Vec<_> = self
             .plan
@@ -172,6 +177,8 @@ impl Simulator {
                 )
             })
             .collect();
+        let sampled = samples.len();
+        let mut popped = false;
         let mut outputs = vec![];
         for (id, bits, trigger, data, clock, enable, clear) in samples {
             let s = self.terminals.get_mut(&id).expect("terminal state");
@@ -181,11 +188,12 @@ impl Simulator {
             );
             s.clock = clock;
             if clear == Bit::One {
+                popped |= !s.buffer.is_empty();
                 s.buffer.clear();
                 s.screen.clear();
             } else if edge && enable != Bit::Zero {
                 if s.kind == Kind::Keyboard {
-                    s.buffer.pop_front();
+                    popped |= s.buffer.pop_front().is_some();
                 } else {
                     s.screen
                         .write(data.number().map_or(u16::from(b'?'), |v| v as u16));
@@ -202,5 +210,6 @@ impl Simulator {
         for (port, value) in outputs {
             self.drive_port(port, value);
         }
+        (sampled, popped)
     }
 }

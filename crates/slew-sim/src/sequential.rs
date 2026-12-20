@@ -8,7 +8,7 @@ pub(super) struct State {
     pub value: Value,
     clock: Bit,
     phase: u64,
-    random: Option<crate::random::State>,
+    pub random: Option<crate::random::State>,
 }
 impl State {
     pub fn new(c: &Component) -> Self {

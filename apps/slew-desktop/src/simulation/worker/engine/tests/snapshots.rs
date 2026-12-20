@@ -250,10 +250,10 @@ fn feedback_waits_without_retries_and_repairs_only_resume_automatic_propagation(
 
 #[test]
 fn opening_and_reset_hide_only_automatic_setup_batches() {
-    for fallback in [false, true] {
+    for with_latch in [false, true] {
         let (mut engine, _, _, _) = compiled_engine();
         let mut context = engine.context.clone().unwrap();
-        if fallback {
+        if with_latch {
             Arc::make_mut(&mut context.project)
                 .main_circuit_mut()
                 .circuit
@@ -264,14 +264,7 @@ fn opening_and_reset_hide_only_automatic_setup_batches() {
         }
         engine.command(Command::Configure(context.clone()));
         finish(&mut engine);
-        assert_eq!(
-            engine.propagation,
-            if fallback {
-                Propagation::Event
-            } else {
-                Propagation::Compiled
-            }
-        );
+        assert_eq!(engine.propagation, Propagation::Compiled);
         let initial = engine.snapshot().unwrap().view;
         assert!(initial.steps > 0);
         assert_eq!(initial.steps, initial.initial_steps);

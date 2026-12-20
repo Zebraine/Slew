@@ -13,7 +13,9 @@ mod tests;
 use crate::combinational::{BoundaryReason, CompileStats, Evaluator, Port};
 use crate::work::WorkSet;
 use crate::{Bit, PROPAGATION_LIMIT, Simulator, Value};
-use slew_core::{Id, Kind, MemoryInterface, Trigger};
+use slew_core::{Id, Kind};
+#[cfg(test)]
+use slew_core::{MemoryInterface, Trigger};
 use std::sync::Arc;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -96,6 +98,8 @@ pub(crate) struct Plan {
     materialized: bool,
     state_changes: WorkSet,
     sample_all: bool,
+    track_changes: bool,
+    repeat_levels: bool,
 }
 impl Template {
     pub(crate) fn buffer_bytes(&self) -> usize {
@@ -160,16 +164,20 @@ impl Template {
                 | Kind::RgbLed
                 | Kind::SevenSegment
                 | Kind::HexDisplay => {}
-                Kind::Ram if c.memory.interface != MemoryInterface::SharedAsync => {}
-                Kind::FlipFlop(_)
+                Kind::Ram
+                | Kind::DipSwitch
+                | Kind::Joystick
+                | Kind::Slider
+                | Kind::Keyboard
+                | Kind::Tty
+                | Kind::DotMatrix
+                | Kind::Plexer(slew_core::Plexer::DisplayDecoder)
+                | Kind::Latch(_)
+                | Kind::FlipFlop(_)
                 | Kind::Register
                 | Kind::Counter
                 | Kind::ShiftRegister
-                | Kind::Random => {
-                    if matches!(c.sequential.trigger, Trigger::High | Trigger::Low) {
-                        return Err(Failure::LevelTriggered(c.id));
-                    }
-                }
+                | Kind::Random => {}
                 _ => return Err(Failure::UnsupportedComponent(c.id)),
             }
         }
@@ -251,6 +259,12 @@ impl Template {
             materialized: false,
             state_changes: WorkSet::new(sim.network.nets.len()),
             sample_all: true,
+            track_changes: !sim.plan.storage.is_empty()
+                || !self.memories.is_empty()
+                || !sim.plan.terminals.is_empty()
+                || !sim.plan.matrices.is_empty()
+                || !sim.plan.decoders.is_empty(),
+            repeat_levels: false,
         })
     }
 }
@@ -425,7 +439,7 @@ impl Simulator {
             let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
             // A hierarchy closure can commit several batches before sampling.
             // Keep their union; the final batch alone can omit a clock or reset.
-            if !self.plan.storage.is_empty() || !plan.memories.is_empty() {
+            if plan.track_changes {
                 for &net in &self.changed_nets.items {
                     plan.state_changes.insert(net);
                 }
@@ -437,21 +451,32 @@ impl Simulator {
 
     pub(crate) fn stable_sample_state(&mut self) -> (usize, bool) {
         let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
-        if !plan.sample_all && plan.state_changes.items.is_empty() {
+        if !plan.sample_all && !plan.repeat_levels && plan.state_changes.items.is_empty() {
             return (0, false);
         }
         let mut changes = std::mem::take(&mut plan.state_changes);
         let all = std::mem::replace(&mut plan.sample_all, false);
-        let sampled = self.schedule_storage((!all).then_some(&changes));
-        let (memories, changed) = self.stable_sample_memories((!all).then_some(&changes));
+        let dirty = (!all).then_some(&changes);
+        let (mut sampled, repeat) = self.schedule_storage(dirty);
+        let (memories, mut changed) = self.stable_sample_memories(dirty);
+        sampled += memories;
+        if !self.plan.terminals.is_empty() {
+            let (terminals, popped) = self.schedule_terminals(dirty);
+            sampled += terminals;
+            changed |= popped;
+        }
+        if !self.plan.matrices.is_empty() {
+            sampled += self.update_displays(dirty);
+        }
+        if !self.plan.decoders.is_empty() {
+            sampled += self.schedule_decoders(false, dirty);
+        }
         changes.clear();
-        self.stable_plan
-            .as_mut()
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .state_changes = changes;
-        (sampled + memories, changed)
+        let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
+        plan.state_changes = changes;
+        plan.repeat_levels = repeat;
+        // Both coordinators also test the drive queue before declaring convergence.
+        (sampled, changed || repeat)
     }
 
     pub(crate) fn stable_limit(&mut self) {
@@ -490,11 +515,11 @@ impl Simulator {
                         .stage_stable_plugins()
                         .inspect_err(|_| sim.discard_stable_plugin_samples())?;
                     report.sampled_plugins += sampled;
-                    let (builtins, memory_changed) = sim.stable_sample_state();
+                    let (builtins, state_changed) = sim.stable_sample_state();
                     report.sampled_components += sampled + builtins;
                     report.state_samples += 1;
                     let changed = sim.commit_stable_plugins();
-                    if sim.pending_count() == 0 && !changed && !memory_changed {
+                    if sim.pending_count() == 0 && !changed && !state_changed {
                         return Ok(report);
                     }
                 }

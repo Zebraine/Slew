@@ -47,6 +47,7 @@ struct State {
     joysticks: BTreeMap<Id, Point>,
     terminals: BTreeMap<Id, terminal::State>,
     matrices: BTreeMap<Id, displays::MatrixState>,
+    display_decoders: BTreeMap<Id, [Value; 7]>,
     display_ticks: u64,
     storage: engine::States<sequential::State>,
     memories: engine::States<memory::State>,
@@ -61,7 +62,7 @@ struct State {
 }
 
 // Allow for half-full B-tree nodes, including a small map's first leaf.
-fn tree_bytes<K, V>(len: usize) -> usize {
+pub(super) fn tree_bytes<K, V>(len: usize) -> usize {
     if len == 0 {
         return 0;
     }
@@ -95,6 +96,7 @@ impl State {
             joysticks: sim.joysticks.clone(),
             terminals: sim.terminals.clone(),
             matrices: sim.matrices.clone(),
+            display_decoders: sim.display_decoders.clone(),
             display_ticks: sim.display_ticks,
             storage: sim.storage.clone(),
             memories: sim.memories.clone(),
@@ -126,6 +128,7 @@ impl State {
                 .values()
                 .map(plugins::Snapshot::buffer_bytes)
                 .sum::<usize>()
+            + map_bytes(&self.display_decoders)
             + map_bytes(&self.matrices)
             + self
                 .matrices
@@ -165,6 +168,7 @@ impl State {
         sim.joysticks.clone_from(&self.joysticks);
         sim.terminals.clone_from(&self.terminals);
         sim.matrices.clone_from(&self.matrices);
+        sim.display_decoders.clone_from(&self.display_decoders);
         sim.display_ticks = self.display_ticks;
         sim.storage.clone_from(&self.storage);
         sim.memories.clone_from(&self.memories);
@@ -213,6 +217,7 @@ impl Simulator {
                 .values()
                 .map(terminal::State::buffer_bytes)
                 .sum::<usize>()
+            + map_bytes(&self.display_decoders)
             + map_bytes(&self.matrices)
             + self
                 .matrices

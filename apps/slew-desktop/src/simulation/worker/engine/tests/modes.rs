@@ -46,7 +46,7 @@ fn automatic_propagation_uses_compiled_sampling_and_manual_steps_remain_events()
 }
 
 #[test]
-fn unsupported_fallback_is_reselected_after_edits_but_not_view_changes() {
+fn compiled_mode_is_reselected_after_latch_edits_but_not_view_changes() {
     let (mut engine, _, _, _) = compiled_engine();
     finish(&mut engine);
     let mut context = engine.context.clone().unwrap();
@@ -63,7 +63,7 @@ fn unsupported_fallback_is_reselected_after_edits_but_not_view_changes() {
     engine.command(Command::Configure(context.clone()));
     assert_eq!(engine.propagation, Propagation::Unselected);
     finish(&mut engine);
-    assert_eq!(engine.propagation, Propagation::Event);
+    assert_eq!(engine.propagation, Propagation::Compiled);
     Arc::make_mut(&mut context.project)
         .main_circuit_mut()
         .circuit

@@ -456,3 +456,37 @@ fn ram_read_feedback_crossing_a_subcircuit_boundary_is_rejected_before_advancing
         0
     );
 }
+
+#[test]
+fn asynchronous_shared_bus_releases_before_writes_and_tracks_address_changes() {
+    let mut c = Circuit::default();
+    let id = ram(&mut c, 4, MemoryInterface::SharedAsync);
+    let data = drive(&mut c, id, MemoryRole::Data);
+    let load = drive(&mut c, id, MemoryRole::Load);
+    let address = drive(&mut c, id, MemoryRole::Address);
+    let output = super::support::chain(&mut c, id, 2);
+    let mut sim = Simulator::default();
+    sim.synchronize(&c);
+    sim.set_input(load, 1);
+    sim.set_input_value(data, Value::filled(4, Bit::Unknown));
+    sim.settle_compiled().unwrap();
+    assert_eq!(sim.port_value(output, 0), Some(Value::known(4, 0)));
+    sim.set_input(load, 0);
+    for (addr, value) in [(0, 7), (1, 7), (1, 12)] {
+        sim.set_input(address, addr);
+        sim.set_input(data, value);
+        sim.settle_compiled().unwrap();
+        assert_eq!(sim.drive_value(id, 0), Some(Value::filled(4, Bit::Unknown)));
+        assert_eq!(sim.port_value(output, 0), Some(Value::known(4, value)));
+        assert_eq!(sim.memory_contents(id).unwrap().get(addr), value);
+    }
+    sim.set_input(load, 1);
+    sim.set_input_value(data, Value::filled(4, Bit::Unknown));
+    for (addr, value) in [(1, 12), (0, 7)] {
+        sim.set_input(address, addr);
+        sim.settle_compiled().unwrap();
+        assert_eq!(sim.drive_value(id, 0), Some(Value::known(4, value)));
+        assert_eq!(sim.port_value(output, 0), Some(Value::known(4, value)));
+        idle(&mut sim);
+    }
+}

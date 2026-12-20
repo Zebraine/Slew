@@ -1,6 +1,7 @@
 mod bus;
 mod caching;
 mod configurations;
+mod devices;
 mod failures;
 mod hierarchy;
 mod inline;

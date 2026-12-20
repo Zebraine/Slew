@@ -22,6 +22,11 @@ fn layout(c: &Component) -> (u8, u8, MatrixInput) {
 }
 impl Simulator {
     pub(crate) fn synchronize_displays(&mut self, circuit: &Circuit) {
+        self.display_decoders.retain(|id, _| {
+            circuit
+                .component(*id)
+                .is_some_and(|c| c.kind == Kind::Plexer(slew_core::Plexer::DisplayDecoder))
+        });
         let mut previous = std::mem::take(&mut self.matrices);
         self.matrices = circuit
             .components
@@ -41,12 +46,44 @@ impl Simulator {
             .collect::<BTreeMap<_, _>>();
     }
     pub(crate) fn reset_displays(&mut self) {
+        self.display_decoders.clear();
         self.display_ticks = 0;
         for state in self.matrices.values_mut() {
             state.until.fill(0);
         }
     }
-    pub(crate) fn update_displays(&mut self, changed: Option<&crate::work::WorkSet>) {
+    // EN=0 retains the raw segment drivers, independent of bus resolution.
+    pub(crate) fn schedule_decoders(
+        &mut self,
+        initializing: bool,
+        changed: Option<&crate::work::WorkSet>,
+    ) -> usize {
+        let mut sampled = 0;
+        for i in 0..self.plan.decoders.len() {
+            let entry = &self.plan.decoders[i];
+            let c = &self.circuit.components[entry.component];
+            let id = c.id;
+            if !entry.affected(changed) || (initializing && self.display_decoders.contains_key(&id))
+            {
+                continue;
+            }
+            sampled += 1;
+            let logic = c.plexer_logic().expect("display decoder");
+            let outputs = crate::plexers::evaluate(&logic, &entry.sample(&self.values));
+            let held = self
+                .display_decoders
+                .entry(id)
+                .or_insert([Value::filled(1, Bit::Unknown); 7]);
+            for (port, value) in outputs {
+                held[port] = value;
+            }
+            for (port, value) in (*held).into_iter().enumerate() {
+                self.drive_port((id, port), value);
+            }
+        }
+        sampled
+    }
+    pub(crate) fn update_displays(&mut self, changed: Option<&crate::work::WorkSet>) -> usize {
         let samples: Vec<_> = self
             .plan
             .matrices
@@ -61,6 +98,7 @@ impl Simulator {
                 )
             })
             .collect();
+        let sampled = samples.len();
         for (id, persistence, bits) in samples {
             let state = self.matrices.get_mut(&id).expect("compiled matrix state");
             for (until, bit) in state.until.iter_mut().zip(bits) {
@@ -71,6 +109,7 @@ impl Simulator {
                 }
             }
         }
+        sampled
     }
     fn display_ports(&self, c: &Component) -> Vec<Value> {
         (0..c.ports().len())

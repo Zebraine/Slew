@@ -117,6 +117,7 @@ impl CompiledTemplate {
                     let d = &self.0.definitions[id];
                     size_of::<Instance>()
                         + d.initial.buffer_bytes()
+                        + checkpoint::tree_bytes::<Id, [Value; 7]>(d.plan.decoders.len())
                         + d.network.nets.len() * size_of::<Value>()
                         + d.plan.plugins.len() * crate::plugins::STORE_BYTES
                 })
@@ -314,7 +315,7 @@ impl ProjectSimulator {
             sim.synchronize_terminals(&circuit);
             sim.synchronize_plugins(&circuit);
             sim.adapt_state(&circuit);
-            sim.initialize(BTreeMap::new());
+            sim.initialize();
         }
         runtime.refresh_bridges();
         Ok(runtime)
