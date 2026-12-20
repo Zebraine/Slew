@@ -103,8 +103,8 @@ fn modal(s: &State, t: Theme, m: &Modal) -> (&'static str, El) {
             "Color"
         }
     };
-    if s.shell.invalid {
-        c = c.child(label(t, tr("Invalid value")).key("invalid"))
+    if s.shell.invalid && s.edit.is_none() {
+        c = c.child(label(t, tr("Invalid number · Esc to cancel")).key("invalid"))
     }
     (
         title,

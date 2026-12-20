@@ -154,7 +154,7 @@ fn inspector_focus_validation_and_canvas_shortcuts() {
     w.type_chars("bad");
     w.key(Key::Enter, Mods::NONE);
     assert_eq!(w.active().text, "bad");
-    assert!(w.rt.a11y_json().contains("Invalid value"));
+    assert!(w.rt.a11y_json().contains("Invalid number"));
     w.key(Key::Escape, Mods::NONE);
     w.click("prop2");
     assert_eq!(w.active().text, "12");

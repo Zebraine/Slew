@@ -435,6 +435,11 @@ fn catalogue_and_prompts() {
         })
         .unwrap();
     w.click(&format!("color{slot}"));
+    w.replace("hex", "bad");
+    w.key(Key::Enter, Mods::NONE);
+    assert!(w.rt.a11y_json().contains("Enter 8 hex digits"));
+    w.key(Key::Escape, Mods::NONE);
+    assert!(!w.rt.state.shell.invalid);
     w.replace("hex", "186AD9EB");
     w.replace("channel0", "32");
     w.assert_view("color", &["hex", "channel0", "channel3", "accept"]);

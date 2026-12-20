@@ -98,11 +98,25 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
         Edit::Search | Edit::Catalogue => "Search",
         Edit::Ports => "Search ports",
         Edit::Panel(Input::Variable(_)) => "Variable name",
-        Edit::Panel(Input::Path) => "File name",
+        Edit::Panel(Input::Path) => "File name or full path",
+        Edit::Panel(Input::Location(_) | Input::Directory) => "Path",
+        Edit::Panel(Input::Name) => "Circuit name",
+        Edit::Panel(Input::Address) => "Address",
+        Edit::Panel(Input::Word | Input::Last | Input::ThemeColor(_))
+        | Edit::Color(..)
+        | Edit::Input(..) => "Hex",
         Edit::Panel(Input::Expression) => "Expression",
-        _ => "Enter a value",
+        Edit::Modal => match s.shell.modal {
+            Some(Modal::Name(_)) => "Circuit name",
+            Some(Modal::Rate(_)) => "Tick frequency",
+            _ => "Hex",
+        },
+        Edit::Text(..) => "Text",
+        _ => "Input",
     });
-    let invalid = s.edit == Some(edit) && s.fields.invalid == Some(edit);
+    let invalid = s.edit == Some(edit)
+        && (s.fields.invalid == Some(edit)
+            || (s.shell.invalid && matches!(edit, Edit::Modal | Edit::Channel(_))));
     let border = if invalid {
         rune::Color::srgb(0xd34545)
     } else {
@@ -167,10 +181,26 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
     };
     let container = rune::col().key(format!("{id}-field")).w(width).child(input);
     if invalid {
+        let message = match edit {
+            Edit::Color(_, channels) => slew_editor::tf!("Enter {} hex digits", channels * 2),
+            Edit::Panel(Input::ThemeColor(_)) => slew_editor::tf!("Enter {} hex digits", 6),
+            Edit::Input(_, bits) => {
+                slew_editor::tf!("Enter a hexadecimal value within {} bits.", bits)
+            }
+            Edit::Modal => match &s.shell.modal {
+                Some(Modal::Color(_, _, bytes)) => {
+                    slew_editor::tf!("Enter {} hex digits", bytes.len() * 2)
+                }
+                Some(Modal::Rate(_)) => tr("Invalid tick frequency.").into(),
+                _ => tr("Choose a nonempty, unique circuit name.").into(),
+            },
+            _ => tr("Invalid number · Esc to cancel").into(),
+        };
         container.child(
-            rune::text(tr("Invalid value"))
+            rune::text(message)
                 .key("error")
                 .font(type_::LABEL)
+                .wrap()
                 .color(border),
         )
     } else {
@@ -180,6 +210,10 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
 
 impl State {
     pub fn begin(&mut self, edit: Edit, value: String) {
+        if matches!(edit, Edit::Modal | Edit::Channel(_)) {
+            // A newly focused control starts from the last valid modal value.
+            self.shell.invalid = false;
+        }
         if let Some(model) = self.fields.model(edit)
             && model.text != value
         {
