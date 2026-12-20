@@ -17,11 +17,21 @@ cargo fetch --locked
 cargo check --workspace --all-targets --all-features --locked --offline
 cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
 cargo test --workspace --all-features --locked --offline
-cargo test -p slew-cli -p slew-file --locked --offline
+cargo test --locked --offline -p slew-cli -p slew-file -p slew-render
 git diff --check
 ```
 
-`crates/slew-ui` owns GPUI widgets and rendering while editing behavior lives in `crates/slew-editor`. When dependencies change, verify the headless boundary with `cargo tree -p slew-editor --edges normal,build,dev --locked --offline`. Test the CLI and file codecs separately, and build release `slew-cli` binaries separately so GPUI's `serde_json/preserve_order` feature does not alter CLI JSON key ordering.
+`slew-editor` owns editing and emits ordered drawing operations. [`slew-render`](crates/slew-render/) records and replays scenes, shapes text, manages CPU tiles and exports PNGs. `slew-ui` supplies the GPUI target, uploads straight RGBA as BGRA and releases evicted textures through the window. Keep backend types out of the shared renderer.
+
+When dependencies change, check both boundaries independently.
+
+```sh
+cargo tree -p slew-editor --edges normal,build,dev --locked --offline
+cargo tree -p slew-render --edges normal,build,dev --locked --offline
+cargo tree -p slew-render --edges normal,build,dev,features --locked --offline
+```
+
+Both trees must stay free of GUI, GPU, windowing and audio libraries. Keep `slew-render`, `tiny-skia` and `cosmic-text` out of the editor tree. Check that the renderer feature tree excludes `serde_json/preserve_order`. Run the isolated tests after the workspace suite and build release `slew-cli` in its own Cargo invocation so GPUI's features cannot change CLI JSON key ordering.
 
 CLI integration tests use Python 3.10+ and loopback TCP. Keep the [Python SDK](crates/slew-cli/python/slew.py) standard-library only. Keep the [editor interface](crates/slew-cli/python/slew.pyi), [SDK guide](docs/python-sdk.md), [CLI guide](docs/cli.md) and command help current. Register error codes in `errors.rs` and validate script policies in `policy.rs`. The scripting suite compares SDK and stub ASTs, verifies the component catalog, runs the generated starter and exercises managed and standalone clients. Run the focused checks below. Use Ruff and a type checker when installed.
 

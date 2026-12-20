@@ -14,7 +14,7 @@ Current features are documented in [README.md](README.md). Checks, branching, co
 ## Architecture and State
 
 - `core` must not depend on GUI, filesystem or simulation runtime crates. `sim`, `file` and `ui` each depend on `core` and are assembled by the desktop host.
-- `slew-editor` owns editing transactions, interactions and canvas scenes and—like the other 17 headless crates—must not introduce GUI dependencies. `slew-ui` owns platform input, widgets and rendering.
+- `slew-editor` owns editing transactions, interactions and the canvas scene contract. It stays GUI-free and independent of `slew-render`. The headless `slew-render` crate owns scene recording and replay, document text, raster and tile caches, and CPU export. Keep it free of GUI, GPU, windowing and audio dependencies. `slew-ui` owns platform input, widgets, live GPUI painting and texture lifetimes.
 - Desktop uses Rust 1.100.0 and standalone GPUI 0.3.0 with native per-platform backends and project-owned widgets. Linux build dependencies and Vulkan driver requirements are listed in [Build from source](README.md#build-from-source).
 - Build release `slew-cli` binaries in a separate Cargo invocation so GPUI's `serde_json/preserve_order` feature does not alter CLI JSON key ordering.
 - Reuse modules along existing responsibilities and extend general mechanisms rather than patching around specific test circuits. Reused dependencies such as `craft-libs` must be version-pinned, retain licenses and verify GUI compatibility.

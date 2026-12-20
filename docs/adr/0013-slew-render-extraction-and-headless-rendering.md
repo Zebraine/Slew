@@ -2,17 +2,17 @@
 
 ## Status
 
-Accepted (in progress: Steps 1–2)
+Accepted (in progress)
 
 ## Context
 
-Circuit rendering currently lives inside `crates/slew-ui` alongside GPUI widgets, dialogs, input handling and platform windowing. Auditing the rendering modules shows that most of the stack is already backend-agnostic:
+Before Step 1, circuit rendering lived inside `crates/slew-ui` alongside GPUI widgets, dialogs, input handling and platform windowing. Most of the stack was already backend-independent.
 
 - `slew-editor::scene` defines `DrawOp` and `CanvasSink` with zero rendering or GUI dependencies.
-- `slew-ui/src/paint.rs`, `text.rs` (`cosmic-text`), and `export.rs` (`tiny-skia`) have no GPUI dependency.
-- `slew-ui/src/raster.rs` and `slew-ui/src/canvas/{sprites,wires,retained}.rs` are predominantly pure CPU code, coupled to GPUI only through `Arc<gpui::RenderImage>`, `ImageDrops` deferred release and RGBA→BGRA swizzling.
+- The original `paint.rs`, `text.rs` (`cosmic-text`) and `export.rs` (`tiny-skia`) used no GPUI rendering primitives.
+- The original `raster.rs` and `canvas/{sprites,wires,retained}.rs` used GPUI for `Arc<gpui::RenderImage>`, deferred release through `ImageDrops` and RGBA→BGRA conversion at upload.
 
-Keeping these modules inside `slew-ui` prevents `slew-cli` from rendering circuits headlessly without a windowing stack and entangles future multi-backend experiments (such as `wgpu` for Dioxus Native / Rune / WebGPU) with GPUI 0.3 types.
+Depending on `slew-ui` would pull a windowing stack into `slew-cli` and tie future rendering backends to GPUI 0.3 types.
 
 ## Decision
 
@@ -22,7 +22,7 @@ Keep the mature GPUI 0.3 desktop workbench as the primary production frontend, a
    - Create `crates/slew-render` depending only on `slew-editor`, `slew-core`, `slew-preferences`, `slew-plugin-api`, `tiny-skia`, `cosmic-text` and `image` (PNG only) — all already locked in `Cargo.lock`, with zero `gpui`, `wgpu`, windowing or audio crates.
    - Move `paint`, `text`, `raster`, `cpu` (formerly `export.rs`), `scene` (`SceneSink`), and optional CPU-compositing caches `tile::{Sprites, GridCache, Wires, Bodies}` into `slew-render`.
    - Keep `Bitmap` pixel buffers in canonical straight `Rgba8` and replace GPUI's embedded `OnceCell<Texture>` with a backend-agnostic `OnceCell<Box<dyn Any>>` attachment hook so each backend owns lazy upload, pixel swizzling (e.g. BGRA for GPUI) and eviction drops cleanly.
-   - Slim `crates/slew-ui` to a thin GPUI adapter wrapping `slew_render::SceneSink`, `slew_render::tile::*`, `Live` (`Target` impl), clipped `wire_run`, `ImageDrops` and `GpuiTexture`.
+   - Keep `slew_render::SceneSink` and the optional tile caches behind a GPUI adapter with `Live` (`Target` impl), clipped `wire_run`, `ImageDrops` and `Texture` in `crates/slew-ui`.
    - Preserve all crate boundaries: `slew-core`, `slew-sim`, `slew-file`, `slew-editor` remain completely independent of `slew-render`.
 
 2. **Step 2 — Standalone `tiny-skia` headless rendering & `slew-cli render`**:
@@ -35,6 +35,14 @@ Keep the mature GPUI 0.3 desktop workbench as the primary production frontend, a
    - Emit backend-agnostic GPU primitive batches from `slew-render` and add a separate `crates/slew-render-wgpu` crate using a borrowed `&wgpu::Device` / `&wgpu::Queue` / `&wgpu::TextureView` interface (never coupling `wgpu` version into `slew-render`), using `slew-render::cpu` as the golden pixel reference.
    - Experimentally evaluate mounting `slew-editor` + `slew-render-wgpu` inside Dioxus Native (Blitz) or Rune shells while keeping GPUI as the supported desktop baseline.
 
+### Step 1 implementation
+
+The [scene sink](../../crates/slew-render/src/scene.rs) records full-detail editor operations and shares a font inventory across workbench sinks. Each sink has its own text, raster, geometry and hover caches. The [GPUI canvas](../../crates/slew-ui/src/canvas.rs) intercepts live body and geometry hooks. The desktop export API delegates to the [CPU target](../../crates/slew-render/src/cpu.rs) with exact text rasterization.
+
+The [tile caches](../../crates/slew-render/src/tile/) pass straight RGBA wire pixels or a premultiplied body pixmap to backend upload callbacks. Body stamps keep a submission handle while the cache owns the release guard. For text, plugin, grid and sprite bitmaps, a lazy attachment owns the guard. The [GPUI texture helpers](../../crates/slew-ui/src/gpu.rs) convert pixels to straight BGRA and queue each evicted image for release once. CPU-only replay allocates no texture.
+
+Step 1 added one local package and no external packages. The standalone project renderer and CLI commands remain scheduled for Step 2.
+
 ## Consequences
 
 - **Benefits**: `slew-ui` becomes thinner and cleaner; `slew-cli` gains deterministic, display-free PNG rendering of circuits, appearances and live simulation frames; future `wgpu`/Dioxus Native/Rune experiments share the exact same scene, text shaping, plugin rasters and color logic with a pixel-accurate CPU reference.
@@ -43,5 +51,8 @@ Keep the mature GPUI 0.3 desktop workbench as the primary production frontend, a
 
 ## Verification
 
-- Step 1: Dependency audits (`cargo tree -p slew-render`, `cargo tree -p slew-editor`), workspace formatting/check/Clippy, serial workspace and isolated `slew-cli`/`slew-file`/`slew-render` tests, and live Linux GPUI smoke check confirming visual parity and cache drop reclamation.
-- Step 2: `cargo tree -p slew-cli` audit (zero GUI/GPU/display/audio crates, no `serde_json/preserve_order`), `slew-cli render` PNG outputs (static, simulated, dark theme, Wasm plugin raster, subcircuit appearance), Python SDK `project.render(...)` test, AST/Ruff/Pyright checks, workspace/isolated tests and reproducible Linux package verification.
+Step 1 passed the editor and renderer dependency audits, formatting, workspace check and Clippy. The workspace suite passed 1,102 tests with 3 ignored, including 15 renderer and 81 UI tests. The separate CLI, file and renderer run passed all 248 tests. Tests cover identical operations from both sinks, exact PNG pixels, live cache reuse, eviction and release across circuit and project changes.
+
+The CLI and desktop release builds succeeded in separate Cargo invocations. At 1280 × 720 on Linux Xwayland, the original and extracted desktops produced identical pixels for the pipeline main circuit, its controller, the return to main and the counter. Both builds reported a median 59.9 FPS across three samples with a 128 Hz tick target. Automatic ticks updated both examples. In an extended run of 64 circuit switches, RSS varied by 156 KiB and stayed flat for the last 29 samples.
+
+For Step 2, audit `cargo tree -p slew-cli` for GUI, GPU, display and audio dependencies and `serde_json/preserve_order`. Verify `slew-cli render` PNGs for static and simulated circuits, dark themes, Wasm rasters and subcircuit appearances. Test Python SDK `project.render(...)`, run AST, Ruff and Pyright checks and both Rust test suites, and verify reproducible Linux packages.
