@@ -100,7 +100,7 @@ def desktop_runtime(executable, target):
     info = json.loads(subprocess.check_output(
         [executable, "--print-plugin-runtime"], text=True, encoding="utf-8", timeout=15,
     ))
-    required = {"engine": "wasmtime", "abi": 4, "private_disk_cache": target == TARGETS[0]}
+    required = {"abi": 5, "private_disk_cache": target == TARGETS[0]}
     if info != required:
         raise ValueError(f"Unexpected desktop plugin runtime: {info}")
     return info

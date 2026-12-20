@@ -58,7 +58,7 @@ jobs:
         shell: bash
         run: |
           cargo run -p slew --locked --offline -- --print-plugin-runtime |
-            jq -e '. == {"engine":"wasmtime","abi":4,"private_disk_cache":true}'
+            jq -e '. == {"abi":5,"private_disk_cache":true}'
       - name: Build and verify dynamic plugins
         run: |
           # Keep dependency panic locations independent of the builder's home directory.

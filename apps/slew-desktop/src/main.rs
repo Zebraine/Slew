@@ -38,7 +38,6 @@ fn main() -> std::io::Result<()> {
         println!(
             "{}",
             serde_json::json!({
-                "engine": "wasmtime",
                 "abi": slew_core::plugin::api::ABI_VERSION,
                 "private_disk_cache": cfg!(target_os = "linux"),
             })

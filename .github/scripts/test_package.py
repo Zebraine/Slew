@@ -84,7 +84,7 @@ def check_inventory(root, package):
     runtime = json.loads(subprocess.check_output(
         [package / desktop, "--print-plugin-runtime"], text=True, encoding="utf-8", timeout=15,
     ))
-    if runtime != {"engine": "wasmtime", "abi": 4, "private_disk_cache": package.name.endswith("-linux-gnu")}:
+    if runtime != {"abi": 5, "private_disk_cache": package.name.endswith("-linux-gnu")}:
         raise ValueError(f"Unexpected desktop runtime: {runtime}")
     if runtime != json.loads((package / report).read_bytes()):
         raise ValueError("Packaged desktop engine record differs from the executable")
