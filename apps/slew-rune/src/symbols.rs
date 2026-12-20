@@ -95,10 +95,17 @@ struct Key {
 // misses and drops, so diagnostics require no per-frame walk or shadow map.
 type Usage = Rc<Cell<(usize, usize)>>;
 
-struct Cached {
-    image: Rc<Pixels>,
+pub struct Cached {
+    image: Pixels,
     usage: Usage,
     cost: usize,
+}
+
+impl std::ops::Deref for Cached {
+    type Target = Pixels;
+    fn deref(&self) -> &Pixels {
+        &self.image
+    }
 }
 
 impl Drop for Cached {
@@ -138,7 +145,7 @@ impl Symbols {
             self.scope = Some(scope);
         }
     }
-    pub fn image(&mut self, s: &State, symbol: Symbol, selected: bool) -> Option<Rc<Pixels>> {
+    pub fn image(&mut self, s: &State, symbol: Symbol, selected: bool) -> Option<Rc<Cached>> {
         let (_, theme, _) = self.scope?;
         let sink = self.sink.as_ref()?;
         let source = match symbol {
@@ -163,7 +170,7 @@ impl Symbols {
             pixels: cpu::dimensions(rect, sink.scale()),
         };
         if let Some(img) = self.images.get(&key) {
-            return Some(img.image.clone());
+            return Some(img);
         }
         let p = sink.painter(rect, &s.m.display_settings());
         match symbol {
@@ -220,11 +227,11 @@ impl Symbols {
         let (n, bytes) = self.usage();
         self.usage.set((n + 1, bytes + cost));
         let cached = Cached {
-            image: Rc::new(image),
+            image,
             usage: self.usage.clone(),
             cost,
         };
-        Some(self.images.insert(key, cached, cost).image.clone())
+        Some(self.images.insert(key, cached, cost))
     }
 }
 

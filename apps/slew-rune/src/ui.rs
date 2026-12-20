@@ -387,7 +387,10 @@ fn tools(s: &State, t: Theme, w: f32) -> El {
     r.child(right.key(if s.art() { "artActions" } else { "simActions" }))
 }
 fn footer(s: &State, t: Theme, w: f32) -> El {
-    let plan = ToolbarLayout::compute(w, s.art());
+    // The overlay samples over a shorter interval than the shared status
+    // telemetry. Show one set of rates at a time.
+    let mut plan = ToolbarLayout::compute(w, s.art());
+    plan.rates &= s.performance.is_none();
     let sim = toolbar::sim_toolbar(&s.m, MAC, &plan);
     let status = Hint::Status.attach(
         button(t, &sim.status.label, false)
@@ -419,15 +422,11 @@ fn footer(s: &State, t: Theme, w: f32) -> El {
         ));
     }
     row = row.child(el().key("spacer").grow(1.));
-    let hint = if s.performance_key_available() {
-        "Performance Overlay  ·  F12"
-    } else {
-        "Performance Overlay"
-    };
     row = row.child(
-        Hint::Text(hint.into()).attach(
+        Hint::Performance.attach(
             button(t, "FPS", s.performance.is_some())
                 .label("Performance Overlay")
+                .checked(s.performance.is_some())
                 .preserve_focus_on_press(true)
                 .on_press(State::toggle_performance),
             "performanceToggle",

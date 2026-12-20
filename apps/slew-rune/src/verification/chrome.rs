@@ -51,6 +51,8 @@ fn performance_overlay_reports_live_metrics_and_passes_input_through() {
     let canvas = &w.canvas.gpu.as_ref().unwrap().2;
     let (entries, bytes) = w.rt.state.symbols.borrow().usage();
     assert!(entries > 0 && bytes > 0 && canvas.instances() > 0);
+    assert_eq!(canvas.cache_stats().atlas_pages, 1);
+    assert!(metrics.contains("1 page   ·"));
     for value in [
         "FPS",
         "Prepare + encode",
@@ -83,6 +85,20 @@ fn performance_overlay_reports_live_metrics_and_passes_input_through() {
     assert!(w.rt.state.performance.is_some());
     w.key(Key::Function(12), Mods::NONE);
     assert!(w.rt.state.performance.is_none());
+
+    use slew_editor::shortcuts::{Chord, Command};
+    w.rt.state
+        .m
+        .settings
+        .shortcuts
+        .bind(
+            Command::ToolWire,
+            Chord::from_key("F12", false, false, false, false),
+        )
+        .unwrap();
+    w.key(Key::Function(12), Mods::NONE);
+    assert!(w.rt.state.performance.is_none());
+    assert_eq!(w.rt.state.m.editor.tool, Tool::Wire);
     w.close();
 }
 

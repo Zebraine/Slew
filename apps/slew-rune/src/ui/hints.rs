@@ -12,6 +12,7 @@ pub enum Hint {
     Text(String),
     Status,
     Telemetry,
+    Performance,
 }
 impl Hint {
     pub fn attach(self, element: El, key: impl Into<String>) -> El {
@@ -39,6 +40,10 @@ impl Hint {
                 toolbar::telemetry_hint(view)
             ),
             Self::Telemetry => toolbar::telemetry_hint(view),
+            Self::Performance if s.performance_key_available() => {
+                "Performance Overlay  ·  F12".into()
+            }
+            Self::Performance => "Performance Overlay".into(),
         }
     }
 }

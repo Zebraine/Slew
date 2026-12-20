@@ -1,5 +1,6 @@
 //! Session-local diagnostics. Sampling runs on ordinary workbench polls.
 //! Rendering reads the previous completed canvas pass without a GPU readback.
+#![forbid(unsafe_code)]
 use super::*;
 use crate::render::{Canvas, TextureCacheStats};
 use slew_editor::shortcuts::{Chord, Scope};
@@ -104,6 +105,8 @@ impl Performance {
             0.
         };
         let circuit = &s.m.editor.session.circuit;
+        let count =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
         col()
             .key("performance")
             .inert()
@@ -139,15 +142,19 @@ impl Performance {
             .child(line(
                 "gpu",
                 "GPU",
-                format!("{} draws   ·   {} instances", self.draws, self.instances),
+                format!(
+                    "{}   ·   {}",
+                    count(self.draws, "draw", "draws"),
+                    count(self.instances, "instance", "instances")
+                ),
             ))
             .child(line(
                 "atlas",
                 "Atlas",
                 format!(
-                    "{} pages   ·   {} entries   ·   {:.1} MiB",
-                    cache.atlas_pages,
-                    cache.atlas_entries,
+                    "{}   ·   {}   ·   {:.1} MiB",
+                    count(cache.atlas_pages, "page", "pages"),
+                    count(cache.atlas_entries, "entry", "entries"),
                     cache.atlas_bytes as f64 / 1048576.
                 ),
             ))
@@ -159,7 +166,11 @@ impl Performance {
             .child(line(
                 "symbols",
                 "Symbols",
-                format!("{entries} entries   ·   {:.2} MiB", bytes as f64 / 1048576.),
+                format!(
+                    "{}   ·   {:.2} MiB",
+                    count(entries, "entry", "entries"),
+                    bytes as f64 / 1048576.
+                ),
             ))
             .child(el().key("rule").w_full().h(1.).fill(t.separator))
             .child(line(
@@ -175,11 +186,9 @@ impl Performance {
                 "circuit",
                 tr("Circuit"),
                 format!(
-                    "{} {}   ·   {} {}",
-                    circuit.components.len(),
-                    tr("Components"),
-                    circuit.wires.len(),
-                    tr("Wires")
+                    "{}   ·   {}",
+                    count(circuit.components.len(), tr("Component"), tr("Components")),
+                    count(circuit.wires.len(), tr("Wire"), tr("Wires"))
                 ),
             ))
     }
