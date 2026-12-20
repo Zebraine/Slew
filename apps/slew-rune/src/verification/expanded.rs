@@ -559,7 +559,20 @@ fn catalogue_and_prompts() {
     w.frame(None);
     w.assert_view("notice", &["cancel"]);
     assert!(w.rt.a11y_json().contains("Saved copy"));
-    w.rt.state.panels.host = None;
+    w.key(Key::Tab, Mods::NONE);
+    w.key(
+        Key::Tab,
+        Mods {
+            shift: true,
+            ..Mods::NONE
+        },
+    );
+    assert!(
+        w.rt.state.panels.ring.active
+            == Some(slew_app::dialogs::host_controls::Stop::Respond(R::Cancel))
+    );
+    w.key(Key::Enter, Mods::NONE);
+    assert!(w.rt.state.panels.host.is_none());
     w.close()
 }
 
@@ -664,7 +677,15 @@ fn runtime_inspector_and_ram() {
     let parts = &w.rt.state.m.editor.session.circuit.components;
     let (pin, button, ram) = (parts[0].id, parts[1].id, parts[2].id);
     w.act(A::Issue([pin].into()));
-    w.assert_view("bits", &["bit0", "bit7"]);
+    w.assert_view("bits", &["bit0", "bit7", "msb", "lsb"]);
+    let bits = (0..8)
+        .map(|i| w.rt.presented(&format!("bit{i}")).unwrap().0)
+        .collect::<Vec<_>>();
+    assert!(
+        bits.windows(2)
+            .all(|p| p[0][1] == p[1][1] && p[0][0] < p[1][0])
+    );
+    assert!(bits[4][0] - bits[3][0] > bits[1][0] - bits[0][0] + 3.);
     w.replace(&format!("input{pin}"), "55");
     w.key(Key::Enter, Mods::NONE);
     w.until(|s| {
@@ -788,6 +809,11 @@ fn plain_text_clipboard_reaches_canvas_keyboard() {
 }
 
 impl TestWindow {
+    fn reveal(&mut self, scope: &str, key: &str) {
+        self.rt
+            .update(|_, tx| tx.scroll_center_unless_visible_in_instant(scope, key));
+        self.frame(None);
+    }
     fn submit_path(&mut self, path: &std::path::Path) {
         self.replace("filename", path.to_str().unwrap());
         self.key(Key::Enter, Mods::NONE);
@@ -819,6 +845,9 @@ fn virtual_tables_and_picker() {
     let id = circuit.add_component(pla);
     let mut w = fixture("virtual", &Project::single("Virtual", circuit));
     w.act(A::Dialog(D::Pla { placing: false, id }));
+    w.rt.update(|_, tx| tx.scroll_to_instant("matrix", 0., 512.));
+    w.visible_in("matrix", "cell17-0");
+    assert_eq!(w.rt.state.panels.grid.row, 0);
     w.click("issues");
     assert_eq!(w.rt.state.panels.grid.row, 31);
     w.visible_in("matrix", "cell31-0");
@@ -839,6 +868,10 @@ fn virtual_tables_and_picker() {
     w.rt.state.panels.generator.analysis = a;
     w.click("table");
     assert!(w.rt.presented("value4095-12").is_none());
+    w.rt.update(|_, tx| tx.scroll_to_instant("truth", 0., 32. * 1900.));
+    w.visible_in("truth", "value1901-12");
+    assert_eq!(w.rt.state.panels.grid.row, 0);
+    assert!(w.rt.presented("value0-12").is_none());
     w.click("right0");
     w.click("right1");
     assert!(w.rt.presented("input6").is_some() && w.rt.presented("output18").is_some());
@@ -875,6 +908,8 @@ fn virtual_tables_and_picker() {
             .is_some()
     );
     assert!(w.rt.presented("crumb0").is_some());
+    w.rt.update(|_, tx| tx.scroll_to_instant("listing", 0., 32. * 130.));
+    w.visible_in("listing", "entry131");
     assert!(w.rt.presented(&format!("entry{last}")).is_none());
     w.key(Key::End, Mods::NONE);
     assert_eq!(w.rt.state.panels.picker().unwrap().cursor(), Some(last));
@@ -930,6 +965,7 @@ fn import_memory_images() {
             );
             assert!(w.rt.state.doc.dirty);
         }
+        assert_eq!(w.rt.state.panels.hex.word, "AB");
         assert!(w.rt.a11y_json().contains("AB"));
         w.click("word2");
         assert_eq!(w.rt.state.panels.hex.word, "34");
@@ -938,4 +974,136 @@ fn import_memory_images() {
     }
 }
 
+mod inspector;
 mod preferences;
+
+#[test]
+fn project_options_and_focus() {
+    use slew_editor::libraries::LibraryGroup;
+    let mut w = TestWindow::new(0);
+    let m = &mut w.rt.state.m;
+    let a = m.editor.session.project.add("ModuleA".into()).unwrap();
+    let b = m.editor.session.project.add("ModuleB".into()).unwrap();
+    for (id, name) in [(a, "Library A"), (b, "Library B")] {
+        m.groups.push(LibraryGroup {
+            name: name.into(),
+            circuits: vec![id],
+        });
+        m.editor
+            .session
+            .project
+            .plugin_sources
+            .push(slew_core::plugin::PluginSource {
+                plugin: format!("dep{id}"),
+                version: "1".into(),
+                path: format!("plugin{id}.wasm"),
+                fallback: String::new(),
+            });
+    }
+    w.act(A::Dialog(D::ProjectOptions));
+    let tree = w.rt.a11y_json();
+    for label in [
+        "Library A",
+        "Library B",
+        "Missing",
+        "dependency0",
+        "dependency1",
+    ] {
+        assert!(tree.contains(label), "{label}");
+    }
+    w.click(&format!("main{b}"));
+    assert_eq!(w.rt.state.m.project().main, b);
+    w.click(&format!("open{a}"));
+    assert_eq!(w.rt.state.m.active_circuit(), a);
+    w.key(Key::Escape, Mods::NONE);
+    assert!(!w.rt.state.blocked());
+    for dialog in [D::ProjectOptions, D::Generator] {
+        w.act(A::Dialog(dialog));
+        w.key(Key::Tab, Mods::NONE);
+        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("closePage")));
+        w.key(Key::Tab, Mods::NONE);
+        w.rt.update(|_, tx| assert_ne!(tx.focused(), Some("closePage")));
+        w.key(
+            Key::Tab,
+            Mods {
+                shift: true,
+                ..Mods::NONE
+            },
+        );
+        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("closePage")));
+        w.key(Key::Enter, Mods::NONE);
+        assert!(!w.rt.state.blocked());
+    }
+    w.close();
+}
+
+#[test]
+fn guarded_dialog_keys() {
+    use slew_app::dialogs::host_controls::Stop;
+    let mut c = slew_core::Circuit::default();
+    let rom = c.add_component(Component::new(Kind::Rom, Point::new(120, 120)));
+    let pla = c.add_component(Component::new(Kind::PlaRom, Point::new(350, 120)));
+    let mut w = fixture("ring", &Project::single("Ring", c));
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    w.act(A::Dialog(D::Memory {
+        placing: false,
+        id: rom,
+    }));
+    w.click("clear");
+    w.key(Key::Tab, Mods::NONE);
+    assert!(w.rt.state.panels.ring.active == Some(Stop::Clear));
+    w.key(Key::Tab, shift);
+    w.key(Key::Enter, Mods::NONE);
+    assert!(w.rt.state.panels.hex.confirm.is_none());
+    w.click("clear");
+    w.key(Key::Escape, Mods::NONE);
+    assert!(w.rt.state.panels.hex.confirm.is_none());
+    w.key(Key::Escape, Mods::NONE);
+    w.act(A::Dialog(D::Pla {
+        placing: false,
+        id: pla,
+    }));
+    w.click("cell0-0");
+    w.key(Key::Escape, Mods::NONE);
+    assert!(w.rt.state.panels.discard);
+    w.key(Key::Tab, shift);
+    assert!(w.rt.state.panels.ring.active == Some(Stop::Discard));
+    w.key(Key::Tab, Mods::NONE);
+    w.key(Key::Enter, Mods::NONE);
+    assert!(!w.rt.state.panels.discard);
+    w.key(Key::Escape, Mods::NONE);
+    w.key(Key::Tab, Mods::NONE);
+    w.key(Key::Enter, Mods::NONE);
+    assert!(!w.rt.state.blocked());
+    w.act(A::File(F::Open));
+    w.picker_ready();
+    w.key(Key::Tab, shift);
+    assert!(w.rt.state.panels.ring.active == Some(Stop::Respond(R::Cancel)));
+    w.key(Key::Tab, Mods::NONE);
+    w.key(Key::Tab, shift);
+    w.key(Key::Enter, Mods::NONE);
+    assert!(!w.rt.state.blocked());
+    w.act(A::File(F::ExportImage));
+    w.key(Key::Tab, Mods::NONE);
+    w.key(Key::Tab, shift);
+    w.key(Key::Enter, Mods::NONE);
+    assert!(!w.rt.state.blocked());
+    w.act(A::Project(
+        w.rt.state.m.active_circuit(),
+        CircuitCommand::Add,
+    ));
+    w.replace("name", "Extra");
+    w.click("accept");
+    w.rt.update(|s, _| s.sync(Trigger::Close));
+    w.frame(None);
+    assert!(matches!(w.rt.state.panels.host, Some(H::Unsaved)));
+    w.key(Key::Tab, Mods::NONE);
+    assert!(w.rt.state.panels.ring.active == Some(Stop::Respond(R::Save)));
+    w.key(Key::Tab, shift);
+    w.key(Key::Enter, Mods::NONE);
+    assert!(w.rt.state.panels.host.is_none() && w.rt.state.doc.dirty);
+    w.close();
+}

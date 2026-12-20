@@ -350,7 +350,7 @@ fn host(s: &State, t: Theme, d: &H) -> (String, El) {
         | H::MemoryPicker { picker: p, .. }
         | H::PluginImportPicker { picker: p, .. } => {
             let (title, c) = picker_view(s, t, p);
-            return (title.into(), c);
+            return (tr(title).into(), c);
         }
         H::ExportPreview(v) => return (tr("Export image").into(), preview(s, t, v)),
         H::Plugins(rows) => {
@@ -409,16 +409,38 @@ fn host(s: &State, t: Theme, d: &H) -> (String, El) {
             tr("Unsaved changes")
         }
         H::Recovery(v) => {
-            if let slew_editor::SnapshotState::Available { source, .. } = &v.state {
+            if let slew_editor::SnapshotState::Available { source, saved_at } = &v.state {
                 choices.push(("Recover", "recover", R::Recover));
-                c = c.child(label(t, source.as_deref().unwrap_or(tr("Untitled"))))
+                c = c
+                    .child(
+                        label(t, source.as_deref().unwrap_or(tr("Untitled")))
+                            .key("source")
+                            .wrap(),
+                    )
+                    .child(
+                        label(t, slew_editor::settings::recovery::utc_time(*saved_at)).key("time"),
+                    )
+            } else {
+                let detail = v
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| tr("Damaged recovery snapshot").into());
+                c = c.child(label(t, &detail).key("error").wrap()).child(event(
+                    s,
+                    t,
+                    tr("Copy details"),
+                    "copyDetails",
+                    E::Settings(Op::Copy(detail)),
+                ));
             }
-            if v.can_clear() {
-                choices.push(("Discard", "discard", R::Discard))
-            }
-            if let Some(e) = &v.error {
-                c = c.child(label(t, e).key("error").wrap())
-            }
+            // Startup observes an unowned snapshot. The host checks the lease
+            // and the observed file pair again before deleting it.
+            choices.push(("Discard", "discard", R::Discard));
+            c = c.child(
+                label(t, tr("Discard deletes the recovery copy."))
+                    .key("warning")
+                    .wrap(),
+            );
             tr("Recovery")
         }
         H::Replace(path)
@@ -463,7 +485,8 @@ fn host(s: &State, t: Theme, d: &H) -> (String, El) {
     (title.to_string(), c.child(r.key("hostActions")))
 }
 fn options(s: &State, t: Theme) -> El {
-    let (deps, n) = project_options::dependencies(project_options::project_options(&s.m));
+    let overview = project_options::project_options(&s.m);
+    let (deps, n) = project_options::dependencies(overview);
     let mut c = stack().child(
         line()
             .child(event(
@@ -475,6 +498,13 @@ fn options(s: &State, t: Theme) -> El {
             ))
             .child(label(t, format!("{}   ·   {n}", tr("Issues")))),
     );
+    for (i, (name, count)) in overview.imported_library_counts().enumerate() {
+        c = c.child(
+            label(t, format!("{name}  ·  {} {count}", tr("Circuits")))
+                .key(format!("library{i}"))
+                .wrap(),
+        );
+    }
     for (i, d) in deps.into_iter().enumerate() {
         c = c.child(
             label(
@@ -486,14 +516,21 @@ fn options(s: &State, t: Theme) -> El {
                     tr(d.status)
                 ),
             )
-            .key(format!("dependency{i}")),
+            .key(format!("dependency{i}"))
+            .wrap(),
         )
     }
     for circ in &s.m.project().circuits {
         c = c.child(
             line()
                 .key(format!("circuitRow{}", circ.id))
-                .child(label(t, &circ.name).w(270.))
+                .child(label(t, &circ.name).w(270.).truncate().color(
+                    if circ.id == overview.project.main {
+                        t.indicator
+                    } else {
+                        t.text
+                    },
+                ))
                 .child(event(
                     s,
                     t,

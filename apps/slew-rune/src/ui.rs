@@ -644,6 +644,24 @@ fn inspector(s: &State, t: Theme) -> El {
                 continue;
             }
             Row::Note(v) | Row::Error(v) => label(t, v).wrap().w_full(),
+            Row::Button(
+                title,
+                Action::Target(slew_editor::appearance::Target::Port(id)),
+                enabled,
+            ) => row().child(
+                item(
+                    t,
+                    Item::new(
+                        title.clone(),
+                        Action::Target(slew_editor::appearance::Target::Port(id)),
+                    )
+                    .enabled(enabled),
+                    Some(&settings::middle(&title, 28)),
+                    [0.; 2],
+                )
+                .w_full()
+                .key(format!("port{id}")),
+            ),
             Row::Button(title, a, enabled) => item(
                 t,
                 Item::new(title.clone(), a).enabled(enabled),
@@ -655,7 +673,7 @@ fn inspector(s: &State, t: Theme) -> El {
                     Control::Text(value, n, multi) => {
                         edit_field(s, t, slot, Edit::Text(slot, n, multi), value)
                     }
-                    Control::Number(n) => edit_field(s, t, slot, Edit::Number(slot, n), n.format()),
+                    Control::Number(n) => sidebar::number(s, t, &target, slot, n),
                     Control::Check(on) => item(
                         t,
                         Item::new(
@@ -665,28 +683,14 @@ fn inspector(s: &State, t: Theme) -> El {
                         .selected(on),
                         None,
                         [0.; 2],
-                    ),
-                    Control::Choice(names, i) => {
-                        let len = names.len().max(1);
-                        let v = names.get(i).map_or("", String::as_str);
-                        item(
-                            t,
-                            Item::new(
-                                settings::middle(v, 15),
-                                Action::Property(slot, Value::Index((i + 1) % len)),
-                            ),
-                            None,
-                            [0.; 2],
-                        )
-                    }
-                    Control::Facing(i) => item(
+                    )
+                    .key(format!("check{slot}")),
+                    Control::Choice(names, i) => sidebar::choice(t, slot, names, i),
+                    Control::Facing(i) => sidebar::choice(
                         t,
-                        Item::new(
-                            ["→", "↓", "←", "↑"][i % 4],
-                            Action::Property(slot, Value::Index((i + 1) % 4)),
-                        ),
-                        None,
-                        [0.; 2],
+                        slot,
+                        ["→", "↓", "←", "↑"].map(str::to_owned).to_vec(),
+                        i,
                     ),
                     Control::Color(bytes) => row()
                         .gap(4.)
@@ -722,7 +726,7 @@ fn inspector(s: &State, t: Theme) -> El {
                     )
                     .child(field)
             }
-            other => sidebar::extra(s, t, n, other),
+            other => sidebar::extra(s, t, other),
         };
         panel = panel.child(child.key(format!("{target}-{key}")));
     }

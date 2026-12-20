@@ -26,11 +26,6 @@ impl Drop for Profile {
     }
 }
 impl TestWindow {
-    fn reveal(&mut self, scope: &str, key: &str) {
-        self.rt
-            .update(|_, tx| tx.scroll_center_unless_visible_in_instant(scope, key));
-        self.frame(None);
-    }
     fn pref(&mut self, key: &str) {
         self.reveal("settingsList", key);
         self.click(key)
@@ -233,6 +228,86 @@ fn settings_transfer() {
         w.click("cancel");
         assert_eq!(w.rt.state.m.settings, saved);
     }
+    w.click("dismiss");
+    w.close();
+}
+
+fn autosave(w: &mut TestWindow) {
+    let s = &mut w.rt.state;
+    s.m.editor
+        .edit_project(CircuitCommand::Add, "Checkpoint".into())
+        .unwrap();
+    s.m.settings.files.autosave = true;
+    s.m.settings.files.autosave_minutes = 1;
+    s.sync(Trigger::Workspace);
+    assert!(s.doc.dirty);
+    let now = Instant::now();
+    for sec in [0, 61] {
+        s.session.refresh(
+            &mut s.m,
+            Some(s.session.window()),
+            now + Duration::from_secs(sec),
+            s.frames,
+            s.doc.dirty,
+        );
+    }
+    s.revision = s.session.snapshot_revision();
+    assert!(s.m.host.recovery.can_clear(), "{:?}", s.m.host.recovery);
+}
+#[test]
+fn recovery_guards_and_settings_clear() {
+    use slew_app::dialogs::host_controls::Stop;
+    for recover in [true, false] {
+        let profile = Profile::new(if recover { "recover" } else { "discard" });
+        let snapshot = profile.0.join("recovery/current.lrs");
+        {
+            let mut w = profile.window();
+            autosave(&mut w);
+            assert!(snapshot.is_file());
+            // Simulate loss of the session without a user-approved close.
+        }
+        let mut w = profile.window();
+        assert!(matches!(w.rt.state.panels.host, Some(H::Recovery(_))));
+        w.key(Key::Escape, Mods::NONE);
+        assert!(snapshot.exists() && matches!(w.rt.state.panels.host, Some(H::Recovery(_))));
+        w.key(Key::Tab, Mods::NONE);
+        assert!(w.rt.state.panels.ring.active == Some(Stop::Respond(R::Discard)));
+        if recover {
+            w.key(
+                Key::Tab,
+                Mods {
+                    shift: true,
+                    ..Mods::NONE
+                },
+            );
+            assert!(w.rt.state.panels.ring.active == Some(Stop::Respond(R::Recover)));
+        }
+        w.key(Key::Enter, Mods::NONE);
+        w.until(|s| !s.session.loading());
+        assert_eq!(
+            w.rt.state.m.project().named("Checkpoint").is_some(),
+            recover
+        );
+        assert_eq!(w.rt.state.doc.dirty, recover);
+        if !recover {
+            assert!(!snapshot.exists());
+        }
+        w.close();
+    }
+    let profile = Profile::new("clear");
+    let mut w = profile.window();
+    autosave(&mut w);
+    w.click("settings");
+    w.click("category7");
+    w.visible_in("settingsList", "recovery");
+    w.click("clearRecovery");
+    w.click("keepSettings");
+    assert!(w.rt.state.m.host.recovery.can_clear());
+    w.click("clearRecovery");
+    w.click("confirmSettings");
+    assert!(!w.rt.state.m.host.recovery.can_clear());
+    assert!(!profile.0.join("recovery/current.lrs").exists());
+    assert!(!w.rt.state.m.settings.files.autosave);
     w.click("dismiss");
     w.close();
 }

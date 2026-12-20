@@ -32,7 +32,7 @@ pub enum Edit {
     Modal,
     Color(usize, usize),
     Channel(usize),
-    Argument(usize),
+    Argument(slew_core::Id, usize),
     Input(slew_core::Id, u8),
     Text(usize, usize, bool),
     Number(usize, Number),
@@ -242,6 +242,17 @@ impl State {
         );
         if r.snapshot_applied {
             self.revision = r.snapshot_revision;
+            // RAM imports arrive in a later simulation snapshot. Follow the
+            // selected word until the user starts composing a replacement.
+            if let Some(slew_app::workspace::Dialog::Memory { id, .. }) = self.panels.page
+                && self.edit.is_none()
+                && self.panels.hex.word == self.m.memory.value
+                && let Some(data) = self.m.editor.simulation.view.memories.get(&id)
+            {
+                let word = format!("{:X}", data.get(self.m.memory.address));
+                self.panels.hex.word.clone_from(&word);
+                self.m.memory.value = word;
+            }
         }
         debug_assert_eq!(self.revision, self.session.snapshot_revision());
         let jobs = self.session.jobs_active();

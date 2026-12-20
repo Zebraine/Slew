@@ -31,6 +31,7 @@ pub struct Shell {
     pub modal: Option<Modal>,
     pub ports: String,
     pub invalid: bool,
+    pub number_preview: Option<(String, usize, i64)>,
     pub reassign: Option<(
         slew_editor::shortcuts::Command,
         slew_editor::shortcuts::Chord,

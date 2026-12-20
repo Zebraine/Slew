@@ -337,20 +337,30 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                 }
             }
             Setting::FontStyle => {
-                for (k, name, bold, italic) in [
-                    ("plain", "Plain", false, false),
-                    ("bold", "Bold", true, false),
-                    ("italic", "Italic", false, true),
-                    ("boldItalic", "Bold italic", true, true),
-                ] {
-                    choice(
-                        k,
-                        tr(name),
-                        slew_editor::Settings {
-                            default_font_bold: bold,
-                            default_font_italic: italic,
+                for (key, name, on, next) in [
+                    (
+                        "bold",
+                        "Bold",
+                        current.default_font_bold,
+                        Settings {
+                            default_font_bold: !current.default_font_bold,
                             ..current
                         },
+                    ),
+                    (
+                        "italic",
+                        "Italic",
+                        current.default_font_italic,
+                        Settings {
+                            default_font_italic: !current.default_font_italic,
+                            ..current
+                        },
+                    ),
+                ] {
+                    controls = controls.child(
+                        button(t, tr(name), on)
+                            .key(key)
+                            .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next)))),
                     );
                 }
             }
@@ -526,8 +536,8 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
     use slew_editor::{FileAction, SettingsFileAction};
     if let Some(c) = page.confirm {
         let label_key = match c {
-            Confirm::Defaults => "Restore defaults?",
-            Confirm::Shortcuts => "Reset shortcuts?",
+            Confirm::Defaults => "Reset all settings to their defaults?",
+            Confirm::Shortcuts => "Reset all shortcuts to their defaults?",
             Confirm::Recovery => "Delete this recovery copy?",
         };
         categories = categories
@@ -559,12 +569,12 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
         }
         for (name, key, file) in [
             (
-                "Import settings",
+                "Import settings…",
                 "importSettings",
                 SettingsFileAction::Import,
             ),
             (
-                "Export settings",
+                "Export settings…",
                 "exportSettings",
                 SettingsFileAction::Export,
             ),
@@ -580,13 +590,13 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
         }
         for (name, key, confirm, show) in [
             (
-                "Restore defaults",
+                "Reset all settings",
                 "restoreSettings",
                 Confirm::Defaults,
                 true,
             ),
             (
-                "Reset shortcuts",
+                "Reset all shortcuts",
                 "restoreBindings",
                 Confirm::Shortcuts,
                 page.category == Category::Shortcuts,

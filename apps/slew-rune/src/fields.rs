@@ -6,7 +6,7 @@ use rune::{El, Key, KeyEvent, TextEdit, Tx, tok::type_};
 use slew_app::{
     Trigger,
     dialogs::{Event, HostDialog, Input, generation, settings},
-    inspector::{Form, Row, Value},
+    inspector::{Form, Value},
     workspace::{
         Action,
         interaction::{Modal, parse_color},
@@ -39,7 +39,7 @@ impl Fields {
                     Edit::Text(..)
                         | Edit::Color(..)
                         | Edit::Number(..)
-                        | Edit::Argument(_)
+                        | Edit::Argument(..)
                         | Edit::Input(..)
                 )
             });
@@ -356,11 +356,11 @@ impl State {
                     .actions
                     .push(slew_editor::SimulationAction::SetInput { id, value });
             }
-            Edit::Argument(n) => {
-                let Row::Argument(id, key, _, _) = Form::build(&self.m).rows.into_iter().nth(n)?
-                else {
-                    return None;
-                };
+            Edit::Argument(id, index) => {
+                let target = Form::target(&self.m).filter(|c| c.id == id)?;
+                let action = target.plugin.as_ref()?.tool.actions.get(index)?;
+                action.argument.as_ref()?;
+                let key = action.id.clone();
                 self.m
                     .editor
                     .simulation

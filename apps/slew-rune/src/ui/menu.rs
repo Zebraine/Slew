@@ -45,6 +45,9 @@ pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32) -> El {
                 Some(Trigger::Simulation | Trigger::Rate) => {
                     panel.anchored_fit("simulationMenu", Side::Bottom, Align::End, 3.)
                 }
+                Some(Trigger::Property(slot)) => {
+                    panel.anchored_fit(format!("choice{slot}"), Side::Bottom, Align::End, 3.)
+                }
                 Some(Trigger::Status) => panel.anchored_fit("status", Side::Top, Align::Start, 3.),
                 _ => panel.anchored_rect_fit(
                     [p.at[0], p.at[1], 0., 0.],
@@ -75,8 +78,8 @@ pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32) -> El {
                 let mut r = row()
                     .center_y()
                     .px(7.)
-                    .h(28.)
-                    .min_h(28.)
+                    .h(t.row + 1.)
+                    .min_h(t.row + 1.)
                     .radius(4.)
                     .gap(6.)
                     .label(i.label.clone())

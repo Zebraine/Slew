@@ -348,7 +348,7 @@ fn project(s: &State, t: Theme, width: f32) -> El {
             ),
     )
 }
-pub(super) fn extra(s: &State, t: Theme, n: usize, r: Row) -> El {
+pub(super) fn extra(s: &State, t: Theme, r: Row) -> El {
     use slew_editor::shortcuts::Command::*;
     match r {
         Row::Mapping(n) => section(t, &format!("{}   {n}", tr("Mapping"))),
@@ -372,30 +372,55 @@ pub(super) fn extra(s: &State, t: Theme, n: usize, r: Row) -> El {
         ]
         .into_iter()
         .fold(row().gap(5.).min_h(t.row + 1.), |r, (title, cmd)| {
-            r.child(item(t, Item::new(title, Action::Command(cmd)), None, [0.; 2]).key(cmd.id()))
+            r.child(
+                item(t, Item::new(title, Action::Command(cmd)), None, [0.; 2])
+                    .help(tr(cmd.label()))
+                    .key(cmd.id())
+                    .grow(1.),
+            )
         }),
-        Row::Bits(bits) => bits
-            .chunks(6)
-            .enumerate()
-            .fold(col().gap(2.), |c, (i, chunk)| {
-                c.child(chunk.iter().enumerate().fold(
-                    row().key(format!("bits{i}")).gap(1.).min_h(t.row + 1.),
-                    |r, (j, (v, a))| {
-                        r.child(
-                            item(t, Item::new(v, a.clone()), None, [0.; 2])
-                                .key(format!("bit{}", i * 6 + j)),
-                        )
-                    },
-                ))
-            }),
-        Row::Argument(_, _, title, v) => col().child(label(t, title)).child(panels::field(
-            s,
-            t,
-            Edit::Argument(n),
-            &v,
-            &format!("argument{n}"),
-            215.,
-        )),
+        Row::Bits(bits) => {
+            let mut strip = col().gap(3.).child(
+                row()
+                    .key("significance")
+                    .justify_between()
+                    .child(label(t, tr("MSB")).key("msb").color(t.text_secondary))
+                    .child(label(t, tr("LSB")).key("lsb").color(t.text_secondary)),
+            );
+            for (i, chunk) in bits.chunks(8).enumerate() {
+                let mut line = row().key(format!("bits{i}")).gap(2.).min_h(t.row);
+                for j in 0..8 {
+                    if j == 4 {
+                        line = line.child(el().key("nibble").w(6.));
+                    }
+                    let cell = if let Some((v, a)) = chunk.get(j) {
+                        item(t, Item::new(v, a.clone()).selected(v == "1"), None, [0.; 2])
+                            .px(0.)
+                            .key(format!("bit{}", i * 8 + j))
+                    } else {
+                        el().key(format!("empty{j}"))
+                    };
+                    line = line.child(cell.w(0.).grow(1.));
+                }
+                strip = strip.child(line);
+            }
+            strip
+        }
+        Row::Argument(id, key, title, v) => {
+            // Identify the action independently of optional status and error rows.
+            let index = Form::target(&s.m)
+                .and_then(|c| c.plugin.as_ref())
+                .and_then(|p| p.tool.actions.iter().position(|a| a.id == key))
+                .expect("plugin action in inspector");
+            col().child(label(t, title)).child(panels::field(
+                s,
+                t,
+                Edit::Argument(id, index),
+                &v,
+                &format!("argument-{id}-{index}"),
+                215.,
+            ))
+        }
         Row::Input(id, bits, v) => col()
             .child(label(t, tr("Input (hex)")))
             .child(panels::field(
@@ -422,4 +447,63 @@ pub(super) fn extra(s: &State, t: Theme, n: usize, r: Row) -> El {
         }
         _ => unreachable!(),
     }
+}
+
+pub(super) fn choice(t: Theme, slot: usize, names: Vec<String>, selected: usize) -> El {
+    let title = names.get(selected).map_or("", String::as_str);
+    let caption = format!("{}  ▾", settings::middle(title, 16));
+    let enabled = !names.is_empty();
+    let items = names
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| {
+            Item::new(name, Action::Property(slot, Value::Index(index))).selected(index == selected)
+        })
+        .collect();
+    item(
+        t,
+        Item::new(caption, Action::Menu(menus::Trigger::Property(slot), items)).enabled(enabled),
+        None,
+        [0.; 2],
+    )
+    .key(format!("choice{slot}"))
+}
+
+pub(super) fn number(
+    s: &State,
+    t: Theme,
+    target: &str,
+    slot: usize,
+    mut n: slew_app::inspector::Number,
+) -> El {
+    if let Some((owner, index, value)) = &s.shell.number_preview
+        && *index == slot
+        && owner == target
+    {
+        n.value = *value;
+    }
+    let input = edit_field(s, t, slot, Edit::Number(slot, n), n.format());
+    if n.min >= n.max || (!n.hex && n.max.saturating_sub(n.min) > 255) {
+        return input;
+    }
+    let fraction = (n.value as f64 - n.min as f64) / (n.max as f64 - n.min as f64);
+    let owner = target.to_owned();
+    // Preview in the field only. A cancelled gesture or a change of target
+    // cannot modify the circuit, the simulator or the undo stack.
+    col().gap(1.).child(input).child(
+        slider(t, fraction as f32, move |s, f, phase, cancel| {
+            if cancel || slew_app::inspector::target_id(&s.m) != owner {
+                s.shell.number_preview = None;
+                return;
+            }
+            let value = n.at(f).clamp(n.min, n.max);
+            if phase == Phase::Up {
+                s.shell.number_preview = None;
+                s.act(Action::Property(slot, Value::Number(value)), [0.; 2]);
+            } else {
+                s.shell.number_preview = Some((owner.clone(), slot, value));
+            }
+        })
+        .key(format!("slider{slot}")),
+    )
 }
