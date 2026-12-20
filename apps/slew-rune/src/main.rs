@@ -178,6 +178,10 @@ impl Compositor<State> for CanvasPass {
         {
             f.rt.state.live.as_mut().unwrap().veto_frame = true;
         }
+        if let Some(mut live) = f.rt.state.live.take() {
+            live.after_frame(f.rt);
+            f.rt.state.live = Some(live);
+        }
     }
     fn release_gpu(&mut self) {
         self.preview = None;

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 //! Opt-in native verification, enabled only by the internal --verify switch.
+mod interaction;
 use crate::{State, bench, example, render::TextureCacheStats};
 use slew_app::{
     dialogs::{Event, HostDialog, Response},
@@ -13,6 +14,7 @@ pub struct Live {
     pub veto_frame: bool,
     mode: String,
     step: usize,
+    clipboard_ok: bool,
     settled: Option<(Instant, u64)>,
     revision: u64,
     generation: u64,
@@ -188,6 +190,10 @@ impl Live {
     }
     pub fn poll(&mut self, s: &mut State, tx: &mut rune::Tx) -> bool {
         match self.mode.as_str() {
+            "audit" | "smoke" | "clipboard" => {
+                tx.wake_after_key(rune::WakeKey::new(4), Duration::from_millis(85));
+                return true;
+            }
             "soak" => self.soak(s, tx),
             "dirty" => self.dirty(s, tx),
             "pacing" => self.pace(s, tx),
