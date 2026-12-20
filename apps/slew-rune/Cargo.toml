@@ -25,7 +25,7 @@ slew-preferences = { path = "../../crates/slew-preferences" }
 slew-editor = { path = "../../crates/slew-editor" }
 slew-render = { path = "../../crates/slew-render" }
 slew-app = { path = "../../crates/slew-app" }
-rune = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false, features = ["desktop-shell", "text-full", "embedded-fonts", "headless", "wgsl-compiler", "metal-backend", "metal-wgsl-compiler", "uber-shaders", "x11", "a11y-tree", "json", "text-edit", "wayland-csd-frame", "wayland-csd-title"] }
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false, features = ["desktop-shell", "text-full", "embedded-fonts", "headless", "wgsl-compiler", "metal-backend", "metal-wgsl-compiler", "uber-shaders", "x11", "a11y-tree", "json", "text-edit", "virtual-list", "wayland-csd-frame", "wayland-csd-title"] }
 rune-gpu = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879" }
 
 [dev-dependencies]

@@ -366,7 +366,7 @@ fn picker_preview_and_export() {
         .join(OUT)
         .join("export.png");
     fs::write(&path, b"overwrite guard").unwrap();
-    w.rt.state.answer(R::Pick(path.clone()));
+    w.submit_path(&path);
     w.rt.invalidate();
     w.frame(None);
     assert!(matches!(w.rt.state.panels.host, Some(H::ReplaceImage(_))));
@@ -785,4 +785,151 @@ fn plain_text_clipboard_reaches_canvas_keyboard() {
     }
     assert_eq!(w.rt.state.m.editor.simulation.view.keyboards[&id], [97, 98]);
     w.close()
+}
+
+impl TestWindow {
+    fn submit_path(&mut self, path: &std::path::Path) {
+        self.replace("filename", path.to_str().unwrap());
+        self.key(Key::Enter, Mods::NONE);
+        self.until(|s| s.panels.picker().is_none_or(|p| !p.pending));
+    }
+    fn visible_in(&mut self, scope: &str, key: &str) {
+        for _ in 0..4 {
+            self.frame(None);
+        }
+        let ([_, top, _, height], _) = self.rt.presented(scope).unwrap();
+        let ([_, y, _, h], _) = self
+            .rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("missing {key}"));
+        assert!(
+            y >= top - 1. && y + h <= top + height + 1.,
+            "{key} {y}+{h} outside {scope} {top}+{height}"
+        );
+    }
+}
+#[test]
+fn virtual_tables_and_picker() {
+    let mut circuit = slew_core::Circuit::default();
+    let mut pla = Component::new(Kind::PlaRom, Point::new(200, 200));
+    pla.pla = slew_core::Pla::new(4, 32, 4);
+    for r in 0..31 {
+        pla.pla.set_input(r, 0, slew_core::PlaInput::Direct);
+    }
+    let id = circuit.add_component(pla);
+    let mut w = fixture("virtual", &Project::single("Virtual", circuit));
+    w.act(A::Dialog(D::Pla { placing: false, id }));
+    w.click("issues");
+    assert_eq!(w.rt.state.panels.grid.row, 31);
+    w.visible_in("matrix", "cell31-0");
+    w.key(Key::Home, Mods::NONE);
+    w.visible_in("matrix", "cell0-0");
+    w.key(Key::End, Mods::NONE);
+    w.visible_in("matrix", "cell31-0");
+    w.click("closePage");
+    w.act(A::Dialog(D::Generator));
+    let mut a = Analysis::default();
+    for i in 0..12 {
+        a.add_input(format!("A{i}")).unwrap();
+    }
+    for i in 0..8 {
+        a.add_output(format!("Y{i}")).unwrap();
+    }
+    assert_eq!(a.rows(), 4096);
+    w.rt.state.panels.generator.analysis = a;
+    w.click("table");
+    assert!(w.rt.presented("value4095-12").is_none());
+    w.click("right0");
+    w.click("right1");
+    assert!(w.rt.presented("input6").is_some() && w.rt.presented("output18").is_some());
+    for (key, r) in [
+        (Key::End, 4095),
+        (Key::Up, 4094),
+        (Key::PageUp, 4084),
+        (Key::PageDown, 4094),
+        (Key::Down, 4095),
+        (Key::Home, 0),
+    ] {
+        w.key(key, Mods::NONE);
+        assert_eq!(w.rt.state.panels.grid.row, r);
+        w.visible_in("truth", &format!("value{r}-12"));
+    }
+    w.click("closePage");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target/fixtures/deep/a/b/c/d/e/f/g/h/i/j/k");
+    fs::create_dir_all(&dir).unwrap();
+    for i in 0..175 {
+        fs::write(dir.join(format!("{i:03}.lrs")), "").unwrap();
+    }
+    w.act(A::File(F::Open));
+    w.picker_ready();
+    w.act(A::Panel(slew_app::dialogs::Event::Picker(
+        slew_app::dialogs::picker::Op::Visit(dir.clone()),
+    )));
+    w.picker_ready();
+    assert!(
+        w.rt.presented(&format!("crumb{}", dir.ancestors().count() - 1))
+            .is_some()
+    );
+    assert!(w.rt.presented("crumb0").is_some());
+    assert!(w.rt.presented("entry174").is_none());
+    w.key(Key::End, Mods::NONE);
+    assert_eq!(w.rt.state.panels.picker().unwrap().cursor(), Some(174));
+    w.visible_in("listing", "entry174");
+    w.key(Key::Home, Mods::NONE);
+    w.visible_in("listing", "entry0");
+    w.click("cancel");
+    w.close();
+}
+#[test]
+fn import_memory_images() {
+    for kind in [Kind::Rom, Kind::Ram] {
+        let mut circuit = slew_core::Circuit::default();
+        let mut part = Component::new(kind, Point::new(300, 180));
+        part.bits = 8;
+        part.memory.address_bits = 16;
+        let id = circuit.add_component(part);
+        let mut w = fixture(
+            &format!("import-{kind:?}"),
+            &Project::single("Import", circuit),
+        );
+        let path = w.rt.state.doc.path.clone().unwrap().with_extension("hex");
+        fs::write(&path, "v2.0 raw\nAB 12 34\n").unwrap();
+        w.act(A::Dialog(D::Memory { placing: false, id }));
+        w.click("import");
+        w.picker_ready();
+        w.submit_path(&path);
+        assert!(w.rt.state.panels.host.is_none());
+        if kind == Kind::Ram {
+            w.until(|s| {
+                s.m.editor
+                    .simulation
+                    .view
+                    .memories
+                    .get(&id)
+                    .is_some_and(|m| m.get(0) == 0xab)
+            });
+            assert!(!w.rt.state.doc.dirty);
+        } else {
+            assert_eq!(
+                w.rt.state
+                    .m
+                    .editor
+                    .session
+                    .circuit
+                    .component(id)
+                    .unwrap()
+                    .memory
+                    .contents
+                    .get(0),
+                0xab
+            );
+            assert!(w.rt.state.doc.dirty);
+        }
+        assert!(w.rt.a11y_json().contains("AB"));
+        w.click("word2");
+        assert_eq!(w.rt.state.panels.hex.word, "34");
+        w.click("closePage");
+        w.close();
+    }
 }

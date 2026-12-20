@@ -181,49 +181,52 @@ pub(super) fn pla(s: &State, t: Theme) -> El {
             .key(format!("column{j}")),
         )
     }
-    let mut table = col()
-        .gap(3.)
-        .h(304.)
-        .min_h(240.)
-        .key("matrix")
-        .scroll(ScrollSpec::default());
-    for r in grid.row.saturating_sub(4)..n as usize {
-        let mut row = line()
-            .key(format!("row{r}"))
-            .child(label(t, format!("{r:02}")).w(50.));
-        for j in cols.clone() {
-            let v = if j < a as usize {
-                match p.input(r as u8, j as u8) {
-                    slew_core::PlaInput::Direct => "1",
-                    slew_core::PlaInput::Inverted => "0",
-                    slew_core::PlaInput::Disconnected => "–",
-                }
-            } else if p.output(r as u8, j as u8 - a) {
-                "1"
-            } else {
-                "0"
-            };
-            row = row.child(
-                action(
-                    t,
-                    v,
-                    &format!("cell{r}-{j}"),
-                    Action::Panel(E::Pla(L::Cycle(r, j, false))),
-                    (r, j) == (grid.row, grid.col),
+    let table = virtual_list(
+        "matrix",
+        "row",
+        n as usize,
+        Some(grid.row),
+        304.,
+        move |s, r| {
+            let grid = &s.panels.grid;
+            let p = s.panels.pla.draft();
+            let mut row = line()
+                .key(format!("row{r}"))
+                .child(label(t, format!("{r:02}")).w(50.));
+            for j in cols.clone() {
+                let v = if j < a as usize {
+                    match p.input(r as u8, j as u8) {
+                        slew_core::PlaInput::Direct => "1",
+                        slew_core::PlaInput::Inverted => "0",
+                        slew_core::PlaInput::Disconnected => "–",
+                    }
+                } else if p.output(r as u8, j as u8 - a) {
+                    "1"
+                } else {
+                    "0"
+                };
+                row = row.child(
+                    action(
+                        t,
+                        v,
+                        &format!("cell{r}-{j}"),
+                        Action::Panel(E::Pla(L::Cycle(r, j, false))),
+                        (r, j) == (grid.row, grid.col),
+                    )
+                    .w(39.)
+                    .border(
+                        1.,
+                        if j == a as usize {
+                            t.indicator
+                        } else {
+                            t.separator
+                        },
+                    ),
                 )
-                .w(39.)
-                .border(
-                    1.,
-                    if j == a as usize {
-                        t.indicator
-                    } else {
-                        t.separator
-                    },
-                ),
-            )
-        }
-        table = table.child(row)
-    }
+            }
+            row
+        },
+    );
     c = c.child(header).child(table);
     if s.panels.discard {
         return c.child(
@@ -258,7 +261,7 @@ pub(super) fn generator(s: &State, t: Theme) -> El {
     if s.panels.analysis.open() {
         return label(t, tr("Analyzing…"));
     }
-    let op = |name: &str, key: &str, z: G, on: bool| {
+    let op = move |name: &str, key: &str, z: G, on: bool| {
         action(t, tr(name), key, Action::Panel(E::Generation(z)), on)
     };
     let mut tabs = line().key("tabs");
@@ -337,46 +340,48 @@ pub(super) fn generator(s: &State, t: Theme) -> El {
                         .color(t.indicator),
                 )
             }
-            let mut table = col()
-                .gap(2.)
-                .key("truth")
-                .min_h(140.)
-                .h(218.)
-                .scroll(ScrollSpec::default());
-            let start = grid.row.saturating_sub(3);
-            for r in start..a.rows().min(start + 55) {
-                let mut row = line()
-                    .key(format!("row{r}"))
-                    .child(label(t, r.to_string()).w(50.));
-                for i in ins.clone() {
-                    row = row.child(
-                        label(
-                            t,
-                            if a.input_value(r, i) == Some(true) {
-                                "1"
-                            } else {
-                                "0"
-                            },
+            let table = virtual_list(
+                "truth",
+                "row",
+                a.rows(),
+                Some(grid.row),
+                256.,
+                move |s, r| {
+                    let grid = &s.panels.grid;
+                    let a = &s.panels.generator.analysis;
+                    let mut row = line()
+                        .key(format!("row{r}"))
+                        .child(label(t, r.to_string()).w(50.));
+                    for i in ins.clone() {
+                        row = row.child(
+                            label(
+                                t,
+                                if a.input_value(r, i) == Some(true) {
+                                    "1"
+                                } else {
+                                    "0"
+                                },
+                            )
+                            .w(51.)
+                            .key(format!("input{i}")),
                         )
-                        .w(51.)
-                        .key(format!("input{i}")),
-                    )
-                }
-                for j in outs.clone() {
-                    let v = a.outputs()[j - n].values()[r];
-                    row = row.child(
-                        op(
-                            v.text(),
-                            &format!("value{r}-{j}"),
-                            G::Cell(j - n, r),
-                            grid.row == r && grid.col == j,
+                    }
+                    for j in outs.clone() {
+                        let v = a.outputs()[j - n].values()[r];
+                        row = row.child(
+                            op(
+                                v.text(),
+                                &format!("value{r}-{j}"),
+                                G::Cell(j - n, r),
+                                grid.row == r && grid.col == j,
+                            )
+                            .w(51.)
+                            .border(1., t.separator),
                         )
-                        .w(51.)
-                        .border(1., t.separator),
-                    )
-                }
-                table = table.child(row)
-            }
+                    }
+                    row
+                },
+            );
             c = c
                 .child(
                     line()

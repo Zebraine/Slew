@@ -133,8 +133,27 @@ impl State {
                     && let Some(update) = self.panels.receive_picker(serial, &op, result)
                 {
                     changed = true;
-                    if let picker::Update::Pick(path) = update {
-                        self.answer(Response::Pick(path))
+                    match update {
+                        picker::Update::Pick(path) => {
+                            let memory =
+                                matches!(self.panels.host, Some(HostDialog::MemoryPicker { .. }));
+                            self.answer(Response::Pick(path));
+                            if memory
+                                && self.panels.host.is_none()
+                                && let Some(t) = self.m.editor.memory_import_target()
+                            {
+                                self.panels.hex.reset(&self.m, t.component());
+                            }
+                        }
+                        picker::Update::List { crumb, changed, .. } => {
+                            if let Some(i) = crumb {
+                                tx.scroll_into_view_in("breadcrumbs", format!("crumb{i}"));
+                            }
+                            if changed {
+                                tx.scroll_to_instant("listing", 0., 0.);
+                            }
+                        }
+                        picker::Update::Error => {}
                     }
                 }
             } else {

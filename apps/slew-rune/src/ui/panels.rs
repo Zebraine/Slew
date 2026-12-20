@@ -116,6 +116,42 @@ fn modal(s: &State, t: Theme, m: &Modal) -> (&'static str, El) {
         ),
     )
 }
+// Keys and extents depend only on the row index. Read cell contents from
+// the current state when Rune mounts the visible window, including wheel-only frames.
+fn virtual_list(
+    scope: &'static str,
+    prefix: &'static str,
+    count: usize,
+    selected: Option<usize>,
+    height: f32,
+    build: impl Fn(&State, usize) -> El + 'static,
+) -> El {
+    const ROW: f32 = 32.;
+    let key = move |i| format!("{prefix}{i}");
+    col()
+        .key(scope)
+        .h(height)
+        .min_h(height)
+        .w_full()
+        .scroll(ScrollSpec::default())
+        .child(
+            col()
+                .key("rows")
+                .w_full()
+                .growth(rune::GrowthSpec::default())
+                .virtual_rows(
+                    count,
+                    ROW,
+                    move |_: &State, i| key(i).into(),
+                    move |s: &State, i| build(s, i).h(ROW),
+                )
+                .virtual_rows_version(prefix)
+                .virtual_row_heights(|_: &State, _| ROW)
+                .virtual_row_heights_version(ROW.to_bits())
+                .reveal_selected(true)
+                .virtual_selected_row(selected.map(key).as_deref()),
+        )
+}
 fn picker_view(s: &State, t: Theme, p: &picker::Picker) -> (&'static str, El) {
     let (title, _) = p.mode.text();
     let ok = if p.mode.saving() {
@@ -143,8 +179,8 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker) -> (&'static str, El) {
                 .child(event(s, t, tr("Go"), "go", E::Picker(P::Go))),
         )
     } else {
-        let mut crumbs = line().key("breadcrumbs");
-        let dirs = p.directory.ancestors().take(6).collect::<Vec<_>>();
+        let mut crumbs = line().key("breadcrumbs").h(36.).w_full().scroll_x();
+        let dirs = p.directory.ancestors().collect::<Vec<_>>();
         for (i, d) in dirs.iter().rev().enumerate() {
             let v = d
                 .file_name()
@@ -152,35 +188,43 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker) -> (&'static str, El) {
             crumbs = crumbs.child(event(
                 s,
                 t,
-                &settings::middle(&v, 15),
+                &v,
                 &format!("crumb{i}"),
                 E::Picker(P::Visit(d.to_path_buf())),
             ))
         }
         c = c.child(crumbs)
     }
-    let mut entries = col()
-        .h(310.)
-        .min_h(240.)
-        .gap(2.)
-        .key("listing")
-        .scroll(ScrollSpec::default());
-    let start = p.cursor().unwrap_or(0).saturating_sub(5);
-    for (i, (path, folder)) in p.entries().iter().enumerate().skip(start).take(70) {
-        let name = format!(
-            "{}   {}",
-            if *folder { "▸" } else { "·" },
-            path.file_name().unwrap_or_default().to_string_lossy()
-        );
-        let selected = p.cursor() == Some(i);
-        entries = entries.child(action(
-            t,
-            &name,
-            &format!("entry{i}"),
-            Action::Panel(E::Picker(P::Select(i, selected))),
-            selected,
-        ))
-    }
+    let entries = virtual_list(
+        "listing",
+        "entry",
+        p.entries().len(),
+        p.cursor(),
+        310.,
+        move |s, i| {
+            let Some(p) = s.panels.picker() else {
+                return el();
+            };
+            let Some((path, folder)) = p.entries().get(i) else {
+                return el();
+            };
+            let name = format!(
+                "{}   {}",
+                if *folder { "▸" } else { "·" },
+                path.file_name().unwrap_or_default().to_string_lossy()
+            );
+            let selected = p.cursor() == Some(i);
+            action(
+                t,
+                &name,
+                &format!("entry{i}"),
+                Action::Panel(E::Picker(P::Select(i, selected))),
+                selected,
+            )
+            .w_full()
+            .justify_start()
+        },
+    );
     c = c.child(entries);
     if let picker::Mode::Save(fmt) = p.mode {
         let mut formats = line().key("formats");
