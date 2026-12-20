@@ -64,7 +64,7 @@ pub struct State {
     pub active: bool,
     pub visible: bool,
     pub native: std::rc::Rc<std::cell::RefCell<Option<rune::WindowHandle>>>,
-    interval: Option<Duration>,
+    pub interval: Option<Duration>,
     pub wake: Arc<OnceLock<rune::Waker>>,
     pending: Arc<AtomicBool>,
     last: Instant,
@@ -100,6 +100,7 @@ impl State {
         let signal = wake.clone();
         let pending = Arc::new(AtomicBool::new(false));
         let ready = pending.clone();
+        m.presentation_origin = Some(Instant::now());
         let session = DesktopSession::start(&mut m, prefs, path, move || {
             if !ready.swap(true, Ordering::AcqRel)
                 && let Some(w) = signal.get()
@@ -207,10 +208,11 @@ impl State {
         if load {
             self.sync(Trigger::Workspace)
         }
-        if !self.pending.swap(false, Ordering::AcqRel) && !due && !load {
+        let first_frame = self.frames == 0 && self.interval.is_none();
+        if !self.pending.swap(false, Ordering::AcqRel) && !due && !load && !first_frame {
             return false;
         }
-        if due {
+        if due || first_frame {
             self.last = now;
             // Display has no refresh field. The pinned Rune host exposes a doc-hidden
             // safe native window. Re-query after monitor moves and mode changes.
@@ -679,6 +681,12 @@ impl State {
                 None => return,
             },
         };
+        // A middle drag has already cancelled any editor gesture on press.
+        // Avoid synchronizing the whole document for each camera sample.
+        // Release still applies the last displacement and refreshes hover.
+        if phase == rune::Phase::Move && b == PointerButton::Middle && sample.panning {
+            return;
+        }
         let old = self.m.active_circuit();
         self.m.interact(&sample);
         if old != self.m.active_circuit() {

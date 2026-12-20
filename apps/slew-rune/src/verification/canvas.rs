@@ -3,6 +3,76 @@ use image::RgbaImage;
 use slew_app::workspace::Action;
 use slew_editor::{FileAction, Vec2F};
 
+#[cfg(target_os = "linux")]
+#[test]
+fn motion_coalesces_without_losing_drag_release_or_wheel_samples() {
+    use slew_editor::{geometry::ZoomEvent, pacing::Cadence};
+
+    let mut w = TestWindow::new(0);
+    let (x, y) = w.rt.find("canvas").unwrap();
+    let (slot, _) = w.rt.presented("canvas").unwrap();
+    let now = Instant::now();
+    let motion = w.canvas.motion.clone();
+    let s = &mut w.rt.state;
+    s.m.presentation_origin = Some(now);
+    for (hz, rate, expected) in [
+        (240., MaxFrameRate::Vsync, 240.),
+        (240., MaxFrameRate::Hz120, 120.),
+        (240., MaxFrameRate::Hz60, 60.),
+        (60., MaxFrameRate::Hz120, 60.),
+    ] {
+        s.interval = Some(Duration::from_secs_f64(1. / hz));
+        s.m.settings.max_frame_rate = rate;
+        motion.presented(s, Some(slot), now);
+        let due = motion.deadline(Some((x, y))).unwrap();
+        assert_eq!(due, now + Cadence::new(rate, s.interval).period());
+        assert!(((due - now).as_secs_f64() * expected - 1.).abs() < 1e-6);
+        assert_eq!(motion.deadline(Some((1., 1.))), None);
+    }
+
+    let [left, top] = s.slot;
+    let mut expected = s.view.camera;
+    w.rt.button_down(x, y, PointerButton::Middle);
+    w.frame(None);
+    motion.presented(&w.rt.state, Some(slot), now);
+    let mut rendered = 0;
+    for n in 1..=40 {
+        let point = (x + n as f32, y - n as f32);
+        w.rt.pointer_move(point.0, point.1);
+        let at = now + Duration::from_millis(n);
+        if at >= motion.deadline(Some(point)).unwrap() {
+            w.frame(None);
+            rendered += 1;
+            motion.presented(&w.rt.state, Some(slot), at);
+        }
+    }
+    assert_eq!(rendered, 2);
+    w.rt.button_up(x + 43., y - 45., PointerButton::Middle);
+    w.frame(None);
+    expected.pan(Vec2F::new(43., -45.));
+    assert_eq!(w.rt.state.view.camera.offset, expected.offset);
+    assert!(!w.rt.state.pointer.captured());
+    for (dx, dy) in [(0., 40.), (5., -25.), (32., 61.), (-24., 10.)] {
+        w.rt.wheel_event(rune::WheelEvent::new(0., dy).at(x + dx, y));
+        expected.scroll(
+            ZoomEvent::Points(dy),
+            Vec2F::new(x + dx - left, y - top),
+            false,
+        );
+    }
+    w.frame(None);
+    let camera = w.rt.state.view.camera;
+    assert!(
+        (camera.zoom - expected.zoom).abs() < 1e-5,
+        "{camera:?} vs {expected:?}"
+    );
+    assert!(
+        (camera.offset - expected.offset).length() < 0.01,
+        "{camera:?} vs {expected:?}"
+    );
+    w.close();
+}
+
 impl TestWindow {
     fn damage(&mut self, rects: &[[u32; 4]]) -> Result<rune::render::KeptDraw, &'static str> {
         self.rt.frame(1. / 60.);

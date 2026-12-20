@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 mod bench;
 mod fields;
+#[cfg(target_os = "linux")]
+mod linux;
 mod live;
 mod placement;
 mod popup;
@@ -52,6 +54,8 @@ struct Picture {
 
 #[derive(Default)]
 struct CanvasPass {
+    #[cfg(target_os = "linux")]
+    motion: linux::Motion,
     gpu: Option<(DeviceKey, rune_gpu::TextureFormat, render::Canvas)>,
     preview: Option<render::Canvas>,
     slots: u8,
@@ -129,6 +133,9 @@ impl Compositor<State> for CanvasPass {
                 f.effects_unchanged();
             }
         }
+        #[cfg(target_os = "linux")]
+        self.motion
+            .presented(&f.rt.state, main.map(|(slot, _)| slot), rendering);
         let recorded = start.elapsed();
         let s = &mut f.rt.state;
         self.timings = [0., recorded.as_secs_f64() * 1e3];
@@ -308,50 +315,62 @@ fn main() {
     let native = std::rc::Rc::new(std::cell::RefCell::new(None));
     let created = native.clone();
     let released = native.clone();
-    spec.with_init(move || {
-        let mut state = State::new(path, mode);
-        state.native = native;
-        state
-    })
-    .on_window(move |handle| *created.borrow_mut() = Some(handle.clone()))
-    .on_window_released(move |_| *released.borrow_mut() = None)
-    .on_key_capture(State::capture)
-    .on_key_up_capture(|s, e, tx| s.key(e, false, tx))
-    .on_modifiers(|s, m, _| s.pointer.mods = slew_app::input::modifiers(state::mods(m), MAC))
-    .on_ime(|s, e, _| s.composition(e))
-    .on_focus(|s, active, _| {
-        s.active = active;
-        if !active {
-            s.placement = None;
-            s.popup = None;
-            s.m.blur();
-            s.pointer = Default::default();
-            s.update_hover();
-            s.sync(Trigger::Workspace);
+    let canvas = CanvasPass::default();
+    #[cfg(target_os = "linux")]
+    let motion = canvas.motion.clone();
+    let app = spec
+        .with_init(move || {
+            let mut state = State::new(path, mode);
+            state.native = native;
+            state
+        })
+        .on_window(move |handle| *created.borrow_mut() = Some(handle.clone()))
+        .on_window_released(move |_| *released.borrow_mut() = None)
+        .on_key_capture(State::capture)
+        .on_key_up_capture(|s, e, tx| s.key(e, false, tx))
+        .on_modifiers(|s, m, _| s.pointer.mods = slew_app::input::modifiers(state::mods(m), MAC))
+        .on_ime(|s, e, _| s.composition(e))
+        .on_focus(|s, active, _| {
+            s.active = active;
+            if !active {
+                s.placement = None;
+                s.popup = None;
+                s.m.blur();
+                s.pointer = Default::default();
+                s.update_hover();
+                s.sync(Trigger::Workspace);
+            }
+            s.present()
+        })
+        .on_visibility(|s, v, _| {
+            s.visible = v;
+            s.present()
+        })
+        .on_close_request(|s, _| {
+            eprintln!("native close request");
+            s.sync(Trigger::Close);
+            if s.session.closed() {
+                CloseResponse::Close
+            } else {
+                CloseResponse::Defer
+            }
+        })
+        .on_quit_request(|s, _| {
+            s.sync(Trigger::Close);
+            if s.session.closed() {
+                QuitResponse::Quit
+            } else {
+                QuitResponse::Defer
+            }
+        })
+        .compositor(canvas);
+    #[cfg(target_os = "linux")]
+    {
+        if let Err(error) = linux::run(app, motion) {
+            eprintln!("slew-rune: {error}");
+            std::process::exit(1);
         }
-        s.present()
-    })
-    .on_visibility(|s, v, _| {
-        s.visible = v;
-        s.present()
-    })
-    .on_close_request(|s, _| {
-        eprintln!("native close request");
-        s.sync(Trigger::Close);
-        if s.session.closed() {
-            CloseResponse::Close
-        } else {
-            CloseResponse::Defer
-        }
-    })
-    .on_quit_request(|s, _| {
-        s.sync(Trigger::Close);
-        if s.session.closed() {
-            QuitResponse::Quit
-        } else {
-            QuitResponse::Defer
-        }
-    })
-    .compositor(CanvasPass::default())
-    .run();
+    }
+    #[cfg(not(target_os = "linux"))]
+    app.run();
 }
