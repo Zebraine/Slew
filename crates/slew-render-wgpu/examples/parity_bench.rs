@@ -54,7 +54,7 @@ fn benchmark(gpu: &mut OffscreenContext, scene: Scene, case: Case, zoom: f32) ->
             gpu_ms.push(render);
             read_ms.push(read);
         }
-        if i == 0 {
+        if i == WARMUPS + SAMPLES - 1 {
             assert_eq!((frame.width, frame.height), (1280, 720));
             let draws = frame
                 .draws
@@ -72,12 +72,20 @@ fn benchmark(gpu: &mut OffscreenContext, scene: Scene, case: Case, zoom: f32) ->
                 .map(|q| Rc::as_ptr(&q.bitmap))
                 .collect::<HashSet<_>>()
                 .len();
+            let stats = gpu.last_frame_stats();
+            let cache = gpu.cache_stats();
             print!(
-                "{} {zoom:.2}x draws {draws} shapes {}/{} batches texture quads {} unique {unique} reused {}",
+                "{} {zoom:.2}x before {draws} draws {} shapes {}/{} batches texture_draws {} texture_quads {} bind_group_switches {} atlas_pages {} atlas_entries {} dedicated_textures {} unique {unique} reused {}",
                 case.name(),
+                stats.draws,
                 frame.shapes.len(),
                 batches,
-                frame.textures.len(),
+                stats.texture_draws,
+                stats.texture_quads,
+                stats.bind_group_switches,
+                cache.atlas_pages,
+                cache.atlas_entries,
+                cache.dedicated_textures,
                 frame.textures.len() - unique
             );
         }
@@ -99,6 +107,9 @@ fn main() -> Result<()> {
         info.name, info.backend, info.driver, info.driver_info
     );
     println!("1280x720 median of {SAMPLES} frames after {WARMUPS} warmups");
+    println!(
+        "Before counts non-clip batches. Draws exclude empty scissors. Switches include the first texture binding. Cache totals span scenes."
+    );
     for case in support::CASES {
         let fixture = case.load()?;
         support::parity(&mut gpu, &fixture)?;

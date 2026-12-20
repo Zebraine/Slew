@@ -127,3 +127,5 @@ fn native_scene_parity() -> support::Result<()> {
     }
     Ok(())
 }
+
+mod live;

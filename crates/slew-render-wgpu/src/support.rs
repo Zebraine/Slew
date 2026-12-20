@@ -341,19 +341,37 @@ fn compare(a: &RgbaImage, b: &RgbaImage) -> Metrics {
 }
 
 pub fn parity(gpu: &mut super::OffscreenContext, fixture: &Fixture) -> Result<Metrics> {
+    parity_scene(
+        gpu,
+        fixture.scene(None),
+        fixture.case.name(),
+        RasterMode::Exact,
+    )
+}
+
+/// CPU export always rasterizes text at the exact size. Live GPU replay uses
+/// discrete text sizes and filters those glyphs into the destination.
+pub fn parity_scene(
+    gpu: &mut super::OffscreenContext,
+    scene: Scene,
+    name: &str,
+    mode: RasterMode,
+) -> Result<Metrics> {
     let Scene {
         sink,
         viewport,
         ops,
-    } = fixture.scene(None);
-    let frame = GpuBatcher::new().record(&sink, viewport, &ops, RasterMode::Exact)?;
+    } = scene;
+    let frame = GpuBatcher::new().record(&sink, viewport, &ops, mode)?;
     let pixels = cpu::render(&sink, viewport, &ops)?;
     let cpu =
         RgbaImage::from_raw(pixels.width(), pixels.height(), pixels.take_demultiplied()).unwrap();
     let wgpu = gpu.render_rgba(&frame)?;
-    let dir = std::env::temp_dir().join("slew-wgpu-check");
+    let dir = std::env::temp_dir().join(match mode {
+        RasterMode::Exact => "slew-wgpu-check",
+        RasterMode::Live => "slew-wgpu-step2-check",
+    });
     fs::create_dir_all(&dir)?;
-    let name = fixture.case.name();
     cpu.save(dir.join(format!("{name}-cpu.png")))?;
     wgpu.save(dir.join(format!("{name}-wgpu.png")))?;
     let m = compare(&cpu, &wgpu);
