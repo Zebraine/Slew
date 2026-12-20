@@ -115,3 +115,85 @@ fn frame(textures: Vec<TexturedQuad>) -> GpuFrame {
         textures,
     }
 }
+
+#[test]
+fn embedded_replay_intersects_and_restores_host_scissor() -> Result<(), String> {
+    use crate::RenderTarget;
+    use slew_render::gpu_batch::{GridInstance, ShapeInstance, ShapeKind};
+
+    with_gpu(|gpu| {
+        println!(
+            "Embedded replay on {} {:?}",
+            gpu.adapter_info.name, gpu.adapter_info.backend
+        );
+        let mut canvas = frame(vec![quad(&bitmap(1, 1, RED), 0., 16.)]);
+        let shape = |bounds, fill| ShapeInstance {
+            bounds,
+            fill,
+            stroke_color: [0.; 4],
+            radius: 0.,
+            stroke_width: 0.,
+            stroke_offset: 0.,
+            kind: ShapeKind::Rect as u32,
+        };
+        canvas
+            .shapes
+            .push(shape([5., 0., 9., 4.], [0., 1., 0., 1.]));
+        canvas.grids.push(GridInstance {
+            bounds: [0., 0., 16., 4.],
+            origin: [9.5, 1.5],
+            spacing: 16.,
+            dot_size: 1.,
+            color: [1.; 4],
+        });
+        canvas
+            .draws
+            .extend([DrawBatch::Shapes(0..1), DrawBatch::Grid(0)]);
+        let reference = gpu.render_rgba(&canvas)?;
+        assert_eq!(
+            (reference[(4, 1)], reference[(5, 1)], reference[(9, 1)]),
+            (RED, GREEN, WHITE)
+        );
+
+        // Upload an extra blue bar for a subsequent host draw above the canvas.
+        // It extends beyond both horizontal boundaries of the host scissor.
+        canvas
+            .shapes
+            .push(shape([-6., -4., 18., -1.], [0., 0., 1., 1.]));
+        let host = [10, 2, 10, 7];
+        let placement = RenderTarget::embedded([6., 5.], [24, 12], [8, 6, 10, 6], Some(host));
+        let target = Target::new(&gpu.device, 24, 12, TextureFormat::Rgba8Unorm);
+        gpu.renderer
+            .prepare_in_target(&gpu.device, &gpu.queue, &canvas, placement);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_scissor_rect(host[0], host[1], host[2], host[3]);
+            gpu.renderer.render_in_target(&mut pass, Some(host));
+            gpu.renderer.shapes.bind(&mut pass);
+            pass.draw(0..4, 1..2);
+        }
+        gpu.queue.submit([encoder.finish()]);
+        let pixels = target.read(&gpu.device, &gpu.queue)?;
+        for (x, y, pixel) in pixels.enumerate_pixels() {
+            let expected = match (x, y) {
+                (10..18, 6..9) => reference[(x - 6, y - 5)],
+                (10..20, 2..4) => BLUE,
+                _ => Rgba([0; 4]),
+            };
+            assert_eq!(*pixel, expected, "pixel at ({x},{y})");
+        }
+        Ok(())
+    })
+}

@@ -10,7 +10,19 @@ use slew_editor::{
 use std::{collections::HashMap, ops::Range, rc::Rc};
 use tiny_skia::Path;
 
+mod atlas;
 mod paths;
+mod replay;
+
+pub use atlas::{
+    ATLAS_MAX_SIDE, AtlasRect, DEFAULT_ATLAS_SIDE, MAX_ATLAS_PAGES, Shelf, atlas_eligible,
+    exact_sampling, premultiplied_pixels,
+};
+pub use replay::{
+    CANVAS_WGSL, FrameStats, PreparedDraw, RenderTarget, TextureCacheStats, plan_frame,
+    scissor_in_target,
+};
+
 use paths::PathCache;
 
 #[cfg(test)]

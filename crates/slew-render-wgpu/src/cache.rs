@@ -1,9 +1,12 @@
 use crate::{
-    atlas::{self, Rect, Shelf},
+    atlas,
     pipeline::{self, Quad},
 };
 use slew_render::{
-    gpu_batch::{GpuFrame, TexturedQuad},
+    gpu_batch::{
+        ATLAS_MAX_SIDE, AtlasRect, DEFAULT_ATLAS_SIDE, GpuFrame, MAX_ATLAS_PAGES, Shelf,
+        TextureCacheStats, TexturedQuad, atlas_eligible, exact_sampling,
+    },
     raster::Bitmap,
 };
 use std::{
@@ -11,22 +14,6 @@ use std::{
     collections::HashMap,
     rc::{Rc, Weak},
 };
-
-const MAX_ATLAS_PAGES: usize = 4;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TextureCacheStats {
-    pub atlas_pages: usize,
-    /// Occupied slots, including space from evicted bitmaps until the next repack.
-    pub atlas_entries: usize,
-    pub dedicated_textures: usize,
-    pub atlas_bytes: u64,
-    pub dedicated_bytes: u64,
-    /// Incremented by both explicit clears and automatic repacks.
-    pub generation: u64,
-    /// Cumulative automatic repacks only.
-    pub atlas_resets: u64,
-}
 
 /// Clone to share bitmap uploads across canvases on one device and thread.
 #[derive(Clone)]
@@ -80,7 +67,7 @@ struct Dedicated {
 #[derive(Clone, Copy)]
 struct Slot {
     page: usize,
-    rect: Rect,
+    rect: AtlasRect,
 }
 
 #[derive(Clone, Copy)]
@@ -105,7 +92,7 @@ impl TextureCache {
                 min_filter: wgpu::FilterMode::Linear,
                 ..Default::default()
             }),
-            side: 2048.min(device.limits().max_texture_dimension_2d),
+            side: DEFAULT_ATLAS_SIDE.min(device.limits().max_texture_dimension_2d),
             max_pages: MAX_ATLAS_PAGES,
             pages: Vec::new(),
             slots: HashMap::new(),
@@ -197,18 +184,14 @@ impl TextureCache {
                 };
                 let (binding, uv) = match location {
                     Location::Atlas(slot) => {
-                        let uv = slot.rect.remap(cache.side, q.uv);
+                        let uv = slot.rect.remap_uv(cache.side, q.uv);
                         (&mut cache.pages[slot.page].binding, uv)
                     }
                     Location::Dedicated(id) => {
                         (&mut cache.dedicated.get_mut(&id).unwrap().binding, q.uv)
                     }
                 };
-                let [x, y, right, bottom] = q.dest;
-                let (w, h) = q.bitmap.rgba.dimensions();
-                // Test against the original texel size, independent of atlas padding.
-                let exact = ((right - x) * frame.scale - w as f32).abs() < 0.01
-                    && ((bottom - y) * frame.scale - h as f32).abs() < 0.01;
+                let exact = exact_sampling(q.dest, frame.scale, q.bitmap.rgba.dimensions());
                 resolved.push((
                     binding.index(groups),
                     Quad {
@@ -236,9 +219,7 @@ impl Cache {
     fn locate(&mut self, queue: &wgpu::Queue, q: &TexturedQuad, spill: bool) -> Option<Location> {
         let bitmap = &q.bitmap;
         let (w, h) = bitmap.rgba.dimensions();
-        let pack = (1..=256).contains(&w)
-            && (1..=256).contains(&h)
-            && q.uv.iter().all(|v| (0.0..=1.0).contains(v));
+        let pack = atlas_eligible(w, h, q.uv, ATLAS_MAX_SIDE);
         let attachment = bitmap.attachment(RefCell::<Option<Attachment>>::default);
         let mut attached = attachment.borrow_mut();
         let id = Rc::as_ptr(bitmap);

@@ -1,5 +1,6 @@
 use super::*;
-use slew_editor::{PointF, Vec2F};
+use slew_editor::{PointF, RectF, Vec2F};
+use slew_render::gpu_batch::scissor_in_target;
 use std::mem::offset_of;
 
 #[test]
@@ -7,6 +8,12 @@ fn upload_records_match_batch_layout() {
     fn layout<T: Pod + Zeroable>() -> (usize, usize) {
         (size_of::<T>(), align_of::<T>())
     }
+    assert_eq!(layout::<Uniform>(), (32, 16));
+    assert_eq!(offset_of!(Uniform, viewport), 0);
+    assert_eq!(offset_of!(Uniform, scale), 8);
+    assert_eq!(offset_of!(Uniform, is_srgb), 12);
+    assert_eq!(offset_of!(Uniform, origin), 16);
+    assert_eq!(offset_of!(Uniform, target_size), 24);
     assert_eq!(layout::<GpuShape>(), (64, 16));
     assert_eq!(offset_of!(GpuShape, bounds), 0);
     assert_eq!(offset_of!(GpuShape, fill), 16);
@@ -26,6 +33,9 @@ fn upload_records_match_batch_layout() {
 #[test]
 fn scissor_uses_frame_origin_and_dpi() {
     let view = RectF::from_min_size(PointF::new(-40., -20.), Vec2F::new(40.1, 20.1));
+    let scissor = |clip, viewport, scale, w, h| {
+        scissor_in_target(clip, viewport, scale, (w, h), RenderTarget::full(w, h))
+    };
     let apply = |x, y, w, h| {
         scissor(
             RectF::from_min_size(PointF::new(x, y), Vec2F::new(w, h)),

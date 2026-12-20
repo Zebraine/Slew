@@ -2,6 +2,8 @@ struct Frame {
     viewport: vec2f,
     scale: f32,
     is_srgb: u32,
+    origin: vec2f,
+    target_size: vec2f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -14,7 +16,7 @@ fn corner(i: u32) -> vec2f {
 }
 
 fn position(p: vec2f) -> vec4f {
-    let uv = p * frame.scale / frame.viewport;
+    let uv = (frame.origin + p * frame.scale) / frame.target_size;
     return vec4f(uv * vec2f(2, -2) + vec2f(-1, 1), 0, 1);
 }
 
@@ -77,7 +79,7 @@ fn box_coverage(p: vec2f, half_size: vec2f) -> f32 {
 fn shape_fragment(s: Shape) -> @location(0) vec4f {
     let a = s.bounds.xy;
     let b = s.bounds.zw;
-    let p = s.pos.xy / frame.scale - 0.5 * (a + b);
+    let p = (s.pos.xy - frame.origin) / frame.scale - 0.5 * (a + b);
     let radius = s.style.x;
     let half_width = 0.5 * s.style.y;
     let offset = s.style.z;
@@ -123,7 +125,7 @@ fn grid_vertex(@builtin(vertex_index) i: u32, @location(0) bounds: vec4f,
 
 @fragment
 fn grid_fragment(g: Grid) -> @location(0) vec4f {
-    let p = g.pos.xy / frame.scale;
+    let p = (g.pos.xy - frame.origin) / frame.scale;
     let origin = g.dots.xy;
     let spacing = g.dots.z;
     let center = origin + round((p - origin) / spacing) * spacing;
