@@ -8,6 +8,7 @@ pub(super) fn workspace(s: &State, t: Theme, width: f32, height: f32) -> El {
     let layout = slew_app::workspace::layout::bounded(s.m.layout);
     let metrics = s.m.settings.density.metrics();
     let canonical = slew_editor::Density::Comfortable.metrics().sidebar;
+    let right = width;
     let limit = width * 0.46;
     let width = (canonical.project(layout.sidebar_width, metrics.sidebar) * t.scale).min(limit);
     let usable = (height - HANDLE).max(1.);
@@ -69,7 +70,7 @@ pub(super) fn workspace(s: &State, t: Theme, width: f32, height: f32) -> El {
                 },
             )
         };
-    row()
+    let workspace = row()
         .grow(1.)
         .min_h(0.)
         .child(
@@ -82,7 +83,12 @@ pub(super) fn workspace(s: &State, t: Theme, width: f32, height: f32) -> El {
                 .child(inspector(s, t)),
         )
         .child(split(true))
-        .child(canvas(s))
+        .child(canvas(s));
+    if let Some(overlay) = &s.performance {
+        workspace.child(overlay.card(s, t, right, right - width - HANDLE, height))
+    } else {
+        workspace
+    }
 }
 
 fn project(s: &State, t: Theme, width: f32) -> El {

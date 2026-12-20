@@ -221,6 +221,7 @@ impl Compositor<State> for CanvasPass {
                 Some(site.scissor),
             );
             canvas.prepare(f.device, f.queue, &frame, target);
+            let prepared = (!preview && s.performance.is_some()).then(|| upload.elapsed());
             canvas.render(pass, site.scissor);
             self.slots |= if preview { 2 } else { 1 };
             if preview {
@@ -230,6 +231,10 @@ impl Compositor<State> for CanvasPass {
                 upload.elapsed().as_secs_f64() * 1e3,
                 (recorded + replay.elapsed()).as_secs_f64() * 1e3,
             ];
+            if let (Some(overlay), Some(prepared)) = (s.performance.as_mut(), prepared) {
+                let prepare = prepared.as_secs_f64() * 1e3;
+                overlay.record(canvas, [prepare, self.timings[0] - prepare]);
+            }
             if let Some(l) = s.live.as_mut() {
                 l.cache = canvas.cache_stats();
             }

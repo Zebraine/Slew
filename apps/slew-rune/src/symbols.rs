@@ -14,7 +14,7 @@ use slew_editor::{
     scene::{CanvasSink, DrawOp, Stroke},
 };
 use slew_render::{SceneSink, cpu, raster::Cache};
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Symbol {
@@ -91,15 +91,37 @@ struct Key {
     pixels: (u32, u32),
 }
 
+// The shared LRU owns eviction. Account for its charged bytes on cache
+// misses and drops, so diagnostics require no per-frame walk or shadow map.
+type Usage = Rc<Cell<(usize, usize)>>;
+
+struct Cached {
+    image: Rc<Pixels>,
+    usage: Usage,
+    cost: usize,
+}
+
+impl Drop for Cached {
+    fn drop(&mut self) {
+        let (n, bytes) = self.usage.get();
+        self.usage.set((n - 1, bytes - self.cost));
+    }
+}
+
 #[derive(Default)]
 pub struct Symbols {
     scope: Option<(u64, ResolvedTheme, u32)>,
     sink: Option<SceneSink>,
     pub rasterizations: usize,
-    images: Cache<Key, Pixels, 256, { 8 * 1024 * 1024 }>,
+    usage: Usage,
+    images: Cache<Key, Cached, 256, { 8 * 1024 * 1024 }>,
 }
 
 impl Symbols {
+    pub fn usage(&self) -> (usize, usize) {
+        self.usage.get()
+    }
+
     pub fn begin(&mut self, s: &State, scale: f32) {
         // Generation, theme and exact display scale namespace every key.
         let scope = (
@@ -141,7 +163,7 @@ impl Symbols {
             pixels: cpu::dimensions(rect, sink.scale()),
         };
         if let Some(img) = self.images.get(&key) {
-            return Some(img);
+            return Some(img.image.clone());
         }
         let p = sink.painter(rect, &s.m.display_settings());
         match symbol {
@@ -194,7 +216,15 @@ impl Symbols {
             .collect();
         let image = Pixels::from_rgba(map.width(), map.height(), rgba);
         self.rasterizations += 1;
-        Some(self.images.insert(key, image, map.data().len() * 2))
+        let cost = map.data().len() * 2;
+        let (n, bytes) = self.usage();
+        self.usage.set((n + 1, bytes + cost));
+        let cached = Cached {
+            image: Rc::new(image),
+            usage: self.usage.clone(),
+            cost,
+        };
+        Some(self.images.insert(key, cached, cost).image.clone())
     }
 }
 

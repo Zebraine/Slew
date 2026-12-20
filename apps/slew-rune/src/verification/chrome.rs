@@ -34,6 +34,59 @@ impl TestWindow {
 }
 
 #[test]
+fn performance_overlay_reports_live_metrics_and_passes_input_through() {
+    let mut w = TestWindow::new(0);
+    assert!(w.rt.state.performance.is_none());
+    assert!(w.rt.presented("performance").is_none());
+    w.key(Key::Function(12), Mods::NONE);
+    let [left, top, width, height] = w.bounds("canvas");
+    let [x, y, card_w, card_h] = w.bounds("performance");
+    assert!(x > left && y > top && x + card_w <= left + width && y + card_h <= top + height);
+    let metrics =
+        w.rt.elements()
+            .into_iter()
+            .filter(|e| e.path.contains("performance/"))
+            .map(|e| format!("{:?}", e.text))
+            .collect::<String>();
+    let canvas = &w.canvas.gpu.as_ref().unwrap().2;
+    let (entries, bytes) = w.rt.state.symbols.borrow().usage();
+    assert!(entries > 0 && bytes > 0 && canvas.instances() > 0);
+    for value in [
+        "FPS",
+        "Prepare + encode",
+        "MiB",
+        "Dedicated textures",
+        "Target",
+        "Actual",
+        "Components",
+        "Wires",
+        &format!("{} instances", canvas.instances()),
+        &format!("{entries} entries"),
+    ] {
+        assert!(metrics.contains(value), "missing {value} in {metrics}");
+    }
+    let (x, y) = (x + card_w / 2., y + card_h / 2.);
+    let camera = w.rt.state.view.camera;
+    w.rt.pointer_move(x, y);
+    w.rt.button_down(x, y, PointerButton::Middle);
+    w.rt.pointer_move(x + 12., y + 9.);
+    w.rt.button_up(x + 12., y + 9., PointerButton::Middle);
+    w.frame(None);
+    assert_ne!(w.rt.state.view.camera.offset, camera.offset);
+    w.rt.wheel_event(rune::WheelEvent::new(0., 40.).at(x, y));
+    w.frame(None);
+    assert_ne!(w.rt.state.view.camera.zoom, camera.zoom);
+    w.click("performanceToggle");
+    assert!(w.rt.state.performance.is_none());
+    assert!(w.rt.presented("performance").is_none());
+    w.click("performanceToggle");
+    assert!(w.rt.state.performance.is_some());
+    w.key(Key::Function(12), Mods::NONE);
+    assert!(w.rt.state.performance.is_none());
+    w.close();
+}
+
+#[test]
 fn split_workspace_survives_resize_and_resets() {
     let mut w = TestWindow::new(0);
     w.resize(860., 700.);

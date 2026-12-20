@@ -26,6 +26,7 @@ pub mod hints;
 use hints::{Hint, tooltip};
 mod menu;
 mod panels;
+pub mod performance;
 mod preferences;
 mod sidebar;
 #[derive(Clone, Copy)]
@@ -383,6 +384,20 @@ fn footer(s: &State, t: Theme, w: f32) -> El {
         ));
     }
     row = row.child(el().key("spacer").grow(1.));
+    let hint = if s.performance_key_available() {
+        "Performance Overlay  ·  F12"
+    } else {
+        "Performance Overlay"
+    };
+    row = row.child(
+        Hint::Text(hint.into()).attach(
+            button(t, "FPS", s.performance.is_some())
+                .label("Performance Overlay")
+                .preserve_focus_on_press(true)
+                .on_press(State::toggle_performance),
+            "performanceToggle",
+        ),
+    );
     if plan.zoom {
         row = row.child(label(t, format!("{:.0}%", s.view.camera.zoom * 100.)).key("zoomLabel"));
         let symbols = [

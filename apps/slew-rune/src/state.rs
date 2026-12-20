@@ -59,6 +59,7 @@ pub struct State {
     pub slot: [f32; 2],
     pub generation: u64,
     pub frames: u64,
+    pub performance: Option<crate::ui::performance::Performance>,
     pub probe: Option<Probe>,
     pub live: Option<crate::live::Live>,
     pub active: bool,
@@ -131,6 +132,7 @@ impl State {
             slot: [0.; 2],
             generation: 0,
             frames: 0,
+            performance: None,
             probe: (mode.as_deref() == Some("probe")).then(Probe::new),
             live: mode.filter(|m| m != "probe").map(crate::live::Live::new),
             active: true,
@@ -309,6 +311,11 @@ impl State {
         }
         tx.instant();
         let mut redraw = self.refresh() || scanned;
+        if self.visible
+            && let Some(overlay) = self.performance.as_mut()
+        {
+            redraw |= overlay.sample(self.frames, Instant::now());
+        }
         if let Some(mut live) = self.live.take() {
             redraw |= live.poll(self, tx);
             self.live = Some(live);

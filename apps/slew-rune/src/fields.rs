@@ -244,8 +244,8 @@ impl State {
         }
     }
 
-    // Capture only focus management. Rune keeps caret navigation, clipboard,
-    // composition, selection and undo/redo local to the focused TextEdit.
+    // Rune keeps caret navigation, clipboard, composition, selection and
+    // undo/redo local to the focused TextEdit.
     pub fn capture(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
         if self.panels.settings.bindings.capture.is_some() && self.edit.is_none() {
             return self.key(e, true, tx);
@@ -277,6 +277,18 @@ impl State {
         }
         if self.popup.is_some() {
             self.menu_key(&e.key, tx);
+            return true;
+        }
+        if e.key == Key::Function(12)
+            && e.mods == rune::Mods::NONE
+            && !self.blocked()
+            && self.edit.is_none()
+            && !self.m.editor.simulation.typing()
+            && self.performance_key_available()
+        {
+            if !tx.key_repeat() {
+                self.toggle_performance();
+            }
             return true;
         }
         if e.key == Key::Escape

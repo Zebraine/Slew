@@ -121,6 +121,21 @@ impl Canvas {
         self.stats
     }
 
+    // Count exactly what render() submits, excluding culled instances.
+    pub fn instances(&self) -> usize {
+        self.draws
+            .iter()
+            .map(|draw| match draw {
+                PreparedDraw::Clip(_) => 0,
+                PreparedDraw::Grid(_) => 1,
+                PreparedDraw::Shapes(range)
+                | PreparedDraw::Textures {
+                    instances: range, ..
+                } => range.len(),
+            })
+            .sum()
+    }
+
     pub fn cache_stats(&self) -> TextureCacheStats {
         self.cache.stats()
     }
