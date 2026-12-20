@@ -5606,6 +5606,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "slew-render-wgpu"
+version = "0.7.4"
+dependencies = [
+ "bytemuck",
+ "image",
+ "pollster 0.4.0",
+ "slew-core",
+ "slew-editor",
+ "slew-file",
+ "slew-plugin",
+ "slew-render",
+ "slew-sim",
+ "wgpu",
+]
+
+[[package]]
 name = "slew-sim"
 version = "0.7.4"
 dependencies = [

@@ -22,6 +22,7 @@ members = [
     "crates/slew-file",
     "crates/slew-editor",
     "crates/slew-render",
+    "crates/slew-render-wgpu",
     "crates/slew-ui",
 ]
 default-members = ["apps/slew-desktop"]

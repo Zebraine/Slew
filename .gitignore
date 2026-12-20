@@ -49,6 +49,8 @@
 !/crates/slew-cli/python/slew.py
 !/crates/slew-cli/python/slew.pyi
 !/crates/slew-ui/examples/*.rs
+!/crates/slew-render-wgpu/src/*.wgsl
+!/crates/slew-render-wgpu/examples/parity_bench.rs
 
 # Bundled plugin source packages and their portable runtime modules.
 !/plugins/
