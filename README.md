@@ -18,14 +18,14 @@
 
 A cleanroom digital logic editor and simulator written in Rust with [GPUI](https://www.gpui.rs/), offering both a native desktop workbench and a scriptable headless CLI (`slew-cli`).
 
-Design hierarchical circuits, inspect live four-state signals and step through clock cycles on the desktop, or build, route, verify and simulate the exact same `.lrs` projects from typed Python scripts and the command line.
+Design hierarchical circuits, inspect live four-state signals and advance the clock one tick at a time on the desktop, or build, route, verify and simulate the exact same `.lrs` projects from typed Python scripts and the command line.
 
 ## Features
 
 - **Hierarchical schematic editor:** gates, wiring, arithmetic, plexers, sequential logic, memory, I/O, custom subcircuit symbols and truth-table/expression synthesis
-- **Fast Stable simulation:** four-state evaluation, live signal coloring, acyclic subcircuit inlining, 64-way bit-sliced combinational equivalence and parallel headless batches
+- **Stable simulation across desktop and CLI** includes four-state evaluation, bounded feedback, live signal coloring, acyclic subcircuit inlining, 64-way bit-sliced combinational equivalence and parallel headless batches
 - **Scriptable CLI & typed Python SDK:** eight `slew-cli` command groups, headless PNG export of circuits, symbols and live simulation frames, LSP-ready `.pyi` stubs (`python init`), deterministic layered layout, congestion-aware routing and atomic subcircuit partitioning
-- **Wasmtime ABI 4 plugins:** sandboxed WebAssembly peripherals (including ANSI TTY, pixel framebuffer, keyboard, RTC clock and live desktop PCM buzzer) with zero WASI or host imports
+- **Wasmtime ABI 5 plugins** run sandboxed WebAssembly peripherals (including ANSI TTY, pixel framebuffer, keyboard, RTC clock and live desktop PCM buzzer) with zero WASI or host imports
 - **Modern native desktop:** standalone GPUI 0.3 workbench with 60/120 Hz/VSync frame pacing, six light/dark themes with per-mode custom colors, bilingual UI, interactive PNG export and crash recovery
 
 ## Showcase
@@ -72,7 +72,7 @@ Run `slew-cli --help` (or `<command> --help`) to explore `run`, `python`, `inspe
 | [Desktop workbench](docs/desktop.md) | First circuit, shortcuts, Stable simulation, frame pacing, themes, preferences and PNG export |
 | [Headless CLI](docs/cli.md) | Command groups, host options, Wasmtime cache, declarative tests and stateful JSON protocol |
 | [Python SDK](docs/python-sdk.md) | Typed authoring (`slew`), LSP `.pyi` setup, script-owned routing/layout/partition policies |
-| [Wasm plugins](docs/plugins.md) | ABI 4 loading, dependency resolution, fuel/memory limits, Lumen I/O and module caching |
+| [Wasm plugins](docs/plugins.md) | ABI 5 loading, dependency resolution, fuel/memory limits, Lumen I/O and module caching |
 | [Project formats](docs/formats.md) | Native `.lrs` v1 binary CBOR contract, frozen legacy `.circ` XML support and conversion |
 | [Roadmap](docs/roadmap.md) & [ADRs](docs/adr/README.md) | Completed milestones, upcoming work and architecture decision records |
 

@@ -23,9 +23,9 @@
 ## 特性
 
 - **层次化原理图编辑**：内置门电路、导线、算术、复用译码、时序、存储与 I/O 元件，支持自定义子电路符号以及真值表/表达式综合
-- **高速稳定态仿真**：四态信号实时着色、无环组合子电路内联、64 路位切片组合等价性验证与多核并行批量仿真
+- **桌面端与命令行共用稳定态仿真引擎**，支持四态信号实时着色、有界反馈迭代、无环组合子电路内联、64 路位切片组合等价性验证与多核并行批量仿真
 - **可脚本化 CLI 与强类型 Python SDK**：八组 `slew-cli` 命令，支持将电路图、子电路符号与实时仿真帧无界面导出为 PNG，提供面向 LSP 的 `.pyi` 类型导出（`python init`）、确定性分层布局、拥塞感知布线与原子子电路拆分
-- **Wasmtime ABI 4 插件体系**：零 WASI/宿主导入的沙箱 WebAssembly 外设（含 ANSI 终端、像素帧缓冲、键盘、实时时钟与桌面 PCM 蜂鸣器）
+- **Wasmtime ABI 5 插件体系**在沙箱中运行 WebAssembly 外设（含 ANSI 终端、像素帧缓冲、键盘、实时时钟与桌面 PCM 蜂鸣器），无需 WASI 或宿主导入
 - **原生桌面工作台**：独立 GPUI 0.3 界面，支持 60/120 Hz/VSync 帧率限制、6 套浅/深色配色与自定义颜色、中英双语、可预览 PNG 导出及崩溃恢复
 
 ## 界面预览
@@ -74,7 +74,7 @@ slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 | [桌面工作台指南](docs/desktop.md) | 入门操作、快捷键、稳定态仿真、帧率控制、配色主题、偏好设置与 PNG 导出 |
 | [无界面 CLI 指南](docs/cli.md) | 八组命令、宿主参数、Wasmtime 缓存、声明式测试与长连接 JSON 协议 |
 | [Python SDK 指南](docs/python-sdk.md) | 强类型电路建模（`slew`）、LSP `.pyi` 配置与脚本内布局/布线/分区策略 |
-| [Wasm 插件指南](docs/plugins.md) | ABI 4 加载与依赖解析、内存与 fuel 限制、Lumen I/O 外设与模块缓存 |
+| [Wasm 插件指南](docs/plugins.md) | ABI 5 加载与依赖解析、内存与 fuel 限制、Lumen I/O 外设与模块缓存 |
 | [工程格式说明](docs/formats.md) | 原生 `.lrs` v1 二进制 CBOR 契约、冻结的旧版 `.circ` 兼容范围与转换命令 |
 | [路线图](docs/roadmap.md) 与 [架构决策](docs/adr/README.md) | 已完成的里程碑、后续计划与完整 ADR 记录 |
 

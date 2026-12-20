@@ -30,6 +30,12 @@ slew-cli run demo/circuit.py
 
 The counter reaches 3. The starter prints both input/output pairs and saves `demo/inverter.lrs`. See [Python authoring](python-sdk.md) for layout, routing and partition policies, typed results and editor setup. Run only trusted scripts. Python runs with your account’s permissions.
 
+## Simulation and combinational checks
+
+`sim run`, `sim test`, live rendering and server sessions use the same Stable simulation as the desktop. Each tick settles the circuit before the next edge. Width errors are reported per net. Feedback that fails to converge stops simulation at the propagation limit.
+
+`sim truth-table` and `sim equiv` use `bitslice64` to check up to 64 input combinations at a time. These checks require acyclic, width-matched combinational logic. Inspect `proof` in an equivalence result to distinguish exhaustive comparison from sampling.
+
 ## Render a PNG
 
 ```sh
@@ -37,7 +43,7 @@ slew-cli render examples/cli/counter.lrs --ticks 6 --output counter.png
 slew-cli render examples/cli/pipeline-interrupt/pipeline-interrupt.lrs --circuit ◆ALU --appearance --theme dark --output alu.png
 ```
 
-The default is a static view of the main circuit. Select a definition by name or ID with `--circuit`. Add `--simulate` for its initial signals and Wasm displays, or `--ticks N` to simulate through tick N, including zero. `--mode auto|stable|event` selects the execution mode. A PNG is created atomically in an existing directory. Use `--force` to replace it.
+The default is a static view of the main circuit. Select a definition by name or ID with `--circuit`. Add `--simulate` for its initial signals and Wasm displays, or `--ticks N` to simulate through tick N, including zero. A PNG is created atomically in an existing directory. Use `--force` to replace it.
 
 The camera fits the content with `--padding 40` world units on each side. Specify `--width` or `--height` in pixels to derive the other dimension, or set both to center the circuit in a fixed box. `--zoom 150` fixes magnification at 150% and can crop a fixed box. `--scale` sets pixels per logical point (0.25–8, default 1). The limit is 32,768 pixels per side and 33,554,432 pixels total. Use `--no-grid`, `--theme`, `--scheme` and `--language` to customize the view. Document text uses system fonts.
 
@@ -67,6 +73,7 @@ Check the outer `ok` first. Then inspect `data.ok` for electrical checks, `data.
 | --- | --- |
 | `invalid_json`, `invalid_arguments` | JSON syntax, duplicated keys, unsupported fields or out-of-range policy values |
 | `invalid_edit`, `invalid_property`, `route_blocked`, `width_mismatch` | Zero-based `error.details.op_index`, catalog schemas, terminal widths and placement |
+| `invalid_settings` | Configuration version, value ranges and unknown fields in the [preferences file](desktop.md#frame-pacing-themes-and-preferences) |
 | `conflict`, `path_outside_root`, `partial_project` | Existing target or changed revision, link destinations, import warnings |
 | `unknown_session`, `simulation_not_open`, `not_settled` | Session lifetime, active simulation root and pending propagation |
 | `plugin_unavailable`, `plugin_error` | Wasm source, tool definition and runtime diagnostics |
@@ -99,11 +106,13 @@ Start `slew-cli serve`. Send one JSON object per line on stdin and read one enve
 ```jsonl
 {"tool":"project_open","arguments":{"path":"examples/cli/counter.lrs"}}
 {"tool":"project_snapshot","arguments":{"session":"SESSION"}}
-{"tool":"simulation_open","arguments":{"session":"SESSION","mode":"stable"}}
+{"tool":"simulation_open","arguments":{"session":"SESSION"}}
 {"tool":"simulation_run","arguments":{"session":"SESSION","ticks":6,"watch":[3]}}
 {"tool":"project_render","arguments":{"session":"SESSION","output":"frame.png","width":800,"show_grid":false}}
 {"tool":"project_close","arguments":{"session":"SESSION"}}
 ```
+
+If you disable automatic propagation with `simulation_set_enabled`, use `simulation_settle` to finish pending input changes before ticking. For a closer look, `simulation_step` processes one pending Stable batch and returns `state.pending_count`.
 
 The default server is sequential. With `serve --jobs N` (1–64), independent sessions can run concurrently. Commands in a session and all replies retain input order. EOF drains pending work. Close unused projects and forks to stay within 64 open sessions.
 

@@ -94,15 +94,17 @@ On Linux, build with `cargo build --release --locked --offline -p slew-cli`, the
 
 Use `--cli-cpus` for the transport threads, `--worker-cpus` to assign one logical core per session, and `taskset` to pin the client to another physical core. JSON output includes per-run throughput, per-session p50/p95, server peak RSS and worker scheduling time; summaries take the median across five runs and tail latency from the slowest session's p95.
 
-### ABI 4 Plugins and Private Module Cache
+### ABI 5 Plugins and Private Module Cache
 
-Desktop, CLI, checkers and benchmarks all use [Wasmtime 36.0.20 and ABI 4](docs/adr/0005-wasmtime-only-abi4-plugin-runtime.md). The SDK macro `export_plugin!(handler, …)` exports `slew_abi4_wasmtime` directly. `Describe` returns a manifest with `ABI_VERSION` and `Execution::default()`. When updating bundled modules, rebuild all seven modules with the CI command, verify committed bytes, run `slew-plugin-check MODULE` and each dedicated checker, then run G16 checks. Set this variable in the same shell before building Wasm so panic paths do not embed host Cargo directories:
+Desktop, CLI, checkers and benchmarks all use Wasmtime 36.0.20 and ABI 5 under [ADR 0014](docs/adr/0014-single-stable-engine-and-abi5.md). The SDK macro `export_plugin!(handler, …)` exports `slew_abi5`. `Describe` returns a manifest containing `abi: ABI_VERSION`, `id`, `version`, `name` and `tools`. Each tool configuration must return a valid `StableContract`. Use `StableOutputs` for drives and graphics, `StableTransition` for next state and `Evaluate` for resets and actions.
+
+When updating bundled modules, rebuild all seven modules with the CI command, verify committed bytes, run `slew-plugin-check MODULE` and each dedicated checker, then run G16 checks. Set this variable in the same shell before building Wasm so panic paths do not embed host Cargo directories.
 
 ```sh
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
 ```
 
-For [Lumen I/O](plugins/lumen-io/), run `cargo run -p slew-lumen-io-plugin --features host-check --bin lumen-io-plugin-check --locked --offline -- plugins/lumen-io/lumen-io.wasm`. The checker drives the five MMIO devices in Event and Stable circuits, including a full framebuffer and off-screen word table to exercise the JSON fuel budget. It also checks explicit UTC synchronization and ordered audio delivery. The [time and audio decision](docs/adr/0010-plugin-wall-clock-and-audio.md) describes the optional ABI 4 contracts.
+For [Lumen I/O](plugins/lumen-io/), run `cargo run -p slew-lumen-io-plugin --features host-check --bin lumen-io-plugin-check --locked --offline -- plugins/lumen-io/lumen-io.wasm`. The checker drives the five MMIO devices in Stable simulation, including a full framebuffer and off-screen word table to exercise the JSON fuel budget. It also checks explicit UTC synchronization and ordered audio delivery. The [time and audio decision](docs/adr/0010-plugin-wall-clock-and-audio.md) describes the optional `wall_clock` and `audio` extensions.
 
 The host validates every module with `wasmparser` before compilation and forbids host imports. Each instance is capped at 16 MiB linear memory. CLI reserves 16 MiB plus guard pages per instance; desktop uses Wasmtime's default virtual address reservation. Both hosts independently cap memory/table growth and enforce 10,000,000 fuel units per request. The Cranelift compilation pool uses up to 6 threads. Desktop and CLI each keep up to 16 compiled modules in RAM within a 64 MiB budget, while still reading files and validating definitions by project path on every open.
 
@@ -168,5 +170,5 @@ Complete an audit on the release candidate commit. Package twice independently f
 2. Create and push annotated tag `vX.Y.Z` on the exact verified commit, matching the workspace version.
 3. Tag builds publish the Release automatically with short notes, platform archives and SHA-256 checksums.
 
-The release pipeline is defined in [release.yml](.github/workflows/release.yml). Supported targets are Linux/Windows x86-64 and macOS Apple Silicon (Intel macOS was provided only for `v0.1.0` and dropped from `v0.2.0` onward). Each platform builds desktop and CLI separately. Before starting GUI checks, the packager verifies runtime, ABI and Linux private disk cache support via `--print-plugin-runtime` and records `desktop-runtime.json` in the archive. Each platform packages identical artifacts twice and compares SHA-256 digests, pinning tar/gzip/ZIP timestamps, verifying all seven ABI 4 modules with their checkers, and replaying examples through the packaged CLI.
+The release pipeline is defined in [release.yml](.github/workflows/release.yml). Supported targets are Linux/Windows x86-64 and macOS Apple Silicon (Intel macOS was provided only for `v0.1.0` and dropped from `v0.2.0` onward). Each platform builds desktop and CLI separately. Before starting GUI checks, the packager checks `--print-plugin-runtime` against `{"abi":5,"private_disk_cache":true}` on Linux and expects `false` for the cache flag on other targets. It records the result in `desktop-runtime.json` in the archive. Each platform packages identical artifacts twice and compares SHA-256 digests, pinning tar/gzip/ZIP timestamps, verifying all seven ABI 5 modules with their checkers, and replaying examples through the packaged CLI.
 Ordinary branch builds never publish a Release; never force-overwrite existing tags or release assets, and commit fixes on the release branch first.

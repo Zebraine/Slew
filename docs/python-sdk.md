@@ -133,7 +133,7 @@ from slew import managed
 with managed() as ctx:
     with ctx.client.open("examples/cli/counter.lrs") as counter:
         sim = counter.simulation
-        sim.open(mode="stable")
+        sim.open()
         ckpt = sim.checkpoint("start")["checkpoint_id"]
         run = sim.run(6, watch=[3], sample_every=2)
         print(run["ticks_advanced"], run.get("trace"))
@@ -156,9 +156,11 @@ with managed() as ctx:
         print(comparison["proof"])
 ```
 
+Use `sim.open()` for the main circuit or `sim.open(circuit)` to select a root by name or ID. Both use Stable simulation. If you call `sim.set_enabled(False)`, finish pending input changes with `sim.settle()` before ticking. To inspect one Stable batch at a time, call `result = sim.step()` and check `result["state"]["pending_count"]`.
+
 Use `state(watch=["Y"])` for an ordered watch list. A watch selector can include an instance `path` and numeric `port`. Four-state signals expose `bits`, `binary` and `number`. An X or E bit makes `number` equal to `None`. To stop early, pass `until={"target": 3, "op": "eq", "value": 3}` to `run` and inspect `stop_reason`. A run can write a new waveform with `vcd={"output": "wave.vcd"}` and watched signals.
 
-Checkpoints retain settled instance state in memory. A fork owns an independent project session. `test` and `batch` use isolated runtimes. Check `passed` for assertion failures. Truth tables and equivalence work directly on combinational definitions. Equivalence exhausts binary assignments through 16 free bits, then uses deterministic sampling for wider designs. Inspect `proof` before interpreting a match.
+Checkpoints retain settled instance state in memory. A fork owns an independent project session. `test` and `batch` use isolated runtimes. Check `passed` for assertion failures. Truth tables and equivalence use `bitslice64` on acyclic, width-matched combinational definitions. Equivalence exhausts binary assignments through 16 free bits, then uses deterministic sampling for wider designs. Inspect `proof` before interpreting a match.
 
 ## Render a PNG
 
@@ -169,7 +171,7 @@ from slew import managed
 
 with managed() as ctx, ctx.client.open("examples/cli/counter.lrs") as project:
     project.render("schematic.png", show_grid=False)
-    project.simulation.open(mode="stable")
+    project.simulation.open()
     project.simulation.run(6)
     frame = project.render("live.png", width=800, theme="dark", scheme="nord")
     print(frame["ticks"], frame["sha256"])

@@ -38,7 +38,7 @@ two flat variants in separate files.
 board=examples/cli/pipeline-interrupt/pipeline-interrupt.lrs
 script=examples/cli/pipeline-interrupt/build_pipeline_interrupt.py
 slew-cli inspect metrics "$board"
-slew-cli sim run "$board" --mode stable --ticks 16 --watch '["IRQ.Depth"]'
+slew-cli sim run "$board" --ticks 16 --watch '["IRQ.Depth"]'
 slew-cli run "$script" -- --verify
 slew-cli run "$script" -- --output flat.lrs --mode zero-tunnels --verify
 slew-cli run "$script" -- --output balanced.lrs --mode balanced-tunnels --verify

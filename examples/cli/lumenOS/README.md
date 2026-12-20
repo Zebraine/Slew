@@ -47,7 +47,7 @@ check the full board with the [typed SDK](../../../docs/python-sdk.md).
 
 ```sh
 slew-cli inspect check examples/cli/lumenOS/lumen_soc.lrs
-slew-cli sim run examples/cli/lumenOS/lumen_soc.lrs --mode stable --ticks 20000 --watch '["HEX","LED","HALT"]' --until '{"target":"LED","op":"eq","value":127}'
+slew-cli sim run examples/cli/lumenOS/lumen_soc.lrs --ticks 20000 --watch '["HEX","LED","HALT"]' --until '{"target":"LED","op":"eq","value":127}'
 slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 ```
 
@@ -59,7 +59,7 @@ use the same verification code and require no SDK installation.
 logical netlist, compares both ROMs with the image and checks that all five
 Wasm tools resolve. It builds a temporary board with [bringup.hex](bringup.hex)
 to exercise RV32IM, including all eight multiply and divide operations,
-division by zero and signed overflow. Both boots require the Stable engine.
+division by zero and signed overflow.
 
 | Stop condition | HEX | LED | HALT |
 | --- | --- | --- | --- |
