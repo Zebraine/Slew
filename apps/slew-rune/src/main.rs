@@ -6,6 +6,7 @@ mod popup;
 mod render;
 mod shell;
 mod state;
+mod symbols;
 mod ui;
 #[cfg(test)]
 mod verification;
@@ -56,6 +57,9 @@ impl Compositor<State> for CanvasPass {
         let extent = f.target.texture().size();
         f.size.0 = f.size.0.min(extent.width);
         f.size.1 = f.size.1.min(extent.height);
+        // The custom effect pass prepares geometry and glyphs separately
+        // from the image atlas used by workbench symbols.
+        f.ui.upload_images(f.device, f.queue, &mut f.rt.images);
         f.prepare_ui();
         let s = &mut f.rt.state;
         s.window = size;

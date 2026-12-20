@@ -173,13 +173,42 @@ fn project(s: &State, t: Theme, width: f32) -> El {
     );
     let entry = |name: &str, id: String, a: Action, on: bool| {
         let i = nav.add(a.clone());
-        button(t, &settings::middle(name, 23), on || nav.focused == Some(i))
+        let symbol = match a {
+            Action::Tool(Tool::Place(k)) => Some(Symbol::Builtin(k)),
+            Action::Plugin(l, j) => Some(Symbol::Plugin(l, j)),
+            Action::Open(id, _) => Some(Symbol::Circuit(id)),
+            _ => None,
+        };
+        let selected = on || nav.focused == Some(i);
+        let mut b = control(t, name, false)
             .key(id)
-            .help(name.to_owned())
-            .on_press(move |s: &mut State| {
-                s.act(a.clone(), [0.; 2]);
-                s.shell.nav.focused = Some(i);
-            })
+            .gap(8.)
+            .px(7.)
+            .help(name.to_owned());
+        if selected {
+            b = b.fill(t.bg).border(1., t.indicator)
+        }
+        if let Some(symbol) = symbol {
+            let height = if matches!(symbol, Symbol::Circuit(_)) {
+                44.
+            } else {
+                29.
+            };
+            b = b.h(height).min_h(height).child(symbol.view(s, false));
+        }
+        b.child(
+            label(t, name)
+                .key("entryTitle")
+                .grow(1.)
+                .min_w(0.)
+                .shrink()
+                .truncate()
+                .color(if selected { t.indicator } else { t.text }),
+        )
+        .on_press(move |s: &mut State| {
+            s.act(a.clone(), [0.; 2]);
+            s.shell.nav.focused = Some(i);
+        })
     };
     let group = |key: &str, title: &str, n: usize| {
         let id = if q.is_empty() {

@@ -188,3 +188,55 @@ fn deep_popup_flips_and_scrolls() {
     assert_ne!(grid, w.rt.state.m.settings.show_grid);
     w.close();
 }
+
+#[test]
+fn cached_symbols_follow_the_document_and_display() {
+    use crate::symbols::Symbol;
+    use std::rc::Rc;
+    let mut w = TestWindow::new(1);
+    let s = &w.rt.state;
+    let builtin = Symbol::Builtin(slew_core::Kind::Pin);
+    let circuit = Symbol::Circuit(s.m.active_circuit());
+    let mut cache = s.symbols.borrow_mut();
+    assert!(!s.m.libraries.is_empty());
+    for symbol in [
+        builtin,
+        circuit,
+        Symbol::Plugin(0, 0),
+        Symbol::Icon(slew_editor::drawing::icons::Icon::Select),
+    ] {
+        let a = cache.image(s, symbol, false).unwrap();
+        assert!(a.rgba().chunks_exact(4).filter(|p| p[3] != 0).count() > 8);
+        assert!(Rc::ptr_eq(&a, &cache.image(s, symbol, false).unwrap()));
+    }
+    let a = cache.image(s, builtin, false).unwrap();
+    cache.begin(s, 2.);
+    let b = cache.image(s, builtin, false).unwrap();
+    assert_eq!(b.size().0, a.size().0 * 2);
+    cache.begin(s, 1.);
+    let a = cache.image(s, builtin, false).unwrap();
+    drop(cache);
+    let s = &mut w.rt.state;
+    s.recenter();
+    s.symbols.borrow_mut().begin(s, 1.);
+    let b = s.symbols.borrow_mut().image(s, builtin, false).unwrap();
+    assert!(!Rc::ptr_eq(&a, &b));
+    let settings = s.m.settings;
+    s.m.settings.theme = ThemeMode::Dark;
+    s.symbols.borrow_mut().begin(s, 1.);
+    assert_ne!(
+        b.rgba(),
+        s.symbols
+            .borrow_mut()
+            .image(s, builtin, false)
+            .unwrap()
+            .rgba()
+    );
+    s.m.settings = settings;
+    s.symbols.borrow_mut().begin(s, 1.);
+    assert!(!Rc::ptr_eq(
+        &b,
+        &s.symbols.borrow_mut().image(s, builtin, false).unwrap()
+    ));
+    w.close();
+}

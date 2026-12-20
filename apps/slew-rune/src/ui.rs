@@ -1,3 +1,4 @@
+use crate::symbols::{Mark, Symbol};
 use crate::{
     MAC, SLOT,
     state::{Edit, State, mods},
@@ -14,6 +15,7 @@ use slew_app::{
     toolbar::{self, ToolbarLayout},
     workspace::{Action, Dialog, WorkspaceExt},
 };
+use slew_editor::drawing::icons::Icon;
 use slew_editor::{
     Language, MaxFrameRate, PointF, ThemeMode,
     i18n::{tr, with_language},
@@ -53,7 +55,7 @@ fn section(t: Theme, caption: &str) -> El {
         .mt(9.)
         .mb(5.)
 }
-fn button(t: Theme, name: &str, on: bool) -> El {
+fn control(t: Theme, name: &str, on: bool) -> El {
     row()
         .center()
         .px(8.)
@@ -68,11 +70,13 @@ fn button(t: Theme, name: &str, on: bool) -> El {
         .press_on_return()
         .focus_ring(1.5, 1., t.indicator)
         .label(name)
-        .child(
-            text(name)
-                .font(type_::LABEL)
-                .color(if on { t.knob } else { t.text }),
-        )
+}
+fn button(t: Theme, name: &str, on: bool) -> El {
+    control(t, name, on).child(text(name).font(type_::LABEL).color(if on {
+        t.knob
+    } else {
+        t.text
+    }))
 }
 fn item(t: Theme, i: Item, caption: Option<&str>, at: [f32; 2]) -> El {
     let name = caption.unwrap_or(&i.label);
@@ -141,54 +145,119 @@ fn bar(s: &State, t: Theme) -> El {
                 .on_press(|s: &mut State| s.act(Action::Dialog(Dialog::Settings), [0.; 2])),
         )
 }
+fn symbol_button(
+    s: &State,
+    t: Theme,
+    i: Item,
+    symbol: Symbol,
+    caption: Option<&str>,
+    description: Option<&str>,
+) -> El {
+    let mut hint = format!("{}  {}", i.label, i.hint).trim_end().to_owned();
+    if let Some(details) = description {
+        hint.push('\n');
+        hint.push_str(details);
+    }
+    let mut b = control(t, &i.label, i.checked)
+        .px(6.)
+        .gap(4.)
+        .help(hint)
+        .child(symbol.view(s, i.checked));
+    if let Some(title) = caption {
+        b = b.child(
+            label(t, title)
+                .key("caption")
+                .color(if i.checked { t.knob } else { t.text }),
+        );
+    }
+    if i.enabled {
+        b.preserve_focus_on_press(matches!(i.action, Action::Menu(..)))
+            .on_press(move |s: &mut State| s.act(i.action.clone(), [0.; 2]))
+    } else {
+        b.disabled(true).opacity(0.45)
+    }
+}
 fn tools(s: &State, t: Theme, w: f32) -> El {
     let plan = ToolbarLayout::compute(w, s.art());
+    let separator = || el().size(1., 19.).fill(t.separator).mx(5.);
     let mut left = row().center_y().gap(2.);
-    for (index, (glyph, i)) in toolbar::undo(&s.m, MAC, s.art()).into_iter().enumerate() {
-        left = left.child(item(t, i, Some(glyph), [0.; 2]).key(format!("history{index}")));
+    for (index, (_, i)) in toolbar::undo(&s.m, MAC, s.art()).into_iter().enumerate() {
+        let mark = if index == 0 { Mark::Undo } else { Mark::Redo };
+        left = left.child(
+            symbol_button(s, t, i, Symbol::Mark(mark), None, None).key(format!("history{index}")),
+        );
     }
-    left = left.child(el().key("separator").size(1., 19.).fill(t.separator).mx(5.));
+    left = left.child(separator().key("separator"));
+    let tool = |n, i: Item, symbol| {
+        let key = if matches!(i.action, Action::Menu(..)) {
+            "toolsMenu".into()
+        } else {
+            format!("tool{n}")
+        };
+        symbol_button(s, t, i, symbol, None, None).key(key)
+    };
     let mut right = row().center_y().gap(3.);
     if s.art() {
         let a = toolbar::art_toolbar(&s.m, &plan);
         for (n, i) in a.tools.into_iter().enumerate() {
-            left = left.child(item(t, i.clone(), None, [0.; 2]).key(
-                if matches!(i.action, Action::Menu(..)) {
-                    "toolsMenu".into()
-                } else {
-                    format!("tool{n}")
-                },
-            ));
+            let symbol = match i.action {
+                Action::Draw(art) => Symbol::artwork(art),
+                _ if i.checked => Symbol::artwork(s.m.appearance.tool),
+                _ => Symbol::Icon(Icon::More),
+            };
+            left = left.child(tool(n, i, symbol));
         }
         right = right
             .child(item(t, a.snap, None, [0.; 2]).key("snap"))
-            .child(item(t, a.circuit, None, [0.; 2]).key("circuitView"))
+            .child(
+                symbol_button(
+                    s,
+                    t,
+                    a.circuit,
+                    Symbol::Icon(Icon::Chip),
+                    Some(tr("Circuit layout")),
+                    None,
+                )
+                .key("circuitView"),
+            )
             .child(label(t, a.status).key("appearanceStatus"));
     } else {
         let tools = toolbar::circuit_toolbar(&s.m, MAC, &plan);
         for (n, b) in tools.tools.into_iter().enumerate() {
-            let title = if n == 4 && plan.overflow {
-                "…"
-            } else {
-                &b.item.label
-            };
-            left = left.child(item(t, b.item.clone(), Some(title), [0.; 2]).key(
-                if matches!(b.item.action, Action::Menu(..)) {
-                    "toolsMenu".into()
-                } else {
-                    format!("tool{n}")
-                },
-            ));
+            if b.divider {
+                left = left.child(separator().key("componentDivider"));
+            }
+            left = left.child(tool(n, b.item, Symbol::Icon(b.icon)));
         }
-        if !plan.overflow {
-            left = left.child(item(t, tools.rotate, Some("↻"), [0.; 2]).key("rotate"));
-        }
+        left = left.child(
+            symbol_button(s, t, tools.rotate, Symbol::Icon(Icon::Rotate), None, None).key("rotate"),
+        );
         let sim = toolbar::sim_toolbar(&s.m, MAC, &plan);
         for (n, b) in sim.buttons.into_iter().enumerate() {
-            right = right.child(item(t, b.item, Some(b.caption), [0.; 2]).key(format!("sim{n}")));
+            use slew_editor::shortcuts::Command;
+            let icon = match b.item.action {
+                Action::Command(Command::Toggle) => {
+                    Symbol::Mark(if s.m.editor.simulation.view.enabled {
+                        Mark::Pause
+                    } else {
+                        Mark::Run
+                    })
+                }
+                Action::Command(Command::Tick) => Symbol::Mark(Mark::Tick),
+                Action::Command(Command::Reset) => Symbol::Icon(Icon::Restore),
+                _ => Symbol::Mark(Mark::Auto),
+            };
+            right = right.child(
+                symbol_button(s, t, b.item, icon, Some(b.caption), b.description)
+                    .key(format!("sim{n}")),
+            );
         }
-        right = right
-            .child(item(t, sim.menu, plan.overflow.then_some("…"), [0.; 2]).key("simulationMenu"));
+        let menu = if plan.overflow {
+            symbol_button(s, t, sim.menu, Symbol::Icon(Icon::More), None, None)
+        } else {
+            item(t, sim.menu, None, [0.; 2])
+        };
+        right = right.child(menu.key("simulationMenu"));
     }
     let mut r = if plan.wrapped {
         col().gap(4.)
@@ -218,30 +287,43 @@ fn footer(s: &State, t: Theme, w: f32) -> El {
         .gap(5.)
         .fill(t.card)
         .child(status)
-        .child(label(
-            t,
-            format!("{}   ·   {} {}", s.m.circuit_name(), v.ticks, tr("Ticks")),
-        ));
-    if w > 930. {
-        for (n, (width, rate)) in sim.rates.into_iter().enumerate() {
-            row = row.child(
-                label(t, rate)
-                    .key(format!("rate{n}"))
-                    .w(width + 10.)
-                    .ml(10.),
-            );
-        }
+        .child(
+            label(t, s.m.circuit_name())
+                .key("circuitName")
+                .min_w(0.)
+                .shrink()
+                .truncate(),
+        )
+        .child(label(t, format!("·   {} {}", v.ticks, tr("Ticks"))).key("ticks"));
+    for (n, (_, rate)) in sim.rates.into_iter().enumerate() {
+        row = row.child(
+            label(t, rate)
+                .key(format!("rate{n}"))
+                .ml(if w > 800. { 10. } else { 2. }),
+        );
     }
     row = row.child(el().key("spacer").grow(1.));
     if plan.zoom {
         row = row.child(label(t, format!("{:.0}%", s.view.camera.zoom * 100.)).key("zoomLabel"));
-        for (n, (glyph, i)) in toolbar::zoom_buttons(MAC).into_iter().enumerate() {
+        let symbols = [
+            Symbol::Icon(Icon::Minus),
+            Symbol::Icon(Icon::Home),
+            Symbol::Icon(Icon::Plus),
+            Symbol::Mark(Mark::Fit),
+        ];
+        for (n, ((_, i), symbol)) in toolbar::zoom_buttons(MAC)
+            .into_iter()
+            .zip(symbols)
+            .enumerate()
+        {
             row = row.child(
-                item(
+                symbol_button(
+                    s,
                     t,
                     i,
-                    Some(if n == 3 { tr("Fit to canvas") } else { glyph }),
-                    [0.; 2],
+                    symbol,
+                    (n == 3 && w > 820.).then(|| tr("Fit to canvas")),
+                    None,
                 )
                 .key(format!("zoom{n}")),
             );
@@ -1038,6 +1120,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (w, h) = cx.window_size();
     with_language(s.m.language(), || {
         let t = chrome(s);
+        s.symbols.borrow_mut().begin(s, cx.env().scale);
         let tools_height = if ToolbarLayout::compute(w, s.art()).wrapped {
             70.
         } else {

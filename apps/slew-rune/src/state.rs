@@ -38,6 +38,7 @@ pub enum Edit {
     Number(usize, Number),
 }
 pub struct State {
+    pub symbols: std::cell::RefCell<crate::symbols::Symbols>,
     pub shell: crate::shell::Shell,
     pub revision: u64,
     pub m: WorkspaceState,
@@ -98,6 +99,7 @@ impl State {
         })
         .expect("desktop startup");
         let mut s = Self {
+            symbols: Default::default(),
             shell: Default::default(),
             revision: session.snapshot_revision(),
             m,

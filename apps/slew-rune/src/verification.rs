@@ -141,6 +141,16 @@ impl TestWindow {
                 let i = (y * off.width as usize + x) * 4;
                 &pixels[i..i + 3]
             };
+            if !rt.state.blocked() {
+                let ([sx, sy, sw, sh], _) = rt.presented("tool0/symbol").unwrap();
+                let mut colors = std::collections::BTreeSet::new();
+                for j in sy as usize..(sy + sh) as usize {
+                    for i in sx as usize..(sx + sw) as usize {
+                        colors.insert(color(i, j));
+                    }
+                }
+                assert!(colors.len() > 4, "blank toolbar symbol");
+            }
             let bg = color(x as usize + 2, y as usize + 2);
             let ink = (y as usize..(y + h) as usize)
                 .step_by(3)
