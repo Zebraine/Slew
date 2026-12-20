@@ -46,29 +46,49 @@ fn automatic_propagation_uses_compiled_sampling_and_manual_steps_remain_events()
 }
 
 #[test]
-fn compiled_mode_is_reselected_after_latch_edits_but_not_view_changes() {
+fn unsupported_fallback_is_reselected_after_edits_but_not_view_changes() {
     let (mut engine, _, _, _) = compiled_engine();
     finish(&mut engine);
     let mut context = engine.context.clone().unwrap();
     context.language = Language::SimplifiedChinese;
     engine.command(Command::Configure(context.clone()));
     assert_eq!(engine.propagation, Propagation::Compiled);
-    let latch = Arc::make_mut(&mut context.project)
+    // ABI 4 RegisterFile opts out of Stable for a level trigger.
+    let module = slew_plugin::Plugin::load(include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/course/course.wasm"
+    )))
+    .unwrap();
+    let mut definition = module
+        .manifest()
+        .components()
+        .into_iter()
+        .find(|c| c.tool.id == "register-file")
+        .unwrap();
+    definition
+        .properties
+        .insert("trigger".into(), "high".into());
+    context.plugins.insert(module).unwrap();
+    assert!(
+        context
+            .plugins
+            .stable_binding(&definition)
+            .unwrap()
+            .is_none()
+    );
+    let plugin = Arc::make_mut(&mut context.project)
         .main_circuit_mut()
         .circuit
-        .add_component(Component::new(
-            Kind::Latch(slew_core::Latch::D),
-            Point::new(2000, 500),
-        ));
+        .add_component(Component::from_plugin(definition, Point::new(2000, 500)));
     engine.command(Command::Configure(context.clone()));
     assert_eq!(engine.propagation, Propagation::Unselected);
     finish(&mut engine);
-    assert_eq!(engine.propagation, Propagation::Compiled);
+    assert_eq!(engine.propagation, Propagation::Event);
     Arc::make_mut(&mut context.project)
         .main_circuit_mut()
         .circuit
         .components
-        .retain(|c| c.id != latch);
+        .retain(|c| c.id != plugin);
     engine.command(Command::Configure(context));
     finish(&mut engine);
     assert_eq!(engine.propagation, Propagation::Compiled);
