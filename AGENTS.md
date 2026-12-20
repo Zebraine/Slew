@@ -13,8 +13,11 @@ Current features are documented in [README.md](README.md). Checks, branching, co
 
 ## Architecture and State
 
-- `core` must not depend on GUI, filesystem or simulation runtime crates. `sim`, `file` and `ui` each depend on `core` and are assembled by the desktop host.
-- `slew-editor` owns editing transactions, interactions and the canvas scene contract. It stays GUI-free and independent of `slew-render`. The headless `slew-render` crate owns scene recording and replay, document text, raster and tile caches, and CPU export. Keep it free of GUI, GPU, windowing and audio dependencies. `slew-ui` owns platform input, widgets, live GPUI painting and texture lifetimes.
+- `slew-core` owns circuit data and logic primitives. Keep it independent of GUI, filesystem and simulation runtime crates. `slew-sim` runs the Stable simulator and `slew-file` reads and writes projects. Both depend on `slew-core`.
+- `slew-editor` owns editing transactions, interactions and the canvas scene contract. Keep it independent of `slew-render`, `slew-app` and `slew-sim`. Headless `slew-render` owns scene recording and replay, document text, raster and tile caches, CPU export and backend-independent GPU batches. Keep GUI, GPU, windowing, audio, simulation and Wasmtime dependencies out of it.
+- `slew-render-wgpu` consumes those batches as a standalone backend. Keep it outside the dependency trees of `slew-render`, `slew-editor`, `slew-app`, `slew-cli`, `slew-ui` and `apps/slew-desktop`.
+- `slew-app` owns the GUI-free desktop runtime and workbench state, ViewModels, dialog state machines, menu and toolbar descriptors, and the shared pointer, scroll, key, hover and IME protocol. Keep GPUI, GPU and windowing dependencies out of it.
+- `slew-ui` provides thin GPUI adapters for platform events, widgets, focus, painting and texture lifetimes. `apps/slew-desktop` connects the GPUI window and event loop to the shared desktop session. Keep `slew-cli` independent of the desktop and audio stack.
 - Desktop uses Rust 1.100.0 and standalone GPUI 0.3.0 with native per-platform backends and project-owned widgets. Linux build dependencies and Vulkan driver requirements are listed in [Build from source](README.md#build-from-source).
 - Build release `slew-cli` binaries in a separate Cargo invocation so GPUI's `serde_json/preserve_order` feature does not alter CLI JSON key ordering.
 - Reuse modules along existing responsibilities and extend general mechanisms rather than patching around specific test circuits. Reused dependencies such as `craft-libs` must be version-pinned, retain licenses and verify GUI compatibility.

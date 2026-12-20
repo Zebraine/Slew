@@ -29,6 +29,10 @@ The [architecture decision records](adr/README.md) describe the design choices b
   - Rebuilt all seven Wasm modules with the `slew_abi5` export and mandatory `StableContract` responses, preserving saved tool definitions.
   - Unified simulation across the desktop, CLI, Python SDK and benchmarks. Removed desktop batch stepping, runtime selectors and obsolete preference handling.
 - **Standalone GPU rendering** ([ADR 0015](adr/0015-gpu-batch-and-wgpu-backend.md)) — Added the backend-independent `slew-render::gpu_batch` IR and `slew-render-wgpu` with borrowed host resources, Vulkan pixel comparisons and low-zoom benchmarks. The desktop continues to use GPUI.
+- **Multi-backend shell preparation** ([ADR 0016](adr/0016-multi-backend-shell-preparation.md))
+  - Moved desktop services, workbench state and the session controller into GUI-free `slew-app`.
+  - Added a dynamic texture atlas, shared device cache and adjacent quad batching to the standalone `slew-render-wgpu` backend. Verified Vulkan parity for live rendering and editing overlays.
+  - Moved inspector and dialog ViewModels, menu and toolbar descriptors, and canvas input, hover and IME handling into `slew-app`. The production shell continues to use GPUI.
 
 ## Active & upcoming
 
