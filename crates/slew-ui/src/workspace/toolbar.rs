@@ -253,7 +253,6 @@ impl Ui<'_> {
         let mut tools = row().flex_1().gap(if compact { px(1.) } else { s.gap() });
         for (c, k) in [
             (Command::Toggle, if v.enabled { "Pause" } else { "Run" }),
-            (Command::Step, "Step"),
             (Command::Tick, "Tick"),
             (Command::Reset, "Reset"),
             (Command::AutomaticTicks, "Auto ticks"),
@@ -269,16 +268,11 @@ impl Ui<'_> {
             } else {
                 Button::Secondary
             };
-            let desc = match c {
-                Command::Tick => Some("Advance one clock tick"),
-                Command::Step => Some("Process one propagation event"),
-                _ => None,
-            };
+            let desc = (c == Command::Tick)
+                .then_some("Queue one clock tick. If paused, signals settle when you resume.");
             let button = self
                 .button("", style, !v.awaiting_snapshot && i.enabled, i.action)
-                .when(desc.is_some(), |b| {
-                    b.child(transport_icon(s, c == Command::Tick))
-                })
+                .when(desc.is_some(), |b| b.child(tick_icon(s)))
                 .child(label(tr(k)));
             tools = tools.child(tooltip(
                 button,
@@ -391,25 +385,18 @@ impl Ui<'_> {
     }
 }
 
-fn transport_icon(s: Skin, tick: bool) -> impl IntoElement {
+fn tick_icon(s: Skin) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| (),
         move |b, _, w, _| {
             let p = |x, y| b.origin + gpui::point(s.px(x), s.px(y));
             let mut path = gpui::PathBuilder::stroke(s.px(1.5));
-            if tick {
-                path.move_to(p(0., 10.));
-                for (x, y) in [(4., 10.), (4., 3.), (10., 3.), (10., 10.), (14., 10.)] {
-                    path.line_to(p(x, y))
-                }
-            } else {
-                path.move_to(p(2., 2.));
-                path.line_to(p(8., 7.));
-                path.line_to(p(2., 12.));
-                path.close();
-                path.move_to(p(11., 2.));
-                path.line_to(p(11., 12.))
+
+            path.move_to(p(0., 10.));
+            for (x, y) in [(4., 10.), (4., 3.), (10., 3.), (10., 10.), (14., 10.)] {
+                path.line_to(p(x, y))
             }
+
             if let Ok(path) = path.build() {
                 w.paint_path(path, color(s.p.ink))
             }

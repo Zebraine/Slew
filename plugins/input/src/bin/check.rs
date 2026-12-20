@@ -125,7 +125,7 @@ fn networks(registry: &Registry, c: &Component) -> Result<(), Box<dyn std::error
     let mut sim = slew_sim::Simulator::default();
     sim.set_plugins(registry.clone());
     sim.synchronize(&circuit);
-    sim.advance(256);
+    sim.settle()?;
     assert_eq!(sim.port_value(a, 3).unwrap().number(), Some(0));
     sim.plugin_action(
         a,
@@ -136,13 +136,13 @@ fn networks(registry: &Registry, c: &Component) -> Result<(), Box<dyn std::error
         }
         .argument(),
     );
-    sim.advance(256);
+    sim.settle()?;
     assert_eq!(sim.port_value(a, 3).unwrap().number(), Some(1));
     assert_eq!(sim.port_value(b, 3).unwrap().number(), Some(0));
-    sim.settle_compiled().map_err(|e| format!("{e:?}"))?;
+    sim.settle()?;
     assert_eq!(sim.port_value(a, 3).unwrap().number(), Some(1));
     sim.plugin_action(a, "key".into(), InputEvent::ReleaseAll {}.argument());
-    sim.settle_compiled().map_err(|e| format!("{e:?}"))?;
+    sim.settle()?;
     assert_eq!(sim.port_value(a, 3).unwrap().number(), Some(0));
     Ok(())
 }

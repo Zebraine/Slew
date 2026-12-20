@@ -23,7 +23,6 @@ ColorScheme: TypeAlias = Literal[
     "default", "ayu", "gruvbox", "nord", "catppuccin", "solarized"
 ]
 Language: TypeAlias = Literal["en", "zh-CN"]
-SimMode: TypeAlias = Literal["auto", "stable", "event"]
 TunnelPolicy: TypeAlias = Literal["never", "global_only", "congested", "auto"]
 RoutingPreset: TypeAlias = Literal["compact", "balanced", "low_crossing", "zero_tunnel"]
 RouteFallback: TypeAlias = Literal["error", "tunnel"]
@@ -293,9 +292,6 @@ class ProjectInfo(_Session, total=False):
     checkpoint_id: str
     root: CircuitInfo
     root_name: str
-    mode: SimMode
-    engine: Literal["stable", "event"]
-    fallback_reason: str | None
     ticks: int
     steps: int
     enabled: bool
@@ -827,9 +823,6 @@ class _Runtime(TypedDict):
     steps: int
     ticks: int
     pending_count: int
-    mode: SimMode
-    engine: Literal["stable", "event"]
-    fallback_reason: str | None
 
 class _Projection(_Runtime):
     """Runtime diagnostics and document main, which can differ from root."""
@@ -854,7 +847,6 @@ class SimStateResult(_Projection, _Readings, total=False):
     wires: list[WireState]
     error: str | None
     failure: str | None
-    wasm_engine: str
     plugins: list[PluginStatus]
 
 class SimOpenResult(SimStateResult):
@@ -1741,7 +1733,6 @@ class TestCase(_Steps, total=False):
     name: str
     checkpoint: str
     circuit: Selector
-    mode: SimMode
     reset: bool
     auto_settle: bool
     setup: Sequence[TestStep | Data]
@@ -1756,13 +1747,8 @@ class Simulation:
     def __init__(self, project: Project) -> None:
         """Bind to a project without opening a runtime. Also available as project.simulation."""
 
-    def open(
-        self, circuit: Selector | None = None, mode: SimMode = "auto"
-    ) -> SimOpenResult:
-        """Select a root by ID or name. Reopening the same root retains its mode and state.
-
-        Inspect engine and fallback_reason for Stable preflight results.
-        """
+    def open(self, circuit: Selector | None = None) -> SimOpenResult:
+        """Select a root by ID or name. Reopening the same root retains its state."""
 
     def checkpoint(self, label: str | None = None) -> CheckpointResult:
         """Save settled state with a label up to 128 characters and return checkpoint_id.
@@ -1817,7 +1803,7 @@ class Simulation:
         """Propagate pending changes to convergence and return the resulting state."""
 
     def step(self) -> ControlResult:
-        """Advance a single propagation batch and inspect state.pending_count."""
+        """Advance one Stable batch and inspect state.pending_count."""
 
     def tick(self) -> ControlResult:
         """Advance the clock by one tick and return the resulting state."""
@@ -1844,7 +1830,6 @@ class Simulation:
         steps: Sequence[TestStep],
         *,
         circuit: Selector | None = None,
-        mode: SimMode | None = None,
         reset: bool | None = None,
         auto_settle: bool | None = None,
         setup: Sequence[TestStep | Data] | None = None,
@@ -1859,7 +1844,6 @@ class Simulation:
         *,
         jobs: int | None = None,
         circuit: Selector | None = None,
-        mode: SimMode | None = None,
         checkpoint: str | None = None,
         reset: bool | None = None,
         auto_settle: bool | None = None,

@@ -668,7 +668,7 @@ fn v9_shift_arrow_save_migrates_alongside_restored_layer_defaults() {
     let saved: serde_json::Value = serde_json::from_slice(&schema::encode(&config)).unwrap();
     assert_eq!(saved["version"], slew_editor::CONFIG_VERSION);
     let bindings = saved["shortcuts"].as_object().unwrap();
-    assert_eq!(bindings.len(), 37);
+    assert_eq!(bindings.len(), 36);
     assert_eq!(bindings["file.save"], "shift+up");
     assert_eq!(bindings["appearance.front"], "primary+shift+up");
     assert_eq!(bindings["appearance.back"], "primary+shift+down");
@@ -695,6 +695,7 @@ fn complete_v8_and_v9_shortcuts_keep_custom_keys_and_gain_missing_defaults() {
         }) {
             legacy.insert(c.id().into(), c.default_chord().to_string().into());
         }
+        legacy.insert("simulation.step".into(), "primary+i".into());
         assert_eq!(legacy.len(), if version == 8 { 20 } else { 26 });
         if version == 9 {
             legacy.insert("tool.poke".into(), "f5".into());
@@ -705,7 +706,11 @@ fn complete_v8_and_v9_shortcuts_keep_custom_keys_and_gain_missing_defaults() {
         let saved: serde_json::Value = serde_json::from_slice(&schema::encode(&config)).unwrap();
         assert_eq!(saved["version"], slew_editor::CONFIG_VERSION);
         for (id, chord) in file["shortcuts"].as_object().unwrap() {
-            assert_eq!(&saved["shortcuts"][id], chord, "{id}");
+            if id == "simulation.step" {
+                assert!(saved["shortcuts"].get(id).is_none());
+            } else {
+                assert_eq!(&saved["shortcuts"][id], chord, "{id}");
+            }
         }
         for (id, chord) in [
             ("tool.select", "v"),
@@ -717,7 +722,10 @@ fn complete_v8_and_v9_shortcuts_keep_custom_keys_and_gain_missing_defaults() {
         ] {
             assert_eq!(saved["shortcuts"][id], chord);
         }
-        assert_eq!(saved["shortcuts"].as_object().unwrap().len(), 37);
+        assert_eq!(
+            saved["shortcuts"].as_object().unwrap().len(),
+            Command::COUNT
+        );
         for c in Command::ALL
             .into_iter()
             .filter(|c| c.group() == Group::Appearance)
@@ -1095,7 +1103,6 @@ fn cli_catalog_and_atomic_patch_round_trip_every_desktop_preference() {
                 shortcut += 1;
                 let key = match shortcut {
                     36 => "a".into(),
-                    37 => "b".into(),
                     _ => format!("f{shortcut}"),
                 };
                 json!(format!("primary+shift+alt+{key}"))
@@ -1108,7 +1115,7 @@ fn cli_catalog_and_atomic_patch_round_trip_every_desktop_preference() {
             value,
         });
     }
-    assert_eq!(shortcut, 37);
+    assert_eq!(shortcut, 36);
     let updated = service
         .call(Request::SettingsPatch {
             config: path.clone(),

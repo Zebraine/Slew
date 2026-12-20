@@ -54,10 +54,10 @@ fn open(fixture: Result<Fixture>) -> Result<Open> {
     sim.synchronize(&fixture.project, fixture.project.main);
     let sync_ms = ms(syncing.elapsed());
     let compiling = Instant::now();
-    let plan = sim.prepare_compiled()?;
+    let plan = sim.prepare()?;
     let compile_ms = ms(compiling.elapsed());
     let initial = Instant::now();
-    sim.settle_compiled()?;
+    sim.settle()?;
     let first_settle_ms = ms(initial.elapsed());
     Ok(Open {
         fixture,

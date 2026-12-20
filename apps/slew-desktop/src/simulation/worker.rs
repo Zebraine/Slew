@@ -2,7 +2,6 @@
 //! Only the worker owns the simulator; no simulation lock is held by the GUI.
 mod engine;
 mod presentation;
-mod propagation;
 #[cfg(test)]
 mod tests;
 use super::Host;

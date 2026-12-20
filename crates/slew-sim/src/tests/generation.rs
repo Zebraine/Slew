@@ -30,39 +30,34 @@ fn verify(analysis: &Analysis, circuit: &Circuit) {
                 .id
         })
         .collect();
-    for compiled in [false, true] {
-        let mut sim = Simulator::default();
-        sim.synchronize(circuit);
-        // Reverse traversal exercises both rising and falling inputs after initial settle.
-        for row in (0..analysis.rows()).rev() {
-            for (i, id) in input_ids.iter().enumerate() {
-                sim.set_input(*id, u32::from(analysis.input_value(row, i).unwrap()));
-            }
-            if compiled {
-                sim.settle_compiled().unwrap();
-            } else {
-                sim.advance(1024);
-            }
-            assert!(
-                sim.diagnostics().is_empty(),
-                "row {row}: {:?}",
-                sim.diagnostics()
-            );
-            for (output, id) in analysis.outputs().iter().zip(&output_ids) {
-                let actual = sim
-                    .port_value(*id, 0)
-                    .unwrap()
-                    .number()
-                    .expect("generated output must be binary");
-                let expected = output.values()[row];
-                if expected != Cell::DontCare {
-                    assert_eq!(
-                        Cell::from(actual == 1),
-                        expected,
-                        "{} row {row}",
-                        output.name()
-                    );
-                }
+
+    let mut sim = Simulator::default();
+    sim.synchronize(circuit);
+    // Reverse traversal exercises both rising and falling inputs after initial settle.
+    for row in (0..analysis.rows()).rev() {
+        for (i, id) in input_ids.iter().enumerate() {
+            sim.set_input(*id, u32::from(analysis.input_value(row, i).unwrap()));
+        }
+        sim.settle().unwrap();
+        assert!(
+            sim.diagnostics().is_empty(),
+            "row {row}: {:?}",
+            sim.diagnostics()
+        );
+        for (output, id) in analysis.outputs().iter().zip(&output_ids) {
+            let actual = sim
+                .port_value(*id, 0)
+                .unwrap()
+                .number()
+                .expect("generated output must be binary");
+            let expected = output.values()[row];
+            if expected != Cell::DontCare {
+                assert_eq!(
+                    Cell::from(actual == 1),
+                    expected,
+                    "{} row {row}",
+                    output.name()
+                );
             }
         }
     }
@@ -197,7 +192,7 @@ fn expression_only_thirty_two_input_xor_simulates_with_standard_and_nand_gates()
                 for (i, id) in inputs.iter().enumerate() {
                     sim.set_input(*id, (row >> (31 - i)) & 1);
                 }
-                sim.settle_compiled().unwrap();
+                sim.settle().unwrap();
                 assert!(sim.diagnostics().is_empty());
                 assert_eq!(
                     sim.port_value(output, 0).unwrap().number(),

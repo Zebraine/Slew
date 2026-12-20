@@ -65,25 +65,8 @@ fn tone(v: Option<Signal>, mismatch: bool) -> &'static str {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum SimulationMode {
-    #[default]
-    Auto,
-    Stable,
-    Event,
-}
-
-#[derive(Clone)]
-enum Engine {
-    Stable,
-    Event { fallback: Option<String> },
-}
-
 pub(crate) struct Runtime {
     sim: ProjectSimulator,
-    mode: SimulationMode,
-    engine: Engine,
     template: Arc<Template>,
     lease: MemoryLease,
     failure: Option<String>,
@@ -126,11 +109,7 @@ impl Template {
 }
 
 impl Runtime {
-    pub(crate) fn open_template(
-        template: Arc<Template>,
-        mode: SimulationMode,
-        category: Category,
-    ) -> Result<Self> {
+    pub(crate) fn open_template(template: Arc<Template>, category: Category) -> Result<Self> {
         let compiled = &template.compilation.template;
         let lease = template.memory.try_reserve(
             compiled
@@ -156,11 +135,6 @@ impl Runtime {
         };
         let mut runtime = Self {
             sim,
-            mode,
-            engine: match mode {
-                SimulationMode::Event => Engine::Event { fallback: None },
-                SimulationMode::Stable | SimulationMode::Auto => Engine::Stable,
-            },
             template,
             lease,
             failure: None,
@@ -180,7 +154,6 @@ impl Runtime {
     ) -> Result<Value> {
         let before = self.sim.savepoint();
         let bytes = self.lease.bytes();
-        let engine = self.engine.clone();
         let failure = self.failure.clone();
         let origin = self.step_origin;
         let result = command(self);
@@ -190,7 +163,6 @@ impl Runtime {
             before
                 .rollback(&mut self.sim)
                 .map_err(|e| crate::Error::new("invalid_state", e))?;
-            self.engine = engine;
             self.failure = failure;
             self.step_origin = origin;
             self.lease.resize(bytes)?;
@@ -217,20 +189,11 @@ impl Runtime {
         if self.failure.is_some() {
             return;
         }
-        self.engine = match self.mode {
-            SimulationMode::Event => Engine::Event { fallback: None },
-            _ => match self.sim.prepare_compiled() {
-                Ok(_) => Engine::Stable,
-                Err(e) => Engine::Event {
-                    fallback: Some(e.to_string()),
-                },
-            },
-        };
         self.propagate();
     }
 
     fn propagate(&mut self) {
-        let outcome = self.settle_engine();
+        let outcome = self.sim.settle().map(|_| ());
         self.finish_propagation(outcome);
     }
 
@@ -239,22 +202,6 @@ impl Runtime {
             self.failure = Some(e.to_string());
         }
         self.check_execution();
-    }
-
-    fn settle_engine(&mut self) -> std::result::Result<(), slew_sim::stable::Error> {
-        match self.engine {
-            Engine::Stable => {
-                self.sim.settle_compiled()?;
-            }
-            Engine::Event { .. } => {
-                while self.sim.step() {
-                    if self.sim.runtime_plugin_failure().is_some() {
-                        break;
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 
     fn check_execution(&mut self) {
@@ -303,13 +250,6 @@ impl Runtime {
         json!({"id":def.id,"name":def.name})
     }
 
-    fn engine_info(&self) -> (&'static str, Option<&str>) {
-        match &self.engine {
-            Engine::Stable => ("stable", None),
-            Engine::Event { fallback } => ("event", fallback.as_deref()),
-        }
-    }
-
     fn compact(
         &self,
         project: &Project,
@@ -318,10 +258,9 @@ impl Runtime {
         watch: Option<&[Port<'_>]>,
     ) -> Value {
         let sim = &self.sim;
-        let (engine, fallback) = self.engine_info();
         let mut data = json!({"session_id":session,"main":project.main,"root":self.root_info(project),"enabled":sim.enabled(),"limited":sim.limited(),
             "steps":sim.steps() - self.step_origin,"ticks":sim.ticks(),"pending_count":sim.pending_count(),
-            "mode":self.mode,"engine":engine,"fallback_reason":fallback,"failure":self.failure,
+            "failure":self.failure,
             "diagnostics":self.diagnostics(&scope.path)});
         scope.describe(&mut data);
         if let Some(ports) = watch {
@@ -339,7 +278,6 @@ impl Runtime {
 
     fn full_state(&self, project: &Project, session: &str, scope: &Scope<'_>) -> Value {
         let sim = &self.sim;
-        let (engine, fallback) = self.engine_info();
         let mut components = Vec::new();
         let mut wires = Vec::new();
         let mut pins = Vec::new();
@@ -393,7 +331,7 @@ impl Runtime {
         }
         let diagnostics = self.diagnostics(&scope.path);
         json!({"session_id":session,"main":project.main,"root":self.root_info(project),"enabled":sim.enabled(),"limited":sim.limited(),"steps":sim.steps() - self.step_origin,"ticks":sim.ticks(),
-        "pending_count":sim.pending_count(),"mode":self.mode,"error":self.failure,"engine":engine,"wasm_engine":"wasmtime","fallback_reason":fallback,"components":components,"wires":wires,"pins":pins,"probes":probes,"inputs":inputs,"diagnostics":diagnostics,"plugins":self.template.plugins})
+        "pending_count":sim.pending_count(),"error":self.failure,"components":components,"wires":wires,"pins":pins,"probes":probes,"inputs":inputs,"diagnostics":diagnostics,"plugins":self.template.plugins})
     }
 
     fn diagnostics(&self, path: &[slew_core::Id]) -> Vec<Value> {

@@ -164,11 +164,9 @@ fn render(service: &mut Service, args: &ArgMatches) -> Result<Value> {
     let request = Request::from_json(json!({"tool":"project_render","arguments":fields}))?;
     let ticks = args.get_one::<u64>("ticks").copied();
     if args.get_flag("simulate") || ticks.is_some() {
-        let mode = args.get_one::<String>("mode").unwrap();
         let state = service.call(Request::SimulationOpen {
             session: session.clone(),
             circuit: selector,
-            mode: serde_json::from_value(json!(mode)).map_err(Error::invalid)?,
         })?;
         if let Some(error) = state["error"].as_str() {
             return Err(Error::new("invalid_state", error));
@@ -198,11 +196,9 @@ fn sim(service: &mut Service, args: &ArgMatches) -> Result<Value> {
     let mut fields = json!({"session":session});
     let (tool, structured, numbers): (_, &[_], &[_]) = match cmd {
         "run" => {
-            let mode = args.get_one::<String>("mode").unwrap();
             service.call(Request::SimulationOpen {
                 session,
                 circuit: circuit(args, "circuit"),
-                mode: serde_json::from_value(json!(mode)).map_err(Error::invalid)?,
             })?;
             fields["include_state"] = args.get_flag("include-state").into();
             (

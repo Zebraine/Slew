@@ -305,12 +305,12 @@ fn display_instances_hold_independent_segments_across_navigation() {
     }
     let mut s = ProjectSimulator::default();
     s.synchronize(&project, project.main);
-    s.advance(256);
+    s.settle().unwrap();
     for ((_, data, en), value) in instances.iter().zip([5, 9]) {
         s.set_input(*data, value);
         s.set_input(*en, 1);
     }
-    s.advance(256);
+    s.settle().unwrap();
     assert!(s.error().is_none());
     assert_eq!(
         segments(s.view(&[instances[0].0]).unwrap(), decoder).binary(),
@@ -321,15 +321,15 @@ fn display_instances_hold_independent_segments_across_navigation() {
         "1100111"
     );
     s.set_input(instances[0].2, 0);
-    s.advance(256);
+    s.settle().unwrap();
     for (_, data, _) in &instances {
         s.set_input(*data, 2);
     }
-    s.advance(256);
+    s.settle().unwrap();
     s.synchronize(&project, sub);
-    s.advance(256);
+    s.settle().unwrap();
     s.synchronize(&project, project.main);
-    s.advance(256);
+    s.settle().unwrap();
     assert_eq!(
         segments(s.view(&[instances[0].0]).unwrap(), decoder).binary(),
         "1101101"

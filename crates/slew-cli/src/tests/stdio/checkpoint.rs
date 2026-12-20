@@ -20,13 +20,13 @@ fn replay_and_branch_register_ram_and_opaque_wasm_state() {
         std::env::temp_dir().join(format!("checkpoint-{:016x}.lrs", getrandom::u64().unwrap()));
     fs::write(&path, native(project)).unwrap();
 
-    for (jobs, mode) in [("1", "event"), ("4", "stable")] {
+    for jobs in ["1", "4"] {
         let mut client = Client::start(&["serve", "--jobs", jobs]);
         let mut call = |tool: &str, args: Value| client.data(tool, args);
         let parent = call("project_open", json!({"path":path}))["session_id"].clone();
         let args = json!({"session":parent});
-        let opened = call("simulation_open", json!({"session":parent,"mode":mode}));
-        assert_eq!(opened["engine"], mode, "{opened}");
+        let opened = call("simulation_open", json!({"session":parent}));
+        assert_eq!(opened["created"], true);
         let write = |session: &Value, value: &str| json!({"session":session,"id":1,"action":"write","argument":format!("1 {value}")});
         call("simulation_reset", args.clone());
         call("simulation_plugin_action", write(&parent, "ABC"));
@@ -56,6 +56,9 @@ fn replay_and_branch_register_ram_and_opaque_wasm_state() {
         );
         assert_eq!(saved["ticks"], 1);
         assert_eq!(saved["steps"], baseline["steps"]);
+        for field in ["mode", "engine", "wasm_engine", "fallback_reason"] {
+            assert!(saved.get(field).is_none());
+        }
         assert_eq!(saved["label"], "one");
         let selection = json!({"session":parent,"checkpoint":saved["checkpoint_id"]});
         call(

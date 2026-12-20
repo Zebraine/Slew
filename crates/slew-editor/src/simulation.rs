@@ -151,7 +151,6 @@ pub enum SimulationAction {
         value: u16,
     },
     ToggleEnabled,
-    Step,
     Reset,
     Tick,
     ToggleTicks,

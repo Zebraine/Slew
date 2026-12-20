@@ -3,8 +3,7 @@ use crate::stable::{Error, Failure, Report};
 
 impl ProjectSimulator {
     /// Validate the complete hierarchy before any pending drive or state changes.
-    /// A rejected design can safely continue with the event engine.
-    pub fn prepare_compiled(&mut self) -> Result<Report, Error> {
+    pub fn prepare(&mut self) -> Result<Report, Error> {
         if let Some(error) = &self.error {
             return Err(Error {
                 path: vec![],
@@ -45,33 +44,42 @@ impl ProjectSimulator {
     }
 
     pub(crate) fn prepare_analysis(&mut self) -> Result<(), Error> {
-        self.prepare_compiled()?;
+        self.prepare()?;
         self.current_template()
             .schedule()?
             .require_combinational_topology()
     }
 
     /// Settle a stimulus completely, using simultaneous whole-design state samples.
-    pub fn settle_compiled(&mut self) -> Result<Report, Error> {
-        let mut report = self.prepare_compiled()?;
-        loop {
-            self.compiled_pass(&mut report)?;
-            if !self.stable_active {
-                return Ok(report);
-            }
-        }
+    pub fn settle(&mut self) -> Result<Report, Error> {
+        self.propagate_batches(true)
     }
 
     /// Execute one cooperative stable-state batch, without advancing clocks.
     /// `pending_count` includes unfinished state closure even with no queued drives.
-    /// Repeated calls retain the convergence budget; `step` switches back to events.
-    pub fn step_compiled(&mut self) -> Result<Report, Error> {
-        let mut report = self.prepare_compiled()?;
-        self.compiled_pass(&mut report)?;
-        Ok(report)
+    /// Repeated calls retain the convergence budget.
+    pub fn step_batch(&mut self) -> Result<Report, Error> {
+        self.propagate_batches(false)
     }
 
-    fn compiled_pass(&mut self, report: &mut Report) -> Result<(), Error> {
+    fn propagate_batches(&mut self, settle: bool) -> Result<Report, Error> {
+        self.prepare()
+            .and_then(|mut report| {
+                loop {
+                    self.run_batch(&mut report)?;
+                    if !settle || !self.stable_active {
+                        return Ok(report);
+                    }
+                }
+            })
+            .inspect_err(|error| {
+                if matches!(error.reason, Failure::Plugin { .. }) {
+                    self.enabled = false;
+                }
+            })
+    }
+
+    fn run_batch(&mut self, report: &mut Report) -> Result<(), Error> {
         let starting = !self.stable_active;
         if starting {
             self.progress.restart();
@@ -131,8 +139,12 @@ impl ProjectSimulator {
                 }
             }
             if let Some(error) = error {
-                for instance in self.states.values_mut() {
-                    instance.sim.discard_stable_plugin_samples();
+                for active in &schedule.active {
+                    self.states
+                        .get_mut(&active.path)
+                        .unwrap()
+                        .sim
+                        .discard_stable_plugin_samples();
                 }
                 return Err(error);
             }
@@ -204,28 +216,6 @@ impl ProjectSimulator {
                 sim.seed_pending(port, bit);
             }
         });
-    }
-
-    pub(super) fn resume_event(&mut self) {
-        self.materialize_views();
-        self.links = links::Cache::default();
-        if !std::mem::take(&mut self.stable_active) {
-            return;
-        }
-        // A compiled pass may already have committed a clock without sampling it,
-        // or sampled plugin/RAM state without scheduling its new outputs. Requeue
-        // current drives (preserving newer pending values) and evaluate all readers
-        // in the next event batch, even if those drives do not change network values.
-        for instance in self.states.values_mut() {
-            let sim = &mut instance.sim;
-            sim.restore_event_drives();
-            for (&port, &value) in &sim.drives {
-                sim.pending.entry(port).or_insert(value);
-            }
-            sim.initial_batch = true;
-            sim.invalidate_stable_values();
-        }
-        self.progress.restart();
     }
 }
 

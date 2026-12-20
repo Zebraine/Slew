@@ -1,5 +1,5 @@
 //! Private stable storage. Resolution already owns the committed driver
-//! vector. Only the event scheduler needs a second, port-keyed copy.
+//! vector while the indexed layout is active.
 use super::*;
 use crate::{
     budget::{Estimate, Lease},
@@ -119,7 +119,6 @@ impl Dense {
             changed: WorkSet::reserved(nets),
             _lease: lease,
         });
-        // Preserve forced event-resume batches, including unchanged drives.
         for (port, &value) in &sim.pending {
             let driver = *sim.network.driver_indices.get(port)?;
             dense.pending[driver] = Some(value);
@@ -175,8 +174,8 @@ impl Dense {
 }
 
 impl Simulator {
-    /// Restore the event maps and canonical bit cache at a mode boundary only.
-    pub(crate) fn restore_event_drives(&mut self) {
+    /// Keep committed and pending drives when releasing an indexed layout.
+    pub(crate) fn release_dense(&mut self) {
         if let Some(dense) = self.dense.take() {
             for (driver, &port) in self.network.drivers.iter().enumerate() {
                 if let Some(value) = self.resolution.drive(driver) {

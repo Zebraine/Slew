@@ -61,7 +61,7 @@ fn generated_logic_analyzes_regenerates_and_keeps_document_and_runtime_unchanged
             .unwrap()
             .id;
         live.set_input(pin, 1);
-        live.settle_compiled().unwrap();
+        live.settle().unwrap();
         live.set_enabled(false);
         let state = (
             live.input(pin),

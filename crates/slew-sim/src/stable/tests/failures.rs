@@ -4,7 +4,7 @@ use slew_core::{Circuit, FlipFlop, Gate};
 use super::support::*;
 
 #[test]
-fn unsupported_preflight_is_atomic_and_the_event_engine_remains_available() {
+fn malformed_plugin_preflight_is_atomic_and_recovers_after_removal() {
     let mut c = Circuit::default();
     let input = add(&mut c, Kind::Pin, 1);
     let gate = chain(&mut c, input, 3);
@@ -18,10 +18,10 @@ fn unsupported_preflight_is_atomic_and_the_event_engine_remains_available() {
         sim.values.clone(),
         sim.steps(),
     );
-    assert_eq!(
-        sim.settle_compiled().unwrap_err().reason,
-        Failure::UnsupportedComponent(unsupported)
-    );
+    assert!(matches!(
+        sim.settle().unwrap_err().reason,
+        Failure::InvalidProject(_)
+    ));
     assert_eq!(
         (
             sim.drives.clone(),
@@ -31,7 +31,9 @@ fn unsupported_preflight_is_atomic_and_the_event_engine_remains_available() {
         ),
         before
     );
-    sim.advance(128);
+    c.remove(&[unsupported].into());
+    sim.synchronize(&c);
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(gate, 0), Some(Value::known(1, 1)));
 }
 
@@ -45,7 +47,7 @@ fn state_only_conflicts_resolve_and_level_triggers_are_supported() {
     let mut sim = Simulator::default();
     sim.synchronize(&c);
     sim.set_input(conflicting, 1);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(ff, 2), Some(Value::filled(1, Bit::Error)));
     assert!(
         sim.diagnostics()
@@ -54,12 +56,12 @@ fn state_only_conflicts_resolve_and_level_triggers_are_supported() {
     );
     c.remove(&BTreeSet::from([conflicting]));
     sim.synchronize(&c);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     let mut comp = c.component(ff).unwrap().clone();
     comp.sequential.trigger = Trigger::High;
     c.replace_component(comp);
     sim.synchronize(&c);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
 }
 
 #[test]
@@ -72,10 +74,7 @@ fn asynchronous_state_oscillation_is_bounded_and_can_recover_after_edit() {
     link(&mut c, (inv, 0), (ff, 4)); // /Q presets it.
     let mut sim = Simulator::default();
     sim.synchronize(&c);
-    assert_eq!(
-        sim.settle_compiled().unwrap_err().reason,
-        Failure::PropagationLimit
-    );
+    assert_eq!(sim.settle().unwrap_err().reason, Failure::PropagationLimit);
     assert!(sim.limited());
     assert!(!sim.enabled());
     assert!(
@@ -85,7 +84,7 @@ fn asynchronous_state_oscillation_is_bounded_and_can_recover_after_edit() {
     );
     c.remove(&BTreeSet::from([inv]));
     sim.synchronize(&c);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert!(!sim.limited());
     assert_eq!(sim.pending_count(), 0);
 }

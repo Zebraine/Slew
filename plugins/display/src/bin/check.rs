@@ -1,4 +1,4 @@
-//! Validate the actual artifact through event, stable, raster, circuit and file paths.
+//! Validate the actual artifact through Stable, raster, circuit and file paths.
 use slew_plugin::{Plugin, Registry};
 use slew_plugin_api::*;
 use std::sync::Arc;
@@ -86,61 +86,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut registry = Registry::default();
     registry.insert(plugin)?;
     let Fixture { project, ids, a, b } = fixture(&c, &path)?;
-    for stable in [false, true] {
-        let mut sim = slew_sim::Simulator::default();
-        sim.set_plugins(registry.clone());
-        sim.synchronize(&project.main_circuit().circuit);
-        let settle = |sim: &mut slew_sim::Simulator| -> Result<(), String> {
-            if stable {
-                sim.settle_compiled()
-                    .map(|_| ())
-                    .map_err(|e| format!("{e:?}"))
-            } else {
-                sim.advance(4096);
-                Ok(())
-            }
-        };
-        settle(&mut sim)?;
-        let blank = sim.plugin_raster(a).ok_or("No initial raster")?.clone();
-        for (id, value) in ids.iter().zip([0, 2, 3, 224, 1, 0, 0]) {
-            sim.set_input(*id, value);
-        }
-        settle(&mut sim)?;
-        sim.set_input(ids[0], 1);
-        settle(&mut sim)?;
-        assert!(Arc::ptr_eq(&blank, sim.plugin_raster(a).unwrap()));
-        sim.set_input(ids[0], 0);
-        sim.set_input(ids[6], 1);
-        settle(&mut sim)?;
-        sim.set_input(ids[0], 1);
-        settle(&mut sim)?;
-        let image = sim.plugin_raster(a).unwrap();
-        let index = (3 * 16 + 2) * 4;
-        assert_eq!(&image.pixels[index..index + 4], &[255, 0, 0, 255]);
-        assert_eq!(sim.plugin_raster(b).unwrap().pixels, blank.pixels);
-        // Publish another pixel while hidden. Both engines must retain the
-        // framebuffer and redraw it on return without a new input edge.
-        sim.set_headless(true);
-        assert!(sim.plugin_raster(a).is_none());
-        sim.set_input(ids[0], 0);
-        sim.set_input(ids[3], 3);
-        settle(&mut sim)?;
-        sim.set_input(ids[0], 1);
-        if stable {
-            let report = sim.settle_compiled()?;
-            assert_eq!(report.evaluated_plugins, 0);
-            assert!(report.sampled_plugins > 0);
-        } else {
-            settle(&mut sim)?;
-        }
-        assert!(sim.plugin_raster(a).is_none());
-        sim.set_headless(false);
-        settle(&mut sim)?;
-        let image = sim.plugin_raster(a).ok_or("No restored raster")?;
-        assert_eq!(&image.pixels[index..index + 4], &[0, 0, 255, 255]);
-        assert_eq!(sim.plugin_raster(b).unwrap().pixels, blank.pixels);
-        assert_eq!(sim.plugin_errors().count(), 0);
+    let mut sim = slew_sim::Simulator::default();
+    sim.set_plugins(registry.clone());
+    sim.synchronize(&project.main_circuit().circuit);
+    sim.settle()?;
+    let blank = sim.plugin_raster(a).ok_or("No initial raster")?.clone();
+    for (id, value) in ids.iter().zip([0, 2, 3, 224, 1, 0, 0]) {
+        sim.set_input(*id, value);
     }
+    sim.settle()?;
+    sim.set_input(ids[0], 1);
+    sim.settle()?;
+    assert!(Arc::ptr_eq(&blank, sim.plugin_raster(a).unwrap()));
+    sim.set_input(ids[0], 0);
+    sim.set_input(ids[6], 1);
+    sim.settle()?;
+    sim.set_input(ids[0], 1);
+    sim.settle()?;
+    let image = sim.plugin_raster(a).unwrap();
+    let index = (3 * 16 + 2) * 4;
+    assert_eq!(&image.pixels[index..index + 4], &[255, 0, 0, 255]);
+    assert_eq!(sim.plugin_raster(b).unwrap().pixels, blank.pixels);
+    // Publish another pixel while hidden. Retain the
+    // framebuffer and redraw it on return without a new input edge.
+    sim.set_headless(true);
+    assert!(sim.plugin_raster(a).is_none());
+    sim.set_input(ids[0], 0);
+    sim.set_input(ids[3], 3);
+    sim.settle()?;
+    sim.set_input(ids[0], 1);
+    let report = sim.settle()?;
+    assert_eq!(report.evaluated_plugins, 0);
+    assert!(report.sampled_plugins > 0);
+
+    assert!(sim.plugin_raster(a).is_none());
+    sim.set_headless(false);
+    sim.settle()?;
+    let image = sim.plugin_raster(a).ok_or("No restored raster")?;
+    assert_eq!(&image.pixels[index..index + 4], &[0, 0, 255, 255]);
+    assert_eq!(sim.plugin_raster(b).unwrap().pixels, blank.pixels);
+    assert_eq!(sim.plugin_errors().count(), 0);
     let text = slew_file::serialize(&project)?;
     let parsed = slew_file::parse(&text)?;
     assert!(parsed.warnings.is_empty());

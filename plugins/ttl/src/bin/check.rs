@@ -115,28 +115,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             let id = circuit.add_component(c);
-            let mut slow = slew_sim::Simulator::default();
-            let mut fast = slew_sim::Simulator::default();
-            for sim in [&mut slow, &mut fast] {
-                sim.set_plugins(registry.clone());
-                sim.synchronize(&circuit);
-            }
-            slow.advance(128);
-            fast.settle_compiled()?;
-            assert_eq!(slow.plugin_errors().count(), 0);
-            assert_eq!(fast.plugin_errors().count(), 0);
+            let mut sim = slew_sim::Simulator::default();
+            sim.set_plugins(registry.clone());
+            sim.synchronize(&circuit);
+            sim.settle()?;
+            assert_eq!(sim.plugin_errors().count(), 0);
             for &[_, _, out] in chip.kind.gates() {
                 let i = chip.index(out);
-                assert_eq!(slow.port_value(id, i), fast.port_value(id, i));
-                assert!(slow.port_value(id, i).unwrap().number().is_some());
+                assert!(sim.port_value(id, i).unwrap().number().is_some());
             }
             let text = slew_file::serialize(&slew_core::Project::single("main", circuit))?;
             assert!(slew_file::parse(&text)?.warnings.is_empty());
-            slow.set_plugins(Registry::default());
-            slow.advance(128);
-            assert_eq!(slow.plugin_errors().count(), 1);
+            sim.set_plugins(Registry::default());
+            sim.settle().unwrap();
+            assert_eq!(sim.plugin_errors().count(), 1);
             assert_eq!(
-                slow.port_value(id, chip.index(chip.kind.gates()[0][2]))
+                sim.port_value(id, chip.index(chip.kind.gates()[0][2]))
                     .unwrap()
                     .bit(0),
                 Bit::Error

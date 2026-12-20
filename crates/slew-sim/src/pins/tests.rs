@@ -16,7 +16,7 @@ fn tristate_pokes_preserve_other_bits_pause_and_reset() {
         let binary = circuit.add_component(Component::new(Kind::Pin, Point::new(100, 0)));
         let mut sim = Simulator::default();
         sim.synchronize(&circuit);
-        sim.advance(16);
+        sim.settle().unwrap();
         assert_eq!(
             sim.port_value(id, 0),
             Some(Value::filled(bits, Bit::Unknown))
@@ -28,7 +28,7 @@ fn tristate_pokes_preserve_other_bits_pause_and_reset() {
             if bits > 1 {
                 assert_eq!(sim.input(id).unwrap().bit(0), Bit::Unknown);
             }
-            sim.step();
+            sim.settle().unwrap();
             assert_eq!(sim.port_value(id, 0).unwrap().bit(bits - 1), next);
         }
         sim.set_input(id, u32::MAX);
@@ -60,7 +60,7 @@ fn hierarchical_pin_pulls_match_initial_and_changed_four_state_matrix() {
             sim.synchronize(&circuit);
             let unknown = Value::filled(4, Bit::Unknown);
             sim.external_input(id, unknown);
-            sim.advance(16);
+            sim.settle().unwrap();
             let expected = if tri || pull == PinPull::None {
                 unknown
             } else {
@@ -75,7 +75,7 @@ fn hierarchical_pin_pulls_match_initial_and_changed_four_state_matrix() {
                 unknown,
             ] {
                 sim.external_input(id, value);
-                sim.advance(16);
+                sim.settle().unwrap();
                 let expected = match pull {
                     PinPull::None => value,
                     PinPull::Up => match value.binary().as_str() {
@@ -128,12 +128,12 @@ fn pulled_instances_are_isolated_and_nested_pokes_cannot_override_parent() {
     project.refresh_interfaces(false);
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&project, project.main);
-    sim.advance(64);
+    sim.settle().unwrap();
     let (instance, input) = pairs[0];
     sim.set_input(input, 0);
-    sim.advance(64);
+    sim.settle().unwrap();
     sim.set_input_unknown_at(&[], input);
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(
         sim.view(&[instance]).unwrap().port_value(child_output, 0),
         Some(Value::known(1, 1))
@@ -143,13 +143,13 @@ fn pulled_instances_are_isolated_and_nested_pokes_cannot_override_parent() {
         Some(Value::filled(1, Bit::Unknown))
     );
     sim.set_input_unknown_at(&[instance], child_input);
-    sim.advance(16);
+    sim.settle().unwrap();
     assert_eq!(
         sim.view(&[instance]).unwrap().input(child_input),
         Some(Value::known(1, 1))
     );
     sim.reset();
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(
         sim.view(&[instance]).unwrap().port_value(child_output, 0),
         Some(Value::filled(1, Bit::Unknown))

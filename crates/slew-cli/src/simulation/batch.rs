@@ -1,6 +1,6 @@
 //! Validate and pin immutable inputs on the session owner. Only the case
 //! workers create private simulators, plugin stores and waveform buffers.
-use super::{Runtime, Saved, SimulationMode, Template, testbench};
+use super::{Runtime, Saved, Template, testbench};
 use crate::{Error, Result, Service, memory::Category, project::Session, supplied};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,8 +22,6 @@ pub struct Batch {
     pub(crate) session: String,
     #[serde(default, deserialize_with = "supplied")]
     circuit: Option<Value>,
-    #[serde(default, deserialize_with = "supplied")]
-    mode: Option<SimulationMode>,
     #[serde(default, deserialize_with = "supplied")]
     checkpoint: Option<String>,
     #[serde(default, deserialize_with = "supplied")]
@@ -51,7 +49,7 @@ struct Case {
 }
 
 enum Seed {
-    Fresh(Arc<Template>, SimulationMode),
+    Fresh(Arc<Template>),
     Saved(Saved),
 }
 
@@ -64,7 +62,7 @@ struct Prepared {
 impl Prepared {
     fn run(self, session: &str, watch: &[Value]) -> Result<Value> {
         let runtime = match self.seed {
-            Seed::Fresh(template, mode) => Runtime::open_template(template, mode, Category::Batch)?,
+            Seed::Fresh(template) => Runtime::open_template(template, Category::Batch)?,
             Seed::Saved(saved) => saved.fork(Category::Batch)?,
         };
         self.plan.execute(runtime, session, watch)
@@ -73,7 +71,7 @@ impl Prepared {
 
 fn check_selection(checkpoint: bool, selected: bool) -> Result<()> {
     if checkpoint && selected {
-        return Err(Error::invalid("A checkpoint pins its circuit and mode."));
+        return Err(Error::invalid("A checkpoint pins its circuit."));
     }
     Ok(())
 }
@@ -95,10 +93,7 @@ impl Batch {
                     .min(MAX_JOBS)
             })
             .min(total);
-        check_selection(
-            self.checkpoint.is_some(),
-            self.circuit.is_some() || self.mode.is_some(),
-        )?;
+        check_selection(self.checkpoint.is_some(), self.circuit.is_some())?;
         let saved = self
             .checkpoint
             .as_deref()
@@ -128,10 +123,7 @@ impl Batch {
                 .map(|id| doc.saved(id))
                 .transpose()?
                 .or_else(|| saved.clone());
-            check_selection(
-                snapshot.is_some(),
-                spec.circuit.is_some() || spec.mode.is_some(),
-            )?;
+            check_selection(snapshot.is_some(), spec.circuit.is_some())?;
             spec.reset = spec.reset.or(self.reset).or(Some(snapshot.is_none()));
             spec.auto_settle = spec.auto_settle.or(self.auto_settle);
             let seed = if let Some(snapshot) = snapshot {
@@ -154,10 +146,7 @@ impl Batch {
                         entry.insert(template)
                     }
                 };
-                Seed::Fresh(
-                    template.clone(),
-                    spec.mode.or(self.mode).unwrap_or_default(),
-                )
+                Seed::Fresh(template.clone())
             };
             let plan = spec.prepare(service)?;
             if let Some(path) = plan.output()

@@ -1,7 +1,7 @@
 //! Structural discovery for expression compilation, independent of signal values.
 //!
 //! Regions describe pure acyclic functions of their boundary inputs. They do not
-//! certify timing-safe substitution into an event-driven parent. Discovery never
+//! certify timing-safe substitution into a parent circuit. Discovery never
 //! changes propagation, samples state, or assumes that a subcircuit is stateless.
 mod expression;
 pub(crate) use expression::InlineFrame;

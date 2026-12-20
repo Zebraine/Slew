@@ -2,7 +2,7 @@ use super::super::*;
 use crate::ProjectSimulator;
 use slew_core::{Circuit, Point, Project};
 fn settle(s: &mut Simulator) {
-    s.advance(128);
+    s.settle().unwrap();
     assert_eq!(s.pending_count(), 0);
     assert!(!s.limited());
 }
@@ -99,9 +99,9 @@ fn dip_outputs_are_separate_and_resize_truncates_then_zero_extends() {
     assert_eq!(sim.port_value(id, 31), Some(Value::known(1, 0)));
     sim.set_enabled(false);
     sim.toggle_input(id, 31);
-    sim.advance(64);
+    assert!(sim.pending_count() > 0);
     assert_eq!(sim.port_value(id, 31), Some(Value::known(1, 0)));
-    sim.step();
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(id, 31), Some(Value::known(1, 1)));
     sim.reset();
     sim.set_enabled(true);
@@ -127,10 +127,10 @@ fn slider_is_document_state_shared_across_instances_switches_are_independent() {
     }
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, root);
-    sim.advance(128);
+    sim.settle().unwrap();
     sim.toggle_input_at(&[ids[0]], sw, 0);
     sim.toggle_input_at(&[ids[1]], dip, 3);
-    sim.advance(128);
+    sim.settle().unwrap();
     for (i, id) in ids.iter().enumerate() {
         let s = sim.view(&[*id]).unwrap();
         assert_eq!(s.input(sw).unwrap().number(), Some(u32::from(i == 0)));
@@ -151,7 +151,7 @@ fn slider_is_document_state_shared_across_instances_switches_are_independent() {
         .io
         .slider_value = u32::MAX;
     sim.synchronize(&p, root);
-    sim.advance(128);
+    sim.settle().unwrap();
     for id in &ids {
         assert_eq!(
             sim.view(&[*id])
@@ -167,7 +167,7 @@ fn slider_is_document_state_shared_across_instances_switches_are_independent() {
         Some(1)
     );
     sim.reset();
-    sim.advance(128);
+    sim.settle().unwrap();
     for id in ids {
         let s = sim.view(&[id]).unwrap();
         assert_eq!(s.input(sw).unwrap().number(), Some(0));

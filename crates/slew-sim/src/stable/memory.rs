@@ -1,4 +1,4 @@
-//! Pure RAM reads and simultaneous write samples in the opt-in stable scheduler.
+//! Pure RAM reads and simultaneous write samples in the stable scheduler.
 use super::*;
 use slew_core::MemoryRole;
 

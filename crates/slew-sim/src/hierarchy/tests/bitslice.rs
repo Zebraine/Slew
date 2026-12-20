@@ -56,7 +56,7 @@ fn compare(project: &Project) {
                     .sim
                     .set_input_value(pin.id, column[lane]);
             }
-            sim.settle_compiled().unwrap();
+            sim.settle().unwrap();
             assert_eq!(row.len(), model.outputs().len());
             for (pin, v) in model.outputs().iter().zip(row) {
                 let scalar = sim.view(&[]).unwrap().port_value(pin.id, 0).unwrap();
@@ -239,7 +239,7 @@ fn feedback_and_width_mismatches_cannot_enter_the_batch_program() {
         assert!(failure.to_string().contains(reason), "{failure}");
         let mut sim = ProjectSimulator::default();
         sim.synchronize(&project, project.main);
-        sim.prepare_compiled().unwrap();
+        sim.prepare().unwrap();
         let error = schedule::Schedule::flatten(&sim).err().unwrap();
         assert!(error.to_string().contains(reason), "{error}");
     }

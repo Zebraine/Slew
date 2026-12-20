@@ -177,7 +177,9 @@ impl ProjectSimulator {
         if self.plugins.same(&plugins) {
             return;
         }
-        self.resume_event();
+        self.materialize_views();
+        self.links = links::Cache::default();
+        self.stable_active = false;
         self.plugins = plugins;
         self.template = None;
         for instance in self.states.values_mut().chain(
@@ -229,13 +231,15 @@ impl ProjectSimulator {
         self.materialize_views();
         self.links = links::Cache::default();
         let same_root = self.root == root;
-        if !same_root {
-            self.resume_event();
-        }
         let mut old = if same_root {
             std::mem::take(&mut self.states)
         } else {
             if !self.states.is_empty() && project.circuit(self.root).is_some() {
+                // A state-only transition can require another pass without
+                // leaving any pending drives to wake the restored root.
+                if self.stable_active {
+                    self.states.get_mut(&[][..]).unwrap().sim.needs_evaluation = true;
+                }
                 for instance in self.states.values_mut() {
                     instance.sim.release_stable();
                 }
@@ -291,7 +295,7 @@ impl ProjectSimulator {
         match compiled {
             Ok(changed) => {
                 if changed {
-                    self.resume_event();
+                    self.stable_active = false;
                     // A descendant edit can change its ancestor's expression program.
                     // A shared convergence stop also marked unchanged instances.
                     for state in self.states.values_mut() {
@@ -390,34 +394,6 @@ impl ProjectSimulator {
             self.progress.restart();
             for state in self.states.values_mut() {
                 state.sim.set_enabled(true);
-            }
-        }
-    }
-    pub fn step(&mut self) -> bool {
-        if self.limited || self.error.is_some() {
-            return false;
-        }
-        self.resume_event();
-        let mut advanced = false;
-        for state in self.states.values_mut() {
-            advanced |= state.sim.step();
-        }
-        self.refresh_bridges();
-        if advanced {
-            let exhausted = self.progress.record_batch(self.pending_count() != 0);
-            if exhausted || self.states.values().any(|s| s.sim.limited()) {
-                self.limited = true;
-                self.enabled = false;
-            }
-        }
-        advanced
-    }
-    pub fn advance(&mut self, budget: usize) {
-        if self.enabled {
-            for _ in 0..budget {
-                if !self.step() {
-                    break;
-                }
             }
         }
     }

@@ -3,25 +3,13 @@ use slew_core::{
     Arithmetic, Circuit, Component, FlipFlop, Gate, Kind, Latch, Plexer, Point, Trigger,
 };
 
-// Former scheduling rule: resolve all nets and evaluate all entries after each batch.
-// Keep this independent of the incremental resolver and its dirty-reader selection.
-fn full_step(s: &mut Simulator) -> bool {
-    if s.pending.is_empty() || s.limited {
-        return false;
-    }
-    s.drives.extend(std::mem::take(&mut s.pending));
-    s.values = s.network.resolve(&s.drives);
-    s.schedule_components(false, None);
-    if s.progress.record_batch(!s.pending.is_empty()) {
-        s.limited = true;
-        s.enabled = false;
-    }
-    true
-}
 fn compare(a: &Simulator, b: &Simulator) {
     assert_eq!(a.values, b.values, "resolved nets");
-    assert_eq!(a.pending, b.pending, "next batch");
-    assert_eq!(a.drives, b.drives, "committed drivers");
+    assert_eq!(a.pending_count(), b.pending_count());
+    for &(id, port) in &a.network.drivers {
+        assert_eq!(a.drive_value(id, port), b.drive_value(id, port));
+    }
+    assert_eq!(b.values, b.network.resolve(&b.drives));
     assert_eq!(a.inputs, b.inputs);
     assert_eq!(a.steps(), b.steps());
     assert_eq!(a.limited(), b.limited());
@@ -35,20 +23,15 @@ fn compare(a: &Simulator, b: &Simulator) {
     }
 }
 fn settle(a: &mut Simulator, b: &mut Simulator) {
+    assert_eq!(
+        a.settle().unwrap(),
+        crate::budget::without_acceleration(|| b.settle()).unwrap()
+    );
     compare(a, b);
-    for _ in 0..=crate::PROPAGATION_LIMIT {
-        let advanced = a.step();
-        assert_eq!(advanced, full_step(b));
-        compare(a, b);
-        if !advanced {
-            return;
-        }
-    }
-    panic!("unbounded propagation");
 }
 
 #[test]
-fn selective_scheduling_matches_full_batches_through_state_events_and_rebuilds() {
+fn dense_scheduling_matches_sparse_resolution_through_state_events_and_rebuilds() {
     let mut circuit = Circuit::default();
     let mut pins = vec![];
     let mut ids = vec![];
@@ -165,23 +148,14 @@ fn unchanged_networks_do_not_schedule_unrelated_readers() {
     }
     let mut sim = Simulator::default();
     sim.synchronize(&circuit);
-    sim.advance(16);
+    sim.settle().unwrap();
     sim.set_input(inputs[17], 1);
-    assert!(sim.step());
+    assert_eq!(sim.settle().unwrap().evaluated_instructions, 1);
     assert_eq!(sim.changed_nets.items.len(), 1);
-    let affected: Vec<_> = sim
-        .plan
-        .single
-        .iter()
-        .filter(|e| e.affected(Some(&sim.changed_nets)))
-        .map(|e| e.component)
-        .collect();
-    assert_eq!(affected, [35]);
-    assert_eq!(sim.pending_count(), 1);
-    sim.advance(16);
+    assert_eq!(sim.pending_count(), 0);
     sim.set_input(inputs[17], 0);
     sim.set_input(inputs[17], 1);
-    assert!(!sim.step(), "cancelled changes must not invent a batch");
+    assert_eq!(sim.settle().unwrap().evaluated_instructions, 0);
 }
 
 #[test]
@@ -202,9 +176,10 @@ fn unrelated_family_attributes_preserve_pending_gate_propagation() {
         let id = circuit.add_component(gate);
         let mut a = Simulator::default();
         let mut b = Simulator::default();
+        a.synchronize(&circuit);
+        b.synchronize(&circuit);
+        settle(&mut a, &mut b);
         for sim in [&mut a, &mut b] {
-            sim.synchronize(&circuit);
-            sim.advance(32);
             for &input in &inputs {
                 sim.set_input(input, 1);
             }
@@ -285,16 +260,18 @@ fn masked_level_triggered_state_keeps_existing_per_batch_semantics_and_limit() {
     for s in [&mut a, &mut b] {
         s.synchronize(&circuit);
     }
-    settle(&mut a, &mut b);
+    let failure = a.settle().unwrap_err();
+    assert_eq!(failure.reason, crate::stable::Failure::PropagationLimit);
+    assert_eq!(
+        failure,
+        crate::budget::without_acceleration(|| b.settle()).unwrap_err()
+    );
+    compare(&a, &b);
     assert!(a.limited());
     assert_eq!(a.port_value(id, 0), Some(Value::filled(1, Bit::Error)));
     assert!(a.changed_nets.items.is_empty());
-    let mut stable = Simulator::default();
-    stable.synchronize(&circuit);
     assert_eq!(
-        stable.settle_compiled().unwrap_err().reason,
+        a.settle().unwrap_err().reason,
         crate::stable::Failure::PropagationLimit
     );
-    assert!(stable.limited());
-    assert!(stable.changed_nets.items.is_empty());
 }

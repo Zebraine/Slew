@@ -19,7 +19,7 @@ fn fixed_sources_and_probe_width_follow_runtime_and_survive_reset() {
         let mut sim = run(&circuit);
         assert_eq!(sim.port_value(probe, 0), Some(Value::known(32, expected)));
         sim.reset();
-        sim.advance(8);
+        sim.settle().unwrap();
         assert_eq!(sim.port_value(probe, 0), Some(Value::known(32, expected)));
     }
     let probe = circuit.add_component(Component::new(Kind::Probe, Point::new(400, 0)));
@@ -171,7 +171,7 @@ fn changing_source_value_or_bit_mapping_recompiles_but_probe_radix_does_not() {
         .unwrap()
         .constant = 0x5a;
     assert!(sim.synchronize(&circuit));
-    sim.advance(16);
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(probe, 0), Some(Value::known(8, 0x5a)));
 }
 
@@ -198,7 +198,7 @@ fn west_centered_splitter_combines_31_bit_zero_and_comparison_without_mismatch()
     c.add_wire(Point::new(320, 910), Point::new(430, 910));
     let mut sim = Simulator::default();
     sim.synchronize(&c);
-    sim.advance(64);
+    sim.settle().unwrap();
     assert!(sim.diagnostics().is_empty());
     assert_eq!(sim.port_value(id, 0), Some(Value::known(32, 1)));
 }

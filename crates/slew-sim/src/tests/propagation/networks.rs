@@ -12,7 +12,7 @@ fn conflicting_drivers_resolve_per_bit_and_recover() {
     let mut sim = run(&circuit);
     sim.set_input(a, 10);
     sim.set_input(b, 12);
-    sim.advance(4);
+    sim.settle().unwrap();
     assert_eq!(sim.wire_value(wire).unwrap().binary(), "1EE0");
     assert!(
         sim.diagnostics()
@@ -20,7 +20,7 @@ fn conflicting_drivers_resolve_per_bit_and_recover() {
             .any(|d| d.problem == Problem::ErrorSignal)
     );
     sim.set_input(b, 10);
-    sim.advance(4);
+    sim.settle().unwrap();
     assert_eq!(sim.wire_value(wire).unwrap().number(), Some(10));
     assert!(sim.diagnostics().is_empty());
 }
@@ -38,17 +38,17 @@ fn crossings_stay_separate_until_an_endpoint_or_port_joins_them() {
         .unwrap();
     let mut sim = run(&circuit);
     sim.set_input(b, 1);
-    sim.advance(16);
+    sim.settle().unwrap();
     assert_eq!(sim.wire_value(horizontal).unwrap().number(), Some(0));
     assert_eq!(sim.wire_value(vertical).unwrap().number(), Some(1));
     let port = pin(&mut circuit, Point::ZERO, 1, true);
     sim.synchronize(&circuit);
-    sim.advance(16);
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(port, 0).unwrap().bit(0), Bit::Error);
     circuit.remove(&[port].into());
     circuit.add_wire(Point::ZERO, Point::new(50, 0));
     sim.synchronize(&circuit);
-    sim.advance(16);
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(a, 0).unwrap().bit(0), Bit::Error);
 }
 
@@ -65,14 +65,14 @@ fn tunnel_labels_are_case_sensitive_and_width_mismatches_are_not_separate_nets()
     }
     let mut sim = run(&circuit);
     sim.set_input(source, 1);
-    sim.advance(4);
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(ids[1], 0).unwrap().number(), Some(1));
     assert_eq!(sim.port_value(ids[2], 0).unwrap().bit(0), Bit::Unknown);
     let mut changed = circuit.component(ids[1]).unwrap().clone();
     changed.bits = 4;
     circuit.replace_component(changed);
     sim.synchronize(&circuit);
-    sim.advance(4);
+    sim.settle().unwrap();
     assert!(
         sim.diagnostics()
             .iter()
@@ -101,7 +101,7 @@ fn port_reads_follow_width_repairs_and_deleted_connections() {
     circuit.replace_component(edited);
     assert!(sim.synchronize(&circuit));
     sim.set_input(source, 0xa5);
-    sim.advance(16);
+    sim.settle().unwrap();
     for id in [source, output, probe] {
         assert!(!sim.port_mismatch(id, 0));
         assert_eq!(sim.port_value(id, 0), Some(Value::known(8, 0xa5)));
@@ -109,7 +109,7 @@ fn port_reads_follow_width_repairs_and_deleted_connections() {
     }
     circuit.remove(&[source, output].into());
     assert!(sim.synchronize(&circuit));
-    sim.advance(16);
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(source, 0), None);
     assert_eq!(sim.port_value(output, 0), None);
     assert_eq!(
@@ -134,13 +134,13 @@ fn normalization_preserves_connected_junction_signals_and_insulated_crossings() 
     let mut s = run(&c);
     s.set_input(input, 1);
     s.set_input(other, 1);
-    s.advance(64);
+    s.settle().unwrap();
     let values = (s.port_value(connected, 0), s.port_value(isolated, 0));
     assert_eq!(values.0.unwrap().number(), Some(1));
     assert_eq!(values.1.unwrap().bit(0), Bit::Unknown);
     c.normalize_wires();
     s.synchronize(&c);
-    s.advance(64);
+    s.settle().unwrap();
     assert_eq!(
         (s.port_value(connected, 0), s.port_value(isolated, 0)),
         values

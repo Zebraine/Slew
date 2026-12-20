@@ -1,5 +1,5 @@
 //! Word operations on canonical planes. Keep uncommon operations and uncertain
-//! arithmetic on the same bit kernels as the event scheduler.
+//! arithmetic on the same bit kernels as the iterative evaluator.
 use super::{Operation, Packed};
 use crate::{Bit, Value, packed::mask};
 use slew_core::{

@@ -106,7 +106,7 @@ impl CompiledTemplate {
     }
 
     /// Reserve the major per-instance allocations before binding any stores.
-    /// The live estimator refines this once initialization selects an engine.
+    /// The live estimator refines this after initialization.
     pub fn initial_runtime_bytes(&self) -> usize {
         size_of::<ProjectSimulator>()
             + self
@@ -119,7 +119,10 @@ impl CompiledTemplate {
                         + d.initial.buffer_bytes()
                         + checkpoint::tree_bytes::<Id, [Value; 7]>(d.plan.decoders.len())
                         + d.network.nets.len() * size_of::<Value>()
-                        + d.plan.plugins.len() * crate::plugins::STORE_BYTES
+                        + d.stable
+                            .as_ref()
+                            .map_or(d.plan.plugins.len(), |t| t.plugin_count())
+                            * crate::plugins::STORE_BYTES
                 })
                 .sum::<usize>()
     }
@@ -328,8 +331,7 @@ impl ProjectSimulator {
         if let Some(template) = &self.template {
             return template.clone();
         }
-        // A desktop simulator may have been created through synchronize and never
-        // requested Stable execution. Complete any missing immutable plans once.
+        // Synchronization defers immutable compilation until the first batch.
         let mut definitions = BTreeMap::new();
         for instance in self.states.values_mut() {
             let def = definitions

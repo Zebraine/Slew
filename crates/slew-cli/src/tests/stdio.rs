@@ -159,8 +159,6 @@ fn stateless_simulation_stops_and_records_the_matching_tick() {
         "sim",
         "run",
         path.to_str().unwrap(),
-        "--mode",
-        "event",
         "--circuit",
         "Counter",
         "--ticks",
@@ -176,7 +174,10 @@ fn stateless_simulation_stops_and_records_the_matching_tick() {
     assert_eq!(data["stop_reason"], "condition_matched");
     assert_eq!(data["trace"][4]["values"], json!(["0011"]));
     assert_eq!(data["state"]["ticks"], 5);
-    assert_eq!(data["mode"], "event");
+    for field in ["mode", "engine", "wasm_engine", "fallback_reason"] {
+        assert!(data.get(field).is_none());
+        assert!(data["state"].get(field).is_none());
+    }
 }
 
 #[test]
@@ -189,7 +190,7 @@ fn invalid_requests_leave_simulation_state_intact() {
     std::fs::write(&path, xml).unwrap();
     let mut cli = Client::start(&["serve"]);
     let a = cli.data("project_open", json!({"path":path}))["session_id"].clone();
-    cli.data("simulation_open", json!({"session":a,"mode":"event"}));
+    cli.data("simulation_open", json!({"session":a}));
     cli.data(
         "simulation_set_enabled",
         json!({"session":a,"enabled":false}),

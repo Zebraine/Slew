@@ -1,4 +1,4 @@
-//! Exercise the shipped module through the Event and Stable circuit schedulers.
+//! Exercise the shipped module through the Stable circuit scheduler.
 #![forbid(unsafe_code)]
 
 use slew_core::{Circuit, Component as Part, Id, Kind, Point, Project};
@@ -63,20 +63,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &vm.raster(&idle.state, Some(&blank))?.unwrap()
             ));
         }
-        for stable in [false, true] {
-            let mut rig = Rig::new(&registry, &c, stable);
-            assert_eq!(rig.sim.has_wall_clock_plugins(), c.tool.id == "rtc_clock");
-            match c.tool.id.as_str() {
-                "ansi_tty" => terminal(&mut rig),
-                "pixel_array" => pixel(&mut rig),
-                "ext_keyboard" => keyboard_fifo(&mut rig),
-                "rtc_clock" => clock(&mut rig),
-                "ext_buzzer" => buzzer(&mut rig),
-                _ => panic!("Unexpected tool"),
-            }
+        let mut rig = Rig::new(&registry, &c);
+        assert_eq!(rig.sim.has_wall_clock_plugins(), c.tool.id == "rtc_clock");
+        match c.tool.id.as_str() {
+            "ansi_tty" => terminal(&mut rig),
+            "pixel_array" => pixel(&mut rig),
+            "ext_keyboard" => keyboard_fifo(&mut rig),
+            "rtc_clock" => clock(&mut rig),
+            "ext_buzzer" => buzzer(&mut rig),
+            _ => panic!("Unexpected tool"),
         }
         println!(
-            "{} passed Event and Stable ({} state bytes at reset)",
+            "{} passed Stable ({} state bytes at reset)",
             c.tool.id,
             reset.state.len()
         );
@@ -89,10 +87,9 @@ struct Rig {
     circuit: Circuit,
     part: Id,
     pins: Vec<Id>,
-    stable: bool,
 }
 impl Rig {
-    fn new(registry: &Registry, c: &Component, stable: bool) -> Self {
+    fn new(registry: &Registry, c: &Component) -> Self {
         let mut circuit = Circuit::default();
         let part = circuit.add_component(Part::from_plugin(c.clone(), Point::new(100, 0)));
         let mut pins = vec![];
@@ -111,17 +108,12 @@ impl Rig {
             circuit,
             part,
             pins,
-            stable,
         };
         rig.settle();
         rig
     }
     fn settle(&mut self) {
-        if self.stable {
-            self.sim.settle_compiled().expect("Stable convergence");
-        } else {
-            self.sim.advance(4096);
-        }
+        self.sim.settle().expect("Stable convergence");
         assert_eq!(self.sim.plugin_errors().next(), None);
     }
     fn level(&mut self, port: usize, value: u32) {
@@ -337,7 +329,7 @@ fn clock_hierarchy(registry: &Registry, clock: &Component) {
     sim.synchronize(&project, project.main);
     assert!(sim.has_wall_clock_plugins());
     assert!(sim.sync_wall_clock(1));
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert!(!sim.sync_wall_clock(1));
     sim.synchronize(&project, empty);
     assert!(!sim.has_wall_clock_plugins());
@@ -355,7 +347,7 @@ fn clock_hierarchy(registry: &Registry, clock: &Component) {
     }
     sim.set_headless(true);
     assert!(sim.sync_wall_clock(3));
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert!(!sim.sync_wall_clock(3));
 }
 

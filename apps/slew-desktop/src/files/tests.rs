@@ -56,7 +56,7 @@ impl Harness {
         });
         self.sim
             .synchronize(self.ws.project(), self.ws.simulation_root());
-        self.sim.advance(64);
+        self.sim.settle().unwrap();
         self.ws.set_simulation(crate::simulation::present_project(
             self.ws.circuit(),
             &self.sim,

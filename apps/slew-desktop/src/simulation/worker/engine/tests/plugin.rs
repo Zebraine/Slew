@@ -405,7 +405,7 @@ fn replacing_projection_releases_unread_signals_graphics_and_document() {
 }
 
 #[test]
-fn runtime_fault_stays_visible_without_event_fallback_and_module_replacement_recovers() {
+fn runtime_fault_stays_visible_and_module_replacement_recovers() {
     assert_worker_recovery("", "", "sample failed");
 }
 
@@ -429,7 +429,6 @@ fn assert_worker_recovery(output_code: &str, sample_code: &str, expected_error: 
             break;
         }
     }
-    assert_eq!(engine.propagation, Propagation::Compiled);
     assert!(!engine.sim.enabled());
     assert!(engine.dirty);
     let view = engine.snapshot().unwrap().view;
@@ -438,14 +437,12 @@ fn assert_worker_recovery(output_code: &str, sample_code: &str, expected_error: 
     engine.command(Command::Action(1, SimulationAction::ToggleEnabled));
     engine.advance();
     assert!(!engine.sim.enabled());
-    assert_eq!(engine.propagation, Propagation::Compiled);
     let mut plugins = Registry::default();
     plugins.insert(module(false, "", "")).unwrap();
     context.plugins = plugins;
     engine.command(Command::Configure(context));
     engine.command(Command::Action(1, SimulationAction::ToggleEnabled));
     super::support::finish(&mut engine);
-    assert_eq!(engine.propagation, Propagation::Compiled);
     assert!(engine.snapshot().unwrap().view.plugin_errors.is_empty());
     assert_eq!(
         engine

@@ -266,7 +266,6 @@ impl Ui<'_> {
         vec![
             self.command(Toggle)
                 .caption(if v.enabled { "Pause" } else { "Run" }),
-            self.command(Step),
             self.command(Reset),
             Item::separator(),
             self.command(Tick),

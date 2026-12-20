@@ -9,7 +9,7 @@ fn pin(c: &mut Circuit, p: Point, bits: u8) -> Id {
 fn run(c: &Circuit) -> Simulator {
     let mut sim = Simulator::default();
     sim.synchronize(c);
-    sim.advance(64);
+    sim.settle().unwrap();
     sim
 }
 #[test]
@@ -43,7 +43,7 @@ fn transistor_four_state_matrix_matches_both_types_and_all_orientations() {
                         sim.external_input(control, Value::filled(1, gate));
                         for (d, data) in states.into_iter().enumerate() {
                             sim.external_input(input, Value::filled(bits, data));
-                            sim.advance(16);
+                            sim.settle().unwrap();
                             assert_eq!(
                                 sim.port_value(id, 0),
                                 Some(Value::filled(bits, expected[g][d])),
@@ -54,7 +54,7 @@ fn transistor_four_state_matrix_matches_both_types_and_all_orientations() {
                     }
                     sim.set_input(control, u32::from(typ == TransistorType::N));
                     sim.set_input(input, 0x12345678);
-                    sim.advance(16);
+                    sim.settle().unwrap();
                     assert_eq!(sim.port_value(id, 0), Some(Value::known(bits, 0x12345678)));
                     let mut edited = circuit.component(id).unwrap().clone();
                     edited.transistor.transistor_type = if typ == TransistorType::P {
@@ -64,7 +64,7 @@ fn transistor_four_state_matrix_matches_both_types_and_all_orientations() {
                     };
                     circuit.replace_component(edited);
                     assert!(sim.synchronize(&circuit));
-                    sim.advance(16);
+                    sim.settle().unwrap();
                     assert_eq!(sim.port_value(id, 0), Some(Value::filled(bits, X)));
                 }
             }
@@ -97,7 +97,7 @@ fn transmission_controls_and_partial_data_follow_the_observed_matrix() {
                         sim.external_input(n, Value::filled(1, nv));
                         for data in states {
                             sim.external_input(input, Value::filled(bits, data));
-                            sim.advance(16);
+                            sim.settle().unwrap();
                             let expected = match modes[ni][pi] {
                                 1 => data,
                                 2 => X,
@@ -111,7 +111,7 @@ fn transmission_controls_and_partial_data_follow_the_observed_matrix() {
                 sim.set_input(p, 0);
                 sim.set_input(n, 1);
                 sim.set_input(input, 0x12345678);
-                sim.advance(16);
+                sim.settle().unwrap();
                 assert_eq!(sim.port_value(id, 0), Some(Value::known(bits, 0x12345678)));
             }
         }
@@ -146,7 +146,7 @@ fn transmission_controls_and_partial_data_follow_the_observed_matrix() {
             if let Some(n) = n {
                 sim.external_input(n, Value::filled(1, ng));
             }
-            sim.advance(16);
+            sim.settle().unwrap();
             assert_eq!(sim.port_value(id, 0).unwrap().binary(), expected);
         }
     }
@@ -175,7 +175,7 @@ fn output_drivers_do_not_feed_back_to_transistor_inputs() {
         if let Some(n) = n {
             sim.set_input(n, 1);
         }
-        sim.advance(16);
+        sim.settle().unwrap();
         assert_eq!(sim.port_value(id, 0), Some(Value::known(1, 1)));
         assert_eq!(
             sim.port_value(probe, 0),

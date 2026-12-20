@@ -18,9 +18,6 @@ pub fn apply_project(
         SimulationAction::TypeCharacter { id, value } => sim.type_character(path, id, value),
         SimulationAction::ReleaseButtons => sim.release_buttons(),
         SimulationAction::ToggleEnabled => sim.set_enabled(!sim.enabled()),
-        SimulationAction::Step if !sim.enabled() => {
-            sim.step();
-        }
         SimulationAction::Reset => sim.reset(),
         SimulationAction::Tick => {
             sim.tick();
@@ -37,7 +34,6 @@ pub fn apply_project(
         SimulationAction::SetInput { id, value } => sim.set_input_at(path, id, value),
         SimulationAction::SetInputUnknown { id } => sim.set_input_unknown_at(path, id),
         SimulationAction::PluginInput { .. } // Worker validates its captured context.
-        | SimulationAction::Step
         | SimulationAction::ToggleTicks
         | SimulationAction::SetTickRate(_) => {}
     }

@@ -167,7 +167,7 @@ with sdk.managed() as ctx:
         assert project.check()["summary"]["errors"] == 0
         assert project.save()["saved"]
         sim = project.simulation
-        sim.open(mode="stable")
+        sim.open()
         sim.set_input(label="A", value=1)
         assert sim.state(watch=["B"])["watch"][0]["number"] == 1
         checkpoint = sim.checkpoint()["checkpoint_id"]
@@ -350,7 +350,7 @@ with sdk.managed() as ctx, ctx.client.create("batch.lrs") as project:
     assert project.metrics(1)["totals"]["tunnels"] >= 2
     assert project.check()["summary"]["errors"] == 0
     sim = project.simulation
-    sim.open(mode="stable")
+    sim.open()
     for value in [0, 1]:
         sim.set_input(label="A", value=value)
         assert sim.state(watch=["B"])["watch"][0]["number"] == value
@@ -510,7 +510,7 @@ with sdk.managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="l
     assert project.netlist(1)["circuits"][0]["subcircuits"][0]["target_circuit_name"] == "Buffer"
     assert project.save()["saved"]
     sim = project.simulation
-    sim.open(mode="stable")
+    sim.open()
     sim.set_input(1, label="A")
     assert sim.state(["B"])["watch"][0]["number"] == 1
     assert sim.truth_table("Buffer")["rows"][0]["outputs"]["B"]["number"] == 0
@@ -555,7 +555,7 @@ with sdk.managed() as ctx:
         assert not (ctx.root / "unsaved.lrs").exists()
     with ctx.client.open("counter.lrs") as project:
         sim = project.simulation
-        sim.open(mode="stable")
+        sim.open()
         sim.run(6)
         before = sim.state()
         live = project.render("counter.png")

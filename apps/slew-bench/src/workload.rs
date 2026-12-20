@@ -192,7 +192,7 @@ impl Stimulus {
         match *self {
             Self::Cpu { reset } => {
                 sim.set_button(&[], reset, true);
-                sim.settle_compiled()?;
+                sim.settle()?;
                 sim.set_button(&[], reset, false);
             }
             Self::Plugin { write, read, .. } => {
@@ -201,7 +201,7 @@ impl Stimulus {
             }
             _ => {}
         }
-        sim.settle_compiled()?;
+        sim.settle()?;
         Ok(())
     }
 

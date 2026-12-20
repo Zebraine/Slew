@@ -8,31 +8,31 @@ fn pull(c: &mut Circuit, point: Point, value: Pull) {
     c.add_component(r);
 }
 
-fn compare(event: &Simulator, stable: &mut Simulator, evaluator: &mut Evaluator) {
-    assert_eq!(event.pending_count(), 0);
+fn compare(sparse: &Simulator, stable: &mut Simulator, evaluator: &mut Evaluator) {
+    assert_eq!(sparse.pending_count(), 0);
     evaluator
-        .evaluate_cached(|(id, port)| event.drive_value(id, port))
+        .evaluate_cached(|(id, port)| sparse.drive_value(id, port))
         .unwrap();
     for ((id, port), value) in evaluator.values() {
-        assert_eq!(Some(value), event.drive_value(id, port));
+        assert_eq!(Some(value), sparse.drive_value(id, port));
     }
     let incremental: Vec<_> = evaluator.values().collect();
     evaluator
-        .evaluate(|(id, port)| event.drive_value(id, port))
+        .evaluate(|(id, port)| sparse.drive_value(id, port))
         .unwrap();
     assert_eq!(incremental, evaluator.values().collect::<Vec<_>>());
-    stable.settle_compiled().unwrap();
-    for &(id, port) in &event.network.drivers {
-        assert_eq!(event.drive_value(id, port), stable.drive_value(id, port));
+    stable.settle().unwrap();
+    for &(id, port) in &sparse.network.drivers {
+        assert_eq!(sparse.drive_value(id, port), stable.drive_value(id, port));
     }
-    assert_eq!(event.values, stable.values);
+    assert_eq!(sparse.values, stable.values);
     let diagnostics = |sim: &Simulator| {
         sim.diagnostics()
             .into_iter()
             .map(|d| (d.problem, d.components, d.wires))
             .collect::<Vec<_>>()
     };
-    assert_eq!(diagnostics(event), diagnostics(stable));
+    assert_eq!(diagnostics(sparse), diagnostics(stable));
     assert_eq!(stable.pending_count(), 0);
 }
 
@@ -58,22 +58,22 @@ fn shared_drivers_and_conflicting_pulls_match_four_state_resolution() {
             let plan = CompiledCircuit::new(&c);
             assert_eq!(plan.stats().nodes, 1);
             let mut evaluator = plan.evaluator();
-            let mut event = Simulator::default();
+            let mut sparse = Simulator::default();
             let mut stable = Simulator::default();
-            event.synchronize(&c);
+            sparse.synchronize(&c);
             stable.synchronize(&c);
             for a in 0..4 {
                 for b in 0..4 {
                     let left = Value::from_bits((0..width).map(|i| FOUR[(a + usize::from(i)) % 4]));
                     let right =
                         Value::from_bits((0..width).map(|i| FOUR[(b + usize::from(i)) % 4]));
-                    for sim in [&mut event, &mut stable] {
+                    for sim in [&mut sparse, &mut stable] {
                         sim.external_input(first[0].0, left);
                         sim.external_input(second, right);
                     }
-                    event.advance(128);
-                    compare(&event, &mut stable, &mut evaluator);
-                    assert_eq!(stable.port_value(gate, 0), event.port_value(gate, 1));
+                    crate::budget::without_acceleration(|| sparse.settle()).unwrap();
+                    compare(&sparse, &mut stable, &mut evaluator);
+                    assert_eq!(stable.port_value(gate, 0), sparse.port_value(gate, 1));
                 }
             }
         }
@@ -91,17 +91,17 @@ fn folded_bus_values_and_output_pulls_do_not_become_component_drives() {
     link(&mut c, (controlled, 0), (buffer, 1), "resolved-output");
     let plan = CompiledCircuit::new(&c);
     let mut evaluator = plan.evaluator();
-    let mut event = Simulator::default();
+    let mut sparse = Simulator::default();
     let mut stable = Simulator::default();
-    event.synchronize(&c);
+    sparse.synchronize(&c);
     stable.synchronize(&c);
     for enable in [0, 1, 0, 1] {
-        for sim in [&mut event, &mut stable] {
+        for sim in [&mut sparse, &mut stable] {
             sim.set_input(inputs[0].0, 5);
             sim.set_input(inputs[1].0, enable);
         }
-        event.advance(128);
-        compare(&event, &mut stable, &mut evaluator);
+        crate::budget::without_acceleration(|| sparse.settle()).unwrap();
+        compare(&sparse, &mut stable, &mut evaluator);
         assert_eq!(
             stable.drive_value(controlled, 0),
             Some(if enable == 0 {
@@ -140,10 +140,10 @@ fn folded_bus_values_and_output_pulls_do_not_become_component_drives() {
         let plan = CompiledCircuit::new(&c);
         assert_eq!(plan.stats().instructions, 0);
         let mut evaluator = plan.evaluator();
-        event.synchronize(&c);
+        sparse.synchronize(&c);
         stable.synchronize(&c);
-        event.advance(128);
-        compare(&event, &mut stable, &mut evaluator);
+        crate::budget::without_acceleration(|| sparse.settle()).unwrap();
+        compare(&sparse, &mut stable, &mut evaluator);
         assert_eq!(
             evaluator.value((controlled, 0)),
             Some(Value::filled(4, Bit::Unknown))
@@ -179,9 +179,9 @@ fn shorted_source_bits_and_splitter_pulls_keep_distinct_dependencies() {
     let buffer = c.add_component(component(Kind::Gate(Gate::Buffer), 1));
     link(&mut c, (split, 1), (buffer, 1), "short");
     let mut evaluator = CompiledCircuit::new(&c).evaluator();
-    let mut event = Simulator::default();
+    let mut sparse = Simulator::default();
     let mut stable = Simulator::default();
-    event.synchronize(&c);
+    sparse.synchronize(&c);
     stable.synchronize(&c);
     for lo in FOUR {
         for hi in FOUR {
@@ -194,17 +194,17 @@ fn shorted_source_bits_and_splitter_pulls_keep_distinct_dependencies() {
                     Bit::Zero
                 }
             }));
-            for sim in [&mut event, &mut stable] {
+            for sim in [&mut sparse, &mut stable] {
                 sim.external_input(pin, value);
             }
-            event.advance(128);
-            compare(&event, &mut stable, &mut evaluator);
+            crate::budget::without_acceleration(|| sparse.settle()).unwrap();
+            compare(&sparse, &mut stable, &mut evaluator);
             if lo == Bit::Zero && hi == Bit::One {
-                assert_ne!(event.drive_value(pin, 0), event.port_value(pin, 0));
+                assert_ne!(sparse.drive_value(pin, 0), sparse.port_value(pin, 0));
             }
             assert_eq!(
                 evaluator.value((buffer, 0)).unwrap().bit(0),
-                event.port_value(split, 0).unwrap().bit(31)
+                sparse.port_value(split, 0).unwrap().bit(31)
             );
         }
     }

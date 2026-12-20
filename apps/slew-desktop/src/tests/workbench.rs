@@ -622,14 +622,14 @@ fn advanced_settings_show_the_copyable_path_directly_below_configuration() {
 }
 
 #[test]
-fn paused_step_shortcut_dispatches_one_event_step() {
+fn retired_shortcut_leaves_paused_simulation_unchanged() {
     let mut h = Workbench::new();
     h.with_editor(|e| {
         e.simulation.view.enabled = false;
         e.simulation.view.pending = 2;
     });
     h.ui.simulate_keystrokes(&format!("{}-i", primary()));
-    h.with_editor(|e| assert_eq!(e.simulation.actions, [slew_editor::SimulationAction::Step]));
+    h.with_editor(|e| assert!(e.simulation.actions.is_empty()));
 }
 
 #[test]

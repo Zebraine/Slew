@@ -7,14 +7,10 @@ use slew_core::plugin::api::interaction::Key;
 pub(super) fn check(
     boards: &[(Project, assembler::Assembly)],
     plugins: &slew_plugin::Registry,
-    stable: bool,
 ) -> Result<()> {
-    snake::check(Game::new(&boards[0], plugins, stable)?)?;
-    pong::check(Game::new(&boards[1], plugins, stable)?)?;
-    println!(
-        "{}: software Snake and Ping Pong gameplay passed",
-        if stable { "Stable" } else { "Events" }
-    );
+    snake::check(Game::new(&boards[0], plugins)?)?;
+    pong::check(Game::new(&boards[1], plugins)?)?;
+    println!("Stable: software Snake and Ping Pong gameplay passed");
     Ok(())
 }
 struct Game<'a> {
@@ -25,10 +21,9 @@ impl<'a> Game<'a> {
     fn new(
         board: &'a (Project, assembler::Assembly),
         plugins: &slew_plugin::Registry,
-        stable: bool,
     ) -> Result<Self> {
         let mut game = Self {
-            m: Machine::new(&board.0, plugins, stable, vec![])?,
+            m: Machine::new(&board.0, plugins, vec![])?,
             code: &board.1,
         };
         game.at_loop()?;

@@ -33,11 +33,6 @@ impl PluginFrame {
     }
 }
 
-enum Operation {
-    Transition,
-    Event(Event),
-}
-
 pub(crate) struct State {
     definition: api::Component,
     instance: Option<StableInstance>,
@@ -45,31 +40,25 @@ pub(crate) struct State {
     audio_seq: u64,
     rebase_audio: bool,
     state: Vec<u8>,
-    inputs: Option<Vec<api::Signal>>,
+    initialized: bool,
     outputs: Vec<api::Signal>,
     graphics: Vec<api::Shape>,
     raster: Option<Arc<api::raster::Image>>,
     error: Option<String>,
-    event_dirty: bool,
 }
 /// Explicit ABI state only. A checkpoint never transports a Store or guest memory.
 pub(crate) struct Snapshot {
     state: Vec<u8>,
-    inputs: Option<Vec<api::Signal>>,
+    initialized: bool,
     outputs: Vec<api::Signal>,
     error: Option<String>,
-    event_dirty: bool,
     instantiated: bool,
-    // Event snapshots preserve the last published drawing between batches.
-    event_graphics: Vec<api::Shape>,
 }
 impl Snapshot {
     pub fn buffer_bytes(&self) -> usize {
         self.state.capacity()
-            + graphics_bytes(&self.event_graphics)
             + self.error.as_ref().map_or(0, String::capacity)
-            + (self.inputs.as_ref().map_or(0, Vec::capacity) + self.outputs.capacity())
-                * size_of::<api::Signal>()
+            + self.outputs.capacity() * size_of::<api::Signal>()
     }
 }
 /// Estimated resident overhead per instantiated VM, excluding virtual guards.
@@ -84,24 +73,17 @@ impl State {
                 .as_ref()
                 .map_or(0, |image| image.pixels.capacity())
             + self.error.as_ref().map_or(0, String::capacity)
-            + (self.inputs.as_ref().map_or(0, Vec::capacity) + self.outputs.capacity())
-                * size_of::<api::Signal>()
+            + self.outputs.capacity() * size_of::<api::Signal>()
             + usize::from(self.instance.is_some()) * STORE_BYTES
     }
 
     pub(crate) fn snapshot(&self) -> Snapshot {
         Snapshot {
             state: self.state.clone(),
-            inputs: self.inputs.clone(),
+            initialized: self.initialized,
             outputs: self.outputs.clone(),
             error: self.error.clone(),
-            event_dirty: self.event_dirty,
             instantiated: self.instance.is_some(),
-            event_graphics: if self.event_dirty {
-                Vec::new()
-            } else {
-                self.graphics.clone()
-            },
         }
     }
     pub(crate) fn restore(&mut self, saved: &Snapshot, registry: &Registry) -> Result<(), String> {
@@ -119,11 +101,10 @@ impl State {
             self.instance = None;
         }
         self.state.clone_from(&saved.state);
-        self.inputs.clone_from(&saved.inputs);
+        self.initialized = saved.initialized;
         self.outputs.clone_from(&saved.outputs);
         self.error.clone_from(&saved.error);
-        self.event_dirty = saved.event_dirty;
-        self.graphics.clone_from(&saved.event_graphics);
+        self.graphics.clear();
         self.raster = None;
         self.invalidate_audio();
         Ok(())
@@ -147,31 +128,26 @@ impl State {
             audio_seq: 0,
             rebase_audio: false,
             state: vec![],
-            inputs: None,
+            initialized: false,
             outputs,
             graphics: vec![],
             raster: None,
             error,
-            event_dirty: false,
         }
     }
-    fn evaluate(
+    fn apply_event(
         &mut self,
         id: Id,
         inputs: Vec<api::Signal>,
-        event: Operation,
+        event: Event,
         headless: bool,
         audio_events: &mut audio::AudioQueue,
     ) -> bool {
-        if self.error.is_some()
-            || (matches!(event, Operation::Transition)
-                && !self.event_dirty
-                && self.inputs.as_ref() == Some(&inputs))
-        {
+        if self.error.is_some() {
             return false;
         }
-        let action = matches!(event, Operation::Event(Event::Action { .. }));
-        let reset = matches!(event, Operation::Event(Event::Reset));
+        let reset = matches!(event, Event::Reset);
+        let action = !reset;
         if reset {
             self.audio_seq = 0;
             self.rebase_audio = false;
@@ -179,25 +155,10 @@ impl State {
         }
         let vm = self.instance.as_mut().expect("valid plugin instance");
         let result = match event {
-            Operation::Event(Event::Reset) => vm.reset(&inputs),
-            Operation::Event(Event::Action { id, argument }) => {
-                vm.action(&inputs, &self.state, id, argument)
-            }
-            Operation::Transition => vm.transition(&inputs, &self.state).and_then(|next| {
-                let output = if headless {
-                    vm.outputs_headless(&inputs, &next.state)?
-                } else {
-                    vm.outputs(&inputs, &next.state)?
-                };
-                Ok(api::Update {
-                    outputs: output.outputs,
-                    graphics: output.graphics,
-                    state: next.state,
-                })
-            }),
+            Event::Reset => vm.reset(&inputs),
+            Event::Action { id, argument } => vm.action(&inputs, &self.state, id, argument),
         };
-        self.inputs = Some(inputs);
-        self.event_dirty = false;
+        self.initialized = true;
         match result {
             Ok(update) => {
                 // Only explicit actions need a change result. Include opaque state even
@@ -217,48 +178,33 @@ impl State {
                 } else {
                     None
                 };
+                let image = if headless {
+                    None
+                } else {
+                    let vm = self.instance.as_mut().expect("valid plugin instance");
+                    match vm.raster(&update.state, self.raster.as_ref()) {
+                        Ok(image) => image,
+                        Err(error) => {
+                            self.fail(error);
+                            return true;
+                        }
+                    }
+                };
+                let raster_changed = action
+                    && self.raster.as_ref().map(|i| i.revision)
+                        != image.as_ref().map(|i| i.revision);
                 self.state = update.state;
                 self.outputs = update.outputs;
                 self.graphics = update.graphics;
-                if headless {
-                    self.raster = None;
-                    return changed;
-                }
-                match self.render_raster() {
-                    Ok(image) => {
-                        let raster_changed = action
-                            && self.raster.as_ref().map(|i| i.revision)
-                                != image.as_ref().map(|i| i.revision);
-                        self.raster = image;
-                        audio_events.publish(id, self, batch);
-                        changed || raster_changed
-                    }
-                    Err(error) => {
-                        self.fail(error);
-                        true
-                    }
-                }
+                self.raster = image;
+                audio_events.publish(id, self, batch);
+                changed || raster_changed
             }
             Err(error) => {
                 self.fail(error);
                 true
             }
         }
-    }
-    fn refresh_event_graphics(&mut self) -> Result<(), String> {
-        if !self.event_dirty
-            && let Some(inputs) = &self.inputs
-        {
-            let vm = self.instance.as_mut().expect("valid plugin instance");
-            self.graphics = vm.outputs(inputs, &self.state)?.graphics;
-        }
-        Ok(())
-    }
-    fn render_raster(&mut self) -> Result<Option<Arc<api::raster::Image>>, String> {
-        self.instance
-            .as_mut()
-            .expect("valid plugin instance")
-            .raster(&self.state, self.raster.as_ref())
     }
     fn fail(&mut self, error: String) {
         self.error = Some(error);
@@ -292,35 +238,12 @@ impl Simulator {
             self.audio_events.clear();
         }
         self.invalidate_plugin_outputs();
-        self.refresh_event_rasters = !headless && !self.plugin_states.is_empty();
+        self.needs_evaluation |= !self.plugin_states.is_empty();
         for state in self.plugin_states.values_mut() {
             state.raster = None;
             if !headless {
                 state.invalidate_audio();
             }
-        }
-    }
-
-    // Restore hidden drawings from the last sample without consuming another edge.
-    pub(crate) fn refresh_event_rasters(&mut self) {
-        let mut failed = Vec::new();
-        for (&id, state) in &mut self.plugin_states {
-            if state.error.is_some() || state.raster.is_some() {
-                continue;
-            }
-            match state
-                .refresh_event_graphics()
-                .and_then(|()| state.render_raster())
-            {
-                Ok(image) => state.raster = image,
-                Err(message) => {
-                    state.fail(message);
-                    failed.extend(state.drives().map(|(i, v)| ((id, i), v)));
-                }
-            }
-        }
-        for (port, value) in failed {
-            self.drive_port(port, value);
         }
     }
 
@@ -330,12 +253,10 @@ impl Simulator {
         }
         self.plugin_states
             .retain(|_, state| self.plugins.same_plugin(&plugins, &state.definition));
-        self.restore_event_drives();
+        self.release_stable();
         self.plugins = plugins;
-        self.stable_plan = None;
-        self.stable_template = None;
         self.synchronize_plugins(&self.circuit.clone());
-        self.schedule_plugins(None, None);
+        self.initialize_plugins();
         self.progress.restart();
         self.limited = false;
     }
@@ -357,7 +278,6 @@ impl Simulator {
                             Ok(instance) => {
                                 s.definition = p.clone();
                                 s.instance = Some(instance);
-                                s.event_dirty = true;
                                 s.raster = None;
                                 s.invalidate_audio();
                                 s
@@ -371,69 +291,51 @@ impl Simulator {
             })
             .collect();
     }
-    pub(crate) fn schedule_plugins(
-        &mut self,
-        action: Option<(Id, Event)>,
-        changed: Option<&crate::work::WorkSet>,
-    ) -> bool {
-        self.schedule_plugin_events(changed, |id, _| {
-            Some(
-                action
-                    .as_ref()
-                    .filter(|(target, _)| *target == id)
-                    .map_or(Operation::Transition, |(_, event)| {
-                        Operation::Event(event.clone())
-                    }),
-            )
-        })
+    pub(crate) fn initialize_plugins(&mut self) {
+        self.needs_evaluation |= !self.plugin_states.is_empty();
+        self.apply_plugin_events(|_, _| Some(Event::Reset));
     }
 
-    fn schedule_plugin_events(
-        &mut self,
-        changed: Option<&crate::work::WorkSet>,
-        event_for: impl Fn(Id, &State) -> Option<Operation>,
-    ) -> bool {
-        let samples: Vec<_> = self
-            .plan
-            .plugins
-            .iter()
-            .filter(|entry| entry.affected(changed))
-            .map(|entry| {
-                let c = &self.circuit.components[entry.component];
-                let values = entry
-                    .values(&self.values)
-                    .map(Into::into)
-                    .collect::<Vec<_>>();
-                (c.id, values)
-            })
-            .collect();
-        let mut action_changed = false;
+    // Reset only new guests. A retained instance can have committed state and
+    // pending drives when another component changes or a module is relinked.
+    fn apply_plugin_events(&mut self, event_for: impl Fn(Id, &State) -> Option<Event>) -> bool {
+        let mut changed = false;
         let mut faults = Vec::new();
-        for (id, inputs) in samples {
+        let mut drives = Vec::new();
+        for entry in &self.plan.plugins {
+            let id = self.circuit.components[entry.component].id;
             let Some(state) = self.plugin_states.get_mut(&id) else {
                 continue;
             };
-            let Some(mut event) = event_for(id, state) else {
+            let Some(event) = event_for(id, state) else {
                 continue;
             };
-            if state.inputs.is_none() {
-                event = Operation::Event(Event::Reset);
+            if !state.initialized || matches!(event, Event::Action { .. }) {
+                let inputs = entry.values(&self.values).map(Into::into).collect();
+                changed |=
+                    state.apply_event(id, inputs, event, self.headless, &mut self.audio_events);
             }
-            action_changed |=
-                state.evaluate(id, inputs, event, self.headless, &mut self.audio_events);
-            if state.runtime_failure(&self.plugins).is_some() {
-                faults.extend(state.drives().map(|(i, v)| ((id, i), v)));
+            // Missing modules have no phase plan. Their diagnostic and error
+            // drives persist until a registry change creates a fresh instance.
+            let target = if state.runtime_failure(&self.plugins).is_some() {
+                &mut faults
             } else {
-                let drives: Vec<_> = state.drives().collect();
-                for (i, v) in drives {
-                    self.drive_port((id, i), v);
-                }
-            }
+                &mut drives
+            };
+            target.extend(state.drives().map(|(i, v)| ((id, i), v)));
         }
+        for (port, value) in drives {
+            self.drive_port(port, value);
+        }
+        self.publish_plugin_faults(faults);
+        changed
+    }
+
+    // Make only the failed component's error drives visible. Other queued
+    // inputs and outputs still belong to the unfinished batch.
+    fn publish_plugin_faults(&mut self, faults: Vec<(crate::network::Port, Value)>) {
         if !faults.is_empty() {
-            // A fault pauses the host immediately. Resolve only its error drives
-            // without committing other queued inputs or advancing a batch.
-            self.restore_event_drives();
+            self.release_dense();
             self.resolution.update(
                 &self.network,
                 faults.iter().map(|&(port, value)| (port, Some(value))),
@@ -445,7 +347,6 @@ impl Simulator {
                 self.drives.insert(port, value);
             }
         }
-        action_changed
     }
     pub fn has_wall_clock_plugins(&self) -> bool {
         self.plugin_states
@@ -459,14 +360,15 @@ impl Simulator {
             return false;
         }
         let argument = api::wall_clock::WallClockEvent { unix_seconds }.argument();
-        let changed = self.schedule_plugin_events(None, |_, state| {
-            Some(Operation::Event(Event::Action {
+        let changed = self.apply_plugin_events(|_, state| {
+            Some(Event::Action {
                 id: state.wall_clock_action.clone()?,
                 argument: argument.clone(),
-            }))
+            })
         });
         if changed {
             self.invalidate_stable_values();
+            self.needs_evaluation = true;
             self.progress.restart();
             self.limited = false;
         }
@@ -480,17 +382,16 @@ impl Simulator {
         if argument.len() > 1024 || !state.definition.tool.actions.iter().any(|a| a.id == action) {
             return false;
         }
-        self.invalidate_stable_values();
-        let changed = self.schedule_plugins(
-            Some((
-                id,
-                Event::Action {
-                    id: action,
-                    argument,
-                },
-            )),
-            None,
-        );
+        let changed = self.apply_plugin_events(|target, _| {
+            (target == id).then(|| Event::Action {
+                id: action.clone(),
+                argument: argument.clone(),
+            })
+        });
+        if changed {
+            self.invalidate_stable_values();
+            self.needs_evaluation = true;
+        }
         self.progress.restart();
         self.limited = false;
         changed
@@ -507,17 +408,9 @@ impl Simulator {
             let frame = || {
                 let def = &state.definition;
                 let mut vm = self.plugins.instantiate_stable(def)?;
-                let graphics = if state.event_dirty {
-                    // Stable may have skipped all outputs or just graphics inputs.
-                    let inputs: Vec<_> = entry.values(&self.values).map(Into::into).collect();
-                    vm.outputs(&inputs, &state.state)?.graphics
-                } else if self.headless
-                    && let Some(inputs) = &state.inputs
-                {
-                    vm.outputs(inputs, &state.state)?.graphics
-                } else {
-                    state.graphics.clone()
-                };
+                // Checkpoints store explicit guest state, never presentation caches.
+                let inputs: Vec<_> = entry.values(&self.values).map(Into::into).collect();
+                let graphics = vm.outputs(&inputs, &state.state)?.graphics;
                 let raster = vm.raster(&state.state, None)?;
                 Ok::<_, String>(PluginFrame {
                     id,

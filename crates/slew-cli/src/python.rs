@@ -34,7 +34,7 @@ def main() -> None:
             raise RuntimeError(report["diagnostics"])
 
         sim = project.simulation
-        sim.open(mode="stable")
+        sim.open()
         for bit in (0, 1):
             sim.set_input(bit, label="A")
             result = sim.state(watch=["Y"])

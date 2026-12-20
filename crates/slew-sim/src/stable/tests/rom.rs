@@ -22,19 +22,14 @@ fn rom_image_and_select_edits_refresh_compiled_reads_and_preserve_document_snaps
         let select = circuit.add_component(Component::new(Kind::Pin, rom.ports()[2]));
         let id = circuit.add_component(rom);
         let original = circuit.clone();
-        let mut event = Simulator::default();
         let mut compiled = Simulator::default();
-        let settle = |event: &mut Simulator, compiled: &mut Simulator, expected| {
-            event.advance(32);
-            compiled.settle_compiled().unwrap();
-            assert_eq!(event.pending_count(), 0);
-            assert_eq!(event.port_value(id, 0), Some(expected));
+        let settle = |compiled: &mut Simulator, expected| {
+            compiled.settle().unwrap();
+            assert_eq!(compiled.pending_count(), 0);
             assert_eq!(compiled.port_value(id, 0), Some(expected));
         };
-        for sim in [&mut event, &mut compiled] {
-            sim.synchronize(&circuit);
-        }
-        settle(&mut event, &mut compiled, Value::known(8, 0xa5));
+        compiled.synchronize(&circuit);
+        settle(&mut compiled, Value::known(8, 0xa5));
 
         // Drawing and RAM-only attributes do not invalidate this ROM's pure plan.
         let mut edited = circuit.component(id).unwrap().clone();
@@ -42,35 +37,28 @@ fn rom_image_and_select_edits_refresh_compiled_reads_and_preserve_document_snaps
         edited.memory.simple = false;
         edited.memory.interface = MemoryInterface::Separate;
         circuit.replace_component(edited.clone());
-        assert!(!event.synchronize(&circuit));
         assert!(!compiled.synchronize(&circuit));
-        settle(&mut event, &mut compiled, Value::known(8, 0xa5));
+        settle(&mut compiled, Value::known(8, 0xa5));
 
         edited.memory.contents.set(0, 0x5a);
         circuit.replace_component(edited.clone());
-        assert!(event.synchronize(&circuit));
         assert!(compiled.synchronize(&circuit));
-        settle(&mut event, &mut compiled, Value::known(8, 0x5a));
+        settle(&mut compiled, Value::known(8, 0x5a));
         assert_eq!(original.component(id).unwrap().memory.contents.get(0), 0xa5);
 
         edited.memory.select_high = true;
         circuit.replace_component(edited);
-        assert!(event.synchronize(&circuit));
         assert!(compiled.synchronize(&circuit));
-        settle(&mut event, &mut compiled, Value::filled(8, Bit::Unknown));
+        settle(&mut compiled, Value::filled(8, Bit::Unknown));
         for bit in [Bit::One, Bit::Unknown, Bit::Error] {
-            event.set_input_value(select, Value::filled(1, bit));
             compiled.set_input_value(select, Value::filled(1, bit));
-            settle(&mut event, &mut compiled, Value::known(8, 0x5a));
+            settle(&mut compiled, Value::known(8, 0x5a));
         }
 
         // Restoring a document snapshot refreshes both the image and polarity.
-        assert!(event.synchronize(&original));
         assert!(compiled.synchronize(&original));
-        event.reset();
         compiled.reset();
-        settle(&mut event, &mut compiled, Value::known(8, 0xa5));
-        assert_eq!(event.memory_contents(id), None);
+        settle(&mut compiled, Value::known(8, 0xa5));
         assert_eq!(compiled.memory_contents(id), None);
     }
 }

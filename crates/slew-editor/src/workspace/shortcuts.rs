@@ -131,7 +131,6 @@ impl<O: ProjectObserver> Commands<'_, O> {
             AppearanceSelectAll => true,
             ToolRotate => editor.can_rotate(),
             ReturnParent => !editor.session.context.path.is_empty(),
-            Step => !editor.simulation.view.enabled && !editor.simulation.view.limited,
             Tick => editor.simulation.can_tick(),
             AutomaticTicks => editor.simulation.view.has_clocks,
             New | Open | Save | SaveAs | Exit | SelectAll | AddCircuit | ToggleAppearance
@@ -190,7 +189,6 @@ impl<O: ProjectObserver> Commands<'_, O> {
                 .simulation
                 .actions
                 .push(SimulationAction::ToggleEnabled),
-            Step => self.editor.simulation.actions.push(SimulationAction::Step),
             Reset => self.editor.simulation.actions.push(SimulationAction::Reset),
             Tick => self.editor.simulation.actions.push(SimulationAction::Tick),
             AutomaticTicks => self

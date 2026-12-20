@@ -94,7 +94,7 @@ fn new_context_rejects_old_snapshots_actions_and_memory_targets() {
 }
 
 #[test]
-fn manual_steps_and_memory_commands_keep_order_while_paused() {
+fn reset_clock_and_memory_commands_keep_order_while_paused() {
     let (mut workspace, clock, ram) = workspace();
     let mut worker = Worker::new(|| {});
     worker.synchronize(&mut workspace, false);
@@ -106,15 +106,12 @@ fn manual_steps_and_memory_commands_keep_order_while_paused() {
     // Match exact batch semantics of the original synchronous adapter.
     let mut reference = slew_sim::ProjectSimulator::default();
     reference.synchronize(workspace.project(), workspace.simulation_root());
-    reference.advance(4096);
+    reference.settle().unwrap();
     reference.set_enabled(false);
     let commands = [
         SimulationAction::PokeClock { id: clock },
-        SimulationAction::Step,
-        SimulationAction::Step,
         SimulationAction::Reset,
         SimulationAction::PokeClock { id: clock },
-        SimulationAction::Step,
         SimulationAction::FillMemory {
             id: ram,
             start: 0,
@@ -185,7 +182,7 @@ fn configure_coalescing_never_crosses_an_action_barrier() {
     };
     shared.send(Command::Configure(context(1)));
     shared.send(Command::Configure(context(2)));
-    shared.send(Command::Action(2, SimulationAction::Step));
+    shared.send(Command::Action(2, SimulationAction::Tick));
     shared.send(Command::Configure(context(3)));
     shared.send(Command::Configure(context(4)));
     let mut inbox = shared.inbox.lock().unwrap();
@@ -196,7 +193,7 @@ fn configure_coalescing_never_crosses_an_action_barrier() {
     ));
     assert!(matches!(
         inbox.commands.pop_front(),
-        Some(Command::Action(2, SimulationAction::Step))
+        Some(Command::Action(2, SimulationAction::Tick))
     ));
     assert!(matches!(
         inbox.commands.pop_front(),
@@ -246,7 +243,7 @@ fn unexpected_worker_exit_is_reported_and_does_not_accept_more_commands() {
         workspace.simulation_mut().issues[0].message,
         "Simulation worker stopped. Restart the application."
     );
-    worker.action(SimulationAction::Step);
+    worker.action(SimulationAction::Tick);
     assert!(!worker.replace_memory(&[], ram, MemoryContents::default()));
     assert!(worker.shared.inbox.lock().unwrap().commands.is_empty());
 }

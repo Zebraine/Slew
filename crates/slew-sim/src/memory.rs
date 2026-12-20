@@ -44,6 +44,7 @@ impl State {
         contents.resize(self.address_bits, self.data_bits);
         self.contents = contents;
     }
+    #[cfg(test)]
     pub fn evaluate(&mut self, c: &MemoryLogic, ports: &[Value]) -> Value {
         self.sample(c, ports);
         self.read(c, ports)

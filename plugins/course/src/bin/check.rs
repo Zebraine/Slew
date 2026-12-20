@@ -67,54 +67,57 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(slew_file::serialize(&imported.document)?, serialized);
     let mut sim = Simulator::default();
     sim.synchronize(&project.main_circuit().circuit);
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(sim.plugin_errors().count(), 2);
     assert_eq!(sim.port_value(rf, 0).unwrap().bit(0), Bit::Error);
     sim.set_plugins(registry.clone());
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(sim.plugin_errors().count(), 0);
     assert_eq!(output(&sim, rf), Some(0));
     assert_eq!(sim.plugin_graphics(rf).unwrap().len(), 32);
     assert!(!sim.plugin_graphics(probe).unwrap().is_empty());
     sim.set_input(clock, 1);
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(output(&sim, rf), Some(42));
     assert!(text(&sim, rf, "0000002A"));
     assert_eq!(slew_file::serialize(&project)?, serialized);
     // Runtime action and purely geometric edit must not reset the instance.
     sim.plugin_action(rf, "write".into(), "1 DEADBEEF".into());
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(output(&sim, rf), Some(0xDEADBEEF));
     if !library.presentation.imports.is_empty() {
         let words = std::iter::repeat_n("12345678", 32)
             .collect::<Vec<_>>()
             .join(" ");
         sim.plugin_action(rf, "write".into(), format!("image {words}"));
-        sim.advance(64);
+        sim.settle().unwrap();
         assert_eq!(output(&sim, rf), Some(0x12345678));
         assert!(text(&sim, rf, "00000000")); // x0 ignores the image's first word.
         assert_eq!(slew_file::serialize(&project)?, serialized);
         sim.plugin_action(rf, "write".into(), "1 DEADBEEF".into());
-        sim.advance(64);
+        sim.settle().unwrap();
     }
     project
         .main_circuit_mut()
         .circuit
         .add_component(Component::new(Kind::Text, Point::new(600, 300)));
     sim.synchronize(&project.main_circuit().circuit);
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(output(&sim, rf), Some(0xDEADBEEF));
     // Invalid actions fail visibly; Reset constructs a clean VM and clears state.
     sim.plugin_action(rf, "write".into(), "0 FF".into());
-    sim.advance(64);
+    assert!(matches!(
+        sim.settle().unwrap_err().reason,
+        slew_sim::stable::Failure::Plugin { .. }
+    ));
     assert_eq!(sim.plugin_errors().count(), 1);
     assert_eq!(sim.port_value(rf, 0).unwrap().bit(0), Bit::Error);
     sim.reset();
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(sim.plugin_errors().count(), 0);
     assert_eq!(output(&sim, rf), Some(0));
     sim.plugin_action(rf, "write".into(), "1 ABC".into());
-    sim.advance(64);
+    sim.settle().unwrap();
     // Editing properties initializes a new instance with the new schema values.
     project
         .main_circuit_mut()
@@ -129,15 +132,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .properties
         .insert("trigger".into(), "falling".into());
     sim.synchronize(&project.main_circuit().circuit);
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(output(&sim, rf), Some(0));
     assert!(!sim.limited());
     sim.set_plugins(Registry::default());
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(sim.plugin_errors().count(), 2);
     assert_eq!(sim.port_value(rf, 0).unwrap().bit(0), Bit::Error);
     sim.set_plugins(registry.clone());
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(sim.plugin_errors().count(), 0);
     hierarchy(&registry, &tools);
     same_edge(&registry, &tools);
@@ -170,9 +173,9 @@ fn hierarchy(registry: &Registry, tools: &[api::Component]) {
     let mut sim = ProjectSimulator::default();
     sim.set_plugins(registry.clone());
     sim.synchronize(&project, project.main);
-    sim.advance(64);
+    sim.settle().unwrap();
     sim.plugin_action(&[ids[0]], rf, "write".into(), "1 12345678".into());
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(output(sim.view(&[ids[0]]).unwrap(), rf), Some(0x12345678));
     assert_eq!(output(sim.view(&[ids[1]]).unwrap(), rf), Some(0));
     if !registry
@@ -190,12 +193,12 @@ fn hierarchy(registry: &Registry, tools: &[api::Component]) {
                 .join(" ")
         );
         sim.plugin_action(&[ids[1]], rf, "write".into(), image);
-        sim.advance(64);
+        sim.settle().unwrap();
         assert_eq!(output(sim.view(&[ids[0]]).unwrap(), rf), Some(0x12345678));
         assert_eq!(output(sim.view(&[ids[1]]).unwrap(), rf), Some(0x89abcdef));
     }
     sim.reset();
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(output(sim.view(&[ids[0]]).unwrap(), rf), Some(0));
     assert!(sim.plugin_failures().is_empty());
 }
@@ -215,15 +218,15 @@ fn same_edge(registry: &Registry, tools: &[api::Component]) {
     let mut sim = Simulator::default();
     sim.set_plugins(registry.clone());
     sim.synchronize(c);
-    sim.advance(64);
+    sim.settle().unwrap();
     sim.set_input(clock, 1);
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(output(&sim, first), Some(42));
     assert_eq!(output(&sim, second), Some(0));
     sim.set_input(clock, 0);
-    sim.advance(64);
+    sim.settle().unwrap();
     sim.set_input(clock, 1);
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(output(&sim, second), Some(42));
     assert_eq!(sim.plugin_errors().count(), 0);
 }

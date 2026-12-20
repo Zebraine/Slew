@@ -37,7 +37,7 @@ fn fixture(
     (circuit, id, pins, sim)
 }
 fn settle(s: &mut Simulator) {
-    s.advance(128);
+    s.settle().unwrap();
     assert_eq!(s.pending_count(), 0);
     assert!(!s.limited());
 }
@@ -387,7 +387,7 @@ fn counter_and_shift_subcircuits_keep_independent_runtime_state() {
         }
         let mut sim = ProjectSimulator::default();
         sim.synchronize(&project, root);
-        sim.advance(128);
+        sim.settle().unwrap();
         for (i, input) in controls.iter().enumerate() {
             sim.set_input(input[&pins[1].unwrap()], 7 + i as u32);
             sim.set_input(
@@ -395,18 +395,18 @@ fn counter_and_shift_subcircuits_keep_independent_runtime_state() {
                 if kind == Kind::Counter { 1 } else { 3 },
             );
         }
-        sim.advance(128);
+        sim.settle().unwrap();
         sim.set_input(controls[0][&pins[2].unwrap()], 1);
-        sim.advance(128);
+        sim.settle().unwrap();
         assert_eq!(number(sim.view(&[instances[0]]).unwrap(), stored_id), 7);
         assert_eq!(number(sim.view(&[instances[1]]).unwrap(), stored_id), 0);
         sim.set_input(controls[1][&pins[2].unwrap()], 1);
-        sim.advance(128);
+        sim.settle().unwrap();
         assert_eq!(number(sim.view(&[instances[1]]).unwrap(), stored_id), 8);
         sim.synchronize(&project, cell);
-        sim.advance(128);
+        sim.settle().unwrap();
         sim.synchronize(&project, root);
-        sim.advance(128);
+        sim.settle().unwrap();
         assert_eq!(number(sim.view(&[instances[0]]).unwrap(), stored_id), 7);
         assert_eq!(number(sim.view(&[instances[1]]).unwrap(), stored_id), 8);
     }

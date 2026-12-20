@@ -5,8 +5,8 @@ use slew_editor::SimulationAction;
 fn latest_view_does_not_replace_actions_or_cross_context_versions() {
     let mut model = CanvasModel::default();
     model.editor.simulation.actions.extend([
-        SimulationAction::Step,
-        SimulationAction::Step,
+        SimulationAction::ToggleEnabled,
+        SimulationAction::Reset,
         SimulationAction::Tick,
     ]);
     let context = model.editor.session.context.clone();
@@ -29,8 +29,8 @@ fn latest_view_does_not_replace_actions_or_cross_context_versions() {
     assert_eq!(
         model.editor.simulation.actions,
         [
-            SimulationAction::Step,
-            SimulationAction::Step,
+            SimulationAction::ToggleEnabled,
+            SimulationAction::Reset,
             SimulationAction::Tick
         ]
     );

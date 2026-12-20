@@ -18,7 +18,7 @@ fn switches_bridge_compiled_logic_and_respond_to_both_kinds_of_input() {
         let output = chain(&mut c, second, 2);
         let mut sim = Simulator::default();
         sim.synchronize(&c);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         assert_eq!(sim.dense.is_some(), dense);
         assert!(
             sim.compile_stable()
@@ -32,15 +32,15 @@ fn switches_bridge_compiled_logic_and_respond_to_both_kinds_of_input() {
         sim.toggle_input(second, 0);
         for value in [6, 9, 0] {
             sim.set_input(input, value);
-            sim.settle_compiled().unwrap();
+            sim.settle().unwrap();
             assert_eq!(sim.port_value(output, 0), Some(Value::known(4, value)));
             assert_eq!(sim.pending_count(), 0);
         }
         sim.toggle_input(first, 0);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         assert_eq!(sim.port_value(output, 0), Some(open));
         sim.reset();
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         assert_eq!(sim.input(second), Some(Value::known(1, 0)));
         assert_eq!(sim.port_value(output, 0), Some(open));
     }
@@ -69,7 +69,7 @@ fn width_mismatch_is_local_and_dirty_logic_still_runs_on_both_paths() {
         );
         for (v, expected) in [(0, Bit::Zero), (1, Bit::Error), (0, Bit::Zero)] {
             sim.set_input(input, v);
-            sim.settle_compiled().unwrap();
+            sim.settle().unwrap();
             assert!(
                 sim.diagnostics()
                     .iter()
@@ -106,7 +106,7 @@ fn malformed_child_and_mismatched_interface_keep_declared_widths() {
     link(c, (wide, 0), (id, index(input)));
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, root);
-    assert_eq!(sim.settle_compiled().unwrap().inlined_instances, 0);
+    assert_eq!(sim.settle().unwrap().inlined_instances, 0);
     let unknown = Some(Value::filled(1, Bit::Unknown));
     assert_eq!(sim.view(&[id]).unwrap().input(input), unknown);
     assert_eq!(
@@ -137,7 +137,7 @@ fn cross_coupled_gates_set_reset_and_retain_their_fixed_point() {
         for (left, right, q) in [(1, 0, 0), (0, 0, 0), (0, 1, 1), (0, 0, 1)] {
             sim.set_input(x, left ^ hold);
             sim.set_input(y, right ^ hold);
-            sim.settle_compiled().unwrap();
+            sim.settle().unwrap();
             assert_eq!(sim.port_value(out, 0), Some(Value::known(1, q ^ hold)));
             assert_eq!(sim.port_value(b, 0), Some(Value::known(1, 1 ^ q ^ hold)));
             assert_eq!(sim.pending_count(), 0);
@@ -156,11 +156,11 @@ fn cold_inverter_ring_exhausts_the_cooperative_budget_and_pauses() {
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, p.main);
     for _ in 1..PROPAGATION_LIMIT {
-        assert_eq!(sim.step_compiled().unwrap().state_samples, 0);
+        assert_eq!(sim.step_batch().unwrap().state_samples, 0);
         assert!(!sim.is_settled());
     }
     assert_eq!(
-        sim.step_compiled().unwrap_err().reason,
+        sim.step_batch().unwrap_err().reason,
         Failure::PropagationLimit
     );
     assert!(sim.limited() && !sim.enabled());
@@ -196,16 +196,13 @@ fn feedback_via_switch_or_child_reconverges_or_stops_before_state_sampling() {
             sim.set_input(id, 1);
         }
         sim.set_input(inhibit, 1);
-        assert_eq!(sim.settle_compiled().unwrap().inlined_instances, 0);
+        assert_eq!(sim.settle().unwrap().inlined_instances, 0);
         assert_eq!(
             sim.view(&[]).unwrap().port_value(id, op),
             Some(Value::known(1, 0))
         );
         sim.set_input(inhibit, 0);
-        assert_eq!(
-            sim.settle_compiled().unwrap_err().reason,
-            Failure::PropagationLimit
-        );
+        assert_eq!(sim.settle().unwrap_err().reason, Failure::PropagationLimit);
         assert!(sim.limited());
         // A parent edit repairs the whole design, including unchanged children
         // that were paused by the shared propagation budget.
@@ -214,7 +211,7 @@ fn feedback_via_switch_or_child_reconverges_or_stops_before_state_sampling() {
             .components
             .retain(|c| c.kind != Kind::Tunnel);
         sim.synchronize(&p, root);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         assert!(sim.is_settled() && !sim.limited());
         if nested {
             assert!(!sim.view(&[id]).unwrap().limited());
@@ -236,10 +233,7 @@ fn an_unforced_inverting_loop_across_bridges_does_not_freeze_at_error() {
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, root);
     for _ in 0..2 {
-        assert_eq!(
-            sim.settle_compiled().unwrap_err().reason,
-            Failure::PropagationLimit
-        );
+        assert_eq!(sim.settle().unwrap_err().reason, Failure::PropagationLimit);
         assert!(sim.limited());
         sim.reset();
     }
@@ -255,16 +249,13 @@ fn closing_a_switch_starts_an_unforced_inverting_loop() {
         link(&mut c, (inv, 0), (switch, 1));
         let mut sim = Simulator::default();
         sim.synchronize(&c);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         assert_eq!(
             sim.drive_value(switch, 0),
             Some(Value::filled(1, Bit::Unknown))
         );
         sim.toggle_input(switch, 0);
-        assert_eq!(
-            sim.settle_compiled().unwrap_err().reason,
-            Failure::PropagationLimit
-        );
+        assert_eq!(sim.settle().unwrap_err().reason, Failure::PropagationLimit);
         assert!(sim.limited());
     }
     run();

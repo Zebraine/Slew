@@ -29,7 +29,7 @@ fn instance_commands_root_cache_and_tick_telemetry_stay_separate() {
     };
     let mut engine = Engine::default();
     engine.command(configure(1, root, child, vec![a]));
-    engine.sim.advance(4096);
+    engine.sim.settle().unwrap();
     engine.command(Command::Action(
         1,
         SimulationAction::FillMemory {
@@ -39,8 +39,12 @@ fn instance_commands_root_cache_and_tick_telemetry_stay_separate() {
             value: 0x42,
         },
     ));
+    assert!(engine.sim.pending_count() > 0);
     engine.command(Command::Action(1, SimulationAction::Tick));
-    engine.sim.advance(4096);
+    assert_eq!(engine.total_ticks, 0);
+    finish(&mut engine);
+    engine.command(Command::Action(1, SimulationAction::Tick));
+    finish(&mut engine);
     assert_eq!(engine.total_ticks, 1);
     engine.command(configure(2, root, child, vec![b]));
     engine.command(Command::Action(
@@ -56,7 +60,7 @@ fn instance_commands_root_cache_and_tick_telemetry_stay_separate() {
     assert_eq!(b_view.memories[&ram].get(0), 0);
     assert_eq!(b_view.ticks, 1);
     engine.command(configure(3, child, child, vec![]));
-    engine.sim.advance(4096);
+    engine.sim.settle().unwrap();
     assert_eq!(engine.snapshot().unwrap().view.ticks, 0);
     assert_eq!(engine.total_ticks, 1);
     engine.command(configure(4, root, child, vec![a]));
@@ -88,7 +92,7 @@ fn snapshot_diagnostics_use_context_language_on_the_worker() {
         language: Language::SimplifiedChinese,
         plugins: Registry::default(),
     }));
-    engine.sim.advance(4096);
+    engine.sim.settle().unwrap();
     let view = engine.snapshot().unwrap().view;
     assert!(!view.issues.is_empty());
     assert!(view.issues[0].message.contains("错误"), "{:?}", view.issues);
@@ -103,14 +107,14 @@ fn running_snapshots_wait_for_settling_but_show_continuous_slow_propagation() {
     assert!(engine.snapshot_ready(now + Duration::from_millis(100)));
     let snapshot = engine.snapshot().unwrap();
     assert!(snapshot.view.pending > 0); // Progress is real, never relabeled "settled".
-    engine.sim.advance(4096);
+    engine.sim.settle().unwrap();
     assert!(engine.snapshot_ready(now + Duration::from_millis(101)));
     assert_eq!(engine.snapshot().unwrap().view.pending, 0);
     // A new edge after a long idle gets its own settling interval.
     engine.command(Command::Action(1, SimulationAction::Tick));
     assert!(engine.sim.pending_count() > 0);
     assert!(!engine.snapshot_ready(now + Duration::from_secs(10)));
-    engine.sim.advance(4096);
+    engine.sim.settle().unwrap();
     assert!(engine.snapshot_ready(now + Duration::from_secs(10)));
     let snapshot = engine.snapshot().unwrap();
     assert_eq!(snapshot.view.pending, 0);
@@ -119,7 +123,7 @@ fn running_snapshots_wait_for_settling_but_show_continuous_slow_propagation() {
 }
 
 #[test]
-fn paused_steps_and_suspension_do_not_wait_for_settling() {
+fn pause_and_suspension_do_not_wait_for_settling() {
     let mut engine = pending_engine();
     let now = Instant::now();
     assert!(!engine.snapshot_ready(now));
@@ -128,9 +132,9 @@ fn paused_steps_and_suspension_do_not_wait_for_settling() {
     let before = engine.snapshot().unwrap().view;
     assert!(!before.enabled);
     assert!(before.pending > 0);
-    engine.command(Command::Action(1, SimulationAction::Step));
+    engine.advance();
     assert!(engine.snapshot_ready(now));
-    assert_eq!(engine.snapshot().unwrap().view.steps, before.steps + 1);
+    assert_eq!(engine.snapshot().unwrap().view.steps, before.steps);
     engine.command(Command::Action(1, SimulationAction::Reset));
     assert!(engine.snapshot_ready(now));
     engine.command(Command::Action(1, SimulationAction::ToggleEnabled));
@@ -161,12 +165,15 @@ fn propagation_limit_bypasses_transient_snapshot_filter() {
         plugins: Registry::default(),
     }));
     engine.sim.set_input(input, 1);
-    engine.sim.advance(32);
+    engine.sim.settle().unwrap();
     assert_eq!(engine.sim.pending_count(), 0);
     engine.sim.set_input(input, 0);
     let now = Instant::now();
     assert!(!engine.snapshot_ready(now));
-    engine.sim.advance(4096);
+    assert_eq!(
+        engine.sim.settle().unwrap_err().reason,
+        slew_sim::stable::Failure::PropagationLimit
+    );
     assert!(engine.sim.limited());
     assert!(engine.snapshot_ready(now)); // No wall time needs to pass for a fault.
     let view = engine.snapshot().unwrap().view;
@@ -201,7 +208,6 @@ fn feedback_waits_without_retries_and_repairs_only_resume_automatic_propagation(
             },
         ));
         finish(&mut engine);
-        assert_eq!(engine.propagation, Propagation::Compiled);
         if manual {
             engine.command(Command::Action(1, SimulationAction::ToggleEnabled));
         }
@@ -216,14 +222,18 @@ fn feedback_waits_without_retries_and_repairs_only_resume_automatic_propagation(
             if engine.sim.limited() {
                 break;
             }
+            engine.advance();
             if manual {
-                engine.command(Command::Action(1, SimulationAction::Step));
-            } else {
-                engine.advance();
+                break;
             }
         }
         let terminal = engine.snapshot().unwrap();
-        assert!(terminal.view.limited && !terminal.view.issues.is_empty());
+        assert_eq!(terminal.view.limited, !manual);
+        if manual {
+            assert!(terminal.view.pending > 0);
+        } else {
+            assert!(!terminal.view.issues.is_empty());
+        }
         assert!(!terminal.view.enabled);
         for _ in 0..128 {
             assert_eq!(engine.advance(), None);
@@ -235,7 +245,7 @@ fn feedback_waits_without_retries_and_repairs_only_resume_automatic_propagation(
         }
         context.language = Language::SimplifiedChinese;
         engine.command(Command::Configure(context));
-        assert!(engine.sim.limited());
+        assert_eq!(engine.sim.limited(), !manual);
         engine.command(Command::Configure(repaired));
         assert!(!engine.sim.limited());
         assert_eq!(engine.sim.enabled(), !manual);
@@ -264,7 +274,6 @@ fn opening_and_reset_hide_only_automatic_setup_batches() {
         }
         engine.command(Command::Configure(context.clone()));
         finish(&mut engine);
-        assert_eq!(engine.propagation, Propagation::Compiled);
         let initial = engine.snapshot().unwrap().view;
         assert!(initial.steps > 0);
         assert_eq!(initial.steps, initial.initial_steps);
@@ -278,9 +287,10 @@ fn opening_and_reset_hide_only_automatic_setup_batches() {
         assert_eq!(ticked.initial_steps, initial.steps);
         engine.command(Command::Action(1, SimulationAction::Reset));
         engine.command(Command::Action(1, SimulationAction::ToggleEnabled));
-        engine.command(Command::Action(1, SimulationAction::Step));
+        engine.advance();
         let manual = engine.snapshot().unwrap().view;
-        assert_eq!(manual.steps - manual.initial_steps, 1);
+        assert_eq!(manual.steps, manual.initial_steps);
+        assert!(!manual.enabled && manual.pending > 0);
         assert_eq!(manual.ticks, 0);
         engine.command(Command::NewDocument);
         engine.command(Command::Configure(context));
@@ -396,7 +406,6 @@ fn missing_stable_contract_pauses_with_a_plugin_diagnostic() {
         plugins,
     }));
     engine.advance();
-    assert_eq!(engine.propagation, Propagation::Compiled);
     let view = engine.snapshot().unwrap().view;
     assert!(!view.enabled);
     assert_eq!(view.steps, 0);

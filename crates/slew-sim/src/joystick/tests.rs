@@ -2,7 +2,7 @@ use super::*;
 use crate::{ProjectSimulator, Value};
 use slew_core::{Circuit, Component, Facing, Kind, Project};
 fn settle(s: &mut Simulator) {
-    s.advance(128);
+    s.settle().unwrap();
     assert_eq!(s.pending_count(), 0);
     assert!(!s.limited());
 }
@@ -79,10 +79,10 @@ fn pause_reset_recompile_and_deleted_controls_do_not_leak_state() {
     settle(&mut s);
     s.set_enabled(false);
     s.release_joysticks();
-    s.advance(128);
+    assert!(s.pending_count() > 0);
     assert_eq!(s.joystick(id), Some(Point::ZERO));
     assert_eq!(s.port_value(id, 0), Some(Value::known(4, 15)));
-    s.step();
+    s.settle().unwrap();
     assert_eq!(s.port_value(id, 0), Some(Value::known(4, 8)));
     s.set_enabled(true);
     s.set_joystick(id, Point::new(-14, 14));
@@ -122,9 +122,9 @@ fn child_axes_propagate_independently_and_release_in_cached_roots() {
     }
     let mut s = ProjectSimulator::default();
     s.synchronize(&p, root);
-    s.advance(128);
+    s.settle().unwrap();
     s.set_joystick(&[ids[0]], joystick, Point::new(14, -14));
-    s.advance(128);
+    s.settle().unwrap();
     for (id, expected) in [(ids[0], [15, 1]), (ids[1], [8, 8])] {
         for (i, v) in expected.into_iter().enumerate() {
             assert_eq!(
@@ -138,10 +138,10 @@ fn child_axes_propagate_independently_and_release_in_cached_roots() {
         }
     }
     s.synchronize(&p, child);
-    s.advance(128);
+    s.settle().unwrap();
     s.release_joysticks();
     s.synchronize(&p, root);
-    s.advance(128);
+    s.settle().unwrap();
     for id in ids {
         assert_eq!(s.view(&[id]).unwrap().joystick(joystick), Some(Point::ZERO));
     }

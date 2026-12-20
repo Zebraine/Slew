@@ -15,13 +15,13 @@ fn single_cycle_snapshot_cost() {
     let mut sim = ProjectSimulator::default();
     sim.set_plugins(registry);
     sim.synchronize(&project, project.main);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     let circuit = &project.main_circuit().circuit;
     let mut projection = view::Projection::default();
     let mut samples = Vec::new();
     for i in 0..123 {
         assert!(sim.tick());
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         let start = Instant::now();
         let snapshot = black_box(view::project(circuit, &sim, &[], &mut projection));
         let time = start.elapsed().as_secs_f64() * 1000.0;

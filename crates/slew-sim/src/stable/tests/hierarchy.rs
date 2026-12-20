@@ -21,11 +21,11 @@ fn hierarchical_closure_finishes_before_sampling_and_keeps_internal_views() {
     link(c, (first, op), (ff, 3));
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, root);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     sim.set_input(data, 1);
     sim.set_input(other, 0);
     sim.set_input(clock, 1);
-    let report = sim.settle_compiled().unwrap();
+    let report = sim.settle().unwrap();
     assert_eq!(report.instances, 3);
     assert_eq!(report.inlined_instances, 2);
     assert_eq!(report.compiled_nodes, 32);
@@ -49,7 +49,7 @@ fn hierarchical_closure_finishes_before_sampling_and_keeps_internal_views() {
         }
     }
     sim.reset();
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(stored(sim.view(&[]).unwrap(), ff), 0);
 }
 
@@ -74,13 +74,13 @@ fn registers_in_sibling_instances_sample_before_any_new_outputs_cross_bridges() 
     link(c, (a, index(output)), (b, index(data)));
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, root);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     for edge in 0..3 {
         sim.set_input(clk, 0);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         sim.set_input(d, 1);
         sim.set_input(clk, 1);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         assert_eq!(stored(sim.view(&[a]).unwrap(), ff), 1);
         assert_eq!(stored(sim.view(&[b]).unwrap(), ff), u32::from(edge > 0));
     }
@@ -97,7 +97,7 @@ fn feedback_across_subcircuit_ports_settles_on_bridges_until_repaired() {
     link(&mut p.main_circuit_mut().circuit, (id, op), (id, ip));
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, root);
-    assert_eq!(sim.settle_compiled().unwrap().inlined_instances, 0);
+    assert_eq!(sim.settle().unwrap().inlined_instances, 0);
     assert_eq!(
         sim.view(&[]).unwrap().port_value(id, op),
         Some(Value::filled(1, Bit::Unknown))
@@ -115,7 +115,7 @@ fn feedback_across_subcircuit_ports_settles_on_bridges_until_repaired() {
         .components
         .retain(|c| c.kind != Kind::Tunnel);
     sim.synchronize(&p, root);
-    assert_eq!(sim.settle_compiled().unwrap().inlined_instances, 1);
+    assert_eq!(sim.settle().unwrap().inlined_instances, 1);
 }
 
 #[test]
@@ -137,12 +137,12 @@ fn clock_and_reset_changes_survive_same_pass_hierarchy_updates() {
     link(c, (high, 0), (ff, 3));
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, root);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     for i in 0..8 {
         sim.set_input(clock, i & 1);
         sim.set_input(clear, u32::from(i % 4 == 3));
         sim.set_input(unrelated, i & 1);
-        let report = sim.settle_compiled().unwrap();
+        let report = sim.settle().unwrap();
         if i > 0 {
             assert_eq!(report.inlined_instances, 1);
             assert!(report.combinational_passes <= 2);
@@ -151,12 +151,12 @@ fn clock_and_reset_changes_survive_same_pass_hierarchy_updates() {
             stored(sim.view(&[]).unwrap(), ff),
             u32::from(matches!(i % 4, 1 | 2))
         );
-        assert_eq!(sim.settle_compiled().unwrap().sampled_components, 0);
+        assert_eq!(sim.settle().unwrap().sampled_components, 0);
     }
 }
 
 #[test]
-fn cooperative_hierarchy_handoff_preserves_an_already_committed_clock() {
+fn pausing_between_hierarchy_batches_preserves_an_already_committed_clock() {
     let mut p = Project::default();
     let root = p.main;
     let (child, child_in, child_out) = buffered_child(&mut p, 8);
@@ -179,19 +179,19 @@ fn cooperative_hierarchy_handoff_preserves_an_already_committed_clock() {
     for mode in 0..4 {
         let mut sim = ProjectSimulator::default();
         sim.synchronize(&p, root);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         sim.set_input(data, 1);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         sim.set_input(clock, 1);
         sim.set_input(input, 1);
-        sim.step_compiled().unwrap();
+        sim.step_batch().unwrap();
         assert!(sim.pending_count() > 0); // RAM read pending, clock already committed.
         assert_eq!(stored(sim.view(&[]).unwrap(), ff), 0);
         sim.set_enabled(false);
         if mode == 2 {
             // Cache an unfinished root, visit another definition, then restore it.
             sim.synchronize(&p, child);
-            sim.settle_compiled().unwrap();
+            sim.settle().unwrap();
             sim.synchronize(&p, root);
         } else if mode == 3 {
             // A label edit must not restart propagation or erase the in-flight clock.
@@ -208,26 +208,26 @@ fn cooperative_hierarchy_handoff_preserves_an_already_committed_clock() {
         }
         if mode == 1 {
             let steps = sim.steps();
-            assert!(sim.step());
+            sim.step_batch().unwrap();
             assert_eq!(sim.steps(), steps + 1);
-            assert_eq!(stored(sim.view(&[]).unwrap(), ff), 1, "handoff mode {mode}");
-            while sim.step() {}
+            assert_eq!(stored(sim.view(&[]).unwrap(), ff), 1, "pause case {mode}");
+            sim.settle().unwrap();
         } else {
             for _ in 0..64 {
                 if sim.pending_count() == 0 {
                     break;
                 }
-                sim.step_compiled().unwrap();
+                sim.step_batch().unwrap();
             }
         }
         assert_eq!(sim.pending_count(), 0);
-        assert_eq!(stored(sim.view(&[]).unwrap(), ff), 1, "handoff mode {mode}");
+        assert_eq!(stored(sim.view(&[]).unwrap(), ff), 1, "pause case {mode}");
         assert_eq!(
             sim.view(&[]).unwrap().port_value(observe, 0),
             Some(Value::known(1, 1))
         );
         assert!(!sim.enabled());
-        sim.settle_compiled().unwrap(); // Event -> compiled restores cached values safely.
-        assert_eq!(stored(sim.view(&[]).unwrap(), ff), 1, "handoff mode {mode}");
+        sim.settle().unwrap();
+        assert_eq!(stored(sim.view(&[]).unwrap(), ff), 1, "pause case {mode}");
     }
 }

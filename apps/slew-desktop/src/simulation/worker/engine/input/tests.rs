@@ -159,7 +159,7 @@ fn suspension_releases_keys_and_stale_or_forged_targets_are_rejected() {
         },
     );
     engine.command(Command::Suspend(true));
-    engine.sim.advance(128);
+    engine.sim.settle().unwrap();
     assert_eq!(value(&engine, &target, 3), 0);
     engine.command(Command::Action(
         1,

@@ -234,9 +234,9 @@ mod tests {
         }
     }
     #[test]
-    fn every_v17_command_can_capture_and_restore_a_portable_chord() {
+    fn every_command_can_capture_and_restore_a_portable_chord() {
         let mut keys = Shortcuts::default();
-        assert_eq!(Command::ALL.len(), 37);
+        assert_eq!(Command::ALL.len(), 36);
         for command in Command::ALL {
             let mut capture = Bindings {
                 capture: Some(command),

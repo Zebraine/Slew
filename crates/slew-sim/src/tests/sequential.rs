@@ -25,7 +25,7 @@ fn fixture(kind: Kind, trigger: Trigger) -> (Circuit, Id, Vec<Id>) {
     (circuit, id, inputs)
 }
 fn settle(sim: &mut Simulator) {
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(sim.pending_count(), 0);
     assert!(!sim.limited());
 }
@@ -264,9 +264,9 @@ fn clock_durations_poke_phase_paused_batches_and_state_preserving_edits() {
     let old = s.port_value(first, 0);
     assert!(s.tick());
     assert!(!s.tick());
-    s.advance(100);
+    assert!(s.pending_count() > 0);
     assert_eq!(s.port_value(first, 0), old);
-    assert!(s.step());
+    s.settle().unwrap();
     assert_ne!(s.port_value(first, 0), old);
     c.components
         .iter_mut()
@@ -340,17 +340,17 @@ fn hierarchy_storage_and_clocks_are_isolated_and_survive_navigation() {
     }
     let mut s = ProjectSimulator::default();
     s.synchronize(&p, root);
-    s.advance(64);
+    s.settle().unwrap();
     s.set_input(controls[0][1], 1);
-    s.advance(64);
+    s.settle().unwrap();
     for pins in &controls {
         s.set_input(pins[0], 1);
     }
-    s.advance(64);
+    s.settle().unwrap();
     assert_eq!(stored(s.view(&[ids[0]]).unwrap(), stored_id), 1);
     assert_eq!(stored(s.view(&[ids[1]]).unwrap(), stored_id), 0);
     s.poke_clock(&[ids[0]], local_clock);
-    s.advance(64);
+    s.settle().unwrap();
     assert_eq!(
         s.view(&[ids[0]])
             .unwrap()
@@ -368,7 +368,7 @@ fn hierarchy_storage_and_clocks_are_isolated_and_survive_navigation() {
         Some(0)
     );
     assert!(s.tick());
-    s.advance(64);
+    s.settle().unwrap();
     assert_eq!(s.ticks(), 1);
     assert_eq!(
         s.view(&[ids[0]])
@@ -387,24 +387,24 @@ fn hierarchy_storage_and_clocks_are_isolated_and_survive_navigation() {
         Some(1)
     );
     s.synchronize(&p, cell);
-    s.advance(64);
+    s.settle().unwrap();
     assert_eq!(stored(s.view(&[]).unwrap(), stored_id), 0);
     s.set_input(data, 1);
-    s.advance(64);
+    s.settle().unwrap();
     s.set_input(clock, 1);
-    s.advance(64);
+    s.settle().unwrap();
     s.synchronize(&p, root);
-    s.advance(64);
+    s.settle().unwrap();
     assert_eq!(s.ticks(), 1);
     assert_eq!(stored(s.view(&[ids[0]]).unwrap(), stored_id), 1);
     assert_eq!(stored(s.view(&[ids[1]]).unwrap(), stored_id), 0);
     s.synchronize(&p, cell);
-    s.advance(64);
+    s.settle().unwrap();
     assert_eq!(stored(s.view(&[]).unwrap(), stored_id), 1);
     s.reset();
-    s.advance(64);
+    s.settle().unwrap();
     s.synchronize(&p, root);
-    s.advance(64);
+    s.settle().unwrap();
     assert_eq!(s.ticks(), 0);
     assert_eq!(stored(s.view(&[ids[0]]).unwrap(), stored_id), 0);
 }

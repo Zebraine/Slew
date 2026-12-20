@@ -12,7 +12,7 @@ fn inverter() -> (Circuit, u64, u64) {
     (circuit, gate, input)
 }
 fn settle(sim: &mut Simulator) {
-    sim.advance(128);
+    sim.settle().unwrap();
     assert_eq!(sim.pending_count(), 0);
     assert!(!sim.limited());
 }

@@ -2,7 +2,7 @@ use super::*;
 use crate::ProjectSimulator;
 use slew_core::{Point, Project};
 fn settle(s: &mut Simulator) {
-    s.advance(128);
+    s.settle().unwrap();
     assert_eq!(s.pending_count(), 0);
     assert!(!s.limited());
 }
@@ -137,9 +137,9 @@ fn persistence_uses_ticks_and_survives_errors_but_resets_and_resizes_safely() {
         }
         s.set_enabled(false);
         s.set_input(pin, 0);
-        s.advance(128);
+        assert!(s.pending_count() > 0);
         assert_eq!(s.matrix_cells(display), Some(vec![Bit::One]));
-        s.step();
+        s.settle().unwrap();
         assert_eq!(
             s.matrix_cells(display),
             Some(vec![if p > 0 { Bit::One } else { Bit::Zero }])
@@ -200,11 +200,11 @@ fn persistence_is_independent_in_nested_instances_and_cached_roots() {
     }
     let mut s = ProjectSimulator::default();
     s.synchronize(&project, root);
-    s.advance(128);
+    s.settle().unwrap();
     s.set_button(&[ids[0]], pin, true);
-    s.advance(128);
+    s.settle().unwrap();
     s.set_button(&[ids[0]], pin, false);
-    s.advance(128);
+    s.settle().unwrap();
     assert_eq!(
         s.view(&[ids[0]]).unwrap().matrix_cells(display),
         Some(vec![Bit::One])
@@ -214,18 +214,18 @@ fn persistence_is_independent_in_nested_instances_and_cached_roots() {
         Some(vec![Bit::Zero])
     );
     s.tick();
-    s.advance(128);
+    s.settle().unwrap();
     s.synchronize(&project, cell);
-    s.advance(128);
+    s.settle().unwrap();
     assert_eq!(
         s.view(&[]).unwrap().matrix_cells(display),
         Some(vec![Bit::Zero])
     );
     s.synchronize(&project, root);
-    s.advance(128);
+    s.settle().unwrap();
     for _ in 0..2 {
         s.tick();
-        s.advance(128);
+        s.settle().unwrap();
     }
     assert_eq!(
         s.view(&[ids[0]]).unwrap().matrix_cells(display),

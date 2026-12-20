@@ -1,7 +1,7 @@
 use crate::{Bit, ProjectSimulator, Simulator, Value};
 use slew_core::{Circuit, Component, Id, Kind, Point, Project, Trigger};
 fn settle(s: &mut Simulator) {
-    s.advance(128);
+    s.settle().unwrap();
     assert_eq!(s.pending_count(), 0);
     assert!(!s.limited());
 }
@@ -203,11 +203,11 @@ fn tty_enable_clear_priority_pause_and_reset() {
     settle(&mut s);
     s.set_enabled(false);
     s.set_input(p[1], 1);
-    s.advance(128);
+    assert!(s.pending_count() > 0);
     assert!(s.tty(id).unwrap().lines[0].is_empty());
-    s.step();
+    s.settle().unwrap();
     s.set_input(p[1], 0);
-    s.step();
+    s.settle().unwrap();
     assert_eq!(s.tty(id).unwrap().lines[0], vec![65]);
     s.reset();
     assert!(s.tty(id).unwrap().lines.iter().all(Vec::is_empty));
@@ -256,9 +256,9 @@ fn keyboard_instances_and_cached_roots_keep_separate_buffers() {
     p.refresh_interfaces(false);
     let mut s = ProjectSimulator::default();
     s.synchronize(&p, root);
-    s.advance(128);
+    s.settle().unwrap();
     s.type_character(&[ids[0]], k, 65);
-    s.advance(128);
+    s.settle().unwrap();
     assert_eq!(
         s.view(&[ids[0]]).unwrap().keyboard_buffer(k).unwrap(),
         vec![65]
@@ -272,15 +272,15 @@ fn keyboard_instances_and_cached_roots_keep_separate_buffers() {
     );
     s.synchronize(&p, child);
     s.type_character(&[], k, 66);
-    s.advance(128);
+    s.settle().unwrap();
     s.synchronize(&p, root);
-    s.advance(128);
+    s.settle().unwrap();
     assert_eq!(
         s.view(&[ids[0]]).unwrap().keyboard_buffer(k).unwrap(),
         vec![65]
     );
     s.reset();
-    s.advance(128);
+    s.settle().unwrap();
     assert!(
         s.view(&[ids[0]])
             .unwrap()
@@ -360,12 +360,12 @@ fn tty_screens_follow_independent_instance_clocks_and_reset() {
     }
     let mut s = ProjectSimulator::default();
     s.synchronize(&p, root);
-    s.advance(128);
+    s.settle().unwrap();
     s.type_character(&[ids[0]], k, 65);
     s.type_character(&[ids[1]], k, 66);
-    s.advance(128);
+    s.settle().unwrap();
     s.set_button(&[ids[0]], clock, true);
-    s.advance(128);
+    s.settle().unwrap();
     assert_eq!(
         s.view(&[ids[0]]).unwrap().tty(t).unwrap().lines[0],
         vec![65]
@@ -376,13 +376,13 @@ fn tty_screens_follow_independent_instance_clocks_and_reset() {
         vec![66]
     );
     s.set_button(&[ids[1]], clock, true);
-    s.advance(128);
+    s.settle().unwrap();
     assert_eq!(
         s.view(&[ids[1]]).unwrap().tty(t).unwrap().lines[0],
         vec![66]
     );
     s.reset();
-    s.advance(128);
+    s.settle().unwrap();
     for id in ids {
         assert!(
             s.view(&[id])

@@ -1,9 +1,5 @@
-//! Opt-in stable-state execution. Propagation debugging continues to use `step`.
-//!
-//! A stimulus is fully settled before every simultaneous state sample. Combinational
-//! path lengths therefore cannot change that sample. This is a different timing
-//! model from observing intermediate propagation batches, not a claim that those
-//! batches are equivalent. Unsupported circuits are rejected before advancing them.
+//! Stable execution converges combinational paths before every simultaneous
+//! state sample. The propagation budget spans all passes for one stimulus.
 mod dense;
 mod feedback;
 mod iterative;
@@ -27,8 +23,6 @@ use std::{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
-    UnsupportedComponent(Id),
-    LevelTriggered(Id),
     Topology {
         component: Id,
         reason: BoundaryReason,
@@ -108,6 +102,10 @@ pub(crate) struct Plan {
     pub(crate) switch_closed: bool,
 }
 impl Template {
+    pub(crate) fn plugin_count(&self) -> usize {
+        self.plugins.len()
+    }
+
     pub(crate) fn buffer_bytes(&self) -> usize {
         size_of::<Self>()
             + self.compiled.buffer_bytes()
@@ -115,15 +113,21 @@ impl Template {
             + size_of_val(self.input_drivers.as_slice())
             + self.layout.as_ref().map_or(0, |l| l.buffer_bytes())
             + self.dependencies.len() * 2 * size_of::<(Port, Port)>()
-            + self.plugins.len() * size_of::<crate::plugins::stable::Descriptor>()
+            + self
+                .plugins
+                .values()
+                .map(|p| p.buffer_bytes())
+                .sum::<usize>()
             + self.memories.len() * size_of::<memory::Descriptor>()
     }
 }
 impl Plan {
     pub(crate) fn buffer_bytes(&self) -> usize {
         let stats = self.template.stats;
-        self.plugins.len()
-            * (crate::plugins::STORE_BYTES + size_of::<crate::plugins::stable::Plan>())
+        self.plugins
+            .values()
+            .map(crate::plugins::stable::Plan::buffer_bytes)
+            .sum::<usize>()
             + stats.value_slots * size_of::<crate::packed::Packed>()
             + (stats.instructions + stats.output_ports) * size_of::<usize>()
             + self.state_changes.buffer_bytes()
@@ -242,7 +246,7 @@ impl Simulator {
     /// Parking can happen between stimuli, when the hierarchy has finished
     /// settling but dense storage still owns committed and pending drives.
     pub(crate) fn release_stable(&mut self) {
-        self.restore_event_drives();
+        self.release_dense();
         self.stable_plan = None;
         self.stable_template = None;
         self.changed_nets = WorkSet::new(self.network.nets.len());
@@ -305,7 +309,7 @@ impl Simulator {
     }
 
     /// One expression pass, without any state evaluation. All node drives are
-    /// materialized so ordinary wire/port views and subsequent `step` remain valid.
+    /// materialized for wire and port views.
     pub(crate) fn stable_combinational_pass(&mut self) -> usize {
         // Track the union of both commits in this pass for plugin readers
         // and directional links. Storage keeps its separate closure-wide set.
@@ -345,6 +349,7 @@ impl Simulator {
             self.evaluate_iterative(initial);
         }
         self.initial_batch = false;
+        self.needs_evaluation = false;
         evaluated
     }
 
@@ -446,13 +451,9 @@ impl Simulator {
         self.enabled = false;
     }
 
-    /// Explicitly settle one stimulus with four-state expressions and simultaneous
-    /// state sampling. Like `step`, works while paused and never advances clocks.
-    /// Reuses a document-derived plan, invalidated by electrical edits. It is not
-    /// selected by `advance`; the desktop uses the project batch API. Unsupported contents leave pending
-    /// drives and state untouched; callers can continue with the propagation engine.
-    /// A convergence failure retains the last bounded state and sets `limited`.
-    pub fn settle_compiled(&mut self) -> Result<Report, Error> {
+    /// Settle one stimulus, even when paused, without advancing clocks.
+    /// A convergence failure retains the last bounded state and sets the limit.
+    pub fn settle(&mut self) -> Result<Report, Error> {
         let run = |sim: &mut Self| -> Result<Report, Failure> {
             if let Some(c) = sim
                 .circuit
@@ -489,9 +490,15 @@ impl Simulator {
             sim.stable_limit();
             Err(Failure::PropagationLimit)
         };
-        run(self).map_err(|reason| Error {
-            path: vec![],
-            reason,
-        })
+        run(self)
+            .inspect_err(|reason| {
+                if matches!(reason, Failure::Plugin { .. }) {
+                    self.enabled = false;
+                }
+            })
+            .map_err(|reason| Error {
+                path: vec![],
+                reason,
+            })
     }
 }

@@ -15,15 +15,9 @@ pub(super) struct Machine {
     screen: Id,
     reset: Id,
     ram: Id,
-    stable: bool,
 }
 impl Machine {
-    pub fn new(
-        project: &Project,
-        plugins: &slew_plugin::Registry,
-        stable: bool,
-        root: Vec<Id>,
-    ) -> Result<Self> {
+    pub fn new(project: &Project, plugins: &slew_plugin::Registry, root: Vec<Id>) -> Result<Self> {
         let def = |name: &str| &project.named(name).unwrap().circuit;
         let instance = |parent: &str, child: &str| {
             let id = project.named(child).unwrap().id;
@@ -82,17 +76,12 @@ impl Machine {
                 .find(|c| c.kind == Kind::Ram)
                 .unwrap()
                 .id,
-            stable,
         };
         m.settle()?;
         Ok(m)
     }
     pub fn settle(&mut self) -> Result<()> {
-        if self.stable {
-            self.sim.settle_compiled().map_err(|e| format!("{e:?}"))?;
-        } else {
-            self.sim.advance(200_000);
-        }
+        self.sim.settle()?;
         if self.sim.pending_count() != 0
             || self.sim.limited()
             || self.sim.error().is_some()

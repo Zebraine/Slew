@@ -331,7 +331,7 @@ fn two_arithmetic_instances_propagate_carry_between_words() {
             .unwrap()
             .constant = b;
         s.synchronize(&p, p.main);
-        s.advance(128);
+        s.settle().unwrap();
         assert!(s.error().is_none());
         let root = s.view(&[]).unwrap();
         for ((id, points), (sum, carry)) in words.iter().zip(expected) {

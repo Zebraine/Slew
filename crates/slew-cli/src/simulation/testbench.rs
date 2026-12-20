@@ -1,6 +1,6 @@
 //! Declarative tests own a fresh runtime and share immutable projects, circuit plans and Wasm modules.
 use super::{
-    Port, ProjectSimulator, Runtime, Scope, Signal, SimulationMode,
+    Port, ProjectSimulator, Runtime, Scope, Signal,
     condition::{Condition, MAX_PREDICATES, Test},
     control::Input,
     memory::{MemoryEdit, MemoryWrite, range_end},
@@ -33,8 +33,6 @@ fn one() -> u64 {
 pub struct Spec {
     #[serde(default, deserialize_with = "supplied")]
     pub(super) circuit: Option<Value>,
-    #[serde(default, deserialize_with = "supplied")]
-    pub(super) mode: Option<SimulationMode>,
     #[serde(default, deserialize_with = "supplied")]
     pub(super) reset: Option<bool>,
     #[serde(default, deserialize_with = "supplied")]
@@ -209,11 +207,10 @@ impl Spec {
             .map(|v| doc.circuit_id(v))
             .transpose()?
             .unwrap_or(doc.project.main);
-        let mode = self.mode.unwrap_or_default();
         let plan = self.prepare(service)?;
         let project = seeded_project(doc);
         let template = super::Template::prepare(&service.cache, doc, &project, root)?;
-        let runtime = Runtime::open_template(template, mode, crate::memory::Category::Runtimes)?;
+        let runtime = Runtime::open_template(template, crate::memory::Category::Runtimes)?;
         plan.execute(runtime, session, &[])
     }
 
@@ -243,7 +240,7 @@ impl Spec {
                         if planned > MAX_TICKS {
                             return Err(indexed(
                                 Error::invalid(
-                                    "At most 1000000 requested ticks and event batches per test.",
+                                    "At most 1000000 requested ticks and propagation batches per test.",
                                 ),
                                 setup,
                                 index,
@@ -464,8 +461,7 @@ impl Bench<'_> {
             }
             Step::Batch { count } => {
                 for _ in 0..count {
-                    let advanced = rt.sim.step();
-                    rt.check_execution();
+                    let advanced = rt.step_pending();
                     rt.require_ready()?;
                     if !advanced {
                         break;

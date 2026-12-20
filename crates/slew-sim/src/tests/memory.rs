@@ -22,7 +22,7 @@ fn fixture(interface: MemoryInterface) -> (Circuit, Id, Vec<(MemoryRole, Id)>) {
     (circuit, id, inputs)
 }
 fn settle(s: &mut Simulator) {
-    s.advance(128);
+    s.settle().unwrap();
     assert_eq!(s.pending_count(), 0);
     assert!(!s.limited());
 }
@@ -130,9 +130,9 @@ fn hierarchical_ram_contents_are_per_instance_while_rom_edits_are_document_data(
     }
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&project, root);
-    sim.advance(128);
+    sim.settle().unwrap();
     sim.fill_memory(&[ids[0]], ram, 0, 256, 0x5a);
-    sim.advance(128);
+    sim.settle().unwrap();
     assert_eq!(
         sim.view(&[ids[0]])
             .unwrap()
@@ -150,7 +150,7 @@ fn hierarchical_ram_contents_are_per_instance_while_rom_edits_are_document_data(
         0
     );
     sim.synchronize(&project, root);
-    sim.advance(128);
+    sim.settle().unwrap();
     assert_eq!(
         sim.view(&[ids[0]])
             .unwrap()
@@ -160,7 +160,7 @@ fn hierarchical_ram_contents_are_per_instance_while_rom_edits_are_document_data(
         0x5a
     );
     sim.reset();
-    sim.advance(128);
+    sim.settle().unwrap();
     assert_eq!(
         sim.view(&[ids[0]])
             .unwrap()
@@ -240,14 +240,14 @@ fn importing_ram_into_one_instance_preserves_its_sibling_and_document() {
     let before = project.clone();
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&project, root);
-    sim.advance(128);
+    sim.settle().unwrap();
     sim.fill_memory(&[ids[0]], ram, 0, 16, 0xaa);
     sim.fill_memory(&[ids[1]], ram, 0, 16, 0x55);
     let mut contents = slew_core::MemoryContents::default();
     contents.set(0, 0x1234);
     contents.set(16, 0xff);
     assert!(sim.replace_memory(&[ids[0]], ram, contents));
-    sim.advance(128);
+    sim.settle().unwrap();
     let data = sim.view(&[ids[0]]).unwrap().memory_contents(ram).unwrap();
     assert_eq!(data.get(0), 0x34);
     assert_eq!(data.get(1), 0);

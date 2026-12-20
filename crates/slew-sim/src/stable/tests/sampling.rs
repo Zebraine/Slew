@@ -19,15 +19,15 @@ fn same_edge_chain_reads_old_state_in_both_document_orders() {
         let mut sim = Simulator::default();
         sim.synchronize(&c);
         sim.set_enabled(false);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         sim.set_input(data, 1);
         sim.set_input(clock, 1);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         assert_eq!((stored(&sim, a), stored(&sim, b)), (1, 0));
         sim.set_input(clock, 0);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         sim.set_input(clock, 1);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         assert_eq!((stored(&sim, a), stored(&sim, b)), (1, 1));
         assert!(!sim.enabled());
         assert_eq!(sim.pending_count(), 0);
@@ -35,13 +35,13 @@ fn same_edge_chain_reads_old_state_in_both_document_orders() {
         renamed.label = "renamed state".into();
         c.replace_component(renamed);
         assert!(!sim.synchronize(&c));
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         assert_eq!((stored(&sim, a), stored(&sim, b)), (1, 1));
     }
 }
 
 #[test]
-fn stable_sampling_ignores_combinational_depth_but_step_preserves_old_batches() {
+fn stable_sampling_ignores_combinational_depth() {
     for depth in [1, 2, 32] {
         let mut c = Circuit::default();
         let ff = add(&mut c, Kind::FlipFlop(FlipFlop::D), 1);
@@ -51,29 +51,23 @@ fn stable_sampling_ignores_combinational_depth_but_step_preserves_old_batches() 
         let data_out = chain(&mut c, data, depth);
         link(&mut c, (clk_out, 0), (ff, 2));
         link(&mut c, (data_out, 0), (ff, 3));
-        for compiled in [false, true] {
-            let mut sim = Simulator::default();
-            sim.synchronize(&c);
-            sim.advance(256);
-            sim.set_input(data, 1);
-            sim.set_input(clock, 1);
-            if compiled {
-                sim.settle_compiled().unwrap();
-            } else {
-                sim.advance(256);
-            }
-            assert_eq!(stored(&sim, ff), u32::from(compiled || depth == 1));
-            assert_eq!(sim.port_value(ff, 3), Some(Value::known(1, 1)));
-            assert_eq!(sim.pending_count(), 0);
-            // Resume exact stepping after a compiled settle, without stale pending.
-            sim.set_input(clock, 0);
-            sim.advance(256);
-            sim.set_input(data, 0);
-            sim.advance(256);
-            sim.set_input(clock, 1);
-            sim.advance(256);
-            assert_eq!(stored(&sim, ff), 0);
-        }
+
+        let mut sim = Simulator::default();
+        sim.synchronize(&c);
+        sim.settle().unwrap();
+        sim.set_input(data, 1);
+        sim.set_input(clock, 1);
+        sim.settle().unwrap();
+        assert_eq!(stored(&sim, ff), 1);
+        assert_eq!(sim.port_value(ff, 3), Some(Value::known(1, 1)));
+        assert_eq!(sim.pending_count(), 0);
+        sim.set_input(clock, 0);
+        sim.settle().unwrap();
+        sim.set_input(data, 0);
+        sim.settle().unwrap();
+        sim.set_input(clock, 1);
+        sim.settle().unwrap();
+        assert_eq!(stored(&sim, ff), 0);
     }
 }
 
@@ -111,13 +105,13 @@ fn asynchronous_controls_and_four_state_register_data_match_settled_reference() 
                     slow.external_input(pin, value);
                     fast.external_input(pin, value);
                 }
-                slow.advance(128);
-                fast.settle_compiled().unwrap();
+                crate::budget::without_acceleration(|| slow.settle()).unwrap();
+                fast.settle().unwrap();
                 for sim in [&mut slow, &mut fast] {
                     sim.set_input(pins[1], i & 1);
                 }
-                slow.advance(128);
-                fast.settle_compiled().unwrap();
+                crate::budget::without_acceleration(|| slow.settle()).unwrap();
+                fast.settle().unwrap();
                 assert_eq!(fast.stored_value(reg), slow.stored_value(reg));
                 for port in 0..7 {
                     assert_eq!(fast.port_value(reg, port), slow.port_value(reg, port));
@@ -166,8 +160,8 @@ fn supported_edge_state_families_keep_transitions_and_clock_ticks() {
             let mut b = Simulator::default();
             a.synchronize(&c);
             b.synchronize(&c);
-            a.advance(128);
-            b.settle_compiled().unwrap();
+            a.settle().unwrap();
+            b.settle().unwrap();
             let mut seed = 0x8123_1235u32;
             for _ in 0..64 {
                 for &pin in &pins {
@@ -177,12 +171,12 @@ fn supported_edge_state_families_keep_transitions_and_clock_ticks() {
                     a.set_input(pin, seed);
                     b.set_input(pin, seed);
                 }
-                a.advance(128);
-                b.settle_compiled().unwrap();
+                a.settle().unwrap();
+                b.settle().unwrap();
                 assert!(a.tick());
                 assert!(b.tick());
-                a.advance(128);
-                b.settle_compiled().unwrap();
+                a.settle().unwrap();
+                b.settle().unwrap();
                 assert_eq!(
                     a.stored_value(id),
                     b.stored_value(id),

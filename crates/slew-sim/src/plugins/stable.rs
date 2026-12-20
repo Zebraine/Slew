@@ -34,10 +34,15 @@ impl Descriptor {
             .iter()
             .filter(|c| c.kind == Kind::Plugin)
         {
-            let definition = c
-                .plugin
-                .as_ref()
-                .ok_or(Failure::UnsupportedComponent(c.id))?;
+            let definition = c.plugin.as_ref().ok_or_else(|| {
+                Failure::InvalidProject(format!(
+                    "Missing plugin definition for component {}.",
+                    c.id
+                ))
+            })?;
+            if !sim.plugins.has_component(definition) {
+                continue;
+            }
             let binding = sim
                 .plugins
                 .stable_binding(definition)
@@ -76,11 +81,18 @@ impl Descriptor {
         Ok(plans)
     }
 
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        size_of::<Self>()
+            + (self.electrical_output_ports.capacity()
+                + self.output_ports.capacity()
+                + self.sample_ports.as_ref().map_or(0, Vec::capacity))
+                * size_of::<usize>()
+    }
+
     pub fn bind(self: &Arc<Self>, sim: &Simulator, id: Id) -> Result<Plan, Failure> {
-        let state = sim
-            .plugin_states
-            .get(&id)
-            .ok_or(Failure::UnsupportedComponent(id))?;
+        let state = sim.plugin_states.get(&id).ok_or_else(|| {
+            Failure::InvalidProject(format!("Missing plugin state for component {id}."))
+        })?;
         self.binding
             .contract()
             .validate_state(&state.state)
@@ -98,6 +110,14 @@ impl Descriptor {
     }
 }
 impl Plan {
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        size_of::<Self>()
+            + STORE_BYTES
+            + (self.output_inputs.as_ref().map_or(0, Vec::capacity)
+                + self.sample_inputs.as_ref().map_or(0, Vec::capacity))
+                * size_of::<api::Signal>()
+    }
+
     pub fn invalidate(&mut self) {
         self.output_inputs = None;
         self.sample_inputs = None;
@@ -129,30 +149,32 @@ impl Simulator {
         }
     }
     pub(crate) fn stable_plugin_error(&self) -> Option<Failure> {
-        self.plugin_errors()
-            .next()
-            .map(|(id, message)| failure(id, message.into()))
+        self.plugin_states.iter().find_map(|(&id, state)| {
+            state
+                .runtime_failure(&self.plugins)
+                .map(|message| failure(id, message.into()))
+        })
     }
     /// Resolve pure outputs against committed explicit state. Drives remain pending
     /// so later plugins in this pass cannot observe earlier plugins' new outputs.
     pub(crate) fn stable_plugin_outputs(&mut self) -> Result<usize, Failure> {
         #[cfg(feature = "plugin-metrics")]
         let _span = metrics::timer("output_schedule");
-        self.refresh_event_rasters = false;
         let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
         let mut evaluated = 0;
         let mut drives = vec![];
         let mut fault = None;
         for entry in &self.plan.plugins {
             let id = self.circuit.components[entry.component].id;
-            let phase = plan.plugins.get_mut(&id).unwrap();
+            let Some(phase) = plan.plugins.get_mut(&id) else {
+                continue;
+            };
             let ports = if self.headless {
                 if phase.vm.contract().outputs.is_empty() {
                     // Reset and actions still use Event. Drop any drawing they produced.
                     if phase.output_inputs.is_none() {
                         let state = self.plugin_states.get_mut(&id).unwrap();
                         state.graphics = Vec::new();
-                        state.event_dirty = true;
                         phase.output_inputs = Some(Vec::new());
                     }
                     continue;
@@ -194,12 +216,12 @@ impl Simulator {
                     state.raster = image;
                     state.outputs = update.outputs;
                     state.graphics = update.graphics;
-                    state.event_dirty = true;
                     phase.output_inputs = Some(ports.iter().map(|&i| inputs[i]).collect());
                 }
                 Err(message) => {
                     state.fail(message.clone());
                     fault = Some(failure(id, message));
+                    drives.clear();
                 }
             }
             drives.extend(state.drives().map(|(i, v)| ((id, i), v)));
@@ -207,13 +229,12 @@ impl Simulator {
                 break;
             }
         }
+        if let Some(fault) = fault {
+            self.publish_plugin_faults(drives);
+            return Err(fault);
+        }
         for (port, value) in drives {
             self.drive_port(port, value);
-        }
-        if let Some(fault) = fault {
-            // Expose the fault immediately, even when no further propagation is run.
-            self.stable_commit();
-            return Err(fault);
         }
         Ok(evaluated)
     }
@@ -227,7 +248,9 @@ impl Simulator {
         let mut fault = None;
         for entry in &self.plan.plugins {
             let id = self.circuit.components[entry.component].id;
-            let phase = plan.plugins.get_mut(&id).unwrap();
+            let Some(phase) = plan.plugins.get_mut(&id) else {
+                continue;
+            };
             let Some(ports) = &phase.descriptor.sample_ports else {
                 #[cfg(feature = "plugin-metrics")]
                 metrics::count("stateless_skip");
@@ -273,10 +296,7 @@ impl Simulator {
             }
         }
         if let Some((error, drives)) = fault {
-            for (port, value) in drives {
-                self.drive_port(port, value);
-            }
-            self.stable_commit();
+            self.publish_plugin_faults(drives);
             return Err(error);
         }
         Ok(sampled)
@@ -301,15 +321,13 @@ impl Simulator {
                 let state = self.plugin_states.get_mut(&id).unwrap();
                 state.state = next.state;
                 self.audio_events.publish(id, state, audio);
-                state.event_dirty = true;
                 if next.outputs_changed {
                     phase.output_inputs = None;
                 }
                 if !next.fixed_point {
                     phase.sample_inputs = None;
                 }
-                // History-only fixed points still publish state and dirty the event
-                // cache, but cannot require another combinational/sample closure.
+                // A history-only fixed point needs no additional pass.
                 changed |= next.outputs_changed || !next.fixed_point;
             }
         }

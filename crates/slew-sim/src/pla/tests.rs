@@ -17,7 +17,7 @@ fn network(pla: Pla, input: Value, select: Option<Bit>) -> (Circuit, Id, Id, Sim
     if let Some(en) = enable {
         sim.external_input(en, Value::filled(1, select.unwrap()));
     }
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(sim.pending_count(), 0);
     assert!(!sim.limited());
     (circuit, id, data, sim)
@@ -131,11 +131,11 @@ fn maximum_planes_and_program_edits_resynchronize_and_reset_keeps_program() {
     c.pla.set_input(0, 0, PlaInput::Inverted);
     circuit.replace_component(c);
     assert!(sim.synchronize(&circuit));
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(id, 0), Some(Value::known(32, 0xffff_0000)));
     sim.reset();
     sim.external_input(data, Value::known(32, 1));
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(id, 0), Some(Value::known(32, 0xffff_0000)));
     let mut c = circuit.component(id).unwrap().clone();
     c.label = "用户标签".into();
@@ -195,7 +195,7 @@ fn hierarchical_instances_use_their_own_inputs_and_share_program_edits() {
     }
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&project, root);
-    sim.advance(128);
+    sim.settle().unwrap();
     assert_eq!(
         sim.view(&[a])
             .unwrap()
@@ -217,7 +217,7 @@ fn hierarchical_instances_use_their_own_inputs_and_share_program_edits() {
     c.pla.clear();
     circuit.replace_component(c);
     sim.synchronize(&project, root);
-    sim.advance(128);
+    sim.settle().unwrap();
     for id in [a, b] {
         assert_eq!(
             sim.view(&[id])

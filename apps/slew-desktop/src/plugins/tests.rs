@@ -11,7 +11,7 @@ fn output(resolution: &Resolution, p: &Project) -> u32 {
     let mut sim = slew_sim::Simulator::default();
     sim.set_plugins(resolution.registry());
     sim.synchronize(&p.main_circuit().circuit);
-    sim.advance(32);
+    sim.settle().unwrap();
     sim.port_value(p.main_circuit().circuit.components[0].id, 0)
         .unwrap()
         .number()

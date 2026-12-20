@@ -50,7 +50,7 @@ macro_rules! commands {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Command { $($variant,)* }
         impl Command {
-            pub const ALL: [Self; 37] = [$(Self::$variant,)*];
+            pub const ALL: [Self; 36] = [$(Self::$variant,)*];
             pub const COUNT: usize = Self::ALL.len();
             pub const fn id(self) -> &'static str { match self { $(Self::$variant => $id,)* } }
             pub const fn label(self) -> &'static str { match self { $(Self::$variant => $label,)* } }
@@ -87,7 +87,6 @@ commands! {
     ToolTunnel, "tool.tunnel", "Tunnel", Tools, 0, "U";
     ToolRotate, "tool.rotate", "Rotate", Tools, 0, "R";
     Toggle, "simulation.toggle", "Enable / pause simulation", Simulation, PRIMARY, "E";
-    Step, "simulation.step", "Step Simulation", Simulation, PRIMARY, "I";
     Reset, "simulation.reset", "Reset Simulation", Simulation, PRIMARY, "R";
     Tick, "simulation.tick", "Tick once", Simulation, PRIMARY, "T";
     AutomaticTicks, "simulation.automatic_ticks", "Automatic ticks", Simulation, PRIMARY, "K";
@@ -289,6 +288,11 @@ impl<'de> Deserialize<'de> for Shortcuts {
                 let mut result = Shortcuts::default();
                 let mut seen = [false; Command::COUNT];
                 while let Some((id, value)) = map.next_entry::<String, String>()? {
+                    // Earlier saves include every default binding. Drop the retired
+                    // command without losing the user's other shortcuts.
+                    if id == "simulation.step" {
+                        continue;
+                    }
                     let c = Command::ALL
                         .into_iter()
                         .find(|c| c.id() == id)

@@ -56,7 +56,7 @@ fn nested_instances_are_isolated_and_four_state_signals_cross_boundaries() {
     for (_, input, value) in &ids {
         sim.set_input(*input, *value);
     }
-    sim.advance(64);
+    sim.settle().unwrap();
     for (instance, _, value) in &ids {
         let leaf = sim.view(&[*instance, inner_id]).unwrap();
         assert_eq!(
@@ -71,7 +71,7 @@ fn nested_instances_are_isolated_and_four_state_signals_cross_boundaries() {
     // A disconnected parent input must replace the nested Pin's standalone zero drive.
     p.main_circuit_mut().circuit.wires.clear();
     sim.synchronize(&p, p.main);
-    sim.advance(64);
+    sim.settle().unwrap();
     let leaf = sim.view(&[ids[0].0, inner_id]).unwrap();
     assert_eq!(
         leaf.port_value(child_input, 0).unwrap().bit(0),
@@ -121,7 +121,7 @@ fn tunnels_and_multiple_output_ports_are_local_to_each_instance() {
     }
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, 1);
-    sim.advance(64);
+    sim.settle().unwrap();
     for (id, value, ports) in outputs {
         let outputs: Vec<_> = ports
             .iter()
@@ -134,7 +134,7 @@ fn tunnels_and_multiple_output_ports_are_local_to_each_instance() {
     sim.set_enabled(false);
     sim.reset();
     assert!(!sim.enabled());
-    while sim.step() {}
+    sim.settle().unwrap();
     assert_eq!(sim.pending_count(), 0);
 }
 #[test]
@@ -179,9 +179,9 @@ fn parked_hierarchy_releases_accelerators_and_restores_pending_drives() {
     c.add_component(Component::new(Kind::Clock, Point::new(100, 300)));
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&project, project.main);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert!(sim.tick());
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     sim.set_memory_word(&[], ram, 0, 42);
     sim.set_input(pin, 1);
     assert!(sim.pending_count() > 0);
@@ -213,7 +213,7 @@ fn parked_hierarchy_releases_accelerators_and_restores_pending_drives() {
         42
     );
     assert_eq!(sim.input(pin), Some(Value::known(1, 1)));
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(
         sim.view(&[instance]).unwrap().port_value(output, 0),
         Some(Value::known(1, 0))
@@ -235,16 +235,16 @@ fn standalone_navigation_retains_inputs_and_reset_clears_them() {
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, 1);
     sim.set_input(pin, 1);
-    sim.advance(64);
+    sim.settle().unwrap();
     sim.synchronize(&p, child);
-    sim.advance(64);
+    sim.settle().unwrap();
     sim.synchronize(&p, 1);
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(sim.input(pin).unwrap().number(), Some(1));
     sim.synchronize(&p, child);
     sim.reset();
     sim.synchronize(&p, 1);
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(sim.input(pin).unwrap().number(), Some(0));
 }
 #[test]
@@ -275,7 +275,7 @@ fn custom_package_rotation_works_and_visual_edits_preserve_paused_signals() {
     p.main_circuit_mut().circuit.add_component(source);
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, p.main);
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(
         sim.view(&[])
             .unwrap()
@@ -343,22 +343,14 @@ fn shared_template_matches_synchronization_and_restores_settled_instances() {
         let stable = |s: &Simulator| s.stable_template.as_ref().unwrap().clone().unwrap();
         assert!(Arc::ptr_eq(&stable(x), &stable(y)));
     }
-    for (stable, mut sim) in [(true, a), (false, b)] {
+    for mut sim in [a, b] {
         let mut reference = ProjectSimulator::default();
         reference.synchronize(&p, p.main);
         assert!(sim.checkpoint().is_err());
         for value in [0, 1, 0] {
             sim.set_input(input, value);
             reference.set_input(input, value);
-            if stable {
-                assert_eq!(
-                    sim.settle_compiled().unwrap(),
-                    reference.settle_compiled().unwrap()
-                );
-            } else {
-                sim.advance(64);
-                reference.advance(64);
-            }
+            assert_eq!(sim.settle().unwrap(), reference.settle().unwrap());
             assert!(sim.is_settled());
             assert_eq!(sim.steps(), reference.steps());
             assert_eq!(sim.diagnostics(&[]).len(), reference.diagnostics(&[]).len());
@@ -386,17 +378,17 @@ fn shared_template_matches_synchronization_and_restores_settled_instances() {
         assert!(pending > 0);
         assert!(sim.checkpoint().is_err());
         let rollback = sim.savepoint().unwrap();
-        assert!(sim.step());
+        sim.step_batch().unwrap();
         rollback.rollback(&mut sim).unwrap();
         assert_eq!(sim.pending_count(), pending);
-        assert!(sim.step());
+        sim.step_batch().unwrap();
         assert_eq!(fork.input(input).unwrap().number(), Some(0));
         sim.restore(&saved).unwrap();
         assert!(!sim.enabled());
         assert_eq!(sim.input(input), fork.input(input));
         for next in [&mut sim, &mut fork] {
             assert!(next.tick());
-            next.settle_compiled().unwrap();
+            next.settle().unwrap();
             assert_eq!(next.ticks(), 1);
             next.restore(&saved).unwrap();
             assert_eq!(next.ticks(), 0);
@@ -418,7 +410,7 @@ fn lazy_children_are_cached_per_pass_and_checkpointed_without_prior_reads() {
     sim.synchronize(&p, p.main);
     for value in [0, 1, 0, 1] {
         sim.set_input(input, value);
-        assert_eq!(sim.settle_compiled().unwrap().inlined_instances, 1);
+        assert_eq!(sim.settle().unwrap().inlined_instances, 1);
         assert!(sim.states[&[id][..]].sim.stable_plan.is_none());
         assert_eq!(sim.views.cached().count(), 0);
     }
@@ -433,7 +425,7 @@ fn lazy_children_are_cached_per_pass_and_checkpointed_without_prior_reads() {
     assert_eq!(read(&sim), Some(0));
     assert_eq!(sim.views.cached().count(), 1);
     sim.set_input(input, 0);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(sim.views.cached().count(), 0);
     sim.set_memory_word(&[], ram, 0, 99);
     assert_eq!(read(&sim), Some(1));
@@ -443,11 +435,10 @@ fn lazy_children_are_cached_per_pass_and_checkpointed_without_prior_reads() {
     ));
     sim.restore(&saved).unwrap();
     assert_eq!(read(&sim), Some(0));
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     sim.set_input(input, 0);
-    assert!(sim.step());
     assert_eq!(read(&sim), Some(0));
-    sim.advance(16);
+    sim.step_batch().unwrap();
     assert_eq!(read(&sim), Some(1));
 }
 
@@ -460,7 +451,7 @@ fn held_segments_are_charged_to_live_and_checkpoint_storage() {
     ));
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, p.main);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     let live = sim.estimated_bytes();
     let saved = sim.checkpoint().unwrap().estimated_bytes();
     let map = &mut sim.states.get_mut(&[][..]).unwrap().sim.display_decoders;

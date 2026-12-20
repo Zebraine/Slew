@@ -35,7 +35,7 @@ fn presentation_retains_each_display_family_and_prunes_removed_devices() {
     ));
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&project, project.main);
-    sim.advance(128);
+    sim.settle().unwrap();
     let view = present_project(&project.main_circuit().circuit, &sim, &[]);
     assert_eq!(
         view.indicators.keys().copied().collect::<Vec<_>>(),
@@ -54,7 +54,7 @@ fn presentation_retains_each_display_family_and_prunes_removed_devices() {
         .circuit
         .remove(&ids.into_iter().collect());
     sim.synchronize(&project, project.main);
-    sim.advance(128);
+    sim.settle().unwrap();
     let view = present_project(&project.main_circuit().circuit, &sim, &[]);
     assert!(view.indicators.is_empty());
     assert!(view.rgb.is_empty());
@@ -79,7 +79,7 @@ fn nested_switches_are_pokable_but_parent_driven_pins_are_protected() {
     let id = p.circuit_mut(root).unwrap().circuit.add_component(instance);
     let mut sim = slew_sim::ProjectSimulator::default();
     sim.synchronize(&p, root);
-    sim.advance(64);
+    sim.settle().unwrap();
     let before = sim.view(&[id]).unwrap().input(pin);
     apply_project(
         &mut sim,
@@ -102,7 +102,7 @@ fn nested_switches_are_pokable_but_parent_driven_pins_are_protected() {
         &[id],
         SimulationAction::SetInput { id: dip, value: 9 },
     );
-    sim.advance(64);
+    sim.settle().unwrap();
     let view = present_project(&p.circuit(cell).unwrap().circuit, &sim, &[id]);
     assert!(!view.inputs.contains_key(&pin));
     assert_eq!(view.inputs[&switch].value, 1);
@@ -141,7 +141,7 @@ fn tristate_input_presentation_does_not_turn_unknown_bits_into_zero() {
     let circuit = &project.main_circuit().circuit;
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&project, project.main);
-    sim.advance(8);
+    sim.settle().unwrap();
     assert_eq!(present_project(circuit, &sim, &[]).inputs[&id].text(), "XX");
     apply_project(
         &mut sim,
@@ -165,14 +165,15 @@ fn host_commands_and_presentation_keep_input_and_net_values_distinct_while_pause
     let circuit = &project.main_circuit().circuit;
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&project, project.main);
-    sim.advance(8);
+    sim.settle().unwrap();
     apply_project(&mut sim, &[], SimulationAction::ToggleEnabled);
     apply_project(&mut sim, &[], SimulationAction::ToggleInput { id, bit: 0 });
     let view = present_project(circuit, &sim, &[]);
     assert!(!view.enabled);
     assert_eq!(view.inputs[&id].value, 1);
     assert_eq!(view.ports[&(id, 0)].tone, SignalTone::Low);
-    apply_project(&mut sim, &[], SimulationAction::Step);
+    apply_project(&mut sim, &[], SimulationAction::ToggleEnabled);
+    sim.settle().unwrap();
     assert_eq!(
         present_project(circuit, &sim, &[]).ports[&(id, 0)].tone,
         SignalTone::High
@@ -203,7 +204,7 @@ fn net_presentation_shares_data_but_preserves_probe_radix_and_mismatched_port_wi
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, p.main);
     sim.set_input(input, 171);
-    sim.advance(64);
+    sim.settle().unwrap();
     let first = present_project(&p.main_circuit().circuit, &sim, &[]);
     let signal = &first.wires[&wire];
     assert_eq!(signal.text, "AB");
@@ -213,7 +214,7 @@ fn net_presentation_shares_data_but_preserves_probe_radix_and_mismatched_port_wi
     assert_eq!(first.ports[&(probe, 0)].text, "171");
     assert_eq!(first.ports[&(probe, 0)].binary, "10101011");
     sim.set_input(input, 52);
-    sim.advance(64);
+    sim.settle().unwrap();
     let second = present_project(&p.main_circuit().circuit, &sim, &[]);
     assert_eq!(first.wires[&wire].text, "AB", "snapshots remain immutable");
     assert_eq!(second.wires[&wire].text, "34");
@@ -225,7 +226,7 @@ fn net_presentation_shares_data_but_preserves_probe_radix_and_mismatched_port_wi
         .unwrap()
         .bits = 4;
     sim.synchronize(&p, p.main);
-    sim.advance(64);
+    sim.settle().unwrap();
     let mismatch = present_project(&p.main_circuit().circuit, &sim, &[]);
     assert_eq!(mismatch.ports[&(b, 0)].binary, "XXXX");
     assert_eq!(mismatch.ports[&(a, 0)].binary, "XXXXXXXX");
@@ -243,7 +244,7 @@ fn net_presentation_shares_data_but_preserves_probe_radix_and_mismatched_port_wi
         .unwrap()
         .label = "other".into();
     sim.synchronize(&p, p.main);
-    sim.advance(64);
+    sim.settle().unwrap();
     let detached = present_project(&p.main_circuit().circuit, &sim, &[]);
     assert_eq!(detached.ports[&(a, 0)].text, "34");
     assert_eq!(detached.ports[&(b, 0)].tone, SignalTone::Unknown);
@@ -270,7 +271,7 @@ fn shared_net_presentation_is_scoped_to_each_hierarchical_instance() {
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, p.main);
     sim.set_button(&[one], source, true);
-    sim.advance(64);
+    sim.settle().unwrap();
     let c = &p.circuit(cell).unwrap().circuit;
     let first = present_project(c, &sim, &[one]);
     let second = present_project(c, &sim, &[two]);

@@ -4,7 +4,6 @@ pub(super) fn trace(
     input: &Plugin,
     display: &Plugin,
     plugins: &slew_plugin::Registry,
-    stable: bool,
 ) -> Result<()> {
     let mut source = String::from("LI r0,123\nLI r1,65535\nLI r2,1\n");
     for op in [
@@ -38,7 +37,7 @@ pub(super) fn trace(
     ] {
         let words = assembler::assemble(program)?;
         let project = generate(input, display, &words)?;
-        let mut m = Machine::new(&project, plugins, stable, vec![])?;
+        let mut m = Machine::new(&project, plugins, vec![])?;
         let mut model = Model::default();
         compare(&m, &model);
         for _ in 0..steps {
@@ -52,12 +51,8 @@ pub(super) fn trace(
     }
     Ok(())
 }
-pub(super) fn peripherals(
-    project: &Project,
-    plugins: &slew_plugin::Registry,
-    stable: bool,
-) -> Result<()> {
-    let mut m = Machine::new(project, plugins, stable, vec![])?;
+pub(super) fn peripherals(project: &Project, plugins: &slew_plugin::Registry) -> Result<()> {
+    let mut m = Machine::new(project, plugins, vec![])?;
     m.until(200, |m| m.io("debug") == 0x38)?;
     assert_eq!(m.word(16), 0xbeef);
     assert_eq!(m.pixel(8, 8), [0, 255, 0, 255]);
@@ -94,7 +89,7 @@ pub(super) fn peripherals(
     let a = project.circuit_mut(top).unwrap().circuit.add_component(a);
     let b = project.circuit_mut(top).unwrap().circuit.add_component(b);
     project.refresh_interfaces(false);
-    let mut m = Machine::new(&project, plugins, stable, vec![a])?;
+    let mut m = Machine::new(&project, plugins, vec![a])?;
     m.until(200, |m| m.io("debug") == 0x38)?;
     m.press(Key::ArrowUp)?;
     m.until(250, |m| m.io("y") == 7)?;
@@ -122,11 +117,10 @@ pub(super) fn replacement(
     input: &Plugin,
     display: &Plugin,
     plugins: &slew_plugin::Registry,
-    stable: bool,
 ) -> Result<()> {
     let words = assembler::assemble("LI r1,224\nST r1,r0,0xff12\nLI r1,6\nST r1,r0,0xff13\nHALT")?;
     let project = generate(input, display, &words)?;
-    let mut m = Machine::new(&project, plugins, stable, vec![])?;
+    let mut m = Machine::new(&project, plugins, vec![])?;
     m.until(40, |m| m.state("halted") == 1)?;
     for y in 0..16 {
         for x in 0..16 {

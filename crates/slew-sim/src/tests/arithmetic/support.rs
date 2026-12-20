@@ -36,7 +36,7 @@ pub(super) fn run(s: &mut Simulator, circuit: &Circuit, pins: &[Id], values: &[V
     for (&id, &v) in pins.iter().zip(values) {
         s.external_input(id, v);
     }
-    s.advance(100);
+    s.settle().unwrap();
     assert_eq!(s.pending_count(), 0);
     assert!(!s.limited());
 }

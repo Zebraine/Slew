@@ -33,7 +33,6 @@ fn failed_open_releases_reservation_and_close_frees_the_sixty_fourth_slot() {
     for session in &sessions {
         let reply = c.tool("simulation_open", json!({"session":session}));
         let state = &reply["data"];
-        assert_eq!(state["wasm_engine"], "wasmtime");
         assert_eq!(state["plugins"][0]["status"], "loaded");
         assert_eq!(state["diagnostics"], json!([]));
     }

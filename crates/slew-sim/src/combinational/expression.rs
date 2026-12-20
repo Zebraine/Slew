@@ -30,7 +30,7 @@ pub struct CompileStats {
 
 /// A snapshot of a circuit's pure acyclic regions, shared cheaply between instances.
 /// Recompile after electrical edits (including attributes and ROM contents). This
-/// does not replace event propagation or establish timing-safe state boundaries.
+/// plan only evaluates expressions. The scheduler owns state sampling.
 #[derive(Clone)]
 pub struct CompiledCircuit(Arc<Program>);
 

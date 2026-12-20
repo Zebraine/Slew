@@ -62,7 +62,7 @@ fn set(sim: &mut Simulator, inputs: &[(u8, Id)], pin: u8, v: Bit) {
     );
 }
 fn settle(sim: &mut Simulator) {
-    sim.advance(128);
+    sim.settle().unwrap();
     assert_eq!(sim.pending_count(), 0);
     assert!(!sim.limited());
 }
@@ -205,7 +205,7 @@ fn hierarchy(registry: &Registry) {
     let mut sim = ProjectSimulator::default();
     sim.set_plugins(registry.clone());
     sim.synchronize(&project, root);
-    sim.advance(128);
+    sim.settle().unwrap();
     assert!(sim.error().is_none());
     assert_eq!(sim.pending_count(), 0);
     assert!(!sim.limited());

@@ -23,7 +23,7 @@ fn compare(a: &ProjectSimulator, b: &ProjectSimulator) {
 }
 
 #[test]
-fn dirty_fanout_and_initial_x_match_unindexed_batches_across_handoffs() {
+fn dirty_fanout_and_initial_x_match_unindexed_batches_across_root_changes() {
     let mut project = Project::default();
     let child = project.add("pulled".into()).unwrap();
     let circuit = &mut project.circuit_mut(child).unwrap().circuit;
@@ -77,8 +77,8 @@ fn dirty_fanout_and_initial_x_match_unindexed_batches_across_handoffs() {
         }
         for i in 0..10 {
             assert_eq!(
-                fast.step_compiled(),
-                without_acceleration(|| slow.step_compiled())
+                fast.step_batch(),
+                without_acceleration(|| slow.step_batch())
             );
             compare(&fast, &slow);
             assert!(matches!(slow.links, Cache::Scan));
@@ -93,8 +93,10 @@ fn dirty_fanout_and_initial_x_match_unindexed_batches_across_handoffs() {
             if step == 3 && i == 0 {
                 fast.set_input_unknown_at(&[], data);
                 slow.set_input_unknown_at(&[], data);
-                assert!(fast.step());
-                assert!(slow.step());
+                assert_eq!(
+                    fast.step_batch(),
+                    without_acceleration(|| slow.step_batch())
+                );
                 compare(&fast, &slow);
                 fast.set_input(data, 0);
                 slow.set_input(data, 0);
@@ -110,10 +112,7 @@ fn dirty_fanout_and_initial_x_match_unindexed_batches_across_handoffs() {
                 Some(Value::filled(1, expected))
             );
         }
-        assert_eq!(
-            fast.settle_compiled(),
-            without_acceleration(|| slow.settle_compiled())
-        );
+        assert_eq!(fast.settle(), without_acceleration(|| slow.settle()));
         let Cache::Bound(links) = &fast.links else {
             panic!("expected bound hierarchy")
         };
@@ -123,10 +122,7 @@ fn dirty_fanout_and_initial_x_match_unindexed_batches_across_handoffs() {
                 for sim in [&mut fast, &mut slow] {
                     sim.synchronize(&project, root);
                 }
-                assert_eq!(
-                    fast.settle_compiled(),
-                    without_acceleration(|| slow.settle_compiled())
-                );
+                assert_eq!(fast.settle(), without_acceleration(|| slow.settle()));
                 compare(&fast, &slow);
             }
         }

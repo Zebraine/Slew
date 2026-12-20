@@ -23,7 +23,6 @@ mod settings;
 mod simulation;
 use project::Session;
 pub use project::patch::ProjectOp;
-pub use simulation::SimulationMode;
 use simulation::{
     control::{Action, Input},
     memory::{MemoryRead, MemoryWrite},
@@ -157,8 +156,6 @@ pub enum Request {
         session: String,
         #[serde(default, deserialize_with = "supplied")]
         circuit: Option<Value>,
-        #[serde(default)]
-        mode: SimulationMode,
     },
     SimulationCheckpoint {
         session: String,
@@ -575,11 +572,7 @@ impl Service {
                 .get(&session)
                 .ok_or_else(unknown_session)?
                 .snapshot(&session),
-            Request::SimulationOpen {
-                session,
-                mode,
-                circuit,
-            } => {
+            Request::SimulationOpen { session, circuit } => {
                 let doc = self
                     .sessions
                     .get_mut(&session)
@@ -595,11 +588,8 @@ impl Service {
                 if created {
                     let template =
                         simulation::Template::prepare(&self.cache, doc, &doc.project, root)?;
-                    let runtime = simulation::Runtime::open_template(
-                        template,
-                        mode,
-                        memory::Category::Runtimes,
-                    )?;
+                    let runtime =
+                        simulation::Runtime::open_template(template, memory::Category::Runtimes)?;
                     doc.clear_checkpoints();
                     doc.simulation = Some(runtime);
                 }

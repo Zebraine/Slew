@@ -27,7 +27,7 @@ pub(super) fn fixture(gate: Gate, count: u8, bits: u8) -> (Circuit, Id, Vec<Id>)
 pub(super) fn run(circuit: &Circuit) -> Simulator {
     let mut sim = Simulator::default();
     sim.synchronize(circuit);
-    sim.advance(256);
+    sim.settle().unwrap();
     sim
 }
 

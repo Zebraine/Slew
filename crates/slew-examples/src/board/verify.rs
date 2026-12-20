@@ -53,16 +53,13 @@ pub fn check(path: &Path) -> Result<()> {
     for source in sources {
         plugins.load(&std::fs::read(path.join(&source.path))?)?;
     }
-    for stable in [true, false] {
-        cases::trace(&input, &display, &plugins, stable)?;
-        cases::peripherals(&boards[0].0, &plugins, stable)?;
-        cases::replacement(&input, &display, &plugins, stable)?;
-        games::check(&boards[1..], &plugins, stable)?;
-        println!(
-            "{}: ISA traces, memory, branches, faults, reset, isolation, keyboard, framebuffer and program replacement passed",
-            if stable { "Stable" } else { "Events" }
-        );
-    }
+    cases::trace(&input, &display, &plugins)?;
+    cases::peripherals(&boards[0].0, &plugins)?;
+    cases::replacement(&input, &display, &plugins)?;
+    games::check(&boards[1..], &plugins)?;
+    println!(
+        "Stable: ISA traces, memory, branches, faults, reset, isolation, keyboard, framebuffer and program replacement passed"
+    );
     println!("G16: assembly/hex/ROM consistency and portable file roundtrip passed");
     Ok(())
 }

@@ -26,12 +26,12 @@ fn fixture() -> (ProjectSimulator, Id) {
     let id = circuit.add_component(counter);
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, p.main);
-    sim.advance(32);
+    sim.settle().unwrap();
     assert_eq!(sim.pending_count(), 0);
     (sim, id)
 }
 fn poll(clocks: &mut Clocks, now: Instant, sim: &mut ProjectSimulator) -> Option<Duration> {
-    clocks.poll_with_elapsed(now, sim, ProjectSimulator::step, || Duration::ZERO)
+    clocks.poll_with_elapsed(now, sim, |sim| sim.step_batch().is_ok(), || Duration::ZERO)
 }
 #[test]
 fn defaults_custom_rates_and_invalid_commands() {
@@ -73,7 +73,7 @@ fn pacing_pauses_without_backlog_and_waits_for_propagation() {
     assert!(sim.pending_count() > 0);
     poll(&mut c, start + period * 2, &mut sim);
     assert_eq!(sim.ticks(), 2);
-    sim.advance(32);
+    sim.settle().unwrap();
     poll(&mut c, start + Duration::from_secs(20), &mut sim);
     assert_eq!(sim.ticks(), 3); // one edge, never the stalled window's entire backlog
     sim.set_enabled(false);
@@ -129,13 +129,16 @@ fn expensive_work_yields_with_the_edge_pending_and_discards_backlog() {
     let start = Instant::now();
     poll(&mut c, start, &mut sim);
     let busy = start + Duration::from_millis(16);
-    let delay = c.poll_with_elapsed(busy, &mut sim, ProjectSimulator::step, || {
-        Duration::from_millis(5)
-    });
+    let delay = c.poll_with_elapsed(
+        busy,
+        &mut sim,
+        |sim| sim.step_batch().is_ok(),
+        || Duration::from_millis(5),
+    );
     assert_eq!(sim.ticks(), 1);
     assert!(sim.pending_count() > 0);
     assert_eq!(delay, Some(Duration::from_secs_f64(1.0 / 4096.0)));
-    sim.advance(32);
+    sim.settle().unwrap();
     poll(&mut c, busy + Duration::from_millis(5), &mut sim);
     assert_eq!(sim.ticks(), 1);
     poll(&mut c, busy + Duration::from_millis(6), &mut sim);
@@ -156,7 +159,7 @@ fn automatic_clocks_use_the_supplied_compiled_scheduler_for_every_edge() {
             &mut sim,
             |sim| {
                 calls += 1;
-                sim.step_compiled().unwrap();
+                sim.step_batch().unwrap();
                 true
             },
             || Duration::ZERO,
@@ -184,7 +187,7 @@ fn presentation_yields_only_at_a_settled_edge_and_keeps_remaining_ticks() {
     let delay = c.poll_slice(
         now,
         &mut sim,
-        ProjectSimulator::step,
+        |sim| sim.step_batch().is_ok(),
         || Duration::ZERO,
         Some(now),
     );

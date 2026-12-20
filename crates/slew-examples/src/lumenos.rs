@@ -66,7 +66,7 @@ fn screen(image: &Image, letters: &BTreeMap<u64, char>) -> String {
 fn advance(sim: &mut ProjectSimulator, ticks: usize) {
     for _ in 0..ticks {
         assert!(sim.tick());
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
     }
     assert!(sim.plugin_failures().is_empty());
     assert!(sim.diagnostics(&[]).is_empty());
@@ -95,7 +95,7 @@ fn lumenos_terminal_sunset_and_tone() {
     let mut sim = ProjectSimulator::default();
     sim.set_plugins(plugins);
     sim.synchronize(&project, project.main);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     let terminal = |sim: &ProjectSimulator| {
         screen(
             sim.view(&[]).unwrap().plugin_raster(tty.id).unwrap(),
@@ -134,7 +134,7 @@ fn lumenos_terminal_sunset_and_tone() {
             "input".into(),
             input.argument()
         ));
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
     };
     type_text(
         &mut sim,

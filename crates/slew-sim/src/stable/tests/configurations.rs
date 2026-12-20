@@ -76,22 +76,22 @@ fn arithmetic_and_plexer_option_edits_refresh_compiled_outputs_without_moving_po
             inputs.push((circuit.add_component(pin), value));
         }
         let id = circuit.add_component(component);
-        let mut event = Simulator::default();
+        let mut sparse = Simulator::default();
         let mut compiled = Simulator::default();
-        for sim in [&mut event, &mut compiled] {
+        for sim in [&mut sparse, &mut compiled] {
             sim.synchronize(&circuit);
             for &(pin, value) in &inputs {
                 sim.set_input(pin, value);
             }
         }
-        event.advance(32);
-        compiled.settle_compiled().unwrap();
+        crate::budget::without_acceleration(|| sparse.settle()).unwrap();
+        compiled.settle().unwrap();
         assert_eq!(
             compiled.port_value(id, observed_port),
             Some(before),
             "{kind:?}"
         );
-        assert_eq!(event.port_value(id, observed_port), Some(before));
+        assert_eq!(sparse.port_value(id, observed_port), Some(before));
 
         let mut edited = circuit.component(id).unwrap().clone();
         let old_ports = edited.ports();
@@ -107,30 +107,30 @@ fn arithmetic_and_plexer_option_edits_refresh_compiled_outputs_without_moving_po
         }
         assert_eq!(edited.ports(), old_ports);
         circuit.replace_component(edited.clone());
-        assert!(event.synchronize(&circuit));
+        assert!(sparse.synchronize(&circuit));
         assert!(compiled.synchronize(&circuit));
-        event.advance(32);
-        compiled.settle_compiled().unwrap();
+        crate::budget::without_acceleration(|| sparse.settle()).unwrap();
+        compiled.settle().unwrap();
         assert_eq!(
             compiled.port_value(id, observed_port),
             Some(after),
             "{kind:?}"
         );
-        assert_eq!(event.port_value(id, observed_port), Some(after));
+        assert_eq!(sparse.port_value(id, observed_port), Some(after));
 
         let logic = (edited.arithmetic_logic(), edited.plexer_logic());
         edited.position = edited.position + Point::new(0, 100);
         assert_eq!(logic, (edited.arithmetic_logic(), edited.plexer_logic()));
         circuit.replace_component(edited);
         // Geometry is still part of topology invalidation, even with identical logic.
-        assert!(event.synchronize(&circuit));
+        assert!(sparse.synchronize(&circuit));
         assert!(compiled.synchronize(&circuit));
-        event.advance(32);
-        compiled.settle_compiled().unwrap();
+        crate::budget::without_acceleration(|| sparse.settle()).unwrap();
+        compiled.settle().unwrap();
         for port in 0..circuit.component(id).unwrap().ports().len() {
             assert_eq!(
                 compiled.port_value(id, port),
-                event.port_value(id, port),
+                sparse.port_value(id, port),
                 "{kind:?} {port}"
             );
         }

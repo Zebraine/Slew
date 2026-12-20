@@ -13,7 +13,7 @@ pub(super) fn fixture(mut c: Component) -> (Circuit, Id, Vec<(PlexerRole, Id)>) 
     (circuit, id, inputs)
 }
 pub(super) fn settle(s: &mut Simulator) {
-    s.advance(100);
+    s.settle().unwrap();
     assert_eq!(s.pending_count(), 0);
     assert!(!s.limited());
 }

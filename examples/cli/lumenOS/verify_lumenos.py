@@ -27,9 +27,7 @@ def equal(target: str, value: int) -> sdk.Condition:
 
 def healthy(state: sdk.SimStateResult | sdk.SimRunResult | sdk.CheckpointResult) -> None:
     if (
-        state["engine"] != "stable"
-        or state["fallback_reason"]
-        or state.get("error")
+        state.get("error")
         or state.get("failure")
         or state["limited"]
         or state["pending_count"]
@@ -39,12 +37,11 @@ def healthy(state: sdk.SimStateResult | sdk.SimRunResult | sdk.CheckpointResult)
 
 
 def start(sim: sdk.Simulation) -> None:
-    state = sim.open(mode="stable")
+    state = sim.open()
     healthy(state)
     (plugin,) = state.get("plugins", [])
     if (
-        state.get("wasm_engine") != "wasmtime"
-        or plugin.get("id") != "org.slew.lumen-io"
+        plugin.get("id") != "org.slew.lumen-io"
         or plugin.get("status") != "loaded"
         or state["root"]["name"] != "LumenSoC"
     ):

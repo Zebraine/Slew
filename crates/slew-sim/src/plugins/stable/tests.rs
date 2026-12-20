@@ -252,11 +252,11 @@ fn declared_plugin_feedback_and_state_feedback_cache_at_the_fixed_point() {
         let mut sim = Simulator::default();
         sim.set_plugins(registry);
         sim.synchronize(&c);
-        let report = sim.settle_compiled().unwrap();
+        let report = sim.settle().unwrap();
         assert!(report.sampled_plugins > 0);
         assert_eq!(sim.port_value(gate, 0), Some(Value::known(1, 1)));
         assert_eq!(sim.plugin_states[&p].state, vec![1]);
-        let report = sim.settle_compiled().unwrap();
+        let report = sim.settle().unwrap();
         assert_eq!((report.evaluated_plugins, report.sampled_plugins), (0, 0));
     }
 }
@@ -274,23 +274,24 @@ fn missing_contract_rejects_atomically_and_module_replacement_recovers() {
     sim.synchronize(&c);
     let before = (sim.steps(), sim.pending_count());
     assert_eq!(
-        sim.settle_compiled().unwrap_err().reason,
+        sim.settle().unwrap_err().reason,
         failure(p, "missing contract".into())
     );
     assert_eq!(before, (sim.steps(), sim.pending_count()));
     assert_eq!(sim.runtime_plugin_failure(), Some("missing contract"));
-    sim.advance(32);
     assert_eq!(sim.port_value(p, 0), Some(Value::filled(1, Bit::Error)));
     let mut replacement = Registry::default();
     replacement
         .insert(module("test", contract(false, false), ""))
         .unwrap();
     sim.set_plugins(replacement);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     sim.set_plugins(Registry::default());
-    assert!(
-        matches!(sim.settle_compiled().unwrap_err().reason,Failure::Plugin {component,..} if component==p)
-    );
+    let report = sim.settle().unwrap();
+    assert_eq!((report.evaluated_plugins, report.sampled_plugins), (0, 0));
+    assert_eq!(sim.port_value(p, 0), Some(Value::filled(1, Bit::Error)));
+    assert_eq!(sim.runtime_plugin_failure(), None);
+    assert_eq!(sim.plugin_errors().next().unwrap().0, p);
 }
 fn child(p: &mut Project, registry: &mut Registry, plugin: Plugin) -> (Id, Id, Id, Id) {
     let definition = p.add(plugin.manifest().id.clone()).unwrap();
@@ -329,7 +330,7 @@ fn missing_child_contract_rejects_before_any_instance_advances() {
         sim.view(&[]).unwrap().port_value(pin, 0),
     );
     assert_eq!(
-        sim.settle_compiled().unwrap_err(),
+        sim.settle().unwrap_err(),
         crate::stable::Error {
             path: vec![instance],
             reason: failure(unsupported, "missing contract".into())
@@ -371,13 +372,13 @@ fn hierarchical_feedback_rebinds_when_only_module_capabilities_change() {
     let mut sim = ProjectSimulator::default();
     sim.set_plugins(registry);
     sim.synchronize(&p, p.main);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     let mut replacement = Registry::default();
     replacement
         .insert(module("test", contract(true, true), ""))
         .unwrap();
     sim.set_plugins(replacement);
-    let report = sim.settle_compiled().unwrap();
+    let report = sim.settle().unwrap();
     assert_eq!(report.inlined_instances, 0);
     assert!(report.evaluated_plugins > 0);
     assert_eq!(
@@ -430,8 +431,7 @@ fn check_failed_sample(accelerated: bool) {
     constant.constant = 0;
     link(c, (address, 0), (ram, 1));
     let mut sim = ProjectSimulator::default();
-    // Establish low clock history before installing the stateful guests. Both
-    // schedulers now invoke transitions, so setup must not consume the fault.
+    // Establish low clock history before installing the stateful guests.
     let mut initial = Registry::default();
     for id in ["good", "bad"] {
         initial
@@ -440,11 +440,11 @@ fn check_failed_sample(accelerated: bool) {
     }
     sim.set_plugins(initial);
     sim.synchronize(&p, p.main);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     sim.set_plugins(registry);
     sim.set_input(data, 1);
     sim.set_input(clock, 1);
-    let error = sim.settle_compiled().unwrap_err();
+    let error = sim.settle().unwrap_err();
     assert_eq!(error.path, vec![bad]);
     assert!(sim.drain_audio().is_empty());
     let first = sim.view(&[good]).unwrap();
@@ -483,7 +483,7 @@ fn check_failed_sample(accelerated: bool) {
             .unwrap()
             .is_empty()
     );
-    assert!(sim.settle_compiled().is_err());
+    assert!(sim.settle().is_err());
 }
 #[test]
 fn output_fault_is_visible_and_reset_recreates_the_phase_vm() {
@@ -499,14 +499,14 @@ fn output_fault_is_visible_and_reset_recreates_the_phase_vm() {
     let mut sim = Simulator::default();
     sim.set_plugins(registry);
     sim.synchronize(&c);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     sim.set_input(pin, 1);
     assert!(
-        matches!(sim.settle_compiled().unwrap_err().reason,Failure::Plugin {component,..} if component==id)
+        matches!(sim.settle().unwrap_err().reason,Failure::Plugin {component,..} if component==id)
     );
     assert_eq!(sim.port_value(id, 0), Some(Value::filled(1, Bit::Error)));
     sim.reset();
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(id, 0), Some(Value::known(1, 1)));
 }
 #[test]
@@ -521,10 +521,7 @@ fn changing_state_without_changing_drives_is_bounded() {
     let mut sim = Simulator::default();
     sim.set_plugins(registry);
     sim.synchronize(&c);
-    assert_eq!(
-        sim.settle_compiled().unwrap_err().reason,
-        Failure::PropagationLimit
-    );
+    assert_eq!(sim.settle().unwrap_err().reason, Failure::PropagationLimit);
     assert!(sim.limited());
     assert!(!sim.enabled());
 }
@@ -549,20 +546,19 @@ fn only_explicit_transition_promises_skip_output_and_sample_rechecks() {
         let mut sim = Simulator::default();
         sim.set_plugins(registry);
         sim.synchronize(&c);
-        let report = sim.settle_compiled().unwrap();
+        let report = sim.settle().unwrap();
         assert_eq!(report.sampled_plugins, samples);
         assert_eq!(report.evaluated_plugins, outputs);
         assert_eq!(sim.plugin_states[&id].state, [1]);
-        assert!(sim.plugin_states[&id].event_dirty);
-        let report = sim.settle_compiled().unwrap();
+        let report = sim.settle().unwrap();
         assert_eq!(report.sampled_plugins, 0);
         assert_eq!(report.evaluated_plugins, 0);
         sim.set_input(input, 1);
-        let report = sim.settle_compiled().unwrap();
+        let report = sim.settle().unwrap();
         assert_eq!(report.sampled_plugins, 1);
         assert_eq!(report.evaluated_plugins, 0);
         sim.reset();
-        let report = sim.settle_compiled().unwrap();
+        let report = sim.settle().unwrap();
         assert_eq!(report.sampled_plugins, samples);
         assert_eq!(report.evaluated_plugins, outputs);
     }
@@ -585,37 +581,47 @@ fn cooperative_batches_keep_state_only_work_pending_and_bound_convergence() {
         sim.set_plugins(registry);
         sim.synchronize(&p, p.main);
         let before = (sim.steps(), sim.pending_count());
-        sim.prepare_compiled().unwrap();
+        sim.prepare().unwrap();
         assert_eq!(before, (sim.steps(), sim.pending_count()));
         // Reset already supplied the outputs: sampling changes state without a new drive.
-        sim.step_compiled().unwrap();
+        sim.step_batch().unwrap();
         assert_eq!(sim.view(&[]).unwrap().pending_count(), 0);
         assert!(sim.pending_count() > 0);
         assert!(!sim.tick());
         if mode == "oscillate" {
             for _ in 1..crate::PROPAGATION_LIMIT - 1 {
-                sim.step_compiled().unwrap();
+                sim.step_batch().unwrap();
                 assert!(sim.pending_count() > 0);
             }
             assert_eq!(
-                sim.step_compiled().unwrap_err().reason,
+                sim.step_batch().unwrap_err().reason,
                 Failure::PropagationLimit
             );
             assert!(sim.limited());
             assert_eq!(sim.steps(), crate::PROPAGATION_LIMIT as u64);
         } else {
+            let other = p.add("other".into()).unwrap();
+            sim.synchronize(&p, other);
+            sim.synchronize(&p, p.main);
+            sim.prepare().unwrap();
+            assert!(sim.checkpoint().is_err());
+            let pending = sim.savepoint().unwrap();
+            sim.settle().unwrap();
+            assert!(sim.is_settled());
+            pending.rollback(&mut sim).unwrap();
+            assert!(sim.pending_count() > 0);
+            assert!(!sim.tick());
             let before = sim.steps();
             sim.set_enabled(false);
-            assert!(sim.step()); // Hand off even though there were no pending drives.
+            sim.step_batch().unwrap();
             assert_eq!(sim.steps(), before + 1);
-            while sim.step() {}
             assert_eq!(sim.pending_count(), 0);
-            sim.settle_compiled().unwrap();
+            sim.settle().unwrap();
             assert_eq!(sim.pending_count(), 0);
         }
         sim.reset();
         assert!(!sim.limited());
-        assert!(sim.prepare_compiled().is_ok());
+        assert!(sim.prepare().is_ok());
     }
 }
 
@@ -638,13 +644,13 @@ fn headless_cache_ignores_only_graphics_inputs_and_restores_visual_dependencies(
     sim.set_headless(true);
     sim.set_plugins(registry);
     sim.synchronize(&circuit);
-    assert_eq!(sim.settle_compiled().unwrap().evaluated_plugins, 2);
+    assert_eq!(sim.settle().unwrap().evaluated_plugins, 2);
     sim.set_input(input, 1);
-    assert_eq!(sim.settle_compiled().unwrap().evaluated_plugins, 1);
+    assert_eq!(sim.settle().unwrap().evaluated_plugins, 1);
     sim.set_headless(false);
-    assert_eq!(sim.settle_compiled().unwrap().evaluated_plugins, 2);
+    assert_eq!(sim.settle().unwrap().evaluated_plugins, 2);
     sim.set_input(input, 0);
-    assert_eq!(sim.settle_compiled().unwrap().evaluated_plugins, 2);
+    assert_eq!(sim.settle().unwrap().evaluated_plugins, 2);
 }
 
 #[test]
@@ -665,13 +671,22 @@ fn headless_hierarchy_preserves_sampling_and_mode_through_forks_and_root_changes
         crate::CompiledTemplate::new(Arc::new(project.clone()), main, &registry).unwrap();
     let mut sim =
         ProjectSimulator::from_template_with_headless(template, registry.clone(), true).unwrap();
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     let saved = sim.checkpoint().unwrap();
     let mut fork = ProjectSimulator::from_checkpoint(&saved, registry).unwrap();
     sim.set_headless(false);
     sim.restore(&saved).unwrap();
     for runtime in [&mut sim, &mut fork] {
-        runtime.settle_compiled().unwrap();
+        let frame = runtime
+            .view(&[instance])
+            .unwrap()
+            .plugin_frames()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame.id, plugin);
+        assert!(runtime.is_settled());
+        runtime.settle().unwrap();
         let child = runtime.view(&[instance]).unwrap();
         assert!(child.headless);
         assert_eq!(child.plugin_states[&plugin].state, [1]);
@@ -681,7 +696,7 @@ fn headless_hierarchy_preserves_sampling_and_mode_through_forks_and_root_changes
         runtime.set_headless(false);
         runtime.synchronize(&project, main);
         assert!(!runtime.view(&[instance]).unwrap().headless);
-        assert_eq!(runtime.settle_compiled().unwrap().evaluated_plugins, 1);
+        assert_eq!(runtime.settle().unwrap().evaluated_plugins, 1);
         assert_eq!(
             runtime.view(&[instance]).unwrap().plugin_states[&plugin].state,
             [1]
@@ -702,14 +717,16 @@ fn raster_fault_after_state_commit_publishes_error_and_stops_stable_execution() 
     sim.set_plugins(registry);
     sim.synchronize(&c);
     assert_eq!(sim.plugin_errors().count(), 0);
+    sim.set_enabled(true);
     assert!(
-        matches!(sim.settle_compiled().unwrap_err().reason, Failure::Plugin { component, .. } if component == p)
+        matches!(sim.settle().unwrap_err().reason, Failure::Plugin { component, .. } if component == p)
     );
     assert_eq!(sim.port_value(p, 0), Some(Value::filled(1, Bit::Error)));
+    assert!(!sim.enabled());
     assert!(sim.plugin_raster(p).is_none());
     assert_eq!(sim.plugin_errors().count(), 1);
     assert!(matches!(
-        sim.settle_compiled().unwrap_err().reason,
+        sim.settle().unwrap_err().reason,
         Failure::Plugin { .. }
     ));
 }
@@ -738,12 +755,12 @@ fn exhausted_phase_returns_before_state_commit_and_retries_the_same_fault() {
                 sim.reset();
             }
             sim.set_enabled(true);
-            let failure = sim.settle_compiled().unwrap_err();
+            let failure = sim.settle().unwrap_err();
             assert!(
                 matches!(failure.reason, Failure::Plugin{component, ref message} if component == bad && message.contains("fuel")),
                 "{failure:?}"
             );
-            // The caller receives the fault; the worker and CLI own the pause control.
+            assert!(!sim.enabled());
             assert_eq!(sim.ticks(), 0);
             let view = sim.view(&[]).unwrap();
             assert_eq!(view.port_value(bad, 0), Some(Value::filled(1, Bit::Error)));
@@ -767,7 +784,7 @@ fn headless_skips_audio_even_on_reset_and_history_only_commit() {
     sim.set_headless(true);
     sim.set_plugins(registry);
     sim.synchronize(&c);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(sim.plugin_states[&id].state, [1]);
     assert!(sim.drain_audio().is_empty());
     sim.set_headless(false);
@@ -789,7 +806,7 @@ fn history_only_audio_is_path_scoped_and_cleared_on_restore_and_root_switch() {
     let mut sim = ProjectSimulator::default();
     sim.set_plugins(registry);
     sim.synchronize(&project, project.main);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     let events = sim.drain_audio();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].path, vec![path]);
@@ -797,11 +814,11 @@ fn history_only_audio_is_path_scoped_and_cleared_on_restore_and_root_switch() {
     assert_eq!(events[0].command.seq, 1);
     let checkpoint = sim.checkpoint().unwrap();
     sim.reset();
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     sim.restore(&checkpoint).unwrap();
     assert!(sim.drain_audio().is_empty());
     sim.reset();
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     sim.synchronize(&project, def);
     assert!(sim.drain_audio().is_empty());
     sim.synchronize(&project, project.main);
@@ -821,10 +838,7 @@ fn combinational_guest_feedback_consumes_the_shared_pass_budget() {
     let mut sim = Simulator::default();
     sim.set_plugins(registry);
     sim.synchronize(&c);
-    assert_eq!(
-        sim.settle_compiled().unwrap_err().reason,
-        Failure::PropagationLimit
-    );
+    assert_eq!(sim.settle().unwrap_err().reason, Failure::PropagationLimit);
     assert!(sim.limited());
     assert_eq!(sim.pending_count(), 1);
 }

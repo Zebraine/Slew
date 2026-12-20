@@ -62,7 +62,7 @@ pub fn simulation(project: &Project, plugins: Registry) -> ProjectSimulator {
 }
 
 pub fn snapshot(project: &Project, sim: &mut ProjectSimulator) -> SimulationView {
-    sim.advance(100_000);
+    sim.settle().unwrap();
     assert!(sim.error().is_none() && !sim.limited());
     assert!(
         sim.plugin_failures().is_empty(),

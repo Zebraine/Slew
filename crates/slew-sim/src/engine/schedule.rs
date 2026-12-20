@@ -1,8 +1,7 @@
 //! Deterministic driver batches and component scheduling. Preserve gather-before-mutate order.
 use crate::execution::Entry;
 use crate::{
-    Bit, Simulator, Value, arithmetic, bus, gates, memory, network, parity, pla, plexers,
-    transistors,
+    Bit, Simulator, Value, arithmetic, bus, gates, network, parity, pla, plexers, transistors,
 };
 use slew_core::{Extension, Id, Kind};
 
@@ -24,6 +23,7 @@ impl Simulator {
         self.dense
             .as_ref()
             .map_or_else(|| self.pending.len(), |d| d.count)
+            .max(usize::from(self.needs_evaluation))
     }
     pub fn limited(&self) -> bool {
         self.limited
@@ -110,61 +110,6 @@ impl Simulator {
             .map(|(i, v)| ((c.id, i), v))
             .collect::<Vec<_>>()
     }
-    pub(crate) fn schedule_components(
-        &mut self,
-        initializing: bool,
-        changed: Option<&crate::work::WorkSet>,
-    ) {
-        let outputs: Vec<_> = self
-            .plan
-            .single
-            .iter()
-            .filter(|entry| entry.affected(changed))
-            .map(|entry| self.single_output(entry))
-            .collect();
-        for (id, value) in outputs {
-            self.schedule(id, value);
-        }
-        let multiple_outputs: Vec<_> = self
-            .plan
-            .multiple
-            .iter()
-            .filter(|entry| entry.affected(changed))
-            .flat_map(|entry| self.multiple_outputs(entry))
-            .collect();
-        for (port, value) in multiple_outputs {
-            self.drive_port(port, value);
-        }
-        self.schedule_decoders(initializing, changed);
-        self.schedule_controls(changed);
-        self.schedule_storage(changed);
-        self.schedule_plugins(None, changed);
-        self.update_displays(changed);
-        self.schedule_memories(changed);
-        self.schedule_terminals(changed);
-    }
-    pub(crate) fn schedule_memories(&mut self, changed: Option<&crate::work::WorkSet>) {
-        let samples: Vec<_> = self
-            .plan
-            .memories
-            .iter()
-            .filter(|entry| entry.affected(changed))
-            .map(|entry| (entry.component, entry.sample(&self.values)))
-            .collect();
-        for (index, ports) in samples {
-            let c = &self.circuit.components[index];
-            let config = c.memory_logic().expect("memory configuration");
-            let output = if c.kind == Kind::Rom {
-                memory::rom(&config, &c.memory.contents, &ports)
-            } else {
-                self.memories
-                    .get_mut(&c.id)
-                    .expect("RAM state")
-                    .evaluate(&config, &ports)
-            };
-            self.drive_port((c.id, 0), output);
-        }
-    }
     pub(crate) fn schedule_storage(
         &mut self,
         changed: Option<&crate::work::WorkSet>,
@@ -242,38 +187,5 @@ impl Simulator {
         );
         self.drives.extend(pending);
         true
-    }
-    /// Commit one batch of driver changes, then schedule resulting component changes.
-    pub fn step(&mut self) -> bool {
-        if std::mem::take(&mut self.refresh_event_rasters) {
-            self.refresh_event_rasters();
-        }
-        if self.pending_count() == 0 {
-            return false;
-        }
-        self.restore_event_drives();
-        if self.limited || !self.commit_pending() {
-            return false;
-        }
-        self.invalidate_stable_values();
-        let changed = std::mem::take(&mut self.changed_nets);
-        let initializing = std::mem::take(&mut self.initial_batch);
-        self.schedule_components(false, (!initializing).then_some(&changed));
-        self.changed_nets = changed;
-        if self.progress.record_batch(!self.pending.is_empty()) {
-            self.limited = true;
-            self.enabled = false;
-        }
-        true
-    }
-    /// A caller-chosen frame budget; no wall clock or UI dependency.
-    pub fn advance(&mut self, budget: usize) {
-        if self.enabled {
-            for _ in 0..budget {
-                if !self.step() {
-                    break;
-                }
-            }
-        }
     }
 }

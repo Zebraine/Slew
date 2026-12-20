@@ -57,7 +57,7 @@ fn nested_library_simulates_and_saved_project_no_longer_needs_source() {
         .id;
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&project, project.main);
-    sim.advance(256);
+    sim.settle().unwrap();
     assert_eq!(
         sim.view(&[]).unwrap().port_value(pin, 0).unwrap().number(),
         Some(42)

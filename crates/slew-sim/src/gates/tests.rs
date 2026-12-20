@@ -81,7 +81,7 @@ fn negated_inputs_match_reference_four_state_and_disconnected_matrix() {
                         for (id, value) in drives {
                             sim.external_input(id, value);
                         }
-                        sim.advance(32);
+                        sim.settle().unwrap();
                         let expected = match rows[a].as_bytes()[b] {
                             b'0' => Bit::Zero,
                             b'1' => Bit::One,
@@ -119,14 +119,14 @@ fn xor_mode_changes_recompute_and_match_all_three_input_vectors() {
         }
         let mut sim = Simulator::default();
         sim.synchronize(&circuit);
-        sim.advance(16);
+        sim.settle().unwrap();
         let invert = if gate == Gate::Xnor { 255 } else { 0 };
         assert_eq!(sim.port_value(id, 0), Some(Value::known(8, 0x16 ^ invert)));
         let mut changed = circuit.component(id).unwrap().clone();
         changed.gate_options.xor_odd = true;
         circuit.replace_component(changed);
         assert!(sim.synchronize(&circuit));
-        sim.advance(16);
+        sim.settle().unwrap();
         assert_eq!(sim.port_value(id, 0), Some(Value::known(8, 0x96 ^ invert)));
     }
 }

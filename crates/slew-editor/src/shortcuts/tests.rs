@@ -26,7 +26,6 @@ fn default_chords_match_the_pre_registry_keyboard_contract() {
         ("tool.tunnel", "u"),
         ("tool.rotate", "r"),
         ("simulation.toggle", "primary+e"),
-        ("simulation.step", "primary+i"),
         ("simulation.reset", "primary+r"),
         ("simulation.tick", "primary+t"),
         ("simulation.automatic_ticks", "primary+k"),
@@ -200,7 +199,7 @@ fn command_and_control_stay_distinct_on_mac_and_terminal_keeps_text_keys() {
         ShortcutEvent::Key(KeyId::Named(key), ctrl).resolve(&bindings, Scope::Canvas, false, true)
     };
     assert_eq!(resolve("S"), None);
-    assert_eq!(resolve("I"), Some(Command::Step));
+    assert_eq!(resolve("I"), None);
     assert_eq!(
         ShortcutEvent::Paste {
             local_selection: false

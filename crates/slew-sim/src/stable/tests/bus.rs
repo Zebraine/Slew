@@ -27,17 +27,17 @@ fn shared_controlled_bus_settles_before_same_edge_state_sample() {
     sim.synchronize(&c);
     sim.set_input(data_a, 0);
     sim.set_input(data_b, 1);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     let mut previous = 0;
     for (ea, eb, expected) in [(0, 1, 1), (1, 1, 1), (1, 0, 0), (0, 0, 0), (0, 1, 1)] {
         sim.set_input(clock, 0);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         // Change the bus and clock together. A propagation intermediate must never
         // leak into either state sample, and the second FF sees the old first FF.
         sim.set_input(enable_a, ea);
         sim.set_input(enable_b, eb);
         sim.set_input(clock, 1);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         assert_eq!((stored(&sim, ff), stored(&sim, next)), (expected, previous));
         previous = expected;
         let conflict = ea == 1 && eb == 1;
@@ -47,7 +47,7 @@ fn shared_controlled_bus_settles_before_same_edge_state_sample() {
         }
     }
     sim.reset();
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!((stored(&sim, ff), stored(&sim, next)), (0, 0));
 }
 
@@ -61,14 +61,14 @@ fn disabled_control_releases_feedback_bus_and_tracks_enabled_data() {
     let mut sim = Simulator::default();
     sim.synchronize(&c);
     sim.set_input(enable, 0);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(
         sim.drive_value(control, 0),
         Some(Value::filled(1, Bit::Unknown))
     );
     sim.set_input(pin, 1);
     sim.set_input(enable, 1);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(sim.drive_value(control, 0), Some(Value::known(1, 1)));
     assert_eq!(sim.pending_count(), 0);
 }
@@ -96,8 +96,8 @@ fn hierarchy_merges_shared_outputs_and_keeps_feedback_on_explicit_bridges() {
                 s.set_input(data, a);
                 s.set_input(competing, b);
             }
-            fast.settle_compiled().unwrap();
-            slow.advance(128);
+            fast.settle().unwrap();
+            slow.settle().unwrap();
             assert_eq!(
                 fast.view(&[]).unwrap().values,
                 slow.view(&[]).unwrap().values
@@ -116,7 +116,7 @@ fn hierarchy_merges_shared_outputs_and_keeps_feedback_on_explicit_bridges() {
     // its own input across the boundary and must be retained in the cycle graph.
     link(&mut p.main_circuit_mut().circuit, (competing, 0), (id, ip));
     fast.synchronize(&p, root);
-    let report = fast.settle_compiled().unwrap();
+    let report = fast.settle().unwrap();
     assert_eq!(report.inlined_instances, 0);
     assert_eq!(
         fast.view(&[]).unwrap().port_value(buffer, 0),

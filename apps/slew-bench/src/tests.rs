@@ -90,15 +90,15 @@ fn cpu_event_reference_matches_settled_pin_trace() -> Result<()> {
     let mut sim = ProjectSimulator::default();
     sim.set_plugins(f.plugins);
     sim.synchronize(&f.project, f.project.main);
-    sim.advance(4096);
+    sim.settle().unwrap();
     for pressed in [true, false] {
         sim.set_button(&[], reset, pressed);
-        sim.advance(4096);
+        sim.settle().unwrap();
     }
     let mut digest = 0xcbf29ce484222325;
     for _ in 0..f.stimulus.iterations() {
         assert!(sim.tick());
-        sim.advance(4096);
+        sim.settle().unwrap();
         assert_eq!(sim.pending_count(), 0);
         assert!(sim.diagnostics(&[]).is_empty());
         let view = sim.view(&[]).unwrap();

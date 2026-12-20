@@ -109,7 +109,7 @@ impl Resolution {
 
     /// The sparse queue supplies at most one final write per driver. Direct
     /// buses have no shared bits, so their word is authoritative until the
-    /// event cache is rebuilt. All shared writes precede resolution.
+    /// canonical bit cache is rebuilt. All shared writes precede resolution.
     pub fn update_indexed(
         &mut self,
         network: &Network,

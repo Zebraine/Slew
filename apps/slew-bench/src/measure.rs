@@ -80,7 +80,7 @@ pub fn trial(f: &Fixture, sim: &mut ProjectSimulator) -> Result<Trial> {
 
 pub fn reset(f: &Fixture, sim: &mut ProjectSimulator) -> Result<()> {
     sim.reset();
-    sim.settle_compiled()?;
+    sim.settle()?;
     f.stimulus.reset_inputs(sim)
 }
 
@@ -97,7 +97,7 @@ pub fn trace(f: &Fixture, sim: &mut ProjectSimulator) -> Result<Trial> {
         // Resolve the register-file data bus before the clock edge.
         let data_settle = if matches!(f.stimulus, Stimulus::Plugin { .. }) {
             let when = Instant::now();
-            let report = sim.settle_compiled()?;
+            let report = sim.settle()?;
             Some((when.elapsed(), report))
         } else {
             None
@@ -106,7 +106,7 @@ pub fn trace(f: &Fixture, sim: &mut ProjectSimulator) -> Result<Trial> {
             return Err(format!("Clock did not advance at iteration {i}").into());
         }
         let when = Instant::now();
-        let report = sim.settle_compiled()?;
+        let report = sim.settle()?;
         let end = Instant::now();
         iterations.push(end - start);
         if let Some((time, report)) = data_settle {

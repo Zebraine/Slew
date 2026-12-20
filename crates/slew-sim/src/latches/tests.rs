@@ -33,7 +33,7 @@ fn network(
     for (pin, value) in pins {
         sim.external_input(pin, Value::filled(1, value));
     }
-    sim.advance(64);
+    sim.settle().unwrap();
     assert!(!sim.limited());
     assert_eq!(sim.pending_count(), 0);
     (circuit, id, sim)
@@ -176,37 +176,37 @@ fn transparent_updates_poke_reset_and_mode_edits_resolve_without_clock_edges() {
         (pre, 0, 1),
     ] {
         sim.set_input(pin, value);
-        sim.advance(64);
+        sim.settle().unwrap();
         outputs(&sim, id, expected);
     }
     sim.toggle_stored(id);
-    sim.advance(64);
+    sim.settle().unwrap();
     outputs(&sim, id, 0);
     sim.toggle_stored(id);
-    sim.advance(64);
+    sim.settle().unwrap();
     outputs(&sim, id, 1);
     sim.set_input(en, 1);
     sim.set_input(data, 0);
-    sim.advance(64);
+    sim.settle().unwrap();
     sim.toggle_stored(id);
-    sim.advance(64);
+    sim.settle().unwrap();
     outputs(&sim, id, 0);
     sim.set_input(pre, 1);
-    sim.advance(64);
+    sim.settle().unwrap();
     sim.toggle_stored(id);
-    sim.advance(64);
+    sim.settle().unwrap();
     outputs(&sim, id, 1);
     sim.set_input(pre, 0);
     sim.set_input(en, 0);
-    sim.advance(64);
+    sim.settle().unwrap();
     let mut edit = circuit.component(id).unwrap().clone();
     edit.latch_enable = LatchEnable::Low;
     circuit.replace_component(edit);
     assert!(sim.synchronize(&circuit));
-    sim.advance(64);
+    sim.settle().unwrap();
     outputs(&sim, id, 0);
     sim.reset();
-    sim.advance(64);
+    sim.settle().unwrap();
     outputs(&sim, id, 0);
 }
 
@@ -240,14 +240,14 @@ fn nested_latches_keep_independent_instance_state_and_reset_together() {
     }
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&project, root);
-    sim.advance(128);
+    sim.settle().unwrap();
     sim.toggle_stored(&[ids[0], inner], latch);
-    sim.advance(128);
+    sim.settle().unwrap();
     outputs(sim.view(&[ids[0], inner]).unwrap(), latch, 1);
     outputs(sim.view(&[ids[1], inner]).unwrap(), latch, 0);
     assert!(!sim.synchronize(&project, root));
     sim.reset();
-    sim.advance(128);
+    sim.settle().unwrap();
     for id in ids {
         outputs(sim.view(&[id, inner]).unwrap(), latch, 0);
     }

@@ -103,7 +103,7 @@ pub fn analyze_cancellable(
         }
         loop {
             check_cancel(&cancelled)?;
-            sim.step_compiled().map_err(evaluation_error)?;
+            sim.step_batch().map_err(evaluation_error)?;
             if sim.pending_count() == 0 {
                 break;
             }

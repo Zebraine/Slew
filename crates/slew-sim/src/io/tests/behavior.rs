@@ -65,7 +65,7 @@ fn all_hex_glyphs_unknown_data_and_independent_decimal_point() {
     }
 }
 fn settle(sim: &mut Simulator) {
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(sim.pending_count(), 0);
     assert!(!sim.limited());
 }
@@ -95,10 +95,10 @@ fn button_press_release_pause_reset_and_display_edits_do_not_latch() {
     assert!(!sim.indicator(led).unwrap()[0]);
     sim.set_enabled(false);
     sim.set_button(button, false);
-    sim.advance(64);
+    assert!(sim.pending_count() > 0);
     assert_eq!(sim.input(button).unwrap().number(), Some(0));
     assert_eq!(sim.port_value(button, 0).unwrap().number(), Some(1));
-    sim.step();
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(button, 0).unwrap().number(), Some(0));
     assert!(sim.indicator(led).unwrap()[0]);
     sim.set_enabled(true);
@@ -143,19 +143,19 @@ fn buttons_and_indicators_are_instance_local_and_release_across_cached_roots() {
     }
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&project, root);
-    sim.advance(64);
+    sim.settle().unwrap();
     sim.set_button(&[ids[0]], button, true);
-    sim.advance(64);
+    sim.settle().unwrap();
     assert!(sim.view(&[ids[0]]).unwrap().indicator(led).unwrap()[0]);
     assert!(!sim.view(&[ids[1]]).unwrap().indicator(led).unwrap()[0]);
     assert!(sim.view(&[]).unwrap().indicator(parent_leds[0]).unwrap()[0]);
     assert!(!sim.view(&[]).unwrap().indicator(parent_leds[1]).unwrap()[0]);
     sim.synchronize(&project, cell);
-    sim.advance(64);
+    sim.settle().unwrap();
     assert!(!sim.view(&[]).unwrap().indicator(led).unwrap()[0]);
     sim.release_buttons();
     sim.synchronize(&project, root);
-    sim.advance(64);
+    sim.settle().unwrap();
     assert!(!sim.view(&[ids[0]]).unwrap().indicator(led).unwrap()[0]);
     assert!(!sim.view(&[]).unwrap().indicator(parent_leds[0]).unwrap()[0]);
 }

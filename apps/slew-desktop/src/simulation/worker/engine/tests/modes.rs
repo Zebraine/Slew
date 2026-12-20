@@ -4,10 +4,9 @@ use slew_core::{Component, Kind, Point};
 use super::support::*;
 
 #[test]
-fn automatic_propagation_uses_compiled_sampling_and_manual_steps_remain_events() {
+fn automatic_and_resumed_runs_sample_after_combinational_convergence() {
     let (mut engine, data, clock, ff) = compiled_engine();
     finish(&mut engine);
-    assert_eq!(engine.propagation, Propagation::Compiled);
     for paused in [false, true] {
         engine.command(Command::Action(1, SimulationAction::Reset));
         finish(&mut engine);
@@ -24,14 +23,12 @@ fn automatic_propagation_uses_compiled_sampling_and_manual_steps_remain_events()
         ));
         if paused {
             let before = engine.sim.steps();
-            engine.command(Command::Action(1, SimulationAction::Step));
-            assert_eq!(engine.sim.steps(), before + 1);
-            for _ in 0..32 {
-                engine.command(Command::Action(1, SimulationAction::Step));
-            }
-        } else {
-            finish(&mut engine);
+            engine.advance();
+            assert_eq!(engine.sim.steps(), before);
+            assert!(engine.sim.pending_count() > 0);
+            engine.command(Command::Action(1, SimulationAction::ToggleEnabled));
         }
+        finish(&mut engine);
         assert_eq!(
             engine
                 .sim
@@ -40,7 +37,7 @@ fn automatic_propagation_uses_compiled_sampling_and_manual_steps_remain_events()
                 .stored_value(ff)
                 .unwrap()
                 .number(),
-            Some(u32::from(!paused))
+            Some(1)
         );
     }
 }
@@ -52,7 +49,6 @@ fn level_triggered_register_file_stays_compiled_across_edits() {
     let mut context = engine.context.clone().unwrap();
     context.language = Language::SimplifiedChinese;
     engine.command(Command::Configure(context.clone()));
-    assert_eq!(engine.propagation, Propagation::Compiled);
     let module = slew_plugin::Plugin::load(include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../plugins/course/course.wasm"
@@ -73,9 +69,7 @@ fn level_triggered_register_file_stays_compiled_across_edits() {
         .circuit
         .add_component(Component::from_plugin(definition, Point::new(2000, 500)));
     engine.command(Command::Configure(context.clone()));
-    assert_eq!(engine.propagation, Propagation::Unselected);
     finish(&mut engine);
-    assert_eq!(engine.propagation, Propagation::Compiled);
     assert!(engine.snapshot().unwrap().view.plugin_errors.is_empty());
     Arc::make_mut(&mut context.project)
         .main_circuit_mut()
@@ -84,9 +78,8 @@ fn level_triggered_register_file_stays_compiled_across_edits() {
         .retain(|c| c.id != plugin);
     engine.command(Command::Configure(context));
     finish(&mut engine);
-    assert_eq!(engine.propagation, Propagation::Compiled);
     engine.command(Command::NewDocument);
-    assert_eq!(engine.propagation, Propagation::Unselected);
+    assert!(engine.snapshot().is_none());
 }
 
 #[test]
@@ -110,9 +103,7 @@ fn v17_event_preference_still_uses_compiled_sampling_on_open_and_reset() {
         if reset {
             engine.command(Command::Action(revision, SimulationAction::Reset));
         }
-        assert_eq!(engine.propagation, Propagation::Unselected);
         finish(&mut engine);
-        assert_eq!(engine.propagation, Propagation::Compiled);
         engine.command(Command::Action(
             revision,
             SimulationAction::SetInput { id: data, value: 1 },
@@ -122,7 +113,7 @@ fn v17_event_preference_still_uses_compiled_sampling_on_open_and_reset() {
             SimulationAction::PokeClock { id: clock },
         ));
         finish(&mut engine);
-        // The data path is longer than the clock path. Event sampling would store 0.
+        // The data path is longer than the clock path.
         assert_eq!(
             engine
                 .sim
@@ -183,7 +174,6 @@ fn language_changes_preserve_compiled_plan_paused_state_ram_and_tick_accounting(
         context.revision += 1;
         engine.command(Command::Configure(context));
         engine.advance();
-        assert_eq!(engine.propagation, Propagation::Compiled);
         assert!(!engine.sim.enabled());
         assert_eq!(
             before,
@@ -213,7 +203,7 @@ fn language_changes_preserve_compiled_plan_paused_state_ram_and_tick_accounting(
 }
 
 #[test]
-fn paused_step_mid_closure_processes_one_event_batch_then_resumes_compiled() {
+fn pause_mid_closure_preserves_pending_work_until_resumed() {
     let (mut engine, data, _, ff) = compiled_engine();
     finish(&mut engine);
     engine.command(Command::Action(
@@ -222,7 +212,7 @@ fn paused_step_mid_closure_processes_one_event_batch_then_resumes_compiled() {
     ));
     finish(&mut engine);
     engine.command(Command::Action(1, SimulationAction::Tick));
-    assert!(engine.propagation.step(&mut engine.sim));
+    engine.sim.step_batch().unwrap();
     assert!(engine.sim.pending_count() > 0);
     engine.command(Command::Action(1, SimulationAction::ToggleEnabled));
     let before = (engine.sim.steps(), engine.sim.ticks(), engine.total_ticks);
@@ -230,14 +220,14 @@ fn paused_step_mid_closure_processes_one_event_batch_then_resumes_compiled() {
     context.revision = 2;
     context.language = Language::SimplifiedChinese;
     engine.command(Command::Configure(context));
-    assert_eq!(engine.propagation, Propagation::Compiled);
     assert!(!engine.sim.enabled());
     assert_eq!(
         before,
         (engine.sim.steps(), engine.sim.ticks(), engine.total_ticks)
     );
-    engine.command(Command::Action(2, SimulationAction::Step));
-    assert_eq!(engine.sim.steps(), before.0 + 1);
+    engine.advance();
+    assert_eq!(engine.sim.steps(), before.0);
+    assert!(engine.sim.pending_count() > 0);
     assert_eq!(
         engine
             .sim
@@ -254,7 +244,6 @@ fn paused_step_mid_closure_processes_one_event_batch_then_resumes_compiled() {
     assert_eq!(engine.total_ticks, before.2);
     engine.command(Command::Action(2, SimulationAction::Tick));
     finish(&mut engine);
-    assert_eq!(engine.propagation, Propagation::Compiled);
     assert_eq!(
         engine
             .sim

@@ -56,6 +56,7 @@ struct State {
     resolution: network::Resolution,
     values: Vec<Value>,
     initial_batch: bool,
+    needs_evaluation: bool,
     enabled: bool,
     limited: bool,
     progress: Propagation,
@@ -74,7 +75,7 @@ fn map_bytes<K, V>(map: &BTreeMap<K, V>) -> usize {
 
 impl State {
     fn capture(sim: &Simulator) -> Self {
-        // Direct dense buses bypass the event bit cache. Materialize a canonical
+        // Direct dense buses bypass the shared bit cache. Materialize a canonical
         // copy without evicting the live simulator's hot tables or bridge deltas.
         let drives = if sim.dense.is_some() {
             sim.network
@@ -111,6 +112,7 @@ impl State {
             },
             values: sim.values.clone(),
             initial_batch: sim.initial_batch,
+            needs_evaluation: sim.needs_evaluation,
             enabled: sim.enabled,
             limited: sim.limited,
             progress: sim.progress.clone(),
@@ -178,6 +180,7 @@ impl State {
         sim.values.clone_from(&self.values);
         sim.changed_nets = WorkSet::new(sim.network.nets.len());
         sim.initial_batch = self.initial_batch;
+        sim.needs_evaluation = self.needs_evaluation;
         sim.enabled = self.enabled;
         sim.limited = self.limited;
         sim.progress.clone_from(&self.progress);

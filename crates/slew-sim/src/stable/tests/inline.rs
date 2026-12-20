@@ -37,7 +37,7 @@ fn compare(a: &ProjectSimulator, b: &ProjectSimulator, paths: &[&[Id]]) {
 }
 
 #[test]
-fn nested_rom_splitter_and_hidden_conflicts_match_bridges_and_events() {
+fn nested_rom_splitter_and_hidden_conflicts_match_bridges() {
     let mut p = Project::default();
     let root = p.main;
     let leaf = p.add("lookup".into()).unwrap();
@@ -86,10 +86,8 @@ fn nested_rom_splitter_and_hidden_conflicts_match_bridges_and_events() {
     );
     let mut fast = ProjectSimulator::default();
     let mut bridged = ProjectSimulator::default();
-    let mut event = ProjectSimulator::default();
     fast.synchronize(&p, root);
     bridged.synchronize(&control, root);
-    event.synchronize(&p, root);
     let leaf_path = [outer, inner];
     let paths: &[&[Id]] = &[&[], &[outer], &leaf_path];
     for (a, b, expected) in [
@@ -99,7 +97,7 @@ fn nested_rom_splitter_and_hidden_conflicts_match_bridges_and_events() {
         (Some(1), Some(0), None),
         (Some(6), None, Some(0xa2)),
     ] {
-        for sim in [&mut fast, &mut bridged, &mut event] {
+        for sim in [&mut fast, &mut bridged] {
             for (id, value) in [(pin, a), (other, b)] {
                 if let Some(value) = value {
                     sim.set_input(id, value);
@@ -108,22 +106,19 @@ fn nested_rom_splitter_and_hidden_conflicts_match_bridges_and_events() {
                 }
             }
         }
-        let report = fast.settle_compiled().unwrap();
+        let report = fast.settle().unwrap();
         assert_eq!(
             (report.inlined_instances, report.combinational_passes),
             (2, 1)
         );
-        let reference = bridged.settle_compiled().unwrap();
+        let reference = bridged.settle().unwrap();
         assert_eq!(
             (reference.inlined_instances, reference.combinational_passes),
             (0, 1)
         );
-        event.advance(128);
-        assert!(event.is_settled());
         let actual = fast.view(&leaf_path).unwrap().port_value(data, 0).unwrap();
         assert_eq!(actual.number(), expected);
         compare(&fast, &bridged, paths);
-        compare(&fast, &event, paths);
     }
     // The high branch has a conflict that never reaches the ROM output.
     assert!(fast.view(&[]).unwrap().diagnostics().is_empty());
@@ -134,15 +129,15 @@ fn nested_rom_splitter_and_hidden_conflicts_match_bridges_and_events() {
     );
     let saved = fast.checkpoint().unwrap();
     let fork = ProjectSimulator::from_checkpoint(&saved, Default::default()).unwrap();
-    compare(&fork, &event, paths);
+    compare(&fork, &bridged, paths);
     fast.set_input(pin, 0);
-    fast.advance(128);
+    fast.settle().unwrap();
     assert_eq!(
         fast.view(&leaf_path).unwrap().port_value(data, 0),
         Some(Value::known(8, 0xa0))
     );
     fast.restore(&saved).unwrap();
-    compare(&fast, &event, paths);
+    compare(&fast, &bridged, paths);
     let c = &mut p.circuit_mut(leaf).unwrap().circuit;
     c.components
         .iter_mut()
@@ -152,13 +147,13 @@ fn nested_rom_splitter_and_hidden_conflicts_match_bridges_and_events() {
         .contents
         .set(2, 0x55);
     assert!(fast.synchronize(&p, root));
-    fast.settle_compiled().unwrap();
+    fast.settle().unwrap();
     assert_eq!(
         fast.view(&leaf_path).unwrap().port_value(data, 0),
         Some(Value::known(8, 0x55))
     );
     fast.reset();
-    fast.settle_compiled().unwrap();
+    fast.settle().unwrap();
     assert_eq!(
         fast.view(&leaf_path).unwrap().input(address),
         Some(Value::filled(4, Bit::Unknown))
@@ -190,7 +185,7 @@ fn independent_port_paths_allow_parent_logic_between_child_outputs() {
     sim.synchronize(&p, root);
     for bit in [0, 1, 0] {
         sim.set_input(input, bit);
-        assert_eq!(sim.settle_compiled().unwrap().inlined_instances, 1);
+        assert_eq!(sim.settle().unwrap().inlined_instances, 1);
         assert_eq!(
             sim.view(&[id]).unwrap().port_value(y, 0),
             Some(Value::known(1, 1 - bit))
@@ -212,7 +207,7 @@ fn deep_expansion_stops_at_the_budget_and_retains_all_paths() {
     let power = add(leaf, Kind::Power, 1);
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, p.main);
-    let report = sim.settle_compiled().unwrap();
+    let report = sim.settle().unwrap();
     assert_eq!(report.instances, 19);
     assert_eq!(report.inlined_instances, 16);
     assert_eq!(
@@ -238,9 +233,9 @@ fn ram_read_reaches_the_parent_before_the_same_pass_sample() {
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, root);
     sim.set_memory_word(&[id], ram, 1, 0xa5);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     sim.set_input(pin, 1);
-    let report = sim.step_compiled().unwrap();
+    let report = sim.step_batch().unwrap();
     assert_eq!((report.inlined_instances, report.state_samples), (0, 1));
     assert!(sim.is_settled());
     assert_eq!(
@@ -269,8 +264,8 @@ fn shared_hidden_source_publishes_each_parent_driver_on_incremental_updates() {
     for bit in [0, 1, 0] {
         sim.set_input(data, bit);
         sparse.set_input(data, bit);
-        let report = sim.settle_compiled().unwrap();
-        let scanned = crate::budget::without_acceleration(|| sparse.settle_compiled().unwrap());
+        let report = sim.settle().unwrap();
+        let scanned = crate::budget::without_acceleration(|| sparse.settle().unwrap());
         assert_eq!(report, scanned);
         compare(&sim, &sparse, &[&[], &[id]]);
         assert_eq!(report.inlined_instances, 1);

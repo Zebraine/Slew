@@ -1,5 +1,4 @@
 mod input;
-use super::propagation::Propagation;
 use super::*;
 use crate::{
     audio::AudioSink,
@@ -22,7 +21,6 @@ struct Engine {
     has_wall_clock: bool,
     last_wall_clock: Option<u64>,
     audio: Box<dyn AudioSink>,
-    propagation: Propagation,
     context: Option<Context>,
     suspended: bool,
     // Only an automatic propagation-limit stop can resume on a topology correction.
@@ -89,7 +87,6 @@ impl Engine {
                     self.audio.clear();
                     self.has_wall_clock = self.sim.has_wall_clock_plugins();
                     self.last_wall_clock = None;
-                    self.propagation = Propagation::Unselected;
                     self.clocks.suspend();
                 }
                 self.context = Some(context);
@@ -111,7 +108,6 @@ impl Engine {
                 self.input = None;
                 self.resume_after_feedback = false;
                 self.sim = ProjectSimulator::default();
-                self.propagation = Propagation::Unselected;
                 self.context = None;
                 self.unsettled_since = None;
                 self.clocks.suspend();
@@ -127,12 +123,10 @@ impl Engine {
                         self.last_wall_clock = None;
                         self.projection = Projection::default();
                         self.initial_steps = None;
-                        self.propagation = Propagation::Unselected;
                     }
                     SimulationAction::SetTickRate(_)
                     | SimulationAction::ToggleTicks
                     | SimulationAction::ToggleEnabled => {}
-                    SimulationAction::Step if self.sim.enabled() => {}
                     SimulationAction::Tick if self.sim.pending_count() != 0 => {}
                     _ => {
                         self.initial_steps.get_or_insert(self.sim.steps());
@@ -167,7 +161,6 @@ impl Engine {
         self.sync_wall_clock();
         // Binding, reset and action faults can occur before any drive is pending.
         if self.sim.enabled() && self.sim.runtime_plugin_failure().is_some() {
-            self.propagation = Propagation::Compiled;
             self.sim.set_enabled(false);
         }
         self.dirty = true;
@@ -214,7 +207,10 @@ impl Engine {
         }
         let before = (self.sim.ticks(), self.sim.steps(), self.sim.enabled());
         let mut propagate = |sim: &mut ProjectSimulator| {
-            let advanced = self.propagation.step(sim);
+            let advanced = sim.step_batch().is_ok();
+            if !advanced {
+                sim.set_enabled(false);
+            }
             forward_audio(sim, &mut *self.audio);
             advanced
         };
@@ -368,7 +364,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: impl Fn()) {
             engine.dispatch(command, &shared);
         }
         // Observe a settled boundary before the scheduler can start another edge.
-        // Paused/stepped and faulted states remain eligible even with pending work.
+        // Paused and faulted states remain eligible even with pending work.
         engine.publish_if_due(&shared, &mut next_display, Instant::now(), &wake);
         let until = (engine.policy.visible && !engine.blocked).then_some(next_display);
         let mut delay = engine.advance_until(until);

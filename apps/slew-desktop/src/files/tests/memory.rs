@@ -144,7 +144,7 @@ fn real_memory_picker_cancels_retries_and_preserves_document_file_and_ram() {
         Default::default()
     );
     h.sim.reset();
-    h.sim.advance(64);
+    h.sim.settle().unwrap();
     assert_eq!(
         h.sim
             .view(&[])

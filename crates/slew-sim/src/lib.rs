@@ -67,7 +67,7 @@ pub struct Diagnostic {
 
 pub struct Simulator {
     headless: bool,
-    refresh_event_rasters: bool,
+    needs_evaluation: bool,
     plugins: slew_plugin::Registry,
     plugin_states: BTreeMap<Id, plugins::State>,
     audio_events: plugins::audio::AudioQueue,
@@ -100,7 +100,7 @@ impl Default for Simulator {
     fn default() -> Self {
         Self {
             headless: false,
-            refresh_event_rasters: false,
+            needs_evaluation: false,
             plugins: Default::default(),
             plugin_states: BTreeMap::new(),
             audio_events: Default::default(),

@@ -48,7 +48,7 @@ fn missing_and_invalid_confirm_keep_static_definitions_and_valid_plugins_running
         );
         assert!(!files.busy());
         sim.synchronize(workspace.project(), workspace.project().main);
-        sim.advance(32);
+        sim.settle().unwrap();
         let c = &workspace.project().main_circuit().circuit;
         let view = sim.view(&[]).unwrap();
         assert_eq!(

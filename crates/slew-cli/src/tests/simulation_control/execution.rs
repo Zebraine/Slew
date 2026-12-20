@@ -5,14 +5,17 @@ use serde_json::{Value, json};
 use slew_core::{Component, Gate, Kind, Point, Project};
 use std::{fs, path::Path};
 
-fn session(bytes: &[u8], mode: &str) -> Session {
+fn open_project(bytes: &[u8]) -> Session {
     let temp = Temp::new();
     fs::write(temp.0.join("test.lrs"), bytes).unwrap();
     let mut service = Service::with_root(&temp.0).unwrap();
     let id = open(&mut service, Path::new("test.lrs"));
-    let mut s = Session { service, id, temp };
-    let data = s.call("simulation_open", json!({"mode":mode})).unwrap();
-    assert_eq!(data["engine"], mode);
+    Session { service, id, temp }
+}
+
+fn session(bytes: &[u8]) -> Session {
+    let mut s = open_project(bytes);
+    let data = s.call("simulation_open", json!({})).unwrap();
     assert!(data["error"].is_null());
     s
 }
@@ -30,14 +33,11 @@ fn select_an_independent_root_and_keep_it_on_reopen() {
     output.output = true;
     output.label = "Y".into();
     def.add_component(output);
-    let mut s = session(&native(p), "stable");
+    let mut s = session(&native(p));
     let snapshot = s.call("project_snapshot", json!({})).unwrap();
     let selected = &snapshot["circuits"][1];
     let opened = s
-        .call(
-            "simulation_open",
-            json!({"circuit":"Inverter","mode":"event"}),
-        )
+        .call("simulation_open", json!({"circuit":"Inverter"}))
         .unwrap();
     assert_eq!(opened["main"], snapshot["main"]);
     assert_eq!(
@@ -53,7 +53,6 @@ fn select_an_independent_root_and_keep_it_on_reopen() {
     ] {
         let reopened = s.call("simulation_open", args).unwrap();
         assert_eq!(reopened["created"], false);
-        assert_eq!(reopened["mode"], "event");
     }
     assert!(
         s.call("simulation_open", json!({"circuit":"missing"}))
@@ -69,10 +68,7 @@ fn select_an_independent_root_and_keep_it_on_reopen() {
 
 #[test]
 fn logical_nets_expose_scoped_ports_tunnels_and_splitter_aliases() {
-    let mut s = session(
-        include_bytes!("../../../../../examples/cli/adder.lrs"),
-        "stable",
-    );
+    let mut s = session(include_bytes!("../../../../../examples/cli/adder.lrs"));
     let saved = s.state();
     let netlist = s.call("project_netlist", json!({})).unwrap();
     let first = &netlist["circuits"][0]["nets"][0];
@@ -107,7 +103,7 @@ fn logical_nets_expose_scoped_ports_tunnels_and_splitter_aliases() {
     c.add_component(out);
     let instance = p.instance(child, Point::ZERO).unwrap();
     p.main_circuit_mut().circuit.add_component(instance);
-    let mut s = session(&native(p), "event");
+    let mut s = session(&native(p));
     let all = s.call("project_netlist", json!({})).unwrap();
     let child = &all["circuits"][1];
     assert_eq!(
@@ -146,7 +142,10 @@ fn electrical_findings_distinguish_errors_and_potential_risks() {
     let ports = gate.ports();
     c.add_component(gate);
     c.add_wire(ports[0], ports[1]);
-    let mut s = session(&native(p), "event");
+    let mut s = open_project(&native(p));
+    let stopped = s.call("simulation_open", json!({})).unwrap();
+    assert_eq!(stopped["limited"], true);
+    assert_eq!(stopped["enabled"], false);
     let check = s.call("project_check", json!({})).unwrap();
     assert_eq!(check["ok"], false);
     assert_eq!(check["summary"]["errors"], 2, "{check}");
@@ -173,16 +172,21 @@ fn electrical_findings_distinguish_errors_and_potential_risks() {
 fn check_identifies_missing_dependency_before_simulation() {
     let mut p = super::action_project::register_file();
     p.plugin_sources[0].path = "absent.wasm".into();
-    let mut s = session(&native(p), "event");
+    let mut s = open_project(&native(p));
     let check = s.call("project_check", json!({})).unwrap();
     let missing = &check["diagnostics"][0];
     assert_eq!(missing["code"], "plugin_unavailable");
     assert_eq!(missing["components"], json!([1]));
+    let state = s.call("simulation_open", json!({})).unwrap();
+    assert!(state["error"].is_null());
+    assert_eq!(state["enabled"], true);
+    assert_eq!(state["pending_count"], 0);
+    assert_eq!(state["probes"][0]["tone"], "error");
 }
 
 #[test]
 fn vcd_reports_only_changes_in_nested_scopes_and_obeys_publication_limits() {
-    let mut s = session(&memory_project(), "stable");
+    let mut s = session(&memory_project());
     let before = s.state();
     for (spec, code) in [
         (json!({"output":"../leak.vcd"}), "path_outside_root"),
@@ -227,7 +231,7 @@ fn vcd_reports_only_changes_in_nested_scopes_and_obeys_publication_limits() {
 
 #[test]
 fn isolated_suites_bound_work_and_preserve_failure_context_across_reset() {
-    let mut s = session(&memory_project(), "stable");
+    let mut s = session(&memory_project());
     let initial = s.state();
     let result = s
         .call(
@@ -269,30 +273,28 @@ fn isolated_suites_bound_work_and_preserve_failure_context_across_reset() {
 const COUNTER: &[u8] = include_bytes!("../../../../../examples/cli/counter.lrs");
 
 #[test]
-fn run_matches_individual_ticks_in_both_engines() {
-    for mode in ["event", "stable"] {
-        let mut one = session(COUNTER, mode);
-        let mut batch = session(COUNTER, mode);
-        for _ in 0..64 {
-            one.call("simulation_tick", json!({})).unwrap();
-        }
-        let result = batch
-            .call("simulation_run", json!({"ticks":64,"include_state":true}))
-            .unwrap();
-        let mut expected = one.state();
-        expected["session_id"] = batch.id.clone().into();
-        assert_eq!(result["state"], expected);
-        assert_eq!(result["steps"], expected["steps"]);
-        assert_eq!(result["ticks"], 64);
-        assert_eq!(result["probes"], expected["probes"]);
-        assert_eq!(result["stop_reason"], "tick_limit");
-        assert!(result["matched_condition"].is_null());
+fn run_matches_individual_ticks() {
+    let mut one = session(COUNTER);
+    let mut batch = session(COUNTER);
+    for _ in 0..64 {
+        one.call("simulation_tick", json!({})).unwrap();
     }
+    let result = batch
+        .call("simulation_run", json!({"ticks":64,"include_state":true}))
+        .unwrap();
+    let mut expected = one.state();
+    expected["session_id"] = batch.id.clone().into();
+    assert_eq!(result["state"], expected);
+    assert_eq!(result["steps"], expected["steps"]);
+    assert_eq!(result["ticks"], 64);
+    assert_eq!(result["probes"], expected["probes"]);
+    assert_eq!(result["stop_reason"], "tick_limit");
+    assert!(result["matched_condition"].is_null());
 }
 
 #[test]
 fn breakpoints_use_every_settled_boundary_and_validate_before_ticking() {
-    let mut s = session(COUNTER, "stable");
+    let mut s = session(COUNTER);
     let err = s
         .call("simulation_run", json!({"ticks":3,"watch":["Count"]}))
         .unwrap_err();
@@ -386,7 +388,7 @@ fn exact_unknown_and_error_patterns_and_semantic_input_targets() {
     root.add_component(short);
     root.add_component(component(Kind::Constant, 150, 0));
     root.add_wire(Point::new(100, 0), Point::new(150, 0));
-    let mut s = session(&native(p), "event");
+    let mut s = session(&native(p));
     s.act(
         "simulation_set_input",
         json!({"label":" Bus ","unknown":true}),
@@ -435,7 +437,7 @@ fn exact_unknown_and_error_patterns_and_semantic_input_targets() {
 #[test]
 fn live_memory_is_instance_local_atomic_rooted_and_propagated() {
     let bytes = memory_project();
-    let mut s = session(&bytes, "stable");
+    let mut s = session(&bytes);
     let before = s.call("project_snapshot", json!({})).unwrap();
     let err = s
         .call("simulation_state", json!({"path":["Bank"]}))
@@ -534,7 +536,7 @@ fn run_stops_at_the_first_unsettled_edge_and_preserves_the_limit() {
     root.add_component(gate);
     root.add_component(Component::new(Kind::Clock, ports[2]));
     root.add_route(ports[0], ports[1], false);
-    let mut s = session(&native(p), "event");
+    let mut s = session(&native(p));
     let run = s
         .call(
             "simulation_run",
@@ -556,7 +558,7 @@ fn run_stops_at_the_first_unsettled_edge_and_preserves_the_limit() {
 
 #[test]
 fn checkpoint_admission_invalidation_and_fork_edits_are_session_local() {
-    let mut s = session(&memory_project(), "stable");
+    let mut s = session(&memory_project());
     assert_eq!(
         s.call("simulation_checkpoint", json!({"label":"字".repeat(129)}))
             .unwrap_err()
@@ -644,7 +646,7 @@ fn checkpoint_bytes_include_compressed_ram_even_when_the_image_is_shared() {
     ram.memory.interface = slew_core::MemoryInterface::Separate;
     ram.memory.address_bits = 17;
     let id = project.main_circuit_mut().circuit.add_component(ram);
-    let mut s = session(&native(project), "stable");
+    let mut s = session(&native(project));
     let empty = s.call("simulation_checkpoint", json!({})).unwrap()["bytes"]
         .as_u64()
         .unwrap();

@@ -24,7 +24,7 @@ fn connected(c: &Component, values: &[Option<Value>]) -> (Circuit, Id, Vec<Optio
             sim.external_input(*id, *v);
         }
     }
-    sim.advance(64);
+    sim.settle().unwrap();
     assert!(!sim.limited());
     assert_eq!(sim.pending_count(), 0);
     (circuit, id, ids, sim)
@@ -171,7 +171,7 @@ fn parity_preserves_partial_single_input_and_resynchronizes_output_edits() {
         c.parity.output = mode;
         circuit.replace_component(c);
         assert!(sim.synchronize(&circuit));
-        sim.advance(32);
+        sim.settle().unwrap();
         assert_eq!(sim.port_value(id, 0), Some(Value::filled(1, expected)));
     }
 }

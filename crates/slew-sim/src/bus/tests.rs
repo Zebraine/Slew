@@ -10,7 +10,7 @@ fn pin(c: &mut Circuit, at: Point, bits: u8) -> Id {
 fn run(c: &Circuit) -> Simulator {
     let mut s = Simulator::default();
     s.synchronize(c);
-    s.advance(64);
+    s.settle().unwrap();
     s
 }
 fn pull(c: &mut Circuit, at: Point, p: Pull) -> Id {
@@ -46,7 +46,7 @@ fn controlled_four_state_matrix_and_full_width_rotated_buses() {
                         for (i, input) in states.into_iter().enumerate() {
                             sim.external_input(data, Value::filled(bits, input));
                             sim.external_input(control, Value::filled(1, enable));
-                            sim.advance(16);
+                            sim.settle().unwrap();
                             let expected = if j >= 2 {
                                 Bit::Error
                             } else if (j == 1) != negated {
@@ -63,7 +63,7 @@ fn controlled_four_state_matrix_and_full_width_rotated_buses() {
                     }
                     sim.external_input(data, Value::known(bits, 0x12345678));
                     sim.set_input(control, u32::from(!negated));
-                    sim.advance(16);
+                    sim.settle().unwrap();
                     assert_eq!(
                         sim.port_value(id, 0),
                         Some(Value::known(
@@ -96,7 +96,7 @@ fn open_inputs_and_partial_bits_follow_control_polarity_and_reset() {
         let mut sim = run(&c);
         assert_eq!(sim.port_value(id, 0).unwrap().binary(), "XXXX");
         sim.set_input(enable, 1);
-        sim.advance(16);
+        sim.settle().unwrap();
         assert_eq!(
             sim.port_value(id, 0).unwrap().binary(),
             if kind == Kind::ControlledBuffer {
@@ -111,19 +111,19 @@ fn open_inputs_and_partial_bits_follow_control_polarity_and_reset() {
             data,
             Value::from_bits([Bit::Zero, Bit::Error, Bit::Unknown, Bit::One].into_iter()),
         );
-        sim.advance(16);
+        sim.settle().unwrap();
         assert_eq!(sim.port_value(id, 0).unwrap().binary(), expected);
         let mut edited = c.component(id).unwrap().clone();
         edited.bus.negate_control = true;
         c.replace_component(edited);
         assert!(sim.synchronize(&c));
-        sim.advance(16);
+        sim.settle().unwrap();
         assert_eq!(sim.port_value(id, 0).unwrap().binary(), "XXXX");
         sim.set_input(enable, 0);
-        sim.advance(16);
+        sim.settle().unwrap();
         assert_eq!(sim.port_value(id, 0).unwrap().binary(), expected);
         sim.reset();
-        sim.advance(16);
+        sim.settle().unwrap();
         assert_eq!(
             sim.port_value(id, 0).unwrap().binary(),
             if kind == Kind::ControlledBuffer {
@@ -157,15 +157,15 @@ fn weak_pulls_fill_only_undriven_bits_and_conflicts_do_not_override_drives() {
             input,
             Value::from_bits([Bit::Zero, Bit::Error, Bit::Unknown, Bit::One].into_iter()),
         );
-        sim.advance(16);
+        sim.settle().unwrap();
         assert_eq!(sim.port_value(probe, 0).unwrap().binary(), floating);
         for value in [0, 1, 15] {
             sim.set_input(input, value);
-            sim.advance(16);
+            sim.settle().unwrap();
             assert_eq!(sim.port_value(probe, 0), Some(Value::known(4, value)));
         }
         sim.external_input(input, Value::filled(4, Bit::Error));
-        sim.advance(16);
+        sim.settle().unwrap();
         assert_eq!(sim.port_value(probe, 0).unwrap().binary(), "EEEE");
     }
 }
@@ -200,12 +200,12 @@ fn pulls_cross_splitters_and_tunnels_without_imposing_a_bus_width() {
     c.add_component(t1);
     let tunnel = c.add_component(t2);
     sim.synchronize(&c);
-    sim.advance(16);
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(tunnel, 0).unwrap().binary(), "1111");
     // Width conflicts remain visible; a pull does not turn one-bit sources into buses.
     pin(&mut c, ports[0], 1);
     sim.synchronize(&c);
-    sim.advance(16);
+    sim.settle().unwrap();
     assert!(sim.port_mismatch(tunnel, 0));
     assert!(
         sim.diagnostics()
@@ -240,24 +240,24 @@ fn shared_bus_release_poke_pause_reset_and_pull_attribute_edits() {
     ] {
         sim.set_input(controls[0], a);
         sim.set_input(controls[1], b);
-        sim.advance(16);
+        sim.settle().unwrap();
         assert_eq!(sim.port_value(resistor, 0).unwrap().binary(), expected);
         assert!(!sim.limited());
     }
     sim.set_enabled(false);
     sim.set_input(controls[0], 1);
-    sim.advance(16);
+    assert!(sim.pending_count() > 0);
     assert_eq!(sim.port_value(resistor, 0).unwrap().binary(), "1");
-    while sim.step() {}
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(resistor, 0).unwrap().binary(), "0");
     sim.set_enabled(true);
     sim.reset();
-    sim.advance(16);
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(resistor, 0).unwrap().binary(), "1");
     let mut edited = c.component(resistor).unwrap().clone();
     edited.bus.pull = Pull::Zero;
     c.replace_component(edited);
     assert!(sim.synchronize(&c));
-    sim.advance(16);
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(resistor, 0).unwrap().binary(), "0");
 }

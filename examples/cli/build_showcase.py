@@ -19,10 +19,8 @@ def verify(project: sdk.Project, name: str) -> str:
     sim = project.simulation
     state = sim.open()
     plugins = state.get("plugins", [])
-    if name == "register-file" and (
-        state.get("wasm_engine") != "wasmtime" or not plugins or plugins[0].get("status") != "loaded"
-    ):
-        raise ValueError("The course module did not load with Wasmtime")
+    if name == "register-file" and (not plugins or plugins[0].get("status") != "loaded"):
+        raise ValueError("The course module did not load")
     if name == "counter":
         sim.run(6)
         label, expected = "Count", 3

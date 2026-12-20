@@ -18,7 +18,7 @@ fn observed_truth_tables_through_real_networks() {
         for (vector, expected) in expected.into_iter().enumerate() {
             sim.set_input(inputs[0], (vector >> 1) as u32);
             sim.set_input(inputs[1], vector as u32);
-            sim.advance(16);
+            sim.settle().unwrap();
             assert_eq!(
                 sim.port_value(output, 0).unwrap().number(),
                 Some(expected),
@@ -31,7 +31,7 @@ fn observed_truth_tables_through_real_networks() {
         let mut sim = run(&circuit);
         for (number, expected) in expected.into_iter().enumerate() {
             sim.set_input(inputs[0], number as u32);
-            sim.advance(16);
+            sim.settle().unwrap();
             assert_eq!(sim.port_value(output, 0).unwrap().number(), Some(expected));
         }
     }
@@ -51,11 +51,11 @@ fn observed_three_input_bus_vectors_use_exactly_one_xor() {
         sim.set_input(inputs[1], 12);
         for (c, expected) in [0, 15].into_iter().zip(expected) {
             sim.set_input(inputs[2], c);
-            sim.advance(16);
+            sim.settle().unwrap();
             assert_eq!(sim.port_value(output, 0).unwrap().number(), Some(expected));
         }
         sim.reset();
-        sim.advance(16);
+        sim.settle().unwrap();
         assert_eq!(sim.input(inputs[0]).unwrap().number(), Some(0));
     }
 }
@@ -75,16 +75,16 @@ fn open_inputs_are_ignored_but_floating_wires_are_not() {
         circuit.remove(&[inputs[1]].into());
         let mut sim = run(&circuit);
         sim.set_input(inputs[0], 1);
-        sim.advance(16);
+        sim.settle().unwrap();
         assert_eq!(sim.port_value(output, 0).unwrap().number(), Some(open));
         circuit.add_wire(point, point + Point::new(-40, 0));
         sim.synchronize(&circuit);
-        sim.advance(16);
+        sim.settle().unwrap();
         assert_eq!(sim.port_value(output, 0).unwrap().bit(0), floating);
         circuit.remove(&[inputs[0]].into());
         circuit.wires.clear();
         sim.synchronize(&circuit);
-        sim.advance(16);
+        sim.settle().unwrap();
         assert_eq!(sim.port_value(output, 0).unwrap().bit(0), Bit::Error);
     }
     for (gate, expected) in [(Gate::Not, Bit::Error), (Gate::Buffer, Bit::Unknown)] {
@@ -107,7 +107,7 @@ fn controlling_inputs_override_error_nets() {
         let mut sim = run(&circuit);
         sim.set_input(conflict, 1);
         sim.set_input(inputs[1], control);
-        sim.advance(16);
+        sim.settle().unwrap();
         assert_eq!(sim.port_value(inputs[0], 0).unwrap().bit(0), Bit::Error);
         assert_eq!(sim.port_value(output, 0).unwrap().number(), Some(expected));
     }

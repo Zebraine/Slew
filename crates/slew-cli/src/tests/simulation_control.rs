@@ -37,7 +37,7 @@ fn component(kind: Kind, x: i32, y: i32) -> Component {
 }
 
 #[test]
-fn paused_input_single_batch_and_clock_edges_respect_both_engines() {
+fn paused_input_single_batch_and_clock_edges() {
     let mut circuit = Circuit::default();
     circuit.add_component(component(Kind::Pin, 0, 0));
     circuit.add_component(component(Kind::Gate(Gate::Not), 20, 0));
@@ -45,53 +45,49 @@ fn paused_input_single_batch_and_clock_edges_respect_both_engines() {
     circuit.add_component(component(Kind::Led, 40, 0));
     circuit.add_component(component(Kind::Clock, 100, 0));
     let project = Project::single("main", circuit);
-    for mode in ["event", "stable", "auto"] {
-        let mut s = Session::new(&project);
-        let base = s.call("simulation_open", json!({"mode":mode})).unwrap();
-        assert_eq!(
-            base["engine"],
-            if mode == "event" { "event" } else { "stable" }
-        );
-        let paused = s.act("simulation_set_enabled", json!({"enabled":false}));
-        assert_eq!(base["steps"], paused["state"]["steps"]);
-        let stimulus = s.act("simulation_set_input", json!({"id":1,"value":1}));
-        assert!(stimulus["state"]["pending_count"].as_u64().unwrap() > 0);
-        assert_eq!(stimulus["state"]["steps"], base["steps"]);
-        let mid = s.act("simulation_step", json!({}));
-        assert_eq!(mid["changed"], true);
-        assert_eq!(
-            mid["state"]["steps"].as_u64().unwrap(),
-            base["steps"].as_u64().unwrap() + 1
-        );
-        assert!(mid["state"]["pending_count"].as_u64().unwrap() > 0);
-        assert_eq!(
-            s.call("simulation_tick", json!({})).unwrap_err().code,
-            "not_settled"
-        );
-        assert_eq!(s.state(), mid["state"]);
-        let settled = s.act("simulation_settle", json!({}));
-        assert_eq!(settled["state"]["pending_count"], 0);
-        assert_eq!(settled["state"]["components"][3]["tone"], "high");
-        assert_eq!(settled["state"]["ticks"], 0);
-        assert_eq!(s.act("simulation_step", json!({}))["changed"], false);
-        assert_eq!(s.act("simulation_settle", json!({}))["changed"], false);
-        for n in 1..=2 {
-            let tick = s.act("simulation_tick", json!({}));
-            assert_eq!(tick["state"]["ticks"], n);
-            assert_eq!(tick["state"]["pending_count"], 0);
-        }
-        s.act("simulation_set_input", json!({"id":1,"value":0}));
-        let resumed = s.act("simulation_set_enabled", json!({"enabled":true}));
-        assert_eq!(resumed["state"]["components"][3]["tone"], "low");
-        assert_eq!(resumed["state"]["ticks"], 2);
-        let reopened = s.call("simulation_open", json!({})).unwrap();
-        assert_eq!(reopened["created"], false);
-        assert_eq!(reopened["steps"], resumed["state"]["steps"]);
-        let reset = s.act("simulation_reset", json!({}));
-        assert_eq!(reset["state"]["ticks"], 0);
-        assert_eq!(reset["state"]["steps"], 0);
-        assert_eq!(reset["state"]["pending_count"], 0);
+    let mut s = Session::new(&project);
+    let base = s.call("simulation_open", json!({})).unwrap();
+
+    let paused = s.act("simulation_set_enabled", json!({"enabled":false}));
+    assert_eq!(base["steps"], paused["state"]["steps"]);
+    let stimulus = s.act("simulation_set_input", json!({"id":1,"value":1}));
+    assert!(stimulus["state"]["pending_count"].as_u64().unwrap() > 0);
+    assert_eq!(stimulus["state"]["steps"], base["steps"]);
+    assert_eq!(
+        s.call("simulation_tick", json!({})).unwrap_err().code,
+        "not_settled"
+    );
+    assert_eq!(s.state(), stimulus["state"]);
+    let mid = s.act("simulation_step", json!({}));
+    assert_eq!(mid["changed"], true);
+    assert_eq!(
+        mid["state"]["steps"].as_u64().unwrap(),
+        base["steps"].as_u64().unwrap() + 1
+    );
+    assert_eq!(mid["state"]["pending_count"], 0);
+    assert_eq!(s.state(), mid["state"]);
+    let settled = s.act("simulation_settle", json!({}));
+    assert_eq!(settled["state"]["pending_count"], 0);
+    assert_eq!(settled["state"]["components"][3]["tone"], "high");
+    assert_eq!(settled["state"]["ticks"], 0);
+    assert_eq!(s.act("simulation_step", json!({}))["changed"], false);
+    assert_eq!(s.act("simulation_settle", json!({}))["changed"], false);
+    for n in 1..=2 {
+        let tick = s.act("simulation_tick", json!({}));
+        assert_eq!(tick["state"]["ticks"], n);
+        assert_eq!(tick["state"]["pending_count"], 0);
     }
+    s.act("simulation_set_input", json!({"id":1,"value":0}));
+    let resumed = s.act("simulation_set_enabled", json!({"enabled":true}));
+    assert_eq!(resumed["state"]["components"][3]["tone"], "low");
+    assert_eq!(resumed["state"]["ticks"], 2);
+    let reopened = s.call("simulation_open", json!({})).unwrap();
+    assert_eq!(reopened["created"], false);
+    assert_eq!(reopened["steps"], resumed["state"]["steps"]);
+    let reset = s.act("simulation_reset", json!({}));
+    assert_eq!(reset["state"]["ticks"], 0);
+    assert_eq!(reset["state"]["steps"], 0);
+    assert_eq!(reset["state"]["pending_count"], 0);
 }
 
 #[test]
@@ -179,9 +175,7 @@ fn stable_stops_an_oscillating_network_without_fallback() {
     c.add_component(Component::new(Kind::Pin, ports[2]));
     c.add_route(ports[0], ports[1], false);
     let mut s = Session::new(&Project::single("main", c));
-    let initial = s.call("simulation_open", json!({"mode":"stable"})).unwrap();
-    assert_eq!(initial["engine"], "stable");
-    assert!(initial["fallback_reason"].is_null());
+    let initial = s.call("simulation_open", json!({})).unwrap();
     let pin = &initial["inputs"][0]["id"];
     s.act("simulation_set_input", json!({"id":pin,"value":1}));
     let error = s
@@ -216,7 +210,6 @@ fn running_state_is_per_session_and_survives_only_nonchanging_project_actions() 
         .call(Request::SimulationOpen {
             circuit: None,
             session: other,
-            mode: Default::default(),
         })
         .unwrap();
     assert_eq!(sibling["ticks"], 0);
@@ -244,7 +237,7 @@ fn running_state_is_per_session_and_survives_only_nonchanging_project_actions() 
 }
 
 #[test]
-fn hierarchy_initialization_error_preserves_requested_mode_and_rejects_controls() {
+fn hierarchy_initialization_error_rejects_controls() {
     // This is a valid document, but its active instance path exceeds the simulator's depth limit.
     let mut project = Project::default();
     let mut parent = project.main;
@@ -259,10 +252,7 @@ fn hierarchy_initialization_error_preserves_requested_mode_and_rejects_controls(
         parent = child;
     }
     let mut session = Session::new(&project);
-    let initial = session
-        .call("simulation_open", json!({"mode":"event"}))
-        .unwrap();
-    assert_eq!(initial["engine"], "event");
+    let initial = session.call("simulation_open", json!({})).unwrap();
     assert!(initial["error"].as_str().unwrap().contains("Hierarchy"));
     let check = session
         .call("project_check", json!({"circuit":initial["main"]}))

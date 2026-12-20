@@ -60,20 +60,20 @@ impl Simulator {
         if !state.fill(start, end, value) {
             return;
         }
+        self.memory_changed();
+    }
+    fn memory_changed(&mut self) {
         self.invalidate_stable_values();
+        self.needs_evaluation = true;
         self.limited = false;
         self.progress.restart();
-        self.schedule_components(false, None);
     }
     pub fn clear_memory(&mut self, id: Id) {
         let Some(state) = self.memories.get_mut(&id) else {
             return;
         };
         state.clear();
-        self.invalidate_stable_values();
-        self.limited = false;
-        self.progress.restart();
-        self.schedule_components(false, None);
+        self.memory_changed();
     }
     /// Replace a RAM image atomically, then schedule one propagation pass.
     pub fn replace_memory(&mut self, id: Id, contents: slew_core::MemoryContents) -> bool {
@@ -81,10 +81,7 @@ impl Simulator {
             return false;
         };
         state.replace_contents(contents);
-        self.invalidate_stable_values();
-        self.limited = false;
-        self.progress.restart();
-        self.schedule_components(false, None);
+        self.memory_changed();
         true
     }
     /// Tick controls are useful for clock sources and for display persistence.

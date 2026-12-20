@@ -330,11 +330,6 @@ fn render() -> Command {
     .arg(flag("no-grid", "Hide the background grid"))
     .arg(flag("simulate", "Show live signals and plugin displays"))
     .arg(
-        option("mode", "MODE", "Execution mode")
-            .value_parser(["auto", "stable", "event"])
-            .default_value("auto"),
-    )
-    .arg(
         option(
             "ticks",
             "N",
@@ -372,11 +367,6 @@ fn sim() -> Command {
         )
         .arg(path("FILE", "Project to simulate"))
         .arg(circuit("circuit"))
-        .arg(
-            option("mode", "MODE", "Execution mode")
-                .value_parser(["auto", "stable", "event"])
-                .default_value("auto"),
-        )
         .arg(
             option(
                 "ticks",

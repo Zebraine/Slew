@@ -236,11 +236,11 @@ fn imported_runtime_wires_retain_gate_connectivity_and_simulation() {
     let c = &imported.document.main_circuit().circuit;
     let mut sim = slew_sim::Simulator::default();
     sim.synchronize(c);
-    sim.advance(64);
+    sim.settle().unwrap();
     for (a, b, expected) in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 1)] {
         sim.set_input(c.components[0].id, a);
         sim.set_input(c.components[1].id, b);
-        sim.advance(64);
+        sim.settle().unwrap();
         assert_eq!(
             sim.port_value(c.components[3].id, 0).unwrap().number(),
             Some(expected)
@@ -267,7 +267,7 @@ fn replacing_document_resets_simulation_and_unsaved_actions_wait() {
     sim.set_input(c.components[0].id, 1);
     files.load(&path, &mut ws, &mut sim);
     sim.synchronize(ws.project(), ws.simulation_root());
-    sim.advance(64);
+    sim.settle().unwrap();
     assert_eq!(
         sim.input(ws.circuit().components[0].id).unwrap().number(),
         Some(0)

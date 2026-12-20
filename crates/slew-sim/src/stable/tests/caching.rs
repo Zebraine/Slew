@@ -13,24 +13,24 @@ fn compiled_boundary_drives_follow_topology_edits_and_reset() {
     let bus_output = chain(&mut circuit, bus, 1);
     let mixed = Value::from_bits([Bit::One, Bit::Unknown, Bit::Error, Bit::Zero].into_iter());
     let mut stable = Simulator::default();
-    let mut event = Simulator::default();
+    let mut sparse = Simulator::default();
 
     for reindexed in [false, true] {
         if reindexed {
             circuit.remove(&[spare].into());
             circuit.components.reverse();
         }
-        for sim in [&mut stable, &mut event] {
+        for sim in [&mut stable, &mut sparse] {
             assert!(sim.synchronize(&circuit));
         }
         for (one, four) in [(1, mixed), (0, Value::known(4, 10))] {
-            for sim in [&mut stable, &mut event] {
+            for sim in [&mut stable, &mut sparse] {
                 sim.set_input(pin, one);
                 sim.set_input_value(bus, four);
             }
-            stable.settle_compiled().unwrap();
-            event.advance(32);
-            assert_eq!(stable.values, event.values);
+            stable.settle().unwrap();
+            crate::budget::without_acceleration(|| sparse.settle()).unwrap();
+            assert_eq!(stable.values, sparse.values);
             assert_eq!(
                 stable.port_value(single_output, 0),
                 Some(Value::known(1, one))
@@ -38,10 +38,10 @@ fn compiled_boundary_drives_follow_topology_edits_and_reset() {
             assert_eq!(stable.port_value(bus_output, 0), Some(four));
         }
         stable.reset();
-        event.reset();
-        stable.settle_compiled().unwrap();
-        event.advance(32);
-        assert_eq!(stable.values, event.values);
+        sparse.reset();
+        stable.settle().unwrap();
+        crate::budget::without_acceleration(|| sparse.settle()).unwrap();
+        assert_eq!(stable.values, sparse.values);
         assert_eq!(stable.port_value(bus_output, 0), Some(Value::known(4, 0)));
     }
 }
@@ -66,13 +66,13 @@ fn gate_family_edits_invalidate_compiled_behavior_and_geometry_separately() {
             c.add_component(source);
         }
         let id = c.add_component(gate);
-        let mut event = Simulator::default();
+        let mut sparse = Simulator::default();
         let mut compiled = Simulator::default();
-        for sim in [&mut event, &mut compiled] {
+        for sim in [&mut sparse, &mut compiled] {
             sim.synchronize(&c);
         }
-        event.advance(32);
-        compiled.settle_compiled().unwrap();
+        crate::budget::without_acceleration(|| sparse.settle()).unwrap();
+        compiled.settle().unwrap();
         assert_eq!(compiled.port_value(id, 0), Some(Value::filled(4, before)));
 
         let mut edited = c.component(id).unwrap().clone();
@@ -83,12 +83,9 @@ fn gate_family_edits_invalidate_compiled_behavior_and_geometry_separately() {
             _ => edited.gate_options.inputs = 8,
         }
         c.replace_component(edited.clone());
-        assert!(!event.synchronize(&c));
+        assert!(!sparse.synchronize(&c));
         assert!(!compiled.synchronize(&c));
-        assert_eq!(
-            compiled.settle_compiled().unwrap().evaluated_instructions,
-            0
-        );
+        assert_eq!(compiled.settle().unwrap().evaluated_instructions, 0);
 
         match kind {
             Kind::Gate(_) => edited.gate_options.xor_odd = true,
@@ -96,12 +93,12 @@ fn gate_family_edits_invalidate_compiled_behavior_and_geometry_separately() {
             _ => edited.bus.negate_control = true,
         }
         c.replace_component(edited.clone());
-        assert!(event.synchronize(&c));
+        assert!(sparse.synchronize(&c));
         assert!(compiled.synchronize(&c));
-        event.advance(32);
-        compiled.settle_compiled().unwrap();
-        assert_eq!(event.port_value(id, 0), Some(Value::filled(4, after)));
-        assert_eq!(compiled.port_value(id, 0), event.port_value(id, 0));
+        crate::budget::without_acceleration(|| sparse.settle()).unwrap();
+        compiled.settle().unwrap();
+        assert_eq!(sparse.port_value(id, 0), Some(Value::filled(4, after)));
+        assert_eq!(compiled.port_value(id, 0), sparse.port_value(id, 0));
 
         let logic = (
             edited.gate_logic(),
@@ -125,11 +122,11 @@ fn gate_family_edits_invalidate_compiled_behavior_and_geometry_separately() {
         assert_ne!(ports, edited.ports());
         c.replace_component(edited);
         // Unchanged logic still needs a new topology when terminals move.
-        assert!(event.synchronize(&c));
+        assert!(sparse.synchronize(&c));
         assert!(compiled.synchronize(&c));
-        event.advance(32);
-        compiled.settle_compiled().unwrap();
-        assert_eq!(compiled.port_value(id, 0), event.port_value(id, 0));
+        crate::budget::without_acceleration(|| sparse.settle()).unwrap();
+        compiled.settle().unwrap();
+        assert_eq!(compiled.port_value(id, 0), sparse.port_value(id, 0));
     }
 }
 
@@ -141,13 +138,13 @@ fn electrical_edits_invalidate_plans_while_visual_edits_preserve_state() {
     let mut sim = Simulator::default();
     sim.synchronize(&c);
     sim.set_input(input, 5);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(gate, 0), Some(Value::known(4, 5)));
     let mut edited = c.component(gate).unwrap().clone();
     edited.kind = Kind::Gate(Gate::Not);
     c.replace_component(edited);
     sim.synchronize(&c);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(gate, 0), Some(Value::known(4, 10)));
     // A new text item changes component indexing without invalidating electricity.
     let text = Component::new(Kind::Text, Point::new(700, 800));
@@ -155,7 +152,7 @@ fn electrical_edits_invalidate_plans_while_visual_edits_preserve_state() {
     c.components.rotate_right(1);
     assert_eq!(c.components[0].id, text);
     assert!(!sim.synchronize(&c));
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(gate, 0), Some(Value::known(4, 10)));
     let mut c = Circuit::default();
     let rom = add(&mut c, Kind::Rom, 4);
@@ -167,37 +164,36 @@ fn electrical_edits_invalidate_plans_while_visual_edits_preserve_state() {
         edited.memory.contents.set(0, number);
         c.replace_component(edited);
         sim.synchronize(&c);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         assert_eq!(sim.port_value(rom, 0), Some(Value::known(4, number)));
     }
 }
 
 #[test]
-fn cached_outputs_are_rematerialized_after_partial_step_and_reset() {
+fn cached_outputs_are_rematerialized_after_input_changes_and_reset() {
     let mut c = Circuit::default();
     let input = add(&mut c, Kind::Pin, 1);
     let first = chain(&mut c, input, 1);
     let last = chain(&mut c, first, 4);
     let mut sim = Simulator::default();
     sim.synchronize(&c);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     sim.set_input(input, 1);
-    assert!(sim.step());
+    sim.settle().unwrap();
     sim.set_input(input, 0);
-    assert!(sim.step());
     assert_eq!(sim.port_value(first, 0), Some(Value::known(1, 1)));
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     for id in [first, last] {
         assert_eq!(sim.port_value(id, 0), Some(Value::known(1, 0)));
     }
     assert_eq!(sim.pending_count(), 0);
     sim.reset();
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(sim.port_value(last, 0), Some(Value::known(1, 0)));
 }
 
 #[test]
-fn stable_sampling_skips_idle_state_and_recovers_after_steps_reset_and_reindexing() {
+fn stable_sampling_skips_idle_state_and_recovers_after_edges_reset_and_reindexing() {
     let mut c = Circuit::default();
     let mut ffs = vec![];
     for _ in 0..64 {
@@ -210,34 +206,33 @@ fn stable_sampling_skips_idle_state_and_recovers_after_steps_reset_and_reindexin
     chain(&mut c, unrelated, 8);
     let mut sim = Simulator::default();
     sim.synchronize(&c);
-    assert!(sim.settle_compiled().unwrap().sampled_components >= 64);
-    let report = sim.settle_compiled().unwrap();
+    assert!(sim.settle().unwrap().sampled_components >= 64);
+    let report = sim.settle().unwrap();
     assert_eq!(
         (report.evaluated_instructions, report.sampled_components),
         (0, 0)
     );
     sim.set_input(unrelated, 1);
-    let report = sim.settle_compiled().unwrap();
+    let report = sim.settle().unwrap();
     assert_eq!(
         (report.evaluated_instructions, report.sampled_components),
         (8, 0)
     );
     sim.set_input(data, 1);
-    assert_eq!(sim.settle_compiled().unwrap().sampled_components, 1);
+    assert_eq!(sim.settle().unwrap().sampled_components, 1);
     // Reindexing state entries must not invalidate topology-based dirty membership.
     add(&mut c, Kind::Text, 1);
     c.components.rotate_right(1);
     assert!(!sim.synchronize(&c));
     sim.set_input(clock, 1);
-    assert_eq!(sim.settle_compiled().unwrap().sampled_components, 2);
+    assert_eq!(sim.settle().unwrap().sampled_components, 2);
     for id in ffs {
         assert_eq!(stored(&sim, id), u32::from(id == active));
     }
     sim.set_input(clock, 0);
-    assert!(sim.step());
-    assert!(sim.settle_compiled().unwrap().sampled_components >= 64);
+    assert_eq!(sim.settle().unwrap().sampled_components, 1);
     sim.reset();
-    assert!(sim.settle_compiled().unwrap().sampled_components >= 64);
+    assert!(sim.settle().unwrap().sampled_components >= 64);
     assert_eq!(stored(&sim, active), 0);
 }
 
@@ -288,7 +283,7 @@ fn selective_state_sampling_matches_full_sampling_over_sparse_four_state_stimuli
         for sim in [&mut fast, &mut full] {
             sim.external_input(pin, Value::filled(width, bit));
         }
-        fast.settle_compiled().unwrap();
+        fast.settle().unwrap();
         for round in 0..PROPAGATION_LIMIT {
             full.stable_combinational_pass();
             full.schedule_storage(None);
@@ -319,8 +314,8 @@ fn cancelled_and_replaced_dense_writes_match_compact_materialization() {
     }
     let compare = |a: &mut Simulator, b: &mut Simulator| {
         assert_eq!(
-            a.settle_compiled(),
-            crate::budget::without_acceleration(|| b.settle_compiled())
+            a.settle(),
+            crate::budget::without_acceleration(|| b.settle())
         );
         assert!(a.dense.is_some());
         assert!(b.dense.is_none());
@@ -348,7 +343,6 @@ fn cancelled_and_replaced_dense_writes_match_compact_materialization() {
     for sim in [&mut fast, &mut compact] {
         assert_eq!(sim.drive_value(output, 0), Some(Value::known(32, 1 << 31)));
         sim.set_input(input, 3);
-        assert!(sim.step());
         assert_eq!(sim.pending_count(), 1);
         assert_eq!(sim.drive_value(output, 0), Some(Value::known(32, 1 << 31)));
     }

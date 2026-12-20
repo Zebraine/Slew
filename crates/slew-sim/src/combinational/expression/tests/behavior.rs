@@ -7,7 +7,7 @@ use slew_core::{
 use super::support::*;
 
 fn settle(sim: &mut Simulator) {
-    sim.advance(1024);
+    sim.settle().unwrap();
     assert!(!sim.limited());
     assert_eq!(sim.pending_count(), 0);
 }
@@ -435,7 +435,7 @@ fn compilation_and_evaluation_do_not_sample_or_advance_state() {
 }
 
 #[test]
-fn packed_word_boundaries_match_event_kernels_at_non_power_of_two_widths() {
+fn packed_word_boundaries_match_resolved_drives_at_non_power_of_two_widths() {
     for width in [3, 7, 17, 31, 32] {
         let mut parts = vec![];
         for kind in [
@@ -464,9 +464,9 @@ fn packed_word_boundaries_match_event_kernels_at_non_power_of_two_widths() {
         }
         for part in parts {
             let (circuit, _, inputs) = fixture(part);
-            let mut event = Simulator::default();
-            event.synchronize(&circuit);
-            let mut evaluator = event.compile_combinational().evaluator();
+            let mut sim = Simulator::default();
+            sim.synchronize(&circuit);
+            let mut evaluator = sim.compile_combinational().evaluator();
             for a in [0, 1, 1 << (width - 1), u32::MAX] {
                 for b in [0, 1, u32::from(width), 31, u32::MAX] {
                     for extra in FOUR {
@@ -477,10 +477,10 @@ fn packed_word_boundaries_match_event_kernels_at_non_power_of_two_widths() {
                                 2 => Value::filled(bits, extra),
                                 _ => Value::known(bits, 0),
                             };
-                            event.external_input(pin, value);
+                            sim.external_input(pin, value);
                         }
-                        settle(&mut event);
-                        compare(&event, &mut evaluator);
+                        settle(&mut sim);
+                        compare(&sim, &mut evaluator);
                     }
                 }
             }

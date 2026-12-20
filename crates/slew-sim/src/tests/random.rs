@@ -2,7 +2,7 @@ use super::super::*;
 use slew_core::{Component, Kind, Point, Project, Trigger};
 
 fn settle(s: &mut Simulator) {
-    s.advance(128);
+    s.settle().unwrap();
     assert_eq!(s.pending_count(), 0);
     assert!(!s.limited());
 }
@@ -174,7 +174,6 @@ fn automatic_seed_clear_is_bounded_and_pause_queues_without_advancing() {
     drive(&mut s, p[0], Bit::One);
     s.set_enabled(false);
     s.external_input(p[1], Value::known(1, 1));
-    s.advance(128);
     output(&s, id, 32, 1);
     assert!(s.pending_count() > 0);
     s.set_enabled(true);
@@ -202,9 +201,9 @@ fn hierarchical_random_instances_are_independent_and_same_edge_register_samples_
     let b = main.add_component(b);
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&project, root);
-    sim.advance(256);
+    sim.settle().unwrap();
     sim.poke_clock(&[a], clock_id);
-    sim.advance(256);
+    sim.settle().unwrap();
     output(sim.view(&[a]).unwrap(), random_id, 32, 0x005deece);
     output(sim.view(&[b]).unwrap(), random_id, 32, 1);
 

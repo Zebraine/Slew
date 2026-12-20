@@ -56,6 +56,15 @@ impl Runtime {
         Ok(())
     }
 
+    pub(super) fn step_pending(&mut self) -> bool {
+        if self.sim.is_settled() {
+            return false;
+        }
+        let outcome = self.sim.step_batch().map(|_| ());
+        self.finish_propagation(outcome);
+        true
+    }
+
     pub(super) fn settle_pending(&mut self) -> bool {
         if self.sim.pending_count() == 0 {
             return false;
@@ -79,7 +88,7 @@ impl Runtime {
     pub(super) fn advance_tick(&mut self) -> std::result::Result<(), slew_sim::stable::Error> {
         self.sim.tick();
         if self.sim.pending_count() != 0 {
-            self.settle_engine()?;
+            self.sim.settle()?;
         }
         Ok(())
     }
@@ -254,11 +263,7 @@ impl Runtime {
                 )?,
             ),
             Action::Settle => ("settle", self.settle_pending()),
-            Action::Step => {
-                let advanced = self.sim.step();
-                self.check_execution();
-                ("step", advanced)
-            }
+            Action::Step => ("step", self.step_pending()),
             Action::Tick => {
                 if self.sim.has_clock_source() {
                     let outcome = self.advance_tick();

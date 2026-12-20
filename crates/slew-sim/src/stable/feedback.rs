@@ -80,6 +80,12 @@ impl Simulator {
         } else {
             self.pending.get(&port).copied()
         };
+        // An expression can participate in a ring before its first drive exists.
+        let value = value.or_else(|| {
+            let width = self.circuit.component(port.0)?.port_width(port.1)?;
+            self.initial_batch
+                .then(|| Value::filled(width, Bit::Unknown))
+        });
         if let Some(value) = value
             && matches!(value.bit(bit), Bit::Unknown | Bit::Error)
         {

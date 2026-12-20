@@ -201,7 +201,13 @@ impl Simulator {
         self.initial_batch = true;
         self.progress.reset();
         self.limited = false;
-        self.schedule_components(true, None);
+        // Publish initial device drives. Expressions and RAM reads run on the first pass.
+        self.needs_evaluation = !self.network.drivers.is_empty() || !self.plugin_states.is_empty();
+        self.schedule_controls(None);
+        self.schedule_storage(None);
+        self.schedule_decoders(true, None);
+        self.schedule_terminals(None);
+        self.initialize_plugins();
     }
 }
 

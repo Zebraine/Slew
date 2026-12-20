@@ -42,7 +42,7 @@ fn main() {
                 SimulationAction::ReleaseButtons => sim.release_buttons(),
                 other => panic!("unexpected action {other:?}"),
             }
-            sim.advance(100_000);
+            sim.settle().unwrap();
         }
         sender.publish(support::snapshot(&project, &mut sim))
     });

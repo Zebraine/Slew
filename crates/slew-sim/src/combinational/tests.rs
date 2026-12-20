@@ -283,7 +283,7 @@ fn analysis_is_read_only_during_pending_propagation_and_after_document_edits() {
     let input = add(&mut c, Kind::Pin, position.x, position.y, 4);
     let mut sim = Simulator::default();
     sim.synchronize(&c);
-    sim.advance(64);
+    sim.settle().unwrap();
     for value in [
         Value::known(4, 5),
         Value::filled(4, Bit::Unknown),
@@ -297,7 +297,7 @@ fn analysis_is_read_only_during_pending_propagation_and_after_document_edits() {
             (sim.steps(), sim.pending_count(), sim.port_value(gate, 0)),
             before
         );
-        sim.advance(64);
+        sim.settle().unwrap();
     }
     let mut pin = c.component(input).unwrap().clone();
     pin.bits = 8;

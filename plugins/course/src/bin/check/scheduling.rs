@@ -1,6 +1,6 @@
 use super::*;
 use slew_core::{Gate, MemoryInterface, MemoryRole, Value};
-use slew_sim::stable::{Failure, Report};
+use slew_sim::stable::Report;
 
 type Port = (Id, usize);
 fn add(c: &mut Circuit, kind: Kind, bits: u8) -> Id {
@@ -51,7 +51,7 @@ pub fn run(registry: &Registry, tools: &[api::Component]) {
     invalidation(registry, tools);
     history_and_hidden_writes(registry, tools);
     println!(
-        "Wasm stable scheduling: mixed same-edge chain, hierarchy, dependency caches, actions, properties, registry changes, reset and event stepping passed"
+        "Wasm stable scheduling: mixed same-edge chain, hierarchy, dependency caches, actions, properties, registry changes and reset passed"
     );
 }
 fn history_and_hidden_writes(registry: &Registry, tools: &[api::Component]) {
@@ -71,29 +71,29 @@ fn history_and_hidden_writes(registry: &Registry, tools: &[api::Component]) {
     let mut sim = Simulator::default();
     sim.set_plugins(registry.clone());
     sim.synchronize(&c);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     sim.set_input(data, 42);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     sim.set_input(clk, 1);
-    let report = sim.settle_compiled().unwrap();
+    let report = sim.settle().unwrap();
     assert_eq!(report.sampled_plugins, 1);
     assert_eq!(report.evaluated_plugins, 1);
     assert_eq!(output(&sim, rf), Some(0));
     assert!(text(&sim, rf, "0000002A"));
     for clock in [0, 1, 0] {
         sim.set_input(clk, clock);
-        let report = sim.settle_compiled().unwrap();
+        let report = sim.settle().unwrap();
         assert_eq!(report.sampled_plugins, 1);
         assert_eq!(report.evaluated_plugins, 0);
         assert_eq!(output(&sim, rf), Some(0));
-        idle(sim.settle_compiled().unwrap());
+        idle(sim.settle().unwrap());
     }
-    // History-only transitions must still update the state used by event stepping.
+    // History-only transitions must still update the state used by the next edge.
     sim.set_headless(true);
     sim.set_input(data, 17);
-    sim.advance(128);
+    sim.settle().unwrap();
     sim.set_input(clk, 1);
-    sim.advance(128);
+    sim.settle().unwrap();
     assert!(sim.plugin_graphics(rf).unwrap().is_empty());
     let frame = sim.plugin_frames().next().unwrap().unwrap();
     assert!(
@@ -103,9 +103,9 @@ fn history_and_hidden_writes(registry: &Registry, tools: &[api::Component]) {
             .any(|shape| matches!(shape, api::Shape::Text { text, .. } if text == "00000011"))
     );
     sim.set_headless(false);
-    sim.advance(128);
+    sim.settle().unwrap();
     assert!(text(&sim, rf, "00000011"));
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert!(text(&sim, rf, "00000011"));
 }
 fn mixed_chain(registry: &Registry, tools: &[api::Component], reverse: bool) {
@@ -145,36 +145,35 @@ fn mixed_chain(registry: &Registry, tools: &[api::Component], reverse: bool) {
     let mut sim = Simulator::default();
     sim.set_plugins(registry.clone());
     sim.synchronize(&c);
-    sim.settle_compiled().unwrap();
-    idle(sim.settle_compiled().unwrap());
+    sim.settle().unwrap();
+    idle(sim.settle().unwrap());
     sim.set_input(data, 42);
-    let report = sim.settle_compiled().unwrap();
+    let report = sim.settle().unwrap();
     assert_eq!(report.evaluated_plugins, 0); // write data cannot affect reads before sampling
     assert_eq!(report.sampled_plugins, 1);
     for (expected_ram, expected_second, expected_reg) in
         [(0, 0, 0), (42, 0, 0), (42, 42, 0), (42, 42, 42)]
     {
         sim.set_input(clk, 1);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         assert_eq!(output(&sim, first), Some(42));
         assert_eq!(output(&sim, ram), Some(expected_ram));
         assert_eq!(output(&sim, second), Some(expected_second));
         assert_eq!(sim.stored_value(reg), Some(Value::known(32, expected_reg)));
-        idle(sim.settle_compiled().unwrap());
+        idle(sim.settle().unwrap());
         sim.set_input(clk, 0);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
     }
-    // Resume event stepping, then re-enter stable mode after a real event edge.
     sim.set_headless(true);
     sim.set_input(data, 17);
-    sim.advance(128);
+    sim.settle().unwrap();
     sim.set_input(clk, 1);
-    sim.advance(128);
+    sim.settle().unwrap();
     assert_eq!(output(&sim, first), Some(17));
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(output(&sim, second), Some(42));
     sim.reset();
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(output(&sim, first), Some(0));
     assert_eq!(output(&sim, second), Some(0));
     assert_eq!(output(&sim, ram), Some(0));
@@ -214,36 +213,37 @@ fn siblings(registry: &Registry, tools: &[api::Component], reverse: bool) {
     let mut sim = ProjectSimulator::default();
     sim.set_plugins(registry.clone());
     sim.synchronize(&p, p.main);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     sim.set_input(d, 42);
     for expected in [0, 42] {
         sim.set_input(clk, 1);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         assert_eq!(output(sim.view(&[instances[0]]).unwrap(), rf), Some(42));
         assert_eq!(
             output(sim.view(&[instances[1]]).unwrap(), rf),
             Some(expected)
         );
-        idle(sim.settle_compiled().unwrap());
+        idle(sim.settle().unwrap());
         sim.set_input(clk, 0);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
     }
     let checkpoint = sim.checkpoint().unwrap();
     sim.plugin_action(&[instances[0]], rf, "write".into(), "0 BAD".into());
     assert!(sim.runtime_plugin_failure().is_some());
     sim.restore(&checkpoint).unwrap();
     sim.plugin_action(&[instances[0]], rf, "write".into(), "1 ABC".into());
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(output(sim.view(&[instances[0]]).unwrap(), rf), Some(0xabc));
     assert_eq!(output(sim.view(&[instances[1]]).unwrap(), rf), Some(42));
     sim.set_plugins(Registry::default());
-    assert!(sim.settle_compiled().is_err());
+    sim.settle().unwrap();
+    assert!(!sim.plugin_failures().is_empty());
     sim.set_plugins(registry.clone());
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(output(sim.view(&[instances[0]]).unwrap(), rf), Some(0));
     sim.reset();
-    sim.settle_compiled().unwrap();
-    idle(sim.settle_compiled().unwrap());
+    sim.settle().unwrap();
+    idle(sim.settle().unwrap());
 }
 fn invalidation(registry: &Registry, tools: &[api::Component]) {
     let (mut p, rf, clk, _) = fixture(tools);
@@ -251,25 +251,25 @@ fn invalidation(registry: &Registry, tools: &[api::Component]) {
     let mut sim = Simulator::default();
     sim.set_plugins(registry.clone());
     sim.synchronize(c);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     sim.set_input(clk, 1);
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     sim.plugin_action(rf, "write".into(), "1 ABC".into());
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(output(&sim, rf), Some(0xabc));
     // Visual reindexing retains state and cached compiled plugin metadata by ID.
     c.add_component(Component::new(Kind::Text, Point::new(2000, 2000)));
     let text = c.components.pop().unwrap();
     c.components.insert(0, text);
     assert!(!sim.synchronize(c));
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(output(&sim, rf), Some(0xabc));
     // Electrical edits also retain this instance's words while rematerializing nets.
     let at = c.component(rf).unwrap().ports()[0];
     let probe = Component::new(Kind::Probe, at);
     c.add_component(probe);
     assert!(sim.synchronize(c));
-    sim.settle_compiled().unwrap();
+    sim.settle().unwrap();
     assert_eq!(output(&sim, rf), Some(0xabc));
     for trigger in ["high", "falling"] {
         c.components
@@ -282,18 +282,16 @@ fn invalidation(registry: &Registry, tools: &[api::Component]) {
             .properties
             .insert("trigger".into(), trigger.into());
         sim.synchronize(c);
-        sim.settle_compiled().unwrap();
+        sim.settle().unwrap();
         assert_eq!(
             output(&sim, rf),
             Some(if trigger == "high" { 42 } else { 0 })
         );
     }
     sim.set_plugins(Registry::default());
-    assert!(matches!(
-        sim.settle_compiled().unwrap_err().reason,
-        Failure::Plugin { .. }
-    ));
+    sim.settle().unwrap();
+    assert!(sim.plugin_errors().next().is_some());
     sim.set_plugins(registry.clone());
-    sim.settle_compiled().unwrap();
-    idle(sim.settle_compiled().unwrap());
+    sim.settle().unwrap();
+    idle(sim.settle().unwrap());
 }
