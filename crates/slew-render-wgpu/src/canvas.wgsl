@@ -18,10 +18,14 @@ fn position(p: vec2f) -> vec4f {
     return vec4f(uv * vec2f(2, -2) + vec2f(-1, 1), 0, 1);
 }
 
+fn srgb_to_linear(rgb: vec3f) -> vec3f {
+    return select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
+}
+
 fn premultiply(color: vec4f) -> vec4f {
     var rgb = color.rgb;
     if frame.is_srgb != 0u {
-        rgb = select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
+        rgb = srgb_to_linear(rgb);
     }
     return vec4f(rgb * color.a, color.a);
 }
@@ -144,8 +148,18 @@ fn quad_vertex(@builtin(vertex_index) i: u32, @location(0) dest: vec4f,
 
 @fragment
 fn quad_fragment(q: Quad) -> @location(0) vec4f {
+    var texel: vec4f;
     if q.exact != 0u {
-        return premultiply(textureSampleLevel(bitmap, nearest_sampler, q.uv, 0));
+        texel = textureSampleLevel(bitmap, nearest_sampler, q.uv, 0);
+    } else {
+        texel = textureSampleLevel(bitmap, linear_sampler, q.uv, 0);
     }
-    return premultiply(textureSampleLevel(bitmap, linear_sampler, q.uv, 0));
+    if frame.is_srgb == 0u {
+        return texel;
+    }
+    if texel.a <= 0.0 {
+        return vec4f(0.0);
+    }
+    let straight = clamp(texel.rgb / texel.a, vec3f(0.0), vec3f(1.0));
+    return vec4f(srgb_to_linear(straight) * texel.a, texel.a);
 }

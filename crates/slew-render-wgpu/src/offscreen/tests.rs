@@ -70,3 +70,48 @@ fn srgb_blending_and_bitmap_reuse_across_renderers() -> Result<(), String> {
     assert_eq!(before, gpu.render_rgba(&frame)?);
     Ok(())
 }
+
+mod cache;
+mod filtering;
+
+fn with_gpu(check: impl FnOnce(&mut OffscreenContext) -> Result<(), String>) -> Result<(), String> {
+    match OffscreenContext::try_new() {
+        Ok(mut gpu) => check(&mut gpu),
+        Err(e) => {
+            eprintln!("Skipping GPU texture check: {e}");
+            Ok(())
+        }
+    }
+}
+
+const RED: Rgba<u8> = Rgba([255, 0, 0, 255]);
+const GREEN: Rgba<u8> = Rgba([0, 255, 0, 255]);
+const BLUE: Rgba<u8> = Rgba([0, 0, 255, 255]);
+const WHITE: Rgba<u8> = Rgba([255; 4]);
+
+fn bitmap(width: u32, height: u32, color: Rgba<u8>) -> Rc<Bitmap> {
+    Rc::new(Bitmap::new(RgbaImage::from_pixel(width, height, color)))
+}
+
+fn quad(bitmap: &Rc<Bitmap>, left: f32, right: f32) -> TexturedQuad {
+    TexturedQuad {
+        dest: [left, 0., right, 4.],
+        uv: [0., 0., 1., 1.],
+        bitmap: bitmap.clone(),
+    }
+}
+
+fn frame(textures: Vec<TexturedQuad>) -> GpuFrame {
+    let viewport = RectF::from_min_size(PointF::ZERO, Vec2F::new(16., 4.));
+    GpuFrame {
+        viewport,
+        width: 16,
+        height: 4,
+        scale: 1.,
+        clips: vec![viewport],
+        shapes: vec![],
+        grids: vec![],
+        draws: (0..textures.len() as u32).map(DrawBatch::Texture).collect(),
+        textures,
+    }
+}

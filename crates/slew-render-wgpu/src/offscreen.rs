@@ -1,5 +1,5 @@
 //! Native, display-free rendering and synchronized straight-RGBA readback.
-use crate::WgpuRenderer;
+use crate::{FrameStats, TextureCacheStats, WgpuRenderer};
 use image::RgbaImage;
 use slew_render::{cpu, gpu_batch::GpuFrame};
 use std::sync::mpsc;
@@ -119,6 +119,18 @@ impl OffscreenContext {
             renderer,
             target: None,
         })
+    }
+
+    pub fn clear_textures(&mut self) {
+        self.renderer.clear_textures();
+    }
+
+    pub fn last_frame_stats(&self) -> FrameStats {
+        self.renderer.last_frame_stats()
+    }
+
+    pub fn cache_stats(&self) -> TextureCacheStats {
+        self.renderer.cache_stats()
     }
 
     fn draw(&mut self, frame: &GpuFrame) -> Result<(), String> {

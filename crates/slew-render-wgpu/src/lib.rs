@@ -1,18 +1,18 @@
 //! Standalone rendering of Slew canvas batches into borrowed wgpu targets.
 #![forbid(unsafe_code)]
 
+mod atlas;
+mod cache;
 pub mod offscreen;
 mod pipeline;
 
 use bytemuck::{Pod, Zeroable};
 use pipeline::{GpuGrid, GpuShape, Pipeline, Quad};
 use slew_editor::RectF;
-use slew_render::{
-    gpu_batch::{DrawBatch, GpuFrame},
-    raster::Bitmap,
-};
-use std::{cell::RefCell, rc::Rc};
+use slew_render::gpu_batch::{DrawBatch, GpuFrame};
+use std::ops::Range;
 
+pub use cache::{TextureCache, TextureCacheStats};
 pub use offscreen::OffscreenContext;
 
 #[repr(C)]
@@ -23,9 +23,24 @@ struct Uniform {
     is_srgb: u32,
 }
 
-struct Upload {
-    generation: Rc<()>,
-    group: wgpu::BindGroup,
+/// Commands submitted by one replay of the last prepared frame. Scissor
+/// changes and draws under empty scissors are excluded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameStats {
+    pub draws: usize,
+    pub shape_draws: usize,
+    pub grid_draws: usize,
+    pub texture_draws: usize,
+    pub texture_quads: usize,
+    /// Group 1 bindings, including the first binding and subsequent changes.
+    pub bind_group_switches: usize,
+}
+
+enum PreparedDraw {
+    Clip([u32; 4]),
+    Grid(u32),
+    Shapes(Range<u32>),
+    Textures { group: usize, instances: Range<u32> },
 }
 
 /// Keep one renderer per canvas, device and target format. Submit the host's
@@ -36,17 +51,25 @@ pub struct WgpuRenderer {
     quads: Pipeline<Quad>,
     uniform: wgpu::Buffer,
     is_srgb: bool,
-    generation: Rc<()>,
-    layout: wgpu::BindGroupLayout,
-    nearest: wgpu::Sampler,
-    linear: wgpu::Sampler,
+    frame: wgpu::BindGroup,
+    cache: TextureCache,
     textures: Vec<wgpu::BindGroup>,
-    clips: Vec<Option<[u32; 4]>>,
-    draws: Vec<DrawBatch>,
+    resolved: Vec<(usize, Quad)>,
+    draws: Vec<PreparedDraw>,
+    stats: FrameStats,
 }
 
 impl WgpuRenderer {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        Self::with_cache(device, format, TextureCache::new(device))
+    }
+
+    /// The cache and all canvases sharing it must use the same device.
+    pub fn with_cache(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        cache: TextureCache,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::include_wgsl!("canvas.wgsl"));
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Slew viewport"),
@@ -54,11 +77,12 @@ impl WgpuRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let layouts = pipeline::Layouts::new(device, &uniform, &cache.layout(device));
         let shapes = Pipeline::new(
             device,
             format,
             &shader,
-            &uniform,
+            &layouts.solid,
             "shape",
             &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x3, 4 => Uint32],
         );
@@ -66,7 +90,7 @@ impl WgpuRenderer {
             device,
             format,
             &shader,
-            &uniform,
+            &layouts.solid,
             "grid",
             &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4],
         );
@@ -74,99 +98,47 @@ impl WgpuRenderer {
             device,
             format,
             &shader,
-            &uniform,
+            &layouts.textured,
             "quad",
             &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Uint32],
         );
-        let layout = quads.pipeline.get_bind_group_layout(1);
         Self {
             shapes,
             grids,
             quads,
             uniform,
             is_srgb: format.has_srgb_suffix(),
-            generation: Rc::new(()),
-            layout,
-            nearest: device.create_sampler(&wgpu::SamplerDescriptor::default()),
-            linear: device.create_sampler(&wgpu::SamplerDescriptor {
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                ..Default::default()
-            }),
+            frame: layouts.frame,
+            cache,
             textures: Vec::new(),
-            clips: Vec::new(),
+            resolved: Vec::new(),
             draws: Vec::new(),
+            stats: FrameStats::default(),
         }
     }
 
-    fn texture(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        bitmap: &Bitmap,
-    ) -> wgpu::BindGroup {
-        // Keep at most one GPU copy per bitmap outside prepared frames. Each
-        // renderer has a distinct generation, even after device recreation.
-        let slot = bitmap.attachment(RefCell::<Option<Upload>>::default);
-        let mut slot = slot.borrow_mut();
-        if let Some(upload) = slot.as_ref()
-            && Rc::ptr_eq(&upload.generation, &self.generation)
-        {
-            return upload.group.clone();
-        }
-        let (width, height) = bitmap.rgba.dimensions();
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Slew bitmap"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        queue.write_texture(
-            texture.as_image_copy(),
-            bitmap.rgba.as_raw(),
-            wgpu::TexelCopyBufferLayout {
-                bytes_per_row: Some(width * 4),
-                ..Default::default()
-            },
-            texture.size(),
-        );
-        let view = texture.create_view(&Default::default());
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Slew bitmap"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.nearest),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.linear),
-                },
-            ],
-        });
-        *slot = Some(Upload {
-            generation: self.generation.clone(),
-            group: group.clone(),
-        });
-        group
+    /// Drop this frame and all shared cache entries. Sibling canvases retain
+    /// their own prepared frames until they are cleared or prepared again.
+    pub fn clear_textures(&mut self) {
+        self.cache.clear();
+        self.textures.clear();
+        self.resolved.clear();
+        self.draws.clear();
+        self.stats = FrameStats::default();
+    }
+
+    pub fn last_frame_stats(&self) -> FrameStats {
+        self.stats
+    }
+
+    pub fn cache_stats(&self) -> TextureCacheStats {
+        self.cache.stats()
     }
 
     /// Upload instances and retain just the bindings required to replay this frame.
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &GpuFrame) {
+        self.cache
+            .resolve(queue, frame, &mut self.textures, &mut self.resolved);
         let uniforms = Uniform {
             viewport: [frame.width as f32, frame.height as f32],
             scale: frame.scale,
@@ -177,67 +149,96 @@ impl WgpuRenderer {
             .upload(device, queue, frame.shapes.iter().map(GpuShape::from));
         self.grids
             .upload(device, queue, frame.grids.iter().map(GpuGrid::from));
-        self.quads.upload(
-            device,
-            queue,
-            frame.textures.iter().map(|q| {
-                let [x, y, right, bottom] = q.dest;
-                let (w, h) = q.bitmap.rgba.dimensions();
-                // Allow floating-point roundoff at fractional display scales.
-                let exact = ((right - x) * frame.scale - w as f32).abs() < 0.01
-                    && ((bottom - y) * frame.scale - h as f32).abs() < 0.01;
-                Quad {
-                    dest: q.dest,
-                    uv: q.uv,
-                    exact: exact.into(),
+        self.draws.clear();
+        self.quads.staging.clear();
+        let mut stats = FrameStats::default();
+        let mut visible = true;
+        let mut bound = None;
+        for draw in &frame.draws {
+            match draw {
+                DrawBatch::Clip(i) => {
+                    let clip = scissor(
+                        frame.clips[*i as usize],
+                        frame.viewport,
+                        frame.scale,
+                        frame.width,
+                        frame.height,
+                    );
+                    visible = clip.is_some();
+                    if let Some(rect) = clip {
+                        self.draws.push(PreparedDraw::Clip(rect));
+                    }
                 }
-            }),
-        );
-        self.textures.clear();
-        for q in &frame.textures {
-            self.textures.push(self.texture(device, queue, &q.bitmap));
+                _ if !visible => continue,
+                DrawBatch::Grid(i) => {
+                    self.draws.push(PreparedDraw::Grid(*i));
+                    stats.grid_draws += 1;
+                }
+                DrawBatch::Shapes(range) => {
+                    self.draws.push(PreparedDraw::Shapes(range.clone()));
+                    stats.shape_draws += 1;
+                }
+                DrawBatch::Texture(i) => {
+                    // Source indices may repeat or arrive out of order. Only
+                    // adjacent quads using the same binding can share a draw.
+                    let (group, quad) = self.resolved[*i as usize];
+                    let start = self.quads.staging.len() as u32;
+                    self.quads.staging.push(quad);
+                    if let Some(PreparedDraw::Textures {
+                        group: previous,
+                        instances,
+                    }) = self.draws.last_mut()
+                        && *previous == group
+                    {
+                        instances.end += 1;
+                        continue;
+                    }
+                    self.draws.push(PreparedDraw::Textures {
+                        group,
+                        instances: start..start + 1,
+                    });
+                    stats.texture_draws += 1;
+                    if bound != Some(group) {
+                        stats.bind_group_switches += 1;
+                        bound = Some(group);
+                    }
+                }
+            }
         }
-        self.clips.clear();
-        self.clips.extend(
-            frame
-                .clips
-                .iter()
-                .map(|&r| scissor(r, frame.viewport, frame.scale, frame.width, frame.height)),
-        );
-        self.draws.clone_from(&frame.draws);
+        self.quads.upload_staged(device, queue);
+        stats.texture_quads = self.quads.staging.len();
+        stats.draws = stats.shape_draws + stats.grid_draws + stats.texture_draws;
+        self.stats = stats;
     }
 
     /// Replay into a single-sampled host render pass covering the frame.
     pub fn render<'pass>(&'pass self, pass: &mut wgpu::RenderPass<'pass>) {
-        let mut visible = true;
+        pass.set_bind_group(0, &self.frame, &[]);
         let mut drawing_textures = false;
+        let mut bound = None;
         for draw in &self.draws {
             match draw {
-                DrawBatch::Clip(i) => {
-                    let clip = self.clips[*i as usize];
-                    visible = clip.is_some();
-                    if let Some([x, y, w, h]) = clip {
-                        pass.set_scissor_rect(x, y, w, h);
-                    }
-                }
-                _ if !visible => continue,
-                DrawBatch::Shapes(range) => {
+                PreparedDraw::Clip([x, y, w, h]) => pass.set_scissor_rect(*x, *y, *w, *h),
+                PreparedDraw::Shapes(range) => {
                     drawing_textures = false;
                     self.shapes.bind(pass);
                     pass.draw(0..4, range.clone());
                 }
-                DrawBatch::Grid(i) => {
+                PreparedDraw::Grid(i) => {
                     drawing_textures = false;
                     self.grids.bind(pass);
                     pass.draw(0..4, *i..*i + 1);
                 }
-                DrawBatch::Texture(i) => {
+                PreparedDraw::Textures { group, instances } => {
                     if !drawing_textures {
                         self.quads.bind(pass);
                         drawing_textures = true;
                     }
-                    pass.set_bind_group(1, &self.textures[*i as usize], &[]);
-                    pass.draw(0..4, *i..*i + 1);
+                    if bound != Some(*group) {
+                        pass.set_bind_group(1, &self.textures[*group], &[]);
+                        bound = Some(*group);
+                    }
+                    pass.draw(0..4, instances.clone());
                 }
             }
         }
@@ -252,6 +253,10 @@ impl WgpuRenderer {
         frame: &GpuFrame,
     ) {
         self.prepare(device, queue, frame);
+        self.submit(device, queue, view);
+    }
+
+    fn submit(&self, device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView) {
         let mut encoder = device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

@@ -58,11 +58,86 @@ pub(super) struct Quad {
     pub exact: u32,
 }
 
+pub(super) fn texture_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty,
+        count: None,
+    };
+    let sampler = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Slew bitmap"),
+        entries: &[
+            entry(
+                0,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            ),
+            entry(1, sampler),
+            entry(2, sampler),
+        ],
+    })
+}
+
+pub(super) struct Layouts {
+    pub frame: wgpu::BindGroup,
+    pub solid: wgpu::PipelineLayout,
+    pub textured: wgpu::PipelineLayout,
+}
+
+impl Layouts {
+    pub fn new(
+        device: &wgpu::Device,
+        uniform: &wgpu::Buffer,
+        textures: &wgpu::BindGroupLayout,
+    ) -> Self {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Slew frame"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(uniform.size()),
+                },
+                count: None,
+            }],
+        });
+        let frame = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Slew frame"),
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            }],
+        });
+        let solid = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Slew shapes and grid"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let textured = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Slew textured quads"),
+            bind_group_layouts: &[Some(&layout), Some(textures)],
+            immediate_size: 0,
+        });
+        Self {
+            frame,
+            solid,
+            textured,
+        }
+    }
+}
+
 pub(super) struct Pipeline<T> {
-    pub pipeline: wgpu::RenderPipeline,
-    frame: wgpu::BindGroup,
+    pipeline: wgpu::RenderPipeline,
     instances: wgpu::Buffer,
-    staging: Vec<T>,
+    pub staging: Vec<T>,
 }
 
 impl<T: Pod> Pipeline<T> {
@@ -70,13 +145,13 @@ impl<T: Pod> Pipeline<T> {
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         shader: &wgpu::ShaderModule,
-        uniform: &wgpu::Buffer,
+        layout: &wgpu::PipelineLayout,
         name: &str,
         attributes: &[wgpu::VertexAttribute],
     ) -> Self {
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(name),
-            layout: None,
+            layout: Some(layout),
             vertex: wgpu::VertexState {
                 module: shader,
                 entry_point: Some(&format!("{name}_vertex")),
@@ -106,18 +181,8 @@ impl<T: Pod> Pipeline<T> {
             multiview_mask: None,
             cache: None,
         });
-        // Auto layouts belong to their pipeline, even with identical bindings.
-        let frame = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Slew frame"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
-            }],
-        });
         Self {
             pipeline,
-            frame,
             instances: instance_buffer(device, size_of::<T>() as u64),
             staging: Vec::new(),
         }
@@ -131,6 +196,10 @@ impl<T: Pod> Pipeline<T> {
     ) {
         self.staging.clear();
         self.staging.extend(data);
+        self.upload_staged(device, queue);
+    }
+
+    pub fn upload_staged(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let bytes = bytemuck::cast_slice(&self.staging);
         if bytes.is_empty() {
             return;
@@ -143,7 +212,6 @@ impl<T: Pod> Pipeline<T> {
 
     pub fn bind(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.frame, &[]);
         pass.set_vertex_buffer(0, self.instances.slice(..));
     }
 }
