@@ -16,6 +16,8 @@ Follow [the window pacing policy](0006-frame-pacing-and-performance.md) for both
 
 The optional **Performance Overlay** opens with F12 or the FPS status button. The pointer passes through it. It reports UI cadence, canvas CPU timings, GPU work counts, texture and symbol caches, ticks and circuit size. The toggle is local to the session. The shell leaves shared shortcuts and preference storage unchanged and honors reduced motion.
 
+Keep the main schematic's geometry index and [component tiles](0006-frame-pacing-and-performance.md) across frames. Rune replays retained bodies in order alongside live signals, using the existing atlas and a reusable GPU batch. Below 75% zoom, both scene recording and text replay use [compact detail](0011-low-zoom-rendering-script-sdk-and-routed-authoring.md). Pixel-aligned, opaque contacts share atlas draws with adjacent bodies. Appearance editing, Export Image and its preview keep full detail. Compare the ordered operations and stamps only when Rune can reuse damaged regions.
+
 ## Consequences
 
 - The isolated workspace requires a separate locked build and test run. GPUI releases can continue independently.
@@ -60,3 +62,19 @@ The earlier release comparison at `74211fd` also measured the following trade-of
 Rune had lower active RSS across the earlier matched workloads, a slower cold launch and higher Counter CPU. The canvas timings came from separate instrumented runs with different clocks and scopes. Rune measured elapsed recording through encoding, while GPUI used main-thread CPU for scene and paint under a debugger.
 
 With `retained-paint`, warmed toolbar work reused 165–175 of 201 nodes. Mean main-thread time in the before/after comparison fell from 1.540 to 1.410 ms per submission (8.4%). A noisier same-binary on/off check supported this direction. Although `partial-damage` is enabled, Rune selected whole-frame redraws on this discrete GPU. Offscreen Vulkan tests explicitly exercised partial redraw and invalidation on scene, snapshot and geometry changes. Native partial-update savings remain unmeasured.
+
+### Native Pipeline at 240 Hz
+
+The earlier dense-canvas comparison was incomplete. Rune reset its geometry cache every frame and omitted both `slew_render::tile::Bodies` and the live `compact()` hooks used by GPUI. The hierarchical CLI example also exercises a much smaller root circuit than the flat course project with 1,932 components and 1,694 wires.
+
+On 21 December 2026, both Rune releases ran on native Niri Wayland DP-2 at 2560×1440, 240 Hz and scale 1, using the same i5-12600KF and RX 7700 XT. Each run used an isolated profile, a 1256×1371 window, a 930×1259 canvas, foreground VSync pacing and a 32,768 Hz automatic tick target. The [metrics probes](../../apps/slew-rune/README.md#native-linux-checks) kept foreground pacing across focus changes. UI FPS counts compositor calls over the final five seconds of each six-second run. CPU medians exclude submission and scanout. GPUI was not rerun.
+
+| Project and zoom | UI FPS before → after | UI ms before → after | Canvas ms before → after | Draws before → after | Actual ticks/s after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Course](../../examples/course/pipeline-interrupt.lrs) Fit, 20% | 115.03 → 239.99 | 5.759 → 1.415 | 4.672 → 0.586 | 1,388 → 108 | 29,220 |
+| Course, 100% | 140.05 → 239.34 | 3.798 → 1.077 | 2.789 → 0.263 | 108 → 88 | 29,136 |
+| [CLI](../../examples/cli/pipeline-interrupt/pipeline-interrupt.lrs) Fit, 25.97% | 239.40 → 239.49 | 1.343 → 1.036 | 0.564 → 0.259 | 221 → 106 | 27,223 |
+
+These samples used a stationary camera and no canvas hover. The CLI baseline was repeated because the pointer entered the canvas during the first sample (235.23 FPS). Actual tick rates stayed below the configured target. Each run used one 16 MiB atlas page with no repacks.
+
+At course Fit, median scene recording fell from 3.478 to 0.392 ms. Retaining bodies alone still left 1,129 draws as the renderer alternated between body textures and live contact shapes. Batching aligned contacts with those textures cut preparation and encoding from 0.507 to 0.088 ms. Keep solid wires as instanced segments. The shared CPU wire cache declined the visible run under its normal upload budget. Temporarily increasing that budget to admit the run raised median canvas time to 3.637 ms and reduced cadence to 121.19 FPS.
