@@ -1,0 +1,368 @@
+//! Native edit models live only as long as their fields are mounted. Rune calls
+//! the edit lens for focus synchronization as well as keyboard and pointer edits.
+use crate::{State, state::Edit};
+use rune::{
+    El, Key, KeyEvent, TextEdit, Tx,
+    tok::{Theme, type_},
+};
+use slew_app::{
+    Trigger,
+    dialogs::{Event, HostDialog, Input, generation, settings},
+    inspector::{Form, Row, Value},
+    workspace::{
+        Action,
+        interaction::{Modal, parse_color},
+    },
+};
+use slew_editor::i18n::tr;
+use std::cell::RefCell;
+
+struct Field {
+    edit: Edit,
+    model: TextEdit,
+    visible: bool,
+}
+
+#[derive(Default)]
+pub struct Fields {
+    mounted: RefCell<Vec<Field>>,
+    target: RefCell<String>,
+    original: String,
+    invalid: Option<Edit>,
+}
+
+impl Fields {
+    pub fn inspector(&self, target: &str) {
+        let mut current = self.target.borrow_mut();
+        if current.as_str() != target {
+            self.mounted.borrow_mut().retain(|f| {
+                !matches!(
+                    f.edit,
+                    Edit::Text(..)
+                        | Edit::Color(..)
+                        | Edit::Number(..)
+                        | Edit::Argument(_)
+                        | Edit::Input(..)
+                )
+            });
+            *current = target.to_owned();
+        }
+    }
+
+    pub fn end_view(&self) {
+        self.mounted
+            .borrow_mut()
+            .retain_mut(|field| std::mem::take(&mut field.visible));
+    }
+
+    pub fn model(&mut self, edit: Edit) -> Option<&mut TextEdit> {
+        self.mounted
+            .get_mut()
+            .iter_mut()
+            .find(|f| f.edit == edit)
+            .map(|f| &mut f.model)
+    }
+
+    fn input(&self, edit: Edit, value: &str, active: bool) -> El {
+        let mut mounted = self.mounted.borrow_mut();
+        let field = if let Some(f) = mounted.iter_mut().find(|f| f.edit == edit) {
+            if !active && f.model.text != value {
+                f.model = TextEdit::new(value);
+            }
+            f
+        } else {
+            mounted.push(Field {
+                edit,
+                model: TextEdit::new(value),
+                visible: false,
+            });
+            mounted.last_mut().unwrap()
+        };
+        field.visible = true;
+        field.model.focused = active;
+        rune::text_input(&field.model, type_::LABEL)
+    }
+}
+
+pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32) -> El {
+    if let Edit::Panel(i) = edit
+        && s.panels.trap_buttons()
+    {
+        s.panels
+            .ring
+            .stops
+            .borrow_mut()
+            .push(slew_app::dialogs::host_controls::Stop::Field(i));
+    }
+    let placeholder = tr(match edit {
+        Edit::Search | Edit::Catalogue => "Search",
+        Edit::Ports => "Search ports",
+        Edit::Panel(Input::Variable(_)) => "Variable name",
+        Edit::Panel(Input::Path) => "File name",
+        Edit::Panel(Input::Expression) => "Expression",
+        _ => "Enter a value",
+    });
+    let invalid = s.edit == Some(edit) && s.fields.invalid == Some(edit);
+    let border = if invalid {
+        rune::Color::srgb(0xd34545)
+    } else {
+        t.indicator
+    };
+    let active = s.edit == Some(edit);
+    let mut input = s
+        .fields
+        .input(edit, value, active)
+        .key(id)
+        .label(placeholder)
+        .placeholder(placeholder, t.text_secondary)
+        .color(t.text)
+        .caret_color(t.indicator)
+        .fill(t.bg)
+        .px(7.)
+        .py(5.)
+        .w(width)
+        .min_h(28.)
+        .radius(5.)
+        .border(
+            1.,
+            if invalid || active {
+                border
+            } else {
+                t.separator
+            },
+        )
+        .focus_ring(1.5, 1., border)
+        .focus_ring_always()
+        .on_edit_opt(move |s: &mut State| s.fields.model(edit))
+        .on_focus_change(move |s: &mut State, focused, _| {
+            if focused {
+                if s.edit != Some(edit)
+                    && let Some(model) = s.fields.model(edit)
+                {
+                    let original = model.text.clone();
+                    s.begin(edit, original);
+                }
+            } else if s.edit == Some(edit) {
+                s.finish_field();
+                s.edit = None;
+            }
+        })
+        .on_input_change(move |s: &mut State, _| {
+            if s.edit == Some(edit)
+                && let Some(model) = s.fields.model(edit)
+            {
+                let value = model.text.clone();
+                s.fields.invalid = None;
+                s.typed(edit, &value);
+            }
+        })
+        .on_submit(|s: &mut State, tx| s.submit(tx));
+    if let Edit::Text(_, limit, _) = edit {
+        input = input.max_len(limit);
+    }
+    input = if matches!(edit, Edit::Text(_, _, true)) {
+        input.min_h(54.).indent_with_tab(false)
+    } else {
+        input.single_line().h(28.)
+    };
+    let container = rune::col().key(format!("{id}-field")).w(width).child(input);
+    if invalid {
+        container.child(
+            rune::text(tr("Invalid value"))
+                .key("error")
+                .font(type_::LABEL)
+                .color(border),
+        )
+    } else {
+        container
+    }
+}
+
+impl State {
+    pub fn begin(&mut self, edit: Edit, value: String) {
+        if let Some(model) = self.fields.model(edit)
+            && model.text != value
+        {
+            *model = TextEdit::new(&value);
+        }
+        self.edit = Some(edit);
+        self.fields.original = value;
+        self.fields.invalid = None;
+        self.ime.unmark();
+    }
+
+    fn cancel_field(&mut self, edit: Edit) {
+        self.edit = None;
+        self.fields.invalid = None;
+        self.shell.invalid = false;
+        let original = std::mem::take(&mut self.fields.original);
+        self.typed(edit, &original);
+        if let Edit::Panel(f) = edit {
+            self.panels.cancel_rename(f);
+            if f == Input::Directory {
+                self.panels.picker_key("escape", false, false, true);
+            }
+        }
+        if let Some(model) = self.fields.model(edit) {
+            *model = TextEdit::new(original);
+        }
+    }
+
+    // Capture only focus management. Rune keeps caret navigation, clipboard,
+    // composition, selection and undo/redo local to the focused TextEdit.
+    pub fn capture(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        if e.key == Key::Escape
+            && let Some(edit) = self.edit
+        {
+            self.cancel_field(edit);
+            tx.blur();
+            return true;
+        }
+        if e.key == Key::Tab && self.panels.trap_buttons() {
+            if matches!(
+                self.edit,
+                Some(Edit::Panel(Input::Path | Input::Location(_)))
+            ) {
+                self.finish_field();
+            }
+            self.panel_key("tab", e.mods);
+            if self.edit.is_none() {
+                tx.blur();
+            }
+            return true;
+        }
+
+        false
+    }
+
+    fn submit(&mut self, tx: &mut Tx) {
+        let Some(edit) = self.edit else { return };
+        if !self.finish_field() {
+            return;
+        }
+        match edit {
+            Edit::Modal | Edit::Channel(_) => {
+                self.act(Action::Accept, [0.; 2]);
+                if self.shell.modal.is_some() {
+                    self.edit = Some(edit);
+                    self.fields.invalid = Some(edit);
+                    return;
+                }
+            }
+            Edit::Panel(Input::Location(i)) => self.act(
+                Action::Panel(Event::Respond(slew_app::dialogs::Response::CheckPlugin(i))),
+                [0.; 2],
+            ),
+            Edit::Panel(Input::Expression) => self.act(
+                Action::Panel(Event::Generation(generation::Op::Apply)),
+                [0.; 2],
+            ),
+            Edit::Panel(
+                Input::Variable(_) | Input::Address | Input::Word | Input::Path | Input::Directory,
+            ) => {
+                self.panel_key("enter", tx.mods());
+            }
+            _ => {}
+        }
+        self.edit = None;
+        tx.blur();
+    }
+
+    fn finish_field(&mut self) -> bool {
+        let Some(edit) = self.edit else { return true };
+        let Some(model) = self.fields.model(edit) else {
+            return true;
+        };
+        let text = model.text.clone();
+        if text == self.fields.original && !matches!(edit, Edit::Modal | Edit::Channel(_)) {
+            return true;
+        }
+        let valid = self.apply_field(edit, &text).is_some();
+        self.fields.invalid = (!valid).then_some(edit);
+        valid
+    }
+
+    fn apply_field(&mut self, edit: Edit, text: &str) -> Option<()> {
+        match edit {
+            Edit::Panel(Input::ThemeColor(slot)) => {
+                let rgb = parse_color(text, 3)?;
+                self.m.preview_color(slot, rgb.try_into().ok()?);
+                self.m.finish_color(true);
+            }
+            Edit::Panel(Input::Number(i)) => {
+                let mut prefs = self.m.settings;
+                let value = settings::spin(i, prefs)?.parse(text)?;
+                settings::assign_number(
+                    &slew_editor::settings::registry::REGISTRY[i],
+                    &mut prefs,
+                    value as u32,
+                );
+                self.setting(settings::Op::Set(i, Box::new(prefs)));
+                return Some(());
+            }
+            Edit::Input(id, bits) => {
+                let value = slew_editor::simulation::parse_input(text, bits)?;
+                self.m
+                    .editor
+                    .simulation
+                    .actions
+                    .push(slew_editor::SimulationAction::SetInput { id, value });
+            }
+            Edit::Argument(n) => {
+                let Row::Argument(id, key, _, _) = Form::build(&self.m).rows.into_iter().nth(n)?
+                else {
+                    return None;
+                };
+                self.m
+                    .editor
+                    .simulation
+                    .plugin_arguments
+                    .insert((id, key), text.to_owned());
+            }
+            Edit::Text(i, _, _) => {
+                Form::apply(&mut self.m, i, Value::Text(text.into()), false);
+            }
+            Edit::Color(i, channels) => {
+                Form::apply(
+                    &mut self.m,
+                    i,
+                    Value::Color(parse_color(text, channels)?),
+                    false,
+                );
+            }
+            Edit::Number(i, n) => {
+                Form::apply(&mut self.m, i, Value::Number(n.parse(text)?), false);
+            }
+            Edit::Modal | Edit::Channel(_) => {
+                if matches!(self.shell.modal, Some(Modal::Rate(_))) {
+                    slew_app::dialogs::frequency::rate(text)?;
+                }
+                return (!self.shell.invalid).then_some(());
+            }
+            Edit::Panel(field @ (Input::Location(_) | Input::Path)) => {
+                self.panels.typing(&mut self.m, field, text);
+                return Some(());
+            }
+            Edit::Panel(Input::Address) => {
+                let part = self.m.editor.memory_import_target()?;
+                slew_app::dialogs::memory::parse_word(text, part.component().memory.address_bits)?;
+                return Some(());
+            }
+            Edit::Panel(Input::Word | Input::Last) => {
+                let part = self.m.editor.memory_import_target()?;
+                self.panels.hex.validate(part.component()).ok()?;
+                return Some(());
+            }
+            Edit::Panel(Input::ViewZoom | Input::ExportScale) => {
+                let Some(HostDialog::ExportPreview(v)) = &self.panels.host else {
+                    return None;
+                };
+                v.validate().ok()?;
+                return Some(());
+            }
+            _ => return Some(()),
+        }
+        self.sync(Trigger::Workspace);
+        Some(())
+    }
+}

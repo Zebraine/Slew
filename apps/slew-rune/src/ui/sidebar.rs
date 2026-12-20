@@ -28,7 +28,7 @@ pub(super) fn project(s: &State, t: Theme) -> El {
                 }),
         )
     }
-    p = p.child(tabs);
+    p = p.child(tabs.key("tabs"));
     let issues = &s.m.editor.simulation.view.issues;
     p = p.child(
         item(
@@ -45,7 +45,7 @@ pub(super) fn project(s: &State, t: Theme) -> El {
     );
     if s.shell.issues {
         if issues.is_empty() {
-            p = p.child(label(t, tr("No issues")))
+            p = p.child(label(t, tr("No issues")).key("noIssues"))
         }
         for (i, v) in issues.iter().enumerate() {
             p = p.child(
@@ -67,6 +67,11 @@ pub(super) fn project(s: &State, t: Theme) -> El {
     let q = nav.query(tab).to_lowercase();
     p = p.child(
         row()
+            .key(if tab == LayoutTab::Components {
+                "componentFilter"
+            } else {
+                "projectFilter"
+            })
             .min_h(28.)
             .gap(3.)
             .child(
@@ -156,7 +161,7 @@ pub(super) fn project(s: &State, t: Theme) -> El {
                 for (j, v) in tools {
                     p = p.child(entry(
                         name(&v.name),
-                        format!("plugin{i}-{j}"),
+                        format!("plugin-{}-{}", m.id, v.id),
                         Action::Plugin(i, j),
                         false,
                     ))
@@ -202,7 +207,7 @@ pub(super) fn project(s: &State, t: Theme) -> El {
             }
         }
     }
-    p.child(section(t, tr("View")))
+    p.child(section(t, tr("View")).key("modeHeading"))
         .child(
             item(
                 t,
@@ -246,19 +251,14 @@ pub(super) fn extra(s: &State, t: Theme, n: usize, r: Row) -> El {
         ]
         .into_iter()
         .fold(row().gap(5.).min_h(28.), |r, (title, cmd)| {
-            r.child(item(
-                t,
-                Item::new(title, Action::Command(cmd)),
-                None,
-                [0.; 2],
-            ))
+            r.child(item(t, Item::new(title, Action::Command(cmd)), None, [0.; 2]).key(cmd.id()))
         }),
         Row::Bits(bits) => bits
             .chunks(6)
             .enumerate()
             .fold(col().gap(2.), |c, (i, chunk)| {
                 c.child(chunk.iter().enumerate().fold(
-                    row().gap(1.).min_h(28.),
+                    row().key(format!("bits{i}")).gap(1.).min_h(28.),
                     |r, (j, (v, a))| {
                         r.child(
                             item(t, Item::new(v, a.clone()), None, [0.; 2])

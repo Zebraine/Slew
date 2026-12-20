@@ -10,7 +10,7 @@ use slew_app::{
 use slew_editor::{Language, MaxFrameRate, ThemeMode, editor::Tool};
 use std::{fs, time::Duration};
 
-#[cfg(test)]
+mod editing;
 mod expanded;
 struct TestWindow {
     rt: Runtime<State>,
@@ -38,9 +38,11 @@ impl TestWindow {
                 system_dark: false,
             },
         );
+        rt.enable_key_warnings();
+        rt.hooks.on_key_capture = Some(State::capture);
         rt.poll = Some(State::poll);
-        rt.on_key = Some(|s, e, _| s.key(e, true, false));
-        rt.hooks.on_key_up_capture = Some(|s, e, _| s.key(e, false, false));
+        rt.on_key = Some(|s, e, tx| s.key(e, true, tx));
+        rt.hooks.on_key_up_capture = Some(|s, e, tx| s.key(e, false, tx));
         rt.hooks.on_ime = Some(|s, e, _| s.composition(e));
         let ui = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
         ui.attach_text(&mut rt.text.atlas);
@@ -73,6 +75,11 @@ impl TestWindow {
             off,
         } = self;
         rt.frame(if snap.is_some() { 0.55 } else { 1. / 60. });
+        assert!(
+            rt.key_warnings().unwrap().is_empty(),
+            "Rune identity diagnostics: {:?}",
+            rt.key_warnings()
+        );
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         canvas.render(&mut Frame {
             device: &gpu.device,
@@ -113,7 +120,11 @@ impl TestWindow {
             fs::write(format!("target/trees/{name}.txt"), tree).unwrap();
             let a11y = rt.a11y_json();
             fs::write(format!("target/trees/{name}.json"), &a11y).unwrap();
-            assert!(a11y.contains("menu0") && a11y.contains("inspector"));
+            if rt.state.blocked() {
+                assert!(a11y.contains("/overlay/dialog") && !a11y.contains("menu0"));
+            } else {
+                assert!(a11y.contains("menu0") && a11y.contains("inspector"));
+            }
             if name.ends_with("-zh") {
                 assert!(a11y.contains("最大帧率") && a11y.contains("设置"));
             }
@@ -157,6 +168,23 @@ impl TestWindow {
             std::thread::sleep(Duration::from_millis(8));
         }
         self.frame(None);
+    }
+    fn act(&mut self, a: slew_app::workspace::Action) {
+        self.rt.update(|s, _| s.act(a, [0.; 2]));
+        self.frame(None)
+    }
+    fn close(&mut self) {
+        self.rt.update(|s, _| s.sync(Trigger::Close));
+        if !self.rt.state.session.closed() {
+            assert!(matches!(
+                self.rt.state.panels.host,
+                Some(slew_app::dialogs::HostDialog::Unsaved)
+            ));
+            self.frame(None);
+            assert!(self.rt.a11y_json().contains("Unsaved changes"));
+            self.click("discard")
+        }
+        assert!(self.rt.state.session.closed())
     }
     fn click(&mut self, key: &str) {
         let (x, y) = self.rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
@@ -288,10 +316,19 @@ impl TestWindow {
             })
             .unwrap();
         self.click(&format!("prop{slot}"));
+        self.key(Key::End, Mods::NONE);
         self.rt
             .ime(Ime::Preedit("中文".into(), Some((0, 3)), vec![]));
         self.frame(None);
-        assert_eq!(self.rt.state.ime.selection(), 0..1);
+        assert_eq!(
+            self.rt
+                .state
+                .fields
+                .model(self.rt.state.edit.unwrap())
+                .unwrap()
+                .preedit(),
+            Some(("中文", Some((0, 3))))
+        );
         assert_eq!(Form::target(&self.rt.state.m).unwrap().label, old);
         self.rt.ime(Ime::Commit("中文".into()));
         self.frame(None);

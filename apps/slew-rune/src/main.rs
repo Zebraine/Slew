@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod bench;
+mod fields;
 mod live;
 mod render;
 mod shell;
@@ -210,7 +211,7 @@ fn main() {
         let _ = s.wake.set(wake);
     });
     spec.poll = Some(State::poll);
-    spec.on_key = Some(|s, e, tx| s.key(e, true, tx.key_repeat()));
+    spec.on_key = Some(|s, e, tx| s.key(e, true, tx));
     let native = std::rc::Rc::new(std::cell::RefCell::new(None));
     let created = native.clone();
     let released = native.clone();
@@ -221,7 +222,8 @@ fn main() {
     })
     .on_window(move |handle| *created.borrow_mut() = Some(handle.clone()))
     .on_window_released(move |_| *released.borrow_mut() = None)
-    .on_key_up_capture(|s, e, _| s.key(e, false, false))
+    .on_key_capture(State::capture)
+    .on_key_up_capture(|s, e, tx| s.key(e, false, tx))
     .on_modifiers(|s, m, _| s.pointer.mods = slew_app::input::modifiers(state::mods(m), MAC))
     .on_ime(|s, e, _| s.composition(e))
     .on_focus(|s, active, _| {

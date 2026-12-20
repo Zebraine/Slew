@@ -36,37 +36,40 @@ fn fixture(name: &str, p: &Project) -> TestWindow {
     TestWindow::open(path)
 }
 impl TestWindow {
-    fn act(&mut self, a: A) {
-        self.rt.update(|s, _| s.act(a, [0.; 2]));
-        self.frame(None)
-    }
     fn assert_view(&mut self, name: &str, keys: &[&str]) {
         self.frame(Some(name));
+        // Rune mirrors the focused textbox through the IME. Its rectangle
+        // should still match the live caret even when omitted from web JSON.
         let a = self.rt.a11y_json();
         for k in keys {
             assert!(
-                self.rt.presented(k).is_some() && a.contains(k),
+                self.rt.presented(k).is_some()
+                    && (a.contains(k)
+                        || self
+                            .rt
+                            .elements()
+                            .iter()
+                            .any(|n| n.key.as_deref() == Some(k)
+                                && n.role == "textbox"
+                                && self.rt.ime_area().is_some_and(|[x, y, _, _]| {
+                                    let [left, top, w, h] = n.rect;
+                                    (left..=left + w).contains(&x) && (top..=top + h).contains(&y)
+                                }))),
                 "{name}: missing {k}"
             )
         }
     }
     fn replace(&mut self, key: &str, text: &str) {
         self.click(key);
-        let n = self.rt.state.draft.chars().count();
-        for _ in 0..n {
-            self.key(Key::Backspace, Mods::NONE)
-        }
+        self.key(
+            Key::Command('a'),
+            Mods {
+                ctrl: true,
+                cmd: true,
+                ..Mods::NONE
+            },
+        );
         self.key(Key::Text(text.into()), Mods::NONE)
-    }
-    fn close(&mut self) {
-        self.rt.update(|s, _| s.sync(Trigger::Close));
-        if !self.rt.state.session.closed() {
-            assert!(matches!(self.rt.state.panels.host, Some(H::Unsaved)));
-            self.frame(None);
-            assert!(self.rt.a11y_json().contains("Unsaved changes"));
-            self.click("discard")
-        }
-        assert!(self.rt.state.session.closed())
     }
     fn picker_ready(&mut self) {
         self.until(|s| s.panels.picker().is_some_and(|p| p.scanned && !p.pending))
@@ -93,7 +96,22 @@ fn memory_and_pla() {
     w.click("next");
     assert_eq!(w.rt.state.m.memory.page(), 1);
     w.click("previous");
-    w.click("word2");
+    w.replace("address", "02");
+    w.key(Key::Enter, Mods::NONE);
+    assert_eq!(w.rt.state.m.memory.address, 2);
+    w.click("address");
+    w.key(Key::Tab, Mods::NONE);
+    assert!(w.rt.state.edit == Some(Edit::Panel(Input::Last)));
+    w.key(Key::Tab, Mods::NONE);
+    assert!(w.rt.state.edit == Some(Edit::Panel(Input::Word)));
+    w.key(
+        Key::Tab,
+        Mods {
+            shift: true,
+            ..Mods::NONE
+        },
+    );
+    assert!(w.rt.state.edit == Some(Edit::Panel(Input::Last)));
     w.replace("through", "06");
     w.replace("word", "CAFE");
     w.click("fill");
@@ -251,7 +269,7 @@ fn analysis_and_build() {
     w.click("expressions");
     w.until(|s| !s.panels.generator.computing);
     w.replace("expression", "A ^ B");
-    w.click("apply");
+    w.key(Key::Enter, Mods::NONE);
     w.until(|s| !s.panels.generator.computing);
     w.assert_view("expressions", &["expression", "simplify", "apply"]);
     assert!(w.rt.state.panels.generator.replace_target);
@@ -384,13 +402,17 @@ fn catalogue_and_prompts() {
         cmd: true,
         ..Mods::NONE
     };
+    w.key(Key::Command('a'), mods);
     w.key(Key::Command('x'), mods);
     assert_eq!(
         clipboard.text().as_deref().map(String::as_str),
         Some("gate")
     );
     w.key(Key::Command('v'), mods);
-    assert_eq!(w.rt.state.draft, "gate");
+    assert_eq!(
+        w.rt.state.fields.model(Edit::Catalogue).unwrap().text,
+        "gate"
+    );
 
     w.click("groupWiring");
     assert!(w.rt.state.shell.nav.toggled.contains("search/Wiring"));
@@ -495,7 +517,19 @@ fn catalogue_and_prompts() {
     w.click("nextError");
     assert!(w.rt.state.edit == Some(Edit::Panel(Input::Location(1))));
     w.key(Key::Tab, Mods::NONE);
-    assert!(w.rt.state.panels.ring.active.is_some());
+    assert!(w.rt.state.panels.ring.active.is_some() && w.rt.state.edit.is_none());
+    w.key(
+        Key::Tab,
+        Mods {
+            shift: true,
+            ..Mods::NONE
+        },
+    );
+    assert!(w.rt.state.edit == Some(Edit::Panel(Input::Location(1))));
+    w.key(Key::Text("x".into()), Mods::NONE);
+    w.key(Key::Escape, Mods::NONE);
+    assert!(matches!(&w.rt.state.panels.host, Some(H::Plugins(rows))
+        if rows[1].location == "missing1.wasm" && rows[1].error.is_some() && !rows[1].changed));
     w.assert_view("plugins", &["location0", "nextError", "all"]);
     w.rt.state.panels.host = None;
     let mut recovery = slew_editor::RecoveryView {
@@ -703,6 +737,7 @@ fn relink_native_plugin() {
         cmd: true,
         ..Mods::NONE
     };
+    w.key(Key::Command('a'), mods);
     w.key(Key::Command('x'), mods);
     clipboard.set_text(module.to_str().unwrap());
     w.key(Key::Command('v'), mods);
@@ -715,5 +750,33 @@ fn relink_native_plugin() {
     assert!(!w.rt.state.m.needs_plugin_resolution());
     assert_eq!(w.rt.state.m.editor.simulation.view.plugin_error_count, 0);
     assert_eq!(fs::read(path).unwrap(), bytes);
+    w.close()
+}
+
+#[test]
+fn plain_text_clipboard_reaches_canvas_keyboard() {
+    let mut circuit = slew_core::Circuit::default();
+    let id = circuit.add_component(Component::new(Kind::Keyboard, Point::new(150, 160)));
+    let mut w = fixture("keyboard", &Project::single("Typing", circuit));
+    w.act(A::Tool(Tool::Poke));
+    w.rt.state.m.editor.simulation.keyboard_focus = Some(id);
+    let clipboard = rune::clipboard::memory();
+    clipboard.set_text("ab");
+    w.rt.use_clipboard(&clipboard);
+    w.key(
+        Key::Command('v'),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    let start = Instant::now();
+    while w.rt.state.m.editor.simulation.view.keyboards[&id].len() < 2
+        && start.elapsed() < Duration::from_secs(3)
+    {
+        w.frame(None);
+    }
+    assert_eq!(w.rt.state.m.editor.simulation.view.keyboards[&id], [97, 98]);
     w.close()
 }

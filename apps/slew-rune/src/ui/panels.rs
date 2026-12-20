@@ -3,7 +3,6 @@ use super::*;
 use slew_app::{
     dialogs::{
         Event as E, HostDialog as H, Input as I, Response as R,
-        host_controls::Stop,
         picker::{self, Op as P},
         preview::Op as Z,
         project_options,
@@ -23,40 +22,7 @@ pub(super) fn swatch(bytes: &[u8]) -> El {
         .radius(4.)
         .border(1., Color::srgb(0x959aaa))
 }
-pub(super) fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32) -> El {
-    let on = s.edit == Some(edit);
-    if let Edit::Panel(i) = edit
-        && s.panels.trap_buttons()
-    {
-        s.panels.ring.stops.borrow_mut().push(Stop::Field(i))
-    }
-    let v = value.to_owned();
-    let shown = if on {
-        format!("{}{}│", s.draft, marked(s))
-    } else if v.is_empty() {
-        tr(match edit {
-            Edit::Catalogue => "Search",
-            Edit::Ports => "Search ports",
-            Edit::Panel(I::Variable(_)) => "Variable name",
-            Edit::Panel(I::Path) => "File name",
-            Edit::Panel(I::Expression) => "Expression",
-            _ => "Enter a value",
-        })
-        .to_owned()
-    } else {
-        v.clone()
-    };
-    let b = button(
-        t,
-        &settings::middle(&shown, (width / 8.).max(3.) as usize),
-        on,
-    )
-    .w(width)
-    .border(1., t.separator)
-    .key(id)
-    .on_press(move |s: &mut State| s.begin(edit, v.clone()));
-    if on { b.ime_cursor() } else { b }
-}
+pub(super) use crate::fields::field;
 fn input(s: &State, t: Theme, i: I, v: &str, id: &str, w: f32) -> El {
     field(s, t, Edit::Panel(i), v, id, w)
 }
@@ -81,7 +47,7 @@ fn modal(s: &State, t: Theme, m: &Modal) -> (&'static str, El) {
         Modal::Name(n) => {
             c = c
                 .child(field(s, t, Edit::Modal, &n.name, "name", 310.))
-                .child(label(t, &n.error));
+                .child(label(t, &n.error).key("nameError"));
             if n.rename {
                 "Rename circuit"
             } else {
@@ -113,6 +79,7 @@ fn modal(s: &State, t: Theme, m: &Modal) -> (&'static str, El) {
         Modal::Color(_, initial, bytes) => {
             c = c.child(
                 line()
+                    .key("swatches")
                     .child(swatch(initial))
                     .child(label(t, "→"))
                     .child(swatch(bytes))
@@ -121,26 +88,29 @@ fn modal(s: &State, t: Theme, m: &Modal) -> (&'static str, El) {
             );
             let mut r = line();
             for (i, b) in bytes.iter().enumerate() {
-                r = r.child(label(t, ["R", "G", "B", "A"][i])).child(field(
-                    s,
-                    t,
-                    Edit::Channel(i),
-                    &b.to_string(),
-                    &format!("channel{i}"),
-                    66.,
-                ))
+                r = r
+                    .child(label(t, ["R", "G", "B", "A"][i]).key(format!("channelLabel{i}")))
+                    .child(field(
+                        s,
+                        t,
+                        Edit::Channel(i),
+                        &b.to_string(),
+                        &format!("channel{i}"),
+                        66.,
+                    ))
             }
-            c = c.child(r);
+            c = c.child(r.key("channels"));
             "Color"
         }
     };
     if s.shell.invalid {
-        c = c.child(label(t, tr("Invalid value")))
+        c = c.child(label(t, tr("Invalid value")).key("invalid"))
     }
     (
         title,
         c.child(
             line()
+                .key("modalActions")
                 .child(action(t, tr("Cancel"), "cancel", Action::Close, false))
                 .child(action(t, tr("OK"), "accept", Action::Accept, true)),
         ),
@@ -164,10 +134,11 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker) -> (&'static str, El) {
     ] {
         nav = nav.child(event(s, t, tr(name), key, E::Picker(op)))
     }
-    let mut c = stack().child(nav);
+    let mut c = stack().child(nav.key("navigation"));
     if p.raw {
         c = c.child(
             line()
+                .key("location")
                 .child(input(s, t, I::Directory, &p.path, "rawPath", 530.))
                 .child(event(s, t, tr("Go"), "go", E::Picker(P::Go))),
         )
@@ -212,7 +183,7 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker) -> (&'static str, El) {
     }
     c = c.child(entries);
     if let picker::Mode::Save(fmt) = p.mode {
-        let mut formats = line();
+        let mut formats = line().key("formats");
         for f in [picker::Format::Lrs, picker::Format::Circ] {
             formats = formats.child(event(
                 s,
@@ -224,16 +195,21 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker) -> (&'static str, El) {
         }
         c = c.child(formats);
         if fmt == picker::Format::Circ {
-            c = c.child(label(t, tr(picker::LEGACY_WARNING)).wrap())
+            c = c.child(
+                label(t, tr(picker::LEGACY_WARNING))
+                    .key("legacyWarning")
+                    .wrap(),
+            )
         }
     }
     if let Some(e) = &p.error {
-        c = c.child(label(t, e).wrap())
+        c = c.child(label(t, e).key("error").wrap())
     }
     (
         title,
         c.child(
             line()
+                .key("pickerActions")
                 .child(label(t, format!("{} {}", p.total, tr("items"))))
                 .child(input(s, t, I::Path, &p.filename, "filename", 325.))
                 .child(event(s, t, ok, "submit", E::Picker(P::Submit)))
@@ -292,12 +268,13 @@ fn preview(s: &State, t: Theme, v: &slew_app::dialogs::ExportPreview) -> El {
                 s.m.settings.invert_wheel_zoom,
             )
         });
-    let mut c = stack().child(r).child(canvas);
+    let mut c = stack().child(r.key("previewTools")).child(canvas);
     if let Err(e) = v.validate() {
-        c = c.child(label(t, tr(e)))
+        c = c.child(label(t, tr(e)).key("previewError"))
     }
     c.child(
         line()
+            .key("previewActions")
             .child(label(t, tr("Scale")))
             .child(input(s, t, I::ExportScale, &v.scale, "scale", 70.))
             .child(label(
@@ -333,12 +310,16 @@ fn host(s: &State, t: Theme, d: &H) -> (String, El) {
         H::Plugins(rows) => {
             for (i, row) in rows.iter().enumerate() {
                 c = c
-                    .child(label(
-                        t,
-                        format!("{}  ·  {}", row.source.plugin, row.source.version),
-                    ))
+                    .child(
+                        label(
+                            t,
+                            format!("{}  ·  {}", row.source.plugin, row.source.version),
+                        )
+                        .key(format!("pluginTitle{i}")),
+                    )
                     .child(
                         line()
+                            .key(format!("pluginLocation{i}"))
                             .child(input(
                                 s,
                                 t,
@@ -363,7 +344,7 @@ fn host(s: &State, t: Theme, d: &H) -> (String, El) {
                             )),
                     );
                 if let Some(err) = &row.error {
-                    c = c.child(label(t, err).wrap())
+                    c = c.child(label(t, err).key(format!("pluginError{i}")).wrap())
                 }
             }
             c = c.child(event(s, t, tr("Next error"), "nextError", E::NextError));
@@ -390,7 +371,7 @@ fn host(s: &State, t: Theme, d: &H) -> (String, El) {
                 choices.push(("Discard", "discard", R::Discard))
             }
             if let Some(e) = &v.error {
-                c = c.child(label(t, e).wrap())
+                c = c.child(label(t, e).key("error").wrap())
             }
             tr("Recovery")
         }
@@ -400,7 +381,11 @@ fn host(s: &State, t: Theme, d: &H) -> (String, El) {
         | H::ConfirmLegacy(path) => {
             c = c.child(label(t, path.display().to_string()).wrap());
             if matches!(d, H::ConfirmLegacy(_)) {
-                c = c.child(label(t, tr(picker::LEGACY_WARNING)).wrap());
+                c = c.child(
+                    label(t, tr(picker::LEGACY_WARNING))
+                        .key("legacyWarning")
+                        .wrap(),
+                );
                 choices.push(("Save", "save", R::Save));
                 tr("Legacy Logisim (*.circ)")
             } else {
@@ -429,7 +414,7 @@ fn host(s: &State, t: Theme, d: &H) -> (String, El) {
     for (name, key, response) in choices {
         r = r.child(event(s, t, tr(name), key, E::Respond(response)))
     }
-    (title.to_string(), c.child(r))
+    (title.to_string(), c.child(r.key("hostActions")))
 }
 fn options(s: &State, t: Theme) -> El {
     let (deps, n) = project_options::dependencies(project_options::project_options(&s.m));
@@ -444,20 +429,24 @@ fn options(s: &State, t: Theme) -> El {
             ))
             .child(label(t, format!("{}   ·   {n}", tr("Issues")))),
     );
-    for d in deps {
-        c = c.child(label(
-            t,
-            format!(
-                "{}   {}   {}",
-                d.source.plugin,
-                d.source.version,
-                tr(d.status)
-            ),
-        ))
+    for (i, d) in deps.into_iter().enumerate() {
+        c = c.child(
+            label(
+                t,
+                format!(
+                    "{}   {}   {}",
+                    d.source.plugin,
+                    d.source.version,
+                    tr(d.status)
+                ),
+            )
+            .key(format!("dependency{i}")),
+        )
     }
     for circ in &s.m.project().circuits {
         c = c.child(
             line()
+                .key(format!("circuitRow{}", circ.id))
                 .child(label(t, &circ.name).w(270.))
                 .child(event(
                     s,
@@ -479,6 +468,13 @@ fn options(s: &State, t: Theme) -> El {
 }
 pub(super) fn dialog(s: &State, t: Theme, w: f32, h: f32) -> El {
     s.panels.ring.stops.borrow_mut().clear();
+    let scope = if let Some(host) = &s.panels.host {
+        format!("host-{:?}", std::mem::discriminant(host))
+    } else if let Some(modal) = &s.shell.modal {
+        format!("modal-{:?}", std::mem::discriminant(modal))
+    } else {
+        format!("page-{:?}", s.panels.page)
+    };
     let (title, body) = if let Some(d) = &s.panels.host {
         host(s, t, d)
     } else if let Some(m) = &s.shell.modal {
@@ -507,6 +503,7 @@ pub(super) fn dialog(s: &State, t: Theme, w: f32, h: f32) -> El {
     let width = (w - 28.).min(if compact { 515. } else { 834. });
     let height = (h - 30.).min(if compact { 252. } else { 618. });
     let mut header = line()
+        .key("header")
         .child(text(&title).font(type_::TITLE).color(t.text))
         .child(el().grow(1.));
     if s.panels.host.is_none() && s.panels.page.is_some() && s.shell.modal.is_none() {
@@ -524,9 +521,10 @@ pub(super) fn dialog(s: &State, t: Theme, w: f32, h: f32) -> El {
         .gap(13.)
         .shadow(10., 28., t.shadow)
         .child(header)
-        .child(el().h(1.).fill(t.separator))
+        .child(el().key("divider").h(1.).fill(t.separator))
         .child(
             col()
+                .key(scope)
                 .grow(1.)
                 .min_h(0.)
                 .scroll(ScrollSpec::default())

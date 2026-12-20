@@ -25,6 +25,7 @@ pub(super) fn memory(s: &State, t: Theme) -> El {
     let page = s.m.memory.page();
     let mut c = stack().child(
         line()
+            .key("controls")
             .child(label(
                 t,
                 format!("{}    {} × {} bits", part.kind.name(), cap, part.bits),
@@ -53,7 +54,9 @@ pub(super) fn memory(s: &State, t: Theme) -> El {
     let addresses = s.m.memory.addresses(cap).collect::<Vec<_>>();
     let mut table = col().gap(3.).key("hexTable");
     for chunk in addresses.chunks(4) {
-        let mut r = line().child(label(t, format!("{:08X}", chunk[0])).w(90.));
+        let mut r = line()
+            .key(format!("address{}", chunk[0]))
+            .child(label(t, format!("{:08X}", chunk[0])).w(90.));
         for &a in chunk {
             let v = data.map_or_else(|| "—".into(), |d| format!("{:0digits$X}", d.get(a)));
             r = r.child(
@@ -74,6 +77,7 @@ pub(super) fn memory(s: &State, t: Theme) -> El {
     if h.confirm.is_some() {
         return c.child(
             line()
+                .key("confirmation")
                 .child(label(t, tr("Clear all memory?")))
                 .child(event(s, t, tr("Cancel"), "keep", E::Memory(M::Cancel)))
                 .child(event(
@@ -85,24 +89,25 @@ pub(super) fn memory(s: &State, t: Theme) -> El {
                 )),
         );
     }
-    let mut fields = line();
+    let mut fields = line().key("memoryFields");
     for (i, id, name, v) in [
         (I::Address, "address", "Address", &h.address),
         (I::Last, "through", "Through", &h.through),
         (I::Word, "word", "Word", &h.word),
     ] {
         fields = fields
-            .child(label(t, tr(name)))
+            .child(label(t, tr(name)).key(format!("{id}Label")))
             .child(input(s, t, i, v, id, 105.))
     }
     c = c.child(fields);
     if let Err(e) = h.validate(part) {
-        c = c.child(label(t, e))
+        c = c.child(label(t, e).key("invalidRange"))
     } else if h.failed {
-        c = c.child(label(t, tr("Write failed")))
+        c = c.child(label(t, tr("Write failed")).key("writeError"))
     }
     c.child(
         line()
+            .key("actions")
             .child(event(
                 s,
                 t,
@@ -122,6 +127,7 @@ pub(super) fn memory(s: &State, t: Theme) -> El {
 }
 fn arrows(s: &State, t: Theme, plane: usize) -> El {
     line()
+        .key(format!("scroll{plane}"))
         .child(event(
             s,
             t,
@@ -144,6 +150,7 @@ pub(super) fn pla(s: &State, t: Theme) -> El {
     let issues = pla::issues(p);
     let mut c = stack().child(
         line()
+            .key("controls")
             .child(label(t, format!("{}  {a}", tr("Inputs"))))
             .child(arrows(s, t, 0))
             .child(label(t, format!("{}  {b}", tr("Outputs"))))
@@ -159,7 +166,7 @@ pub(super) fn pla(s: &State, t: Theme) -> El {
     let cols =
         grid.window(0, 0..a as usize, 7)
             .chain(grid.window(1, a as usize..(a + b) as usize, 7));
-    let mut header = line().child(label(t, tr("Term")).w(50.));
+    let mut header = line().key("columns").child(label(t, tr("Term")).w(50.));
     for j in cols.clone() {
         header = header.child(
             label(
@@ -170,7 +177,8 @@ pub(super) fn pla(s: &State, t: Theme) -> El {
                     format!("O{}", j - a as usize)
                 },
             )
-            .w(39.),
+            .w(39.)
+            .key(format!("column{j}")),
         )
     }
     let mut table = col()
@@ -180,7 +188,9 @@ pub(super) fn pla(s: &State, t: Theme) -> El {
         .key("matrix")
         .scroll(ScrollSpec::default());
     for r in grid.row.saturating_sub(4)..n as usize {
-        let mut row = line().child(label(t, format!("{r:02}")).w(50.));
+        let mut row = line()
+            .key(format!("row{r}"))
+            .child(label(t, format!("{r:02}")).w(50.));
         for j in cols.clone() {
             let v = if j < a as usize {
                 match p.input(r as u8, j as u8) {
@@ -218,16 +228,18 @@ pub(super) fn pla(s: &State, t: Theme) -> El {
     if s.panels.discard {
         return c.child(
             line()
+                .key("confirmation")
                 .child(label(t, tr("Discard changes?")))
                 .child(event(s, t, tr("Cancel"), "keep", E::Close))
                 .child(event(s, t, tr("Discard"), "discard", E::Pla(L::Discard))),
         );
     }
     if s.panels.pla_failed {
-        c = c.child(label(t, tr("Apply failed")))
+        c = c.child(label(t, tr("Apply failed")).key("applyError"))
     }
     c.child(
         line()
+            .key("actions")
             .child(event(s, t, tr("Clear"), "clear", E::Pla(L::Clear)))
             .child(event(s, t, tr("Undo clear"), "undo", E::Pla(L::Undo)))
             .child(event(s, t, tr("Apply"), "apply", E::Pla(L::Apply)))
@@ -249,7 +261,7 @@ pub(super) fn generator(s: &State, t: Theme) -> El {
     let op = |name: &str, key: &str, z: G, on: bool| {
         action(t, tr(name), key, Action::Panel(E::Generation(z)), on)
     };
-    let mut tabs = line();
+    let mut tabs = line().key("tabs");
     for (tab, key, name) in [
         (Tab::Inputs, "inputs", "Inputs"),
         (Tab::Outputs, "outputs", "Outputs"),
@@ -264,6 +276,7 @@ pub(super) fn generator(s: &State, t: Theme) -> El {
             let input_var = g.tab == Tab::Inputs;
             let f = if input_var { &g.inputs } else { &g.outputs };
             let mut vars = col()
+                .key(if input_var { "inputVars" } else { "outputVars" })
                 .gap(2.)
                 .min_h(145.)
                 .h(206.)
@@ -279,6 +292,7 @@ pub(super) fn generator(s: &State, t: Theme) -> El {
             }
             c = c.child(vars).child(
                 line()
+                    .key("variableActions")
                     .child(input(
                         s,
                         t,
@@ -307,13 +321,18 @@ pub(super) fn generator(s: &State, t: Theme) -> El {
             let n = a.inputs().len();
             let ins = grid.window(0, 0..n, 6);
             let outs = grid.window(1, n..n + a.outputs().len(), 6);
-            let mut header = line().child(label(t, "#").w(50.));
+            let mut header = line().key("columns").child(label(t, "#").w(50.));
             for i in ins.clone() {
-                header = header.child(label(t, settings::middle(&a.inputs()[i], 6)).w(51.))
+                header = header.child(
+                    label(t, settings::middle(&a.inputs()[i], 6))
+                        .w(51.)
+                        .key(format!("input{i}")),
+                )
             }
             for j in outs.clone() {
                 header = header.child(
                     label(t, settings::middle(a.outputs()[j - n].name(), 6))
+                        .key(format!("output{j}"))
                         .w(51.)
                         .color(t.indicator),
                 )
@@ -326,7 +345,9 @@ pub(super) fn generator(s: &State, t: Theme) -> El {
                 .scroll(ScrollSpec::default());
             let start = grid.row.saturating_sub(3);
             for r in start..a.rows().min(start + 55) {
-                let mut row = line().child(label(t, r.to_string()).w(50.));
+                let mut row = line()
+                    .key(format!("row{r}"))
+                    .child(label(t, r.to_string()).w(50.));
                 for i in ins.clone() {
                     row = row.child(
                         label(
@@ -337,7 +358,8 @@ pub(super) fn generator(s: &State, t: Theme) -> El {
                                 "0"
                             },
                         )
-                        .w(51.),
+                        .w(51.)
+                        .key(format!("input{i}")),
                     )
                 }
                 for j in outs.clone() {
@@ -358,6 +380,7 @@ pub(super) fn generator(s: &State, t: Theme) -> El {
             c = c
                 .child(
                     line()
+                        .key("truthControls")
                         .child(label(t, format!("{}  {n}", tr("Inputs"))))
                         .child(arrows(s, t, 0))
                         .child(label(
@@ -370,7 +393,7 @@ pub(super) fn generator(s: &State, t: Theme) -> El {
                 .child(table)
         }
         Tab::Expression => {
-            let mut outputs = line();
+            let mut outputs = line().key("outputList");
             for (i, out) in a.outputs().iter().enumerate() {
                 outputs = outputs.child(action(
                     t,
@@ -385,6 +408,7 @@ pub(super) fn generator(s: &State, t: Theme) -> El {
                 .child(input(s, t, I::Expression, &g.draft, "expression", 570.))
                 .child(
                     line()
+                        .key("expressionActions")
                         .child(op("Apply", "apply", G::Apply, false))
                         .child(op("Revert", "revert", G::Revert, false))
                         .child(op("Simplify", "simplify", G::Simplify, false))
@@ -404,9 +428,10 @@ pub(super) fn generator(s: &State, t: Theme) -> El {
         }
     }
     if let Some(e) = &g.error {
-        c = c.child(err(e))
+        c = c.child(err(e).key("generatorError"))
     }
     let mut build = line()
+        .key("buildControls")
         .child(input(s, t, I::Name, &g.name, "generatedName", 180.))
         .child(op("NAND", "nand", G::Nand, g.nand_only))
         .child(op("Two inputs", "two", G::Two, g.two_input_only));

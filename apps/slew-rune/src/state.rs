@@ -4,7 +4,7 @@ use slew_app::{
     DesktopSession, Layout, MAINTENANCE_INTERVAL, Preferences, Trigger, WorkspaceState,
     dialogs::{DialogState, ExportPreview, Response, settings::Op},
     input::{self, Composition, HoverState, KeyAction, KeyModifiers, Pointer, PointerButton},
-    inspector::{Form, Number, Value},
+    inspector::Number,
     menus::{self, Item},
     workspace::{
         Action, ActionContext, ActionEffect as Effect, WorkspaceExt, Zoom, dispatch_action,
@@ -30,10 +30,11 @@ pub enum Edit {
     Catalogue,
     Ports,
     Modal,
+    Color(usize, usize),
     Channel(usize),
     Argument(usize),
     Input(slew_core::Id, u8),
-    Text(usize, usize),
+    Text(usize, usize, bool),
     Number(usize, Number),
 }
 pub struct Popup {
@@ -43,7 +44,6 @@ pub struct Popup {
 pub struct State {
     pub shell: crate::shell::Shell,
     pub revision: u64,
-    paste: bool,
     pub m: WorkspaceState,
     pub session: DesktopSession,
     pub doc: DocumentView,
@@ -53,7 +53,7 @@ pub struct State {
     pub hover: HoverState,
     index: HoverIndex,
     pub edit: Option<Edit>,
-    pub draft: String,
+    pub fields: crate::fields::Fields,
     pub ime: Composition,
     pub popup: Option<Popup>,
     pub window: (f32, f32),
@@ -104,7 +104,6 @@ impl State {
         let mut s = Self {
             shell: Default::default(),
             revision: session.snapshot_revision(),
-            paste: false,
             m,
             session,
             doc: Default::default(),
@@ -114,7 +113,7 @@ impl State {
             hover: Default::default(),
             index: Default::default(),
             edit: None,
-            draft: String::new(),
+            fields: Default::default(),
             ime: Default::default(),
             popup: None,
             window: crate::SIZE,
@@ -254,14 +253,6 @@ impl State {
             return false;
         }
         self.shell.flush(tx);
-        if std::mem::take(&mut self.paste) {
-            let edit = self.edit;
-            tx.read_clipboard(move |s: &mut State, c, _| {
-                if s.edit == edit && edit.is_some() {
-                    s.text(c.text());
-                }
-            });
-        }
         tx.instant();
         let mut redraw = self.refresh() || scanned;
         if let Some(mut live) = self.live.take() {
@@ -432,85 +423,7 @@ impl State {
             self.sync(Trigger::Workspace);
         }
     }
-    pub fn begin(&mut self, edit: Edit, value: String) {
-        self.edit = Some(edit);
-        self.draft = value;
-        self.ime.unmark();
-    }
-    fn finish(&mut self) {
-        let (i, v) = match self.edit {
-            Some(Edit::Panel(slew_app::dialogs::Input::ThemeColor(slot))) => {
-                if let Some(rgb) = slew_app::workspace::interaction::parse_color(&self.draft, 3) {
-                    self.m.preview_color(slot, rgb.try_into().unwrap());
-                    self.m.finish_color(true);
-                    self.edit = None;
-                    self.sync(Trigger::Workspace)
-                }
-                return;
-            }
-            Some(Edit::Panel(slew_app::dialogs::Input::Number(i))) => {
-                use slew_app::dialogs::settings;
-                if let Some(value) =
-                    settings::spin(i, self.m.settings).and_then(|n| n.parse(&self.draft))
-                {
-                    let mut prefs = self.m.settings;
-                    settings::assign_number(
-                        &slew_editor::settings::registry::REGISTRY[i],
-                        &mut prefs,
-                        value as u32,
-                    );
-                    self.setting(Op::Set(i, Box::new(prefs)))
-                }
-                return;
-            }
-            Some(Edit::Input(id, bits)) => {
-                if let Some(value) = slew_editor::simulation::parse_input(&self.draft, bits) {
-                    self.m
-                        .editor
-                        .simulation
-                        .actions
-                        .push(slew_editor::SimulationAction::SetInput { id, value });
-                    self.edit = None;
-                    self.sync(Trigger::Workspace)
-                }
-                return;
-            }
-            Some(Edit::Argument(n)) => {
-                if let Some(slew_app::inspector::Row::Argument(id, key, _, _)) =
-                    Form::build(&self.m).rows.into_iter().nth(n)
-                {
-                    self.m
-                        .editor
-                        .simulation
-                        .plugin_arguments
-                        .insert((id, key), self.draft.clone());
-                }
-                self.edit = None;
-                return;
-            }
-            Some(Edit::Text(i, n)) => (i, Value::Text(self.draft.chars().take(n).collect())),
-            Some(Edit::Number(i, n)) => {
-                if let Some(v) = n.parse(&self.draft) {
-                    (i, Value::Number(v))
-                } else {
-                    return;
-                }
-            }
-            _ => {
-                self.edit = None;
-                return;
-            }
-        };
-        Form::apply(&mut self.m, i, v, false);
-        self.edit = None;
-        self.sync(Trigger::Workspace)
-    }
     fn text(&mut self, text: &str) -> bool {
-        if let Some(e) = self.edit {
-            self.draft.push_str(text);
-            self.typed(e);
-            return true;
-        }
         if self.m.text(text) {
             self.sync(Trigger::Workspace);
             true
@@ -519,7 +432,18 @@ impl State {
         }
     }
     pub fn composition(&mut self, evt: &Ime) -> bool {
-        if self.edit.is_none() && !input::accepts_text_input::<false>(&self.m, true) {
+        if let Some(edit) = self.edit {
+            // Rune delivers lifecycle events to the window even with a native
+            // field focused. Drop a pending preedit if the IME goes away.
+            if matches!(evt, Ime::Disabled)
+                && let Some(field) = self.fields.model(edit)
+            {
+                field.cancel_composition();
+                return true;
+            }
+            return false;
+        }
+        if self.blocked() || !input::accepts_text_input::<false>(&self.m, true) {
             return false;
         }
         match evt {
@@ -536,7 +460,11 @@ impl State {
             _ => false,
         }
     }
-    pub fn key(&mut self, e: &KeyEvent, down: bool, repeat: bool) -> bool {
+    pub fn key(&mut self, e: &KeyEvent, down: bool, tx: &mut Tx) -> bool {
+        let repeat = down && tx.key_repeat();
+        if self.edit.is_some() {
+            return true;
+        }
         let k = match &e.key {
             Key::Text(t) if t == " " => "Space".to_owned(),
             Key::Text(t) => t.clone(),
@@ -557,18 +485,13 @@ impl State {
             self.sync(Trigger::Workspace);
             return true;
         }
+        if e.key == Key::Tab && self.blocked() && !self.panels.trap_buttons() {
+            return false;
+        }
         if down && self.blocked() && self.panel_key(&k.to_lowercase(), e.mods) {
             return true;
         }
         if down && matches!(e.key, Key::Escape) {
-            if let Some(edit) = self.edit.take() {
-                if let Edit::Panel(f) = edit {
-                    self.panels.cancel_rename(f);
-                }
-                self.shell.invalid = false;
-                self.ime.unmark();
-                return true;
-            }
             if self.session.loading() && self.panels.host.is_none() {
                 self.act(Action::CancelLoad, [0.; 2]);
                 return true;
@@ -583,33 +506,6 @@ impl State {
                 self.dismiss();
                 return true;
             }
-        }
-        if self.edit.is_some() {
-            if down {
-                match &e.key {
-                    _ if e.mods.cmd || e.mods.ctrl => match k.to_lowercase().as_str() {
-                        "c" | "x" => {
-                            self.shell.copy = Some(self.draft.clone());
-                            if k.eq_ignore_ascii_case("x") {
-                                self.draft.clear();
-                                self.text("");
-                            }
-                        }
-                        "v" => self.paste = true,
-                        _ => {}
-                    },
-                    Key::Enter => self.finish(),
-                    Key::Backspace => {
-                        self.draft.pop();
-                        self.text("");
-                    }
-                    Key::Text(t) if !e.mods.cmd => {
-                        self.text(t);
-                    }
-                    _ => {}
-                }
-            }
-            return true;
         }
         if self.blocked() || self.popup.is_some() {
             return true;
@@ -664,6 +560,20 @@ impl State {
                 }
                 KeyAction::ResetCamera => {
                     self.zoom(Zoom::Reset);
+                    return true;
+                }
+                KeyAction::Paste => {
+                    let generation = self.generation;
+                    let focus = self.m.editor.simulation.keyboard_focus;
+                    tx.read_clipboard(move |s: &mut State, c, _| {
+                        if s.edit.is_none()
+                            && !s.blocked()
+                            && generation == s.generation
+                            && focus == s.m.editor.simulation.keyboard_focus
+                        {
+                            s.text(c.text());
+                        }
+                    });
                     return true;
                 }
                 KeyAction::Dispatch => {

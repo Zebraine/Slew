@@ -239,20 +239,25 @@ impl State {
             self.m.editor.sync_after_frame()
         }
     }
-    pub fn typed(&mut self, e: Edit) {
-        let v = &self.draft;
+    pub fn typed(&mut self, e: Edit, v: &str) {
         match e {
             Edit::Search => self.panels.settings.search(v),
+            // These fields invalidate a selection or a plugin check on change.
+            // Keep their shared state intact until validation or focus loss.
+            Edit::Panel(Input::Location(_) | Input::Path) => {}
             Edit::Panel(i) => self.panels.typing(&mut self.m, i, v),
             Edit::Catalogue => {
-                self.shell.nav.set_query(self.m.layout.tab, v.clone());
+                self.shell.nav.set_query(self.m.layout.tab, v.to_owned());
             }
-            Edit::Ports => self.shell.ports = v.clone(),
+            Edit::Ports => self.shell.ports = v.to_owned(),
             Edit::Modal | Edit::Channel(_) => {
                 self.shell.invalid = false;
                 match self.shell.modal.as_mut() {
-                    Some(Modal::Name(n)) => n.name = v.clone(),
-                    Some(Modal::Rate(r)) => r.clone_from(v),
+                    Some(Modal::Name(n)) => {
+                        n.name = v.to_owned();
+                        n.error.clear()
+                    }
+                    Some(Modal::Rate(r)) => *r = v.to_owned(),
                     Some(Modal::Color(_, _, bytes)) => {
                         if let Edit::Channel(i) = e {
                             if let Ok(b) = v.parse::<u8>() {
