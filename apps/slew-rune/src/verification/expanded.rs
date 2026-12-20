@@ -933,3 +933,5 @@ fn import_memory_images() {
         w.close();
     }
 }
+
+mod preferences;

@@ -1,0 +1,912 @@
+#![forbid(unsafe_code)]
+use super::*;
+use slew_app::dialogs::Input;
+use slew_editor::{
+    Settings,
+    shortcuts::{Command, Conflict},
+    theme::ColorSlot,
+};
+
+fn schemes(t: Theme, i: usize, current: Settings) -> El {
+    let mut choices = col().gap(5.);
+    for (r, chunk) in slew_editor::ColorScheme::ALL.chunks(3).enumerate() {
+        let mut line = row().key(format!("paletteRow{r}")).gap(6.);
+        for &color_scheme in chunk {
+            let next = Settings {
+                color_scheme,
+                ..current
+            };
+            let preview = slew_editor::ResolvedTheme::from(&Settings {
+                custom_colors: Default::default(),
+                ..next
+            });
+            let mut dots = row().key("swatches").gap(3.);
+            for slot in [
+                ColorSlot::Panel,
+                ColorSlot::Text,
+                ColorSlot::Accent,
+                ColorSlot::SignalHigh,
+            ] {
+                dots = dots.child(
+                    panels::swatch(&preview.color(slot).channels())
+                        .key(slot.key())
+                        .size(14., 12.),
+                );
+            }
+            let name = tr(color_scheme.name());
+            let on = current.color_scheme == color_scheme;
+            line = line.child(
+                control(t, name, on)
+                    .key(format!("scheme{}", color_scheme.name()))
+                    .grow(1.)
+                    .h(t.row + 19.)
+                    .min_w(0.)
+                    .child(
+                        col()
+                            .center()
+                            .gap(4.)
+                            .child(label(t, name).color(if on { t.knob } else { t.text }))
+                            .child(dots),
+                    )
+                    .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next)))),
+            );
+        }
+        choices = choices.child(line);
+    }
+    choices
+}
+fn custom_colors(s: &State, t: Theme) -> El {
+    let settings = s.m.display_settings();
+    let theme = slew_editor::ResolvedTheme::from(&settings);
+    let mut controls = col().gap(5.).child(
+        row()
+            .key("activeColors")
+            .center_y()
+            .justify_between()
+            .child(label(t, settings::colors::mode_name(settings.theme)).color(t.indicator))
+            .child(
+                button(t, tr("Reset custom colors"), false)
+                    .key("resetColors")
+                    .on_press(|s: &mut State| s.setting(Op::ResetColors(None))),
+            ),
+    );
+    for (i, (group, slots)) in settings::colors::groups().into_iter().enumerate() {
+        controls = controls.child(section(t, tr(group)).key(format!("group{i}")));
+        for &slot in slots {
+            let rgb = theme.color(slot).channels();
+            let open = s.panels.settings.picker == Some(slot);
+            let mut slot_view = col().key(slot.key()).gap(4.).child(
+                row()
+                    .key("controls")
+                    .center_y()
+                    .gap(t.gap)
+                    .child(
+                        label(t, tr(slew_editor::theme::slot_label(slot)))
+                            .grow(1.)
+                            .min_w(0.)
+                            .shrink()
+                            .truncate(),
+                    )
+                    .child(
+                        control(t, tr("Color"), open)
+                            .key(format!("pick-{}", slot.key()))
+                            .child(panels::swatch(&rgb))
+                            .on_press(move |s: &mut State| s.setting(Op::Picker(slot))),
+                    )
+                    .child(panels::field(
+                        s,
+                        t,
+                        Edit::Panel(Input::ThemeColor(slot)),
+                        &format!("#{}", panels::hex(&rgb)),
+                        &format!("theme-{}", slot.key()),
+                        98. * t.scale,
+                    ))
+                    .child(
+                        button(t, tr("Reset"), false)
+                            .key(format!("reset-{}", slot.key()))
+                            .on_press(move |s: &mut State| s.setting(Op::ResetColors(Some(slot)))),
+                    ),
+            );
+            if open {
+                for (channel, byte) in rgb.into_iter().enumerate() {
+                    slot_view = slot_view.child(
+                        row()
+                            .key(format!("rgb{channel}"))
+                            .gap(8.)
+                            .center_y()
+                            .child(label(t, ["R", "G", "B"][channel]).w(18.))
+                            .child(
+                                col().grow(1.).child(
+                                    slider(
+                                        t,
+                                        f32::from(byte) / 255.,
+                                        move |s, f, phase, cancel| {
+                                            if cancel {
+                                                s.m.finish_color(false);
+                                                return;
+                                            }
+                                            let mut value = rgb;
+                                            value[channel] = (f * 255.).round() as u8;
+                                            s.m.preview_color(slot, value);
+                                            if phase == Phase::Up {
+                                                s.m.finish_color(true);
+                                                s.sync(slew_app::Trigger::Workspace);
+                                            }
+                                        },
+                                    )
+                                    .key(format!("{}-{channel}", slot.key())),
+                                ),
+                            )
+                            .child(label(t, byte.to_string()).w(40.)),
+                    );
+                }
+            }
+            controls = controls.child(slot_view);
+        }
+    }
+    controls
+}
+fn recovery(s: &State, t: Theme) -> El {
+    use slew_editor::{SnapshotState, settings::recovery::utc_time};
+    let v = &s.m.host.recovery;
+    let status = match &v.state {
+        SnapshotState::Empty => tr("No recovery snapshot").into(),
+        SnapshotState::Available { source, saved_at } => format!(
+            "{}  ·  {}",
+            source.as_deref().unwrap_or(tr("Untitled")),
+            utc_time(*saved_at)
+        ),
+        SnapshotState::Damaged => tr("Damaged recovery snapshot").into(),
+        SnapshotState::Unavailable { .. } => tr("Recovery storage unavailable").into(),
+    };
+    let mut box_ = col()
+        .key("recovery")
+        .gap(6.)
+        .padding(12.)
+        .fill(t.bg)
+        .radius(8.)
+        .child(section(t, tr("Recovery snapshot")).key("heading"))
+        .child(label(t, status).key("status").wrap());
+    if let Some(e) = &v.error {
+        box_ = box_.child(label(t, tr(e)).key("error").wrap());
+    }
+    if let Some(path) = &v.directory {
+        box_ = box_.child(label(t, path).key("directory").wrap());
+    }
+    box_
+}
+pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
+    let (width, height) = (
+        (w - 32.).min(810. * t.scale.max(1.)),
+        (h - 40.).min(660. * t.scale.max(1.)),
+    );
+    let page = &s.panels.settings;
+    let mut categories = col()
+        .gap(4.)
+        .w(186. * t.scale)
+        .h_full()
+        .scroll(ScrollSpec::default());
+    for (i, c) in Category::ALL.into_iter().enumerate() {
+        categories = categories.child(
+            button(t, c.label(), page.category == c && page.query.is_empty())
+                .key(format!("category{i}"))
+                .on_press(move |s: &mut State| s.setting(Op::Category(c))),
+        );
+    }
+    let mut content = col()
+        .grow(1.)
+        .min_w(0.)
+        .gap(10.)
+        .h_full()
+        .scroll(ScrollSpec::default());
+    let query = page.query.trim().to_lowercase();
+    let current = s.m.settings;
+    let mut entries: Vec<_> = REGISTRY.iter().enumerate().collect();
+    entries.sort_by_key(|(_, e)| {
+        !matches!(
+            e.control,
+            Setting::Language | Setting::Theme | Setting::MaxFrameRate
+        )
+    });
+    for (i, e) in entries {
+        if !settings::visible(e, page.category, &query, current)
+            || (query.is_empty()
+                && matches!(e.control, Setting::Accent)
+                && current.color_scheme != slew_editor::ColorScheme::Default)
+        {
+            continue;
+        }
+        let mut controls = row().gap(4.).center_y().scroll_x();
+        let mut choice = |key: &str, name: &str, next: slew_editor::Settings| {
+            controls = std::mem::replace(&mut controls, row()).child(
+                button(t, name, current == next)
+                    .key(key.to_string())
+                    .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next)))),
+            );
+        };
+        match e.control {
+            Setting::Language => {
+                for l in Language::ALL {
+                    choice(
+                        l.code(),
+                        l.name(),
+                        slew_editor::Settings {
+                            language: l,
+                            ..current
+                        },
+                    );
+                }
+            }
+            Setting::Theme => {
+                for (k, name, theme) in [
+                    ("light", "Light", ThemeMode::Light),
+                    ("dark", "Dark", ThemeMode::Dark),
+                ] {
+                    choice(k, tr(name), slew_editor::Settings { theme, ..current });
+                }
+            }
+            Setting::MaxFrameRate => {
+                for (k, name, max_frame_rate) in [
+                    ("hz60", "60 Hz", MaxFrameRate::Hz60),
+                    ("hz120", "120 Hz", MaxFrameRate::Hz120),
+                    ("vsync", "VSync", MaxFrameRate::Vsync),
+                ] {
+                    choice(
+                        k,
+                        name,
+                        slew_editor::Settings {
+                            max_frame_rate,
+                            ..current
+                        },
+                    );
+                }
+            }
+            Setting::Toggle(f) => {
+                let mut next = current;
+                let flag = f(&mut next);
+                let v = *flag;
+                *flag = !v;
+                controls = controls.child(
+                    button(t, if v { "✓" } else { "–" }, v)
+                        .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next)))),
+                );
+            }
+            Setting::ColorScheme => controls = schemes(t, i, current),
+            Setting::Accent => {
+                for (n, accent) in slew_editor::Accent::ALL.into_iter().enumerate() {
+                    choice(
+                        &format!("accent{n}"),
+                        accent.label(),
+                        slew_editor::Settings { accent, ..current },
+                    );
+                }
+            }
+            Setting::SignalPalette => {
+                for (n, signal_palette) in slew_editor::SignalPalette::ALL.into_iter().enumerate() {
+                    choice(
+                        &format!("palette{n}"),
+                        signal_palette.name(),
+                        slew_editor::Settings {
+                            signal_palette,
+                            ..current
+                        },
+                    );
+                }
+            }
+            Setting::Zoom => {
+                for (key, name, default_zoom) in [
+                    ("defaultFit", "Fit to canvas", slew_editor::DefaultZoom::Fit),
+                    ("defaultActual", "100%", slew_editor::DefaultZoom::Actual),
+                ] {
+                    choice(
+                        key,
+                        tr(name),
+                        slew_editor::Settings {
+                            default_zoom,
+                            ..current
+                        },
+                    );
+                }
+            }
+            Setting::ProbeRadix => {
+                let all = slew_core::Radix::ALL;
+                let n = all
+                    .iter()
+                    .position(|c| *c == current.default_probe_radix)
+                    .unwrap();
+                choice(
+                    "radix",
+                    tr(current.default_probe_radix.name()),
+                    slew_editor::Settings {
+                        default_probe_radix: all[(n + 1) % all.len()],
+                        ..current
+                    },
+                );
+            }
+            Setting::FontFamily => {
+                use slew_editor::FontPreset::*;
+                for default_font_family in [Dialog, Monospace, Serif] {
+                    choice(
+                        default_font_family.family(),
+                        default_font_family.family(),
+                        slew_editor::Settings {
+                            default_font_family,
+                            ..current
+                        },
+                    );
+                }
+            }
+            Setting::FontStyle => {
+                for (k, name, bold, italic) in [
+                    ("plain", "Plain", false, false),
+                    ("bold", "Bold", true, false),
+                    ("italic", "Italic", false, true),
+                    ("boldItalic", "Bold italic", true, true),
+                ] {
+                    choice(
+                        k,
+                        tr(name),
+                        slew_editor::Settings {
+                            default_font_bold: bold,
+                            default_font_italic: italic,
+                            ..current
+                        },
+                    );
+                }
+            }
+            Setting::GateSize => {
+                use slew_core::GateSize::*;
+                for default_gate_size in [Narrow, Medium, Wide] {
+                    choice(
+                        default_gate_size.name(),
+                        tr(default_gate_size.name()),
+                        slew_editor::Settings {
+                            default_gate_size,
+                            ..current
+                        },
+                    );
+                }
+            }
+            Setting::Frequency
+            | Setting::FontSize
+            | Setting::Integer(..)
+            | Setting::RecentLimit
+            | Setting::AutosaveMinutes => {
+                if matches!(e.control, Setting::FontSize) {
+                    for (name, size) in [
+                        ("Auto", None),
+                        (
+                            "Manual",
+                            Some(current.default_font_size.or(page.manual).unwrap_or(14)),
+                        ),
+                    ] {
+                        choice(
+                            name,
+                            tr(name),
+                            Settings {
+                                default_font_size: size,
+                                ..current
+                            },
+                        );
+                    }
+                }
+                if let Some(n) = settings::spin(i, current)
+                    && (!matches!(e.control, Setting::FontSize)
+                        || current.default_font_size.is_some())
+                {
+                    controls = controls
+                        .child(
+                            button(t, "−", false)
+                                .key("decrement")
+                                .on_press(move |s: &mut State| s.setting(Op::Step(i, -1))),
+                        )
+                        .child(panels::field(
+                            s,
+                            t,
+                            Edit::Panel(slew_app::dialogs::Input::Number(i)),
+                            &n.format(),
+                            &format!("number{i}"),
+                            100.,
+                        ))
+                        .child(
+                            button(t, "+", false)
+                                .key("increment")
+                                .on_press(move |s: &mut State| s.setting(Op::Step(i, 1))),
+                        )
+                }
+            }
+            Setting::CustomColors => controls = custom_colors(s, t),
+            Setting::Density => {
+                for (n, density) in slew_editor::Density::ALL.into_iter().enumerate() {
+                    choice(
+                        &format!("density{n}"),
+                        density.label(),
+                        slew_editor::Settings { density, ..current },
+                    );
+                }
+            }
+            Setting::Scale => {
+                for ui_scale in slew_editor::UiScale::ALL {
+                    choice(
+                        &format!("scale{}", ui_scale.percent()),
+                        &format!("{}%", ui_scale.percent()),
+                        Settings {
+                            ui_scale,
+                            ..current
+                        },
+                    );
+                }
+            }
+        }
+        if matches!(e.control, Setting::Frequency) {
+            let v = &s.m.editor.simulation.view;
+            let mut presets = row().gap(4.).key("presets").scroll_x();
+            for hz in slew_editor::simulation::frequency::PRESETS {
+                let next = Settings {
+                    tick_hz: slew_editor::TickHz::new(hz).unwrap(),
+                    ..current
+                };
+                presets = presets.child(
+                    button(t, &format!("{hz} Hz"), current == next)
+                        .key(format!("preset{hz}"))
+                        .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next)))),
+                );
+            }
+            controls = col()
+                .gap(6.)
+                .child(controls.key("rate"))
+                .child(presets)
+                .child(
+                    button(t, tr("Automatic ticks"), v.automatic_ticks)
+                        .key("automaticTicks")
+                        .disabled(!v.has_clocks)
+                        .on_press(|s: &mut State| s.setting(Op::ToggleTicks)),
+                )
+                .child(
+                    label(
+                        t,
+                        if v.has_clocks {
+                            v.status().to_owned()
+                        } else {
+                            tr("No clock in this circuit").to_owned()
+                        },
+                    )
+                    .key("live"),
+                );
+        }
+        if matches!(e.control, Setting::AutosaveMinutes) && !current.files.autosave {
+            controls = col()
+                .child(controls.inert().opacity(0.5))
+                .child(label(t, tr("Enable autosave to edit the interval.")));
+        }
+        content = content.child(
+            col()
+                .key(e.key)
+                .gap(7.)
+                .padding(13.)
+                .radius(8.)
+                .fill(t.bg)
+                .child(
+                    row()
+                        .key("heading")
+                        .center_y()
+                        .justify_between()
+                        .child(label(t, tr(e.label)))
+                        .child(
+                            button(t, "↺", false)
+                                .key(format!("default{i}"))
+                                .help(tr("Reset to default"))
+                                .disabled(!e.changed(current, Settings::default()))
+                                .on_press(move |s: &mut State| {
+                                    if matches!(REGISTRY[i].control, Setting::CustomColors) {
+                                        s.setting(Op::ResetColors(None))
+                                    } else {
+                                        s.setting(Op::Set(i, Box::default()))
+                                    }
+                                }),
+                        ),
+                )
+                .child(
+                    text(tr(e.help))
+                        .font(t.font(type_::LABEL))
+                        .color(t.text_secondary)
+                        .wrap(),
+                )
+                .child(controls),
+        );
+    }
+    content = host_cards(s, t, content, &query);
+    if settings::recovery_visible(page.category, &query) {
+        content = content.child(recovery(s, t));
+    }
+    if page.category == Category::Shortcuts || !query.is_empty() {
+        content = shortcuts(s, t, content, &query);
+    }
+    use slew_app::dialogs::{Event, settings::Confirm};
+    use slew_editor::{FileAction, SettingsFileAction};
+    if let Some(c) = page.confirm {
+        let label_key = match c {
+            Confirm::Defaults => "Restore defaults?",
+            Confirm::Shortcuts => "Reset shortcuts?",
+            Confirm::Recovery => "Delete this recovery copy?",
+        };
+        categories = categories
+            .child(label(t, tr(label_key)).key("confirmation").wrap())
+            .child(
+                button(t, tr("Cancel"), false)
+                    .key("keepSettings")
+                    .on_press(|s: &mut State| s.setting(Op::Confirm(None))),
+            )
+            .child(
+                button(t, tr("Confirm"), true)
+                    .key("confirmSettings")
+                    .on_press(move |s: &mut State| s.setting(Op::Apply(c))),
+            );
+    } else {
+        categories = categories.child(
+            button(t, tr("Reset workspace layout"), false)
+                .key("resetLayout")
+                .on_press(|s: &mut State| {
+                    s.setting(Op::Host(slew_app::dialogs::PreferenceRequest::ResetLayout))
+                }),
+        );
+        if page.layout.is_some() {
+            categories = categories.child(
+                button(t, tr("Undo layout reset"), false)
+                    .key("undoLayout")
+                    .on_press(|s: &mut State| s.setting(Op::UndoLayout)),
+            );
+        }
+        for (name, key, file) in [
+            (
+                "Import settings",
+                "importSettings",
+                SettingsFileAction::Import,
+            ),
+            (
+                "Export settings",
+                "exportSettings",
+                SettingsFileAction::Export,
+            ),
+        ] {
+            categories = categories.child(button(t, tr(name), false).key(key).on_press(
+                move |s: &mut State| {
+                    s.act(
+                        Action::Panel(Event::File(FileAction::Settings(file))),
+                        [0.; 2],
+                    )
+                },
+            ));
+        }
+        for (name, key, confirm, show) in [
+            (
+                "Restore defaults",
+                "restoreSettings",
+                Confirm::Defaults,
+                true,
+            ),
+            (
+                "Reset shortcuts",
+                "restoreBindings",
+                Confirm::Shortcuts,
+                page.category == Category::Shortcuts,
+            ),
+            (
+                "Clear recovery",
+                "clearRecovery",
+                Confirm::Recovery,
+                settings::recovery_visible(page.category, &query) && s.m.host.recovery.can_clear(),
+            ),
+        ] {
+            if show {
+                categories = categories.child(
+                    button(t, tr(name), false)
+                        .key(key)
+                        .on_press(move |s: &mut State| s.setting(Op::Confirm(Some(confirm)))),
+                );
+            }
+        }
+    }
+    let search = panels::field(s, t, Edit::Search, &page.query, "search", 212.);
+    let header = row()
+        .key("settingsHeader")
+        .center_y()
+        .gap(10.)
+        .child(
+            text(tr("Settings"))
+                .font(t.font(type_::TITLE))
+                .color(t.text),
+        )
+        .child(el().grow(1.))
+        .child(search)
+        .child(
+            button(t, "×", false)
+                .key("dismiss")
+                .on_press(State::dismiss),
+        );
+    col()
+        .key("dialog")
+        .absolute((w - width) * 0.5, (h - height) * 0.5)
+        .size(width, height)
+        .fill(t.card)
+        .radius(13.)
+        .padding(20.)
+        .hit()
+        .gap(16.)
+        .child(header)
+        .child(
+            row()
+                .gap(18.)
+                .grow(1.)
+                .min_h(0.)
+                .key("settingsBody")
+                .child(categories.key("categories"))
+                .child(content.key("settingsList")),
+        )
+}
+
+fn shortcuts(s: &State, t: Theme, mut content: El, query: &str) -> El {
+    let b = &s.panels.settings.bindings;
+    let keys = s.m.settings.shortcuts;
+    for cmd in Command::ALL {
+        let chord = keys.get(cmd);
+        let key = chord.label(MAC);
+        if !slew_app::dialogs::bindings::matches(cmd, query) && !key.to_lowercase().contains(query)
+        {
+            continue;
+        }
+        let capture = b.capture == Some(cmd);
+        let mut card = col()
+            .key(format!("bind-{}", cmd.id()))
+            .padding(6.)
+            .gap(5.)
+            .radius(6.)
+            .fill(if b.highlight == Some(cmd) {
+                t.hover
+            } else {
+                t.bg
+            });
+        let mut line = row().key("command").center_y().gap(6.).child(
+            label(t, tr(cmd.label()))
+                .key("label")
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .wrap(),
+        );
+        if capture {
+            line = line.child(
+                button(t, tr("Cancel"), false)
+                    .key("cancelCapture")
+                    .on_press(|s: &mut State| s.setting(Op::CancelCapture)),
+            );
+            let hint = if let Some((original, attempt)) = s.shell.reassign {
+                format!(
+                    "{} → {}    ·    {}   {}",
+                    attempt.label(MAC),
+                    tr(original.label()),
+                    tr(cmd.label()),
+                    tr("Press a shortcut… Esc to cancel")
+                )
+            } else {
+                tr("Press a shortcut… Esc to cancel").to_owned()
+            };
+            card = card.child(label(t, hint).key("hint").wrap().color(t.indicator));
+        } else {
+            line = line
+                .child(
+                    button(t, &key, false)
+                        .key(format!("record-{}", cmd.id()))
+                        .on_press(move |s: &mut State| s.setting(Op::Capture(cmd))),
+                )
+                .child(
+                    button(t, tr("Reset"), false)
+                        .key(format!("restore-{}", cmd.id()))
+                        .disabled(chord == cmd.default_chord())
+                        .on_press(move |s: &mut State| s.setting(Op::Restore(cmd))),
+                );
+        }
+        card = card.child(line);
+        if let Some((c, error)) = b.error
+            && cmd == c
+        {
+            let mut actions = row().key("actions").gap(6.);
+            let message = match error {
+                Conflict::Fixed => tr(if b.unsupported.is_some() {
+                    "Unsupported key combination."
+                } else {
+                    "Reserved by a fixed shortcut."
+                })
+                .to_owned(),
+                Conflict::Command(other) => {
+                    if s.shell.reassign.is_none()
+                        && let Some(attempt) = b.attempted
+                    {
+                        actions = actions
+                            .child(
+                                button(t, tr("Swap"), false)
+                                    .key("swap")
+                                    .disabled(keys.swapped(cmd, other).is_err())
+                                    .on_press(move |s: &mut State| s.setting(Op::Swap(cmd, other))),
+                            )
+                            .child(button(t, tr("Replace"), false).key("reassign").on_press(
+                                move |s: &mut State| {
+                                    s.setting(Op::Jump(other));
+                                    s.setting(Op::Capture(other));
+                                    s.shell.reassign = Some((cmd, attempt));
+                                },
+                            ));
+                    }
+                    actions = actions.child(
+                        button(t, tr("Jump to conflict"), false)
+                            .key("jump")
+                            .on_press(move |s: &mut State| s.setting(Op::Jump(other))),
+                    );
+                    slew_editor::tf!("Already assigned to “{}”.", tr(other.label()))
+                }
+            };
+            if !capture {
+                actions = actions.child(
+                    button(t, tr("Cancel"), false)
+                        .key("cancelCapture")
+                        .on_press(|s: &mut State| s.setting(Op::CancelCapture)),
+                );
+            }
+            let attempted = b
+                .attempted
+                .map(|chord| chord.label(MAC))
+                .unwrap_or_default();
+            card = card
+                .child(
+                    label(t, format!("{attempted}   {message}"))
+                        .key("conflict")
+                        .wrap(),
+                )
+                .child(actions);
+        }
+        content = content.child(card);
+    }
+    content
+}
+
+fn host_cards(s: &State, t: Theme, mut content: El, q: &str) -> El {
+    use slew_app::dialogs::{Event, PreferenceRequest as Request};
+    use slew_editor::FileAction;
+    let page = &s.panels.settings;
+    let host = &s.m.host;
+    let show = |c, keys: &[&str]| {
+        if q.is_empty() {
+            page.category == c
+        } else {
+            settings::indexed(q, keys)
+        }
+    };
+    let file = |key: &str, caption: &str, f: FileAction| {
+        button(t, caption, false)
+            .key(key)
+            .on_press(move |s: &mut State| s.act(Action::Panel(Event::File(f)), [0.; 2]))
+    };
+    let copy = |path: &str| {
+        let value = path.to_owned();
+        row()
+            .key("location")
+            .gap(6.)
+            .center_y()
+            .child(label(t, path).min_w(0.).grow(1.).shrink().wrap())
+            .child(
+                button(
+                    t,
+                    tr(if page.copied.as_deref() == Some(path) {
+                        "Copied"
+                    } else {
+                        "Copy path"
+                    }),
+                    false,
+                )
+                .key("copy")
+                .on_press(move |s: &mut State| s.setting(Op::Copy(value.clone()))),
+            )
+    };
+    if show(
+        Category::Advanced,
+        &[
+            "Configuration",
+            "Copy path",
+            "Reset all",
+            "Import settings…",
+            "Export settings…",
+        ],
+    ) {
+        let mut card = col()
+            .key("configuration")
+            .gap(6.)
+            .child(section(t, tr("Configuration")).key("title"));
+        if let Some(path) = &host.config_path {
+            card = card.child(copy(path));
+        } else {
+            card = card.child(
+                label(t, tr("User configuration directory is unavailable."))
+                    .key("missing")
+                    .wrap(),
+            );
+        }
+        if let Some(err) = &host.config_error {
+            card = card.child(label(t, err).key("error").wrap()).child(
+                button(t, tr("Retry"), false)
+                    .key("retry")
+                    .on_press(|s: &mut State| s.setting(Op::Host(Request::Retry))),
+            );
+        }
+        content = content.child(card);
+    }
+    if show(
+        Category::Advanced,
+        &[
+            "plugins.fallback_directory",
+            "Plugin fallback directory",
+            "Clear fallback directory",
+        ],
+    ) {
+        let mut card = col()
+            .key("pluginFallback")
+            .gap(6.)
+            .child(section(t, tr("Plugin fallback directory")).key("title"));
+        if let Some(path) = &host.fallback_directory {
+            card = card.child(copy(&path.to_string_lossy()));
+        }
+        content = content.child(
+            card.child(
+                row()
+                    .key("actions")
+                    .gap(5.)
+                    .child(file(
+                        "chooseFallback",
+                        tr("Choose…"),
+                        FileAction::ChoosePluginFallback,
+                    ))
+                    .child(
+                        button(t, tr("Clear fallback directory"), false)
+                            .key("clearFallback")
+                            .disabled(host.fallback_directory.is_none())
+                            .on_press(|s: &mut State| {
+                                s.setting(Op::Host(Request::ClearPluginFallback))
+                            }),
+                    ),
+            ),
+        );
+    }
+    if show(
+        Category::Workspace,
+        &["Recent Projects", "Clear recent", "Reset workspace layout"],
+    ) {
+        let mut card = col()
+            .key("recent")
+            .gap(6.)
+            .child(section(t, tr("Recent Projects")).key("title"));
+        if s.m.recent.is_empty() {
+            card = card.child(label(t, tr("No recent projects")).key("empty"));
+        }
+        for (i, path) in
+            s.m.recent
+                .iter()
+                .take(s.m.settings.workspace.recent_limit)
+                .enumerate()
+        {
+            card = card.child(
+                file(
+                    &format!("recent{i}"),
+                    &settings::middle(path, 60),
+                    FileAction::OpenRecent(i),
+                )
+                .help(path),
+            );
+        }
+        content = content.child(
+            card.child(
+                file("clearRecent", tr("Clear recent"), FileAction::ClearRecent)
+                    .disabled(s.m.recent.is_empty()),
+            ),
+        );
+    }
+    content
+}

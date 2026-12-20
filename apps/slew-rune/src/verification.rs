@@ -25,11 +25,24 @@ impl TestWindow {
         Self::open(example(index))
     }
     fn open(path: PathBuf) -> Self {
+        let mut window = Self::with_state(State::new(Some(path.clone()), None));
+        window.until(|s| {
+            !s.session.loading()
+                && !s.m.editor.simulation.view.awaiting_snapshot
+                && s.doc.path.is_some()
+        });
+        assert_eq!(window.rt.state.doc.path, Some(path));
+        assert_eq!(
+            window.rt.state.m.editor.simulation.view.plugin_error_count,
+            0
+        );
+        window
+    }
+    fn with_state(s: State) -> Self {
         let gpu =
             Gpu::try_with_features(Gpu::instance(), None, rune_gpu::Features::empty()).unwrap();
         gpu.device
             .on_uncaptured_error(std::sync::Arc::new(|err| panic!("{err:?}")));
-        let s = State::new(Some(path.clone()), None);
         let mut rt = Runtime::new(
             s,
             ui::view,
@@ -48,24 +61,13 @@ impl TestWindow {
         let ui = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
         ui.attach_text(&mut rt.text.atlas);
         let off = Offscreen::new(&gpu.device, SIZE.0 as u32, SIZE.1 as u32);
-        let mut window = Self {
+        Self {
             rt,
             canvas: CanvasPass::default(),
             gpu,
             ui,
             off,
-        };
-        window.until(|s| {
-            !s.session.loading()
-                && !s.m.editor.simulation.view.awaiting_snapshot
-                && s.doc.path.is_some()
-        });
-        assert_eq!(window.rt.state.doc.path, Some(path));
-        assert_eq!(
-            window.rt.state.m.editor.simulation.view.plugin_error_count,
-            0
-        );
-        window
+        }
     }
     fn frame(&mut self, snap: Option<&str>) {
         self.frame_at_size(snap, (self.off.width, self.off.height))

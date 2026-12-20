@@ -4,7 +4,7 @@ use menus::Trigger;
 use rune::{Align, Side};
 
 pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32) -> El {
-    let top = if p.bar().is_some() { MENU_HEIGHT } else { 0. };
+    let top = if p.bar().is_some() { t.menu } else { 0. };
     let scrim = el()
         .key("scrim")
         .absolute(0., top)

@@ -9,9 +9,7 @@ pub(super) fn workspace(s: &State, t: Theme, width: f32, height: f32) -> El {
     let metrics = s.m.settings.density.metrics();
     let canonical = slew_editor::Density::Comfortable.metrics().sidebar;
     let limit = width * 0.46;
-    let width = canonical
-        .project(layout.sidebar_width, metrics.sidebar)
-        .min(limit);
+    let width = (canonical.project(layout.sidebar_width, metrics.sidebar) * t.scale).min(limit);
     let usable = (height - HANDLE).max(1.);
     let top = (usable * layout.split)
         .round()
@@ -57,12 +55,12 @@ pub(super) fn workspace(s: &State, t: Theme, width: f32, height: f32) -> El {
                         if across && d.dx < 0. {
                             start.sidebar_width = start
                                 .sidebar_width
-                                .min(metrics.sidebar.project(limit, canonical));
+                                .min(metrics.sidebar.project(limit / t.scale, canonical));
                         }
                         slew_app::workspace::layout::resize(
                             start,
                             across,
-                            slew_editor::Vec2F::new(d.dx, d.dy),
+                            slew_editor::Vec2F::new(d.dx / t.scale, d.dy),
                             usable,
                             metrics,
                         )
@@ -94,10 +92,10 @@ fn project(s: &State, t: Theme, width: f32) -> El {
     let mut pane = col()
         .key("project")
         .w_full()
-        .padding(6.)
-        .gap(4.)
+        .padding(t.gap * 1.5)
+        .gap(t.gap)
         .fill(t.card);
-    let mut tabs = row().gap(2.).min_h(28.).center_y();
+    let mut tabs = row().gap(2.).min_h(t.row + 1.).center_y();
     for (key, name, id) in [
         ("circuits", "Project", LayoutTab::Circuits),
         ("components", "Components", LayoutTab::Components),
@@ -163,7 +161,7 @@ fn project(s: &State, t: Theme, width: f32) -> El {
             } else {
                 "projectFilter"
             })
-            .min_h(28.)
+            .min_h(t.row + 1.)
             .gap(3.)
             .child(
                 panels::field(
@@ -373,7 +371,7 @@ pub(super) fn extra(s: &State, t: Theme, n: usize, r: Row) -> El {
             ("⇊", AppearanceBack),
         ]
         .into_iter()
-        .fold(row().gap(5.).min_h(28.), |r, (title, cmd)| {
+        .fold(row().gap(5.).min_h(t.row + 1.), |r, (title, cmd)| {
             r.child(item(t, Item::new(title, Action::Command(cmd)), None, [0.; 2]).key(cmd.id()))
         }),
         Row::Bits(bits) => bits
@@ -381,7 +379,7 @@ pub(super) fn extra(s: &State, t: Theme, n: usize, r: Row) -> El {
             .enumerate()
             .fold(col().gap(2.), |c, (i, chunk)| {
                 c.child(chunk.iter().enumerate().fold(
-                    row().key(format!("bits{i}")).gap(1.).min_h(28.),
+                    row().key(format!("bits{i}")).gap(1.).min_h(t.row + 1.),
                     |r, (j, (v, a))| {
                         r.child(
                             item(t, Item::new(v, a.clone()), None, [0.; 2])

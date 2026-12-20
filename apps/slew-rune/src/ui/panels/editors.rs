@@ -182,6 +182,7 @@ pub(super) fn pla(s: &State, t: Theme) -> El {
         )
     }
     let table = virtual_list(
+        s,
         "matrix",
         "row",
         n as usize,
@@ -341,6 +342,7 @@ pub(super) fn generator(s: &State, t: Theme) -> El {
                 )
             }
             let table = virtual_list(
+                s,
                 "truth",
                 "row",
                 a.rows(),

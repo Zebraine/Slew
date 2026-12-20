@@ -88,6 +88,14 @@ impl State {
         } else {
             Preferences::load(&mut m)
         };
+        Self::start(path, mode, m, prefs)
+    }
+    pub(crate) fn start(
+        path: Option<PathBuf>,
+        mode: Option<String>,
+        mut m: WorkspaceState,
+        prefs: Preferences,
+    ) -> Self {
         let wake = Arc::new(OnceLock::<rune::Waker>::new());
         let signal = wake.clone();
         let pending = Arc::new(AtomicBool::new(false));
@@ -255,6 +263,20 @@ impl State {
             return false;
         }
         self.shell.flush(tx);
+        let page = &self.panels.settings;
+        if self.panels.page == Some(slew_app::workspace::Dialog::Settings)
+            && self.panels.host.is_none()
+        {
+            if page.reset_search_scroll.take() || page.reveal_category.take().is_some() {
+                tx.scroll_to_instant("settingsList", 0., 0.);
+            }
+            if let Some(cmd) = page.reveal_command.take() {
+                tx.scroll_center_unless_visible_in_instant(
+                    "settingsList",
+                    format!("bind-{}", cmd.id()),
+                );
+            }
+        }
         tx.instant();
         let mut redraw = self.refresh() || scanned;
         if let Some(mut live) = self.live.take() {
@@ -399,6 +421,7 @@ impl State {
         self.update_hover();
     }
     pub fn setting(&mut self, op: Op) {
+        self.shell.reassign = None;
         self.edit = None;
         let layout = self.m.layout;
         let (s, effects) = self.panels.setting(op, &mut self.m, self.doc.dirty, layout);
@@ -478,15 +501,30 @@ impl State {
             other => format!("{other:?}"),
         };
         let km = mods(e.mods);
-        if down
-            && self.panels.settings.bindings.handle_key(
-                &mut self.m.settings.shortcuts,
-                &k.to_lowercase(),
-                km,
-                repeat,
-                MAC,
-            )
-        {
+        if down && self.panels.settings.bindings.capture.is_some() {
+            let page = &mut self.panels.settings;
+            let mut keys = self.m.settings.shortcuts;
+            let b = &mut page.bindings;
+            let key = k.to_lowercase();
+            let capture = b.capture;
+            b.handle_key(&mut keys, &key, km, repeat, MAC);
+            // A command cannot be unbound. Reassign its owner first on a copy
+            // and publish both chords together only after validation succeeds.
+            if b.capture.is_none() {
+                if let Some((cmd, chord)) = self.shell.reassign.take()
+                    && key != "escape"
+                    && key != "esc"
+                    && let Err(conflict) = keys.bind(cmd, chord)
+                {
+                    b.error = Some((cmd, conflict));
+                    b.attempted = Some(chord);
+                    b.capture = Some(cmd);
+                    page.reveal_command.set(Some(cmd));
+                    return true;
+                }
+                self.m.settings.shortcuts = keys;
+            }
+            page.reveal_command.set(capture);
             self.sync(Trigger::Workspace);
             return true;
         }

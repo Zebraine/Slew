@@ -1,0 +1,238 @@
+#![forbid(unsafe_code)]
+use super::*;
+use slew_editor::{ColorScheme, Density, UiScale};
+
+struct Profile(PathBuf);
+impl Profile {
+    fn new(name: &str) -> Self {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "target/test-profiles/{name}-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+    fn window(&self) -> TestWindow {
+        let mut m = slew_app::WorkspaceState::default();
+        let prefs = slew_app::Preferences::at(Some(self.0.join("preferences.json")), &mut m);
+        let mut w = TestWindow::with_state(State::start(None, None, m, prefs));
+        w.until(|s| !s.session.loading() && !s.m.editor.simulation.view.awaiting_snapshot);
+        w
+    }
+}
+impl Drop for Profile {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+impl TestWindow {
+    fn reveal(&mut self, scope: &str, key: &str) {
+        self.rt
+            .update(|_, tx| tx.scroll_center_unless_visible_in_instant(scope, key));
+        self.frame(None);
+    }
+    fn pref(&mut self, key: &str) {
+        self.reveal("settingsList", key);
+        self.click(key)
+    }
+    fn chord(&mut self, k: char) {
+        self.key(
+            Key::Command(k),
+            Mods {
+                cmd: true,
+                ctrl: true,
+                ..Mods::NONE
+            },
+        );
+    }
+}
+#[test]
+fn settings_colors_and_metrics() {
+    let mut w = TestWindow::new(0);
+    w.click("settings");
+    w.click("category2");
+    for scheme in ColorScheme::ALL {
+        w.pref(&format!("scheme{}", scheme.name()));
+        assert_eq!(w.rt.state.m.settings.color_scheme, scheme);
+        let p = slew_editor::ResolvedTheme::from(&w.rt.state.m.settings);
+        assert_eq!(p.palette.mode, ThemeMode::Light);
+    }
+    w.pref("schemeDefault");
+    w.pref("accent2");
+    assert_eq!(w.rt.state.m.settings.accent, slew_editor::Accent::Teal);
+    w.reveal("settingsList", "theme-canvas");
+    w.replace("theme-canvas", "#123456");
+    w.key(Key::Enter, Mods::NONE);
+    assert_eq!(
+        w.rt.state.m.settings.custom_colors.light.canvas,
+        Some([18, 52, 86])
+    );
+    w.pref("dark");
+    w.pref("pick-signal_high");
+    w.reveal("settingsList", "signal_high-0");
+    let ([x, y, width, _], _) = w.rt.presented("signal_high-0").unwrap();
+    w.rt.pointer_down(x + 10., y + 8.);
+    w.rt.pointer_move(x + width - 2., y + 8.);
+    w.frame(None);
+    assert_eq!(
+        w.rt.state
+            .m
+            .display_settings()
+            .custom_colors
+            .dark
+            .signal_high
+            .unwrap()[0],
+        255
+    );
+    assert_eq!(w.rt.state.m.settings.custom_colors.dark.signal_high, None);
+    w.rt.pointer_up(x + width - 2., y + 8.);
+    w.frame(None);
+    assert_eq!(
+        w.rt.state
+            .m
+            .settings
+            .custom_colors
+            .dark
+            .signal_high
+            .unwrap()[0],
+        255
+    );
+    w.pref("reset-signal_high");
+    assert_eq!(w.rt.state.m.settings.custom_colors.dark.signal_high, None);
+    w.reveal("settingsList", "theme-accent");
+    w.replace("theme-accent", "BDFACE");
+    w.key(Key::Enter, Mods::NONE);
+    assert_eq!(
+        w.rt.state.m.settings.custom_colors.dark.accent,
+        Some([189, 250, 206])
+    );
+    w.pref("resetColors");
+    assert_eq!(w.rt.state.m.settings.custom_colors.dark, Default::default());
+    assert_eq!(
+        w.rt.state.m.settings.custom_colors.light.canvas,
+        Some([18, 52, 86])
+    );
+    let metrics = |w: &TestWindow| {
+        [
+            w.rt.presented("menubar").unwrap().0[3],
+            w.rt.presented("sidebar").unwrap().0[2],
+            w.rt.presented("menu1").unwrap().0[3],
+        ]
+    };
+    let normal = metrics(&w);
+    w.pref("density1");
+    assert_eq!(w.rt.state.m.settings.density, Density::Compact);
+    let compact = metrics(&w);
+    assert!(compact.iter().zip(normal).all(|(x, y)| *x < y));
+    w.pref("scale125");
+    assert_eq!(w.rt.state.m.settings.ui_scale, UiScale::P125);
+    assert!(metrics(&w).iter().zip(compact).all(|(x, y)| *x > y));
+    w.click("category0");
+    w.pref("zh-CN");
+    assert_eq!(w.rt.state.m.language(), Language::SimplifiedChinese);
+    w.pref("en");
+    w.click("dismiss");
+    w.close();
+}
+#[test]
+fn shortcut_conflicts() {
+    let mut w = TestWindow::new(0);
+    w.click("settings");
+    w.click("category4");
+    let default = w.rt.state.m.settings.shortcuts;
+    let conflict = |w: &mut TestWindow| {
+        w.pref("record-file.save");
+        w.chord('n');
+        assert!(w.rt.presented("conflict").is_some());
+    };
+    conflict(&mut w);
+    w.click("cancelCapture");
+    assert_eq!(w.rt.state.m.settings.shortcuts, default);
+    conflict(&mut w);
+    w.click("jump");
+    w.visible_in("settingsList", "bind-file.new");
+    assert_eq!(w.rt.state.panels.settings.bindings.highlight, Some(C::New));
+    conflict(&mut w);
+    w.click("swap");
+    assert_eq!(
+        w.rt.state.m.settings.shortcuts,
+        default.swapped(C::Save, C::New).unwrap()
+    );
+    w.pref("restore-file.save");
+    w.click("swap");
+    assert_eq!(w.rt.state.m.settings.shortcuts, default);
+    conflict(&mut w);
+    w.click("reassign");
+    assert_eq!(w.rt.state.panels.settings.bindings.capture, Some(C::New));
+    w.chord('j');
+    let keys = w.rt.state.m.settings.shortcuts;
+    assert_eq!(keys.get(C::Save), default.get(C::New));
+    assert_eq!(keys.get(C::New).label(false), "Ctrl+J");
+    w.pref("restore-file.save");
+    w.pref("restore-file.new");
+    assert_eq!(w.rt.state.m.settings.shortcuts, default);
+    w.click("dismiss");
+    w.close();
+}
+#[test]
+fn settings_transfer() {
+    let profile = Profile::new("settings");
+    let mut w = profile.window();
+    w.click("settings");
+    w.click("category2");
+    w.pref("dark");
+    w.pref("schemeNord");
+    let saved = w.rt.state.m.settings;
+    let path = profile.0.join("export.json");
+    w.click("exportSettings");
+    w.picker_ready();
+    w.submit_path(&path);
+    assert!(matches!(
+        w.rt.state.panels.host,
+        Some(H::SettingsMessage {
+            title: "Settings exported",
+            ..
+        })
+    ));
+    w.click("cancel");
+    w.pref("light");
+    assert_ne!(saved, w.rt.state.m.settings);
+    w.click("importSettings");
+    w.picker_ready();
+    w.submit_path(&path);
+    assert!(matches!(
+        w.rt.state.panels.host,
+        Some(H::ImportSettings { .. })
+    ));
+    w.click("import");
+    assert!(matches!(
+        w.rt.state.panels.host,
+        Some(H::SettingsMessage {
+            title: "Settings imported",
+            ..
+        })
+    ));
+    assert_eq!(w.rt.state.m.settings, saved);
+    w.click("cancel");
+    let data = fs::read_to_string(&path).unwrap();
+    for bad in [
+        "bad json".to_owned(),
+        data.replacen('{', r#"{"unknown":4,"#, 1),
+    ] {
+        fs::write(&path, bad).unwrap();
+        w.click("importSettings");
+        w.picker_ready();
+        w.submit_path(&path);
+        assert!(matches!(
+            w.rt.state.panels.host,
+            Some(H::SettingsMessage {
+                title: "Settings file error",
+                ..
+            })
+        ));
+        w.click("cancel");
+        assert_eq!(w.rt.state.m.settings, saved);
+    }
+    w.click("dismiss");
+    w.close();
+}

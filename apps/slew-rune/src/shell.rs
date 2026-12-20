@@ -31,6 +31,10 @@ pub struct Shell {
     pub modal: Option<Modal>,
     pub ports: String,
     pub invalid: bool,
+    pub reassign: Option<(
+        slew_editor::shortcuts::Command,
+        slew_editor::shortcuts::Chord,
+    )>,
     rename: Option<slew_core::Id>,
 }
 impl Shell {
@@ -102,6 +106,7 @@ impl State {
         self.popup = None;
         self.edit = None;
         self.ime.unmark();
+        self.shell.reassign = None;
         self.panels.present_host(h);
         if self.panels.picker().is_some_and(|p| !p.scanned) {
             self.pick(picker::Op::Refresh)

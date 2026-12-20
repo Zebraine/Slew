@@ -1,10 +1,8 @@
 //! Native edit models live only as long as their fields are mounted. Rune calls
 //! the edit lens for focus synchronization as well as keyboard and pointer edits.
+use crate::ui::Theme;
 use crate::{State, state::Edit};
-use rune::{
-    El, Key, KeyEvent, TextEdit, Tx,
-    tok::{Theme, type_},
-};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, tok::type_};
 use slew_app::{
     Trigger,
     dialogs::{Event, HostDialog, Input, generation, settings},
@@ -63,7 +61,7 @@ impl Fields {
             .map(|f| &mut f.model)
     }
 
-    fn input(&self, edit: Edit, value: &str, active: bool) -> El {
+    fn input(&self, t: Theme, edit: Edit, value: &str, active: bool) -> El {
         let mut mounted = self.mounted.borrow_mut();
         let field = if let Some(f) = mounted.iter_mut().find(|f| f.edit == edit) {
             if !active && f.model.text != value {
@@ -80,7 +78,7 @@ impl Fields {
         };
         field.visible = true;
         field.model.focused = active;
-        rune::text_input(&field.model, type_::LABEL)
+        rune::text_input(&field.model, t.font(type_::LABEL))
     }
 }
 
@@ -123,19 +121,20 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
         t.indicator
     };
     let active = s.edit == Some(edit);
+    let reveal = id.to_owned();
     let mut input = s
         .fields
-        .input(edit, value, active)
+        .input(t, edit, value, active)
         .key(id)
         .label(placeholder)
         .placeholder(placeholder, t.text_secondary)
         .color(t.text)
         .caret_color(t.indicator)
         .fill(t.bg)
-        .px(7.)
-        .py(5.)
+        .px(t.gap * 1.75)
+        .py(t.gap * 1.25)
         .w(width)
-        .min_h(28.)
+        .min_h(t.row + 1.)
         .radius(5.)
         .border(
             1.,
@@ -148,8 +147,9 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
         .focus_ring(1.5, 1., border)
         .focus_ring_always()
         .on_edit_opt(move |s: &mut State| s.fields.model(edit))
-        .on_focus_change(move |s: &mut State, focused, _| {
+        .on_focus_change(move |s: &mut State, focused, tx| {
             if focused {
+                tx.scroll_into_view(reveal.clone());
                 if s.edit != Some(edit)
                     && let Some(model) = s.fields.model(edit)
                 {
@@ -177,7 +177,7 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
     input = if matches!(edit, Edit::Text(_, _, true)) {
         input.min_h(54.).indent_with_tab(false)
     } else {
-        input.single_line().h(28.)
+        input.single_line().h(t.row + 1.)
     };
     let container = rune::col().key(format!("{id}-field")).w(width).child(input);
     if invalid {
@@ -245,6 +245,9 @@ impl State {
     // Capture only focus management. Rune keeps caret navigation, clipboard,
     // composition, selection and undo/redo local to the focused TextEdit.
     pub fn capture(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.panels.settings.bindings.capture.is_some() && self.edit.is_none() {
+            return self.key(e, true, tx);
+        }
         if self.placement.is_some() {
             if e.key == Key::Escape {
                 self.placement = None;

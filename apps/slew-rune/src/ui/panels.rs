@@ -119,6 +119,7 @@ fn modal(s: &State, t: Theme, m: &Modal) -> (&'static str, El) {
 // Keys and extents depend only on the row index. Read cell contents from
 // the current state when Rune mounts the visible window, including wheel-only frames.
 fn virtual_list(
+    s: &State,
     scope: &'static str,
     prefix: &'static str,
     count: usize,
@@ -126,7 +127,7 @@ fn virtual_list(
     height: f32,
     build: impl Fn(&State, usize) -> El + 'static,
 ) -> El {
-    const ROW: f32 = 32.;
+    let row_height = chrome(s).row + 5.;
     let key = move |i| format!("{prefix}{i}");
     col()
         .key(scope)
@@ -141,13 +142,13 @@ fn virtual_list(
                 .growth(rune::GrowthSpec::default())
                 .virtual_rows(
                     count,
-                    ROW,
+                    row_height,
                     move |_: &State, i| key(i).into(),
-                    move |s: &State, i| build(s, i).h(ROW),
+                    move |s: &State, i| build(s, i).h(row_height),
                 )
                 .virtual_rows_version(prefix)
-                .virtual_row_heights(|_: &State, _| ROW)
-                .virtual_row_heights_version(ROW.to_bits())
+                .virtual_row_heights(move |_: &State, _| row_height)
+                .virtual_row_heights_version(row_height.to_bits())
                 .reveal_selected(true)
                 .virtual_selected_row(selected.map(key).as_deref()),
         )
@@ -196,6 +197,7 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker) -> (&'static str, El) {
         c = c.child(crumbs)
     }
     let entries = virtual_list(
+        s,
         "listing",
         "entry",
         p.entries().len(),
