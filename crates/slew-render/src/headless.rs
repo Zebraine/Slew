@@ -1,0 +1,244 @@
+//! Display-free project export using the same scene and CPU target as the desktop.
+use crate::{SceneSink, cpu};
+use slew_core::{Id, Project};
+use slew_editor::{
+    Camera, ColorScheme, Editor, Language, PointF, RectF, Settings, SimulationView, ThemeMode,
+    Vec2F,
+    appearance::AppearanceEditor,
+    bounds,
+    drawing::{self, CircuitCache, Viewport},
+    i18n,
+};
+
+#[derive(Clone, Debug)]
+pub struct RenderOptions {
+    pub circuit: Option<Id>,
+    pub appearance: bool,
+    pub theme: ThemeMode,
+    pub scheme: ColorScheme,
+    pub language: Language,
+    /// Physical pixels per logical point.
+    pub scale: f32,
+    /// Camera magnification. Without a fixed frame, fit any supplied pixel dimensions.
+    pub zoom: Option<f32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// World units around measured content. Ignored for an explicit viewport.
+    pub padding: f32,
+    pub show_grid: bool,
+    /// Logical crop after camera zoom. Pixel dimensions can override its size.
+    pub viewport: Option<RectF>,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            circuit: None,
+            appearance: false,
+            theme: ThemeMode::Light,
+            scheme: ColorScheme::Default,
+            language: Language::English,
+            scale: 1.,
+            zoom: None,
+            width: None,
+            height: None,
+            padding: 40.,
+            show_grid: true,
+            viewport: None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct RenderedImage {
+    pub png: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    /// Logical crop in zoomed document coordinates.
+    pub viewport: RectF,
+    pub circuit_id: Id,
+    pub circuit_name: String,
+}
+
+fn valid(rect: RectF) -> bool {
+    rect.is_finite() && rect.size().is_finite() && rect.width() > 0. && rect.height() > 0.
+}
+
+impl RenderOptions {
+    fn frame(&self, bounds: RectF) -> Result<(Viewport, u32, u32), String> {
+        let scale = self.scale;
+        let zoom = self
+            .zoom
+            .unwrap_or_else(|| match (self.viewport, self.width, self.height) {
+                (Some(_), ..) | (_, None, None) => 1.,
+                (_, w, h) => {
+                    (w.map_or(f32::INFINITY, |v| v as f32 / bounds.width()))
+                        .min(h.map_or(f32::INFINITY, |v| v as f32 / bounds.height()))
+                        / scale
+                }
+            });
+        let size = self
+            .viewport
+            .map_or_else(|| bounds.size() * zoom, |v| v.size());
+        let w = self.width.unwrap_or_else(|| (size.x * scale).ceil() as u32);
+        let h = self
+            .height
+            .unwrap_or_else(|| (size.y * scale).ceil() as u32);
+        if !cpu::supported(w, h) {
+            return Err(format!(
+                "Invalid PNG dimensions {w} x {h} (limit {} pixels, 32768 per side)",
+                cpu::MAX_PIXELS
+            ));
+        }
+        let rect = if let Some(v) = self.viewport {
+            RectF::from_min_size(
+                v.min,
+                Vec2F::new(
+                    self.width.map_or(v.width(), |_| w as f32 / scale),
+                    self.height.map_or(v.height(), |_| h as f32 / scale),
+                ),
+            )
+        } else {
+            RectF::from_center_size(
+                (bounds.center().to_vec() * zoom).to_point(),
+                Vec2F::new(w as f32, h as f32) / scale,
+            )
+        };
+        if !valid(rect) || !(rect.size() / zoom).is_finite() || !(bounds.size() * zoom).is_finite()
+        {
+            return Err("Invalid render viewport or zoom".into());
+        }
+        Ok((
+            Viewport {
+                rect,
+                camera: Camera {
+                    zoom,
+                    offset: -rect.min.to_vec(),
+                },
+            },
+            w,
+            h,
+        ))
+    }
+}
+
+/// Render a circuit definition, optionally using an instance's read-only snapshot.
+/// No selection, pointer or editing overlays are included.
+pub fn render_project_png(
+    project: &Project,
+    simulation: Option<&SimulationView>,
+    options: &RenderOptions,
+) -> Result<RenderedImage, String> {
+    if !(0.25..=8.).contains(&options.scale)
+        || options.zoom.is_some_and(|z| !z.is_finite() || z <= 0.)
+        || !options.padding.is_finite()
+        || options.padding < 0.
+        || options.viewport.is_some_and(|v| !valid(v))
+        || options.width == Some(0)
+        || options.height == Some(0)
+    {
+        return Err("Expected scale 0.25..8, positive zoom and dimensions, nonnegative padding and a finite viewport".into());
+    }
+    let id = options.circuit.unwrap_or(project.main);
+    let definition = project
+        .circuit(id)
+        .ok_or_else(|| format!("Unknown circuit {id}"))?;
+    let circuit = &definition.circuit;
+    let settings = Settings {
+        theme: options.theme,
+        color_scheme: options.scheme,
+        language: options.language,
+        show_grid: options.show_grid,
+        ..Settings::default()
+    };
+    let sink = SceneSink::new(options.scale);
+    let blank = SimulationView::default();
+    let mut cache = CircuitCache::default();
+    let symbol = options.appearance.then(|| {
+        let editor: Editor =
+            Editor::new(Project::single(&definition.name, circuit.clone()), settings);
+        (editor, definition.editable_appearance())
+    });
+    let mut draw = |frame: &Viewport| {
+        let painter = sink.painter(frame.rect, &settings);
+        if let Some((editor, appearance)) = &symbol {
+            drawing::appearance(
+                &painter,
+                frame,
+                editor,
+                &AppearanceEditor::default(),
+                appearance,
+                None,
+            );
+        } else {
+            drawing::circuit(
+                &painter,
+                frame,
+                circuit,
+                &Default::default(),
+                simulation.unwrap_or(&blank),
+                &mut cache,
+                settings.editor_display(),
+            );
+        }
+    };
+    i18n::with_language(settings.language, || {
+        // Measure at unit zoom before framing. Grid geometry alone misses labels,
+        // rotated artwork and dynamic plugin ink. Keep the background out of this pass.
+        let bounds = options.viewport.unwrap_or_else(|| {
+            let mut rect = RectF::EMPTY;
+            if let Some((_, appearance)) = &symbol {
+                let (a, b) = appearance.bounds();
+                rect = RectF::from_points(bounds::pos(a), bounds::pos(b));
+            } else {
+                for c in &circuit.components {
+                    rect = rect.union(bounds::bounds(c));
+                }
+                for w in &circuit.wires {
+                    rect.extend_with(bounds::pos(w.a));
+                    rect.extend_with(bounds::pos(w.b));
+                }
+            }
+            if rect == RectF::EMPTY {
+                rect = RectF::from_center_size(PointF::ZERO, Vec2F::new(320., 200.));
+            }
+            draw(&Viewport {
+                rect,
+                camera: Camera {
+                    zoom: 1.,
+                    offset: -rect.min.to_vec(),
+                },
+            });
+            let scene = sink.take();
+            for op in &scene {
+                rect = rect.union(op.bounds(&sink));
+            }
+            sink.recycle(scene);
+            rect.expand(options.padding)
+        });
+        let (frame, width, height) = options.frame(bounds)?;
+        let viewport = frame.rect;
+        drawing::background(
+            &sink.painter(viewport, &settings),
+            &frame,
+            settings.show_grid,
+            settings.show_origin_marker,
+        );
+        draw(&frame);
+        // Keep exact integer dimensions even at fractional scale and nonzero origins.
+        let png = cpu::render_sized(&sink, viewport, &sink.take(), width, height, options.scale)?
+            .encode_png()
+            .map_err(|e| e.to_string())?;
+        Ok(RenderedImage {
+            png,
+            width,
+            height,
+            viewport,
+            circuit_id: id,
+            circuit_name: definition.name.clone(),
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests;
