@@ -7,7 +7,7 @@ fn point(rt: &mut Runtime<State>, name: &str) -> (f32, f32) {
     rt.pointer_move(x, y);
     (x, y)
 }
-fn click(rt: &mut Runtime<State>, name: &str) {
+pub(super) fn click(rt: &mut Runtime<State>, name: &str) {
     let (x, y) = point(rt, name);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -18,7 +18,7 @@ fn handle(rt: &mut Runtime<State>, name: &str, dx: f32, dy: f32) {
     rt.pointer_move(x + dx, y + dy);
     rt.pointer_up(x + dx, y + dy);
 }
-fn present(rt: &Runtime<State>, name: &str) {
+pub(super) fn present(rt: &Runtime<State>, name: &str) {
     let ([x, y, w, h], _) = rt
         .presented(name)
         .unwrap_or_else(|| panic!("missing {name}"));
