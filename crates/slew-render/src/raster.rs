@@ -40,6 +40,14 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
+    /// Convert premultiplied CPU tiles to the straight RGBA used by the atlas.
+    pub fn from_pixmap(map: &tiny_skia::Pixmap) -> Self {
+        Self::new(RgbaImage::from_fn(map.width(), map.height(), |x, y| {
+            let p = map.pixels()[(y * map.width() + x) as usize].demultiply();
+            Rgba([p.red(), p.green(), p.blue(), p.alpha()])
+        }))
+    }
+
     pub fn new(rgba: RgbaImage) -> Self {
         Self {
             rgba,

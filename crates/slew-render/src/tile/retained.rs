@@ -3,19 +3,28 @@
 use super::Wires;
 use crate::{
     SceneSink, cpu,
-    raster::{Cache, budget},
+    raster::{Bitmap, Cache, budget},
 };
 use slew_core::Id;
 use slew_editor::{
     Editor, PointF, RectF, ResolvedTheme, Settings, Vec2F, drawing::Viewport,
     editor::ProjectObserver, scene::DrawOp,
 };
+use std::rc::Rc;
 
 /// A cache entry owns the release guard. Stamps hold only the handle needed
 /// for submission, so eviction can schedule release even during prepaint.
 pub trait RetainedTexture {
     type Handle;
     fn handle(&self) -> Self::Handle;
+}
+
+impl RetainedTexture for Rc<Bitmap> {
+    type Handle = Self;
+
+    fn handle(&self) -> Self {
+        self.clone()
+    }
 }
 
 const NORMAL_ZOOM: f32 = 0.75;
@@ -32,10 +41,19 @@ struct Body<T> {
     size: Vec2F,
     texture: T,
 }
+#[derive(Clone)]
 pub struct Stamp<T> {
     pub index: usize,
     pub rect: RectF,
     pub texture: T,
+}
+
+impl PartialEq for Stamp<Rc<Bitmap>> {
+    fn eq(&self, other: &Self) -> bool {
+        self.index == other.index
+            && self.rect == other.rect
+            && Rc::ptr_eq(&self.texture, &other.texture)
+    }
 }
 pub struct Bodies<T: RetainedTexture> {
     enabled: bool,

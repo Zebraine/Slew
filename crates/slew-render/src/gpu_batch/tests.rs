@@ -41,6 +41,118 @@ fn image(r: RectF) -> DrawOp {
 }
 
 #[test]
+fn retained_live_replay_orders_stamps_reuses_buffers_and_limits_compaction() {
+    let sink = SceneSink::new(1.);
+    let view = rect(3., 5., 80., 50.);
+    let text = DrawOp::Text(TextOp::new(
+        PointF::new(10., 12.),
+        Align::LeftTop,
+        "Tiny",
+        Font::monospace(2.),
+        Rgba8::WHITE,
+    ));
+    let scene = [solid(view), text, solid(view)];
+    let bitmap = Rc::new(Bitmap::new(image::RgbaImage::new(8, 8)));
+    let stamps = [0, 1, 1, 3].map(|index| Stamp {
+        index,
+        rect: rect(4., 7., 4., 4.),
+        texture: bitmap.clone(),
+    });
+    let mut frame = GpuFrame::default();
+    let mut batcher = GpuBatcher::new();
+    let mut record = |frame: &mut GpuFrame| {
+        batcher
+            .record_live_into(&sink, view, &scene, &stamps, true, frame)
+            .unwrap();
+    };
+    record(&mut frame);
+    let buffers = (
+        frame.textures.as_ptr(),
+        frame.shapes.as_ptr(),
+        frame.draws.as_ptr(),
+    );
+    record(&mut frame);
+    assert_eq!(
+        buffers,
+        (
+            frame.textures.as_ptr(),
+            frame.shapes.as_ptr(),
+            frame.draws.as_ptr()
+        )
+    );
+    use DrawBatch::*;
+    assert_eq!(
+        frame.draws,
+        [
+            Clip(0),
+            Texture(0),
+            Shapes(0..1),
+            Texture(1),
+            Texture(2),
+            Shapes(1..2),
+            Texture(3)
+        ]
+    );
+    assert!(
+        frame
+            .textures
+            .iter()
+            .all(|q| Rc::ptr_eq(&q.bitmap, &bitmap) && q.dest == [1., 2., 5., 6.])
+    );
+    batcher
+        .record_live_into(&sink, view, &scene, &[], false, &mut frame)
+        .unwrap();
+    assert!(!frame.textures.is_empty());
+    assert!(
+        frame
+            .textures
+            .iter()
+            .all(|q| !Rc::ptr_eq(&q.bitmap, &bitmap))
+    );
+    assert!(
+        !batcher
+            .record(&sink, view, &scene, RasterMode::Exact)
+            .unwrap()
+            .textures
+            .is_empty()
+    );
+    assert!(
+        batcher
+            .record_live_into(&sink, view, &[], &stamps, true, &mut frame)
+            .is_err()
+    );
+}
+
+#[test]
+fn aligned_compact_contacts_share_a_texel_but_fractional_edges_keep_coverage() {
+    let sink = SceneSink::new(2.);
+    let view = rect(0., 0., 16., 12.);
+    let scene = [
+        solid(rect(0.5, 1., 3., 3.)),
+        solid(rect(1., 1., 4., 4.)),
+        solid(rect(0.25, 1., 3., 3.)),
+    ];
+    let mut batcher = GpuBatcher::new();
+    let mut frame = GpuFrame::default();
+    batcher
+        .record_live_into(&sink, view, &scene, &[], true, &mut frame)
+        .unwrap();
+    assert_eq!(frame.shapes.len(), 1);
+    assert_eq!(frame.textures.len(), 2);
+    assert!(Rc::ptr_eq(
+        &frame.textures[0].bitmap,
+        &frame.textures[1].bitmap
+    ));
+    assert_eq!(frame.textures[0].dest, [0.5, 1., 3.5, 4.]);
+    assert_eq!(frame.textures[0].bitmap.rgba.as_raw(), &[255; 4]);
+    batcher
+        .record_live_into(&sink, view, &scene, &[], false, &mut frame)
+        .unwrap();
+    assert_eq!(frame.shapes.len(), 3);
+    assert!(frame.textures.is_empty());
+}
+
+#[test]
 fn instance_buffer_layouts() {
     assert_eq!(
         (size_of::<ShapeInstance>(), align_of::<ShapeInstance>()),

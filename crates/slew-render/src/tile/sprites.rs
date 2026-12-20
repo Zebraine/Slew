@@ -83,10 +83,7 @@ impl Sprites {
                 None,
             );
         }
-        let b = Bitmap::new(RgbaImage::from_fn(n, n, |x, y| {
-            let p = map.pixels()[(y * n + x) as usize].demultiply();
-            Rgba([p.red(), p.green(), p.blue(), p.alpha()])
-        }));
+        let b = Bitmap::from_pixmap(&map);
         let cost = b.cost();
         Some((origin, self.cache.insert(key, b, cost)))
     }

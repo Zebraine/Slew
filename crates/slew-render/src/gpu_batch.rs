@@ -2,7 +2,7 @@
 //! Only the two instance types are buffer records. Draw commands, clips and
 //! texture owners stay on the host. All colors are straight sRGB.
 
-use crate::{SceneSink, cpu, paint::Target, raster::Bitmap, text::RasterMode};
+use crate::{SceneSink, cpu, paint::Target, raster::Bitmap, text::RasterMode, tile::Stamp};
 use slew_editor::{
     PointF, RectF, Rgba8, Vec2F,
     scene::{DrawOp, GridDots, Placement, Stroke},
@@ -29,7 +29,7 @@ use paths::PathCache;
 mod tests;
 
 /// A self-contained replay. Texture handles remain valid after cache eviction.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct GpuFrame {
     /// Original logical scene coordinates, including a possibly negative origin.
     pub viewport: RectF,
@@ -125,6 +125,7 @@ pub struct PathCacheStats {
 #[derive(Default)]
 pub struct GpuBatcher {
     paths: PathCache,
+    contacts: crate::raster::Cache<Rgba8, Bitmap, 64>,
     clip_ids: HashMap<[u32; 4], u32>,
 }
 
@@ -175,6 +176,56 @@ impl GpuBatcher {
         scale: f32,
         text_mode: RasterMode,
     ) -> Result<GpuFrame, String> {
+        let mut frame = GpuFrame {
+            viewport,
+            width,
+            height,
+            scale,
+            ..Default::default()
+        };
+        self.replay(sink, scene, text_mode, &[], false, &mut frame)?;
+        Ok(frame)
+    }
+
+    /// Replay a live canvas into reusable storage. Body stamps sit between
+    /// balanced runs of operations, in the order emitted by the editor.
+    /// Pass no stamps and disable compaction for full-detail previews.
+    pub fn record_live_into(
+        &mut self,
+        sink: &SceneSink,
+        viewport: RectF,
+        scene: &[DrawOp],
+        stamps: &[Stamp<Rc<Bitmap>>],
+        compact: bool,
+        frame: &mut GpuFrame,
+    ) -> Result<(), String> {
+        frame.viewport = viewport;
+        frame.scale = sink.scale();
+        (frame.width, frame.height) = cpu::dimensions(viewport, frame.scale);
+        frame.clips.clear();
+        frame.shapes.clear();
+        frame.grids.clear();
+        frame.textures.clear();
+        frame.draws.clear();
+        self.replay(sink, scene, RasterMode::Live, stamps, compact, frame)
+    }
+
+    fn replay(
+        &mut self,
+        sink: &SceneSink,
+        scene: &[DrawOp],
+        text_mode: RasterMode,
+        stamps: &[Stamp<Rc<Bitmap>>],
+        compact: bool,
+        frame: &mut GpuFrame,
+    ) -> Result<(), String> {
+        let GpuFrame {
+            viewport,
+            width,
+            height,
+            scale,
+            ..
+        } = *frame;
         if !viewport.is_finite()
             || !viewport.size().is_finite()
             || viewport.width() <= 0.
@@ -188,33 +239,36 @@ impl GpuBatcher {
         self.clip_ids.clear();
         let mut recorder = Recorder {
             batcher: self,
-            frame: GpuFrame {
-                viewport,
-                width,
-                height,
-                scale,
-                clips: Vec::new(),
-                shapes: Vec::new(),
-                grids: Vec::new(),
-                textures: Vec::new(),
-                draws: Vec::new(),
-            },
+            frame,
             text_mode,
+            compact,
             active: None,
             error: None,
         };
-        sink.replay(&mut recorder, scene, viewport, scale)?;
+        let mut first = 0;
+        for stamp in stamps {
+            let ops = scene
+                .get(first..stamp.index)
+                .ok_or("Invalid body stamp index")?;
+            if !ops.is_empty() || recorder.active.is_none() {
+                sink.replay(&mut recorder, ops, viewport, scale)?;
+            }
+            recorder.bitmap_scaled(stamp.rect, &stamp.texture);
+            first = stamp.index;
+        }
+        sink.replay(&mut recorder, &scene[first..], viewport, scale)?;
         if let Some(error) = recorder.error {
             return Err(error.into());
         }
-        Ok(recorder.frame)
+        Ok(())
     }
 }
 
 struct Recorder<'a> {
     batcher: &'a mut GpuBatcher,
-    frame: GpuFrame,
+    frame: &'a mut GpuFrame,
     text_mode: RasterMode,
+    compact: bool,
     active: Option<u32>,
     error: Option<&'static str>,
 }
@@ -262,6 +316,10 @@ impl Recorder<'_> {
 }
 
 impl Target for Recorder<'_> {
+    fn compact(&self) -> bool {
+        self.compact
+    }
+
     fn text_mode(&self) -> RasterMode {
         self.text_mode
     }
@@ -302,6 +360,29 @@ impl Target for Recorder<'_> {
             || (radius > 0. && radius + offset <= 0.)
         {
             return false;
+        }
+        // Compact ports are opaque, pixel-aligned squares between body
+        // stamps. A padded solid texel lets consecutive ports and bodies
+        // share an atlas draw without moving any ink past a live operation.
+        if self.compact
+            && radius == 0.
+            && stroke.width == 0.
+            && fill.a == 255
+            && rect.width().max(rect.height()) <= 8.
+        {
+            let dest = self.relative(rect);
+            let scale = self.frame.scale;
+            if dest.iter().all(|v| (v * scale).fract() == 0.) {
+                let contacts = &mut self.batcher.contacts;
+                let bitmap = contacts.get(&fill).unwrap_or_else(|| {
+                    let pixel = image::Rgba([fill.r, fill.g, fill.b, fill.a]);
+                    let bitmap = Bitmap::new(image::RgbaImage::from_pixel(1, 1, pixel));
+                    let cost = bitmap.cost();
+                    contacts.insert(fill, bitmap, cost)
+                });
+                self.texture(dest, bitmap);
+                return true;
+            }
         }
         let origin = self.frame.viewport.min;
         let outset = Vec2F::splat(offset + stroke.width * 0.5);
@@ -403,7 +484,7 @@ impl Target for Recorder<'_> {
         match self
             .batcher
             .paths
-            .raster(path, color, stroke, &self.frame, clip)
+            .raster(path, color, stroke, self.frame, clip)
         {
             Ok(Some((dest, bitmap))) => self.texture(dest, bitmap),
             Ok(None) => (),
