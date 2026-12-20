@@ -36,6 +36,8 @@
 !/apps/**/Cargo.toml
 !/apps/**/build.rs
 !/apps/**/src/**/*.rs
+!/apps/slew-rune/Cargo.lock
+!/apps/slew-rune/README.md
 !/apps/slew-bench/comparisons/evaluator-hotpath.md
 !/apps/slew-bench/comparisons/wire-editing.md
 !/apps/slew-bench/comparisons/wire-editing.py

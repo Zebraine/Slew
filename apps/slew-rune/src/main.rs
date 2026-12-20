@@ -1,0 +1,260 @@
+#![forbid(unsafe_code)]
+mod bench;
+mod live;
+mod render;
+mod shell;
+mod state;
+mod ui;
+#[cfg(test)]
+mod verification;
+
+use rune::{
+    AppSpec, CloseResponse, QuitResponse,
+    compose::{Compositor, DeviceKey, Frame},
+};
+use slew_app::Trigger;
+use slew_render::{SceneSink, gpu_batch::GpuBatcher, text::RasterMode};
+use state::State;
+use std::{path::PathBuf, time::Instant};
+
+const MAC: bool = cfg!(target_os = "macos");
+const SIZE: (f32, f32) = (1440., 900.);
+const PREVIEW_SLOT: u32 = 124;
+const SLOT: u32 = 123;
+const EXAMPLES: [&str; 3] = [
+    "counter.lrs",
+    "pipeline-interrupt/pipeline-interrupt.lrs",
+    "lumenOS/lumen_soc.lrs",
+];
+fn example(i: usize) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/cli")
+        .join(EXAMPLES[i])
+        .canonicalize()
+        .unwrap()
+}
+
+#[derive(Default)]
+struct CanvasPass {
+    gpu: Option<(DeviceKey, rune_gpu::TextureFormat, render::Canvas)>,
+    preview: Option<render::Canvas>,
+    slots: u8,
+    scene: Option<SceneSink>,
+    batcher: GpuBatcher,
+    generation: u64,
+    timings: [f64; 2],
+}
+impl Compositor<State> for CanvasPass {
+    fn render(&mut self, f: &mut Frame<'_, State>) {
+        let clear = f.rt.clear_color();
+        let key = f.device_key();
+        let size = f.rt.viewport();
+        f.prepare_ui();
+        let s = &mut f.rt.state;
+        s.window = size;
+        s.frames += 1;
+        self.slots = 0;
+        if !matches!(
+            s.panels.host,
+            Some(slew_app::dialogs::HostDialog::ExportPreview(_))
+        ) {
+            self.preview = None;
+        }
+        f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
+            let preview = site.mark == PREVIEW_SLOT;
+            if site.mark != SLOT && !preview {
+                return;
+            }
+            let [x, y, w, h] = site.instance.rect;
+            let scale = site.scale;
+            if w < 1. || h < 1. || scale <= 0. {
+                return;
+            }
+            if !preview {
+                s.slot = [x / scale, y / scale];
+                s.size(w / scale, h / scale);
+            }
+            let origin = [x - site.origin[0], y - site.origin[1]];
+            if self
+                .gpu
+                .as_ref()
+                .is_none_or(|(k, fmt, _)| *k != key || *fmt != site.format)
+            {
+                eprintln!(
+                    "canvas target {:?} scale={scale} slot={:?} size={:?}",
+                    site.format, site.instance.rect, site.size
+                );
+                eprintln!("adapter {:?}", f.device.adapter_info());
+                self.preview = None;
+                self.gpu = Some((key, site.format, render::Canvas::new(f.device, site.format)));
+            }
+            let canvas = &mut self.gpu.as_mut().unwrap().2;
+            let scene = self.scene.get_or_insert_with(|| SceneSink::new(scale));
+            if self.generation != s.generation {
+                self.preview = None;
+                canvas.clear_textures();
+                scene.clear_project_caches();
+                self.batcher.clear_caches();
+                self.generation = s.generation;
+            }
+            let canvas = if preview {
+                self.preview
+                    .get_or_insert_with(|| canvas.sibling(f.device, site.format))
+            } else {
+                canvas
+            };
+            let start = Instant::now();
+            scene.set_scale(scale);
+            scene.reset_scene();
+            let input = s.pointer.sample(s.view.camera, s.view.rect);
+            let mut settings = s.m.display_settings();
+            let mut rect = s.view.rect;
+            if preview {
+                let Some(slew_app::dialogs::HostDialog::ExportPreview(v)) = &s.panels.host else {
+                    return;
+                };
+                rect = slew_editor::RectF::from_min_size(
+                    slew_editor::PointF::ZERO,
+                    slew_editor::Vec2F::new(w / scale, h / scale),
+                );
+                v.rect.set(rect);
+                settings.show_grid = v.grid;
+                scene.circuit(&s.m.editor, &settings, v.viewport(), None);
+            } else if s.art() {
+                scene.appearance(&s.m.editor, &s.m.appearance, &settings, &input)
+            } else {
+                scene.circuit(&s.m.editor, &settings, s.view, Some(&input));
+            }
+            let ops = scene.take();
+            let frame = self
+                .batcher
+                .record(scene, rect, &ops, RasterMode::Live)
+                .expect("canvas batch");
+            scene.recycle(ops);
+            let upload = Instant::now();
+            let [left, top] = origin.map(|n| n.round() as u32);
+            let slot = [
+                left,
+                top,
+                ((origin[0] + w).round() as u32).saturating_sub(left),
+                ((origin[1] + h).round() as u32).saturating_sub(top),
+            ];
+            let target = slew_render::gpu_batch::RenderTarget::embedded(
+                origin,
+                site.size,
+                slot,
+                Some(site.scissor),
+            );
+            canvas.prepare(f.device, f.queue, &frame, target);
+            canvas.render(pass, site.scissor);
+            self.slots |= if preview { 2 } else { 1 };
+            if preview {
+                return;
+            }
+            self.timings = [
+                upload.elapsed().as_secs_f64() * 1e3,
+                start.elapsed().as_secs_f64() * 1e3,
+            ];
+            if let Some(l) = s.live.as_mut() {
+                l.cache = canvas.cache_stats();
+            }
+            if let Some(probe) = s.probe.as_mut() {
+                probe.record(
+                    s.view.camera.zoom,
+                    self.timings,
+                    canvas.last_frame_stats(),
+                    canvas.cache_stats(),
+                );
+            }
+        });
+        if !s.session.closed() {
+            s.session.frame_opportunity()();
+        }
+        if s.live.is_some()
+            && matches!(s.panels.host, Some(slew_app::dialogs::HostDialog::Unsaved))
+            && f.rt.presented("discard").is_some()
+            && f.rt.a11y_json().contains("Unsaved changes")
+        {
+            f.rt.state.live.as_mut().unwrap().veto_frame = true;
+        }
+    }
+    fn release_gpu(&mut self) {
+        self.preview = None;
+        self.gpu = None;
+    }
+}
+
+fn main() {
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next();
+    if first.as_deref() == Some(std::ffi::OsStr::new("--print-plugin-runtime")) {
+        println!(
+            r#"{{"abi":{},"private_disk_cache":{}}}"#,
+            slew_core::plugin::api::ABI_VERSION,
+            cfg!(target_os = "linux")
+        );
+        return;
+    }
+    let (mode, path) = if first.as_deref() == Some(std::ffi::OsStr::new("--verify")) {
+        let mode = args.next().expect("missing verification mode");
+        (
+            Some(mode.into_string().expect("invalid verification mode")),
+            Some(args.next().map_or_else(|| example(0), PathBuf::from)),
+        )
+    } else {
+        (None, first.map(PathBuf::from))
+    };
+    let mut spec = AppSpec::without_init("Slew · Rune", SIZE, ui::view);
+    spec.min_size = Some((660., 470.));
+    spec.setup = Some(|s, wake| {
+        let _ = s.wake.set(wake);
+    });
+    spec.poll = Some(State::poll);
+    spec.on_key = Some(|s, e, tx| s.key(e, true, tx.key_repeat()));
+    let native = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let created = native.clone();
+    let released = native.clone();
+    spec.with_init(move || {
+        let mut state = State::new(path, mode);
+        state.native = native;
+        state
+    })
+    .on_window(move |handle| *created.borrow_mut() = Some(handle.clone()))
+    .on_window_released(move |_| *released.borrow_mut() = None)
+    .on_key_up_capture(|s, e, _| s.key(e, false, false))
+    .on_modifiers(|s, m, _| s.pointer.mods = slew_app::input::modifiers(state::mods(m), MAC))
+    .on_ime(|s, e, _| s.composition(e))
+    .on_focus(|s, active, _| {
+        s.active = active;
+        if !active {
+            s.m.blur();
+            s.pointer = Default::default();
+            s.update_hover();
+            s.sync(Trigger::Workspace);
+        }
+        s.present()
+    })
+    .on_visibility(|s, v, _| {
+        s.visible = v;
+        s.present()
+    })
+    .on_close_request(|s, _| {
+        eprintln!("native close request");
+        s.sync(Trigger::Close);
+        if s.session.closed() {
+            CloseResponse::Close
+        } else {
+            CloseResponse::Defer
+        }
+    })
+    .on_quit_request(|s, _| {
+        s.sync(Trigger::Close);
+        if s.session.closed() {
+            QuitResponse::Quit
+        } else {
+            QuitResponse::Defer
+        }
+    })
+    .compositor(CanvasPass::default())
+    .run();
+}

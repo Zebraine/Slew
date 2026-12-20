@@ -1,0 +1,472 @@
+use super::*;
+use rune::{
+    Env, Ime, Key, KeyEvent, Mods, PointerButton, Runtime,
+    render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer},
+};
+use slew_app::{
+    inspector::{Control, Form, Row},
+    workspace::{WorkspaceExt, Zoom},
+};
+use slew_editor::{Language, MaxFrameRate, ThemeMode, editor::Tool};
+use std::{fs, time::Duration};
+
+#[cfg(test)]
+mod expanded;
+struct TestWindow {
+    rt: Runtime<State>,
+    canvas: CanvasPass,
+    gpu: Gpu,
+    ui: Renderer,
+    off: Offscreen,
+}
+impl TestWindow {
+    fn new(index: usize) -> Self {
+        Self::open(example(index))
+    }
+    fn open(path: PathBuf) -> Self {
+        let gpu =
+            Gpu::try_with_features(Gpu::instance(), None, rune_gpu::Features::empty()).unwrap();
+        gpu.device
+            .on_uncaptured_error(std::sync::Arc::new(|err| panic!("{err:?}")));
+        let s = State::new(Some(path.clone()), None);
+        let mut rt = Runtime::new(
+            s,
+            ui::view,
+            SIZE,
+            Env {
+                scale: 1.,
+                system_dark: false,
+            },
+        );
+        rt.poll = Some(State::poll);
+        rt.on_key = Some(|s, e, _| s.key(e, true, false));
+        rt.hooks.on_key_up_capture = Some(|s, e, _| s.key(e, false, false));
+        rt.hooks.on_ime = Some(|s, e, _| s.composition(e));
+        let ui = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+        ui.attach_text(&mut rt.text.atlas);
+        let off = Offscreen::new(&gpu.device, SIZE.0 as u32, SIZE.1 as u32);
+        let mut window = Self {
+            rt,
+            canvas: CanvasPass::default(),
+            gpu,
+            ui,
+            off,
+        };
+        window.until(|s| {
+            !s.session.loading()
+                && !s.m.editor.simulation.view.awaiting_snapshot
+                && s.doc.path.is_some()
+        });
+        assert_eq!(window.rt.state.doc.path, Some(path));
+        assert_eq!(
+            window.rt.state.m.editor.simulation.view.plugin_error_count,
+            0
+        );
+        window
+    }
+    fn frame(&mut self, snap: Option<&str>) {
+        let Self {
+            rt,
+            canvas,
+            gpu,
+            ui,
+            off,
+        } = self;
+        rt.frame(if snap.is_some() { 0.55 } else { 1. / 60. });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        canvas.render(&mut Frame {
+            device: &gpu.device,
+            queue: &gpu.queue,
+            encoder: &mut encoder,
+            target: &off.view,
+            format: OFFSCREEN_FORMAT,
+            size: (off.width, off.height),
+            dt: 1. / 60.,
+            update_ms: 0.,
+            rt,
+            ui,
+        });
+        if snap.is_some() {
+            off.copy(&mut encoder);
+        }
+        ui.submit(&gpu.queue, encoder);
+        if let Some(name) = snap {
+            let pixels = off.read(&gpu.device);
+            fs::create_dir_all("target/screenshots").unwrap();
+            image::save_buffer(
+                format!("target/screenshots/{name}.png"),
+                &pixels,
+                off.width,
+                off.height,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+            let nodes = rt.elements();
+            fs::create_dir_all("target/trees").unwrap();
+            let mut tree = String::new();
+            for n in &nodes {
+                tree += &format!(
+                    "{} {:?} {} {:?} {:?} {:?}\n",
+                    n.path, n.key, n.role, n.rect, n.label, n.text
+                );
+            }
+            fs::write(format!("target/trees/{name}.txt"), tree).unwrap();
+            let a11y = rt.a11y_json();
+            fs::write(format!("target/trees/{name}.json"), &a11y).unwrap();
+            assert!(a11y.contains("menu0") && a11y.contains("inspector"));
+            if name.ends_with("-zh") {
+                assert!(a11y.contains("最大帧率") && a11y.contains("设置"));
+            }
+            for k in ["canvas", "inspector", "tool0", "menu0", "settings"] {
+                assert!(rt.presented(k).is_some(), "missing {k}");
+            }
+            let ([x, y, w, h], _) = rt.presented("canvas").unwrap();
+            assert!(x > 100. && y > 45. && w > 750. && h > 550.);
+            let color = |x: usize, y: usize| {
+                let i = (y * off.width as usize + x) * 4;
+                &pixels[i..i + 3]
+            };
+            let bg = color(x as usize + 2, y as usize + 2);
+            let ink = (y as usize..(y + h) as usize)
+                .step_by(3)
+                .flat_map(|row| {
+                    (x as usize..(x + w) as usize)
+                        .step_by(3)
+                        .map(move |col| (col, row))
+                })
+                .filter(|&(a, b)| color(a, b).iter().zip(bg).any(|(a, b)| a.abs_diff(*b) > 50))
+                .count();
+            assert!(ink > 70, "blank canvas {ink}");
+            eprintln!(
+                "saved {name} nodes={} a11y={} ink={ink} {}",
+                nodes.len(),
+                a11y.len(),
+                bench::display(&rt.state)
+            );
+        }
+    }
+    fn until(&mut self, ready: impl Fn(&State) -> bool) {
+        let start = Instant::now();
+        while !ready(&self.rt.state) {
+            assert!(
+                start.elapsed() < Duration::from_secs(90),
+                "timeout {}",
+                bench::display(&self.rt.state)
+            );
+            self.frame(None);
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        self.frame(None);
+    }
+    fn click(&mut self, key: &str) {
+        let (x, y) = self.rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        self.rt.pointer_move(x, y);
+        self.rt.pointer_down(x, y);
+        self.rt.pointer_up(x, y);
+        self.frame(None);
+    }
+    fn key(&mut self, key: Key, mods: Mods) {
+        let e = KeyEvent { key, mods };
+        self.rt.key(e.clone());
+        self.frame(None);
+        self.rt.key_up(e);
+        self.frame(None);
+    }
+    fn interactions(&mut self) {
+        self.click("menu1");
+        assert!(self.rt.presented("popup").is_some());
+        self.key(Key::Escape, Mods::NONE);
+        let (x, y) = self.rt.find("canvas").unwrap();
+        self.rt.secondary_down(x, y);
+        self.rt.secondary_up(x, y);
+        self.frame(None);
+        assert!(self.rt.presented("popup").is_some());
+        self.key(Key::Escape, Mods::NONE);
+        let camera = self.rt.state.view.camera;
+        self.rt.button_down(x, y, PointerButton::Middle);
+        self.rt.pointer_move(x + 32., y + 17.);
+        self.rt.button_up(x + 32., y + 17., PointerButton::Middle);
+        self.frame(None);
+        assert!((self.rt.state.view.camera.offset.x - camera.offset.x - 32.).abs() < 0.2);
+        let [ox, oy] = self.rt.state.slot;
+        let anchor = slew_editor::Vec2F::new(x - ox, y - oy);
+        let world = self.rt.state.view.camera.world_at(anchor);
+        self.rt.wheel_event(rune::WheelEvent::new(0., 70.).at(x, y));
+        self.frame(None);
+        assert_ne!(camera.zoom, self.rt.state.view.camera.zoom);
+        let delta = self.rt.state.view.camera.world_at(anchor) - world;
+        assert!(delta.x.abs() < 0.1 && delta.y.abs() < 0.1);
+        self.click("zoom3");
+        self.click("tool0");
+        assert_eq!(self.rt.state.m.editor.tool, Tool::Poke);
+        let s = &self.rt.state;
+        let clock =
+            s.m.editor
+                .session
+                .circuit
+                .components
+                .iter()
+                .find(|c| c.kind == slew_core::Kind::Clock)
+                .unwrap();
+        let id = clock.id;
+        let old =
+            s.m.editor
+                .simulation
+                .view
+                .ports
+                .get(&(id, 0))
+                .unwrap()
+                .text
+                .clone();
+        let pos = s.view.screen(clock.position);
+        let (cx, cy) = (s.slot[0] + pos.x - 10., s.slot[1] + pos.y);
+        self.rt.pointer_down(cx, cy);
+        self.rt.pointer_up(cx, cy);
+        self.frame(None);
+        self.until(|s| s.m.editor.simulation.view.ports.get(&(id, 0)).unwrap().text != old);
+        self.click("sim1");
+        self.until(|s| s.m.editor.simulation.view.ticks > 0);
+        self.click("sim2");
+        self.until(|s| s.m.editor.simulation.view.ticks == 0);
+        let enabled = self.rt.state.m.editor.simulation.view.enabled;
+        self.click("sim0");
+        self.until(|s| s.m.editor.simulation.view.enabled != enabled);
+        if enabled {
+            self.click("sim0");
+            self.until(|s| s.m.editor.simulation.view.enabled);
+        }
+        bench::run(&mut self.rt.state);
+        self.until(|s| s.m.editor.simulation.view.ticks > 3);
+        let s = &self.rt.state;
+        let [ox, oy] = s.slot;
+        let mut sites = vec![];
+        for c in &s.m.editor.session.circuit.components {
+            let (a, b) = c.grid_bounds();
+            let p = s.view.screen(c.position);
+            let mid = s
+                .view
+                .screen(slew_core::Point::new((a.x + b.x) / 2, (a.y + b.y) / 2));
+            sites.push((c.id, c.kind, p.x + ox, p.y + oy, mid.x + ox, mid.y + oy));
+        }
+        eprintln!("counter sites={sites:?}");
+        for &(_, _, x, y, _, _) in &sites {
+            self.rt.pointer_move(x, y);
+            self.frame(None);
+            if self.rt.state.hover.tooltip.is_some() {
+                break;
+            }
+        }
+        let tick = self.rt.state.m.editor.simulation.view.ticks;
+        self.until(|s| s.m.editor.simulation.view.ticks > tick);
+        for _ in 0..4 {
+            self.frame(None);
+            let ([x, y, w, h], _) = self
+                .rt
+                .presented("tip")
+                .expect("stable hover while ticking");
+            assert!(x >= 0. && y >= 0. && x + w <= SIZE.0 && y + h <= SIZE.1);
+        }
+        self.frame(Some("counter-hover"));
+        self.click("tool1");
+        assert_eq!(self.rt.state.m.editor.tool, Tool::Select);
+        let &(id, _, _, _, x, y) = sites
+            .iter()
+            .find(|(_, k, ..)| *k == slew_core::Kind::Counter)
+            .unwrap();
+        self.rt.pointer_move(x, y);
+        self.rt.pointer_down(x, y);
+        self.rt.pointer_up(x, y);
+        self.frame(None);
+        assert_eq!(Form::target(&self.rt.state.m).unwrap().id, id);
+        let old = Form::target(&self.rt.state.m).unwrap().label.clone();
+        let slot = Form::build(&self.rt.state.m)
+            .rows
+            .into_iter()
+            .find_map(|r| match r {
+                Row::Field(i, name, Control::Text(..)) if name == "Label" => Some(i),
+                _ => None,
+            })
+            .unwrap();
+        self.click(&format!("prop{slot}"));
+        self.rt
+            .ime(Ime::Preedit("中文".into(), Some((0, 3)), vec![]));
+        self.frame(None);
+        assert_eq!(self.rt.state.ime.selection(), 0..1);
+        assert_eq!(Form::target(&self.rt.state.m).unwrap().label, old);
+        self.rt.ime(Ime::Commit("中文".into()));
+        self.frame(None);
+        self.key(Key::Enter, Mods::NONE);
+        assert_eq!(
+            Form::target(&self.rt.state.m).unwrap().label,
+            format!("{old}中文")
+        );
+        self.frame(Some("counter-inspector"));
+        self.rt.state.sync(Trigger::Close);
+        assert!(!self.rt.state.session.closed());
+        self.rt.state.dismiss();
+        self.key(
+            Key::Command('z'),
+            Mods {
+                cmd: true,
+                ctrl: true,
+                ..Mods::NONE
+            },
+        );
+        assert_eq!(
+            self.rt
+                .state
+                .m
+                .editor
+                .session
+                .circuit
+                .component(id)
+                .unwrap()
+                .label,
+            old
+        );
+        self.rt.pointer_down(x - 60., y - 60.);
+        self.rt.pointer_move(x + 50., y + 40.);
+        self.frame(None);
+        assert!(self.rt.state.m.editor.marquee().is_some());
+        self.rt.pointer_up(x + 50., y + 40.);
+        self.frame(None);
+        assert!(self.rt.state.m.editor.session.selection.contains(&id));
+        self.click("tool2");
+        let (x, y) = self.rt.find("canvas").unwrap();
+        self.rt.pointer_down(x, y);
+        self.rt.pointer_move(x + 85., y + 33.);
+        self.frame(None);
+        let s = &self.rt.state;
+        assert!(
+            s.m.editor
+                .preview_wire(&s.pointer.sample(s.view.camera, s.view.rect))
+                .is_some()
+        );
+        self.rt.pointer_up(0., 0.);
+        self.frame(None);
+        self.key(Key::Escape, Mods::NONE);
+        let e = KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::NONE,
+        };
+        self.rt.key(e.clone());
+        self.frame(None);
+        assert!(self.rt.state.pointer.space);
+        let before = self.rt.state.view.camera.offset;
+        self.rt.pointer_down(x, y);
+        self.rt.pointer_move(x + 28., y + 11.);
+        self.rt.pointer_up(x + 28., y + 11.);
+        self.frame(None);
+        assert!((self.rt.state.view.camera.offset.x - before.x - 28.).abs() < 0.2);
+        self.rt.key_up(e);
+        self.frame(None);
+        assert!(!self.rt.state.pointer.space);
+        self.click("tool1");
+    }
+}
+
+#[test]
+fn workbench() {
+    run(false)
+}
+
+pub fn run(measure: bool) {
+    for (i, name) in ["counter", "pipeline", "lumen"].into_iter().enumerate() {
+        let mut w = TestWindow::new(i);
+        w.frame(Some(name));
+        if i == 0 {
+            w.interactions();
+        }
+        if i != 0 {
+            bench::run(&mut w.rt.state);
+            w.until(|s| s.m.editor.simulation.view.ticks > 2);
+        }
+        if i == 2 {
+            assert!(
+                !w.rt
+                    .state
+                    .m
+                    .editor
+                    .simulation
+                    .view
+                    .plugin_rasters
+                    .is_empty()
+            );
+        }
+        for z in bench::ZOOMS {
+            if !measure {
+                break;
+            }
+            bench::zoom(&mut w.rt.state, z);
+            let mut times = vec![];
+            for n in 0..25 {
+                w.frame(None);
+                if n >= 5 {
+                    times.push(w.canvas.timings);
+                }
+            }
+            eprintln!("{name} zoom={z} {}", bench::stats(times));
+        }
+        if i == 2 && measure {
+            bench::zoom(&mut w.rt.state, 0.52);
+            w.until(|s| s.m.editor.simulation.view.ticks >= 12_000);
+            w.frame(Some("lumen-login"));
+            bench::demo(&mut w.rt.state);
+            w.until(bench::sunset);
+            w.frame(Some("lumen-art"));
+        }
+        w.rt.state.zoom(Zoom::Fit);
+        w.click("settings");
+        if i == 0 {
+            w.click("category2");
+            w.click("vsync");
+            assert_eq!(w.rt.state.m.settings.max_frame_rate, MaxFrameRate::Vsync);
+            w.click("hz120");
+            assert_eq!(w.rt.state.m.settings.max_frame_rate, MaxFrameRate::Hz120);
+            w.frame(Some("settings-en"));
+            assert!(w.rt.a11y_json().contains("hz120") && w.rt.a11y_json().contains("vsync"));
+            w.click("category0");
+        }
+        w.click("zh-CN");
+        assert_eq!(w.rt.state.m.language(), Language::SimplifiedChinese);
+        w.click("en");
+        assert_eq!(w.rt.state.m.language(), Language::English);
+        w.click("zh-CN");
+        w.click("category2");
+        w.click("dark");
+        assert_eq!(w.rt.state.m.settings.theme, ThemeMode::Dark);
+        w.click("hz60");
+        assert_eq!(w.rt.state.m.settings.max_frame_rate, MaxFrameRate::Hz60);
+        w.frame(Some(&format!("{name}-settings-zh")));
+        w.click("light");
+        w.click("search");
+        w.key(Key::Text("Language".into()), Mods::NONE);
+        assert_eq!(w.rt.state.panels.settings.query, "Language");
+        assert!(w.rt.presented("zh-CN").is_some());
+        w.click("dismiss");
+        assert!(!w.rt.state.panels.open());
+        if i > 0 {
+            let active = w.rt.state.m.active_circuit();
+            let other =
+                w.rt.state
+                    .m
+                    .project()
+                    .circuits
+                    .iter()
+                    .find(|c| c.id != active)
+                    .unwrap()
+                    .id;
+            for id in [other, active] {
+                let generation = w.canvas.generation;
+                let revision = w.rt.state.session.snapshot_revision();
+                w.click(&format!("circuit{id}"));
+                w.until(|s| s.revision > revision && !s.m.editor.simulation.view.awaiting_snapshot);
+                assert_eq!(w.rt.state.revision, w.rt.state.session.snapshot_revision());
+                assert_eq!(w.rt.state.m.active_circuit(), id);
+                assert!(w.canvas.generation > generation);
+            }
+        }
+        w.rt.state.sync(Trigger::Close);
+        assert!(w.rt.state.session.closed());
+    }
+}

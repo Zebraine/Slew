@@ -1,0 +1,535 @@
+#![forbid(unsafe_code)]
+use super::*;
+use slew_app::{
+    dialogs::{
+        Event as E, HostDialog as H, Input as I, Response as R,
+        host_controls::Stop,
+        picker::{self, Op as P},
+        preview::Op as Z,
+        project_options,
+    },
+    workspace::interaction::Modal,
+};
+use slew_editor::FileAction;
+mod editors;
+pub(super) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02X}")).collect()
+}
+pub(super) fn swatch(bytes: &[u8]) -> El {
+    let mut c = Color::srgb(u32::from_be_bytes([0, bytes[0], bytes[1], bytes[2]]));
+    c.a = f32::from(bytes.get(3).copied().unwrap_or(255)) / 255.;
+    el().size(24., 19.)
+        .fill(c)
+        .radius(4.)
+        .border(1., Color::srgb(0x959aaa))
+}
+pub(super) fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32) -> El {
+    let on = s.edit == Some(edit);
+    if let Edit::Panel(i) = edit
+        && s.panels.trap_buttons()
+    {
+        s.panels.ring.stops.borrow_mut().push(Stop::Field(i))
+    }
+    let v = value.to_owned();
+    let shown = if on {
+        format!("{}{}│", s.draft, marked(s))
+    } else if v.is_empty() {
+        tr(match edit {
+            Edit::Catalogue => "Search",
+            Edit::Ports => "Search ports",
+            Edit::Panel(I::Variable(_)) => "Variable name",
+            Edit::Panel(I::Path) => "File name",
+            Edit::Panel(I::Expression) => "Expression",
+            _ => "Enter a value",
+        })
+        .to_owned()
+    } else {
+        v.clone()
+    };
+    let b = button(
+        t,
+        &settings::middle(&shown, (width / 8.).max(3.) as usize),
+        on,
+    )
+    .w(width)
+    .border(1., t.separator)
+    .key(id)
+    .on_press(move |s: &mut State| s.begin(edit, v.clone()));
+    if on { b.ime_cursor() } else { b }
+}
+fn input(s: &State, t: Theme, i: I, v: &str, id: &str, w: f32) -> El {
+    field(s, t, Edit::Panel(i), v, id, w)
+}
+fn line() -> El {
+    row().min_h(29.).center_y().gap(6.)
+}
+fn stack() -> El {
+    col().gap(7.)
+}
+fn action(t: Theme, name: &str, key: &str, a: Action, on: bool) -> El {
+    button(t, name, on)
+        .key(key)
+        .on_press(move |s: &mut State| s.act(a.clone(), [0.; 2]))
+}
+fn event(s: &State, t: Theme, name: &str, key: &str, e: E) -> El {
+    let on = s.panels.trap_buttons() && s.panels.ring.register(&e, s.edit.is_some());
+    action(t, name, key, Action::Panel(e), on)
+}
+fn modal(s: &State, t: Theme, m: &Modal) -> (&'static str, El) {
+    let mut c = stack();
+    let title = match m {
+        Modal::Name(n) => {
+            c = c
+                .child(field(s, t, Edit::Modal, &n.name, "name", 310.))
+                .child(label(t, &n.error));
+            if n.rename {
+                "Rename circuit"
+            } else {
+                "Add circuit"
+            }
+        }
+        Modal::Rate(v) => {
+            c = c.child(field(s, t, Edit::Modal, v, "rate", 205.));
+            "Tick frequency (Hz)"
+        }
+        Modal::Remove(id) => {
+            if let Some(v) = s.m.project().circuit(*id) {
+                c = c.child(label(t, &v.name))
+            }
+            "Remove circuit?"
+        }
+        Modal::Package(true) => "Generate package?",
+        Modal::Package(false) => "Restore default appearance?",
+        Modal::Error(v) => {
+            c = c.child(label(t, v).wrap());
+            "Error"
+        }
+        Modal::About => {
+            c = c
+                .child(label(t, "Slew   /   Rune desktop"))
+                .child(label(t, "Stable simulation   ·   Wasm ABI 5"));
+            "About Slew"
+        }
+        Modal::Color(_, initial, bytes) => {
+            c = c.child(
+                line()
+                    .child(swatch(initial))
+                    .child(label(t, "→"))
+                    .child(swatch(bytes))
+                    .child(label(t, "#"))
+                    .child(field(s, t, Edit::Modal, &hex(bytes), "hex", 154.)),
+            );
+            let mut r = line();
+            for (i, b) in bytes.iter().enumerate() {
+                r = r.child(label(t, ["R", "G", "B", "A"][i])).child(field(
+                    s,
+                    t,
+                    Edit::Channel(i),
+                    &b.to_string(),
+                    &format!("channel{i}"),
+                    66.,
+                ))
+            }
+            c = c.child(r);
+            "Color"
+        }
+    };
+    if s.shell.invalid {
+        c = c.child(label(t, tr("Invalid value")))
+    }
+    (
+        title,
+        c.child(
+            line()
+                .child(action(t, tr("Cancel"), "cancel", Action::Close, false))
+                .child(action(t, tr("OK"), "accept", Action::Accept, true)),
+        ),
+    )
+}
+fn picker_view(s: &State, t: Theme, p: &picker::Picker) -> (&'static str, El) {
+    let (title, _) = p.mode.text();
+    let ok = if p.mode.saving() {
+        tr("Save")
+    } else {
+        tr("Open")
+    };
+    let mut nav = line();
+    for (key, name, op) in [
+        ("back", "←", P::Back),
+        ("forward", "→", P::Forward),
+        ("up", "↑", P::Up),
+        ("home", "Home", P::Home),
+        ("refresh", "Refresh", P::Refresh),
+        ("raw", "Location", P::Raw),
+    ] {
+        nav = nav.child(event(s, t, tr(name), key, E::Picker(op)))
+    }
+    let mut c = stack().child(nav);
+    if p.raw {
+        c = c.child(
+            line()
+                .child(input(s, t, I::Directory, &p.path, "rawPath", 530.))
+                .child(event(s, t, tr("Go"), "go", E::Picker(P::Go))),
+        )
+    } else {
+        let mut crumbs = line().key("breadcrumbs");
+        let dirs = p.directory.ancestors().take(6).collect::<Vec<_>>();
+        for (i, d) in dirs.iter().rev().enumerate() {
+            let v = d
+                .file_name()
+                .map_or_else(|| d.to_string_lossy(), |n| n.to_string_lossy());
+            crumbs = crumbs.child(event(
+                s,
+                t,
+                &settings::middle(&v, 15),
+                &format!("crumb{i}"),
+                E::Picker(P::Visit(d.to_path_buf())),
+            ))
+        }
+        c = c.child(crumbs)
+    }
+    let mut entries = col()
+        .h(310.)
+        .min_h(240.)
+        .gap(2.)
+        .key("listing")
+        .scroll(ScrollSpec::default());
+    let start = p.cursor().unwrap_or(0).saturating_sub(5);
+    for (i, (path, folder)) in p.entries().iter().enumerate().skip(start).take(70) {
+        let name = format!(
+            "{}   {}",
+            if *folder { "▸" } else { "·" },
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
+        let selected = p.cursor() == Some(i);
+        entries = entries.child(action(
+            t,
+            &name,
+            &format!("entry{i}"),
+            Action::Panel(E::Picker(P::Select(i, selected))),
+            selected,
+        ))
+    }
+    c = c.child(entries);
+    if let picker::Mode::Save(fmt) = p.mode {
+        let mut formats = line();
+        for f in [picker::Format::Lrs, picker::Format::Circ] {
+            formats = formats.child(event(
+                s,
+                t,
+                f.label(),
+                f.extension(),
+                E::Picker(P::Format(f)),
+            ))
+        }
+        c = c.child(formats);
+        if fmt == picker::Format::Circ {
+            c = c.child(label(t, tr(picker::LEGACY_WARNING)).wrap())
+        }
+    }
+    if let Some(e) = &p.error {
+        c = c.child(label(t, e).wrap())
+    }
+    (
+        title,
+        c.child(
+            line()
+                .child(label(t, format!("{} {}", p.total, tr("items"))))
+                .child(input(s, t, I::Path, &p.filename, "filename", 325.))
+                .child(event(s, t, ok, "submit", E::Picker(P::Submit)))
+                .child(event(s, t, tr("Cancel"), "cancel", E::Respond(R::Cancel))),
+        ),
+    )
+}
+fn preview(s: &State, t: Theme, v: &slew_app::dialogs::ExportPreview) -> El {
+    let mut r = line();
+    for (key, name, op) in [
+        ("out", "−", Z::Out),
+        ("in", "+", Z::In),
+        ("fit", "Fit", Z::Fit),
+        ("actual", "Actual size", Z::Actual),
+        ("match", "Match", Z::Match),
+        ("grid", "Grid", Z::Grid),
+    ] {
+        r = r.child(event(s, t, tr(name), key, E::Preview(op)))
+    }
+    r = r
+        .child(input(s, t, I::ViewZoom, &v.zoom, "previewZoom", 86.))
+        .child(label(t, "%"));
+    let canvas = rune::effect(crate::PREVIEW_SLOT)
+        .key("preview")
+        .label(tr("Export preview"))
+        .w_full()
+        .h(375.)
+        .min_h(280.)
+        .hit()
+        .cursor(Cursor::Grab)
+        .pointer_buttons([PointerButton::Middle])
+        .on_drag(|s: &mut State, d, tx| {
+            if d.cancelled() {
+                s.panels.pan = Default::default();
+                return;
+            }
+            let at = PointF::new(d.x, d.y);
+            let b = if tx.button() == PointerButton::Middle {
+                B::Middle
+            } else {
+                B::Left
+            };
+            match d.phase {
+                Phase::Down => s.panels.start_preview_pan(b, at),
+                Phase::Move => s.panels.move_preview_pan(at),
+                Phase::Up => s.panels.release_preview_pan(b, d.clicks as usize, at),
+            };
+        })
+        .on_wheel(|s: &mut State, w, _| {
+            s.panels.preview_zoom(
+                PointF::new(w.x, w.y),
+                input::scroll(
+                    w.ticks
+                        .map_or(ScrollDelta::Pixels(w.dy), ScrollDelta::Lines),
+                ),
+                s.m.settings.invert_wheel_zoom,
+            )
+        });
+    let mut c = stack().child(r).child(canvas);
+    if let Err(e) = v.validate() {
+        c = c.child(label(t, tr(e)))
+    }
+    c.child(
+        line()
+            .child(label(t, tr("Scale")))
+            .child(input(s, t, I::ExportScale, &v.scale, "scale", 70.))
+            .child(label(
+                t,
+                if v.grid {
+                    tr("Grid on")
+                } else {
+                    tr("Grid off")
+                },
+            ))
+            .child(event(
+                s,
+                t,
+                tr("Choose path"),
+                "capture",
+                E::Preview(Z::ChoosePath),
+            ))
+            .child(event(s, t, tr("Cancel"), "cancel", E::Respond(R::Cancel))),
+    )
+}
+fn host(s: &State, t: Theme, d: &H) -> (String, El) {
+    let mut c = stack();
+    let mut choices = vec![];
+    let title = match d {
+        H::Picker(p)
+        | H::PluginPicker { picker: p, .. }
+        | H::MemoryPicker { picker: p, .. }
+        | H::PluginImportPicker { picker: p, .. } => {
+            let (title, c) = picker_view(s, t, p);
+            return (title.into(), c);
+        }
+        H::ExportPreview(v) => return (tr("Export image").into(), preview(s, t, v)),
+        H::Plugins(rows) => {
+            for (i, row) in rows.iter().enumerate() {
+                c = c
+                    .child(label(
+                        t,
+                        format!("{}  ·  {}", row.source.plugin, row.source.version),
+                    ))
+                    .child(
+                        line()
+                            .child(input(
+                                s,
+                                t,
+                                I::Location(i),
+                                &row.location,
+                                &format!("location{i}"),
+                                380.,
+                            ))
+                            .child(event(
+                                s,
+                                t,
+                                tr("Browse"),
+                                &format!("browse{i}"),
+                                E::Respond(R::BrowsePlugin(i)),
+                            ))
+                            .child(event(
+                                s,
+                                t,
+                                tr("Check"),
+                                &format!("check{i}"),
+                                E::Respond(R::CheckPlugin(i)),
+                            )),
+                    );
+                if let Some(err) = &row.error {
+                    c = c.child(label(t, err).wrap())
+                }
+            }
+            c = c.child(event(s, t, tr("Next error"), "nextError", E::NextError));
+            choices.extend([
+                ("Check all", "all", R::CheckAll),
+                ("Apply", "apply", R::ConfirmPlugins),
+            ]);
+            tr("Resolve plugins")
+        }
+        H::Unsaved => {
+            choices.extend([
+                ("Save", "save", R::Save),
+                ("Discard", "discard", R::Discard),
+            ]);
+            c = c.child(label(t, s.doc.display_title()));
+            tr("Unsaved changes")
+        }
+        H::Recovery(v) => {
+            if let slew_editor::SnapshotState::Available { source, .. } = &v.state {
+                choices.push(("Recover", "recover", R::Recover));
+                c = c.child(label(t, source.as_deref().unwrap_or(tr("Untitled"))))
+            }
+            if v.can_clear() {
+                choices.push(("Discard", "discard", R::Discard))
+            }
+            if let Some(e) = &v.error {
+                c = c.child(label(t, e).wrap())
+            }
+            tr("Recovery")
+        }
+        H::Replace(path)
+        | H::ReplaceImage(path)
+        | H::ReplaceSettings(path)
+        | H::ConfirmLegacy(path) => {
+            c = c.child(label(t, path.display().to_string()).wrap());
+            if matches!(d, H::ConfirmLegacy(_)) {
+                c = c.child(label(t, tr(picker::LEGACY_WARNING)).wrap());
+                choices.push(("Save", "save", R::Save));
+                tr("Legacy Logisim (*.circ)")
+            } else {
+                choices.push(("Replace", "replace", R::Replace));
+                tr("Replace existing file?")
+            }
+        }
+        H::ImportSettings { path } => {
+            choices.push(("Import", "import", R::Import));
+            c = c.child(label(t, path.display().to_string()));
+            tr("Import settings")
+        }
+        H::SettingsMessage { title, body } | H::ImageMessage { title, body } => {
+            c = c.child(label(t, body).wrap());
+            tr(title)
+        }
+        H::Message { title, body } => {
+            c = c.child(label(t, body).wrap());
+            title.as_str()
+        }
+    };
+    if !matches!(d, H::Recovery(_)) {
+        choices.push(("Cancel", "cancel", R::Cancel))
+    }
+    let mut r = line();
+    for (name, key, response) in choices {
+        r = r.child(event(s, t, tr(name), key, E::Respond(response)))
+    }
+    (title.to_string(), c.child(r))
+}
+fn options(s: &State, t: Theme) -> El {
+    let (deps, n) = project_options::dependencies(project_options::project_options(&s.m));
+    let mut c = stack().child(
+        line()
+            .child(event(
+                s,
+                t,
+                tr("Resolve plugins"),
+                "resolve",
+                E::File(FileAction::ResolvePlugins),
+            ))
+            .child(label(t, format!("{}   ·   {n}", tr("Issues")))),
+    );
+    for d in deps {
+        c = c.child(label(
+            t,
+            format!(
+                "{}   {}   {}",
+                d.source.plugin,
+                d.source.version,
+                tr(d.status)
+            ),
+        ))
+    }
+    for circ in &s.m.project().circuits {
+        c = c.child(
+            line()
+                .child(label(t, &circ.name).w(270.))
+                .child(event(
+                    s,
+                    t,
+                    tr("Open"),
+                    &format!("open{}", circ.id),
+                    E::Project(circ.id, false),
+                ))
+                .child(event(
+                    s,
+                    t,
+                    tr("Set as main"),
+                    &format!("main{}", circ.id),
+                    E::Project(circ.id, true),
+                )),
+        )
+    }
+    c
+}
+pub(super) fn dialog(s: &State, t: Theme, w: f32, h: f32) -> El {
+    s.panels.ring.stops.borrow_mut().clear();
+    let (title, body) = if let Some(d) = &s.panels.host {
+        host(s, t, d)
+    } else if let Some(m) = &s.shell.modal {
+        let (name, c) = modal(s, t, m);
+        (tr(name).into(), c)
+    } else {
+        let (name, c) = match s.panels.page {
+            Some(Dialog::Memory { .. }) => ("Memory editor", editors::memory(s, t)),
+            Some(Dialog::Pla { .. }) => ("PLA editor", editors::pla(s, t)),
+            Some(Dialog::Analysis(_) | Dialog::Generator) => {
+                ("Combinational analysis", editors::generator(s, t))
+            }
+            Some(Dialog::ProjectOptions) => ("Project options", options(s, t)),
+            _ => (
+                "Loading…",
+                action(t, tr("Cancel"), "cancelLoad", Action::CancelLoad, false),
+            ),
+        };
+        (tr(name).into(), c)
+    };
+    let compact = s.shell.modal.is_some()
+        || matches!(
+            s.panels.host,
+            Some(H::Unsaved | H::Recovery(_) | H::Message { .. })
+        );
+    let width = (w - 28.).min(if compact { 515. } else { 834. });
+    let height = (h - 30.).min(if compact { 252. } else { 618. });
+    let mut header = line()
+        .child(text(&title).font(type_::TITLE).color(t.text))
+        .child(el().grow(1.));
+    if s.panels.host.is_none() && s.panels.page.is_some() && s.shell.modal.is_none() {
+        header = header.child(action(t, tr("Close"), "closePage", Action::Close, false))
+    }
+    col()
+        .absolute((w - width) / 2., (h - height) / 2.)
+        .size(width, height)
+        .key("dialog")
+        .label(title)
+        .fill(t.card)
+        .radius(11.)
+        .hit()
+        .padding(20.)
+        .gap(13.)
+        .shadow(10., 28., t.shadow)
+        .child(header)
+        .child(el().h(1.).fill(t.separator))
+        .child(
+            col()
+                .grow(1.)
+                .min_h(0.)
+                .scroll(ScrollSpec::default())
+                .child(body),
+        )
+}

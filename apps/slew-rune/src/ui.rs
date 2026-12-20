@@ -1,0 +1,978 @@
+use crate::{
+    MAC, SLOT,
+    state::{Edit, State, mods},
+};
+use rune::{
+    Color, Cursor, Cx, El, Phase, PointerButton, ScrollSpec, col, el, row, text,
+    tok::{self, Theme, type_},
+};
+use slew_app::{
+    dialogs::settings::{self, Op},
+    input::{self, CursorKind, PointerButton as B, ScrollDelta},
+    inspector::{Control, Form, Row, Value},
+    menus::{self, Item},
+    toolbar::{self, ToolbarLayout},
+    workspace::{Action, Dialog, WorkspaceExt},
+};
+use slew_editor::{
+    Language, MaxFrameRate, PointF, ThemeMode,
+    i18n::{tr, with_language},
+    settings::registry::{Category, Control as Setting, REGISTRY},
+};
+
+mod panels;
+mod sidebar;
+use sidebar::project;
+fn chrome(s: &State) -> Theme {
+    let settings = s.m.display_settings();
+    let resolved = slew_editor::ResolvedTheme::from(&settings);
+    let p = resolved.palette;
+    let color = |v: slew_editor::Rgba8| Color::srgba_u8(v.r, v.g, v.b, v.a);
+    Theme {
+        card: color(p.panel),
+        bg: color(p.surface),
+        text: color(p.ink),
+        text_secondary: color(p.muted),
+        separator: color(p.border),
+        indicator: color(resolved.accent.base),
+        knob: color(resolved.accent.on_primary),
+        hover: color(p.inset),
+        press: color(resolved.accent.hover),
+        ..tok::theme(settings.theme == ThemeMode::Dark)
+    }
+}
+fn label(t: Theme, caption: impl Into<String>) -> El {
+    text(caption.into()).font(type_::LABEL).color(t.text)
+}
+fn section(t: Theme, caption: &str) -> El {
+    text(caption)
+        .font(type_::SECTION)
+        .color(t.text_secondary)
+        .mt(9.)
+        .mb(5.)
+}
+fn button(t: Theme, name: &str, on: bool) -> El {
+    row()
+        .center()
+        .px(8.)
+        .h(27.)
+        .min_h(27.)
+        .radius(5.)
+        .fill(if on { t.indicator } else { t.card })
+        .hover(if on { t.press } else { t.hover })
+        .cursor(Cursor::Pointer)
+        .label(name)
+        .child(
+            text(name)
+                .font(type_::LABEL)
+                .color(if on { t.knob } else { t.text }),
+        )
+}
+fn item(t: Theme, i: Item, caption: Option<&str>, at: [f32; 2]) -> El {
+    let name = caption.unwrap_or(&i.label);
+    let mut b = button(t, name, i.checked).help(format!("{}  {}", i.label, i.hint));
+    if i.enabled {
+        b = b.on_press(move |s: &mut State| s.act(i.action.clone(), at))
+    } else {
+        b = b.opacity(0.48)
+    }
+    b
+}
+fn bar(s: &State, t: Theme) -> El {
+    let mut r = row()
+        .h(36.)
+        .min_h(36.)
+        .center_y()
+        .px(9.)
+        .gap(2.)
+        .fill(t.card);
+    r = r.child(text("SLEW").font(type_::SECTION).color(t.indicator).mr(11.));
+    for (i, name) in menus::menu_bar_labels().iter().enumerate() {
+        r = r.child(button(t, name, false).key(format!("menu{i}")).on_press(
+            move |s: &mut State| {
+                s.act(
+                    Action::Menu(menus::Trigger::Bar(i), vec![]),
+                    [50. + i as f32 * 56., 35.],
+                );
+            },
+        ))
+    }
+    let title = format!(
+        "{}{}",
+        s.doc.display_title(),
+        if s.doc.dirty { " *" } else { "" }
+    );
+    r.child(el().grow(1.)).child(label(t, title).mr(12.)).child(
+        button(t, tr("Settings"), false)
+            .key("settings")
+            .on_press(|s: &mut State| s.act(Action::Dialog(Dialog::Settings), [0.; 2])),
+    )
+}
+fn tools(s: &State, t: Theme, w: f32) -> El {
+    let plan = ToolbarLayout::compute(w, s.art());
+    let mut left = row().center_y().gap(2.);
+    for (glyph, i) in toolbar::undo(&s.m, MAC, s.art()) {
+        left = left.child(item(t, i, Some(glyph), [0.; 2]));
+    }
+    left = left.child(el().size(1., 19.).fill(t.separator).mx(5.));
+    let mut right = row().center_y().gap(3.);
+    if s.art() {
+        let a = toolbar::art_toolbar(&s.m, &plan);
+        for (n, i) in a.tools.into_iter().enumerate() {
+            left = left.child(item(t, i, None, [260., 75.]).key(format!("tool{n}")));
+        }
+        right = right
+            .child(item(t, a.snap, None, [0.; 2]).key("snap"))
+            .child(item(t, a.circuit, None, [0.; 2]))
+            .child(label(t, a.status));
+    } else {
+        let tools = toolbar::circuit_toolbar(&s.m, MAC, &plan);
+        for (n, b) in tools.tools.into_iter().enumerate() {
+            let title = if n == 4 && plan.overflow {
+                "…"
+            } else {
+                &b.item.label
+            };
+            left = left
+                .child(item(t, b.item.clone(), Some(title), [270., 74.]).key(format!("tool{n}")));
+        }
+        if !plan.overflow {
+            left = left.child(item(t, tools.rotate, Some("↻"), [0.; 2]));
+        }
+        let sim = toolbar::sim_toolbar(&s.m, MAC, &plan);
+        for (n, b) in sim.buttons.into_iter().enumerate() {
+            right = right.child(item(t, b.item, Some(b.caption), [0.; 2]).key(format!("sim{n}")));
+        }
+        right = right.child(item(
+            t,
+            sim.menu,
+            plan.overflow.then_some("…"),
+            [w - 260., if plan.wrapped { 108. } else { 75. }],
+        ));
+    }
+    let mut r = if plan.wrapped {
+        col().gap(4.)
+    } else {
+        row().center_y()
+    };
+    r = r.fill(t.card).px(10.).py(6.).child(left);
+    if !plan.wrapped {
+        r = r.child(el().grow(1.));
+    }
+    r.child(right)
+}
+fn footer(s: &State, t: Theme, w: f32) -> El {
+    let plan = ToolbarLayout::compute(w, s.art());
+    let sim = toolbar::sim_toolbar(&s.m, MAC, &plan);
+    let status = item(t, sim.status, None, [10., s.window.1 - 365.]).key("status");
+    let v = &s.m.editor.simulation.view;
+    let mut row = row()
+        .h(34.)
+        .min_h(34.)
+        .px(9.)
+        .center_y()
+        .gap(5.)
+        .fill(t.card)
+        .child(status)
+        .child(label(
+            t,
+            format!("{}   ·   {} {}", s.m.circuit_name(), v.ticks, tr("Ticks")),
+        ));
+    if w > 930. {
+        for (n, (width, rate)) in sim.rates.into_iter().enumerate() {
+            row = row.child(
+                label(t, rate)
+                    .key(format!("rate{n}"))
+                    .w(width + 10.)
+                    .ml(10.),
+            );
+        }
+    }
+    row = row.child(el().grow(1.));
+    if plan.zoom {
+        row = row.child(label(t, format!("{:.0}%", s.view.camera.zoom * 100.)));
+        for (n, (glyph, i)) in toolbar::zoom_buttons(MAC).into_iter().enumerate() {
+            row = row.child(
+                item(
+                    t,
+                    i,
+                    Some(if n == 3 { tr("Fit to canvas") } else { glyph }),
+                    [0.; 2],
+                )
+                .key(format!("zoom{n}")),
+            );
+        }
+    }
+    row
+}
+
+fn canvas(s: &State) -> El {
+    let sample = s.pointer.sample(s.view.camera, s.view.rect);
+    let cursor = match s
+        .hover
+        .cursor_for(&sample, s.pointer.captured(), None)
+        .unwrap_or_default()
+    {
+        CursorKind::Default => Cursor::Default,
+        CursorKind::Crosshair => Cursor::Crosshair,
+        CursorKind::PointingHand => Cursor::Pointer,
+        CursorKind::Grab => Cursor::Grabbing,
+        CursorKind::OpenHand => Cursor::Grab,
+        CursorKind::IBeam => Cursor::Text,
+        CursorKind::ResizeUpLeftDownRight => Cursor::ResizeNwse,
+        CursorKind::ResizeUpRightDownLeft => Cursor::ResizeNesw,
+    };
+    rune::effect(SLOT)
+        .key("canvas")
+        .grow(1.)
+        .min_w(0.)
+        .h_full()
+        .hit()
+        .cursor(cursor)
+        .label(tr("Circuit layout"))
+        .pointer_buttons([PointerButton::Middle])
+        .on_drag(|s: &mut State, d, tx| {
+            if d.cancelled() {
+                s.m.blur();
+                s.pointer = Default::default();
+                s.update_hover();
+                return;
+            }
+            s.pointer.mods = input::modifiers(mods(tx.mods()), MAC);
+            s.drag(
+                d.phase,
+                if tx.button() == PointerButton::Middle {
+                    B::Middle
+                } else {
+                    B::Left
+                },
+                PointF::new(d.x, d.y),
+                d.clicks as usize,
+            );
+        })
+        .on_secondary_press_local(|s: &mut State, p, _| {
+            let pos = PointF::new(p.x, p.y);
+            s.drag(Phase::Down, B::Right, pos, 1);
+            s.drag(Phase::Up, B::Right, pos, 1);
+        })
+        .on_pointer_move_local(|s: &mut State, p, tx| {
+            if !s.pointer.captured() {
+                s.pointer.mods = input::modifiers(mods(tx.mods()), MAC);
+                s.pointer.at = Some(PointF::new(p.x, p.y));
+                s.update_hover();
+            }
+        })
+        .on_hover_change(|s: &mut State, over, _| {
+            if !over && !s.pointer.captured() {
+                s.pointer.at = None;
+                s.update_hover();
+            }
+        })
+        .on_wheel(|s: &mut State, w, _| {
+            let delta = w
+                .ticks
+                .map_or(ScrollDelta::Pixels(w.dy), ScrollDelta::Lines);
+            s.pointer.zoom(
+                &mut s.view,
+                PointF::new(w.x, w.y),
+                input::scroll(delta),
+                s.m.settings.invert_wheel_zoom,
+            );
+            s.update_hover();
+            true
+        })
+}
+
+fn marked(s: &State) -> String {
+    s.ime
+        .marked_text_range()
+        .and_then(|r| s.ime.text_for_range(r))
+        .unwrap_or_default()
+}
+fn edit_field(s: &State, t: Theme, slot: usize, key: Edit, val: String) -> El {
+    let on = matches!(s.edit,Some(Edit::Text(i,_)|Edit::Number(i,_)) if i==slot);
+    let shown = if on {
+        format!("{}{}│", s.draft, marked(s))
+    } else {
+        val.clone()
+    };
+    let b = button(t, &settings::middle(&shown, 15), on)
+        .w(115.)
+        .border(1., t.separator)
+        .key(format!("prop{slot}"))
+        .on_press(move |s: &mut State| s.begin(key, val.clone()));
+    if on { b.ime_cursor() } else { b }
+}
+fn inspector(s: &State, t: Theme) -> El {
+    let mut panel = col()
+        .key("inspector")
+        .w(266.)
+        .h_full()
+        .fill(t.card)
+        .padding(13.)
+        .gap(4.)
+        .scroll(ScrollSpec::default())
+        .child(
+            text(tr("Properties"))
+                .font(type_::TITLE)
+                .color(t.text)
+                .mb(7.),
+        );
+    let mut hidden = false;
+    for (n, row_data) in Form::build(&s.m).rows.into_iter().enumerate() {
+        let child = match row_data {
+            Row::Section(id, title) => {
+                hidden = s.shell.collapsed.contains(&id);
+                item(
+                    t,
+                    Item::new(
+                        format!("{}   {title}", if hidden { "▸" } else { "▾" }),
+                        Action::Section(id),
+                    ),
+                    None,
+                    [0.; 2],
+                )
+            }
+            _ if hidden => continue,
+            Row::Header(title) => section(t, &title),
+            Row::Button(ref title, Action::Target(slew_editor::appearance::Target::Port(_)), _)
+                if !slew_app::workspace::catalogue::matches(
+                    title,
+                    &s.shell.ports.to_lowercase(),
+                ) =>
+            {
+                continue;
+            }
+            Row::Note(v) | Row::Error(v) => label(t, v).wrap().w(232.),
+            Row::Button(title, a, enabled) => item(
+                t,
+                Item::new(title.clone(), a).enabled(enabled),
+                Some(&settings::middle(&title, 29)),
+                [0.; 2],
+            ),
+            Row::Field(slot, name, control) => {
+                let field = match control {
+                    Control::Text(value, n, _) => {
+                        edit_field(s, t, slot, Edit::Text(slot, n), value)
+                    }
+                    Control::Number(n) => edit_field(s, t, slot, Edit::Number(slot, n), n.format()),
+                    Control::Check(on) => item(
+                        t,
+                        Item::new(
+                            if on { "✓" } else { "–" },
+                            Action::Property(slot, Value::Check(!on)),
+                        )
+                        .selected(on),
+                        None,
+                        [0.; 2],
+                    ),
+                    Control::Choice(names, i) => {
+                        let len = names.len().max(1);
+                        let v = names.get(i).map_or("", String::as_str);
+                        item(
+                            t,
+                            Item::new(
+                                settings::middle(v, 15),
+                                Action::Property(slot, Value::Index((i + 1) % len)),
+                            ),
+                            None,
+                            [0.; 2],
+                        )
+                    }
+                    Control::Facing(i) => item(
+                        t,
+                        Item::new(
+                            ["→", "↓", "←", "↑"][i % 4],
+                            Action::Property(slot, Value::Index((i + 1) % 4)),
+                        ),
+                        None,
+                        [0.; 2],
+                    ),
+                    Control::Color(bytes) => row()
+                        .gap(4.)
+                        .center_y()
+                        .child(panels::swatch(&bytes))
+                        .child(
+                            item(
+                                t,
+                                Item::new(panels::hex(&bytes), Action::PickColor(slot, bytes)),
+                                None,
+                                [0.; 2],
+                            )
+                            .key(format!("color{slot}")),
+                        ),
+                };
+                row()
+                    .center_y()
+                    .min_h(30.)
+                    .justify_between()
+                    .child(label(t, settings::middle(&name, 17)).help(name))
+                    .child(field)
+            }
+            other => sidebar::extra(s, t, n, other),
+        };
+        panel = panel.child(child.key(format!("form{n}")));
+    }
+    panel
+}
+fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
+    let (width, height) = ((w - 32.).min(756.), (h - 40.).min(536.));
+    let page = &s.panels.settings;
+    let mut categories = col().gap(4.).w(174.).h_full().scroll(ScrollSpec::default());
+    for (i, c) in Category::ALL.into_iter().enumerate() {
+        categories = categories.child(
+            button(t, c.label(), page.category == c && page.query.is_empty())
+                .key(format!("category{i}"))
+                .on_press(move |s: &mut State| s.setting(Op::Category(c))),
+        );
+    }
+    let mut content = col()
+        .grow(1.)
+        .min_w(0.)
+        .gap(10.)
+        .h_full()
+        .scroll(ScrollSpec::default());
+    let query = page.query.trim().to_lowercase();
+    let current = s.m.settings;
+    let mut entries: Vec<_> = REGISTRY.iter().enumerate().collect();
+    entries.sort_by_key(|(_, e)| {
+        !matches!(
+            e.control,
+            Setting::Language | Setting::Theme | Setting::MaxFrameRate
+        )
+    });
+    for (i, e) in entries {
+        if !settings::visible(e, page.category, &query, current) {
+            continue;
+        }
+        let mut controls = row().gap(4.).center_y();
+        let mut choice = |key: &str, name: &str, next: slew_editor::Settings| {
+            controls = std::mem::replace(&mut controls, row()).child(
+                button(t, name, current == next)
+                    .key(key.to_string())
+                    .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next)))),
+            );
+        };
+        match e.control {
+            Setting::Language => {
+                for l in Language::ALL {
+                    choice(
+                        l.code(),
+                        l.name(),
+                        slew_editor::Settings {
+                            language: l,
+                            ..current
+                        },
+                    );
+                }
+            }
+            Setting::Theme => {
+                for (k, name, theme) in [
+                    ("light", "Light", ThemeMode::Light),
+                    ("dark", "Dark", ThemeMode::Dark),
+                ] {
+                    choice(k, tr(name), slew_editor::Settings { theme, ..current });
+                }
+            }
+            Setting::MaxFrameRate => {
+                for (k, name, max_frame_rate) in [
+                    ("hz60", "60 Hz", MaxFrameRate::Hz60),
+                    ("hz120", "120 Hz", MaxFrameRate::Hz120),
+                    ("vsync", "VSync", MaxFrameRate::Vsync),
+                ] {
+                    choice(
+                        k,
+                        name,
+                        slew_editor::Settings {
+                            max_frame_rate,
+                            ..current
+                        },
+                    );
+                }
+            }
+            Setting::Toggle(f) => {
+                let mut next = current;
+                let flag = f(&mut next);
+                let v = *flag;
+                *flag = !v;
+                controls = controls.child(
+                    button(t, if v { "✓" } else { "–" }, v)
+                        .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next)))),
+                );
+            }
+            Setting::ColorScheme => {
+                let all = slew_editor::ColorScheme::ALL;
+                let n = all.iter().position(|c| *c == current.color_scheme).unwrap();
+                choice(
+                    "scheme",
+                    tr(current.color_scheme.name()),
+                    slew_editor::Settings {
+                        color_scheme: all[(n + 1) % all.len()],
+                        ..current
+                    },
+                );
+            }
+            Setting::Accent => {
+                for (n, accent) in slew_editor::Accent::ALL.into_iter().enumerate() {
+                    choice(
+                        &format!("accent{n}"),
+                        accent.label(),
+                        slew_editor::Settings { accent, ..current },
+                    );
+                }
+            }
+            Setting::SignalPalette => {
+                for (n, signal_palette) in slew_editor::SignalPalette::ALL.into_iter().enumerate() {
+                    choice(
+                        &format!("palette{n}"),
+                        signal_palette.name(),
+                        slew_editor::Settings {
+                            signal_palette,
+                            ..current
+                        },
+                    );
+                }
+            }
+            Setting::Zoom => {
+                for (key, name, default_zoom) in [
+                    ("defaultFit", "Fit to canvas", slew_editor::DefaultZoom::Fit),
+                    ("defaultActual", "100%", slew_editor::DefaultZoom::Actual),
+                ] {
+                    choice(
+                        key,
+                        tr(name),
+                        slew_editor::Settings {
+                            default_zoom,
+                            ..current
+                        },
+                    );
+                }
+            }
+            Setting::ProbeRadix => {
+                let all = slew_core::Radix::ALL;
+                let n = all
+                    .iter()
+                    .position(|c| *c == current.default_probe_radix)
+                    .unwrap();
+                choice(
+                    "radix",
+                    tr(current.default_probe_radix.name()),
+                    slew_editor::Settings {
+                        default_probe_radix: all[(n + 1) % all.len()],
+                        ..current
+                    },
+                );
+            }
+            Setting::FontFamily => {
+                use slew_editor::FontPreset::*;
+                for default_font_family in [Dialog, Monospace, Serif] {
+                    choice(
+                        default_font_family.family(),
+                        default_font_family.family(),
+                        slew_editor::Settings {
+                            default_font_family,
+                            ..current
+                        },
+                    );
+                }
+            }
+            Setting::FontStyle => {
+                for (k, name, bold, italic) in [
+                    ("plain", "Plain", false, false),
+                    ("bold", "Bold", true, false),
+                    ("italic", "Italic", false, true),
+                    ("boldItalic", "Bold italic", true, true),
+                ] {
+                    choice(
+                        k,
+                        tr(name),
+                        slew_editor::Settings {
+                            default_font_bold: bold,
+                            default_font_italic: italic,
+                            ..current
+                        },
+                    );
+                }
+            }
+            Setting::GateSize => {
+                use slew_core::GateSize::*;
+                for default_gate_size in [Narrow, Medium, Wide] {
+                    choice(
+                        default_gate_size.name(),
+                        tr(default_gate_size.name()),
+                        slew_editor::Settings {
+                            default_gate_size,
+                            ..current
+                        },
+                    );
+                }
+            }
+            Setting::Frequency
+            | Setting::FontSize
+            | Setting::Integer(..)
+            | Setting::RecentLimit
+            | Setting::AutosaveMinutes => {
+                if let Some(n) = settings::spin(i, current) {
+                    controls = controls
+                        .child(
+                            button(t, "−", false)
+                                .on_press(move |s: &mut State| s.setting(Op::Step(i, -1))),
+                        )
+                        .child(panels::field(
+                            s,
+                            t,
+                            Edit::Panel(slew_app::dialogs::Input::Number(i)),
+                            &n.format(),
+                            &format!("number{i}"),
+                            100.,
+                        ))
+                        .child(
+                            button(t, "+", false)
+                                .on_press(move |s: &mut State| s.setting(Op::Step(i, 1))),
+                        )
+                }
+            }
+            Setting::CustomColors => {
+                let theme = slew_editor::ResolvedTheme::from(&current);
+                controls = col().gap(5.);
+                for (group, slots) in settings::colors::groups() {
+                    controls = controls.child(section(t, tr(group)));
+                    for &slot in slots {
+                        let rgb = theme.color(slot).channels();
+                        controls = controls.child(
+                            row()
+                                .key(slot.key())
+                                .min_h(28.)
+                                .center_y()
+                                .gap(6.)
+                                .child(label(t, tr(slew_editor::theme::slot_label(slot))).w(120.))
+                                .child(panels::swatch(&rgb))
+                                .child(panels::field(
+                                    s,
+                                    t,
+                                    Edit::Panel(slew_app::dialogs::Input::ThemeColor(slot)),
+                                    &panels::hex(&rgb),
+                                    &format!("theme-{}", slot.key()),
+                                    95.,
+                                ))
+                                .child(button(t, tr("Reset"), false).on_press(
+                                    move |s: &mut State| s.setting(Op::ResetColors(Some(slot))),
+                                )),
+                        );
+                    }
+                }
+            }
+            Setting::Density | Setting::Scale => continue,
+        }
+        content = content.child(
+            col()
+                .key(e.key)
+                .gap(7.)
+                .padding(13.)
+                .radius(8.)
+                .fill(t.bg)
+                .child(label(t, tr(e.label)))
+                .child(
+                    text(tr(e.help))
+                        .font(type_::LABEL)
+                        .color(t.text_secondary)
+                        .wrap(),
+                )
+                .child(controls),
+        );
+    }
+    if page.category == Category::Shortcuts || !query.is_empty() {
+        for cmd in slew_editor::shortcuts::Command::ALL {
+            if !slew_app::dialogs::bindings::matches(cmd, &query) {
+                continue;
+            }
+            let capture = page.bindings.capture == Some(cmd);
+            let shortcut = if capture {
+                "…".into()
+            } else {
+                current.shortcuts.get(cmd).label(MAC)
+            };
+            content = content.child(
+                row()
+                    .key(format!("bind-{}", cmd.id()))
+                    .center_y()
+                    .justify_between()
+                    .child(label(t, tr(cmd.label())))
+                    .child(
+                        button(t, &shortcut, capture)
+                            .on_press(move |s: &mut State| s.setting(Op::Capture(cmd))),
+                    ),
+            );
+        }
+    }
+    use slew_app::dialogs::{Event, settings::Confirm};
+    use slew_editor::{FileAction, SettingsFileAction};
+    if let Some(c) = page.confirm {
+        let label_key = match c {
+            Confirm::Defaults => "Restore defaults?",
+            Confirm::Shortcuts => "Reset shortcuts?",
+            Confirm::Recovery => "Clear recovery?",
+        };
+        categories = categories
+            .child(label(t, tr(label_key)).wrap())
+            .child(
+                button(t, tr("Cancel"), false)
+                    .key("keepSettings")
+                    .on_press(|s: &mut State| s.setting(Op::Confirm(None))),
+            )
+            .child(
+                button(t, tr("Confirm"), true)
+                    .key("confirmSettings")
+                    .on_press(move |s: &mut State| s.setting(Op::Apply(c))),
+            );
+    } else {
+        for (name, key, file) in [
+            (
+                "Import settings",
+                "importSettings",
+                SettingsFileAction::Import,
+            ),
+            (
+                "Export settings",
+                "exportSettings",
+                SettingsFileAction::Export,
+            ),
+        ] {
+            categories = categories.child(button(t, tr(name), false).key(key).on_press(
+                move |s: &mut State| {
+                    s.act(
+                        Action::Panel(Event::File(FileAction::Settings(file))),
+                        [0.; 2],
+                    )
+                },
+            ));
+        }
+        for (name, key, confirm, show) in [
+            (
+                "Restore defaults",
+                "restoreSettings",
+                Confirm::Defaults,
+                true,
+            ),
+            (
+                "Reset shortcuts",
+                "restoreBindings",
+                Confirm::Shortcuts,
+                page.category == Category::Shortcuts,
+            ),
+            (
+                "Clear recovery",
+                "clearRecovery",
+                Confirm::Recovery,
+                settings::recovery_visible(page.category, &query) && s.m.host.recovery.can_clear(),
+            ),
+        ] {
+            if show {
+                categories = categories.child(
+                    button(t, tr(name), false)
+                        .key(key)
+                        .on_press(move |s: &mut State| s.setting(Op::Confirm(Some(confirm)))),
+                );
+            }
+        }
+    }
+    let active = matches!(s.edit, Some(Edit::Search));
+    let search_text = if active {
+        format!("{}{}│", s.draft, marked(s))
+    } else if page.query.is_empty() {
+        tr("Search").to_string()
+    } else {
+        page.query.clone()
+    };
+    let search = button(t, &settings::middle(&search_text, 26), active)
+        .key("search")
+        .w(212.)
+        .border(1., t.separator)
+        .on_press(|s: &mut State| s.begin(Edit::Search, s.panels.settings.query.clone()));
+    let header = row()
+        .center_y()
+        .gap(10.)
+        .child(text(tr("Settings")).font(type_::TITLE).color(t.text))
+        .child(el().grow(1.))
+        .child(if active { search.ime_cursor() } else { search })
+        .child(
+            button(t, "×", false)
+                .key("dismiss")
+                .on_press(State::dismiss),
+        );
+    col()
+        .key("dialog")
+        .absolute((w - width) * 0.5, (h - height) * 0.5)
+        .size(width, height)
+        .fill(t.card)
+        .radius(13.)
+        .padding(20.)
+        .hit()
+        .gap(16.)
+        .child(header)
+        .child(
+            row()
+                .gap(18.)
+                .grow(1.)
+                .min_h(0.)
+                .child(categories)
+                .child(content),
+        )
+}
+fn overlay(s: &State, t: Theme, w: f32, h: f32) -> El {
+    let scrim = el()
+        .absolute(0., 0.)
+        .size(w, h)
+        .hit()
+        .on_press(State::dismiss);
+    let mut root = el().absolute(0., 0.).size(w, h);
+    if let Some(p) = &s.popup {
+        let height = (p.items.len() as f32 * 29. + 12.).min(h - 14.);
+        let mut panel = col()
+            .key("popup")
+            .absolute(
+                p.at[0].clamp(6., w - 282.),
+                p.at[1].clamp(6., h - height - 6.),
+            )
+            .size(276., height)
+            .padding(5.)
+            .gap(2.)
+            .fill(t.card)
+            .radius(7.)
+            .border(1., t.separator)
+            .shadow(8., 20., t.shadow)
+            .scroll(ScrollSpec::default());
+        for (n, i) in p.items.iter().enumerate() {
+            if i.label.is_empty() {
+                panel = panel.child(el().h(1.).min_h(1.).fill(t.separator));
+                continue;
+            }
+            let a = i.action.clone();
+            let at = p.at;
+            let mut line = row()
+                .center_y()
+                .px(7.)
+                .h(27.)
+                .min_h(27.)
+                .radius(4.)
+                .gap(8.)
+                .label(i.label.clone())
+                .child(label(t, if i.checked { "✓" } else { " " }).w(13.))
+                .child(label(t, settings::middle(&i.label, 27)))
+                .child(el().grow(1.))
+                .child(label(t, i.hint.clone()));
+            if i.enabled {
+                line = line
+                    .hover(t.hover)
+                    .on_press(move |s: &mut State| s.act(a.clone(), at));
+            } else {
+                line = line.opacity(0.5);
+            }
+            panel = panel.child(line.key(format!("item{n}")));
+        }
+        return root.child(scrim).child(panel);
+    }
+    if s.blocked() {
+        root = root.child(scrim.fill(Color {
+            r: 0.,
+            g: 0.,
+            b: 0.,
+            a: 0.34,
+        }));
+        if s.panels.host.is_none()
+            && s.shell.modal.is_none()
+            && s.panels.page == Some(Dialog::Settings)
+        {
+            return root.child(settings_modal(s, t, w, h));
+        }
+        return root.child(panels::dialog(s, t, w, h));
+    }
+    root
+}
+fn tooltip(s: &State, t: Theme, w: f32, h: f32) -> Option<El> {
+    let p = s.pointer.at?;
+    let title = s.hover.tooltip.as_ref()?;
+    if s.pointer.captured() {
+        return None;
+    }
+    let lines: Vec<_> = title
+        .lines()
+        .take(6)
+        .map(|l| settings::middle(l, 28))
+        .collect();
+    let width = (26.
+        + lines
+            .iter()
+            .map(|l| {
+                l.chars()
+                    .map(|c| if c.is_ascii() { 10 } else { 14 })
+                    .sum::<usize>()
+            })
+            .max()
+            .unwrap_or(0) as f32)
+        .min(w - 20.);
+    let height = 18. + lines.len() as f32 * 19.;
+    let near = |v: f32, span: f32, max: f32| {
+        if v + span + 18. > max {
+            (v - span - 10.).max(4.)
+        } else {
+            v + 12.
+        }
+    };
+    let mut tip = col()
+        .key("tip")
+        .absolute(
+            near(s.slot[0] + p.x, width, w),
+            near(s.slot[1] + p.y, height, h),
+        )
+        .size(width, height)
+        .padding(9.)
+        .gap(2.)
+        .radius(6.)
+        .border(1., t.card_border)
+        .fill(t.card)
+        .shadow(5., 14., t.shadow);
+    for l in lines {
+        tip = tip.child(label(t, l));
+    }
+    Some(tip)
+}
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let (w, h) = cx.window_size();
+    with_language(s.m.language(), || {
+        let t = chrome(s);
+        let mut center = row().grow(1.).min_h(0.).gap(1.);
+        if w >= 1050. {
+            center = center.child(project(s, t));
+        }
+        center = center.child(canvas(s)).child(inspector(s, t));
+        let mut root = col()
+            .key("workbench")
+            .w_full()
+            .h_full()
+            .fill(if s.m.settings.theme == ThemeMode::Dark {
+                Color::srgb(0x394152)
+            } else {
+                Color::srgb(0xdce2ea)
+            })
+            .gap(1.)
+            .child(bar(s, t))
+            .child(tools(s, t, w))
+            .child(center)
+            .child(footer(s, t, w));
+        if s.blocked() || s.popup.is_some() {
+            root = root.child(overlay(s, t, w, h));
+        } else if let Some(tip) = tooltip(s, t, w, h) {
+            root = root.child(tip);
+        }
+        if let Some(r) = input::caret_bounds(&s.m, s.view, s.view.rect) {
+            root = root.child(
+                el().absolute(s.slot[0] + r.min.x, s.slot[1] + r.min.y)
+                    .size(1., 16.)
+                    .ime_cursor()
+                    .child(label(t, marked(s))),
+            );
+        }
+        root
+    })
+}

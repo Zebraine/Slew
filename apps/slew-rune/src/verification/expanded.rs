@@ -1,0 +1,719 @@
+#![forbid(unsafe_code)]
+use super::*;
+use crate::state::Edit;
+use slew_app::{
+    dialogs::{HostDialog as H, Input, PluginRow, Response as R},
+    workspace::{Action as A, Dialog as D, interaction::Modal},
+};
+use slew_core::{
+    Component, Kind, Point, Project,
+    generation::{Analysis, Cell},
+};
+use slew_editor::{
+    FileAction as F,
+    appearance::{Command as Cmd, Tool as Art},
+    project::CircuitCommand,
+    shortcuts::Command as C,
+};
+const OUT: &str = "target/screenshots";
+fn fixture(name: &str, p: &Project) -> TestWindow {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/fixtures");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{name}.lrs"));
+    let mut p = p.clone();
+    let c = &mut p.main_circuit_mut().circuit;
+    c.agent_ids.circuit = Some(1);
+    for (n, id) in c
+        .components
+        .iter()
+        .map(|c| c.id)
+        .chain(c.wires.iter().map(|w| w.id))
+        .enumerate()
+    {
+        c.agent_ids.items.insert(id, n as u128 + 2);
+    }
+    fs::write(&path, slew_file::serialize_native(&p).unwrap()).unwrap();
+    TestWindow::open(path)
+}
+impl TestWindow {
+    fn act(&mut self, a: A) {
+        self.rt.update(|s, _| s.act(a, [0.; 2]));
+        self.frame(None)
+    }
+    fn assert_view(&mut self, name: &str, keys: &[&str]) {
+        self.frame(Some(name));
+        let a = self.rt.a11y_json();
+        for k in keys {
+            assert!(
+                self.rt.presented(k).is_some() && a.contains(k),
+                "{name}: missing {k}"
+            )
+        }
+    }
+    fn replace(&mut self, key: &str, text: &str) {
+        self.click(key);
+        let n = self.rt.state.draft.chars().count();
+        for _ in 0..n {
+            self.key(Key::Backspace, Mods::NONE)
+        }
+        self.key(Key::Text(text.into()), Mods::NONE)
+    }
+    fn close(&mut self) {
+        self.rt.update(|s, _| s.sync(Trigger::Close));
+        if !self.rt.state.session.closed() {
+            assert!(matches!(self.rt.state.panels.host, Some(H::Unsaved)));
+            self.frame(None);
+            assert!(self.rt.a11y_json().contains("Unsaved changes"));
+            self.click("discard")
+        }
+        assert!(self.rt.state.session.closed())
+    }
+    fn picker_ready(&mut self) {
+        self.until(|s| s.panels.picker().is_some_and(|p| p.scanned && !p.pending))
+    }
+}
+#[test]
+fn memory_and_pla() {
+    let mut circuit = slew_core::Circuit::default();
+    let mut rom = Component::new(Kind::Rom, Point::new(250, 180));
+    rom.memory.address_bits = 8;
+    rom.bits = 16;
+    for i in 0..64 {
+        rom.memory.contents.set(i, 0x8100 + i * 17)
+    }
+    circuit.add_component(rom);
+    circuit.add_component(Component::new(Kind::PlaRom, Point::new(500, 180)));
+    let mut w = fixture("devices", &Project::single("Devices", circuit));
+    let parts = &w.rt.state.m.editor.session.circuit.components;
+    let (rom, pla) = (parts[0].id, parts[1].id);
+    w.act(A::Dialog(D::Memory {
+        placing: false,
+        id: rom,
+    }));
+    w.click("next");
+    assert_eq!(w.rt.state.m.memory.page(), 1);
+    w.click("previous");
+    w.click("word2");
+    w.replace("through", "06");
+    w.replace("word", "CAFE");
+    w.click("fill");
+    assert_eq!(
+        w.rt.state
+            .m
+            .editor
+            .session
+            .circuit
+            .component(rom)
+            .unwrap()
+            .memory
+            .contents
+            .get(6),
+        0xcafe
+    );
+    w.click("word7");
+    w.replace("word", "BEEF");
+    w.click("write");
+    assert_eq!(
+        w.rt.state
+            .m
+            .editor
+            .session
+            .circuit
+            .component(rom)
+            .unwrap()
+            .memory
+            .contents
+            .get(7),
+        0xbeef
+    );
+    w.assert_view("memory", &["hexTable", "word7", "through", "write", "fill"]);
+    w.click("clear");
+    assert!(w.rt.state.panels.hex.confirm.is_some());
+    w.click("keep");
+    assert!(w.rt.state.panels.hex.confirm.is_none());
+    w.click("clear");
+    w.click("confirm");
+    assert_eq!(
+        w.rt.state
+            .m
+            .editor
+            .session
+            .circuit
+            .component(rom)
+            .unwrap()
+            .memory
+            .contents
+            .get(6),
+        0
+    );
+    w.click("closePage");
+    w.click("diagnostics");
+    assert!(!w.rt.state.m.editor.simulation.view.issues.is_empty());
+    w.assert_view("issues", &["diagnostics", "issue0"]);
+    w.click("issue0");
+    assert!(w.rt.state.m.editor.session.selection.contains(&pla));
+    w.click("circuits");
+    w.act(A::Dialog(D::Pla {
+        placing: false,
+        id: pla,
+    }));
+    w.click("clear");
+    w.click("cell0-0");
+    w.key(Key::Right, Mods::NONE);
+    assert_eq!(w.rt.state.panels.grid.col, 1);
+    for k in ["1", "0", "-", " "] {
+        w.key(Key::Text(k.into()), Mods::NONE)
+    }
+    w.key(Key::Down, Mods::NONE);
+    w.key(Key::Text("0".into()), Mods::NONE);
+    let a = w.rt.state.panels.pla.draft().dimensions().0;
+    w.click(&format!("cell0-{a}"));
+    assert!(w.rt.state.panels.pla.draft().output(0, 0));
+    w.click("clear");
+    w.click("undo");
+    assert!(w.rt.state.panels.pla.draft().output(0, 0));
+    w.assert_view("pla", &["matrix", "cell0-0", "issues", "apply"]);
+    w.click("issues");
+    w.click("closePage");
+    assert!(w.rt.state.panels.discard);
+    w.click("keep");
+    w.click("apply");
+    assert!(
+        w.rt.state
+            .m
+            .editor
+            .session
+            .circuit
+            .component(pla)
+            .unwrap()
+            .pla
+            .output(0, 0)
+    );
+    w.act(A::Dialog(D::Pla {
+        placing: false,
+        id: pla,
+    }));
+    w.click("clear");
+    w.click("closePage");
+    w.click("discard");
+    assert!(
+        w.rt.state
+            .m
+            .editor
+            .session
+            .circuit
+            .component(pla)
+            .unwrap()
+            .pla
+            .output(0, 0)
+    );
+    w.close()
+}
+
+#[test]
+fn analysis_and_build() {
+    let mut a = Analysis::default();
+    for name in ["A", "B"] {
+        a.add_input(name.into()).unwrap()
+    }
+    for (i, (name, e)) in [("Sum", "A ^ B"), ("Carry", "A & B")]
+        .into_iter()
+        .enumerate()
+    {
+        a.add_output(name.into()).unwrap();
+        a.apply_expression(i, e).unwrap()
+    }
+    let mut w = fixture(
+        "half-adder",
+        &Project::single("HalfAdder", a.generate().unwrap()),
+    );
+    w.rt.state.m.settings.truth_table = true;
+    w.act(A::Dialog(D::Analysis(w.rt.state.m.active_circuit())));
+    w.until(|s| !s.panels.analysis.open() || s.panels.analysis.error().is_some());
+    assert!(
+        w.rt.state.panels.analysis.error().is_none(),
+        "{:?}",
+        w.rt.state.panels.analysis.error()
+    );
+    w.click("table");
+    let g = &w.rt.state.panels.generator;
+    assert_eq!(
+        g.analysis.outputs()[0].values(),
+        [Cell::Zero, Cell::One, Cell::One, Cell::Zero]
+    );
+    w.assert_view("analysis", &["truth", "value3-3", "table", "build"]);
+    w.click("value0-2");
+    assert_eq!(
+        w.rt.state.panels.generator.analysis.outputs()[0].values()[0],
+        Cell::One
+    );
+    w.key(Key::Text("0".into()), Mods::NONE);
+    w.click("expressions");
+    w.until(|s| !s.panels.generator.computing);
+    w.replace("expression", "A ^ B");
+    w.click("apply");
+    w.until(|s| !s.panels.generator.computing);
+    w.assert_view("expressions", &["expression", "simplify", "apply"]);
+    assert!(w.rt.state.panels.generator.replace_target);
+    w.click("build");
+    w.until(|s| s.panels.page.is_none() || s.panels.generator.error.is_some());
+    assert!(
+        w.rt.state.panels.page.is_none(),
+        "{:?}",
+        w.rt.state.panels.generator.error
+    );
+    assert_eq!(w.rt.state.m.project().circuits.len(), 1);
+    w.act(A::Dialog(D::Generator));
+    w.click("replace");
+    assert!(!w.rt.state.panels.generator.replace_target);
+    w.click("build");
+    w.until(|s| s.panels.page.is_none() || s.panels.generator.error.is_some());
+    assert!(
+        w.rt.state.panels.page.is_none(),
+        "{:?}",
+        w.rt.state.panels.generator.error
+    );
+    assert_eq!(w.rt.state.m.project().circuits.len(), 2);
+    w.act(A::Dialog(D::Generator));
+    w.click("inputs");
+    w.replace("variable", "C");
+    w.click("add");
+    assert!(
+        w.rt.state
+            .panels
+            .generator
+            .analysis
+            .inputs()
+            .iter()
+            .any(|v| v == "C")
+    );
+    w.click("outputs");
+    w.assert_view("generator", &["variable", "add", "outputs", "build"]);
+    w.click("closePage");
+    w.close()
+}
+#[test]
+fn picker_preview_and_export() {
+    let mut w = TestWindow::new(0);
+    w.act(A::File(F::Open));
+    w.picker_ready();
+    w.key(Key::Down, Mods::NONE);
+    assert_eq!(w.rt.state.panels.picker().unwrap().cursor(), Some(0));
+    w.assert_view("picker", &["listing", "breadcrumbs", "entry0", "raw"]);
+    w.click("raw");
+    assert!(w.rt.state.panels.picker().unwrap().raw);
+    w.key(Key::Escape, Mods::NONE);
+    assert!(!w.rt.state.panels.picker().unwrap().raw);
+    w.click("cancel");
+    w.act(A::File(F::SaveAs));
+    w.picker_ready();
+    w.click("circ");
+    w.picker_ready();
+    assert!(w.rt.a11y_json().contains("older tools"));
+    w.click("cancel");
+    w.act(A::File(F::ExportImage));
+    w.rt.invalidate();
+    w.frame(None);
+    assert_eq!(w.canvas.slots, 3);
+    let preview = |s: &State| match &s.panels.host {
+        Some(H::ExportPreview(v)) => v.clone(),
+        _ => panic!("missing preview"),
+    };
+    for key in ["out", "in", "actual", "match", "grid", "fit"] {
+        w.click(key)
+    }
+    assert_ne!(preview(&w.rt.state).grid, w.rt.state.m.settings.show_grid);
+    let before = preview(&w.rt.state).camera.offset;
+    let (x, y) = w.rt.find("preview").unwrap();
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_move(x + 33., y + 27.);
+    w.rt.pointer_up(x + 33., y + 27.);
+    w.rt.invalidate();
+    w.frame(None);
+    assert!((preview(&w.rt.state).camera.offset.x - before.x - 33.).abs() < 1.);
+    w.replace("scale", "1.5");
+    w.key(Key::Enter, Mods::NONE);
+    let v = preview(&w.rt.state);
+    let size = slew_render::cpu::dimensions(v.rect.get(), v.validate().unwrap());
+    assert_eq!(v.factor(), Some(1.5));
+    w.assert_view("preview", &["preview", "scale", "grid", "capture"]);
+    assert_eq!(w.canvas.slots, 3);
+    let main = &w.canvas.gpu.as_ref().unwrap().2;
+    let other = w.canvas.preview.as_ref().unwrap();
+    assert_eq!(main.cache_stats(), other.cache_stats());
+    assert!(main.last_frame_stats().draws > 0 && other.last_frame_stats().draws > 0);
+    w.click("capture");
+    w.picker_ready();
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(OUT)
+        .join("export.png");
+    fs::write(&path, b"overwrite guard").unwrap();
+    w.rt.state.answer(R::Pick(path.clone()));
+    w.rt.invalidate();
+    w.frame(None);
+    assert!(matches!(w.rt.state.panels.host, Some(H::ReplaceImage(_))));
+    assert_eq!(fs::read(&path).unwrap(), b"overwrite guard");
+    w.assert_view("replace", &["replace", "cancel"]);
+    w.click("replace");
+    assert!(matches!(
+        w.rt.state.panels.host,
+        Some(H::ImageMessage {
+            title: "Image exported",
+            ..
+        })
+    ));
+    let image = image::open(path).unwrap().into_rgba8();
+    assert_eq!(image.dimensions(), size);
+    assert!(image.pixels().any(|p| p != image.get_pixel(0, 0)));
+    w.click("cancel");
+    w.close()
+}
+#[test]
+fn catalogue_and_prompts() {
+    let mut w = TestWindow::new(0);
+    let clipboard = rune::clipboard::memory();
+    w.rt.use_clipboard(&clipboard);
+    w.click("components");
+    w.click("groupWiring");
+    assert!(w.rt.presented("kindPin").is_some());
+    w.click("groupWiring");
+    assert!(w.rt.presented("kindPin").is_none());
+    w.replace("catalogueSearch", "gate");
+    let mods = Mods {
+        ctrl: true,
+        cmd: true,
+        ..Mods::NONE
+    };
+    w.key(Key::Command('x'), mods);
+    assert_eq!(
+        clipboard.text().as_deref().map(String::as_str),
+        Some("gate")
+    );
+    w.key(Key::Command('v'), mods);
+    assert_eq!(w.rt.state.draft, "gate");
+
+    w.click("groupWiring");
+    assert!(w.rt.state.shell.nav.toggled.contains("search/Wiring"));
+    w.rt.pointer_move(1030., 745.);
+    w.assert_view(
+        "catalogue",
+        &["components", "groupGates", "catalogueSearch"],
+    );
+    w.click("clearSearch");
+    w.click("diagnostics");
+    assert!(w.rt.state.shell.issues);
+    w.click("circuits");
+    w.act(A::Tool(Tool::Place(Kind::Text)));
+    let slot = Form::build(&w.rt.state.m)
+        .rows
+        .into_iter()
+        .find_map(|r| match r {
+            Row::Field(i, _, Control::Color(v)) if v.len() == 4 => Some(i),
+            _ => None,
+        })
+        .unwrap();
+    w.click(&format!("color{slot}"));
+    w.replace("hex", "186AD9EB");
+    w.replace("channel0", "32");
+    w.assert_view("color", &["hex", "channel0", "channel3", "accept"]);
+    w.click("accept");
+    assert!(
+        Form::build(&w.rt.state.m)
+            .rows
+            .iter()
+            .any(|r| matches!(r,Row::Field(_,_,Control::Color(v)) if v==&[32,106,217,235]))
+    );
+    w.act(A::Tool(Tool::Select));
+    w.act(A::Dialog(D::ProjectOptions));
+    w.assert_view("options", &["resolve", "open1"]);
+    w.click("open1");
+    assert_eq!(w.rt.state.m.active_circuit(), 1);
+    w.click("closePage");
+    w.click("settings");
+    w.click("restoreSettings");
+    w.assert_view("restore", &["keepSettings", "confirmSettings"]);
+    w.click("keepSettings");
+    w.click("exportSettings");
+    w.picker_ready();
+    w.click("cancel");
+    w.click("dismiss");
+    w.act(A::CustomRate);
+    w.replace("rate", "64");
+    w.assert_view("rate", &["rate", "accept"]);
+    w.click("accept");
+    assert_eq!(w.rt.state.m.settings.tick_hz.get(), 64);
+    w.act(A::About);
+    w.assert_view("about", &["accept", "cancel"]);
+    w.click("accept");
+    w.act(A::Project(
+        w.rt.state.m.active_circuit(),
+        CircuitCommand::Add,
+    ));
+    w.replace("name", "Example");
+    w.assert_view("name", &["name", "accept"]);
+    w.click("accept");
+    assert_eq!(w.rt.state.m.circuit_name(), "Example");
+    let id = w.rt.state.m.active_circuit();
+    w.click(&format!("circuit{id}"));
+    w.key(Key::Function(2), Mods::NONE);
+    assert!(w.rt.a11y_json().contains("Rename circuit"));
+    w.replace("name", "Demo");
+    w.click("accept");
+    assert_eq!(w.rt.state.m.circuit_name(), "Demo");
+    w.act(A::Project(
+        w.rt.state.m.active_circuit(),
+        CircuitCommand::Remove,
+    ));
+    w.assert_view("remove", &["accept", "cancel"]);
+    w.click("accept");
+    assert_eq!(w.rt.state.m.project().circuits.len(), 1);
+    w.rt.state.show(Modal::Error("Example error".into()));
+    w.rt.invalidate();
+    w.frame(None);
+    w.assert_view("error", &["accept"]);
+    assert!(w.rt.a11y_json().contains("Example error"));
+    w.click("accept");
+    let rows = (0..2)
+        .map(|i| PluginRow {
+            source: slew_core::plugin::PluginSource {
+                plugin: format!("example{i}"),
+                version: "1".into(),
+                path: "demo.wasm".into(),
+                fallback: "".into(),
+            },
+            location: format!("missing{i}.wasm"),
+            error: Some("Missing".into()),
+            fallback: None,
+            changed: false,
+        })
+        .collect();
+    w.rt.state.present_host(H::Plugins(rows));
+    w.rt.invalidate();
+    w.frame(None);
+    w.click("nextError");
+    assert!(w.rt.state.edit == Some(Edit::Panel(Input::Location(0))));
+    w.click("nextError");
+    assert!(w.rt.state.edit == Some(Edit::Panel(Input::Location(1))));
+    w.key(Key::Tab, Mods::NONE);
+    assert!(w.rt.state.panels.ring.active.is_some());
+    w.assert_view("plugins", &["location0", "nextError", "all"]);
+    w.rt.state.panels.host = None;
+    let mut recovery = slew_editor::RecoveryView {
+        owned: true,
+        ..Default::default()
+    };
+    recovery.state = slew_editor::SnapshotState::Available {
+        source: Some("test.lrs".into()),
+        saved_at: 1,
+    };
+    w.rt.state.present_host(H::Recovery(recovery));
+    w.rt.invalidate();
+    w.frame(None);
+    w.key(Key::Escape, Mods::NONE);
+    w.assert_view("recovery", &["recover"]);
+    assert!(w.rt.presented("recover").is_some() && w.rt.a11y_json().contains("recover"));
+    w.rt.state.present_host(H::Message {
+        title: "Notice".into(),
+        body: "Saved copy".into(),
+    });
+    w.rt.invalidate();
+    w.frame(None);
+    w.assert_view("notice", &["cancel"]);
+    assert!(w.rt.a11y_json().contains("Saved copy"));
+    w.rt.state.panels.host = None;
+    w.close()
+}
+
+#[test]
+fn alu_appearance() {
+    let mut w = TestWindow::new(1);
+    let id = w.rt.state.m.project().named("◆ALU").unwrap().id;
+    w.click(&format!("circuit{id}"));
+    w.click("appearance");
+    assert!(w.rt.state.art());
+    w.click("snap");
+    w.click("snap");
+    w.act(A::Draw(Art::Polyline));
+    let [x, y] = w.rt.state.slot;
+    for (a, b) in [(515., 235.), (625., 175.), (725., 255.), (830., 210.)] {
+        w.rt.pointer_move(x + a, y + b);
+        w.rt.pointer_down(x + a, y + b);
+        w.rt.pointer_up(x + a, y + b);
+        w.frame(None)
+    }
+    w.key(Key::Enter, Mods::NONE);
+    let shape = |s: &State| {
+        s.m.appearance
+            .preview(&s.m.editor)
+            .shapes
+            .last()
+            .unwrap()
+            .clone()
+    };
+    let poly = shape(&w.rt.state);
+    assert_eq!(poly.geometry.handles().len(), 4);
+    w.act(A::Draw(Art::Select));
+    w.act(A::Target(slew_editor::appearance::Target::Shape(poly.id)));
+    w.act(A::Vertex(poly.id, 1));
+    w.act(A::Artwork(Cmd::AddVertex));
+    assert_eq!(shape(&w.rt.state).geometry.handles().len(), 5);
+    w.act(A::Artwork(Cmd::RemoveVertex));
+    assert_eq!(shape(&w.rt.state).geometry.handles().len(), 4);
+    w.act(A::Command(C::AppearanceUndo));
+    assert_eq!(shape(&w.rt.state).geometry.handles().len(), 5);
+    w.act(A::Command(C::AppearanceRedo));
+    assert_eq!(shape(&w.rt.state).geometry.handles().len(), 4);
+    w.act(A::Target(slew_editor::appearance::Target::Shape(poly.id)));
+    w.assert_view("alu", &["snap", "appearance", "tool0"]);
+    let mods = Mods {
+        ctrl: true,
+        cmd: true,
+        ..Mods::NONE
+    };
+    let clipboard = rune::clipboard::memory();
+    w.rt.use_clipboard(&clipboard);
+    w.act(A::Command(C::AppearanceCopy));
+    assert!(clipboard.text().is_some_and(|s| s.contains("appearance")));
+    w.key(Key::Command('c'), mods);
+    assert_eq!(w.rt.state.m.appearance.clipboard.len(), 1);
+    let n =
+        w.rt.state
+            .m
+            .appearance
+            .preview(&w.rt.state.m.editor)
+            .shapes
+            .len();
+    w.key(Key::Command('x'), mods);
+    assert_eq!(
+        w.rt.state
+            .m
+            .appearance
+            .preview(&w.rt.state.m.editor)
+            .shapes
+            .len(),
+        n - 1
+    );
+    w.key(Key::Command('v'), mods);
+    assert_eq!(
+        shape(&w.rt.state).geometry.handles()[0],
+        poly.geometry.handles()[0] + Point::new(10, 10)
+    );
+    w.act(A::Generate);
+    w.assert_view("generate-package", &["accept", "cancel"]);
+    w.click("accept");
+    assert!(w.rt.state.m.editor.session.circuit.appearance.is_some());
+    w.act(A::Revert);
+    assert!(w.rt.a11y_json().contains("Restore default appearance"));
+    w.click("accept");
+    assert!(w.rt.state.m.editor.session.circuit.appearance.is_none());
+    w.close()
+}
+
+#[test]
+fn runtime_inspector_and_ram() {
+    let mut c = slew_core::Circuit::default();
+    let mut pin = Component::new(Kind::Pin, Point::new(150, 160));
+    pin.bits = 8;
+    let mut ram = Component::new(Kind::Ram, Point::new(480, 180));
+    ram.bits = 8;
+    ram.memory.address_bits = 8;
+    c.add_component(pin);
+    c.add_component(Component::new(Kind::Button, Point::new(220, 300)));
+    c.add_component(ram);
+    let mut w = fixture("runtime", &Project::single("Runtime", c));
+    let parts = &w.rt.state.m.editor.session.circuit.components;
+    let (pin, button, ram) = (parts[0].id, parts[1].id, parts[2].id);
+    w.act(A::Issue([pin].into()));
+    w.assert_view("bits", &["bit0", "bit7"]);
+    w.replace(&format!("input{pin}"), "55");
+    w.key(Key::Enter, Mods::NONE);
+    w.until(|s| {
+        s.m.editor
+            .simulation
+            .view
+            .inputs
+            .get(&pin)
+            .is_some_and(|v| v.value == 0x55)
+    });
+    w.click("bit0");
+    w.until(|s| s.m.editor.simulation.view.inputs[&pin].value == 0xd5);
+    w.act(A::Section(0));
+    assert!(w.rt.presented("bit0").is_none());
+    w.act(A::Section(0));
+    w.act(A::Issue([button].into()));
+    let (x, y) = w.rt.find("hold").unwrap();
+    w.rt.pointer_down(x, y);
+    w.until(|s| s.m.editor.simulation.view.buttons.get(&button) == Some(&true));
+    w.rt.pointer_up(x, y);
+    w.until(|s| s.m.editor.simulation.view.buttons.get(&button) != Some(&true));
+    w.act(A::Dialog(D::Memory {
+        placing: false,
+        id: ram,
+    }));
+    w.replace("through", "09");
+    w.replace("word", "A7");
+    w.click("fill");
+    assert!(!w.rt.state.panels.hex.failed);
+    w.until(|s| {
+        s.m.editor
+            .simulation
+            .view
+            .memories
+            .get(&ram)
+            .is_some_and(|d| d.get(9) == 0xa7)
+    });
+    w.assert_view("ram", &["word9", "through", "clear"]);
+    w.click("closePage");
+    assert!(!w.rt.state.doc.dirty);
+    w.close()
+}
+
+#[test]
+fn relink_native_plugin() {
+    let mut w = TestWindow::new(0);
+    let original = example(1);
+    let mut project = slew_file::parse_native(&fs::read(&original).unwrap()).unwrap();
+    let src = &mut project.plugin_sources[0];
+    let module = original
+        .parent()
+        .unwrap()
+        .join(&src.path)
+        .canonicalize()
+        .unwrap();
+    src.path = "missing-course.wasm".into();
+    src.fallback.clear();
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/relink.lrs");
+    let bytes = slew_file::serialize_native(&project).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    w.act(A::File(F::Open));
+    w.picker_ready();
+    w.rt.update(|s, _| s.answer(R::Pick(path.clone())));
+    w.until(|s| !s.session.loading());
+    assert!(matches!(&w.rt.state.panels.host,Some(H::Plugins(rows)) if rows[0].error.is_some()));
+    w.click("nextError");
+    w.assert_view("relink", &["location0", "browse0", "check0", "apply"]);
+    w.click("browse0");
+    w.picker_ready();
+    w.click("cancel");
+    w.click("location0");
+    let clipboard = rune::clipboard::memory();
+    w.rt.use_clipboard(&clipboard);
+    let mods = Mods {
+        ctrl: true,
+        cmd: true,
+        ..Mods::NONE
+    };
+    w.key(Key::Command('x'), mods);
+    clipboard.set_text(module.to_str().unwrap());
+    w.key(Key::Command('v'), mods);
+    w.click("all");
+    w.until(|s| !s.session.loading());
+    assert!(matches!(&w.rt.state.panels.host,Some(H::Plugins(rows)) if rows[0].error.is_none()));
+    w.click("apply");
+    w.until(|s| !s.session.loading() && !s.m.editor.simulation.view.awaiting_snapshot);
+    assert_eq!(w.rt.state.doc.path.as_ref(), Some(&path));
+    assert!(!w.rt.state.m.needs_plugin_resolution());
+    assert_eq!(w.rt.state.m.editor.simulation.view.plugin_error_count, 0);
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    w.close()
+}
