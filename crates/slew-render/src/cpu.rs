@@ -38,6 +38,29 @@ struct Cpu {
     scale: f32,
 }
 
+/// The same winding, joins, caps and dashes apply to exports and cached paths.
+pub(crate) fn paint_path(
+    buffer: &mut Pixmap,
+    path: &Path,
+    color: Rgba8,
+    stroke: Option<Stroke>,
+    transform: Transform,
+    mask: Option<&Mask>,
+) {
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(color.r, color.g, color.b, color.a);
+    if let Some(s) = stroke {
+        let stroke = tiny_skia::Stroke {
+            width: s.width,
+            dash: s.dash.and_then(|d| StrokeDash::new(paint::dash(d), 0.)),
+            ..Default::default()
+        };
+        buffer.stroke_path(path, &paint, &stroke, transform, mask);
+    } else {
+        buffer.fill_path(path, &paint, FillRule::Winding, transform, mask);
+    }
+}
+
 impl Target for Cpu {
     const TEXT_MODE: RasterMode = RasterMode::Exact;
 
@@ -61,21 +84,8 @@ impl Target for Cpu {
     }
 
     fn path(&mut self, path: &Path, color: Rgba8, stroke: Option<Stroke>) {
-        let mut paint = Paint::default();
-        paint.set_color_rgba8(color.r, color.g, color.b, color.a);
         let mask = self.mask.as_ref().filter(|_| self.clipped);
-        if let Some(s) = stroke {
-            let stroke = tiny_skia::Stroke {
-                width: s.width,
-                dash: s.dash.and_then(|d| StrokeDash::new(paint::dash(d), 0.)),
-                ..Default::default()
-            };
-            self.buffer
-                .stroke_path(path, &paint, &stroke, self.transform, mask);
-        } else {
-            self.buffer
-                .fill_path(path, &paint, FillRule::Winding, self.transform, mask);
-        }
+        paint_path(&mut self.buffer, path, color, stroke, self.transform, mask);
     }
 
     fn bitmap_scaled(&mut self, dest: RectF, bitmap: &Rc<Bitmap>) {

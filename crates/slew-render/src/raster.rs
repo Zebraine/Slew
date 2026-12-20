@@ -31,7 +31,7 @@ pub(crate) mod budget {
     };
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Bitmap {
     /// Straight, unpremultiplied RGBA8 in display order.
     pub rgba: RgbaImage,
@@ -93,6 +93,10 @@ impl<K, V, const COUNT: usize, const LIMIT: usize> Default for Cache<K, V, COUNT
     }
 }
 impl<K: Eq + Hash + Clone, V, const COUNT: usize, const LIMIT: usize> Cache<K, V, COUNT, LIMIT> {
+    pub(crate) fn usage(&self) -> (usize, usize) {
+        (self.index.len(), self.bytes)
+    }
+
     pub fn clear(&mut self) {
         *self = Self::default();
     }

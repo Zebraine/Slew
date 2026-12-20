@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cpu;
+pub mod gpu_batch;
 pub mod headless;
 pub mod paint;
 pub mod raster;

@@ -1,4 +1,4 @@
-//! Both backends replay the same logical paths. Stroke placement is resolved
+//! All backends replay the same logical paths. Stroke placement is resolved
 //! here, while contrast rims are already device-adjusted by the editor.
 use crate::{
     raster::{Bitmap, RasterCache},
@@ -12,7 +12,10 @@ use std::rc::Rc;
 use tiny_skia::{Path, PathBuilder, Rect};
 
 pub trait Target {
-    const TEXT_MODE: RasterMode;
+    const TEXT_MODE: RasterMode = RasterMode::Exact;
+    fn text_mode(&self) -> RasterMode {
+        Self::TEXT_MODE
+    }
     fn compact(&self) -> bool {
         false
     }
@@ -24,6 +27,17 @@ pub trait Target {
     // CPU export keeps the original path replay, including antialiasing.
     fn solid(&mut self, _bounds: RectF, _fill: Rgba8, _stroke: Stroke, _offset: f32) -> bool {
         false
+    }
+    /// Non-dashed rectangles. By default only square corners use the solid fast path.
+    fn rectangle(
+        &mut self,
+        bounds: RectF,
+        radius: f32,
+        fill: Rgba8,
+        stroke: Stroke,
+        offset: f32,
+    ) -> bool {
+        radius == 0. && self.solid(bounds, fill, stroke, offset)
     }
     fn circle(&mut self, _center: PointF, _radius: f32, _fill: Rgba8, _stroke: Stroke) -> bool {
         false
@@ -201,10 +215,7 @@ pub(crate) fn replay<T: Target>(
                     Placement::Middle => 0.,
                     Placement::Outside => 0.5 * stroke.width,
                 };
-                if *radius == 0.
-                    && stroke.dash.is_none()
-                    && out.solid(*rect, *fill, *stroke, offset)
-                {
+                if stroke.dash.is_none() && out.rectangle(*rect, *radius, *fill, *stroke, offset) {
                     continue;
                 }
                 if fill.a > 0 {
@@ -269,7 +280,7 @@ pub(crate) fn replay<T: Target>(
                 if out.compact() && label.font.size * scale < crate::text::MIN_LIVE_EM {
                     continue;
                 }
-                let ink = match text.label(label, scale, T::TEXT_MODE) {
+                let ink = match text.label(label, scale, out.text_mode()) {
                     Ok(ink) => ink,
                     Err(e) => {
                         // Keep the remaining live canvas usable. Export will
