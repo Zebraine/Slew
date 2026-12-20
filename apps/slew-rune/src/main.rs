@@ -38,6 +38,18 @@ fn example(i: usize) -> PathBuf {
         .unwrap()
 }
 
+// Rune can skip the effect hook on a partial frame. Compare the actual input
+// to the batcher, including live rasters and transient editor overlays, before
+// promising that the slot still paints the same pixels.
+#[derive(PartialEq)]
+struct Picture {
+    generation: u64,
+    revision: u64,
+    scale: f32,
+    slot: [f32; 4],
+    ops: Vec<slew_editor::scene::DrawOp>,
+}
+
 #[derive(Default)]
 struct CanvasPass {
     gpu: Option<(DeviceKey, rune_gpu::TextureFormat, render::Canvas)>,
@@ -45,10 +57,15 @@ struct CanvasPass {
     slots: u8,
     scene: Option<SceneSink>,
     batcher: GpuBatcher,
+    picture: Option<Picture>,
     generation: u64,
     timings: [f64; 2],
 }
 impl Compositor<State> for CanvasPass {
+    fn partial_frames(&self) -> bool {
+        true
+    }
+
     fn render(&mut self, f: &mut Frame<'_, State>) {
         let clear = f.rt.clear_color();
         let key = f.device_key();
@@ -62,16 +79,58 @@ impl Compositor<State> for CanvasPass {
         // from the image atlas used by workbench symbols.
         f.ui.upload_images(f.device, f.queue, &mut f.rt.images);
         f.prepare_ui();
+        let start = Instant::now();
+        let main = f.effect_slot(SLOT).map(|slot| (slot.rect, slot.scale));
+        let dual = f.effect_slot(PREVIEW_SLOT).is_some();
         let s = &mut f.rt.state;
         s.window = size;
         s.frames += 1;
         self.slots = 0;
-        if !matches!(
-            s.panels.host,
-            Some(slew_app::dialogs::HostDialog::ExportPreview(_))
-        ) {
+        if !dual {
             self.preview = None;
         }
+        let previous = self.picture.take();
+        if let Some((slot @ [x, y, w, h], scale)) = main
+            && w >= 1.
+            && h >= 1.
+            && scale > 0.
+        {
+            s.slot = [x / scale, y / scale];
+            s.size(w / scale, h / scale);
+            let scene = self.scene.get_or_insert_with(|| SceneSink::new(scale));
+            if self.generation != s.generation {
+                self.preview = None;
+                scene.clear_project_caches();
+                self.batcher.clear_caches();
+            }
+            scene.set_scale(scale);
+            scene.reset_scene();
+            let input = s.pointer.sample(s.view.camera, s.view.rect);
+            let settings = s.m.display_settings();
+            if s.art() {
+                scene.appearance(&s.m.editor, &s.m.appearance, &settings, &input)
+            } else {
+                scene.circuit(&s.m.editor, &settings, s.view, Some(&input));
+            }
+            let picture = Picture {
+                generation: s.generation,
+                revision: s.revision,
+                scale,
+                slot,
+                ops: scene.take(),
+            };
+            let unchanged = !dual && previous.as_ref() == Some(&picture);
+            if let Some(old) = previous {
+                scene.recycle(old.ops);
+            }
+            self.picture = Some(picture);
+            if unchanged {
+                f.effects_unchanged();
+            }
+        }
+        let recorded = start.elapsed();
+        let s = &mut f.rt.state;
+        self.timings = [0., recorded.as_secs_f64() * 1e3];
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
             let preview = site.mark == PREVIEW_SLOT;
             if site.mark != SLOT && !preview {
@@ -81,10 +140,6 @@ impl Compositor<State> for CanvasPass {
             let scale = site.scale;
             if w < 1. || h < 1. || scale <= 0. {
                 return;
-            }
-            if !preview {
-                s.slot = [x / scale, y / scale];
-                s.size(w / scale, h / scale);
             }
             let origin = [x - site.origin[0], y - site.origin[1]];
             if self
@@ -101,27 +156,28 @@ impl Compositor<State> for CanvasPass {
                 self.gpu = Some((key, site.format, render::Canvas::new(f.device, site.format)));
             }
             let canvas = &mut self.gpu.as_mut().unwrap().2;
-            let scene = self.scene.get_or_insert_with(|| SceneSink::new(scale));
+            // The project can already be loaded when the first drawable
+            // arrives. Advance the GPU cache only once the canvas exists.
             if self.generation != s.generation {
-                self.preview = None;
                 canvas.clear_textures();
-                scene.clear_project_caches();
-                self.batcher.clear_caches();
                 self.generation = s.generation;
             }
+            let Some(scene) = self.scene.as_mut() else {
+                return;
+            };
             let canvas = if preview {
                 self.preview
                     .get_or_insert_with(|| canvas.sibling(f.device, site.format))
             } else {
                 canvas
             };
-            let start = Instant::now();
-            scene.set_scale(scale);
-            scene.reset_scene();
-            let input = s.pointer.sample(s.view.camera, s.view.rect);
-            let mut settings = s.m.display_settings();
+            let replay = Instant::now();
             let mut rect = s.view.rect;
-            if preview {
+            let preview_ops;
+            let ops = if preview {
+                scene.set_scale(scale);
+                scene.reset_scene();
+                let mut settings = s.m.display_settings();
                 let Some(slew_app::dialogs::HostDialog::ExportPreview(v)) = &s.panels.host else {
                     return;
                 };
@@ -132,17 +188,16 @@ impl Compositor<State> for CanvasPass {
                 v.rect.set(rect);
                 settings.show_grid = v.grid;
                 scene.circuit(&s.m.editor, &settings, v.viewport(), None);
-            } else if s.art() {
-                scene.appearance(&s.m.editor, &s.m.appearance, &settings, &input)
+                preview_ops = scene.take();
+                &preview_ops
             } else {
-                scene.circuit(&s.m.editor, &settings, s.view, Some(&input));
-            }
-            let ops = scene.take();
+                let Some(picture) = &self.picture else { return };
+                &picture.ops
+            };
             let frame = self
                 .batcher
-                .record(scene, rect, &ops, RasterMode::Live)
+                .record(scene, rect, ops, RasterMode::Live)
                 .expect("canvas batch");
-            scene.recycle(ops);
             let upload = Instant::now();
             let [left, top] = origin.map(|n| n.round() as u32);
             let slot = [
@@ -165,7 +220,7 @@ impl Compositor<State> for CanvasPass {
             }
             self.timings = [
                 upload.elapsed().as_secs_f64() * 1e3,
-                start.elapsed().as_secs_f64() * 1e3,
+                (recorded + replay.elapsed()).as_secs_f64() * 1e3,
             ];
             if let Some(l) = s.live.as_mut() {
                 l.cache = canvas.cache_stats();
@@ -179,6 +234,11 @@ impl Compositor<State> for CanvasPass {
                 );
             }
         });
+        // A preview has its own camera and grid. Both the dual frame and
+        // the first frame after closing it must refresh the entire window.
+        if dual {
+            self.picture = None;
+        }
         if !s.session.closed() {
             s.session.frame_opportunity()();
         }
@@ -197,6 +257,7 @@ impl Compositor<State> for CanvasPass {
     fn release_gpu(&mut self) {
         self.preview = None;
         self.gpu = None;
+        self.picture = None;
     }
 }
 

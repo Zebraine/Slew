@@ -1391,6 +1391,9 @@ version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune.git?rev=be5483d4f996ae89454e2f06410dffff49380879#be5483d4f996ae89454e2f06410dffff49380879"
 dependencies = [
  "rune-core",
+ "rune-dbus",
+ "rune-objc",
+ "rune-win32",
 ]
 
 [[package]]
