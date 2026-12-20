@@ -28,6 +28,7 @@ The [architecture decision records](adr/README.md) describe the design choices b
   - Extended Stable to every built-in component, including level-triggered elements. Width mismatches stay local to each net and feedback is bounded by the propagation limit.
   - Rebuilt all seven Wasm modules with the `slew_abi5` export and mandatory `StableContract` responses, preserving saved tool definitions.
   - Unified simulation across the desktop, CLI, Python SDK and benchmarks. Removed desktop batch stepping, runtime selectors and obsolete preference handling.
+- **Standalone GPU rendering** ([ADR 0015](adr/0015-gpu-batch-and-wgpu-backend.md)) — Added the backend-independent `slew-render::gpu_batch` IR and `slew-render-wgpu` with borrowed host resources, Vulkan pixel comparisons and low-zoom benchmarks. The desktop continues to use GPUI.
 
 ## Active & upcoming
 
