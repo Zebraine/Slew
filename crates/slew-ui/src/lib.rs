@@ -32,11 +32,9 @@ pub use slew_editor::{DocumentView, FileAction, SimulationAction, SimulationView
 pub use workspace::{Dialog, GpuiWorkspace, Requests};
 mod canvas;
 pub mod export;
+mod gpu;
 pub mod input;
 mod model;
-mod paint;
-mod raster;
-mod text;
 mod view;
 pub use canvas::GpuiCanvasSink;
 pub use model::{CanvasModel, SnapshotSender};

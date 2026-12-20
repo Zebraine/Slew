@@ -165,7 +165,7 @@ pub struct GpuiWorkspace {
     reveal: Cell<bool>,
     reveal_issues: Cell<bool>,
     chrome: std::rc::Rc<GpuiCanvasSink>,
-    fonts: crate::text::Fonts,
+    fonts: slew_render::text::Fonts,
     context: editor::Context,
     popup: Option<Popup>,
     anchors: menus::Anchors,
@@ -182,7 +182,7 @@ pub struct GpuiWorkspace {
 }
 impl GpuiWorkspace {
     pub fn new(model: Entity<CanvasModel>, w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let fonts = crate::text::Fonts::default();
+        let fonts = slew_render::text::Fonts::default();
         let circuit =
             cx.new(|cx| CircuitCanvasView::with_fonts(model.clone(), w, cx, fonts.clone()));
         let appearance =

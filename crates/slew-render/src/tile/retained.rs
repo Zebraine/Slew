@@ -1,12 +1,22 @@
 //! Ordered, transparent, device-pixel component tiles. Never combine ink
 //! across an intervening live op, even for overlapping component bodies.
-use super::*;
+use super::Wires;
 use crate::{
-    export,
-    raster::{Cache, Texture, texture},
+    SceneSink, cpu,
+    raster::{Cache, budget},
 };
 use slew_core::Id;
-use std::sync::Arc;
+use slew_editor::{
+    Editor, PointF, RectF, ResolvedTheme, Settings, Vec2F, drawing::Viewport,
+    editor::ProjectObserver, scene::DrawOp,
+};
+
+/// A cache entry owns the release guard. Stamps hold only the handle needed
+/// for submission, so eviction can schedule release even during prepaint.
+pub trait RetainedTexture {
+    type Handle;
+    fn handle(&self) -> Self::Handle;
+}
 
 const NORMAL_ZOOM: f32 = 0.75;
 
@@ -14,33 +24,48 @@ const ZOOMS: &[f32] = &[
     0.2, 0.25, 0.35, 0.5, 0.65, 0.8, 1., 1.25, 1.5, 2., 2.5, 3., 4.,
 ];
 
-struct Body {
+struct Body<T> {
     zoom: f32,
     visible_at: std::ops::Range<f32>,
     bytes: usize,
     offset: Vec2F,
     size: Vec2F,
-    texture: Texture,
+    texture: T,
 }
-pub(super) struct Stamp {
+pub struct Stamp<T> {
     pub index: usize,
     pub rect: RectF,
-    pub image: Arc<gpui::RenderImage>,
+    pub texture: T,
 }
-#[derive(Default)]
-pub(super) struct Bodies {
+pub struct Bodies<T: RetainedTexture> {
     enabled: bool,
     frame_bytes: usize,
     key: Option<(Id, ResolvedTheme, slew_editor::Language, bool, u32)>,
     generation: u64,
-    cache: Cache<(Id, u32), Body, 4096, { budget::BODIES }>,
-    pub order: Vec<Stamp>,
+    cache: Cache<(Id, u32), Body<T>, 4096, { budget::BODIES }>,
+    pub order: Vec<Stamp<T::Handle>>,
     start: usize,
     viewport: Viewport,
     bucket: Option<f32>,
 }
-impl Bodies {
-    pub(super) fn low_zoom(&self) -> bool {
+impl<T: RetainedTexture> Default for Bodies<T> {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            frame_bytes: 0,
+            key: None,
+            generation: 0,
+            cache: Cache::default(),
+            order: Vec::new(),
+            start: 0,
+            viewport: Viewport::default(),
+            bucket: None,
+        }
+    }
+}
+
+impl<T: RetainedTexture> Bodies<T> {
+    pub fn low_zoom(&self) -> bool {
         self.enabled && self.viewport.camera.zoom < NORMAL_ZOOM
     }
     fn budget(&self) -> usize {
@@ -51,7 +76,7 @@ impl Bodies {
         }
     }
 
-    fn stamp(&mut self, entry: &Body, position: PointF) -> RectF {
+    fn stamp(&mut self, entry: &Body<T>, position: PointF) -> RectF {
         let ratio = self.viewport.camera.zoom / entry.zoom;
         let rect = RectF::from_min_size(position + entry.offset * ratio, entry.size * ratio);
         if rect.intersects(self.viewport.rect) {
@@ -59,104 +84,106 @@ impl Bodies {
             self.order.push(Stamp {
                 index: self.start,
                 rect,
-                image: entry.texture.image.clone(),
+                texture: entry.texture.handle(),
             });
         }
         rect
     }
-}
-impl GpuiCanvasSink {
-    pub(crate) fn enable_retention(&self, yes: bool) {
-        let mut b = self.retained.borrow_mut();
-        b.order.clear();
-        b.frame_bytes = 0;
-        b.enabled = yes;
+
+    pub fn enable_retention(&mut self, yes: bool) {
+        self.order.clear();
+        self.frame_bytes = 0;
+        self.enabled = yes;
     }
-    pub(super) fn prepare_bodies(
-        &self,
+    pub fn prepare_bodies(
+        &mut self,
+        scene: &SceneSink,
+        wires: &mut Wires<T>,
         editor: &Editor<impl ProjectObserver>,
         settings: &Settings,
         viewport: Viewport,
     ) {
-        let mut b = self.retained.borrow_mut();
-        if !b.enabled {
+        if !self.enabled {
             return;
         }
         let key = (
             editor.session.context.active,
-            self.theme(settings),
+            scene.theme(settings),
             settings.language,
             editor.display.dark_artwork_contrast,
-            self.scale().to_bits(),
+            scene.scale().to_bits(),
         );
-        if b.key != Some(key) {
-            b.cache.clear();
-            self.wires.take();
-            b.key = Some(key);
+        if self.key != Some(key) {
+            self.cache.clear();
+            *wires = Wires::default();
+            self.key = Some(key);
         }
-        if viewport.camera.zoom != b.viewport.camera.zoom
-            || viewport.camera.offset != b.viewport.camera.offset
-            || viewport.rect != b.viewport.rect
+        if viewport.camera.zoom != self.viewport.camera.zoom
+            || viewport.camera.offset != self.viewport.camera.offset
+            || viewport.rect != self.viewport.rect
         {
-            self.wires.borrow_mut().invalidate();
+            wires.invalidate();
         }
-        b.viewport = viewport;
-        if b.low_zoom() {
-            b.cache.trim_to(budget::SMALL_BODIES);
+        self.viewport = viewport;
+        if self.low_zoom() {
+            self.cache.trim_to(budget::SMALL_BODIES);
         } else {
-            self.wires.take();
+            *wires = Wires::default();
         }
         // Inverse wheel steps can return one float above Fit (0.20000002).
         // Keep the original tiles instead of rebuilding the sheet at 25%.
         let requested = viewport.camera.zoom;
-        b.bucket = ZOOMS
+        self.bucket = ZOOMS
             .iter()
             .copied()
             .find(|&z| z >= requested || (z < NORMAL_ZOOM && z.next_up() == requested));
     }
-    pub(super) fn geometry(&self, generation: u64) {
-        let mut b = self.retained.borrow_mut();
-        if b.generation != generation {
-            b.cache.clear();
-            self.wires.take();
-            b.generation = generation;
+    pub fn geometry(&mut self, wires: &mut Wires<T>, generation: u64) {
+        if self.generation != generation {
+            self.cache.clear();
+            *wires = Wires::default();
+            self.generation = generation;
         }
     }
-    pub(super) fn try_body(&self, id: Id, position: PointF) -> Option<RectF> {
-        let mut b = self.retained.borrow_mut();
-        if !b.enabled {
+    pub fn try_body(&mut self, scene: &SceneSink, id: Id, position: PointF) -> Option<RectF> {
+        if !self.enabled {
             return None;
         }
-        b.start = self.ops.borrow().len();
-        let zoom = b.bucket?;
-        let entry = b.cache.get(&(id, zoom.to_bits()))?;
-        if !entry.visible_at.contains(&b.viewport.camera.zoom)
-            || b.frame_bytes + entry.bytes > b.budget()
+        self.start = scene.ops.borrow().len();
+        let zoom = self.bucket?;
+        let entry = self.cache.get(&(id, zoom.to_bits()))?;
+        if !entry.visible_at.contains(&self.viewport.camera.zoom)
+            || self.frame_bytes + entry.bytes > self.budget()
         {
             return None;
         }
-        Some(b.stamp(&entry, position))
+        Some(self.stamp(&entry, position))
     }
-    pub(super) fn record_body(&self, id: Id, position: PointF) {
-        let mut b = self.retained.borrow_mut();
-        if !b.enabled {
+    pub fn record_body(
+        &mut self,
+        scene: &SceneSink,
+        id: Id,
+        position: PointF,
+        upload: impl FnOnce(&tiny_skia::Pixmap) -> T,
+    ) {
+        if !self.enabled {
             return;
         }
-        let Some(zoom) = b.bucket else { return };
-        let mut ops = self.ops.borrow_mut();
-        let start = b.start;
+        let Some(zoom) = self.bucket else { return };
+        let mut ops = scene.ops.borrow_mut();
+        let start = self.start;
         // A body is rasterized at the bucket's upper resolution, but labels
         // must be filtered at the actual display scale. Reuse the tile only
         // while every label stays on the same side of the visibility floor.
         let mut visible_at = NORMAL_ZOOM..f32::INFINITY;
-        if b.low_zoom() {
+        if self.low_zoom() {
             visible_at = 0.0..NORMAL_ZOOM;
             ops.extract_if(start.., |op| {
                 let DrawOp::Text(label) = op else {
                     return false;
                 };
-                let em = label.font.size * self.scale();
-                let current = b.viewport.camera.zoom;
+                let em = label.font.size * scene.scale();
+                let current = self.viewport.camera.zoom;
                 let threshold = current * (crate::text::MIN_LIVE_EM / em);
                 if em < crate::text::MIN_LIVE_EM {
                     visible_at.end = visible_at.end.min(threshold.max(current.next_up()));
@@ -174,13 +201,13 @@ impl GpuiCanvasSink {
         }
         let r = body
             .iter()
-            .fold(RectF::EMPTY, |r, op| r.union(op.bounds(self)));
-        if !r.is_finite() || !r.intersects(b.viewport.rect) {
+            .fold(RectF::EMPTY, |r, op| r.union(op.bounds(scene)));
+        if !r.is_finite() || !r.intersects(self.viewport.rect) {
             return;
         }
         // Rasterize the whole display list at the upper zoom. Quantize only
         // the tile edges relative to the component, independent of pan.
-        let scale = self.scale() * (zoom / b.viewport.camera.zoom);
+        let scale = scene.scale() * (zoom / self.viewport.camera.zoom);
         let min = (r.min - position) * scale;
         let max = (r.max - position) * scale;
         let offset = Vec2F::new(min.x.floor(), min.y.floor()) - Vec2F::splat(2.);
@@ -189,29 +216,29 @@ impl GpuiCanvasSink {
             return;
         }
         let bytes = size.x as usize * size.y as usize * 4;
-        if b.frame_bytes + bytes > b.budget() {
+        if self.frame_bytes + bytes > self.budget() {
             return;
         }
         let rect = RectF::from_min_size(position + offset / scale, size / scale);
-        let Ok(map) = export::render_sized(self, rect, body, size.x as u32, size.y as u32, scale)
+        let Ok(map) = cpu::render_sized(scene, rect, body, size.x as u32, size.y as u32, scale)
         else {
             return;
         };
-        let entry = b.cache.insert(
+        let entry = self.cache.insert(
             (id, zoom.to_bits()),
             Body {
                 zoom,
                 visible_at,
                 bytes,
-                offset: offset / self.scale(),
-                size: size / self.scale(),
-                texture: texture(&map, &self.drops),
+                offset: offset / scene.scale(),
+                size: size / scene.scale(),
+                texture: upload(&map),
             },
             bytes,
         );
-        let budget = b.budget();
-        b.cache.trim_to(budget);
+        let budget = self.budget();
+        self.cache.trim_to(budget);
         ops.truncate(start);
-        b.stamp(&entry, position);
+        self.stamp(&entry, position);
     }
 }

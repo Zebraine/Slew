@@ -1,39 +1,32 @@
-//! A reusable scene sink per canvas. The editor owns culling, document order,
-//! colors, previews and hit testing. Only this layer knows about device pixels.
-mod retained;
-mod sprites;
-mod wires;
-use crate::{
-    paint::{self, Target},
-    raster::{Bitmap, ImageDrops, RasterCache, budget},
-    text::{Fonts, RasterMode, TextSystem},
-};
+//! Live GPUI adapter. Interleave retained component stamps with the
+//! shared scene replay in display-list order.
+use crate::gpu::{self, ImageDrops, Texture, bitmap_texture};
 use gpui::{Bounds, ContentMask, PathBuilder, Pixels, Window, point, px, rgba, size};
 use slew_editor::{
     Editor, PointF, RectF, ResolvedTheme, Rgba8, Settings, Vec2F,
     appearance::AppearanceEditor,
-    drawing::{self, CanvasCursor, CircuitCache, Painter, Viewport},
-    editor::{HoverIndex, ProjectObserver},
+    drawing::{CanvasCursor, Painter, Viewport},
+    editor::ProjectObserver,
     input::CanvasInput,
     scene::{CanvasSink, DrawOp, GridDots, Stroke, TextMetrics, TextOp},
 };
-use sprites::{GridCache, Sprites};
-use std::cell::{Cell, RefCell};
+use slew_render::{
+    SceneSink,
+    paint::{self, Target},
+    raster::Bitmap,
+    text::{Fonts, RasterMode},
+    tile::{self, Bodies, GridCache, Sprites, Wires},
+};
+use std::cell::RefCell;
 use tiny_skia::{Path, PathSegment};
 
 pub struct GpuiCanvasSink {
-    scale: Cell<f32>,
-    theme: Cell<Option<(Settings, ResolvedTheme)>>,
-    text: RefCell<TextSystem>,
-    rasters: RefCell<RasterCache>,
-    ops: RefCell<Vec<DrawOp>>,
-    cache: RefCell<CircuitCache>,
+    pub(crate) scene: SceneSink,
     grid: RefCell<GridCache>,
     sprites: RefCell<Sprites>,
-    retained: RefCell<retained::Bodies>,
-    wires: RefCell<wires::Wires>,
+    retained: RefCell<Bodies<Texture>>,
+    wires: RefCell<Wires<Texture>>,
     drops: ImageDrops,
-    pub(crate) hover: RefCell<HoverIndex>,
 }
 
 impl GpuiCanvasSink {
@@ -42,30 +35,38 @@ impl GpuiCanvasSink {
     }
 
     pub(crate) fn with_fonts(scale: f32, fonts: Fonts) -> Self {
-        assert!(scale > 0. && scale.is_finite());
         Self {
-            scale: Cell::new(scale),
-            theme: Cell::default(),
-            text: RefCell::new(TextSystem::new(fonts)),
-            rasters: RefCell::default(),
-            ops: RefCell::default(),
-            cache: RefCell::default(),
+            scene: SceneSink::with_fonts(scale, fonts),
             grid: RefCell::default(),
             sprites: RefCell::default(),
             retained: RefCell::default(),
             wires: RefCell::default(),
             drops: ImageDrops::default(),
-            hover: RefCell::default(),
         }
     }
 
-    fn reset_scene(&self) {
+    pub(crate) fn enable_retention(&self, yes: bool) {
+        self.retained.borrow_mut().enable_retention(yes);
+    }
+
+    fn prepare_bodies(
+        &self,
+        editor: &Editor<impl ProjectObserver>,
+        settings: &Settings,
+        viewport: Viewport,
+    ) {
+        self.retained.borrow_mut().prepare_bodies(
+            &self.scene,
+            &mut self.wires.borrow_mut(),
+            editor,
+            settings,
+            viewport,
+        );
+    }
+
+    fn reset_layers(&self) {
         self.retained.take();
         self.wires.take();
-        self.rasters.take();
-        self.cache.take();
-        self.hover.take();
-        self.ops.take();
     }
 
     pub(crate) fn flush_images(&self, window: &mut Window) {
@@ -73,54 +74,44 @@ impl GpuiCanvasSink {
     }
 
     pub(crate) fn clear_circuit_caches(&self, window: &mut Window) -> usize {
-        self.reset_scene();
-        self.text.borrow_mut().clear_circuit_caches();
+        self.reset_layers();
+        self.scene.clear_circuit_caches();
         self.drops.flush(window)
     }
 
     pub(crate) fn clear_project_caches(&self, window: &mut Window) -> usize {
-        self.reset_scene();
-        self.text.borrow_mut().clear_project_caches();
+        self.reset_layers();
+        self.scene.clear_project_caches();
         self.grid.take();
         self.sprites.take();
-        self.theme.take();
         self.drops.flush(window)
     }
 
     pub fn scale(&self) -> f32 {
-        self.scale.get()
+        self.scene.scale()
     }
 
     pub fn set_scale(&self, scale: f32) {
-        assert!(scale > 0. && scale.is_finite());
-        self.scale.set(scale);
+        self.scene.set_scale(scale)
     }
 
-    pub(crate) fn recycle(&self, mut ops: Vec<DrawOp>) {
-        ops.clear();
-        if ops.capacity() * size_of::<DrawOp>() <= budget::SCENE {
-            self.ops.replace(ops);
-        }
+    pub(crate) fn recycle(&self, ops: Vec<DrawOp>) {
+        self.scene.recycle(ops)
     }
+
     pub(crate) fn moving(&self, yes: bool) {
         self.sprites.borrow_mut().moving = yes;
         self.grid.borrow_mut().motion(yes);
     }
+
     pub fn take(&self) -> Vec<DrawOp> {
-        self.ops.take()
+        self.scene.take()
     }
 
-    // The same sink paints many catalogue symbols and successive live frames.
     pub(crate) fn theme(&self, settings: &Settings) -> ResolvedTheme {
-        if let Some((key, theme)) = self.theme.get()
-            && key == *settings
-        {
-            return theme;
-        }
-        let theme = ResolvedTheme::from(settings);
-        self.theme.set(Some((*settings, theme)));
-        theme
+        self.scene.theme(settings)
     }
+
     pub fn painter(&self, rect: RectF, settings: &Settings) -> Painter<'_> {
         Painter::new(self, rect, self.scale(), self.theme(settings))
     }
@@ -133,31 +124,9 @@ impl GpuiCanvasSink {
         viewport: Viewport,
         input: Option<&CanvasInput>,
     ) -> Option<CanvasCursor> {
-        let p = self.painter(viewport.rect, settings);
-        drawing::background(
-            &p,
-            &viewport,
-            settings.show_grid,
-            settings.show_origin_marker,
-        );
         self.prepare_bodies(editor, settings, viewport);
-        drawing::circuit(
-            &p,
-            &viewport,
-            &editor.session.circuit,
-            &editor.session.selection,
-            &editor.simulation.view,
-            &mut self.cache.borrow_mut(),
-            editor.display,
-        );
-        input.and_then(|i| {
-            if i.down || i.dragging {
-                // In-progress geometry has not been published to the document.
-                drawing::overlays(&p, editor, i)
-            } else {
-                drawing::overlays_indexed(&p, editor, i, &mut self.hover.borrow_mut())
-            }
-        })
+        self.scene
+            .circuit_into(self, editor, settings, viewport, input)
     }
 
     pub fn appearance(
@@ -167,46 +136,7 @@ impl GpuiCanvasSink {
         settings: &Settings,
         input: &CanvasInput,
     ) {
-        let viewport = Viewport {
-            rect: input.rect,
-            camera: input.camera,
-        };
-        let p = self.painter(viewport.rect, settings);
-        drawing::background(
-            &p,
-            &viewport,
-            settings.show_grid,
-            settings.show_origin_marker,
-        );
-        let world = input
-            .pointer
-            .filter(|_| input.hovered && !input.blocked)
-            .map(|p| input.world(p));
-        drawing::appearance(
-            &p,
-            &viewport,
-            editor,
-            appearance,
-            &appearance.preview(editor),
-            world,
-        );
-    }
-
-    pub(crate) fn replay(
-        &self,
-        out: &mut impl Target,
-        scene: &[DrawOp],
-        rect: RectF,
-        scale: f32,
-    ) -> Result<(), &'static str> {
-        paint::replay(
-            out,
-            scene,
-            rect,
-            scale,
-            &mut self.text.borrow_mut(),
-            &mut self.rasters.borrow_mut(),
-        )
+        self.scene.appearance(editor, appearance, settings, input)
     }
 
     /// Call in the paint phase with the prepared display list.
@@ -239,18 +169,19 @@ impl GpuiCanvasSink {
         for stamp in bodies.order.drain(..) {
             let ops = &scene[first..stamp.index];
             if !ops.is_empty() {
-                self.replay(&mut out, ops, rect, self.scale())?;
+                self.scene.replay(&mut out, ops, rect, self.scale())?;
             }
             first = stamp.index;
             let r = bounds(stamp.rect);
-            if let Err(e) = out
-                .window
-                .paint_image(r, r, Default::default(), stamp.image, 0, false)
+            if let Err(e) =
+                out.window
+                    .paint_image(r, r, Default::default(), stamp.texture, 0, false)
             {
                 out.error = Some(e.to_string());
             }
         }
-        self.replay(&mut out, &scene[first..], rect, self.scale())?;
+        self.scene
+            .replay(&mut out, &scene[first..], rect, self.scale())?;
         out.error.map_or(Ok(()), Err)
     }
 }
@@ -260,19 +191,27 @@ impl CanvasSink for GpuiCanvasSink {
         self.retained.borrow().low_zoom()
     }
     fn begin_geometry(&self, generation: u64) {
-        self.geometry(generation)
+        self.retained
+            .borrow_mut()
+            .geometry(&mut self.wires.borrow_mut(), generation)
     }
     fn reuse_body(&self, id: slew_core::Id, position: PointF) -> Option<RectF> {
-        self.try_body(id, position)
+        self.retained
+            .borrow_mut()
+            .try_body(&self.scene, id, position)
     }
     fn finish_body(&self, id: slew_core::Id, position: PointF) {
-        self.record_body(id, position)
+        self.retained
+            .borrow_mut()
+            .record_body(&self.scene, id, position, |map| {
+                gpu::from_pixmap(map, &self.drops)
+            })
     }
     fn emit(&self, op: DrawOp) {
-        self.ops.borrow_mut().push(op)
+        self.scene.emit(op)
     }
     fn measure(&self, op: &TextOp) -> TextMetrics {
-        self.text.borrow_mut().measure(op, self.scale())
+        self.scene.measure(op)
     }
 }
 
@@ -286,7 +225,7 @@ fn bounds(r: RectF) -> Bounds<Pixels> {
 struct Live<'a> {
     window: &'a mut Window,
     drops: &'a ImageDrops,
-    wires: Option<&'a mut wires::Wires>,
+    wires: Option<&'a mut Wires<Texture>>,
     mask: Option<ContentMask<Pixels>>,
     grid: &'a mut GridCache,
     sprites: &'a mut Sprites,
@@ -310,7 +249,7 @@ impl Target for Live<'_> {
         }
         let count = ops
             .iter()
-            .take_while(|op| wires::segment(op).is_some())
+            .take_while(|op| tile::segment(op).is_some())
             .count();
         if count <= 32 {
             if count > 0 {
@@ -320,17 +259,17 @@ impl Target for Live<'_> {
         }
         let run = &ops[..count];
         if let Some(wires) = &mut self.wires
-            && let Some((dest, image)) = wires.layer(
+            && let Some((dest, texture)) = wires.layer(
                 run,
                 clip,
                 self.window.scale_factor(),
                 self.sprites.moving,
-                self.drops,
+                |pixels, width, height| gpu::from_rgba_pixels(pixels, width, height, self.drops),
             )
         {
             let r = bounds(dest);
             if let Err(e) = self.window.with_content_mask(self.mask, |w| {
-                w.paint_image(r, r, Default::default(), image, 0, false)
+                w.paint_image(r, r, Default::default(), texture.image.clone(), 0, false)
             }) {
                 self.error = Some(e.to_string());
             }
@@ -343,7 +282,25 @@ impl Target for Live<'_> {
 
     fn grid(&mut self, dots: GridDots) -> bool {
         if let Err(e) = self.window.with_content_mask(self.mask, |w| {
-            w.paint_layer(|w| self.grid.paint(w, dots, self.drops))
+            w.paint_layer(|w| {
+                let scale = w.scale_factor();
+                self.grid.paint(dots, scale, |row| {
+                    let (width, height) = row.bitmap.rgba.dimensions();
+                    let rect = RectF::from_min_size(
+                        row.origin,
+                        Vec2F::new(width as f32, height as f32) / scale,
+                    );
+                    w.paint_image(
+                        bounds(row.visible),
+                        bounds(rect),
+                        Default::default(),
+                        bitmap_texture(&row.bitmap, self.drops),
+                        0,
+                        false,
+                    )
+                    .map_err(|e| e.to_string())
+                })
+            })
         }) {
             self.error = Some(e);
         }
@@ -446,7 +403,7 @@ impl Target for Live<'_> {
                 r,
                 r,
                 Default::default(),
-                bitmap.texture(self.drops),
+                bitmap_texture(bitmap, self.drops),
                 0,
                 false,
             )

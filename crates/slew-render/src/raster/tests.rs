@@ -1,11 +1,11 @@
 use super::*;
 
 #[test]
-fn large_plugin_frames_export_exact_pixels_and_queue_evicted_textures() {
+fn large_plugin_frames_export_exact_pixels_and_release_evicted_attachments() {
     use slew_editor::{Vec2F, scene::DrawOp};
 
-    let sink = crate::GpuiCanvasSink::new(1.);
-    let drops = ImageDrops::default();
+    let sink = crate::SceneSink::new(1.);
+    let owner = Rc::new(());
     let mut cache = RasterCache::default();
     let mut uploaded = 0;
     for (width, height) in [(160, 120), (640, 350)] {
@@ -29,7 +29,7 @@ fn large_plugin_frames_export_exact_pixels_and_queue_evicted_textures() {
             ],
             tint: Rgba8::WHITE,
         };
-        let png = crate::export::png(&sink, view, &[DrawOp::Image(op.clone())]).unwrap();
+        let png = crate::cpu::png(&sink, view, &[DrawOp::Image(op.clone())]).unwrap();
         assert_eq!(
             image::load_from_memory_with_format(&png, image::ImageFormat::Png)
                 .unwrap()
@@ -39,37 +39,21 @@ fn large_plugin_frames_export_exact_pixels_and_queue_evicted_textures() {
         for revision in 1..=8 {
             Arc::make_mut(&mut op.image).revision = revision;
             cache.draw(&op, view, 1., |_, bitmap| {
-                assert_eq!(
-                    bitmap.texture(&drops).as_bytes(0).unwrap().len(),
-                    pixels.len()
-                );
+                assert_eq!(bitmap.rgba.as_raw().len(), pixels.len());
+                assert!(bitmap.attachment.get().is_none());
+                bitmap.attachment(|| owner.clone());
+                assert!(Rc::ptr_eq(
+                    bitmap.attachment::<Rc<()>>(|| unreachable!()),
+                    &owner
+                ));
                 uploaded += 1;
             });
         }
     }
     assert_eq!(uploaded, 16);
-    assert!(!drops.0.borrow().is_empty());
+    assert!(Rc::strong_count(&owner) < uploaded + 1);
     drop(cache);
-    assert_eq!(drops.0.borrow().len(), uploaded);
-}
-
-#[test]
-fn only_uploaded_images_are_queued_once_on_eviction_replacement_and_clear() {
-    let drops = ImageDrops::default();
-    let mut cache = Cache::<_, Bitmap, 2, 16>::default();
-    let bitmap = || Bitmap::new(RgbaImage::new(1, 1));
-    let first = cache.insert(1, bitmap(), 8).texture(&drops);
-    cache.insert(2, bitmap(), 8);
-    let other = cache.insert(3, bitmap(), 8).texture(&drops);
-    assert!(Arc::ptr_eq(&drops.0.borrow()[0], &first));
-    let last = cache.insert(3, bitmap(), 8).texture(&drops);
-    assert!(Arc::ptr_eq(&drops.0.borrow()[1], &other));
-    cache.clear();
-    let queued = drops.0.take();
-    assert_eq!(queued.len(), 3);
-    assert!(Arc::ptr_eq(&queued[2], &last));
-    let transient = cache.insert(4, bitmap(), 17).texture(&drops);
-    assert!(Arc::ptr_eq(&drops.0.borrow()[0], &transient));
+    assert_eq!(Rc::strong_count(&owner), 1);
 }
 
 #[test]
@@ -86,4 +70,23 @@ fn lru_enforces_both_caps_and_recycles_replacements() {
     assert_eq!((c.bytes, c.slots.len()), (5, 2));
     c.insert(4, 40, 9);
     assert!(c.get(&4).is_none());
+}
+
+#[test]
+fn cache_evicts_least_recently_used_by_cost_and_bounds_metadata() {
+    let mut cache = Cache::<_, _>::default();
+    let limit = budget::TEXT;
+    cache.insert(1, 1, limit / 2);
+    cache.insert(2, 2, limit - limit / 2);
+    assert_eq!(*cache.get(&1).unwrap(), 1);
+    cache.insert(3, 3, 1);
+    assert!(cache.get(&2).is_none());
+    assert!(cache.get(&1).is_some());
+    cache.insert(4, 4, limit + 1);
+    assert!(cache.get(&4).is_none());
+    for i in 5..2054 {
+        cache.insert(i, i, 0);
+    }
+    assert!(cache.get(&1).is_none());
+    assert!(cache.get(&2053).is_some());
 }

@@ -1,8 +1,11 @@
 //! Device-pixel sprites. Origins are snapped only after the subpixel
 //! phase has been baked into the mask. CPU replay never enters this module.
-use super::*;
-use crate::raster::Cache;
+use crate::raster::{Bitmap, Cache, budget};
 use image::{Rgba, RgbaImage};
+use slew_editor::{
+    PointF, RectF, Rgba8, Vec2F,
+    scene::{GridDots, Stroke},
+};
 use std::rc::Rc;
 
 fn rgba_key(c: Rgba8) -> u32 {
@@ -10,7 +13,7 @@ fn rgba_key(c: Rgba8) -> u32 {
 }
 
 #[derive(Default)]
-pub(super) struct Sprites {
+pub struct Sprites {
     cache: Cache<[u32; 7], Bitmap, 1024, { budget::SPRITES }>,
     pub moving: bool,
 }
@@ -89,13 +92,13 @@ impl Sprites {
     }
 }
 
-pub(super) struct GridImage {
+pub struct GridImage {
     pub origin: PointF,
     pub visible: RectF,
     pub bitmap: Rc<Bitmap>,
 }
 #[derive(Default)]
-pub(super) struct GridCache {
+pub struct GridCache {
     last: Option<(GridDots, f32, Vec<GridImage>)>,
     moving: bool,
 }
@@ -116,7 +119,7 @@ fn samples(first: f32, end: f32, spacing: f32, scale: f32) -> Vec<(f32, f32)> {
 // Integer periods are tiled in both directions. For arbitrary zoom or
 // fractional DPI pack horizontal scanlines into a single atlas per column,
 // retaining exact centre positions instead of accumulating rounding error.
-pub(super) fn grid(d: GridDots, scale: f32, moving: bool) -> (Vec<GridImage>, usize) {
+fn grid(d: GridDots, scale: f32, moving: bool) -> (Vec<GridImage>, usize) {
     let mut rows = Vec::new();
     let xs = samples(d.first.x, d.viewport.right(), d.spacing, scale);
     let ys = samples(d.first.y, d.viewport.bottom(), d.spacing, scale);
@@ -208,13 +211,13 @@ impl GridCache {
             self.moving = yes;
         }
     }
-    pub fn paint(
+    /// Visit cached or transient rows without retaining oversized grids.
+    pub fn paint<E>(
         &mut self,
-        window: &mut Window,
         d: GridDots,
-        drops: &ImageDrops,
-    ) -> Result<(), String> {
-        let scale = window.scale_factor();
+        scale: f32,
+        paint: impl FnMut(&GridImage) -> Result<(), E>,
+    ) -> Result<(), E> {
         let transient;
         let rows = if let Some((old, s, rows)) = &self.last
             && *old == d
@@ -230,20 +233,9 @@ impl GridCache {
                 &transient
             }
         };
-        for row in rows {
-            let (w, h) = row.bitmap.rgba.dimensions();
-            let rect = RectF::from_min_size(row.origin, Vec2F::new(w as f32, h as f32) / scale);
-            window
-                .paint_image(
-                    bounds(row.visible),
-                    bounds(rect),
-                    Default::default(),
-                    row.bitmap.texture(drops),
-                    0,
-                    false,
-                )
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(())
+        rows.iter().try_for_each(paint)
     }
 }
+
+#[cfg(test)]
+mod tests;

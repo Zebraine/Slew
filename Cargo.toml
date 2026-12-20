@@ -21,6 +21,7 @@ members = [
     "crates/slew-sim",
     "crates/slew-file",
     "crates/slew-editor",
+    "crates/slew-render",
     "crates/slew-ui",
 ]
 default-members = ["apps/slew-desktop"]
@@ -45,6 +46,7 @@ zerocopy = { version = "=0.8.63", features = ["derive"] }
 slew-sim = { path = "crates/slew-sim" }
 slew-file = { path = "crates/slew-file" }
 slew-editor = { path = "crates/slew-editor" }
+slew-render = { path = "crates/slew-render" }
 slew-ui = { path = "crates/slew-ui" }
 
 [workspace.lints.rust]

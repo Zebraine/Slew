@@ -1,5 +1,5 @@
 use super::*;
-use crate::raster::{Cache, ImageDrops, Texture};
+use crate::gpu::{ImageDrops, Texture, from_pixmap};
 use slew_editor::{
     RectF, Rgba8, Vec2F,
     drawing::{
@@ -10,6 +10,7 @@ use slew_editor::{
     scene::{CanvasSink, DrawOp},
     workspace::library::groups,
 };
+use slew_render::raster::Cache;
 use std::{cell::RefCell, sync::Arc};
 #[derive(Default)]
 pub(super) struct Navigation {
@@ -165,7 +166,7 @@ impl Navigation {
             Symbol::Plugin(..) => unreachable!(),
         }
         let map = export::render(sink, r, &sink.take())?;
-        let texture = crate::raster::texture(&map, &self.drops);
+        let texture = from_pixmap(&map, &self.drops);
         let cached = self
             .symbols
             .borrow_mut()

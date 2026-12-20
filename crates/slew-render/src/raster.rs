@@ -1,18 +1,11 @@
-//! Destination pixels are sampled at their centres before GPUI's linear sampler.
+//! Destination pixels are sampled at their centres before any backend filtering.
 //! A tile also bounds work when a large, zoomed image barely intersects the view.
-use gpui::{RenderImage, Window};
-use image::{Frame, Rgba, RgbaImage};
+use image::{Rgba, RgbaImage};
 use slew_editor::{
     PointF, RectF, Rgba8,
     scene::{ImageOp, PluginRaster},
 };
-use std::{
-    cell::{OnceCell, RefCell},
-    collections::HashMap,
-    hash::Hash,
-    rc::Rc,
-    sync::Arc,
-};
+use std::{cell::OnceCell, collections::HashMap, hash::Hash, rc::Rc, sync::Arc};
 
 // Per-sink retained payloads. The three persistent workbench sinks share
 // one font inventory. The same ceilings apply to a temporary export sink.
@@ -38,87 +31,33 @@ pub(crate) mod budget {
     };
 }
 
-/// The owner may be evicted during layout or CPU composition, without a
-/// window. Queue the last cache owner's image until paint or explicit reset.
-#[derive(Clone, Default)]
-pub(crate) struct ImageDrops(Rc<RefCell<Vec<Arc<RenderImage>>>>);
-
-impl ImageDrops {
-    pub fn flush(&self, window: &mut Window) -> usize {
-        let images = self.0.take();
-        let count = images.len();
-        for image in images {
-            if let Err(e) = window.drop_image(image) {
-                eprintln!("Failed to release canvas image: {e}");
-            }
-        }
-        count
-    }
-}
-
-/// One eviction callback per image, even for shared grid rows and for
-/// oversized entries that are painted once without entering the LRU.
-pub(crate) struct Texture {
-    pub image: Arc<RenderImage>,
-    drops: ImageDrops,
-}
-
-impl Drop for Texture {
-    fn drop(&mut self) {
-        self.drops.0.borrow_mut().push(self.image.clone());
-    }
-}
-
-impl Texture {
-    pub(crate) fn new(bgra: RgbaImage, drops: &ImageDrops) -> Self {
-        Self {
-            image: Arc::new(RenderImage::new(vec![Frame::new(bgra)])),
-            drops: drops.clone(),
-        }
-    }
-}
-
-/// GPUI samples straight BGRA. tiny-skia stores premultiplied RGBA.
-pub(crate) fn texture(map: &tiny_skia::Pixmap, drops: &ImageDrops) -> Texture {
-    let (w, h) = (map.width(), map.height());
-    let step = w.max(h).div_ceil(4096);
-    let display = RgbaImage::from_fn(w.div_ceil(step), h.div_ceil(step), |x, y| {
-        let p = map.pixels()[((y * step) * w + x * step) as usize].demultiply();
-        Rgba([p.blue(), p.green(), p.red(), p.alpha()])
-    });
-    Texture::new(display, drops)
-}
-
 #[derive(Default)]
-pub(crate) struct Bitmap {
+pub struct Bitmap {
+    /// Straight, unpremultiplied RGBA8 in display order.
     pub rgba: RgbaImage,
     // Dropping an uninitialized cell never constructs a GPU copy.
-    texture: OnceCell<Texture>,
+    attachment: OnceCell<Box<dyn std::any::Any>>,
 }
 
 impl Bitmap {
     pub fn new(rgba: RgbaImage) -> Self {
         Self {
             rgba,
-            texture: OnceCell::new(),
+            attachment: OnceCell::new(),
         }
     }
 
-    pub fn texture(&self, drops: &ImageDrops) -> Arc<RenderImage> {
-        self.texture
-            .get_or_init(|| {
-                let mut bgra = self.rgba.clone();
-                for p in bgra.pixels_mut() {
-                    p.0.swap(0, 2);
-                }
-                Texture::new(bgra, drops)
-            })
-            .image
-            .clone()
+    /// Initialize backend data once. The last owner of the bitmap also drops
+    /// the attachment, including on cache replacement or eviction.
+    pub fn attachment<T: 'static>(&self, init: impl FnOnce() -> T) -> &T {
+        self.attachment
+            .get_or_init(|| Box::new(init()))
+            .downcast_ref::<T>()
+            .expect("Bitmap attachment type must be consistent per backend")
     }
 
     pub fn cost(&self) -> usize {
-        // Include the lazy GPUI copy, even on the CPU-only path.
+        // Include the lazy backend copy, even on the CPU-only path.
         self.rgba.as_raw().len() * 2
     }
 }
@@ -132,8 +71,8 @@ struct Entry<K, V> {
 }
 
 /// Indexed LRU. Slots are recycled on eviction and never grow beyond COUNT.
-/// Payload budgets include the CPU and lazy GPUI copies of each bitmap.
-pub(crate) struct Cache<K, V, const COUNT: usize = 2048, const LIMIT: usize = { budget::TEXT }> {
+/// Payload budgets include the CPU and lazy backend copies of each bitmap.
+pub struct Cache<K, V, const COUNT: usize = 2048, const LIMIT: usize = { budget::TEXT }> {
     index: HashMap<K, usize>,
     slots: Vec<Option<Entry<K, V>>>,
     free: Vec<usize>,
@@ -154,7 +93,6 @@ impl<K, V, const COUNT: usize, const LIMIT: usize> Default for Cache<K, V, COUNT
     }
 }
 impl<K: Eq + Hash + Clone, V, const COUNT: usize, const LIMIT: usize> Cache<K, V, COUNT, LIMIT> {
-    /// As with removal and replacement, owned textures enqueue themselves.
     pub fn clear(&mut self) {
         *self = Self::default();
     }
@@ -254,7 +192,7 @@ struct Tile {
 }
 
 #[derive(Default)]
-pub(crate) struct RasterCache(Cache<TileKey, Tile, 2048, { budget::PLUGINS }>);
+pub struct RasterCache(Cache<TileKey, Tile, 2048, { budget::PLUGINS }>);
 const SIDE: u32 = 1024;
 
 impl TileKey {

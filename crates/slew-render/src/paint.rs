@@ -10,7 +10,7 @@ use slew_editor::{
 };
 use tiny_skia::{Path, PathBuilder, Rect};
 
-pub(crate) trait Target {
+pub trait Target {
     const TEXT_MODE: RasterMode;
     fn compact(&self) -> bool {
         false
@@ -35,7 +35,7 @@ pub(crate) trait Target {
     fn bitmap_scaled(&mut self, dest: RectF, bitmap: &Bitmap);
 }
 
-pub(crate) fn dash(pattern: DashPattern) -> Vec<f32> {
+pub fn dash(pattern: DashPattern) -> Vec<f32> {
     let (dashes, gaps) = pattern.segments();
     dashes
         .iter()
@@ -95,9 +95,9 @@ fn shape(out: &mut impl Target, path: Option<Path>, fill: Rgba8, s: Stroke) {
     }
 }
 
-/// GPUI strokes use butt caps. Expand across the axis only, so two
+/// Solid strokes use butt caps. Expand across the axis only, so two
 /// adjoining segments still meet at their exact shared endpoint.
-pub(crate) fn segment([a, b]: [PointF; 2], stroke: Stroke) -> Option<RectF> {
+pub fn segment([a, b]: [PointF; 2], stroke: Stroke) -> Option<RectF> {
     if stroke.dash.is_some() || a == b || (a.x != b.x && a.y != b.y) || stroke.width <= 0. {
         return None;
     }

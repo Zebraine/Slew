@@ -25,7 +25,7 @@ const LODS: &[f32] = &[
 ];
 
 #[derive(Clone, Copy)]
-pub(crate) enum RasterMode {
+pub enum RasterMode {
     Live,
     Exact,
 }
@@ -126,7 +126,7 @@ impl Geometry {
     }
 }
 
-pub(crate) struct Ink {
+pub struct Ink {
     geometry: Geometry,
     em: f32,
     // Signed offsets in raster pixels relative to the unanchored layout.
@@ -154,7 +154,7 @@ impl Ink {
 // Shared only by sinks on the same UI thread. Standalone export sinks
 // construct their own inventory. Raster budgets and warnings stay per sink.
 #[derive(Clone)]
-pub(crate) struct Fonts {
+pub struct Fonts {
     system: Rc<RefCell<FontSystem>>,
     serif: bool,
 }

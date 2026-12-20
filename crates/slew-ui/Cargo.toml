@@ -13,9 +13,9 @@ workspace = true
 gpui = { version = "=0.3.0", default-features = false }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 async-channel = "=2.5.0"
-cosmic-text = "=0.19.0"
 tiny-skia = "=0.12.0"
 slew-editor.workspace = true
+slew-render.workspace = true
 slew-core.workspace = true
 slew-preferences.workspace = true
 slew-plugin-api.workspace = true

@@ -2,6 +2,7 @@ use super::*;
 use slew_editor::scene::DashPattern;
 
 mod low_zoom;
+mod wires;
 
 #[test]
 fn circuit_and_project_boundaries_release_their_own_images() {
@@ -81,23 +82,23 @@ fn circuit_and_project_boundaries_release_their_own_images() {
     );
     assert_eq!(sink.retained.borrow().order.len(), 1);
     let hit = || {
-        sink.hover
-            .borrow_mut()
+        sink.scene
+            .hover()
             .pick(&editor, Vec2F::splat(100.), 2.)
             .port
     };
     assert!(hit().is_some());
-    assert!(!sink.cache.borrow().visual_bounds().is_empty());
+    assert!(!sink.scene.visual_bounds().is_empty());
     // One label, one plugin tile, one body. The grid and dot are reusable.
     assert_eq!(ui.update(|w, _| sink.clear_circuit_caches(w)), 3);
     assert_eq!(Arc::strong_count(&image), 1);
-    assert!(sink.cache.borrow().visual_bounds().is_empty());
+    assert!(sink.scene.visual_bounds().is_empty());
     assert!(sink.retained.borrow().order.is_empty());
-    assert_eq!(sink.ops.borrow().capacity(), 0);
+    assert_eq!(sink.take().capacity(), 0);
     let empty: Editor = Editor::default();
     assert!(
-        sink.hover
-            .borrow_mut()
+        sink.scene
+            .hover()
             .pick(&empty, Vec2F::splat(100.), 2.)
             .port
             .is_none()
@@ -150,13 +151,7 @@ fn workspace_repaints_after_navigation_and_reused_document_ids() {
                         Font::proportional(12.),
                         Rgba8::WHITE,
                     );
-                    Rc::downgrade(
-                        &sink
-                            .text
-                            .borrow_mut()
-                            .label(&op, 1., RasterMode::Live)
-                            .unwrap(),
-                    )
+                    Rc::downgrade(&sink.scene.label(&op, RasterMode::Live).unwrap())
                 });
                 if let Some(action) = action {
                     ws.act(action, Default::default(), w, cx);
@@ -172,13 +167,7 @@ fn workspace_repaints_after_navigation_and_reused_document_ids() {
                 assert!(old.iter().all(|ink| ink.upgrade().is_none()));
                 assert!(ws.painted_frames(cx) > before);
                 assert_eq!(
-                    ws.circuit
-                        .read(cx)
-                        .sink()
-                        .cache
-                        .borrow()
-                        .visual_bounds()
-                        .len(),
+                    ws.circuit.read(cx).sink().scene.visual_bounds().len(),
                     components
                 );
             })
@@ -227,61 +216,6 @@ fn solid_quads_preserve_butt_caps_area_and_fractional_stroke_coverage() {
 }
 
 #[test]
-fn grid_tiles_match_fractional_coverage_across_tile_and_row_boundaries() {
-    for (phase, dpi, step) in [
-        (0., 1., 10.),
-        (0.5, 1.5, 10.),
-        (0.25, 1.25, 10.),
-        (0.125, 2., 9.37),
-    ] {
-        let d = GridDots {
-            first: PointF::new(phase, phase),
-            viewport: RectF::from_min_size(PointF::ZERO, Vec2F::new(600., 300.)),
-            spacing: step,
-            color: Rgba8::WHITE,
-        };
-        let (images, cost) = sprites::grid(d, dpi, false);
-        assert!(cost <= 8 * 1024 * 1024 && images.len() < d.centers().count());
-        let width = (600. * dpi) as usize;
-        let mut actual = vec![0u8; width * (300. * dpi) as usize];
-        let mut expected = actual.clone();
-        let paint = |buffer: &mut [u8], x: i32, y: i32, alpha: u8| {
-            if x >= 0 && y >= 0 && x < width as i32 && (y as usize) < buffer.len() / width {
-                buffer[y as usize * width + x as usize] = alpha;
-            }
-        };
-        for image in images {
-            let px = |v: f32| (v * dpi).round() as i32;
-            for y in px(image.visible.top())..px(image.visible.bottom()) {
-                for x in px(image.visible.left())..px(image.visible.right()) {
-                    let a = image.bitmap.rgba.get_pixel(
-                        (x - px(image.origin.x)) as u32,
-                        (y - px(image.origin.y)) as u32,
-                    )[3];
-                    paint(&mut actual, x, y, a);
-                }
-            }
-        }
-        for center in d.centers() {
-            let x = (center.x - 0.5) * dpi;
-            let y = (center.y - 0.5) * dpi;
-            for i in x.floor() as i32..(x + dpi).ceil() as i32 {
-                for j in y.floor() as i32..(y + dpi).ceil() as i32 {
-                    let span = |a: f32, b: f32| (b + 1.).min(a + dpi) - b.max(a);
-                    paint(
-                        &mut expected,
-                        i,
-                        j,
-                        (255. * span(x, i as f32) * span(y, j as f32)).round() as u8,
-                    );
-                }
-            }
-        }
-        assert!(actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1));
-    }
-}
-
-#[test]
 fn retained_bodies_stay_before_live_ports_and_keep_their_level_on_settle() {
     use slew_core::{Component, Kind, Point};
     use std::sync::Arc;
@@ -309,7 +243,7 @@ fn retained_bodies_stay_before_live_ports_and_keep_their_level_on_settle() {
         for stamp in stamps {
             assert!(matches!(ops[stamp.index], DrawOp::Circle { .. }));
         }
-        (stamps[0].image.clone(), stamps[0].rect)
+        (stamps[0].texture.clone(), stamps[0].rect)
     };
     let mut settings = Settings::default();
     let (a, native) = draw(&editor, settings, 0., 1.);
@@ -331,10 +265,10 @@ fn retained_bodies_stay_before_live_ports_and_keep_their_level_on_settle() {
         Vec2F::new(dims.width.0 as f32, dims.height.0 as f32)
     );
     let (moving, before) = draw(&editor, settings, 1.75, 1.37);
-    let bounds = sink.cache.borrow().visual_bounds().to_vec();
+    let bounds = sink.scene.visual_bounds().to_vec();
     assert!(bounds.iter().all(Option::is_some));
     sink.moving(false);
-    assert_eq!(sink.cache.borrow().visual_bounds(), bounds);
+    assert_eq!(&*sink.scene.visual_bounds(), bounds);
     let (still, after) = draw(&editor, settings, 1.75, 1.37);
     assert!(Arc::ptr_eq(&moving, &still));
     assert_eq!(before, after);
@@ -387,12 +321,7 @@ fn fractional_png_uses_exact_pixels_at_the_same_anchor_as_moving_text() {
         Rgba8::WHITE,
     );
     let area = RectF::from_min_size(PointF::ZERO, Vec2F::new(160., 80.));
-    let raster = |mode| {
-        sink.text
-            .borrow_mut()
-            .label(&label, sink.scale(), mode)
-            .unwrap()
-    };
+    let raster = |mode| sink.scene.label(&label, mode).unwrap();
     sink.moving(true);
     let live = raster(RasterMode::Live);
     let metrics = sink.measure(&label);

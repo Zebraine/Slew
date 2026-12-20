@@ -17,8 +17,30 @@ fn raster_matches_fractional_quad_coverage_for_both_axes() {
         ((0.5, 3.25), (15.25, 6.625)),
     ] {
         let r = RectF::from_min_max(PointF::new(a.0, a.1), PointF::new(b.0, b.1));
-        let mut pixels = [[0; 4]; 256];
-        raster(&mut pixels, 16, r, Rgba8::WHITE);
+        let mut wires = Wires::default();
+        let mut run = vec![horizontal(-1., Rgba8::TRANSPARENT); 128];
+        let clip = RectF::from_min_size(PointF::ZERO, Vec2F::splat(16.));
+        run[0] = horizontal(16., Rgba8::TRANSPARENT);
+        run.push(if r.width() < r.height() {
+            DrawOp::Line {
+                points: [
+                    PointF::new(r.center().x, r.top()),
+                    PointF::new(r.center().x, r.bottom()),
+                ],
+                stroke: Stroke::new(r.width(), Rgba8::WHITE),
+            }
+        } else {
+            DrawOp::Line {
+                points: [
+                    PointF::new(r.left(), r.center().y),
+                    PointF::new(r.right(), r.center().y),
+                ],
+                stroke: Stroke::new(r.height(), Rgba8::WHITE),
+            }
+        });
+        let (_, pixels) = wires
+            .layer(&run, clip, 1., false, |p, _, _| p.to_vec())
+            .unwrap();
         let mut expected = [0; 256];
         coverage(r, 1., 0., |span, alpha| {
             for y in span.top() as usize..span.bottom() as usize {
@@ -27,41 +49,8 @@ fn raster_matches_fractional_quad_coverage_for_both_axes() {
                 }
             }
         });
-        assert_eq!(pixels.map(|p| p[3]), expected);
+        assert_eq!(pixels.iter().map(|p| p[3]).collect::<Vec<_>>(), expected);
     }
-}
-
-#[test]
-fn fractional_clipping_and_crossings_use_straight_bgra_in_order() {
-    let mut wires = Wires::default();
-    let drops = ImageDrops::default();
-    let mut run = vec![horizontal(-1000., Rgba8::WHITE); 128];
-    run.push(horizontal(1., Rgba8::from_rgb(255, 0, 0)));
-    run.push(DrawOp::Line {
-        points: [PointF::new(1., -1e5), PointF::new(1., 1e5)],
-        stroke: Stroke::new(1., Rgba8::new(0, 0, 255, 128)),
-    });
-    let clip = RectF::from_min_max(PointF::new(-0.25, 0.), PointF::new(2., 2.));
-    let (r, image) = wires.layer(&run, clip, 2., false, &drops).unwrap();
-    assert_eq!(r.min, PointF::new(-0.5, 0.));
-    assert_eq!(r.max, clip.max);
-    let pixel = |x: usize, y: usize| {
-        let i = 4 * (5 * y + x);
-        &image.as_bytes(0).unwrap()[i..i + 4]
-    };
-    assert_eq!(pixel(0, 1), [0, 0, 255, 128]);
-    assert_eq!(pixel(1, 2), [0, 0, 255, 255]);
-    assert_eq!(pixel(2, 0), [255, 0, 0, 128]);
-    assert_eq!(pixel(3, 1), [128, 0, 127, 255]);
-    assert_eq!(pixel(4, 3), [0; 4]);
-    wires.finish();
-    let (_, scaled) = wires.layer(&run, clip, 1.25, true, &drops).unwrap();
-    assert_ne!(image.id, scaled.id);
-    wires.finish();
-    let huge = RectF::from_min_size(PointF::ZERO, Vec2F::splat(3000.));
-    assert!(wires.layer(&run, huge, 1., false, &drops).is_none());
-    wires.finish();
-    assert!(wires.layers.is_empty());
 }
 
 #[test]
@@ -88,7 +77,7 @@ fn live_replay_batches_later_runs_and_releases_obsolete_textures() {
                 },
             },
         );
-        sink.geometry(generation);
+        sink.begin_geometry(generation);
         let mut ops = vec![
             horizontal(2., Rgba8::WHITE),
             DrawOp::PushClip(rect.shrink(4.)),
@@ -103,12 +92,30 @@ fn live_replay_batches_later_runs_and_releases_obsolete_textures() {
                 move |_, _, w, _| live.paint(w, rect, &ops).unwrap(),
             )
         });
-        sink.wires
-            .borrow()
-            .layers
-            .iter()
-            .map(|l| (l.texture.image.id, l.clip))
-            .collect::<Vec<_>>()
+        if zoom >= 0.75 {
+            assert_eq!(ui.update(|w, _| sink.clear_circuit_caches(w)), 0);
+            return Vec::new();
+        }
+        // Probe the two just-painted keys. A miss must not silently upload
+        // another image and hide a run or clip lost by live replay.
+        let scale = ui.update(|window, _| window.scale_factor());
+        let mut wires = sink.wires.borrow_mut();
+        let layers =
+            [(10., color, rect.shrink(4.)), (30., Rgba8::WHITE, rect)].map(|(y, ink, clip)| {
+                let run = vec![horizontal(y, ink); 128];
+                let (_, texture) = wires
+                    .layer(&run, clip, scale, false, |_, _, _| {
+                        panic!("missing wire layer at y={y}, scale={scale}")
+                    })
+                    .unwrap();
+                assert_eq!(
+                    &texture.image.as_bytes(0).unwrap()[..3],
+                    &[ink.b, ink.g, ink.r]
+                );
+                (texture.image.id, clip)
+            });
+        wires.finish();
+        layers.to_vec()
     };
     let light = ThemeMode::Light;
     let dark = ThemeMode::Dark;

@@ -1,39 +1,47 @@
-//! Device-pixel wire layers in display-list order. GPUI owns immutable BGRA
-//! frames, so only the staging pixels are shared between successive uploads.
-use super::*;
-use crate::raster::Texture;
-use image::RgbaImage;
-use std::sync::Arc;
+//! Device-pixel wire layers in display-list order, with a reusable straight
+//! RGBA staging buffer shared between successive uploads.
+use crate::{paint, raster::budget};
+use slew_editor::{PointF, RectF, Rgba8, Vec2F, scene::DrawOp};
 
 type Segment = (RectF, Rgba8);
 
 #[cfg(test)]
 mod tests;
 
-pub(super) fn segment(op: &DrawOp) -> Option<Segment> {
+pub fn segment(op: &DrawOp) -> Option<Segment> {
     let DrawOp::Line { points, stroke } = op else {
         return None;
     };
     Some((paint::segment(*points, *stroke)?, stroke.color))
 }
 
-struct Layer {
+struct Layer<T> {
     clip: RectF,
     scale: f32,
     segments: Box<[Segment]>,
     dest: RectF,
-    texture: Texture,
+    texture: T,
 }
 
-#[derive(Default)]
-pub(super) struct Wires {
-    layers: Vec<Layer>,
+pub struct Wires<T> {
+    layers: Vec<Layer<T>>,
     pixels: Vec<[u8; 4]>,
     used: usize,
     bytes: usize,
 }
 
-impl Wires {
+impl<T> Default for Wires<T> {
+    fn default() -> Self {
+        Self {
+            layers: Vec::new(),
+            pixels: Vec::new(),
+            used: 0,
+            bytes: 0,
+        }
+    }
+}
+
+impl<T> Wires<T> {
     pub fn invalidate(&mut self) {
         self.layers.clear();
     }
@@ -44,22 +52,24 @@ impl Wires {
         self.bytes = 0;
     }
 
-    /// The caller supplies only contiguous solid orthogonal segments.
+    /// Batch contiguous solid orthogonal segments. A cache miss passes
+    /// straight RGBA pixels, width and height to the backend exactly once.
     pub fn layer(
         &mut self,
         run: &[DrawOp],
         clip: RectF,
         scale: f32,
         moving: bool,
-        drops: &ImageDrops,
-    ) -> Option<(RectF, Arc<gpui::RenderImage>)> {
+        upload: impl FnOnce(&[[u8; 4]], u32, u32) -> T,
+    ) -> Option<(RectF, &T)> {
         if run.len() < 128 || self.used >= 8 || !clip.is_finite() {
             return None;
         }
-        let segments = || run.iter().map(|op| segment(op).unwrap());
-        let area = segments()
-            .fold(RectF::EMPTY, |area, (r, _)| area.union(r))
+        let area = run
+            .iter()
+            .try_fold(RectF::EMPTY, |area, op| Some(area.union(segment(op)?.0)))?
             .intersect(clip);
+        let segments = || run.iter().map(|op| segment(op).unwrap());
         let origin = area.min.to_vec() * scale;
         let origin = PointF::new(origin.x.floor(), origin.y.floor());
         let end = area.max.to_vec() * scale;
@@ -88,7 +98,7 @@ impl Wires {
             && old.scale == scale
             && old.segments.iter().copied().eq(segments())
         {
-            return Some((old.dest, old.texture.image.clone()));
+            return Some((old.dest, &self.layers[index].texture));
         }
 
         if self.pixels.len() < len {
@@ -106,17 +116,11 @@ impl Wires {
             let rect = RectF::from_min_max(local(r.min), local(r.max));
             raster(&mut self.pixels, width, rect, color);
         }
-        let bgra = RgbaImage::from_raw(
-            width as u32,
-            height as u32,
-            self.pixels[..len].as_flattened().to_vec(),
-        )?;
+        let texture = upload(&self.pixels[..len], width as u32, height as u32);
         let dest = RectF::from_min_size(
             (origin.to_vec() / scale).to_point(),
             Vec2F::new(width as f32, height as f32) / scale,
         );
-        let texture = Texture::new(bgra, drops);
-        let image = texture.image.clone();
         let layer = Layer {
             clip,
             scale,
@@ -129,11 +133,11 @@ impl Wires {
         } else {
             self.layers[index] = layer;
         }
-        Some((dest, image))
+        Some((dest, &self.layers[index].texture))
     }
 }
 
-// Keep straight alpha for GPUI. Transparent and fully covered spans account
+// Keep straight alpha for upload. Transparent and fully covered spans account
 // for most pixels. Only overlapping partial coverages need a division.
 fn raster(pixels: &mut [[u8; 4]], width: usize, rect: RectF, color: Rgba8) {
     // Walk vertical wires once in row order, including both partial edges.
@@ -144,7 +148,7 @@ fn raster(pixels: &mut [[u8; 4]], width: usize, rect: RectF, color: Rgba8) {
     for y in rect.top() as usize..rect.bottom().ceil() as usize {
         let dy = rect.bottom().min(y as f32 + 1.) - rect.top().max(y as f32);
         let row = &mut pixels[y * width..][..width];
-        let src = |dx| [color.b, color.g, color.r, color.opacity(dx * dy).a];
+        let src = |dx| [color.r, color.g, color.b, color.opacity(dx * dy).a];
         if right == left + 1 {
             over(&mut row[left], src(rect.width()));
             continue;

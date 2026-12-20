@@ -157,7 +157,7 @@ impl<const ART: bool> CanvasView<ART> {
         model: Entity<CanvasModel>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        fonts: crate::text::Fonts,
+        fonts: slew_render::text::Fonts,
     ) -> Self {
         let focus = cx.focus_handle();
         cx.on_blur(&focus, window, |v, _, cx| v.blur(cx)).detach();
@@ -168,7 +168,7 @@ impl<const ART: bool> CanvasView<ART> {
         })
         .detach();
         cx.observe(&model, |v, model, cx| {
-            v.live.sink.hover.borrow_mut().invalidate();
+            v.live.sink.scene.hover().invalidate();
             let m = model.read(cx);
             if m.disabled() || m.editor.session.context.appearance_mode != ART {
                 v.pointer = Pointer::default();
@@ -412,7 +412,7 @@ impl<const ART: bool> CanvasView<ART> {
         let v = self.viewport();
         let sample = self.pointer.sample(v.camera, v.rect);
         slew_editor::i18n::with_language(m.settings.language, || {
-            Hover::at::<ART>(m, &mut self.live.sink.hover.borrow_mut(), &sample)
+            Hover::at::<ART>(m, &mut self.live.sink.scene.hover(), &sample)
         })
     }
 

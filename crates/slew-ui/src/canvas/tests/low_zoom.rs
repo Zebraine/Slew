@@ -116,7 +116,7 @@ fn small_tiles_fit_and_refresh_when_labels_cross_the_floor_inside_a_bucket() {
         assert_eq!(b.order.len(), 650);
         b.order
             .iter()
-            .map(|stamp| stamp.image.clone())
+            .map(|stamp| stamp.texture.clone())
             .collect::<Vec<_>>()
     };
     let mut prev = None;
