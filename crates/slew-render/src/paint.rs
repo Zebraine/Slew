@@ -8,6 +8,7 @@ use slew_editor::{
     PointF, RectF, Rgba8, Vec2F,
     scene::{DashPattern, DrawOp, GridDots, Placement, Stroke},
 };
+use std::rc::Rc;
 use tiny_skia::{Path, PathBuilder, Rect};
 
 pub trait Target {
@@ -31,8 +32,8 @@ pub trait Target {
         false
     }
     fn path(&mut self, path: &Path, color: Rgba8, stroke: Option<Stroke>);
-    fn bitmap(&mut self, origin: PointF, bitmap: &Bitmap);
-    fn bitmap_scaled(&mut self, dest: RectF, bitmap: &Bitmap);
+    fn bitmap(&mut self, origin: PointF, bitmap: &Rc<Bitmap>);
+    fn bitmap_scaled(&mut self, dest: RectF, bitmap: &Rc<Bitmap>);
 }
 
 pub fn dash(pattern: DashPattern) -> Vec<f32> {

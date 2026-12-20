@@ -130,14 +130,18 @@ pub struct Ink {
     geometry: Geometry,
     em: f32,
     // Signed offsets in raster pixels relative to the unanchored layout.
-    pub tiles: Vec<(Vec2F, Bitmap)>,
+    pub tiles: Vec<(Vec2F, Rc<Bitmap>)>,
 }
 impl Ink {
     pub fn metrics(&self, op: &TextOp) -> TextMetrics {
         self.geometry.metrics(op)
     }
 
-    pub fn destinations(&self, op: &TextOp, scale: f32) -> impl Iterator<Item = (RectF, &Bitmap)> {
+    pub fn destinations(
+        &self,
+        op: &TextOp,
+        scale: f32,
+    ) -> impl Iterator<Item = (RectF, &Rc<Bitmap>)> {
         let origin = op.origin(self.metrics(op).size);
         let ratio = op.font.size * scale / self.em;
         self.tiles.iter().map(move |(offset, bitmap)| {
@@ -608,24 +612,29 @@ impl TextSystem {
             // individual upload should depend on the GPU's maximum side.
             const SIDE: u32 = 1024;
             let columns = w.div_ceil(SIDE);
+            let mut tiles = Vec::new();
             for y in (0..h).step_by(SIDE as usize) {
                 for x in (0..w).step_by(SIDE as usize) {
                     let pixels = RgbaImage::new((w - x).min(SIDE), (h - y).min(SIDE));
-                    ink.tiles.push((
+                    tiles.push((
                         Vec2F::new(left as f32 + x as f32, top as f32 + y as f32),
-                        Bitmap::new(pixels),
+                        pixels,
                     ));
                 }
             }
             visit(&mut |x, y, pixel| {
                 let x = x.abs_diff(left);
                 let y = y.abs_diff(top);
-                let tile = &mut ink.tiles[(y / SIDE * columns + x / SIDE) as usize].1;
-                let dest = tile.rgba.get_pixel_mut(x % SIDE, y % SIDE);
+                let tile = &mut tiles[(y / SIDE * columns + x / SIDE) as usize].1;
+                let dest = tile.get_pixel_mut(x % SIDE, y % SIDE);
                 if pixel[3] > dest[3] {
                     *dest = pixel
                 }
             })?;
+            ink.tiles = tiles
+                .into_iter()
+                .map(|(offset, pixels)| (offset, Rc::new(Bitmap::new(pixels))))
+                .collect();
         }
         let cost = ink.tiles.iter().map(|(_, b)| b.cost()).sum::<usize>() + key.text.len();
         Ok(self.cache.insert(

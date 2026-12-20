@@ -188,7 +188,7 @@ struct TileKey {
 
 struct Tile {
     _source: Arc<PluginRaster>,
-    pixels: Bitmap,
+    pixels: Rc<Bitmap>,
 }
 
 #[derive(Default)]
@@ -218,7 +218,7 @@ impl TileKey {
         });
         Tile {
             _source: image.clone(),
-            pixels: Bitmap::new(pixels),
+            pixels: Rc::new(Bitmap::new(pixels)),
         }
     }
 }
@@ -229,7 +229,7 @@ impl RasterCache {
         op: &ImageOp,
         clip: RectF,
         scale: f32,
-        mut paint: impl FnMut(PointF, &Bitmap),
+        mut paint: impl FnMut(PointF, &Rc<Bitmap>),
     ) {
         if op.image.validate().is_err() {
             return;

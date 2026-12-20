@@ -9,6 +9,7 @@ use slew_editor::{
     PointF, RectF, Rgba8,
     scene::{DrawOp, Stroke},
 };
+use std::rc::Rc;
 use tiny_skia::{
     ColorU8, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, StrokeDash, Transform,
 };
@@ -77,12 +78,12 @@ impl Target for Cpu {
         }
     }
 
-    fn bitmap_scaled(&mut self, dest: RectF, bitmap: &Bitmap) {
+    fn bitmap_scaled(&mut self, dest: RectF, bitmap: &Rc<Bitmap>) {
         // Exact mode has already rasterized one texel per output pixel.
         self.bitmap(dest.min, bitmap);
     }
 
-    fn bitmap(&mut self, origin: PointF, bitmap: &Bitmap) {
+    fn bitmap(&mut self, origin: PointF, bitmap: &Rc<Bitmap>) {
         let dest = (origin - self.viewport.min) * self.scale;
         let (w, h) = bitmap.rgba.dimensions();
         let Some(mut src) = Pixmap::new(w, h) else {

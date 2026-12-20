@@ -17,7 +17,7 @@ use slew_render::{
     text::{Fonts, RasterMode},
     tile::{self, Bodies, GridCache, Sprites, Wires},
 };
-use std::cell::RefCell;
+use std::{cell::RefCell, rc::Rc};
 use tiny_skia::{Path, PathSegment};
 
 pub struct GpuiCanvasSink {
@@ -383,7 +383,7 @@ impl Target for Live<'_> {
         }
     }
 
-    fn bitmap(&mut self, origin: PointF, bitmap: &Bitmap) {
+    fn bitmap(&mut self, origin: PointF, bitmap: &Rc<Bitmap>) {
         let scale = self.window.scale_factor();
         let snap = |v: f32| (v * scale).round() / scale;
         let (w, h) = bitmap.rgba.dimensions();
@@ -396,7 +396,7 @@ impl Target for Live<'_> {
         );
     }
 
-    fn bitmap_scaled(&mut self, dest: RectF, bitmap: &Bitmap) {
+    fn bitmap_scaled(&mut self, dest: RectF, bitmap: &Rc<Bitmap>) {
         let r = bounds(dest);
         if let Err(e) = self.window.with_content_mask(self.mask, |win| {
             win.paint_image(
