@@ -245,6 +245,10 @@ impl State {
     // Capture only focus management. Rune keeps caret navigation, clipboard,
     // composition, selection and undo/redo local to the focused TextEdit.
     pub fn capture(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.popup.is_some() {
+            self.menu_key(&e.key, tx);
+            return true;
+        }
         if e.key == Key::Escape
             && let Some(edit) = self.edit
         {

@@ -1,11 +1,11 @@
-use crate::{MAC, bench::Probe};
+use crate::{MAC, bench::Probe, popup::Popup};
 use rune::{Ime, Key, KeyEvent, Mods, Tx, WakeKey};
 use slew_app::{
     DesktopSession, Layout, MAINTENANCE_INTERVAL, Preferences, Trigger, WorkspaceState,
     dialogs::{DialogState, ExportPreview, Response, settings::Op},
     input::{self, Composition, HoverState, KeyAction, KeyModifiers, Pointer, PointerButton},
     inspector::Number,
-    menus::{self, Item},
+    menus,
     workspace::{
         Action, ActionContext, ActionEffect as Effect, WorkspaceExt, Zoom, dispatch_action,
         drain_requests,
@@ -36,10 +36,6 @@ pub enum Edit {
     Input(slew_core::Id, u8),
     Text(usize, usize, bool),
     Number(usize, Number),
-}
-pub struct Popup {
-    pub items: Vec<Item>,
-    pub at: [f32; 2],
 }
 pub struct State {
     pub shell: crate::shell::Shell,
@@ -271,6 +267,7 @@ impl State {
         redraw
     }
     pub fn recenter(&mut self) {
+        self.popup = None;
         self.generation += 1;
         self.fit = true;
         self.index = Default::default();
@@ -360,16 +357,9 @@ impl State {
                         menus::menu_items(&self.m, &self.doc, MAC, t)
                     })
                 }
-                self.popup = Some(Popup { items, at })
+                self.popup = Some(Popup::new(trigger, items, at))
             }
-            Effect::ActivateMenuRow { depth, index } => {
-                if depth == 0
-                    && let Some(i) = self.popup.as_ref().and_then(|p| p.items.get(index))
-                    && i.enabled
-                {
-                    return self.act(i.action.clone(), at);
-                }
-            }
+            Effect::ActivateMenuRow { depth, index } => return self.menu_row(depth, index, true),
             Effect::PanelEvent(e) => self.panel(e),
             Effect::OpenDialog(d) => {
                 if self.panels.open_page(&mut self.m, d, self.doc.partial) {
@@ -407,11 +397,11 @@ impl State {
         self.sync(Trigger::Workspace);
     }
     pub fn dismiss(&mut self) {
-        self.ime.unmark();
-        self.edit = None;
         if self.popup.take().is_some() {
             return;
         }
+        self.ime.unmark();
+        self.edit = None;
         if let Some(h) = &self.panels.host {
             if let Some(r) = h.escape() {
                 self.answer(r)
@@ -612,12 +602,13 @@ impl State {
             self.recenter();
         }
         if sample.secondary_clicked {
-            self.popup = Some(Popup {
-                at: [self.slot[0] + at.x, self.slot[1] + at.y],
-                items: with_language(self.m.language(), || {
+            self.popup = Some(Popup::new(
+                None,
+                with_language(self.m.language(), || {
                     menus::context_menu_items(&self.m, MAC)
                 }),
-            });
+                [self.slot[0] + at.x, self.slot[1] + at.y],
+            ));
         }
         self.update_hover();
         self.sync(Trigger::Workspace);

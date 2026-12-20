@@ -2,6 +2,7 @@
 mod bench;
 mod fields;
 mod live;
+mod popup;
 mod render;
 mod shell;
 mod state;
@@ -238,6 +239,7 @@ fn main() {
     .on_focus(|s, active, _| {
         s.active = active;
         if !active {
+            s.popup = None;
             s.m.blur();
             s.pointer = Default::default();
             s.update_hover();

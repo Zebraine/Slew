@@ -55,3 +55,136 @@ fn split_workspace_survives_resize_and_resets() {
     w.click("dismiss");
     w.close()
 }
+
+impl TestWindow {
+    fn hover_key(&mut self, key: &str) {
+        let (x, y) = self.rt.find(key).unwrap();
+        self.rt.pointer_move(x, y);
+        self.frame(None);
+    }
+    fn cursor(&self) -> Option<usize> {
+        self.rt
+            .state
+            .popup
+            .as_ref()
+            .unwrap()
+            .levels
+            .last()
+            .unwrap()
+            .cursor
+    }
+    fn stack(&self, depth: usize) {
+        assert_eq!(
+            self.rt.state.popup.as_ref().map_or(0, |p| p.levels.len()),
+            depth
+        );
+        let (width, height) = self.rt.viewport();
+        for d in 0..depth {
+            let key = if d == 0 {
+                "popup".into()
+            } else {
+                format!("popup{d}")
+            };
+            let [x, y, w, h] = self.bounds(&key);
+            assert!(
+                x >= 0. && y >= 0. && w > 50. && h > 20. && x + w <= width && y + h <= height,
+                "{key} {x} {y} {w} {h}"
+            );
+        }
+    }
+}
+
+#[test]
+fn scrub_bar_hover_and_keyboard_menus() {
+    let mut w = TestWindow::new(0);
+    w.resize(860., 700.);
+    w.click("catalogueSearch");
+    w.click("menu0");
+    w.stack(1);
+    let [x, y, _, height] = w.bounds("menu0");
+    assert!((w.bounds("popup")[0] - x).abs() < 1. && w.bounds("popup")[1] >= y + height);
+    w.hover_key("menuRow-0-4");
+    w.stack(2);
+    w.hover_key("menuRow-0-1");
+    w.stack(1);
+    w.hover_key("menu3");
+    assert_eq!(w.rt.state.bar_index(), Some(3));
+    w.stack(1);
+    w.hover_key("menuRow-0-5");
+    w.stack(2);
+    w.key(Key::Escape, Mods::NONE);
+    w.stack(1);
+    for (k, i) in [
+        (Key::Home, 0),
+        (Key::Down, 1),
+        (Key::Down, 3),
+        (Key::Up, 1),
+        (Key::End, 5),
+    ] {
+        w.key(k, Mods::NONE);
+        assert_eq!(w.cursor(), Some(i));
+    }
+    for key in [Key::Right, Key::Enter, Key::Text(" ".into())] {
+        w.key(key, Mods::NONE);
+        w.stack(2);
+        assert_eq!(w.cursor(), Some(0));
+        w.key(Key::Left, Mods::NONE);
+        w.stack(1);
+    }
+    w.key(Key::Home, Mods::NONE);
+    w.key(Key::Right, Mods::NONE);
+    assert_eq!(w.rt.state.bar_index(), Some(4));
+    w.key(Key::Left, Mods::NONE);
+    assert_eq!(w.rt.state.bar_index(), Some(3));
+    w.stack(1);
+    w.click("canvas");
+    w.stack(0);
+    assert!(w.rt.state.edit == Some(crate::state::Edit::Catalogue));
+    w.click("toolsMenu");
+    w.stack(1);
+    assert!((w.bounds("toolsMenu")[0] - w.bounds("popup")[0]).abs() < 1.);
+    w.key(Key::Home, Mods::NONE);
+    w.key(Key::Enter, Mods::NONE);
+    w.stack(0);
+    assert_eq!(w.rt.state.m.editor.tool, Tool::Place(slew_core::Kind::Text));
+    w.click("status");
+    w.stack(1);
+    w.key(Key::Down, Mods::NONE);
+    assert_eq!(w.cursor(), Some(1));
+    w.key(Key::Left, Mods::NONE);
+    w.stack(0);
+    w.close();
+}
+
+#[test]
+fn deep_popup_flips_and_scrolls() {
+    use slew_app::{menus::Item, workspace::Action};
+    let mut w = TestWindow::new(0);
+    w.resize(660., 470.);
+    let mut items: Vec<_> = (0..40)
+        .map(|i| Item::new(format!("entry {i}"), Action::Grid).enabled(i != 0))
+        .collect();
+    for _ in 0..2 {
+        items = vec![Item::new("child", Action::Popup(items))]
+    }
+    w.rt.update(|s, _| s.act(Action::Popup(items), [650., 460.]));
+    w.frame(None);
+    w.hover_key("menuRow-0-0");
+    w.stack(2);
+    assert!(w.bounds("popup1")[0] < w.bounds("popup")[0]);
+    w.hover_key("menuRow-1-0");
+    w.stack(3);
+    w.key(Key::Home, Mods::NONE);
+    assert_eq!(w.cursor(), Some(1));
+    w.key(Key::End, Mods::NONE);
+    w.frame(None);
+    assert_eq!(w.cursor(), Some(39));
+    assert!(w.rt.state.popup.as_ref().unwrap().levels[2].scroll > 0.);
+    let [_, y, _, h] = w.bounds("menuRow-2-39");
+    assert!(y + h <= 470.);
+    let grid = w.rt.state.m.settings.show_grid;
+    w.key(Key::Text(" ".into()), Mods::NONE);
+    w.stack(0);
+    assert_ne!(grid, w.rt.state.m.settings.show_grid);
+    w.close();
+}

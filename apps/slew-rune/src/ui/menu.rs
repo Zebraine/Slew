@@ -1,0 +1,127 @@
+use super::*;
+use crate::popup::{Popup, row_key};
+use menus::Trigger;
+use rune::{Align, Side};
+
+pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32) -> El {
+    let top = if p.bar().is_some() { MENU_HEIGHT } else { 0. };
+    let scrim = el()
+        .key("scrim")
+        .absolute(0., top)
+        .size(w, h - top)
+        .preserve_focus_on_press(true)
+        .on_background_press(State::dismiss)
+        .on_secondary_press(|s: &mut State, _, _| s.dismiss());
+    let mut root = el().absolute(0., 0.).size(w, h).child(scrim);
+    let mut path = format!("{:?}", p.trigger);
+    for (depth, level) in p.levels.iter().enumerate() {
+        let mut panel = col()
+            .key(if depth == 0 {
+                "popup".to_owned()
+            } else {
+                format!("popup{depth}")
+            })
+            .w(286_f32.min(w - 16.))
+            .max_h(h - 16.)
+            .padding(5.)
+            .fill(t.card)
+            .radius(7.)
+            .border(1., t.separator)
+            .shadow(8., 20., t.shadow)
+            .hit()
+            .preserve_focus_on_press(true);
+        panel = if depth > 0 {
+            let parent = p.levels[depth - 1].cursor.unwrap();
+            path.push_str(&format!("-{parent}"));
+            panel.anchored(row_key(depth - 1, parent), Side::Right, Align::Start, 2.)
+        } else {
+            match p.trigger {
+                Some(Trigger::Bar(i)) => {
+                    panel.anchored(format!("menu{i}"), Side::Bottom, Align::Start, 3.)
+                }
+                Some(Trigger::Tools) => panel.anchored("toolsMenu", Side::Bottom, Align::Start, 3.),
+                Some(Trigger::Simulation | Trigger::Rate) => {
+                    panel.anchored("simulationMenu", Side::Bottom, Align::End, 3.)
+                }
+                Some(Trigger::Status) => panel.anchored("status", Side::Top, Align::Start, 3.),
+                _ => {
+                    panel.anchored_rect([p.at[0], p.at[1], 0., 0.], Side::Bottom, Align::Start, 1.)
+                }
+            }
+        };
+        let mut list = col()
+            .key(format!("menuScroll-{path}"))
+            .min_h(0.)
+            .shrink()
+            .scroll(ScrollSpec::default())
+            .on_scroll_offset_state(move |s: &mut State, pos, tx| {
+                if let Some(l) = s.popup.as_mut().and_then(|p| p.levels.get_mut(depth)) {
+                    l.scroll = pos.offset[1];
+                }
+                tx.live_only();
+            });
+        for (index, i) in level.items.iter().enumerate() {
+            let mut line = if i.label.is_empty() {
+                col()
+                    .min_h(9.)
+                    .py(4.)
+                    .child(el().key("divider").h(1.).fill(t.separator))
+            } else {
+                let mut r = row()
+                    .center_y()
+                    .px(7.)
+                    .h(28.)
+                    .min_h(28.)
+                    .radius(4.)
+                    .gap(6.)
+                    .label(i.label.clone())
+                    .child(
+                        label(t, if i.checked { "✓" } else { "" })
+                            .key("check")
+                            .w(13.)
+                            .color(t.indicator),
+                    )
+                    .child(
+                        label(t, i.label.clone())
+                            .key("name")
+                            .grow(1.)
+                            .min_w(0.)
+                            .shrink()
+                            .truncate(),
+                    )
+                    .child(
+                        label(t, i.hint.clone())
+                            .key("chord")
+                            .color(t.text_secondary),
+                    );
+                if matches!(i.action, Action::Popup(_)) {
+                    r = r.child(label(t, "▸").key("chevron"));
+                }
+                if level.cursor == Some(index) {
+                    r = r.fill(t.hover)
+                }
+                if i.enabled {
+                    r = r.cursor(Cursor::Pointer).on_press(
+                        move |s: &mut State, tx: &mut rune::Tx| {
+                            s.menu_row(depth, index, true);
+                            if s.popup.is_none() {
+                                tx.blur()
+                            }
+                        },
+                    );
+                } else {
+                    r = r.opacity(0.5)
+                }
+                r
+            };
+            line = line
+                .key(row_key(depth, index))
+                .preserve_focus_on_press(true)
+                .hit()
+                .on_pointer_move(move |s: &mut State, _| s.menu_row(depth, index, false));
+            list = list.child(line);
+        }
+        root = root.child(panel.child(list));
+    }
+    root
+}

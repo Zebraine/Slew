@@ -20,6 +20,7 @@ use slew_editor::{
     settings::registry::{Category, Control as Setting, REGISTRY},
 };
 
+mod menu;
 mod panels;
 mod sidebar;
 const MENU_HEIGHT: f32 = 36.;
@@ -77,7 +78,9 @@ fn item(t: Theme, i: Item, caption: Option<&str>, at: [f32; 2]) -> El {
     let name = caption.unwrap_or(&i.label);
     let mut b = button(t, name, i.checked).help(format!("{}  {}", i.label, i.hint));
     if i.enabled {
-        b = b.on_press(move |s: &mut State| s.act(i.action.clone(), at))
+        b = b
+            .preserve_focus_on_press(matches!(i.action, Action::Menu(..)))
+            .on_press(move |s: &mut State| s.act(i.action.clone(), at))
     } else {
         b = b.disabled(true).opacity(0.48)
     }
@@ -92,15 +95,31 @@ fn bar(s: &State, t: Theme) -> El {
         .gap(2.)
         .fill(t.card);
     r = r.child(text("SLEW").font(type_::SECTION).color(t.indicator).mr(11.));
+    if s.bar_index().is_some() {
+        r = r
+            .preserve_focus_on_press(true)
+            .on_background_press(State::dismiss);
+    }
     for (i, name) in menus::menu_bar_labels().iter().enumerate() {
-        r = r.child(button(t, name, false).key(format!("menu{i}")).on_press(
-            move |s: &mut State| {
-                s.act(
-                    Action::Menu(menus::Trigger::Bar(i), vec![]),
-                    [50. + i as f32 * 56., 35.],
-                );
-            },
-        ))
+        r = r.child(
+            button(t, name, s.bar_index() == Some(i))
+                .key(format!("menu{i}"))
+                .preserve_focus_on_press(true)
+                .press_on_down()
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    if s.bar_index() == Some(i) {
+                        s.dismiss()
+                    } else {
+                        s.switch_bar(i, tx.focus_visible())
+                    }
+                })
+                .hit()
+                .on_pointer_move(move |s: &mut State, _| {
+                    if s.bar_index().is_some_and(|active| active != i) {
+                        s.switch_bar(i, false)
+                    }
+                }),
+        );
     }
     let title = format!(
         "{}{}",
@@ -133,7 +152,13 @@ fn tools(s: &State, t: Theme, w: f32) -> El {
     if s.art() {
         let a = toolbar::art_toolbar(&s.m, &plan);
         for (n, i) in a.tools.into_iter().enumerate() {
-            left = left.child(item(t, i, None, [260., 75.]).key(format!("tool{n}")));
+            left = left.child(item(t, i.clone(), None, [0.; 2]).key(
+                if matches!(i.action, Action::Menu(..)) {
+                    "toolsMenu".into()
+                } else {
+                    format!("tool{n}")
+                },
+            ));
         }
         right = right
             .child(item(t, a.snap, None, [0.; 2]).key("snap"))
@@ -147,8 +172,13 @@ fn tools(s: &State, t: Theme, w: f32) -> El {
             } else {
                 &b.item.label
             };
-            left = left
-                .child(item(t, b.item.clone(), Some(title), [270., 74.]).key(format!("tool{n}")));
+            left = left.child(item(t, b.item.clone(), Some(title), [0.; 2]).key(
+                if matches!(b.item.action, Action::Menu(..)) {
+                    "toolsMenu".into()
+                } else {
+                    format!("tool{n}")
+                },
+            ));
         }
         if !plan.overflow {
             left = left.child(item(t, tools.rotate, Some("↻"), [0.; 2]).key("rotate"));
@@ -157,15 +187,8 @@ fn tools(s: &State, t: Theme, w: f32) -> El {
         for (n, b) in sim.buttons.into_iter().enumerate() {
             right = right.child(item(t, b.item, Some(b.caption), [0.; 2]).key(format!("sim{n}")));
         }
-        right = right.child(
-            item(
-                t,
-                sim.menu,
-                plan.overflow.then_some("…"),
-                [w - 260., if plan.wrapped { 108. } else { 75. }],
-            )
-            .key("simulationMenu"),
-        );
+        right = right
+            .child(item(t, sim.menu, plan.overflow.then_some("…"), [0.; 2]).key("simulationMenu"));
     }
     let mut r = if plan.wrapped {
         col().gap(4.)
@@ -185,7 +208,7 @@ fn tools(s: &State, t: Theme, w: f32) -> El {
 fn footer(s: &State, t: Theme, w: f32) -> El {
     let plan = ToolbarLayout::compute(w, s.art());
     let sim = toolbar::sim_toolbar(&s.m, MAC, &plan);
-    let status = item(t, sim.status, None, [10., s.window.1 - 365.]).key("status");
+    let status = item(t, sim.status, None, [0.; 2]).key("status");
     let v = &s.m.editor.simulation.view;
     let mut row = row()
         .h(STATUS_HEIGHT)
@@ -944,55 +967,7 @@ fn overlay(s: &State, t: Theme, w: f32, h: f32) -> El {
         .on_press(State::dismiss);
     let mut root = el().absolute(0., 0.).size(w, h);
     if let Some(p) = &s.popup {
-        let height = (p.items.len() as f32 * 29. + 12.).min(h - 14.);
-        let mut panel = col()
-            .key("popup")
-            .absolute(
-                p.at[0].clamp(6., w - 282.),
-                p.at[1].clamp(6., h - height - 6.),
-            )
-            .size(276., height)
-            .padding(5.)
-            .gap(2.)
-            .fill(t.card)
-            .radius(7.)
-            .border(1., t.separator)
-            .shadow(8., 20., t.shadow)
-            .scroll(ScrollSpec::default());
-        for (n, i) in p.items.iter().enumerate() {
-            if i.label.is_empty() {
-                panel = panel.child(
-                    el().key(format!("divider{n}"))
-                        .h(1.)
-                        .min_h(1.)
-                        .fill(t.separator),
-                );
-                continue;
-            }
-            let a = i.action.clone();
-            let at = p.at;
-            let mut line = row()
-                .center_y()
-                .px(7.)
-                .h(27.)
-                .min_h(27.)
-                .radius(4.)
-                .gap(8.)
-                .label(i.label.clone())
-                .child(label(t, if i.checked { "✓" } else { " " }).w(13.))
-                .child(label(t, settings::middle(&i.label, 27)))
-                .child(el().grow(1.))
-                .child(label(t, i.hint.clone()));
-            if i.enabled {
-                line = line
-                    .hover(t.hover)
-                    .on_press(move |s: &mut State| s.act(a.clone(), at));
-            } else {
-                line = line.opacity(0.5);
-            }
-            panel = panel.child(line.key(format!("item{n}")));
-        }
-        return root.child(scrim).child(panel);
+        return menu::stack(p, t, w, h);
     }
     if s.blocked() {
         root = root.child(scrim.fill(Color {
@@ -1071,11 +1046,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         let center =
             sidebar::workspace(s, t, w, h - MENU_HEIGHT - STATUS_HEIGHT - tools_height - 3.);
         let background = |el: El| {
-            if s.blocked() || s.popup.is_some() {
-                el.inert()
-            } else {
-                el
-            }
+            if s.blocked() { el.inert() } else { el }
         };
         let mut root = col()
             .key("workbench")
