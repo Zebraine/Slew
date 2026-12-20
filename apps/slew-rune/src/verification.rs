@@ -10,6 +10,7 @@ use slew_app::{
 use slew_editor::{Language, MaxFrameRate, ThemeMode, editor::Tool};
 use std::{fs, time::Duration};
 
+mod canvas;
 mod chrome;
 mod editing;
 mod expanded;
@@ -53,6 +54,7 @@ impl TestWindow {
             },
         );
         rt.enable_key_warnings();
+        rt.set_paint_keep_strict(true);
         rt.hooks.on_key_capture = Some(State::capture);
         rt.poll = Some(State::poll);
         rt.on_key = Some(|s, e, tx| s.key(e, true, tx));
@@ -73,6 +75,10 @@ impl TestWindow {
         self.frame_at_size(snap, (self.off.width, self.off.height))
     }
     fn frame_at_size(&mut self, snap: Option<&str>, size: (u32, u32)) {
+        self.rt.frame(if snap.is_some() { 0.55 } else { 1. / 60. });
+        self.draw(snap, size);
+    }
+    fn draw(&mut self, snap: Option<&str>, size: (u32, u32)) {
         let Self {
             rt,
             canvas,
@@ -80,7 +86,6 @@ impl TestWindow {
             ui,
             off,
         } = self;
-        rt.frame(if snap.is_some() { 0.55 } else { 1. / 60. });
         assert!(
             rt.key_warnings().unwrap().is_empty(),
             "Rune identity diagnostics: {:?}",

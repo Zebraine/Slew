@@ -1,0 +1,371 @@
+use super::*;
+use image::RgbaImage;
+use slew_app::workspace::Action;
+use slew_editor::{FileAction, Vec2F};
+
+impl TestWindow {
+    fn damage(&mut self, rects: &[[u32; 4]]) -> Result<rune::render::KeptDraw, &'static str> {
+        self.rt.frame(1. / 60.);
+        self.ui.arm_for_compositor(true);
+        self.ui.arm_damage_culled(
+            &self.gpu.device,
+            &self.gpu.queue,
+            self.rt.instances(),
+            rects,
+            self.rt.clear_color(),
+            (self.off.width, self.off.height),
+            OFFSCREEN_FORMAT,
+            false,
+        );
+        self.draw(None, (self.off.width, self.off.height));
+        self.ui.damage_drawn()
+    }
+
+    // Deliberately underestimate the damage. A changed effect must veto
+    // reuse even when Rune only sees a small update in the toolbar.
+    fn changed_effect(&mut self) {
+        assert!(self.damage(&[[3, 3, 50, 40]]).is_err());
+        assert_eq!(self.canvas.slots, 1);
+        let changed = self.pixels();
+        // Replay the same layout and animation time without polling again.
+        self.draw(None, (self.off.width, self.off.height));
+        assert!(self.pixels() == changed);
+    }
+
+    fn pixels(&self) -> RgbaImage {
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        self.off.copy(&mut encoder);
+        self.ui.submit(&self.gpu.queue, encoder);
+        RgbaImage::from_raw(
+            self.off.width,
+            self.off.height,
+            self.off.read(&self.gpu.device),
+        )
+        .unwrap()
+    }
+
+    fn compare_canvas(&self, name: &str, min_close: f64, max_mean: f64) {
+        let picture = self.canvas.picture.as_ref().unwrap();
+        let [x, y, width, height] = picture.slot.map(|v| v.round() as u32);
+        let scene = self.canvas.scene.as_ref().unwrap();
+        let cpu = slew_render::cpu::render(scene, self.rt.state.view.rect, &picture.ops).unwrap();
+        assert_eq!((cpu.width(), cpu.height()), (width, height));
+        let gpu = image::imageops::crop_imm(&self.pixels(), x, y, width, height).to_image();
+        let mut delta = RgbaImage::new(width, height);
+        let mut exact = 0;
+        let mut close = 0;
+        let mut total = 0_u64;
+        let mut max = 0;
+        for ((a, b), d) in gpu.pixels().zip(cpu.pixels()).zip(delta.pixels_mut()) {
+            let b = b.demultiply();
+            let rgba = [b.red(), b.green(), b.blue(), b.alpha()];
+            let diff: [u8; 4] = std::array::from_fn(|i| rgba[i].abs_diff(a[i]));
+            let worst = *diff.iter().max().unwrap();
+            exact += u32::from(worst == 0);
+            close += u32::from(worst <= 4);
+            max = max.max(worst);
+            total += diff[..3].iter().map(|&v| u64::from(v)).sum::<u64>();
+            d.0 = diff.map(|v| v.saturating_mul(4));
+            d[3] = 255;
+        }
+        // A small peripheral could disappear without moving the aggregate
+        // score much. Its nearest-sampled interior should be pixel exact.
+        for op in &picture.ops {
+            let slew_editor::scene::DrawOp::Image(image) = op else {
+                continue;
+            };
+            let bounds = slew_editor::RectF::from_points(image.corners[0], image.corners[2])
+                .intersect(self.rt.state.view.rect);
+            let mut checked = 0;
+            for row in (bounds.min.y * picture.scale).ceil() as u32 + 1
+                ..((bounds.max.y * picture.scale) as u32).saturating_sub(1)
+            {
+                for col in (bounds.min.x * picture.scale).ceil() as u32 + 1
+                    ..((bounds.max.x * picture.scale) as u32).saturating_sub(1)
+                {
+                    assert_eq!(
+                        delta.get_pixel(col, row).0,
+                        [0, 0, 0, 255],
+                        "raster {name} {col},{row}"
+                    );
+                    checked += 1;
+                }
+            }
+            eprintln!(
+                "{name} raster {}x{} exact interior pixels={checked}",
+                image.image.width, image.image.height
+            );
+        }
+        let n = f64::from(width * height);
+        let percent = f64::from(close) * 100. / n;
+        let mean = total as f64 / (3. * n);
+        eprintln!(
+            "parity {name} {width}x{height} zoom={} exact={:.4}% within4={percent:.4}% max={max} mean={mean:.5}",
+            self.rt.state.view.camera.zoom,
+            f64::from(exact) * 100. / n
+        );
+        let dir = "target/parity";
+        fs::create_dir_all(dir).unwrap();
+        gpu.save(format!("{dir}/{name}-gpu.png")).unwrap();
+        cpu.save_png(format!("{dir}/{name}-cpu.png")).unwrap();
+        delta.save(format!("{dir}/{name}-diff.png")).unwrap();
+        // Live glyph levels and analytic edge coverage differ from exact
+        // tiny-skia rasterization, especially on dense subpixel geometry.
+        assert!(
+            percent >= min_close && mean < max_mean,
+            "{name} {percent} {mean}"
+        );
+    }
+}
+
+#[test]
+fn embedded_counter_and_selection() {
+    let mut w = TestWindow::new(0);
+    w.compare_canvas("counter", 99., 0.2);
+    w.click("tool1");
+    let s = &w.rt.state;
+    let c =
+        s.m.editor
+            .session
+            .circuit
+            .components
+            .iter()
+            .find(|c| c.kind == slew_core::Kind::Counter)
+            .unwrap();
+    let id = c.id;
+    let (a, b) = c.grid_bounds();
+    let p = s
+        .view
+        .screen(slew_core::Point::new((a.x + b.x) / 2, (a.y + b.y) / 2));
+    let (x, y) = (s.slot[0] + p.x, s.slot[1] + p.y);
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_up(x, y);
+    w.frame(None);
+    assert!(w.rt.state.m.editor.session.selection.contains(&id));
+    w.rt.pointer_down(x - 60., y - 60.);
+    w.rt.pointer_move(x + 50., y + 40.);
+    w.changed_effect();
+    assert!(w.rt.state.m.editor.marquee().is_some());
+    w.compare_canvas("marquee", 99., 0.2);
+    w.rt.pointer_up(x + 50., y + 40.);
+    w.changed_effect();
+    assert!(w.rt.state.m.editor.session.selection.contains(&id));
+    w.compare_canvas("selection", 99., 0.2);
+    w.click("tool2");
+    let (x, y) = w.rt.find("canvas").unwrap();
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_move(x + 85., y + 33.);
+    w.changed_effect();
+    let s = &w.rt.state;
+    assert!(
+        s.m.editor
+            .preview_wire(&s.pointer.sample(s.view.camera, s.view.rect))
+            .is_some()
+    );
+    w.compare_canvas("wire", 99., 0.2);
+    w.rt.pointer_up(0., 0.);
+    w.key(Key::Escape, Mods::NONE);
+    w.close();
+}
+
+#[test]
+fn embedded_pipeline_and_appearance() {
+    let mut w = TestWindow::new(1);
+    bench::zoom(&mut w.rt.state, 0.25);
+    w.changed_effect();
+    w.compare_canvas("pipeline", 97., 1.);
+    let id = w.rt.state.m.project().named("◆ALU").unwrap().id;
+    w.act(Action::Open(id, true));
+    w.until(|s| s.art() && !s.fit);
+    w.compare_canvas("alu", 98., 1.);
+    w.act(Action::Draw(slew_editor::appearance::Tool::Polyline));
+    let (x, y) = w.rt.find("canvas").unwrap();
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_up(x, y);
+    w.rt.pointer_move(x + 75., y + 45.);
+    w.changed_effect();
+    w.key(Key::Escape, Mods::NONE);
+    w.close();
+}
+
+#[test]
+fn embedded_lumen_greeter() {
+    let mut w = TestWindow::new(2);
+    bench::run(&mut w.rt.state);
+    w.until(|s| s.m.editor.simulation.view.ticks >= 12_000);
+    assert!(
+        w.rt.state
+            .m
+            .editor
+            .simulation
+            .view
+            .plugin_rasters
+            .values()
+            .any(|r| r.width == 480 && r.pixels.as_chunks::<4>().0.iter().any(|p| p[0] > 128))
+    );
+    let picture = w.canvas.picture.as_ref().unwrap();
+    for width in [160, 480] {
+        assert!(picture.ops.iter().any(|op| {
+            matches!(op, slew_editor::scene::DrawOp::Image(i)
+                if i.image.width == width && i.corners[2].x - i.corners[0].x > 32.)
+        }));
+    }
+    w.compare_canvas("greeter", 96., 1.25);
+    w.close();
+}
+
+#[test]
+fn fractional_backing_and_input() {
+    use crate::symbols::Symbol;
+    let mut w = TestWindow::new(0);
+    for scale in [1.25, 1.5, 2.] {
+        w.rt.set_viewport(SIZE, scale);
+        w.off = Offscreen::new(
+            &w.gpu.device,
+            (SIZE.0 * scale) as u32,
+            (SIZE.1 * scale) as u32,
+        );
+        w.frame(None);
+        w.frame(None);
+        let s = &w.rt.state;
+        let picture = w.canvas.picture.as_ref().unwrap();
+        assert_eq!(picture.scale, scale);
+        let (bounds, _) = w.rt.presented("canvas").unwrap();
+        for (a, b) in picture.slot.into_iter().zip(bounds) {
+            assert!((a - b * scale).abs() < 1.);
+        }
+        let mut cache = s.symbols.borrow_mut();
+        for symbol in [
+            Symbol::Builtin(slew_core::Kind::Pin),
+            Symbol::Circuit(s.m.active_circuit()),
+        ] {
+            let image = cache.image(s, symbol, false).unwrap();
+            let size = match symbol {
+                Symbol::Circuit(_) => slew_editor::drawing::thumbnails::SIZE,
+                _ => Vec2F::splat(20.),
+            };
+            assert_eq!(
+                image.size(),
+                (
+                    (size.x * scale).ceil() as u32,
+                    (size.y * scale).ceil() as u32
+                )
+            );
+        }
+        drop(cache);
+        w.compare_canvas(&format!("counter-{scale}"), 97., 0.4);
+        w.click("tool1");
+        let s = &w.rt.state;
+        let clock =
+            s.m.editor
+                .session
+                .circuit
+                .components
+                .iter()
+                .find(|c| c.kind == slew_core::Kind::Clock)
+                .unwrap();
+        let id = clock.id;
+        let p = s.view.screen(clock.position);
+        let device = |v: f32| (v * scale).round() / scale;
+        let (x, y) = (device(bounds[0] + p.x - 10.), device(bounds[1] + p.y));
+        w.rt.pointer_move(x, y);
+        w.rt.pointer_down(x, y);
+        w.rt.pointer_up(x, y);
+        w.frame(None);
+        assert_eq!(Form::target(&w.rt.state.m).unwrap().id, id);
+        w.click("menu0");
+        let ([x, y, _, h], _) = w.rt.presented("menu0").unwrap();
+        let ([px, py, _, _], _) = w.rt.presented("popup").unwrap();
+        assert!((px - x).abs() < 12. && (y + h - py).abs() < 12.);
+        w.key(Key::Escape, Mods::NONE);
+        w.click("catalogueSearch");
+        w.key(Key::Text("scale".into()), Mods::NONE);
+        w.key(
+            Key::Left,
+            Mods {
+                shift: true,
+                ..Mods::NONE
+            },
+        );
+        let s = &mut w.rt.state;
+        let field = s.fields.model(s.edit.unwrap()).unwrap();
+        assert!(field.focused && field.selected() == "e");
+        w.key(Key::Escape, Mods::NONE);
+        w.click("tool0");
+        w.rt.pointer_move(0., 0.);
+    }
+    w.close();
+}
+
+#[test]
+fn compositor_damage_tracks_effects() {
+    let mut w = TestWindow::new(0);
+    // Start with an already loaded project, as on a warm native launch.
+    w.canvas = CanvasPass::default();
+    w.frame(None);
+    let stats = w.canvas.gpu.as_ref().unwrap().2.cache_stats();
+    assert_eq!(stats.generation, w.rt.state.generation);
+    let chrome = &[[3, 3, 50, 40]];
+    let before = w.pixels();
+    for _ in 0..3 {
+        let _ = w.damage(chrome);
+    }
+    assert_eq!(w.damage(chrome), Ok(rune::render::KeptDraw::Partial));
+    assert_eq!(w.canvas.slots, 0);
+    assert!(w.pixels() == before);
+    let canvas = &[[379, 116, 170, 150], [660, 340, 80, 110]];
+    assert_eq!(w.damage(canvas), Ok(rune::render::KeptDraw::Partial));
+    assert_eq!(w.canvas.slots, 1);
+    assert!(w.pixels() == before);
+    w.rt.state.view.camera.pan(Vec2F::new(37., 19.));
+    assert!(w.damage(chrome).is_err());
+    let moved = w.pixels();
+    assert!(moved != before);
+    w.frame(None);
+    assert!(w.pixels() == moved);
+    // A tick can change only the simulator's snapshot without touching
+    // document generation, layout or the effect slot itself.
+    let revision = w.rt.state.revision;
+    w.rt.state
+        .m
+        .editor
+        .simulation
+        .actions
+        .push(slew_editor::SimulationAction::Tick);
+    w.rt.state.sync(Trigger::Workspace);
+    let start = Instant::now();
+    while w.rt.state.revision == revision {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+        let result = w.damage(chrome);
+        if w.rt.state.revision != revision {
+            assert!(result.is_err());
+            assert_eq!(w.canvas.slots, 1);
+        }
+    }
+    let tick = w.pixels();
+    w.frame(None);
+    assert!(tick == w.pixels() && tick != moved);
+    let (x, y) = w.rt.find("columnSplitter").unwrap();
+    w.rt.pointer_move(x, y);
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_move(x - 45., y);
+    w.changed_effect();
+    w.rt.pointer_up(x - 45., y);
+    w.frame(None);
+    w.act(Action::File(FileAction::ExportImage));
+    w.frame(None);
+    assert_eq!(w.canvas.slots, 3);
+    assert!(w.damage(chrome).is_err());
+    assert_eq!(w.canvas.slots, 3);
+    let preview = w.pixels();
+    w.draw(None, (w.off.width, w.off.height));
+    assert!(w.pixels() == preview);
+    w.rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::NONE,
+    });
+    w.changed_effect();
+    assert!(w.rt.state.panels.host.is_none());
+    w.close();
+}
