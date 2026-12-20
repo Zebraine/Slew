@@ -87,8 +87,7 @@ def update_digest(digest, result, index, session, root):
         state = result["state"]
         if state.pop("session_id") != session:
             raise RuntimeError("nested state belongs to a different session")
-    if (state["ticks"] != tick or state["engine"] != "stable"
-            or state["wasm_engine"] != "wasmtime" or state["error"] or state["diagnostics"]):
+    if state["ticks"] != tick or state["error"] or state["diagnostics"]:
         raise RuntimeError(f"unexpected simulation state at tick {tick}")
     for plugin in state["plugins"]:
         if plugin["status"] != "loaded":

@@ -62,8 +62,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<Value> {
                     "spans":recording.spans,"digest":format!("{:016x}",trace.digest),
                     "ticks":trace.ticks,"steps":trace.steps,"diagnostics":0,"cache_warning":loader.cache_error(),
                     "module_load_ms":opened.fixture.module_load_ms,
-                    "plugin_abi":opened.fixture.plugin_abi,
-                    "wasm_engine":opened.fixture.plugin_abi.map(|_| "wasmtime")}),
+                    "plugin_abi":opened.fixture.plugin_abi}),
                 );
             }
             // Read after the timed trials. Linux wait4 can also include the launcher’s

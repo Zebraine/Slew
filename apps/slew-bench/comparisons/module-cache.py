@@ -42,7 +42,7 @@ def measure(bench, name, root, mode, runs, cpu, fixtures):
     for row in rows:
         assert (row["digest"], row["ticks"], row["steps"]) == TRAJECTORIES[name]
         assert row["diagnostics"] == 0
-        assert (row["plugin_abi"], row["wasm_engine"]) == (5, "wasmtime")
+        assert row["plugin_abi"] == 5
     return {"opens": rows, "max_rss_kib": report["peak_rss_kib"], "cache_bytes": size(root)}
 
 

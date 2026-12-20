@@ -81,7 +81,7 @@ fn register_file_rising_edge_trace_matches_readback() -> Result<()> {
 }
 
 #[test]
-fn cpu_event_reference_matches_settled_pin_trace() -> Result<()> {
+fn cpu_settled_pin_trace_matches_expected_digest() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let f = Fixture::load("single-cycle", &root)?;
     let workload::Stimulus::Cpu { reset } = f.stimulus else {
