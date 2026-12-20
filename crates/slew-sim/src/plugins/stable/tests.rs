@@ -261,6 +261,75 @@ fn declared_plugin_feedback_and_state_feedback_cache_at_the_fixed_point() {
     }
 }
 #[test]
+fn unresolved_plugin_is_local_across_checkpoint_restore_and_relinking() {
+    let mut project = Project::default();
+    let circuit = &mut project.main_circuit_mut().circuit;
+    let mut loaded = Registry::default();
+    let missing = library(
+        circuit,
+        &mut loaded,
+        module("missing", contract(true, true), ""),
+    );
+    let present = library(
+        circuit,
+        &mut loaded,
+        module("present", contract(false, true), ""),
+    );
+    let input = add(circuit, Kind::Pin);
+    let gate = add(circuit, Kind::Gate(Gate::Buffer));
+    link(circuit, (input, 0), (gate, 1));
+    let mut registry = loaded.clone();
+    registry.unavailable("missing".into(), "1".into(), "relink required".into());
+    let mut sim = ProjectSimulator::default();
+    sim.set_headless(true);
+    sim.set_plugins(registry.clone());
+    sim.synchronize(&project, project.main);
+    sim.prepare().unwrap();
+    let report = sim.settle().unwrap();
+    assert_eq!((report.evaluated_plugins, report.sampled_plugins), (1, 1));
+    let saved = sim.checkpoint().unwrap();
+    let resolved =
+        crate::CompiledTemplate::new(Arc::new(project.clone()), project.main, &loaded).unwrap();
+    assert_eq!(
+        resolved.initial_runtime_bytes() - saved.template().initial_runtime_bytes(),
+        STORE_BYTES
+    );
+    let mut fork = ProjectSimulator::from_checkpoint(&saved, registry).unwrap();
+    for runtime in [&mut sim, &mut fork] {
+        assert_eq!(runtime.runtime_plugin_failure(), None);
+        assert_eq!(
+            runtime.plugin_failures(),
+            [(vec![], missing, "relink required".into())]
+        );
+        let view = runtime.view(&[]).unwrap();
+        assert_eq!(
+            view.plugin_frames()
+                .map(|f| f.unwrap().id)
+                .collect::<Vec<_>>(),
+            [present]
+        );
+        assert!(view.plugin_graphics(missing).unwrap().is_empty());
+        assert!(view.plugin_raster(missing).is_none());
+        assert_eq!(view.plugin_states[&present].state, [1]);
+        runtime.set_input(input, 1);
+        runtime.settle().unwrap();
+        let view = runtime.view(&[]).unwrap();
+        assert_eq!(view.port_value(gate, 0), Some(Value::known(1, 1)));
+        assert_eq!(
+            view.port_value(missing, 0),
+            Some(Value::filled(1, Bit::Error))
+        );
+        runtime.set_plugins(loaded.clone());
+        runtime.settle().unwrap();
+        assert!(runtime.plugin_failures().is_empty());
+        assert_eq!(
+            runtime.view(&[]).unwrap().port_value(missing, 0),
+            Some(Value::known(1, 1))
+        );
+    }
+}
+
+#[test]
 fn missing_contract_rejects_atomically_and_module_replacement_recovers() {
     let mut c = Circuit::default();
     let mut registry = Registry::default();

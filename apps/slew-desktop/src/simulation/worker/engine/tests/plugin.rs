@@ -405,6 +405,19 @@ fn replacing_projection_releases_unread_signals_graphics_and_document() {
 }
 
 #[test]
+fn unavailable_plugin_drives_error_and_keeps_the_worker_running() {
+    let (mut context, id) = context(module(false, "", ""));
+    context.plugins = Registry::default();
+    let mut engine = Engine::default();
+    engine.command(Command::Configure(context));
+    super::support::finish(&mut engine);
+    let view = engine.snapshot().unwrap().view;
+    assert!(view.enabled);
+    assert!(view.plugin_errors.contains_key(&id));
+    assert_eq!(view.ports[&(id, 0)].binary, "E");
+}
+
+#[test]
 fn runtime_fault_stays_visible_and_module_replacement_recovers() {
     assert_worker_recovery("", "", "sample failed");
 }

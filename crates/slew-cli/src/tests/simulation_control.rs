@@ -37,6 +37,31 @@ fn component(kind: Kind, x: i32, y: i32) -> Component {
 }
 
 #[test]
+fn mode_is_rejected_on_all_simulation_requests_and_batch_cases() {
+    for (tool, args) in [
+        ("simulation_open", json!({"mode":"auto"})),
+        (
+            "simulation_test",
+            json!({"mode":"stable","steps":[{"op":"settle"}]}),
+        ),
+        (
+            "simulation_batch",
+            json!({"mode":"event","cases":[{"steps":[]}]}),
+        ),
+        (
+            "simulation_batch",
+            json!({"cases":[{"mode":"stable","steps":[]}]}),
+        ),
+    ] {
+        let mut args = args;
+        args["session"] = json!("s1");
+        let error = Request::from_json(json!({"tool":tool,"arguments":args})).unwrap_err();
+        assert_eq!(error.code, "invalid_arguments", "{tool}");
+        assert!(error.message.contains("mode"), "{error:?}");
+    }
+}
+
+#[test]
 fn paused_input_single_batch_and_clock_edges() {
     let mut circuit = Circuit::default();
     circuit.add_component(component(Kind::Pin, 0, 0));
