@@ -14,7 +14,7 @@ import shutil
 
 REPO = Path(__file__).resolve().parents[3]
 TRAJECTORIES = {"plugin": ("a2689cffb70ff825", 512, 1536),
-                "single-cycle": ("73171884c0465aad", 128, 771)}
+                "single-cycle": ("73171884c0465aad", 128, 192)}
 
 
 def fixtures(root, wasm):
@@ -42,7 +42,7 @@ def measure(bench, name, root, mode, runs, cpu, fixtures):
     for row in rows:
         assert (row["digest"], row["ticks"], row["steps"]) == TRAJECTORIES[name]
         assert row["diagnostics"] == 0
-        assert (row["plugin_abi"], row["wasm_engine"]) == (4, "wasmtime")
+        assert (row["plugin_abi"], row["wasm_engine"]) == (5, "wasmtime")
     return {"opens": rows, "max_rss_kib": report["peak_rss_kib"], "cache_bytes": size(root)}
 
 
@@ -89,8 +89,8 @@ def one_trial(args, name, trial):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bench", type=Path, default=REPO/"target/release/slew-bench")
-    parser.add_argument("--abi4", type=Path, default=REPO/"plugins/course/course.wasm",
-                        help="ABI 4 course module")
+    parser.add_argument("--abi5", type=Path, default=REPO/"plugins/course/course.wasm",
+                        help="ABI 5 course module")
     parser.add_argument("--cpu", required=True, type=int)
     parser.add_argument("--peer-cpu", required=True, type=int)
     parser.add_argument("--trials", type=int, default=5)
@@ -99,9 +99,9 @@ def main():
     args.bench = args.bench.resolve()
     if args.trials < 1 or args.reopens < 1:
         parser.error("trials and reopens must be positive")
-    with tempfile.TemporaryDirectory(prefix="slew-abi4-fixtures-") as projects:
+    with tempfile.TemporaryDirectory(prefix="slew-abi5-fixtures-") as projects:
         args.fixtures = Path(projects)
-        fixtures(args.fixtures, args.abi4)
+        fixtures(args.fixtures, args.abi5)
         collect(args)
 
 
