@@ -171,9 +171,11 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
             }
         })
         .on_submit(|s: &mut State, tx| s.submit(tx));
-    if let Edit::Text(_, limit, _) = edit {
-        input = input.max_len(limit);
-    }
+    input = match edit {
+        Edit::Search => input.max_len(256),
+        Edit::Text(_, limit, _) => input.max_len(limit),
+        _ => input,
+    };
     input = if matches!(edit, Edit::Text(_, _, true)) {
         input.min_h(54.).indent_with_tab(false)
     } else {
@@ -247,6 +249,24 @@ impl State {
     pub fn capture(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
         if self.panels.settings.bindings.capture.is_some() && self.edit.is_none() {
             return self.key(e, true, tx);
+        }
+        if self.panels.host.is_none()
+            && self.panels.page == Some(slew_app::workspace::Dialog::Settings)
+        {
+            if matches!(e.key, Key::Command('f' | 'F'))
+                || ((e.mods.cmd || !crate::MAC && e.mods.ctrl)
+                    && matches!(&e.key, Key::Text(v) if v.eq_ignore_ascii_case("f")))
+            {
+                if self.edit != Some(Edit::Search) && self.finish_field() {
+                    self.begin(Edit::Search, self.panels.settings.query.clone());
+                }
+                return true;
+            }
+            if self.edit.is_none() && matches!(e.key, Key::Up | Key::Down) {
+                let category = self.panels.settings.adjacent(e.key == Key::Up);
+                self.setting(settings::Op::Category(category));
+                return true;
+            }
         }
         if self.placement.is_some() {
             if e.key == Key::Escape {

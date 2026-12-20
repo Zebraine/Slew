@@ -20,6 +20,7 @@ type Scan = std::thread::JoinHandle<(u64, picker::Op, Result<picker::Outcome, St
 #[derive(Default)]
 pub struct Shell {
     scans: Vec<Scan>,
+    show_entry: Option<usize>,
     pub nav: Navigation,
     pub layout: Option<slew_app::workspace::WorkspaceLayout>,
     pub issues: bool,
@@ -52,6 +53,9 @@ impl Shell {
         }
     }
     pub fn flush(&mut self, tx: &mut rune::Tx) {
+        if let Some(i) = self.show_entry.take() {
+            tx.scroll_into_view_in("listing", format!("entry{i}"));
+        }
         if let Some(max) = self.maximize.take() {
             if max {
                 tx.toggle_maximized()
@@ -127,7 +131,8 @@ impl State {
                     result
                 }));
             }
-            Effect::None | Effect::Reveal(_) => {}
+            Effect::Reveal(i) => self.shell.show_entry = Some(i),
+            Effect::None => {}
         }
     }
     pub fn scans(&mut self, tx: &mut rune::Tx) -> bool {

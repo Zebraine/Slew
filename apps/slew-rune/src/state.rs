@@ -274,11 +274,28 @@ impl State {
             return false;
         }
         self.shell.flush(tx);
+        // Home, End and repeated issue jumps can target the same row after
+        // a wheel scroll. Rune's selection reveal only fires on a key change.
+        if let Some(row) = self.panels.grid.reveal.take() {
+            use slew_app::workspace::Dialog;
+            let scope = match self.panels.page {
+                Some(Dialog::Pla { .. }) => Some("matrix"),
+                Some(Dialog::Analysis(_) | Dialog::Generator) => Some("truth"),
+                _ => None,
+            };
+            if let Some(scope) = scope {
+                tx.scroll_into_view_in(scope, format!("row{row}"));
+            }
+        }
         let page = &self.panels.settings;
         if self.panels.page == Some(slew_app::workspace::Dialog::Settings)
             && self.panels.host.is_none()
         {
-            if page.reset_search_scroll.take() || page.reveal_category.take().is_some() {
+            let category = page.reveal_category.take();
+            if let Some(i) = category {
+                tx.scroll_into_view_in("categories", format!("category{i}"));
+            }
+            if page.reset_search_scroll.take() || category.is_some() {
                 tx.scroll_to_instant("settingsList", 0., 0.);
             }
             if let Some(cmd) = page.reveal_command.take() {

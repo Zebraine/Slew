@@ -753,7 +753,14 @@ fn relink_native_plugin() {
     assert!(matches!(&w.rt.state.panels.host,Some(H::Plugins(rows)) if rows[0].error.is_some()));
     w.click("nextError");
     w.assert_view("relink", &["location0", "browse0", "check0", "apply"]);
-    w.click("browse0");
+    w.key(Key::Tab, Mods::NONE);
+    assert!(
+        w.rt.state.panels.ring.active
+            == Some(slew_app::dialogs::host_controls::Stop::Respond(
+                R::BrowsePlugin(0)
+            ))
+    );
+    w.key(Key::Enter, Mods::NONE);
     w.picker_ready();
     w.click("cancel");
     w.click("location0");
@@ -842,6 +849,9 @@ fn virtual_tables_and_picker() {
     for r in 0..31 {
         pla.pla.set_input(r, 0, slew_core::PlaInput::Direct);
     }
+    for output in 0..4 {
+        pla.pla.set_output(0, output, true);
+    }
     let id = circuit.add_component(pla);
     let mut w = fixture("virtual", &Project::single("Virtual", circuit));
     w.act(A::Dialog(D::Pla { placing: false, id }));
@@ -850,6 +860,10 @@ fn virtual_tables_and_picker() {
     assert_eq!(w.rt.state.panels.grid.row, 0);
     w.click("issues");
     assert_eq!(w.rt.state.panels.grid.row, 31);
+    w.visible_in("matrix", "cell31-0");
+    w.rt.update(|_, tx| tx.scroll_to_instant("matrix", 0., 0.));
+    w.visible_in("matrix", "cell0-0");
+    w.click("issues");
     w.visible_in("matrix", "cell31-0");
     w.key(Key::Home, Mods::NONE);
     w.visible_in("matrix", "cell0-0");
@@ -872,6 +886,8 @@ fn virtual_tables_and_picker() {
     w.visible_in("truth", "value1901-12");
     assert_eq!(w.rt.state.panels.grid.row, 0);
     assert!(w.rt.presented("value0-12").is_none());
+    w.key(Key::Home, Mods::NONE);
+    w.visible_in("truth", "value0-12");
     w.click("right0");
     w.click("right1");
     assert!(w.rt.presented("input6").is_some() && w.rt.presented("output18").is_some());
@@ -913,6 +929,10 @@ fn virtual_tables_and_picker() {
     assert!(w.rt.presented(&format!("entry{last}")).is_none());
     w.key(Key::End, Mods::NONE);
     assert_eq!(w.rt.state.panels.picker().unwrap().cursor(), Some(last));
+    w.visible_in("listing", &format!("entry{last}"));
+    w.rt.update(|_, tx| tx.scroll_to_instant("listing", 0., 0.));
+    w.visible_in("listing", "entry0");
+    w.key(Key::End, Mods::NONE);
     w.visible_in("listing", &format!("entry{last}"));
     w.key(Key::Home, Mods::NONE);
     w.visible_in("listing", "entry0");
@@ -969,6 +989,14 @@ fn import_memory_images() {
         assert!(w.rt.a11y_json().contains("AB"));
         w.click("word2");
         assert_eq!(w.rt.state.panels.hex.word, "34");
+        w.replace("address", "FFFF");
+        w.key(Key::Enter, Mods::NONE);
+        assert_eq!(w.rt.state.m.memory.address, 65535);
+        assert!(w.rt.presented("word65535").is_some());
+        w.click("previous");
+        assert_eq!(w.rt.state.m.memory.address, 65503);
+        w.click("next");
+        assert_eq!(w.rt.state.m.memory.address, 65535);
         w.click("closePage");
         w.close();
     }

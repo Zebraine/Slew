@@ -119,7 +119,7 @@ fn modal(s: &State, t: Theme, m: &Modal) -> (&'static str, El) {
 // Keys and extents depend only on the row index. Read cell contents from
 // the current state when Rune mounts the visible window, including wheel-only frames.
 fn virtual_list(
-    s: &State,
+    t: Theme,
     scope: &'static str,
     prefix: &'static str,
     count: usize,
@@ -127,7 +127,7 @@ fn virtual_list(
     height: f32,
     build: impl Fn(&State, usize) -> El + 'static,
 ) -> El {
-    let row_height = chrome(s).row + 5.;
+    let row_height = t.row + 5.;
     let key = move |i| format!("{prefix}{i}");
     col()
         .key(scope)
@@ -180,7 +180,7 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker) -> (&'static str, El) {
                 .child(event(s, t, tr("Go"), "go", E::Picker(P::Go))),
         )
     } else {
-        let mut crumbs = line().key("breadcrumbs").h(36.).w_full().scroll_x();
+        let mut crumbs = line().key("breadcrumbs").h(t.row + 9.).w_full().scroll_x();
         let dirs = p.directory.ancestors().collect::<Vec<_>>();
         for (i, d) in dirs.iter().rev().enumerate() {
             let v = d
@@ -197,7 +197,7 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker) -> (&'static str, El) {
         c = c.child(crumbs)
     }
     let entries = virtual_list(
-        s,
+        t,
         "listing",
         "entry",
         p.entries().len(),
@@ -475,8 +475,12 @@ fn host(s: &State, t: Theme, d: &H) -> (String, El) {
             title.as_str()
         }
     };
-    if !matches!(d, H::Recovery(_)) {
-        choices.push(("Cancel", "cancel", R::Cancel))
+    match d {
+        H::Recovery(_) => {}
+        H::SettingsMessage { .. } | H::ImageMessage { .. } | H::Message { .. } => {
+            choices.push(("OK", "cancel", R::Cancel))
+        }
+        _ => choices.push(("Cancel", "cancel", R::Cancel)),
     }
     let mut r = line();
     for (name, key, response) in choices {
@@ -558,6 +562,7 @@ pub(super) fn dialog(s: &State, t: Theme, w: f32, h: f32) -> El {
     } else {
         format!("page-{:?}", s.panels.page)
     };
+    let page_width = (w - 28.).min(834.);
     let (title, body) = if let Some(d) = &s.panels.host {
         host(s, t, d)
     } else if let Some(m) = &s.shell.modal {
@@ -566,10 +571,11 @@ pub(super) fn dialog(s: &State, t: Theme, w: f32, h: f32) -> El {
     } else {
         let (name, c) = match s.panels.page {
             Some(Dialog::Memory { .. }) => ("Memory editor", editors::memory(s, t)),
-            Some(Dialog::Pla { .. }) => ("PLA editor", editors::pla(s, t)),
-            Some(Dialog::Analysis(_) | Dialog::Generator) => {
-                ("Combinational analysis", editors::generator(s, t))
-            }
+            Some(Dialog::Pla { .. }) => ("PLA editor", editors::pla(s, t, page_width - 40.)),
+            Some(Dialog::Analysis(_) | Dialog::Generator) => (
+                "Combinational analysis",
+                editors::generator(s, t, page_width - 40.),
+            ),
             Some(Dialog::ProjectOptions) => ("Project options", options(s, t)),
             _ => (
                 "Loading…",
@@ -583,7 +589,11 @@ pub(super) fn dialog(s: &State, t: Theme, w: f32, h: f32) -> El {
             s.panels.host,
             Some(H::Unsaved | H::Recovery(_) | H::Message { .. })
         );
-    let width = (w - 28.).min(if compact { 515. } else { 834. });
+    let width = if compact {
+        page_width.min(515.)
+    } else {
+        page_width
+    };
     let height = (h - 30.).min(if compact { 252. } else { 618. });
     let mut header = line()
         .key("header")

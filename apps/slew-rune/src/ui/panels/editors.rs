@@ -143,7 +143,11 @@ fn arrows(s: &State, t: Theme, plane: usize) -> El {
             E::Shift(plane, true),
         ))
 }
-pub(super) fn pla(s: &State, t: Theme) -> El {
+fn plane_capacity(width: f32, cell: f32) -> usize {
+    // Leave the row label and both sets of columns aligned, including gaps.
+    ((width - 50.) / (2. * (cell + 6.))).floor().max(1.) as usize
+}
+pub(super) fn pla(s: &State, t: Theme, width: f32) -> El {
     let p = s.panels.pla.draft();
     let (a, n, b) = p.dimensions();
     let grid = &s.panels.grid;
@@ -163,9 +167,12 @@ pub(super) fn pla(s: &State, t: Theme) -> El {
                 E::Pla(L::Next),
             )),
     );
-    let cols =
-        grid.window(0, 0..a as usize, 7)
-            .chain(grid.window(1, a as usize..(a + b) as usize, 7));
+    let capacity = plane_capacity(width, 39.);
+    let cols = grid.window(0, 0..a as usize, capacity).chain(grid.window(
+        1,
+        a as usize..(a + b) as usize,
+        capacity,
+    ));
     let mut header = line().key("columns").child(label(t, tr("Term")).w(50.));
     for j in cols.clone() {
         header = header.child(
@@ -182,7 +189,7 @@ pub(super) fn pla(s: &State, t: Theme) -> El {
         )
     }
     let table = virtual_list(
-        s,
+        t,
         "matrix",
         "row",
         n as usize,
@@ -250,7 +257,7 @@ pub(super) fn pla(s: &State, t: Theme) -> El {
             .child(label(t, "1   0   −    ·    Space    ·    ← ↑ ↓ →")),
     )
 }
-pub(super) fn generator(s: &State, t: Theme) -> El {
+pub(super) fn generator(s: &State, t: Theme, width: f32) -> El {
     let g = &s.panels.generator;
     let a = &g.analysis;
     let err = |e: &slew_core::generation::Error| {
@@ -323,8 +330,9 @@ pub(super) fn generator(s: &State, t: Theme) -> El {
         Tab::Table => {
             let grid = &s.panels.grid;
             let n = a.inputs().len();
-            let ins = grid.window(0, 0..n, 6);
-            let outs = grid.window(1, n..n + a.outputs().len(), 6);
+            let capacity = plane_capacity(width, 51.);
+            let ins = grid.window(0, 0..n, capacity);
+            let outs = grid.window(1, n..n + a.outputs().len(), capacity);
             let mut header = line().key("columns").child(label(t, "#").w(50.));
             for i in ins.clone() {
                 header = header.child(
@@ -342,7 +350,7 @@ pub(super) fn generator(s: &State, t: Theme) -> El {
                 )
             }
             let table = virtual_list(
-                s,
+                t,
                 "truth",
                 "row",
                 a.rows(),

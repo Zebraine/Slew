@@ -126,6 +126,18 @@ fn settings_colors_and_metrics() {
     w.pref("zh-CN");
     assert_eq!(w.rt.state.m.language(), Language::SimplifiedChinese);
     w.pref("en");
+    let general = w.rt.state.panels.settings.category;
+    w.key(Key::Down, Mods::NONE);
+    assert_ne!(w.rt.state.panels.settings.category, general);
+    w.key(Key::Up, Mods::NONE);
+    assert_eq!(w.rt.state.panels.settings.category, general);
+    w.chord('f');
+    assert!(w.rt.state.edit == Some(Edit::Search));
+    w.key(Key::Text("zznonexistent".into()), Mods::NONE);
+    assert_eq!(w.rt.state.panels.settings.query, "zznonexistent");
+    assert!(w.rt.presented("noResults").is_some());
+    w.key(Key::Escape, Mods::NONE);
+    assert!(w.rt.state.panels.settings.query.is_empty());
     w.click("dismiss");
     w.close();
 }

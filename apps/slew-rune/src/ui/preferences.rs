@@ -193,7 +193,8 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                 .on_press(move |s: &mut State| s.setting(Op::Category(c))),
         );
     }
-    let mut content = col()
+    let mut cards = Vec::new();
+    let content = col()
         .grow(1.)
         .min_w(0.)
         .gap(10.)
@@ -309,19 +310,16 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                 }
             }
             Setting::ProbeRadix => {
-                let all = slew_core::Radix::ALL;
-                let n = all
-                    .iter()
-                    .position(|c| *c == current.default_probe_radix)
-                    .unwrap();
-                choice(
-                    "radix",
-                    tr(current.default_probe_radix.name()),
-                    slew_editor::Settings {
-                        default_probe_radix: all[(n + 1) % all.len()],
-                        ..current
-                    },
-                );
+                for (n, default_probe_radix) in slew_core::Radix::ALL.into_iter().enumerate() {
+                    choice(
+                        &format!("radix{n}"),
+                        tr(default_probe_radix.name()),
+                        Settings {
+                            default_probe_radix,
+                            ..current
+                        },
+                    );
+                }
             }
             Setting::FontFamily => {
                 use slew_editor::FontPreset::*;
@@ -489,7 +487,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                 .child(controls.inert().opacity(0.5))
                 .child(label(t, tr("Enable autosave to edit the interval.")));
         }
-        content = content.child(
+        cards.push(
             col()
                 .key(e.key)
                 .gap(7.)
@@ -525,13 +523,34 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                 .child(controls),
         );
     }
-    content = host_cards(s, t, content, &query);
+    host_cards(s, t, &mut cards, &query);
     if settings::recovery_visible(page.category, &query) {
-        content = content.child(recovery(s, t));
+        cards.push(recovery(s, t));
     }
     if page.category == Category::Shortcuts || !query.is_empty() {
-        content = shortcuts(s, t, content, &query);
+        shortcuts(s, t, &mut cards, &query);
     }
+    if cards.is_empty() {
+        cards.push(label(t, tr("No settings match")).key("noResults"));
+    }
+    if let Some(error) = &s.m.host.config_error {
+        cards.insert(
+            0,
+            col()
+                .key("configError")
+                .gap(6.)
+                .child(section(t, tr("Settings need attention.")).key("title"))
+                .child(label(t, tr(error)).key("error").wrap())
+                .child(
+                    button(t, tr("Retry"), false)
+                        .key("retry")
+                        .on_press(|s: &mut State| {
+                            s.setting(Op::Host(slew_app::dialogs::PreferenceRequest::Retry))
+                        }),
+                ),
+        );
+    }
+    let content = content.children(cards);
     use slew_app::dialogs::{Event, settings::Confirm};
     use slew_editor::{FileAction, SettingsFileAction};
     if let Some(c) = page.confirm {
@@ -655,7 +674,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
         )
 }
 
-fn shortcuts(s: &State, t: Theme, mut content: El, query: &str) -> El {
+fn shortcuts(s: &State, t: Theme, cards: &mut Vec<El>, query: &str) {
     let b = &s.panels.settings.bindings;
     let keys = s.m.settings.shortcuts;
     for cmd in Command::ALL {
@@ -774,12 +793,11 @@ fn shortcuts(s: &State, t: Theme, mut content: El, query: &str) -> El {
                 )
                 .child(actions);
         }
-        content = content.child(card);
+        cards.push(card);
     }
-    content
 }
 
-fn host_cards(s: &State, t: Theme, mut content: El, q: &str) -> El {
+fn host_cards(s: &State, t: Theme, cards: &mut Vec<El>, q: &str) {
     use slew_app::dialogs::{Event, PreferenceRequest as Request};
     use slew_editor::FileAction;
     let page = &s.panels.settings;
@@ -840,14 +858,7 @@ fn host_cards(s: &State, t: Theme, mut content: El, q: &str) -> El {
                     .wrap(),
             );
         }
-        if let Some(err) = &host.config_error {
-            card = card.child(label(t, err).key("error").wrap()).child(
-                button(t, tr("Retry"), false)
-                    .key("retry")
-                    .on_press(|s: &mut State| s.setting(Op::Host(Request::Retry))),
-            );
-        }
-        content = content.child(card);
+        cards.push(card);
     }
     if show(
         Category::Advanced,
@@ -863,8 +874,10 @@ fn host_cards(s: &State, t: Theme, mut content: El, q: &str) -> El {
             .child(section(t, tr("Plugin fallback directory")).key("title"));
         if let Some(path) = &host.fallback_directory {
             card = card.child(copy(&path.to_string_lossy()));
+        } else {
+            card = card.child(label(t, tr("Not set")).key("missing"));
         }
-        content = content.child(
+        cards.push(
             card.child(
                 row()
                     .key("actions")
@@ -911,12 +924,11 @@ fn host_cards(s: &State, t: Theme, mut content: El, q: &str) -> El {
                 .help(path),
             );
         }
-        content = content.child(
+        cards.push(
             card.child(
                 file("clearRecent", tr("Clear recent"), FileAction::ClearRecent)
                     .disabled(s.m.recent.is_empty()),
             ),
         );
     }
-    content
 }
