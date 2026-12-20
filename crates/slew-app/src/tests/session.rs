@@ -80,3 +80,79 @@ fn startup_wake_and_dirty_close_round_trip_without_a_window() {
     assert!(session.closed() && !session.jobs_active() && !session.loading());
     assert_eq!(fs::read(path).unwrap(), bytes);
 }
+
+#[test]
+fn idle_refresh_and_revision_reads_leave_the_pending_view_alone() {
+    let dir = Temp::new();
+    let mut model = WorkspaceState::default();
+    let preferences = Preferences::at(Some(dir.path("preferences.json")), &mut model);
+    let mut session = DesktopSession::start(&mut model, preferences, None, || {}).unwrap();
+    for _ in 0..2 {
+        let refresh = session.refresh(&mut model, None, std::time::Instant::now(), 0, false);
+        assert!(!refresh.snapshot_applied);
+        assert_eq!(refresh.snapshot_revision, 0);
+        assert_eq!(session.snapshot_revision(), 0);
+        assert!(model.editor.simulation.view.awaiting_snapshot);
+    }
+}
+
+#[test]
+fn snapshot_revision_tracks_deliveries_without_resetting_live_counter() {
+    use crate::test_support::wait_until;
+    use slew_editor::SimulationAction;
+    use std::time::Instant;
+
+    let dir = Temp::new();
+    let path = dir.path("counter.lrs");
+    fs::write(
+        &path,
+        include_bytes!("../../../../examples/cli/counter.lrs"),
+    )
+    .unwrap();
+    let mut model = WorkspaceState::default();
+    let preferences = Preferences::at(Some(dir.path("preferences.json")), &mut model);
+    let mut session = DesktopSession::start(&mut model, preferences, Some(path), || {}).unwrap();
+    wait_until(|| session.load_ready());
+    let layout = Layout::default();
+    session
+        .synchronize(&mut model, Trigger::Startup, Requests::default(), layout)
+        .unwrap();
+    assert_eq!(session.snapshot_revision(), 0);
+    let mut revision = 0;
+    for ticks in 0..=2 {
+        if ticks != 0 {
+            let requests = Requests {
+                simulation: vec![SimulationAction::Tick],
+                ..Default::default()
+            };
+            session
+                .synchronize(&mut model, Trigger::Workspace, requests, layout)
+                .unwrap();
+        }
+        wait_until(|| {
+            let refresh = session.refresh(&mut model, None, Instant::now(), 0, false);
+            revision += u64::from(refresh.snapshot_applied);
+            assert_eq!(refresh.snapshot_revision, revision);
+            assert_eq!(session.snapshot_revision(), revision);
+            let view = &model.editor.simulation.view;
+            refresh.snapshot_applied
+                && !view.awaiting_snapshot
+                && view.pending == 0
+                && view.ticks == ticks
+        });
+        assert!(revision > ticks);
+        assert_eq!(session.snapshot_revision(), revision);
+        assert!(model.editor.simulation.view.has_clocks);
+        assert_eq!(model.editor.simulation.view.ticks, ticks);
+    }
+
+    assert!(
+        session
+            .synchronize(&mut model, Trigger::Close, Requests::default(), layout)
+            .is_none()
+    );
+    let after = session.refresh(&mut model, None, Instant::now(), 0, false);
+    assert!(!after.snapshot_applied);
+    assert_eq!(after.snapshot_revision, revision);
+    assert_eq!(session.snapshot_revision(), revision);
+}

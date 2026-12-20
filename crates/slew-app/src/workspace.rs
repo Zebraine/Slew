@@ -149,8 +149,12 @@ impl WorkspaceState {
         self.version += 1;
     }
 
-    /// Call on every document, runtime or instance replacement, including
-    /// resets that reuse all of the previous component IDs.
+    /// Attach a custom publisher to a standalone view on each document,
+    /// runtime or instance replacement. This resets the view and invalidates
+    /// prior publishers, even if all component IDs are reused. Live desktop
+    /// hosts observe [crate::DesktopSession::snapshot_revision],
+    /// [crate::Refresh::snapshot_applied] or [crate::Refresh::snapshot_revision]
+    /// to track delivery without disturbing the active simulation worker.
     pub fn snapshots(&mut self) -> (SnapshotSender, SnapshotReceiver) {
         self.version += 1;
         self.editor.window_input(false, false);

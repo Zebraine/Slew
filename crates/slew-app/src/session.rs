@@ -49,6 +49,10 @@ pub struct Update {
 
 #[derive(Default)]
 pub struct Refresh {
+    /// This refresh installed a new simulation view.
+    pub snapshot_applied: bool,
+    /// Session-wide revision after this refresh, even if no snapshot arrived.
+    pub snapshot_revision: u64,
     pub redraw: bool,
     pub notify: bool,
     pub request_frame: bool,
@@ -67,6 +71,7 @@ pub struct DesktopSession {
     generation: generation::Service,
     preferences: Preferences,
     simulator: Worker,
+    snapshot_revision: u64,
     rates: RuntimeRates,
     files: Files,
     window: WindowState,
@@ -100,11 +105,19 @@ impl DesktopSession {
             generation: Default::default(),
             preferences,
             simulator,
+            snapshot_revision: 0,
             rates: Default::default(),
             files,
             window,
             wake: callback,
         })
+    }
+
+    /// Number of simulation views installed since this desktop session started.
+    /// Live hosts can read this or [Refresh::snapshot_revision] without consuming
+    /// a pending snapshot, replacing the publisher or resetting the simulation.
+    pub fn snapshot_revision(&self) -> u64 {
+        self.snapshot_revision
     }
 
     pub fn loading(&self) -> bool {
@@ -160,7 +173,10 @@ impl DesktopSession {
         dirty: bool,
     ) -> Refresh {
         if self.closed() {
-            return Refresh::default();
+            return Refresh {
+                snapshot_revision: self.snapshot_revision,
+                ..Refresh::default()
+            };
         }
         with_language(m.language(), || {
             let mut changed = false;
@@ -186,10 +202,15 @@ impl DesktopSession {
                 changed |= self.files.autosave.publish(m);
             }
             let delivery = self.simulator.receive(m);
+            if delivery.changed {
+                self.snapshot_revision += 1;
+            }
             let telemetry = self
                 .rates
                 .update(now, frames, delivery.ticks, m.simulation_mut());
             Refresh {
+                snapshot_applied: delivery.changed,
+                snapshot_revision: self.snapshot_revision,
                 redraw: changed || delivery.changed || (m.settings.show_telemetry && telemetry),
                 // A focus change can queue ReleaseAll. Route it through the normal command boundary.
                 notify: delivery.changed && !m.editor.simulation.actions.is_empty(),
