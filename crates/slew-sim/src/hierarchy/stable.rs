@@ -44,6 +44,13 @@ impl ProjectSimulator {
         Ok(report)
     }
 
+    pub(crate) fn prepare_analysis(&mut self) -> Result<(), Error> {
+        self.prepare_compiled()?;
+        self.current_template()
+            .schedule()?
+            .require_combinational_topology()
+    }
+
     /// Settle a stimulus completely, using simultaneous whole-design state samples.
     pub fn settle_compiled(&mut self) -> Result<Report, Error> {
         let mut report = self.prepare_compiled()?;
@@ -65,7 +72,8 @@ impl ProjectSimulator {
     }
 
     fn compiled_pass(&mut self, report: &mut Report) -> Result<(), Error> {
-        if !self.stable_active {
+        let starting = !self.stable_active;
+        if starting {
             self.progress.restart();
             self.stable_active = true;
         }
@@ -73,6 +81,10 @@ impl ProjectSimulator {
         let schedule = template.schedule()?;
         self.views.clear_cache();
         self.views.active = !schedule.inlined.is_empty();
+        if schedule.cyclic && starting && self.states.values().any(|s| s.sim.needs_feedback_seed())
+        {
+            self.seed_bridge_feedback(schedule);
+        }
         self.links.begin_pass(&template);
         for visit in &schedule.visits {
             let active = &schedule.active[visit.owner];
@@ -156,6 +168,42 @@ impl ProjectSimulator {
             path: vec![],
             reason: Failure::PropagationLimit,
         })
+    }
+
+    // In a cyclic schedule every instance is active and every interface
+    // remains a bridge. Never seed an interface pin independently of its parent.
+    fn seed_bridge_feedback(&mut self, schedule: &schedule::Schedule) {
+        let mut paths = crate::stable::UnaryPaths::default();
+        let owners: BTreeMap<_, _> = schedule
+            .active
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (&a.path, i))
+            .collect();
+        for (i, a) in schedule.active.iter().enumerate() {
+            paths.add_instance(i, &self.states[&a.path].sim);
+        }
+        for bridge in self.bridges.iter() {
+            let (src, port, dst, target) = bridge.endpoints();
+            paths.connect(
+                (owners[dst], target),
+                &self.states[src].sim,
+                (owners[src], port),
+                false,
+            );
+        }
+        paths.seed(|i, port, bit| {
+            let sim = &mut self.states.get_mut(&schedule.active[i].path).unwrap().sim;
+            if sim.needs_feedback_seed()
+                && !(sim.inputs.contains_key(&port.0)
+                    && sim
+                        .circuit
+                        .component(port.0)
+                        .is_some_and(|c| c.kind == Kind::Pin))
+            {
+                sim.seed_pending(port, bit);
+            }
+        });
     }
 
     pub(super) fn resume_event(&mut self) {

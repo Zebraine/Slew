@@ -293,8 +293,13 @@ impl ProjectSimulator {
                 if changed {
                     self.resume_event();
                     // A descendant edit can change its ancestor's expression program.
+                    // A shared convergence stop also marked unchanged instances.
                     for state in self.states.values_mut() {
                         state.sim.release_stable();
+                        if state.sim.limited {
+                            state.sim.limited = false;
+                            state.sim.progress.restart();
+                        }
                     }
                     self.progress.reset();
                     self.limited = false;

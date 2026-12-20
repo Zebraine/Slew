@@ -52,7 +52,7 @@ fn shared_controlled_bus_settles_before_same_edge_state_sample() {
 }
 
 #[test]
-fn disabled_control_does_not_hide_feedback_through_shared_bus() {
+fn disabled_control_releases_feedback_bus_and_tracks_enabled_data() {
     let mut c = Circuit::default();
     let control = add(&mut c, Kind::ControlledBuffer, 1);
     let pin = driven(&mut c, (control, 0));
@@ -61,22 +61,20 @@ fn disabled_control_does_not_hide_feedback_through_shared_bus() {
     let mut sim = Simulator::default();
     sim.synchronize(&c);
     sim.set_input(enable, 0);
-    let before = (sim.pending.clone(), sim.drives.clone(), sim.steps());
+    sim.settle_compiled().unwrap();
     assert_eq!(
-        sim.settle_compiled().unwrap_err().reason,
-        Failure::Topology {
-            component: control,
-            reason: BoundaryReason::Feedback
-        }
+        sim.drive_value(control, 0),
+        Some(Value::filled(1, Bit::Unknown))
     );
-    assert_eq!(
-        (sim.pending.clone(), sim.drives.clone(), sim.steps()),
-        before
-    );
+    sim.set_input(pin, 1);
+    sim.set_input(enable, 1);
+    sim.settle_compiled().unwrap();
+    assert_eq!(sim.drive_value(control, 0), Some(Value::known(1, 1)));
+    assert_eq!(sim.pending_count(), 0);
 }
 
 #[test]
-fn hierarchy_merges_shared_outputs_and_rejects_any_feedback_source() {
+fn hierarchy_merges_shared_outputs_and_keeps_feedback_on_explicit_bridges() {
     let mut p = Project::default();
     let root = p.main;
     let (child, input, output) = buffered_child(&mut p, 2);
@@ -118,13 +116,11 @@ fn hierarchy_merges_shared_outputs_and_rejects_any_feedback_source() {
     // its own input across the boundary and must be retained in the cycle graph.
     link(&mut p.main_circuit_mut().circuit, (competing, 0), (id, ip));
     fast.synchronize(&p, root);
-    let before = (fast.steps(), fast.pending_count());
-    assert!(matches!(
-        fast.settle_compiled().unwrap_err().reason,
-        Failure::Topology {
-            reason: BoundaryReason::Feedback,
-            ..
-        }
-    ));
-    assert_eq!((fast.steps(), fast.pending_count()), before);
+    let report = fast.settle_compiled().unwrap();
+    assert_eq!(report.inlined_instances, 0);
+    assert_eq!(
+        fast.view(&[]).unwrap().port_value(buffer, 0),
+        Some(Value::known(1, 0))
+    );
+    assert!(fast.is_settled());
 }

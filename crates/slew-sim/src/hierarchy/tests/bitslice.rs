@@ -237,5 +237,10 @@ fn feedback_and_width_mismatches_cannot_enter_the_batch_program() {
             .err()
             .unwrap();
         assert!(failure.to_string().contains(reason), "{failure}");
+        let mut sim = ProjectSimulator::default();
+        sim.synchronize(&project, project.main);
+        sim.prepare_compiled().unwrap();
+        let error = schedule::Schedule::flatten(&sim).err().unwrap();
+        assert!(error.to_string().contains(reason), "{error}");
     }
 }

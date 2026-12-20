@@ -9,6 +9,19 @@ pub(crate) fn control_bits(c: &Component) -> Option<u8> {
     }
 }
 impl Simulator {
+    pub(crate) fn switch_output(
+        &self,
+        entry: &crate::execution::Entry,
+    ) -> (crate::network::Port, Value) {
+        let c = &self.circuit.components[entry.component];
+        let closed = self.inputs[&c.id].number() == Some(1);
+        let value = if closed {
+            entry.port(1, &self.values)
+        } else {
+            Value::filled(c.bits, Bit::Unknown)
+        };
+        ((c.id, 0), value)
+    }
     pub(crate) fn schedule_controls(&mut self, changed: Option<&crate::work::WorkSet>) {
         let outputs: Vec<_> = self
             .plan
@@ -17,19 +30,14 @@ impl Simulator {
             .filter(|entry| entry.affected(changed))
             .flat_map(|entry| {
                 let c = &self.circuit.components[entry.component];
-                let state = self.inputs.get(&c.id).and_then(|v| v.number()).unwrap_or(0);
                 match c.kind {
-                    Kind::Switch => vec![(
-                        (c.id, 0),
-                        if state != 0 {
-                            entry.port(1, &self.values)
-                        } else {
-                            Value::filled(c.bits, Bit::Unknown)
-                        },
-                    )],
-                    Kind::DipSwitch => (0..c.io.switch_count.clamp(1, 32))
-                        .map(|i| ((c.id, usize::from(i)), Value::known(1, (state >> i) & 1)))
-                        .collect(),
+                    Kind::Switch => vec![self.switch_output(entry)],
+                    Kind::DipSwitch => {
+                        let state = self.inputs[&c.id].number().unwrap_or(0);
+                        (0..c.io.switch_count.clamp(1, 32))
+                            .map(|i| ((c.id, usize::from(i)), Value::known(1, (state >> i) & 1)))
+                            .collect()
+                    }
                     Kind::Joystick => {
                         let offset = self.joystick(c.id).unwrap_or_default();
                         [offset.x, offset.y]

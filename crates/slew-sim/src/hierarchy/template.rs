@@ -237,6 +237,9 @@ impl CompiledTemplate {
             }
         }
         let schedule = self.schedule().map_err(|e| e.to_string())?;
+        schedule
+            .require_combinational_topology()
+            .map_err(|e| e.to_string())?;
         let root = &self.0.definitions[&self.root()];
         let compiled = if schedule.active.len() > 1 {
             schedule::Schedule::flatten(&self.bind(self.registry())?).map_err(|e| e.to_string())?

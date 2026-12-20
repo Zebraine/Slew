@@ -201,7 +201,7 @@ fn feedback_waits_without_retries_and_repairs_only_resume_automatic_propagation(
             },
         ));
         finish(&mut engine);
-        assert_eq!(engine.propagation, Propagation::Event);
+        assert_eq!(engine.propagation, Propagation::Compiled);
         if manual {
             engine.command(Command::Action(1, SimulationAction::ToggleEnabled));
         }

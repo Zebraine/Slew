@@ -252,7 +252,7 @@ fn read_cache_tracks_manual_images_reset_and_electrical_edits_without_sampling_e
 }
 
 #[test]
-fn ram_read_feedback_is_rejected_but_stored_data_feedback_is_allowed() {
+fn ram_read_and_stored_feedback_settle_without_writing() {
     for role in [MemoryRole::Address, MemoryRole::Select, MemoryRole::Input] {
         let mut c = Circuit::default();
         let id = ram(
@@ -264,30 +264,10 @@ fn ram_read_feedback_is_rejected_but_stored_data_feedback_is_allowed() {
         link(&mut c, (id, 0), target);
         let mut sim = Simulator::default();
         sim.synchronize(&c);
-        let before = (
-            sim.steps(),
-            sim.pending_count(),
-            sim.memory_contents(id).cloned(),
-        );
-        if role == MemoryRole::Input {
-            sim.settle_compiled().unwrap();
-        } else {
-            assert!(matches!(
-                sim.settle_compiled().unwrap_err().reason,
-                Failure::Topology {
-                    reason: BoundaryReason::Feedback,
-                    ..
-                }
-            ));
-            assert_eq!(
-                before,
-                (
-                    sim.steps(),
-                    sim.pending_count(),
-                    sim.memory_contents(id).cloned()
-                )
-            );
-        }
+        sim.settle_compiled().unwrap();
+        assert_eq!(sim.memory_contents(id).unwrap().get(0), 0);
+        assert_eq!(sim.pending_count(), 0);
+        idle(&mut sim);
     }
 }
 
@@ -415,7 +395,7 @@ fn shared_bus_hidden_writes_at_last_address_survive_cached_reads_and_repeated_se
 }
 
 #[test]
-fn ram_read_feedback_crossing_a_subcircuit_boundary_is_rejected_before_advancing() {
+fn ram_read_feedback_across_a_subcircuit_boundary_reaches_a_fixed_point() {
     let mut p = Project::default();
     let root = p.main;
     let child = p.add("read feedback".into()).unwrap();
@@ -438,15 +418,12 @@ fn ram_read_feedback_crossing_a_subcircuit_boundary_is_rejected_before_advancing
     );
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, root);
-    let before = (sim.steps(), sim.pending_count());
-    assert!(matches!(
-        sim.settle_compiled().unwrap_err().reason,
-        Failure::Topology {
-            reason: BoundaryReason::Feedback,
-            ..
-        }
-    ));
-    assert_eq!((sim.steps(), sim.pending_count()), before);
+    assert_eq!(sim.settle_compiled().unwrap().inlined_instances, 0);
+    assert!(sim.is_settled());
+    assert_eq!(
+        sim.view(&[id]).unwrap().port_value(address, 0),
+        sim.view(&[]).unwrap().port_value(id, index(out))
+    );
     assert_eq!(
         sim.view(&[id])
             .unwrap()
@@ -489,4 +466,24 @@ fn asynchronous_shared_bus_releases_before_writes_and_tracks_address_changes() {
         assert_eq!(sim.port_value(output, 0), Some(Value::known(4, value)));
         idle(&mut sim);
     }
+}
+
+#[test]
+fn ram_read_feedback_through_select_oscillates_until_the_limit() {
+    let mut c = Circuit::default();
+    let id = ram(&mut c, 1, MemoryInterface::Separate);
+    constant(&mut c, (id, 1), 0);
+    let select = port(&c, id, MemoryRole::Select);
+    link(&mut c, (id, 0), select);
+    let mut sim = Simulator::default();
+    sim.synchronize(&c);
+    sim.settle_compiled().unwrap();
+    assert_eq!(sim.port_value(id, 0), Some(Value::known(1, 0)));
+    // Driving one deselects RAM. Releasing the bus selects it again.
+    sim.set_memory_word(id, 0, 1);
+    assert_eq!(
+        sim.settle_compiled().unwrap_err().reason,
+        Failure::PropagationLimit
+    );
+    assert!(sim.limited());
 }

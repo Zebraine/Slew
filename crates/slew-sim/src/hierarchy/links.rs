@@ -69,7 +69,13 @@ impl Topology {
             for &bridge in &active.outgoing {
                 let b = &bridges[bridge];
                 let (src, port, dest, key) = b.endpoints();
-                let net = active.net_base + states[src].sim.network.ports.get(&port)?;
+                let network = &states[src].sim.network;
+                let source = *network.ports.get(&port)?;
+                if network.nets[source].mismatch {
+                    // Scan uses port_value to restore the declared width.
+                    return None;
+                }
+                let net = active.net_base + source;
                 let target = &states[dest].sim;
                 let driver = *target.network.driver_indices.get(&key)?;
                 let pin = if b.output {

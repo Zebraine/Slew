@@ -93,7 +93,7 @@ pub fn analyze_cancellable(
     check_cancel(&cancelled)?;
     let mut sim = ProjectSimulator::default();
     sim.synchronize(project, root);
-    sim.prepare_compiled().map_err(evaluation_error)?;
+    sim.prepare_analysis().map_err(evaluation_error)?;
     let inputs: Vec<_> = pins.iter().filter(|p| !p.output).map(|p| p.id).collect();
     let outputs: Vec<_> = pins.iter().filter(|p| p.output).map(|p| p.id).collect();
     for row in 0..analysis.rows() {

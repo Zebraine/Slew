@@ -171,7 +171,7 @@ fn actual_clock_sources_are_scoped_to_instantiated_definitions() {
 }
 
 #[test]
-fn event_fallback_reports_its_reason_and_stops_an_oscillating_network() {
+fn stable_stops_an_oscillating_network_without_fallback() {
     let mut c = Circuit::default();
     let gate = component(Kind::Gate(Gate::Nor), 200, 100);
     let ports = gate.ports();
@@ -180,13 +180,8 @@ fn event_fallback_reports_its_reason_and_stops_an_oscillating_network() {
     c.add_route(ports[0], ports[1], false);
     let mut s = Session::new(&Project::single("main", c));
     let initial = s.call("simulation_open", json!({"mode":"stable"})).unwrap();
-    assert_eq!(initial["engine"], "event");
-    assert!(
-        initial["fallback_reason"]
-            .as_str()
-            .unwrap()
-            .contains("Feedback")
-    );
+    assert_eq!(initial["engine"], "stable");
+    assert!(initial["fallback_reason"].is_null());
     let pin = &initial["inputs"][0]["id"];
     s.act("simulation_set_input", json!({"id":pin,"value":1}));
     let error = s

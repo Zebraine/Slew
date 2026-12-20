@@ -1,4 +1,5 @@
 //! Deterministic driver batches and component scheduling. Preserve gather-before-mutate order.
+use crate::execution::Entry;
 use crate::{
     Bit, Simulator, Value, arithmetic, bus, gates, memory, network, parity, pla, plexers,
     transistors,
@@ -41,6 +42,74 @@ impl Simulator {
             self.pending.insert(port, value);
         }
     }
+    pub(crate) fn single_output(&self, entry: &Entry) -> (Id, Value) {
+        let c = &self.circuit.components[entry.component];
+        let read = |index| entry.port(index, &self.values);
+        let output = match c.kind {
+            Kind::Parity(_) => {
+                let inputs: Vec<_> = (1..=usize::from(c.input_count()))
+                    .map(|i| entry.connected(i).then(|| read(i)))
+                    .collect();
+                parity::evaluate(&c.parity_logic().expect("matched component kind"), &inputs)
+            }
+            Kind::Gate(gate) => {
+                let inputs: Vec<_> = (1..=usize::from(c.input_count()))
+                    .map(|i| (gate.unary() || entry.connected(i)).then(|| read(i)))
+                    .collect();
+                gates::evaluate(&c.gate_logic().expect("matched component kind"), &inputs)
+            }
+            Kind::ControlledBuffer | Kind::ControlledInverter => bus::evaluate(
+                &c.controlled_logic().expect("matched component kind"),
+                read(1),
+                read(2).bit(0),
+            ),
+            Kind::Transistor | Kind::TransmissionGate => transistors::evaluate(
+                c,
+                read(1),
+                read(2).bit(0),
+                entry
+                    .optional_port(3, &self.values)
+                    .map_or(Bit::Unknown, |v| v.bit(0)),
+            ),
+            Kind::PlaRom => pla::evaluate(&c.pla, read(1), read(2).bit(0)),
+            Kind::Constant => Value::known(c.bits, c.constant),
+            Kind::Power => Value::filled(c.bits, Bit::One),
+            Kind::Ground => Value::known(c.bits, 0),
+            Kind::BitExtender => {
+                let input = read(1);
+                let extra = match c.extension {
+                    Extension::Zero => Bit::Zero,
+                    Extension::One => Bit::One,
+                    Extension::Sign => input.bit(input.width() - 1),
+                    Extension::Input => read(2).bit(0),
+                };
+                Value::from_bits((0..c.bits.clamp(1, 32)).map(|i| {
+                    if i < input.width() {
+                        input.bit(i)
+                    } else {
+                        extra
+                    }
+                }))
+            }
+            _ => unreachable!("compiled single-output component"),
+        };
+        (c.id, output)
+    }
+    pub(crate) fn multiple_outputs(&self, entry: &Entry) -> Vec<(network::Port, Value)> {
+        let c = &self.circuit.components[entry.component];
+        let ports = entry.sample(&self.values);
+        let outputs = match c.kind {
+            Kind::Arithmetic(_) => arithmetic::evaluate(
+                &c.arithmetic_logic().expect("matched component kind"),
+                &ports,
+            ),
+            _ => plexers::evaluate(&c.plexer_logic().expect("matched component kind"), &ports),
+        };
+        outputs
+            .into_iter()
+            .map(|(i, v)| ((c.id, i), v))
+            .collect::<Vec<_>>()
+    }
     pub(crate) fn schedule_components(
         &mut self,
         initializing: bool,
@@ -51,62 +120,7 @@ impl Simulator {
             .single
             .iter()
             .filter(|entry| entry.affected(changed))
-            .map(|entry| {
-                let c = &self.circuit.components[entry.component];
-                let read = |index| entry.port(index, &self.values);
-                let output = match c.kind {
-                    Kind::Parity(_) => {
-                        let inputs: Vec<_> = (1..=usize::from(c.input_count()))
-                            .map(|i| entry.connected(i).then(|| read(i)))
-                            .collect();
-                        parity::evaluate(
-                            &c.parity_logic().expect("matched component kind"),
-                            &inputs,
-                        )
-                    }
-                    Kind::Gate(gate) => {
-                        let inputs: Vec<_> = (1..=usize::from(c.input_count()))
-                            .map(|i| (gate.unary() || entry.connected(i)).then(|| read(i)))
-                            .collect();
-                        gates::evaluate(&c.gate_logic().expect("matched component kind"), &inputs)
-                    }
-                    Kind::ControlledBuffer | Kind::ControlledInverter => bus::evaluate(
-                        &c.controlled_logic().expect("matched component kind"),
-                        read(1),
-                        read(2).bit(0),
-                    ),
-                    Kind::Transistor | Kind::TransmissionGate => transistors::evaluate(
-                        c,
-                        read(1),
-                        read(2).bit(0),
-                        entry
-                            .optional_port(3, &self.values)
-                            .map_or(Bit::Unknown, |v| v.bit(0)),
-                    ),
-                    Kind::PlaRom => pla::evaluate(&c.pla, read(1), read(2).bit(0)),
-                    Kind::Constant => Value::known(c.bits, c.constant),
-                    Kind::Power => Value::filled(c.bits, Bit::One),
-                    Kind::Ground => Value::known(c.bits, 0),
-                    Kind::BitExtender => {
-                        let input = read(1);
-                        let extra = match c.extension {
-                            Extension::Zero => Bit::Zero,
-                            Extension::One => Bit::One,
-                            Extension::Sign => input.bit(input.width() - 1),
-                            Extension::Input => read(2).bit(0),
-                        };
-                        Value::from_bits((0..c.bits.clamp(1, 32)).map(|i| {
-                            if i < input.width() {
-                                input.bit(i)
-                            } else {
-                                extra
-                            }
-                        }))
-                    }
-                    _ => unreachable!("compiled single-output component"),
-                };
-                (c.id, output)
-            })
+            .map(|entry| self.single_output(entry))
             .collect();
         for (id, value) in outputs {
             self.schedule(id, value);
@@ -116,24 +130,7 @@ impl Simulator {
             .multiple
             .iter()
             .filter(|entry| entry.affected(changed))
-            .flat_map(|entry| {
-                let c = &self.circuit.components[entry.component];
-                let ports = entry.sample(&self.values);
-                let outputs = match c.kind {
-                    Kind::Arithmetic(_) => arithmetic::evaluate(
-                        &c.arithmetic_logic().expect("matched component kind"),
-                        &ports,
-                    ),
-                    _ => plexers::evaluate(
-                        &c.plexer_logic().expect("matched component kind"),
-                        &ports,
-                    ),
-                };
-                outputs
-                    .into_iter()
-                    .map(|(i, v)| ((c.id, i), v))
-                    .collect::<Vec<_>>()
-            })
+            .flat_map(|entry| self.multiple_outputs(entry))
             .collect();
         for (port, value) in multiple_outputs {
             self.drive_port(port, value);

@@ -87,7 +87,7 @@ fn registers_in_sibling_instances_sample_before_any_new_outputs_cross_bridges() 
 }
 
 #[test]
-fn feedback_across_subcircuit_ports_is_rejected_before_any_state_advances() {
+fn feedback_across_subcircuit_ports_settles_on_bridges_until_repaired() {
     let mut p = Project::default();
     let root = p.main;
     let (child, input, output) = buffered_child(&mut p, 2);
@@ -97,22 +97,25 @@ fn feedback_across_subcircuit_ports_is_rejected_before_any_state_advances() {
     link(&mut p.main_circuit_mut().circuit, (id, op), (id, ip));
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, root);
-    let before = (sim.pending_count(), sim.steps());
-    assert!(matches!(
-        sim.settle_compiled().unwrap_err().reason,
-        Failure::Topology {
-            reason: BoundaryReason::Feedback,
-            ..
-        }
-    ));
-    assert_eq!((sim.pending_count(), sim.steps()), before);
-    // Removing the connection also invalidates the cached hierarchy rejection.
+    assert_eq!(sim.settle_compiled().unwrap().inlined_instances, 0);
+    assert_eq!(
+        sim.view(&[]).unwrap().port_value(id, op),
+        Some(Value::filled(1, Bit::Unknown))
+    );
+    assert!(sim.is_settled());
+    assert!(
+        crate::combinational::CombinationalModel::compile(&p, root)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("Feedback")
+    );
     p.main_circuit_mut()
         .circuit
         .components
         .retain(|c| c.kind != Kind::Tunnel);
     sim.synchronize(&p, root);
-    sim.settle_compiled().unwrap();
+    assert_eq!(sim.settle_compiled().unwrap().inlined_instances, 1);
 }
 
 #[test]

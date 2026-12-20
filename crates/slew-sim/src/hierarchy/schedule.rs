@@ -22,7 +22,7 @@ struct Selection {
 impl Selection {
     fn analyze(sim: &Simulator, children: &BTreeMap<Id, Self>) -> Self {
         let mut selection = Self {
-            pure: true,
+            pure: plan(sim).barrier.is_none(),
             ..Self::default()
         };
         for c in &sim.circuit.components {
@@ -32,7 +32,9 @@ impl Selection {
             match c.kind {
                 Kind::Subcircuit(id) => {
                     let child = &children[&id];
-                    if child.pure
+                    // Mismatched interface reads require the declared port width.
+                    if plan(sim).barrier.is_none()
+                        && child.pure
                         && child.pins.len() == c.interface.ports.len()
                         && child.pins
                             == c.interface
@@ -101,6 +103,9 @@ pub(super) struct Schedule {
     pub inlined: BTreeMap<Path, Projection>,
     pub programs: BTreeMap<Id, Arc<Template>>,
     pub visits: Vec<Visit>,
+    pub cyclic: bool,
+    /// Runtime can settle these topologies, but proof tools require a DAG.
+    barrier: Option<Box<Error>>,
 }
 
 impl Schedule {
@@ -109,6 +114,10 @@ impl Schedule {
             .values()
             .map(|p| p.buffer_bytes())
             .sum::<usize>()
+            + self
+                .barrier
+                .as_ref()
+                .map_or(0, |e| size_of::<Error>() + size_of_val(e.path.as_slice()))
             + self.inlined.len() * size_of::<(Path, Projection)>()
             + size_of_val(self.visits.as_slice())
             + size_of_val(self.active.as_slice())
@@ -124,8 +133,24 @@ impl Schedule {
                 .sum::<usize>()
     }
 
+    fn local_barrier(sim: &ProjectSimulator) -> Option<Error> {
+        sim.states.iter().find_map(|(path, instance)| {
+            let (component, reason) = plan(&instance.sim).barrier?;
+            Some(Error {
+                path: path.clone(),
+                reason: Failure::Topology { component, reason },
+            })
+        })
+    }
+
+    pub(super) fn require_combinational_topology(&self) -> Result<(), Error> {
+        match &self.barrier {
+            Some(e) => Err((**e).clone()),
+            None => Ok(()),
+        }
+    }
+
     pub fn compile(sim: &ProjectSimulator) -> Result<Self, Error> {
-        let mut schedule = Self::default();
         let mut choices = BTreeMap::new();
         // Reverse path order visits every descendant before its parent.
         for instance in sim.states.values().rev() {
@@ -134,6 +159,20 @@ impl Schedule {
                 choices.insert(instance.definition, choice);
             }
         }
+        Self::build(sim, &choices, None)
+    }
+
+    fn build(
+        sim: &ProjectSimulator,
+        choices: &BTreeMap<Id, Selection>,
+        feedback: Option<Error>,
+    ) -> Result<Self, Error> {
+        let cyclic = feedback.is_some();
+        let mut schedule = Self {
+            cyclic,
+            barrier: Self::local_barrier(sim).or(feedback).map(Box::new),
+            ..Self::default()
+        };
         let mut groups: Vec<Vec<&Path>> = vec![];
         let mut net_base = 0;
         let mut owners = BTreeMap::new();
@@ -141,7 +180,7 @@ impl Schedule {
         for (path, state) in &sim.states {
             let parent = path.split_last().and_then(|(component, parent)| {
                 let def = sim.states[parent].definition;
-                choices[&def].children.contains(component).then_some(parent)
+                (!cyclic && choices[&def].children.contains(component)).then_some(parent)
             });
             let owner = if let Some(parent) = parent {
                 let owner: usize = owners[parent];
@@ -176,13 +215,18 @@ impl Schedule {
                 schedule.active[owners[src]].outgoing.push(i);
             }
         }
-        if sim.bridges.is_empty() && schedule.inlined.is_empty() {
+        if cyclic || (sim.bridges.is_empty() && schedule.inlined.is_empty()) {
             schedule
                 .visits
                 .extend((0..schedule.active.len()).map(|owner| Visit { owner, first: true }));
             return Ok(schedule);
         }
-        let ranks = schedule.check_stable_bridges(sim, &owners)?;
+        let ranks = match schedule.check_stable_bridges(sim, &owners) {
+            Ok(ranks) => ranks,
+            // No topological order exists. Keep all interfaces explicit and
+            // visit each runtime once per bounded pass, in instance path order.
+            Err(error) => return Self::build(sim, choices, Some(error)),
+        };
         for paths in groups {
             let root = paths[0];
             let state = &sim.states[root];
@@ -200,6 +244,9 @@ impl Schedule {
     // inlining policy (floating outputs, passive displays and large assemblies).
     // The validated project-wide expansion limits still apply.
     pub(super) fn flatten(sim: &ProjectSimulator) -> Result<combinational::CompiledCircuit, Error> {
+        if let Some(error) = Self::local_barrier(sim) {
+            return Err(error);
+        }
         let owners = sim.states.keys().map(|p| (p.clone(), 0)).collect();
         let mut schedule = Self::default();
         schedule.active.push(Active {

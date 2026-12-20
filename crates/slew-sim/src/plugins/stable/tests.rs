@@ -1,5 +1,5 @@
 use super::*;
-use crate::{ProjectSimulator, combinational::BoundaryReason, stable::Failure};
+use crate::{ProjectSimulator, stable::Failure};
 use slew_core::{Component, FlipFlop, Gate, Point, Project};
 use slew_plugin::Plugin;
 
@@ -67,8 +67,16 @@ fn module(id: &str, contract: Option<api::StableContract>, fault: &str) -> Plugi
     ];
     let mut data = String::new();
     let mut offsets = vec![];
+    let mut data_for_output = None;
     for (i, response) in responses.into_iter().enumerate() {
         let bytes = serde_json::to_vec(&response).unwrap();
+        if matches!(response, Response::StableOutputs(_)) {
+            let marker = r#""value":"#;
+            data_for_output = std::str::from_utf8(&bytes)
+                .unwrap()
+                .find(marker)
+                .map(|i| (i + marker.len()) as u32);
+        }
         let offset = 262144 + i * 32768;
         data.push_str(&format!(
             "(data (i32.const {offset}) \"{}\")",
@@ -82,7 +90,30 @@ fn module(id: &str, contract: Option<api::StableContract>, fault: &str) -> Plugi
     let [manifest, contract, reset, output, sample, zero] = offsets.as_slice() else {
         unreachable!()
     };
-    let output_code = if fault == "second-output" {
+    // For the feedback fixture invert the input signal's value digit in
+    // the JSON response. Both ports are one bit with single-digit masks.
+    let invert;
+    let output_code = if fault == "invert" {
+        let request = Request::StableOutputs(StableEvaluation {
+            tool: "test".into(),
+            properties: Default::default(),
+            inputs: vec![Value::known(1, 0).into(); 2],
+            state: vec![],
+        });
+        let marker = r#""value":"#;
+        let input = serde_json::to_string(&request)
+            .unwrap()
+            .rfind(marker)
+            .unwrap()
+            + marker.len();
+        let output_at = *output as u32;
+        let offset = data_for_output.expect("output value digit");
+        invert = format!(
+            "i32.const {} i32.const {input} i32.load8_u i32.const 1 i32.xor i32.store8",
+            output_at + offset
+        );
+        &invert
+    } else if fault == "second-output" {
         "global.get $outputs if unreachable end i32.const 1 global.set $outputs"
     } else if fault == "fuel-output" {
         "(loop $burn br $burn)"
@@ -203,7 +234,7 @@ fn link(c: &mut Circuit, a: Port, b: Port) {
     }
 }
 #[test]
-fn plugin_feedback_is_checked_through_expressions_but_state_feedback_is_allowed() {
+fn declared_plugin_feedback_and_state_feedback_cache_at_the_fixed_point() {
     for combinational in [false, true] {
         let mut c = Circuit::default();
         let mut registry = Registry::default();
@@ -218,35 +249,12 @@ fn plugin_feedback_is_checked_through_expressions_but_state_feedback_is_allowed(
         let mut sim = Simulator::default();
         sim.set_plugins(registry);
         sim.synchronize(&c);
-        let before = (
-            sim.steps(),
-            sim.pending_count(),
-            sim.plugin_states[&p].state.clone(),
-        );
-        if combinational {
-            assert!(matches!(
-                sim.settle_compiled().unwrap_err().reason,
-                Failure::Topology {
-                    reason: BoundaryReason::Feedback,
-                    ..
-                }
-            ));
-            assert_eq!(
-                before,
-                (
-                    sim.steps(),
-                    sim.pending_count(),
-                    sim.plugin_states[&p].state.clone()
-                )
-            );
-        } else {
-            let report = sim.settle_compiled().unwrap();
-            assert!(report.sampled_plugins > 0);
-            assert_eq!(sim.port_value(gate, 0), Some(Value::known(1, 1)));
-            assert_eq!(sim.plugin_states[&p].state, vec![1]);
-            let report = sim.settle_compiled().unwrap();
-            assert_eq!((report.evaluated_plugins, report.sampled_plugins), (0, 0));
-        }
+        let report = sim.settle_compiled().unwrap();
+        assert!(report.sampled_plugins > 0);
+        assert_eq!(sim.port_value(gate, 0), Some(Value::known(1, 1)));
+        assert_eq!(sim.plugin_states[&p].state, vec![1]);
+        let report = sim.settle_compiled().unwrap();
+        assert_eq!((report.evaluated_plugins, report.sampled_plugins), (0, 0));
     }
 }
 #[test]
@@ -326,7 +334,7 @@ fn missing_child_contract_rejects_before_any_instance_advances() {
     );
 }
 #[test]
-fn hierarchical_feedback_check_is_invalidated_when_only_module_capabilities_change() {
+fn hierarchical_feedback_rebinds_when_only_module_capabilities_change() {
     let mut p = Project::default();
     let mut registry = Registry::default();
     let (child, _, input, output) = child(
@@ -358,15 +366,14 @@ fn hierarchical_feedback_check_is_invalidated_when_only_module_capabilities_chan
         .insert(module("test", contract(true, true), ""))
         .unwrap();
     sim.set_plugins(replacement);
-    let before = (sim.steps(), sim.pending_count());
-    assert!(matches!(
-        sim.settle_compiled().unwrap_err().reason,
-        Failure::Topology {
-            reason: BoundaryReason::Feedback,
-            ..
-        }
-    ));
-    assert_eq!(before, (sim.steps(), sim.pending_count()));
+    let report = sim.settle_compiled().unwrap();
+    assert_eq!(report.inlined_instances, 0);
+    assert!(report.evaluated_plugins > 0);
+    assert_eq!(
+        sim.view(&[id]).unwrap().port_value(input, 0),
+        Some(Value::known(1, 1))
+    );
+    assert!(sim.is_settled());
 }
 #[test]
 fn failed_sample_discards_all_staged_instances_before_builtin_sampling() {
@@ -783,4 +790,25 @@ fn history_only_audio_is_path_scoped_and_cleared_on_restore_and_root_switch() {
     assert!(sim.drain_audio().is_empty());
     sim.synchronize(&project, project.main);
     assert!(sim.drain_audio().is_empty());
+}
+
+#[test]
+fn combinational_guest_feedback_consumes_the_shared_pass_budget() {
+    let mut c = Circuit::default();
+    let mut registry = Registry::default();
+    let plugin = library(
+        &mut c,
+        &mut registry,
+        module("invert", contract(true, false), "invert"),
+    );
+    link(&mut c, (plugin, 0), (plugin, 1));
+    let mut sim = Simulator::default();
+    sim.set_plugins(registry);
+    sim.synchronize(&c);
+    assert_eq!(
+        sim.settle_compiled().unwrap_err().reason,
+        Failure::PropagationLimit
+    );
+    assert!(sim.limited());
+    assert_eq!(sim.pending_count(), 1);
 }

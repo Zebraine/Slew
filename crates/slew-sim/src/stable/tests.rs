@@ -3,6 +3,7 @@ mod caching;
 mod configurations;
 mod devices;
 mod failures;
+mod feedback;
 mod hierarchy;
 mod inline;
 mod memory;

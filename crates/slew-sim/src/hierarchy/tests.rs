@@ -450,3 +450,23 @@ fn lazy_children_are_cached_per_pass_and_checkpointed_without_prior_reads() {
     sim.advance(16);
     assert_eq!(read(&sim), Some(1));
 }
+
+#[test]
+fn held_segments_are_charged_to_live_and_checkpoint_storage() {
+    let mut p = Project::default();
+    p.main_circuit_mut().circuit.add_component(Component::new(
+        Kind::Plexer(slew_core::Plexer::DisplayDecoder),
+        Point::ZERO,
+    ));
+    let mut sim = ProjectSimulator::default();
+    sim.synchronize(&p, p.main);
+    sim.settle_compiled().unwrap();
+    let live = sim.estimated_bytes();
+    let saved = sim.checkpoint().unwrap().estimated_bytes();
+    let map = &mut sim.states.get_mut(&[][..]).unwrap().sim.display_decoders;
+    assert_eq!(map.len(), 1);
+    map.clear();
+    let bytes = checkpoint::tree_bytes::<Id, [Value; 7]>(1);
+    assert_eq!(live - sim.estimated_bytes(), bytes);
+    assert_eq!(saved - sim.checkpoint().unwrap().estimated_bytes(), bytes);
+}

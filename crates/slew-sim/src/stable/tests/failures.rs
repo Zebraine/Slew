@@ -60,17 +60,6 @@ fn state_only_conflicts_resolve_and_level_triggers_are_supported() {
     c.replace_component(comp);
     sim.synchronize(&c);
     sim.settle_compiled().unwrap();
-    let mut c = Circuit::default();
-    let inv = add(&mut c, Kind::Gate(Gate::Not), 1);
-    link(&mut c, (inv, 0), (inv, 1));
-    sim.synchronize(&c);
-    assert!(matches!(
-        sim.settle_compiled().unwrap_err().reason,
-        Failure::Topology {
-            reason: BoundaryReason::Feedback,
-            ..
-        }
-    ));
 }
 
 #[test]

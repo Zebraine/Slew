@@ -289,4 +289,12 @@ fn masked_level_triggered_state_keeps_existing_per_batch_semantics_and_limit() {
     assert!(a.limited());
     assert_eq!(a.port_value(id, 0), Some(Value::filled(1, Bit::Error)));
     assert!(a.changed_nets.items.is_empty());
+    let mut stable = Simulator::default();
+    stable.synchronize(&circuit);
+    assert_eq!(
+        stable.settle_compiled().unwrap_err().reason,
+        crate::stable::Failure::PropagationLimit
+    );
+    assert!(stable.limited());
+    assert!(stable.changed_nets.items.is_empty());
 }

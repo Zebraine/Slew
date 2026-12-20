@@ -5,8 +5,11 @@
 //! model from observing intermediate propagation batches, not a claim that those
 //! batches are equivalent. Unsupported circuits are rejected before advancing them.
 mod dense;
+mod feedback;
+mod iterative;
 mod memory;
 pub(crate) use dense::Dense;
+pub(crate) use feedback::UnaryPaths;
 #[cfg(test)]
 mod tests;
 
@@ -84,6 +87,8 @@ impl Report {
 pub(crate) struct Template {
     pub(crate) compiled: crate::combinational::CompiledCircuit,
     input_drivers: Vec<usize>,
+    iterative: Box<[iterative::Reader]>,
+    pub(crate) barrier: Option<(Id, BoundaryReason)>,
     layout: Option<Arc<dense::Layout>>,
     stats: CompileStats,
     pub dependencies: BTreeSet<(Port, Port)>,
@@ -100,11 +105,13 @@ pub(crate) struct Plan {
     sample_all: bool,
     track_changes: bool,
     repeat_levels: bool,
+    pub(crate) switch_closed: bool,
 }
 impl Template {
     pub(crate) fn buffer_bytes(&self) -> usize {
         size_of::<Self>()
             + self.compiled.buffer_bytes()
+            + size_of_val(&*self.iterative)
             + size_of_val(self.input_drivers.as_slice())
             + self.layout.as_ref().map_or(0, |l| l.buffer_bytes())
             + self.dependencies.len() * 2 * size_of::<(Port, Port)>()
@@ -128,69 +135,25 @@ impl Template {
     pub(crate) fn compile(sim: &Simulator) -> Result<Self, Failure> {
         let compiled = sim.compile_combinational();
         let analysis = compiled.analysis();
-        for b in &analysis.boundaries {
-            if matches!(
-                b.reason,
-                BoundaryReason::Feedback | BoundaryReason::WidthMismatch
-            ) {
-                return Err(Failure::Topology {
-                    component: b.component,
-                    reason: b.reason,
-                });
-            }
-        }
-        let nodes: BTreeSet<_> = analysis
-            .regions
+        // Keep the proof barrier even for mismatches confined to interfaces,
+        // state, or passive devices that never appear in an expression region.
+        let barrier = analysis
+            .boundaries
             .iter()
-            .flat_map(|r| &r.nodes)
-            .map(|n| n.component)
-            .collect();
-        for c in &sim.circuit.components {
-            if nodes.contains(&c.id) {
-                continue;
-            }
-            match c.kind {
-                Kind::Pin
-                | Kind::Button
-                | Kind::Clock
-                | Kind::Plugin
-                | Kind::Subcircuit(_)
-                | Kind::Text
-                | Kind::Tunnel
-                | Kind::Splitter
-                | Kind::PullResistor
-                | Kind::Probe
-                | Kind::Led
-                | Kind::RgbLed
-                | Kind::SevenSegment
-                | Kind::HexDisplay => {}
-                Kind::Ram
-                | Kind::DipSwitch
-                | Kind::Joystick
-                | Kind::Slider
-                | Kind::Keyboard
-                | Kind::Tty
-                | Kind::DotMatrix
-                | Kind::Plexer(slew_core::Plexer::DisplayDecoder)
-                | Kind::Latch(_)
-                | Kind::FlipFlop(_)
-                | Kind::Register
-                | Kind::Counter
-                | Kind::ShiftRegister
-                | Kind::Random => {}
-                _ => return Err(Failure::UnsupportedComponent(c.id)),
-            }
-        }
-        // State-only and interface-only connections may never touch an expression
-        // node. Width errors still reject the whole design before any state changes.
-        for (&port, &net) in &sim.network.ports {
-            if sim.network.nets[net].mismatch {
-                return Err(Failure::Topology {
-                    component: port.0,
-                    reason: BoundaryReason::WidthMismatch,
-                });
-            }
-        }
+            .find(|b| {
+                matches!(
+                    b.reason,
+                    BoundaryReason::Feedback | BoundaryReason::WidthMismatch
+                )
+            })
+            .map(|b| (b.component, b.reason))
+            .or_else(|| {
+                sim.network
+                    .nets
+                    .iter()
+                    .find(|net| net.mismatch)
+                    .map(|net| (net.ports[0].0, BoundaryReason::WidthMismatch))
+            });
         let input_drivers: Vec<_> = compiled
             .input_ports()
             .map(|port| sim.network.driver_indices[&port])
@@ -212,12 +175,14 @@ impl Template {
             .collect();
         let plugins = crate::plugins::stable::Descriptor::compile(sim, &mut dependencies)?;
         let memories = memory::Descriptor::compile(sim, &mut dependencies);
-        check_feedback(&dependencies)?;
+        let iterative = iterative::compile(sim, analysis, &mut dependencies);
         Ok(Self {
             layout: dense::Layout::compile(sim, &compiled, &input_drivers),
             input_drivers,
             stats: compiled.stats(),
             dependencies,
+            barrier,
+            iterative,
             plugins,
             memories,
             compiled,
@@ -241,6 +206,8 @@ impl Template {
             compiled,
             // The original templates carry the preflight graph.
             dependencies: BTreeSet::new(),
+            barrier: self.barrier,
+            iterative: self.iterative.clone(),
             plugins: self.plugins.clone(),
             memories: self.memories.clone(),
         })
@@ -263,34 +230,12 @@ impl Template {
                 || !self.memories.is_empty()
                 || !sim.plan.terminals.is_empty()
                 || !sim.plan.matrices.is_empty()
-                || !sim.plan.decoders.is_empty(),
+                || !sim.plan.decoders.is_empty()
+                || !self.iterative.is_empty(),
             repeat_levels: false,
+            switch_closed: false,
         })
     }
-}
-
-/// RAM reads and plugin declarations can close cycles through expression boundaries. Check raw
-/// driver ports, keeping state-only inputs out of the combinational dependency graph.
-fn check_feedback(dependencies: &BTreeSet<(Port, Port)>) -> Result<(), Failure> {
-    let ports: Vec<_> = dependencies
-        .iter()
-        .flat_map(|&(a, b)| [a, b])
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let indices: BTreeMap<_, _> = ports.iter().enumerate().map(|(i, &p)| (p, i)).collect();
-    let mut edges = vec![vec![]; ports.len()];
-    for &(from, to) in dependencies {
-        edges[indices[&from]].push(indices[&to]);
-    }
-    let (feedback, _) = crate::combinational::graph::partition(&edges);
-    if let Some(&i) = feedback.first() {
-        return Err(Failure::Topology {
-            component: ports[i].0,
-            reason: BoundaryReason::Feedback,
-        });
-    }
-    Ok(())
 }
 
 impl Simulator {
@@ -377,7 +322,16 @@ impl Simulator {
         if plan.materialized && self.pending_count() == 0 {
             return 0;
         }
-        if !plan.materialized
+        let initial = !plan.materialized;
+        let iterative = !plan.template.iterative.is_empty();
+        if iterative && self.needs_feedback_seed() {
+            self.seed_feedback();
+            if let Some(Ok(plan)) = &mut self.stable_plan {
+                plan.switch_closed = false;
+            }
+        }
+        let plan = self.stable_plan.as_ref().unwrap().as_ref().unwrap();
+        if initial
             && self.dense.is_none()
             && let Some(dense) = Dense::compile(self, plan)
         {
@@ -386,6 +340,15 @@ impl Simulator {
             self.dense = Some(dense);
         }
         self.stable_commit();
+        let evaluated = self.evaluate_expressions();
+        if iterative {
+            self.evaluate_iterative(initial);
+        }
+        self.initial_batch = false;
+        evaluated
+    }
+
+    fn evaluate_expressions(&mut self) -> usize {
         let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
         let dirty = self
             .dense
@@ -430,7 +393,6 @@ impl Simulator {
         let evaluated = plan.evaluator.stats().unwrap().instructions;
         plan.materialized = true;
         self.stable_commit();
-        self.initial_batch = false;
         evaluated
     }
 

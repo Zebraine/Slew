@@ -137,6 +137,9 @@ impl Dense {
             self.count += 1;
         }
     }
+    pub(super) fn pending_value(&self, driver: usize) -> Option<Value> {
+        self.pending[driver]
+    }
     pub fn pending(&self) -> impl Iterator<Item = (usize, Value)> + '_ {
         self.queued
             .items

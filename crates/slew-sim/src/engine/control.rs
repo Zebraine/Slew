@@ -21,14 +21,20 @@ impl Simulator {
         *input = value;
         self.limited = false;
         self.progress.restart();
-        if self
-            .circuit
-            .component(id)
-            .is_some_and(|c| matches!(c.kind, Kind::Switch | Kind::DipSwitch))
-        {
-            self.schedule_controls(None);
-        } else {
-            self.schedule(id, value);
+        match self.circuit.component(id).map(|c| c.kind) {
+            Some(Kind::Switch) => {
+                self.schedule_controls(None);
+                if value.number() == Some(1)
+                    && self
+                        .port_value(id, 1)
+                        .is_some_and(|v| v.contains(crate::Bit::Error))
+                    && let Some(Ok(plan)) = &mut self.stable_plan
+                {
+                    plan.switch_closed = true;
+                }
+            }
+            Some(Kind::DipSwitch) => self.schedule_controls(None),
+            _ => self.schedule(id, value),
         }
     }
     pub(crate) fn external_input(&mut self, id: Id, value: Value) {
