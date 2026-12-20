@@ -17,6 +17,7 @@ Record major architectural changes here. Number each record in sequence and use 
 | [0011](0011-low-zoom-rendering-script-sdk-and-routed-authoring.md) | Accepted, implemented | Optimize low-zoom rendering and provide schema exports, a managed Python SDK, deterministic layout, batch routing and automatic partitioning |
 | [0012](0012-logisim-cli-reorganization-and-python-sdk.md) | Accepted, implemented | Rename to `logisim-cli`, adopt `clap` progressive help, remove MCP and embedded docs, and move circuit policies into typed Python scripts |
 | [0013](0013-slew-render-extraction-and-headless-rendering.md) | Accepted, implemented | Extract pure-Rust `slew-render` from `slew-ui` and add standalone `tiny-skia` headless rendering and `slew-cli render` |
+| [0014](0014-single-stable-engine-and-abi5.md) | Accepted (in progress) | Complete Stable simulation coverage, upgrade plugins to ABI 5, and remove Event propagation, desktop Step, and retired preference shims |
 
 Acceptance records a design choice. The [project README](../../README.md) describes the desktop users can run today.
 
