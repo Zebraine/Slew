@@ -206,35 +206,14 @@ enum ZoomCode {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(from = "SimulationInput")]
+#[serde(default, deny_unknown_fields)]
 pub struct Simulation {
     pub tick_hz: u32,
 }
 impl Default for Simulation {
     fn default() -> Self {
         Self {
-            tick_hz: default_tick_hz(),
-        }
-    }
-}
-// Accept the retired v17 keys only on input. Keep rejecting unrelated unknown fields.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SimulationInput {
-    #[serde(default, rename = "mode")]
-    _mode: serde::de::IgnoredAny,
-    #[serde(default = "default_tick_hz")]
-    tick_hz: u32,
-}
-
-fn default_tick_hz() -> u32 {
-    TickHz::default().get()
-}
-
-impl From<SimulationInput> for Simulation {
-    fn from(input: SimulationInput) -> Self {
-        Self {
-            tick_hz: input.tick_hz,
+            tick_hz: TickHz::default().get(),
         }
     }
 }
@@ -253,25 +232,10 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 #[derive(Default, Deserialize, Serialize)]
-#[serde(from = "PluginInput")]
+#[serde(default, deny_unknown_fields)]
 pub struct PluginFields {
     #[serde(skip_serializing_if = "serde_json::Value::is_null")]
     pub fallback_directory: serde_json::Value,
-}
-#[derive(Deserialize, Default)]
-#[serde(default, deny_unknown_fields)]
-struct PluginInput {
-    #[serde(rename = "wasm_engine")]
-    _engine: serde::de::IgnoredAny,
-    fallback_directory: serde_json::Value,
-}
-
-impl From<PluginInput> for PluginFields {
-    fn from(input: PluginInput) -> Self {
-        Self {
-            fallback_directory: input.fallback_directory,
-        }
-    }
 }
 
 impl<R, W, P> File<R, W, P> {

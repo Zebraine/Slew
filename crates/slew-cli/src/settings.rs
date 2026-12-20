@@ -136,13 +136,6 @@ pub fn patch(
         }
         document[section][field] = op.value;
     }
-    // A settings patch retains local-only values verbatim, but a save retires
-    // obsolete v17 fields just like the desktop encoder.
-    for (section, field) in [("plugins", "wasm_engine"), ("simulation", "mode")] {
-        if let Some(fields) = document.get_mut(section).and_then(Value::as_object_mut) {
-            fields.remove(field);
-        }
-    }
     document["version"] = CONFIG_VERSION.into();
     // Materialize migrated defaults and use the desktop's sparse hex encoding.
     let appearance = document

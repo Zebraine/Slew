@@ -83,14 +83,14 @@ fn level_triggered_register_file_stays_compiled_across_edits() {
 }
 
 #[test]
-fn v17_event_preference_still_uses_compiled_sampling_on_open_and_reset() {
+fn invalid_preferences_leave_stable_sampling_intact_on_open_and_reset() {
     use crate::{preferences::Preferences, tests::support::Temp};
     let temp = Temp::new();
     let path = temp.path("preferences.json");
     std::fs::write(&path, br#"{"version":17,"simulation":{"mode":"event"}}"#).unwrap();
     let mut workspace = Workspace::default();
     let _preferences = Preferences::at(Some(path), &mut workspace);
-    assert!(workspace.host.config_error.is_none());
+    assert!(workspace.host.config_error.is_some());
     let (project, data, clock, ff) = sampling_project();
     workspace.replace_project(project);
     let mut worker = Worker::new(|| {});

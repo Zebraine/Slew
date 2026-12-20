@@ -182,6 +182,32 @@ fn sixty_four_live_sessions_per_service_and_closing_releases_one_slot() {
 }
 
 #[test]
+fn settings_get_and_patch_reject_retired_fields_without_rewriting_the_file() {
+    use serde_json::json;
+    let temp = Temp::new();
+    let config = temp.0.join("settings.json");
+    let mut service = Service::with_root(&temp.0).unwrap();
+    for (section, field, value) in [
+        ("simulation", "mode", "stable"),
+        ("plugins", "wasm_engine", "wasmtime"),
+    ] {
+        let bytes = serde_json::to_vec(&json!({"version":17, section:{field:value}})).unwrap();
+        fs::write(&config, &bytes).unwrap();
+        for request in [
+            Request::SettingsGet {
+                config: config.clone(),
+            },
+            patch_settings(&config, false),
+        ] {
+            let error = service.call(request).unwrap_err();
+            assert_eq!(error.code, "invalid_settings");
+            assert!(error.message.contains(&format!("unknown field `{field}`")));
+        }
+        assert_eq!(fs::read(&config).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn settings_patch_and_get_share_the_portable_color_schema() {
     use serde_json::json;
     let temp = Temp::new();

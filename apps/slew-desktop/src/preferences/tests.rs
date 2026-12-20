@@ -416,8 +416,8 @@ fn layout_waits_for_idle_or_close_and_restores_only_when_enabled() {
 }
 
 #[test]
-fn earlier_preferences_migrate_to_v19_and_editor_defaults_round_trip() {
-    for version in 1..=18 {
+fn supported_preferences_round_trip_with_v19_defaults() {
+    for version in 1..=slew_editor::CONFIG_VERSION {
         let json = serde_json::json!({"version":version,"editor":{"show_grid":false}});
         let config = schema::decode(json.to_string().as_bytes()).unwrap();
         assert_eq!(
@@ -437,6 +437,7 @@ fn earlier_preferences_migrate_to_v19_and_editor_defaults_round_trip() {
         assert_eq!(encoded["appearance"]["theme"], "light");
         assert_eq!(encoded["appearance"]["density"], "comfortable");
         assert_eq!(encoded["appearance"]["accent"], "indigo");
+        assert_eq!(encoded["appearance"]["max_frame_rate"], "120-hz");
         assert_eq!(encoded["appearance"]["color_scheme"], "default");
         assert_eq!(
             encoded["appearance"]["custom_colors"],
@@ -799,7 +800,7 @@ fn importing_commits_only_validated_preferences_and_keeps_local_history_and_geom
     let imported = Preferences::validate_import(br#"{
         "version":12, "general":{"language":"zh-CN"}, "appearance":{"accent":"teal","density":"compact","theme":"dark"},
         "workspace":{"recent_limit":1}, "files":{"backup_before_save":true}, "editor":{"default_font_size":24,"default_gate_inputs":4},
-        "shortcuts":{"file.save":"f5"}, "simulation":{"mode":"event"}, "generation":{"truth_table":true},
+        "shortcuts":{"file.save":"f5"}, "simulation":{"tick_hz":16}, "generation":{"truth_table":true},
         "recent":[],"window":{"width":720},"panels":{"split":0.25}
     }"#).unwrap();
     let expected = imported.0;
@@ -985,13 +986,34 @@ fn dark_artwork_contrast_round_trips_in_local_and_portable_settings() {
 }
 
 #[test]
-fn desktop_and_cli_edits_drop_retired_v17_fields() {
+fn local_and_portable_preferences_reject_retired_fields() {
+    use serde_json::json;
+
+    for version in 17..=19 {
+        for (section, field, value) in [
+            ("simulation", "mode", "event"),
+            ("plugins", "wasm_engine", "wasmtime"),
+        ] {
+            let bytes =
+                serde_json::to_vec(&json!({"version":version, section:{field:value}})).unwrap();
+            assert!(schema::decode(&bytes).is_err());
+            let error = schema::decode_settings(&bytes).unwrap_err();
+            assert!(
+                error.contains(&format!("unknown field `{field}`")),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn desktop_and_cli_edits_preserve_upgraded_v17_preferences() {
     use serde_json::{Value, json};
     use slew_cli::{Operation, Request, Service};
 
     let temp = Temp::new();
     let path = temp.0.join("preferences.json");
-    let old = br#"{"version":17,"simulation":{"mode":"event","tick_hz":16},"plugins":{"wasm_engine":"wasmtime"}}"#;
+    let old = br#"{"version":17,"simulation":{"tick_hz":16},"plugins":{}}"#;
     fs::write(&path, old).unwrap();
     let mut workspace = Workspace::default();
     let mut prefs = Preferences::at(Some(path.clone()), &mut workspace);
@@ -1005,7 +1027,7 @@ fn desktop_and_cli_edits_drop_retired_v17_fields() {
             config: path.clone(),
         })
         .unwrap();
-    assert!(current["settings"]["simulation"].get("mode").is_none());
+    assert_eq!(current["settings"]["simulation"]["tick_hz"], 16);
     assert!(current["settings"].get("plugins").is_none());
     assert_eq!(current["settings"]["editor"]["show_grid"], false);
     let patched = service
@@ -1019,13 +1041,12 @@ fn desktop_and_cli_edits_drop_retired_v17_fields() {
             expected_sha256: current["source_sha256"].as_str().map(str::to_owned),
         })
         .unwrap();
-    assert!(patched["settings"]["simulation"].get("mode").is_none());
+    assert_eq!(patched["settings"]["simulation"]["tick_hz"], 16);
     assert!(patched["settings"].get("plugins").is_none());
     let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["version"], 19);
     assert_eq!(saved["appearance"]["max_frame_rate"], "120-hz");
-    assert!(saved["simulation"].get("mode").is_none());
-    assert!(saved["plugins"].get("wasm_engine").is_none());
+    assert_eq!(saved["appearance"]["color_scheme"], "default");
     let mut reopened = Workspace::default();
     Preferences::at(Some(path), &mut reopened);
     assert!(reopened.host.config_error.is_none());
@@ -1151,7 +1172,7 @@ fn cli_upgrades_old_fields_and_preserves_local_directory() {
     use slew_cli::{Operation, Request, Service};
     let temp = Temp::new();
     let path = temp.0.join("preferences.json");
-    let old = json!({"version":17,"plugins":{"wasm_engine":"retired","fallback_directory":temp.0},"simulation":{"mode":"stable"}});
+    let old = json!({"version":17,"plugins":{"fallback_directory":temp.0},"simulation":{}});
     fs::write(&path, old.to_string()).unwrap();
     let mut service = Service::default();
     for key in ["plugins.wasm_engine", "simulation.mode"] {
