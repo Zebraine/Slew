@@ -60,7 +60,7 @@ The payload format tag is `slew-project`. Top-level `version`, `main`, `circuits
 
 When document fields change, run both round-trip paths. Native save must reopen and produce identical bytes. Legacy export must reconstruct the same document and fail before writing if conversion would be lossy. Desktop verification covers first save of an unnamed project, direct save of a bound project, and Save As rebinding in both formats. Check actual encoding and extension, recent files, backup of overwritten bytes, and both native and legacy recovery slots. CLI verification saves directly in the same session after conversion, checking original path and format.
 
-For recovery changes, run `cargo test -p slew --bin slew recovery --locked --offline` to check both formats and lock handoff. An active lock must exclude other writers, and after release the next window must take over immediately even if a child process inherited a copy of the file descriptor. Run full desktop tests both with default parallelism and with `-- --test-threads=1`, checking restored contents, dirty state, target format and recent files.
+For recovery changes, run `cargo test -p slew-app recovery --locked --offline` to check both formats and lock handoff. An active lock must exclude other writers, and after release the next window must take over immediately even if a child process inherited a copy of the file descriptor. Run full desktop tests both with default parallelism and with `-- --test-threads=1`, checking restored contents, dirty state, target format and recent files.
 
 Examples must be generated through the project codec—never hand-edited binaries. Inspect document fields with `slew-cli inspect file FILE.lrs`. After building a standalone release `slew-cli`, run `python3 examples/cli/build_showcase.py` and `cargo test -p slew-file showcase --locked --offline`. The script opens native examples, explicitly exports and reopens legacy copies in a temporary directory, and checks probe values and full bytes after converting back to native format. After packaging, run `python3 .github/scripts/test_package.py <archive-path>` to verify examples and plugins with the packaged CLI.
 
@@ -84,7 +84,7 @@ JSON `plugin_phases` separates `cold`, `reset` and `hot`. `reset` accumulates pr
 
 The Stage 1 course register-file baseline uses the same Wasm with 512 ticks/run, two settles/tick and four-state digest `a2689cffb70ff825`. The course CPU baseline runs 128 ticks with digest `73171884c0465aad`. Host candidates should achieve ≥ 10% plugin throughput gain or ≥ 20% `outputs`/`transition` p95 reduction with ≤ 5% course CPU Stable regression. An earlier i5-12600KF attempt to merge UTF-8 validation across an output frame moved uninstrumented register-file throughput from 3,074 to 3,072 tick/s and was reverted.
 
-Measure desktop snapshot construction independently with `cargo test --release --locked --offline -p slew single_cycle_snapshot_cost -- --ignored --nocapture`, which exercises the real view adapter without opening a window.
+Measure desktop snapshot construction independently with `cargo test --release --locked --offline -p slew-app single_cycle_snapshot_cost -- --ignored --nocapture`, which exercises the real view adapter without opening a window.
 
 [evaluator-hotpath.md](apps/slew-bench/comparisons/evaluator-hotpath.md) records Stage 5 single-thread hotspots, pinned-core alternating methodology and cold/hot workload results.
 

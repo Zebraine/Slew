@@ -2,12 +2,12 @@
 use gpui::{
     App, Bounds, Pixels, Point, Size, Window, WindowBounds, WindowOptions, point, px, size,
 };
-pub(crate) use slew_preferences::host::WindowState;
+use slew_app::{MIN_WINDOW_SIZE, WindowState};
 
 pub(crate) const APP_ID: &str = "slew";
 
 fn minimum() -> Size<Pixels> {
-    size(px(720.), px(480.))
+    size(px(MIN_WINDOW_SIZE.0), px(MIN_WINDOW_SIZE.1))
 }
 fn visible_position(cx: &App) -> bool {
     #[cfg(target_os = "linux")]

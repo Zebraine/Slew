@@ -9,6 +9,39 @@ use slew_editor::{PluginImportTarget, RecoveryView, memory::MemoryImportTarget};
 use slew_editor::{i18n::tr, tf};
 use std::path::PathBuf;
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+/// Owned by the host while the simulator analyzes an immutable snapshot.
+/// Pass `|| request.cancelled()` to the simulation's cancellable evaluator.
+pub struct AnalysisRequest {
+    pub serial: u64,
+    pub root: slew_core::Id,
+    pub project: Arc<slew_core::Project>,
+    cancel: Arc<AtomicBool>,
+}
+impl AnalysisRequest {
+    pub fn new(
+        serial: u64,
+        root: slew_core::Id,
+        project: Arc<slew_core::Project>,
+        cancel: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            serial,
+            root,
+            project,
+            cancel,
+        }
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
 pub struct PluginRow {
     pub source: PluginSource,
     pub location: String,

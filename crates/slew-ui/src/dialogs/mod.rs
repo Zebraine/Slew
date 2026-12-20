@@ -12,7 +12,7 @@ mod pla;
 mod preview;
 mod project_options;
 pub(crate) mod settings;
-pub use generation::AnalysisRequest;
+pub use slew_app::dialogs::AnalysisRequest;
 pub use slew_app::dialogs::{
     ExportPreview, Format, HostDialog, HostInfo, Mode, Picker, PluginRow, PreferenceRequest,
     Response,

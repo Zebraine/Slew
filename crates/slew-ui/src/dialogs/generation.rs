@@ -15,19 +15,6 @@ fn changed() -> Error {
     }
 }
 
-/// Owned by the host while the simulator analyzes an immutable snapshot.
-/// Pass `|| request.cancelled()` to the simulation's cancellable evaluator.
-pub struct AnalysisRequest {
-    pub serial: u64,
-    pub root: Id,
-    pub project: Arc<slew_core::Project>,
-    cancel: Arc<AtomicBool>,
-}
-impl AnalysisRequest {
-    pub fn cancelled(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed)
-    }
-}
 pub(super) struct AnalysisSnapshot {
     project: Arc<slew_core::Project>,
     job: Job,
@@ -44,12 +31,12 @@ impl State {
     pub(crate) fn take_analysis(&mut self) -> Option<AnalysisRequest> {
         let (serial, root) = self.analysis.take_analysis_request()?;
         let snapshot = self.analysis_snapshot.as_ref()?;
-        Some(AnalysisRequest {
+        Some(AnalysisRequest::new(
             serial,
             root,
-            project: snapshot.project.clone(),
-            cancel: snapshot.job.0.clone(),
-        })
+            snapshot.project.clone(),
+            snapshot.job.0.clone(),
+        ))
     }
 }
 pub(super) struct Job(Arc<AtomicBool>);

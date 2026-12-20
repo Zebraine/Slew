@@ -1,5 +1,31 @@
 //! Shared state for the circuit and appearance views of one document.
-use slew_core::Project;
+mod transactions;
+use crate::dialogs::{self, HostDialog};
+pub(crate) use WorkspaceState as Workspace;
+use slew_core::{Id, Project};
+use slew_editor::SimulationAction;
+pub use transactions::WorkspaceExt;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dialog {
+    Settings,
+    Generator,
+    ProjectOptions,
+    Analysis(Id),
+    Memory { placing: bool, id: Id },
+    Pla { placing: bool, id: Id },
+}
+#[derive(Default)]
+pub struct Requests {
+    pub cancel_load: bool,
+    pub files: Vec<FileAction>,
+    pub simulation: Vec<SimulationAction>,
+    /// Notifications of opened editor pages. The view handles their input.
+    pub dialogs: Vec<Dialog>,
+    pub analysis: Option<dialogs::AnalysisRequest>,
+    pub responses: Vec<(HostDialog, dialogs::Response)>,
+    pub preferences: Vec<dialogs::PreferenceRequest>,
+}
+
 use slew_editor::{
     Editor, FileAction, KeyEvent, KeyId, Modifiers, Settings, SimulationView,
     appearance::AppearanceEditor,

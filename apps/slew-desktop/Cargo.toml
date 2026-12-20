@@ -9,24 +9,20 @@ publish.workspace = true
 
 [dependencies]
 slew-app.workspace = true
-slew-preferences.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 gpui = { version = "=0.3.0", default-features = false }
 async-channel = "=2.5.0"
-cpal = "=0.16.0"
 slew-core.workspace = true
-slew-sim.workspace = true
-slew-plugin.workspace = true
-slew-file.workspace = true
 slew-editor.workspace = true
 slew-ui.workspace = true
 
 [dev-dependencies]
+slew-app = { workspace = true, features = ["test-support"] }
+slew-preferences.workspace = true
+slew-sim.workspace = true
+slew-file.workspace = true
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
-tiny-skia = "=0.12.0"
-slew-cli = { path = "../../crates/slew-cli" }
 wat = "=1.245.1"
 
 [lints]

@@ -3,3 +3,29 @@
 
 pub mod dialogs;
 pub mod workspace;
+
+mod analysis;
+mod audio;
+mod background;
+mod clocks;
+mod files;
+mod generation;
+mod library_import;
+mod memory_import;
+mod plugins;
+mod preferences;
+mod recovery;
+mod runtime_rates;
+mod session;
+mod simulation;
+mod storage;
+#[cfg(test)]
+mod tests;
+
+pub use preferences::{MIN_WINDOW_SIZE, Preferences, WindowState};
+pub use runtime_rates::MAINTENANCE_INTERVAL;
+pub use session::{DesktopSession, Layout, Refresh, Trigger, Update};
+pub use workspace::{SnapshotReceiver, SnapshotSender, WorkspaceState};
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;

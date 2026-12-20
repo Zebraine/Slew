@@ -10,10 +10,26 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Synchronous file fixtures and worker controls for the shell integration tests.
+test-support = []
+
 [dependencies]
 slew-core.workspace = true
 slew-editor.workspace = true
+slew-file.workspace = true
+slew-sim.workspace = true
+slew-plugin.workspace = true
 slew-plugin-api.workspace = true
 slew-preferences.workspace = true
 slew-render.workspace = true
 async-channel = "=2.5.0"
+cpal = "=0.16.0"
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+tiny-skia = "=0.12.0"
+slew-cli = { path = "../slew-cli" }
+wat = "=1.245.1"

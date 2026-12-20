@@ -36,26 +36,7 @@ use slew_editor::{
 use slew_plugin_api::presentation::Library;
 use std::{cell::Cell, collections::BTreeSet};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dialog {
-    Settings,
-    Generator,
-    ProjectOptions,
-    Analysis(Id),
-    Memory { placing: bool, id: Id },
-    Pla { placing: bool, id: Id },
-}
-#[derive(Default)]
-pub struct Requests {
-    pub cancel_load: bool,
-    pub files: Vec<FileAction>,
-    pub simulation: Vec<SimulationAction>,
-    /// Notifications of opened editor pages. The view handles their input.
-    pub dialogs: Vec<Dialog>,
-    pub analysis: Option<dialogs::AnalysisRequest>,
-    pub responses: Vec<(HostDialog, dialogs::Response)>,
-    pub preferences: Vec<dialogs::PreferenceRequest>,
-}
+pub use slew_app::workspace::{Dialog, Requests};
 #[derive(Clone, PartialEq)]
 pub(crate) enum Field {
     Panel(dialogs::Input),

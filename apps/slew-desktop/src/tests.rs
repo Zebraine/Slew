@@ -1,5 +1,6 @@
-mod storage;
-pub(crate) mod support;
+use slew_app::workspace::WorkspaceExt;
+mod files;
+mod support;
 mod workbench;
 
 pub(crate) fn drain_startup(
@@ -9,11 +10,11 @@ pub(crate) fn drain_startup(
     // The test executor cannot see work parked on a native thread.
     window
         .update(cx, |app, w, cx| {
-            if app.files.loading() {
-                crate::background::support::wait_until(|| app.files.load_ready());
+            if app.session.loading() {
+                support::wait_until(|| app.session.load_ready());
                 app.update(crate::Trigger::Workspace, w, cx);
             }
-            assert!(!app.files.loading());
+            assert!(!app.session.loading());
         })
         .unwrap();
     cx.run_until_parked();
@@ -21,7 +22,7 @@ pub(crate) fn drain_startup(
 
 #[test]
 fn desktop_close_and_rebound_exit_share_the_dirty_document_guard() {
-    use crate::{DesktopApp, Workspace, preferences::Preferences, window::WindowGeometry as _};
+    use crate::{DesktopApp, Preferences, Workspace, window::WindowGeometry as _};
     use gpui::{TestAppContext, VisualTestContext};
     use slew_editor::shortcuts::Command;
     use slew_ui::dialogs::HostDialog;
@@ -35,7 +36,7 @@ fn desktop_close_and_rebound_exit_share_the_dirty_document_guard() {
     std::fs::write(&project, bytes).unwrap();
     let mut cx = TestAppContext::single();
     let window = cx.open_window(initial.size(), |w, cx| {
-        DesktopApp::new(model, preferences, initial, Some(project.clone()), w, cx)
+        DesktopApp::new(model, preferences, Some(project.clone()), w, cx)
     });
     drain_startup(&mut cx, window);
     let state = |cx: &mut TestAppContext| {
@@ -103,9 +104,7 @@ fn notifications<T: 'static>(
 
 #[test]
 fn maintenance_redraws_only_for_worker_failure_autosave_or_job_completion() {
-    use crate::{
-        DesktopApp, Workspace, WorkspaceExt, preferences::Preferences, window::WindowGeometry as _,
-    };
+    use crate::{DesktopApp, Preferences, Workspace, window::WindowGeometry as _};
     use gpui::TestAppContext;
     use slew_core::{Component, Kind, Point};
     use std::time::{Duration, Instant};
@@ -116,7 +115,7 @@ fn maintenance_redraws_only_for_worker_failure_autosave_or_job_completion() {
     let initial = preferences.initial_window(&model);
     let mut cx = TestAppContext::single();
     let window = cx.open_window(initial.size(), |w, cx| {
-        DesktopApp::new(model, preferences, initial, None, w, cx)
+        DesktopApp::new(model, preferences, None, w, cx)
     });
     drain_startup(&mut cx, window);
     let desktop = window.root(&mut cx).unwrap();
@@ -128,7 +127,7 @@ fn maintenance_redraws_only_for_worker_failure_autosave_or_job_completion() {
     window
         .update(&mut cx, |app, w, cx| {
             // Fail before delivering the initial snapshot.
-            app.simulator.stop();
+            app.session.stop_simulation();
             model.update(cx, |m, _| m.simulation_mut().awaiting_snapshot = true);
             app.refresh(true, now, w, cx);
         })
@@ -184,15 +183,15 @@ fn maintenance_redraws_only_for_worker_failure_autosave_or_job_completion() {
             });
         })
         .unwrap();
-    assert!(cx.read(|cx| desktop.read(cx).analysis.active()));
+    assert!(cx.read(|cx| desktop.read(cx).session.jobs_active()));
     requests.set(0);
     // No executor pump. Simulate a completion wake that arrived before
     // is_finished became true and rely on the pending-job recheck.
-    crate::background::support::wait_until(|| {
+    support::wait_until(|| {
         window
             .update(&mut cx, |app, w, cx| {
                 app.refresh(true, Instant::now(), w, cx);
-                !app.analysis.active()
+                !app.session.jobs_active()
             })
             .unwrap()
     });

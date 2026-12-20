@@ -5401,21 +5401,16 @@ name = "slew"
 version = "0.7.4"
 dependencies = [
  "async-channel",
- "cpal",
  "gpui",
  "image",
- "serde",
  "serde_json",
  "slew-app",
- "slew-cli",
  "slew-core",
  "slew-editor",
  "slew-file",
- "slew-plugin",
  "slew-preferences",
  "slew-sim",
  "slew-ui",
- "tiny-skia",
  "wat",
 ]
 
@@ -5424,11 +5419,21 @@ name = "slew-app"
 version = "0.7.4"
 dependencies = [
  "async-channel",
+ "cpal",
+ "image",
+ "serde",
+ "serde_json",
+ "slew-cli",
  "slew-core",
  "slew-editor",
+ "slew-file",
+ "slew-plugin",
  "slew-plugin-api",
  "slew-preferences",
  "slew-render",
+ "slew-sim",
+ "tiny-skia",
+ "wat",
 ]
 
 [[package]]
