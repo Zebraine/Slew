@@ -38,6 +38,7 @@ pub enum Edit {
     Number(usize, Number),
 }
 pub struct State {
+    pub chrome_tip: Option<(String, crate::ui::hints::Hint)>,
     pub placement: Option<crate::placement::Placement>,
     pub symbols: std::cell::RefCell<crate::symbols::Symbols>,
     pub shell: crate::shell::Shell,
@@ -100,6 +101,7 @@ impl State {
         })
         .expect("desktop startup");
         let mut s = Self {
+            chrome_tip: None,
             placement: None,
             symbols: Default::default(),
             shell: Default::default(),
@@ -271,6 +273,7 @@ impl State {
         redraw
     }
     pub fn recenter(&mut self) {
+        self.chrome_tip = None;
         self.placement = None;
         self.popup = None;
         self.generation += 1;
@@ -303,11 +306,18 @@ impl State {
     pub fn update_hover(&mut self) {
         let sample = self.pointer.sample(self.view.camera, self.view.rect);
         self.hover = with_language(self.m.language(), || {
-            if self.art() {
+            let mut hover = if self.art() {
                 HoverState::at::<true>(&self.m, &mut self.index, &sample)
             } else {
                 HoverState::at::<false>(&self.m, &mut self.index, &sample)
+            };
+            if let Some(title) = crate::ui::hints::describe(&self.m, &mut self.index, &sample) {
+                hover.tooltip = Some(match hover.tooltip {
+                    Some(details) => format!("{title}\n{details}"),
+                    None => title,
+                });
             }
+            hover
         });
     }
     pub fn act(&mut self, a: Action, at: [f32; 2]) {

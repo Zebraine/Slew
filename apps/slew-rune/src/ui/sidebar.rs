@@ -180,11 +180,7 @@ fn project(s: &State, t: Theme, width: f32) -> El {
             _ => None,
         };
         let selected = on || nav.focused == Some(i);
-        let mut b = control(t, name, false)
-            .key(id)
-            .gap(8.)
-            .px(7.)
-            .help(name.to_owned());
+        let mut b = Hint::Text(name.to_owned()).attach(control(t, name, false).gap(8.).px(7.), id);
         if selected {
             b = b.fill(t.bg).border(1., t.indicator)
         }

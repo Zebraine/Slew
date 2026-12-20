@@ -344,3 +344,61 @@ fn place_circuit_and_plugin_without_opening_the_source() {
     }
     w.close()
 }
+
+impl TestWindow {
+    fn tip_text(&self) -> String {
+        self.rt
+            .elements()
+            .into_iter()
+            .find(|n| n.key.as_deref() == Some("tipText"))
+            .and_then(|n| n.text)
+            .expect("tooltip text")
+    }
+    fn rest_on(&mut self, key: &str) {
+        self.hover_key(key);
+        for _ in 0..24 {
+            self.frame(None);
+            if self.rt.presented("tip").is_some() {
+                return;
+            }
+        }
+        panic!("no tip on {key}");
+    }
+}
+
+#[test]
+fn measured_multiline_hints_flip_and_refresh() {
+    let mut w = TestWindow::new(0);
+    w.rest_on("tool0");
+    let short = w.bounds("tip");
+    assert!(w.tip_text().contains("Poke"));
+    w.rest_on("sim1");
+    assert!(w.tip_text().contains("signals settle when you resume."));
+    let [x, _, width, height] = w.bounds("tip");
+    assert!(height > short[3] && width > short[2] && x + width < 1440.);
+    w.rt.pointer_move(1428., 855.);
+    w.frame(None);
+    let message = "Very long component identifier with Unicode 中文 and a signal value\nSecond line of the description, wrapped at its measured width\n0b1111011110111101111011110111101111011110111101111011110111101111";
+    w.rt.update(|s, _| s.hover.tooltip = Some(message.into()));
+    w.frame(None);
+    let [x, y, width, height] = w.bounds("tip");
+    assert!(
+        x + width <= 1428. && y + height < 855. && width <= 390. && height > 64.,
+        "{x} {y} {width} {height}"
+    );
+    assert_eq!(w.tip_text(), message);
+    w.frame(Some("edge-tooltip"));
+    w.rt.state.m.settings.show_telemetry = true;
+    bench::run(&mut w.rt.state);
+    w.until(|s| s.m.editor.simulation.view.ticks > 1);
+    w.rest_on("status");
+    let first = w.tip_text();
+    let tick = w.rt.state.m.editor.simulation.view.ticks;
+    w.until(|s| s.m.editor.simulation.view.ticks > tick);
+    assert_ne!(w.tip_text(), first);
+    assert!(w.tip_text().contains("Target:") && w.tip_text().contains("Actual:"));
+    w.rest_on("rate1");
+    assert!(w.tip_text().contains("Successful clock ticks"));
+    w.frame(Some("telemetry-tooltip"));
+    w.close()
+}
