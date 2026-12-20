@@ -855,11 +855,14 @@ fn virtual_tables_and_picker() {
         w.visible_in("truth", &format!("value{r}-12"));
     }
     w.click("closePage");
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target/fixtures/deep/a/b/c/d/e/f/g/h/i/j/k");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "target/fixtures/deep-{}/a/b/c/d/e/f/g/h/i/j/k",
+        std::process::id()
+    ));
     fs::create_dir_all(&dir).unwrap();
-    for i in 0..175 {
-        fs::write(dir.join(format!("{i:03}.lrs")), "").unwrap();
+    let last = slew_app::dialogs::picker::LIMIT + 1;
+    for i in 0..=last {
+        fs::write(dir.join(format!("{i:05}.lrs")), "").unwrap();
     }
     w.act(A::File(F::Open));
     w.picker_ready();
@@ -872,12 +875,13 @@ fn virtual_tables_and_picker() {
             .is_some()
     );
     assert!(w.rt.presented("crumb0").is_some());
-    assert!(w.rt.presented("entry174").is_none());
+    assert!(w.rt.presented(&format!("entry{last}")).is_none());
     w.key(Key::End, Mods::NONE);
-    assert_eq!(w.rt.state.panels.picker().unwrap().cursor(), Some(174));
-    w.visible_in("listing", "entry174");
+    assert_eq!(w.rt.state.panels.picker().unwrap().cursor(), Some(last));
+    w.visible_in("listing", &format!("entry{last}"));
     w.key(Key::Home, Mods::NONE);
     w.visible_in("listing", "entry0");
+    fs::remove_dir_all(&dir).unwrap();
     w.click("cancel");
     w.close();
 }

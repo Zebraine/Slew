@@ -119,7 +119,7 @@ impl State {
             Effect::Resolve(req) => {
                 let wake = self.wake.clone();
                 self.shell.scans.push(std::thread::spawn(move || {
-                    let result = (req.serial, req.op.clone(), req.resolve());
+                    let result = (req.serial, req.op.clone(), req.resolve_all());
                     if let Some(w) = wake.get() {
                         w()
                     }

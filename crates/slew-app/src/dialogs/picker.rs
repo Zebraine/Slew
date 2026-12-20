@@ -292,9 +292,18 @@ impl Picker {
     /// Install a listing only if the requesting picker is still current.
     pub fn resolve(
         mode: Mode,
+        directory: PathBuf,
+        path: PathBuf,
+        submit: bool,
+    ) -> Result<Outcome, String> {
+        Self::resolve_with_limit(mode, directory, path, submit, LIMIT)
+    }
+    fn resolve_with_limit(
+        mode: Mode,
         mut directory: PathBuf,
         path: PathBuf,
         submit: bool,
+        limit: usize,
     ) -> Result<Outcome, String> {
         if submit {
             if mode == Mode::Directory
@@ -305,16 +314,16 @@ impl Picker {
             }
             directory = path;
         }
-        Picker::scan(mode, &directory).map(|items| Outcome::List(directory, items))
+        Self::scan_with_limit(mode, &directory, limit).map(|items| Outcome::List(directory, items))
     }
     pub fn scan(mode: Mode, dir: &Path) -> Result<Scan, String> {
+        Self::scan_with_limit(mode, dir, LIMIT)
+    }
+    fn scan_with_limit(mode: Mode, dir: &Path, limit: usize) -> Result<Scan, String> {
         let mut scan = Scan::default();
-        for entry in std::fs::read_dir(dir)
-            .map_err(|e| e.to_string())?
-            .take(LIMIT + 1)
-        {
+        for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
             scan.total += 1;
-            if scan.total > LIMIT {
+            if scan.total > limit {
                 break;
             }
             let Ok(entry) = entry else {
@@ -378,6 +387,18 @@ pub struct Request {
     submit: bool,
 }
 impl Request {
+    /// Resolve the complete listing for callers that virtualize directory rows.
+    /// Like `resolve`, this must run off the foreground thread.
+    pub fn resolve_all(self) -> Result<Outcome, String> {
+        Picker::resolve_with_limit(
+            self.mode,
+            self.directory,
+            self.path,
+            self.submit,
+            usize::MAX,
+        )
+    }
+
     pub fn resolve(self) -> Result<Outcome, String> {
         Picker::resolve(self.mode, self.directory, self.path, self.submit)
     }
