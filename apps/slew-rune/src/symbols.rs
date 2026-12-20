@@ -95,6 +95,7 @@ struct Key {
 pub struct Symbols {
     scope: Option<(u64, ResolvedTheme, u32)>,
     sink: Option<SceneSink>,
+    pub rasterizations: usize,
     images: Cache<Key, Pixels, 256, { 8 * 1024 * 1024 }>,
 }
 
@@ -108,6 +109,7 @@ impl Symbols {
         );
         if self.scope != Some(scope) {
             self.images.clear();
+            self.rasterizations = 0;
             let sink = self.sink.get_or_insert_with(|| SceneSink::new(scale));
             sink.clear_project_caches();
             sink.set_scale(scale);
@@ -191,6 +193,7 @@ impl Symbols {
             })
             .collect();
         let image = Pixels::from_rgba(map.width(), map.height(), rgba);
+        self.rasterizations += 1;
         Some(self.images.insert(key, image, map.data().len() * 2))
     }
 }

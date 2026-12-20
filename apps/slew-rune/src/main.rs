@@ -67,6 +67,7 @@ impl Compositor<State> for CanvasPass {
     }
 
     fn render(&mut self, f: &mut Frame<'_, State>) {
+        let rendering = Instant::now();
         let clear = f.rt.clear_color();
         let key = f.device_key();
         let size = f.rt.viewport();
@@ -250,6 +251,22 @@ impl Compositor<State> for CanvasPass {
             f.rt.state.live.as_mut().unwrap().veto_frame = true;
         }
         if let Some(mut live) = f.rt.state.live.take() {
+            if live.metrics() {
+                if f.rt.state.frames == 1 {
+                    eprintln!("retained damage policy {:?}", f.ui.retained_damage_policy());
+                }
+                eprintln!(
+                    "frame n={} zoom={} ticks={} revision={} slots={} encode_ms={:.4} canvas_ms={:.4} ui_ms={:.4}",
+                    f.rt.state.frames,
+                    f.rt.state.view.camera.zoom,
+                    f.rt.state.m.editor.simulation.view.ticks,
+                    f.rt.state.revision,
+                    self.slots,
+                    self.timings[0],
+                    self.timings[1],
+                    f.update_ms + rendering.elapsed().as_secs_f64() * 1e3
+                );
+            }
             live.after_frame(f.rt);
             f.rt.state.live = Some(live);
         }

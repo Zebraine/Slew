@@ -121,6 +121,9 @@ impl Live {
                 key(rt, Key::Command('a'));
             }
             8 if self.mode == "smoke" => {
+                let s = &mut rt.state;
+                let field = s.fields.model(s.edit.unwrap()).unwrap();
+                assert!(field.focused && field.selected() == "A中文B");
                 eprintln!("smoke ready");
             }
             9 if self.mode == "smoke" => {
@@ -129,7 +132,57 @@ impl Live {
                 }
                 key(rt, Key::Escape);
             }
-            10 if self.mode == "smoke" => return self.complete(rt),
+            10 if self.mode == "smoke" => {
+                rt.state.act(Action::Tool(Tool::Select), [0.; 2]);
+            }
+            11 if self.mode == "smoke" => {
+                let slot = rt.effect_slot(crate::SLOT).unwrap();
+                let s = &rt.state;
+                let clock =
+                    s.m.editor
+                        .session
+                        .circuit
+                        .components
+                        .iter()
+                        .find(|c| c.kind == Kind::Clock)
+                        .unwrap();
+                let point = s.view.screen(clock.position);
+                let [x, y, w, h] = slot.rect;
+                let scale = slot.scale;
+                let (width, height) = slew_render::cpu::dimensions(s.view.rect, scale);
+                assert!((width as f32 - w).abs() <= 1. && (height as f32 - h).abs() <= 1.);
+                let x = (x + (point.x - 10.) * scale).round() / scale;
+                let y = (y + point.y * scale).round() / scale;
+                eprintln!(
+                    "smoke scale={scale} backing={width}x{height} slot={:?} clock=({x},{y})",
+                    slot.rect
+                );
+                rt.pointer_move(x, y);
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+            }
+            12 if self.mode == "smoke" => {
+                let s = &rt.state;
+                let clock =
+                    s.m.editor
+                        .session
+                        .circuit
+                        .components
+                        .iter()
+                        .find(|c| c.kind == Kind::Clock)
+                        .unwrap();
+                assert_eq!(
+                    slew_app::inspector::Form::target(&s.m).unwrap().id,
+                    clock.id
+                );
+                chrome::click(rt, "menu0");
+            }
+            13 if self.mode == "smoke" => {
+                chrome::present(rt, "popup");
+                eprintln!("clock hit and popup passed");
+                key(rt, Key::Escape);
+            }
+            14 if self.mode == "smoke" => return self.complete(rt),
             // Run only on an isolated compositor with its own clipboard.
             8 => key(rt, Key::Command('x')),
             9 => {

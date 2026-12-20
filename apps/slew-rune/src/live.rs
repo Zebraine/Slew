@@ -46,7 +46,7 @@ impl Live {
         let kib = rss.split_whitespace().nth(1).unwrap();
         let c = self.cache;
         eprintln!(
-            "sample {kind} {n} {kib} {} {} {} {} {} {} {} {} {} {}",
+            "sample {kind} {n} {kib} {} {} {} {} {} {} {} {} {} {} symbols={}",
             c.generation,
             c.atlas_pages,
             c.atlas_entries,
@@ -56,7 +56,8 @@ impl Live {
             c.atlas_resets,
             s.revision,
             s.frames,
-            s.m.circuit_name()
+            s.m.circuit_name(),
+            s.symbols.borrow().rasterizations
         );
     }
     fn soak(&mut self, s: &mut State, tx: &mut rune::Tx) {
@@ -67,19 +68,24 @@ impl Live {
         self.revision = s.revision;
         self.generation = s.generation;
         self.settled = None;
-        if self.step <= 60 {
+        const ROUNDS: usize = 30;
+        if self.step <= 3 * ROUNDS {
             let i = self.step % 3;
             assert_eq!(s.doc.path, Some(example(i)));
             if i == 0 {
                 self.sample(s, "project", self.step / 3)
             }
-            let next = if self.step == 60 { 2 } else { (i + 1) % 3 };
+            let next = if self.step == 3 * ROUNDS {
+                2
+            } else {
+                (i + 1) % 3
+            };
             s.act(Action::File(FileAction::Open), [0.; 2]);
             assert!(s.panels.picker().is_some());
             s.answer(Response::Pick(example(next)));
         } else {
             assert_eq!(s.doc.path, Some(example(2)));
-            let i = self.step - 61;
+            let i = self.step - (3 * ROUNDS + 1);
             let active = s.m.active_circuit();
             let ids = *self.circuit.get_or_insert_with(|| {
                 let p = s.m.project();
@@ -95,7 +101,7 @@ impl Live {
             if i.is_multiple_of(2) {
                 self.sample(s, "circuit", i / 2)
             }
-            if i == 40 {
+            if i == 2 * ROUNDS {
                 eprintln!("soak complete");
                 s.sync(slew_app::Trigger::Close);
                 assert!(s.session.closed());
@@ -188,12 +194,67 @@ impl Live {
         self.step += 1;
         self.settled = None;
     }
+    // Observe real window events without forcing paints or overriding the
+    // visibility and focus values supplied by the native host.
+    fn observe(&mut self, s: &mut State, tx: &mut rune::Tx) -> bool {
+        tx.wake_after_key(rune::WakeKey::new(4), Duration::from_millis(100));
+        if self.step == 0 {
+            if !self.ready(s) {
+                return true;
+            }
+            bench::run(s);
+            self.step = 1;
+            self.settled = Some((Instant::now(), s.frames));
+            eprintln!("observe started");
+        }
+        let (start, frame) = self.settled.unwrap();
+        if start.elapsed() >= Duration::from_millis(500) {
+            let v = &s.m.editor.simulation.view;
+            assert_eq!(v.plugin_error_count, 0);
+            assert!(v.ticks >= self.ticks);
+            eprintln!(
+                "observe ms={} active={} visible={} frames={} revisions={} ticks={} delta={} rasters={}",
+                start.elapsed().as_millis(),
+                s.active,
+                s.visible,
+                s.frames - frame,
+                s.revision - self.revision,
+                v.ticks,
+                v.ticks - self.ticks,
+                v.plugin_rasters.len()
+            );
+            self.ticks = v.ticks;
+            self.revision = s.revision;
+            self.settled = Some((Instant::now(), s.frames));
+        }
+        if self.mode == "sunset" {
+            match self.step {
+                1 if self.ticks >= 12_000 => {
+                    eprintln!("capture greeter {}", bench::display(s));
+                    bench::demo(s);
+                    self.step = 2;
+                }
+                2 if bench::sunset(s) => {
+                    eprintln!("capture sunset {}", bench::display(s));
+                    self.step = 3;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    pub fn metrics(&self) -> bool {
+        self.mode == "metrics"
+    }
     pub fn poll(&mut self, s: &mut State, tx: &mut rune::Tx) -> bool {
         match self.mode.as_str() {
             "audit" | "smoke" | "clipboard" | "chrome" | "dialogs" => {
                 tx.wake_after_key(rune::WakeKey::new(4), Duration::from_millis(85));
                 return true;
             }
+            "metrics" => return false,
+            "observe" | "sunset" => return self.observe(s, tx),
             "soak" => self.soak(s, tx),
             "dirty" => self.dirty(s, tx),
             "pacing" => self.pace(s, tx),
