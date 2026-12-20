@@ -114,7 +114,7 @@ impl Performance {
             .gap(4. * scale)
             .radius(9.)
             .fill(t.card.alpha(0.96))
-            .border(1., t.separator)
+            .border(1., t.card_border)
             .shadow(4., 14., t.shadow)
             .child(
                 row()

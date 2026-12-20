@@ -26,7 +26,7 @@ pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32) -> El {
             .padding(5.)
             .fill(t.card)
             .radius(7.)
-            .border(1., t.separator)
+            .border(1., t.card_border)
             .shadow(8., 20., t.shadow)
             .hit()
             .preserve_focus_on_press(true);
@@ -75,6 +75,7 @@ pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32) -> El {
                     .py(4.)
                     .child(el().key("divider").h(1.).fill(t.separator))
             } else {
+                let current = level.cursor == Some(index);
                 let mut r = row()
                     .center_y()
                     .px(7.)
@@ -87,26 +88,27 @@ pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32) -> El {
                         label(t, if i.checked { "✓" } else { "" })
                             .key("check")
                             .w(13.)
-                            .color(t.indicator),
+                            .color(t.accent_text),
                     )
                     .child(
                         label(t, i.label.clone())
                             .key("name")
+                            .color(if current { t.accent_text } else { t.text })
                             .grow(1.)
                             .min_w(0.)
                             .shrink()
                             .truncate(),
                     )
-                    .child(
-                        label(t, i.hint.clone())
-                            .key("chord")
-                            .color(t.text_secondary),
-                    );
+                    .child(label(t, i.hint.clone()).key("chord").color(if current {
+                        t.accent_text
+                    } else {
+                        t.text_secondary
+                    }));
                 if matches!(i.action, Action::Popup(_)) {
                     r = r.child(label(t, "▸").key("chevron"));
                 }
-                if level.cursor == Some(index) {
-                    r = r.fill(t.hover)
+                if current {
+                    r = r.fill(t.selected)
                 }
                 if i.enabled {
                     r = r.cursor(Cursor::Pointer).on_press(
@@ -118,7 +120,7 @@ pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32) -> El {
                         },
                     );
                 } else {
-                    r = r.opacity(0.5)
+                    r = r.unavailable(t, true)
                 }
                 r
             };

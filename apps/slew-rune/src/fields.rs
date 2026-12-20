@@ -115,11 +115,7 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
     let invalid = s.edit == Some(edit)
         && (s.fields.invalid == Some(edit)
             || (s.shell.invalid && matches!(edit, Edit::Modal | Edit::Channel(_))));
-    let border = if invalid {
-        rune::Color::srgb(0xd34545)
-    } else {
-        t.indicator
-    };
+    let border = if invalid { t.danger } else { t.focus };
     let active = s.edit == Some(edit);
     let reveal = id.to_owned();
     let mut input = s
@@ -129,7 +125,7 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
         .label(placeholder)
         .placeholder(placeholder, t.text_secondary)
         .color(t.text)
-        .caret_color(t.indicator)
+        .caret_color(t.accent_text)
         .fill(t.bg)
         .px(t.gap * 1.75)
         .py(t.gap * 1.25)
@@ -141,7 +137,7 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
             if invalid || active {
                 border
             } else {
-                t.separator
+                t.card_border
             },
         )
         .focus_ring(1.5, 1., border)

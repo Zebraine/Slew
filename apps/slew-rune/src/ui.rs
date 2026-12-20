@@ -32,7 +32,13 @@ mod sidebar;
 #[derive(Clone, Copy)]
 pub(crate) struct Theme {
     colors: tok::Theme,
-    bar: Color,
+    pub bar: Color,
+    pub accent_text: Color,
+    pub focus: Color,
+    pub danger: Color,
+    pub selected: Color,
+    pub pressed: Color,
+    pub disabled_opacity: f32,
     scale: f32,
     pub gap: f32,
     pub row: f32,
@@ -54,7 +60,7 @@ impl Theme {
     }
 }
 
-fn chrome(s: &State) -> Theme {
+pub(crate) fn chrome(s: &State) -> Theme {
     let settings = s.m.display_settings();
     let resolved = slew_editor::ResolvedTheme::from(&settings);
     let p = resolved.palette;
@@ -63,6 +69,17 @@ fn chrome(s: &State) -> Theme {
     let scale = f32::from(settings.ui_scale.percent()) / 100.;
     Theme {
         bar: color(p.chrome),
+        accent_text: color(resolved.accent.selected_fg),
+        selected: color(resolved.accent.selected),
+        pressed: color(resolved.accent.primary_pressed),
+        focus: color(resolved.accent.focus_ring),
+        danger: color(p.danger),
+        // Alpha blending loses more contrast against light surfaces.
+        disabled_opacity: if settings.theme == ThemeMode::Dark {
+            0.62
+        } else {
+            0.84
+        },
         scale,
         gap: f32::from(m.gap) * scale,
         menu: (m.menu + 6.) * scale,
@@ -71,13 +88,15 @@ fn chrome(s: &State) -> Theme {
         font_scale: scale * (m.control / 28.).sqrt(),
         colors: tok::Theme {
             card: color(p.panel),
+            card_border: color(p.border_strong).mix(color(p.outline), 0.15),
+            control_track: color(p.outline),
             bg: color(p.surface),
             text: color(p.ink),
             text_secondary: color(p.muted),
             separator: color(p.border),
             indicator: color(resolved.accent.base),
             knob: color(resolved.accent.on_primary),
-            hover: color(p.inset),
+            hover: color(resolved.accent.soft),
             press: color(resolved.accent.hover),
             ..tok::theme(settings.theme == ThemeMode::Dark)
         },
@@ -95,6 +114,21 @@ fn section(t: Theme, caption: &str) -> El {
         .mt(9.)
         .mb(5.)
 }
+trait Availability {
+    fn unavailable(self, t: Theme, disabled: bool) -> Self;
+}
+impl Availability for El {
+    fn unavailable(self, t: Theme, disabled: bool) -> Self {
+        if disabled {
+            self.disabled(true)
+                .opacity(t.disabled_opacity)
+                .cursor(Cursor::Default)
+        } else {
+            self
+        }
+    }
+}
+
 fn control(t: Theme, name: &str, on: bool) -> El {
     row()
         .center()
@@ -103,12 +137,13 @@ fn control(t: Theme, name: &str, on: bool) -> El {
         .min_h(t.row)
         .radius(5.)
         .fill(if on { t.indicator } else { t.card })
-        .hover(if on { t.press } else { t.hover })
+        .hover_fill(if on { t.press } else { t.hover })
+        .press_fill(if on { t.pressed } else { t.selected })
         .cursor(Cursor::Pointer)
         .focusable(true)
         .keyboard_focus_only()
         .press_on_return()
-        .focus_ring(1.5, 1., t.indicator)
+        .focus_ring(2., 1., t.focus)
         .label(name)
 }
 fn button(t: Theme, name: &str, on: bool) -> El {
@@ -127,7 +162,7 @@ fn item(t: Theme, i: Item, caption: Option<&str>, at: [f32; 2]) -> El {
             .preserve_focus_on_press(matches!(i.action, Action::Menu(..)))
             .on_press(move |s: &mut State| s.act(i.action.clone(), at))
     } else {
-        b = b.disabled(true).opacity(0.48)
+        b = b.unavailable(t, true)
     }
     b
 }
@@ -143,7 +178,7 @@ fn bar(s: &State, t: Theme) -> El {
         text("SLEW")
             .key("brand")
             .font(t.font(type_::SECTION))
-            .color(t.indicator)
+            .color(t.accent_text)
             .mr(11.),
     );
     if s.bar_index().is_some() {
@@ -222,7 +257,7 @@ fn symbol_button(
         b.preserve_focus_on_press(matches!(i.action, Action::Menu(..)))
             .on_press(move |s: &mut State| s.act(i.action.clone(), [0.; 2]))
     } else {
-        b.disabled(true).opacity(0.45)
+        b.unavailable(t, true)
     }
 }
 fn tools(s: &State, t: Theme, w: f32) -> El {
@@ -329,7 +364,7 @@ fn tools(s: &State, t: Theme, w: f32) -> El {
             Hint::Telemetry.attach(
                 button(t, &sim.menu.label, false)
                     .preserve_focus_on_press(true)
-                    .disabled(!sim.menu.enabled)
+                    .unavailable(t, !sim.menu.enabled)
                     .on_press(move |s: &mut State| s.act(sim.menu.action.clone(), [0.; 2])),
                 "simulationMenu",
             )
@@ -524,21 +559,22 @@ fn slider(t: Theme, fraction: f32, change: impl Fn(&mut State, f64, Phase, bool)
             el().key("active")
                 .h(4.)
                 .grow(fraction)
-                .fill(t.indicator)
+                .fill(t.focus)
                 .radius(2.),
         )
         .child(
             el().key("thumb")
                 .size(12., 12.)
                 .radius(6.)
-                .fill(t.indicator)
-                .border(1., t.knob),
+                .fill(t.bg)
+                .border(2., t.focus)
+                .shadow(1., 3., t.knob_shadow),
         )
         .child(
             el().key("rest")
                 .h(4.)
                 .grow(1. - fraction)
-                .fill(t.separator)
+                .fill(t.control_track)
                 .radius(2.),
         )
         .on_drag(move |s: &mut State, d, tx| {
@@ -593,11 +629,11 @@ fn inspector(s: &State, t: Theme) -> El {
                 .px(6.)
                 .py(3.)
                 .radius(5.)
-                .fill(t.bg)
+                .fill(t.hover)
                 .child(
                     label(t, tr(if placement { "Placement" } else { "Live" }))
                         .key("caption")
-                        .color(t.indicator),
+                        .color(t.accent_text),
                 ),
         );
     }
@@ -784,6 +820,7 @@ fn overlay(s: &State, t: Theme, w: f32, h: f32) -> El {
     root
 }
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    cx.reduced_motion(s.m.settings.reduce_motion || cx.system_reduced_motion());
     let (w, h) = cx.window_size();
     with_language(s.m.language(), || {
         let t = chrome(s);
@@ -824,7 +861,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .radius(6.)
                         .padding(5.)
                         .fill(t.card)
-                        .border(1., t.indicator)
+                        .border(1., t.focus)
                         .shadow(5., 12., t.shadow)
                         .anchored_rect(
                             [at[0], at[1], 0., 0.],
@@ -835,7 +872,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .child(
                             label(t, if inside { "+" } else { "×" })
                                 .key("mark")
-                                .color(t.indicator),
+                                .color(if inside { t.accent_text } else { t.danger }),
                         )
                         .child(drag.symbol.view(s, false)),
                 );

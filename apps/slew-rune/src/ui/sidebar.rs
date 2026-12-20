@@ -31,7 +31,7 @@ pub(super) fn workspace(s: &State, t: Theme, width: f32, height: f32) -> El {
             };
             // Rune captures the pointer for the gesture. Deltas are in window
             // points even as the handle itself moves underneath the pointer.
-            handle.hit().fill(t.separator).hover(t.indicator).on_drag(
+            handle.hit().fill(t.separator).hover_fill(t.focus).on_drag(
                 move |s: &mut State, d, tx| {
                     if d.phase == Phase::Down {
                         d.data = if across {
@@ -193,7 +193,10 @@ fn project(s: &State, t: Theme, width: f32) -> El {
         let selected = on || nav.focused == Some(i);
         let mut b = Hint::Text(name.to_owned()).attach(control(t, name, false).gap(8.).px(7.), id);
         if selected {
-            b = b.fill(t.bg).border(1., t.indicator)
+            b = b
+                .fill(t.selected)
+                .hover_fill(t.selected)
+                .border(1., t.focus)
         }
         if let Some(symbol) = symbol {
             let height = if matches!(symbol, Symbol::Circuit(_)) {
@@ -214,7 +217,7 @@ fn project(s: &State, t: Theme, width: f32) -> El {
                 .min_w(0.)
                 .shrink()
                 .truncate()
-                .color(if selected { t.indicator } else { t.text }),
+                .color(if selected { t.accent_text } else { t.text }),
         )
         .on_press(move |s: &mut State| {
             s.act(a.clone(), [0.; 2]);

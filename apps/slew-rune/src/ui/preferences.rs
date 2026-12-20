@@ -63,7 +63,7 @@ fn custom_colors(s: &State, t: Theme) -> El {
             .key("activeColors")
             .center_y()
             .justify_between()
-            .child(label(t, settings::colors::mode_name(settings.theme)).color(t.indicator))
+            .child(label(t, settings::colors::mode_name(settings.theme)).color(t.accent_text))
             .child(
                 button(t, tr("Reset custom colors"), false)
                     .key("resetColors")
@@ -467,7 +467,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                 .child(
                     button(t, tr("Automatic ticks"), v.automatic_ticks)
                         .key("automaticTicks")
-                        .disabled(!v.has_clocks)
+                        .unavailable(t, !v.has_clocks)
                         .on_press(|s: &mut State| s.setting(Op::ToggleTicks)),
                 )
                 .child(
@@ -484,7 +484,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
         }
         if matches!(e.control, Setting::AutosaveMinutes) && !current.files.autosave {
             controls = col()
-                .child(controls.inert().opacity(0.5))
+                .child(controls.inert().opacity(t.disabled_opacity))
                 .child(label(t, tr("Enable autosave to edit the interval.")));
         }
         cards.push(
@@ -504,7 +504,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                             button(t, "↺", false)
                                 .key(format!("default{i}"))
                                 .help(tr("Reset to default"))
-                                .disabled(!e.changed(current, Settings::default()))
+                                .unavailable(t, !e.changed(current, Settings::default()))
                                 .on_press(move |s: &mut State| {
                                     if matches!(REGISTRY[i].control, Setting::CustomColors) {
                                         s.setting(Op::ResetColors(None))
@@ -659,17 +659,20 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
         .size(width, height)
         .fill(t.card)
         .radius(13.)
+        .border(1., t.card_border)
+        .shadow(10., 28., t.shadow)
         .padding(20.)
         .hit()
         .gap(16.)
         .child(header)
         .child(
             row()
-                .gap(18.)
+                .gap(9.)
                 .grow(1.)
                 .min_h(0.)
                 .key("settingsBody")
                 .child(categories.key("categories"))
+                .child(el().key("categoryRule").w(1.).h_full().fill(t.separator))
                 .child(content.key("settingsList")),
         )
 }
@@ -720,7 +723,7 @@ fn shortcuts(s: &State, t: Theme, cards: &mut Vec<El>, query: &str) {
             } else {
                 tr("Press a shortcut… Esc to cancel").to_owned()
             };
-            card = card.child(label(t, hint).key("hint").wrap().color(t.indicator));
+            card = card.child(label(t, hint).key("hint").wrap().color(t.accent_text));
         } else {
             line = line
                 .child(
@@ -731,7 +734,7 @@ fn shortcuts(s: &State, t: Theme, cards: &mut Vec<El>, query: &str) {
                 .child(
                     button(t, tr("Reset"), false)
                         .key(format!("restore-{}", cmd.id()))
-                        .disabled(chord == cmd.default_chord())
+                        .unavailable(t, chord == cmd.default_chord())
                         .on_press(move |s: &mut State| s.setting(Op::Restore(cmd))),
                 );
         }
@@ -755,7 +758,7 @@ fn shortcuts(s: &State, t: Theme, cards: &mut Vec<El>, query: &str) {
                             .child(
                                 button(t, tr("Swap"), false)
                                     .key("swap")
-                                    .disabled(keys.swapped(cmd, other).is_err())
+                                    .unavailable(t, keys.swapped(cmd, other).is_err())
                                     .on_press(move |s: &mut State| s.setting(Op::Swap(cmd, other))),
                             )
                             .child(button(t, tr("Replace"), false).key("reassign").on_press(
@@ -890,7 +893,7 @@ fn host_cards(s: &State, t: Theme, cards: &mut Vec<El>, q: &str) {
                     .child(
                         button(t, tr("Clear fallback directory"), false)
                             .key("clearFallback")
-                            .disabled(host.fallback_directory.is_none())
+                            .unavailable(t, host.fallback_directory.is_none())
                             .on_press(|s: &mut State| {
                                 s.setting(Op::Host(Request::ClearPluginFallback))
                             }),
@@ -927,7 +930,7 @@ fn host_cards(s: &State, t: Theme, cards: &mut Vec<El>, q: &str) {
         cards.push(
             card.child(
                 file("clearRecent", tr("Clear recent"), FileAction::ClearRecent)
-                    .disabled(s.m.recent.is_empty()),
+                    .unavailable(t, s.m.recent.is_empty()),
             ),
         );
     }

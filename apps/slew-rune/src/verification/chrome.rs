@@ -87,6 +87,66 @@ fn performance_overlay_reports_live_metrics_and_passes_input_through() {
 }
 
 #[test]
+fn theme_contrast_and_motion_across_all_schemes() {
+    let mut w = TestWindow::new(0);
+    w.rt.set_system_reduced_motion(false);
+    w.click("settings");
+    w.click("category2");
+    let mut failures = Vec::new();
+    for scheme in slew_editor::ColorScheme::ALL {
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let reduce = theme == ThemeMode::Dark;
+            w.rt.update(|s, _| {
+                s.m.settings.theme = theme;
+                s.m.settings.color_scheme = scheme;
+                s.m.settings.reduce_motion = reduce;
+            });
+            w.frame(None);
+            assert_eq!(w.rt.reduced_motion(), reduce);
+            assert!(w.rt.presented("categoryRule").is_some());
+            let t = ui::chrome(&w.rt.state);
+            let mut check = |fg: rune::Color, bg: rune::Color, min: f32| {
+                let (a, b) = (fg.luminance(), bg.luminance());
+                let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                if contrast < min {
+                    failures.push(format!(
+                        "{scheme:?} {theme:?} {} on {} = {contrast:.2} < {min}",
+                        fg.hex(),
+                        bg.hex()
+                    ));
+                }
+            };
+            for surface in [t.bg, t.card, t.bar] {
+                for fg in [t.text, t.text_secondary, t.accent_text, t.danger] {
+                    check(fg, surface, 4.5);
+                }
+                check(t.focus, surface, 3.);
+                check(t.control_track, surface, 3.);
+                check(surface.mix(t.text, t.disabled_opacity), surface, 3.);
+                check(t.separator, surface, 1.1);
+            }
+            for accent in [t.indicator, t.press, t.pressed] {
+                check(t.knob, accent, 4.5);
+            }
+            for bg in [t.hover, t.selected] {
+                check(t.accent_text, bg, 4.5);
+                check(t.text, bg, 4.5);
+                check(t.focus, bg, 3.);
+            }
+            check(t.card_border, t.bg, 1.5);
+            assert_ne!(t.hover, t.selected);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    w.rt.set_system_reduced_motion(true);
+    w.rt.update(|s, _| s.m.settings.reduce_motion = false);
+    w.frame(None);
+    assert!(w.rt.reduced_motion());
+    w.click("dismiss");
+    w.close();
+}
+
+#[test]
 fn split_workspace_survives_resize_and_resets() {
     let mut w = TestWindow::new(0);
     w.resize(860., 700.);

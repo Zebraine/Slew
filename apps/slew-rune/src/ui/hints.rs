@@ -55,7 +55,7 @@ pub(super) fn tooltip(s: &State, t: Theme, w: f32, h: f32) -> Option<El> {
         .max_h(h - 16.)
         .padding(9.)
         .radius(6.)
-        .border(1., t.separator)
+        .border(1., t.card_border)
         .fill(t.card)
         .shadow(5., 14., t.shadow);
     let (panel, content) = if let Some((anchor, hint)) = &s.chrome_tip {

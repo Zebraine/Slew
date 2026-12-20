@@ -530,7 +530,7 @@ fn options(s: &State, t: Theme) -> El {
                 .key(format!("circuitRow{}", circ.id))
                 .child(label(t, &circ.name).w(270.).truncate().color(
                     if circ.id == overview.project.main {
-                        t.indicator
+                        t.accent_text
                     } else {
                         t.text
                     },
@@ -609,6 +609,7 @@ pub(super) fn dialog(s: &State, t: Theme, w: f32, h: f32) -> El {
         .label(title)
         .fill(t.card)
         .radius(11.)
+        .border(1., t.card_border)
         .hit()
         .padding(20.)
         .gap(13.)
