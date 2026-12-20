@@ -523,3 +523,65 @@ with sdk.managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="l
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["data"]["requests_served"], 17);
 }
+
+#[test]
+fn render_unsaved_instance_and_live_ticks_without_mutating_the_session() {
+    let fixture = Fixture::new();
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs"),
+        fixture.0.join("counter.lrs"),
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("render.py"),
+        r#"
+from hashlib import sha256
+from pathlib import Path
+import slew as sdk
+
+with sdk.managed() as ctx:
+    with ctx.client.create("unsaved.lrs") as project:
+        with project.edit() as batch:
+            child = batch.add_circuit("Child")
+            child.add("Pin", (100, 50), label="Test")
+            batch.circuit(1).add_subcircuit(child, (100, 100), label="U")
+        static = project.render("static.png", circuit="Child", width=301, height=201)
+        assert not static["simulated"] and static["circuit_name"] == "Child"
+        assert (static["width"], static["height"]) == (301, 201)
+        project.simulation.open()
+        live = project.render("child.png", instance_path=["U"], viewport=(0, 0, 175, 120), scale=2)
+        assert live["simulated"] and live["circuit_id"] == static["circuit_id"]
+        assert (live["width"], live["height"]) == (350, 240)
+        assert not (ctx.root / "unsaved.lrs").exists()
+    with ctx.client.open("counter.lrs") as project:
+        sim = project.simulation
+        sim.open(mode="stable")
+        sim.run(6)
+        before = sim.state()
+        live = project.render("counter.png")
+        assert sim.state() == before
+        assert live["ticks"] == 6 and live["simulated"]
+        png = Path(live["path"]).read_bytes()
+        assert png.startswith(b"\x89PNG") and len(png) == live["bytes"]
+        assert sha256(png).hexdigest() == live["sha256"]
+        static = project.render("static.png", include_simulation=False, force=True)
+        assert static["sha256"] != live["sha256"] and not static["simulated"]
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "render.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let render = [
+        "render",
+        "counter.lrs",
+        "--ticks",
+        "6",
+        "--output",
+        "counter.png",
+    ];
+    assert_eq!(fixture.run(&render)["error"]["code"], "conflict");
+    let original = fs::read(fixture.0.join("counter.png")).unwrap();
+    let forced = fixture.run(&[&render[..], &["--force"]].concat());
+    assert_eq!(forced["data"]["ticks"], 6, "{forced}");
+    assert_eq!(fs::read(fixture.0.join("counter.png")).unwrap(), original);
+}

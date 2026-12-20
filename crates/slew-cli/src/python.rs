@@ -1,7 +1,6 @@
 //! Embedded, standalone Python files and managed workspace setup.
-use crate::{Error, Result, Service, digest, io, native};
+use crate::{Result, Service, io, native};
 use serde_json::{Value, json};
-use slew_preferences::storage::{atomic_replace, lock_target};
 use std::{fs, path::Path};
 
 pub const SDK: &str = include_str!("../python/slew.py");
@@ -48,26 +47,6 @@ if __name__ == "__main__":
     main()
 "#;
 
-fn check_target(path: &Path, force: bool) -> Result<()> {
-    if path.try_exists().map_err(io::file_error)? && (!force || !path.is_file()) {
-        return Err(Error::new(
-            "conflict",
-            format!("Output already exists: {}", path.display()),
-        ));
-    }
-    Ok(())
-}
-
-fn publish(path: &Path, text: &str, force: bool) -> Result<Value> {
-    let bytes = text.as_bytes();
-    if !force {
-        return native::write_new(path, bytes);
-    }
-    let _lock = lock_target(path).map_err(|e| Error::new("io", e))?;
-    atomic_replace(path, bytes, None, || Ok(())).map_err(|e| Error::new("io", e))?;
-    Ok(json!({"path":path,"sha256":digest::sha256(bytes)}))
-}
-
 pub fn write(
     service: &Service,
     output: &Path,
@@ -80,8 +59,8 @@ pub fn write(
         target.push(filename);
     }
     let path = service.output_path(&target, None)?;
-    check_target(&path, force)?;
-    publish(&path, text, force)
+    native::check_target(&path, force)?;
+    native::write_output(&path, text.as_bytes(), force)
 }
 
 pub fn init(service: &Service, dir: &Path, force: bool) -> Result<Value> {
@@ -101,12 +80,12 @@ pub fn init(service: &Service, dir: &Path, force: bool) -> Result<Value> {
     let mut files = Vec::new();
     for (name, text) in targets {
         let path = service.output_path(&dir.join(name), None)?;
-        check_target(&path, force)?;
+        native::check_target(&path, force)?;
         files.push((path, text));
     }
     let written = files
         .iter()
-        .map(|(path, text)| publish(path, text, force))
+        .map(|(path, text)| native::write_output(path, text.as_bytes(), force))
         .collect::<Result<Vec<_>>>()?;
     Ok(json!({"files":written}))
 }

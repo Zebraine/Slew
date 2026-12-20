@@ -11,6 +11,8 @@ publish.workspace = true
 clap = { version = "=4.6.10", default-features = false, features = ["std", "help", "usage", "error-context"] }
 slew-preferences.workspace = true
 slew-core.workspace = true
+slew-editor.workspace = true
+slew-render.workspace = true
 slew-file.workspace = true
 slew-sim.workspace = true
 slew-plugin.workspace = true

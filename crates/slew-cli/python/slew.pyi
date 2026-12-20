@@ -18,6 +18,11 @@ RGB: TypeAlias = tuple[int, int, int] | list[int]
 Selector: TypeAlias = int | str
 Facing: TypeAlias = Literal["east", "west", "north", "south"]
 SnapshotFacing: TypeAlias = Literal["East", "West", "North", "South"]
+ThemeMode: TypeAlias = Literal["light", "dark"]
+ColorScheme: TypeAlias = Literal[
+    "default", "ayu", "gruvbox", "nord", "catppuccin", "solarized"
+]
+Language: TypeAlias = Literal["en", "zh-CN"]
 SimMode: TypeAlias = Literal["auto", "stable", "event"]
 TunnelPolicy: TypeAlias = Literal["never", "global_only", "congested", "auto"]
 RoutingPreset: TypeAlias = Literal["compact", "balanced", "low_crossing", "zero_tunnel"]
@@ -647,6 +652,20 @@ class PatchResult(TypedDict):
     changed: bool
     changes: list[PatchChange]
 
+class RenderResult(TypedDict):
+    """Published PNG, its pixel dimensions and the captured circuit and clock."""
+
+    path: str
+    sha256: str
+    bytes: int
+    width: int
+    height: int
+    circuit_id: int
+    circuit_name: str
+    simulated: bool
+    ticks: int
+
+
 class SaveResult(TypedDict):
     """New disk baseline and optional backup of the replaced revision."""
 
@@ -1229,6 +1248,33 @@ class Project(AbstractContextManager[Project]):
 
     def check(self, circuit: Selector | None = None) -> CheckResult:
         """Read electrical diagnostics. Check result["ok"] for circuit errors."""
+
+    def render(
+        self,
+        output: File,
+        *,
+        circuit: Selector | None = None,
+        appearance: bool = False,
+        theme: ThemeMode = "light",
+        scheme: ColorScheme = "default",
+        language: Language = "en",
+        scale: float = 1.0,
+        zoom: float | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        padding: float = 40.0,
+        show_grid: bool = True,
+        viewport: tuple[float, float, float, float] | None = None,
+        include_simulation: bool | None = None,
+        instance_path: Sequence[Selector] = (),
+        force: bool = False,
+    ) -> RenderResult:
+        """Write the in-memory circuit or symbol to a PNG. Set force to replace a file.
+
+        An open simulation is included by default, without advancing it. Select a
+        child with instance_path. Use zoom as a factor (1.5 for 150%) and viewport
+        as (x, y, width, height) in zoomed logical points. Output sizes are pixels.
+        """
 
     def edit(
         self,

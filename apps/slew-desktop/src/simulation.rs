@@ -3,7 +3,7 @@ mod commands;
 mod host;
 #[cfg(test)]
 mod tests;
-mod values;
+use slew_editor::simulation::values;
 mod view;
 pub(crate) mod worker;
 

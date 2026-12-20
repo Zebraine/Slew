@@ -10,6 +10,7 @@ pub(crate) mod run;
 pub(crate) mod target;
 pub(crate) mod testbench;
 pub(crate) mod vcd;
+mod view;
 use crate::Result;
 use crate::memory::{Category, MemoryGovernor, MemoryLease};
 use crate::plugins::load_dependencies;

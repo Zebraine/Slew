@@ -2,7 +2,9 @@
 use crate::{Error, Result, Service, digest, io};
 use serde_json::{Value, json};
 use slew_file::{ProjectFormat, native};
-use slew_preferences::storage::{CopyError, WriteError, write_project_copy};
+use slew_preferences::storage::{
+    CopyError, WriteError, atomic_replace, lock_target, write_project_copy,
+};
 use std::path::{Path, PathBuf};
 
 impl Service {
@@ -71,6 +73,26 @@ impl Service {
 fn invalid(e: slew_file::Error) -> Error {
     Error::new("invalid_project", e)
 }
+
+pub(crate) fn check_target(path: &Path, force: bool) -> Result<()> {
+    if path.try_exists().map_err(io::file_error)? && (!force || !path.is_file()) {
+        return Err(Error::new(
+            "conflict",
+            format!("Output already exists: {}", path.display()),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn write_output(path: &Path, bytes: &[u8], force: bool) -> Result<Value> {
+    if !force {
+        return write_new(path, bytes);
+    }
+    let _lock = lock_target(path).map_err(|e| Error::new("io", e))?;
+    atomic_replace(path, bytes, None, || Ok(())).map_err(|e| Error::new("io", e))?;
+    Ok(json!({"path":path,"sha256":digest::sha256(bytes)}))
+}
+
 pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<Value> {
     publish(path, bytes, slew_file::MAX_BYTES)?;
     Ok(json!({"path":path,"sha256":digest::sha256(bytes)}))

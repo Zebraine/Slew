@@ -58,8 +58,8 @@ fn jobs() -> Arg {
 pub fn app() -> Command {
     group(command(
         "slew-cli",
-        "Build, inspect and simulate Slew projects",
-        "Build, inspect and simulate Slew projects without a desktop.\n\
+        "Build, inspect, simulate and render Slew projects",
+        "Build, inspect, simulate and render Slew projects without a desktop.\n\
         Commands return JSON. Use <command> --help for options and examples.",
         "Examples\n  \
         slew-cli inspect metrics examples/cli/counter.lrs\n  \
@@ -127,6 +127,7 @@ pub fn app() -> Command {
     .subcommand(python())
     .subcommand(inspect())
     .subcommand(sim())
+    .subcommand(render())
     .subcommand(
         command(
             "convert",
@@ -278,6 +279,70 @@ fn inspect() -> Command {
                 .value_parser(value_parser!(PathBuf)),
         ),
     )
+}
+
+fn render() -> Command {
+    command(
+        "render",
+        "Render a circuit or symbol to a PNG without a display",
+        "Export a native project as a static PNG or capture a simulated frame.\n\
+        Fit the circuit inside the requested pixel dimensions, or set a fixed zoom.\n\
+        Use --ticks 0 to capture the initial simulation state.",
+        "Examples\n  \
+        slew-cli render examples/cli/counter.lrs --ticks 6 --output counter.png\n  \
+        slew-cli render board.lrs --circuit ALU --appearance --theme dark --output alu.png",
+    )
+    .arg(path("FILE", "Native .lrs project"))
+    .arg(output("OUT.png").required(true))
+    .arg(circuit("circuit"))
+    .arg(flag(
+        "appearance",
+        "Show the symbol and its interface ports",
+    ))
+    .arg(option("theme", "MODE", "Canvas theme").value_parser(["light", "dark"]))
+    .arg(option("scheme", "NAME", "Color scheme").value_parser([
+        "default",
+        "ayu",
+        "gruvbox",
+        "nord",
+        "catppuccin",
+        "solarized",
+    ]))
+    .arg(option("language", "LANG", "Generated label language").value_parser(["en", "zh-CN"]))
+    .arg(
+        option(
+            "scale",
+            "F32",
+            "Pixels per logical point (0.25 to 8, default 1)",
+        )
+        .value_parser(value_parser!(f32)),
+    )
+    .arg(
+        option("zoom", "PERCENT", "Fixed camera zoom, e.g. 150 for 1.5x")
+            .value_parser(value_parser!(f32)),
+    )
+    .arg(option("width", "PX", "PNG width in pixels").value_parser(value_parser!(u32)))
+    .arg(option("height", "PX", "PNG height in pixels").value_parser(value_parser!(u32)))
+    .arg(
+        option("padding", "F32", "World-space margin (default 40)")
+            .value_parser(value_parser!(f32)),
+    )
+    .arg(flag("no-grid", "Hide the background grid"))
+    .arg(flag("simulate", "Show live signals and plugin displays"))
+    .arg(
+        option("mode", "MODE", "Execution mode")
+            .value_parser(["auto", "stable", "event"])
+            .default_value("auto"),
+    )
+    .arg(
+        option(
+            "ticks",
+            "N",
+            "Advance N ticks before export (implies --simulate)",
+        )
+        .value_parser(value_parser!(u64)),
+    )
+    .arg(flag("force", "Replace an existing PNG"))
 }
 
 fn sim() -> Command {

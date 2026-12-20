@@ -1,6 +1,7 @@
 //! Runtime snapshots and ordered requests. The host owns the simulation service.
 pub mod frequency;
 mod signals;
+pub mod values;
 use crate::{i18n::tr, tf};
 pub use frequency::{DEFAULT_TICK_HZ, MAX_TICK_HZ};
 pub use signals::{SignalMap, SignalSource};

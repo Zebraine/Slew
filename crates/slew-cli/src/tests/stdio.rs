@@ -105,6 +105,7 @@ fn progressive_help_covers_every_command() {
         "sim truth-table",
         "sim equiv",
         "convert",
+        "render",
         "serve",
         "config",
         "config catalog",

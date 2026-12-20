@@ -135,6 +135,59 @@ fn test(service: &mut Service, args: &ArgMatches) -> Result<Value> {
     service.call(Request::from_json(json!({"tool":tool,"arguments":spec}))?)
 }
 
+fn render(service: &mut Service, args: &ArgMatches) -> Result<Value> {
+    let session = open(service, path(args, "FILE"))?;
+    let mut fields = json!({
+        "session":session, "output":path(args, "output"),
+        "appearance":args.get_flag("appearance"), "show_grid":!args.get_flag("no-grid"),
+        "force":args.get_flag("force")
+    });
+    let selector = circuit(args, "circuit");
+    if let Some(circuit) = &selector {
+        fields["circuit"] = circuit.clone();
+    }
+    for key in ["theme", "scheme", "language"] {
+        if let Some(value) = args.get_one::<String>(key) {
+            fields[key] = value.as_str().into();
+        }
+    }
+    for key in ["width", "height"] {
+        if let Some(value) = args.get_one::<u32>(key) {
+            fields[key] = (*value).into();
+        }
+    }
+    for key in ["scale", "padding", "zoom"] {
+        if let Some(&value) = args.get_one::<f32>(key) {
+            fields[key] = if key == "zoom" { value / 100. } else { value }.into();
+        }
+    }
+    let request = Request::from_json(json!({"tool":"project_render","arguments":fields}))?;
+    let ticks = args.get_one::<u64>("ticks").copied();
+    if args.get_flag("simulate") || ticks.is_some() {
+        let mode = args.get_one::<String>("mode").unwrap();
+        let state = service.call(Request::SimulationOpen {
+            session: session.clone(),
+            circuit: selector,
+            mode: serde_json::from_value(json!(mode)).map_err(Error::invalid)?,
+        })?;
+        if let Some(error) = state["error"].as_str() {
+            return Err(Error::new("invalid_state", error));
+        }
+        if let Some(ticks) = ticks.filter(|t| *t > 0) {
+            let result = service.call(Request::from_json(json!({
+                "tool": "simulation_run", "arguments": {"session":session, "ticks":ticks}
+            }))?)?;
+            if result["stop_reason"] != "tick_limit" {
+                return Err(Error::new(
+                    "invalid_state",
+                    "Simulation stopped before settling the requested frame.",
+                ));
+            }
+        }
+    }
+    service.call(request)
+}
+
 fn sim(service: &mut Service, args: &ArgMatches) -> Result<Value> {
     let (cmd, args) = args.subcommand().unwrap();
     if cmd == "test" {
@@ -273,6 +326,7 @@ fn run() -> std::io::Result<bool> {
         }
         "inspect" => inspect(&mut service, args),
         "sim" => sim(&mut service, args),
+        "render" => render(&mut service, args),
         "convert" => convert(&mut service, args),
         "config" => config(&mut service, args),
         _ => unreachable!(),

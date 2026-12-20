@@ -9,6 +9,30 @@ use slew_core::{
 use slew_plugin::{Instance, Registry};
 use std::sync::Arc;
 
+/// A presentation-only read of one plugin's committed state.
+pub struct PluginFrame {
+    pub id: Id,
+    pub graphics: Vec<api::Shape>,
+    pub raster: Option<Arc<api::raster::Image>>,
+}
+
+fn graphics_bytes(graphics: &Vec<api::Shape>) -> usize {
+    graphics.capacity() * size_of::<api::Shape>()
+        + graphics
+            .iter()
+            .map(|shape| match shape {
+                api::Shape::Text { text, .. } => text.capacity(),
+                _ => 0,
+            })
+            .sum::<usize>()
+}
+
+impl PluginFrame {
+    pub fn estimated_bytes(&self) -> usize {
+        graphics_bytes(&self.graphics) + self.raster.as_ref().map_or(0, |i| i.pixels.capacity())
+    }
+}
+
 pub(crate) struct State {
     definition: api::Component,
     instance: Option<Instance>,
@@ -31,10 +55,14 @@ pub(crate) struct Snapshot {
     error: Option<String>,
     event_dirty: bool,
     instantiated: bool,
+    // Event drawings are part of the last update. The ABI has no pure
+    // Event graphics request with which to reconstruct them after restore.
+    event_graphics: Vec<api::Shape>,
 }
 impl Snapshot {
     pub fn buffer_bytes(&self) -> usize {
         self.state.capacity()
+            + graphics_bytes(&self.event_graphics)
             + self.error.as_ref().map_or(0, String::capacity)
             + (self.inputs.as_ref().map_or(0, Vec::capacity) + self.outputs.capacity())
                 * size_of::<api::Signal>()
@@ -46,15 +74,7 @@ pub(crate) const STORE_BYTES: usize = 256 * 1024;
 impl State {
     pub(crate) fn buffer_bytes(&self) -> usize {
         self.state.capacity()
-            + self.graphics.capacity() * size_of::<api::Shape>()
-            + self
-                .graphics
-                .iter()
-                .map(|shape| match shape {
-                    api::Shape::Text { text, .. } => text.capacity(),
-                    _ => 0,
-                })
-                .sum::<usize>()
+            + graphics_bytes(&self.graphics)
             + self
                 .raster
                 .as_ref()
@@ -73,6 +93,11 @@ impl State {
             error: self.error.clone(),
             event_dirty: self.event_dirty,
             instantiated: self.instance.is_some(),
+            event_graphics: if self.event_dirty {
+                Vec::new()
+            } else {
+                self.graphics.clone()
+            },
         }
     }
     pub(crate) fn restore(&mut self, saved: &Snapshot) -> Result<(), String> {
@@ -90,7 +115,7 @@ impl State {
         self.outputs.clone_from(&saved.outputs);
         self.error.clone_from(&saved.error);
         self.event_dirty = saved.event_dirty;
-        self.graphics.clear();
+        self.graphics.clone_from(&saved.event_graphics);
         self.raster = None;
         self.invalidate_audio();
         Ok(())
@@ -418,6 +443,42 @@ impl Simulator {
         self.limited = false;
         changed
     }
+    /// Materialize visuals on demand without touching the scheduler, phase
+    /// caches, live guest stores, audio queue or pending clock edges.
+    pub fn plugin_frames(&self) -> impl Iterator<Item = Result<PluginFrame, String>> {
+        self.plan.plugins.iter().filter_map(|entry| {
+            let id = self.circuit.components[entry.component].id;
+            let state = self.plugin_states.get(&id)?;
+            if state.error.is_some() {
+                return None;
+            }
+            let frame = || {
+                let def = &state.definition;
+                let (graphics, raster) = if state.event_dirty {
+                    // Stable may have skipped all outputs or just graphics inputs.
+                    let mut vm = self
+                        .plugins
+                        .instantiate_stable(def)?
+                        .ok_or("Stable plugin unavailable for rendering")?;
+                    let inputs: Vec<_> = entry.values(&self.values).map(Into::into).collect();
+                    let graphics = vm.outputs(&inputs, &state.state)?.graphics;
+                    (graphics, vm.raster(&state.state, None)?)
+                } else {
+                    // Event returns graphics with each update. Never propagate
+                    // again to get them, as doing so could sample another edge.
+                    let mut vm = self.plugins.instantiate(def)?;
+                    (state.graphics.clone(), vm.raster(def, &state.state, None)?)
+                };
+                Ok::<_, String>(PluginFrame {
+                    id,
+                    graphics,
+                    raster,
+                })
+            };
+            Some(frame().map_err(|e| format!("Plugin #{id}: {e}")))
+        })
+    }
+
     pub fn plugin_raster(&self, id: Id) -> Option<&Arc<api::raster::Image>> {
         self.plugin_states.get(&id).and_then(|s| s.raster.as_ref())
     }

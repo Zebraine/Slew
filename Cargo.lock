@@ -5439,9 +5439,11 @@ dependencies = [
  "serde",
  "serde_json",
  "slew-core",
+ "slew-editor",
  "slew-file",
  "slew-plugin",
  "slew-preferences",
+ "slew-render",
  "slew-sim",
  "wat",
 ]

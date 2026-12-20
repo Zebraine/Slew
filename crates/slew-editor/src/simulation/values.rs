@@ -1,9 +1,8 @@
 //! Four-state masks and numeric text shared by input, probe and port presentation.
-use slew_core::Radix;
-use slew_editor::{InputValue, SignalTone, SignalView};
-use slew_sim::{Bit, Value};
+use super::{InputValue, SignalTone, SignalView};
+use slew_core::{Bit, Radix, Value};
 
-pub(super) fn input_value(value: Value) -> InputValue {
+pub fn input_value(value: Value) -> InputValue {
     let mut input = InputValue {
         bits: value.width(),
         ..Default::default()
@@ -19,7 +18,7 @@ pub(super) fn input_value(value: Value) -> InputValue {
     input
 }
 
-pub(super) fn tone(value: Value, mismatch: bool) -> SignalTone {
+pub fn tone(value: Value, mismatch: bool) -> SignalTone {
     if mismatch {
         SignalTone::WidthMismatch
     } else if value.contains(Bit::Error) {
@@ -34,7 +33,7 @@ pub(super) fn tone(value: Value, mismatch: bool) -> SignalTone {
         SignalTone::Low
     }
 }
-pub(super) fn signal(value: Value, mismatch: bool) -> SignalView {
+pub fn signal(value: Value, mismatch: bool) -> SignalView {
     let tone = tone(value, mismatch);
     let text = if value.width() == 0 {
         "—".into()
@@ -57,7 +56,7 @@ pub(super) fn signal(value: Value, mismatch: bool) -> SignalView {
     }
 }
 
-pub(super) fn probe_text(value: Value, radix: Radix) -> String {
+pub fn probe_text(value: Value, radix: Radix) -> String {
     if value.width() == 0 {
         return "—".into();
     }

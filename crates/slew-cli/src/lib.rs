@@ -17,6 +17,7 @@ mod plugins;
 pub mod policy;
 mod project;
 pub mod python;
+mod render;
 pub mod script;
 mod settings;
 mod simulation;
@@ -111,6 +112,7 @@ pub enum Request {
     ProjectOpen {
         path: PathBuf,
     },
+    ProjectRender(render::Render),
     ProjectNetlist {
         session: String,
         #[serde(default, deserialize_with = "supplied")]
@@ -305,6 +307,7 @@ impl Request {
             Self::SimulationTruthTable(request) => Some(&request.session),
             Self::CircuitEquivalence(request) => Some(&request.session),
             Self::SimulationBatch(batch) => Some(&batch.session),
+            Self::ProjectRender(request) => Some(&request.session),
             Self::ProjectNetlist { session, .. }
             | Self::ProjectMetrics { session, .. }
             | Self::ProjectCheck { session, .. }
@@ -551,6 +554,7 @@ impl Service {
                 self.sessions.remove(&session).ok_or_else(unknown_session)?;
                 Ok(json!({"session_id":session,"closed":true}))
             }
+            Request::ProjectRender(request) => request.execute(self),
             Request::ProjectNetlist { session, circuit } => self
                 .sessions
                 .get(&session)

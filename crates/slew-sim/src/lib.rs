@@ -29,7 +29,7 @@ mod pins;
 mod pla;
 mod plexers;
 mod plugins;
-pub use plugins::audio::PluginAudioEvent;
+pub use plugins::{PluginFrame, audio::PluginAudioEvent};
 mod random;
 mod sequential;
 mod transistors;

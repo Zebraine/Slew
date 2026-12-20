@@ -1,0 +1,117 @@
+//! Shared export path for one-shot renders, sessions and Python scripts.
+use crate::{Error, Result, Service, memory::Category, native, supplied};
+use serde::Deserialize;
+use serde_json::Value;
+use slew_editor::{ColorScheme, Language, PointF, RectF, ThemeMode, Vec2F};
+use slew_render::headless::{RenderOptions, render_project_png};
+use std::path::PathBuf;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Render {
+    pub(crate) session: String,
+    output: PathBuf,
+    #[serde(default, deserialize_with = "supplied")]
+    circuit: Option<Value>,
+    #[serde(default)]
+    appearance: bool,
+    #[serde(default, deserialize_with = "supplied")]
+    theme: Option<String>,
+    #[serde(default)]
+    scheme: ColorScheme,
+    #[serde(default, deserialize_with = "supplied")]
+    language: Option<String>,
+    #[serde(default, deserialize_with = "supplied")]
+    scale: Option<f32>,
+    #[serde(default, deserialize_with = "supplied")]
+    zoom: Option<f32>,
+    #[serde(default, deserialize_with = "supplied")]
+    width: Option<u32>,
+    #[serde(default, deserialize_with = "supplied")]
+    height: Option<u32>,
+    #[serde(default, deserialize_with = "supplied")]
+    padding: Option<f32>,
+    #[serde(default, deserialize_with = "supplied")]
+    show_grid: Option<bool>,
+    #[serde(default, deserialize_with = "supplied")]
+    viewport: Option<[f32; 4]>,
+    #[serde(default, deserialize_with = "supplied")]
+    include_simulation: Option<bool>,
+    #[serde(default)]
+    instance_path: Vec<Value>,
+    #[serde(default)]
+    force: bool,
+}
+
+impl Render {
+    pub(crate) fn execute(self, service: &Service) -> Result<Value> {
+        let doc = service
+            .sessions
+            .get(&self.session)
+            .ok_or_else(crate::unknown_session)?;
+        if slew_file::ProjectFormat::binding(&doc.path) != slew_file::ProjectFormat::Lrs {
+            return Err(Error::invalid("Render requires a native .lrs project."));
+        }
+        let path = service.new_output(&self.output, "png")?;
+        native::check_target(&path, self.force)?;
+        let defaults = RenderOptions::default();
+        let mut options = RenderOptions {
+            circuit: self
+                .circuit
+                .as_ref()
+                .map(|c| doc.circuit_id(c))
+                .transpose()?,
+            appearance: self.appearance,
+            theme: match self.theme.as_deref() {
+                None => defaults.theme,
+                Some("light") => ThemeMode::Light,
+                Some("dark") => ThemeMode::Dark,
+                _ => return Err(Error::invalid("Expected theme light or dark.")),
+            },
+            scheme: self.scheme,
+            language: Language::from_code(self.language.as_deref().unwrap_or("en"))
+                .ok_or_else(|| Error::invalid("Expected language en or zh-CN."))?,
+            scale: self.scale.unwrap_or(defaults.scale),
+            zoom: self.zoom,
+            width: self.width,
+            height: self.height,
+            padding: self.padding.unwrap_or(defaults.padding),
+            show_grid: self.show_grid.unwrap_or(defaults.show_grid),
+            viewport: self
+                .viewport
+                .map(|[x, y, w, h]| RectF::from_min_size(PointF::new(x, y), Vec2F::new(w, h))),
+        };
+        let simulated = self.include_simulation.unwrap_or(doc.simulation.is_some());
+        let mut lease = service.cache.memory.try_reserve(0, Category::Runtimes)?;
+        let view = if simulated {
+            let runtime = doc
+                .simulation
+                .as_ref()
+                .ok_or_else(crate::simulation_not_open)?;
+            let (id, view) = runtime.render_view(
+                &doc.project,
+                &self.instance_path,
+                options.circuit,
+                &mut lease,
+            )?;
+            options.circuit = Some(id);
+            Some(view)
+        } else {
+            if !self.instance_path.is_empty() {
+                return Err(Error::invalid("instance_path requires a live simulation."));
+            }
+            None
+        };
+        let image =
+            render_project_png(&doc.project, view.as_ref(), &options).map_err(Error::invalid)?;
+        let mut result = native::write_output(&path, &image.png, self.force)?;
+        result["bytes"] = image.png.len().into();
+        result["width"] = image.width.into();
+        result["height"] = image.height.into();
+        result["circuit_id"] = image.circuit_id.into();
+        result["circuit_name"] = image.circuit_name.into();
+        result["simulated"] = simulated.into();
+        result["ticks"] = view.map_or(0, |v| v.ticks).into();
+        Ok(result)
+    }
+}
