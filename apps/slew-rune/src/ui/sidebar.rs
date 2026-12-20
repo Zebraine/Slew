@@ -2,19 +2,95 @@
 use super::*;
 use slew_app::workspace::{LayoutTab, catalogue};
 use slew_editor::{editor::Tool, plugins, workspace::library::groups};
-pub(super) fn project(s: &State, t: Theme) -> El {
+const HANDLE: f32 = 6.;
+
+pub(super) fn workspace(s: &State, t: Theme, width: f32, height: f32) -> El {
+    let layout = slew_app::workspace::layout::bounded(s.m.layout);
+    let metrics = s.m.settings.density.metrics();
+    let width = slew_editor::Density::Comfortable
+        .metrics()
+        .sidebar
+        .project(layout.sidebar_width, metrics.sidebar)
+        .min(width * 0.46);
+    let usable = (height - HANDLE).max(1.);
+    let top = (usable * layout.split)
+        .round()
+        .max(96.)
+        .min((usable - 80.).max(1.));
+    let split =
+        |across: bool| {
+            let handle = if across {
+                el().key("columnSplitter")
+                    .w(HANDLE)
+                    .h_full()
+                    .cursor(Cursor::ResizeColumn)
+            } else {
+                el().key("rowSplitter")
+                    .h(HANDLE)
+                    .w_full()
+                    .cursor(Cursor::ResizeRow)
+            };
+            // Rune captures the pointer for the gesture. Deltas are in window
+            // points even as the handle itself moves underneath the pointer.
+            handle.hit().fill(t.separator).hover(t.indicator).on_drag(
+                move |s: &mut State, d, tx| {
+                    if d.phase == Phase::Down {
+                        d.data = if across {
+                            layout.sidebar_width
+                        } else {
+                            layout.split
+                        };
+                        return;
+                    }
+                    tx.instant();
+                    let mut start = s.m.layout;
+                    if across {
+                        start.sidebar_width = d.data
+                    } else {
+                        start.split = d.data
+                    }
+                    s.shell.layout = Some(if d.cancelled() {
+                        start
+                    } else {
+                        slew_app::workspace::layout::resize(
+                            start,
+                            across,
+                            slew_editor::Vec2F::new(d.dx, d.dy),
+                            usable,
+                            metrics,
+                        )
+                    });
+                    s.sync(slew_app::Trigger::Workspace);
+                },
+            )
+        };
+    row()
+        .grow(1.)
+        .min_h(0.)
+        .child(
+            col()
+                .key("sidebar")
+                .w(width)
+                .h_full()
+                .child(project(s, t, width).h(top))
+                .child(split(false))
+                .child(inspector(s, t)),
+        )
+        .child(split(true))
+        .child(canvas(s))
+}
+
+fn project(s: &State, t: Theme, width: f32) -> El {
     let tab = s.m.layout.tab;
     let nav = &s.shell.nav;
     nav.begin();
-    let mut p = col()
+    let mut pane = col()
         .key("project")
-        .w(205.)
-        .h_full()
-        .padding(9.)
-        .gap(3.)
-        .fill(t.card)
-        .scroll(ScrollSpec::default());
-    let mut tabs = row().gap(2.).min_h(28.);
+        .w_full()
+        .padding(6.)
+        .gap(4.)
+        .fill(t.card);
+    let mut tabs = row().gap(2.).min_h(28.).center_y();
     for (key, name, id) in [
         ("circuits", "Project", LayoutTab::Circuits),
         ("components", "Components", LayoutTab::Components),
@@ -22,27 +98,35 @@ pub(super) fn project(s: &State, t: Theme) -> El {
         tabs = tabs.child(
             button(t, tr(name), tab == id && !s.shell.issues)
                 .key(key)
+                .px(5.)
+                .grow(1.)
                 .on_press(move |s: &mut State| {
                     s.shell.issues = false;
                     s.act(Action::Tab(id), [0.; 2])
                 }),
         )
     }
-    p = p.child(tabs.key("tabs"));
     let issues = &s.m.editor.simulation.view.issues;
-    p = p.child(
-        item(
-            t,
-            Item::new(
-                format!("{}   {}", tr("Issues"), issues.len()),
-                Action::Issues,
-            )
-            .selected(s.shell.issues),
-            None,
-            [0.; 2],
-        )
-        .key("diagnostics"),
+    let count = issues.len();
+    let name = if width >= 266. {
+        format!("{} {count}", tr("Issues"))
+    } else {
+        format!("! {count}")
+    };
+    tabs = tabs.child(
+        button(t, &name, s.shell.issues)
+            .px(5.)
+            .key("diagnostics")
+            .help(tr("Issues"))
+            .on_press(|s: &mut State| s.shell.issues = !s.shell.issues),
     );
+    pane = pane.child(tabs.key("tabs"));
+    let mut p = col()
+        .grow(1.)
+        .min_h(0.)
+        .shrink()
+        .gap(3.)
+        .scroll(ScrollSpec::default());
     if s.shell.issues {
         if issues.is_empty() {
             p = p.child(label(t, tr("No issues")).key("noIssues"))
@@ -62,10 +146,10 @@ pub(super) fn project(s: &State, t: Theme) -> El {
                 .key(format!("issue{i}")),
             )
         }
-        return p;
+        return pane.child(p.key("issueList"));
     }
     let q = nav.query(tab).to_lowercase();
-    p = p.child(
+    pane = pane.child(
         row()
             .key(if tab == LayoutTab::Components {
                 "componentFilter"
@@ -81,7 +165,7 @@ pub(super) fn project(s: &State, t: Theme) -> El {
                     Edit::Catalogue,
                     nav.query(tab),
                     "catalogueSearch",
-                    141.,
+                    width - 44.,
                 )
                 .help(tr("Search")),
             )
@@ -168,7 +252,7 @@ pub(super) fn project(s: &State, t: Theme) -> El {
                 }
             }
         }
-        return p;
+        return pane.child(p.key("componentList"));
     }
     for c in &s.m.project().circuits {
         if !s.m.groups.iter().any(|g| g.circuits.contains(&c.id)) && catalogue::matches(&c.name, &q)
@@ -207,25 +291,28 @@ pub(super) fn project(s: &State, t: Theme) -> El {
             }
         }
     }
-    p.child(section(t, tr("View")).key("modeHeading"))
-        .child(
-            item(
-                t,
-                Item::new(tr("Circuit layout"), Action::Mode(false)).selected(!s.art()),
-                None,
-                [0.; 2],
+    pane.child(
+        p.key("circuitList")
+            .child(section(t, tr("View")).key("modeHeading"))
+            .child(
+                item(
+                    t,
+                    Item::new(tr("Circuit layout"), Action::Mode(false)).selected(!s.art()),
+                    None,
+                    [0.; 2],
+                )
+                .key("layout"),
             )
-            .key("layout"),
-        )
-        .child(
-            item(
-                t,
-                Item::new(tr("Appearance"), Action::Mode(true)).selected(s.art()),
-                None,
-                [0.; 2],
-            )
-            .key("appearance"),
-        )
+            .child(
+                item(
+                    t,
+                    Item::new(tr("Appearance"), Action::Mode(true)).selected(s.art()),
+                    None,
+                    [0.; 2],
+                )
+                .key("appearance"),
+            ),
+    )
 }
 pub(super) fn extra(s: &State, t: Theme, n: usize, r: Row) -> El {
     use slew_editor::shortcuts::Command::*;

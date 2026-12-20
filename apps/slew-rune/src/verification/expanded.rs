@@ -434,7 +434,7 @@ fn catalogue_and_prompts() {
             _ => None,
         })
         .unwrap();
-    w.click(&format!("color{slot}"));
+    w.reveal_and_click(&format!("color{slot}"));
     w.replace("hex", "bad");
     w.key(Key::Enter, Mods::NONE);
     assert!(w.rt.a11y_json().contains("Enter 8 hex digits"));
@@ -567,8 +567,9 @@ fn catalogue_and_prompts() {
 fn alu_appearance() {
     let mut w = TestWindow::new(1);
     let id = w.rt.state.m.project().named("◆ALU").unwrap().id;
-    w.click(&format!("circuit{id}"));
-    w.click("appearance");
+    w.reveal_and_click(&format!("circuit{id}"));
+    assert_eq!(w.rt.state.m.active_circuit(), id);
+    w.reveal_and_click("appearance");
     assert!(w.rt.state.art());
     w.click("snap");
     w.click("snap");

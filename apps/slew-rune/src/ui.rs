@@ -22,7 +22,8 @@ use slew_editor::{
 
 mod panels;
 mod sidebar;
-use sidebar::project;
+const MENU_HEIGHT: f32 = 36.;
+const STATUS_HEIGHT: f32 = 34.;
 fn chrome(s: &State) -> Theme {
     let settings = s.m.display_settings();
     let resolved = slew_editor::ResolvedTheme::from(&settings);
@@ -84,8 +85,8 @@ fn item(t: Theme, i: Item, caption: Option<&str>, at: [f32; 2]) -> El {
 }
 fn bar(s: &State, t: Theme) -> El {
     let mut r = row()
-        .h(36.)
-        .min_h(36.)
+        .h(MENU_HEIGHT)
+        .min_h(MENU_HEIGHT)
         .center_y()
         .px(9.)
         .gap(2.)
@@ -106,11 +107,20 @@ fn bar(s: &State, t: Theme) -> El {
         s.doc.display_title(),
         if s.doc.dirty { " *" } else { "" }
     );
-    r.child(el().grow(1.)).child(label(t, title).mr(12.)).child(
-        button(t, tr("Settings"), false)
-            .key("settings")
-            .on_press(|s: &mut State| s.act(Action::Dialog(Dialog::Settings), [0.; 2])),
-    )
+    r.child(el().key("space").grow(1.))
+        .child(
+            label(t, title)
+                .key("title")
+                .min_w(0.)
+                .shrink()
+                .truncate()
+                .mr(12.),
+        )
+        .child(
+            button(t, tr("Settings"), false)
+                .key("settings")
+                .on_press(|s: &mut State| s.act(Action::Dialog(Dialog::Settings), [0.; 2])),
+        )
 }
 fn tools(s: &State, t: Theme, w: f32) -> El {
     let plan = ToolbarLayout::compute(w, s.art());
@@ -178,8 +188,8 @@ fn footer(s: &State, t: Theme, w: f32) -> El {
     let status = item(t, sim.status, None, [10., s.window.1 - 365.]).key("status");
     let v = &s.m.editor.simulation.view;
     let mut row = row()
-        .h(34.)
-        .min_h(34.)
+        .h(STATUS_HEIGHT)
+        .min_h(STATUS_HEIGHT)
         .px(9.)
         .center_y()
         .gap(5.)
@@ -308,24 +318,78 @@ fn edit_field(s: &State, t: Theme, slot: usize, key: Edit, val: String) -> El {
     panels::field(s, t, key, &val, &format!("prop{slot}"), 115.)
 }
 fn inspector(s: &State, t: Theme) -> El {
-    let mut panel = col()
-        .key("inspector")
-        .w(266.)
-        .h_full()
-        .fill(t.card)
-        .padding(13.)
-        .gap(4.)
-        .scroll(ScrollSpec::default())
+    use slew_editor::editor::Tool;
+    let mut rows = Form::build(&s.m).rows.into_iter();
+    let title = match rows.next() {
+        Some(Row::Header(title)) => title,
+        _ => tr("Inspector").into(),
+    };
+    let mut header = row()
+        .key("inspectorHeader")
+        .center_y()
+        .min_h(32.)
+        .px(8.)
+        .gap(5.)
         .child(
-            text(tr("Properties"))
-                .font(type_::TITLE)
+            text(title)
+                .key("title")
+                .font(type_::SECTION)
                 .color(t.text)
-                .mb(7.),
+                .grow(1.)
+                .min_w(0.)
+                .shrink()
+                .truncate(),
         );
+    if !s.art()
+        && let Some(c) = Form::target(&s.m)
+    {
+        let placement = matches!(s.m.editor.tool, Tool::Place(_));
+        if !placement {
+            header = header.child(
+                label(t, format!("#{} {}", c.id, c.label))
+                    .key("target")
+                    .color(t.text_secondary)
+                    .shrink()
+                    .min_w(0.)
+                    .truncate(),
+            );
+        }
+        header = header.child(
+            row()
+                .key("badge")
+                .px(6.)
+                .py(3.)
+                .radius(5.)
+                .fill(t.bg)
+                .child(
+                    label(t, tr(if placement { "Placement" } else { "Live" })).color(t.indicator),
+                ),
+        );
+    }
+    let issues = s.m.editor.simulation.view.issues.len();
+    if issues > 0 {
+        let c = slew_editor::ResolvedTheme::from(&s.m.display_settings())
+            .palette
+            .danger;
+        header = header.child(
+            button(t, &format!("! {issues}"), true)
+                .key("revealIssues")
+                .fill(Color::srgba_u8(c.r, c.g, c.b, c.a))
+                .help(tr("Issues"))
+                .on_press(|s: &mut State| s.act(Action::Issues, [0.; 2])),
+        );
+    }
+    let mut panel = col()
+        .grow(1.)
+        .min_h(0.)
+        .shrink()
+        .padding(8.)
+        .gap(4.)
+        .scroll(ScrollSpec::default());
     let target = slew_app::inspector::target_id(&s.m);
     s.fields.inspector(&target);
     let mut hidden = false;
-    for (n, row_data) in Form::build(&s.m).rows.into_iter().enumerate() {
+    for (n, row_data) in rows.enumerate() {
         let key = match &row_data {
             Row::Section(id, _) => format!("section-{id}"),
             Row::Field(slot, ..) => format!("field-{slot}"),
@@ -359,7 +423,7 @@ fn inspector(s: &State, t: Theme) -> El {
             {
                 continue;
             }
-            Row::Note(v) | Row::Error(v) => label(t, v).wrap().w(232.),
+            Row::Note(v) | Row::Error(v) => label(t, v).wrap().w_full(),
             Row::Button(title, a, enabled) => item(
                 t,
                 Item::new(title.clone(), a).enabled(enabled),
@@ -429,14 +493,28 @@ fn inspector(s: &State, t: Theme) -> El {
                     .center_y()
                     .min_h(30.)
                     .justify_between()
-                    .child(label(t, settings::middle(&name, 17)).help(name))
+                    .child(
+                        label(t, name.clone())
+                            .min_w(0.)
+                            .shrink()
+                            .truncate()
+                            .help(name),
+                    )
                     .child(field)
             }
             other => sidebar::extra(s, t, n, other),
         };
         panel = panel.child(child.key(format!("{target}-{key}")));
     }
-    panel
+    col()
+        .key("inspector")
+        .grow(1.)
+        .min_h(0.)
+        .shrink()
+        .fill(t.card)
+        .child(header)
+        .child(el().key("rule").h(1.).fill(t.separator))
+        .child(panel.key(format!("form-{target}")))
 }
 fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
     let (width, height) = ((w - 32.).min(756.), (h - 40.).min(536.));
@@ -687,7 +765,16 @@ fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                     }
                 }
             }
-            Setting::Density | Setting::Scale => continue,
+            Setting::Density => {
+                for (n, density) in slew_editor::Density::ALL.into_iter().enumerate() {
+                    choice(
+                        &format!("density{n}"),
+                        density.label(),
+                        slew_editor::Settings { density, ..current },
+                    );
+                }
+            }
+            Setting::Scale => continue,
         }
         content = content.child(
             col()
@@ -751,6 +838,20 @@ fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                     .on_press(move |s: &mut State| s.setting(Op::Apply(c))),
             );
     } else {
+        categories = categories.child(
+            button(t, tr("Reset workspace layout"), false)
+                .key("resetLayout")
+                .on_press(|s: &mut State| {
+                    s.setting(Op::Host(slew_app::dialogs::PreferenceRequest::ResetLayout))
+                }),
+        );
+        if page.layout.is_some() {
+            categories = categories.child(
+                button(t, tr("Undo layout reset"), false)
+                    .key("undoLayout")
+                    .on_press(|s: &mut State| s.setting(Op::UndoLayout)),
+            );
+        }
         for (name, key, file) in [
             (
                 "Import settings",
@@ -962,11 +1063,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (w, h) = cx.window_size();
     with_language(s.m.language(), || {
         let t = chrome(s);
-        let mut center = row().grow(1.).min_h(0.).gap(1.);
-        if w >= 1050. {
-            center = center.child(project(s, t));
-        }
-        center = center.child(canvas(s)).child(inspector(s, t));
+        let tools_height = if ToolbarLayout::compute(w, s.art()).wrapped {
+            70.
+        } else {
+            39.
+        };
+        let center =
+            sidebar::workspace(s, t, w, h - MENU_HEIGHT - STATUS_HEIGHT - tools_height - 3.);
         let background = |el: El| {
             if s.blocked() || s.popup.is_some() {
                 el.inert()
@@ -985,7 +1088,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             })
             .gap(1.)
             .child(background(bar(s, t).key("menubar")))
-            .child(background(tools(s, t, w).key("toolbar")))
+            .child(background(tools(s, t, w).h(tools_height).key("toolbar")))
             .child(background(center.key("workspace")))
             .child(background(footer(s, t, w).key("footer")));
         if s.blocked() || s.popup.is_some() {

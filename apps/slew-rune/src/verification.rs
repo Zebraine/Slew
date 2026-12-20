@@ -10,6 +10,7 @@ use slew_app::{
 use slew_editor::{Language, MaxFrameRate, ThemeMode, editor::Tool};
 use std::{fs, time::Duration};
 
+mod chrome;
 mod editing;
 mod expanded;
 struct TestWindow {
@@ -188,6 +189,12 @@ impl TestWindow {
             self.click("discard")
         }
         assert!(self.rt.state.session.closed())
+    }
+    fn reveal_and_click(&mut self, key: &str) {
+        self.rt
+            .update(|_, tx| tx.scroll_center_unless_visible_in_instant("sidebar", key));
+        self.frame(None);
+        self.click(key)
     }
     fn click(&mut self, key: &str) {
         let (x, y) = self.rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
