@@ -50,6 +50,11 @@ impl Compositor<State> for CanvasPass {
         let clear = f.rt.clear_color();
         let key = f.device_key();
         let size = f.rt.viewport();
+        // X11 can resize the drawable before Rune receives ConfigureNotify.
+        // Bound both UI and embedded canvas scissors to the acquired surface.
+        let extent = f.target.texture().size();
+        f.size.0 = f.size.0.min(extent.width);
+        f.size.1 = f.size.1.min(extent.height);
         f.prepare_ui();
         let s = &mut f.rt.state;
         s.window = size;

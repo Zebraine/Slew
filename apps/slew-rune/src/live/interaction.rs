@@ -40,10 +40,20 @@ impl Live {
         if self.step == 0 && !self.ready(&rt.state) {
             return;
         }
+        // Let the window manager finish focusing the new text client before
+        // sending composition events. An IME disable cancels pending preedit.
+        let delay = if self.step == 1 && self.mode != "audit" {
+            if !rt.state.active || !rt.state.visible {
+                return;
+            }
+            Duration::from_millis(600)
+        } else {
+            Duration::from_millis(85)
+        };
         if self.step > 0
             && self
                 .settled
-                .is_some_and(|(start, _)| start.elapsed() < Duration::from_millis(85))
+                .is_some_and(|(start, _)| start.elapsed() < delay)
         {
             return;
         }
@@ -82,11 +92,11 @@ impl Live {
                 rt.ime(Ime::Preedit("中".into(), Some((3, 3)), vec![]));
             }
             3 => {
-                assert_eq!(rt.focused_preedit().unwrap().0, "中");
+                assert_eq!(rt.focused_preedit().map(|p| p.0), Some("中"));
                 rt.ime(Ime::Preedit("中文".into(), Some((6, 6)), vec![]));
             }
             4 => {
-                assert_eq!(rt.focused_preedit().unwrap().0, "中文");
+                assert_eq!(rt.focused_preedit().map(|p| p.0), Some("中文"));
                 rt.ime(Ime::Commit("中文".into()));
             }
             5 => {

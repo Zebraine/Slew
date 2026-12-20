@@ -67,6 +67,9 @@ impl TestWindow {
         window
     }
     fn frame(&mut self, snap: Option<&str>) {
+        self.frame_at_size(snap, (self.off.width, self.off.height))
+    }
+    fn frame_at_size(&mut self, snap: Option<&str>, size: (u32, u32)) {
         let Self {
             rt,
             canvas,
@@ -87,7 +90,7 @@ impl TestWindow {
             encoder: &mut encoder,
             target: &off.view,
             format: OFFSCREEN_FORMAT,
-            size: (off.width, off.height),
+            size,
             dt: 1. / 60.,
             update_ms: 0.,
             rt,
@@ -400,6 +403,19 @@ impl TestWindow {
         assert!(!self.rt.state.pointer.space);
         self.click("tool1");
     }
+}
+
+#[test]
+fn drawable_shrinks_before_window_size_update() {
+    let mut w = TestWindow::new(0);
+    let stale = (w.off.width, w.off.height);
+    w.off = Offscreen::new(&w.gpu.device, 960, 720);
+    // The GPU error callback rejects any out-of-bounds UI or canvas scissor.
+    w.frame_at_size(None, stale);
+    assert_eq!(w.canvas.slots, 1);
+    w.frame(None);
+    assert_eq!(w.canvas.slots, 1);
+    w.close()
 }
 
 #[test]
