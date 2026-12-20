@@ -23,7 +23,7 @@ impl Library {
             Err("Component is stateless".into())
         }
     }
-    pub fn contract(&self, config: StableConfig) -> Result<Option<StableContract>, String> {
+    pub fn contract(&self, config: StableConfig) -> Result<StableContract, String> {
         let tool = self.tool(&config.tool)?;
         tool.validate_stable_config(&config)?;
         let contract = (self.dependencies)(tool);
@@ -31,7 +31,7 @@ impl Library {
         if contract.state_inputs.is_some() {
             return Err("Combinational contract must be stateless".into());
         }
-        Ok(Some(contract))
+        Ok(contract)
     }
     fn validate(
         &self,

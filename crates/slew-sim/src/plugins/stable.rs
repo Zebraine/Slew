@@ -41,8 +41,7 @@ impl Descriptor {
             let binding = sim
                 .plugins
                 .stable_binding(definition)
-                .map_err(|message| failure(c.id, message))?
-                .ok_or(Failure::UnsupportedComponent(c.id))?;
+                .map_err(|message| failure(c.id, message))?;
             let contract = binding.contract();
             for output in &contract.outputs {
                 for &input in &output.inputs {

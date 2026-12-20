@@ -15,7 +15,7 @@ const SETS: u8 = 16;
 const WAYS: u8 = 2;
 const HEADER: &[u8] = b"LRSW\x02";
 const MAX_RECORD: usize = 16 * 1024 * 1024;
-const DOMAIN: &[u8] = b"slew/wasmtime-cache/v1/36.0.20\0";
+const DOMAIN: &[u8] = b"slew/wasmtime-cache/v2/36.0.20\0";
 
 fn invalid(reason: &str) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, reason)

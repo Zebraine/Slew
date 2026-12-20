@@ -374,3 +374,32 @@ fn missed_display_slots_preserve_phase_and_backpressure_only_periodic_work() {
     engine.publish_if_due(&shared, &mut next, now + Duration::from_millis(29), || {});
     assert_eq!(next - now, Duration::from_nanos(33_333_334));
 }
+
+#[test]
+fn missing_stable_contract_pauses_with_a_plugin_diagnostic() {
+    let (project, wasm) = crate::tests::support::plugins::fixture_with_contract(
+        "test.no-contract",
+        1,
+        slew_core::plugin::api::Response::Error("missing contract".into()),
+    );
+    let id = project.main_circuit().circuit.components[0].id;
+    let mut plugins = Registry::default();
+    plugins.load(&wasm).unwrap();
+    let mut engine = Engine::default();
+    engine.command(Command::Configure(Context {
+        revision: 1,
+        root: project.main,
+        circuit: project.main,
+        project: Arc::new(project),
+        path: vec![],
+        language: Language::English,
+        plugins,
+    }));
+    engine.advance();
+    assert_eq!(engine.propagation, Propagation::Compiled);
+    let view = engine.snapshot().unwrap().view;
+    assert!(!view.enabled);
+    assert_eq!(view.steps, 0);
+    assert!(view.plugin_errors[&id].contains("missing contract"));
+    assert_eq!(view.ports[&(id, 0)].binary, "E");
+}

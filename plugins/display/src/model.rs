@@ -3,7 +3,6 @@ use std::sync::OnceLock;
 pub(super) fn manifest() -> &'static Manifest {
     static VALUE: OnceLock<Manifest> = OnceLock::new();
     VALUE.get_or_init(|| Manifest {
-        execution: Default::default(),
         abi: ABI_VERSION,
         id: "org.slew.display".into(),
         version: "1.0.0".into(),

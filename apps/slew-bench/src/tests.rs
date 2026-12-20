@@ -175,7 +175,7 @@ fn bundled_course_replays_expected_traces() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for name in ["plugin", "single-cycle"] {
         let mut opened = open(Fixture::load_with(name, &root, slew_plugin::Plugin::load))?;
-        assert_eq!(opened.fixture.plugin_abi, Some(4));
+        assert_eq!(opened.fixture.plugin_abi, Some(5));
         let trace = trial(&opened.fixture, &mut opened.sim)?.trace;
         assert_eq!(trace.digest, opened.fixture.stimulus.expected_digest());
         assert!(opened.sim.diagnostics(&[]).is_empty());

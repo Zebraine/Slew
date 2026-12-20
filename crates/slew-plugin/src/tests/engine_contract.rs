@@ -4,8 +4,8 @@ use crate::study::{Loader, Reuse};
 #[test]
 fn compiled_entry_requires_identical_bytes_and_rechecks_saved_definitions() {
     let m = manifest();
-    let a = wasm(&Response::Manifest(m.clone()), 4, "");
-    let b = wasm(&Response::Manifest(m.clone()), 4, "nop");
+    let a = wasm(&Response::Manifest(m.clone()), ABI_VERSION, "");
+    let b = wasm(&Response::Manifest(m.clone()), ABI_VERSION, "nop");
     let mut loader = Loader::new(Reuse::Module);
     for (bytes, hits, misses) in [(&a, 0, 1), (&a, 1, 1), (&b, 1, 2), (&a, 1, 3)] {
         let plugin = loader.load(bytes).unwrap();
@@ -29,20 +29,20 @@ fn compiled_entry_requires_identical_bytes_and_rechecks_saved_definitions() {
 fn engine_admission_and_fault_messages() {
     let m = Response::Manifest(manifest());
     let cases = [
-        ("guest_trap", wasm(&m, 4, "unreachable")),
-        ("memory_grow", wasm(&m, 4, "i32.const 256 memory.grow drop")),
+        ("guest_trap", wasm(&m, ABI_VERSION, "unreachable")),
+        ("memory_grow", wasm(&m, ABI_VERSION, "i32.const 256 memory.grow drop")),
         (
             "start_trap",
-            wat::parse_str(r#"(module (func (export "slew_abi4_wasmtime") (result i32) i32.const 4) (func $start unreachable) (start $start))"#).unwrap(),
+            wat::parse_str(r#"(module (func (export "slew_abi5") (result i32) i32.const 5) (func $start unreachable) (start $start))"#).unwrap(),
         ),
         (
             "forbidden_import",
-            wat::parse_str(r#"(module (import "env" "a" (func)) (func (export "slew_abi4_wasmtime") (result i32) i32.const 4))"#).unwrap(),
+            wat::parse_str(r#"(module (import "env" "a" (func)) (func (export "slew_abi5") (result i32) i32.const 5))"#).unwrap(),
         ),
         ("missing_abi", wat::parse_str("(module)").unwrap()),
         (
             "invalid_export_type",
-            wat::parse_str(r#"(module (func (export "slew_abi4_wasmtime") (result i64) i64.const 1))"#)
+            wat::parse_str(r#"(module (func (export "slew_abi5") (result i64) i64.const 1))"#)
                 .unwrap(),
         ),
         ("module_bytes", vec![0; MAX_MODULE + 1]),
@@ -50,7 +50,7 @@ fn engine_admission_and_fault_messages() {
             "json_response_bytes",
             wasm(
                 &m,
-                4,
+                ABI_VERSION,
                 &format!("i64.const {} return", ((MAX_MESSAGE + 1) as u64) << 32),
             ),
         ),
@@ -63,7 +63,7 @@ fn engine_admission_and_fault_messages() {
             serde_json::json!({"engine":"wasmtime","case":name,"error":e})
         );
     }
-    let vm = Plugin::load(&wasm(&m, 4, "")).unwrap();
+    let vm = Plugin::load(&wasm(&m, ABI_VERSION, "")).unwrap();
     let c = vm.manifest.components().remove(0);
     let mut instance = vm.instantiate(&c).unwrap();
     let request = Request::Evaluate(Evaluation {
@@ -114,7 +114,7 @@ fn trusted_cache_recovers_from_misses_changed_compiler_and_unavailable_storage()
         .join(format!("slew-stage2-{}-{stamp}", std::process::id()));
     fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
     let _owned = Directory(path.clone());
-    let bytes = wasm(&Response::Manifest(manifest()), 4, "");
+    let bytes = wasm(&Response::Manifest(manifest()), ABI_VERSION, "");
     let reopen = |dir: &Path| {
         let mut loader = Loader::new(Reuse::Disk(dir.into()));
         assert_eq!(loader.load(&bytes).unwrap().manifest().id, manifest().id);

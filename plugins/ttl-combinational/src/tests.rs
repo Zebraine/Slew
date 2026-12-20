@@ -19,16 +19,17 @@ fn reference_binary_and_four_state_vectors_match_with_both_supply_interfaces() {
                 let mut hash = HASH_START;
                 for values in cases {
                     let inputs = signals(chip, &values);
-                    let Response::Update(result) = handle(Request::Evaluate(Evaluation {
-                        tool: c.tool.id.clone(),
-                        properties: c.properties.clone(),
-                        inputs,
-                        state: vec![],
-                        event: Event::Propagate,
-                    })) else {
+                    let Response::StableOutputs(result) =
+                        handle(Request::StableOutputs(StableEvaluation {
+                            tool: c.tool.id.clone(),
+                            properties: c.properties.clone(),
+                            inputs,
+                            state: vec![],
+                        }))
+                    else {
                         panic!("evaluation failed")
                     };
-                    c.tool.validate_update(&result).unwrap();
+                    c.tool.validate_stable_outputs(&result).unwrap();
                     fingerprint(&mut hash, chip, &result.outputs);
                 }
                 assert_eq!(hash, expected, "{}", chip.id());
@@ -57,7 +58,7 @@ fn interfaces_graphics_and_stable_dependencies_are_valid_and_read_only() {
             tool: c.tool.id.clone(),
             properties: c.properties.clone(),
         };
-        let contract = LIBRARY.contract(config.clone()).unwrap().unwrap();
+        let contract = LIBRARY.contract(config.clone()).unwrap();
         contract.validate(&c.tool).unwrap();
         assert_eq!(contract.state_inputs, None);
         if chip.kind == Kind::Buffer74125 {

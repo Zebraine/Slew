@@ -4,9 +4,9 @@ pub(crate) mod stable;
 use crate::{Bit, Simulator, Value};
 use slew_core::{
     Circuit, Id, Kind,
-    plugin::api::{self, Evaluation, Event},
+    plugin::api::{self, Event},
 };
-use slew_plugin::{Instance, Registry};
+use slew_plugin::{Registry, StableInstance};
 use std::sync::Arc;
 
 /// A presentation-only read of one plugin's committed state.
@@ -33,9 +33,14 @@ impl PluginFrame {
     }
 }
 
+enum Operation {
+    Transition,
+    Event(Event),
+}
+
 pub(crate) struct State {
     definition: api::Component,
-    instance: Option<Instance>,
+    instance: Option<StableInstance>,
     wall_clock_action: Option<String>,
     audio_seq: u64,
     rebase_audio: bool,
@@ -55,8 +60,7 @@ pub(crate) struct Snapshot {
     error: Option<String>,
     event_dirty: bool,
     instantiated: bool,
-    // Event drawings are part of the last update. The ABI has no pure
-    // Event graphics request with which to reconstruct them after restore.
+    // Event snapshots preserve the last published drawing between batches.
     event_graphics: Vec<api::Shape>,
 }
 impl Snapshot {
@@ -100,7 +104,11 @@ impl State {
             },
         }
     }
-    pub(crate) fn restore(&mut self, saved: &Snapshot) -> Result<(), String> {
+    pub(crate) fn restore(&mut self, saved: &Snapshot, registry: &Registry) -> Result<(), String> {
+        // Restoring explicit bytes cannot clear a sticky execution VM fault.
+        if saved.instantiated && saved.error.is_none() && self.error.is_some() {
+            self.instance = Some(registry.instantiate_stable(&self.definition)?);
+        }
         if saved.instantiated && self.instance.is_none() {
             return Err(self
                 .error
@@ -122,7 +130,7 @@ impl State {
     }
 
     fn new(definition: api::Component, registry: &Registry) -> Self {
-        let instance = registry.instantiate(&definition);
+        let instance = registry.instantiate_stable(&definition);
         let error = instance.as_ref().err().cloned();
         let outputs = definition
             .tool
@@ -151,38 +159,45 @@ impl State {
         &mut self,
         id: Id,
         inputs: Vec<api::Signal>,
-        event: Event,
+        event: Operation,
         headless: bool,
         audio_events: &mut audio::AudioQueue,
     ) -> bool {
         if self.error.is_some()
-            || (matches!(event, Event::Propagate)
+            || (matches!(event, Operation::Transition)
                 && !self.event_dirty
                 && self.inputs.as_ref() == Some(&inputs))
         {
             return false;
         }
-        let action = matches!(event, Event::Action { .. });
-        let reset = matches!(event, Event::Reset);
+        let action = matches!(event, Operation::Event(Event::Action { .. }));
+        let reset = matches!(event, Operation::Event(Event::Reset));
         if reset {
             self.audio_seq = 0;
             self.rebase_audio = false;
             self.raster = None;
         }
-        let request = Evaluation {
-            tool: self.definition.tool.id.clone(),
-            properties: self.definition.properties.clone(),
-            inputs: inputs.clone(),
-            state: self.state.clone(),
-            event,
+        let vm = self.instance.as_mut().expect("valid plugin instance");
+        let result = match event {
+            Operation::Event(Event::Reset) => vm.reset(&inputs),
+            Operation::Event(Event::Action { id, argument }) => {
+                vm.action(&inputs, &self.state, id, argument)
+            }
+            Operation::Transition => vm.transition(&inputs, &self.state).and_then(|next| {
+                let output = if headless {
+                    vm.outputs_headless(&inputs, &next.state)?
+                } else {
+                    vm.outputs(&inputs, &next.state)?
+                };
+                Ok(api::Update {
+                    outputs: output.outputs,
+                    graphics: output.graphics,
+                    state: next.state,
+                })
+            }),
         };
         self.inputs = Some(inputs);
         self.event_dirty = false;
-        let result = self
-            .instance
-            .as_mut()
-            .expect("valid plugin instance")
-            .evaluate(&self.definition, request);
         match result {
             Ok(update) => {
                 // Only explicit actions need a change result. Include opaque state even
@@ -230,11 +245,20 @@ impl State {
             }
         }
     }
+    fn refresh_event_graphics(&mut self) -> Result<(), String> {
+        if !self.event_dirty
+            && let Some(inputs) = &self.inputs
+        {
+            let vm = self.instance.as_mut().expect("valid plugin instance");
+            self.graphics = vm.outputs(inputs, &self.state)?.graphics;
+        }
+        Ok(())
+    }
     fn render_raster(&mut self) -> Result<Option<Arc<api::raster::Image>>, String> {
         self.instance
             .as_mut()
             .expect("valid plugin instance")
-            .raster(&self.definition, &self.state, self.raster.as_ref())
+            .raster(&self.state, self.raster.as_ref())
     }
     fn fail(&mut self, error: String) {
         self.error = Some(error);
@@ -243,6 +267,10 @@ impl State {
         for (v, p) in self.outputs.iter_mut().zip(&self.definition.tool.ports) {
             *v = Value::filled(p.width, Bit::Error).into();
         }
+    }
+    fn runtime_failure(&self, registry: &Registry) -> Option<&str> {
+        let error = self.error.as_deref()?;
+        (self.instance.is_some() || registry.has_component(&self.definition)).then_some(error)
     }
     fn drives(&self) -> impl Iterator<Item = (usize, Value)> + '_ {
         self.outputs
@@ -273,15 +301,17 @@ impl Simulator {
         }
     }
 
-    // Event has no pure vector-output request. Keep its last drawing and only
-    // refresh the state-only raster on return, even if no net changed.
+    // Restore hidden drawings from the last sample without consuming another edge.
     pub(crate) fn refresh_event_rasters(&mut self) {
         let mut failed = Vec::new();
         for (&id, state) in &mut self.plugin_states {
             if state.error.is_some() || state.raster.is_some() {
                 continue;
             }
-            match state.render_raster() {
+            match state
+                .refresh_event_graphics()
+                .and_then(|()| state.render_raster())
+            {
                 Ok(image) => state.raster = image,
                 Err(message) => {
                     state.fail(message);
@@ -323,7 +353,7 @@ impl Simulator {
                             && s.instance.is_some()
                             && self.plugins.preserves_state(&s.definition, p) =>
                     {
-                        match self.plugins.instantiate(p) {
+                        match self.plugins.instantiate_stable(p) {
                             Ok(instance) => {
                                 s.definition = p.clone();
                                 s.instance = Some(instance);
@@ -351,7 +381,9 @@ impl Simulator {
                 action
                     .as_ref()
                     .filter(|(target, _)| *target == id)
-                    .map_or(Event::Propagate, |(_, event)| event.clone()),
+                    .map_or(Operation::Transition, |(_, event)| {
+                        Operation::Event(event.clone())
+                    }),
             )
         })
     }
@@ -359,7 +391,7 @@ impl Simulator {
     fn schedule_plugin_events(
         &mut self,
         changed: Option<&crate::work::WorkSet>,
-        event_for: impl Fn(Id, &State) -> Option<Event>,
+        event_for: impl Fn(Id, &State) -> Option<Operation>,
     ) -> bool {
         let samples: Vec<_> = self
             .plan
@@ -376,6 +408,7 @@ impl Simulator {
             })
             .collect();
         let mut action_changed = false;
+        let mut faults = Vec::new();
         for (id, inputs) in samples {
             let Some(state) = self.plugin_states.get_mut(&id) else {
                 continue;
@@ -384,13 +417,32 @@ impl Simulator {
                 continue;
             };
             if state.inputs.is_none() {
-                event = Event::Reset;
+                event = Operation::Event(Event::Reset);
             }
             action_changed |=
                 state.evaluate(id, inputs, event, self.headless, &mut self.audio_events);
-            let drives: Vec<_> = state.drives().collect();
-            for (i, v) in drives {
-                self.drive_port((id, i), v);
+            if state.runtime_failure(&self.plugins).is_some() {
+                faults.extend(state.drives().map(|(i, v)| ((id, i), v)));
+            } else {
+                let drives: Vec<_> = state.drives().collect();
+                for (i, v) in drives {
+                    self.drive_port((id, i), v);
+                }
+            }
+        }
+        if !faults.is_empty() {
+            // A fault pauses the host immediately. Resolve only its error drives
+            // without committing other queued inputs or advancing a batch.
+            self.restore_event_drives();
+            self.resolution.update(
+                &self.network,
+                faults.iter().map(|&(port, value)| (port, Some(value))),
+                &mut self.values,
+                &mut crate::work::WorkSet::new(self.network.nets.len()),
+            );
+            for (port, value) in faults {
+                self.pending.remove(&port);
+                self.drives.insert(port, value);
             }
         }
         action_changed
@@ -408,10 +460,10 @@ impl Simulator {
         }
         let argument = api::wall_clock::WallClockEvent { unix_seconds }.argument();
         let changed = self.schedule_plugin_events(None, |_, state| {
-            Some(Event::Action {
+            Some(Operation::Event(Event::Action {
                 id: state.wall_clock_action.clone()?,
                 argument: argument.clone(),
-            })
+            }))
         });
         if changed {
             self.invalidate_stable_values();
@@ -454,21 +506,19 @@ impl Simulator {
             }
             let frame = || {
                 let def = &state.definition;
-                let (graphics, raster) = if state.event_dirty {
+                let mut vm = self.plugins.instantiate_stable(def)?;
+                let graphics = if state.event_dirty {
                     // Stable may have skipped all outputs or just graphics inputs.
-                    let mut vm = self
-                        .plugins
-                        .instantiate_stable(def)?
-                        .ok_or("Stable plugin unavailable for rendering")?;
                     let inputs: Vec<_> = entry.values(&self.values).map(Into::into).collect();
-                    let graphics = vm.outputs(&inputs, &state.state)?.graphics;
-                    (graphics, vm.raster(&state.state, None)?)
+                    vm.outputs(&inputs, &state.state)?.graphics
+                } else if self.headless
+                    && let Some(inputs) = &state.inputs
+                {
+                    vm.outputs(inputs, &state.state)?.graphics
                 } else {
-                    // Event returns graphics with each update. Never propagate
-                    // again to get them, as doing so could sample another edge.
-                    let mut vm = self.plugins.instantiate(def)?;
-                    (state.graphics.clone(), vm.raster(def, &state.state, None)?)
+                    state.graphics.clone()
                 };
+                let raster = vm.raster(&state.state, None)?;
                 Ok::<_, String>(PluginFrame {
                     id,
                     graphics,
@@ -491,12 +541,11 @@ impl Simulator {
             }
         })
     }
-    /// An instantiated module failed during execution. Unavailable modules remain diagnostic-only.
+    /// A resolved module failed binding or execution. Unavailable modules remain diagnostic-only.
     pub(crate) fn runtime_plugin_failure(&self) -> Option<&str> {
         self.plugin_states
             .values()
-            .filter(|s| s.instance.is_some())
-            .find_map(|s| s.error.as_deref())
+            .find_map(|s| s.runtime_failure(&self.plugins))
     }
     pub fn plugin_errors(&self) -> impl Iterator<Item = (Id, &str)> {
         self.plugin_states

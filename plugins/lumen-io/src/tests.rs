@@ -1,8 +1,8 @@
 use super::*;
 use interaction::{InputEvent, Key, SpecialKey};
 
-fn evaluation(c: &Component) -> Evaluation {
-    Evaluation {
+fn evaluation(c: &Component) -> StableEvaluation {
+    StableEvaluation {
         tool: c.tool.id.clone(),
         properties: c.properties.clone(),
         inputs: c
@@ -16,26 +16,25 @@ fn evaluation(c: &Component) -> Evaluation {
                 error: 0,
             })
             .collect(),
-        event: Event::Propagate,
         state: vec![],
     }
 }
 
-fn tick(e: &mut Evaluation, values: &[u32]) -> Update {
+fn tick(e: &mut StableEvaluation, values: &[u32]) -> StableOutputs {
     for (s, &v) in e.inputs[2..].iter_mut().zip(values) {
         s.value = v;
     }
     for clock in [0, 1] {
         e.inputs[0].value = clock;
-        let Response::Update(u) = handle(Request::Evaluate(e.clone())) else {
-            panic!("evaluation failed")
+        let Response::StableTransition(next) = handle(Request::StableTransition(e.clone())) else {
+            panic!("transition failed")
         };
-        e.state.clone_from(&u.state);
-        if clock == 1 {
-            return u;
-        }
+        e.state = next.state;
     }
-    unreachable!()
+    let Response::StableOutputs(out) = handle(Request::StableOutputs(e.clone())) else {
+        panic!("outputs failed")
+    };
+    out
 }
 
 #[test]

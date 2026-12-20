@@ -8,8 +8,7 @@ fn module(fail: bool, output_code: &str, sample_code: &str) -> Plugin {
 
 fn module_with_exports(fail: bool, output_code: &str, sample_code: &str, exports: &str) -> Plugin {
     let manifest = api::Manifest {
-        execution: Default::default(),
-        abi: 4,
+        abi: 5,
         id: "test.worker".into(),
         version: "1".into(),
         name: "Worker test".into(),
@@ -31,7 +30,7 @@ fn module_with_exports(fail: bool, output_code: &str, sample_code: &str, exports
     };
     let responses = [
         api::Response::Manifest(manifest),
-        api::Response::StableContract(Some(api::StableContract {
+        api::Response::StableContract(api::StableContract {
             outputs: vec![api::OutputDependency {
                 port: 0,
                 inputs: vec![],
@@ -39,7 +38,7 @@ fn module_with_exports(fail: bool, output_code: &str, sample_code: &str, exports
             no_graphics: false,
             graphics_inputs: vec![],
             state_inputs: Some(vec![]),
-        })),
+        }),
         api::Response::Update(api::Update {
             outputs: vec![slew_sim::Value::known(1, 0).into()],
             state: vec![],
@@ -77,7 +76,7 @@ fn module_with_exports(fail: bool, output_code: &str, sample_code: &str, exports
     };
     let wasm = wat::parse_str(format!(
         r#"(module (memory (export "memory") 2) {data} {exports}
-        (func (export "slew_abi4_wasmtime") (result i32) i32.const 4)
+        (func (export "slew_abi5") (result i32) i32.const 5)
         (func (export "slew_buffer") (param i32) (result i32) i32.const 0)
         (func (export "slew_call") (param i32) (result i64)
             i32.const 9 i32.load8_u i32.const 100 i32.eq
@@ -101,7 +100,7 @@ fn module_with_exports(fail: bool, output_code: &str, sample_code: &str, exports
 fn clock_plugin() -> Plugin {
     let manifest = serde_json::json!({
         "type": "manifest", "data": {
-            "abi": api::ABI_VERSION, "execution": api::Execution::default(),
+            "abi": api::ABI_VERSION,
             "id": "test.clock", "version": "1", "name": "Clock",
             "tools": [{
                 "id": "display", "name": "Display", "bounds": [[0,0],[100,20]],
@@ -111,17 +110,36 @@ fn clock_plugin() -> Plugin {
         }
     });
     let metadata = r#"{"clocks":[{"tool":"display","action":"sync"}]}"#;
+    // Encode each decimal digit as a single byte in explicit state, so a fresh
+    // Stable VM can render it without access to the action VM's memory.
+    let graphics = vec![api::Shape::Text {
+        at: [0, 0],
+        size: 10,
+        color: [0, 0, 0, 255],
+        text: "0000000000".into(),
+    }];
     let update = serde_json::to_string(&api::Response::Update(api::Update {
-        state: vec![],
+        state: vec![0; 10],
         outputs: vec![],
-        graphics: vec![api::Shape::Text {
-            at: [0, 0],
-            size: 10,
-            color: [0, 0, 0, 255],
-            text: "0000000000".into(),
-        }],
+        graphics: graphics.clone(),
     }))
     .unwrap();
+    let outputs = serde_json::to_string(&api::Response::StableOutputs(api::StableOutputs {
+        outputs: vec![],
+        graphics,
+    }))
+    .unwrap();
+    let transition =
+        serde_json::to_string(&api::Response::StableTransition(api::StateTransition {
+            state: vec![0; 10],
+            outputs_changed: false,
+            fixed_point: true,
+        }))
+        .unwrap();
+    let zeros = "0,0,0,0,0,0,0,0,0,0";
+    let stored = 16384 + update.find(zeros).unwrap();
+    let rendered = 24576 + outputs.find("0000000000").unwrap();
+    let sampled = 28672 + transition.find(zeros).unwrap();
     let digits = 16384 + update.find("0000000000").unwrap();
     let mut data = String::new();
     let mut add = |at: usize, json: &str| {
@@ -134,22 +152,42 @@ fn clock_plugin() -> Plugin {
     let update = add(16384, &update);
     let contract = add(
         20480,
-        &serde_json::to_string(&api::Response::StableContract(None)).unwrap(),
+        r#"{"type":"stable_contract","data":{"outputs":[],"graphics_inputs":[],"state_inputs":[]}}"#,
     );
+    let outputs = add(24576, &outputs);
+    let transition = add(28672, &transition);
+    // Stable requests end in the 19 bytes of decimal digits and commas, then ]}}.
+    let tail = zeros.len() + 3;
     // Locate "unix" within the escaped {"unix_seconds":...} argument.
     let marker = u32::from_le_bytes(*b"unix");
     let skip = r#"unix_seconds\":"#.len();
     let wasm = wat::parse_str(format!(r#"(module (memory (export "memory") 1) {data}
-        (func (export "slew_abi4_wasmtime") (result i32) i32.const 4)
+        (func (export "slew_abi5") (result i32) i32.const 5)
         (func (export "slew_wall_clock_version") (result i32) i32.const 1)
         (func (export "slew_wall_clock") (result i64) i64.const {metadata})
         (func (export "slew_buffer") (param i32) (result i32) i32.const 0)
         (func (export "slew_call") (param $n i32) (result i64) (local $p i32)
             i32.const 9 i32.load8_u i32.const 100 i32.eq if i64.const {manifest} return end
-            i32.const 9 i32.load8_u i32.const 101 i32.ne if i64.const {contract} return end
+            i32.const 9 i32.load8_u i32.const 101 i32.ne if
+                i32.const 16 i32.load8_u i32.const 99 i32.eq if i64.const {contract} return end
+                i32.const {sampled} local.get $n i32.const {tail} i32.sub i32.const 19 memory.copy
+                i32.const 16 i32.load8_u i32.const 116 i32.eq if i64.const {transition} return end
+                loop $render
+                    i32.const {rendered} local.get $p i32.add
+                    i32.const {sampled} local.get $p i32.const 2 i32.mul i32.add i32.load8_u i32.store8
+                    local.get $p i32.const 1 i32.add local.tee $p i32.const 10 i32.lt_u br_if $render
+                end
+                i64.const {outputs} return
+            end
             loop $scan
                 local.get $p i32.load i32.const {marker} i32.eq if
                     i32.const {digits} local.get $p i32.const {skip} i32.add i32.const 10 memory.copy
+                    i32.const 0 local.set $p
+                    loop $save
+                        i32.const {stored} local.get $p i32.const 2 i32.mul i32.add
+                        i32.const {digits} local.get $p i32.add i32.load8_u i32.store8
+                        local.get $p i32.const 1 i32.add local.tee $p i32.const 10 i32.lt_u br_if $save
+                    end
                     i64.const {update} return
                 end
                 local.get $p i32.const 1 i32.add local.tee $p local.get $n i32.lt_u br_if $scan

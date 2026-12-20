@@ -1,8 +1,7 @@
 use super::*;
 fn module(version: u32, call: &str, bytes: &[u8]) -> Vec<u8> {
     let manifest = Manifest {
-        execution: Default::default(),
-        abi: 4,
+        abi: 5,
         id: "raster.test".into(),
         version: "1".into(),
         name: "Raster".into(),
@@ -21,7 +20,7 @@ fn module(version: u32, call: &str, bytes: &[u8]) -> Vec<u8> {
     wat::parse_str(format!(
         r#"(module (memory (export "memory") 1)
         (data (i32.const 4096) "{}") (data (i32.const 8192) "{}")
-        (func (export "slew_abi4_wasmtime") (result i32) i32.const 4)
+        (func (export "slew_abi5") (result i32) i32.const 5)
         (func (export "slew_buffer") (param i32) (result i32) i32.const 0)
         (func (export "slew_call") (param i32) (result i64) i64.const {})
         (func (export "slew_raster_version") (result i32) i32.const {version})

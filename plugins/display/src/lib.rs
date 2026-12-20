@@ -115,12 +115,12 @@ fn respond(request: Request) -> Result<Response, String> {
             model::tool(&config.tool)?
                 .0
                 .validate_stable_config(&config)?;
-            Response::StableContract(Some(StableContract {
+            Response::StableContract(StableContract {
                 outputs: vec![],
                 no_graphics: true,
                 graphics_inputs: vec![],
                 state_inputs: Some((0..7).collect()),
-            }))
+            })
         }
         Request::StableOutputs(r) => {
             let frame::Output::Outputs(out) = stable(r, frame::Operation::Outputs)? else {
@@ -137,15 +137,8 @@ fn respond(request: Request) -> Result<Response, String> {
         Request::Evaluate(r) => {
             let (tool, side) = model::tool(&r.tool)?;
             tool.validate_evaluation(&r)?;
-            let state = if matches!(r.event, Event::Reset) {
-                let mut s = State::new(side);
-                s.clock = state::known(r.inputs[0]).unwrap_or(2) as u8;
-                s
-            } else {
-                let mut s = State::decode(&r.state, side)?;
-                s.sample(&r.inputs, side)?;
-                s
-            };
+            let mut state = State::new(side);
+            state.clock = state::known(r.inputs[0]).unwrap_or(2) as u8;
             // Only explicit state crosses calls. No hidden framebuffer or render counter.
             let out = outputs(tool);
             Response::Update(Update {

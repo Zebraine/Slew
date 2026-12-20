@@ -1,24 +1,9 @@
-//! Exercise the actual portable artifact through both runtime transports.
+//! Exercise the Wasm artifact through Stable actions and transitions.
 use slew_plugin::{Plugin, Registry};
 use slew_plugin_api::{
     interaction::{InputEvent, Key},
     *,
 };
-fn event(key: Key, pressed: bool) -> Event {
-    Event::Action {
-        id: "key".into(),
-        argument: InputEvent::Key { key, pressed }.argument(),
-    }
-}
-fn request(c: &Component, inputs: &[Signal], state: &[u8], event: Event) -> Evaluation {
-    Evaluation {
-        tool: c.tool.id.clone(),
-        properties: c.properties.clone(),
-        inputs: inputs.to_vec(),
-        state: state.to_vec(),
-        event,
-    }
-}
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args_os().nth(1).ok_or("Expected input.wasm")?;
     let plugin = Plugin::load(&std::fs::read(&path)?)?;
@@ -43,22 +28,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             error: 0,
         })
         .collect();
-    let mut slow = plugin.instantiate(&c)?;
-    let mut fast = plugin
-        .instantiate_stable(&c)?
-        .ok_or("Stable contract missing")?;
+    let mut fast = plugin.instantiate_stable(&c)?;
     assert!(fast.uses_linear_memory());
-    let reset = slow.evaluate(&c, request(&c, &values, &[], Event::Reset))?;
+    let reset = fast.reset(&values)?;
     let mut state = reset.state;
-    let mut isolated = plugin.instantiate_stable(&c)?.unwrap();
+    let mut isolated = plugin.instantiate_stable(&c)?;
     assert_eq!(isolated.reset(&values)?.outputs[3].value, 0);
-    for (ev, held, count) in [
-        (event(Key::ArrowUp, true), 1, 1),
-        (event(Key::ArrowUp, true), 1, 1),
-        (event(Key::ArrowLeft, true), 5, 2),
-        (event(Key::ArrowUp, false), 4, 3),
+    for (key, pressed, held, count) in [
+        (Key::ArrowUp, true, 1, 1),
+        (Key::ArrowUp, true, 1, 1),
+        (Key::ArrowLeft, true, 5, 2),
+        (Key::ArrowUp, false, 4, 3),
     ] {
-        let out = slow.evaluate(&c, request(&c, &values, &state, ev))?;
+        let out = fast.action(
+            &values,
+            &state,
+            "key".into(),
+            InputEvent::Key { key, pressed }.argument(),
+        )?;
         assert_eq!(out.outputs[3].value, held);
         assert_eq!(out.outputs[8].value, count);
         assert_eq!(fast.outputs(&values, &out.state)?.outputs, out.outputs);
@@ -74,12 +61,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (1, 0, 0, 0, 0),
     ] {
         values[0].value = clock;
-        let out = slow.evaluate(&c, request(&c, &values, &state, Event::Propagate))?;
         let transition = fast.transition(&values, &state)?;
-        assert_eq!(transition.state, out.state);
-        let display = fast.outputs(&values, &transition.state)?;
-        assert_eq!(display.outputs, out.outputs);
-        assert_eq!(display.graphics, out.graphics);
+        let out = fast.outputs(&values, &transition.state)?;
+        assert_eq!(
+            fast.outputs_headless(&values, &transition.state)?.outputs,
+            out.outputs
+        );
         assert_eq!(
             (
                 out.outputs[6].value,
@@ -96,17 +83,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         state = transition.state;
     }
-    let released = slow.evaluate(
-        &c,
-        request(
-            &c,
-            &values,
-            &state,
-            Event::Action {
-                id: "key".into(),
-                argument: InputEvent::ReleaseAll {}.argument(),
-            },
-        ),
+    let released = fast.action(
+        &values,
+        &state,
+        "key".into(),
+        InputEvent::ReleaseAll {}.argument(),
     )?;
     assert_eq!(released.outputs[3].value, 0);
     assert_eq!(released.outputs[8].value, 0);
@@ -121,7 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         write_fixture(&registry, &c, &path, &fixture)?;
     }
     println!(
-        "Input plugin: metadata, event/linear-memory parity, queue, edges, isolation, reset, circuit routing and file roundtrip verified"
+        "Input plugin: metadata, visual and headless outputs, queue, edges, isolation, reset, circuit routing and file roundtrip verified"
     );
     Ok(())
 }

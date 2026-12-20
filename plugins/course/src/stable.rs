@@ -3,30 +3,27 @@ use slew_core::Value;
 use slew_plugin_api::*;
 use std::sync::OnceLock;
 
-pub fn contract(config: StableConfig) -> Result<Option<StableContract>, String> {
+pub fn contract(config: StableConfig) -> Result<StableContract, String> {
     let tool = graphics::manifest()
         .tools
         .iter()
         .find(|t| t.id == config.tool)
         .ok_or("Unknown tool")?;
     tool.validate_stable_config(&config)?;
-    Ok(describe(&config.tool, &config.properties).cloned())
+    Ok(describe(&config.tool).clone())
 }
-fn describe(tool: &str, properties: &Properties) -> Option<&'static StableContract> {
+fn describe(tool: &str) -> &'static StableContract {
     if tool == "riscv-probe" {
         static PROBE: OnceLock<StableContract> = OnceLock::new();
-        return Some(PROBE.get_or_init(|| StableContract {
+        return PROBE.get_or_init(|| StableContract {
             outputs: vec![],
             no_graphics: true,
             graphics_inputs: vec![0],
             state_inputs: None,
-        }));
-    }
-    if !matches!(properties["trigger"].as_str(), "rising" | "falling") {
-        return None;
+        });
     }
     static REGISTER: OnceLock<StableContract> = OnceLock::new();
-    Some(REGISTER.get_or_init(|| StableContract {
+    REGISTER.get_or_init(|| StableContract {
         outputs: vec![
             OutputDependency {
                 port: 0,
@@ -40,7 +37,7 @@ fn describe(tool: &str, properties: &Properties) -> Option<&'static StableContra
         no_graphics: true,
         graphics_inputs: vec![],
         state_inputs: Some(vec![2, 3, 4, 5]),
-    }))
+    })
 }
 fn validate(
     tool_id: &str,
@@ -54,9 +51,7 @@ fn validate(
         .find(|t| t.id == tool_id)
         .ok_or("Unknown tool")?;
     tool.validate_stable_values(tool_id, properties, inputs, state)?;
-    let contract = describe(tool_id, properties)
-        .ok_or("This configuration does not support stable-state execution.")?;
-    contract.validate_state(state)
+    describe(tool_id).validate_state(state)
 }
 pub fn frame(
     config: &StableConfig,

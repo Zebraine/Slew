@@ -1,4 +1,4 @@
-//! Independent third TTL batch. Explicit instance state is shared by both protocols.
+//! Independent third TTL batch. Stable requests use explicit instance state.
 mod graphics;
 pub mod model;
 mod state;
@@ -36,7 +36,7 @@ fn tool(id: &str) -> Result<&'static Tool, String> {
         .find(|t| t.id == id)
         .ok_or_else(|| "Unknown sequential tool".into())
 }
-fn contract(config: StableConfig) -> Result<Option<StableContract>, String> {
+fn contract(config: StableConfig) -> Result<StableContract, String> {
     let tool = tool(&config.tool)?;
     tool.validate_stable_config(&config)?;
     let chip = Chip::parse(&config.tool).expect("validated tool");
@@ -45,7 +45,7 @@ fn contract(config: StableConfig) -> Result<Option<StableContract>, String> {
     } else {
         vec![]
     };
-    Ok(Some(StableContract {
+    Ok(StableContract {
         outputs: OUTPUTS
             .map(|pin| OutputDependency {
                 port: chip.index(pin) as u8,
@@ -62,7 +62,7 @@ fn contract(config: StableConfig) -> Result<Option<StableContract>, String> {
                 .map(|(i, _)| i as u8)
                 .collect(),
         ),
-    }))
+    })
 }
 fn outputs(
     chip: Chip,
@@ -150,11 +150,7 @@ fn respond(request: Request) -> Result<Response, String> {
                 return Err("74165 has no runtime actions".into());
             }
             let chip = Chip::parse(&r.tool).expect("validated tool");
-            let mut state = if matches!(r.event, Event::Reset) {
-                State::default()
-            } else {
-                State::decode(&r.state)?
-            };
+            let mut state = State::default();
             state.sample(chip, &r.inputs);
             let out = outputs(chip, &r.properties, &r.inputs, &state, false);
             Response::Update(Update {

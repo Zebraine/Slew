@@ -1,7 +1,6 @@
-//! Execute independently built Wasm through both simulation protocols.
+//! Execute independently built Wasm through Stable execution.
 use slew_core::{Bit, Value};
 use slew_plugin::{Plugin, Registry};
-use slew_plugin_api::{Evaluation, Event};
 use slew_ttl_combinational_plugin::{model::Chip, validation::*};
 #[path = "check/networks.rs"]
 mod networks;
@@ -22,10 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let chip = Chip::parse(&c.tool.id).unwrap();
         for internal in [false, true] {
             c.properties.insert("internal".into(), internal.to_string());
-            let mut event = plugin.instantiate(&c)?;
-            let mut stable = plugin
-                .instantiate_stable(&c)?
-                .ok_or("Missing combinational contract")?;
+            let mut stable = plugin.instantiate_stable(&c)?;
             assert!(stable.uses_linear_memory());
             let zero = signals(chip, &"0".repeat(chip.kind.inputs().len()));
             stable.reset(&zero)?;
@@ -36,19 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut hash = HASH_START;
                 for values in cases {
                     let inputs = signals(chip, &values);
-                    let slow = event.evaluate(
-                        &c,
-                        Evaluation {
-                            tool: c.tool.id.clone(),
-                            properties: c.properties.clone(),
-                            inputs: inputs.clone(),
-                            state: vec![],
-                            event: Event::Propagate,
-                        },
-                    )?;
                     let fast = stable.outputs(&inputs, &[])?;
-                    assert_eq!(slow.outputs, fast.outputs, "{} {values}", c.tool.id);
-                    assert_eq!(slow.graphics, fast.graphics);
                     assert_eq!(!fast.graphics.is_empty(), internal);
                     let headless = stable.outputs_headless(&inputs, &[])?;
                     assert_eq!(headless.outputs, fast.outputs);
@@ -85,7 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     registry.insert(plugin)?;
     networks::run(&registry);
     println!(
-        "TTL combinational: {count} reference cases through event and linear-memory APIs; geometry, supply release, bus conflicts, hierarchy, roundtrip and missing-module checks passed"
+        "TTL combinational: {count} reference cases through Stable linear-memory calls; geometry, supply release, bus conflicts, hierarchy, roundtrip and missing-module checks passed"
     );
     Ok(())
 }

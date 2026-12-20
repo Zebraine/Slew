@@ -24,8 +24,7 @@ fn wasm_entry(response: &Response, abi: u32, entry: &str, call: &str) -> Vec<u8>
 }
 fn manifest() -> Manifest {
     Manifest {
-        execution: Default::default(),
-        abi: 4,
+        abi: 5,
         id: "test.example".into(),
         version: "1.0".into(),
         name: "Test".into(),
@@ -43,10 +42,15 @@ fn manifest() -> Manifest {
 #[test]
 fn requires_exactly_one_matching_abi_entry_before_start() {
     let m = Response::Manifest(manifest());
-    for name in ["slew_abi", "slew_abi4_other", "slew_abi4_both"] {
+    for name in [
+        "slew_abi",
+        "slew_abi4_wasmtime",
+        "slew_abi4_other",
+        "slew_abi4_both",
+    ] {
         assert!(admission::validate(&wasm_entry(&m, 4, name, "")).is_err());
     }
-    for abi in [1, 2, 3, 5] {
+    for abi in [1, 2, 3, 4, 6] {
         assert!(
             Plugin::load(&wasm(&m, abi, ""))
                 .err()
@@ -56,7 +60,7 @@ fn requires_exactly_one_matching_abi_entry_before_start() {
     }
     let ambiguous = wat::parse_str(
         r#"(module
-        (func (export "slew_abi") (export "slew_abi4_wasmtime") (result i32) i32.const 4)
+        (func (export "slew_abi") (export "slew_abi5") (result i32) i32.const 5)
         (func $stop unreachable) (start $stop))"#,
     )
     .unwrap();
@@ -72,7 +76,7 @@ fn requires_exactly_one_matching_abi_entry_before_start() {
 fn admission_rejects_malformed_binaries_and_disabled_proposals() {
     let module = |extra: &str| {
         wat::parse_str(format!(
-            r#"(module {extra} (func (export "{ABI_ENTRY}") (result i32) i32.const 4))"#
+            r#"(module {extra} (func (export "{ABI_ENTRY}") (result i32) i32.const {ABI_VERSION}))"#
         ))
         .unwrap()
     };
@@ -111,7 +115,7 @@ fn growth_reaches_the_limit_then_traps_and_bounds_remain_checked() {
     let m = Response::Manifest(manifest());
     let grow = "i32.const 255 memory.grow drop i32.const 16777215 i32.const 1 i32.store8";
     let cache = crate::module_cache::ModuleMemoryCache::default();
-    let bytes = wasm(&m, 4, grow);
+    let bytes = wasm(&m, ABI_VERSION, grow);
     cache.load_compact(&bytes).unwrap();
     // The same cache must not reuse a compact compilation for the default policy.
     assert_eq!(
@@ -126,7 +130,7 @@ fn growth_reaches_the_limit_then_traps_and_bounds_remain_checked() {
         "i32.const 1 memory.grow drop",
         "i32.const 16777216 i32.load8_u drop",
     ] {
-        let bytes = wasm(&m, 4, &format!("{grow} {violation}"));
+        let bytes = wasm(&m, ABI_VERSION, &format!("{grow} {violation}"));
         assert!(Plugin::load(&bytes).is_err());
         assert!(cache.load_compact(&bytes).is_err());
     }
@@ -135,7 +139,7 @@ fn growth_reaches_the_limit_then_traps_and_bounds_remain_checked() {
 #[test]
 fn handshake_definition_identity_duplicates_and_imports_are_checked() {
     let m = manifest();
-    let bytes = wasm(&Response::Manifest(m.clone()), 4, "");
+    let bytes = wasm(&Response::Manifest(m.clone()), ABI_VERSION, "");
     let mut registry = Registry::default();
     registry.load(&bytes).unwrap();
     assert!(registry.load(&bytes).is_err());
@@ -153,15 +157,15 @@ fn handshake_definition_identity_duplicates_and_imports_are_checked() {
 #[test]
 fn runaway_code_invalid_memory_and_oversized_messages_fail_boundedly() {
     let response = Response::Manifest(manifest());
-    assert!(Plugin::load(&wasm(&response, 4, "(loop $forever br $forever)")).is_err());
-    assert!(Plugin::load(&wasm(&response, 4, "unreachable")).is_err());
-    let mut bytes = wasm(&response, 4, "");
+    assert!(Plugin::load(&wasm(&response, ABI_VERSION, "(loop $forever br $forever)")).is_err());
+    assert!(Plugin::load(&wasm(&response, ABI_VERSION, "unreachable")).is_err());
+    let mut bytes = wasm(&response, ABI_VERSION, "");
     bytes[0] = 1;
     assert!(Plugin::load(&bytes).is_err());
     assert!(Plugin::load(&vec![0; MAX_MODULE + 1]).is_err());
     let invalid = wat::parse_str(
         r#"(module (memory (export "memory") 1)
-        (func (export "slew_abi4_wasmtime") (result i32) i32.const 4)
+        (func (export "slew_abi5") (result i32) i32.const 5)
         (func (export "slew_buffer") (param i32) (result i32) i32.const 65530)
         (func (export "slew_call") (param i32) (result i64) i64.const 0))"#,
     )
@@ -171,7 +175,7 @@ fn runaway_code_invalid_memory_and_oversized_messages_fail_boundedly() {
         abi: 9,
         ..manifest()
     });
-    assert!(Plugin::load(&wasm(&bad, 4, "")).is_err());
+    assert!(Plugin::load(&wasm(&bad, ABI_VERSION, "")).is_err());
 }
 #[test]
 fn protocol_rejects_unknown_fields_and_noncanonical_signals() {
@@ -234,7 +238,7 @@ fn evaluation_validates_actions_outputs_graphics_state_and_fuel() {
         wat::parse_str(format!(
             r#"(module (memory (export "memory") 8)
           (data (i32.const 4096) "{m}") (data (i32.const 32768) "{r}")
-          (func (export "slew_abi4_wasmtime") (result i32) i32.const 4)
+          (func (export "slew_abi5") (result i32) i32.const 5)
           (func (export "slew_buffer") (param i32) (result i32) i32.const 0)
           (func (export "slew_call") (param $n i32) (result i64)
             local.get $n i32.const {describe_len} i32.eq
@@ -336,7 +340,7 @@ fn instance_enforces_memory_table_and_response_limits() {
             r#"(module
             (memory (export "memory") {pages}) (table {entries} funcref)
             (data (i32.const 4096) "{data}")
-            (func (export "slew_abi4_wasmtime") (result i32) i32.const 4)
+            (func (export "slew_abi5") (result i32) i32.const 5)
             (func (export "slew_buffer") (param i32) (result i32) i32.const 0)
             (func (export "slew_call") (param i32) (result i64) i64.const {}))"#,
             ((response_len as u64) << 32) | 4096
@@ -360,31 +364,22 @@ mod module_cache;
 mod module_memory;
 
 #[test]
-fn execution_metadata_is_required_and_strict() {
-    let mut json = serde_json::to_value(manifest()).unwrap();
-    json.as_object_mut().unwrap().remove("execution");
-    assert!(serde_json::from_value::<Manifest>(json.clone()).is_err());
-    for bad in [
-        serde_json::Value::Null,
-        serde_json::json!({"fuel":"portable","engines":"wasmtime"}),
-        serde_json::json!({"fuel":"engine-specific","engines":"auto"}),
-        serde_json::json!({"fuel":"engine-specific","engines":"wasmtime","budget":1}),
+fn manifest_rejects_retired_execution_metadata_and_old_versions() {
+    let json = serde_json::to_value(manifest()).unwrap();
+    assert!(json.get("execution").is_none());
+    for (key, value) in [
+        (
+            "execution",
+            serde_json::json!({"fuel":"engine-specific","engines":"wasmtime"}),
+        ),
+        ("engines", serde_json::json!("wasmtime")),
     ] {
-        json["execution"] = bad;
-        assert!(serde_json::from_value::<Manifest>(json.clone()).is_err());
+        let mut bad = json.clone();
+        bad[key] = value;
+        assert!(serde_json::from_value::<Manifest>(bad).is_err());
     }
-    json["execution"] = serde_json::to_value(Execution::default()).unwrap();
-    assert_eq!(
-        serde_json::from_value::<Manifest>(json.clone()).unwrap(),
-        manifest()
-    );
-    for abi in 1..=3 {
-        json["abi"] = abi.into();
-        assert!(
-            serde_json::from_value::<Manifest>(json.clone())
-                .unwrap()
-                .validate()
-                .is_err()
-        );
+    for abi in 1..ABI_VERSION {
+        let m = Manifest { abi, ..manifest() };
+        assert!(Plugin::load(&wasm(&Response::Manifest(m), ABI_VERSION, "")).is_err());
     }
 }

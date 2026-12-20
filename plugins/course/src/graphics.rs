@@ -123,7 +123,6 @@ fn build_manifest() -> Manifest {
     })
     .collect();
     Manifest {
-        execution: Default::default(),
         abi: ABI_VERSION,
         id: "org.slew.course".into(),
         version: "1.0.0".into(),

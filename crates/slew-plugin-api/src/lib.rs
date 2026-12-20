@@ -1,8 +1,8 @@
 //! Versioned plugin wire contract. Base messages are UTF-8 JSON, enum tags snake_case.
 //!
-//! ABI 4 modules export memory, slew_abi4_wasmtime: () -> i32 (returns 4),
+//! ABI 5 modules export memory, slew_abi5: () -> i32 (returns 5),
 //! slew_buffer: (i32) -> i32 and slew_call: (i32) -> i64.
-//! Describe must declare Wasmtime execution and engine-specific fuel.
+//! Wasmtime is the only runtime. Every tool configuration must provide a Stable contract.
 //! The host allocates an initialized request buffer, writes exactly the requested bytes,
 //! then calls with that length. The returned integer packs response length in the high
 //! 32 bits and offset in the low 32 bits. Response storage remains valid until the next
@@ -10,7 +10,7 @@
 //!
 //! Describe is called on a disposable instance. Each simulated component gets a fresh
 //! instance. Evaluate's explicit state is runtime-only, initially empty. Reset must
-//! initialize state and outputs; Propagate must be stable with unchanged inputs/state.
+//! initialize state and outputs. Use StableTransition and StableOutputs for simulation.
 //! Input and output arrays contain one entry for EVERY port (input-port output entries
 //! are ignored). Output widths must match the declared ports. Inputs are sampled before
 //! any component's new drives are committed. Actions are explicit UI requests.
@@ -32,7 +32,7 @@
 //! edit or Reset creates a new VM; moves and rewiring retain the VM and explicit state.
 //! The optional [`reconfiguration`] policy can explicitly retain state across selected
 //! property edits; absent that policy, property edits start from Reset as before.
-//! Hosts may skip Propagate when the sampled inputs have not changed. Do not use the
+//! Hosts may reuse results according to declared dependencies. Do not use the
 //! invocation count as a clock. Stateful edge detection belongs in explicit state.
 //! Action arguments are UTF-8, at most 1024 bytes; actions without an argument use "".
 //! Invalid responses, traps or exhausted fuel fault the instance until Reset: output
@@ -44,7 +44,7 @@
 //! allocation), 256 KiB UTF-8 messages, and 64 KiB opaque state. Metadata constraints
 //! are enforced by `Manifest::validate` and `Tool::validate_evaluation/validate_update`.
 //!
-//! See [`StableContract`] for opt-in stable execution and [`StateTransition`]
+//! See [`StableContract`] for mandatory Stable execution and [`StateTransition`]
 //! for explicit cache promises. These capabilities are independent of saved tools.
 pub mod audio;
 pub mod frame;
@@ -59,30 +59,9 @@ use serde::{Deserialize, Serialize};
 pub use stable::*;
 use std::collections::BTreeMap;
 
-pub const ABI_VERSION: u32 = 4;
-pub const ABI_ENTRY: &str = "slew_abi4_wasmtime";
+pub const ABI_VERSION: u32 = 5;
+pub const ABI_ENTRY: &str = "slew_abi5";
 
-/// Required ABI 4 wire values. Unknown runtimes and metering policies fail decoding.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Execution {
-    fuel: FuelMeter,
-    engines: Runtime,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-enum FuelMeter {
-    #[default]
-    #[serde(rename = "engine-specific")]
-    EngineSpecific,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-enum Runtime {
-    #[default]
-    #[serde(rename = "wasmtime")]
-    Wasmtime,
-}
 pub const MAX_MESSAGE: usize = 256 * 1024;
 pub const MAX_STATE: usize = 64 * 1024;
 pub type Properties = BTreeMap<String, String>;
@@ -91,7 +70,6 @@ pub type Properties = BTreeMap<String, String>;
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub abi: u32,
-    pub execution: Execution,
     pub id: String,
     pub version: String,
     pub name: String,
@@ -188,7 +166,6 @@ pub struct Component {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Event {
     Reset,
-    Propagate,
     Action { id: String, argument: String },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -231,7 +208,7 @@ pub enum Request {
 pub enum Response {
     Manifest(Manifest),
     Update(Update),
-    StableContract(Option<StableContract>),
+    StableContract(StableContract),
     StableOutputs(StableOutputs),
     StableTransition(StateTransition),
     Error(String),

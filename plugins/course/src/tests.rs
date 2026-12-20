@@ -1,4 +1,16 @@
 use super::*;
+fn advance(request: &mut Evaluation) -> StableOutputs {
+    let mut phase = StableEvaluation {
+        tool: request.tool.clone(),
+        properties: request.properties.clone(),
+        inputs: request.inputs.clone(),
+        state: request.state.clone(),
+    };
+    phase.state = stable::sample(phase.clone()).unwrap();
+    request.state.clone_from(&phase.state);
+    stable::outputs(phase).unwrap()
+}
+
 fn update(request: Evaluation) -> Update {
     let tool = graphics::manifest()
         .tools
@@ -79,11 +91,11 @@ fn image_import_replaces_all_words_atomically_and_preserves_clock() {
         };
         assert!(evaluate(request.clone()).is_err());
     }
-    request.event = Event::Propagate;
-    assert_eq!(update(request.clone()).state, initial);
+    assert_eq!(advance(&mut request).outputs[0].value, 0);
+    assert_eq!(request.state, initial);
     request.state = imported.state;
     request.inputs[3].value = 1;
-    assert_eq!(update(request.clone()).outputs[0].value, 42);
+    assert_eq!(advance(&mut request).outputs[0].value, 42);
     request.event = Event::Reset;
     assert_eq!(update(request).outputs[0].value, 0);
 }
@@ -119,12 +131,10 @@ fn manifest_and_state_transport_keep_clock_words_and_runtime_actions() {
     let first = update(request.clone());
     assert_eq!(first.outputs[0].value, 0);
     request.state = first.state;
-    request.event = Event::Propagate;
     request.inputs[3].value = 1;
-    let next = update(request.clone());
+    let next = advance(&mut request);
     assert_eq!(next.outputs[0].value, 42);
     assert_eq!(next.outputs[1].value, 0);
-    request.state = next.state;
     request.event = Event::Action {
         id: "write".into(),
         argument: "1 DEADBEEF".into(),
@@ -175,7 +185,7 @@ fn stable_capabilities_are_configuration_specific_and_reject_invalid_requests() 
             tool: c.tool.id.clone(),
             properties: c.properties.clone(),
         };
-        let contract = stable::contract(config.clone()).unwrap().unwrap();
+        let contract = stable::contract(config.clone()).unwrap();
         contract.validate(&c.tool).unwrap();
         let mut invalid = config.clone();
         invalid.tool = "missing".into();
@@ -183,25 +193,50 @@ fn stable_capabilities_are_configuration_specific_and_reject_invalid_requests() 
         invalid = config.clone();
         invalid.properties.insert("extra".into(), "true".into());
         assert!(stable::contract(invalid).is_err());
-        if c.tool.id == "register-file" {
-            for trigger in ["high", "low"] {
-                let mut config = config.clone();
-                config.properties.insert("trigger".into(), trigger.into());
-                assert!(stable::contract(config.clone()).unwrap().is_none());
-                let request = StableEvaluation {
-                    tool: config.tool,
-                    properties: config.properties,
-                    inputs: c
-                        .tool
-                        .ports
-                        .iter()
-                        .map(|p| Value::known(p.width, 0).into())
-                        .collect(),
-                    state: vec![],
-                };
-                assert!(stable::outputs(request.clone()).is_err());
-                assert!(stable::sample(request).is_err());
-            }
+    }
+}
+
+#[test]
+fn stable_level_triggers_follow_data_only_while_active() {
+    let c = graphics::manifest().components().remove(0);
+    for (trigger, active) in [("high", 1), ("low", 0)] {
+        let mut properties = c.properties.clone();
+        properties.insert("trigger".into(), trigger.into());
+        let config = StableConfig {
+            tool: c.tool.id.clone(),
+            properties,
+        };
+        stable::contract(config.clone())
+            .unwrap()
+            .validate(&c.tool)
+            .unwrap();
+        let mut request = StableEvaluation {
+            tool: config.tool,
+            properties: config.properties,
+            inputs: c
+                .tool
+                .ports
+                .iter()
+                .map(|p| Value::known(p.width, 1).into())
+                .collect(),
+            state: vec![],
+        };
+        for (clock, data, expected) in [
+            (1 - active, 5, 0),
+            (active, 6, 6),
+            (active, 7, 7),
+            (1 - active, 8, 7),
+        ] {
+            request.inputs[3].value = clock;
+            request.inputs[2].value = data;
+            let next = stable::transition(request.clone()).unwrap();
+            assert!(next.fixed_point);
+            request.state = next.state;
+            assert_eq!(stable::sample(request.clone()).unwrap(), request.state);
+            assert_eq!(
+                stable::outputs(request.clone()).unwrap().outputs[0].value,
+                expected
+            );
         }
     }
 }

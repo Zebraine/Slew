@@ -5,10 +5,9 @@ use slew_plugin::Plugin;
 
 /// A standalone Wasm test tool with a conservative input dependency, explicit
 /// state and optional faults. No native callback stands in for plugin execution.
-fn module(id: &str, contract: Option<api::StableContract>, fault: &str) -> Plugin {
+fn module(id: &str, contract: api::StableContract, fault: &str) -> Plugin {
     use api::*;
     let manifest = Manifest {
-        execution: Default::default(),
         abi: ABI_VERSION,
         id: id.into(),
         version: "1".into(),
@@ -48,7 +47,11 @@ fn module(id: &str, contract: Option<api::StableContract>, fault: &str) -> Plugi
     };
     let responses = [
         Response::Manifest(manifest),
-        Response::StableContract(contract),
+        if fault == "contract" {
+            Response::Error("missing contract".into())
+        } else {
+            Response::StableContract(contract)
+        },
         Response::Update(Update {
             outputs: outputs.clone(),
             state: vec![],
@@ -200,8 +203,8 @@ fn module(id: &str, contract: Option<api::StableContract>, fault: &str) -> Plugi
     .unwrap();
     Plugin::load(&bytes).unwrap()
 }
-fn contract(combinational: bool, state: bool) -> Option<api::StableContract> {
-    Some(api::StableContract {
+fn contract(combinational: bool, state: bool) -> api::StableContract {
+    api::StableContract {
         outputs: vec![api::OutputDependency {
             port: 0,
             inputs: if combinational { vec![1] } else { vec![] },
@@ -209,7 +212,7 @@ fn contract(combinational: bool, state: bool) -> Option<api::StableContract> {
         no_graphics: false,
         graphics_inputs: vec![],
         state_inputs: state.then_some(vec![1]),
-    })
+    }
 }
 fn library(c: &mut Circuit, registry: &mut Registry, plugin: Plugin) -> Id {
     let definition = plugin.manifest().components().remove(0);
@@ -258,21 +261,26 @@ fn declared_plugin_feedback_and_state_feedback_cache_at_the_fixed_point() {
     }
 }
 #[test]
-fn missing_capabilities_reject_atomically_and_module_replacement_recovers() {
+fn missing_contract_rejects_atomically_and_module_replacement_recovers() {
     let mut c = Circuit::default();
     let mut registry = Registry::default();
-    let p = library(&mut c, &mut registry, module("test", None, ""));
+    let p = library(
+        &mut c,
+        &mut registry,
+        module("test", contract(false, false), "contract"),
+    );
     let mut sim = Simulator::default();
     sim.set_plugins(registry);
     sim.synchronize(&c);
     let before = (sim.steps(), sim.pending_count());
     assert_eq!(
         sim.settle_compiled().unwrap_err().reason,
-        Failure::UnsupportedComponent(p)
+        failure(p, "missing contract".into())
     );
     assert_eq!(before, (sim.steps(), sim.pending_count()));
+    assert_eq!(sim.runtime_plugin_failure(), Some("missing contract"));
     sim.advance(32);
-    assert_eq!(sim.port_value(p, 0), Some(Value::known(1, 1)));
+    assert_eq!(sim.port_value(p, 0), Some(Value::filled(1, Bit::Error)));
     let mut replacement = Registry::default();
     replacement
         .insert(module("test", contract(false, false), ""))
@@ -303,8 +311,11 @@ fn child(p: &mut Project, registry: &mut Registry, plugin: Plugin) -> (Id, Id, I
 fn missing_child_contract_rejects_before_any_instance_advances() {
     let mut p = Project::default();
     let mut registry = Registry::default();
-    let (definition, unsupported, _, _) =
-        child(&mut p, &mut registry, module("unsupported", None, ""));
+    let (definition, unsupported, _, _) = child(
+        &mut p,
+        &mut registry,
+        module("unsupported", contract(false, false), "contract"),
+    );
     let c = p.instance(definition, Point::ZERO).unwrap();
     let instance = p.main_circuit_mut().circuit.add_component(c);
     let pin = add(&mut p.main_circuit_mut().circuit, Kind::Pin);
@@ -321,7 +332,7 @@ fn missing_child_contract_rejects_before_any_instance_advances() {
         sim.settle_compiled().unwrap_err(),
         crate::stable::Error {
             path: vec![instance],
-            reason: Failure::UnsupportedComponent(unsupported)
+            reason: failure(unsupported, "missing contract".into())
         }
     );
     assert_eq!(
@@ -419,9 +430,18 @@ fn check_failed_sample(accelerated: bool) {
     constant.constant = 0;
     link(c, (address, 0), (ram, 1));
     let mut sim = ProjectSimulator::default();
-    sim.set_plugins(registry);
+    // Establish low clock history before installing the stateful guests. Both
+    // schedulers now invoke transitions, so setup must not consume the fault.
+    let mut initial = Registry::default();
+    for id in ["good", "bad"] {
+        initial
+            .insert(module(id, contract(false, false), ""))
+            .unwrap();
+    }
+    sim.set_plugins(initial);
     sim.synchronize(&p, p.main);
-    sim.advance(128);
+    sim.settle_compiled().unwrap();
+    sim.set_plugins(registry);
     sim.set_input(data, 1);
     sim.set_input(clock, 1);
     let error = sim.settle_compiled().unwrap_err();
@@ -603,13 +623,9 @@ fn cooperative_batches_keep_state_only_work_pending_and_bound_convergence() {
 fn headless_cache_ignores_only_graphics_inputs_and_restores_visual_dependencies() {
     let mut circuit = Circuit::default();
     let mut registry = Registry::default();
-    let mut visual = contract(false, false).unwrap();
+    let mut visual = contract(false, false);
     visual.graphics_inputs.push(1);
-    let display = library(
-        &mut circuit,
-        &mut registry,
-        module("visual", Some(visual), ""),
-    );
+    let display = library(&mut circuit, &mut registry, module("visual", visual, ""));
     let logic = library(
         &mut circuit,
         &mut registry,

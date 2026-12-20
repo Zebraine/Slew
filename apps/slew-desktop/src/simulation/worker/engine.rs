@@ -165,6 +165,11 @@ impl Engine {
             forward_audio(&mut self.sim, &mut *self.audio);
         }
         self.sync_wall_clock();
+        // Binding, reset and action faults can occur before any drive is pending.
+        if self.sim.enabled() && self.sim.runtime_plugin_failure().is_some() {
+            self.propagation = Propagation::Compiled;
+            self.sim.set_enabled(false);
+        }
         self.dirty = true;
         self.urgent = true;
     }

@@ -61,10 +61,10 @@ impl State {
         if self.rebase_audio {
             // Restored, retained or muted history predates this presentation.
             // Learn its cursor without replaying those commands.
-            self.audio_seq = vm.audio(&self.state, 0)?.map_or(0, |(seq, _)| seq);
+            self.audio_seq = vm.drain_audio(&self.state, 0)?.map_or(0, |(seq, _)| seq);
             self.rebase_audio = false;
         }
-        vm.audio(next, self.audio_seq)
+        vm.drain_audio(next, self.audio_seq)
     }
 
     pub(super) fn invalidate_audio(&mut self) {

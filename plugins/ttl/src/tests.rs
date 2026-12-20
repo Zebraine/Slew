@@ -21,7 +21,7 @@ fn manifest_interfaces_and_contracts_are_bounded_and_stateless() {
             tool: c.tool.id.clone(),
             properties: c.properties.clone(),
         };
-        let contract = LIBRARY.contract(config).unwrap().unwrap();
+        let contract = LIBRARY.contract(config).unwrap();
         contract.validate(&c.tool).unwrap();
         assert_eq!(contract.state_inputs, None);
         assert_eq!(contract.outputs.len(), chip.kind.gates().len());

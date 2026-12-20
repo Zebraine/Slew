@@ -4,7 +4,7 @@ use crate::module_cache::{ModuleMemoryCache, Outcome};
 fn sample(index: usize) -> Vec<u8> {
     let mut m = manifest();
     m.name = format!("Example {index}");
-    wasm(&Response::Manifest(m), 4, "")
+    wasm(&Response::Manifest(m), ABI_VERSION, "")
 }
 
 #[test]
@@ -76,13 +76,13 @@ fn ram_cache_evicts_in_fifo_order_and_does_not_cache_legacy_or_failed_loads() {
     let legacy = wasm_entry(&Response::Manifest(manifest()), 3, "slew_abi", "");
     let mismatch = wasm(
         &Response::Manifest(Manifest {
-            abi: 3,
+            abi: 4,
             ..manifest()
         }),
-        4,
+        ABI_VERSION,
         "",
     );
-    let trap = wasm(&Response::Manifest(manifest()), 4, "unreachable");
+    let trap = wasm(&Response::Manifest(manifest()), ABI_VERSION, "unreachable");
     for _ in 0..2 {
         assert!(load(&legacy).is_err());
         assert!(load(&mismatch).is_err());

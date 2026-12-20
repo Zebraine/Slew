@@ -22,7 +22,7 @@ fn fixture(iterations: Option<u32>) -> Vec<u8> {
         None => "(loop $work br $work)".into(),
     };
     let exports = frame_exports(&out, &next, "call $burn");
-    frame_module_bytes(4, &format!("{exports} (func $burn {burn})"))
+    frame_module_bytes(ABI_VERSION, &format!("{exports} (func $burn {burn})"))
 }
 
 #[test]
@@ -41,7 +41,7 @@ fn phase_fuel_contract_matrix() {
         let plugin = Plugin::load(&bytes).unwrap();
         let component = &plugin.manifest().components()[0];
         for phase in ["outputs", "transition"] {
-            let mut vm = plugin.instantiate_stable(component).unwrap().unwrap();
+            let mut vm = plugin.instantiate_stable(component).unwrap();
             let baseline = vm.reset(&[signal()]).unwrap().state;
             let invoke = |vm: &mut StableInstance| {
                 if phase == "outputs" {

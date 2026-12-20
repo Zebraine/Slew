@@ -32,7 +32,7 @@ fn glyph(image: &Image, col: usize, row: usize) -> u64 {
 
 fn alphabet(plugins: &Registry, tty: &Component) -> BTreeMap<u64, char> {
     // Render a reference strip in an isolated terminal via its public MMIO contract.
-    let mut vm = plugins.instantiate_stable(tty).unwrap().unwrap();
+    let mut vm = plugins.instantiate_stable(tty).unwrap();
     let mut bus = [1, 1, 1, 1, 3, 32, 32].map(|width| Value::known(width, 0).into());
     let mut state = vm.reset(&bus).unwrap().state;
     bus[2].value = 1;

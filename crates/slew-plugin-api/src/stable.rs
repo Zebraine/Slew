@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 #[cfg(test)]
 mod tests;
 
-/// Stable capability query, evaluated in a disposable VM for these exact properties.
-/// Return `StableContract(None)` when unsupported, including unsupported modes.
+/// Mandatory contract query, evaluated in a disposable VM for these exact properties.
+/// Missing or invalid contracts fail binding.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StableConfig {
@@ -12,15 +12,14 @@ pub struct StableConfig {
     pub properties: Properties,
 }
 
-/// An explicit opt-in to settled combinational evaluation followed by state sampling.
+/// Dependencies for settled combinational evaluation followed by state sampling.
 ///
 /// Every request is a pure function of properties, inputs and explicit state: hidden
 /// VM memory, call count and query order must not affect results. Outputs computes
 /// current drives/graphics without advancing state. Sample computes next state without
 /// publishing drives. The host must settle ALL combinational paths/bridges, snapshot
 /// ALL instances' inputs, sample ALL states, then publish the resulting outputs.
-/// Initialize using ordinary Reset in a fresh VM; state has the same encoding in both
-/// execution modes. Actions use ordinary Evaluate. Never switch modes mid-propagation.
+/// Initialize using Reset in a fresh VM. Reset and actions use Evaluate.
 ///
 /// Port indices refer to Tool.ports. Each output must appear exactly once. Dependency
 /// lists contain unique INPUT ports and must conservatively include every input which

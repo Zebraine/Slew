@@ -1,6 +1,6 @@
 //! Verify SDK-built artifacts with the host loader.
 use slew_plugin::{MAX_MODULE, Plugin};
-use slew_plugin_api::{Evaluation, Event, Signal, audio::Output, wall_clock::WallClockEvent};
+use slew_plugin_api::{Signal, audio::Output, wall_clock::WallClockEvent};
 use std::{ffi::OsStr, io::Read};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -35,17 +35,10 @@ fn verify(plugin: &Plugin) -> Result<()> {
                 error: 0,
             })
             .collect::<Vec<_>>();
-        let request = Evaluation {
-            tool: component.tool.id.clone(),
-            properties: component.properties.clone(),
-            inputs: inputs.clone(),
-            state: vec![],
-            event: Event::Reset,
-        };
-        let mut vm = plugin.instantiate(&component)?;
-        let update = vm.evaluate(&component, request.clone())?;
+        let mut vm = plugin.instantiate_stable(&component)?;
+        let update = vm.reset(&inputs)?;
         let mut previous = 0;
-        let mut check_audio = |vm: &mut slew_plugin::Instance, state: &[u8]| -> Result<()> {
+        let mut check_audio = |vm: &mut slew_plugin::StableInstance, state: &[u8]| -> Result<()> {
             if let Some(Output::Events {
                 latest_seq: latest,
                 commands,
@@ -65,31 +58,32 @@ fn verify(plugin: &Plugin) -> Result<()> {
             Ok(())
         };
         check_audio(&mut vm, &update.state)?;
+        let mut state = update.state;
         if let Some(binding) = plugin
             .wall_clock()
             .clocks
             .iter()
             .find(|c| c.tool == component.tool.id)
         {
-            let mut clock = request;
-            clock.state = update.state.clone();
             for unix_seconds in [0, 1] {
-                clock.event = Event::Action {
-                    id: binding.action.clone(),
-                    argument: WallClockEvent { unix_seconds }.argument(),
-                };
-                clock.state = vm.evaluate(&component, clock.clone())?.state;
-                check_audio(&mut vm, &clock.state)?;
+                state = vm
+                    .action(
+                        &inputs,
+                        &state,
+                        binding.action.clone(),
+                        WallClockEvent { unix_seconds }.argument(),
+                    )?
+                    .state;
+                check_audio(&mut vm, &state)?;
             }
             println!(
                 "{}: wall clock action {}",
                 component.tool.id, binding.action
             );
         }
-        if let Some(image) = vm.raster(&component, &update.state, None)? {
+        if let Some(image) = vm.raster(&state, None)? {
             assert_eq!(
-                vm.raster(&component, &update.state, Some(&image))?
-                    .as_deref(),
+                vm.raster(&state, Some(&image))?.as_deref(),
                 Some(image.as_ref())
             );
             println!(
@@ -104,36 +98,33 @@ fn verify(plugin: &Plugin) -> Result<()> {
             component.tool.graphics.len(),
             update.graphics.len()
         );
-        if let Some(mut instance) = plugin.instantiate_stable(&component)? {
-            if instance.contract().no_graphics {
-                for (value, unknown, error) in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)] {
-                    let signals: Vec<_> = inputs
-                        .iter()
-                        .map(|signal| Signal {
-                            width: signal.width,
-                            value,
-                            unknown,
-                            error,
-                        })
-                        .collect();
-                    let visual = instance.outputs(&signals, &update.state)?;
-                    let headless = instance.outputs_headless(&signals, &update.state)?;
-                    if visual.outputs != headless.outputs || !headless.graphics.is_empty() {
-                        return Err(format!("{}: no_graphics mismatch", component.tool.id).into());
-                    }
-                }
-                println!("{}: no_graphics verified", component.tool.id);
+        let next = vm.transition(&inputs, &state)?;
+        check_audio(&mut vm, &next.state)?;
+        for (value, unknown, error) in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+            let signals: Vec<_> = inputs
+                .iter()
+                .map(|signal| Signal {
+                    width: signal.width,
+                    value,
+                    unknown,
+                    error,
+                })
+                .collect();
+            let visual = vm.outputs(&signals, &next.state)?;
+            let headless = vm.outputs_headless(&signals, &next.state)?;
+            if visual.outputs != headless.outputs || !headless.graphics.is_empty() {
+                return Err(format!("{}: headless outputs mismatch", component.tool.id).into());
             }
-            println!(
-                "{}: stable transport = {}",
-                component.tool.id,
-                if instance.uses_linear_memory() {
-                    "linear memory v1"
-                } else {
-                    "JSON"
-                }
-            );
         }
+        println!(
+            "{}: stable transport = {}",
+            component.tool.id,
+            if vm.uses_linear_memory() {
+                "linear memory v1"
+            } else {
+                "JSON"
+            }
+        );
     }
     println!(
         "{} {}: ABI verified",

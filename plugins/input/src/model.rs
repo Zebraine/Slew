@@ -44,7 +44,6 @@ pub(crate) fn manifest() -> &'static Manifest {
             },
         ]);
         Manifest {
-            execution: Default::default(),
             abi: ABI_VERSION,
             id: "org.slew.input".into(),
             version: "1.0.0".into(),

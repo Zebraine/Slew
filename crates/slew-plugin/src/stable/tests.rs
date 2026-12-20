@@ -3,7 +3,6 @@ use slew_plugin_api::{ABI_VERSION, MAX_STATE, OutputDependency, Port, Tool};
 
 fn manifest(abi: u32) -> Manifest {
     Manifest {
-        execution: Default::default(),
         abi,
         id: "test.stable".into(),
         version: "1.0".into(),
@@ -127,24 +126,13 @@ fn load(declared: Response, output: Response, sampled: Response, code: &str) -> 
     Plugin::load(&module(ABI_VERSION, declared, output, sampled, code)).unwrap()
 }
 #[test]
-fn opt_out_and_bad_contracts_are_distinguished() {
+fn missing_and_bad_contracts_fail_binding() {
     let good = Response::StableOutputs(outputs());
     let sample = Response::StableTransition(StateTransition::conservative(vec![]));
-    let p = load(
-        Response::StableContract(None),
-        good.clone(),
-        sample.clone(),
-        "",
-    );
-    assert!(
-        p.instantiate_stable(&p.manifest().components()[0])
-            .unwrap()
-            .is_none()
-    );
     let mut invalid = contract();
     invalid.outputs[0].inputs.push(0);
     for response in [
-        Response::StableContract(Some(invalid)),
+        Response::StableContract(invalid),
         Response::StableTransition(StateTransition::conservative(vec![])),
         Response::Error("unsupported mode".into()),
     ] {
@@ -152,7 +140,7 @@ fn opt_out_and_bad_contracts_are_distinguished() {
         assert!(p.instantiate_stable(&p.manifest().components()[0]).is_err());
     }
     // No capability can bypass exact component matching.
-    let p = load(Response::StableContract(Some(contract())), good, sample, "");
+    let p = load(Response::StableContract(contract()), good, sample, "");
     let mut wrong = p.manifest().components().remove(0);
     wrong.version = "2".into();
     assert!(p.instantiate_stable(&wrong).is_err());
@@ -160,15 +148,12 @@ fn opt_out_and_bad_contracts_are_distinguished() {
 #[test]
 fn phase_vms_are_isolated_faults_stick_and_reset_creates_fresh_vm() {
     let p = load(
-        Response::StableContract(Some(contract())),
+        Response::StableContract(contract()),
         Response::StableOutputs(outputs()),
         Response::StableTransition(StateTransition::conservative(vec![42])),
         "global.get $calls if unreachable end i32.const 1 global.set $calls",
     );
-    let mut vm = p
-        .instantiate_stable(&p.manifest().components()[0])
-        .unwrap()
-        .unwrap();
+    let mut vm = p.instantiate_stable(&p.manifest().components()[0]).unwrap();
     assert_eq!(vm.outputs(&[signal()], &[]).unwrap(), outputs());
     assert_eq!(vm.sample(&[signal()], &[]).unwrap(), vec![42]);
     assert!(vm.outputs(&[signal()], &[]).is_err());
@@ -199,14 +184,13 @@ fn phase_outputs_samples_and_requests_are_bounded_and_validated() {
         Response::StableTransition(StateTransition::conservative(vec![])),
     ] {
         let p = load(
-            Response::StableContract(Some(contract())),
+            Response::StableContract(contract()),
             response,
             Response::StableTransition(StateTransition::conservative(vec![])),
             "",
         );
         assert!(
             p.instantiate_stable(&p.manifest().components()[0])
-                .unwrap()
                 .unwrap()
                 .outputs(&[signal()], &[])
                 .is_err()
@@ -217,7 +201,7 @@ fn phase_outputs_samples_and_requests_are_bounded_and_validated() {
         Response::StableOutputs(outputs()),
     ] {
         let p = load(
-            Response::StableContract(Some(contract())),
+            Response::StableContract(contract()),
             Response::StableOutputs(outputs()),
             response,
             "",
@@ -225,14 +209,13 @@ fn phase_outputs_samples_and_requests_are_bounded_and_validated() {
         assert!(
             p.instantiate_stable(&p.manifest().components()[0])
                 .unwrap()
-                .unwrap()
                 .sample(&[signal()], &[])
                 .is_err()
         );
     }
     for code in ["unreachable", "(loop $forever br $forever)"] {
         let p = load(
-            Response::StableContract(Some(contract())),
+            Response::StableContract(contract()),
             Response::StableOutputs(outputs()),
             Response::StableTransition(StateTransition::conservative(vec![])),
             code,
@@ -240,28 +223,20 @@ fn phase_outputs_samples_and_requests_are_bounded_and_validated() {
         assert!(
             p.instantiate_stable(&p.manifest().components()[0])
                 .unwrap()
-                .unwrap()
                 .outputs(&[signal()], &[])
                 .is_err()
         );
     }
     let p = load(
-        Response::StableContract(Some(contract())),
+        Response::StableContract(contract()),
         Response::StableOutputs(outputs()),
         Response::StableTransition(StateTransition::conservative(vec![])),
         "",
     );
     let c = &p.manifest().components()[0];
+    assert!(p.instantiate_stable(c).unwrap().outputs(&[], &[]).is_err());
     assert!(
         p.instantiate_stable(c)
-            .unwrap()
-            .unwrap()
-            .outputs(&[], &[])
-            .is_err()
-    );
-    assert!(
-        p.instantiate_stable(c)
-            .unwrap()
             .unwrap()
             .sample(&[signal()], &vec![0; MAX_STATE + 1])
             .is_err()
@@ -280,16 +255,13 @@ fn transition_promises_are_bounded_and_fail_closed() {
             let response = Response::StableTransition(next.clone());
             let p = Plugin::load(&module(
                 ABI_VERSION,
-                Response::StableContract(Some(contract())),
+                Response::StableContract(contract()),
                 Response::StableOutputs(outputs()),
                 response,
                 "",
             ))
             .unwrap();
-            let mut vm = p
-                .instantiate_stable(&p.manifest().components()[0])
-                .unwrap()
-                .unwrap();
+            let mut vm = p.instantiate_stable(&p.manifest().components()[0]).unwrap();
             assert_eq!(vm.transition(&[signal()], &[]).unwrap(), next);
             assert_eq!(vm.sample(&[signal()], &[]).unwrap(), next.state);
         }
@@ -301,16 +273,13 @@ fn transition_promises_are_bounded_and_fail_closed() {
     ] {
         let p = Plugin::load(&module(
             ABI_VERSION,
-            Response::StableContract(Some(contract())),
+            Response::StableContract(contract()),
             Response::StableOutputs(outputs()),
             response,
             "",
         ))
         .unwrap();
-        let mut vm = p
-            .instantiate_stable(&p.manifest().components()[0])
-            .unwrap()
-            .unwrap();
+        let mut vm = p.instantiate_stable(&p.manifest().components()[0]).unwrap();
         assert!(vm.transition(&[signal()], &[]).is_err());
         assert!(vm.outputs(&[signal()], &[]).is_err());
         vm.reset(&[signal()]).unwrap();
@@ -352,7 +321,7 @@ fn frame_module(exports: &str) -> Plugin {
 fn frame_module_bytes(abi: u32, exports: &str) -> Vec<u8> {
     module_with_exports(
         abi,
-        Response::StableContract(Some(contract())),
+        Response::StableContract(contract()),
         Response::StableOutputs(outputs()),
         Response::StableTransition(StateTransition::conservative(vec![])),
         "unreachable", // Hot calls MUST NOT take the JSON path when negotiated.
@@ -374,7 +343,7 @@ fn headless_outputs_negotiate_flags_and_validate_graphics_before_discard() {
         declared.no_graphics = no_graphics;
         let plugin = Plugin::load(&module_with_exports(
             ABI_VERSION,
-            Response::StableContract(Some(declared)),
+            Response::StableContract(declared),
             Response::StableOutputs(visual.clone()),
             Response::StableTransition(StateTransition::conservative(vec![])),
             "",
@@ -383,7 +352,6 @@ fn headless_outputs_negotiate_flags_and_validate_graphics_before_discard() {
         .unwrap();
         plugin
             .instantiate_stable(&plugin.manifest().components()[0])
-            .unwrap()
             .unwrap()
     };
     let legacy = frame_exports(&out, &[], "i32.const 12 i32.load if unreachable end");
@@ -419,8 +387,8 @@ fn linear_memory_negotiation_binding_state_and_reset_are_independent_of_json() {
     // Exercise memory growth during calls; the host must acquire a fresh memory borrow.
     let p = frame_module(&frame_exports(&out, &next, "i32.const 1 memory.grow drop"));
     let c = p.manifest().components().remove(0);
-    let mut a = p.instantiate_stable(&c).unwrap().unwrap();
-    let mut b = p.instantiate_stable(&c).unwrap().unwrap();
+    let mut a = p.instantiate_stable(&c).unwrap();
+    let mut b = p.instantiate_stable(&c).unwrap();
     assert!(a.uses_linear_memory());
     assert_eq!(a.outputs(&[signal()], &[]).unwrap(), outputs());
     assert_eq!(a.transition(&[signal()], &[]).unwrap(), transition);
@@ -437,14 +405,13 @@ fn linear_memory_negotiation_binding_state_and_reset_are_independent_of_json() {
     assert!(
         !p.instantiate_stable(&p.manifest().components()[0])
             .unwrap()
-            .unwrap()
             .uses_linear_memory()
     );
     let partial = r#"(func (export "slew_frame_version") (result i32) i32.const 1)"#;
     assert!(
         Plugin::load(&module_with_exports(
             ABI_VERSION,
-            Response::StableContract(Some(contract())),
+            Response::StableContract(contract()),
             Response::StableOutputs(outputs()),
             Response::StableTransition(StateTransition::conservative(vec![])),
             "",
@@ -468,10 +435,7 @@ fn linear_memory_faults_are_sticky_and_bad_ranges_flags_and_responses_fail() {
         &sample,
         "global.get $calls if unreachable end i32.const 1 global.set $calls",
     ));
-    let mut a = p
-        .instantiate_stable(&p.manifest().components()[0])
-        .unwrap()
-        .unwrap();
+    let mut a = p.instantiate_stable(&p.manifest().components()[0]).unwrap();
     a.outputs(&[signal()], &[]).unwrap();
     let fault = a.outputs(&[signal()], &[]).unwrap_err();
     assert_eq!(a.transition(&[signal()], &[]).unwrap_err(), fault);
@@ -484,10 +448,7 @@ fn linear_memory_faults_are_sticky_and_bad_ranges_flags_and_responses_fail() {
         "(loop $forever br $forever)".into(),
     ] {
         let p = frame_module(&frame_exports(&out, &sample, &code));
-        let mut a = p
-            .instantiate_stable(&p.manifest().components()[0])
-            .unwrap()
-            .unwrap();
+        let mut a = p.instantiate_stable(&p.manifest().components()[0]).unwrap();
         assert!(a.outputs(&[signal()], &[]).is_err());
     }
     let mut bad_flags = out.clone();
@@ -496,10 +457,7 @@ fn linear_memory_faults_are_sticky_and_bad_ranges_flags_and_responses_fail() {
     bad_signals[32] = 2; // valid frame, wrong tool port width
     for bad in [sample.clone(), out[..31].to_vec(), bad_flags, bad_signals] {
         let p = frame_module(&frame_exports(&bad, &sample, ""));
-        let mut a = p
-            .instantiate_stable(&p.manifest().components()[0])
-            .unwrap()
-            .unwrap();
+        let mut a = p.instantiate_stable(&p.manifest().components()[0]).unwrap();
         assert!(a.outputs(&[signal()], &[]).is_err());
     }
     let exports = frame_exports(&out, &sample, "").replace(
@@ -514,15 +472,12 @@ fn linear_memory_faults_are_sticky_and_bad_ranges_flags_and_responses_fail() {
 #[cfg(feature = "plugin-metrics")]
 fn json_transport_accounts_for_messages_and_reset() {
     let p = load(
-        Response::StableContract(Some(contract())),
+        Response::StableContract(contract()),
         Response::StableOutputs(outputs()),
         Response::StableTransition(StateTransition::conservative(vec![42])),
         "",
     );
-    let mut vm = p
-        .instantiate_stable(&p.manifest().components()[0])
-        .unwrap()
-        .unwrap();
+    let mut vm = p.instantiate_stable(&p.manifest().components()[0]).unwrap();
     assert!(metrics::replace(Some(metrics::Recording::default())).is_none());
     vm.reset(&[signal()]).unwrap();
     assert_eq!(vm.outputs(&[signal()], &[]).unwrap(), outputs());

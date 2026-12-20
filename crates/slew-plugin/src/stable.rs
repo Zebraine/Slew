@@ -3,24 +3,17 @@ use super::*;
 mod tests;
 use slew_plugin_api::{
     Event, Signal, StableConfig, StableContract, StableEvaluation, StableOutputs, StateTransition,
-    frame,
+    audio, frame,
 };
 
 impl Plugin {
     /// Query in a disposable VM before constructing a distinct execution VM.
-    /// None is an explicit opt-out,
-    /// while malformed declarations/traps are errors, never silent fallbacks.
-    pub fn instantiate_stable(&self, component: &Component) -> Result<Option<StableInstance>> {
+    pub fn instantiate_stable(&self, component: &Component) -> Result<StableInstance> {
         #[cfg(feature = "plugin-metrics")]
         let _span = metrics::timer("instantiate_stable");
-        self.stable_binding(component)?
-            .map(|b| b.instantiate())
-            .transpose()
+        self.stable_binding(component)?.instantiate()
     }
-    pub(super) fn stable_binding(
-        &self,
-        component: &Component,
-    ) -> Result<Option<Arc<StableBinding>>> {
+    pub fn stable_binding(&self, component: &Component) -> Result<Arc<StableBinding>> {
         self.check_component(component)?;
         let mut query = self.instantiate(component)?;
         let response = timed!(
@@ -34,15 +27,12 @@ impl Plugin {
         let Response::StableContract(contract) = response else {
             return Err("Plugin did not return a stable-state contract.".into());
         };
-        let Some(contract) = contract else {
-            return Ok(None);
-        };
         contract.validate(&component.tool)?;
-        Ok(Some(Arc::new(StableBinding {
+        Ok(Arc::new(StableBinding {
             plugin: self.clone(),
             component: component.clone(),
             contract,
-        })))
+        }))
     }
 }
 
@@ -101,6 +91,32 @@ impl StableInstance {
             Ok(update)
         })();
         self.fault = None;
+        self.finish(result)
+    }
+    /// Apply an explicit action to the same state used by Stable phases.
+    pub fn action(
+        &mut self,
+        inputs: &[Signal],
+        state: &[u8],
+        id: String,
+        argument: String,
+    ) -> Result<Update> {
+        let result = (|| {
+            self.validate(inputs, state)?;
+            let component = &self.binding.component;
+            let update = self.instance.evaluate(
+                component,
+                Evaluation {
+                    tool: component.tool.id.clone(),
+                    properties: component.properties.clone(),
+                    inputs: inputs.to_vec(),
+                    state: state.to_vec(),
+                    event: Event::Action { id, argument },
+                },
+            )?;
+            self.binding.contract.validate_state(&update.state)?;
+            Ok(update)
+        })();
         self.finish(result)
     }
     pub fn outputs(&mut self, inputs: &[Signal], state: &[u8]) -> Result<StableOutputs> {
@@ -266,6 +282,32 @@ impl StableInstance {
         let result = self
             .instance
             .raster(&self.binding.component, state, previous);
+        self.finish(result)
+    }
+}
+
+impl StableInstance {
+    pub fn audio_output(
+        &mut self,
+        state: &[u8],
+        previous_seq: u64,
+    ) -> Result<Option<audio::Output>> {
+        if let Some(fault) = &self.fault {
+            return Err(fault.clone());
+        }
+        let result = self.instance.audio_output(state, previous_seq);
+        self.finish(result)
+    }
+
+    pub fn drain_audio(
+        &mut self,
+        state: &[u8],
+        previous_seq: u64,
+    ) -> Result<Option<(u64, Vec<audio::Command>)>> {
+        if let Some(fault) = &self.fault {
+            return Err(fault.clone());
+        }
+        let result = self.instance.audio(state, previous_seq);
         self.finish(result)
     }
 }

@@ -2,15 +2,6 @@
 use slew_plugin::{Plugin, Registry};
 use slew_plugin_api::*;
 use std::sync::Arc;
-fn request(c: &Component, inputs: &[Signal], state: &[u8], event: Event) -> Evaluation {
-    Evaluation {
-        tool: c.tool.id.clone(),
-        properties: c.properties.clone(),
-        inputs: inputs.to_vec(),
-        state: state.to_vec(),
-        event,
-    }
-}
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args_os().nth(1).ok_or("Expected display.wasm")?;
     let plugin = Plugin::load(&std::fs::read(&path)?)?;
@@ -27,15 +18,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 error: 0,
             })
             .collect();
-        let mut vm = plugin.instantiate(&c)?;
-        let mut fast = plugin
-            .instantiate_stable(&c)?
-            .ok_or("Missing stable contract")?;
+        let mut fast = plugin.instantiate_stable(&c)?;
         assert!(fast.uses_linear_memory());
-        let mut state = vm
-            .evaluate(&c, request(&c, &inputs, &[], Event::Reset))?
-            .state;
-        let blank = vm.raster(&c, &state, None)?.ok_or("Missing raster")?;
+        let mut state = fast.reset(&inputs)?.state;
+        let blank = fast.raster(&state, None)?.ok_or("Missing raster")?;
         assert!(
             blank
                 .pixels
@@ -59,12 +45,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             {
                 s.value = v;
             }
-            let out = vm.evaluate(&c, request(&c, &inputs, &state, Event::Propagate))?;
             let next = fast.transition(&inputs, &state)?;
-            assert_eq!(out.state, next.state);
             assert_eq!(fast.transition(&inputs, &next.state)?.state, next.state);
             assert!(next.fixed_point);
-            let image = vm.raster(&c, &next.state, Some(&last))?.unwrap();
+            let image = fast.raster(&next.state, Some(&last))?.unwrap();
             assert_eq!(*fast.raster(&next.state, None)?.unwrap(), *image);
             assert_eq!(next.outputs_changed, !Arc::ptr_eq(&last, &image));
             if present == 0 {
@@ -89,7 +73,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         // A new VM reproduces the same frame from explicit state; reset remains black.
         assert_eq!(
-            *plugin.instantiate(&c)?.raster(&c, &state, None)?.unwrap(),
+            *plugin
+                .instantiate_stable(&c)?
+                .raster(&state, None)?
+                .unwrap(),
             *last
         );
         let reset = fast.reset(&inputs)?;
@@ -162,7 +149,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::write(fixture, text)?;
     }
     println!(
-        "Display plugin: event/linear parity, frame publication/cache, reset, isolation, network scheduling and file roundtrip verified"
+        "Display plugin: Stable transitions, frame publication/cache, reset, isolation, network scheduling and file roundtrip verified"
     );
     Ok(())
 }

@@ -249,7 +249,7 @@ fn reopening_a_project_checks_the_module_at_its_recorded_path() {
     fs::copy(root.join("plugins/course/course.wasm"), &source).unwrap();
     assert!(h.files.load(&project, &mut h.ws, &mut h.sim));
     assert!(!h.files.busy());
-    assert_eq!(h.files.plugins.manifests().next().unwrap().abi, 4);
+    assert_eq!(h.files.plugins.manifests().next().unwrap().abi, 5);
     assert!(!h.files.present(&h.ws).dirty);
     // A cached module must never mask invalid bytes at the same path.
     fs::write(&source, b"invalid").unwrap();

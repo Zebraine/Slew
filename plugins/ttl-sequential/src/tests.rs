@@ -9,7 +9,7 @@ fn definition(power: bool) -> Component {
         .unwrap()
 }
 #[test]
-fn observed_sequences_match_event_and_read_only_stable_execution() {
+fn observed_sequences_match_read_only_stable_execution() {
     for power in [false, true] {
         for internal in [false, true] {
             let chip = Chip { power };
@@ -19,11 +19,7 @@ fn observed_sequences_match_event_and_read_only_stable_execution() {
                 tool: c.tool.id.clone(),
                 properties: c.properties.clone(),
             };
-            contract(config.clone())
-                .unwrap()
-                .unwrap()
-                .validate(&c.tool)
-                .unwrap();
+            contract(config.clone()).unwrap().validate(&c.tool).unwrap();
             for scenario in scenarios()
                 .into_iter()
                 .filter(|s| power || s.name != "power")
@@ -63,16 +59,18 @@ fn observed_sequences_match_event_and_read_only_stable_execution() {
                     .unwrap() else {
                         panic!()
                     };
-                    let Response::Update(event) = handle(Request::Evaluate(Evaluation {
+                    let request = StableEvaluation {
                         tool: c.tool.id.clone(),
                         properties: c.properties.clone(),
                         inputs: inputs.clone(),
                         state: bytes.clone(),
-                        event: Event::Propagate,
-                    })) else {
+                    };
+                    let Response::StableTransition(json) =
+                        handle(Request::StableTransition(request.clone()))
+                    else {
                         panic!()
                     };
-                    assert_eq!(event.state, next.state);
+                    assert_eq!(json, next);
                     let frame::Output::Outputs(after) = handle_stable_frame(
                         &config,
                         frame::Operation::Outputs,
@@ -83,9 +81,16 @@ fn observed_sequences_match_event_and_read_only_stable_execution() {
                     .unwrap() else {
                         panic!()
                     };
-                    assert_eq!(after.outputs, event.outputs);
-                    assert_eq!(after.graphics, event.graphics);
-                    c.tool.validate_update(&event).unwrap();
+                    let Response::StableOutputs(json) =
+                        handle(Request::StableOutputs(StableEvaluation {
+                            state: next.state.clone(),
+                            ..request
+                        }))
+                    else {
+                        panic!()
+                    };
+                    assert_eq!(after, json);
+                    c.tool.validate_stable_outputs(&after).unwrap();
                     let frame::Output::Transition(again) = handle_stable_frame(
                         &config,
                         frame::Operation::Transition,

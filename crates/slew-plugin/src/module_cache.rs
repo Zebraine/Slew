@@ -11,7 +11,7 @@ pub(crate) use linux::set_for_test;
 mod memory;
 pub use memory::ModuleMemoryCache;
 
-// Only ABI 4 Wasmtime reaches either cache. The engine build, target, Speed,
+// Only ABI 5 Wasmtime reaches either cache. The engine build, target, Speed,
 // fuel metering, admission validation and import policy are fixed in this process.
 // Persistent keys also include Wasmtime's compatibility hash.
 #[derive(Clone, Copy, PartialEq, Eq)]

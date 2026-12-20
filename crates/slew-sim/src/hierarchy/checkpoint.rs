@@ -162,7 +162,7 @@ impl State {
             sim.plugin_states
                 .get_mut(id)
                 .ok_or("Missing plugin component.")?
-                .restore(saved)?;
+                .restore(saved, &sim.plugins)?;
         }
         sim.inputs.clone_from(&self.inputs);
         sim.joysticks.clone_from(&self.joysticks);

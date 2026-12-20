@@ -1,6 +1,5 @@
 //! Validate the actual Wasm artifact, including serialized instance state.
 use slew_plugin::{Plugin, Registry};
-use slew_plugin_api::{Evaluation, Event};
 use slew_ttl_sequential_plugin::{model::Chip, validation::*};
 #[path = "check/networks.rs"]
 mod networks;
@@ -25,10 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .into_iter()
                 .filter(|s| chip.power || s.name != "power")
             {
-                let mut event = plugin.instantiate(&c)?;
-                let mut stable = plugin
-                    .instantiate_stable(&c)?
-                    .ok_or("Missing stable contract")?;
+                let mut stable = plugin.instantiate_stable(&c)?;
                 assert!(stable.uses_linear_memory());
                 let reset_inputs = inputs(chip, &scenario.rows[0]);
                 let mut state = stable.reset(&reset_inputs)?.state;
@@ -37,21 +33,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let values = inputs(chip, row);
                     let before = stable.outputs(&values, &state)?;
                     assert_eq!(before, stable.outputs(&values, &state)?);
-                    let slow = event.evaluate(
-                        &c,
-                        Evaluation {
-                            tool: c.tool.id.clone(),
-                            properties: c.properties.clone(),
-                            inputs: values.clone(),
-                            state: state.clone(),
-                            event: Event::Propagate,
-                        },
-                    )?;
                     let next = stable.transition(&values, &state)?;
-                    assert_eq!(slow.state, next.state);
                     let fast = stable.outputs(&values, &next.state)?;
-                    assert_eq!(slow.outputs, fast.outputs);
-                    assert_eq!(slow.graphics, fast.graphics);
                     if !next.outputs_changed {
                         assert_eq!(before, fast);
                     }
@@ -70,7 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 assert_eq!(hash, scenario.expected, "{}", scenario.name);
                 // A second VM must receive state explicitly; no hidden global memory.
                 let last = inputs(chip, scenario.rows.last().unwrap());
-                let mut fresh = plugin.instantiate_stable(&c)?.unwrap();
+                let mut fresh = plugin.instantiate_stable(&c)?;
                 assert_eq!(
                     fresh.outputs(&last, &state)?,
                     stable.outputs(&last, &state)?
@@ -85,7 +68,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     registry.insert(plugin)?;
     networks::run(&registry);
     println!(
-        "TTL sequential: {count} observed sequence frames through event and linear-memory APIs; fixed points, snapshots, reset, rotated circuits, bus release, same-edge chains, hierarchy, edits and roundtrip verified"
+        "TTL sequential: {count} observed sequence frames through Stable linear-memory calls; fixed points, snapshots, reset, rotated circuits, bus release, same-edge chains, hierarchy, edits and roundtrip verified"
     );
     Ok(())
 }

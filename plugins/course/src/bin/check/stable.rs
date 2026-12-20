@@ -1,5 +1,5 @@
-use slew_core::{Bit, Value};
-use slew_plugin::{Registry, StableInstance};
+use slew_core::{Bit, Trigger, Value};
+use slew_plugin::Registry;
 use slew_plugin_api::*;
 
 fn inputs() -> Vec<Signal> {
@@ -17,14 +17,9 @@ fn inputs() -> Vec<Signal> {
     .map(|(w, v)| Value::known(w, v).into())
     .collect()
 }
-fn vm(registry: &Registry, tool: &Component) -> Result<StableInstance, String> {
-    registry
-        .instantiate_stable(tool)?
-        .ok_or("Missing stable-state capability".into())
-}
 pub fn run(registry: &Registry, tools: &[Component]) -> Result<(), String> {
     let c = &tools[0];
-    let mut a = vm(registry, c)?;
+    let mut a = registry.instantiate_stable(c)?;
     assert_eq!(
         a.contract().outputs,
         vec![
@@ -40,7 +35,7 @@ pub fn run(registry: &Registry, tools: &[Component]) -> Result<(), String> {
     );
     assert_eq!(a.contract().state_inputs, Some(vec![2, 3, 4, 5]));
     assert!(a.contract().graphics_inputs.is_empty());
-    let mut b = vm(registry, c)?;
+    let mut b = registry.instantiate_stable(c)?;
     let mut pa = inputs();
     let mut pb = pa.clone();
     pb[2].value = 0;
@@ -75,21 +70,7 @@ pub fn run(registry: &Registry, tools: &[Component]) -> Result<(), String> {
     }
     assert_eq!(a.reset(&pa)?.outputs[0].value, 0);
     assert_eq!(b.outputs(&pb, &sb)?.outputs[0].value, 42);
-    // Same explicit state is portable between the event VM and the stable VM.
-    let mut events = registry.instantiate(c)?;
-    let edited = events.evaluate(
-        c,
-        Evaluation {
-            tool: c.tool.id.clone(),
-            properties: c.properties.clone(),
-            inputs: pa.clone(),
-            state: sa,
-            event: Event::Action {
-                id: "write".into(),
-                argument: "1 DEADBEEF".into(),
-            },
-        },
-    )?;
+    let edited = a.action(&pa, &sa, "write".into(), "1 DEADBEEF".into())?;
     assert_eq!(a.outputs(&pa, &edited.state)?.outputs, edited.outputs);
     assert_eq!(a.outputs(&pa, &edited.state)?.graphics, edited.graphics);
     // Read addresses can change outputs without sampling or changing stored words.
@@ -101,14 +82,8 @@ pub fn run(registry: &Registry, tools: &[Component]) -> Result<(), String> {
     assert!(a.sample(&pa, &edited.state).is_err()); // sticky fault
     let cleared = a.reset(&pa)?;
     assert_eq!(a.outputs(&pa, &cleared.state)?.outputs[0].value, 0);
-    for trigger in ["high", "low"] {
-        let mut c = c.clone();
-        c.properties.insert("trigger".into(), trigger.into());
-        assert!(registry.instantiate_stable(&c)?.is_none());
-        registry.instantiate(&c)?; // still available to the event engine
-    }
     four_state(registry, c)?;
-    let mut probe = vm(registry, &tools[1])?;
+    let mut probe = registry.instantiate_stable(&tools[1])?;
     assert!(probe.contract().state_inputs.is_none());
     assert!(probe.contract().outputs.is_empty());
     assert_eq!(probe.contract().graphics_inputs, vec![0]);
@@ -133,16 +108,20 @@ pub fn run(registry: &Registry, tools: &[Component]) -> Result<(), String> {
 }
 fn four_state(registry: &Registry, component: &Component) -> Result<(), String> {
     let bits = [Bit::Zero, Bit::One, Bit::Unknown, Bit::Error];
-    let effects = registry.manifests().next().unwrap().abi >= 3;
     let mut cases = 0;
-    for trigger in ["rising", "falling"] {
+    for (trigger, mode) in [
+        ("rising", Trigger::Rising),
+        ("falling", Trigger::Falling),
+        ("high", Trigger::High),
+        ("low", Trigger::Low),
+    ] {
         let mut c = component.clone();
         c.properties.insert("trigger".into(), trigger.into());
-        let mut stable = vm(registry, &c)?;
-        let mut event = registry.instantiate(&c)?;
+        let mut stable = registry.instantiate_stable(&c)?;
         let mut p = inputs();
-        p[3].value = u32::from(trigger == "falling");
+        p[3].value = u32::from(matches!(trigger, "falling" | "low"));
         let initial = stable.reset(&p)?.state;
+        let initial_ports = std::array::from_fn(|i| p[i].into());
         for clock in bits {
             for enable in bits {
                 for address in bits {
@@ -159,36 +138,26 @@ fn four_state(registry: &Registry, component: &Component) -> Result<(), String> 
                         let next = transition.state;
                         assert_eq!(stable.outputs(&p, &initial)?, old);
                         let out = stable.outputs(&p, &next)?;
-                        if effects {
-                            assert!(transition.fixed_point);
-                            assert_eq!(stable.sample(&p, &next)?, next);
-                            // Here every tested write targets word 31 (or all words),
-                            // with uniform data, so the graphics also expose each change.
-                            assert_eq!(transition.outputs_changed, out.graphics != old.graphics);
-                            if !transition.outputs_changed {
-                                assert_eq!(out.outputs[..2], old.outputs[..2]);
-                            }
+                        assert!(transition.fixed_point);
+                        assert_eq!(stable.sample(&p, &next)?, next);
+                        // Here every tested write targets word 31 (or all words),
+                        // with uniform data, so the graphics also expose each change.
+                        assert_eq!(transition.outputs_changed, out.graphics != old.graphics);
+                        if !transition.outputs_changed {
+                            assert_eq!(out.outputs[..2], old.outputs[..2]);
                         }
-                        let legacy = event.evaluate(
-                            &c,
-                            Evaluation {
-                                tool: c.tool.id.clone(),
-                                properties: c.properties.clone(),
-                                inputs: p,
-                                state: initial.clone(),
-                                event: Event::Propagate,
-                            },
-                        )?;
-                        assert_eq!(next, legacy.state);
-                        assert_eq!(out.outputs, legacy.outputs);
-                        assert_eq!(out.graphics, legacy.graphics);
+                        let mut reference = slew_course::RegisterFile::default();
+                        reference.evaluate(mode, &initial_ports);
+                        let expected =
+                            reference.evaluate(mode, &std::array::from_fn(|i| p[i].into()));
+                        assert_eq!(out.outputs[..2], expected.map(Signal::from));
                         cases += 1;
                     }
                 }
             }
         }
     }
-    assert_eq!(cases, 512);
-    println!("Wasm stable/event four-state cases: {cases}");
+    assert_eq!(cases, 1024);
+    println!("Wasm Stable four-state cases: {cases}");
     Ok(())
 }

@@ -157,7 +157,6 @@ pub fn manifest() -> &'static Manifest {
             &[("en", 1), ("we", 1), ("addr", 2), ("wdata", 32)],
         );
         Manifest {
-            execution: Default::default(),
             abi: ABI_VERSION,
             id: "org.slew.lumen-io".into(),
             version: "1.0.0".into(),

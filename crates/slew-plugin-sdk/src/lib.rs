@@ -65,14 +65,14 @@ fn metadata(value: &impl serde::Serialize) -> u64 {
 /// Each request has 10M units of Wasmtime fuel. Exhaustion discards the pending
 /// transition and pauses simulation until reset.
 /// Use `stable_with_flags = handler` instead of `stable = handler` to receive
-/// a final `no_graphics: bool` argument for opt-in Stable output requests.
+/// a final `no_graphics: bool` argument for headless Stable output requests.
 #[macro_export]
 macro_rules! export_plugin {
     ($($body:tt)+) => {
         #[cfg(target_arch = "wasm32")]
         #[allow(unsafe_code)]
         #[unsafe(no_mangle)]
-        pub extern "C" fn slew_abi4_wasmtime() -> u32 { $crate::api::ABI_VERSION }
+        pub extern "C" fn slew_abi5() -> u32 { $crate::api::ABI_VERSION }
         $crate::export_plugin_body!($($body)+);
     };
 }

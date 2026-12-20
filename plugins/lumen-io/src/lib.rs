@@ -1,4 +1,4 @@
-//! LumenSoC MMIO devices. The same explicit state drives Event and Stable execution.
+//! LumenSoC MMIO devices. Stable requests use explicit device state.
 mod buzzer;
 mod clock;
 mod keyboard;
@@ -319,7 +319,7 @@ fn respond(request: Request) -> Result<Response, String> {
         Request::StableContract(c) => {
             let tool = model::tool(&c.tool)?;
             tool.validate_stable_config(&c)?;
-            Response::StableContract(Some(model::contract(tool)))
+            Response::StableContract(model::contract(tool))
         }
         Request::StableOutputs(r) => return stable(r, frame::Operation::Outputs),
         Request::StableTransition(r) => return stable(r, frame::Operation::Transition),

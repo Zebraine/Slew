@@ -331,14 +331,18 @@ impl Registry {
     pub fn manifests(&self) -> impl Iterator<Item = &Manifest> {
         self.entries.values().map(|p| p.manifest())
     }
+    pub fn has_component(&self, component: &Component) -> bool {
+        self.plugin(component)
+            .is_ok_and(|plugin| plugin.check_component(component).is_ok())
+    }
     pub fn instantiate(&self, component: &Component) -> Result<Instance> {
         self.plugin(component)?.instantiate(component)
     }
-    pub fn instantiate_stable(&self, component: &Component) -> Result<Option<StableInstance>> {
+    pub fn instantiate_stable(&self, component: &Component) -> Result<StableInstance> {
         self.plugin(component)?.instantiate_stable(component)
     }
     /// Validate Stable declarations once. The returned binding owns no guest state.
-    pub fn stable_binding(&self, component: &Component) -> Result<Option<Arc<StableBinding>>> {
+    pub fn stable_binding(&self, component: &Component) -> Result<Arc<StableBinding>> {
         self.plugin(component)?.stable_binding(component)
     }
     /// Identical admitted modules or matching missing-dependency diagnostics.

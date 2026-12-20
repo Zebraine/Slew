@@ -12,7 +12,6 @@ fn text_keyboard_actions_use_the_loaded_binding_in_sessions_tests_and_batches() 
 
     let manifest = api::Manifest {
         abi: api::ABI_VERSION,
-        execution: Default::default(),
         id: "test.text".into(),
         version: "1".into(),
         name: "Text".into(),
@@ -44,11 +43,13 @@ fn text_keyboard_actions_use_the_loaded_binding_in_sessions_tests_and_batches() 
         path: "text.wasm".into(),
         fallback: String::new(),
     });
-    // This event-only guest accepts every evaluation. The host must reject
+    // This guest accepts every evaluation. The host must reject
     // malformed events before they reach it.
     let describe = serde_json::to_string(&api::Response::Manifest(manifest)).unwrap();
     let binding = r#"{"keyboards":[{"tool":"console","action":"input","keys":[],"text":true}]}"#;
     let update = r#"{"type":"update","data":{"outputs":[],"state":[],"graphics":[]}}"#;
+    let contract = r#"{"type":"stable_contract","data":{"outputs":[],"graphics_inputs":[],"state_inputs":null}}"#;
+    let outputs = r#"{"type":"stable_outputs","data":{"outputs":[],"graphics":[]}}"#;
     let packed = |s: &str, offset: u64| (s.len() as u64) << 32 | offset;
     let wasm = wat::parse_str(format!(
         r#"(module
@@ -56,16 +57,22 @@ fn text_keyboard_actions_use_the_loaded_binding_in_sessions_tests_and_batches() 
         (data (i32.const 4096) {describe:?})
         (data (i32.const 8192) {binding:?})
         (data (i32.const 12288) {update:?})
-        (func (export "slew_abi4_wasmtime") (result i32) i32.const 4)
+        (data (i32.const 16384) {contract:?})
+        (data (i32.const 20480) {outputs:?})
+        (func (export "slew_abi5") (result i32) i32.const 5)
         (func (export "slew_interaction_version") (result i32) i32.const 1)
         (func (export "slew_interaction") (result i64) i64.const {})
         (func (export "slew_buffer") (param i32) (result i32) i32.const 0)
         (func (export "slew_call") (param i32) (result i64)
-            (select (i64.const {}) (i64.const {}) (i32.eq (local.get 0) (i32.const {})))))"#,
+            i32.const 9 i32.load8_u i32.const 100 i32.eq if i64.const {} return end
+            i32.const 9 i32.load8_u i32.const 101 i32.eq if i64.const {} return end
+            i32.const 16 i32.load8_u i32.const 99 i32.eq if i64.const {} return end
+            i64.const {}))"#,
         packed(binding, 8192),
         packed(&describe, 4096),
         packed(update, 12288),
-        serde_json::to_vec(&api::Request::Describe).unwrap().len()
+        packed(contract, 16384),
+        packed(outputs, 20480)
     ))
     .unwrap();
     let temp = Temp::new();
@@ -332,5 +339,25 @@ fn action_without_an_argument_rejects_text_and_a_missing_module_never_reports_su
             code
         );
         assert_eq!(s.state(), before);
+    }
+}
+
+#[test]
+fn automatic_mode_compiles_level_triggered_register_files() {
+    for trigger in ["high", "low"] {
+        let mut project = register_file();
+        project.main_circuit_mut().circuit.components[0]
+            .plugin
+            .as_mut()
+            .unwrap()
+            .properties
+            .insert("trigger".into(), trigger.into());
+        let mut session = Session::new(&project);
+        let state = session
+            .call("simulation_open", json!({"mode":"auto"}))
+            .unwrap();
+        assert_eq!(state["engine"], "stable");
+        assert!(state["fallback_reason"].is_null());
+        assert!(state["error"].is_null());
     }
 }

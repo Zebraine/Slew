@@ -1,6 +1,17 @@
 use super::*;
 #[test]
-fn legacy_contract_requires_normal_output_frames() {
+fn abi5_requires_a_contract_and_rejects_propagate() {
+    assert_eq!((ABI_VERSION, ABI_ENTRY), (5, "slew_abi5"));
+    assert!(serde_json::from_str::<Event>(r#"{"type":"propagate"}"#).is_err());
+    for response in [
+        r#"{"type":"stable_contract"}"#,
+        r#"{"type":"stable_contract","data":null}"#,
+    ] {
+        assert!(serde_json::from_str::<Response>(response).is_err());
+    }
+}
+#[test]
+fn omitted_no_graphics_requires_normal_output_frames() {
     let contract: StableContract =
         serde_json::from_str(r#"{"outputs":[],"graphics_inputs":[],"state_inputs":null}"#).unwrap();
     assert!(!contract.no_graphics);

@@ -39,9 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if c.tool.id == "rtc_clock" {
             clock_hierarchy(&registry, &c);
         }
-        let mut vm = registry
-            .instantiate_stable(&c)?
-            .ok_or("Missing Stable contract")?;
+        let mut vm = registry.instantiate_stable(&c)?;
         assert!(vm.uses_linear_memory());
         let mut inputs: Vec<_> = c
             .tool
@@ -253,7 +251,7 @@ fn pixel(r: &mut Rig) {
     ctrl(r, 12, 0xff);
     ctrl(r, 8, 10);
     assert_eq!(r.pixel(159, 119), [255; 4]);
-    // Exercise the largest opaque state and decimal JSON byte widths under Event fuel.
+    // Exercise the largest opaque state under both schedulers.
     for word in 0..128 {
         r.tick(&[0, 1, 1, 15, 0x3003_fffc - 4 * word, u32::MAX]);
     }

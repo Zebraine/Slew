@@ -1,7 +1,7 @@
-//! Regression checks execute the actual Wasm artifact through event and linear-memory APIs.
+//! Regression checks execute the actual Wasm artifact through Stable linear-memory calls.
 use slew_core::{Bit, Circuit, Component, Facing, Kind, Point, Value};
 use slew_plugin::{Plugin, Registry};
-use slew_plugin_api::{Evaluation, Event, Signal};
+use slew_plugin_api::Signal;
 use slew_ttl_plugin::model::{Chip, Ttl};
 #[path = "check/networks.rs"]
 mod networks;
@@ -41,10 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         for internal in [false, true] {
             c.properties.insert("internal".into(), internal.to_string());
-            let mut event = plugin.instantiate(&c)?;
-            let mut stable = plugin
-                .instantiate_stable(&c)?
-                .ok_or("Missing stable contract")?;
+            let mut stable = plugin.instantiate_stable(&c)?;
             assert!(stable.uses_linear_memory());
             let mut inputs = vec![Signal::from(Value::known(1, 0)); c.tool.ports.len()];
             if chip.power {
@@ -59,20 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         inputs[chip.index(b)] = Value::filled(1, decode(b"01XE"[i % 4])).into();
                     }
                 }
-                let slow = event.evaluate(
-                    &c,
-                    Evaluation {
-                        tool: c.tool.id.clone(),
-                        properties: c.properties.clone(),
-                        inputs: inputs.clone(),
-                        state: vec![],
-                        event: Event::Propagate,
-                    },
-                )?;
                 let fast = stable.outputs(&inputs, &[])?;
-                assert_eq!(slow.outputs, fast.outputs);
-                assert_eq!(slow.graphics, fast.graphics);
-                assert!(slow.state.is_empty());
                 assert_eq!(!fast.graphics.is_empty(), internal);
                 let headless = stable.outputs_headless(&inputs, &[])?;
                 assert_eq!(headless.outputs, fast.outputs);
@@ -160,7 +144,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     println!(
-        "TTL: 14 tools, four-state logic/supply matrices, event/linear execution, rotated circuits, roundtrip, bus conflicts/release, live edits, hierarchy and missing-module errors verified"
+        "TTL: 14 tools, four-state logic/supply matrices, Stable execution, rotated circuits, roundtrip, bus conflicts/release, live edits, hierarchy and missing-module errors verified"
     );
     Ok(())
 }

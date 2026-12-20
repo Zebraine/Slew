@@ -49,9 +49,7 @@ pub fn run(registry: &Registry, tools: &[api::Component]) {
         siblings(registry, tools, reverse);
     }
     invalidation(registry, tools);
-    if registry.manifests().next().unwrap().abi >= 3 {
-        history_and_hidden_writes(registry, tools);
-    }
+    history_and_hidden_writes(registry, tools);
     println!(
         "Wasm stable scheduling: mixed same-edge chain, hierarchy, dependency caches, actions, properties, registry changes, reset and event stepping passed"
     );
@@ -91,9 +89,20 @@ fn history_and_hidden_writes(registry: &Registry, tools: &[api::Component]) {
         idle(sim.settle_compiled().unwrap());
     }
     // History-only transitions must still update the state used by event stepping.
+    sim.set_headless(true);
     sim.set_input(data, 17);
     sim.advance(128);
     sim.set_input(clk, 1);
+    sim.advance(128);
+    assert!(sim.plugin_graphics(rf).unwrap().is_empty());
+    let frame = sim.plugin_frames().next().unwrap().unwrap();
+    assert!(
+        frame
+            .graphics
+            .iter()
+            .any(|shape| matches!(shape, api::Shape::Text { text, .. } if text == "00000011"))
+    );
+    sim.set_headless(false);
     sim.advance(128);
     assert!(text(&sim, rf, "00000011"));
     sim.settle_compiled().unwrap();
@@ -156,6 +165,7 @@ fn mixed_chain(registry: &Registry, tools: &[api::Component], reverse: bool) {
         sim.settle_compiled().unwrap();
     }
     // Resume event stepping, then re-enter stable mode after a real event edge.
+    sim.set_headless(true);
     sim.set_input(data, 17);
     sim.advance(128);
     sim.set_input(clk, 1);
@@ -218,6 +228,10 @@ fn siblings(registry: &Registry, tools: &[api::Component], reverse: bool) {
         sim.set_input(clk, 0);
         sim.settle_compiled().unwrap();
     }
+    let checkpoint = sim.checkpoint().unwrap();
+    sim.plugin_action(&[instances[0]], rf, "write".into(), "0 BAD".into());
+    assert!(sim.runtime_plugin_failure().is_some());
+    sim.restore(&checkpoint).unwrap();
     sim.plugin_action(&[instances[0]], rf, "write".into(), "1 ABC".into());
     sim.settle_compiled().unwrap();
     assert_eq!(output(sim.view(&[instances[0]]).unwrap(), rf), Some(0xabc));
@@ -268,17 +282,11 @@ fn invalidation(registry: &Registry, tools: &[api::Component]) {
             .properties
             .insert("trigger".into(), trigger.into());
         sim.synchronize(c);
-        if trigger == "high" {
-            let before = (sim.steps(), sim.pending_count());
-            assert_eq!(
-                sim.settle_compiled().unwrap_err().reason,
-                Failure::UnsupportedComponent(rf)
-            );
-            assert_eq!(before, (sim.steps(), sim.pending_count()));
-        } else {
-            sim.settle_compiled().unwrap();
-            assert_eq!(output(&sim, rf), Some(0));
-        }
+        sim.settle_compiled().unwrap();
+        assert_eq!(
+            output(&sim, rf),
+            Some(if trigger == "high" { 42 } else { 0 })
+        );
     }
     sim.set_plugins(Registry::default());
     assert!(matches!(

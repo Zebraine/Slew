@@ -106,10 +106,7 @@ fn benchmark_with(
         .find_map(|c| c.plugin.as_ref())
         .map(|definition| -> Result<f64> {
             let start = Instant::now();
-            let vm = fixture
-                .plugins
-                .instantiate_stable(definition)?
-                .ok_or("Missing stable plugin capability")?;
+            let vm = fixture.plugins.instantiate_stable(definition)?;
             let time = ms(start.elapsed());
             drop(vm);
             Ok(time)

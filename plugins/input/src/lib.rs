@@ -117,7 +117,7 @@ fn respond(request: Request) -> Result<Response, String> {
         Request::Describe => Response::Manifest(model::manifest().clone()),
         Request::StableContract(c) => {
             tool().validate_stable_config(&c)?;
-            Response::StableContract(Some(StableContract {
+            Response::StableContract(StableContract {
                 outputs: (3..9)
                     .map(|port| OutputDependency {
                         port,
@@ -127,7 +127,7 @@ fn respond(request: Request) -> Result<Response, String> {
                 no_graphics: true,
                 graphics_inputs: vec![],
                 state_inputs: Some(vec![0, 1, 2]),
-            }))
+            })
         }
         Request::StableOutputs(r) => {
             let frame::Output::Outputs(out) = stable(r, frame::Operation::Outputs)? else {
