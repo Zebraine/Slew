@@ -292,4 +292,6 @@ fn scissor(clip: RectF, viewport: RectF, scale: f32, width: u32, height: u32) ->
 }
 
 #[cfg(test)]
+mod support;
+#[cfg(test)]
 mod tests;

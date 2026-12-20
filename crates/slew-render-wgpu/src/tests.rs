@@ -95,3 +95,35 @@ fn clipped_strokes_and_transparent_readback() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn native_scene_parity() -> support::Result<()> {
+    let mut gpu = match OffscreenContext::try_new() {
+        Ok(gpu) => gpu,
+        Err(e) => {
+            eprintln!("Skipping native GPU parity: {e}");
+            return Ok(());
+        }
+    };
+    println!(
+        "GPU {} {:?}",
+        gpu.adapter_info.name, gpu.adapter_info.backend
+    );
+    for case in support::CASES {
+        let fixture = case.load()?;
+        let m = support::parity(&mut gpu, &fixture)?;
+        // Allow shader rounding differences and tiny-skia edge quantization.
+        let (exact, within_four, max, mean) = match case {
+            support::Case::Counter => (98., 99., 48, 0.18),
+            support::Case::Pipeline => (95., 99.5, 112, 0.08),
+            support::Case::Lumen => (98., 99., 144, 0.18),
+            support::Case::Symbol => (99., 99.8, 64, 0.02),
+        };
+        assert!(
+            m.exact >= exact && m.within_four >= within_four && m.max <= max && m.mean <= mean,
+            "{} pixel mismatch {m:?}",
+            case.name()
+        );
+    }
+    Ok(())
+}
