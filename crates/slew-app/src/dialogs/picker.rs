@@ -357,6 +357,212 @@ pub enum Outcome {
     List(PathBuf, Scan),
 }
 
+pub enum Key {
+    Ignore,
+    Handled,
+    CancelEdit,
+    Apply(Op),
+}
+pub enum Effect {
+    None,
+    Edit(String),
+    Reveal(usize),
+    Resolve(Request),
+}
+pub struct Request {
+    pub serial: u64,
+    pub op: Op,
+    mode: Mode,
+    directory: PathBuf,
+    path: PathBuf,
+    submit: bool,
+}
+impl Request {
+    pub fn resolve(self) -> Result<Outcome, String> {
+        Picker::resolve(self.mode, self.directory, self.path, self.submit)
+    }
+}
+pub enum Update {
+    Pick(PathBuf),
+    List {
+        crumb: Option<usize>,
+        changed: bool,
+        filename: Option<String>,
+    },
+    Error,
+}
+impl super::DialogState {
+    pub fn picker_key(&mut self, k: &str, cmd: bool, alt: bool, editing: bool) -> Key {
+        let Some(p) = self.picker_mut() else {
+            return Key::Ignore;
+        };
+        if p.pending && !(p.raw && k == "escape") {
+            return if k == "escape" {
+                Key::Ignore
+            } else {
+                Key::Handled
+            };
+        }
+        let n = p.entries().len();
+        let op = match k {
+            "escape" if p.raw => {
+                p.pending = false;
+                p.raw = false;
+                p.path = p.directory.to_string_lossy().into();
+                p.error = None;
+                self.scan = self.scan.wrapping_add(1);
+                self.ring.active = None;
+                return Key::CancelEdit;
+            }
+            "l" if cmd => Op::Raw,
+            "up" if alt => Op::Up,
+            "enter" if p.raw => Op::Go,
+            "enter"
+                if let Some(i) = p.cursor()
+                    && !editing =>
+            {
+                Op::Select(i, true)
+            }
+            "enter" => Op::Submit,
+            "f5" => Op::Refresh,
+            _ if p.raw || n == 0 => return Key::Ignore,
+            "home" | "end" if editing => return Key::Ignore,
+            "up" | "down" | "home" | "end" | "pageup" | "pagedown" | "page_up" | "page_down" => {
+                let i = match k {
+                    "home" => 0,
+                    "end" => n - 1,
+                    "up" => p.cursor().unwrap_or(0).saturating_sub(1),
+                    "down" => p.cursor().map_or(0, |i| i + 1),
+                    "pageup" | "page_up" => p.cursor().unwrap_or(0).saturating_sub(10),
+                    _ => p.cursor().map_or(0, |i| i + 10),
+                };
+                Op::Select(i.min(n - 1), false)
+            }
+            _ => return Key::Ignore,
+        };
+        Key::Apply(op)
+    }
+    pub fn picker_action(&mut self, op: Op) -> Effect {
+        self.ring.active = None;
+        let Some(p) = self.picker_mut() else {
+            return Effect::None;
+        };
+        if p.pending {
+            return Effect::None;
+        }
+        let mut directory = p.directory.clone();
+        let mut submit = false;
+        match &op {
+            Op::Refresh => {}
+            Op::Raw => {
+                p.raw = true;
+                let path = p.path.clone();
+                return Effect::Edit(path);
+            }
+            Op::Up => {
+                directory.pop();
+            }
+            Op::Visit(path) => directory = path.clone(),
+            Op::Back => {
+                if let Some(path) = p.back() {
+                    directory = path.clone()
+                }
+            }
+            Op::Forward => {
+                if let Some(path) = p.forward() {
+                    directory = path.clone()
+                }
+            }
+            Op::Home => {
+                if let Some(home) = std::env::home_dir() {
+                    directory = home
+                }
+            }
+            Op::Go => {
+                if p.path != p.directory.to_string_lossy() {
+                    directory = p.directory.join(&p.path)
+                }
+            }
+            Op::Format(f) => p.select_format(*f),
+            Op::Select(i, double) => {
+                if p.raw || !p.select(*i) {
+                    return Effect::None;
+                }
+                if !double {
+                    return Effect::Reveal(*i);
+                }
+                if p.folder_selected() {
+                    directory = p.entries()[*i].0.clone()
+                } else {
+                    submit = true
+                }
+            }
+            Op::Submit => {
+                if p.destination().is_none() {
+                    return Effect::None;
+                }
+                if p.mode != Mode::Directory && p.folder_selected() {
+                    directory = p.selected.clone().unwrap()
+                } else {
+                    submit = true
+                }
+            }
+        }
+        if submit && p.mode != Mode::Directory && p.filename.trim().is_empty() {
+            p.error = Some("Enter a file name.".into());
+
+            return Effect::None;
+        }
+        let mode = p.mode;
+        let path = p
+            .selected
+            .clone()
+            .unwrap_or_else(|| directory.join(&p.filename));
+        p.pending = true;
+        p.error = None;
+        self.scan = self.scan.wrapping_add(1);
+        let serial = self.scan;
+        Effect::Resolve(Request {
+            serial,
+            op,
+            mode,
+            directory,
+            path,
+            submit,
+        })
+    }
+    pub fn receive_picker(
+        &mut self,
+        serial: u64,
+        op: &Op,
+        result: Result<Outcome, String>,
+    ) -> Option<Update> {
+        if self.scan != serial {
+            return None;
+        }
+        let p = self.picker_mut()?;
+        p.pending = false;
+        Some(match result {
+            Ok(Outcome::Pick(path)) => Update::Pick(path),
+            Ok(Outcome::List(dir, items)) => {
+                let initial = !p.scanned;
+                let changed = p.directory != dir;
+                p.install(dir, items, op);
+                let current = p.directory.ancestors().count().saturating_sub(1);
+                Update::List {
+                    crumb: (initial || changed).then_some(current),
+                    changed,
+                    filename: (initial || matches!(op, Op::Format(_))).then(|| p.filename.clone()),
+                }
+            }
+            Err(e) => {
+                p.error = Some(e);
+                Update::Error
+            }
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,5 +614,43 @@ mod tests {
                 .iter()
                 .any(|(p, _)| p.ends_with("single-cycle.circ"))
         )
+    }
+
+    #[test]
+    fn picker_pages_clamp_and_escape_invalidates_pending_raw_path() {
+        let mut state = super::super::DialogState::default();
+        let mut p = Picker::new(Mode::Open, PathBuf::from("dir"), "");
+        p.install(
+            "dir".into(),
+            Scan {
+                entries: vec![("one.lrs".into(), false), ("two.lrs".into(), false)],
+                total: 2,
+                skipped: 0,
+            },
+            &Op::Refresh,
+        );
+        state.present_host(super::super::HostDialog::Picker(p));
+        let Key::Apply(op) = state.picker_key("page_down", false, false, false) else {
+            panic!()
+        };
+        assert!(matches!(state.picker_action(op), Effect::Reveal(0)));
+        let Key::Apply(op) = state.picker_key("page_down", false, false, false) else {
+            panic!()
+        };
+        assert!(matches!(state.picker_action(op), Effect::Reveal(1)));
+        assert!(matches!(state.picker_action(Op::Raw), Effect::Edit(_)));
+        let Effect::Resolve(req) = state.picker_action(Op::Go) else {
+            panic!()
+        };
+        assert!(matches!(
+            state.picker_key("escape", false, false, true),
+            Key::CancelEdit
+        ));
+        assert!(
+            state
+                .receive_picker(req.serial, &req.op, Err("late".into()))
+                .is_none()
+        );
+        assert!(state.picker().unwrap().error.is_none());
     }
 }

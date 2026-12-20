@@ -14,13 +14,8 @@ use slew_render::raster::Cache;
 use std::{cell::RefCell, sync::Arc};
 #[derive(Default)]
 pub(super) struct Navigation {
-    queries: [String; 2],
-    pub(super) focused: Option<usize>,
-    pub(super) error: Option<String>,
-    rows: RefCell<Vec<Action>>,
+    state: slew_app::workspace::catalogue::Navigation,
     scroll: [gpui::ScrollHandle; 4],
-    reveal: Cell<Option<Id>>,
-    toggled: BTreeSet<String>,
     symbols: RefCell<Cache<Key, Texture, 256, { 8 * 1024 * 1024 }>>,
     drops: ImageDrops,
 }
@@ -31,53 +26,27 @@ impl Navigation {
         *self = Self::default();
     }
 
-    pub fn query(&self, tab: LayoutTab) -> &str {
-        &self.queries[tab as usize]
-    }
     pub fn set_query(&mut self, tab: LayoutTab, s: String) {
-        if self.query(tab) == s {
-            return;
-        }
-        self.focused = None;
-        self.queries[tab as usize] = s;
-        if !self.query(tab).is_empty() {
+        if self.state.set_query(tab, s) {
             self.scroll(tab).set_offset(Default::default())
         }
-        self.toggled.retain(|k| !k.starts_with("search/"))
     }
     pub(super) fn scroll(&self, tab: LayoutTab) -> &gpui::ScrollHandle {
         &self.scroll[tab as usize + if self.query(tab).is_empty() { 0 } else { 2 }]
     }
-    pub(super) fn reveal(&mut self, m: &CanvasModel) {
-        self.focused = None;
-        let active = m.editor.session.context.active;
-        if let Some(lib) = m.groups.iter().find(|g| g.circuits.contains(&active)) {
-            self.toggled.insert(format!("lib/{}", lib.circuits[0]));
-        }
-        self.reveal.set(Some(active));
-    }
-    pub(super) fn begin(&self) {
-        self.rows.borrow_mut().clear()
-    }
-    fn add(&self, a: Action) -> usize {
-        let mut rows = self.rows.borrow_mut();
-        rows.push(a);
-        rows.len() - 1
-    }
-    pub fn toggle(&mut self, k: String) {
-        if !self.toggled.remove(&k) {
-            self.toggled.insert(k);
-        }
+}
+impl std::ops::Deref for Navigation {
+    type Target = slew_app::workspace::catalogue::Navigation;
+    fn deref(&self) -> &Self::Target {
+        &self.state
     }
 }
-fn matches(name: &str, q: &str) -> bool {
-    q.is_empty() || name.to_lowercase().contains(q)
+impl std::ops::DerefMut for Navigation {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.state
+    }
 }
-fn builtin(k: Kind, group: &str, q: &str) -> bool {
-    [k.name(), tr(k.name()), group, tr(group)]
-        .into_iter()
-        .any(|name| matches(name, q))
-}
+use slew_app::workspace::catalogue::{builtin, matches};
 #[derive(Clone, Hash, PartialEq, Eq)]
 enum Source {
     Circuit(Id, u64),
@@ -469,7 +438,10 @@ impl Ui<'_> {
                     "Double-click to edit this circuit."
                 });
                 list = list.child(hint(
-                    self.context(b, self.project_menu(id, true)),
+                    self.context(
+                        b,
+                        slew_app::menus::project_menu(self.model, self.mac, id, true),
+                    ),
                     s,
                     tip.into(),
                 ))
@@ -635,24 +607,10 @@ impl GpuiWorkspace {
     }
     pub(super) fn rename(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
-        let Some(def) = m.editor.session.project.circuit(id) else {
+        let Some(name) = self.navigation.prepare_rename(m, id) else {
             return;
         };
-        let name = def.name.clone();
         self.layout.tab = LayoutTab::Circuits;
-        if !matches(
-            &name,
-            &self.navigation.query(self.layout.tab).to_lowercase(),
-        ) {
-            self.navigation.set_query(self.layout.tab, String::new());
-        }
-        if let Some(lib) = m.groups.iter().find(|g| g.circuits.contains(&id)) {
-            let k = format!("lib/{}", lib.circuits[0]);
-            self.navigation.toggled.remove(&format!("search/{k}"));
-            self.navigation.toggled.insert(k);
-        }
-        self.navigation.reveal.set(Some(id));
-        self.navigation.error = None;
         self.start_text(Field::Rename(id), name, 256, false, w, cx)
     }
     pub(super) fn catalogue_key(
@@ -689,85 +647,27 @@ impl GpuiWorkspace {
         if self.edit.is_some() || self.model.read(cx).editor.simulation.typing() {
             return false;
         }
-        let focused = self.navigation.focused.filter(|_| self.focus.is_focused(w));
-        let current = focused.and_then(|n| self.navigation.rows.borrow().get(n).cloned());
-        if key == "f2" && focused.is_none() {
-            let scope = if self.context.appearance_mode {
-                slew_preferences::shortcuts::Scope::Appearance
-            } else {
-                slew_preferences::shortcuts::Scope::Canvas
-            };
-            if self
-                .settings(cx)
-                .shortcuts
-                .command(
-                    slew_editor::shortcuts::Chord::from_key("F2", false, false, false, false),
-                    scope,
-                    cx.platform_info().is_mac(),
-                )
-                .is_some()
-            {
-                return false;
-            }
-        }
-        if key == "f2" && tab == LayoutTab::Circuits {
-            if let Some(Action::Open(id, _)) = current {
-                self.rename(id, w, cx)
-            } else if current.is_none() {
-                self.rename(self.context.active, w, cx)
-            }
-            return true;
-        }
-        let Some(n) = focused else { return false };
-        let len = self.navigation.rows.borrow().len();
-        let idx = match (key, current) {
-            ("down", _) => (n + 1).min(len.saturating_sub(1)),
-            ("up", _) => n.saturating_sub(1),
-            ("escape", _) => {
-                self.navigation.focused = None;
-                self.focus_canvas(w, cx);
-                cx.notify();
+        use slew_app::workspace::catalogue::Key as Response;
+        match self.navigation.key(
+            self.model.read(cx),
+            tab,
+            key,
+            self.focus.is_focused(w),
+            cx.platform_info().is_mac(),
+        ) {
+            Response::Ignore => return false,
+            Response::Handled => return true,
+            Response::FocusCanvas => self.focus_canvas(w, cx),
+            Response::Reveal(i) => self.navigation.scroll(tab).scroll_to_item(i),
+            Response::Rename(id) => {
+                self.rename(id, w, cx);
                 return true;
             }
-            ("delete", Some(Action::Open(id, _))) => {
-                self.act(
-                    Action::Project(id, CircuitCommand::Remove),
-                    Default::default(),
-                    w,
-                    cx,
-                );
-                return true;
-            }
-            ("enter" | "space", Some(Action::Group(k))) => {
-                self.navigation.toggle(k);
-                n
-            }
-            ("enter" | "space", Some(action)) => {
+            Response::Dispatch(action) => {
                 self.act(action, Default::default(), w, cx);
                 return true;
             }
-            ("left" | "right", Some(Action::Group(k))) => {
-                let expanded = k.starts_with("search/") ^ self.navigation.toggled.contains(&k);
-                if expanded != (key == "right") {
-                    self.navigation.toggle(k)
-                }
-                n
-            }
-            ("left", _) => self
-                .navigation
-                .rows
-                .borrow()
-                .iter()
-                .take(n)
-                .enumerate()
-                .filter(|(_, r)| matches!(r, Action::Group(_)))
-                .map(|(i, _)| i)
-                .next_back()
-                .unwrap_or(n),
-            _ => return false,
-        };
-        self.navigation.focused = Some(idx);
-        self.navigation.scroll(tab).scroll_to_item(idx);
+        }
         cx.notify();
         true
     }
@@ -775,25 +675,6 @@ impl GpuiWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn search_is_scoped_and_matches_localized_groups() {
-        let mut n = Navigation::default();
-        n.set_query(LayoutTab::Circuits, "AND".into());
-        n.set_query(LayoutTab::Components, "布线".into());
-        assert!(matches(
-            "my AND circuit",
-            &n.query(LayoutTab::Circuits).to_lowercase()
-        ));
-        assert!(!matches("my AND circuit", n.query(LayoutTab::Components)));
-        i18n::with_language(slew_editor::Language::SimplifiedChinese, || {
-            let q = tr("Wiring");
-            assert_ne!(q, "Wiring");
-            assert!(builtin(Kind::Pin, "Wiring", q));
-            assert!(!builtin(Kind::Text, "Base", q));
-            assert!(builtin(Kind::Pin, "Wiring", "pin"))
-        })
-    }
-
     #[test]
     fn thumbnails_reuse_pixels_until_revision_theme_or_physical_size_changes() {
         use slew_core::Point;

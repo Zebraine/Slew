@@ -25,7 +25,7 @@
 #![forbid(unsafe_code)]
 
 pub mod dialogs;
-mod inspector;
+use slew_app::inspector;
 mod widgets;
 pub mod workspace;
 pub use slew_editor::{DocumentView, FileAction, SimulationAction, SimulationView};

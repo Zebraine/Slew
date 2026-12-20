@@ -1,19 +1,10 @@
 use super::*;
 use slew_editor::{
     TickHz,
-    simulation::frequency::{MAX_TICK_HZ, PRESETS, format_target},
+    simulation::frequency::{MAX_TICK_HZ, PRESETS},
 };
 
-pub(crate) fn preset(hz: u32) -> String {
-    if hz < 1024 {
-        format!("{hz} Hz")
-    } else {
-        format!("{} Hz · {hz} Hz", format_target(hz))
-    }
-}
-pub(crate) fn rate(text: &str) -> Option<TickHz> {
-    text.trim().parse().ok().and_then(TickHz::new)
-}
+pub(crate) use slew_app::dialogs::frequency::{preset, rate};
 impl Ui<'_> {
     pub(crate) fn frequency_value(&self, n: &str) -> Option<TickHz> {
         rate(self.ws.edit.as_ref().map_or(n, |(_, d)| &d.text))

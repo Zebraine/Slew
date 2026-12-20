@@ -4,19 +4,6 @@ use super::*;
 use gpui::{Bounds, Size, point, size};
 use std::{cell::RefCell, collections::BTreeMap, time::Duration};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Trigger {
-    Bar(usize),
-    Tools,
-    Simulation,
-    Status,
-    Rate,
-    Project,
-    Swatch(usize),
-    Category,
-    Property(usize),
-    Setting(usize),
-}
 #[derive(Default)]
 pub(in crate::workspace) struct Anchors {
     bounds: RefCell<BTreeMap<Trigger, Bounds<Pixels>>>,
@@ -206,7 +193,9 @@ impl GpuiWorkspace {
     }
     fn items_for(&self, trigger: Trigger, cx: &Context<Self>) -> Vec<Item> {
         let ui = Ui::new(self, cx.weak_entity(), cx, Default::default());
-        i18n::with_language(ui.model.settings.language, || ui.menu_items(trigger))
+        i18n::with_language(ui.model.settings.language, || {
+            slew_app::menus::menu_items(ui.model, &ui.ws.document, ui.mac, trigger)
+        })
     }
     pub(in crate::workspace) fn open_popup(
         &mut self,
@@ -706,8 +695,8 @@ mod tests {
             assert_eq!(p.levels[0].scroll.offset().y, px(-38.));
         }
         assert!(matches!(p.key("escape"), Navigation::Close));
-        assert_eq!(reset_chord(true), "Cmd+0");
-        assert_eq!(reset_chord(false), "Ctrl+0");
+        assert_eq!(slew_app::menus::reset_chord(true), "Cmd+0");
+        assert_eq!(slew_app::menus::reset_chord(false), "Ctrl+0");
     }
     #[test]
     fn flyout_flips_and_aim_triangle_is_directional() {

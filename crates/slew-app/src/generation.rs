@@ -6,10 +6,30 @@ use slew_editor::generation::{Reply, Request as Task};
 use std::sync::Arc;
 
 #[derive(Clone)]
-struct Request {
-    task: Task,
+pub struct Request {
+    pub task: Task,
     root: Id,
     project: Arc<Project>,
+}
+impl Request {
+    pub fn new(workspace: &Workspace, task: Task) -> Self {
+        Self {
+            task,
+            root: workspace.active_circuit(),
+            project: Arc::new(workspace.project().clone()),
+        }
+    }
+    pub fn validate(
+        &self,
+        workspace: &Workspace,
+        result: Result<Reply, Error>,
+    ) -> Result<Reply, Error> {
+        if workspace.active_circuit() == self.root && workspace.project() == self.project.as_ref() {
+            result
+        } else {
+            Err(crate::dialogs::generation::changed())
+        }
+    }
 }
 #[derive(Default)]
 pub(crate) struct Service {
@@ -27,26 +47,11 @@ impl Service {
         wake: impl FnOnce() + Send + 'static,
     ) -> Option<(u64, Result<Reply, Error>)> {
         if let Some(task) = incoming {
-            self.jobs.submit(Request {
-                task,
-                root: workspace.active_circuit(),
-                project: Arc::new(workspace.project().clone()),
-            });
+            self.jobs.submit(Request::new(workspace, task));
         }
         if let Some((r, result)) = self.jobs.poll(|r| pending(r.task.serial)) {
             let result = result.unwrap_or_else(|_| Err(error("Computation worker stopped.")));
-            let current =
-                workspace.active_circuit() == r.root && workspace.project() == r.project.as_ref();
-            return Some((
-                r.task.serial,
-                if current {
-                    result
-                } else {
-                    Err(error(
-                        "The circuit changed during analysis. Please analyze it again.",
-                    ))
-                },
-            ));
+            return Some((r.task.serial, r.validate(workspace, result)));
         }
         self.jobs
             .start(

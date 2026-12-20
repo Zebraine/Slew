@@ -1,72 +1,6 @@
 use super::*;
-pub(super) fn bounded(mut p: WorkspaceLayout) -> WorkspaceLayout {
-    if !p.sidebar_width.is_finite() {
-        p.sidebar_width = WorkspaceLayout::default().sidebar_width
-    }
-    if !p.split.is_finite() {
-        p.split = WorkspaceLayout::default().split
-    }
-    p.sidebar_width = p.sidebar_width.clamp(230., 380.);
-    p.split = p.split.clamp(0.25, 0.75);
-    p
-}
-pub(super) fn resize(
-    mut p: WorkspaceLayout,
-    horizontal: bool,
-    delta: Point<Pixels>,
-    height: f32,
-    s: Skin,
-) -> WorkspaceLayout {
-    if horizontal {
-        let canonical = Density::Comfortable.metrics().sidebar;
-        let width = canonical.project(p.sidebar_width, s.m.sidebar) + f32::from(delta.x) / s.scale;
-        p.sidebar_width = s.m.sidebar.project(width, canonical)
-    } else {
-        p.split += f32::from(delta.y) / (height * s.scale)
-    }
-    bounded(p)
-}
-pub(super) fn target_id(m: &CanvasModel) -> String {
-    let e = &m.editor;
-    if e.session.context.appearance_mode {
-        let a = &m.appearance;
-        format!(
-            "art/{}/{:?}/{:?}/{}",
-            e.session.context.active,
-            a.tool,
-            a.selected.first(),
-            a.selected.len()
-        )
-    } else {
-        let plugin = Form::target(m)
-            .and_then(|c| c.plugin.as_ref())
-            .map(|p| (&p.plugin, &p.tool.id));
-        format!(
-            "inspector/{}/{:?}/{:?}/{}/{plugin:?}",
-            e.session.context.active,
-            e.tool,
-            e.session.selection.first(),
-            e.session.selection.len()
-        )
-    }
-}
-impl Row {
-    pub(super) fn editor(&self) -> Option<(Field, String, usize, bool)> {
-        Some(match self {
-            Row::Field(i, _, Control::Text(v, n, m)) => (Field::Property(*i), v.clone(), *n, *m),
-            Row::Field(i, _, Control::Number(n)) => (Field::Number(*i, *n), n.format(), 24, false),
-            Row::Field(i, _, Control::Color(c)) => (
-                Field::Color(*i, c.len()),
-                c.iter().map(|b| format!("{b:02X}")).collect(),
-                c.len() * 2,
-                false,
-            ),
-            Row::Input(id, b, v) => (Field::Input(*id, *b), v.clone(), 10, false),
-            Row::Argument(id, k, _, v) => (Field::Argument(*id, k.clone()), v.clone(), 1024, false),
-            _ => return None,
-        })
-    }
-}
+pub(super) use slew_app::inspector::target_id;
+pub(super) use slew_app::workspace::layout::bounded;
 impl Ui<'_> {
     fn bit_strip(&self, bits: Vec<(String, Action)>) -> Div {
         let s = self.skin;
@@ -123,8 +57,12 @@ impl Ui<'_> {
         let m = s.m;
         let p = self.ws.layout;
         let width = self.sidebar_width();
-        let height =
-            toolbar::available(s, self.width, self.height, self.ws.context.appearance_mode);
+        let height = toolbar::available(
+            s.m,
+            self.width,
+            self.height,
+            self.ws.context.appearance_mode,
+        );
         let min = (height * 0.25).max(144.).min(height * 0.52);
         let max = (height * 0.75).min(height - 100.).max(min);
         let mut size = (height * p.split).clamp(min, max);
@@ -523,7 +461,12 @@ impl Ui<'_> {
                     true,
                     Action::Menu(
                         Trigger::Project,
-                        self.project_menu(self.ws.context.active, false),
+                        slew_app::menus::project_menu(
+                            self.model,
+                            self.mac,
+                            self.ws.context.active,
+                            false,
+                        ),
                     ),
                 )),
         );
@@ -623,17 +566,14 @@ impl Ui<'_> {
     }
     fn zoom_bar(&self) -> Div {
         let s = self.skin;
-        let btn = |label, k, z| {
+        let [out, reset, zoom_in, fit] = slew_app::toolbar::zoom_buttons(self.mac);
+        let btn = |(symbol, item): (&str, Item)| {
             tooltip(
-                self.button(label, Button::Icon, true, Action::Zoom(z)),
+                self.button(symbol, Button::Icon, item.enabled, item.action),
                 s,
-                tr(k).into(),
+                item.label,
                 None,
-                if matches!(z, Zoom::Reset) {
-                    menus::reset_chord(self.mac).into()
-                } else {
-                    String::new()
-                },
+                item.hint,
             )
         };
         row()
@@ -642,7 +582,7 @@ impl Ui<'_> {
             .px(s.gap())
             .border_t_1()
             .border_color(color(s.p.hairline))
-            .child(btn("−", "Zoom out", Zoom::Factor(1. / 1.1)))
+            .child(btn(out))
             .child(self.text_field(
                 Field::Zoom,
                 format!("{:.0}%", self.zoom * 100.),
@@ -650,38 +590,9 @@ impl Ui<'_> {
                 false,
                 "",
             ))
-            .child(btn("+", "Zoom in", Zoom::Factor(1.1)))
-            .child(btn("⌂", "Reset canvas", Zoom::Reset))
-            .child(btn("⊡", "Fit to canvas", Zoom::Fit))
+            .child(btn(zoom_in))
+            .child(btn(reset))
+            .child(btn(fit))
             .child(self.checkbox(tr("Grid"), self.model.settings.show_grid, Action::Grid))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn split_and_width_project_without_mutating_saved_layout_on_resize() {
-        for density in Density::ALL {
-            let s = Skin::new(&Settings {
-                density,
-                ..Default::default()
-            });
-            let initial = WorkspaceLayout::default();
-            for (delta, width, split) in [(-900., 230., 0.25), (900., 380., 0.75)] {
-                let d = gpui::point(px(delta), px(delta));
-                assert_eq!(resize(initial, true, d, 480., s).sidebar_width, width);
-                assert_eq!(resize(initial, false, d, 480., s).split, split)
-            }
-            assert_eq!(initial, resize(initial, true, Default::default(), 480., s));
-            assert_eq!(
-                initial,
-                bounded(WorkspaceLayout {
-                    sidebar_width: f32::NAN,
-                    split: f32::INFINITY,
-                    ..initial
-                })
-            );
-        }
     }
 }

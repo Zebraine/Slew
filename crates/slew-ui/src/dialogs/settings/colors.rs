@@ -4,22 +4,8 @@ use super::*;
 use crate::{inspector::Number, workspace::Slider};
 use slew_editor::{ResolvedTheme, Rgba8, theme::slot_label};
 
-pub(super) fn mode_name(mode: ThemeMode) -> &'static str {
-    tr(match mode {
-        ThemeMode::Light => "Light",
-        ThemeMode::Dark => "Dark",
-    })
-}
-
-const SIGNALS: [(&str, SignalTone); 6] = [
-    ("0", SignalTone::Low),
-    ("1", SignalTone::High),
-    ("bus", SignalTone::Bus),
-    ("X", SignalTone::Unknown),
-    ("E", SignalTone::Error),
-    ("mismatch", SignalTone::WidthMismatch),
-];
-
+pub(super) use slew_app::dialogs::settings::colors::mode_name;
+use slew_app::dialogs::settings::colors::{SIGNALS, groups};
 impl Ui<'_> {
     fn color_area_width(&self) -> f32 {
         let width = self.panel_width();
@@ -147,11 +133,7 @@ impl Ui<'_> {
             .child(self.color_preview());
         let columns = if self.color_area_width() < 490. { 1 } else { 2 };
         let picker = self.ws.panels.settings.picker;
-        let (workbench, signals) = ColorSlot::ALL.split_at(8);
-        for (title, group) in [
-            ("Workbench & Canvas", workbench),
-            ("Circuit signals", signals),
-        ] {
+        for (title, group) in groups() {
             section = section.child(
                 label(tr(title))
                     .mt(s.gap())

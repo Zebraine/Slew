@@ -6,36 +6,8 @@ use gpui::{
 };
 use std::ops::Range;
 
-#[derive(Default)]
-pub(super) struct Composition {
-    pub text: Vec<u16>,
-    selection: Range<usize>,
-}
-impl Composition {
-    pub fn replace(
-        &mut self,
-        range: Option<Range<usize>>,
-        s: &str,
-        selection: Option<Range<usize>>,
-    ) -> bool {
-        let span = range.unwrap_or(0..self.text.len());
-        if self.text.get(span.clone()).is_none() {
-            return false;
-        }
-        let mut units = self.text.clone();
-        let n = s.encode_utf16().count();
-        units.splice(span.clone(), s.encode_utf16());
-        if String::from_utf16(&units).is_err() {
-            return false;
-        }
-        self.text = units;
-        let selected = selection.unwrap_or(n..n);
-        let end = selected.end.min(n);
-        self.selection = span.start + selected.start.min(end)..span.start + end;
-        true
-    }
-}
-
+use slew_app::input::{accepts_text_input, caret_bounds};
+use slew_editor::{RectF, Vec2F};
 impl<const ART: bool> EntityInputHandler for CanvasView<ART> {
     fn text_for_range(
         &mut self,
@@ -44,7 +16,7 @@ impl<const ART: bool> EntityInputHandler for CanvasView<ART> {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        String::from_utf16(self.ime.text.get(r)?).ok()
+        self.ime.text_for_range(r)
     }
     fn selected_text_range(
         &mut self,
@@ -53,15 +25,15 @@ impl<const ART: bool> EntityInputHandler for CanvasView<ART> {
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         Some(UTF16Selection {
-            range: self.ime.selection.clone(),
+            range: self.ime.selection(),
             reversed: false,
         })
     }
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        (!self.ime.text.is_empty()).then_some(0..self.ime.text.len())
+        self.ime.marked_text_range()
     }
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.ime = Composition::default();
+        self.ime.unmark();
         cx.notify();
     }
     fn replace_text_in_range(
@@ -71,9 +43,9 @@ impl<const ART: bool> EntityInputHandler for CanvasView<ART> {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.accepts_text_input(w, cx) && self.ime.replace(r, s, None) {
-            let committed = String::from_utf16_lossy(&self.ime.text);
-            self.ime = Composition::default();
+        if self.accepts_text_input(w, cx)
+            && let Some(committed) = self.ime.commit(r, s)
+        {
             self.model.update(cx, |m, cx| {
                 m.text(&committed);
                 cx.notify()
@@ -99,18 +71,18 @@ impl<const ART: bool> EntityInputHandler for CanvasView<ART> {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let editor = &self.model.read(cx).editor;
-        let id = editor.simulation.text_target()?;
-        let p = self
-            .viewport()
-            .screen(editor.session.circuit.component(id)?.position);
-        Some(Bounds::new(point(px(p.x), px(p.y)), size(px(1.), px(16.))).intersect(&b))
+        let bounds = RectF::from_min_size(
+            crate::input::logical(b.origin),
+            Vec2F::new(b.size.width.into(), b.size.height.into()),
+        );
+        let r = caret_bounds(self.model.read(cx), self.viewport(), bounds)?;
+        Some(Bounds::new(
+            point(px(r.min.x), px(r.min.y)),
+            size(px(r.width()), px(r.height())),
+        ))
     }
     fn accepts_text_input(&self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        let m = self.model.read(cx);
-        !ART && self.focus.is_focused(w)
-            && !m.disabled()
-            && m.editor.simulation.text_target().is_some()
+        accepts_text_input::<ART>(self.model.read(cx), self.focus.is_focused(w))
     }
     fn character_index_for_point(
         &mut self,
@@ -121,6 +93,3 @@ impl<const ART: bool> EntityInputHandler for CanvasView<ART> {
         None
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,7 +1,10 @@
 mod colors;
-use super::bindings::Bindings;
 use super::*;
-use crate::workspace::{Item, Trigger, WorkspaceLayout};
+use crate::workspace::{Item, Trigger};
+use slew_app::dialogs::settings::{
+    Confirm, assign_number, indexed, number, recovery_visible, visible,
+};
+pub(crate) use slew_app::dialogs::settings::{Op, middle};
 use slew_core::{GateSize, Radix};
 use slew_editor::theme::{ColorScheme, ColorSlot};
 use slew_editor::{
@@ -11,214 +14,19 @@ use slew_editor::{
         recovery::utc_time,
         registry::{Category, Control, Entry, REGISTRY},
     },
-    shortcuts::Command,
 };
-use std::cell::Cell;
-fn indexed(q: &str, keys: &[&str]) -> bool {
-    Language::ALL.into_iter().any(|lang| {
-        keys.iter()
-            .any(|k| lang.translate(k).to_lowercase().contains(q))
-    })
-}
-fn visible(entry: &Entry, category: Category, q: &str, settings: Settings) -> bool {
-    if q.is_empty() {
-        return entry.category == category;
-    }
-    if entry.matches(q)
-        || (matches!(entry.control, Control::Theme) && indexed(q, &["Light", "Dark"]))
-        || (matches!(entry.control, Control::SignalPalette)
-            && indexed(q, &["Default", "High contrast", "Colorblind-safe"]))
-        || (matches!(entry.control, Control::MaxFrameRate)
-            && indexed(q, &["60 Hz", "120 Hz", "VSync"]))
-        || (matches!(entry.control, Control::Frequency)
-            && indexed(q, &["Live", "Automatic ticks", "No clock in this circuit"]))
-    {
-        return true;
-    }
-    Language::ALL.into_iter().any(|lang| {
-        slew_editor::i18n::with_language(lang, || {
-            let text = match entry.control {
-                Control::Language => settings.language.name(),
-                Control::Theme => colors::mode_name(settings.theme),
-                Control::Accent => settings.accent.label(),
-                Control::Density => settings.density.label(),
-                Control::SignalPalette => settings.signal_palette.name(),
-                Control::Zoom => {
-                    if settings.default_zoom == DefaultZoom::Fit {
-                        tr("Fit to canvas")
-                    } else {
-                        "100%"
-                    }
-                }
-                Control::GateSize => tr(settings.default_gate_size.name()),
-                Control::ProbeRadix => tr(settings.default_probe_radix.name()),
-                Control::FontFamily => tr(settings.default_font_family.family()),
-                Control::Scale => return format!("{}%", settings.ui_scale.percent()).contains(q),
-                _ => "",
-            };
-            text.to_lowercase().contains(q) || entry.category.label().to_lowercase().contains(q)
-        })
-    })
-}
-pub(super) fn middle(s: &str, n: usize) -> String {
-    let len = s.chars().count();
-    if len <= n {
-        return s.into();
-    }
-    format!(
-        "{}…{}",
-        s.chars().take(n / 3).collect::<String>(),
-        s.chars().skip(len - (n - n / 3 - 1)).collect::<String>()
-    )
-}
-fn recovery_visible(category: Category, q: &str) -> bool {
-    if q.is_empty() {
-        category == Category::Files
-    } else {
-        indexed(
-            q,
-            &["Recovery snapshot", "Clear recovery", "Files & Recovery"],
-        )
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Confirm {
-    Defaults,
-    Shortcuts,
-    Recovery,
-}
-#[derive(Default)]
-pub(super) struct Page {
-    pub category: Category,
-    pub query: String,
-    pub bindings: Bindings,
-    pub reveal_command: Cell<Option<Command>>,
-    pub reveal_entry: Cell<Option<usize>>,
-    pub rows: Vec<gpui::FocusHandle>,
-    scrolls: [gpui::ScrollHandle; 10],
-    nav: gpui::ScrollHandle,
-    layout: Option<WorkspaceLayout>,
-    copied: Option<String>,
-    manual: Option<u8>,
-    picker: Option<ColorSlot>,
-    confirm: Option<Confirm>,
-    recovery: Option<RecoveryView>,
-}
-impl Page {
-    pub fn at(category: Category) -> Self {
-        Self {
-            category,
-            ..Self::default()
-        }
-    }
-    pub fn scroll(&self) -> &gpui::ScrollHandle {
-        &self.scrolls[if self.query.trim().is_empty() {
-            self.category as usize
-        } else {
-            9
-        }]
-    }
-    pub fn category(&mut self, c: Category) {
-        self.category = c;
-        self.reveal_entry.set(None);
-        self.nav.scroll_to_item(c as usize);
-        self.search("");
-    }
-    pub fn search(&mut self, text: &str) {
-        if self.query != text {
-            self.scrolls[9].set_offset(Default::default())
-        }
-        self.copied = None;
-        self.reveal_command.set(None);
-        self.reveal_entry.set(None);
-        self.picker = None;
-        self.query = text.into();
-        self.bindings = Default::default();
-        self.confirm = None
-    }
-    pub(super) fn reveal_input(&self, key: Input) {
-        self.reveal_entry.set(match key {
-            Input::Number(i) => Some(i),
-            Input::ThemeColor(_) => REGISTRY
-                .iter()
-                .position(|e| matches!(e.control, Control::CustomColors)),
-            _ => None,
-        });
-    }
-    pub fn escape(&mut self) -> bool {
-        if self.confirm.take().is_some() || self.picker.take().is_some() {
-            true
-        } else if !self.query.is_empty() {
-            self.search("");
-            true
-        } else {
-            false
-        }
-    }
-}
-#[derive(Clone)]
-pub(crate) enum Op {
-    Category(Category),
-    Set(usize, Box<Settings>),
-    Step(usize, i32),
-    Picker(ColorSlot),
-    ResetColors(Option<ColorSlot>),
-    ToggleTicks,
-    Capture(Command),
-    CancelCapture,
-    Jump(Command),
-    Swap(Command, Command),
-    UndoLayout,
-    Restore(Command),
-    Confirm(Option<Confirm>),
-    Apply(Confirm),
-    Host(PreferenceRequest),
-    Copy(String),
-}
 fn setting(op: Op) -> Action {
     Action::Panel(Event::Settings(op))
-}
-pub(crate) fn spin(i: usize, s: Settings) -> Option<crate::inspector::Number> {
-    number(&REGISTRY[i], s).map(|(value, min, max)| crate::inspector::Number {
-        value: value.into(),
-        min: min.into(),
-        max: max.into(),
-        hex: false,
-        step: 1,
-    })
-}
-pub(crate) fn unit(i: usize) -> Option<&'static str> {
-    matches!(REGISTRY[i].control, Control::Frequency).then_some("Hz")
-}
-fn number(entry: &Entry, mut s: Settings) -> Option<(u32, u32, u32)> {
-    Some(match &entry.control {
-        Control::Integer(field, r) => (*field(&mut s) as u32, *r.start() as u32, *r.end() as u32),
-        Control::Frequency => (s.tick_hz.get(), 1, slew_editor::MAX_TICK_HZ),
-        Control::FontSize => (s.default_font_size.unwrap_or(14) as u32, 8, 32),
-        Control::AutosaveMinutes => (s.files.autosave_minutes as u32, 1, 30),
-        Control::RecentLimit => (s.workspace.recent_limit as u32, 1, 20),
-        _ => return None,
-    })
-}
-fn assign_number(entry: &Entry, s: &mut Settings, n: u32) {
-    let Some((_, min, max)) = number(entry, *s) else {
-        return;
-    };
-    let n = n.clamp(min, max);
-    match entry.control {
-        Control::Integer(field, _) => *field(s) = n as u8,
-        Control::Frequency => s.tick_hz = TickHz::new(n).unwrap(),
-        Control::FontSize => s.default_font_size = Some(n as u8),
-        Control::AutosaveMinutes => s.files.autosave_minutes = n as u8,
-        Control::RecentLimit => s.workspace.recent_limit = n as usize,
-        _ => {}
-    }
 }
 impl GpuiWorkspace {
     pub(super) fn focus_setting(&self, w: &Window, cx: &App) {
         let page = &self.panels.settings;
-        if let Some(i) = page.rows.iter().position(|row| row.contains_focused(w, cx)) {
+        if let Some(i) = self
+            .panels
+            .rows
+            .iter()
+            .position(|row| row.contains_focused(w, cx))
+        {
             page.reveal_entry.set(Some(i));
         }
     }
@@ -231,7 +39,7 @@ impl GpuiWorkspace {
     }
     pub fn select_settings_category(&mut self, c: Category, cx: &mut Context<Self>) {
         self.edit = None;
-        self.panels.settings.category(c);
+        self.panels.settings.set_category(c);
         cx.notify()
     }
     pub(super) fn set_number(&mut self, i: usize, value: &str, cx: &mut Context<Self>) {
@@ -242,122 +50,31 @@ impl GpuiWorkspace {
         }
     }
     pub(super) fn setting(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
-        let mut s = self.settings(cx);
-        let page = &mut self.panels.settings;
-        page.copied = None;
-        if let Some(size) = s.default_font_size {
-            page.manual = Some(size)
+        let (s, effects) = self.model.update(cx, |m, _| {
+            self.panels.setting(op, m, self.document.dirty, self.layout)
+        });
+        if effects.focus {
+            w.focus(&self.focus, cx)
         }
-        if !matches!(op, Op::Capture(_) | Op::Swap(..)) {
-            page.bindings = Default::default()
+        if let Some(layout) = effects.layout {
+            self.set_layout(layout, cx)
         }
-        match op {
-            Op::Category(c) => {
-                page.category(c);
-                w.focus(&self.focus, cx)
-            }
-            Op::CancelCapture => {}
-            Op::Jump(c) => {
-                page.category(Category::Shortcuts);
-                page.bindings.highlight = Some(c);
-                page.reveal_command.set(Some(c));
-            }
-            Op::Swap(a, b) => {
-                if page.bindings.error == Some((a, slew_editor::shortcuts::Conflict::Command(b)))
-                    && page
-                        .bindings
-                        .attempted
-                        .is_some_and(|k| k.matches(s.shortcuts.get(b), false))
-                    && let Ok(next) = s.shortcuts.swapped(a, b)
-                {
-                    s.shortcuts = next;
-                    page.bindings = Default::default()
-                }
-            }
-            Op::UndoLayout => {
-                if let Some(layout) = page.layout.take() {
-                    self.set_layout(layout, cx);
-                    self.panels.preferences.push(PreferenceRequest::UndoLayout)
-                }
-            }
-            Op::Set(i, value) => REGISTRY[i].copy(&mut s, *value),
-            Op::Picker(slot) => page.picker = (page.picker != Some(slot)).then_some(slot),
-            Op::ResetColors(slot) => {
-                if let Some(slot) = slot {
-                    s.colors_mut().set(slot, None)
-                } else {
-                    *s.colors_mut() = Default::default();
-                }
-            }
-            Op::Step(i, delta) => {
-                if let Some((n, ..)) = number(&REGISTRY[i], s) {
-                    assign_number(&REGISTRY[i], &mut s, n.saturating_add_signed(delta))
-                }
-            }
-            Op::ToggleTicks => self.model.update(cx, |m, _| {
-                let sim = &mut m.editor.simulation;
-                if sim.view.has_clocks {
-                    sim.actions.push(slew_editor::SimulationAction::ToggleTicks)
-                }
-            }),
-            Op::Capture(c) => {
-                page.bindings = Bindings {
-                    capture: Some(c),
-                    ..Default::default()
-                };
-                page.confirm = None;
-                w.focus(&self.focus, cx)
-            }
-            Op::Restore(c) => page
-                .bindings
-                .bind(&mut s.shortcuts, c, Some(c.default_chord())),
-            Op::Confirm(c) => {
-                page.confirm = c;
-                page.recovery = (c == Some(Confirm::Recovery))
-                    .then(|| self.model.read(cx).host.recovery.clone())
-            }
-            Op::Apply(c) if page.confirm.take() == Some(c) => match c {
-                Confirm::Defaults => s = Settings::default(),
-                Confirm::Shortcuts => s.shortcuts = Default::default(),
-                Confirm::Recovery => {
-                    if self.model.read(cx).host.recovery.can_clear()
-                        && page.recovery.as_ref() == Some(&self.model.read(cx).host.recovery)
-                    {
-                        let disabled_autosave = self.document.dirty && s.files.autosave;
-                        if disabled_autosave {
-                            s.files.autosave = false
-                        }
-                        self.model.update(cx, |m, _| {
-                            m.file_actions
-                                .push(FileAction::ClearRecovery { disabled_autosave })
-                        });
-                    }
-                }
-            },
-            Op::Apply(_) => {}
-            Op::Host(request) => {
-                match request {
-                    PreferenceRequest::ResetLayout => {
-                        page.layout.get_or_insert(self.layout);
-                        self.set_layout(Default::default(), cx)
-                    }
-                    PreferenceRequest::ClearPluginFallback => self
-                        .model
-                        .update(cx, |m, _| m.host.fallback_directory = None),
-                    PreferenceRequest::Retry | PreferenceRequest::UndoLayout => {}
-                }
-                self.panels.preferences.push(request)
-            }
-            Op::Copy(path) => {
-                page.copied = Some(path.clone());
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(path))
-            }
+        if let Some(path) = effects.copy {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(path))
         }
         self.set_settings(s, cx)
     }
 }
 impl Ui<'_> {
     pub(super) fn settings_view(&self) -> Div {
+        let state = &self.ws.panels;
+        if state.settings.reset_search_scroll.take() {
+            state.scrolls[9].set_offset(Default::default())
+        }
+        if let Some(i) = state.settings.reveal_category.take() {
+            state.nav.scroll_to_item(i)
+        }
+
         let page = &self.ws.panels.settings;
         let h = &self.model.host;
         let q = page.query.trim().to_lowercase();
@@ -449,12 +166,14 @@ impl Ui<'_> {
                     index += 1
                 }
                 if page.reveal_entry.get() == Some(i) {
-                    page.scroll().scroll_to_item(index);
+                    self.ws.panels.settings_scroll().scroll_to_item(index);
                     page.reveal_entry.set(None)
                 }
                 content = content.child(
                     self.setting_row(i, e)
-                        .when_some(page.rows.get(i), |row, handle| row.track_focus(handle)),
+                        .when_some(self.ws.panels.rows.get(i), |row, handle| {
+                            row.track_focus(handle)
+                        }),
                 );
                 index += 1;
                 count += 1;
@@ -557,7 +276,7 @@ impl Ui<'_> {
             .child(
                 sidebar
                     .id("settings-nav")
-                    .track_scroll(&page.nav)
+                    .track_scroll(&self.ws.panels.nav)
                     .max_h_full()
                     .overflow_y_scroll(),
             )
@@ -574,7 +293,7 @@ impl Ui<'_> {
                             99
                         },
                     ))
-                    .track_scroll(page.scroll())
+                    .track_scroll(self.ws.panels.settings_scroll())
                     .overflow_y_scroll(),
             );
         let body = column().gap(s.gap()).flex_1().child(search).child(pane);
@@ -1172,93 +891,5 @@ impl Ui<'_> {
                     setting(Op::Apply(c)),
                 )),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn bilingual_search_indexes_dynamic_cards_and_current_choices() {
-        let zh = Language::SimplifiedChinese;
-        for key in ["Clear recovery", "Recovery snapshot"] {
-            assert!(recovery_visible(Category::General, zh.translate(key)))
-        }
-        let entry = REGISTRY
-            .iter()
-            .find(|e| matches!(e.control, Control::Theme))
-            .unwrap();
-        assert!(visible(
-            entry,
-            Category::General,
-            zh.translate(entry.label),
-            Settings::default()
-        ));
-        assert!(visible(
-            entry,
-            Category::General,
-            "dark",
-            Settings {
-                theme: ThemeMode::Dark,
-                ..Default::default()
-            }
-        ));
-        assert_eq!(middle("用户/我的文件夹/slew.conf", 12).chars().count(), 12);
-    }
-    #[test]
-    fn live_search_crosses_categories_and_escapes_in_order() {
-        let mut page = Page::at(Category::Files);
-        page.bindings.capture = Some(Command::New);
-        page.search("simulation.tick_hz");
-        assert!(page.bindings.capture.is_none());
-        let keys: Vec<_> = REGISTRY
-            .iter()
-            .filter(|e| e.visible(page.category, &page.query))
-            .map(|e| e.key)
-            .collect();
-        assert_eq!(keys, ["simulation.tick_hz"]);
-        page.confirm = Some(Confirm::Defaults);
-        assert!(page.escape());
-        assert!(!page.query.is_empty());
-        assert!(page.escape());
-        assert!(page.query.is_empty());
-        assert!(!page.escape());
-        assert_eq!(page.category, Category::Files);
-    }
-    #[test]
-    fn search_offers_all_frame_rate_choices_in_both_languages() {
-        let entry = REGISTRY
-            .iter()
-            .find(|e| e.key == "appearance.max_frame_rate")
-            .unwrap();
-        for q in [
-            "最大帧率",
-            "max frame rate",
-            "60 hz",
-            "120 hz",
-            "vsync",
-            "垂直同步",
-        ] {
-            assert!(
-                visible(entry, Category::General, q, Settings::default()),
-                "{q}"
-            );
-        }
-    }
-
-    #[test]
-    fn v19_stepper_and_typing_share_the_same_limits_and_reset() {
-        assert_eq!(slew_editor::CONFIG_VERSION, 19);
-        let mut s = Settings::default();
-        for e in REGISTRY {
-            if let Some((_, min, max)) = number(e, s) {
-                assign_number(e, &mut s, 0);
-                assert_eq!(number(e, s).unwrap().0, min);
-                assign_number(e, &mut s, u32::MAX);
-                assert_eq!(number(e, s).unwrap().0, max);
-                e.copy(&mut s, Settings::default());
-                assert_eq!(s, Settings::default())
-            }
-        }
     }
 }

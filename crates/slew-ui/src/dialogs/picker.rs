@@ -2,16 +2,7 @@
 use super::*;
 pub(super) use slew_app::dialogs::picker::LEGACY_WARNING;
 pub(crate) use slew_app::dialogs::picker::Op;
-use slew_app::dialogs::picker::{LIMIT, Outcome};
-
-impl State {
-    pub(super) fn picker(&self) -> Option<&Picker> {
-        self.host.as_ref()?.picker()
-    }
-    pub(super) fn picker_mut(&mut self) -> Option<&mut Picker> {
-        self.host.as_mut()?.picker_mut()
-    }
-}
+use slew_app::dialogs::picker::{Effect, Key, LIMIT, Update};
 impl GpuiWorkspace {
     pub(super) fn picker_key(
         &mut self,
@@ -21,168 +12,60 @@ impl GpuiWorkspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(p) = self.panels.picker_mut() else {
-            return false;
-        };
-        if p.pending && !(p.raw && k == "escape") {
-            return k != "escape";
-        }
-        let n = p.entries().len();
-        let op = match k {
-            "escape" if p.raw => {
-                p.pending = false;
-                p.raw = false;
-                p.path = p.directory.to_string_lossy().into();
-                p.error = None;
-                self.panels.scan = self.panels.scan.wrapping_add(1);
-                self.panels.ring.active = None;
+        match self.panels.picker_key(k, cmd, alt, self.edit.is_some()) {
+            Key::Ignore => return false,
+            Key::Handled => {}
+            Key::CancelEdit => {
                 self.edit = None;
-                cx.notify();
-                return true;
+                cx.notify()
             }
-            "l" if cmd => Op::Raw,
-            "up" if alt => Op::Up,
-            "enter" if p.raw => Op::Go,
-            "enter"
-                if let Some(i) = p.cursor()
-                    && self.edit.is_none() =>
-            {
-                Op::Select(i, true)
-            }
-            "enter" => Op::Submit,
-            "f5" => Op::Refresh,
-            _ if p.raw || n == 0 => return false,
-            "home" | "end" if self.edit.is_some() => return false,
-            "up" | "down" | "home" | "end" | "pageup" | "pagedown" | "page_up" | "page_down" => {
-                let i = match k {
-                    "home" => 0,
-                    "end" => n - 1,
-                    "up" => p.cursor().unwrap_or(0).saturating_sub(1),
-                    "down" => p.cursor().map_or(0, |i| i + 1),
-                    "pageup" | "page_up" => p.cursor().unwrap_or(0).saturating_sub(10),
-                    _ => p.cursor().map_or(0, |i| i + 10),
-                };
-                Op::Select(i.min(n - 1), false)
-            }
-            _ => return false,
-        };
-        self.panel_event(Event::Picker(op), w, cx);
+            Key::Apply(op) => self.panel_event(Event::Picker(op), w, cx),
+        }
         true
     }
     pub(super) fn picker_action(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
-        self.panels.ring.active = None;
-        let Some(p) = self.panels.picker_mut() else {
-            return;
-        };
-        if p.pending {
-            return;
-        }
-        let mut directory = p.directory.clone();
-        let mut submit = false;
-        match &op {
-            Op::Refresh => {}
-            Op::Raw => {
-                p.raw = true;
-                let path = p.path.clone();
+        let request = match self.panels.picker_action(op) {
+            Effect::None => {
+                cx.notify();
+                return;
+            }
+            Effect::Edit(path) => {
                 self.start_text(Field::Panel(Input::Directory), path, 4096, false, w, cx);
                 return;
             }
-            Op::Up => {
-                directory.pop();
+            Effect::Reveal(i) => {
+                self.panels
+                    .picker_list
+                    .scroll_to_item(i, gpui::ScrollStrategy::Center);
+                cx.notify();
+                return;
             }
-            Op::Visit(path) => directory = path.clone(),
-            Op::Back => {
-                if let Some(path) = p.back() {
-                    directory = path.clone()
-                }
-            }
-            Op::Forward => {
-                if let Some(path) = p.forward() {
-                    directory = path.clone()
-                }
-            }
-            Op::Home => {
-                if let Some(home) = std::env::home_dir() {
-                    directory = home
-                }
-            }
-            Op::Go => {
-                if p.path != p.directory.to_string_lossy() {
-                    directory = p.directory.join(&p.path)
-                }
-            }
-            Op::Format(f) => p.select_format(*f),
-            Op::Select(i, double) => {
-                if p.raw || !p.select(*i) {
-                    return;
-                }
-                if !double {
-                    self.panels
-                        .picker_list
-                        .scroll_to_item(*i, gpui::ScrollStrategy::Center);
-                    cx.notify();
-                    return;
-                }
-                if p.folder_selected() {
-                    directory = p.entries()[*i].0.clone()
-                } else {
-                    submit = true
-                }
-            }
-            Op::Submit => {
-                if p.destination().is_none() {
-                    return;
-                }
-                if p.mode != Mode::Directory && p.folder_selected() {
-                    directory = p.selected.clone().unwrap()
-                } else {
-                    submit = true
-                }
-            }
-        }
-        if submit && p.mode != Mode::Directory && p.filename.trim().is_empty() {
-            p.error = Some("Enter a file name.".into());
-            cx.notify();
-            return;
-        }
-        let mode = p.mode;
-        let path = p
-            .selected
-            .clone()
-            .unwrap_or_else(|| directory.join(&p.filename));
-        p.pending = true;
-        p.error = None;
-        self.panels.scan = self.panels.scan.wrapping_add(1);
-        let serial = self.panels.scan;
+            Effect::Resolve(r) => r,
+        };
+        let serial = request.serial;
+        let op = request.op.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { Picker::resolve(mode, directory, path, submit) });
+            .spawn(async move { request.resolve() });
         cx.spawn_in(w, async move |weak, cx| {
             let result = task.await;
             let _ = cx.update(|w, cx| {
                 let _ = weak.update(cx, |v, cx| {
-                    if v.panels.scan != serial {
-                        return;
-                    }
-                    let Some(p) = v.panels.picker_mut() else {
-                        return;
-                    };
-                    p.pending = false;
-                    match result {
-                        Ok(Outcome::Pick(path)) => v.respond(Response::Pick(path), w, cx),
-                        Ok(Outcome::List(dir, items)) => {
-                            let initial = !p.scanned;
-                            let changed = p.directory != dir;
-                            p.install(dir, items, &op);
-                            let current = p.directory.ancestors().count().saturating_sub(1);
-                            let filename = p.filename.clone();
-                            if initial || changed {
+                    match v.panels.receive_picker(serial, &op, result) {
+                        None => return,
+                        Some(Update::Pick(path)) => v.respond(Response::Pick(path), w, cx),
+                        Some(Update::List {
+                            crumb,
+                            changed,
+                            filename,
+                        }) => {
+                            if let Some(current) = crumb {
                                 v.panels.crumbs.scroll_to_item(2 * current)
                             }
                             if changed {
                                 v.panels.picker_list = Default::default()
                             }
-                            if initial || matches!(op, Op::Format(_)) {
+                            if let Some(filename) = filename {
                                 v.start_text(
                                     Field::Panel(Input::Path),
                                     filename,
@@ -193,7 +76,7 @@ impl GpuiWorkspace {
                                 )
                             }
                         }
-                        Err(e) => p.error = Some(e),
+                        Some(Update::Error) => {}
                     }
                     cx.notify()
                 });

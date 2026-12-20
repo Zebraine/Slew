@@ -10,17 +10,14 @@ use gpui::{
     MouseUpEvent, Pixels, Window, canvas, div, prelude::*,
 };
 use slew_editor::{
-    Camera, DefaultZoom, PointF, RectF, Vec2F,
-    drawing::{CanvasCursor, Viewport},
-    geometry::ZoomEvent,
+    Camera, DefaultZoom, PointF, RectF, Vec2F, drawing::Viewport, geometry::ZoomEvent,
     input::CanvasInput,
 };
 use std::cell::Cell;
 
 mod hover;
 mod ime;
-use hover::Hover;
-use ime::Composition;
+use slew_app::input::{Composition, HoverState as Hover, KeyAction, captures_plugin_text};
 
 pub(crate) struct SecondaryClick(pub gpui::Point<Pixels>);
 impl<const ART: bool> gpui::EventEmitter<SecondaryClick> for CanvasView<ART> {}
@@ -251,9 +248,12 @@ impl<const ART: bool> CanvasView<ART> {
         self.ime = Composition::default();
         self.pointer.mods = input::modifiers(e.modifiers, cx.platform_info().is_mac());
         let v = self.viewport();
-        let sample = self
-            .pointer
-            .press(e.button, logical(e.position), v.camera, v.rect);
+        let sample = self.pointer.press(
+            input::button(e.button),
+            logical(e.position),
+            v.camera,
+            v.rect,
+        );
         self.send(sample, cx);
         cx.stop_propagation();
     }
@@ -286,7 +286,7 @@ impl<const ART: bool> CanvasView<ART> {
         self.pointer.mods = input::modifiers(e.modifiers, cx.platform_info().is_mac());
         let mut v = self.viewport();
         if let Some(sample) = self.pointer.release(
-            e.button,
+            input::button(e.button),
             e.click_count,
             logical(e.position),
             &mut v.camera,
@@ -307,23 +307,12 @@ impl<const ART: bool> CanvasView<ART> {
             return;
         }
         let mut v = self.viewport();
-        self.pointer.at = Some(at);
-        v.camera
-            .scroll(event, at - v.rect.min, m.settings.invert_wheel_zoom);
+        self.pointer
+            .zoom(&mut v, at, event, m.settings.invert_wheel_zoom);
         self.fit.set(false);
         self.viewport.set(v);
         self.live.motion(&self.model, cx, |v| Some(&mut v.live));
         cx.stop_propagation();
-    }
-
-    fn captures_plugin_text(&self, cx: &App) -> bool {
-        self.model
-            .read(cx)
-            .editor
-            .simulation
-            .plugin_keyboard
-            .as_ref()
-            .is_some_and(|f| f.target.binding.text)
     }
 
     fn key(
@@ -339,50 +328,31 @@ impl<const ART: bool> CanvasView<ART> {
             return;
         };
         let m = self.model.read(cx);
-        if m.disabled()
-            || !self.focus.is_focused(w)
-            || m.editor.session.context.appearance_mode != ART
-        {
-            return;
-        }
-        let typing = m.editor.simulation.typing();
-        let plugin_text = self.captures_plugin_text(cx);
-        self.pointer.mods = event.modifiers;
-        if !typing
-            && event.key.name() == "Space"
-            && (!down || event.modifiers == Default::default())
-        {
-            self.pointer.space = down;
-            let v = self.viewport();
-            self.send(self.pointer.sample(v.camera, v.rect), cx);
-            cx.stop_propagation();
-            return;
-        }
-        if !typing
-            && down
-            && event.modifiers.command
-            && !event.modifiers.shift
-            && !event.modifiers.alt
-            && event.key.name() == "0"
-        {
-            self.set_camera(Camera::default(), cx);
-            cx.stop_propagation();
-            return;
-        }
-        if m.editor.simulation.keyboard_focus.is_some()
-            && down
-            && event.modifiers.command
-            && !event.modifiers.alt
-            && !event.modifiers.shift
-            && event.key.name() == "V"
-            && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-        {
-            self.model.update(cx, |m, cx| {
-                m.text(&text);
-                cx.notify();
-            });
-            cx.stop_propagation();
-            return;
+        let plugin_text = captures_plugin_text(m);
+        match self.pointer.key::<ART>(m, event, self.focus.is_focused(w)) {
+            KeyAction::Ignore => return,
+            KeyAction::Pan => {
+                let v = self.viewport();
+                self.send(self.pointer.sample(v.camera, v.rect), cx);
+                cx.stop_propagation();
+                return;
+            }
+            KeyAction::ResetCamera => {
+                self.set_camera(Camera::default(), cx);
+                cx.stop_propagation();
+                return;
+            }
+            KeyAction::Paste
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) =>
+            {
+                self.model.update(cx, |m, cx| {
+                    m.text(&text);
+                    cx.notify();
+                });
+                cx.stop_propagation();
+                return;
+            }
+            KeyAction::Paste | KeyAction::Dispatch => {}
         }
         let consumed = self.model.update(cx, |m, cx| {
             let used = m.key(event, mac);
@@ -447,19 +417,10 @@ impl<const ART: bool> CanvasView<ART> {
                     .circuit(&m.editor, &m.display_settings(), v, Some(&sample))
             }
         });
-        let style = if sample.panning && self.pointer.captured() {
-            Some(CursorStyle::ClosedHand)
-        } else if sample.panning && sample.hovered {
-            Some(CursorStyle::OpenHand)
-        } else {
-            self.hover.cursor.or_else(|| {
-                cursor.map(|c| match c {
-                    CanvasCursor::Crosshair => CursorStyle::Crosshair,
-                    CanvasCursor::PointingHand => CursorStyle::PointingHand,
-                    CanvasCursor::Grab => CursorStyle::OpenHand,
-                })
-            })
-        };
+        let style = self
+            .hover
+            .cursor_for(&sample, self.pointer.captured(), cursor)
+            .map(hover::style);
         (self.live.sink.take(), style)
     }
 }
@@ -485,7 +446,7 @@ impl<const ART: bool> Render for CanvasView<ART> {
             .on_any_mouse_down(cx.listener(Self::press))
             .on_mouse_down_out(cx.listener(|v, _, _, cx| {
                 // The sidebar and toolbar can handle a click without taking focus.
-                if v.captures_plugin_text(cx) {
+                if captures_plugin_text(v.model.read(cx)) {
                     v.blur(cx);
                 }
             }))
@@ -515,12 +476,12 @@ impl<const ART: bool> Render for CanvasView<ART> {
                 }
             }))
             .on_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
-                let plugin_text = v.captures_plugin_text(cx);
-                let release = plugin_text
-                    && e.keystroke.modifiers.shift
-                    && input::control_key(&e.keystroke.key) == "escape";
-                if release || ((!e.prefer_character_input || plugin_text) && v.ime.text.is_empty())
-                {
+                if v.ime.handles_key_down(
+                    v.model.read(cx),
+                    &e.keystroke.key,
+                    input::keys(e.keystroke.modifiers),
+                    e.prefer_character_input,
+                ) {
                     v.key(&e.keystroke, true, e.is_held, w, cx)
                 }
             }))

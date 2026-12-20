@@ -10,18 +10,7 @@ use slew_editor::{
     geometry::{MAX_ZOOM, MIN_ZOOM, ZoomEvent},
 };
 
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Op {
-    Out,
-    In,
-    Fit,
-    Actual,
-    Match,
-    Grid,
-    Scale(u8),
-    ChoosePath,
-}
-
+pub(super) use slew_app::dialogs::preview::Op;
 impl GpuiWorkspace {
     pub fn export_preview(&self, cx: &App) -> ExportPreview {
         ExportPreview::new(self.viewport(cx).camera, self.settings(cx).show_grid)
@@ -32,34 +21,14 @@ impl GpuiWorkspace {
         let Some(HostDialog::ExportPreview(p)) = &mut self.panels.host else {
             return;
         };
-        let size = p.rect.get().size();
-        match op {
-            Op::ChoosePath => {
-                let Ok(scale) = p.validate() else { return };
-                let (viewport, grid) = (p.viewport(), p.grid);
-                let png = self
-                    .render_frame(viewport, grid, scale, cx)
-                    .and_then(|map| map.encode_png().map_err(|e| e.to_string()));
-                self.respond(Response::Captured(png), w, cx);
-                return;
-            }
-            Op::Scale(scale) => {
-                p.scale = scale.to_string();
-                return;
-            }
-            Op::Grid => {
-                p.grid = !p.grid;
-                return;
-            }
-            Op::Match => p.camera = main_camera,
-            Op::Out => p.camera.set_zoom(p.camera.zoom / 1.1, size),
-            Op::In => p.camera.set_zoom(p.camera.zoom * 1.1, size),
-            Op::Actual => p.camera.set_zoom(1., size),
-            Op::Fit => self.model.read(cx).editor.fit(&mut p.camera, size),
+        if let Some(scale) = p.apply(op, main_camera, self.model.read(cx)) {
+            let (viewport, grid) = (p.viewport(), p.grid);
+            let png = self
+                .render_frame(viewport, grid, scale, cx)
+                .and_then(|map| map.encode_png().map_err(|e| e.to_string()));
+            self.respond(Response::Captured(png), w, cx);
         }
-        p.update_zoom();
     }
-
     fn preview_motion(&mut self, cx: &mut Context<Self>) {
         if let Some(canvas) = &mut self.panels.preview {
             canvas.motion(&self.model, cx, |v| v.panels.preview.as_deref_mut());
@@ -74,43 +43,28 @@ impl GpuiWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.finish_text(Edit::Commit, w, cx);
-        if let Some(HostDialog::ExportPreview(p)) = &mut self.panels.host {
-            let at = logical(position);
-            self.panels.pan.at = Some(at);
-            p.camera.scroll(
-                event,
-                at - p.rect.get().min,
-                self.model.read(cx).settings.invert_wheel_zoom,
-            );
-            p.update_zoom();
+        if self.panels.preview_zoom(
+            logical(position),
+            event,
+            self.model.read(cx).settings.invert_wheel_zoom,
+        ) {
             self.preview_motion(cx);
             cx.stop_propagation();
         }
     }
 
     pub(crate) fn move_preview_pan(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if let Some(HostDialog::ExportPreview(p)) = &mut self.panels.host {
-            self.panels
-                .pan
-                .motion(logical(e.position), &mut p.camera, p.rect.get());
+        if self.panels.move_preview_pan(logical(e.position)) {
             self.preview_motion(cx);
         }
     }
 
     pub(crate) fn release_preview_pan(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
-        if let Some(HostDialog::ExportPreview(p)) = &mut self.panels.host
-            && self
-                .panels
-                .pan
-                .release(
-                    e.button,
-                    e.click_count,
-                    logical(e.position),
-                    &mut p.camera,
-                    p.rect.get(),
-                )
-                .is_some()
-        {
+        if self.panels.release_preview_pan(
+            input::button(e.button),
+            e.click_count,
+            logical(e.position),
+        ) {
             cx.notify();
         }
     }
@@ -144,14 +98,9 @@ impl Ui<'_> {
                 }
                 let _ = down.update(cx, |v, cx| {
                     v.finish_text(Edit::Commit, w, cx);
-                    if let Some(HostDialog::ExportPreview(p)) = &v.panels.host
-                        && !v.panels.pan.captured()
+                    if v.panels
+                        .start_preview_pan(input::button(e.button), logical(e.position))
                     {
-                        // Use the workbench's pan gesture for either button.
-                        v.panels.pan.space = true;
-                        v.panels
-                            .pan
-                            .press(e.button, logical(e.position), p.camera, p.rect.get());
                         cx.notify();
                     }
                 });

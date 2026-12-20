@@ -3,14 +3,14 @@ use slew_core::{Gate, Geometry, Paint, Point};
 use slew_editor::appearance::{AppearanceEditor, Target};
 use slew_plugin_api::{self as api, PropertyKind};
 
-fn selected(c: Component) -> CanvasModel {
-    let mut m = CanvasModel::default();
+fn selected(c: Component) -> WorkspaceState {
+    let mut m = WorkspaceState::default();
     let id = m.editor.session.circuit.add_component(c);
     m.editor.session.selection.insert(id);
     m.editor.sync_project();
     m
 }
-fn slot(m: &CanvasModel, label: &str) -> usize {
+fn slot(m: &WorkspaceState, label: &str) -> usize {
     Form::build(m)
         .rows
         .into_iter()
@@ -20,11 +20,11 @@ fn slot(m: &CanvasModel, label: &str) -> usize {
         })
         .unwrap_or_else(|| panic!("missing {label}"))
 }
-fn change(m: &mut CanvasModel, k: &str, v: Value) {
+fn change(m: &mut WorkspaceState, k: &str, v: Value) {
     let i = slot(m, k);
     Form::apply(m, i, v, false)
 }
-fn target(m: &CanvasModel) -> &Component {
+fn target(m: &WorkspaceState) -> &Component {
     Form::target(m).unwrap()
 }
 
@@ -124,9 +124,8 @@ fn artwork_shape_and_port_move_keep_pin_identity_and_undo() {
         .unwrap();
     m.editor.session.circuit.appearance = Some(a.clone());
     m.editor.sync_project();
-    m.state
-        .appearance
-        .select_target(&mut m.state.editor, Target::Shape(shape));
+    m.appearance
+        .select_target(&mut m.editor, Target::Shape(shape));
     let i = slot(&m, "Corner radius ");
     for n in [2, 5, 8] {
         Form::apply(&mut m, i, Value::Number(n), true)
@@ -139,9 +138,7 @@ fn artwork_shape_and_port_move_keep_pin_identity_and_undo() {
             .iter()
             .any(|s| s.id == shape && matches!(s.geometry, Geometry::Rect { radius: 8, .. }))
     );
-    m.state
-        .appearance
-        .select_target(&mut m.state.editor, Target::Port(id));
+    m.appearance.select_target(&mut m.editor, Target::Port(id));
     change(&mut m, "X", Value::Number(113));
     assert_eq!(AppearanceEditor::current(&m.editor).ports[&id].x, 110);
     assert_eq!(
@@ -241,7 +238,7 @@ fn plugin_kinds_arguments_and_faults_use_manifest_definitions() {
 
 #[test]
 fn every_catalogue_tool_has_a_renderable_grid_and_valid_slot_sequence() {
-    let mut m = CanvasModel::default();
+    let mut m = WorkspaceState::default();
     for group in slew_editor::workspace::library::groups() {
         for &kind in &group.tools {
             m.editor.set_tool(Tool::Place(kind));

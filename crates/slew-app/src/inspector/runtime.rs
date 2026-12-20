@@ -2,7 +2,7 @@ use super::*;
 use slew_editor::{FileAction, SimulationAction as Sim};
 
 impl Form {
-    pub(super) fn runtime(&mut self, m: &CanvasModel, c: &Component) {
+    pub(super) fn runtime(&mut self, m: &WorkspaceState, c: &Component) {
         let sim = &m.editor.simulation;
         let v = &sim.view;
         let id = c.id;

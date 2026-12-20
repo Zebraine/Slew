@@ -2,6 +2,10 @@
 #![forbid(unsafe_code)]
 
 pub mod dialogs;
+pub mod input;
+pub mod inspector;
+pub mod menus;
+pub mod toolbar;
 pub mod workspace;
 
 mod analysis;

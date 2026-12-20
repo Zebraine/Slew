@@ -1,78 +1,5 @@
 use super::*;
-#[derive(PartialEq, Debug)]
-enum Layer {
-    Host,
-    Popup,
-    Modal,
-    Panel,
-}
-fn top_layer(blocked: bool, popup: bool, modal: bool, panel: bool) -> Option<Layer> {
-    [
-        (blocked, Layer::Host),
-        (popup, Layer::Popup),
-        (modal, Layer::Modal),
-        (panel, Layer::Panel),
-    ]
-    .into_iter()
-    .find_map(|(on, layer)| on.then_some(layer))
-}
-pub(super) enum Modal {
-    Color(usize, Vec<u8>, Vec<u8>),
-    Package(bool),
-    Name(NameDialog),
-    Remove(Id),
-    Rate(String),
-    About,
-    Error(String),
-}
-use dialogs::frequency::rate;
-fn parse_color(text: &str, len: usize) -> Option<Vec<u8>> {
-    let raw = text.trim().strip_prefix('#').unwrap_or(text.trim());
-    if raw.len() != len * 2 || !raw.is_ascii() {
-        return None;
-    }
-    raw.as_bytes()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok())
-        .collect()
-}
-impl Field {
-    pub(super) fn grid(&self) -> bool {
-        matches!(
-            self,
-            Self::Property(_)
-                | Self::Number(..)
-                | Self::Color(..)
-                | Self::Argument(..)
-                | Self::Input(..)
-        )
-    }
-    fn same_slot(&self, other: &Self) -> bool {
-        matches!((self,other),(Self::Number(i,_),Self::Number(j,_)) if i==j) || self == other
-    }
-    pub(crate) fn spin(&self, s: Settings) -> Option<Number> {
-        match self {
-            Field::Channel(_) => Some(Number {
-                min: 0,
-                max: 255,
-                step: 1,
-                hex: false,
-                value: 0,
-            }),
-            Field::Number(_, n) => Some(*n),
-            Field::Panel(dialogs::Input::Number(i)) => dialogs::settings::spin(*i, s),
-            _ => None,
-        }
-    }
-    pub(crate) fn unit(&self) -> Option<&'static str> {
-        match self {
-            Field::Panel(dialogs::Input::Number(i)) => dialogs::settings::unit(*i),
-            _ => None,
-        }
-    }
-}
+use slew_app::workspace::interaction::{Layer, parse_color, top_layer};
 impl GpuiWorkspace {
     fn next_field(&mut self, old: Field, back: bool, w: &mut Window, cx: &mut Context<Self>) {
         let fields = Form::build(self.model.read(cx))
@@ -489,15 +416,21 @@ impl GpuiWorkspace {
                 at,
                 initial,
             } => {
-                let delta = e.position - at;
+                let delta = crate::input::logical(e.position - at);
                 let size = w.viewport_size();
                 let area = toolbar::available(
-                    s,
+                    s.m,
                     f32::from(size.width) / s.scale,
                     f32::from(size.height) / s.scale,
                     self.context.appearance_mode,
                 );
-                self.layout = sidebar::resize(initial, horizontal, delta, area, s);
+                self.layout = slew_app::workspace::layout::resize(
+                    initial,
+                    horizontal,
+                    delta.to_vec() / s.scale,
+                    area,
+                    s.m,
+                );
                 cx.notify()
             }
             Drag::Button => {}
@@ -598,44 +531,7 @@ impl GpuiWorkspace {
         let Some(mut modal) = self.modal.take() else {
             return;
         };
-        let ok = self.model.update(cx, |m, _| match &mut modal {
-            Modal::Package(generate) => {
-                if *generate {
-                    m.state.appearance.generate_package(&mut m.state.editor)
-                } else {
-                    m.state.appearance.revert(&mut m.state.editor)
-                }
-                m.editor.sync_after_frame();
-                true
-            }
-            Modal::Color(slot, _, bytes) => {
-                Form::apply(m, *slot, Value::Color(bytes.clone()), false);
-                true
-            }
-            Modal::Rate(n) => {
-                if let Some(rate) = rate(n) {
-                    m.state
-                        .editor
-                        .simulation
-                        .set_tick_rate(&mut m.state.settings.tick_hz, rate);
-                    true
-                } else {
-                    false
-                }
-            }
-            Modal::Name(n) => n.apply(&mut m.editor),
-            Modal::Remove(id) => {
-                if m.editor.session.project.can_remove(*id)
-                    && let Err(err) =
-                        m.editor
-                            .edit_project_at(*id, CircuitCommand::Remove, String::new())
-                {
-                    m.editor.project_error = Some(err)
-                }
-                true
-            }
-            _ => true,
-        });
+        let ok = self.model.update(cx, |m, _| modal.accept(m));
         if ok {
             self.close(w, cx)
         } else {
@@ -715,115 +611,7 @@ impl GpuiWorkspace {
                 let lang = self.settings(cx).language;
                 i18n::with_language(lang, || {
                     self.model.update(cx, |m, cx| {
-                        let ctx = &m.editor.session.context;
-                        match a {
-                            Action::Project(id, cmd) => {
-                                m.commands().finish_edit();
-                                if m.editor.session.project.circuit(id).is_some()
-                                    && cmd.enabled(&m.editor.session.project, id)
-                                {
-                                    match cmd {
-                                        CircuitCommand::Rename | CircuitCommand::Add => {
-                                            modal = Some(Modal::Name(NameDialog::new(
-                                                matches!(cmd, CircuitCommand::Rename),
-                                                &m.editor.session.project.circuit(id).unwrap().name,
-                                            )))
-                                        }
-                                        CircuitCommand::Remove => modal = Some(Modal::Remove(id)),
-                                        _ => {
-                                            if let Err(err) =
-                                                m.editor.edit_project_at(id, cmd, String::new())
-                                            {
-                                                m.editor.project_error = Some(err)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Action::Command(c) => {
-                                if Commands::command_enabled(&m.editor, &m.appearance, c) {
-                                    m.commands().run_command(c)
-                                }
-                            }
-                            Action::File(f) => m.file_actions.push(f),
-                            Action::Sim(s) => m.editor.simulation.actions.push(s),
-                            Action::Grid => m.settings.show_grid = !m.settings.show_grid,
-                            Action::Mode(art) => {
-                                if ctx.appearance_mode != art {
-                                    m.commands().run_command(Command::ToggleAppearance)
-                                }
-                            }
-                            Action::Rate(rate) => m
-                                .state
-                                .editor
-                                .simulation
-                                .set_tick_rate(&mut m.state.settings.tick_hz, rate),
-                            Action::Main(id) => m.editor.set_main_circuit(id),
-                            Action::Open(id, art) => {
-                                m.commands().finish_edit();
-                                m.editor.switch_circuit(id);
-                                m.editor.session.context.appearance_mode = art
-                            }
-                            Action::Ancestor(depth) => {
-                                for _ in depth..ctx.path.len() {
-                                    m.editor.leave_instance()
-                                }
-                            }
-                            Action::Instance(id) => m.editor.enter_instance(id),
-                            Action::Delete => {
-                                if ctx.appearance_mode {
-                                    m.state
-                                        .appearance
-                                        .command(&mut m.state.editor, appearance::Command::Delete)
-                                } else {
-                                    m.editor.delete()
-                                }
-                            }
-                            Action::Issue(ids) => {
-                                m.editor.set_tool(Tool::Select);
-                                m.editor.session.selection = ids
-                            }
-                            Action::Tool(t) => {
-                                m.editor.session.context.appearance_mode = false;
-                                m.editor.set_tool(t)
-                            }
-                            Action::Plugin(l, i) => {
-                                if let Some(lib) = m.libraries.get(l)
-                                    && let Some(p) = lib.manifest.components().into_iter().nth(i)
-                                {
-                                    m.editor.session.context.appearance_mode = false;
-                                    m.editor.set_plugin_tool(p)
-                                }
-                            }
-                            Action::Invoke(id, action) => {
-                                let sim = &mut m.editor.simulation;
-                                if !sim.view.plugin_errors.contains_key(&id) {
-                                    let argument = sim
-                                        .plugin_arguments
-                                        .get(&(id, action.clone()))
-                                        .cloned()
-                                        .unwrap_or_default();
-                                    sim.actions.push(SimulationAction::PluginAction {
-                                        id,
-                                        action,
-                                        argument,
-                                    })
-                                }
-                            }
-                            Action::Artwork(cmd) => {
-                                m.state.appearance.command(&mut m.state.editor, cmd)
-                            }
-                            Action::Draw(t) => m.state.appearance.set_tool(&mut m.state.editor, t),
-                            Action::Snap => m.appearance.snap = !m.appearance.snap,
-                            Action::Vertex(id, i) => m.appearance.vertex = Some((id, i)),
-                            Action::Target(t) => {
-                                m.state.appearance.select_target(&mut m.state.editor, t)
-                            }
-                            Action::Property(i, v) => Form::apply(m, i, v, false),
-                            _ => unreachable!("window action"),
-                        }
-                        m.editor.sync_after_frame();
-                        m.refresh_focus();
+                        modal = m.apply_action(a);
                         if let Some(marker) = m
                             .editor
                             .take_clipboard()
@@ -1045,28 +833,5 @@ impl Ui<'_> {
             footer = footer.child(self.button(tr("Apply"), Button::Primary, valid, Action::Accept))
         }
         s.modal_backdrop(title.into(), body, footer)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn host_then_popup_then_modal_then_panel_own_key_dispatch() {
-        assert_eq!(top_layer(true, true, true, true), Some(Layer::Host));
-        assert_eq!(top_layer(false, true, true, true), Some(Layer::Popup));
-        assert_eq!(top_layer(false, true, false, true), Some(Layer::Popup));
-        assert_eq!(top_layer(false, false, true, true), Some(Layer::Modal));
-        assert_eq!(top_layer(false, false, false, true), Some(Layer::Panel));
-    }
-    #[test]
-    fn color_and_frequency_validation_respect_channel_count_and_limits() {
-        assert_eq!(parse_color("#12aB3499", 4), Some(vec![18, 171, 52, 153]));
-        assert_eq!(parse_color("000000", 4), None);
-        assert_eq!(parse_color("zzFF00", 3), None);
-        assert_eq!(parse_color("颜色", 3), None);
-        assert_eq!(rate("0"), None);
-        assert!(rate(&frequency::MAX_TICK_HZ.to_string()).is_some());
-        assert_eq!(rate(&(frequency::MAX_TICK_HZ + 1).to_string()), None);
     }
 }

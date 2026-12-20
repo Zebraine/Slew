@@ -1,28 +1,10 @@
 use super::*;
 use catalogue::Symbol;
-use slew_core::Gate;
+use slew_app::toolbar::{
+    self as descriptors, Tone, ToolbarLayout, art_toolbar, circuit_toolbar, sim_toolbar,
+};
+pub(super) use slew_app::toolbar::{available, height};
 use slew_editor::drawing::icons::Icon;
-#[derive(Debug, PartialEq)]
-struct Layout {
-    wrapped: bool,
-    overflow: bool,
-    zoom: bool,
-    fps: bool,
-    rates: bool,
-}
-fn layout(width: f32, art: bool) -> Layout {
-    // At comfortable density the two compact groups need 370 and
-    // 460 logical pixels respectively (including rates and status).
-    let wrapped = width < if art { 1096. } else { 860. };
-    let overflow = width < if art { 580. } else { 1140. };
-    Layout {
-        wrapped,
-        overflow,
-        zoom: width >= 390.,
-        fps: width >= 1250.,
-        rates: width >= 500.,
-    }
-}
 fn divider(s: Skin) -> Div {
     div()
         .w(px(1.))
@@ -31,30 +13,19 @@ fn divider(s: Skin) -> Div {
         .flex_shrink_0()
         .bg(color(s.p.hairline))
 }
-pub(super) fn height(s: Skin, width: f32, art: bool) -> f32 {
-    if layout(width, art).wrapped {
-        s.m.toolbar_wrapped
-    } else {
-        s.m.toolbar_wide
-    }
-}
-pub(super) fn available(s: Skin, width: f32, h: f32, art: bool) -> f32 {
-    (h - s.m.menu - height(s, width, art) - s.m.zoom_bar - 5.).max(1.)
-}
-
 impl Ui<'_> {
     pub(super) fn toolbar(&self) -> Div {
         let s = self.skin;
         let art = self.ws.context.appearance_mode;
-        let plan = layout(self.width, art);
+        let plan = ToolbarLayout::compute(self.width, art);
         let wrap = plan.wrapped;
         let (first, second) = if art {
-            self.art_tools()
+            self.art_tools(&plan)
         } else {
             (self.tools(&plan), self.sim_tools(&plan))
         };
         let bar = column()
-            .h(s.px(height(s, self.width, art)))
+            .h(s.px(height(s.m, self.width, art)))
             .flex_shrink_0()
             .justify_center()
             .gap(s.gap())
@@ -67,169 +38,84 @@ impl Ui<'_> {
             bar.child(row().child(first).child(divider(s)).child(second))
         }
     }
-    fn art_tools(&self) -> (Div, Div) {
-        use appearance::Tool::*;
+
+    fn art_tools(&self, plan: &ToolbarLayout) -> (Div, Div) {
         let s = self.skin;
-        let a = &self.model.appearance;
-        let mut tools = row().flex_shrink_0().gap(px(1.));
-        let mut more = vec![];
-        for (i, t) in [
-            Select, Text, Line, Curve, Polyline, Rect, Rounded, Ellipse, Polygon,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if layout(self.width, true).overflow && i >= 5 {
-                more.push(Item::new(tr(t.name()), Action::Draw(t)).selected(t == a.tool))
-            } else {
-                tools = tools.child(
-                    self.toggle(tr(t.name()), t == a.tool, Action::Draw(t))
-                        .when(t == a.tool, |b| b.child(rail(s))),
-                )
-            }
-        }
-        if !more.is_empty() {
-            let selected = more.iter().any(|it| it.checked);
-            let name = if selected { tr(a.tool.name()) } else { "…" };
-            tools = tools.child(
-                self.toggle(name, selected, Action::Menu(Trigger::Tools, more))
-                    .when(selected, |b| b.child(rail(s))),
-            )
-        }
+        let art = art_toolbar(self.model, plan);
+        let tools = row()
+            .flex_shrink_0()
+            .gap(px(1.))
+            .children(art.tools.into_iter().map(|i| {
+                self.toggle(i.label, i.checked, i.action)
+                    .when(i.checked, |b| b.child(rail(s)))
+            }));
         let controls = row()
             .flex_1()
             .gap(s.gap())
-            .child(self.checkbox(tr("Snap"), a.snap, Action::Snap))
+            .child(self.checkbox(&art.snap.label, art.snap.checked, art.snap.action))
             .child(self.button(
-                tr("Circuit layout"),
+                art.circuit.label,
                 Button::Secondary,
-                true,
-                Action::Mode(false),
+                art.circuit.enabled,
+                art.circuit.action,
             ))
             .child(self.undo(true))
             .child(self.zoom_buttons())
-            .child(
-                label(tr(
-                    if self.model.editor.session.circuit.appearance.is_some() {
-                        "Custom appearance"
-                    } else {
-                        "Default appearance"
-                    },
-                ))
-                .text_color(color(s.p.muted)),
-            );
+            .child(label(art.status).text_color(color(s.p.muted)));
         (tools, controls)
     }
     fn undo(&self, art: bool) -> Div {
-        use Command::*;
         let s = self.skin;
-        let commands = if art {
-            [AppearanceUndo, AppearanceRedo]
-        } else {
-            [Undo, Redo]
-        };
-        row().children(commands.into_iter().zip(["↶", "↷"]).map(|(c, k)| {
-            let item = self.command(c);
-            tooltip(
-                self.button(k, Button::Icon, item.enabled, item.action)
-                    .text_size(s.px(18.)),
-                s,
-                item.label,
-                None,
-                item.hint,
-            )
-        }))
+        row().children(
+            descriptors::undo(self.model, self.mac, art)
+                .into_iter()
+                .map(|(k, item)| {
+                    tooltip(
+                        self.button(k, Button::Icon, item.enabled, item.action)
+                            .text_size(s.px(18.)),
+                        s,
+                        item.label,
+                        None,
+                        item.hint,
+                    )
+                }),
+        )
     }
     fn zoom_buttons(&self) -> Div {
         let s = self.skin;
         row().debug_selector(|| "toolbar-zoom".into()).children(
-            [
-                ("−", "Zoom out", Zoom::Factor(1. / 1.1)),
-                ("⌂", "Reset canvas", Zoom::Reset),
-                ("+", "Zoom in", Zoom::Factor(1.1)),
-                ("⊡", "Fit to canvas", Zoom::Fit),
-            ]
-            .into_iter()
-            .map(|(symbol, k, z)| {
-                tooltip(
-                    self.button(symbol, Button::Icon, true, Action::Zoom(z))
-                        .text_size(s.px(16.)),
-                    s,
-                    tr(k).into(),
-                    None,
-                    if matches!(z, Zoom::Reset) {
-                        menus::reset_chord(self.mac).into()
-                    } else {
-                        String::new()
-                    },
-                )
-            }),
+            descriptors::zoom_buttons(self.mac)
+                .into_iter()
+                .map(|(symbol, item)| {
+                    tooltip(
+                        self.button(symbol, Button::Icon, item.enabled, item.action)
+                            .text_size(s.px(16.)),
+                        s,
+                        item.label,
+                        None,
+                        item.hint,
+                    )
+                }),
         )
     }
-    fn tools(&self, plan: &Layout) -> Div {
+    fn tools(&self, plan: &ToolbarLayout) -> Div {
         let s = self.skin;
-        let m = self.model;
-        let selected = m.editor.tool;
+        let group = circuit_toolbar(self.model, self.mac, plan);
         let mut tools = row().flex_shrink_0().gap(px(1.));
-        let mut more = vec![];
-        let mut extra = None;
-        for (i, (icon, t, cmd)) in [
-            (Icon::Poke, Tool::Poke, Some(Command::ToolPoke)),
-            (Icon::Select, Tool::Select, Some(Command::ToolSelect)),
-            (Icon::Wire, Tool::Wire, Some(Command::ToolWire)),
-            (Icon::Pin, Tool::Place(Kind::Pin), None),
-            (Icon::Text, Tool::Place(Kind::Text), Some(Command::ToolText)),
-            (
-                Icon::Tunnel,
-                Tool::Place(Kind::Tunnel),
-                Some(Command::ToolTunnel),
-            ),
-            (Icon::Not, Tool::Place(Kind::Gate(Gate::Not)), None),
-            (Icon::And, Tool::Place(Kind::Gate(Gate::And)), None),
-            (Icon::Or, Tool::Place(Kind::Gate(Gate::Or)), None),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let (name, chord) = if let Some(c) = cmd {
-                let item = self.command(c);
-                (item.label, item.hint)
-            } else if let Tool::Place(k) = t {
-                (tr(k.name()).into(), String::new())
-            } else {
-                unreachable!()
-            };
-            if plan.overflow && i >= 4 {
-                if selected == t {
-                    extra = Some(icon)
-                }
-                more.push(Item {
-                    hint: chord,
-                    ..Item::new(name, Action::Tool(t)).selected(selected == t)
-                });
-                continue;
-            }
-            if i == 3 {
+        for tool in group.tools {
+            if tool.divider {
                 tools = tools.child(divider(s))
             }
+            let i = tool.item;
             let button = self
-                .toggle("", t == selected, Action::Tool(t))
+                .toggle("", i.checked, i.action)
                 .w(s.px(s.m.icon_button))
                 .px_0()
-                .child(self.symbol(Symbol::Icon(icon), t == selected))
-                .when(t == selected, |b| b.child(rail(s)));
-            tools = tools.child(tooltip(button, s, name, None, chord))
+                .child(self.symbol(Symbol::Icon(tool.icon), i.checked))
+                .when(i.checked, |b| b.child(rail(s)));
+            tools = tools.child(tooltip(button, s, i.label, None, i.hint))
         }
-        if plan.overflow {
-            let button = self
-                .toggle("", extra.is_some(), Action::Menu(Trigger::Tools, more))
-                .w(s.px(s.m.icon_button))
-                .px_0()
-                .child(self.symbol(Symbol::Icon(extra.unwrap_or(Icon::More)), extra.is_some()))
-                .when(extra.is_some(), |b| b.child(rail(s)));
-            tools = tools.child(hint(button, s, tr("More editing tools").into()))
-        }
-        let rotate = self.command(Command::ToolRotate);
+        let rotate = group.rotate;
         tools = tools
             .child(tooltip(
                 self.button("", Button::Icon, rotate.enabled, rotate.action)
@@ -246,86 +132,59 @@ impl Ui<'_> {
         }
         tools
     }
-    fn sim_tools(&self, plan: &Layout) -> Div {
+    fn sim_tools(&self, plan: &ToolbarLayout) -> Div {
         let compact = plan.overflow;
         let s = self.skin;
-        let v = &self.model.editor.simulation.view;
+        let group = sim_toolbar(self.model, self.mac, plan);
         let mut tools = row().flex_1().gap(if compact { px(1.) } else { s.gap() });
-        for (c, k) in [
-            (Command::Toggle, if v.enabled { "Pause" } else { "Run" }),
-            (Command::Tick, "Tick"),
-            (Command::Reset, "Reset"),
-            (Command::AutomaticTicks, "Auto ticks"),
-        ] {
-            if compact && matches!(c, Command::Reset | Command::AutomaticTicks) {
-                continue;
-            }
-            let i = self.command(c);
-            let style = if c == Command::Toggle {
+        for control in group.buttons {
+            let i = control.item;
+            let style = if control.primary {
                 Button::Primary
-            } else if c == Command::AutomaticTicks && v.automatic_ticks {
+            } else if i.checked {
                 Button::Selected
             } else {
                 Button::Secondary
             };
-            let desc = (c == Command::Tick)
-                .then_some("Queue one clock tick. If paused, signals settle when you resume.");
             let button = self
-                .button("", style, !v.awaiting_snapshot && i.enabled, i.action)
-                .when(desc.is_some(), |b| b.child(tick_icon(s)))
-                .child(label(tr(k)));
+                .button("", style, i.enabled, i.action)
+                .when(control.description.is_some(), |b| b.child(tick_icon(s)))
+                .child(label(control.caption));
             tools = tools.child(tooltip(
                 button,
                 s,
                 i.label,
-                desc.map(|d| tr(d).to_owned()),
+                control.description.map(str::to_owned),
                 i.hint,
             ))
         }
-        if compact {
-            tools = tools.child(hint(
-                self.button(
-                    "…",
-                    Button::Icon,
-                    !v.awaiting_snapshot,
-                    Action::Menu(Trigger::Simulation, Vec::new()),
-                ),
+        let menu = group.menu;
+        tools = if compact {
+            tools.child(hint(
+                self.button("…", Button::Icon, menu.enabled, menu.action),
                 s,
-                tr("More simulation controls").into(),
+                menu.label,
             ))
         } else {
-            tools = tools.child(self.button(
-                format!(
-                    "{} Hz ▾",
-                    frequency::format_target(self.model.settings.tick_hz.get())
-                ),
-                Button::Ghost,
-                !v.awaiting_snapshot,
-                Action::Menu(Trigger::Rate, Vec::new()),
-            ))
-        }
+            tools.child(self.button(menu.label, Button::Ghost, menu.enabled, menu.action))
+        };
         let mut tail = row()
             .flex_1()
             .justify_end()
             .gap(s.gap())
             .text_size(s.px(11.));
-        if self.model.settings.show_telemetry && v.clock_running() && plan.rates {
-            let telemetry = v.telemetry();
-            let rates = telemetry
-                .iter()
-                .enumerate()
-                .skip(usize::from(!plan.fps))
-                .map(|(i, (text, _))| {
-                    row()
-                        .w(s.px(if i == 0 { 86. } else { 108. }))
-                        .h(s.px(22.))
-                        .px(s.small())
-                        .flex_shrink_0()
-                        .justify_end()
-                        .rounded(s.small())
-                        .bg(color(s.p.inset))
-                        .child(label(text).font_family(mono()))
-                });
+        if !group.rates.is_empty() {
+            let rates = group.rates.into_iter().map(|(width, text)| {
+                row()
+                    .w(s.px(width))
+                    .h(s.px(22.))
+                    .px(s.small())
+                    .flex_shrink_0()
+                    .justify_end()
+                    .rounded(s.small())
+                    .bg(color(s.p.inset))
+                    .child(label(text).font_family(mono()))
+            });
             tail = tail.child(live_hint(
                 row()
                     .id("telemetry")
@@ -335,31 +194,16 @@ impl Ui<'_> {
                     .children(rates),
                 s,
                 &self.ws.model,
-                |v| {
-                    v.telemetry()
-                        .iter()
-                        .map(|(t, h)| format!("{t}  {}", tr(h)))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                },
+                descriptors::telemetry_hint,
             ));
         }
-        let error = v.limited || v.plugin_error_count > 0 || !v.issues.is_empty();
-        let tone = if error {
-            s.p.danger
-        } else if !v.enabled || v.awaiting_snapshot {
-            s.p.muted
-        } else {
-            s.p.success
+        let tone = match group.tone {
+            Tone::Danger => s.p.danger,
+            Tone::Muted => s.p.muted,
+            Tone::Success => s.p.success,
         };
-        let status = tr(v.state_label());
-        let action = if let Some(issue) = v.issues.first() {
-            Action::Issue(issue.targets.clone())
-        } else if let Some(id) = v.plugin_errors.keys().next() {
-            Action::Issue(BTreeSet::from([*id]))
-        } else {
-            Action::Menu(Trigger::Status, Vec::new())
-        };
+        let status = group.status.label;
+        let action = group.status.action;
         let badge = self
             .button_at(
                 "toolbar-status".into(),
@@ -377,14 +221,14 @@ impl Ui<'_> {
             .max_w(s.px(if compact { 96. } else { 128. }))
             .child(div().size(s.px(7.)).flex_shrink_0().bg(color(tone)))
             .child(label(status));
-        tools.child(tail.child(live_hint(badge, s, &self.ws.model, |v| {
-            v.issues
-                .first()
-                .map_or_else(|| v.status(), |i| i.message.clone())
-        })))
+        tools.child(tail.child(live_hint(
+            badge,
+            s,
+            &self.ws.model,
+            descriptors::status_hint,
+        )))
     }
 }
-
 fn tick_icon(s: Skin) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| (),
@@ -404,38 +248,4 @@ fn tick_icon(s: Skin) -> impl IntoElement {
     )
     .size(s.px(14.))
     .flex_shrink_0()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn widening_never_hides_zoom_and_groups_expand_in_order() {
-        for width in [420., 580., 676., 850., 1096., 1280.] {
-            let plan = layout(width, false);
-            assert!(plan.zoom);
-            assert_eq!(plan.wrapped, width <= 850.);
-            assert_eq!(plan.overflow, width <= 1096.);
-            assert_eq!(plan.rates, width >= 580.);
-            assert_eq!(plan.fps, width >= 1280.);
-            let art = layout(width, true);
-            assert_eq!(art.overflow, width < 580.);
-            assert_eq!(art.wrapped, width < 1096.);
-            for density in Density::ALL {
-                let s = Skin::new(&Settings {
-                    density,
-                    ..Default::default()
-                });
-                let bar = if plan.wrapped {
-                    s.m.toolbar_wrapped
-                } else {
-                    s.m.toolbar_wide
-                };
-                assert_eq!(
-                    available(s, width, 800., false),
-                    800. - s.m.menu - bar - s.m.zoom_bar - 5.
-                );
-            }
-        }
-    }
 }

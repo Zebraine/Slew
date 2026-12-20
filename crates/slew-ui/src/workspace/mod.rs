@@ -16,44 +16,26 @@ use gpui::{
     App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, WeakEntity, Window, div, prelude::*, px,
 };
-use interaction::Modal;
 use menus::Popup;
-pub(crate) use menus::{Item, Trigger};
+pub(crate) use slew_app::menus::{Item, Trigger};
+use slew_app::workspace::interaction::Modal;
 pub use slew_app::workspace::{LayoutTab, WorkspaceLayout};
 use slew_core::{Id, Kind, Project};
 use slew_editor::{
-    Camera, DefaultZoom, Density, DocumentView, FileAction, Settings, SimulationAction, TickHz,
+    DefaultZoom, Density, DocumentView, FileAction, Settings, SimulationAction,
     appearance::{self, Target},
     drawing::Viewport,
     editor::{self, Tool},
     i18n::{self, tr},
-    project::{CircuitCommand, NameDialog},
+    project::CircuitCommand,
     shortcuts::Command,
-    simulation::frequency,
     tf,
-    workspace::shortcuts::Commands,
 };
 use slew_plugin_api::presentation::Library;
 use std::{cell::Cell, collections::BTreeSet};
 
+pub(crate) use slew_app::workspace::Field;
 pub use slew_app::workspace::{Dialog, Requests};
-#[derive(Clone, PartialEq)]
-pub(crate) enum Field {
-    Panel(dialogs::Input),
-    Search(LayoutTab),
-    Rename(Id),
-    Property(usize),
-    Number(usize, Number),
-    Color(usize, usize),
-    Argument(Id, String),
-    Input(Id, u8),
-    ColorHex(usize),
-    Channel(usize),
-    Ports,
-    Name,
-    Rate,
-    Zoom,
-}
 #[derive(Clone, Copy)]
 pub(crate) enum Drag {
     Panel {
@@ -70,59 +52,7 @@ pub(crate) enum Slider {
     Channel(usize),
     ThemeColor(slew_editor::theme::ColorSlot, usize),
 }
-#[derive(Clone, Copy)]
-pub(crate) enum Zoom {
-    Fit,
-    Reset,
-    Factor(f32),
-    Set(f32),
-}
-#[derive(Clone)]
-pub(crate) enum Action {
-    CancelLoad,
-    Panel(dialogs::Event),
-    Command(Command),
-    File(FileAction),
-    Dialog(Dialog),
-    Sim(SimulationAction),
-    Popup(Vec<Item>),
-    Menu(Trigger, Vec<Item>),
-    MenuRow(usize, usize),
-    Close,
-    Accept,
-    About,
-    Minimize,
-    Maximize,
-    Rate(TickHz),
-    CustomRate,
-    Zoom(Zoom),
-    Grid,
-    Project(Id, CircuitCommand),
-    Main(Id),
-    Open(Id, bool),
-    Instance(Id),
-    Ancestor(usize),
-    Mode(bool),
-    Delete,
-    Tool(Tool),
-    Plugin(usize, usize),
-    Invoke(Id, String),
-    Artwork(appearance::Command),
-    Draw(appearance::Tool),
-    Target(Target),
-    Vertex(Id, usize),
-    Revert,
-    Generate,
-    Snap,
-    Property(usize, Value),
-    PickColor(usize, Vec<u8>),
-    Issue(BTreeSet<Id>),
-    Tab(LayoutTab),
-    Clear,
-    Section(usize),
-    Issues,
-    Group(String),
-}
+pub(crate) use slew_app::workspace::{Action, Zoom};
 pub struct GpuiWorkspace {
     pub model: Entity<CanvasModel>,
     pub circuit: Entity<CircuitCanvasView>,
@@ -524,27 +454,21 @@ impl GpuiWorkspace {
     }
     pub(crate) fn zoom(&self, z: Zoom, cx: &mut Context<Self>) {
         let v = self.viewport(cx);
-        let mut camera = v.camera;
-        match z {
-            Zoom::Reset => camera = Camera::default(),
-            Zoom::Factor(n) => camera.set_zoom(camera.zoom * n, v.rect.size()),
-            Zoom::Set(n) => camera.set_zoom(n, v.rect.size()),
-            Zoom::Fit => {}
-        }
+        let camera = z.camera(v);
         if self.context.appearance_mode {
             self.appearance.update(cx, |a, cx| {
-                if matches!(z, Zoom::Fit) {
-                    a.fit(cx)
-                } else {
+                if let Some(camera) = camera {
                     a.set_camera(camera, cx)
+                } else {
+                    a.fit(cx)
                 }
             })
         } else {
             self.circuit.update(cx, |a, cx| {
-                if matches!(z, Zoom::Fit) {
-                    a.fit(cx)
-                } else {
+                if let Some(camera) = camera {
                     a.set_camera(camera, cx)
+                } else {
+                    a.fit(cx)
                 }
             })
         }
@@ -552,7 +476,6 @@ impl GpuiWorkspace {
     pub(crate) fn begin_panel(&mut self, dialog: Dialog) {
         self.popup = None;
         self.dialogs.push(dialog);
-        self.panels.page = Some(dialog)
     }
     fn synchronize(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let mut requested = None;
@@ -746,7 +669,7 @@ impl<'a> Ui<'a> {
             fps: v.frames_per_second,
         });
         let rates_changed = self.ws.last_rates.replace(rates) != rates;
-        let header_height = s.px(s.m.menu + toolbar::height(s, self.width, art));
+        let header_height = s.px(s.m.menu + toolbar::height(s.m, self.width, art));
         let sidebar_width = s.px(self.sidebar_width());
         // Cached prepaint replays the previous tooltip requests. Bypass it
         // for the hovered region, keeping the same view ID and hover state.
@@ -817,7 +740,7 @@ impl<'a> Ui<'a> {
             base = base.child(self.modal(modal))
         }
         if self.ws.loading {
-            let recent = self.recent_items();
+            let recent = slew_app::menus::recent_items(self.model);
             let banner = row()
                 .debug_selector(|| "loading-project".into())
                 .gap(s.gap())
@@ -942,7 +865,7 @@ impl Render for GpuiWorkspace {
             .child(capture)
             .track_focus(&self.focus)
             .on_modifiers_changed(cx.listener(|v, e: &gpui::ModifiersChangedEvent, _, cx| {
-                if v.panels.record_modifiers(e.modifiers) {
+                if v.panels.record_modifiers(crate::input::keys(e.modifiers)) {
                     cx.notify()
                 }
             }))

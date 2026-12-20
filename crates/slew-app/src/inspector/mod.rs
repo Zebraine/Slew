@@ -5,15 +5,15 @@ mod appearance;
 mod component;
 mod runtime;
 use crate::{
-    CanvasModel,
-    workspace::{Action, Dialog},
+    WorkspaceState,
+    workspace::{Action, Dialog, Field},
 };
 use slew_core::{ArtworkFont, Component, Facing, Id, Kind};
 use slew_editor::{editor::Tool, i18n::tr, plugins, shortcuts::Command, tf};
 use std::ops::RangeInclusive;
 
 #[derive(Clone, Debug)]
-pub(crate) enum Value {
+pub enum Value {
     Text(String),
     Number(i64),
     Index(usize),
@@ -21,7 +21,7 @@ pub(crate) enum Value {
     Color(Vec<u8>),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Number {
+pub struct Number {
     pub value: i64,
     pub min: i64,
     pub max: i64,
@@ -51,7 +51,7 @@ impl Number {
         ((value / self.step as f64).round() * self.step as f64) as i64
     }
 }
-pub(crate) enum Control {
+pub enum Control {
     Text(String, usize, bool),
     Number(Number),
     Choice(Vec<String>, usize),
@@ -59,7 +59,7 @@ pub(crate) enum Control {
     Check(bool),
     Color(Vec<u8>),
 }
-pub(crate) enum Row {
+pub enum Row {
     Header(String),
     Section(usize, String),
     Bits(Vec<(String, Action)>),
@@ -77,7 +77,7 @@ pub(crate) enum Row {
     Hold(Id),
 }
 #[derive(Default)]
-pub(crate) struct Form {
+pub struct Form {
     pub rows: Vec<Row>,
     slot: usize,
     change: Option<(usize, Value)>,
@@ -194,7 +194,7 @@ impl Form {
         self.toggle("Bold", &mut font.bold);
         self.toggle("Italic", &mut font.italic);
     }
-    pub(crate) fn target(m: &CanvasModel) -> Option<&Component> {
+    pub fn target(m: &WorkspaceState) -> Option<&Component> {
         let e = &m.editor;
         if matches!(e.tool, Tool::Place(_)) {
             Some(&e.template)
@@ -204,7 +204,7 @@ impl Form {
             None
         }
     }
-    pub fn build(m: &CanvasModel) -> Self {
+    pub fn build(m: &WorkspaceState) -> Self {
         let mut f = Self::default();
         let e = &m.editor;
         let s = &e.session;
@@ -299,7 +299,7 @@ impl Form {
         self.facing("Label up", &mut l.up);
         self.color("Label color", &mut l.color);
     }
-    pub fn apply(m: &mut CanvasModel, slot: usize, value: Value, editing: bool) {
+    pub fn apply(m: &mut WorkspaceState, slot: usize, value: Value, editing: bool) {
         let mut f = Self {
             change: Some((slot, value)),
             ..Default::default()
@@ -324,6 +324,48 @@ impl Form {
         if !editing {
             m.editor.commit_properties()
         }
+    }
+}
+
+pub fn target_id(m: &WorkspaceState) -> String {
+    let e = &m.editor;
+    if e.session.context.appearance_mode {
+        let a = &m.appearance;
+        format!(
+            "art/{}/{:?}/{:?}/{}",
+            e.session.context.active,
+            a.tool,
+            a.selected.first(),
+            a.selected.len()
+        )
+    } else {
+        let plugin = Form::target(m)
+            .and_then(|c| c.plugin.as_ref())
+            .map(|p| (&p.plugin, &p.tool.id));
+        format!(
+            "inspector/{}/{:?}/{:?}/{}/{plugin:?}",
+            e.session.context.active,
+            e.tool,
+            e.session.selection.first(),
+            e.session.selection.len()
+        )
+    }
+}
+impl Row {
+    pub fn editor(&self) -> Option<(Field, String, usize, bool)> {
+        Some(match self {
+            Row::Field(i, _, Control::Text(v, n, m)) => (Field::Property(*i), v.clone(), *n, *m),
+            Row::Field(i, _, Control::Number(n)) => (Field::Number(*i, *n), n.format(), 24, false),
+            Row::Field(i, _, Control::Color(c)) => (
+                Field::Color(*i, c.len()),
+                c.iter().map(|b| format!("{b:02X}")).collect(),
+                c.len() * 2,
+                false,
+            ),
+            Row::Input(id, b, v) => (Field::Input(*id, *b), v.clone(), 10, false),
+            Row::Argument(id, k, _, v) => (Field::Argument(*id, k.clone()), v.clone(), 1024, false),
+            _ => return None,
+        })
     }
 }
 

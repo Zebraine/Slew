@@ -1,5 +1,5 @@
 use super::*;
-use slew_editor::{PluginImportTarget, SnapshotState};
+use slew_editor::SnapshotState;
 use std::path::PathBuf;
 impl GpuiWorkspace {
     /// Route a host-approved action after dirty checks and path binding.
@@ -13,74 +13,38 @@ impl GpuiWorkspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let dialog = if action == FileAction::ExportImage {
-            HostDialog::ExportPreview(self.export_preview(cx))
-        } else {
-            let Some(mode) = Mode::from_action(action) else {
-                return false;
-            };
-            let picker = Picker::new(mode, directory, suggested);
-            let m = self.model.read(cx);
-            match action {
-                FileAction::ImportMemory => {
-                    let Some(target) = m.editor.memory_import_target() else {
-                        return false;
-                    };
-                    HostDialog::MemoryPicker {
-                        picker,
-                        target: Box::new(target),
-                    }
-                }
-                FileAction::ImportPlugin { component, import } => {
-                    let Some(target) = PluginImportTarget::capture(
-                        &m.editor.session,
-                        &m.editor.simulation.view,
-                        &m.libraries,
-                        component,
-                        import,
-                    ) else {
-                        return false;
-                    };
-                    HostDialog::PluginImportPicker {
-                        picker,
-                        target: Box::new(target),
-                    }
-                }
-                _ => HostDialog::Picker(picker),
-            }
+        let Some(dialog) = HostDialog::for_file(
+            self.model.read(cx),
+            action,
+            directory,
+            suggested,
+            self.viewport(cx).camera,
+        ) else {
+            return false;
         };
         self.present_host(dialog, w, cx);
         true
     }
     pub fn present_host(&mut self, dialog: HostDialog, w: &mut Window, cx: &mut Context<Self>) {
         self.finish_edit(w, cx);
-        self.panels.stop_capture();
         self.panels.clear_preview(w);
         self.panels.preview = matches!(dialog, HostDialog::ExportPreview(_))
             .then(|| Box::new(crate::view::LiveCanvas::new(self.preview_sink(w))));
-        self.panels.pan = Default::default();
-        self.panels.ring = slew_editor::i18n::with_language(self.settings(cx).language, || {
-            host_controls::Ring::new(&dialog)
+        slew_editor::i18n::with_language(self.settings(cx).language, || {
+            self.panels.present_host(dialog)
         });
         self.panels.page_scroll = gpui::ScrollHandle::new();
         self.panels.picker_list = Default::default();
-        self.panels.host = Some(dialog);
-        self.panels.scan = self.panels.scan.wrapping_add(1);
         self.restore_focus(w, cx);
         if self.panels.picker().is_some() {
             self.picker_action(picker::Op::Refresh, w, cx)
         }
     }
     pub(super) fn respond(&mut self, r: Response, w: &mut Window, cx: &mut Context<Self>) {
-        if r == Response::Wait {
+        if !self.panels.respond(r) {
             return;
         }
-        let Some(dialog) = self.panels.host.take() else {
-            return;
-        };
         self.panels.clear_preview(w);
-        self.panels.pan = Default::default();
-        self.panels.responses.push((dialog, r));
         self.edit = None;
         self.restore_focus(w, cx)
     }

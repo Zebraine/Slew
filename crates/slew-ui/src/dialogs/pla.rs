@@ -1,27 +1,7 @@
 use super::*;
-use slew_core::{Pla, PlaInput};
-
-#[derive(Clone, Copy)]
-pub(crate) enum Op {
-    Cycle(usize, usize, bool),
-    Clear,
-    Undo,
-    Next,
-    Apply,
-    Discard,
-}
-fn issues(p: &Pla) -> Vec<(usize, usize)> {
-    let (a, t, b) = p.dimensions();
-    (0..t)
-        .filter(|&r| (0..a).all(|c| p.input(r, c) == PlaInput::Disconnected))
-        .map(|r| (r as usize, 0))
-        .chain(
-            (0..b)
-                .filter(|&c| (0..t).all(|r| !p.output(r, c)))
-                .map(|c| (0, (a + c) as usize)),
-        )
-        .collect()
-}
+pub(super) use slew_app::dialogs::pla::Op;
+use slew_app::dialogs::pla::issues;
+use slew_core::PlaInput;
 impl GpuiWorkspace {
     pub(super) fn pla_key(
         &mut self,
@@ -31,88 +11,24 @@ impl GpuiWorkspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panels.discard {
-            return;
+        if let Some(op) = self.panels.pla_key(k, cmd, back) {
+            self.pla_action(op, w, cx)
+        } else {
+            self.panels.reveal_grid();
+            cx.notify()
         }
-        let p = &mut self.panels.pla;
-        let (a, t, b) = p.draft().dimensions();
-        let grid = &mut self.panels.grid;
-        let (r, c) = (grid.row as u8, grid.col as u8);
-        let op = match k {
-            "enter" if cmd => Op::Apply,
-            "z" if cmd => Op::Undo,
-            "space" => Op::Cycle(grid.row, grid.col, back),
-            "1" | "0" | "-" | "minus" => {
-                if c < a {
-                    p.set_input(
-                        r,
-                        c,
-                        match k {
-                            "1" => PlaInput::Direct,
-                            "0" => PlaInput::Inverted,
-                            _ => PlaInput::Disconnected,
-                        },
-                    )
-                } else {
-                    p.set_output(r, c - a, k == "1")
-                }
-                cx.notify();
-                return;
-            }
-            _ => {
-                if grid.navigate(k, t as usize, 0..(a + b) as usize) {
-                    cx.notify()
-                }
-                return;
-            }
-        };
-        self.pla_action(op, w, cx)
     }
     pub(super) fn pla_action(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
-        let s = &mut self.panels;
-        let p = &mut s.pla;
-        match op {
-            Op::Cycle(r, c, reverse) => {
-                s.grid.select(r, c);
-                let a = p.draft().dimensions().0 as usize;
-                if c < a {
-                    p.cycle_input(r as u8, c as u8);
-                    if reverse {
-                        p.cycle_input(r as u8, c as u8);
-                    }
-                } else {
-                    p.toggle_output(r as u8, (c - a) as u8);
-                }
+        let close = self.model.update(cx, |m, cx| {
+            let close = self.panels.pla_action(m, op);
+            if close && matches!(op, Op::Apply) {
+                cx.notify()
             }
-            Op::Clear => p.clear(),
-            Op::Undo => p.undo_clear(),
-            Op::Next => {
-                let list = issues(p.draft());
-                let next = list
-                    .iter()
-                    .position(|v| *v == (s.grid.row, s.grid.col))
-                    .map_or(0, |i| i + 1);
-                if let Some(&(r, c)) = list.get(next).or_else(|| list.first()) {
-                    s.grid.select(r, c)
-                }
-            }
-            Op::Discard if s.discard => self.close_page(w, cx),
-            Op::Discard => return,
-            Op::Apply => {
-                let ok = self.model.update(cx, |m, cx| {
-                    if !p.apply(&mut m.editor) {
-                        return false;
-                    }
-                    m.editor.sync_after_frame();
-                    cx.notify();
-                    true
-                });
-                if ok {
-                    self.close_page(w, cx)
-                } else {
-                    s.pla_failed = true
-                }
-            }
+            close
+        });
+        self.panels.reveal_grid();
+        if close {
+            self.close_page(w, cx)
         }
         cx.notify()
     }
@@ -257,7 +173,7 @@ impl Ui<'_> {
                 })
                 .collect()
         })
-        .track_scroll(&state.grid.list)
+        .track_scroll(&state.grid_list)
         .h(s.px((self.panel_height() - 290.)
             .clamp(84., 400.)
             .min(t as f32 * s.m.control)))

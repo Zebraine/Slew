@@ -1,58 +1,18 @@
-use super::settings::{Confirm, Op};
 use super::*;
-use slew_editor::{
-    Language,
-    shortcuts::{Command, Conflict, Scope, Shortcuts},
-};
+use slew_app::dialogs::settings::{Confirm, Op};
+use slew_editor::shortcuts::{Command, Conflict, Scope};
 
-#[derive(Default)]
-pub(super) struct Bindings {
-    pub capture: Option<Command>,
-    pub error: Option<(Command, Conflict)>,
-    pub attempted: Option<slew_editor::shortcuts::Chord>,
-    pub modifiers: gpui::Modifiers,
-    pub highlight: Option<Command>,
-    pub unsupported: Option<String>,
-}
-impl Bindings {
-    pub fn bind(
-        &mut self,
-        keys: &mut Shortcuts,
-        c: Command,
-        chord: Option<slew_editor::shortcuts::Chord>,
-    ) {
-        self.attempted = chord;
-        match chord.ok_or(Conflict::Fixed).and_then(|k| keys.bind(c, k)) {
-            Ok(()) => *self = Self::default(),
-            Err(conflict) => self.error = Some((c, conflict)),
-        }
-    }
-    fn key(&mut self, keys: &mut Shortcuts, e: &KeyDownEvent, mac: bool) -> bool {
-        let Some(c) = self.capture else { return false };
-        self.modifiers = e.keystroke.modifiers;
-        if !e.is_held {
-            match e.keystroke.key.as_str() {
-                "escape" | "esc" => *self = Self::default(),
-                "control" | "ctrl" | "shift" | "alt" | "cmd" | "meta" | "super" => {}
-                _ => {
-                    let chord = crate::input::chord(&e.keystroke, mac);
-                    self.unsupported = chord.is_none().then(|| e.keystroke.key.clone());
-                    self.bind(keys, c, chord)
-                }
-            }
-        }
-        true
-    }
-}
+use slew_app::dialogs::bindings::matches;
 impl GpuiWorkspace {
     pub(super) fn capture_binding(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let mut values = self.settings(cx);
-        if !self
-            .panels
-            .settings
-            .bindings
-            .key(&mut values.shortcuts, e, cx.platform_info().is_mac())
-        {
+        if !self.panels.settings.bindings.handle_key(
+            &mut values.shortcuts,
+            &e.keystroke.key,
+            crate::input::keys(e.keystroke.modifiers),
+            e.is_held,
+            cx.platform_info().is_mac(),
+        ) {
             return false;
         }
         self.panels
@@ -63,15 +23,6 @@ impl GpuiWorkspace {
         cx.notify();
         true
     }
-}
-fn matches(c: Command, q: &str) -> bool {
-    q.is_empty()
-        || c.id().contains(q)
-        || Language::ALL.into_iter().any(|lang| {
-            [c.label(), c.group().label(), "Shortcuts"]
-                .iter()
-                .any(|s| lang.translate(s).to_lowercase().contains(q))
-        })
 }
 impl Ui<'_> {
     pub(super) fn shortcuts(
@@ -211,7 +162,7 @@ impl Ui<'_> {
                     }
                 }
                 if page.reveal_command.get() == Some(c) {
-                    page.scroll().scroll_to_item(index);
+                    self.ws.panels.settings_scroll().scroll_to_item(index);
                     page.reveal_command.set(None)
                 }
                 list = list.child(item);
@@ -220,67 +171,5 @@ impl Ui<'_> {
             }
         }
         (list, index, count)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn event(k: &'static str) -> KeyDownEvent {
-        KeyDownEvent {
-            keystroke: gpui::Keystroke::parse(k).unwrap(),
-            is_held: false,
-            prefer_character_input: false,
-        }
-    }
-    #[test]
-    fn every_command_can_capture_and_restore_a_portable_chord() {
-        let mut keys = Shortcuts::default();
-        assert_eq!(Command::ALL.len(), 36);
-        for command in Command::ALL {
-            let mut capture = Bindings {
-                capture: Some(command),
-                ..Default::default()
-            };
-            assert!(matches(command, command.id()));
-            assert!(capture.key(&mut keys, &event("ctrl-alt-j"), false));
-            assert_eq!(keys.get(command).label(false), "Ctrl+Alt+J");
-            assert!(capture.capture.is_none());
-            capture.bind(&mut keys, command, Some(command.default_chord()));
-            assert_eq!(keys, Shortcuts::default())
-        }
-    }
-    #[test]
-    fn swaps_validate_the_entire_map_including_disjoint_scope_reuse() {
-        let keys = Shortcuts::default();
-        let k = keys.swapped(Command::Save, Command::New).unwrap();
-        assert_eq!(k.get(Command::Save), keys.get(Command::New));
-        assert_eq!(k.get(Command::New), keys.get(Command::Save));
-        assert!(keys.swapped(Command::Save, Command::Undo).is_err());
-        assert_eq!(keys.get(Command::AppearanceUndo), keys.get(Command::Undo));
-    }
-    #[test]
-    fn reserved_conflicts_repeat_and_escape_keep_the_old_chord() {
-        let mut keys = Shortcuts::default();
-        let mut editor = Bindings {
-            capture: Some(Command::Save),
-            ..Default::default()
-        };
-        for (k, error) in [
-            ("ctrl-f", Conflict::Fixed),
-            ("ctrl-n", Conflict::Command(Command::New)),
-            ("delete", Conflict::Fixed),
-        ] {
-            assert!(editor.key(&mut keys, &event(k), false));
-            assert_eq!(editor.error, Some((Command::Save, error)));
-            assert_eq!(editor.capture, Some(Command::Save))
-        }
-        let mut repeat = event("ctrl-alt-j");
-        repeat.is_held = true;
-        editor.key(&mut keys, &repeat, false);
-        editor.key(&mut keys, &event("escape"), false);
-        assert_eq!(keys, Shortcuts::default());
-        assert_eq!(editor.capture, None);
-        assert_eq!(editor.error, None);
     }
 }

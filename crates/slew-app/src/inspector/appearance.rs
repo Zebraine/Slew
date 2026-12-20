@@ -231,7 +231,7 @@ impl Form {
             e.session.circuit.appearance.is_some(),
         );
     }
-    pub(super) fn artwork(&mut self, m: &CanvasModel) {
+    pub(super) fn artwork(&mut self, m: &WorkspaceState) {
         // Copy presentation options only. Never cancel or advance a drawing gesture on render.
         let src = &m.appearance;
         let mut art = AppearanceEditor::default();
@@ -251,8 +251,7 @@ impl Form {
             &mut AppearanceEditor::current(&m.editor),
         );
     }
-    pub(super) fn edit_artwork(&mut self, m: &mut CanvasModel, editing: bool) {
-        let m = &mut m.state;
+    pub(super) fn edit_artwork(&mut self, m: &mut WorkspaceState, editing: bool) {
         let original = AppearanceEditor::current(&m.editor);
         let mut a = original.clone();
         self.art_fields(&mut m.appearance, &m.editor, &mut a);

@@ -1,4 +1,9 @@
 //! Shared state for the circuit and appearance views of one document.
+mod actions;
+pub mod catalogue;
+pub mod interaction;
+pub mod layout;
+pub use actions::{Action, Field, Zoom};
 mod transactions;
 use crate::dialogs::{self, HostDialog};
 pub(crate) use WorkspaceState as Workspace;

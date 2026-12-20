@@ -12,7 +12,7 @@ mod pla;
 mod preview;
 mod project_options;
 pub(crate) mod settings;
-pub use slew_app::dialogs::AnalysisRequest;
+pub use slew_app::dialogs::{AnalysisRequest, Event, Input};
 pub use slew_app::dialogs::{
     ExportPreview, Format, HostDialog, HostInfo, Mode, Picker, PluginRow, PreferenceRequest,
     Response,
@@ -24,164 +24,57 @@ use crate::{
     workspace::{Action, Field, Ui, Zoom},
 };
 use gpui::{App, Context, Div, KeyDownEvent, Window, div, prelude::*};
-use slew_core::{Id, Kind};
-use slew_editor::{
-    analysis::AnalysisController,
-    generation::{Generator, Memory},
-    i18n::tr,
-    pla::PlaEditor,
-    tf,
-};
+use slew_core::Kind;
+use slew_editor::{generation::Generator, i18n::tr, tf};
 
 #[derive(Default)]
 pub(crate) struct State {
-    pub page: Option<Dialog>,
-    pub host: Option<HostDialog>,
-    pub responses: Vec<(HostDialog, Response)>,
-    pub preferences: Vec<PreferenceRequest>,
-    pub analysis: AnalysisController,
-    analysis_snapshot: Option<generation::AnalysisSnapshot>,
+    core: slew_app::dialogs::DialogState,
+    rows: Vec<gpui::FocusHandle>,
+    scrolls: [gpui::ScrollHandle; 10],
+    nav: gpui::ScrollHandle,
+    grid_list: gpui::UniformListScrollHandle,
     // Rebuilt from visible controls, in the same order used for keyboard traversal.
     fields: std::cell::RefCell<Vec<(Input, String, usize)>>,
-    pub generator: Generator,
-    expressions: Memory,
-    computation: Option<generation::Job>,
-    pla: PlaEditor,
-    discard: bool,
-    pla_failed: bool,
-    grid: grid::Grid,
-    rename: bool,
-    hex: memory::Drafts,
-    settings: settings::Page,
-    scan: u64,
     picker_list: gpui::UniformListScrollHandle,
-    ring: host_controls::Ring,
     preview: Option<Box<crate::view::LiveCanvas>>,
-    pub(crate) pan: crate::input::Pointer,
     page_scroll: gpui::ScrollHandle,
     crumbs: gpui::ScrollHandle,
 }
-
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Input {
-    Query,
-    ViewZoom,
-    ExportScale,
-    ThemeColor(slew_editor::theme::ColorSlot),
-    Number(usize),
-    Variable(bool),
-    Name,
-    Expression,
-    Address,
-    Last,
-    Word,
-    Location(usize),
-    Path,
-    Directory,
+impl std::ops::Deref for State {
+    type Target = slew_app::dialogs::DialogState;
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
 }
-#[derive(Clone)]
-pub(crate) enum Event {
-    Close,
-    Shift(usize, bool),
-    File(FileAction),
-    Generation(generation::Op),
-    Memory(memory::Op),
-    Pla(pla::Op),
-    Settings(settings::Op),
-    Project(Id, bool),
-    Respond(Response),
-    Preview(preview::Op),
-    NextError,
-    JumpIssues,
-    Picker(picker::Op),
+impl std::ops::DerefMut for State {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.core
+    }
 }
 impl State {
+    pub fn reset(&mut self) {
+        self.core.reset();
+        *self = Self {
+            core: std::mem::take(&mut self.core),
+            ..Default::default()
+        };
+    }
+    fn reveal_grid(&self) {
+        if let Some(row) = self.grid.reveal.take() {
+            self.grid_list
+                .scroll_to_item(row, gpui::ScrollStrategy::Center)
+        }
+    }
+    fn settings_scroll(&self) -> &gpui::ScrollHandle {
+        &self.scrolls[self.settings.scroll_index()]
+    }
     pub(crate) fn clear_preview(&mut self, w: &mut Window) {
         if let Some(preview) = self.preview.take() {
             preview.sink.clear_project_caches(w);
         }
     }
-
-    pub fn open(&self) -> bool {
-        self.page.is_some() || self.host.is_some()
-    }
-    pub fn reset(&mut self) {
-        // Keep serials monotonic across document replacements.
-        self.analysis.cancel();
-        self.generator.cancel_computation();
-        let serial = self.generator.serial;
-        *self = Self {
-            analysis: std::mem::take(&mut self.analysis),
-            scan: self.scan.wrapping_add(1),
-            settings: settings::Page::at(self.settings.category),
-            ..Default::default()
-        };
-        self.generator.serial = serial;
-    }
-    pub(crate) fn record_modifiers(&mut self, m: gpui::Modifiers) -> bool {
-        let b = &mut self.settings.bindings;
-        if b.capture.is_some() && b.modifiers != m {
-            b.modifiers = m;
-            true
-        } else {
-            false
-        }
-    }
-    pub fn stop_capture(&mut self) {
-        self.settings.bindings = Default::default()
-    }
-    pub fn typing(&mut self, model: &mut crate::CanvasModel, field: Input, text: &str) {
-        match field {
-            Input::Query => self.settings.search(text),
-            Input::ViewZoom | Input::ExportScale => {
-                if let Some(HostDialog::ExportPreview(p)) = &mut self.host {
-                    if field == Input::ExportScale {
-                        p.scale = text.into();
-                    } else {
-                        p.edit_zoom(text)
-                    }
-                }
-            }
-            Input::Variable(input) => {
-                generation::variable(&mut self.generator, input).name = text.into()
-            }
-            Input::Name => self.generator.name = text.into(),
-            Input::Expression => {
-                self.generator.draft = text.into();
-                self.generator.error = None;
-            }
-            Input::Address => self.hex.address = text.into(),
-            Input::Last => self.hex.through = text.into(),
-            Input::Word => {
-                self.hex.word = text.into();
-                model.memory.value = text.into()
-            }
-            Input::Path => {
-                if let Some(p) = self.picker_mut() {
-                    if p.filename != text {
-                        p.clear_selection()
-                    }
-                    p.filename = text.into();
-                    p.error = None
-                }
-            }
-            Input::Directory => {
-                if let Some(p) = self.picker_mut() {
-                    p.path = text.into()
-                }
-            }
-            Input::Location(i) => {
-                if let Some(HostDialog::Plugins(rows)) = &mut self.host
-                    && let Some(row) = rows.get_mut(i)
-                {
-                    row.edit(text)
-                }
-            }
-            _ => {}
-        }
-    }
 }
-
 impl GpuiWorkspace {
     pub fn current_dialog(&self) -> Option<Dialog> {
         self.panels.page
@@ -195,60 +88,19 @@ impl GpuiWorkspace {
         }
         self.finish_edit(w, cx);
         let state = &mut self.panels;
-        if d == Dialog::Settings && state.settings.rows.is_empty() {
-            state.settings.rows = slew_editor::settings::registry::REGISTRY
+        if d == Dialog::Settings && state.rows.is_empty() {
+            state.rows = slew_editor::settings::registry::REGISTRY
                 .iter()
                 .map(|_| cx.focus_handle())
                 .collect();
         }
-        let ready = self.model.update(cx, |m, _| {
-            let m = &mut m.state;
-            let e = &mut m.editor;
-            match d {
-                Dialog::Memory { placing, id } => {
-                    e.memory_target = Some((placing, id));
-                    m.memory.prepare(e).is_some_and(|(c, _)| {
-                        state.hex.reset(m, &c);
-                        true
-                    })
-                }
-                Dialog::Pla { placing, id } => {
-                    e.pla_target = Some((placing, id));
-                    state.pla.prepare(e).is_some()
-                }
-                Dialog::Analysis(id) => {
-                    if state.analysis.request(
-                        &e.session.project,
-                        id,
-                        self.document.partial,
-                        &state.expressions,
-                        &mut state.generator,
-                    ) {
-                        state
-                            .generator
-                            .open_for_project(&e.session.project, m.settings.truth_table);
-                    } else if state.analysis.error().is_none() {
-                        state.analysis_snapshot =
-                            Some(generation::AnalysisSnapshot::new(&e.session.project))
-                    }
-                    true
-                }
-                Dialog::Generator => {
-                    state
-                        .generator
-                        .open_for_project(&e.session.project, m.settings.truth_table);
-                    true
-                }
-                _ => true,
-            }
-        });
-        if !ready {
+        if !self
+            .model
+            .update(cx, |m, _| state.open_page(m, d, self.document.partial))
+        {
             return;
         }
-        state.discard = false;
-        state.pla_failed = false;
-        state.grid = Default::default();
-        state.rename = false;
+        state.grid_list = Default::default();
         state.page_scroll = gpui::ScrollHandle::new();
         self.begin_panel(d);
         self.update_block(cx);
@@ -257,34 +109,15 @@ impl GpuiWorkspace {
         cx.notify()
     }
     fn request_close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.panels.page, Some(Dialog::Pla { .. })) && self.panels.pla.dirty() {
-            self.panels.discard = !self.panels.discard;
-            self.panels.ring.active = Some(host_controls::Stop::Keep);
-            cx.notify()
-        } else if self.panels.hex.confirm.take().is_some() {
-            cx.notify()
-        } else {
+        if self.panels.request_close() {
             self.close_page(w, cx)
+        } else {
+            cx.notify()
         }
     }
     fn close_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.edit = None;
-        let state = &mut self.panels;
-        state.discard = false;
-        state.hex.confirm = None;
-        self.model.update(cx, |m, _| match state.page.take() {
-            Some(Dialog::Memory { .. }) => m.state.memory.close(&mut m.state.editor),
-            Some(Dialog::Pla { .. }) => state.pla.close(&mut m.editor),
-            Some(Dialog::Analysis(_) | Dialog::Generator) => {
-                state.analysis.cancel();
-                state.analysis_snapshot = None;
-                state.computation = None;
-                state.generator.cancel_computation();
-                state.generator.open = false;
-            }
-            Some(Dialog::Settings) => state.settings.search(""),
-            _ => {}
-        });
+        self.model.update(cx, |m, _| self.panels.close_page(m));
         self.restore_focus(w, cx)
     }
     fn restore_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -355,12 +188,7 @@ impl GpuiWorkspace {
                 return true;
             }
             if self.edit.is_none() && self.focus.is_focused(w) && matches!(k, "up" | "down") {
-                let all = slew_editor::settings::registry::Category::ALL;
-                let idx = self.panels.settings.category as usize;
-                self.select_settings_category(
-                    all[(idx + if k == "up" { all.len() - 1 } else { 1 }) % all.len()],
-                    cx,
-                );
+                self.select_settings_category(self.panels.settings.adjacent(k == "up"), cx);
                 return true;
             }
             if cmd && k.eq_ignore_ascii_case("f") && !e.prefer_character_input {
@@ -438,15 +266,9 @@ impl GpuiWorkspace {
                 && *field != Input::Query
                 && self.panels.host.is_none()
             {
-                if self.panels.rename
-                    && let Input::Variable(input) = *field
-                {
+                if self.panels.cancel_rename(*field) {
                     self.edit = None;
-                    generation::variable(&mut self.panels.generator, input)
-                        .name
-                        .clear();
-                    cx.notify();
-                    self.panels.rename = false;
+                    cx.notify()
                 }
                 self.finish_text(Edit::Cancel, w, cx);
                 return true;
@@ -480,43 +302,23 @@ impl GpuiWorkspace {
             Event::Respond(r) => self.respond(r, w, cx),
             Event::Picker(op) => self.picker_action(op, w, cx),
             Event::Generation(op) => {
-                use generation::Op;
-                let s = &mut self.panels;
-                if s.rename && matches!(op, Op::Variable(_)) {
-                    return;
+                if self.panels.generation_action(op) {
+                    self.panels.grid_list = Default::default()
                 }
-                if let Op::Cell(c, r) | Op::Set(c, r, _) = op {
-                    s.grid.select(r, c + s.generator.analysis.inputs().len())
-                }
-                if matches!(op, Op::Tab(_) | Op::Remove | Op::Mode(_)) {
-                    s.grid = Default::default();
-                    s.rename = false
-                }
-                generation::apply(&mut s.generator, op);
-                if matches!(op, Op::Rename) && s.generator.error.is_none() {
-                    s.rename = false
-                }
+                self.panels.reveal_grid();
                 self.run_generation(w, cx)
             }
             Event::Pla(op) => self.pla_action(op, w, cx),
             Event::Memory(op) => self.memory_action(op, cx),
             Event::Settings(op) => self.setting(op, w, cx),
             Event::File(f) => {
-                if matches!(self.panels.page, Some(Dialog::ProjectOptions))
-                    || matches!(f, FileAction::OpenRecent(_))
-                {
+                if self.model.update(cx, |m, _| self.panels.request_file(m, f)) {
                     self.close_page(w, cx)
                 }
-                self.model.update(cx, |m, _| m.file_actions.push(f))
             }
             Event::Project(id, main) => {
                 self.model.update(cx, |m, cx| {
-                    if main {
-                        m.editor.set_main_circuit(id)
-                    } else {
-                        m.editor.switch_circuit(id)
-                    }
-                    m.editor.sync_after_frame();
+                    slew_app::dialogs::project_options::select(m, id, main);
                     cx.notify()
                 });
                 if !main {
@@ -675,106 +477,5 @@ impl Ui<'_> {
                     }))
                     .child(footer.justify_end().flex_shrink_0()),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use slew_core::{Component, PlaInput, Point};
-    use slew_editor::{Editor, SimulationAction, memory::Edit as Write};
-    fn fixture(kind: Kind) -> (Editor, Id) {
-        let mut e: Editor = Default::default();
-        let mut c = Component::new(kind, Point::ZERO);
-        c.memory.address_bits = 8;
-        c.bits = 6;
-        let id = e.session.circuit.add_component(c);
-        e.sync_project();
-        (e, id)
-    }
-    #[test]
-    fn memory_draft_paging_and_ram_writes_stay_out_of_history() {
-        for kind in [Kind::Rom, Kind::Ram] {
-            let (mut e, id) = fixture(kind);
-            let before = e.session.project.clone();
-            e.memory_target = Some((false, id));
-            let mut m = crate::CanvasModel::default();
-            let mut s = State::default();
-            let (c, data) = m.memory.prepare(&mut e).unwrap();
-            let capacity = c.memory_capacity();
-            m.memory.set_page(2, capacity);
-            assert_eq!(m.memory.addresses(capacity), 64..96);
-            m.memory.select_address(126, &data);
-            assert_eq!(m.memory.page(), 3);
-            s.typing(&mut m, Input::Word, "40");
-            assert!(!m.memory.apply(&mut e, Write::Word));
-            s.typing(&mut m, Input::Word, "2F");
-            m.memory.last = 130;
-            assert!(m.memory.apply(&mut e, Write::Range));
-            if kind == Kind::Ram {
-                assert_eq!(
-                    e.simulation.actions,
-                    [SimulationAction::FillMemory {
-                        id,
-                        start: 126,
-                        end: 131,
-                        value: 47
-                    }]
-                );
-                assert!(!e.can_undo())
-            } else {
-                let target = e.memory_import_target().unwrap();
-                assert_eq!(target.component().memory.contents.get(130), 47);
-                assert!(e.simulation.actions.is_empty());
-                e.undo();
-            }
-            assert_eq!(e.session.project, before);
-        }
-    }
-    #[test]
-    fn pla_plane_edits_are_one_transaction_and_cancel_drops_the_draft() {
-        let (mut e, id) = fixture(Kind::PlaRom);
-        let mut s = State::default();
-        let before = e.session.project.clone();
-        e.pla_target = Some((false, id));
-        let p = &mut s.pla;
-        p.prepare(&mut e).unwrap();
-        p.cycle_input(0, 0);
-        p.toggle_output(0, 0);
-        p.close(&mut e);
-        assert_eq!(e.session.project, before);
-        e.pla_target = Some((false, id));
-        p.prepare(&mut e).unwrap();
-        p.clear();
-        p.cycle_input(0, 0);
-        p.cycle_input(0, 0);
-        p.toggle_output(0, 0);
-        assert!(p.apply(&mut e));
-        let pla = &e.session.circuit.component(id).unwrap().pla;
-        assert_eq!(pla.input(0, 0), PlaInput::Inverted);
-        assert!(pla.output(0, 0));
-        e.undo();
-        assert_eq!(e.session.project, before)
-    }
-    #[test]
-    fn document_replacement_rejects_late_analysis_with_reused_ids() {
-        let (e, _) = fixture(Kind::Rom);
-        let p = &e.session.project;
-        let mut s = State::default();
-        for _ in 0..2 {
-            assert!(
-                !s.analysis
-                    .request(p, p.main, false, &s.expressions, &mut s.generator)
-            );
-            s.analysis_snapshot = Some(generation::AnalysisSnapshot::new(p));
-            let request = s.take_analysis().unwrap();
-            let serial = request.serial;
-            assert_eq!(request.project.as_ref(), p);
-            assert!(!request.cancelled());
-            assert!(s.analysis.analysis_pending(serial));
-            s.reset();
-            assert!(request.cancelled());
-            assert!(!s.analysis.analysis_pending(serial))
-        }
     }
 }

@@ -1,38 +1,16 @@
 use super::*;
-use slew_core::plugin::PluginSource;
+use slew_app::dialogs::project_options::{dependencies, project_options};
 use slew_editor::project::options::ProjectOptions;
-use slew_plugin_api::presentation::Library;
-
-fn status(source: &PluginSource, lib: Option<&Library>, plugins: &[Library]) -> &'static str {
-    if lib.is_some() {
-        "Loaded"
-    } else if plugins.iter().any(|l| l.manifest.id == source.plugin) {
-        "Plugin identity or version does not match the circuit."
-    } else {
-        "Missing"
-    }
-}
 impl GpuiWorkspace {
     pub fn project_options<'a>(&'a self, cx: &'a App) -> ProjectOptions<'a> {
-        let m = self.model.read(cx);
-        ProjectOptions {
-            project: &m.editor.session.project,
-            libraries: &m.groups,
-            plugins: &m.libraries,
-            fallback_sources: &m.host.fallback_sources,
-        }
+        project_options(self.model.read(cx))
     }
 }
 impl Ui<'_> {
     pub(super) fn project_options(&self) -> Div {
         let session = &self.model.editor.session;
         let project = &session.project;
-        let options = ProjectOptions {
-            project,
-            libraries: &self.model.groups,
-            plugins: &self.model.libraries,
-            fallback_sources: &self.model.host.fallback_sources,
-        };
+        let options = project_options(self.model);
         let doc = &self.ws.document;
         let mut summary =
             self.section(tr("Summary"))
@@ -92,16 +70,11 @@ impl Ui<'_> {
         if project.plugin_sources.is_empty() {
             deps = deps.child(self.note(tr("No plugin dependencies.")))
         }
-        let mut sources = options.resolved_dependencies().collect::<Vec<_>>();
-        let mut issues = 0;
-        sources.sort_by_key(|(source, lib)| {
-            lib.is_some() && !options.fallback_sources.contains(source)
-        });
-        for (source, lib) in sources {
-            if lib.is_none() || options.fallback_sources.contains(source) {
-                issues += 1
-            }
-            let status = tr(status(source, lib, options.plugins));
+        let (sources, issues) = dependencies(options);
+        for row in sources {
+            let source = row.source;
+            let lib = row.library;
+            let status = tr(row.status);
             deps = deps.child(
                 self.line()
                     .child(source.plugin.clone())
@@ -120,7 +93,7 @@ impl Ui<'_> {
                     deps = deps.child(self.note(tr(key))).child(self.copy_line(path))
                 }
             }
-            if options.fallback_sources.contains(source) {
+            if row.fallback {
                 deps = deps.child(self.note(tr("Confirm to use this plugin path in the project.")))
             }
         }
@@ -165,66 +138,5 @@ impl Ui<'_> {
                     .child(self.btn("Close", true, Event::Close)),
             ),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn wrong_version_and_fallback_require_explicit_resolution() {
-        let source = PluginSource {
-            plugin: "test".into(),
-            version: "4".into(),
-            path: "plugins/p.wasm".into(),
-            fallback: "/tmp/p.wasm".into(),
-        };
-        let mut p = slew_core::Project::default();
-        p.plugin_sources.push(source.clone());
-        let mut plugins = [Library {
-            manifest: slew_plugin_api::Manifest {
-                id: "test".into(),
-                version: "3".into(),
-                name: "Unit".into(),
-                abi: 5,
-                tools: vec![],
-            },
-            presentation: Default::default(),
-            interaction: Default::default(),
-        }];
-        assert_eq!(status(&source, None, &[]), "Missing");
-        assert_eq!(
-            status(&source, None, &plugins),
-            "Plugin identity or version does not match the circuit."
-        );
-        let options = ProjectOptions {
-            project: &p,
-            plugins: &plugins,
-            libraries: &[],
-            fallback_sources: &[],
-        };
-        assert!(options.needs_plugin_resolution());
-        plugins[0].manifest.version = source.version.clone();
-        let options = ProjectOptions {
-            project: &p,
-            plugins: &plugins,
-            libraries: &[],
-            fallback_sources: &[],
-        };
-        assert!(!options.needs_plugin_resolution());
-        let options = ProjectOptions {
-            fallback_sources: std::slice::from_ref(&source),
-            ..options
-        };
-        assert!(options.needs_plugin_resolution());
-        let mut row = PluginRow {
-            source: source.clone(),
-            location: source.path.clone(),
-            fallback: Some(source.fallback.into()),
-            error: None,
-            changed: false,
-        };
-        row.edit("new.wasm");
-        assert!(row.changed && row.fallback.is_none());
     }
 }
