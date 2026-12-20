@@ -221,7 +221,8 @@ impl Compositor<State> for CanvasPass {
                 Some(site.scissor),
             );
             canvas.prepare(f.device, f.queue, &frame, target);
-            let prepared = (!preview && s.performance.is_some()).then(|| upload.elapsed());
+            let prepared = (!preview && (s.performance.is_some() || s.live.is_some()))
+                .then(|| upload.elapsed());
             canvas.render(pass, site.scissor);
             self.slots |= if preview { 2 } else { 1 };
             if preview {
@@ -236,6 +237,8 @@ impl Compositor<State> for CanvasPass {
                 overlay.record(canvas, [prepare, self.timings[0] - prepare]);
             }
             if let Some(l) = s.live.as_mut() {
+                l.batch = upload - replay;
+                l.prepare = prepared.unwrap();
                 l.cache = canvas.cache_stats();
             }
             if let Some(probe) = s.probe.as_mut() {
@@ -263,12 +266,15 @@ impl Compositor<State> for CanvasPass {
             f.rt.state.live.as_mut().unwrap().veto_frame = true;
         }
         if let Some(mut live) = f.rt.state.live.take() {
-            if live.metrics() {
+            if live.metrics()
+                && let Some((_, _, canvas)) = &self.gpu
+            {
                 if f.rt.state.frames == 1 {
                     eprintln!("retained damage policy {:?}", f.ui.retained_damage_policy());
                 }
+                let cache = live.cache;
                 eprintln!(
-                    "frame n={} zoom={} ticks={} revision={} slots={} encode_ms={:.4} canvas_ms={:.4} ui_ms={:.4}",
+                    "frame n={} zoom={} ticks={} revision={} slots={} encode_ms={:.4} canvas_ms={:.4} ui_ms={:.4} time={:.6} scene_ms={:.4} batch_ms={:.4} prepare_ms={:.4} refresh_ms={:.5} hover_ms={:.5} draws={} instances={} pages={} entries={} bytes={} resets={} dedicated={} active={} visible={} pointer={}",
                     f.rt.state.frames,
                     f.rt.state.view.camera.zoom,
                     f.rt.state.m.editor.simulation.view.ticks,
@@ -276,7 +282,23 @@ impl Compositor<State> for CanvasPass {
                     self.slots,
                     self.timings[0],
                     self.timings[1],
-                    f.update_ms + rendering.elapsed().as_secs_f64() * 1e3
+                    f.update_ms + rendering.elapsed().as_secs_f64() * 1e3,
+                    live.elapsed().as_secs_f64(),
+                    recorded.as_secs_f64() * 1e3,
+                    live.batch.as_secs_f64() * 1e3,
+                    live.prepare.as_secs_f64() * 1e3,
+                    std::mem::take(&mut live.refresh).as_secs_f64() * 1e3,
+                    std::mem::take(&mut live.hover).as_secs_f64() * 1e3,
+                    canvas.last_frame_stats().draws,
+                    canvas.instances(),
+                    cache.atlas_pages,
+                    cache.atlas_entries,
+                    cache.atlas_bytes,
+                    cache.atlas_resets,
+                    cache.dedicated_textures,
+                    f.rt.state.active,
+                    f.rt.state.visible,
+                    f.rt.state.pointer.at.is_some(),
                 );
             }
             live.after_frame(f.rt);

@@ -264,7 +264,18 @@ impl State {
             self.sync(Trigger::Workspace)
         }
         if r.redraw || load {
-            self.update_hover()
+            let start = self
+                .live
+                .as_ref()
+                .filter(|l| l.metrics())
+                .map(|_| Instant::now());
+            self.update_hover();
+            if let (Some(start), Some(live)) = (start, &mut self.live) {
+                live.hover += start.elapsed();
+            }
+        }
+        if let Some(live) = &mut self.live {
+            live.refresh += now.elapsed();
         }
         r.redraw || jobs || load
     }

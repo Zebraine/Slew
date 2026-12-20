@@ -11,6 +11,10 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub struct Live {
     pub cache: TextureCacheStats,
+    pub refresh: Duration,
+    pub hover: Duration,
+    pub batch: Duration,
+    pub prepare: Duration,
     pub veto_frame: bool,
     mode: String,
     step: usize,
@@ -245,7 +249,46 @@ impl Live {
     }
 
     pub fn metrics(&self) -> bool {
-        self.mode == "metrics"
+        matches!(
+            self.mode.as_str(),
+            "metrics" | "metrics-fit" | "metrics-100"
+        )
+    }
+    pub fn elapsed(&self) -> Duration {
+        self.settled.map_or(Duration::ZERO, |(t, _)| t.elapsed())
+    }
+    fn measure(&mut self, s: &mut State, tx: &mut rune::Tx) -> bool {
+        // As in the pacing probe, keep the foreground publisher policy
+        // even if the compositor moves keyboard focus to another client.
+        if !s.active {
+            s.active = true;
+            s.present();
+        }
+        if self.step == 0 {
+            if !self.ready(s) {
+                tx.wake_after_key(rune::WakeKey::new(4), Duration::from_millis(20));
+                return true;
+            }
+            s.zoom(slew_app::workspace::Zoom::Fit);
+            if self.mode == "metrics-100" {
+                s.zoom(slew_app::workspace::Zoom::Set(1.));
+            }
+            s.m.settings.max_frame_rate = MaxFrameRate::Vsync;
+            bench::run(s);
+            self.settled = Some((Instant::now(), s.frames));
+            self.step = 1;
+            eprintln!(
+                "metrics started viewport={:?} interval={:?}",
+                s.view.rect, s.interval
+            );
+            return true;
+        }
+        if self.elapsed() >= Duration::from_secs(6) {
+            s.sync(slew_app::Trigger::Close);
+            assert!(s.session.closed());
+            tx.quit();
+        }
+        false
     }
     pub fn poll(&mut self, s: &mut State, tx: &mut rune::Tx) -> bool {
         match self.mode.as_str() {
@@ -254,6 +297,7 @@ impl Live {
                 return true;
             }
             "metrics" => return false,
+            "metrics-fit" | "metrics-100" => return self.measure(s, tx),
             "observe" | "sunset" => return self.observe(s, tx),
             "soak" => self.soak(s, tx),
             "dirty" => self.dirty(s, tx),
