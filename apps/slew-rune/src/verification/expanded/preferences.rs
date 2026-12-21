@@ -15,7 +15,8 @@ impl Profile {
     fn window(&self) -> TestWindow {
         let mut m = slew_app::WorkspaceState::default();
         let prefs = slew_app::Preferences::at(Some(self.0.join("preferences.json")), &mut m);
-        let mut w = TestWindow::with_state(State::start(None, None, m, prefs));
+        let host = crate::window::Host::new(prefs.initial_window(&m), &[], false);
+        let mut w = TestWindow::with_state(State::start(None, None, m, prefs, host));
         w.until(|s| !s.session.loading() && !s.m.editor.simulation.view.awaiting_snapshot);
         w
     }
@@ -321,5 +322,39 @@ fn recovery_guards_and_settings_clear() {
     assert!(!profile.0.join("recovery/current.lrs").exists());
     assert!(!w.rt.state.m.settings.files.autosave);
     w.click("dismiss");
+    w.close();
+}
+
+#[test]
+fn layout_reset_preserves_the_window_and_panels_for_undo_and_reopen() {
+    let profile = Profile::new("layout");
+    let mut w = profile.window();
+    let saved = slew_app::WindowState {
+        width: 988.,
+        height: 655.,
+        maximized: true,
+        ..Default::default()
+    };
+    w.rt.state.host.current = saved;
+    w.rt.state.shell.layout = Some(slew_app::workspace::WorkspaceLayout {
+        sidebar_width: 353.,
+        split: 0.61,
+        ..Default::default()
+    });
+    w.rt.state.sync(Trigger::Workspace);
+    let panels = w.rt.state.m.layout;
+    w.click("settings");
+    w.click("resetLayout");
+    assert_eq!(w.rt.state.session.window(), Default::default());
+    assert_eq!(w.rt.state.m.layout, Default::default());
+    w.click("undoLayout");
+    assert_eq!(w.rt.state.session.window(), saved);
+    assert_eq!(w.rt.state.m.layout, panels);
+    w.click("dismiss");
+    w.close();
+    drop(w);
+    let mut w = profile.window();
+    assert_eq!(w.rt.state.session.window(), saved);
+    assert_eq!(w.rt.state.m.layout, panels);
     w.close();
 }

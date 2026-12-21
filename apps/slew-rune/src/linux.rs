@@ -145,30 +145,33 @@ impl ApplicationHandler<WakeEvent> for Desktop {
 // Keep Rune's host responsible for native input, accessibility, focus,
 // presentation, timers and shutdown. This construction is revision-specific
 // until Rune exposes a public redraw deadline for interactive frames.
-pub fn run(app: rune::App<State>, motion: Motion) -> Result<(), String> {
+pub fn run(
+    build: impl FnOnce(&[rune::Display], bool) -> rune::App<State> + 'static,
+    motion: Motion,
+) -> Result<(), String> {
     // Leave Rune's own tooling arguments and headless launches to its runner.
     if std::env::args_os()
         .skip(1)
         .any(|arg| arg != "--verify" && arg.as_encoded_bytes().starts_with(b"--"))
     {
-        return app.try_run();
+        return build(&[], false).try_run();
     }
-    let config = event_loop::LaunchConfig::for_app(&app);
-    let key = app.primary_window_key().to_owned();
-    let spec = rune::WindowSpec::from_app(key, app);
     let events = EventLoop::with_user_event()
         .build()
         .map_err(event_loop::event_loop_error)?;
-    platform::text_scale::set_linux_display(events.is_wayland());
+    let wayland = events.is_wayland();
+    platform::text_scale::set_linux_display(wayland);
     rune_host::render::set_linux_display_handle(Some(events.owned_display_handle()));
-    rune_host::render::prewarm_gpu_for(config.cpu_first);
+    rune_host::render::prewarm_gpu_for(rune::CpuFirst::Auto);
     let mut desktop = Desktop {
         motion,
         pointer: None,
         deferred: None,
         deadline: None,
         rune: Windows {
-            factory: Some(Box::new(move |_| vec![spec.into()])),
+            factory: Some(Box::new(move |displays| {
+                vec![crate::window::spec(build(displays, !wayland)).into()]
+            })),
             args: Default::default(),
             proxy: events.create_proxy(),
             hosts: Vec::new(),

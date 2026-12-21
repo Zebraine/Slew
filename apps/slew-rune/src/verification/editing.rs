@@ -237,3 +237,30 @@ fn modal_submit_escape_and_traversal() {
     w.click("closePage");
     w.close();
 }
+
+#[test]
+fn close_commits_an_active_inspector_edit_before_guarding_and_updating_title() {
+    use slew_app::dialogs::HostDialog;
+    let mut w = TestWindow::new(0);
+    let title = w.rt.window_title().unwrap().to_owned();
+    assert!(title.starts_with("Slew — ") && title.contains("counter.lrs"));
+    w.click("prop0");
+    w.ctrl('a');
+    w.type_chars("In flight");
+    assert!(!w.rt.state.doc.dirty);
+    w.rt.update(|s, _| s.sync(Trigger::Close));
+    w.frame(None);
+    assert!(!w.rt.state.session.closed() && w.rt.state.doc.dirty);
+    assert!(w.rt.state.edit.is_none());
+    assert!(matches!(w.rt.state.panels.host, Some(HostDialog::Unsaved)));
+    assert!(w.rt.window_title().unwrap().ends_with(" *"));
+    w.click("cancel");
+    w.click("prop0");
+    assert_eq!(w.active().text, "In flight");
+    w.key(Key::Escape, Mods::NONE);
+    w.click("canvas");
+    w.ctrl('z');
+    assert!(!w.rt.state.doc.dirty);
+    assert_eq!(w.rt.window_title(), Some(title.as_str()));
+    w.close();
+}

@@ -16,6 +16,7 @@ mod symbols;
 mod ui;
 #[cfg(test)]
 mod verification;
+mod window;
 
 use canvas::{CanvasKey, LiveScene, Picture};
 use rune::{
@@ -28,6 +29,7 @@ use state::State;
 use std::{path::PathBuf, time::Instant};
 
 const MAC: bool = cfg!(target_os = "macos");
+#[cfg(test)]
 const SIZE: (f32, f32) = (1440., 900.);
 const PREVIEW_SLOT: u32 = 124;
 const SLOT: u32 = 123;
@@ -362,6 +364,7 @@ impl Compositor<State> for CanvasPass {
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
+    // Keep the Windows console subsystem so packaging can capture this probe.
     if first.as_deref() == Some(std::ffi::OsStr::new("--print-plugin-runtime")) {
         println!(
             r#"{{"abi":{},"private_disk_cache":{}}}"#,
@@ -388,72 +391,80 @@ fn main() {
         }
         (None, first.map(PathBuf::from))
     };
-    let mut spec = AppSpec::without_init("Slew · Rune", SIZE, ui::view);
-    spec.min_size = Some((660., 470.));
-    spec.setup = Some(|s, wake| {
-        let _ = s.wake.set(wake);
-    });
-    spec.poll = Some(State::poll);
-    spec.on_key = Some(|s, e, tx| s.key(e, true, tx));
-    let native = std::rc::Rc::new(std::cell::RefCell::new(None));
-    let created = native.clone();
-    let released = native.clone();
+    rune::set_app_id("slew");
+    let mut model = slew_app::WorkspaceState::default();
+    let prefs = slew_app::Preferences::load(&mut model);
+    let saved = prefs.initial_window(&model);
     let canvas = CanvasPass::default();
     #[cfg(target_os = "linux")]
     let motion = canvas.motion.clone();
-    let app = spec
-        .with_init(move || {
-            let mut state = State::new(path, mode);
-            state.native = native;
-            state
-        })
-        .on_window(move |handle| *created.borrow_mut() = Some(handle.clone()))
-        .on_window_released(move |_| *released.borrow_mut() = None)
-        .on_key_capture(State::capture)
-        .on_key_up_capture(|s, e, tx| s.key(e, false, tx))
-        .on_modifiers(|s, m, _| s.pointer.mods = slew_app::input::modifiers(state::mods(m), MAC))
-        .on_ime(|s, e, _| s.composition(e))
-        .on_focus(|s, active, _| {
-            s.active = active;
-            if !active {
-                s.placement = None;
-                s.popup = None;
-                s.m.blur();
-                s.pointer = Default::default();
-                s.update_hover();
-                s.sync(Trigger::Workspace);
-            }
-            s.present()
-        })
-        .on_visibility(|s, v, _| {
-            s.visible = v;
-            s.present()
-        })
-        .on_close_request(|s, _| {
-            eprintln!("native close request");
-            s.sync(Trigger::Close);
-            if s.session.closed() {
-                CloseResponse::Close
-            } else {
-                CloseResponse::Defer
-            }
-        })
-        .on_quit_request(|s, _| {
-            s.sync(Trigger::Close);
-            if s.session.closed() {
-                QuitResponse::Quit
-            } else {
-                QuitResponse::Defer
-            }
-        })
-        .compositor(canvas);
-    #[cfg(target_os = "linux")]
-    {
-        if let Err(error) = linux::run(app, motion) {
-            eprintln!("slew-rune: {error}");
-            std::process::exit(1);
+    let build = move |displays: &[rune::Display], positioned| {
+        let host = window::Host::new(saved, displays, positioned);
+        let mut spec = AppSpec::without_init("Slew", host.size(), ui::view);
+        spec.min_size = Some(host.minimum());
+        spec.setup = Some(|s, wake| {
+            let _ = s.wake.set(wake);
+        });
+        spec.poll = Some(State::poll);
+        spec.on_key = Some(|s, e, tx| s.key(e, true, tx));
+        let created = host.handle.clone();
+        let released = created.clone();
+        let initial = host.current;
+        let app = spec
+            .with_init(move || State::start(path, mode, model, prefs, host))
+            .on_window(move |handle| *created.borrow_mut() = Some(handle.clone()))
+            .on_window_released(move |_| *released.borrow_mut() = None)
+            .on_key_capture(State::capture)
+            .on_key_up_capture(|s, e, tx| s.key(e, false, tx))
+            .on_modifiers(|s, m, _| {
+                s.pointer.mods = slew_app::input::modifiers(state::mods(m), MAC)
+            })
+            .on_ime(|s, e, _| s.composition(e))
+            .on_focus(|s, active, _| {
+                s.active = active;
+                if !active {
+                    s.placement = None;
+                    s.popup = None;
+                    s.m.blur();
+                    s.pointer = Default::default();
+                    s.update_hover();
+                    s.sync(Trigger::Workspace);
+                }
+                s.present()
+            })
+            .on_visibility(|s, v, _| {
+                s.visible = v;
+                s.present()
+            })
+            .on_close_request(|s, _| {
+                eprintln!("native close request");
+                s.sync(Trigger::Close);
+                if s.session.closed() {
+                    CloseResponse::Close
+                } else {
+                    CloseResponse::Defer
+                }
+            })
+            .on_quit_request(|s, _| {
+                s.sync(Trigger::Close);
+                if s.session.closed() {
+                    QuitResponse::Quit
+                } else {
+                    QuitResponse::Defer
+                }
+            })
+            .compositor(canvas)
+            .maximized(initial.maximized);
+        match initial.x.zip(initial.y) {
+            Some((x, y)) => app.logical_position((x.into(), y.into())),
+            None => app,
         }
+    };
+    #[cfg(target_os = "linux")]
+    if let Err(error) = linux::run(build, motion) {
+        eprintln!("slew-rune: {error}");
+        std::process::exit(1);
     }
     #[cfg(not(target_os = "linux"))]
-    app.run();
+    rune::run_windows(move |displays| [window::spec(build(displays, true))]);
 }

@@ -387,7 +387,7 @@ impl State {
         tx.blur();
     }
 
-    fn finish_field(&mut self) -> bool {
+    pub(crate) fn finish_field(&mut self) -> bool {
         let Some(edit) = self.edit else { return true };
         let Some(model) = self.fields.model(edit) else {
             return true;

@@ -92,7 +92,7 @@ pub struct State {
     pub live: Option<crate::live::Live>,
     pub active: bool,
     pub visible: bool,
-    pub native: std::rc::Rc<std::cell::RefCell<Option<rune::WindowHandle>>>,
+    pub host: crate::window::Host,
     pub interval: Option<Duration>,
     pub wake: Arc<OnceLock<rune::Waker>>,
     pending: Arc<AtomicBool>,
@@ -111,20 +111,18 @@ pub fn mods(m: Mods) -> KeyModifiers {
     }
 }
 impl State {
+    #[cfg(test)]
     pub fn new(path: Option<PathBuf>, mode: Option<String>) -> Self {
         let mut m = WorkspaceState::default();
-        let prefs = if cfg!(test) {
-            Preferences::at(None, &mut m)
-        } else {
-            Preferences::load(&mut m)
-        };
-        Self::start(path, mode, m, prefs)
+        let prefs = Preferences::at(None, &mut m);
+        Self::start(path, mode, m, prefs, Default::default())
     }
     pub(crate) fn start(
         path: Option<PathBuf>,
         mode: Option<String>,
         mut m: WorkspaceState,
         prefs: Preferences,
+        host: crate::window::Host,
     ) -> Self {
         #[cfg(not(any(test, feature = "verify")))]
         debug_assert!(mode.is_none());
@@ -163,7 +161,7 @@ impl State {
             fields: Default::default(),
             ime: Default::default(),
             popup: None,
-            window: crate::SIZE,
+            window: host.size(),
             slot: [0.; 2],
             generation: 0,
             frames: 0,
@@ -174,7 +172,7 @@ impl State {
             live: mode.filter(|m| m != "probe").map(crate::live::Live::new),
             active: true,
             visible: true,
-            native: Default::default(),
+            host,
             interval: None,
             wake,
             pending,
@@ -197,20 +195,32 @@ impl State {
         if self.session.closed() {
             return;
         }
+        if trigger == Trigger::Close {
+            self.popup = None;
+            self.finish_field();
+            self.edit = None;
+            self.ime.unmark();
+            self.shell.number_preview = None;
+            self.m.commands().finish_edit();
+        }
         let req = drain_requests(
             &mut self.m,
             &mut self.panels,
             &mut self.shell.opened,
             &mut self.shell.cancel,
         );
-        let mut window = self.session.window();
-        (window.width, window.height) = self.window;
+        let page = &self.panels.settings;
         let layout = Layout {
-            window,
+            window: self.host.update(self.visible, &req.preferences),
             panels: self.shell.layout.take().unwrap_or(self.m.layout),
-            ..Default::default()
+            recovery_settings_open: self.panels.page == Some(slew_app::workspace::Dialog::Settings)
+                && slew_app::dialogs::settings::recovery_visible(
+                    page.category,
+                    &page.query.trim().to_lowercase(),
+                ),
         };
         if let Some(u) = self.session.synchronize(&mut self.m, trigger, req, layout) {
+            self.host.set_title(u.title);
             self.doc = u.document;
             if u.replaced {
                 self.panels.reset();
@@ -259,7 +269,8 @@ impl State {
             // Display has no refresh field. The pinned Rune host exposes a doc-hidden
             // safe native window. Re-query after monitor moves and mode changes.
             let rate = self
-                .native
+                .host
+                .handle
                 .borrow()
                 .as_ref()
                 .and_then(rune::WindowHandle::native_window)
@@ -279,11 +290,7 @@ impl State {
         }
         let r = self.session.refresh(
             &mut self.m.workspace,
-            due.then(|| {
-                let mut window = self.session.window();
-                (window.width, window.height) = self.window;
-                window
-            }),
+            due.then(|| self.host.update(self.visible, &[])),
             now,
             self.frames,
             self.doc.dirty,
@@ -368,6 +375,7 @@ impl State {
             }
         }
         let mut redraw = self.refresh() || scanned;
+        self.host.flush_title(tx);
         if self.visible
             && let Some(overlay) = self.performance.as_mut()
         {
@@ -517,8 +525,8 @@ impl State {
             Effect::ShowModal(m) => self.show(m),
             Effect::FocusModal => self.focus_modal(),
             Effect::RenameCircuit(id) => self.rename(id),
-            Effect::MinimizeWindow => self.shell.maximize = Some(false),
-            Effect::MaximizeWindow => self.shell.maximize = Some(true),
+            Effect::MinimizeWindow => self.host.minimize(),
+            Effect::MaximizeWindow => self.host.toggle_maximized(),
             Effect::Zoom(z) => self.zoom(z),
             Effect::RevealIssues => self.shell.issues = true,
         }

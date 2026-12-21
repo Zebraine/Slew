@@ -27,7 +27,6 @@ pub struct Shell {
     pub collapsed: BTreeSet<usize>,
     pub opened: Vec<Dialog>,
     pub cancel: bool,
-    pub maximize: Option<bool>,
     pub copy: Option<String>,
     pub modal: Option<Modal>,
     pub ports: String,
@@ -55,13 +54,6 @@ impl Shell {
     pub fn flush(&mut self, tx: &mut rune::Tx) {
         if let Some(i) = self.show_entry.take() {
             tx.scroll_into_view_in("listing", format!("entry{i}"));
-        }
-        if let Some(max) = self.maximize.take() {
-            if max {
-                tx.toggle_maximized()
-            } else {
-                tx.minimize()
-            }
         }
         if let Some(s) = self.copy.take() {
             tx.copy(s)

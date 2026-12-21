@@ -16,6 +16,11 @@ use std::{
 };
 
 pub const ZOOMS: [f32; 4] = [0.25, 0.5, 1., 2.];
+#[cfg(not(target_os = "linux"))]
+pub fn rss() -> String {
+    "RSS unavailable".into()
+}
+#[cfg(target_os = "linux")]
 pub fn rss() -> String {
     std::fs::read_to_string("/proc/self/status")
         .unwrap_or_default()
