@@ -533,6 +533,23 @@ fn full_redraw_reuses_only_the_same_prepared_canvas() {
     w.frame(None);
     assert_eq!(w.canvas.work, [1; 3]);
 
+    w.rt.update(|s, _| s.switch_bar(0, false));
+    w.frame(None);
+    assert_eq!(w.canvas.work, [1; 3]);
+    w.rt.update(|s, _| {
+        s.popup = None;
+        s.toggle_performance();
+    });
+    w.frame(None);
+    assert_eq!(w.canvas.work, [1; 3]);
+    w.rt.update(|s, _| s.toggle_performance());
+    w.rt.set_viewport((960., 600.), 1.5);
+    w.frame(None);
+    assert_eq!(w.canvas.work, [2; 3]);
+    w.rt.set_viewport(SIZE, 1.);
+    w.frame(None);
+    assert_eq!(w.canvas.work, [3; 3]);
+
     let changed = |w: &mut TestWindow| {
         let expected = w.canvas.work.map(|n| n + 1);
         w.draw(None, size);
@@ -549,6 +566,8 @@ fn full_redraw_reuses_only_the_same_prepared_canvas() {
     changed(&mut w);
     w.rt.state.pointer.mods.shift = true;
     changed(&mut w);
+    w.rt.state.pointer.space = true;
+    changed(&mut w);
     w.rt.state.m.editor.tool = Tool::Select;
     changed(&mut w);
     let id = w.rt.state.m.editor.session.circuit.components[0].id;
@@ -556,9 +575,19 @@ fn full_redraw_reuses_only_the_same_prepared_canvas() {
     changed(&mut w);
     w.rt.state.m.settings.theme = ThemeMode::Dark;
     changed(&mut w);
-    w.rt.state.revision += 1;
-    changed(&mut w);
-    w.rt.state.generation += 1;
+    let revision = w.rt.state.revision;
+    w.rt.state
+        .m
+        .editor
+        .simulation
+        .actions
+        .push(slew_editor::SimulationAction::Tick);
+    w.rt.state.sync(Trigger::Workspace);
+    w.draw(None, size);
+    let prior = w.canvas.work;
+    w.until(|s| s.revision > revision);
+    assert!(w.canvas.work.iter().zip(prior).all(|(&n, old)| n > old));
+    w.rt.state.recenter();
     changed(&mut w);
     w.canvas.release_gpu();
     changed(&mut w);
