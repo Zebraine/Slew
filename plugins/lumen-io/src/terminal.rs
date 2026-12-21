@@ -1,9 +1,9 @@
 //! 80x25 terminal with deferred wrap. CSI state is bounded independently of input length.
 mod font;
-use crate::{INVALID, write};
-use slew_plugin_api::{Signal, raster};
+use crate::INVALID;
+use slew_plugin_api::raster;
 use zerocopy::{
-    FromBytes, FromZeros, Immutable, IntoBytes,
+    FromBytes, FromZeros, Immutable, IntoBytes, KnownLayout, Unaligned,
     byteorder::little_endian::{U16, U64},
 };
 
@@ -13,16 +13,16 @@ const BOLD: u16 = 1 << 8;
 const REVERSE: u16 = 1 << 9;
 const DEFAULT: u16 = 7;
 
-#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, Unaligned, PartialEq)]
 #[repr(C)]
-struct Cell {
+pub(super) struct Cell {
     ascii: u8,
     style: U16,
 }
 
-#[derive(FromBytes, IntoBytes, Immutable)]
+#[derive(FromBytes, IntoBytes, Immutable, Unaligned, KnownLayout)]
 #[repr(C)]
-pub struct Terminal {
+pub(super) struct Terminal {
     revision: U64,
     tx_count: U64,
     col: u8,
@@ -34,7 +34,7 @@ pub struct Terminal {
     cells: [Cell; ROWS * COLS],
 }
 
-#[derive(FromBytes, IntoBytes, Immutable, Default)]
+#[derive(FromBytes, IntoBytes, Immutable, Unaligned, Default)]
 #[repr(C)]
 struct Parser {
     phase: u8,
@@ -227,21 +227,21 @@ impl Terminal {
         false
     }
 
-    pub fn tick(&mut self, i: &[Signal]) -> Result<bool, String> {
+    pub fn write(&mut self, address: u32, data: u32) -> Result<bool, String> {
         let before = self.revision;
-        match write(i) {
-            Some((0, data)) => {
+        match address {
+            0 => {
                 self.tx_count.set(self.tx_count.get().wrapping_add(1));
                 let cursor = self.cursor();
                 if self.feed(data as u8) || cursor != self.cursor() {
                     self.dirty()?;
                 }
             }
-            Some((4, cmd)) => {
-                if cmd & 2 != 0 {
+            4 => {
+                if data & 2 != 0 {
                     self.style.set(DEFAULT);
                 }
-                if cmd & 1 != 0 {
+                if data & 1 != 0 {
                     self.clear()?;
                 }
             }

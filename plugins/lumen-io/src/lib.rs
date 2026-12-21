@@ -4,6 +4,7 @@ mod clock;
 mod keyboard;
 mod model;
 mod pixel;
+mod record;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -11,10 +12,10 @@ mod tests;
 use buzzer::Buzzer;
 use clock::Clock;
 use pixel::Pixel;
+use record::Record;
 use slew_plugin_api::*;
 use std::collections::VecDeque;
 use terminal::Terminal;
-use zerocopy::{FromBytes, IntoBytes};
 
 slew_plugin_sdk::export_plugin!(
     handle,
@@ -81,61 +82,39 @@ fn reading(i: &[Signal], address: u32) -> bool {
     known(i[2]) == Some(1) && known(i[3]) == Some(0) && known(i[4]) == Some(address)
 }
 
-enum Device {
-    Terminal(Box<Terminal>),
-    Pixel(Box<Pixel>),
+enum Device<'a> {
+    Terminal(Record<'a, Terminal>),
+    Pixel(Record<'a, Pixel>),
     Keyboard(VecDeque<u8>),
-    Clock(Clock),
-    Buzzer(Box<Buzzer>),
+    Clock(Record<'a, Clock>),
+    Buzzer(Record<'a, Buzzer>),
 }
 
-struct State {
+struct State<'a> {
     clock: u8,
     reset: bool,
-    device: Device,
+    device: Device<'a>,
 }
 
-impl State {
-    fn decode(tool: &Tool, bytes: &[u8]) -> Result<Self, String> {
-        let (clock, reset, data) = match bytes {
-            [] => (2, false, None),
-            [1, clock @ 0..=2, reset @ 0..=1, tail @ ..] => (*clock, *reset == 1, Some(tail)),
+impl<'a> State<'a> {
+    fn decode(tool: &Tool, bytes: &'a [u8]) -> Result<Self, String> {
+        let (clock, reset) = match bytes {
+            [] => (2, false),
+            [1, clock @ 0..=2, reset @ 0..=1, ..] => (*clock, *reset == 1),
             _ => return Err(INVALID.into()),
         };
-        fn unpack<T: FromBytes + Default>(bytes: Option<&[u8]>) -> Result<T, String> {
-            match bytes {
-                None => Ok(T::default()),
-                Some(b) => T::read_from_bytes(b).map_err(|_| INVALID.into()),
-            }
-        }
         let device = match tool.id.as_str() {
-            "ansi_tty" => {
-                let tty: Terminal = unpack(data)?;
-                tty.validate()?;
-                Device::Terminal(Box::new(tty))
-            }
-            "pixel_array" => {
-                let pixel: Pixel = unpack(data)?;
-                pixel.validate()?;
-                Device::Pixel(Box::new(pixel))
-            }
+            "ansi_tty" => Device::Terminal(Record::decode(bytes, Terminal::validate)?),
+            "pixel_array" => Device::Pixel(Record::decode(bytes, Pixel::validate)?),
             "ext_keyboard" => {
-                let bytes = data.unwrap_or_default();
-                if bytes.len() > 255 {
+                let queue = bytes.get(3..).unwrap_or_default();
+                if queue.len() > 255 {
                     return Err(INVALID.into());
                 }
-                Device::Keyboard(bytes.iter().copied().collect())
+                Device::Keyboard(queue.iter().copied().collect())
             }
-            "rtc_clock" => {
-                let rtc: Clock = unpack(data)?;
-                rtc.validate()?;
-                Device::Clock(rtc)
-            }
-            "ext_buzzer" => {
-                let buzzer: Buzzer = unpack(data)?;
-                buzzer.validate()?;
-                Device::Buzzer(Box::new(buzzer))
-            }
+            "rtc_clock" => Device::Clock(Record::decode(bytes, Clock::validate)?),
+            "ext_buzzer" => Device::Buzzer(Record::decode(bytes, Buzzer::validate)?),
             _ => unreachable!(),
         };
         Ok(Self {
@@ -145,18 +124,20 @@ impl State {
         })
     }
 
-    fn encode(&mut self) -> Vec<u8> {
-        let bytes = match &mut self.device {
-            Device::Terminal(s) => s.as_bytes(),
-            Device::Pixel(s) => s.as_bytes(),
-            Device::Keyboard(s) => s.make_contiguous(),
-            Device::Clock(s) => s.as_bytes(),
-            Device::Buzzer(s) => s.as_bytes(),
-        };
-        let mut result = Vec::with_capacity(3 + bytes.len());
-        result.extend([1, self.clock, self.reset as u8]);
-        result.extend_from_slice(bytes);
-        result
+    fn encode(self) -> Vec<u8> {
+        let header = [1, self.clock, self.reset as u8];
+        match self.device {
+            Device::Terminal(s) => s.encode(header),
+            Device::Pixel(s) => s.encode(header),
+            Device::Clock(s) => s.encode(header),
+            Device::Buzzer(s) => s.encode(header),
+            Device::Keyboard(queue) => {
+                let mut bytes = Vec::with_capacity(header.len() + queue.len());
+                bytes.extend(header);
+                bytes.extend(queue);
+                bytes
+            }
+        }
     }
 
     fn sample(&mut self, i: &[Signal], properties: &Properties) -> Result<bool, String> {
@@ -172,7 +153,7 @@ impl State {
                 Device::Terminal(s) => s.reset()?,
                 Device::Pixel(s) => s.reset()?,
                 Device::Keyboard(s) => s.clear(),
-                Device::Clock(s) => *s = Clock::default(),
+                Device::Clock(s) => **s = Clock::default(),
                 Device::Buzzer(s) => s.reset(),
             }
             return Ok(true);
@@ -184,8 +165,12 @@ impl State {
             return Ok(false);
         }
         Ok(match &mut self.device {
-            Device::Terminal(s) => s.tick(i)?,
-            Device::Pixel(s) => s.tick(i)?,
+            // Check write enables before requesting mutable device storage.
+            Device::Terminal(s) => match write(i) {
+                Some((addr, data)) => s.write(addr, data)?,
+                None => false,
+            },
+            Device::Pixel(s) => known(i[4]) == Some(1) && s.write(i)?,
             Device::Keyboard(s) => {
                 known(i[2]) == Some(1) && known(i[3]) == Some(0) && s.pop_front().is_some()
             }

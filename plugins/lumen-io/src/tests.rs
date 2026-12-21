@@ -1,5 +1,6 @@
 use super::*;
 use interaction::{InputEvent, Key, SpecialKey};
+use zerocopy::{FromBytes, IntoBytes};
 
 fn evaluation(c: &Component) -> StableEvaluation {
     StableEvaluation {
@@ -267,4 +268,76 @@ fn synchronized_time_is_independent_of_cycles_and_strictly_decoded() {
     assert_eq!(rtc.outputs(&e.properties, &e.inputs, true).0, 5);
     rtc.set_epoch(&e.properties, "123").unwrap();
     assert_eq!(rtc.outputs(&e.properties, &e.inputs, true).0, 123);
+}
+
+#[test]
+fn idle_displays_borrow_the_request_and_writes_reuse_the_returned_record() {
+    for c in &model::manifest().components()[..2] {
+        let mut e = evaluation(c);
+        let tool = &c.tool;
+        let original = State::decode(tool, &[]).unwrap().encode();
+        let payload = |s: &State<'_>| match &s.device {
+            Device::Terminal(t) => t.as_bytes().as_ptr(),
+            Device::Pixel(p) => p.as_bytes().as_ptr(),
+            _ => unreachable!(),
+        };
+        let mut idle = State::decode(tool, &original).unwrap();
+        for clock in [0, 1, 1, 0] {
+            e.inputs[0].value = clock;
+            assert!(!idle.sample(&e.inputs, &e.properties).unwrap());
+            assert_eq!(payload(&idle), original[3..].as_ptr());
+        }
+        let low = idle.encode();
+        assert_eq!(&low[..3], &[1, 0, 0]);
+        assert_eq!(&low[3..], &original[3..]);
+
+        let mut active = State::decode(tool, &low).unwrap();
+        let values: &[u32] = if e.tool == "ansi_tty" {
+            &[1, 0, 1, 1, 0, b'A'.into()]
+        } else {
+            &[1, 0, 0, 1, 1, 1, 0, 0x7f]
+        };
+        for (s, &v) in e.inputs.iter_mut().zip(values) {
+            s.value = v;
+        }
+        assert!(active.sample(&e.inputs, &e.properties).unwrap());
+        let written = payload(&active);
+        assert_ne!(written, low[3..].as_ptr());
+        let next = active.encode();
+        assert_eq!(next[3..].as_ptr(), written);
+        assert_eq!(next.len(), low.len());
+        assert_eq!(&next[..3], &[1, 1, 0]);
+        assert_eq!(&next[3..11], &1u64.to_le_bytes());
+        assert_eq!(&low[3..], &original[3..]);
+        let mut repeated = State::decode(tool, &next).unwrap();
+        assert!(!repeated.sample(&e.inputs, &e.properties).unwrap());
+        assert_eq!(repeated.encode(), next);
+    }
+}
+
+#[test]
+fn idle_display_transitions_still_validate_the_entire_payload() {
+    for c in &model::manifest().components()[..2] {
+        let e = evaluation(c);
+        let cfg = StableConfig {
+            tool: e.tool,
+            properties: e.properties,
+        };
+        let mut bytes = State::decode(&c.tool, &[]).unwrap().encode();
+        bytes[1] = 0;
+        // Invalid style in the last cell or invalid pixel enable flag.
+        let index = if cfg.tool == "ansi_tty" {
+            bytes.len() - 1
+        } else {
+            3 + 8
+        };
+        bytes[index] = 255;
+        for operation in [frame::Operation::Transition, frame::Operation::Outputs] {
+            assert_eq!(
+                stable_frame(&cfg, operation, &e.inputs, &bytes, false).unwrap_err(),
+                INVALID
+            );
+        }
+        assert_eq!(raster(&cfg, &bytes, Some(0)).unwrap_err(), INVALID);
+    }
 }

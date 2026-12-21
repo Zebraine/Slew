@@ -1,7 +1,7 @@
 use crate::{INVALID, known};
 use slew_plugin_api::{Properties, Signal, raster};
 use zerocopy::{
-    FromBytes, FromZeros, Immutable, IntoBytes,
+    FromBytes, FromZeros, Immutable, IntoBytes, KnownLayout, Unaligned,
     byteorder::little_endian::{U16, U32, U64},
 };
 
@@ -12,16 +12,16 @@ const SIZE: usize = WIDTH * HEIGHT;
 // This cap keeps a white screen plus a full table inside one 10M fuel call.
 const SPARSE: usize = 128;
 
-#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, Unaligned)]
 #[repr(C)]
-struct Entry {
+pub(super) struct Entry {
     index: U16,
     word: U32,
 }
 
-#[derive(FromBytes, IntoBytes, Immutable)]
+#[derive(FromBytes, IntoBytes, Immutable, Unaligned, KnownLayout)]
 #[repr(C)]
-pub struct Pixel {
+pub(super) struct Pixel {
     revision: U64,
     enabled: u8,
     color: u8,
@@ -159,8 +159,8 @@ impl Pixel {
         changed
     }
 
-    pub fn tick(&mut self, i: &[Signal]) -> Result<bool, String> {
-        let (Some(1), Some(addr), Some(data)) = (known(i[4]), known(i[6]), known(i[7])) else {
+    pub fn write(&mut self, i: &[Signal]) -> Result<bool, String> {
+        let (Some(addr), Some(data)) = (known(i[6]), known(i[7])) else {
             return Ok(false);
         };
         if known(i[2]) == Some(1) {

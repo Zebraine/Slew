@@ -4,13 +4,13 @@ use slew_plugin_api::{
     audio::{Command, CommandKind, Output, Waveform},
 };
 use zerocopy::{
-    FromBytes, FromZeros, Immutable, IntoBytes,
+    FromBytes, FromZeros, Immutable, IntoBytes, KnownLayout, Unaligned,
     byteorder::little_endian::{U16, U32, U64},
 };
 
 const WAVES: [&str; 4] = ["SQUARE", "TRIANGLE", "SINE", "NOISE"];
 
-#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, Unaligned)]
 #[repr(C)]
 struct Tone {
     hz: U16,
@@ -28,9 +28,9 @@ impl Tone {
 
 const HISTORY: usize = 32;
 
-#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, Unaligned)]
 #[repr(C)]
-struct Record {
+pub(super) struct Record {
     seq: U64,
     kind: u8,
     tone: Tone,
@@ -54,9 +54,9 @@ impl Record {
     }
 }
 
-#[derive(FromBytes, IntoBytes, Immutable)]
+#[derive(FromBytes, IntoBytes, Immutable, Unaligned, KnownLayout)]
 #[repr(C)]
-pub struct Buzzer {
+pub(super) struct Buzzer {
     hz: U16,
     ms: U16,
     remaining: U32,

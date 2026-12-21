@@ -1,11 +1,11 @@
 use crate::{known, model::*};
 use slew_plugin_api::{Properties, Shape, Signal, wall_clock::WallClockEvent};
 use zerocopy::{
-    FromBytes, Immutable, IntoBytes,
+    FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned,
     byteorder::little_endian::{U32, U64},
 };
 
-#[derive(Default, FromBytes, IntoBytes, Immutable)]
+#[derive(Default, FromBytes, IntoBytes, Immutable, Unaligned, KnownLayout)]
 #[repr(C)]
 pub struct Clock {
     cycles: U64,
