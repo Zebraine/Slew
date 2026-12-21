@@ -26,6 +26,10 @@ fn slider_and_mapping() {
     let bus = c.add_component(splitter);
     let mut w = fixture("slider", &Project::single("Slider", c));
     w.act(A::Issue([id].into()));
+    w.act(A::Section(3));
+    for key in ["rotateTarget", "duplicateTarget", "deleteTarget"] {
+        w.visible_in("inspector", key);
+    }
     let i = slot(&w, "Value (hex)");
     let key = format!("slider{i}");
     w.reveal("sidebar", &key);

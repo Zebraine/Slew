@@ -158,6 +158,7 @@ impl WorkspaceState {
                 }
             }
             Action::Issue(ids) => {
+                m.appearance.leave(&mut m.editor);
                 m.editor.set_tool(Tool::Select);
                 m.editor.session.selection = ids
             }

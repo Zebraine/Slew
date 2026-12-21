@@ -642,6 +642,22 @@ fn slider(t: Theme, fraction: f32, change: impl Fn(&mut State, f64, Phase, bool)
 fn edit_field(s: &State, t: Theme, slot: usize, key: Edit, val: String) -> El {
     panels::field(s, t, key, &val, &format!("prop{slot}"), 115.)
 }
+fn issue_button(t: Theme, message: String, action: Action, key: String) -> El {
+    let button = control(t, &message, false)
+        .w_full()
+        .justify_start()
+        .help(message.clone())
+        .child(
+            label(t, message.replace(['\n', '\r'], " "))
+                .key("message")
+                .min_w(0.)
+                .grow(1.)
+                .shrink()
+                .truncate(),
+        )
+        .on_press(move |s: &mut State| s.act(action.clone(), [0.; 2]));
+    Hint::Text(message).attach(button, key)
+}
 fn inspector(s: &State, t: Theme) -> El {
     use slew_editor::editor::Tool;
     let mut rows = Form::build(&s.m).rows.into_iter();
@@ -715,6 +731,35 @@ fn inspector(s: &State, t: Theme) -> El {
         .scroll(ScrollSpec::default());
     let target = slew_app::inspector::target_id(&s.m);
     s.fields.inspector(&target);
+    let mut rows = rows.peekable();
+    let mut actions = row().key("inspectorActions").gap(t.gap);
+    let mut has_actions = false;
+    while let Some(Row::Button(title, action, enabled)) = rows.peek() {
+        use slew_editor::shortcuts::Command;
+        let (key, caption) = match action {
+            Action::Command(Command::ToolRotate) => ("rotateTarget", "↻"),
+            Action::Command(Command::Duplicate) => ("duplicateTarget", title.as_str()),
+            Action::Delete => ("deleteTarget", title.as_str()),
+            _ => break,
+        };
+        actions = actions.child(
+            item(
+                t,
+                Item::new(title.clone(), action.clone()).enabled(*enabled),
+                Some(caption),
+                [0.; 2],
+            )
+            .label(title.clone())
+            .key(key)
+            .grow(1.)
+            .px(t.gap),
+        );
+        has_actions = true;
+        rows.next();
+    }
+    if has_actions {
+        panel = panel.child(actions);
+    }
     let mut hidden = false;
     for (n, row_data) in rows.enumerate() {
         let key = match &row_data {
@@ -769,6 +814,10 @@ fn inspector(s: &State, t: Theme) -> El {
                 .w_full()
                 .key(format!("port{id}")),
             ),
+            Row::Button(title, a @ Action::Issue(_), _) => {
+                panel = panel.child(issue_button(t, title, a, format!("{target}-{key}")));
+                continue;
+            }
             Row::Button(title, a, enabled) => item(
                 t,
                 Item::new(title.clone(), a).enabled(enabled),

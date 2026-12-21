@@ -197,19 +197,12 @@ fn project(s: &State, t: Theme, width: f32) -> El {
             p = p.child(label(t, tr("No issues")).key("noIssues"))
         }
         for (i, v) in issues.iter().enumerate() {
-            p = p.child(
-                item(
-                    t,
-                    Item::new(
-                        settings::middle(&v.message, 22),
-                        Action::Issue(v.targets.clone()),
-                    ),
-                    None,
-                    [0.; 2],
-                )
-                .help(v.message.clone())
-                .key(format!("issue{i}")),
-            )
+            p = p.child(issue_button(
+                t,
+                v.message.clone(),
+                Action::Issue(v.targets.clone()),
+                format!("issue{i}"),
+            ));
         }
         return pane.child(p.key("issueList"));
     }

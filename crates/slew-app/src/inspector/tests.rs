@@ -480,9 +480,11 @@ fn circuit_inspector_keeps_label_and_issues_but_only_selected_components_are_liv
     let mut m = selected(Component::new(Kind::Button, Point::ZERO));
     let id = target(&m).id;
     let rows = Form::build(&m).rows;
-    assert!(
-        matches!(&rows[..], [Row::Header(_), Row::Section(0, live), Row::Hold(button), ..] if live == tr("Live") && *button == id)
-    );
+    assert!(matches!(&rows[..], [Row::Header(_),
+            Row::Button(_, Action::Command(Command::ToolRotate), _),
+            Row::Button(_, Action::Command(Command::Duplicate), true),
+            Row::Button(_, Action::Delete, true),
+            Row::Section(0, live), Row::Hold(button), ..] if live == tr("Live") && *button == id));
     m.editor.session.selection.clear();
     m.editor
         .simulation

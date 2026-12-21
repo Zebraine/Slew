@@ -584,6 +584,76 @@ fn measured_multiline_hints_flip_and_refresh() {
 }
 
 #[test]
+fn issue_rows_show_full_hints_and_frame_schematic_targets() {
+    use slew_app::workspace::Action;
+    use slew_editor::{SimulationIssue, Vec2F, bounds};
+    let mut w = TestWindow::new(0);
+    let circuit = &w.rt.state.m.editor.session.circuit;
+    let component = &circuit.components[0];
+    let wire = circuit.wires[0];
+    let expected = bounds::bounds(component).union(slew_editor::RectF::from_points(
+        bounds::pos(wire.a),
+        bounds::pos(wire.b),
+    ));
+    let targets = std::collections::BTreeSet::from([component.id, wire.id]);
+    let messages = [Language::English, Language::SimplifiedChinese]
+        .map(|language| language.translate("Simulation issues ({})").repeat(12));
+    w.rt.update(|s, _| {
+        s.m.editor.simulation.view.issues = messages
+            .iter()
+            .map(|message| SimulationIssue {
+                message: message.clone(),
+                targets: targets.clone(),
+            })
+            .collect();
+    });
+    w.click("diagnostics");
+    let height = ui::chrome(&w.rt.state).row;
+    let nodes = w.rt.elements();
+    for message in &messages {
+        let rows: Vec<_> = nodes
+            .iter()
+            .filter(|n| n.label.as_ref() == Some(message))
+            .collect();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert!((row.rect[3] - height).abs() < 1.);
+            let label = nodes
+                .iter()
+                .find(|n| n.path == format!("{}/message", row.path))
+                .unwrap();
+            assert!(label.rect[3] <= height && label.rect[2] < row.rect[2]);
+        }
+    }
+    w.rest_on("issue1");
+    assert_eq!(w.tip_text(), messages[1]);
+    w.act(Action::Mode(true));
+    assert!(w.rt.state.art());
+    w.rt.state.view.camera.pan(Vec2F::splat(-9000.));
+    w.click("issue0");
+    w.frame(None);
+    let s = &w.rt.state;
+    assert!(!s.art());
+    assert_eq!(s.m.editor.tool, Tool::Select);
+    assert_eq!(s.m.editor.session.selection, targets);
+    let view = s.view;
+    assert!(
+        view.screen_vec(expected.center().to_vec())
+            .distance(view.rect.center())
+            < 1.
+    );
+    for point in [expected.min, expected.max] {
+        assert!(view.rect.contains(view.screen_vec(point.to_vec())));
+    }
+    for ids in [Default::default(), [u64::MAX].into()] {
+        w.act(Action::Issue(ids));
+        assert_eq!(w.rt.state.view.camera.offset, view.camera.offset);
+        assert_eq!(w.rt.state.view.camera.zoom, view.camera.zoom);
+    }
+    w.close()
+}
+
+#[test]
 fn ticking_reuses_chrome_and_refreshes_selected_signals() {
     use slew_app::workspace::Action;
     let mut w = TestWindow::new(0);

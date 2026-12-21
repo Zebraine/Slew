@@ -225,15 +225,6 @@ impl Form {
                 tr(c.kind.name())
             };
             f.header(title);
-            if !placing {
-                let start = f.rows.len();
-                f.runtime(m, c);
-                if f.rows.len() > start {
-                    f.rows.insert(start, Row::Section(0, tr("Live").into()));
-                }
-            }
-            f.rows.push(Row::Section(1, tr("Properties").into()));
-            f.component(&mut c.clone(), placing, &m.libraries);
             if c.kind.rotatable() {
                 f.button(
                     tr("Rotate clockwise"),
@@ -243,8 +234,17 @@ impl Form {
             }
             if !placing {
                 f.button(tr("Duplicate"), Action::Command(Command::Duplicate), true);
-                f.button(tr("Delete"), Action::Delete, true)
+                f.button(tr("Delete"), Action::Delete, true);
             }
+            if !placing {
+                let start = f.rows.len();
+                f.runtime(m, c);
+                if f.rows.len() > start {
+                    f.rows.insert(start, Row::Section(0, tr("Live").into()));
+                }
+            }
+            f.rows.push(Row::Section(1, tr("Properties").into()));
+            f.component(&mut c.clone(), placing, &m.libraries);
         } else if s.selection.is_empty() {
             f.header(name.clone());
             f.note(tf!(

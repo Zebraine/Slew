@@ -172,22 +172,32 @@ impl<O: ProjectObserver> Editor<O> {
     }
     pub fn fit(&self, camera: &mut crate::Camera, size: Vec2F) {
         let appearance = self.session.context.appearance_mode;
-        let mut rect = RectF::EMPTY;
-        if appearance {
+        let rect = if appearance {
             let (a, b) = crate::appearance::AppearanceEditor::current(self).bounds();
-            rect = RectF::from_points(bounds::pos(a), bounds::pos(b)).expand(20.);
+            RectF::from_points(bounds::pos(a), bounds::pos(b)).expand(20.)
         } else {
-            for component in &self.session.circuit.components {
-                let bounds = bounds::bounds(component);
-                rect.extend_with(bounds.min);
-                rect.extend_with(bounds.max);
+            self.schematic_bounds(|_| true)
+        };
+        camera.fit(size, rect, appearance);
+    }
+    fn schematic_bounds(&self, include: impl Fn(Id) -> bool) -> RectF {
+        let mut rect = RectF::EMPTY;
+        for component in &self.session.circuit.components {
+            if include(component.id) {
+                rect = rect.union(bounds::bounds(component));
             }
-            for w in &self.session.circuit.wires {
+        }
+        for w in &self.session.circuit.wires {
+            if include(w.id) {
                 rect.extend_with(bounds::pos(w.a));
                 rect.extend_with(bounds::pos(w.b));
             }
         }
-        camera.fit(size, rect, appearance);
+        rect
+    }
+    pub fn selection_bounds(&self) -> Option<RectF> {
+        let rect = self.schematic_bounds(|id| self.session.selection.contains(&id));
+        rect.is_finite().then_some(rect)
     }
     pub fn snapshot(&self) -> Snapshot {
         self.session.snapshot()
