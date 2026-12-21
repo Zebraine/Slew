@@ -98,27 +98,12 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libasound2-dev libfontconfig-dev libwayland-dev \
-            libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 fontconfig \
-            fonts-noto-core fonts-noto-mono fonts-noto-cjk
-      - name: Select Xcode and verify the Metal toolchain
+          sudo apt-get install -y build-essential pkg-config libasound2-dev \
+            libwayland-client0 libx11-6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 \
+            libvulkan1 mesa-vulkan-drivers fontconfig fonts-noto-core fonts-noto-mono fonts-noto-cjk
+      - name: Select Xcode
         if: runner.os == 'macOS'
-        run: |
-          sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
-          echo 'kernel void probe() {}' > "$RUNNER_TEMP/probe.metal"
-          if ! xcrun --sdk macosx metal -c "$RUNNER_TEMP/probe.metal" -o "$RUNNER_TEMP/probe.air"; then
-            xcodebuild -downloadComponent MetalToolchain
-            xcrun --sdk macosx metal -c "$RUNNER_TEMP/probe.metal" -o "$RUNNER_TEMP/probe.air"
-          fi
-          xcrun --sdk macosx metallib "$RUNNER_TEMP/probe.air" -o "$RUNNER_TEMP/probe.metallib"
-      - name: Locate Windows SDK FXC for GPUI D3D11 on x64 MSVC
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" |
-            Sort-Object FullName -Descending | Select-Object -First 1
-          if (!$fxc) { throw 'GPUI requires Windows SDK fxc.exe for debug and release builds' }
-          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+        run: sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
       - name: Prepare toolchain
         run: |
           rustup show
@@ -130,7 +115,7 @@ jobs:
         run: cargo fetch --locked
       - name: Build desktop
         run: cargo build -p slew --release --target "$BUILD_TARGET" --locked --offline
-      # Avoid unifying serde_json/preserve_order with the desktop.
+      # Keep desktop feature flags out of the shipped CLI.
       - name: Build CLI separately
         run: cargo build -p slew-cli --release --target "$BUILD_TARGET" --locked --offline
       - uses: actions/download-artifact@v8.0.2
