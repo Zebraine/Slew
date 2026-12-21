@@ -22,6 +22,15 @@ env -u DISPLAY apps/slew-rune/target/release/slew-rune examples/cli/counter.lrs
 env -u WAYLAND_DISPLAY apps/slew-rune/target/release/slew-rune examples/cli/counter.lrs
 ```
 
+The default release strips symbols and supports native windows and
+`--print-plugin-runtime`. To profile with symbols, add
+`--config 'profile.release.package.slew-rune.strip="debuginfo"'` to the build.
+The optional `verify` feature enables native probes, Rune headless support
+and JSON inspection. Tests automatically enable headless support and
+accessibility JSON.
+Metal dependencies are macOS-only. Keep the embedded fonts for consistent
+English metrics and the full shaders for image primitives such as icons.
+
 See the [Linux build requirements](../../README.md#build-from-source).
 On Wayland and X11, camera motion and live snapshots share the window's
 60 Hz, 120 Hz (default) or VSync policy. A known monitor rate caps submissions.
@@ -57,6 +66,12 @@ env -u DISPLAY -u WAYLAND_DISPLAY XDG_CONFIG_HOME="$sandbox/config" \
   cargo test --manifest-path apps/slew-rune/Cargo.toml --locked
 ```
 
+Repeat the test command with `RUNE_VERIFY_MEMO=1` to rebuild cached UI
+subtrees for comparison. The harness checks for stale reuse on every draw.
+The menu bar, toolbar, project browser, inspector and static footer controls
+can skip rebuilding on a tick. Selected signals and issue details follow
+delivered snapshots. Tick counts and the overlay update independently.
+
 The live schematic caches static component bodies and keeps ports and wires
 live. Below 75% zoom it uses compact contacts and omits labels below three
 physical pixels per em. Export Image and its preview retain full detail.
@@ -64,9 +79,17 @@ Rune compares pictures only when partial damage is enabled. Reusing a region
 requires matching slot geometry, scale, document generation, snapshot
 revision, detail level, ordered operations and retained stamps. Export Image
 draws both canvases in full, including the first full redraw on return to the
-workbench. Rune currently draws whole frames on discrete GPUs. The damage
-test also exercises partial redraws on these systems by explicitly arming
-rectangles on the offscreen renderer. The Linux accessibility bridge follows the session's AT-SPI status.
+workbench. On discrete GPUs Rune draws whole frames. A matching canvas key
+and render target allow direct replay of the prepared GPU buffers during
+chrome-only redraws. The offscreen tests exercise both policies, including
+pixel equality on replay and invalidation on a real clock tick.
+
+The live canvas, icon rasterizer and PNG exporter share document fonts.
+The symbol cache keeps up to 256 images or 8 MiB. The schematic atlas
+starts with a 512 or 1024 pixel square page. A second page uses 1024
+pixels per side, and further pages use 2048. Atlas bytes describe GPU
+texture capacity. Process RSS measures resident host pages separately.
+The Linux accessibility bridge follows the session's AT-SPI status.
 
 The offscreen tests write the embedded GPU viewport, CPU reference and
 fourfold amplified RGB difference to `apps/slew-rune/target/parity/`.
@@ -80,9 +103,10 @@ Live glyphs and analytic stroke coverage can differ from tiny-skia at low zoom.
 
 Use a disposable desktop profile and an isolated compositor for native checks.
 The verification commands can change settings, open example projects and
-play sound. From the repository root, use the release binary as follows.
+play sound. Build the probe binary separately from a normal release.
 
 ```sh
+cargo build --manifest-path apps/slew-rune/Cargo.toml --locked --release --features verify
 rune=apps/slew-rune/target/release/slew-rune
 "$rune" --verify smoke examples/cli/counter.lrs
 "$rune" --verify pacing examples/cli/counter.lrs
@@ -111,4 +135,22 @@ Use a visible window on the intended output. Discard the first second, then
 divide the change in frame count by the change in elapsed seconds (`time`).
 `canvas_ms` covers scene recording, batching and `encode_ms`, which includes
 `prepare_ms`. The refresh timer includes hover work. The log also records
-submitted draws and instances, atlas occupancy and dedicated texture counts.
+submitted draws and instances, atlas occupancy, dedicated texture counts
+and resident symbol entries. A prepared replay records zero batch and
+prepare time. Cumulative rasterizations in the soak log count cache misses.
+
+## Linux release measurements
+
+On 21 December 2026, Rune ran on an i5-12600KF and RX 7700 XT under
+native 240 Hz Niri Wayland. It submitted 239.40 FPS at Fit and 238.97
+FPS at 100% on
+`examples/course/pipeline-interrupt.lrs`. With 120 Hz pacing at Fit,
+median UI time fell from 1.835 to 1.463 ms and process CPU from 126.48%
+to 122.48% (100% is one logical core). Both paused views submitted zero
+frames in two seconds. The stripped default binary is 63.41 MB, and
+two warm blank launches took 39.15 and 40.90 ms.
+
+The same Fit run used 216.36 MiB RSS versus GPUI's 206.28 MiB.
+With comparable font residency, the original Rune binary used 220.04 MiB.
+See the [matched measurements](../../docs/adr/0018-linux-rune-desktop-shell.md#linux-resource-measurements)
+for memory attribution, launch conditions and the other workloads.

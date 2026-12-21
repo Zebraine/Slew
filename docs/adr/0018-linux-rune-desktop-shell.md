@@ -18,6 +18,10 @@ The optional **Performance Overlay** opens with F12 or the FPS status button. Th
 
 Keep the main schematic's geometry index and [component tiles](0006-frame-pacing-and-performance.md) across frames. Rune replays retained bodies in order alongside live signals, using the existing atlas and a reusable GPU batch. Below 75% zoom, both scene recording and text replay use [compact detail](0011-low-zoom-rendering-script-sdk-and-routed-authoring.md). Pixel-aligned, opaque contacts share atlas draws with adjacent bodies. Appearance editing, Export Image and its preview keep full detail. Compare the ordered operations and stamps only when Rune can reuse damaged regions.
 
+Memoize workbench regions separately. Foreground workspace mutations advance a version even for unpublished gestures. Simulation delivery has its own revision. The inspector follows each delivery for any selection or active issue. Tick counts and the performance overlay remain independent. On a full redraw, replay the previous GPU buffers only when the foreground and simulation versions, project generation, camera, input, slot, scale, device, format and render target still match. A preview or device release ends reuse.
+
+Share document fonts across the live canvas, icon rasterization and PNG export. Keep the embedded workbench fonts and full image shaders. The headless runtime and JSON probes are opt-in for release builds. Use the default Rune pipeline cache policy on RADV. Size the initial atlas to the workload, append a medium page on overflow and then allocate full pages within the existing page limit. Prune dead bitmap keys periodically without reusing storage referenced by sibling canvases.
+
 ## Consequences
 
 - The isolated workspace requires a separate locked build and test run. GPUI releases can continue independently.
@@ -78,3 +82,28 @@ On 21 December 2026, both Rune releases ran on native Niri Wayland DP-2 at 2560�
 These samples used a stationary camera and no canvas hover. The CLI baseline was repeated because the pointer entered the canvas during the first sample (235.23 FPS). Actual tick rates stayed below the configured target. Each run used one 16 MiB atlas page with no repacks.
 
 At course Fit, median scene recording fell from 3.478 to 0.392 ms. Retaining bodies alone still left 1,129 draws as the renderer alternated between body textures and live contact shapes. Batching aligned contacts with those textures cut preparation and encoding from 0.507 to 0.088 ms. Keep solid wires as instanced segments. The shared CPU wire cache declined the visible run under its normal upload budget. Temporarily increasing that budget to admit the run raised median canvas time to 3.637 ms and reduced cadence to 121.19 FPS.
+
+### Linux resource measurements
+
+On 21 December 2026, a new comparison used `81dd68e` as the Rune baseline and repeated the unchanged GPUI release. The host, native output and window matched the preceding section. Each sequence used a disposable profile and ran separately. A client-local Wayland proxy counted main-surface buffer attaches and kept foreground pacing. The active window lasted four seconds after warm-up. Automatic ticks targeted 32,768 Hz. The 100% shortcut resets the view, which differs from centering it in the timed probe.
+
+Values are **MiB RSS / process CPU % / submissions per second**. One logical core is 100%. Each cell is one sample. GPUI is the rerun alongside the optimized release.
+
+| Active workload | Rune before | Rune after | GPUI |
+| --- | ---: | ---: | ---: |
+| Course Fit, 120 Hz | 247.28 / 126.48 / 119.98 | 216.36 / 122.48 / 119.98 | 206.28 / 131.71 / 119.97 |
+| Course 100%, 120 Hz | 222.87 / 122.20 / 119.95 | 197.50 / 117.95 / 119.95 | 179.04 / 119.47 / 119.97 |
+| Course Fit, VSync | 219.36 / 150.96 / 233.18 | 190.86 / 145.44 / 239.40 | 174.40 / 160.21 / 234.69 |
+| Course 100%, VSync | 223.24 / 146.23 / 237.46 | 196.59 / 136.23 / 238.97 | 181.54 / 136.72 / 239.44 |
+| Counter, 120 Hz | 130.87 / 24.75 / 120.24 | 128.98 / 19.50 / 120.24 | 117.06 / 15.00 / 119.97 |
+| LumenSoC Greeter, 120 Hz | 188.82 / 125.73 / 119.98 | 184.70 / 118.98 / 119.98 | 191.98 / 128.46 / 120.21 |
+
+All paused windows submitted zero frames over two seconds. Rune sampled 0.5% process CPU in each optimized paused case, one scheduler accounting tick. Active Course Fit at 120 Hz spent about 99% on simulation and 23.68% on the main thread, down from 27.28% on the main thread. Counter still used more CPU than GPUI. In the steady Counter test, 145 of 158 UI nodes belonged to stable memoized regions. The offscreen suite checked stale reuse and pixel-identical replay on a full redraw.
+
+The separate `verify` builds measured median UI and canvas CPU times. At Course Fit, 120 Hz, UI fell from 1.835 to 1.463 ms and canvas from 0.670 to 0.662 ms. In the six-second VSync probes, Fit reached 238.84 FPS at 1.440 ms UI and 0.645 ms canvas. Centered 100% reached 239.61 FPS at 1.079 ms UI and 0.287 ms canvas. Neither met the configured tick target. Active atlas capacity fell from 16 MiB to 1 MiB on Counter, 4 MiB at Course Fit and at most 8 MiB on reset 100% and Greeter, with zero repacks. Greeter used one extra draw with two pages. These are GPU capacities, separate from host RSS.
+
+The default stripped executable fell from 65.49 to 63.41 MB. GPUI was 50.17 MB. Blank launches to first attach with fresh caches were 252.30, 227.57 and 195.07 ms for Rune before, Rune after and GPUI respectively. The two warm restarts averaged 62.10, 40.03 and 105.26 ms. The system page cache remained intact. ThinLTO increased stripped size slightly and raised sampled RSS. Removing embedded fonts changed English label widths. Disabling full shaders skipped image primitives.
+
+**Memory attribution.** The unchanged GPUI Fit 120 Hz result also dropped from 228.68 to 206.28 MiB. In a repeat of the original Rune binary, mapped CJK pages fell from 46.18 to 19.91 MiB, matching the optimized result. That repeat used 220.04 MiB RSS versus 216.36 MiB optimized, a 3.68 MiB difference. At Fit VSync the comparable difference was 3.72 MiB. At Fit 120 Hz anonymous RSS fell from 72.35 to 68.23 MiB, while PSS rose from 201.12 to 201.97 MiB. The optimized process still had 48.75 MiB of executable pages resident versus 33.11 MiB for GPUI. Application changes alone cannot explain the raw 30.92 MiB RSS difference.
+
+**Switching.** The 30-project and 30-circuit soak measured +19.57 and 0.00 KiB/cycle before, then +64.40 and −2.26 KiB/cycle after, using returns 10–30. The optimized project sample stayed at 280,328 KiB from return 22 through 30. Counter and Lumen return frames held one page of 1 and 4 MiB respectively, with no repacks or dedicated textures. A diagnostic extension to 90 project returns measured +3.84 KiB/cycle over 10–60, released about 50 MiB between 63 and 64, then grew +47.18 KiB/cycle over 70–90. Heap and anonymous residency fell together during the release. These finite samples show reclamation and variable growth. They do not prove long-term stability or identify an unbounded cache.
