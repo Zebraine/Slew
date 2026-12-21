@@ -145,6 +145,84 @@ fn atlas_clip_coalesce_share_clear() {
 }
 
 #[test]
+fn plugin_displays_replay_live_snapshots_without_reuploading() {
+    use slew_editor::{
+        Rgba8,
+        scene::{DrawOp, ImageOp, PluginRaster},
+    };
+    use std::sync::Arc;
+
+    let gpu = Gpu::try_with_features(Gpu::instance(), None, gpu::Features::empty()).unwrap();
+    let (d, q) = (&gpu.device, &gpu.queue);
+    let ui = Renderer::new(d, OFFSCREEN_FORMAT);
+    let off = Offscreen::new(d, 32, 16);
+    let mut canvas = Canvas::new(d, OFFSCREEN_FORMAT);
+    let sink = SceneSink::new(2.);
+    let view = RectF::from_min_size(PointF::ZERO, Vec2F::new(16., 8.));
+    let display = |x: f32, red| {
+        let rect = RectF::from_min_size(PointF::new(x, -1.), Vec2F::splat(8.));
+        DrawOp::Image(ImageOp {
+            component: 1,
+            image: Arc::new(PluginRaster {
+                revision: 1,
+                width: 2,
+                height: 1,
+                bounds: [[0, 0], [8, 8]],
+                pixels: vec![red, 0, 0, 255, 0, 255, 0, 255],
+            }),
+            corners: [
+                rect.right_top(),
+                rect.right_bottom(),
+                rect.left_bottom(),
+                rect.left_top(),
+            ],
+            tint: Rgba8::new(128, 255, 255, 255),
+        })
+    };
+    let paused = [display(0., 255), display(8., 80)];
+    let replacement = [display(0., 50), paused[1].clone()];
+    let mut batcher = GpuBatcher::new();
+    let mut replay = |ops: &[DrawOp], uploads| {
+        let frame = batcher.record(&sink, view, ops, RasterMode::Live).unwrap();
+        canvas.prepare(d, q, &frame, RenderTarget::full(32, 16));
+        assert_eq!(canvas.cache_stats().atlas_entries, uploads);
+        assert_eq!(canvas.cache_stats().atlas_resets, 0);
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&gpu::RenderPassDescriptor {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
+                    view: &off.view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        store: gpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            canvas.render(&mut pass, [0, 0, 32, 16]);
+        }
+        off.copy(&mut enc);
+        ui.submit(q, enc);
+        let pixels = off.read(d);
+        let png = slew_render::cpu::png(&sink, view, ops).unwrap();
+        assert_eq!(
+            pixels,
+            image::load_from_memory(&png)
+                .unwrap()
+                .into_rgba8()
+                .into_raw()
+        );
+        pixels
+    };
+    let first = replay(&paused, 2);
+    assert_eq!(first, replay(&paused, 2));
+    assert_ne!(first, replay(&replacement, 3));
+    assert_eq!(first, replay(&paused, 3));
+}
+
+#[test]
 fn srgb_coverage_and_spill() {
     let gpu = Gpu::try_with_features(Gpu::instance(), None, gpu::Features::empty()).unwrap();
     let (d, q) = (&gpu.device, &gpu.queue);

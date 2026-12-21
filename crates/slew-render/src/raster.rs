@@ -5,7 +5,13 @@ use slew_editor::{
     PointF, RectF, Rgba8,
     scene::{ImageOp, PluginRaster},
 };
-use std::{cell::OnceCell, collections::HashMap, hash::Hash, rc::Rc, sync::Arc};
+use std::{
+    cell::OnceCell,
+    collections::HashMap,
+    hash::Hash,
+    rc::Rc,
+    sync::{Arc, Weak},
+};
 
 // Per-sink retained payloads. The three persistent workbench sinks share
 // one font inventory. The same ceilings apply to a temporary export sink.
@@ -147,6 +153,16 @@ impl<K: Eq + Hash + Clone, V, const COUNT: usize, const LIMIT: usize> Cache<K, V
         self.free.push(i);
         self.bytes -= e.cost;
     }
+    fn retain(&mut self, mut keep: impl FnMut(&V) -> bool) {
+        let mut next = self.first;
+        while let Some(i) = next {
+            let entry = self.slots[i].as_ref().unwrap();
+            next = entry.next;
+            if !keep(&entry.value) {
+                self.remove(i);
+            }
+        }
+    }
     pub fn get<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<Rc<V>>
     where
         K: std::borrow::Borrow<Q>,
@@ -190,7 +206,8 @@ impl<K: Eq + Hash + Clone, V, const COUNT: usize, const LIMIT: usize> Cache<K, V
 struct TileKey {
     component: slew_core::Id,
     revision: u64,
-    // Address reuse is impossible while the entry retains its Arc.
+    // Tile's Weak reserves this address even after the source pixels drop.
+    // A lookup always has a live Arc, so a dead source can never match it.
     source: usize,
     size: [u32; 2],
     offset: [u32; 2],
@@ -199,7 +216,7 @@ struct TileKey {
 }
 
 struct Tile {
-    _source: Arc<PluginRaster>,
+    source: Weak<PluginRaster>,
     pixels: Rc<Bitmap>,
 }
 
@@ -229,7 +246,7 @@ impl TileKey {
             }))
         });
         Tile {
-            _source: image.clone(),
+            source: Arc::downgrade(image),
             pixels: Rc::new(Bitmap::new(pixels)),
         }
     }
@@ -271,6 +288,7 @@ impl RasterCache {
         let range = |start: f32, end: f32, len: u32| {
             ((start as u32 / SIDE * SIDE)..(end.ceil() as u32).min(len)).step_by(SIDE as usize)
         };
+        let mut pruned = false;
         for y in range(from.y, to.y, size[1]) {
             for x in range(from.x, to.x, size[0]) {
                 let key = TileKey {
@@ -283,8 +301,14 @@ impl RasterCache {
                     tint: [r, g, b, a],
                 };
                 let tile = self.0.get(&key).unwrap_or_else(|| {
+                    // Sweep once on a miss, before a stale tile can displace
+                    // another live display or a different zoom of this one.
+                    if !pruned {
+                        self.0.retain(|tile| tile.source.strong_count() != 0);
+                        pruned = true;
+                    }
                     let tile = key.sample(&op.image);
-                    let cost = tile.pixels.cost() + op.image.pixels.len();
+                    let cost = tile.pixels.cost();
                     self.0.insert(key, tile, cost)
                 });
                 paint(
