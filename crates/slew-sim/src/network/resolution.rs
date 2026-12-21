@@ -1,6 +1,6 @@
 //! Instance-local signal cache. Topology edits and reset construct a fresh cache.
 use super::{Network, Port, merge};
-use crate::{Bit, Value, work::WorkSet};
+use crate::{Bit, Problem, Value, work::WorkSet};
 use std::collections::BTreeMap;
 #[cfg(test)]
 mod tests;
@@ -184,18 +184,42 @@ impl Resolution {
     }
 }
 fn resolve_bit(network: &Network, values: &[Option<Value>], bit: usize) -> Bit {
-    let driven = network.bit_drivers[bit]
-        .iter()
-        .filter_map(|(driver, bit)| values[*driver].map(|v| v.bit(*bit)))
-        .fold(Bit::Unknown, merge);
-    if driven == Bit::Unknown {
-        network.bit_pulls[bit]
-    } else {
-        driven
-    }
+    network.resolve_bit_with(bit, |driver, index| {
+        values[driver].map_or(Bit::Unknown, |v| v.bit(index))
+    })
 }
 
 impl Network {
+    fn resolve_bit_with(&self, bit: usize, read: impl Fn(usize, u8) -> Bit) -> Bit {
+        let driven = self.bit_drivers[bit]
+            .iter()
+            .map(|&(driver, index)| read(driver, index))
+            .fold(Bit::Unknown, merge);
+        if driven == Bit::Unknown {
+            self.bit_pulls[bit]
+        } else {
+            driven
+        }
+    }
+
+    /// A parent needs one problem per affected net, without the child's
+    /// target lists or a persistent copy of every resolved bus.
+    pub fn projected_problems(
+        &self,
+        read: impl Fn(usize, u8) -> Bit,
+    ) -> impl Iterator<Item = Problem> {
+        self.nets.iter().filter_map(move |net| {
+            if net.mismatch {
+                Some(Problem::WidthMismatch)
+            } else {
+                net.bits
+                    .iter()
+                    .any(|&bit| self.resolve_bit_with(bit, &read) == Bit::Error)
+                    .then_some(Problem::ErrorSignal)
+            }
+        })
+    }
+
     pub(super) fn index_dependencies(&mut self) {
         self.driver_indices = self
             .drivers

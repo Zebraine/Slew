@@ -224,6 +224,10 @@ impl Evaluator {
         self.values[self.program.hidden[index]].into()
     }
 
+    pub(crate) fn hidden_bit(&self, index: usize, bit: u8) -> Bit {
+        self.values[self.program.hidden[index]].bit(bit)
+    }
+
     pub(crate) fn changed_slots(&self) -> impl Iterator<Item = (usize, Value)> + '_ {
         self.changed
             .iter()

@@ -63,7 +63,10 @@ impl Simulator {
 }
 
 impl ProjectSimulator {
-    pub(super) fn projected_view(&self, path: &[Id], state: &Instance) -> Option<&Simulator> {
+    fn projection(
+        &self,
+        path: &[Id],
+    ) -> Option<(&schedule::Schedule, &schedule::Projection, &Evaluator)> {
         if !self.views.active || path.is_empty() {
             return None;
         }
@@ -72,6 +75,31 @@ impl ProjectSimulator {
         let values = self.states[&path[..entry.owner_depth]]
             .sim
             .stable_values()?;
+        Some((schedule, entry, values))
+    }
+
+    pub(super) fn descendant_problems(
+        &self,
+        path: &[Id],
+        sim: &Simulator,
+        mut report: impl FnMut(Problem),
+    ) {
+        if let Some((_, entry, values)) = self.projection(path) {
+            sim.network
+                .projected_problems(|driver, bit| values.hidden_bit(entry.offset + driver, bit))
+                .for_each(&mut report);
+            if sim.limited() {
+                report(Problem::PropagationLimit);
+            }
+        } else {
+            for issue in sim.diagnostics() {
+                report(issue.problem);
+            }
+        }
+    }
+
+    pub(super) fn projected_view(&self, path: &[Id], state: &Instance) -> Option<&Simulator> {
+        let (schedule, entry, values) = self.projection(path)?;
         let cache = self.views.cache.get_or_init(|| {
             (0..schedule.inlined.len())
                 .map(|_| OnceCell::new())

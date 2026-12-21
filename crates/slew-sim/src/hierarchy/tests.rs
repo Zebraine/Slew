@@ -398,6 +398,46 @@ fn shared_template_matches_synchronization_and_restores_settled_instances() {
 }
 
 #[test]
+fn parent_diagnostics_resolve_hidden_drives_without_building_child_views() {
+    let mut p = Project::default();
+    let (child, _, _) = inverter(&mut p, "child", 4);
+    let circuit = &mut p.circuit_mut(child).unwrap().circuit;
+    // Conflict with the inverter on some inputs. The pull-only net is
+    // independent and must produce its own issue even on a clean output.
+    let mut driver = Component::new(Kind::Constant, Point::new(180, 100));
+    driver.bits = 4;
+    driver.constant = 15;
+    circuit.add_component(driver);
+    let mut pull = Component::new(Kind::PullResistor, Point::new(320, 100));
+    pull.bus.pull = slew_core::Pull::Error;
+    circuit.add_component(pull);
+    circuit.add_component(Component::new(Kind::Tunnel, Point::new(320, 100)));
+    let part = p.instance(child, Point::new(200, 100)).unwrap();
+    let root = &mut p.main_circuit_mut().circuit;
+    let id = root.add_component(part);
+    let mut pin = Component::new(Kind::Pin, Point::new(170, 100));
+    pin.bits = 4;
+    let input = root.add_component(pin);
+    let mut sim = ProjectSimulator::default();
+    sim.synchronize(&p, p.main);
+    for value in [0, 1, 15, 0] {
+        sim.set_input(input, value);
+        assert_eq!(sim.settle().unwrap().inlined_instances, 1);
+        let own = sim.view(&[]).unwrap().diagnostics().len();
+        let issues = sim.diagnostics(&[]);
+        assert_eq!(sim.views.cached().count(), 0);
+        let child_issues = sim.view(&[id]).unwrap().diagnostics();
+        assert_eq!(child_issues.len(), 1 + usize::from(value != 0));
+        assert_eq!(issues.len(), own + child_issues.len());
+        for (parent, child) in issues[own..].iter().zip(child_issues) {
+            assert_eq!(parent.problem, child.problem);
+            assert_eq!(parent.components, [id]);
+            assert!(parent.wires.is_empty());
+        }
+    }
+}
+
+#[test]
 fn lazy_children_are_cached_per_pass_and_checkpointed_without_prior_reads() {
     let mut p = Project::default();
     let (child, _, output) = inverter(&mut p, "child", 1);

@@ -466,19 +466,19 @@ impl ProjectSimulator {
     }
     pub fn diagnostics(&self, path: &[Id]) -> Vec<Diagnostic> {
         let mut out = vec![];
-        for child in self.states.keys() {
+        for (child, state) in &self.states {
             if child == path {
                 out.extend(self.view(child).unwrap().diagnostics());
             } else if child.starts_with(path)
                 && let Some(instance) = child.get(path.len())
             {
-                for issue in self.view(child).unwrap().diagnostics() {
+                self.descendant_problems(child, &state.sim, |problem| {
                     out.push(Diagnostic {
-                        problem: issue.problem,
+                        problem,
                         components: vec![*instance],
                         wires: vec![],
                     });
-                }
+                });
             }
         }
         if self.limited {
