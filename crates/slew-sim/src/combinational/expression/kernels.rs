@@ -1,10 +1,34 @@
 //! Word operations on canonical planes. Keep uncommon operations and uncertain
 //! arithmetic on the same bit kernels as the iterative evaluator.
-use super::{Operation, Packed};
+use super::{Instruction, Operation, Packed};
 use crate::{Bit, Value, packed::mask};
 use slew_core::{
     Arithmetic, ArithmeticLogic, Extension, Gate, GateLogic, Plexer, PlexerLogic, Shift,
 };
+
+impl Instruction {
+    // These shapes write only port zero. Reuse the compiled reads and
+    // presence mask, including the ordinary fallback for uncertain gates.
+    pub(super) fn direct(&self, values: &[Packed]) -> Option<Packed> {
+        match (&self.operation, self.inputs.as_slice()) {
+            (Operation::Gate(c, present), [(1, a)]) => gate(c, present, &[a.get(values)]),
+            (Operation::Gate(c, present), [(1, a), (2, b)]) => {
+                gate(c, present, &[a.get(values), b.get(values)])
+            }
+            (Operation::Plexer(c), [(1, select), (2, a), (3, b)])
+                if c.kind == Plexer::Multiplexer && !c.enable =>
+            {
+                // A two-way mux only needs to read the selected data bus.
+                match select.get(values).bit(0) {
+                    Bit::Zero => Some(a.get(values)),
+                    Bit::One => Some(b.get(values)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
 
 impl Operation {
     pub(super) fn execute(

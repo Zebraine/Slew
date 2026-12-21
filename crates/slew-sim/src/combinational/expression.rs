@@ -245,6 +245,16 @@ impl Instruction {
         scratch: &mut Scratch,
         mut changed: impl FnMut(usize, Packed, Packed),
     ) {
+        let mut emit = |values: &mut [Packed], index: usize, value| {
+            let slot = self.outputs[index].expect("compiled output slot");
+            if values[slot] != value {
+                changed(slot, values[slot], value);
+                values[slot] = value;
+            }
+        };
+        if let Some(value) = self.direct(values) {
+            return emit(values, 0, value);
+        }
         scratch.ports.clear();
         scratch
             .ports
@@ -254,11 +264,7 @@ impl Instruction {
         }
         self.operation
             .execute(&scratch.ports, &mut scratch.optional, |index, value| {
-                let slot = self.outputs[index].expect("compiled output slot");
-                if values[slot] != value {
-                    changed(slot, values[slot], value);
-                    values[slot] = value;
-                }
+                emit(values, index, value)
             });
     }
 }

@@ -6,6 +6,99 @@ use slew_core::{
 
 use super::support::*;
 
+// Compare the direct dispatch with the original full port array, including
+// changes from an all-X output and the no-change case on a second execution.
+fn check_direct(op: Operation, ports: &[Packed], fast: bool) {
+    let mut expected = None;
+    op.execute(ports, &mut vec![], |index, value| {
+        assert_eq!(index, 0);
+        expected = Some(value);
+    });
+    let expected = expected.unwrap();
+    let instruction = Instruction {
+        operation: op,
+        widths: ports.iter().map(|p| p.width).collect(),
+        inputs: (1..ports.len()).map(|i| (i, Read::Direct(i))).collect(),
+        outputs: Box::new([Some(0)]),
+    };
+    let mut scratch = Scratch::new(ports.len());
+    let mut values = ports.to_vec();
+    let mut changes = vec![];
+    for _ in 0..2 {
+        instruction.execute(&mut values, &mut scratch, |slot, old, new| {
+            changes.push((slot, old, new));
+        });
+        assert_eq!(values[0], expected);
+        assert_eq!(scratch.ports.is_empty(), fast);
+    }
+    assert_eq!(changes.len(), usize::from(expected != ports[0]));
+    if !changes.is_empty() {
+        assert_eq!(changes[0], (0, ports[0], expected));
+    }
+}
+
+#[test]
+fn direct_gates_match_port_kernels_with_missing_and_negated_inputs() {
+    for width in 1..=32 {
+        let x = Packed::filled(width, Bit::Unknown);
+        for gate in Gate::ALL {
+            let mut part = component(Kind::Gate(gate), width);
+            for negated in 0..4 {
+                part.gate_options.negated = negated;
+                for odd in [false, true] {
+                    part.gate_options.xor_odd = odd;
+                    let logic = part.gate_logic().unwrap();
+                    for a in FOUR.map(|bit| Packed::filled(width, bit)) {
+                        if gate.unary() {
+                            check_direct(
+                                Operation::Gate(logic, Box::new([true])),
+                                &[x, a],
+                                a.defined(),
+                            );
+                            continue;
+                        }
+                        for b in FOUR.map(|bit| Packed::filled(width, bit)) {
+                            for present in
+                                [[true, true], [false, true], [true, false], [false, false]]
+                            {
+                                let fast = present.contains(&true)
+                                    && (!present[0] || a.defined())
+                                    && (!present[1] || b.defined());
+                                check_direct(
+                                    Operation::Gate(logic, Box::new(present)),
+                                    &[x, a, b],
+                                    fast,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn direct_two_way_mux_matches_port_kernel_for_all_select_and_data_states() {
+    for width in 1..=32 {
+        let mut part = component(Kind::Plexer(Plexer::Multiplexer), width);
+        part.plexing.select_bits = 1;
+        part.plexing.enable = false;
+        let mux = part.plexer_logic().unwrap();
+        for select in FOUR.map(|bit| Packed::filled(1, bit)) {
+            for a in FOUR.map(|bit| Packed::filled(width, bit)) {
+                for b in FOUR.map(|bit| Packed::filled(width, bit)) {
+                    check_direct(
+                        Operation::Plexer(mux),
+                        &[Packed::filled(width, Bit::Unknown), select, a, b],
+                        select.defined(),
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn settle(sim: &mut Simulator) {
     sim.settle().unwrap();
     assert!(!sim.limited());
