@@ -740,13 +740,31 @@ fn ticking_reuses_chrome_and_refreshes_selected_signals() {
     bench::run(&mut w.rt.state);
     w.until(|s| s.m.editor.simulation.view.ticks > 1);
     let counts = |w: &TestWindow| w.rt.core().commit.memo_counts();
-    let (hits, misses) = counts(&w);
+    // Evict just this subtree to distinguish a real footer memo from its
+    // individual controls. The next tick must rebuild them together.
+    let misses = counts(&w).1;
+    w.rt.core_mut().commit.evict_memo_prefix("footer");
     let ticks = w.rt.state.m.editor.simulation.view.ticks;
     w.until(|s| s.m.editor.simulation.view.ticks > ticks);
-    let (next, rebuilt) = counts(&w);
-    assert!(next >= hits + 8, "hits {hits} -> {next}");
-    // The rate readout can cross its sampling deadline during the test.
-    assert!(rebuilt <= misses + 1, "misses {misses} -> {rebuilt}");
+    assert!(counts(&w).1 >= misses + 5);
+    // Cross a real tick without crossing the telemetry sampling deadline.
+    let rates = |w: &TestWindow| w.rt.state.m.editor.simulation.view.telemetry();
+    let (hits, next, rebuilt) = (0..4)
+        .find_map(|_| {
+            let before = rates(&w);
+            let (hits, misses) = counts(&w);
+            let ticks = w.rt.state.m.editor.simulation.view.ticks;
+            w.until(|s| s.m.editor.simulation.view.ticks > ticks);
+            if before != rates(&w) {
+                return None;
+            }
+            let (next, rebuilt) = counts(&w);
+            // All five chrome subtrees, including the whole footer, must hit.
+            assert!(next >= hits + 5, "hits {hits} -> {next}");
+            assert_eq!(rebuilt, misses);
+            Some((hits, next, rebuilt))
+        })
+        .expect("a steady tick with unchanged telemetry");
     let nodes = w.rt.elements();
     let cached = nodes
         .iter()
@@ -754,15 +772,7 @@ fn ticking_reuses_chrome_and_refreshes_selected_signals() {
             el.path.split('/').any(|k| {
                 matches!(
                     k,
-                    "menubar"
-                        | "toolbar"
-                        | "project"
-                        | "inspector"
-                        | "status"
-                        | "circuitName"
-                        | "showGridRow"
-                        | "performanceToggle"
-                        | "zoomControls"
+                    "menubar" | "toolbar" | "project" | "inspector" | "footer"
                 )
             })
         })

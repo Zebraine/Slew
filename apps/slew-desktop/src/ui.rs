@@ -476,26 +476,26 @@ fn tools(s: &State, t: Theme, w: f32) -> El {
     }
     r.child(right.key(if s.art() { "artActions" } else { "simActions" }))
 }
-fn footer(s: &State, t: Theme, w: f32) -> El {
-    // The overlay samples over a shorter interval than the shared status
-    // telemetry. Show one set of rates at a time.
-    let mut plan = ToolbarLayout::compute(w, s.art());
-    plan.rates &= s.performance.is_none();
+// The label can stay "Error" while the status button's target changes.
+fn status_version(v: &slew_editor::SimulationView) -> impl std::hash::Hash + '_ {
+    (
+        v.state_label(),
+        v.issues.first().map(|issue| &issue.targets),
+        v.plugin_errors.keys().next(),
+    )
+}
+
+fn footer(s: &State, t: Theme, w: f32, plan: &ToolbarLayout) -> El {
     let v = &s.m.editor.simulation.view;
-    let errors = !v.issues.is_empty() || !v.plugin_errors.is_empty();
-    let status = memo(
-        "status",
-        (s.m.version, v.state_label(), errors.then_some(s.revision)),
-        || {
-            let sim = toolbar::sim_toolbar(&s.m, MAC, &plan);
-            Hint::Status.attach(
-                button(t, &sim.status.label, false)
-                    .preserve_focus_on_press(true)
-                    .on_press(move |s: &mut State| s.act(sim.status.action.clone(), [0.; 2])),
-                "status",
-            )
-        },
-    );
+    let status = memo("status", (s.m.version, status_version(v)), || {
+        let sim = toolbar::sim_toolbar(&s.m, MAC, plan);
+        Hint::Status.attach(
+            button(t, &sim.status.label, false)
+                .preserve_focus_on_press(true)
+                .on_press(move |s: &mut State| s.act(sim.status.action.clone(), [0.; 2])),
+            "status",
+        )
+    });
     let mut row = row()
         .h(t.status)
         .min_h(t.status)
@@ -507,7 +507,7 @@ fn footer(s: &State, t: Theme, w: f32) -> El {
         .child(memo("circuitName", s.m.version, || {
             label(t, s.m.circuit_name()).min_w(0.).shrink().truncate()
         }));
-    if s.m.settings.show_telemetry && v.clock_running() && plan.rates {
+    if plan.rates {
         let rates_key = (
             s.m.version,
             v.tick_hz,
@@ -1025,7 +1025,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         let t = chrome(s);
         s.symbols.borrow_mut().begin(s, cx.env().scale);
         let logical_width = w / t.scale;
-        let tools_height = if ToolbarLayout::compute(logical_width, s.art()).wrapped {
+        let mut plan = ToolbarLayout::compute(logical_width, s.art());
+        let tools_height = if plan.wrapped {
             2. * t.row + 4. * t.gap
         } else {
             t.row + 3. * t.gap
@@ -1046,6 +1047,26 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             v.has_clocks,
             v.limited,
         );
+        // Model version covers foreground edits, theme previews, language,
+        // scale and shortcut settings. Snapshot deliveries bypass that version.
+        // Tooltip text reads live ticks separately from the memoized controls.
+        plan.rates &= s.performance.is_none() && s.m.settings.show_telemetry && v.clock_running();
+        let footer_version = (
+            common,
+            logical_width.to_bits(),
+            s.art(),
+            s.m.circuit_name(),
+            status_version(v),
+            s.performance.is_some(),
+            plan.zoom.then_some(s.view.camera.zoom.to_bits()),
+            plan.rates.then(|| {
+                (
+                    v.tick_hz,
+                    v.actual_tick_hz.to_bits(),
+                    plan.fps.then_some(v.frames_per_second.map(f64::to_bits)),
+                )
+            }),
+        );
         let mut root = col()
             .key("workbench")
             .w_full()
@@ -1061,7 +1082,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 background(tools(s, t, logical_width).h(tools_height))
             }))
             .child(background(center.key("workspace")))
-            .child(background(footer(s, t, logical_width).key("footer")));
+            .child(memo("footer", footer_version, || {
+                background(footer(s, t, logical_width, &plan))
+            }));
         if s.blocked() || s.popup.is_some() {
             root = root.child(overlay(s, t, w, h, cx.is_reduced_motion()).key("overlay"));
         } else if let Some(drag) = s.placement {
