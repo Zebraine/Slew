@@ -99,8 +99,11 @@ fn extent(c: &Component, ports: &[Point]) -> RectF {
 
 #[derive(Default)]
 pub struct CircuitCache {
+    // Standalone callers compare the whole document. A revision identifies
+    // all other changes, so only the wire topology needs a snapshot there.
     document: Option<Circuit>,
     key: Option<(Id, u64)>,
+    versioned_wires: Vec<slew_core::Wire>,
     generation: u64,
     bodies: Index,
     segments: Index,
@@ -172,12 +175,12 @@ impl CircuitCache {
     fn update(&mut self, circuit: &Circuit, selection: &BTreeSet<Id>, changed: bool) {
         if changed {
             let ports: Vec<_> = circuit.components.iter().map(Component::ports).collect();
-            if self.ports != ports
-                || self
-                    .document
-                    .as_ref()
-                    .is_none_or(|old| old.wires != circuit.wires)
-            {
+            let old_wires = self
+                .document
+                .as_ref()
+                .map_or(&self.versioned_wires, |c| &c.wires);
+            let wires_changed = *old_wires != circuit.wires;
+            if self.ports != ports || wires_changed {
                 let index = slew_core::WireIndex::new(&circuit.wires);
                 self.markers = circuit
                     .junctions()
@@ -214,7 +217,14 @@ impl CircuitCache {
                 RectF::from_points(p, p)
             }));
             self.measured_zoom = vec![0.; circuit.components.len()];
-            self.document = Some(circuit.clone());
+            if self.key.is_some() {
+                if self.document.take().is_some() || wires_changed {
+                    self.versioned_wires.clone_from(&circuit.wires);
+                }
+            } else {
+                self.versioned_wires = Vec::new();
+                self.document = Some(circuit.clone());
+            }
             self.visual_bounds = vec![None; circuit.components.len()];
         }
         if !changed && selection.is_empty() && self.selection.is_empty() {

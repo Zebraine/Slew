@@ -665,6 +665,39 @@ fn matching_revision_reuses_measured_ink_and_ports_until_the_key_changes() {
 }
 
 #[test]
+fn versioned_geometry_tracks_topology_across_label_edits_and_mode_changes() {
+    let mut circuit = Circuit::default();
+    circuit.add_component(Component::new(Kind::Pin, Point::ZERO));
+    let wire = circuit.add_wire(Point::ZERO, Point::new(100, 0)).unwrap();
+    let selected = BTreeSet::from([wire]);
+    let mut cache = CircuitCache::default();
+    cache.synchronize_revision(&circuit, 1, 1, &selected);
+    assert_eq!(cache.markers(), markers(&circuit));
+    assert!(!cache.markers().is_empty());
+    let allocation = cache.markers().as_ptr();
+    circuit.components[0].label = "input".into();
+    cache.synchronize_revision(&circuit, 1, 2, &selected);
+    assert_eq!(cache.markers().as_ptr(), allocation);
+    circuit.wires[0].b = Point::new(200, 0);
+    cache.synchronize_revision(&circuit, 1, 3, &selected);
+    assert_eq!(cache.markers(), markers(&circuit));
+    circuit.components[0].position = Point::new(50, 0);
+    cache.synchronize_revision(&circuit, 1, 4, &selected);
+    assert_eq!(cache.markers(), markers(&circuit));
+
+    let empty = Circuit::default();
+    for _ in 0..2 {
+        cache.synchronize(&empty, &selected);
+        assert!(cache.markers().is_empty());
+        assert!(cache.visual_bounds().is_empty());
+        cache.synchronize_revision(&circuit, 1, 4, &selected);
+        assert_eq!(cache.markers(), markers(&circuit));
+        assert_eq!(cache.visual_bounds().len(), 1);
+        assert!(cache.selected_net().contains(&wire));
+    }
+}
+
+#[test]
 fn working_revision_invalidates_geometry_for_previews_transactions_and_navigation() {
     let mut editor: Editor = Editor::default();
     let other = editor.session.project.add("other".into()).unwrap();
