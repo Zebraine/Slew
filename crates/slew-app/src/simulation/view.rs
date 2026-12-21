@@ -47,6 +47,7 @@ pub(crate) struct Projection {
     extras: Vec<(Id, usize, Option<Radix>)>,
     devices: Vec<usize>,
     last: Arc<Values>,
+    spare: Option<Arc<Values>>,
     graphics: BTreeMap<Id, Arc<[Shape]>>,
     ready: bool,
 }
@@ -114,15 +115,25 @@ impl Projection {
         if !self.ready {
             self.prepare(circuit, sim);
         }
-        let mut next = Vec::with_capacity(self.last.0.len());
+        // The UI usually holds the latest snapshot. Recycle the previous
+        // buffer only after every reader has released it.
+        let mut next = self
+            .spare
+            .take()
+            .and_then(Arc::into_inner)
+            .map_or_else(|| Vec::with_capacity(self.last.0.len()), |values| values.0);
+        next.clear();
         let mut push = |raw: Value, mismatch: bool, radix: Option<Radix>| {
             // Reading get() never waits on the consumer's lazy formatting.
             let formatted = self
                 .last
                 .0
                 .get(next.len())
-                .filter(|prev| prev.raw == raw && prev.mismatch == mismatch && prev.radix == radix)
-                .and_then(|prev| prev.formatted.get())
+                .and_then(|prev| {
+                    prev.formatted.get().filter(|_| {
+                        prev.raw == raw && prev.mismatch == mismatch && prev.radix == radix
+                    })
+                })
                 .cloned()
                 .map(OnceLock::from)
                 .unwrap_or_default();
@@ -141,7 +152,7 @@ impl Projection {
             push(value, sim.port_mismatch(id, index), radix);
         }
         let values = Arc::new(Values(next));
-        self.last = values.clone();
+        self.spare = Some(std::mem::replace(&mut self.last, values.clone()));
         view.wires = SignalMap::shared(self.wires.clone(), values.clone());
         view.ports = SignalMap::shared(self.ports.clone(), values);
     }

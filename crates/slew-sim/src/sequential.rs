@@ -4,7 +4,7 @@ use slew_core::{Component, CounterOverflow, FlipFlop, Kind, Trigger};
 
 #[derive(Clone, Debug)]
 pub(super) struct State {
-    kind: Kind,
+    pub kind: Kind,
     pub value: Value,
     clock: Bit,
     phase: u64,

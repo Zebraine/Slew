@@ -205,7 +205,8 @@ fn net_presentation_shares_data_but_preserves_probe_radix_and_mismatched_port_wi
     sim.synchronize(&p, p.main);
     sim.set_input(input, 171);
     sim.settle().unwrap();
-    let first = present_project(&p.main_circuit().circuit, &sim, &[]);
+    let mut projection = view::Projection::default();
+    let first = view::project(&p.main_circuit().circuit, &sim, &[], &mut projection);
     let signal = &first.wires[&wire];
     assert_eq!(signal.text, "AB");
     assert!(Arc::ptr_eq(signal, &first.ports[&(a, 0)]));
@@ -213,11 +214,23 @@ fn net_presentation_shares_data_but_preserves_probe_radix_and_mismatched_port_wi
     assert!(Arc::ptr_eq(signal, &first.ports[&(input, 0)]));
     assert_eq!(first.ports[&(probe, 0)].text, "171");
     assert_eq!(first.ports[&(probe, 0)].binary, "10101011");
+    // Keep the first snapshot alive past its turn for reuse. The next
+    // snapshot can share formatted signals but cannot mutate the first.
+    let same = view::project(&p.main_circuit().circuit, &sim, &[], &mut projection);
+    assert!(Arc::ptr_eq(signal, &same.wires[&wire]));
+    drop(same);
+    sim.set_input(input, 7);
+    sim.settle().unwrap();
+    let second = view::project(&p.main_circuit().circuit, &sim, &[], &mut projection);
+    assert_eq!(first.wires[&wire].text, "AB", "snapshots remain immutable");
+    assert_eq!(second.wires[&wire].text, "07");
     sim.set_input(input, 52);
     sim.settle().unwrap();
-    let second = present_project(&p.main_circuit().circuit, &sim, &[]);
-    assert_eq!(first.wires[&wire].text, "AB", "snapshots remain immutable");
-    assert_eq!(second.wires[&wire].text, "34");
+    let third = view::project(&p.main_circuit().circuit, &sim, &[], &mut projection);
+    assert_eq!(third.wires[&wire].text, "34");
+    assert_eq!(third.ports[&(probe, 0)].text, "52");
+    assert_eq!(second.ports[&(probe, 0)].text, "7");
+    assert_eq!(first.ports[&(probe, 0)].text, "171");
     p.main_circuit_mut()
         .circuit
         .components

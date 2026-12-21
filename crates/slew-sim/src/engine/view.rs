@@ -23,11 +23,7 @@ impl Simulator {
     pub fn stored_value(&self, id: Id) -> Option<Value> {
         self.storage
             .get(&id)
-            .filter(|_| {
-                self.circuit
-                    .component(id)
-                    .is_some_and(|c| c.kind.is_storage())
-            })
+            .filter(|state| state.kind.is_storage())
             .map(|s| s.value)
     }
     pub fn wire_value(&self, id: Id) -> Option<Value> {
