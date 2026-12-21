@@ -62,3 +62,21 @@ Each workload used four fresh release process pairs, alternating which binary ra
 | Plugin | 100 | 253,196 → 279,505 | +10.4% | 4.589 → 4.268 |
 
 The range divided by the median reached 15.2% on baseline Deep and 5.7% on candidate Wide. Every candidate process still exceeded its paired baseline. Independent full-speed runs of 32,768 ticks improved from 39,620 to 48,930 ticks/s on Pipeline and 39,346 to 47,711 ticks/s on LumenOS Greeter.
+
+## Packed reads and small operations
+
+Step 3 (`67a0a52` → `bf63cd1`) packed contiguous pulled reads and reduced Lumen plugin copying. Step 4 (`bf63cd1` → `9ba8b44`) bypassed the scratch port array for unary and binary gates and two-way muxes, cached direct-net widths and grouped adjacent hierarchy updates. A packed driver mirror slowed Pipeline by 11.0% in a separate trial and was dropped.
+
+Both comparisons used four alternating AB/BA release pairs on the i5-12600KF, CPU 8, Rust 1.100.0. Rates are median ticks/s or iterations/s. Changes are medians of within-pair percentages. Each comparison measured `bf63cd1` independently.
+
+| Workload | Step 3 before → after | Paired change | Step 4 before → after | Paired change |
+|---|---:|---:|---:|---:|
+| `pipeline-interrupt.lrs` | 46,718 → 46,994 | +0.55% | 48,446 → 49,659 | +2.56% |
+| `lumen_soc.lrs` Greeter | 47,024 → 59,653 | +27.09% | 61,673 → 61,837 | +1.62% |
+| LumenOS `bringup.hex` | 40,861 → 52,346 | +28.11% | 54,705 → 55,173 | +1.01% |
+| Wide | 2,649,434 → 2,625,007 | −0.75% | 2,839,109 → 2,742,102 | −3.52% |
+| Deep | 103,266 → 105,110 | +1.32% | 110,006 → 123,227 | +11.84% |
+| Single-cycle | 113,101 → 116,541 | +2.70% | 122,530 → 124,706 | +1.76% |
+| Plugin | 262,157 → 258,427 | −1.40% | 282,438 → 280,426 | −0.91% |
+
+Pipeline and Greeter ran 65,536 ticks in Step 3 and 32,768 in Step 4. Bring-up ran 13,777 ticks in each. The four `slew-bench` cases used `--no-default-features --locked`, three warmups and 500, 160, 500 and 512 measured runs respectively. Wide slowed in all four Step 4 pairs and Plugin slowed in three. All seven Step 4 cases matched raw four-state signals throughout the hierarchy, tick and step counts, pass counts, instruction counts and plugin calls.
