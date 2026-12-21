@@ -21,7 +21,15 @@ impl Simulator {
         *input = value;
         self.limited = false;
         self.progress.restart();
-        match self.circuit.component(id).map(|c| c.kind) {
+        // Only switches need special scheduling. Pin stimuli need not
+        // search the entire document for a component on every change.
+        let control = self
+            .plan
+            .controls
+            .iter()
+            .map(|entry| &self.circuit.components[entry.component])
+            .find(|c| c.id == id);
+        match control.map(|c| c.kind) {
             Some(Kind::Switch) => {
                 self.schedule_controls(None);
                 if value.number() == Some(1)
