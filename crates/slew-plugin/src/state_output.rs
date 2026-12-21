@@ -37,13 +37,17 @@ impl StateOutput {
     }
 
     /// Borrow the response only until the next mutable access to this VM.
-    pub(super) fn call<'a>(
+    pub(super) fn call(
         self,
-        vm: &'a mut Instance,
-        request: &[u8],
+        vm: &mut Instance,
+        length: usize,
+        encode: impl FnOnce(&mut [u8]) -> Result<()>,
         limit: usize,
-    ) -> Result<&'a [u8]> {
-        let len = vm.write_buffer(request)?;
+    ) -> Result<&[u8]> {
+        // slew_buffer can relocate memory. End the borrow before dispatch,
+        // which can also grow memory or replace the request with a response.
+        encode(vm.request_buffer(length)?)?;
+        let len = length as u32;
         let packed = self.call.call(&mut vm.store, len).map_err(error)?;
         let length = (packed >> 32) as usize;
         if length > limit {
@@ -59,17 +63,20 @@ impl StateOutput {
 }
 
 impl Instance {
-    fn write_buffer(&mut self, bytes: &[u8]) -> Result<u32> {
-        if bytes.len() > MAX_MESSAGE {
+    fn request_buffer(&mut self, length: usize) -> Result<&mut [u8]> {
+        if length > MAX_MESSAGE {
             return Err("Plugin request exceeds message limit.".into());
         }
         self.store.set_fuel(FUEL).map_err(error)?;
-        let len = bytes.len() as u32;
-        let offset = self.buffer.call(&mut self.store, len).map_err(error)?;
-        self.memory
-            .write(&mut self.store, offset as usize, bytes)
+        let offset = self
+            .buffer
+            .call(&mut self.store, length as u32)
             .map_err(error)?;
-        Ok(len)
+        self.memory
+            .data_mut(&mut self.store)
+            .get_mut(offset as usize..)
+            .and_then(|data| data.get_mut(..length))
+            .ok_or_else(|| "Invalid plugin input range.".into())
     }
 
     pub(super) fn bind_outputs(&mut self, component: &Component) -> Result<()> {
@@ -85,8 +92,13 @@ impl Instance {
             .into_iter()
             .flatten()
         {
-            let len = self.write_buffer(&bytes)?;
-            if api.configure.call(&mut self.store, len).map_err(error)? != 0 {
+            self.request_buffer(bytes.len())?.copy_from_slice(&bytes);
+            if api
+                .configure
+                .call(&mut self.store, bytes.len() as u32)
+                .map_err(error)?
+                != 0
+            {
                 return Err(format!("Plugin rejected {} configuration.", api.name));
             }
         }

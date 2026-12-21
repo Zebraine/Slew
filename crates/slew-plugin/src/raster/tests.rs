@@ -168,3 +168,69 @@ fn negotiation_memory_bounds_revision_and_geometry_are_checked() {
         &vm.raster(&c, &[], Some(&first)).unwrap().unwrap()
     ));
 }
+
+#[test]
+fn state_outputs_encode_exact_requests_and_reject_invalid_guest_ranges() {
+    use slew_plugin_api::{MAX_STATE, audio};
+    let mut response = vec![];
+    raster::write_output(&mut response, &raster::Output::None).unwrap();
+    let raster_response = ((response.len() as u64) << 32) | 8192;
+    let mut audio_bytes = vec![];
+    audio::write_output(&mut audio_bytes, &audio::Output::None).unwrap();
+    let audio_response = ((audio_bytes.len() as u64) << 32) | (8192 + response.len() as u64);
+    response.extend(audio_bytes);
+    let exports = format!(
+        r#"(func (export "slew_raster_call") (param i32) (result i64) i64.const {raster_response})
+        (func (export "slew_audio_version") (result i32) i32.const 1)
+        (func (export "slew_audio_config") (param i32) (result i32) i32.const 0)
+        (func (export "slew_audio_call") (param i32) (result i64) i64.const {audio_response})"#
+    );
+    let plugin = Plugin::load(&module(1, &exports, &response)).unwrap();
+    let c = plugin.manifest().components().remove(0);
+    let mut vm = plugin.instantiate(&c).unwrap();
+    let state = [0, 127, 128, 255];
+    let mut expected = vec![];
+    for seq in [0, 0x0123_4567_89ab_cdef, u64::MAX] {
+        audio::write_request(&mut expected, seq, &state).unwrap();
+        assert_eq!(
+            vm.audio_output(&state, seq).unwrap(),
+            Some(audio::Output::None)
+        );
+        assert_eq!(&vm.memory.data(&vm.store)[..expected.len()], expected);
+        let previous = Arc::new(raster::Image {
+            revision: seq,
+            width: 1,
+            height: 1,
+            bounds: [[0, 0], [1, 1]],
+            pixels: vec![0; 4],
+        });
+        for image in [None, Some(&previous)] {
+            raster::write_request(&mut expected, image.map(|v| v.revision), &state).unwrap();
+            assert!(vm.raster(&c, &state, image).unwrap().is_none());
+            assert_eq!(&vm.memory.data(&vm.store)[..expected.len()], expected);
+        }
+    }
+
+    // A valid maximum-size state plus either header exceeds this one-page VM.
+    let mut large = vec![0; MAX_STATE];
+    assert_eq!(
+        vm.audio(&large, 0).unwrap_err(),
+        "Invalid plugin input range."
+    );
+    assert_eq!(
+        vm.raster(&c, &large, None).unwrap_err(),
+        "Invalid plugin input range."
+    );
+    large.push(0);
+    assert_eq!(
+        vm.audio(&large, 0).unwrap_err(),
+        "Invalid plugin audio frame."
+    );
+    assert_eq!(
+        vm.raster(&c, &large, None).unwrap_err(),
+        "Invalid plugin raster frame."
+    );
+    // Bad input did not touch guest memory or poison the next request.
+    assert_eq!(&vm.memory.data(&vm.store)[..expected.len()], expected);
+    assert!(vm.audio(&[], 0).unwrap().is_none());
+}

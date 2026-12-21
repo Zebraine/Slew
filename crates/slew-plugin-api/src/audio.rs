@@ -94,20 +94,33 @@ struct WireCommand {
     reserved: [u8; 2],
 }
 
-pub fn write_request(out: &mut Vec<u8>, previous_seq: u64, state: &[u8]) -> Result<()> {
+pub fn request_len(state: &[u8]) -> Result<usize> {
     if state.len() > MAX_STATE {
         return Err(INVALID.into());
     }
-    out.clear();
-    out.extend_from_slice(
+    Ok(size_of::<RequestHeader>() + state.len())
+}
+
+/// Encode directly into the checked request range, including the opaque state.
+pub fn write_request_into(out: &mut [u8], previous_seq: u64, state: &[u8]) -> Result<()> {
+    if out.len() != request_len(state)? {
+        return Err(INVALID.into());
+    }
+    let (header, payload) = out.split_at_mut(size_of::<RequestHeader>());
+    header.copy_from_slice(
         RequestHeader {
             magic: MAGIC,
             previous_seq: previous_seq.into(),
         }
         .as_bytes(),
     );
-    out.extend_from_slice(state);
+    payload.copy_from_slice(state);
     Ok(())
+}
+
+pub fn write_request(out: &mut Vec<u8>, previous_seq: u64, state: &[u8]) -> Result<()> {
+    out.resize(request_len(state)?, 0);
+    write_request_into(out, previous_seq, state)
 }
 pub fn read_request(bytes: &[u8]) -> Result<(u64, &[u8])> {
     let (h, state) = RequestHeader::ref_from_prefix(bytes).map_err(|_| INVALID)?;

@@ -15,9 +15,12 @@ impl Instance {
             return Ok(None);
         };
         let revision = previous.map(|i| i.revision);
-        let mut request = Vec::new();
-        raster::write_request(&mut request, revision, state)?;
-        let bytes = api.call(self, &request, raster::MAX_RESPONSE)?;
+        let bytes = api.call(
+            self,
+            raster::request_len(state)?,
+            |request| raster::write_request_into(request, revision, state),
+            raster::MAX_RESPONSE,
+        )?;
         match raster::read_output(bytes, revision)? {
             raster::Output::None => Ok(None),
             raster::Output::Unchanged(_) => Ok(previous.cloned()),

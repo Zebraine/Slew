@@ -27,11 +27,10 @@ impl Instance {
         let Some(api) = self.audio.clone() else {
             return Ok(None);
         };
-        let mut request = Vec::new();
-        audio::write_request(&mut request, previous_seq, state)?;
         let bytes = api.call(
             self,
-            &request,
+            audio::request_len(state)?,
+            |request| audio::write_request_into(request, previous_seq, state),
             audio::MAX_RESPONSE.max(audio::MAX_ERROR_RESPONSE),
         )?;
         audio::read_output(bytes, previous_seq).map(Some)
