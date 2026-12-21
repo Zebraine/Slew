@@ -205,6 +205,8 @@ Update the whitelist whenever adding required tracked files; never use `git add 
 
 Complete an audit on the release candidate commit. Package twice independently from the same Linux binaries and seven verified Wasm modules, compare archive SHA-256 digests, and validate the extracted CLI, desktop binary, project conversion and recovery. Keep archives, verification logs and draft release notes locally in `experiments/`. Actual publishing requires explicit confirmation after candidate sign-off.
 
+Build `slew` and `slew-cli` separately with `--profile dist --target <target>` for fat LTO and pass `--profile dist` to `package.py`. Without that option the packager uses local `--release` builds. Keep Wasm modules and `slew-plugin-check` on `--release`.
+
 1. Bump the workspace version, push `release/vX.Y.Z`, and confirm CI builds pass.
 2. Create and push annotated tag `vX.Y.Z` on the exact verified commit, matching the workspace version.
 3. Tag builds publish the Release automatically with short notes, platform archives and SHA-256 checksums.

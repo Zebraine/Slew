@@ -106,14 +106,15 @@ def desktop_runtime(executable, target):
     return info
 
 
-def package(target, plugins):
+def package(target, plugins, profile="release"):
     release = version()
     windows = "windows" in target
     macos = "apple" in target
     binary = "slew.exe" if windows else "slew"
     cli_binary = "slew-cli.exe" if windows else "slew-cli"
-    executable = ROOT / "target" / target / "release" / binary
-    cli_executable = ROOT / "target" / target / "release" / cli_binary
+    build = ROOT / "target" / target / profile
+    executable = build / binary
+    cli_executable = build / cli_binary
     if not executable.is_file():
         raise FileNotFoundError(executable)
     if not cli_executable.is_file():
@@ -229,6 +230,7 @@ def package(target, plugins):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", nargs="?", choices=TARGETS)
+    parser.add_argument("--profile", choices=("release", "dist"), default="release")
     parser.add_argument("--plugin", action="append", metavar="NAME=PATH")
     parser.add_argument("--version", action="store_true")
     parser.add_argument("--matrix", action="store_true")
@@ -247,6 +249,6 @@ if __name__ == "__main__":
             if not separator or not path or name in plugins:
                 parser.error("Use distinct --plugin NAME=PATH entries")
             plugins[name] = Path(path)
-        package(args.target, plugins)
+        package(args.target, plugins, args.profile)
     else:
         parser.error("Provide a build target and --plugin, or use --version")

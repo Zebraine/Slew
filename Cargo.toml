@@ -61,3 +61,7 @@ strip = "symbols"
 
 [profile.release.package.slew-cli]
 strip = "symbols"
+
+[profile.dist]
+inherits = "release"
+lto = "fat"
