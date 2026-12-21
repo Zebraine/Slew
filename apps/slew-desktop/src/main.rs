@@ -59,6 +59,11 @@ struct CanvasPass {
     scene: Option<LiveScene>,
     batcher: GpuBatcher,
     frame: GpuFrame,
+    plan: Option<slew_render::gpu_batch::LivePlan>,
+    #[cfg(test)]
+    patches: usize,
+    #[cfg(test)]
+    cold: bool,
     picture: Option<Picture>,
     prepared: Option<(CanvasKey, slew_render::gpu_batch::RenderTarget)>,
     #[cfg(test)]
@@ -100,6 +105,7 @@ impl Compositor<State> for CanvasPass {
         // the first frame after closing it must refresh the entire window.
         let track_damage = !dual && !f.ui.retained_damage_policy().is_disabled();
         let mut current = None;
+        let mut tick = false;
         // The preview temporarily borrows the batcher's frame. Partial damage
         // retains its own picture and may draw with multiple different clips.
         let mut next = None;
@@ -122,17 +128,32 @@ impl Compositor<State> for CanvasPass {
             if !dual && !track_damage {
                 next = Some(CanvasKey::new(s, scale, slot));
             }
-            let reuse = previous.is_some_and(|(old, _)| Some(old) == next)
-                && self
-                    .gpu
+            let compatible = previous.filter(|_| {
+                self.gpu
                     .as_ref()
-                    .is_some_and(|(device, format, _)| *device == key && *format == f.format);
+                    .is_some_and(|(device, format, _)| *device == key && *format == f.format)
+            });
+            let reuse = compatible.is_some_and(|(old, _)| Some(old) == next);
             if !reuse {
                 #[cfg(test)]
                 {
                     self.work[0] += 1;
                 }
-                current = Some(scene.record(s, scale, slot));
+                tick = compatible
+                    .zip(next)
+                    .is_some_and(|((old, _), key)| old.stationary(key))
+                    && self
+                        .plan
+                        .as_mut()
+                        .is_some_and(|plan| scene.refresh(plan, s));
+                if !tick {
+                    let retain = next.is_some();
+                    #[cfg(test)]
+                    let retain = retain && !self.cold;
+                    let (picture, plan) = scene.record(s, scale, slot, retain);
+                    current = Some(picture);
+                    self.plan = plan;
+                }
             }
             if track_damage && self.picture == current {
                 f.effects_unchanged();
@@ -176,7 +197,7 @@ impl Compositor<State> for CanvasPass {
                 canvas.clear_textures();
                 self.generation = s.generation;
             }
-            let Some(live) = &self.scene else {
+            let Some(live) = &mut self.scene else {
                 return;
             };
             let scene = &live.scene;
@@ -203,21 +224,53 @@ impl Compositor<State> for CanvasPass {
                     .record_live_into(scene, rect, &ops, &[], false, &mut self.frame)
                     .expect("preview batch");
                 scene.recycle(ops);
-            } else if let Some(picture) = &current {
+            } else if tick || current.is_some() {
                 #[cfg(test)]
                 {
                     self.work[1] += 1;
                 }
-                self.batcher
-                    .record_live_into(
-                        scene,
-                        s.view.rect,
-                        &picture.ops,
-                        &picture.stamps,
-                        picture.compact,
-                        &mut self.frame,
-                    )
+                let view = &s.m.editor.simulation.view;
+                if tick {
+                    tick = self
+                        .plan
+                        .as_mut()
+                        .unwrap()
+                        .patch(&mut self.batcher, scene, view, &mut self.frame)
+                        .expect("canvas patch");
+                    if !tick {
+                        // A changed clip, instance layout or dashed path needs
+                        // a complete replay before any GPU writes.
+                        let (picture, plan) = live.record(s, scale, site.instance.rect, true);
+                        self.plan = plan;
+                        current = Some(picture);
+                    }
+                    #[cfg(test)]
+                    if tick {
+                        self.patches += 1;
+                    }
+                }
+                if let Some(picture) = &current {
+                    if let Some(plan) = &mut self.plan {
+                        plan.record(
+                            &mut self.batcher,
+                            &live.scene,
+                            view,
+                            &picture.ops,
+                            &picture.stamps,
+                            &mut self.frame,
+                        )
+                    } else {
+                        self.batcher.record_live_into(
+                            &live.scene,
+                            s.view.rect,
+                            &picture.ops,
+                            &picture.stamps,
+                            picture.compact,
+                            &mut self.frame,
+                        )
+                    }
                     .expect("canvas batch");
+                }
             } else if next.is_none() {
                 return;
             }
@@ -237,16 +290,28 @@ impl Compositor<State> for CanvasPass {
             );
             // A resized attachment or changed scissor needs a fresh replay
             // plan even if the existing CPU batch still describes the scene.
-            let replay_only = next.is_some()
+            let same_target = previous.is_some_and(|(_, old)| old == target) && !recreate;
+            let replay_only = !tick
+                && next.is_some()
                 && current.is_none()
-                && previous.is_some_and(|(_, old)| old == target)
-                && !recreate;
+                && same_target
+                && canvas.bindings_current();
             if !replay_only {
                 #[cfg(test)]
                 {
                     self.work[2] += 1;
                 }
-                canvas.prepare(f.device, f.queue, &self.frame, target);
+                if tick && same_target {
+                    canvas.prepare_tick(
+                        f.device,
+                        f.queue,
+                        &self.frame,
+                        target,
+                        self.plan.as_ref().unwrap().changed_textures(),
+                    );
+                } else {
+                    canvas.prepare(f.device, f.queue, &self.frame, target);
+                }
             }
             self.prepared = next.map(|key| (key, target));
             let measure = s.performance.is_some();
@@ -274,7 +339,7 @@ impl Compositor<State> for CanvasPass {
             }
             #[cfg(any(test, feature = "verify"))]
             if let (Some(l), Some(prepared)) = (s.live.as_mut(), prepared) {
-                l.batch = if current.is_none() {
+                l.batch = if !tick && current.is_none() {
                     std::time::Duration::ZERO
                 } else {
                     upload - replay
@@ -360,6 +425,7 @@ impl Compositor<State> for CanvasPass {
     fn release_gpu(&mut self) {
         self.preview = None;
         self.prepared = None;
+        self.plan = None;
         self.gpu = None;
         self.picture = None;
     }

@@ -14,10 +14,12 @@ mod canvas;
 mod chrome;
 mod editing;
 mod expanded;
+mod retained;
 mod scene;
 struct TestWindow {
     rt: Runtime<State>,
     canvas: CanvasPass,
+    reference_pass: Option<(CanvasPass, Offscreen)>,
     gpu: Gpu,
     ui: Renderer,
     off: Offscreen,
@@ -69,6 +71,7 @@ impl TestWindow {
         Self {
             rt,
             canvas: CanvasPass::default(),
+            reference_pass: None,
             gpu,
             ui,
             off,
@@ -82,12 +85,19 @@ impl TestWindow {
         self.draw(snap, size);
     }
     fn draw(&mut self, snap: Option<&str>, size: (u32, u32)) {
+        self.render_frame(snap, size);
+        if self.reference_pass.is_some() {
+            self.render_reference(size);
+        }
+    }
+    fn render_frame(&mut self, snap: Option<&str>, size: (u32, u32)) {
         let Self {
             rt,
             canvas,
             gpu,
             ui,
             off,
+            ..
         } = self;
         assert!(
             rt.key_warnings().unwrap().is_empty(),

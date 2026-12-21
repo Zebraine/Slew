@@ -23,6 +23,7 @@ Record major architectural changes here. Number each record in sequence and use 
 | [0017](0017-shared-canvas-replay-and-workspace-dispatch.md) | Accepted, implemented | Share canvas atlas and replay planning, observe session snapshot revisions and route workspace actions across shells |
 | [0018](0018-linux-rune-desktop-shell.md) | Superseded by [ADR 0019](0019-rune-desktop-cutover.md) | Verify the independent Linux Rune shell and record performance and resource baselines |
 | [0019](0019-rune-desktop-cutover.md) | Accepted | Make Rune the sole desktop host, replay shared GPU batches and inject desktop audio into the simulation worker |
+| [0020](0020-stationary-canvas.md) | Accepted | Retain stationary circuit frames and patch live ink between simulation snapshots |
 
 Acceptance records a design choice. The [project README](../../README.md) describes the desktop users can run today.
 

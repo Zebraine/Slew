@@ -8,6 +8,7 @@ use slew_editor::{
 };
 use slew_render::{
     SceneSink,
+    gpu_batch::LivePlan,
     raster::Bitmap,
     tile::{Bodies, Stamp, Wires},
 };
@@ -20,6 +21,8 @@ use std::{cell::RefCell, rc::Rc};
 pub struct CanvasKey {
     generation: u64,
     model: u64,
+    circuit: (Id, u64),
+    appearance: bool,
     snapshot: u64,
     slot: [f32; 4],
     scale: f32,
@@ -32,11 +35,23 @@ pub struct CanvasKey {
     captured: bool,
 }
 impl CanvasKey {
+    pub fn stationary(self, next: Self) -> bool {
+        !next.appearance
+            && Self {
+                snapshot: next.snapshot,
+                ..self
+            } == next
+    }
     pub fn new(s: &State, scale: f32, slot: [f32; 4]) -> Self {
         let input = s.pointer.sample(s.view.camera, s.view.rect);
         Self {
             generation: s.generation,
             model: s.m.version,
+            circuit: (
+                s.m.editor.session.context.active,
+                s.m.editor.session.circuit_revision(),
+            ),
+            appearance: s.art(),
             snapshot: s.revision,
             slot,
             scale,
@@ -89,6 +104,7 @@ pub fn record_preview(
 
 pub struct LiveScene {
     pub scene: SceneSink,
+    capture: RefCell<Option<LivePlan>>,
     bodies: RefCell<Bodies<Rc<Bitmap>>>,
     wires: RefCell<Wires<Rc<Bitmap>>>,
 }
@@ -97,6 +113,7 @@ impl LiveScene {
     pub fn new(scale: f32, fonts: slew_render::text::Fonts) -> Self {
         Self {
             scene: SceneSink::with_fonts(scale, fonts),
+            capture: RefCell::default(),
             bodies: RefCell::default(),
             wires: RefCell::default(),
         }
@@ -108,7 +125,19 @@ impl LiveScene {
         self.wires.take();
     }
 
-    pub fn record(&mut self, s: &State, scale: f32, slot: [f32; 4]) -> Picture {
+    pub fn refresh(&self, plan: &mut LivePlan, s: &State) -> bool {
+        with_language(s.m.settings.language, || {
+            plan.refresh(&self.scene, &s.view, &s.m.editor)
+        })
+    }
+
+    pub fn record(
+        &mut self,
+        s: &State,
+        scale: f32,
+        slot: [f32; 4],
+        retain: bool,
+    ) -> (Picture, Option<LivePlan>) {
         self.scene.set_scale(scale);
         let settings = s.m.display_settings();
         let editor = &s.m.editor;
@@ -126,19 +155,30 @@ impl LiveScene {
                     &settings,
                     s.view,
                 );
+                if retain {
+                    self.capture.replace(LivePlan::new(
+                        &editor.simulation.view,
+                        s.view.rect,
+                        self.compact(),
+                        self.scene.theme(&settings),
+                    ));
+                }
                 self.scene
                     .circuit_into(self, editor, &settings, s.view, Some(&input));
             }
         });
-        Picture {
-            generation: s.generation,
-            revision: s.revision,
-            scale,
-            slot,
-            ops: self.scene.take(),
-            stamps: std::mem::take(&mut self.bodies.get_mut().order),
-            compact: self.compact(),
-        }
+        (
+            Picture {
+                generation: s.generation,
+                revision: s.revision,
+                scale,
+                slot,
+                ops: self.scene.take(),
+                stamps: std::mem::take(&mut self.bodies.get_mut().order),
+                compact: self.compact(),
+            },
+            self.capture.take(),
+        )
     }
 
     pub fn recycle(&mut self, mut picture: Picture) {
@@ -166,6 +206,16 @@ impl CanvasSink for LiveScene {
             .record_body(&self.scene, id, position, |map| {
                 Rc::new(Bitmap::from_pixmap(map))
             });
+    }
+    fn begin_live(&self, ink: slew_editor::scene::LiveInk) {
+        if let Some(plan) = self.capture.borrow_mut().as_mut() {
+            plan.begin(&self.scene, ink);
+        }
+    }
+    fn end_live(&self) {
+        if let Some(plan) = self.capture.borrow_mut().as_mut() {
+            plan.end(&self.scene);
+        }
     }
     fn emit(&self, op: DrawOp) {
         self.scene.emit(op)

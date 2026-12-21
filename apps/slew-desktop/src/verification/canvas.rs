@@ -154,7 +154,7 @@ impl TestWindow {
         assert!(self.pixels() == changed);
     }
 
-    fn pixels(&self) -> RgbaImage {
+    pub(super) fn pixels(&self) -> RgbaImage {
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.off.copy(&mut encoder);
         self.ui.submit(&self.gpu.queue, encoder);

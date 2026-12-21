@@ -234,3 +234,65 @@ fn atlas_growth_preserves_page_local_uvs() {
     assert_eq!(cache.stats().atlas_bytes, 21 * 1024 * 1024);
     assert_eq!(cache.stats().atlas_resets, 0);
 }
+
+#[test]
+fn identical_instances_skip_writes_and_tick_repack_replans_bindings() {
+    use slew_render::gpu_batch::{GridInstance, ShapeInstance};
+    let gpu = Gpu::try_with_features(Gpu::instance(), None, gpu::Features::empty()).unwrap();
+    let (d, q) = (&gpu.device, &gpu.queue);
+    let mut canvas = Canvas::with_cache(d, OFFSCREEN_FORMAT, TextureCache::small(d, 4, 1));
+    let rect = RectF::from_min_size(PointF::ZERO, Vec2F::splat(8.));
+    let mut f = GpuBatcher::new()
+        .record(&SceneSink::new(1.), rect, &[], RasterMode::Live)
+        .unwrap();
+    f.grids.push(GridInstance {
+        bounds: [0., 0., 8., 8.],
+        origin: [1., 1.],
+        spacing: 4.,
+        dot_size: 1.,
+        color: [1.; 4],
+    });
+    f.shapes.push(ShapeInstance {
+        bounds: [2., 2., 4., 4.],
+        fill: [1.; 4],
+        stroke_color: [0.; 4],
+        radius: 0.,
+        stroke_width: 0.,
+        stroke_offset: 0.,
+        kind: 0,
+    });
+    let bitmap = |value| {
+        Rc::new(Bitmap::new(RgbaImage::from_pixel(
+            2,
+            2,
+            Rgba([value, 0, 0, 255]),
+        )))
+    };
+    f.textures.push(TexturedQuad {
+        dest: [4., 4., 6., 6.],
+        uv: [0., 0., 1., 1.],
+        bitmap: bitmap(255),
+    });
+    f.draws.extend([
+        DrawBatch::Grid(0),
+        DrawBatch::Shapes(0..1),
+        DrawBatch::Texture(0),
+    ]);
+    let target = RenderTarget::full(8, 8);
+    let writes = |c: &Canvas| [c.grids.writes, c.shapes.writes, c.quads.writes];
+    canvas.prepare(d, q, &f, target);
+    canvas.prepare(d, q, &f, target);
+    assert_eq!(writes(&canvas), [1, 1, 1]);
+    f.shapes[0].fill[0] = 0.;
+    canvas.prepare_tick(d, q, &f, target, &[]);
+    assert_eq!(writes(&canvas), [1, 2, 1]);
+    f.textures[0].bitmap = bitmap(0);
+    canvas.prepare_tick(d, q, &f, target, &[0]);
+    assert_eq!(canvas.cache_stats().atlas_resets, 1);
+    assert!(canvas.bindings_current());
+    // The new page reuses the same UV coordinates.
+    assert_eq!(writes(&canvas), [1, 2, 1]);
+    f.textures[0].dest[0] += 0.5;
+    canvas.prepare_tick(d, q, &f, target, &[0]);
+    assert_eq!(writes(&canvas), [1, 2, 2]);
+}

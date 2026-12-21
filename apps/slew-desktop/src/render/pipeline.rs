@@ -139,6 +139,9 @@ pub(super) struct Pipeline<T> {
     pipeline: gpu::RenderPipeline,
     instances: gpu::Buffer,
     pub staging: Vec<T>,
+    uploaded: Vec<u8>,
+    #[cfg(test)]
+    pub writes: usize,
 }
 
 impl<T: Pod> Pipeline<T> {
@@ -186,6 +189,9 @@ impl<T: Pod> Pipeline<T> {
             pipeline,
             instances: instance_buffer(device, size_of::<T>() as u64),
             staging: Vec::new(),
+            uploaded: Vec::new(),
+            #[cfg(test)]
+            writes: 0,
         }
     }
 
@@ -202,13 +208,21 @@ impl<T: Pod> Pipeline<T> {
 
     pub fn upload_staged(&mut self, device: &gpu::Device, queue: &gpu::Queue) {
         let bytes = bytemuck::cast_slice(&self.staging);
-        if bytes.is_empty() {
+        // Compare the actual Pod bytes, including signed zero. Each pipeline
+        // owns its device buffer and never modifies it outside this method.
+        if bytes.is_empty() || bytes == self.uploaded {
             return;
         }
         if bytes.len() as u64 > self.instances.size() {
             self.instances = instance_buffer(device, bytes.len().next_power_of_two() as u64);
         }
         queue.write_buffer(&self.instances, 0, bytes);
+        self.uploaded.clear();
+        self.uploaded.extend_from_slice(bytes);
+        #[cfg(test)]
+        {
+            self.writes += 1;
+        }
     }
 
     pub fn bind(&self, pass: &mut gpu::RenderPass<'_>) {

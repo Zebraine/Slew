@@ -37,6 +37,7 @@ struct Cache {
     dedicated: HashMap<BitmapId, Dedicated>,
     token: Rc<()>,
     generation: u64,
+    binding_epoch: u64,
     resets: u64,
 }
 
@@ -105,6 +106,7 @@ impl TextureCache {
             dedicated: HashMap::new(),
             token: Rc::new(()),
             generation: 0,
+            binding_epoch: 0,
             resets: 0,
         })))
     }
@@ -163,6 +165,35 @@ impl TextureCache {
         cache.layout.clone()
     }
 
+    pub(super) fn binding_epoch(&self) -> u64 {
+        self.0.borrow().binding_epoch
+    }
+
+    /// Bindings are numbered by first use during full resolution. Another
+    /// canvas sharing the cache, or a reset, invalidates these numbers.
+    pub(super) fn patch(
+        &self,
+        queue: &gpu::Queue,
+        frame: &GpuFrame,
+        changed: &[usize],
+        resolved: &mut [(usize, Quad)],
+    ) -> bool {
+        let mut cache = self.0.borrow_mut();
+        cache.prune();
+        for &i in changed {
+            let q = &frame.textures[i];
+            let Some(location) = cache.locate(queue, q, false) else {
+                return false;
+            };
+            let (binding, quad) = cache.quad(location, q, frame.scale);
+            if binding.frame_index != Some(resolved[i].0) {
+                return false;
+            }
+            resolved[i].1 = quad;
+        }
+        true
+    }
+
     pub(super) fn resolve(
         &self,
         queue: &gpu::Queue,
@@ -171,15 +202,8 @@ impl TextureCache {
         resolved: &mut Vec<(usize, Quad)>,
     ) {
         let mut cache = self.0.borrow_mut();
-        // Weak keys prevent address reuse but keep dead allocation headers alive.
-        // Prune off the hot path. Pixels remain occupied until a whole-page reset.
-        cache.until_prune -= 1;
-        if cache.until_prune == 0 {
-            cache
-                .slots
-                .retain(|_, (owner, _)| owner.strong_count() != 0);
-            cache.until_prune = 120;
-        }
+        cache.prune();
+        cache.binding_epoch += 1;
         // Leave headroom for labels which appear after the first snapshot.
         // Dense frames start with a larger shelf to preserve draw coalescing.
         cache.first_side = if frame.textures.len() <= 128 {
@@ -213,24 +237,8 @@ impl TextureCache {
                         cache.dedicate(queue, &q.bitmap)
                     }
                 };
-                let (binding, uv) = match location {
-                    Location::Atlas(slot) => {
-                        let uv = slot.rect.remap_uv(cache.pages[slot.page].side, q.uv);
-                        (&mut cache.pages[slot.page].binding, uv)
-                    }
-                    Location::Dedicated(id) => {
-                        (&mut cache.dedicated.get_mut(&id).unwrap().binding, q.uv)
-                    }
-                };
-                let exact = exact_sampling(q.dest, frame.scale, q.bitmap.rgba.dimensions());
-                resolved.push((
-                    binding.index(groups),
-                    Quad {
-                        dest: q.dest,
-                        uv,
-                        exact: exact.into(),
-                    },
-                ));
+                let (binding, quad) = cache.quad(location, q, frame.scale);
+                resolved.push((binding.index(groups), quad));
             }
             if resolved.len() == frame.textures.len() {
                 return;
@@ -240,7 +248,36 @@ impl TextureCache {
 }
 
 impl Cache {
+    fn prune(&mut self) {
+        // Weak keys prevent address reuse but keep dead allocation headers alive.
+        // Prune off the hot path. Pixels remain occupied until a whole-page reset.
+        self.until_prune -= 1;
+        if self.until_prune == 0 {
+            self.slots.retain(|_, (owner, _)| owner.strong_count() != 0);
+            self.until_prune = 120;
+        }
+    }
+
+    fn quad(&mut self, location: Location, q: &TexturedQuad, scale: f32) -> (&mut Binding, Quad) {
+        let (binding, uv) = match location {
+            Location::Atlas(slot) => {
+                let uv = slot.rect.remap_uv(self.pages[slot.page].side, q.uv);
+                (&mut self.pages[slot.page].binding, uv)
+            }
+            Location::Dedicated(id) => (&mut self.dedicated.get_mut(&id).unwrap().binding, q.uv),
+        };
+        let exact = exact_sampling(q.dest, scale, q.bitmap.rgba.dimensions());
+        (
+            binding,
+            Quad {
+                dest: q.dest,
+                uv,
+                exact: exact.into(),
+            },
+        )
+    }
     fn reset_atlas(&mut self) {
+        self.binding_epoch += 1;
         self.token = Rc::new(());
         self.generation += 1;
         self.pages.clear();

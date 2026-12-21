@@ -38,6 +38,7 @@ pub struct Canvas {
     cache: TextureCache,
     textures: Vec<gpu::BindGroup>,
     resolved: Vec<(usize, Quad)>,
+    binding_epoch: Option<u64>,
     draws: Vec<PreparedDraw>,
     stats: FrameStats,
 }
@@ -102,6 +103,7 @@ impl Canvas {
             cache,
             textures: Vec::new(),
             resolved: Vec::new(),
+            binding_epoch: None,
             draws: Vec::new(),
             stats: FrameStats::default(),
         }
@@ -111,6 +113,7 @@ impl Canvas {
     /// their own prepared frames until they are cleared or prepared again.
     pub fn clear_textures(&mut self) {
         self.cache.clear();
+        self.binding_epoch = None;
         self.textures.clear();
         self.resolved.clear();
         self.draws.clear();
@@ -140,6 +143,38 @@ impl Canvas {
         self.cache.stats()
     }
 
+    pub fn bindings_current(&self) -> bool {
+        self.binding_epoch == Some(self.cache.binding_epoch())
+    }
+
+    /// The stationary recorder emits each texture exactly once, in order.
+    /// With no culled quads and unchanged bindings the replay plan and
+    /// staging offsets stay valid. Re-resolve on a repack or binding change.
+    pub fn prepare_tick(
+        &mut self,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        frame: &GpuFrame,
+        target: RenderTarget,
+        changed: &[usize],
+    ) {
+        if !self.bindings_current()
+            || self.quads.staging.len() != frame.textures.len()
+            || !self.cache.patch(queue, frame, changed, &mut self.resolved)
+        {
+            self.prepare(device, queue, frame, target);
+            return;
+        }
+        self.shapes
+            .upload(device, queue, frame.shapes.iter().map(GpuShape::from));
+        if !changed.is_empty() {
+            for &i in changed {
+                self.quads.staging[i] = self.resolved[i].1;
+            }
+            self.quads.upload_staged(device, queue);
+        }
+    }
+
     /// Upload instances and retain just the bindings required to replay this frame.
     pub fn prepare(
         &mut self,
@@ -150,6 +185,7 @@ impl Canvas {
     ) {
         self.cache
             .resolve(queue, frame, &mut self.textures, &mut self.resolved);
+        self.binding_epoch = Some(self.cache.binding_epoch());
         let uniforms = Uniform {
             viewport: [frame.width as f32, frame.height as f32],
             scale: frame.scale,
