@@ -609,3 +609,108 @@ fn zoom_refreshes_custom_bounds_and_geometry_refreshes_cached_ports() {
             if *center == PointF::new(x as f32 * 0.2, 20.))));
     }
 }
+
+#[test]
+fn matching_revision_reuses_measured_ink_and_ports_until_the_key_changes() {
+    let mut editor: Editor = Editor::default();
+    let mut cache = CircuitCache::default();
+    let sink = RecordingCanvasSink::default();
+    let p = painter(&sink);
+    let pin = editor
+        .session
+        .circuit
+        .add_component(Component::new(Kind::Constant, Point::new(100, 100)));
+    let wire = editor
+        .session
+        .circuit
+        .add_wire(Point::new(100, 100), Point::new(200, 100))
+        .unwrap();
+    editor_circuit(&p, &viewport(), &editor, &mut cache);
+    let original = sink.take();
+    let bounds = cache.visual_bounds()[0].unwrap();
+    let generation = cache.working_generation();
+    let id = editor.session.context.active;
+    let revision = editor.session.circuit_revision();
+    // An intentionally different argument with the same key distinguishes
+    // key-only reuse from an equality check on a genuinely identical circuit.
+    cache.synchronize_revision(&Circuit::default(), id, revision, &BTreeSet::new());
+    assert_eq!(cache.visual_bounds(), &[Some(bounds)]);
+    editor_circuit(&p, &viewport(), &editor, &mut cache);
+    assert_eq!(cache.working_generation(), generation);
+    let port = |ops: &[DrawOp], x: f32| {
+        ops.iter()
+            .any(|op| matches!(op, DrawOp::Circle{center,..} if *center == PointF::new(x,100.)))
+    };
+    assert!(port(&original, 100.) && port(&sink.take(), 100.));
+    editor.session.selection.insert(wire);
+    editor_circuit(&p, &viewport(), &editor, &mut cache);
+    assert!(cache.selected_net().contains(&wire));
+    assert_eq!(cache.working_generation(), generation);
+    editor.session.selection.clear();
+    editor_circuit(&p, &viewport(), &editor, &mut cache);
+    assert!(cache.selected_net().is_empty());
+    sink.take();
+    editor
+        .session
+        .circuit
+        .move_selection(&BTreeSet::from([pin]), Point::new(50, 0));
+    editor_circuit(&p, &viewport(), &editor, &mut cache);
+    assert!(port(&sink.take(), 150.));
+    assert_ne!(cache.visual_bounds()[0], Some(bounds));
+    assert_ne!(cache.working_generation(), generation);
+    // An unversioned call must not leave its predecessor's key valid.
+    cache.synchronize(&Circuit::default(), &BTreeSet::new());
+    editor_circuit(&p, &viewport(), &editor, &mut cache);
+    assert_eq!(cache.visual_bounds().len(), 1);
+}
+
+#[test]
+fn working_revision_invalidates_geometry_for_previews_transactions_and_navigation() {
+    let mut editor: Editor = Editor::default();
+    let other = editor.session.project.add("other".into()).unwrap();
+    let mut cache = CircuitCache::default();
+    let mut last = 0;
+    let mut check = |e: &Editor| {
+        let s = &e.session;
+        let revision = s.circuit_revision();
+        assert!(revision > last);
+        last = revision;
+        let generation = cache.working_generation();
+        cache.synchronize_revision(&s.circuit, s.context.active, revision, &s.selection);
+        assert_ne!(generation, cache.working_generation());
+        assert_eq!(cache.markers(), markers(&s.circuit));
+        assert_eq!(cache.visual_bounds().len(), s.circuit.components.len());
+    };
+    check(&editor);
+    editor.set_tool(Tool::Place(Kind::Constant));
+    editor.place(Point::new(100, 100));
+    check(&editor);
+    editor.nudge(Point::new(10, 0));
+    check(&editor);
+    let published = editor.session.revision();
+    let mut c = editor.session.circuit.components[0].clone();
+    c.label = "preview".into();
+    editor.update_property(c);
+    assert_eq!(editor.session.revision(), published);
+    check(&editor);
+    editor.commit_properties();
+    let before = editor.snapshot();
+    editor
+        .session
+        .circuit
+        .add_wire(Point::ZERO, Point::new(80, 0))
+        .unwrap();
+    check(&editor);
+    editor.record(before);
+    editor.select_all();
+    editor.delete();
+    check(&editor);
+    editor.undo();
+    check(&editor);
+    editor.redo();
+    check(&editor);
+    assert!(editor.session.switch_circuit(other));
+    check(&editor);
+    editor.replace_document(Default::default(), Default::default());
+    check(&editor);
+}

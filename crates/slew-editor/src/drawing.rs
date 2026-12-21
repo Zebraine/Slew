@@ -61,6 +61,43 @@ pub fn circuit(
     display: crate::settings::EditorDisplay,
 ) {
     cache.synchronize(circuit, selection);
+    paint_circuit(p, canvas, circuit, selection, simulation, cache, display);
+}
+
+/// Paint the editor working copy without comparing document contents per frame.
+pub fn editor_circuit(
+    p: &Painter,
+    canvas: &Viewport,
+    editor: &crate::Editor<impl crate::editor::ProjectObserver>,
+    cache: &mut CircuitCache,
+) {
+    let session = &editor.session;
+    cache.synchronize_revision(
+        &session.circuit,
+        session.context.active,
+        session.circuit_revision(),
+        &session.selection,
+    );
+    paint_circuit(
+        p,
+        canvas,
+        &session.circuit,
+        &session.selection,
+        &editor.simulation.view,
+        cache,
+        editor.display,
+    );
+}
+
+fn paint_circuit(
+    p: &Painter,
+    canvas: &Viewport,
+    circuit: &Circuit,
+    selection: &BTreeSet<Id>,
+    simulation: &SimulationView,
+    cache: &mut CircuitCache,
+    display: crate::settings::EditorDisplay,
+) {
     p.sink.begin_geometry(cache.working_generation());
     let accent = p.accent.base;
     let paint = p.palette;

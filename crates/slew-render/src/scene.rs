@@ -143,15 +143,7 @@ impl SceneSink {
             settings.show_grid,
             settings.show_origin_marker,
         );
-        drawing::circuit(
-            &p,
-            &viewport,
-            &editor.session.circuit,
-            &editor.session.selection,
-            &editor.simulation.view,
-            &mut self.cache.borrow_mut(),
-            editor.display,
-        );
+        drawing::editor_circuit(&p, &viewport, editor, &mut self.cache.borrow_mut());
         input.and_then(|i| {
             if i.down || i.dragging {
                 // In-progress geometry has not been published to the document.

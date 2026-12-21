@@ -343,7 +343,7 @@ impl<O: ProjectObserver> Editor<O> {
                     let next = Point::snapped(world.x, world.y) - *start;
                     if next != *delta {
                         *delta = next;
-                        self.session.circuit = before.circuit().clone();
+                        *self.session.circuit = before.circuit().clone();
                         self.session.circuit.move_selection(&before.selection, next);
                     }
                 }
@@ -395,7 +395,7 @@ impl<O: ProjectObserver> Editor<O> {
                     horizontal,
                 } if snap != *end => {
                     *end = snap;
-                    self.session.circuit = before.circuit().clone();
+                    *self.session.circuit = before.circuit().clone();
                     self.session.circuit.wires.retain(|w| w.id != *id);
                     self.session.selection = self
                         .session

@@ -100,6 +100,7 @@ fn extent(c: &Component, ports: &[Point]) -> RectF {
 #[derive(Default)]
 pub struct CircuitCache {
     document: Option<Circuit>,
+    key: Option<(Id, u64)>,
     generation: u64,
     bodies: Index,
     segments: Index,
@@ -148,7 +149,27 @@ impl CircuitCache {
         self.bodies.query(world, &mut self.visible_bodies);
     }
     pub fn synchronize(&mut self, circuit: &Circuit, selection: &BTreeSet<Id>) {
+        self.key = None;
         let changed = self.document.as_ref() != Some(circuit);
+        self.update(circuit, selection, changed);
+    }
+
+    /// The revision must uniquely identify the working copy, including
+    /// unpublished gestures and document replacements that reuse circuit IDs.
+    pub fn synchronize_revision(
+        &mut self,
+        circuit: &Circuit,
+        id: Id,
+        revision: u64,
+        selection: &BTreeSet<Id>,
+    ) {
+        let key = Some((id, revision));
+        let changed = self.key != key;
+        self.key = key;
+        self.update(circuit, selection, changed);
+    }
+
+    fn update(&mut self, circuit: &Circuit, selection: &BTreeSet<Id>, changed: bool) {
         if changed {
             let ports: Vec<_> = circuit.components.iter().map(Component::ports).collect();
             if self.ports != ports
@@ -173,8 +194,6 @@ impl CircuitCache {
                     .collect();
                 self.ports = ports;
             }
-            // Comparing document values catches in-progress gestures and undo/redo as well
-            // as project replacement, including reused IDs. No mutation hook can be missed.
             self.generation = self.generation.wrapping_add(1);
             self.query_rect = None;
             self.bodies = Index::build(
@@ -197,6 +216,9 @@ impl CircuitCache {
             self.measured_zoom = vec![0.; circuit.components.len()];
             self.document = Some(circuit.clone());
             self.visual_bounds = vec![None; circuit.components.len()];
+        }
+        if !changed && selection.is_empty() && self.selection.is_empty() {
+            return;
         }
         if changed || self.selection != *selection {
             self.selected_net = connectivity::selected_wires(circuit, selection);

@@ -33,13 +33,48 @@ fn next_revision() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// A preview may change without publishing a document revision. Every
+/// mutable borrow receives a fresh identity, including direct field edits.
+/// Cloning through Deref copies only the circuit, never its cache identity.
+#[derive(Debug)]
+pub struct WorkingCircuit {
+    value: Circuit,
+    revision: u64,
+}
+
+impl std::ops::Deref for WorkingCircuit {
+    type Target = Circuit;
+    fn deref(&self) -> &Circuit {
+        &self.value
+    }
+}
+
+impl std::ops::DerefMut for WorkingCircuit {
+    fn deref_mut(&mut self) -> &mut Circuit {
+        self.revision = next_revision();
+        &mut self.value
+    }
+}
+
+impl PartialEq<Circuit> for WorkingCircuit {
+    fn eq(&self, other: &Circuit) -> bool {
+        self.value == *other
+    }
+}
+
+impl PartialEq<WorkingCircuit> for Circuit {
+    fn eq(&self, other: &WorkingCircuit) -> bool {
+        other == self
+    }
+}
+
 pub struct EditSession {
     revision: u64,
     pub(super) checkpoint: u64,
     pub project: Project,
     /// Independent working copy for gestures and grouped property edits. Publish
     /// it with `synchronize`; reload it after replacing project definitions.
-    pub circuit: Circuit,
+    pub circuit: WorkingCircuit,
     pub context: Context,
     pub selection: BTreeSet<Id>,
 }
@@ -56,7 +91,10 @@ impl EditSession {
         Self {
             revision,
             checkpoint: revision,
-            circuit: project.main_circuit().circuit.clone(),
+            circuit: WorkingCircuit {
+                value: project.main_circuit().circuit.clone(),
+                revision,
+            },
             context: Context {
                 active: project.main,
                 root: project.main,
@@ -72,6 +110,11 @@ impl EditSession {
     /// unpublished drag previews leave this unchanged.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Identity of the working geometry, including unpublished previews.
+    pub fn circuit_revision(&self) -> u64 {
+        self.circuit.revision
     }
 
     /// Save-point identity follows undo and redo. Unlike the monotonic
@@ -119,7 +162,7 @@ impl EditSession {
     }
 
     pub fn reload(&mut self) {
-        self.circuit = self
+        *self.circuit = self
             .project
             .circuit(self.context.active)
             .unwrap()

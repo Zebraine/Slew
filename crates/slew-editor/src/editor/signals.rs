@@ -40,7 +40,7 @@ impl HoverIndex {
         tolerance: f32,
     ) -> HoverHit {
         let session = &editor.session;
-        let key = (session.revision(), session.context.active);
+        let key = (session.circuit_revision(), session.context.active);
         if self.source == Some(key)
             && let Some((point, t, hit)) = self.last
             && point == world
