@@ -195,9 +195,12 @@ impl<O: ProjectObserver> Editor<O> {
         }
         rect
     }
-    pub fn selection_bounds(&self) -> Option<RectF> {
-        let rect = self.schematic_bounds(|id| self.session.selection.contains(&id));
+    pub fn bounds_for(&self, ids: &BTreeSet<Id>) -> Option<RectF> {
+        let rect = self.schematic_bounds(|id| ids.contains(&id));
         rect.is_finite().then_some(rect)
+    }
+    pub fn selection_bounds(&self) -> Option<RectF> {
+        self.bounds_for(&self.session.selection)
     }
     pub fn snapshot(&self) -> Snapshot {
         self.session.snapshot()

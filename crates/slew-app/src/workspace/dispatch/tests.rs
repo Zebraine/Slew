@@ -251,7 +251,6 @@ fn sidebar_actions_keep_tab_search_and_fold_state_consistent() {
     s.apply(Action::Group("gates".into()));
     assert!(s.navigation.toggled.is_empty());
     s.apply(Action::Section(1));
-    s.apply(Action::Section(4));
     assert!(matches!(s.act(Action::Issues), ActionEffect::RevealIssues));
     assert_eq!(s.collapsed, BTreeSet::from([1]));
     s.apply(Action::Section(1));

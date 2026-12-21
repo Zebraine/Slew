@@ -95,7 +95,7 @@ pub(super) fn workspace(s: &State, t: Theme, width: f32, height: f32) -> El {
     );
     // Wires as well as components can report live values. Invalidate the
     // whole selected form on every delivery, including plugin action state.
-    let live = !s.m.editor.session.selection.is_empty() || !v.issues.is_empty();
+    let live = !s.m.editor.session.selection.is_empty();
     let inspector_key = (
         s.m.version,
         s.generation,

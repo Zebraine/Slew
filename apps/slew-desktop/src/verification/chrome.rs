@@ -688,13 +688,24 @@ fn issue_rows_show_full_hints_and_frame_schematic_targets() {
     w.click("diagnostics");
     let height = ui::chrome(&w.rt.state).row;
     let nodes = w.rt.elements();
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n.key.as_deref() == Some("revealIssues"))
+    );
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n.path.contains("/inspector/section-4"))
+    );
     for message in &messages {
         let rows: Vec<_> = nodes
             .iter()
             .filter(|n| n.label.as_ref() == Some(message))
             .collect();
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 1);
         for row in rows {
+            assert!(row.path.contains("/issueList/"));
             assert!((row.rect[3] - height).abs() < 1.);
             let label = nodes
                 .iter()
@@ -705,28 +716,43 @@ fn issue_rows_show_full_hints_and_frame_schematic_targets() {
     }
     w.rest_on("issue1");
     assert_eq!(w.tip_text(), messages[1]);
+    w.act(Action::Tool(Tool::Poke));
+    w.rt.state.view.camera.zoom = 0.75;
+    w.rt.state.view.camera.pan(Vec2F::splat(-9000.));
+    w.click("issue0");
+    w.frame(None);
+    assert_eq!(w.rt.state.view.camera.zoom, 0.75);
+    assert_eq!(w.rt.state.m.editor.tool, Tool::Poke);
+    assert!(
+        w.rt.state
+            .view
+            .screen_vec(expected.center().to_vec())
+            .distance(w.rt.state.view.rect.center())
+            < 1.
+    );
     w.act(Action::Mode(true));
     assert!(w.rt.state.art());
+    w.rt.state.view.camera.zoom = 0.75;
     w.rt.state.view.camera.pan(Vec2F::splat(-9000.));
     w.click("issue0");
     w.frame(None);
     let s = &w.rt.state;
     assert!(!s.art());
-    assert_eq!(s.m.editor.tool, Tool::Select);
+    assert_eq!(s.m.editor.tool, Tool::Poke);
     assert_eq!(s.m.editor.session.selection, targets);
     let view = s.view;
+    assert_eq!(view.camera.zoom, 0.75);
     assert!(
         view.screen_vec(expected.center().to_vec())
             .distance(view.rect.center())
             < 1.
     );
-    for point in [expected.min, expected.max] {
-        assert!(view.rect.contains(view.screen_vec(point.to_vec())));
-    }
     for ids in [Default::default(), [u64::MAX].into()] {
         w.act(Action::Issue(ids));
         assert_eq!(w.rt.state.view.camera.offset, view.camera.offset);
         assert_eq!(w.rt.state.view.camera.zoom, view.camera.zoom);
+        assert_eq!(w.rt.state.m.editor.session.selection, targets);
+        assert_eq!(w.rt.state.m.editor.tool, Tool::Poke);
     }
     w.close()
 }

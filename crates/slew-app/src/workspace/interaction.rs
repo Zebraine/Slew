@@ -6,7 +6,6 @@ use crate::{
 use slew_core::Id;
 use slew_editor::{
     SimulationAction, appearance,
-    editor::Tool,
     project::{CircuitCommand, NameDialog},
     shortcuts::Command,
     workspace::shortcuts::Commands,
@@ -158,9 +157,10 @@ impl WorkspaceState {
                 }
             }
             Action::Issue(ids) => {
-                m.appearance.leave(&mut m.editor);
-                m.editor.set_tool(Tool::Select);
-                m.editor.session.selection = ids
+                if m.editor.bounds_for(&ids).is_some() {
+                    m.appearance.leave(&mut m.editor);
+                    m.editor.session.selection = ids;
+                }
             }
             Action::Tool(t) => {
                 m.editor.session.context.appearance_mode = false;

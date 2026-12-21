@@ -284,17 +284,6 @@ impl Form {
                 }
             }
         }
-        let issues = &e.simulation.view.issues;
-        if !issues.is_empty() {
-            f.rows
-                .push(Row::Section(4, tf!("Simulation issues ({})", issues.len())));
-            for issue in issues.iter().take(32) {
-                f.button(&issue.message, Action::Issue(issue.targets.clone()), true)
-            }
-            if issues.len() > 32 {
-                f.note(tr("Showing the first 32 issues."))
-            }
-        }
         f
     }
     fn label(&mut self, l: &mut slew_core::CircuitLabel) {

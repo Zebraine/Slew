@@ -141,10 +141,7 @@ pub fn dispatch_action(ctx: ActionContext<'_>, action: Action) -> ActionEffect {
             }
             applied
         }
-        Action::Issues => {
-            ctx.collapsed.remove(&4);
-            Effect::RevealIssues
-        }
+        Action::Issues => Effect::RevealIssues,
         Action::Generate | Action::Revert => {
             Effect::ShowModal(Modal::Package(matches!(action, Action::Generate)))
         }

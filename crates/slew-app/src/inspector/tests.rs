@@ -476,7 +476,7 @@ fn only_sr_latches_can_drop_enable_and_layout_changes_keep_manual_control_positi
 }
 
 #[test]
-fn circuit_inspector_keeps_label_and_issues_but_only_selected_components_are_live() {
+fn circuit_inspector_keeps_label_without_simulation_issues_and_only_selected_components_are_live() {
     let mut m = selected(Component::new(Kind::Button, Point::ZERO));
     let id = target(&m).id;
     let rows = Form::build(&m).rows;
@@ -498,10 +498,10 @@ fn circuit_inspector_keeps_label_and_issues_but_only_selected_components_are_liv
     assert!(
         matches!(&rows[..], [Row::Header(_), Row::Note(_), Row::Section(2,_), Row::Field(0, label, _), ..] if label == tr("Circuit label"))
     );
-    assert!(!rows.iter().any(|r| matches!(r, Row::Section(0, _))));
-    assert!(
-        matches!(rows.last(), Some(Row::Button(_, Action::Issue(ids), true)) if ids.contains(&id))
-    );
+    assert!(!rows.iter().any(|r| matches!(
+        r,
+        Row::Section(0 | 4, _) | Row::Button(_, Action::Issue(_), _)
+    )));
 }
 
 #[test]

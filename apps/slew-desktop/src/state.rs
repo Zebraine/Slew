@@ -487,7 +487,10 @@ impl State {
         ) {
             self.shell.nav.focused = None
         }
-        let locate = matches!(a, Action::Issue(_));
+        let locate = match &a {
+            Action::Issue(ids) => Some(ids.clone()),
+            _ => None,
+        };
         let old = (self.m.active_circuit(), self.art());
         let mut layout = self.m.layout;
         let effect = with_language(self.m.language(), || {
@@ -558,16 +561,12 @@ impl State {
         self.collect_effects();
         self.sync(Trigger::Workspace);
         // Switching from appearance normally schedules a full fit on the next frame.
-        if locate && let Some(bounds) = self.m.editor.selection_bounds() {
+        if let Some(ids) = locate
+            && let Some(bounds) = self.m.editor.bounds_for(&ids)
+        {
             self.fit = false;
             let size = self.view.rect.size();
-            let available = (size - Vec2F::splat(80.)).max(Vec2F::splat(1.));
-            let span = bounds.size().max(Vec2F::splat(1.));
-            let zoom = (available.x / span.x)
-                .min(available.y / span.y)
-                .clamp(slew_editor::geometry::MIN_ZOOM, 2.);
-            self.view.camera.zoom = zoom;
-            self.view.camera.offset = size * 0.5 - bounds.center().to_vec() * zoom;
+            self.view.camera.offset = size * 0.5 - bounds.center().to_vec() * self.view.camera.zoom;
         }
         self.update_hover();
     }

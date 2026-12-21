@@ -805,16 +805,6 @@ fn inspector(s: &State, t: Theme) -> El {
                 ),
         );
     }
-    let issues = s.m.editor.simulation.view.issues.len();
-    if issues > 0 {
-        header = header.child(
-            button(t, &format!("! {issues}"), false)
-                .key("revealIssues")
-                .border(1., t.danger)
-                .help(tr("Issues"))
-                .on_press(|s: &mut State| s.act(Action::Issues, [0.; 2])),
-        );
-    }
     let mut panel = col()
         .grow(1.)
         .min_h(0.)
@@ -907,10 +897,6 @@ fn inspector(s: &State, t: Theme) -> El {
                 .w_full()
                 .key(format!("port{id}")),
             ),
-            Row::Button(title, a @ Action::Issue(_), _) => {
-                panel = panel.child(issue_button(t, title, a, format!("{target}-{key}")));
-                continue;
-            }
             Row::Button(title, a, enabled) => item(
                 t,
                 Item::new(title.clone(), a).enabled(enabled),
