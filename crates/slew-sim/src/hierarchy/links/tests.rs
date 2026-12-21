@@ -23,6 +23,64 @@ fn compare(a: &ProjectSimulator, b: &ProjectSimulator) {
 }
 
 #[test]
+fn consecutive_inputs_share_only_their_own_target_across_pull_edits() {
+    let mut project = Project::default();
+    let child = project.add("pair".into()).unwrap();
+    let circuit = &mut project.circuit_mut(child).unwrap().circuit;
+    for y in [100, 200] {
+        let mut pin = Component::new(Kind::Pin, Point::new(100, y));
+        pin.pin.three_state = true;
+        pin.pin.pull = PinPull::Up;
+        circuit.add_component(pin);
+    }
+    let mut sources = vec![];
+    for y in [100, 300] {
+        let part = project.instance(child, Point::new(300, y)).unwrap();
+        let root = &mut project.main_circuit_mut().circuit;
+        for port in part.ports() {
+            let mut pin = Component::new(Kind::Pin, port);
+            pin.pin.three_state = true;
+            sources.push(root.add_component(pin));
+        }
+        root.add_component(part);
+    }
+    let local = project
+        .main_circuit_mut()
+        .circuit
+        .add_component(Component::new(Kind::Pin, Point::ZERO));
+    let mut fast = ProjectSimulator::default();
+    let mut slow = ProjectSimulator::default();
+    for pull in [PinPull::Up, PinPull::Down] {
+        project.circuit_mut(child).unwrap().circuit.components[0]
+            .pin
+            .pull = pull;
+        for sim in [&mut fast, &mut slow] {
+            sim.synchronize(&project, project.main);
+            sim.reset();
+        }
+        for pattern in [None, Some(0b1001), Some(0b0110), None] {
+            for sim in [&mut fast, &mut slow] {
+                sim.toggle_input(local, 0);
+                for (i, &source) in sources.iter().enumerate().rev() {
+                    if let Some(bits) = pattern {
+                        sim.set_input(source, (bits >> i) & 1);
+                    } else {
+                        sim.set_input_unknown_at(&[], source);
+                    }
+                }
+            }
+            assert_eq!(fast.settle(), without_acceleration(|| slow.settle()));
+            compare(&fast, &slow);
+            let Cache::Bound(links) = &fast.links else {
+                panic!("expected bound hierarchy")
+            };
+            assert_eq!(links.last.len(), 4);
+            assert!(links.topology.heads.contains(&usize::MAX));
+        }
+    }
+}
+
+#[test]
 fn dirty_fanout_and_initial_x_match_unindexed_batches_across_root_changes() {
     let mut project = Project::default();
     let child = project.add("pulled".into()).unwrap();

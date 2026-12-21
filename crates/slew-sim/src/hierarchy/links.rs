@@ -18,10 +18,11 @@ pub(super) enum Cache {
 }
 
 struct Link {
-    bridge: usize,
+    // First bridge in this run to the same instance.
+    target: usize,
     next: usize,
     driver: usize,
-    pin: Option<usize>,
+    pin: Option<(Id, slew_core::PinPull)>,
 }
 
 pub(super) struct Topology {
@@ -66,6 +67,7 @@ impl Topology {
         let mut destinations = Vec::with_capacity(count);
         let mut links = Vec::with_capacity(count);
         for active in &schedule.active {
+            let mut previous: Option<usize> = None;
             for &bridge in &active.outgoing {
                 let b = &bridges[bridge];
                 let (src, port, dest, key) = b.endpoints();
@@ -81,17 +83,15 @@ impl Topology {
                 let pin = if b.output {
                     None
                 } else {
-                    Some(
-                        target
-                            .circuit
-                            .components
-                            .iter()
-                            .position(|c| c.id == b.pin)?,
-                    )
+                    Some((b.pin, target.circuit.component(b.pin)?.pin.pull))
                 };
                 destinations.push((dest, driver));
+                let target = previous
+                    .filter(|&i| bridges[i].endpoints().2 == dest)
+                    .unwrap_or(bridge);
+                previous = Some(target);
                 links.push(Link {
-                    bridge,
+                    target,
                     next: heads[net],
                     driver,
                     pin,
@@ -129,8 +129,12 @@ impl Links {
         }))
     }
 
-    fn gather(&mut self, net: usize, value: Value) {
-        let mut i = self.topology.heads[net];
+    fn gather(&mut self, base: usize, net: usize, values: &[Value]) {
+        let mut i = self.topology.heads[base + net];
+        if i == usize::MAX {
+            return;
+        }
+        let value = values[net];
         while i != usize::MAX {
             let link = &self.topology.links[i];
             if self.last[i] != Some(value) {
@@ -154,32 +158,40 @@ impl Links {
             && let Some(dense) = &sim.dense
         {
             for &i in &dense.changed.items {
-                self.gather(base + i, sim.values[i]);
+                self.gather(base, i, &sim.values);
             }
         } else {
-            for (i, &value) in sim.values.iter().enumerate() {
-                self.gather(base + i, value);
+            for i in 0..sim.values.len() {
+                self.gather(base, i, &sim.values);
             }
         }
-        self.deltas.sort_unstable();
-        for &i in &self.deltas {
-            let b = &bridges[self.topology.links[i].bridge];
-            let link = &self.topology.links[i];
-            let mut value = self.last[i].unwrap();
-            let target = if b.output { &b.parent } else { &b.child };
+        if self.deltas.len() > 1 {
+            self.deltas.sort_unstable();
+        }
+        // Reuse a destination borrow only within a run in bridge order.
+        let links = &self.topology.links;
+        for run in self
+            .deltas
+            .chunk_by(|&a, &b| links[a].target == links[b].target)
+        {
+            let target = bridges[links[run[0]].target].endpoints().2;
             let sim = &mut states.get_mut(target).unwrap().sim;
-            if let Some(component) = link.pin {
-                let Some(input) = sim.inputs.get_mut(&b.pin) else {
-                    continue;
-                };
-                // Compare before pulling, including an initially floating pin.
-                if *input == value {
-                    continue;
+            for &i in run {
+                let link = &links[i];
+                let mut value = self.last[i].unwrap();
+                if let Some((pin, pull)) = link.pin {
+                    let Some(input) = sim.inputs.get_mut(&pin) else {
+                        continue;
+                    };
+                    // Compare before pulling, including an initially floating pin.
+                    if *input == value {
+                        continue;
+                    }
+                    value = pins::apply_pull(pull, value);
+                    *input = value;
                 }
-                value = pins::pulled(&sim.circuit.components[component], value);
-                *input = value;
+                sim.schedule_indexed(link.driver, value);
             }
-            sim.schedule_indexed(link.driver, value);
         }
     }
 }

@@ -137,6 +137,35 @@ fn sparse_updates_skip_unrelated_nets_and_masked_driver_changes_stop_at_the_bus(
 }
 
 #[test]
+fn direct_route_preserves_raw_drive_when_net_width_differs() {
+    let mut circuit = Circuit::default();
+    let port = pin(&mut circuit, Point::ZERO, 4).0;
+    let network = Network::compile(&circuit);
+    let driver = network.driver_indices[&port];
+    let route = network.route(driver);
+    let net = network.ports[&port];
+    let mut state = Resolution::new(&network, &BTreeMap::new());
+    let mut values = state.values(&network);
+    let mut changed = WorkSet::new(values.len());
+    for (drive, expected, dirty) in [
+        (Value::known(2, 2), "XX10", true),
+        (Value::known(8, 10), "1010", true),
+        (Value::known(8, 26), "1010", false),
+        (Value::filled(1, Bit::Error), "XXXE", true),
+    ] {
+        state.update_indexed(
+            &network,
+            std::iter::once((driver, route, drive)),
+            &mut values,
+            &mut changed,
+        );
+        assert_eq!(state.drive(driver), Some(drive));
+        assert_eq!(values[net].binary(), expected);
+        assert_eq!(changed.contains(net), dirty);
+    }
+}
+
+#[test]
 fn indexed_batches_skip_direct_bits_and_resolve_only_changed_shared_planes() {
     let mut c = Circuit::default();
     let direct = pin(&mut c, Point::ZERO, 32).0;
@@ -150,7 +179,7 @@ fn indexed_batches_skip_direct_bits_and_resolve_only_changed_shared_planes() {
     let network = Network::compile(&c);
     assert!(matches!(
         network.route(network.driver_indices[&direct]),
-        Route::Direct(_)
+        Route::Direct { width: 32, .. }
     ));
     for p in [shared, other, mismatch] {
         assert!(matches!(

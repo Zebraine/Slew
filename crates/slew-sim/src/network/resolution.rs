@@ -9,7 +9,7 @@ mod tests;
 /// deduplicated and sorted by canonical group, so cannot index a packed mask.
 #[derive(Clone, Copy)]
 pub(crate) enum Route {
-    Direct(usize),
+    Direct { net: usize, width: u8 },
     Shared(usize),
 }
 impl Network {
@@ -26,7 +26,10 @@ impl Network {
                     && self.bit_pulls[bit] == Bit::Unknown
             })
         {
-            Route::Direct(index)
+            Route::Direct {
+                net: index,
+                width: net.width,
+            }
         } else {
             Route::Shared(index)
         }
@@ -125,9 +128,8 @@ impl Resolution {
         // optional (driver, route, bus) tuple for each iterator step.
         updates.for_each(|(driver, route, value)| {
             let net = match route {
-                Route::Direct(n) => {
+                Route::Direct { net: n, width } => {
                     self.drivers[driver] = Some(value);
-                    let width = network.nets[n].width;
                     let value = if value.width() == width {
                         value
                     } else {

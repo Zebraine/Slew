@@ -348,4 +348,21 @@ fn cancelled_and_replaced_dense_writes_match_compact_materialization() {
     }
     compare(&mut fast, &mut compact);
     assert_eq!(fast.drive_value(output, 0), Some(Value::known(32, 3)));
+
+    // Releasing the layout must preserve both the committed evaluator
+    // output and the final pending drive after cancellation and replacement.
+    for sim in [&mut fast, &mut compact] {
+        sim.set_input(input, 0);
+        sim.set_input(input, 3);
+        sim.set_input(input, u32::MAX);
+    }
+    fast.release_dense();
+    assert_eq!(fast.drives, compact.drives);
+    assert_eq!(fast.pending, compact.pending);
+    assert_eq!(fast.settle(), compact.settle());
+    assert_eq!(fast.values, compact.values);
+    assert_eq!(
+        fast.drive_value(output, 0),
+        Some(Value::known(32, u32::MAX))
+    );
 }
