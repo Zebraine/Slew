@@ -77,3 +77,13 @@ fn invalid_or_unsupported_images_are_rejected_with_line_numbers() {
         Err(HexError::TooLarge)
     );
 }
+
+#[test]
+fn sparse_image_export_round_trips_without_expanding_ranges() {
+    let mut contents = MemoryContents::default();
+    contents.set(1, u32::MAX);
+    contents.fill(12, 1 << 24, 0xdeadbeef);
+    let encoded = serialize_hex(&contents).unwrap();
+    assert!(encoded.len() < 64);
+    assert_eq!(parse_hex(&encoded, 24, 32).unwrap(), contents);
+}

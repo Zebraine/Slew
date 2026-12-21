@@ -9,21 +9,27 @@ fn png_export_protects_changed_files_read_only_targets_and_recovery_directory() 
     let preferences = Preferences::at(Some(temp.path("preferences.json")), &mut ws);
     let files = Files::default();
     let path = temp.path("existing.png");
-    let target = files.image_target(&path, &preferences).unwrap();
+    let target = files
+        .export_target(Mode::ExportImage, &path, &preferences)
+        .unwrap();
     fs::write(&path, b"created after picker").unwrap();
     assert!(
         target
             .write(&tiny_skia::Pixmap::new(1, 1).unwrap().encode_png().unwrap())
             .is_err()
     );
-    let target = files.image_target(&path, &preferences).unwrap();
+    let target = files
+        .export_target(Mode::ExportImage, &path, &preferences)
+        .unwrap();
     fs::write(&path, b"modified externally").unwrap();
     assert!(
         target
             .write(&tiny_skia::Pixmap::new(1, 1).unwrap().encode_png().unwrap())
             .is_err()
     );
-    let target = files.image_target(&path, &preferences).unwrap();
+    let target = files
+        .export_target(Mode::ExportImage, &path, &preferences)
+        .unwrap();
     let writable = fs::metadata(&path).unwrap().permissions();
     let mut readonly = writable.clone();
     readonly.set_readonly(true);
@@ -44,7 +50,7 @@ fn png_export_protects_changed_files_read_only_targets_and_recovery_directory() 
     ] {
         assert!(
             files
-                .image_target(&temp.path(invalid), &preferences)
+                .export_target(Mode::ExportImage, &temp.path(invalid), &preferences)
                 .is_err()
         );
     }

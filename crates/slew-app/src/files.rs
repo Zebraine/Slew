@@ -219,6 +219,33 @@ impl Files {
                     });
                 }
             }
+            FileAction::ExportMemory => {
+                if let Some(target) = workspace.editor.memory_import_target() {
+                    let c = target.component();
+                    let data = if c.kind == slew_core::Kind::Ram {
+                        workspace.editor.simulation.view.memories.get(&c.id)
+                    } else {
+                        Some(&c.memory.contents)
+                    };
+                    let Some(data) = data else {
+                        self.error(tr("Memory unavailable").into());
+                        return;
+                    };
+                    match slew_file::serialize_hex(data) {
+                        Ok(text) => {
+                            self.dialog = Some(Dialog::MemoryExport {
+                                picker: Picker::new(
+                                    Mode::ExportMemory,
+                                    self.directory.clone(),
+                                    "memory.hex",
+                                ),
+                                bytes: text.into_bytes(),
+                            })
+                        }
+                        Err(_) => self.error(tr("File exceeds the 8 MiB limit.").into()),
+                    }
+                }
+            }
             FileAction::ImportMemory => {
                 if let Some(target) = workspace.editor.memory_import_target() {
                     self.dialog = Some(Dialog::MemoryPicker {
@@ -389,7 +416,27 @@ impl Files {
         } else if dialog.is_settings() {
             self.respond_to_settings(dialog, response, preferences, workspace);
         } else {
-            self.respond(dialog, response, workspace, sim);
+            match (dialog, response) {
+                (Dialog::MemoryExport { bytes, .. }, Response::Pick(path)) => {
+                    match self.export_target(Mode::ExportMemory, &path, preferences) {
+                        Ok(target) if target.existing.is_some() => {
+                            self.dialog = Some(Dialog::ReplaceMemory { target, bytes });
+                        }
+                        Ok(target) => {
+                            if let Err(error) = target.write(&bytes) {
+                                self.error(tr(&error).into());
+                            }
+                        }
+                        Err(error) => self.error(tr(&error).into()),
+                    }
+                }
+                (Dialog::ReplaceMemory { target, bytes }, Response::Replace) => {
+                    if let Err(error) = target.write(&bytes) {
+                        self.error(tr(&error).into());
+                    }
+                }
+                (dialog, response) => self.respond(dialog, response, workspace, sim),
+            }
         }
     }
     fn respond(

@@ -11,6 +11,27 @@ pub enum HexError {
     Capacity { line: usize },
 }
 
+/// Write a standalone image without expanding sparse memories into individual words.
+pub fn serialize_hex(contents: &MemoryContents) -> Result<String, HexError> {
+    use std::fmt::Write;
+    let mut text = String::from("v2.0 raw\n");
+    let (mut start, mut word) = (0, 0);
+    for (end, next) in contents.boundaries() {
+        let count = end - start;
+        if count > 0 {
+            if count > 1 {
+                write!(text, "{count}*").unwrap();
+            }
+            writeln!(text, "{word:x}").unwrap();
+            if text.len() > crate::MAX_BYTES {
+                return Err(HexError::TooLarge);
+            }
+        }
+        (start, word) = (end, next);
+    }
+    Ok(text)
+}
+
 /// Read a `v2.0 raw` image. Missing addresses are zero; high data bits are truncated.
 /// Parsing is independent of the destination, so failure cannot partially replace it.
 pub fn parse_hex(text: &str, address_bits: u8, data_bits: u8) -> Result<MemoryContents, HexError> {

@@ -22,6 +22,14 @@ pub(super) enum Dialog {
         picker: Picker,
         target: Box<slew_editor::PluginImportTarget>,
     },
+    MemoryExport {
+        picker: Picker,
+        bytes: Vec<u8>,
+    },
+    ReplaceMemory {
+        target: super::image::ExportTarget,
+        bytes: Vec<u8>,
+    },
     Unsaved(super::NextDocument),
     ConfirmLegacy(PathBuf),
     Replace {
@@ -36,7 +44,7 @@ pub(super) enum Dialog {
         png: Vec<u8>,
     },
     ReplaceImage {
-        target: super::image::ImageTarget,
+        target: super::image::ExportTarget,
         png: Vec<u8>,
     },
     ImageMessage {
@@ -123,7 +131,10 @@ impl Dialog {
             Self::ConfirmLegacy(path) => H::ConfirmLegacy(path.clone()),
             Self::Replace { path, .. } => H::Replace(path.clone()),
             Self::ExportPreview(saved) => H::ExportPreview(saved.clone().unwrap_or_else(preview)),
-            Self::ImagePicker { picker, .. } => H::Picker(picker.clone()),
+            Self::ImagePicker { picker, .. } | Self::MemoryExport { picker, .. } => {
+                H::Picker(picker.clone())
+            }
+            Self::ReplaceMemory { target, .. } => H::Replace(target.path.clone()),
             Self::ReplaceImage { target, .. } => H::ReplaceImage(target.path.clone()),
             Self::ImageMessage { title, body } => H::ImageMessage {
                 title,

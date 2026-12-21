@@ -20,6 +20,7 @@ pub enum FileAction {
     Settings(SettingsFileAction),
     ChoosePluginFallback,
     ImportMemory,
+    ExportMemory,
     ImportPlugin {
         component: slew_core::Id,
         import: usize,

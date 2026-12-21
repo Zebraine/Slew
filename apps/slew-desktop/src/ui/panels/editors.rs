@@ -48,7 +48,17 @@ pub(super) fn memory(s: &State, t: Theme) -> El {
                 tr("Import"),
                 "import",
                 E::File(FileAction::ImportMemory),
-            )),
+            ))
+            .child(
+                event(
+                    s,
+                    t,
+                    tr("Export"),
+                    "exportMemory",
+                    E::File(FileAction::ExportMemory),
+                )
+                .unavailable(t, data.is_none()),
+            ),
     );
     let digits = part.bits.div_ceil(4) as usize;
     let addresses = s.m.memory.addresses(cap).collect::<Vec<_>>();

@@ -1097,6 +1097,18 @@ fn import_memory_images() {
             assert!(w.rt.state.doc.dirty);
         }
         assert_eq!(fs::read(&source).unwrap(), saved);
+        let export = path.with_extension("export.hex");
+        let _ = fs::remove_file(&export);
+        w.click("exportMemory");
+        w.picker_ready();
+        w.submit_path(&export);
+        assert!(w.rt.state.panels.host.is_none());
+        let saved = fs::read_to_string(&export).unwrap();
+        assert_eq!(
+            slew_file::parse_hex(&saved, 16, 8).unwrap(),
+            slew_file::parse_hex("v2.0 raw\nAB 12 34", 16, 8).unwrap()
+        );
+        fs::remove_file(export).unwrap();
         assert_eq!(w.rt.state.panels.hex.word, "AB");
         assert!(w.rt.a11y_json().contains("AB"));
         w.click("word2");

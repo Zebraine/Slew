@@ -32,7 +32,7 @@ mod transistors;
 mod write;
 mod xml;
 
-pub use hex::{HexError, parse_hex};
+pub use hex::{HexError, parse_hex, serialize_hex};
 pub use read::parse;
 pub use slew_core::Project as Document;
 pub use write::serialize;

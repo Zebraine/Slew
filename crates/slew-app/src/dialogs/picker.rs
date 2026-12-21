@@ -32,6 +32,7 @@ pub enum Mode {
     Open,
     Save(Format),
     Memory,
+    ExportMemory,
     Library,
     Plugin,
     ExportImage,
@@ -44,6 +45,7 @@ impl Mode {
         Some(match f {
             Open => Self::Open,
             Save | SaveAs => Self::Save(Format::Lrs),
+            ExportMemory => Self::ExportMemory,
             ImportMemory | ImportPlugin { .. } => Self::Memory,
             ImportLibrary => Self::Library,
             LoadPlugin => Self::Plugin,
@@ -64,6 +66,7 @@ impl Mode {
                 "Load Wasm Plugin…",
                 "Wasm plugins provide component graphics and behavior.",
             ),
+            Self::ExportMemory => ("Export memory image", "Memory images (*.hex)"),
             Self::Memory => (
                 "Import memory image",
                 "Logisim .hex · v2.0 raw · replaces all words",
@@ -89,7 +92,7 @@ impl Mode {
             Self::Save(f) => f.extension(),
             Self::Open | Self::Library => "circ",
             Self::Plugin => "wasm",
-            Self::Memory => "hex",
+            Self::Memory | Self::ExportMemory => "hex",
             Self::ExportImage => "png",
             Self::Settings(_) => "json",
         })
@@ -97,7 +100,10 @@ impl Mode {
     pub fn saving(self) -> bool {
         matches!(
             self,
-            Self::Save(_) | Self::ExportImage | Self::Settings(SettingsFileAction::Export)
+            Self::Save(_)
+                | Self::ExportImage
+                | Self::ExportMemory
+                | Self::Settings(SettingsFileAction::Export)
         )
     }
     pub fn accepts(self, path: &Path) -> bool {
@@ -128,7 +134,7 @@ impl Mode {
             return Err(match self {
                 Self::Settings(_) => "Choose a .json settings file.",
                 Self::ExportImage => "Choose a .png image file.",
-                Self::Memory => "Choose a regular .hex file.",
+                Self::Memory | Self::ExportMemory => "Choose a regular .hex file.",
                 Self::Plugin => "Choose a regular .wasm file.",
                 Self::Library => "Choose a regular .circ file.",
                 _ => "Choose a project file with the indicated extension.",
@@ -594,6 +600,7 @@ mod tests {
             (Mode::Open, "a.LRS"),
             (Mode::Save(Format::Circ), "a.circ"),
             (Mode::Memory, "a.HEX"),
+            (Mode::ExportMemory, "a.HEX"),
             (Mode::Plugin, "a.WASM"),
             (Mode::Library, "a.circ"),
             (Mode::ExportImage, "a.png"),

@@ -10,28 +10,29 @@ use std::{
     time::SystemTime,
 };
 
-pub(super) struct ImageTarget {
+pub(super) struct ExportTarget {
     pub(super) path: PathBuf,
-    existing: Option<(u64, SystemTime)>,
+    invalid: &'static str,
+    pub(super) existing: Option<(u64, SystemTime)>,
 }
 
-impl ImageTarget {
-    fn inspect(path: &Path) -> Result<Option<(u64, SystemTime)>, String> {
+impl ExportTarget {
+    fn inspect(path: &Path, invalid: &str) -> Result<Option<(u64, SystemTime)>, String> {
         match fs::symlink_metadata(path) {
             Ok(meta) if meta.is_file() => Ok(Some((
                 meta.len(),
                 meta.modified().map_err(|e| e.to_string())?,
             ))),
-            Ok(_) => Err("Choose a .png image file.".into()),
+            Ok(_) => Err(invalid.into()),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.to_string()),
         }
     }
 
-    pub(super) fn write(&self, png: &[u8]) -> Result<(), String> {
-        storage::atomic_replace(&self.path, png, None, || {
+    pub(super) fn write(&self, bytes: &[u8]) -> Result<(), String> {
+        storage::atomic_replace(&self.path, bytes, None, || {
             if storage::destination(&self.path)? != self.path
-                || Self::inspect(&self.path)? != self.existing
+                || Self::inspect(&self.path, self.invalid)? != self.existing
             {
                 return Err("The export destination changed. Choose the file again.".into());
             }
@@ -54,17 +55,20 @@ impl ImageTarget {
 }
 
 impl Files {
-    fn image_target(
+    pub(super) fn export_target(
         &self,
+        mode: Mode,
         selected: &Path,
         preferences: &Preferences,
-    ) -> Result<ImageTarget, String> {
+    ) -> Result<ExportTarget, String> {
         let path = storage::destination(selected)?;
-        if !path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
-        {
-            return Err("Choose a .png image file.".into());
+        let invalid = match mode {
+            Mode::ExportImage => "Choose a .png image file.",
+            Mode::ExportMemory => "Choose a regular .hex file.",
+            _ => unreachable!(),
+        };
+        if !mode.accepts(&path) {
+            return Err(invalid.into());
         }
         let recovery = preferences
             .recovery_directory()
@@ -76,8 +80,9 @@ impl Files {
         {
             return Err("Choose a separate file outside the recovery directory.".into());
         }
-        Ok(ImageTarget {
-            existing: ImageTarget::inspect(&path)?,
+        Ok(ExportTarget {
+            invalid,
+            existing: ExportTarget::inspect(&path, invalid)?,
             path,
         })
     }
@@ -125,7 +130,7 @@ impl Files {
                 return;
             }
             (Dialog::ImagePicker { png, .. }, Response::Pick(path)) => {
-                match self.image_target(&path, preferences) {
+                match self.export_target(Mode::ExportImage, &path, preferences) {
                     Ok(target) if target.existing.is_some() => {
                         self.dialog = Some(Dialog::ReplaceImage { target, png });
                         return;
