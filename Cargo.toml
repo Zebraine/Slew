@@ -58,3 +58,6 @@ todo = "warn"
 
 [profile.release.package.slew]
 strip = "symbols"
+
+[profile.release.package.slew-cli]
+strip = "symbols"

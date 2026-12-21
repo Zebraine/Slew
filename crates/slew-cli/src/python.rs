@@ -3,8 +3,8 @@ use crate::{Result, Service, io, native};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
-pub const SDK: &str = include_str!("../python/slew.py");
-pub const STUBS: &str = include_str!("../python/slew.pyi");
+pub static SDK: &str = include_str!("../python/slew.py");
+pub static STUBS: &str = include_str!("../python/slew.pyi");
 
 const PYRIGHT: &str = r#"{"stubPath": "typings", "typeCheckingMode": "standard"}
 "#;
