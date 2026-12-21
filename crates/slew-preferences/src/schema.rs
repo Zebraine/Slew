@@ -247,6 +247,14 @@ impl<R, W, P> File<R, W, P> {
             return Err("Unknown or invalid settings.");
         }
         let workspace = self.workspace.unwrap_or_default();
+        if let FontPreset::Named(name) = &self.editor.default_font_family
+            && (self.version < 20
+                || name.trim().is_empty()
+                || name.len() > 256
+                || name.chars().any(char::is_control))
+        {
+            return Err("Unknown or invalid settings.");
+        }
         if !self.files.valid_interval() {
             return Err("Invalid autosave interval.");
         }

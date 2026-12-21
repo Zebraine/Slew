@@ -4,9 +4,10 @@ use crate::{Accent, Density, Language};
 use slew_core::{GateSize, Radix};
 
 pub use slew_preferences::model::{
-    DefaultZoom, FileSettings, FontPreset, MaxFrameRate, TickHz, UiScale, WorkspaceSettings,
+    DefaultZoom, FileDialogMode, FileSettings, FontPreset, MaxFrameRate, TickHz, UiScale,
+    WorkspaceSettings,
 };
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub shortcuts: crate::shortcuts::Shortcuts,
     pub files: FileSettings,
@@ -92,7 +93,7 @@ pub struct EditorDisplay {
     pub show_connection_markers: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct PlacementDefaults {
     pub probe_radix: Radix,
     pub pin_bits: u8,
@@ -124,12 +125,12 @@ impl Settings {
         }
     }
 
-    pub fn placement_defaults(self) -> PlacementDefaults {
+    pub fn placement_defaults(&self) -> PlacementDefaults {
         PlacementDefaults {
             probe_radix: self.default_probe_radix,
             pin_bits: self.default_pin_bits.clamp(1, 32),
             gate_size: self.default_gate_size,
-            font_family: self.default_font_family,
+            font_family: self.default_font_family.clone(),
             font_bold: self.default_font_bold,
             font_italic: self.default_font_italic,
             font_size: self.default_font_size.map(|size| size.clamp(8, 32)),
@@ -149,7 +150,7 @@ impl Settings {
         self
     }
 
-    pub fn editor_display(self) -> EditorDisplay {
+    pub fn editor_display(&self) -> EditorDisplay {
         EditorDisplay {
             dark_artwork_contrast: self.dark_artwork_contrast,
             show_wire_values: self.show_wire_values,
@@ -174,7 +175,7 @@ impl Settings {
                 .with_changes(before.shortcuts, after.shortcuts)?;
         }
         for entry in super::registry::REGISTRY {
-            entry.merge(&mut self, before, after);
+            entry.merge(&mut self, &before, &after);
         }
         Ok(self)
     }

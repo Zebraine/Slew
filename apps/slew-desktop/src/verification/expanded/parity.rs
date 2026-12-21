@@ -394,7 +394,7 @@ fn framed_png_freezes_grid_camera_scale_and_palette_before_path_selection() {
     settings
         .colors_mut()
         .set(ColorSlot::Canvas, Some([12, 34, 56]));
-    w.rt.state.m.apply_settings(settings);
+    w.rt.state.m.apply_settings(settings.clone());
     w.rt.state.view.camera = Default::default();
     w.act(A::File(F::ExportImage));
     w.click("grid");

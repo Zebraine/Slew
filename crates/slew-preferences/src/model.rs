@@ -1,6 +1,6 @@
 pub const DEFAULT_TICK_HZ: u32 = 4;
 pub const MAX_TICK_HZ: u32 = 32768;
-pub const CONFIG_VERSION: u32 = 19;
+pub const CONFIG_VERSION: u32 = 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MaxFrameRate {
@@ -47,21 +47,24 @@ impl UiScale {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FontPreset {
     #[default]
     Dialog,
     Monospace,
     Serif,
+    #[serde(untagged)]
+    Named(std::sync::Arc<str>),
 }
 
 impl FontPreset {
-    pub fn family(self) -> &'static str {
+    pub fn family(&self) -> &str {
         match self {
             Self::Dialog => "Dialog",
             Self::Monospace => "Monospace",
             Self::Serif => "Serif",
+            Self::Named(name) => name,
         }
     }
 }
@@ -113,9 +116,18 @@ impl Default for WorkspaceSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FileDialogMode {
+    #[default]
+    BuiltIn,
+    System,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FileSettings {
+    pub file_dialog: FileDialogMode,
     pub autosave: bool,
     pub autosave_minutes: u8,
     pub backup_before_save: bool,
@@ -128,6 +140,7 @@ impl FileSettings {
 impl Default for FileSettings {
     fn default() -> Self {
         Self {
+            file_dialog: FileDialogMode::default(),
             autosave: true,
             autosave_minutes: 5,
             backup_before_save: false,

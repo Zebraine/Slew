@@ -55,6 +55,7 @@ pub enum Control {
     Frequency,
     RecentLimit,
     AutosaveMinutes,
+    FileDialog,
     ProbeRadix,
     Integer(fn(&mut Settings) -> &mut u8, std::ops::RangeInclusive<u8>),
     FontFamily,
@@ -317,6 +318,13 @@ registry![
         Control::Toggle(|s| &mut s.truth_table)
     ),
     (
+        "files.file_dialog",
+        Files,
+        "File dialog",
+        "Choose the system file dialog or Slew’s built-in file picker.",
+        Control::FileDialog
+    ),
+    (
         "files.autosave",
         Files,
         "Autosave",
@@ -404,6 +412,7 @@ impl Entry {
             Control::FontSize => target.default_font_size = source.default_font_size,
             Control::GateSize => target.default_gate_size = source.default_gate_size,
             Control::Zoom => target.default_zoom = source.default_zoom,
+            Control::FileDialog => target.files.file_dialog = source.files.file_dialog,
             Control::AutosaveMinutes => {
                 target.files.autosave_minutes = source.files.autosave_minutes
             }
@@ -411,7 +420,7 @@ impl Entry {
             Control::Frequency => target.tick_hz = source.tick_hz,
         }
     }
-    pub fn merge(&self, target: &mut Settings, before: Settings, after: Settings) {
+    pub fn merge(&self, target: &mut Settings, before: &Settings, after: &Settings) {
         // The two checkboxes share a reset button, but Retry replays each edit separately.
         if matches!(self.control, Control::FontStyle) {
             if before.default_font_bold != after.default_font_bold {
@@ -440,13 +449,13 @@ impl Entry {
                 }
             }
         } else if self.changed(after, before) {
-            self.copy(target, after);
+            self.copy(target, after.clone());
         }
     }
-    pub fn changed(&self, current: Settings, baseline: Settings) -> bool {
-        let mut one = baseline;
-        self.copy(&mut one, current);
-        baseline != one
+    pub fn changed(&self, current: &Settings, baseline: &Settings) -> bool {
+        let mut one = baseline.clone();
+        self.copy(&mut one, current.clone());
+        *baseline != one
     }
 }
 

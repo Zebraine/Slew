@@ -16,6 +16,7 @@ fn deadlines_reset_on_options_and_failure_without_writing_source_or_protected_im
     let start = Instant::now();
     let time = |s| start + Duration::from_secs(s);
     let mut options = FileSettings {
+        file_dialog: Default::default(),
         autosave: true,
         autosave_minutes: 1,
         backup_before_save: true,

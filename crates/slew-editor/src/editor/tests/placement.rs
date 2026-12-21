@@ -94,15 +94,15 @@ fn document_replacement_uses_incoming_template_memory_setting() {
             };
             let incoming = Settings {
                 remember_last_properties: new_enabled,
-                ..settings
+                ..settings.clone()
             };
-            let mut editor: Editor = Editor::new(Project::default(), settings);
+            let mut editor: Editor = Editor::new(Project::default(), settings.clone());
             let mut project = Project::default();
             let id = project
                 .main_circuit_mut()
                 .circuit
                 .add_component(Component::new(Kind::Pin, Point::new(100, 80)));
-            editor.replace_document(project.clone(), incoming);
+            editor.replace_document(project.clone(), incoming.clone());
             assert_eq!(
                 editor.remembered_templates(),
                 new_enabled.then_some([].as_slice()),

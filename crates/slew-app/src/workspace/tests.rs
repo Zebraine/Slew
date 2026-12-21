@@ -82,7 +82,7 @@ fn changing_workbench_preferences_preserves_selection_history_and_paused_simulat
                         theme,
                         accent,
                         density,
-                        ..m.settings
+                        ..m.settings.clone()
                     });
                     assert_eq!(m.editor.session.project, before.project);
                     assert_eq!(m.editor.session.selection, before.selection);

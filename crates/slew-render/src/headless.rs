@@ -155,8 +155,10 @@ pub fn render_project_png(
     let blank = SimulationView::default();
     let mut cache = CircuitCache::default();
     let symbol = options.appearance.then(|| {
-        let editor: Editor =
-            Editor::new(Project::single(&definition.name, circuit.clone()), settings);
+        let editor: Editor = Editor::new(
+            Project::single(&definition.name, circuit.clone()),
+            settings.clone(),
+        );
         (editor, definition.editable_appearance())
     });
     let mut draw = |frame: &Viewport| {

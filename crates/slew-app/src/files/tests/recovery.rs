@@ -367,7 +367,7 @@ fn clear_failure_rolls_back_only_the_disclosed_setting_and_allows_retry() {
         checkpoint(&mut files, &w);
         let mut values = w.preferences();
         values.files.autosave = false;
-        w.apply_settings(values);
+        w.apply_settings(values.clone());
         let lock = fs::File::open(tmp.path(".recovery.lock")).unwrap();
         lock.try_lock().unwrap();
         let mut sim = Simulator::default();

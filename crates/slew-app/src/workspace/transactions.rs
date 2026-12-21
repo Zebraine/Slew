@@ -61,7 +61,7 @@ impl WorkspaceExt for WorkspaceState {
         &mut self.editor.simulation.view
     }
     fn preferences(&self) -> Settings {
-        self.settings
+        self.settings.clone()
     }
     fn recent(&self) -> &[String] {
         &self.recent

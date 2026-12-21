@@ -475,13 +475,13 @@ fn config() -> Command {
     group(command(
         "config",
         "Inspect and edit portable desktop preferences",
-        "Read or patch portable v19 preferences in an explicitly chosen configuration file.",
+        "Read or patch portable v20 preferences in an explicitly chosen configuration file.",
         "Examples\n  slew-cli config catalog\n  slew-cli config get preferences.json",
     ))
     .subcommand(command(
         "catalog",
         "List portable preference keys",
-        "Show portable v19 preference names, defaults and allowed values.",
+        "Show portable v20 preference names, defaults and allowed values.",
         "Example\n  slew-cli config catalog",
     ))
     .subcommand(

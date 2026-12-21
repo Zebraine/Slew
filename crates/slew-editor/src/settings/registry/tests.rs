@@ -7,6 +7,7 @@ fn registry_restores_each_field_without_changing_other_preferences() {
     let alternative = Settings {
         shortcuts: Default::default(),
         files: FileSettings {
+            file_dialog: FileDialogMode::System,
             autosave: false,
             autosave_minutes: 30,
             backup_before_save: true,
@@ -59,38 +60,45 @@ fn registry_restores_each_field_without_changing_other_preferences() {
         truth_table: true,
     };
     let mut keys = std::collections::BTreeSet::new();
-    let mut restored = alternative;
+    let mut restored = alternative.clone();
     for e in REGISTRY {
         assert!(keys.insert(e.key));
-        assert!(e.changed(alternative, defaults), "{}", e.key);
-        let mut changed = defaults;
-        e.copy(&mut changed, alternative);
+        assert!(e.changed(&alternative, &defaults), "{}", e.key);
+        let mut changed = defaults.clone();
+        e.copy(&mut changed, alternative.clone());
         assert_eq!(
             REGISTRY
                 .iter()
-                .filter(|f| f.changed(changed, defaults))
+                .filter(|f| f.changed(&changed, &defaults))
                 .count(),
             1
         );
-        e.copy(&mut changed, defaults);
+        e.copy(&mut changed, defaults.clone());
         assert_eq!(changed, defaults);
-        e.copy(&mut restored, defaults);
+        e.copy(&mut restored, defaults.clone());
     }
     assert!(!keys.contains("simulation.mode"));
     assert!(!keys.contains("plugins.wasm_engine"));
     assert_eq!(restored, defaults);
     assert_eq!(
-        restored.with_changes(defaults, alternative).unwrap(),
+        restored
+            .clone()
+            .with_changes(defaults.clone(), alternative.clone())
+            .unwrap(),
         alternative
     );
     assert_eq!(
-        restored.with_changes(alternative, defaults).unwrap(),
+        restored
+            .with_changes(alternative.clone(), defaults.clone())
+            .unwrap(),
         defaults
     );
-    let mut repaired_colors = defaults;
+    let mut repaired_colors = defaults.clone();
     repaired_colors.custom_colors.light.grid = Some([88; 3]);
     repaired_colors.custom_colors.dark.accent = Some([99; 3]);
-    let merged = repaired_colors.with_changes(defaults, alternative).unwrap();
+    let merged = repaired_colors
+        .with_changes(defaults.clone(), alternative)
+        .unwrap();
     assert_eq!(merged.custom_colors.light.grid, Some([88; 3]));
     assert_eq!(merged.custom_colors.dark.accent, Some([99; 3]));
     assert_eq!(merged.custom_colors.light.canvas, Some([1, 2, 3]));
@@ -101,11 +109,11 @@ fn registry_restores_each_field_without_changing_other_preferences() {
     assert!(style.matches("editor.default_font_italic"));
     let local = Settings {
         default_font_bold: true,
-        ..defaults
+        ..defaults.clone()
     };
     let repaired = Settings {
         default_font_italic: true,
-        ..defaults
+        ..defaults.clone()
     };
     let merged = repaired.with_changes(defaults, local).unwrap();
     assert!(merged.default_font_bold && merged.default_font_italic);

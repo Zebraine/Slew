@@ -137,7 +137,7 @@ impl Preferences {
         if let Some(loaded) = state.read_settings(workspace) {
             state.loaded = loaded;
         }
-        workspace.apply_settings(state.loaded.config.settings);
+        workspace.apply_settings(state.loaded.config.settings.clone());
         workspace.host.fallback_directory =
             state.loaded.config.plugins.directory().map(Path::to_owned);
         workspace.recent = state.loaded.config.recent.clone();
@@ -155,7 +155,7 @@ impl Preferences {
     }
 
     pub(crate) fn export_settings(workspace: &Workspace) -> Vec<u8> {
-        schema::encode_settings(workspace.preferences())
+        schema::encode_settings(&workspace.preferences())
     }
 
     pub(crate) fn validate_import(bytes: &[u8]) -> Result<ValidatedSettings, String> {
@@ -175,7 +175,7 @@ impl Preferences {
         }
         self.persist(Config {
             plugins: PluginSettings::from_workspace(workspace),
-            settings,
+            settings: settings.clone(),
             recent: workspace.recent().to_vec(),
             window: self.window,
             panels: self.panels,
@@ -241,7 +241,7 @@ impl Preferences {
     }
     /// Re-read the file before retrying a write, preserving independent disk edits.
     fn retry(&mut self, workspace: &mut Workspace) {
-        let baseline = self.loaded.config.settings;
+        let baseline = self.loaded.config.settings.clone();
         let directory_changed =
             workspace.host.fallback_directory.as_deref() != self.loaded.config.plugins.directory();
         let recent_changed = workspace.recent() != self.loaded.config.recent;
@@ -256,6 +256,7 @@ impl Preferences {
         let Ok(merged) = loaded
             .config
             .settings
+            .clone()
             .with_changes(baseline, workspace.preferences())
         else {
             self.blocked = true;

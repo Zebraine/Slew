@@ -58,7 +58,10 @@ pub fn catalog() -> Value {
                     choices(json!(["binary", "octal", "signed", "unsigned", "hex"]))
                 }
                 "editor.default_gate_size" => choices(json!(["narrow", "medium", "wide"])),
-                "editor.default_font_family" => choices(json!(["dialog", "monospace", "serif"])),
+                "editor.default_font_family" => {
+                    json!({"type":"string","minLength":1,"x-maxUtf8Bytes":256,"presets":["dialog","monospace","serif"]})
+                }
+                "files.file_dialog" => choices(json!(["built-in", "system"])),
                 "simulation.tick_hz" => range(1, MAX_TICK_HZ),
                 "editor.default_gate_inputs" => range(2, 32),
                 "editor.default_pin_bits" | "editor.default_tunnel_width" => range(1, 32),

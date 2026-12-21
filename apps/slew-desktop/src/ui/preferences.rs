@@ -14,11 +14,11 @@ fn schemes(t: Theme, i: usize, current: Settings) -> El {
         for &color_scheme in chunk {
             let next = Settings {
                 color_scheme,
-                ..current
+                ..current.clone()
             };
             let preview = slew_editor::ResolvedTheme::from(&Settings {
                 custom_colors: Default::default(),
-                ..next
+                ..next.clone()
             });
             let mut dots = row().key("swatches").gap(3.);
             for slot in [
@@ -48,7 +48,7 @@ fn schemes(t: Theme, i: usize, current: Settings) -> El {
                             .child(label(t, name).color(if on { t.knob } else { t.text }))
                             .child(dots),
                     )
-                    .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next)))),
+                    .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next.clone())))),
             );
         }
         choices = choices.child(line);
@@ -254,7 +254,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
         .h_full()
         .scroll(ScrollSpec::default());
     let query = page.query.trim().to_lowercase();
-    let current = s.m.settings;
+    let current = s.m.settings.clone();
     let mut entries: Vec<_> = REGISTRY.iter().enumerate().collect();
     entries.sort_by_key(|(_, e)| {
         !matches!(
@@ -263,7 +263,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
         )
     });
     for (i, e) in entries {
-        if !settings::visible(e, page.category, &query, current)
+        if !settings::visible(e, page.category, &query, &current)
             || (query.is_empty()
                 && matches!(e.control, Setting::Accent)
                 && current.color_scheme != slew_editor::ColorScheme::Default)
@@ -275,7 +275,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
             controls = std::mem::replace(&mut controls, row()).child(
                 button(t, tr(name), current == next)
                     .key(key.to_string())
-                    .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next)))),
+                    .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next.clone())))),
             );
         };
         match e.control {
@@ -286,7 +286,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                         l.name(),
                         slew_editor::Settings {
                             language: l,
-                            ..current
+                            ..current.clone()
                         },
                     );
                 }
@@ -296,7 +296,14 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                     ("light", "Light", ThemeMode::Light),
                     ("dark", "Dark", ThemeMode::Dark),
                 ] {
-                    choice(k, name, slew_editor::Settings { theme, ..current });
+                    choice(
+                        k,
+                        name,
+                        slew_editor::Settings {
+                            theme,
+                            ..current.clone()
+                        },
+                    );
                 }
             }
             Setting::MaxFrameRate => {
@@ -310,29 +317,34 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                         name,
                         slew_editor::Settings {
                             max_frame_rate,
-                            ..current
+                            ..current.clone()
                         },
                     );
                 }
             }
             Setting::Toggle(f) => {
-                let mut next = current;
+                let mut next = current.clone();
                 let flag = f(&mut next);
                 let v = *flag;
                 *flag = !v;
                 controls = controls.child(
                     checkbox(t, v, tr(e.label))
                         .key(format!("toggle{i}"))
-                        .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next)))),
+                        .on_press(move |s: &mut State| {
+                            s.setting(Op::Set(i, Box::new(next.clone())))
+                        }),
                 );
             }
-            Setting::ColorScheme => controls = schemes(t, i, current),
+            Setting::ColorScheme => controls = schemes(t, i, current.clone()),
             Setting::Accent => {
                 for (n, accent) in slew_editor::Accent::ALL.into_iter().enumerate() {
                     choice(
                         &format!("accent{n}"),
                         accent.label(),
-                        slew_editor::Settings { accent, ..current },
+                        slew_editor::Settings {
+                            accent,
+                            ..current.clone()
+                        },
                     );
                 }
             }
@@ -343,7 +355,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                         signal_palette.name(),
                         slew_editor::Settings {
                             signal_palette,
-                            ..current
+                            ..current.clone()
                         },
                     );
                 }
@@ -358,7 +370,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                         name,
                         slew_editor::Settings {
                             default_zoom,
-                            ..current
+                            ..current.clone()
                         },
                     );
                 }
@@ -370,9 +382,20 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                         default_probe_radix.name(),
                         Settings {
                             default_probe_radix,
-                            ..current
+                            ..current.clone()
                         },
                     );
+                }
+            }
+            Setting::FileDialog => {
+                use slew_editor::FileDialogMode::*;
+                for (key, name, mode) in [
+                    ("builtIn", "Built-in", BuiltIn),
+                    ("system", "System", System),
+                ] {
+                    let mut next = current.clone();
+                    next.files.file_dialog = mode;
+                    choice(key, name, next);
                 }
             }
             Setting::FontFamily => {
@@ -382,8 +405,8 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                         default_font_family.family(),
                         default_font_family.family(),
                         slew_editor::Settings {
-                            default_font_family,
-                            ..current
+                            default_font_family: default_font_family.clone(),
+                            ..current.clone()
                         },
                     );
                 }
@@ -396,7 +419,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                         current.default_font_bold,
                         Settings {
                             default_font_bold: !current.default_font_bold,
-                            ..current
+                            ..current.clone()
                         },
                     ),
                     (
@@ -405,12 +428,12 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                         current.default_font_italic,
                         Settings {
                             default_font_italic: !current.default_font_italic,
-                            ..current
+                            ..current.clone()
                         },
                     ),
                 ] {
                     controls = controls.child(labeled_checkbox(t, on, tr(name), key, move |s| {
-                        s.setting(Op::Set(i, Box::new(next)))
+                        s.setting(Op::Set(i, Box::new(next.clone())))
                     }));
                 }
             }
@@ -422,7 +445,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                         default_gate_size.name(),
                         slew_editor::Settings {
                             default_gate_size,
-                            ..current
+                            ..current.clone()
                         },
                     );
                 }
@@ -445,12 +468,12 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                             name,
                             Settings {
                                 default_font_size: size,
-                                ..current
+                                ..current.clone()
                             },
                         );
                     }
                 }
-                if let Some(n) = settings::spin(i, current)
+                if let Some(n) = settings::spin(i, current.clone())
                     && (!matches!(e.control, Setting::FontSize)
                         || current.default_font_size.is_some())
                 {
@@ -481,7 +504,10 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                     choice(
                         &format!("density{n}"),
                         density.label(),
-                        slew_editor::Settings { density, ..current },
+                        slew_editor::Settings {
+                            density,
+                            ..current.clone()
+                        },
                     );
                 }
             }
@@ -491,9 +517,9 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                     .map(|ui_scale| {
                         let settings = Settings {
                             ui_scale,
-                            ..current
+                            ..current.clone()
                         };
-                        let op = Op::Set(i, Box::new(settings));
+                        let op = Op::Set(i, Box::new(settings.clone()));
                         Item::new(
                             format!("{}%", ui_scale.percent()),
                             Action::Panel(Event::Settings(op)),
@@ -521,7 +547,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                         &format!("{}%", ui_scale.percent()),
                         Settings {
                             ui_scale,
-                            ..current
+                            ..current.clone()
                         },
                     );
                 }
@@ -533,12 +559,14 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
             for hz in slew_editor::simulation::frequency::PRESETS {
                 let next = Settings {
                     tick_hz: slew_editor::TickHz::new(hz).unwrap(),
-                    ..current
+                    ..current.clone()
                 };
                 presets = presets.child(
                     button(t, &format!("{hz} Hz"), current == next)
                         .key(format!("preset{hz}"))
-                        .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next)))),
+                        .on_press(move |s: &mut State| {
+                            s.setting(Op::Set(i, Box::new(next.clone())))
+                        }),
                 );
             }
             controls = col()
@@ -591,7 +619,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                             button(t, "↺", false)
                                 .key(format!("default{i}"))
                                 .help(tr("Reset to default"))
-                                .unavailable(t, !e.changed(current, Settings::default()))
+                                .unavailable(t, !e.changed(&current, &Settings::default()))
                                 .on_press(move |s: &mut State| {
                                     if matches!(REGISTRY[i].control, Setting::CustomColors) {
                                         s.setting(Op::ResetColors(None))

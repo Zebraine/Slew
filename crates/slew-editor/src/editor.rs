@@ -361,8 +361,9 @@ impl<O: ProjectObserver> Editor<O> {
     }
 
     pub fn replace_document(&mut self, project: Project, settings: crate::Settings) {
+        let remember = settings.remember_last_properties;
         let old = std::mem::replace(self, Self::new(project, settings));
-        if settings.remember_last_properties {
+        if remember {
             self.remembered_templates = Some(old.remembered_templates.unwrap_or_default());
             self.remember_template(old.template, old.template_chosen);
         }
@@ -427,7 +428,7 @@ impl<O: ProjectObserver> Editor<O> {
 
     fn with_default_font(&self, mut template: Component) -> Component {
         if template.kind.has_label() {
-            let defaults = self.placement_defaults;
+            let defaults = &self.placement_defaults;
             defaults
                 .font_family
                 .family()

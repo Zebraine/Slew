@@ -440,11 +440,14 @@ fn stale_frame_callback_cannot_advance_a_new_policy_or_touch_electrical_context(
         workspace.document_revision(),
         workspace.settings.tick_hz,
     );
-    let mut settings = workspace.settings;
+    let mut settings = workspace.settings.clone();
     settings.max_frame_rate = slew_editor::MaxFrameRate::Vsync;
     workspace.apply_settings(settings);
     worker.presentation(Presentation {
-        cadence: Cadence::new(settings.max_frame_rate, Some(Duration::from_millis(8))),
+        cadence: Cadence::new(
+            workspace.settings.max_frame_rate,
+            Some(Duration::from_millis(8)),
+        ),
         visible: false,
         native_opportunities: false,
         origin: Some(std::time::Instant::now()),

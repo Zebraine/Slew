@@ -15,7 +15,7 @@ pub fn indexed(q: &str, keys: &[&str]) -> bool {
             .any(|k| lang.translate(k).to_lowercase().contains(q))
     })
 }
-pub fn visible(entry: &Entry, category: Category, q: &str, settings: Settings) -> bool {
+pub fn visible(entry: &Entry, category: Category, q: &str, settings: &Settings) -> bool {
     if q.is_empty() {
         return entry.category == category;
     }
@@ -24,7 +24,13 @@ pub fn visible(entry: &Entry, category: Category, q: &str, settings: Settings) -
         || (matches!(entry.control, Control::Accent) && indexed(q, &["Indigo", "Blue", "Teal"]))
         || (matches!(entry.control, Control::Density) && indexed(q, &["Comfortable", "Compact"]))
         || (matches!(entry.control, Control::FontFamily)
-            && indexed(q, &["Dialog", "Monospace", "Serif"]))
+            && (indexed(q, &["System default", "Dialog", "Monospace", "Serif"])
+                || settings
+                    .default_font_family
+                    .family()
+                    .to_lowercase()
+                    .contains(q)))
+        || (matches!(entry.control, Control::FileDialog) && indexed(q, &["Built-in", "System"]))
         || (matches!(entry.control, Control::FontStyle) && indexed(q, &["Bold", "Italic"]))
         || (matches!(entry.control, Control::FontSize) && indexed(q, &["Auto", "Manual"]))
         || (matches!(entry.control, Control::SignalPalette)
@@ -199,7 +205,7 @@ pub fn number(entry: &Entry, mut s: Settings) -> Option<(u32, u32, u32)> {
     })
 }
 pub fn assign_number(entry: &Entry, s: &mut Settings, n: u32) {
-    let Some((_, min, max)) = number(entry, *s) else {
+    let Some((_, min, max)) = number(entry, s.clone()) else {
         return;
     };
     let n = n.clamp(min, max);
@@ -227,7 +233,7 @@ impl super::DialogState {
         layout: WorkspaceLayout,
     ) -> (Settings, Effects) {
         let mut effects = Effects::default();
-        let mut s = m.settings;
+        let mut s = m.settings.clone();
         let page = &mut self.settings;
         let preferences = &mut self.preferences;
         page.copied = None;
@@ -276,7 +282,7 @@ impl super::DialogState {
                 }
             }
             Op::Step(i, delta) => {
-                if let Some((n, ..)) = number(&REGISTRY[i], s) {
+                if let Some((n, ..)) = number(&REGISTRY[i], s.clone()) {
                     assign_number(&REGISTRY[i], &mut s, n.saturating_add_signed(delta))
                 }
             }
@@ -355,13 +361,13 @@ mod tests {
             entry,
             Category::General,
             zh.translate(entry.label),
-            Settings::default()
+            &Settings::default()
         ));
         assert!(visible(
             entry,
             Category::General,
             "dark",
-            Settings {
+            &Settings {
                 theme: ThemeMode::Dark,
                 ..Default::default()
             }
@@ -403,22 +409,22 @@ mod tests {
             "垂直同步",
         ] {
             assert!(
-                visible(entry, Category::General, q, Settings::default()),
+                visible(entry, Category::General, q, &Settings::default()),
                 "{q}"
             );
         }
     }
 
     #[test]
-    fn v19_stepper_and_typing_share_the_same_limits_and_reset() {
-        assert_eq!(slew_editor::CONFIG_VERSION, 19);
+    fn v20_stepper_and_typing_share_the_same_limits_and_reset() {
+        assert_eq!(slew_editor::CONFIG_VERSION, 20);
         let mut s = Settings::default();
         for e in REGISTRY {
-            if let Some((_, min, max)) = number(e, s) {
+            if let Some((_, min, max)) = number(e, s.clone()) {
                 assign_number(e, &mut s, 0);
-                assert_eq!(number(e, s).unwrap().0, min);
+                assert_eq!(number(e, s.clone()).unwrap().0, min);
                 assign_number(e, &mut s, u32::MAX);
-                assert_eq!(number(e, s).unwrap().0, max);
+                assert_eq!(number(e, s.clone()).unwrap().0, max);
                 e.copy(&mut s, Settings::default());
                 assert_eq!(s, Settings::default())
             }

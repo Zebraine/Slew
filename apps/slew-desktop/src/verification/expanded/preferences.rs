@@ -264,7 +264,7 @@ fn settings_transfer() {
     w.click("category2");
     w.pref("dark");
     w.pref("schemeNord");
-    let saved = w.rt.state.m.settings;
+    let saved = w.rt.state.m.settings.clone();
     let path = profile.0.join("export.json");
     w.click("category8");
     w.pref("exportSettings");

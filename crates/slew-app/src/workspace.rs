@@ -103,14 +103,14 @@ impl SnapshotReceiver {
 impl WorkspaceState {
     pub fn new(project: Project, settings: Settings) -> Self {
         Self {
-            editor: Editor::new(project, settings),
+            editor: Editor::new(project, settings.clone()),
             settings,
             ..Default::default()
         }
     }
 
     pub fn display_settings(&self) -> Settings {
-        let mut settings = self.settings;
+        let mut settings = self.settings.clone();
         if let Some((slot, rgb)) = self.color_preview {
             settings.colors_mut().set(slot, Some(rgb));
         }
@@ -135,12 +135,12 @@ impl WorkspaceState {
         self.editor.display = self.settings.editor_display();
         self.editor.configure_placement(
             self.settings.placement_defaults(),
-            s.remember_last_properties,
+            self.settings.remember_last_properties,
         );
     }
     pub fn replace_project(&mut self, mut project: Project) {
         project.refresh_interfaces(false);
-        self.editor.replace_document(project, self.settings);
+        self.editor.replace_document(project, self.settings.clone());
         self.appearance = Default::default();
         self.name_dialog = None;
         self.libraries.clear();

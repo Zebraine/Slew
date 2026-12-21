@@ -124,7 +124,7 @@ fn validated<R, W, P>(file: &File<R, W, P>) -> Result<Settings, &'static str> {
         default_probe_radix: file.editor.default_probe_radix,
         default_pin_bits: file.editor.default_pin_bits,
         default_gate_size: file.editor.default_gate_size,
-        default_font_family: file.editor.default_font_family,
+        default_font_family: file.editor.default_font_family.clone(),
         default_font_bold: file.editor.default_font_bold,
         default_font_italic: file.editor.default_font_italic,
         default_font_size: file.editor.default_font_size,
@@ -143,15 +143,15 @@ pub(super) fn encode(config: &Config) -> Vec<u8> {
         panels: Some(config.panels),
         window: Some(config.window),
         recent: Some(config.recent.clone()),
-        ..portable(config.settings)
+        ..portable(&config.settings)
     })
 }
 
-pub(super) fn encode_settings(settings: Settings) -> Vec<u8> {
+pub(super) fn encode_settings(settings: &Settings) -> Vec<u8> {
     bytes(&portable(settings))
 }
 
-fn portable(s: Settings) -> File {
+fn portable(s: &Settings) -> File {
     File {
         plugins: None,
         recent: None,
@@ -188,7 +188,7 @@ fn portable(s: Settings) -> File {
             default_probe_radix: s.default_probe_radix,
             default_pin_bits: s.default_pin_bits,
             default_gate_size: s.default_gate_size,
-            default_font_family: s.default_font_family,
+            default_font_family: s.default_font_family.clone(),
             default_font_bold: s.default_font_bold,
             default_font_italic: s.default_font_italic,
             default_font_size: s.default_font_size,

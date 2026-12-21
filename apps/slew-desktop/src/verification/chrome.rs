@@ -471,7 +471,7 @@ fn cached_symbols_follow_the_document_and_display() {
     s.symbols.borrow_mut().begin(s, 1.);
     let b = s.symbols.borrow_mut().image(s, builtin, false).unwrap();
     assert!(!Rc::ptr_eq(&a, &b));
-    let settings = s.m.settings;
+    let settings = s.m.settings.clone();
     s.m.settings.theme = ThemeMode::Dark;
     s.symbols.borrow_mut().begin(s, 1.);
     assert_ne!(

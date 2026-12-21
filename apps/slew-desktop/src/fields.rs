@@ -326,7 +326,7 @@ impl State {
         {
             let spin = match edit {
                 Edit::Number(_, n) => Some(n),
-                Edit::Panel(Input::Number(i)) => settings::spin(i, self.m.settings),
+                Edit::Panel(Input::Number(i)) => settings::spin(i, self.m.settings.clone()),
                 _ => None,
             };
             if let Some(mut n) = spin
@@ -381,7 +381,7 @@ impl State {
                         i.saturating_sub(1)
                     };
                     let (key, max_frame_rate) = rates[index];
-                    let mut settings = self.m.settings;
+                    let mut settings = self.m.settings.clone();
                     settings.max_frame_rate = max_frame_rate;
                     self.m.apply_settings(settings);
                     self.sync(Trigger::Workspace);
@@ -496,8 +496,8 @@ impl State {
                 self.m.finish_color(true);
             }
             Edit::Panel(Input::Number(i)) => {
-                let mut prefs = self.m.settings;
-                let value = settings::spin(i, prefs)?.parse(text)?;
+                let mut prefs = self.m.settings.clone();
+                let value = settings::spin(i, prefs.clone())?.parse(text)?;
                 settings::assign_number(
                     &slew_editor::settings::registry::REGISTRY[i],
                     &mut prefs,

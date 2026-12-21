@@ -21,7 +21,7 @@ use std::{
 /// retain tiles independently of the display list used for CPU export.
 pub struct SceneSink {
     scale: Cell<f32>,
-    theme: Cell<Option<(Settings, ResolvedTheme)>>,
+    theme: RefCell<Option<(Settings, ResolvedTheme)>>,
     text: RefCell<TextSystem>,
     rasters: RefCell<RasterCache>,
     pub(crate) ops: RefCell<Vec<DrawOp>>,
@@ -38,7 +38,7 @@ impl SceneSink {
         assert!(scale > 0. && scale.is_finite());
         Self {
             scale: Cell::new(scale),
-            theme: Cell::default(),
+            theme: RefCell::default(),
             text: RefCell::new(TextSystem::new(fonts)),
             rasters: RefCell::default(),
             ops: RefCell::default(),
@@ -101,13 +101,13 @@ impl SceneSink {
 
     // The same sink paints many catalogue symbols and successive live frames.
     pub fn theme(&self, settings: &Settings) -> ResolvedTheme {
-        if let Some((key, theme)) = self.theme.get()
-            && key == *settings
+        if let Some((key, theme)) = self.theme.borrow().as_ref()
+            && key == settings
         {
-            return theme;
+            return *theme;
         }
         let theme = ResolvedTheme::from(settings);
-        self.theme.set(Some((*settings, theme)));
+        self.theme.replace(Some((settings.clone(), theme)));
         theme
     }
 

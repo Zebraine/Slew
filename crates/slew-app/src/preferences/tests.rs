@@ -116,7 +116,7 @@ fn missing_fields_default_and_invalid_json_stays_intact_after_edits() {
     for json in [
         "{",
         "{}",
-        r#"{"version":20}"#,
+        r#"{"version":21}"#,
         r#"{"version":16,"editor":{"default_font_family":"unknown"}}"#,
         r#"{"version":16,"editor":{"default_font_italic":1}}"#,
         r#"{"version":15,"appearance":{"dark_artwork_contrast":"false"}}"#,
@@ -201,6 +201,7 @@ fn all_fields_restart_reset_and_atomic_conflict_protection() {
     let alternative = Settings {
         shortcuts,
         files: slew_editor::FileSettings {
+            file_dialog: slew_editor::FileDialogMode::System,
             autosave: false,
             autosave_minutes: 30,
             backup_before_save: true,
@@ -256,8 +257,8 @@ fn all_fields_restart_reset_and_atomic_conflict_protection() {
     let path = temp.0.join("preferences.json");
     let mut w = Workspace::default();
     let mut prefs = Preferences::at(Some(path.clone()), &mut w);
-    for desired in [alternative, Settings::default()] {
-        let bytes = schema::encode_settings(desired);
+    for desired in [alternative.clone(), Settings::default()] {
+        let bytes = schema::encode_settings(&desired);
         assert_eq!(schema::decode_settings(&bytes).unwrap(), desired);
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json.as_object().unwrap().len(), 9);
@@ -274,7 +275,7 @@ fn all_fields_restart_reset_and_atomic_conflict_protection() {
         ] {
             assert!(json.get(key).is_some(), "{key}");
         }
-        w.apply_settings(desired);
+        w.apply_settings(desired.clone());
         prefs.synchronize(&mut w);
         prefs = Preferences::at(Some(path.clone()), &mut w);
         assert_eq!(w.preferences(), desired);
@@ -360,7 +361,7 @@ fn v1_migrates_and_v2_history_is_validated_and_limited_on_edit() {
     assert_eq!(ws.recent(), &[a.to_str().unwrap(), b.to_str().unwrap()]);
     let mut values = ws.preferences();
     values.workspace.recent_limit = 1;
-    ws.apply_settings(values);
+    ws.apply_settings(values.clone());
     prefs.synchronize(&mut ws);
     let bytes = fs::read(&path).unwrap();
     assert_eq!(
@@ -416,7 +417,7 @@ fn layout_waits_for_idle_or_close_and_restores_only_when_enabled() {
 }
 
 #[test]
-fn supported_preferences_round_trip_with_v19_defaults() {
+fn supported_preferences_round_trip_with_v20_defaults() {
     for version in 1..=slew_editor::CONFIG_VERSION {
         let json = serde_json::json!({"version":version,"editor":{"show_grid":false}});
         let config = schema::decode(json.to_string().as_bytes()).unwrap();
@@ -445,7 +446,7 @@ fn supported_preferences_round_trip_with_v19_defaults() {
         );
         assert_eq!(
             encoded["files"],
-            serde_json::json!({"autosave":true,"autosave_minutes":5,"backup_before_save":false})
+            serde_json::json!({"file_dialog":"built-in","autosave":true,"autosave_minutes":5,"backup_before_save":false})
         );
         assert_eq!(encoded["appearance"]["signal_palette"], "default");
         assert_eq!(encoded["appearance"]["show_wire_values"], true);
@@ -465,6 +466,7 @@ fn supported_preferences_round_trip_with_v19_defaults() {
         slew_editor::FontPreset::Dialog,
         slew_editor::FontPreset::Monospace,
         slew_editor::FontPreset::Serif,
+        slew_editor::FontPreset::Named("Noto Sans CJK SC".into()),
     ] {
         let settings = Settings {
             default_font_family: preset,
@@ -473,7 +475,7 @@ fn supported_preferences_round_trip_with_v19_defaults() {
             ..Default::default()
         };
         assert_eq!(
-            schema::decode_settings(&schema::encode_settings(settings)).unwrap(),
+            schema::decode_settings(&schema::encode_settings(&settings)).unwrap(),
             settings
         );
     }
@@ -549,6 +551,7 @@ fn individual_file_preferences_default_independently() {
         assert_eq!(
             config.settings.files,
             slew_editor::FileSettings {
+                file_dialog: slew_editor::FileDialogMode::BuiltIn,
                 autosave: enabled,
                 autosave_minutes: minutes,
                 backup_before_save: false,
@@ -607,7 +610,7 @@ fn programmatic_limits_bound_history_and_never_persist_an_invalid_interval() {
         }
         let mut corrected = ws.preferences();
         corrected.files.autosave_minutes = 2;
-        ws.apply_settings(corrected);
+        ws.apply_settings(corrected.clone());
         prefs.synchronize(&mut ws);
         assert_eq!(
             schema::decode(&fs::read(&path).unwrap()).unwrap().settings,
@@ -743,7 +746,7 @@ fn portable_files_migrate_validate_bindings_and_ignore_host_metadata() {
         let settings = schema::decode_settings(&serde_json::to_vec(&json).unwrap()).unwrap();
         assert_eq!(settings, Settings::default());
         assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&schema::encode_settings(settings))
+            serde_json::from_slice::<serde_json::Value>(&schema::encode_settings(&settings))
                 .unwrap()["version"],
             slew_editor::CONFIG_VERSION
         );
@@ -751,7 +754,7 @@ fn portable_files_migrate_validate_bindings_and_ignore_host_metadata() {
     for json in [
         "",
         "{}",
-        r#"{"version":20}"#,
+        r#"{"version":21}"#,
         r#"{"version":16,"editor":{"default_font_family":"unknown"}}"#,
         r#"{"version":16,"editor":{"default_font_italic":1}}"#,
         r#"{"version":15,"appearance":{"dark_artwork_contrast":"false"}}"#,
@@ -803,7 +806,7 @@ fn importing_commits_only_validated_preferences_and_keeps_local_history_and_geom
         "shortcuts":{"file.save":"f5"}, "simulation":{"tick_hz":16}, "generation":{"truth_table":true},
         "recent":[],"window":{"width":720},"panels":{"split":0.25}
     }"#).unwrap();
-    let expected = imported.0;
+    let expected = imported.0.clone();
     prefs.import_settings(imported, &mut ws).unwrap();
     prefs.synchronize(&mut ws);
     assert_eq!(ws.preferences(), expected);
@@ -837,7 +840,7 @@ fn refused_import_preserves_live_settings_and_conflicting_or_protected_config() 
     let mut prefs = Preferences::at(Some(path.clone()), &mut ws);
     fs::write(&path, b"external edit").unwrap();
     for _ in 0..2 {
-        let validated = Preferences::validate_import(&schema::encode_settings(settings)).unwrap();
+        let validated = Preferences::validate_import(&schema::encode_settings(&settings)).unwrap();
         assert!(prefs.import_settings(validated, &mut ws).is_err());
         assert_eq!(ws.preferences(), Settings::default());
         assert_eq!(fs::read(&path).unwrap(), b"external edit");
@@ -968,7 +971,7 @@ fn dark_artwork_contrast_round_trips_in_local_and_portable_settings() {
             dark_artwork_contrast: enabled,
             ..workspace.preferences()
         };
-        let portable = schema::encode_settings(expected);
+        let portable = schema::encode_settings(&expected);
         let value: serde_json::Value = serde_json::from_slice(&portable).unwrap();
         assert_eq!(value["appearance"]["dark_artwork_contrast"], enabled);
         prefs
@@ -1044,7 +1047,7 @@ fn desktop_and_cli_edits_preserve_upgraded_v17_preferences() {
     assert_eq!(patched["settings"]["simulation"]["tick_hz"], 16);
     assert!(patched["settings"].get("plugins").is_none());
     let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["version"], 19);
+    assert_eq!(saved["version"], 20);
     assert_eq!(saved["appearance"]["max_frame_rate"], "120-hz");
     assert_eq!(saved["appearance"]["color_scheme"], "default");
     let mut reopened = Workspace::default();
@@ -1074,7 +1077,7 @@ fn cli_catalog_and_atomic_patch_round_trip_every_desktop_preference() {
         })
         .unwrap();
     let mut expected: Value =
-        serde_json::from_slice(&schema::encode_settings(config.settings)).unwrap();
+        serde_json::from_slice(&schema::encode_settings(&config.settings)).unwrap();
     expected.as_object_mut().unwrap().remove("version");
     assert_eq!(settings["settings"], expected);
     let catalog = service.call(Request::SettingsCatalog {}).unwrap();
@@ -1093,6 +1096,7 @@ fn cli_catalog_and_atomic_patch_round_trip_every_desktop_preference() {
         let (section, field) = key.split_once('.').unwrap();
         assert_eq!(expected[section][field], entry["default"], "{key}");
         let value = match entry["type"].as_str().unwrap() {
+            "string" if key == "editor.default_font_family" => json!("Liberation Serif"),
             "bool" => json!(!entry["default"].as_bool().unwrap()),
             "enum" => entry["values"]
                 .as_array()
@@ -1149,7 +1153,7 @@ fn cli_catalog_and_atomic_patch_round_trip_every_desktop_preference() {
     let bytes = fs::read(&path).unwrap();
     let decoded = schema::decode(&bytes).unwrap();
     let mut desktop: Value =
-        serde_json::from_slice(&schema::encode_settings(decoded.settings)).unwrap();
+        serde_json::from_slice(&schema::encode_settings(&decoded.settings)).unwrap();
     assert_eq!(
         desktop.as_object_mut().unwrap().remove("version"),
         Some(json!(slew_editor::CONFIG_VERSION))
@@ -1238,7 +1242,7 @@ fn portable_colors_are_sparse_and_strict() {
     };
     let settings = load(json!({"color_scheme":"ayu","custom_colors":{"light":{"grid":"#00aBCd"},"dark":{"signal_unknown":"#123456"}}})).unwrap();
     let saved: serde_json::Value =
-        serde_json::from_slice(&schema::encode_settings(settings)).unwrap();
+        serde_json::from_slice(&schema::encode_settings(&settings)).unwrap();
     assert_eq!(saved["appearance"]["color_scheme"], "ayu");
     assert_eq!(
         saved["appearance"]["custom_colors"],
@@ -1256,5 +1260,32 @@ fn portable_colors_are_sparse_and_strict() {
         json!("#+ABCDE"),
     ] {
         assert!(load(json!({"custom_colors":{"dark":{"accent":invalid}}})).is_err());
+    }
+}
+
+#[test]
+fn legacy_font_presets_and_v20_named_family_round_trip() {
+    use slew_editor::{FileDialogMode, FontPreset};
+    for (code, preset) in [
+        ("dialog", FontPreset::Dialog),
+        ("monospace", FontPreset::Monospace),
+        ("serif", FontPreset::Serif),
+    ] {
+        let v19 = serde_json::json!({"version":19,"editor":{"default_font_family":code}});
+        let mut settings = schema::decode_settings(v19.to_string().as_bytes()).unwrap();
+        assert_eq!(settings.default_font_family, preset);
+        assert_eq!(settings.files.file_dialog, FileDialogMode::BuiltIn);
+        settings.default_font_family = FontPreset::Named("DejaVu Serif".into());
+        settings.files.file_dialog = FileDialogMode::System;
+        let bytes = schema::encode_settings(&settings);
+        let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(saved["version"], 20);
+        assert_eq!(saved["editor"]["default_font_family"], "DejaVu Serif");
+        assert_eq!(saved["files"]["file_dialog"], "system");
+        assert_eq!(schema::decode_settings(&bytes).unwrap(), settings);
+    }
+    for invalid in ["".into(), "a\nb".into(), "a".repeat(257)] {
+        let file = serde_json::json!({"version":20,"editor":{"default_font_family":invalid}});
+        assert!(schema::decode_settings(file.to_string().as_bytes()).is_err());
     }
 }
