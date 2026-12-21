@@ -91,7 +91,9 @@ impl From<Value> for Packed {
 }
 impl From<Packed> for Value {
     fn from(p: Packed) -> Self {
-        if p.defined() {
+        if p.width == 1 {
+            Self::from_bits(std::iter::once(p.bit(0)))
+        } else if p.defined() {
             Self::known(p.width, p.val)
         } else {
             Self::from_bits((0..p.width).map(|i| p.bit(i)))

@@ -129,7 +129,8 @@ impl Plan {
             .map(crate::plugins::stable::Plan::buffer_bytes)
             .sum::<usize>()
             + stats.value_slots * size_of::<crate::packed::Packed>()
-            + (stats.instructions + stats.output_ports) * size_of::<usize>()
+            + stats.instructions.div_ceil(64) * size_of::<u64>()
+            + stats.output_ports * size_of::<usize>()
             + self.state_changes.buffer_bytes()
             + size_of_val(self.memories.as_slice())
     }
@@ -371,15 +372,23 @@ impl Simulator {
         if !evaluated && plan.materialized {
             return 0;
         }
+        let stats = plan.evaluator.stats().unwrap();
         if let Some(dense) = &mut self.dense {
             if plan.materialized {
-                for (slot, value) in plan.evaluator.changed_slots() {
-                    dense.schedule(&self.resolution, dense.layout.outputs[slot], value);
+                if stats.changed_outputs != 0 {
+                    dense.commit_outputs(
+                        &plan.evaluator,
+                        &self.network,
+                        &mut self.resolution,
+                        &mut self.values,
+                        &mut self.changed_nets,
+                    );
+                    self.record_commit();
                 }
-            } else {
-                for (port, value) in plan.evaluator.values() {
-                    dense.schedule(&self.resolution, self.network.driver_indices[&port], value);
-                }
+                return stats.instructions;
+            }
+            for (port, value) in plan.evaluator.values() {
+                dense.schedule(&self.resolution, self.network.driver_indices[&port], value);
             }
         } else {
             let mut materialize = |(port, value)| {
@@ -395,25 +404,28 @@ impl Simulator {
                 plan.evaluator.values().for_each(&mut materialize);
             }
         }
-        let evaluated = plan.evaluator.stats().unwrap().instructions;
         plan.materialized = true;
         self.stable_commit();
-        evaluated
+        stats.instructions
     }
 
     pub(crate) fn stable_commit(&mut self) {
         if self.commit_pending() {
-            let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
-            // A hierarchy closure can commit several batches before sampling.
-            // Keep their union; the final batch alone can omit a clock or reset.
-            if plan.track_changes {
-                for &net in &self.changed_nets.items {
-                    plan.state_changes.insert(net);
-                }
-            }
-            // The stable coordinator owns the convergence limit, including bridges.
-            self.progress.record_batch(false);
+            self.record_commit();
         }
+    }
+
+    fn record_commit(&mut self) {
+        let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
+        // A hierarchy closure can commit several batches before sampling.
+        // Keep their union; the final batch alone can omit a clock or reset.
+        if plan.track_changes {
+            for &net in &self.changed_nets.items {
+                plan.state_changes.insert(net);
+            }
+        }
+        // The stable coordinator owns the convergence limit, including bridges.
+        self.progress.record_batch(false);
     }
 
     pub(crate) fn stable_sample_state(&mut self) -> (usize, bool) {

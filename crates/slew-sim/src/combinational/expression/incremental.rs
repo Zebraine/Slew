@@ -1,5 +1,4 @@
 use super::*;
-use std::{cmp::Reverse, collections::BinaryHeap};
 
 pub(super) struct Consumer {
     instruction: usize,
@@ -46,28 +45,48 @@ pub struct EvaluationStats {
 }
 
 struct Queue {
-    pending: BinaryHeap<Reverse<usize>>,
-    marked: Vec<bool>,
+    words: Vec<u64>,
+    cursor: usize,
+    end: usize,
 }
 impl Queue {
     fn new(len: usize) -> Self {
         Self {
-            pending: BinaryHeap::with_capacity(len),
-            marked: vec![false; len],
+            words: vec![0; len.div_ceil(64)],
+            cursor: usize::MAX,
+            end: 0,
         }
     }
     fn clear(&mut self) {
-        while let Some(Reverse(index)) = self.pending.pop() {
-            self.marked[index] = false;
+        // Only a failed boundary read can leave unconsumed work.
+        if self.cursor < self.end {
+            self.words[self.cursor..self.end].fill(0);
         }
+        self.cursor = usize::MAX;
+        self.end = 0;
     }
     fn changed(&mut self, consumers: &[Consumer], old: Packed, new: Packed) {
+        let changed = old.difference(new);
         for consumer in consumers {
-            if !self.marked[consumer.instruction] && consumer.bits & old.difference(new) != 0 {
-                self.marked[consumer.instruction] = true;
-                self.pending.push(Reverse(consumer.instruction));
+            if consumer.bits & changed != 0 {
+                let word = consumer.instruction / 64;
+                self.words[word] |= 1 << (consumer.instruction % 64);
+                self.cursor = self.cursor.min(word);
+                self.end = self.end.max(word + 1);
             }
         }
+    }
+    fn pop(&mut self) -> Option<usize> {
+        while self.cursor < self.end {
+            let word = &mut self.words[self.cursor];
+            if *word != 0 {
+                let bit = word.trailing_zeros();
+                *word &= *word - 1;
+                return Some(self.cursor * 64 + bit as usize);
+            }
+            self.cursor += 1;
+        }
+        None
     }
 }
 
@@ -178,8 +197,7 @@ impl Evaluator {
             // Instruction indices are topological. Every predecessor executes
             // before its consumers, even when unequal paths reconverge. Membership
             // deduplicates fan-out, so each instruction executes at most once.
-            while let Some(Reverse(index)) = self.queue.pending.pop() {
-                self.queue.marked[index] = false;
+            while let Some(index) = self.queue.pop() {
                 self.program.instructions[index].execute(
                     &mut self.values,
                     &mut self.scratch,

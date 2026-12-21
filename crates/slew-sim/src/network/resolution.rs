@@ -121,10 +121,12 @@ impl Resolution {
         changed.clear();
         self.dirty_bits.clear();
         self.dirty_nets.clear();
-        for (driver, route, value) in updates {
-            let old = self.drivers[driver].replace(value);
+        // Consume the mapped writes directly, without materializing an
+        // optional (driver, route, bus) tuple for each iterator step.
+        updates.for_each(|(driver, route, value)| {
             let net = match route {
                 Route::Direct(n) => {
+                    self.drivers[driver] = Some(value);
                     let width = network.nets[n].width;
                     let value = if value.width() == width {
                         value
@@ -135,12 +137,13 @@ impl Resolution {
                         values[n] = value;
                         changed.insert(n);
                     }
-                    continue;
+                    return;
                 }
                 Route::Shared(n) => &network.nets[n],
             };
+            let old = self.drivers[driver].replace(value);
             if net.mismatch {
-                continue;
+                return;
             }
             if let Some(old) = old
                 && old.width() == net.width
@@ -157,7 +160,7 @@ impl Resolution {
                     self.dirty_bits.insert(bit);
                 }
             }
-        }
+        });
         self.resolve_dirty(network, values, changed);
     }
 

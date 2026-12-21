@@ -16,7 +16,7 @@ pub(super) struct Layout {
     pub storage: Vec<Storage>,
     routes: Vec<Route>,
     inputs: Vec<usize>,
-    pub outputs: Vec<usize>,
+    outputs: Vec<usize>,
     _lease: Lease,
 }
 impl Layout {
@@ -145,6 +145,29 @@ impl Dense {
             .iter()
             .filter_map(|&i| Some((i, self.pending[i]?)))
     }
+    /// The boundary batch has already committed. The evaluator emits each
+    /// changed output once, so it is itself a complete, deduplicated batch.
+    pub(super) fn commit_outputs(
+        &mut self,
+        evaluator: &Evaluator,
+        network: &Network,
+        resolution: &mut Resolution,
+        values: &mut [Value],
+        changed: &mut WorkSet,
+    ) {
+        debug_assert_eq!(self.count, 0);
+        self.dirty_inputs.clear();
+        let updates = evaluator.changed_slots().map(|(slot, value)| {
+            let driver = self.layout.outputs[slot];
+            debug_assert_eq!(self.layout.inputs[driver], usize::MAX);
+            (driver, self.layout.routes[driver], value)
+        });
+        resolution.update_indexed(network, updates, values, changed);
+        for &net in &changed.items {
+            self.changed.insert(net);
+        }
+    }
+
     pub fn commit(
         &mut self,
         network: &Network,

@@ -50,7 +50,9 @@ fn unequal_paths_reconverge_once_after_all_changed_predecessors() {
     let mut c = Circuit::default();
     let input = add(&mut c, Kind::Pin, 1);
     let mut last = input;
-    for depth in 0..12 {
+    // Span several queue words, with both a direct and a late path to the XOR.
+    const DEPTH: usize = 129;
+    for depth in 0..DEPTH {
         let buffer = add(&mut c, Kind::Gate(Gate::Buffer), 1);
         link(&mut c, (last, 0), (buffer, 1), &format!("path-{depth}"));
         last = buffer;
@@ -61,11 +63,14 @@ fn unequal_paths_reconverge_once_after_all_changed_predecessors() {
     let plan = CompiledCircuit::new(&c);
     let mut fast = plan.evaluator();
     let mut full = plan.evaluator();
+    let mut previous = None;
     for bit in FOUR.into_iter().chain(FOUR.into_iter().rev()) {
         let read = |_| Some(Value::filled(1, bit));
         fast.evaluate_cached(read).unwrap();
         full.evaluate(read).unwrap();
-        assert!(fast.stats().unwrap().instructions <= 13);
+        let expected = if previous == Some(bit) { 0 } else { DEPTH + 1 };
+        assert_eq!(fast.stats().unwrap().instructions, expected);
+        previous = Some(bit);
         assert_eq!(
             fast.values().collect::<Vec<_>>(),
             full.values().collect::<Vec<_>>()
