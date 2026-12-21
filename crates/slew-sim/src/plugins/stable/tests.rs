@@ -526,7 +526,7 @@ fn check_failed_sample(accelerated: bool) {
         .unwrap()
         .plugins[&g];
     assert!(phase.next_state.is_none());
-    assert!(phase.sample_inputs.is_none());
+    assert!(!phase.sample_inputs.valid);
     assert_eq!(
         sim.view(&[]).unwrap().memory_contents(ram).unwrap().get(0),
         0
@@ -692,6 +692,40 @@ fn cooperative_batches_keep_state_only_work_pending_and_bound_convergence() {
         assert!(!sim.limited());
         assert!(sim.prepare().is_ok());
     }
+}
+
+#[test]
+fn cached_dependencies_do_not_hide_other_ports_on_the_next_guest_call() {
+    let mut circuit = Circuit::default();
+    let mut registry = Registry::default();
+    let id = library(
+        &mut circuit,
+        &mut registry,
+        module("cache", contract(true, true), ""),
+    );
+    let mut sim = Simulator::default();
+    sim.set_plugins(registry);
+    sim.synchronize(&circuit);
+    let entry = &sim.plan.plugins[0];
+    let mut inputs = Inputs::default();
+    let mut values = sim.values.clone();
+    let output = sim.network.ports[&(id, 0)];
+    let input = sim.network.ports[&(id, 1)];
+    values[output] = Value::known(1, 0);
+    values[input] = Value::filled(1, Bit::Unknown);
+    inputs.refresh(entry, &values);
+    inputs.valid = true;
+    values[output] = Value::known(1, 1);
+    assert!(inputs.unchanged(&[1], entry, &values));
+    values[input] = Value::filled(1, Bit::Error);
+    assert!(!inputs.unchanged(&[1], entry, &values));
+    assert_eq!(
+        inputs.refresh(entry, &values),
+        &[
+            api::Signal::from(values[output]),
+            api::Signal::from(values[input])
+        ]
+    );
 }
 
 #[test]

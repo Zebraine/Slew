@@ -93,6 +93,7 @@ pub(crate) struct Plan {
     template: Arc<Template>,
     evaluator: Evaluator,
     pub plugins: BTreeMap<Id, crate::plugins::stable::Plan>,
+    pub plugin_drives: Vec<(Port, Value)>,
     memories: Vec<memory::Plan>,
     materialized: bool,
     state_changes: WorkSet,
@@ -128,6 +129,7 @@ impl Plan {
             .values()
             .map(crate::plugins::stable::Plan::buffer_bytes)
             .sum::<usize>()
+            + self.plugin_drives.capacity() * size_of::<(Port, Value)>()
             + stats.value_slots * size_of::<crate::packed::Packed>()
             + stats.instructions.div_ceil(64) * size_of::<u64>()
             + stats.output_ports * size_of::<usize>()
@@ -227,6 +229,7 @@ impl Template {
                 .iter()
                 .map(|(&id, d)| Ok((id, d.bind(sim, id)?)))
                 .collect::<Result<_, Failure>>()?,
+            plugin_drives: Vec::new(),
             memories: self.memories.iter().map(memory::Descriptor::bind).collect(),
             materialized: false,
             state_changes: WorkSet::new(sim.network.nets.len()),

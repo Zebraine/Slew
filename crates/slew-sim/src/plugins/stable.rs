@@ -18,8 +18,8 @@ pub(crate) struct Descriptor {
 pub(crate) struct Plan {
     vm: StableInstance,
     descriptor: Arc<Descriptor>,
-    output_inputs: Option<Vec<api::Signal>>,
-    sample_inputs: Option<Vec<api::Signal>>,
+    output_inputs: Inputs,
+    sample_inputs: Inputs,
     next_state: Option<(api::StateTransition, audio::AudioBatch)>,
 }
 impl Descriptor {
@@ -103,8 +103,8 @@ impl Descriptor {
                 .instantiate()
                 .map_err(|message| failure(id, message))?,
             descriptor: self.clone(),
-            output_inputs: None,
-            sample_inputs: None,
+            output_inputs: Inputs::default(),
+            sample_inputs: Inputs::default(),
             next_state: None,
         })
     }
@@ -113,38 +113,71 @@ impl Plan {
     pub(crate) fn buffer_bytes(&self) -> usize {
         size_of::<Self>()
             + STORE_BYTES
-            + (self.output_inputs.as_ref().map_or(0, Vec::capacity)
-                + self.sample_inputs.as_ref().map_or(0, Vec::capacity))
-                * size_of::<api::Signal>()
+            + self.output_inputs.buffer_bytes()
+            + self.sample_inputs.buffer_bytes()
     }
 
     pub fn invalidate(&mut self) {
-        self.output_inputs = None;
-        self.sample_inputs = None;
+        self.output_inputs.valid = false;
+        self.sample_inputs.valid = false;
         self.next_state = None;
     }
 }
 fn failure(component: Id, message: String) -> Failure {
     Failure::Plugin { component, message }
 }
-fn unchanged(
-    cached: &Option<Vec<api::Signal>>,
-    ports: &[usize],
-    entry: &crate::execution::Entry,
-    values: &[Value],
-) -> bool {
-    cached.as_ref().is_some_and(|old| {
-        old.iter()
-            .zip(ports)
-            .all(|(value, &port)| *value == api::Signal::from(entry.port(port, values)))
-    })
+
+/// Outputs and transitions can sample different snapshots. Check just the
+/// declared dependencies, but supply every port on an actual guest call.
+#[derive(Default)]
+struct Inputs {
+    valid: bool,
+    raw: Vec<Value>,
+    signals: Vec<api::Signal>,
+}
+
+impl Inputs {
+    fn buffer_bytes(&self) -> usize {
+        self.raw.capacity() * size_of::<Value>()
+            + self.signals.capacity() * size_of::<api::Signal>()
+    }
+
+    fn unchanged(
+        &self,
+        ports: &[usize],
+        entry: &crate::execution::Entry,
+        values: &[Value],
+    ) -> bool {
+        self.valid
+            && ports
+                .iter()
+                .all(|&port| self.raw[port] == entry.port(port, values))
+    }
+
+    fn refresh(&mut self, entry: &crate::execution::Entry, values: &[Value]) -> &[api::Signal] {
+        self.valid = false;
+        if self.raw.is_empty() {
+            self.raw.extend(entry.values(values));
+            self.signals
+                .extend(self.raw.iter().copied().map(api::Signal::from));
+        } else {
+            for (port, raw) in self.raw.iter_mut().enumerate() {
+                let value = entry.port(port, values);
+                if *raw != value {
+                    *raw = value;
+                    self.signals[port] = value.into();
+                }
+            }
+        }
+        &self.signals
+    }
 }
 
 impl Simulator {
     pub(super) fn invalidate_plugin_outputs(&mut self) {
         if let Some(Ok(plan)) = &mut self.stable_plan {
             for phase in plan.plugins.values_mut() {
-                phase.output_inputs = None;
+                phase.output_inputs.valid = false;
             }
         }
     }
@@ -162,7 +195,7 @@ impl Simulator {
         let _span = metrics::timer("output_schedule");
         let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
         let mut evaluated = 0;
-        let mut drives = vec![];
+        let drives = &mut plan.plugin_drives;
         let mut fault = None;
         for entry in &self.plan.plugins {
             let id = self.circuit.components[entry.component].id;
@@ -173,10 +206,10 @@ impl Simulator {
             let ports = if electrical_only {
                 if phase.vm.contract().outputs.is_empty() {
                     // Reset and actions still use Event. Drop any drawing they produced.
-                    if self.headless && phase.output_inputs.is_none() {
+                    if self.headless && !phase.output_inputs.valid {
                         let state = self.plugin_states.get_mut(&id).unwrap();
                         state.graphics = Vec::new();
-                        phase.output_inputs = Some(Vec::new());
+                        phase.output_inputs.valid = true;
                     }
                     continue;
                 }
@@ -186,26 +219,26 @@ impl Simulator {
             };
             // Even a clean net set must respect explicit state invalidation.
             // If a port changed twice, compare the final declared inputs.
-            let clean = phase.output_inputs.is_some()
+            let clean = phase.output_inputs.valid
                 && self
                     .dense
                     .as_ref()
                     .is_some_and(|dense| !entry.affected(Some(&dense.changed)));
-            if clean || unchanged(&phase.output_inputs, ports, entry, &self.values) {
+            if clean || phase.output_inputs.unchanged(ports, entry, &self.values) {
                 #[cfg(feature = "plugin-metrics")]
                 metrics::count("output_cache_hit");
                 continue;
             }
-            let inputs: Vec<_> = entry.values(&self.values).map(Into::into).collect();
+            let inputs = phase.output_inputs.refresh(entry, &self.values);
             let state = self.plugin_states.get_mut(&id).unwrap();
             evaluated += 1;
             let result = if electrical_only {
                 phase
                     .vm
-                    .outputs_headless(&inputs, &state.state)
+                    .outputs_headless(inputs, &state.state)
                     .map(|output| (output, None))
             } else {
-                phase.vm.outputs(&inputs, &state.state).and_then(|output| {
+                phase.vm.outputs(inputs, &state.state).and_then(|output| {
                     phase
                         .vm
                         .raster(&state.state, state.raster.as_ref())
@@ -219,7 +252,7 @@ impl Simulator {
                         state.raster = image;
                         state.graphics = update.graphics;
                     }
-                    phase.output_inputs = Some(ports.iter().map(|&i| inputs[i]).collect());
+                    phase.output_inputs.valid = true;
                 }
                 Err(message) => {
                     state.fail(message.clone());
@@ -232,13 +265,23 @@ impl Simulator {
                 break;
             }
         }
+        if drives.is_empty() && fault.is_none() {
+            return Ok(evaluated);
+        }
+        let mut drives = std::mem::take(drives);
         if let Some(fault) = fault {
             self.publish_plugin_faults(drives);
             return Err(fault);
         }
-        for (port, value) in drives {
+        for (port, value) in drives.drain(..) {
             self.drive_port(port, value);
         }
+        self.stable_plan
+            .as_mut()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .plugin_drives = drives;
         Ok(evaluated)
     }
     /// Read committed state without changing electrical drives, phase caches,
@@ -317,15 +360,15 @@ impl Simulator {
                 metrics::count("stateless_skip");
                 continue;
             };
-            if unchanged(&phase.sample_inputs, ports, entry, &self.values) {
+            if phase.sample_inputs.unchanged(ports, entry, &self.values) {
                 #[cfg(feature = "plugin-metrics")]
                 metrics::count("transition_cache_hit");
                 continue;
             }
             let state = self.plugin_states.get_mut(&id).unwrap();
-            let inputs: Vec<_> = entry.values(&self.values).map(Into::into).collect();
+            let inputs = phase.sample_inputs.refresh(entry, &self.values);
             sampled += 1;
-            let result = phase.vm.transition(&inputs, &state.state).and_then(|next| {
+            let result = phase.vm.transition(inputs, &state.state).and_then(|next| {
                 if next.state == state.state {
                     return Ok(None);
                 }
@@ -341,7 +384,7 @@ impl Simulator {
             match result {
                 Ok(next) => {
                     phase.next_state = next;
-                    phase.sample_inputs = Some(ports.iter().map(|&i| inputs[i]).collect());
+                    phase.sample_inputs.valid = true;
                 }
                 Err(message) => {
                     state.fail(message.clone());
@@ -366,7 +409,7 @@ impl Simulator {
         let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
         for phase in plan.plugins.values_mut() {
             if phase.next_state.take().is_some() {
-                phase.sample_inputs = None;
+                phase.sample_inputs.valid = false;
             }
         }
     }
@@ -383,11 +426,11 @@ impl Simulator {
                 state.state = next.state;
                 self.audio_events.publish(id, state, audio);
                 if next.outputs_changed {
-                    phase.output_inputs = None;
+                    phase.output_inputs.valid = false;
                     state.visual_inputs = None;
                 }
                 if !next.fixed_point {
-                    phase.sample_inputs = None;
+                    phase.sample_inputs.valid = false;
                 }
                 // A history-only fixed point needs no additional pass.
                 changed |= next.outputs_changed || !next.fixed_point;
