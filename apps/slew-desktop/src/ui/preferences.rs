@@ -273,7 +273,13 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
         {
             continue;
         }
-        let mut controls = row().gap(4.).center_y().scroll_x();
+        let mut controls = row()
+            .w_full()
+            .min_w(0.)
+            .gap(4.)
+            .center_y()
+            .scroll_x()
+            .scroll_x_wheel(true);
         let mut choice = |key: &str, name: &str, next: slew_editor::Settings| {
             controls = std::mem::replace(&mut controls, row()).child(
                 button(t, tr(name), current == next)
@@ -548,7 +554,25 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
         }
         if matches!(e.control, Setting::Frequency) {
             let v = &s.m.editor.simulation.view;
-            let mut presets = row().gap(4.).key("presets").scroll_x();
+            let mut presets = row()
+                .w_full()
+                .min_w(0.)
+                .py(2.)
+                .gap(4.)
+                .key("presets")
+                .scroll_x()
+                .scroll_x_wheel(true)
+                .on_scroll_offset_state(|s: &mut State, pos, tx| {
+                    let next = [pos.offset[0], pos.max[0], pos.viewport[0]];
+                    if (s.shell.presets_scroll[0] - next[0]).abs() > 0.25
+                        || (s.shell.presets_scroll[1] - next[1]).abs() > 0.25
+                        || (s.shell.presets_scroll[2] - next[2]).abs() > 0.25
+                    {
+                        s.shell.presets_scroll = next;
+                    } else {
+                        tx.live_only();
+                    }
+                });
             for hz in slew_editor::simulation::frequency::PRESETS {
                 let next = Settings {
                     tick_hz: slew_editor::TickHz::new(hz).unwrap(),
@@ -562,11 +586,87 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                         }),
                 );
             }
+            let [offset, max, viewport] = s.shell.presets_scroll;
+            let mut preset_block = col().w_full().min_w(0.).gap(4.).child(presets);
+            if max > 0.5 {
+                let total = (viewport + max).max(1.);
+                let thumb = (viewport / total).clamp(0.12, 0.95);
+                let progress = (offset / max).clamp(0., 1.);
+                let before = progress * (1. - thumb);
+                let after = (1. - progress) * (1. - thumb);
+                let thumb_fill = t.control_border.mix(t.text_secondary, 0.35);
+                let bar = row()
+                    .key("presetsScrollbar")
+                    .w_full()
+                    .h(14.)
+                    .center_y()
+                    .hit()
+                    .cursor(Cursor::Pointer)
+                    .wheel_scrolls("presets")
+                    .on_drag(move |s: &mut State, d, tx| {
+                        if d.cancelled() {
+                            s.shell.presets_grab = None;
+                            return;
+                        }
+                        let [offset, max, viewport] = s.shell.presets_scroll;
+                        if max <= 0.5 {
+                            return;
+                        }
+                        let ratio = (viewport / (viewport + max).max(1.)).clamp(0.12, 0.95);
+                        let thumb_w = d.w * ratio;
+                        let travel = (d.w - thumb_w).max(1.);
+                        let thumb_left = (offset / max).clamp(0., 1.) * travel;
+                        let grab = if d.phase == Phase::Down {
+                            let g = if d.x >= thumb_left && d.x <= thumb_left + thumb_w {
+                                d.x - thumb_left
+                            } else {
+                                thumb_w * 0.5
+                            };
+                            s.shell.presets_grab = Some(g);
+                            g
+                        } else {
+                            s.shell.presets_grab.unwrap_or(thumb_w * 0.5)
+                        };
+                        if d.phase == Phase::Up {
+                            s.shell.presets_grab = None;
+                        }
+                        let frac = ((d.x - grab) / travel).clamp(0., 1.);
+                        let target = frac * max;
+                        tx.instant();
+                        tx.scroll_to_x("presets", target);
+                        if (s.shell.presets_scroll[0] - target).abs() > 0.25 {
+                            s.shell.presets_scroll[0] = target;
+                        }
+                    })
+                    .child(
+                        row()
+                            .key("track")
+                            .inert()
+                            .w_full()
+                            .h(8.)
+                            .padding(1.)
+                            .radius(4.)
+                            .fill(t.card)
+                            .border(1., t.separator)
+                            .child(el().key("before").grow(before))
+                            .child(
+                                el().key("thumb")
+                                    .h_full()
+                                    .grow(thumb)
+                                    .radius(3.)
+                                    .fill(thumb_fill),
+                            )
+                            .child(el().key("after").grow(after)),
+                    );
+                preset_block = preset_block.child(bar);
+            }
             controls = col()
+                .w_full()
+                .min_w(0.)
                 .gap(6.)
                 .child(controls.key("rate"))
                 .child(section(t, tr("Presets")).key("presetHeading"))
-                .child(presets)
+                .child(preset_block.key("presetStrip"))
                 .child(section(t, tr("Live")).key("liveHeading"))
                 .child(
                     labeled_checkbox(
@@ -619,6 +719,8 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                 actions = actions.child(reset);
             }
             row()
+                .w_full()
+                .min_w(0.)
                 .center_y()
                 .child(
                     col()
@@ -632,6 +734,8 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                 .child(actions)
         } else {
             let mut heading = row()
+                .w_full()
+                .min_w(0.)
                 .key("heading")
                 .center_y()
                 .gap(6.)
@@ -639,7 +743,12 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
             if let Some(reset) = reset {
                 heading = heading.child(reset);
             }
-            col().child(heading).child(help).child(controls)
+            col()
+                .w_full()
+                .min_w(0.)
+                .child(heading)
+                .child(help)
+                .child(controls)
         };
         cards.push(card.key(e.key).gap(7.).padding(13.).radius(8.).fill(t.bg));
     }

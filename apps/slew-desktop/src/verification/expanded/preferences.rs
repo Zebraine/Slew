@@ -703,3 +703,57 @@ fn native_picker_setting_persists_and_unavailable_portal_resumes_builtin() {
     w.click("cancel");
     w.close();
 }
+
+#[test]
+fn frequency_presets_stay_inside_settings_dialog_and_scroll_with_bar() {
+    let mut w = TestWindow::new(0);
+    w.click("settings");
+    w.click("category5");
+    w.frame(None);
+    let ([dx, _, dw, _], _) = w.rt.presented("dialog").unwrap();
+    let ([cx, _, cw, _], _) = w.rt.presented("simulation.tick_hz").unwrap();
+    let ([px, py, pw, ph], _) = w.rt.presented("presets").unwrap();
+    assert!(px >= cx && px + pw <= cx + cw + 0.5);
+    assert!(cx + cw <= dx + dw + 0.5);
+    assert!(
+        w.rt.state.shell.presets_scroll[1] > 50.,
+        "expected horizontal overflow on presets, got {:?}",
+        w.rt.state.shell.presets_scroll
+    );
+    let ([bx, by, bw, bh], _) = w.rt.presented("presetsScrollbar").unwrap();
+    assert!(bx >= cx && bx + bw <= cx + cw + 0.5);
+    assert!(by >= py + ph - 0.5);
+    let ([tx0, _, tw0, _], _) = w.rt.presented("presetsScrollbar/track/thumb").unwrap();
+    assert!(tw0 > 10. && tw0 < bw);
+
+    // Drag the horizontal scrollbar to the right end to reach 32768 Hz.
+    w.rt.pointer_down(bx + 12., by + bh * 0.5);
+    w.rt.pointer_move(bx + bw - 2., by + bh * 0.5);
+    w.frame(None);
+    w.rt.pointer_up(bx + bw - 2., by + bh * 0.5);
+    w.frame(None);
+    let ([tx1, _, _, _], _) = w.rt.presented("presetsScrollbar/track/thumb").unwrap();
+    assert!(tx1 > tx0 + 40., "thumb should move right: {tx0} -> {tx1}");
+    assert!(w.rt.state.shell.presets_scroll[0] > 50.);
+    let ([lx, _, lw, _], _) = w.rt.presented("preset32768").unwrap();
+    assert!(lx >= px - 1. && lx + lw <= px + pw + 1.);
+    w.click("preset32768");
+    assert_eq!(w.rt.state.m.settings.tick_hz.get(), 32768);
+
+    // Drag back to the left edge from the thumb and select 1 Hz.
+    let ([bx, by, bw, bh], _) = w.rt.presented("presetsScrollbar").unwrap();
+    w.rt.pointer_down(bx + bw - 8., by + bh * 0.5);
+    w.rt.pointer_move(bx + 2., by + bh * 0.5);
+    w.frame(None);
+    w.rt.pointer_up(bx + 2., by + bh * 0.5);
+    w.frame(None);
+    assert!(
+        w.rt.state.shell.presets_scroll[0] < 1.,
+        "expected scroll near 0, got {:?}",
+        w.rt.state.shell.presets_scroll
+    );
+    w.click("preset1");
+    assert_eq!(w.rt.state.m.settings.tick_hz.get(), 1);
+    w.click("dismiss");
+    w.close();
+}

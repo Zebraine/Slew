@@ -38,6 +38,8 @@ pub struct Shell {
         slew_editor::shortcuts::Command,
         slew_editor::shortcuts::Chord,
     )>,
+    pub presets_scroll: [f32; 3],
+    pub presets_grab: Option<f32>,
     rename: Option<slew_core::Id>,
 }
 impl Shell {
