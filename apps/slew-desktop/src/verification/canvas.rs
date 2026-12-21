@@ -57,18 +57,24 @@ fn motion_coalesces_without_losing_drag_release_or_wheel_samples() {
 
     let [left, top] = s.slot;
     let mut expected = s.view.camera;
+    s.m.settings.max_frame_rate = MaxFrameRate::Hz120;
+    let present_drag = |w: &mut TestWindow, at| {
+        w.frame(None);
+        // A maintenance poll during a slow frame can clear the refresh interval
+        // because the offscreen window has no monitor. Simulate 60 Hz at each sample.
+        w.rt.state.interval = Some(Duration::from_secs_f64(1. / 60.));
+        motion.presented(&w.rt.state, Some(slot), at);
+    };
     w.rt.button_down(x, y, PointerButton::Middle);
-    w.frame(None);
-    motion.presented(&w.rt.state, Some(slot), now);
+    present_drag(&mut w, now);
     let mut rendered = 0;
     for n in 1..=40 {
         let point = (x + n as f32, y - n as f32);
         w.rt.pointer_move(point.0, point.1);
         let at = now + Duration::from_millis(n);
         if at >= motion.deadline(Some(point)).unwrap() {
-            w.frame(None);
+            present_drag(&mut w, at);
             rendered += 1;
-            motion.presented(&w.rt.state, Some(slot), at);
         }
     }
     assert_eq!(rendered, 2);
