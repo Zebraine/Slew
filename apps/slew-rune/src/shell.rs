@@ -185,7 +185,12 @@ impl State {
                     p.close_page(&mut self.m)
                 }
             }
-            Event::Project(id, main) => project_options::select(&mut self.m, id, main),
+            Event::Project(id, main) => {
+                project_options::select(&mut self.m, id, main);
+                if !main {
+                    p.close_page(&mut self.m);
+                }
+            }
             Event::Settings(op) => self.setting(op),
             Event::Respond(r) => {
                 p.respond(r);

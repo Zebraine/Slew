@@ -153,9 +153,11 @@ fn virtual_list(
                 .virtual_selected_row(selected.map(key).as_deref()),
         )
 }
-fn picker_view(s: &State, t: Theme, p: &picker::Picker) -> (&'static str, El) {
+fn picker_view(s: &State, t: Theme, p: &picker::Picker, height: f32) -> (&'static str, El) {
     let (title, _) = p.mode.text();
-    let ok = if p.mode.saving() {
+    let ok = if p.mode == picker::Mode::Directory {
+        tr("Use this folder")
+    } else if p.mode.saving() {
         tr("Save")
     } else {
         tr("Open")
@@ -202,7 +204,7 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker) -> (&'static str, El) {
         "entry",
         p.entries().len(),
         p.cursor(),
-        310.,
+        (height - 8. * (t.row + 8.) - 34.).clamp(86., 310.),
         move |s, i| {
             let Some(p) = s.panels.picker() else {
                 return el();
@@ -216,15 +218,16 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker) -> (&'static str, El) {
                 path.file_name().unwrap_or_default().to_string_lossy()
             );
             let selected = p.cursor() == Some(i);
-            action(
-                t,
-                &name,
-                &format!("entry{i}"),
-                Action::Panel(E::Picker(P::Select(i, selected))),
-                selected,
-            )
-            .w_full()
-            .justify_start()
+            button(t, &name, selected)
+                .key(format!("entry{i}"))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    s.act(
+                        Action::Panel(E::Picker(P::Select(i, tx.press_clicks() == 2))),
+                        [0.; 2],
+                    );
+                })
+                .w_full()
+                .justify_start()
         },
     );
     c = c.child(entries);
@@ -249,7 +252,7 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker) -> (&'static str, El) {
         }
     }
     if let Some(e) = &p.error {
-        c = c.child(label(t, e).key("error").wrap())
+        c = c.child(label(t, tr(e)).key("error").wrap())
     }
     (
         title,
@@ -258,12 +261,15 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker) -> (&'static str, El) {
                 .key("pickerActions")
                 .child(label(t, format!("{} {}", p.total, tr("items"))))
                 .child(input(s, t, I::Path, &p.filename, "filename", 325.))
-                .child(event(s, t, ok, "submit", E::Picker(P::Submit)))
+                .child(
+                    event(s, t, ok, "submit", E::Picker(P::Submit))
+                        .unavailable(t, p.raw || p.pending),
+                )
                 .child(event(s, t, tr("Cancel"), "cancel", E::Respond(R::Cancel))),
         ),
     )
 }
-fn preview(s: &State, t: Theme, v: &slew_app::dialogs::ExportPreview) -> El {
+fn preview(s: &State, t: Theme, v: &slew_app::dialogs::ExportPreview, height: f32) -> El {
     let mut r = line();
     for (key, name, op) in [
         ("out", "−", Z::Out),
@@ -282,8 +288,7 @@ fn preview(s: &State, t: Theme, v: &slew_app::dialogs::ExportPreview) -> El {
         .key("preview")
         .label(tr("Export preview"))
         .w_full()
-        .h(375.)
-        .min_h(280.)
+        .h((height - 142. - 4. * t.row).max(110.))
         .hit()
         .cursor(Cursor::Grab)
         .pointer_buttons([PointerButton::Middle])
@@ -304,6 +309,13 @@ fn preview(s: &State, t: Theme, v: &slew_app::dialogs::ExportPreview) -> El {
                 Phase::Up => s.panels.release_preview_pan(b, d.clicks as usize, at),
             };
         })
+        .on_magnify(|s: &mut State, e, _| {
+            s.panels.preview_zoom(
+                PointF::new(e.x, e.y),
+                slew_editor::geometry::ZoomEvent::Pinch(1. + e.delta),
+                s.m.settings.invert_wheel_zoom,
+            )
+        })
         .on_wheel(|s: &mut State, w, _| {
             s.panels.preview_zoom(
                 PointF::new(w.x, w.y),
@@ -318,11 +330,29 @@ fn preview(s: &State, t: Theme, v: &slew_app::dialogs::ExportPreview) -> El {
     if let Err(e) = v.validate() {
         c = c.child(label(t, tr(e)).key("previewError"))
     }
-    c.child(
+    let mut scale = line()
+        .key("previewScale")
+        .child(label(t, tr("Export scale")));
+    for n in 1..=4 {
+        scale = scale.child(
+            event(
+                s,
+                t,
+                &format!("{n}×"),
+                &format!("exportScale{n}"),
+                E::Preview(Z::Scale(n)),
+            )
+            .checked(v.factor() == Some(f32::from(n))),
+        );
+    }
+    scale = scale.child(input(s, t, I::ExportScale, &v.scale, "scale", 70.));
+    if let Some(factor) = v.factor() {
+        let (width, height) = slew_render::cpu::dimensions(v.rect.get(), factor);
+        scale = scale.child(label(t, format!("{width} × {height} px")).key("dimensions"));
+    }
+    c.child(scale).child(
         line()
             .key("previewActions")
-            .child(label(t, tr("Scale")))
-            .child(input(s, t, I::ExportScale, &v.scale, "scale", 70.))
             .child(label(
                 t,
                 if v.grid {
@@ -331,17 +361,20 @@ fn preview(s: &State, t: Theme, v: &slew_app::dialogs::ExportPreview) -> El {
                     tr("Grid off")
                 },
             ))
-            .child(event(
-                s,
-                t,
-                tr("Choose path"),
-                "capture",
-                E::Preview(Z::ChoosePath),
-            ))
+            .child(
+                event(
+                    s,
+                    t,
+                    tr("Choose path"),
+                    "capture",
+                    E::Preview(Z::ChoosePath),
+                )
+                .unavailable(t, v.validate().is_err()),
+            )
             .child(event(s, t, tr("Cancel"), "cancel", E::Respond(R::Cancel))),
     )
 }
-fn host(s: &State, t: Theme, d: &H) -> (String, El) {
+fn host(s: &State, t: Theme, d: &H, height: f32) -> (String, El) {
     let mut c = stack();
     let mut choices = vec![];
     let title = match d {
@@ -349,10 +382,10 @@ fn host(s: &State, t: Theme, d: &H) -> (String, El) {
         | H::PluginPicker { picker: p, .. }
         | H::MemoryPicker { picker: p, .. }
         | H::PluginImportPicker { picker: p, .. } => {
-            let (title, c) = picker_view(s, t, p);
+            let (title, c) = picker_view(s, t, p, height);
             return (tr(title).into(), c);
         }
-        H::ExportPreview(v) => return (tr("Export image").into(), preview(s, t, v)),
+        H::ExportPreview(v) => return (tr("Export image").into(), preview(s, t, v, height)),
         H::Plugins(rows) => {
             for (i, row) in rows.iter().enumerate() {
                 c = c
@@ -389,9 +422,15 @@ fn host(s: &State, t: Theme, d: &H) -> (String, El) {
                                 E::Respond(R::CheckPlugin(i)),
                             )),
                     );
-                if let Some(err) = &row.error {
-                    c = c.child(label(t, err).key(format!("pluginError{i}")).wrap())
-                }
+                let edit = Edit::Panel(I::Location(i));
+                let status = if row.changed
+                    || (s.edit == Some(edit) && s.fields.changed(edit, &row.location))
+                {
+                    tr("Location changed; Check or Confirm to validate.")
+                } else {
+                    row.error.as_deref().unwrap_or_else(|| tr("Plugin ready"))
+                };
+                c = c.child(label(t, status).key(format!("pluginStatus{i}")).wrap());
             }
             c = c.child(event(s, t, tr("Next error"), "nextError", E::NextError));
             choices.extend([
@@ -496,6 +535,13 @@ fn options(s: &State, t: Theme) -> El {
             .child(event(
                 s,
                 t,
+                tr("Load Plugin…"),
+                "loadPlugin",
+                E::File(FileAction::LoadPlugin),
+            ))
+            .child(event(
+                s,
+                t,
                 tr("Resolve plugins"),
                 "resolve",
                 E::File(FileAction::ResolvePlugins),
@@ -542,13 +588,16 @@ fn options(s: &State, t: Theme) -> El {
                     &format!("open{}", circ.id),
                     E::Project(circ.id, false),
                 ))
-                .child(event(
-                    s,
-                    t,
-                    tr("Set as main"),
-                    &format!("main{}", circ.id),
-                    E::Project(circ.id, true),
-                )),
+                .child(
+                    event(
+                        s,
+                        t,
+                        tr("Set as main"),
+                        &format!("main{}", circ.id),
+                        E::Project(circ.id, true),
+                    )
+                    .unavailable(t, circ.id == overview.project.main),
+                ),
         )
     }
     c
@@ -562,9 +611,12 @@ pub(super) fn dialog(s: &State, t: Theme, w: f32, h: f32) -> El {
     } else {
         format!("page-{:?}", s.panels.page)
     };
-    let page_width = (w - 28.).min(834.);
+    let preview = matches!(s.panels.host, Some(H::ExportPreview(_)));
+    let scale = if preview { t.scale.max(1.) } else { 1. };
+    let page_width = (w - 28.).min(834. * scale);
+    let page_height = (h - 30.).min(618. * scale);
     let (title, body) = if let Some(d) = &s.panels.host {
-        host(s, t, d)
+        host(s, t, d, page_height)
     } else if let Some(m) = &s.shell.modal {
         let (name, c) = modal(s, t, m);
         (tr(name).into(), c)
@@ -594,7 +646,11 @@ pub(super) fn dialog(s: &State, t: Theme, w: f32, h: f32) -> El {
     } else {
         page_width
     };
-    let height = (h - 30.).min(if compact { 252. } else { 618. });
+    let height = if compact {
+        page_height.min(252.)
+    } else {
+        page_height
+    };
     let mut header = line()
         .key("header")
         .child(text(&title).font(type_::TITLE).color(t.text))

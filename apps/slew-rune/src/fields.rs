@@ -96,6 +96,13 @@ impl Fields {
             .retain_mut(|field| std::mem::take(&mut field.visible));
     }
 
+    pub fn changed(&self, edit: Edit, value: &str) -> bool {
+        self.mounted
+            .borrow()
+            .iter()
+            .any(|f| f.edit == edit && f.model.text != value)
+    }
+
     pub fn model(&mut self, edit: Edit) -> Option<&mut TextEdit> {
         self.mounted
             .get_mut()

@@ -15,7 +15,6 @@ use slew_editor::{
     project::CircuitCommand,
     shortcuts::Command as C,
 };
-const OUT: &str = "target/screenshots";
 fn fixture(name: &str, p: &Project) -> TestWindow {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/fixtures");
     fs::create_dir_all(&dir).unwrap();
@@ -114,6 +113,20 @@ fn memory_and_pla() {
     assert!(w.rt.state.edit == Some(Edit::Panel(Input::Last)));
     w.replace("through", "06");
     w.replace("word", "CAFE");
+    w.replace("address", "100");
+    assert!(
+        w.rt.state
+            .panels
+            .hex
+            .validate(w.rt.state.m.editor.session.circuit.component(rom).unwrap())
+            .is_err()
+    );
+    w.key(Key::Escape, Mods::NONE);
+    let hex = &w.rt.state.panels.hex;
+    assert_eq!(
+        (&*hex.address, &*hex.through, &*hex.word),
+        ("02", "06", "CAFE")
+    );
     w.click("fill");
     assert_eq!(
         w.rt.state
@@ -212,7 +225,14 @@ fn memory_and_pla() {
         id: pla,
     }));
     w.click("clear");
-    w.click("closePage");
+    w.key(Key::Escape, Mods::NONE);
+    assert!(w.rt.state.panels.discard);
+    w.key(Key::Escape, Mods::NONE);
+    assert!(!w.rt.state.panels.discard);
+    w.rt.state.m.editor.pla_target = None;
+    w.key(Key::Enter, parity::PRIMARY);
+    assert!(w.rt.state.panels.pla_failed);
+    w.key(Key::Escape, Mods::NONE);
     w.click("discard");
     assert!(
         w.rt.state
@@ -269,7 +289,8 @@ fn analysis_and_build() {
     w.click("expressions");
     w.until(|s| !s.panels.generator.computing);
     w.replace("expression", "A ^ B");
-    w.key(Key::Enter, Mods::NONE);
+    w.key(Key::Enter, parity::PRIMARY);
+    assert!(w.rt.state.edit.is_none());
     w.until(|s| !s.panels.generator.computing);
     w.assert_view("expressions", &["expression", "simplify", "apply"]);
     assert!(w.rt.state.panels.generator.replace_target);
@@ -305,6 +326,12 @@ fn analysis_and_build() {
             .iter()
             .any(|v| v == "C")
     );
+    w.click("var1");
+    w.key(Key::Function(2), Mods::NONE);
+    assert!(w.rt.state.panels.rename);
+    w.replace("variable", "Base");
+    w.key(Key::Enter, Mods::NONE);
+    assert_eq!(w.rt.state.panels.generator.analysis.inputs()[1], "Base");
     w.click("outputs");
     w.assert_view("generator", &["variable", "add", "outputs", "build"]);
     w.click("closePage");
@@ -360,11 +387,19 @@ fn picker_preview_and_export() {
     let other = w.canvas.preview.as_ref().unwrap();
     assert_eq!(main.cache_stats(), other.cache_stats());
     assert!(main.last_frame_stats().draws > 0 && other.last_frame_stats().draws > 0);
+    let recent = w.rt.state.m.recent().to_owned();
     w.click("capture");
     w.picker_ready();
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join(OUT)
-        .join("export.png");
+    w.click("cancel");
+    let restored = preview(&w.rt.state);
+    assert_eq!(restored.camera.offset, v.camera.offset);
+    assert_eq!(restored.camera.zoom, v.camera.zoom);
+    assert_eq!(restored.grid, v.grid);
+    assert_eq!(restored.scale, v.scale);
+    w.click("capture");
+    w.picker_ready();
+    let dir = slew_app::test_support::Temp::new();
+    let path = dir.path("export.png");
     fs::write(&path, b"overwrite guard").unwrap();
     w.submit_path(&path);
     w.rt.invalidate();
@@ -372,7 +407,24 @@ fn picker_preview_and_export() {
     assert!(matches!(w.rt.state.panels.host, Some(H::ReplaceImage(_))));
     assert_eq!(fs::read(&path).unwrap(), b"overwrite guard");
     w.assert_view("replace", &["replace", "cancel"]);
-    w.click("replace");
+    w.click("cancel");
+    assert_eq!(fs::read(&path).unwrap(), b"overwrite guard");
+    assert!(w.rt.state.panels.host.is_none());
+    w.act(A::File(F::ExportImage));
+    w.replace("scale", "1.5");
+    w.click("capture");
+    w.picker_ready();
+    w.submit_path(&path.with_extension(""));
+    w.key(
+        Key::Tab,
+        Mods {
+            shift: true,
+            ..Mods::NONE
+        },
+    );
+    w.key(Key::Enter, Mods::NONE);
+    assert_eq!(w.rt.state.m.recent(), recent);
+    assert!(!w.rt.state.doc.dirty);
     assert!(matches!(
         w.rt.state.panels.host,
         Some(H::ImageMessage {
@@ -455,7 +507,7 @@ fn catalogue_and_prompts() {
     w.assert_view("options", &["resolve", "open1"]);
     w.click("open1");
     assert_eq!(w.rt.state.m.active_circuit(), 1);
-    w.click("closePage");
+    assert!(!w.rt.state.blocked());
     w.click("settings");
     w.click("restoreSettings");
     w.assert_view("restore", &["keepSettings", "confirmSettings"]);
@@ -725,6 +777,19 @@ fn runtime_inspector_and_ram() {
             .is_some_and(|d| d.get(9) == 0xa7)
     });
     w.assert_view("ram", &["word9", "through", "clear"]);
+    for k in [Key::Escape, Key::Enter] {
+        w.click("clear");
+        w.key(k, Mods::NONE);
+        assert!(w.rt.state.panels.hex.confirm.is_none());
+        assert_eq!(
+            w.rt.state.m.editor.simulation.view.memories[&ram].get(9),
+            0xa7
+        );
+    }
+    w.click("clear");
+    w.key(Key::Tab, Mods::NONE);
+    w.key(Key::Enter, Mods::NONE);
+    w.until(|s| s.m.editor.simulation.view.memories[&ram].get(9) == 0);
     w.click("closePage");
     assert!(!w.rt.state.doc.dirty);
     w.close()
@@ -776,9 +841,11 @@ fn relink_native_plugin() {
     w.key(Key::Command('x'), mods);
     clipboard.set_text(module.to_str().unwrap());
     w.key(Key::Command('v'), mods);
+    assert!(w.rt.a11y_json().contains("Location changed"));
     w.click("all");
     w.until(|s| !s.session.loading());
     assert!(matches!(&w.rt.state.panels.host,Some(H::Plugins(rows)) if rows[0].error.is_none()));
+    assert!(w.rt.a11y_json().contains("Plugin ready"));
     w.click("apply");
     w.until(|s| !s.session.loading() && !s.m.editor.simulation.view.awaiting_snapshot);
     assert_eq!(w.rt.state.doc.path.as_ref(), Some(&path));
@@ -903,6 +970,13 @@ fn virtual_tables_and_picker() {
         w.key(key, Mods::NONE);
         assert_eq!(w.rt.state.panels.grid.row, r);
         w.visible_in("truth", &format!("value{r}-12"));
+        if r == 4095 {
+            w.key(Key::Text("1".into()), Mods::NONE);
+            assert_eq!(
+                w.rt.state.panels.generator.analysis.outputs()[0].values()[4095],
+                Cell::One
+            );
+        }
     }
     w.click("closePage");
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
@@ -925,8 +999,13 @@ fn virtual_tables_and_picker() {
             .is_some()
     );
     assert!(w.rt.presented("crumb0").is_some());
+    let fixed = |w: &TestWindow| {
+        ["breadcrumbs", "filename", "submit"].map(|key| w.rt.presented(key).unwrap().0)
+    };
+    let before = fixed(&w);
     w.rt.update(|_, tx| tx.scroll_to_instant("listing", 0., 32. * 130.));
     w.visible_in("listing", "entry131");
+    assert_eq!(fixed(&w), before);
     assert!(w.rt.presented(&format!("entry{last}")).is_none());
     w.key(Key::End, Mods::NONE);
     assert_eq!(w.rt.state.panels.picker().unwrap().cursor(), Some(last));
@@ -956,6 +1035,28 @@ fn import_memory_images() {
         let path = w.rt.state.doc.path.clone().unwrap().with_extension("hex");
         fs::write(&path, "v2.0 raw\nAB 12 34\n").unwrap();
         w.act(A::Dialog(D::Memory { placing: false, id }));
+        let source = w.rt.state.doc.path.clone().unwrap();
+        let saved = fs::read(&source).unwrap();
+        let invalid = path.with_extension("bad.hex");
+        fs::write(&invalid, "v2.0 raw\n12 zz").unwrap();
+        w.click("import");
+        w.picker_ready();
+        assert!(
+            w.rt.state
+                .panels
+                .picker()
+                .unwrap()
+                .entries()
+                .iter()
+                .all(|(p, dir)| *dir || p.extension().unwrap().eq_ignore_ascii_case("hex"))
+        );
+        w.click("cancel");
+        w.click("import");
+        w.picker_ready();
+        w.submit_path(&invalid);
+        assert!(matches!(w.rt.state.panels.host, Some(H::Message { .. })));
+        w.click("cancel");
+        assert!(!w.rt.state.doc.dirty);
         w.click("import");
         w.picker_ready();
         w.submit_path(&path);
@@ -969,6 +1070,14 @@ fn import_memory_images() {
                     .get(&id)
                     .is_some_and(|m| m.get(0) == 0xab)
             });
+            w.click("import");
+            w.picker_ready();
+            w.submit_path(&invalid);
+            w.click("cancel");
+            assert_eq!(
+                w.rt.state.m.editor.simulation.view.memories[&id].get(0),
+                0xab
+            );
             assert!(!w.rt.state.doc.dirty);
         } else {
             assert_eq!(
@@ -986,6 +1095,7 @@ fn import_memory_images() {
             );
             assert!(w.rt.state.doc.dirty);
         }
+        assert_eq!(fs::read(&source).unwrap(), saved);
         assert_eq!(w.rt.state.panels.hex.word, "AB");
         assert!(w.rt.a11y_json().contains("AB"));
         w.click("word2");
@@ -1004,6 +1114,7 @@ fn import_memory_images() {
 }
 
 mod inspector;
+mod parity;
 mod preferences;
 
 #[test]
@@ -1044,7 +1155,11 @@ fn project_options_and_focus() {
     assert_eq!(w.rt.state.m.project().main, b);
     w.click(&format!("open{a}"));
     assert_eq!(w.rt.state.m.active_circuit(), a);
-    w.key(Key::Escape, Mods::NONE);
+    assert!(!w.rt.state.blocked());
+    w.act(A::Dialog(D::ProjectOptions));
+    w.click("loadPlugin");
+    w.picker_ready();
+    w.click("cancel");
     assert!(!w.rt.state.blocked());
     for dialog in [D::ProjectOptions, D::Generator] {
         w.act(A::Dialog(dialog));
