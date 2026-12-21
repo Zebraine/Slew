@@ -327,13 +327,9 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                 let flag = f(&mut next);
                 let v = *flag;
                 *flag = !v;
-                controls = controls.child(
-                    checkbox(t, v, tr(e.label))
-                        .key(format!("toggle{i}"))
-                        .on_press(move |s: &mut State| {
-                            s.setting(Op::Set(i, Box::new(next.clone())))
-                        }),
-                );
+                controls = checkbox(t, v, tr(e.label))
+                    .key(format!("toggle{i}"))
+                    .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next.clone()))));
             }
             Setting::ColorScheme => controls = schemes(t, i, current.clone()),
             Setting::Accent => {
@@ -602,41 +598,53 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                 .child(controls.inert().opacity(t.disabled_opacity))
                 .child(label(t, tr("Enable autosave to edit the interval.")));
         }
-        cards.push(
-            col()
-                .key(e.key)
-                .gap(7.)
-                .padding(13.)
-                .radius(8.)
-                .fill(t.bg)
+        let title = label(t, tr(e.label)).key("title").wrap();
+        let help = text(tr(e.help))
+            .key("help")
+            .font(t.font(type_::LABEL))
+            .color(t.text_secondary)
+            .wrap();
+        let reset = e.changed(&current, &Settings::default()).then(|| {
+            button(t, "↺", false)
+                .key(format!("default{i}"))
+                .help(tr("Reset to default"))
+                .on_press(move |s: &mut State| {
+                    if matches!(REGISTRY[i].control, Setting::CustomColors) {
+                        s.setting(Op::ResetColors(None))
+                    } else {
+                        s.setting(Op::Set(i, Box::default()))
+                    }
+                })
+        });
+        let card = if matches!(e.control, Setting::Toggle(_)) {
+            let mut actions = row().key("actions").center_y().gap(6.).child(controls);
+            if let Some(reset) = reset {
+                actions = actions.child(reset);
+            }
+            row()
+                .center_y()
                 .child(
-                    row()
+                    col()
                         .key("heading")
-                        .center_y()
-                        .justify_between()
-                        .child(label(t, tr(e.label)))
-                        .child(
-                            button(t, "↺", false)
-                                .key(format!("default{i}"))
-                                .help(tr("Reset to default"))
-                                .unavailable(t, !e.changed(&current, &Settings::default()))
-                                .on_press(move |s: &mut State| {
-                                    if matches!(REGISTRY[i].control, Setting::CustomColors) {
-                                        s.setting(Op::ResetColors(None))
-                                    } else {
-                                        s.setting(Op::Set(i, Box::default()))
-                                    }
-                                }),
-                        ),
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(4.)
+                        .child(title)
+                        .child(help),
                 )
-                .child(
-                    text(tr(e.help))
-                        .font(t.font(type_::LABEL))
-                        .color(t.text_secondary)
-                        .wrap(),
-                )
-                .child(controls),
-        );
+                .child(actions)
+        } else {
+            let mut heading = row()
+                .key("heading")
+                .center_y()
+                .gap(6.)
+                .child(title.grow(1.).min_w(0.));
+            if let Some(reset) = reset {
+                heading = heading.child(reset);
+            }
+            col().child(heading).child(help).child(controls)
+        };
+        cards.push(card.key(e.key).gap(7.).padding(13.).radius(8.).fill(t.bg));
     }
     host_cards(s, t, &mut cards, &query);
     if settings::recovery_visible(page.category, &query) {
@@ -757,18 +765,18 @@ fn shortcuts(s: &State, t: Theme, cards: &mut Vec<El>, query: &str) {
             };
             card = card.child(label(t, hint).key("hint").wrap().color(t.accent_text));
         } else {
-            line = line
-                .child(
-                    button(t, &key, false)
-                        .key(format!("record-{}", cmd.id()))
-                        .on_press(move |s: &mut State| s.setting(Op::Capture(cmd))),
-                )
-                .child(
+            line = line.child(
+                button(t, &key, false)
+                    .key(format!("record-{}", cmd.id()))
+                    .on_press(move |s: &mut State| s.setting(Op::Capture(cmd))),
+            );
+            if chord != cmd.default_chord() {
+                line = line.child(
                     button(t, tr("Reset"), false)
                         .key(format!("restore-{}", cmd.id()))
-                        .unavailable(t, chord == cmd.default_chord())
                         .on_press(move |s: &mut State| s.setting(Op::Restore(cmd))),
                 );
+            }
         }
         card = card.child(line);
         if let Some((c, error)) = b.error

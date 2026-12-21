@@ -64,6 +64,20 @@ fn settings_checkboxes_stay_square_and_toggle_from_labels() {
         w.reveal("settingsList", &key);
         let ([_, _, width, height], _) = w.rt.presented(&key).unwrap();
         assert_eq!((width, height), (20., 20.), "{key}");
+        if key == format!("toggle{i}") {
+            let reset = format!("default{i}");
+            assert!(w.rt.presented(&reset).is_none());
+            let ([left, top, card_width, card_height], _) =
+                w.rt.presented("editor.show_grid").unwrap();
+            let (x, y) = w.rt.find(&key).unwrap();
+            assert!(x > left + card_width * 0.8);
+            assert!((y - top - card_height / 2.).abs() <= 1.);
+            w.click(&key);
+            assert!(!w.rt.state.m.settings.show_grid);
+            w.click(&reset);
+            assert!(w.rt.state.m.settings.show_grid);
+            assert!(w.rt.presented(&reset).is_none());
+        }
         if key == "bold" {
             let initial = w.rt.state.m.settings.default_font_bold;
             w.click("boldRow/caption");

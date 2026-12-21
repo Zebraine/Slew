@@ -201,7 +201,6 @@ fn theme_contrast_and_motion_across_all_schemes() {
                 for fg in [t.text, t.text_secondary, t.accent_text, t.danger] {
                     check(fg, surface, 4.5);
                 }
-                check(t.control_fill, surface, 1.12);
                 check(t.control_border, surface, 3.);
                 check(t.focus, surface, 3.);
                 check(t.control_track, surface, 3.);
@@ -216,7 +215,8 @@ fn theme_contrast_and_motion_across_all_schemes() {
                 check(t.text, bg, 4.5);
                 check(t.focus, bg, 3.);
             }
-            check(t.control_border, t.control_fill, 2.);
+            assert_eq!(t.control_fill, t.card);
+            check(t.control_border, t.control_fill, 3.);
             check(t.text, t.control_fill, 4.5);
             assert_ne!(t.control_fill, t.hover);
             assert_ne!(t.control_fill, t.selected);

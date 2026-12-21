@@ -69,19 +69,9 @@ pub(crate) fn chrome(s: &State) -> Theme {
     let color = |v: slew_editor::Rgba8| Color::srgba_u8(v.r, v.g, v.b, v.a);
     let m = settings.density.metrics();
     let scale = f32::from(settings.ui_scale.percent()) / 100.;
-    // Start at the surface nearest the ink so the fill cannot disappear on
-    // an intermediate surface. Rune blends in linear light.
-    let dark = settings.theme == ThemeMode::Dark;
-    let mut base = color(p.chrome);
-    for surface in [color(p.surface), color(p.panel)] {
-        if (surface.luminance() > base.luminance()) == dark {
-            base = surface;
-        }
-    }
-    let control_border = color(p.outline);
     Theme {
-        control_fill: base.mix(control_border, if dark { 0.10 } else { 0.20 }),
-        control_border,
+        control_fill: color(p.panel),
+        control_border: color(p.outline),
         bar: color(p.chrome),
         accent_text: color(resolved.accent.selected_fg),
         selected: color(resolved.accent.selected),
