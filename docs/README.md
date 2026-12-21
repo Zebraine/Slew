@@ -1,14 +1,14 @@
 # Slew Documentation
 
-[Project README](../README.md) · [简体中文 README](../README.zh-CN.md)
+[Project README](../README.md) · [Simplified Chinese README](../README.zh-CN.md)
 
-Slew provides a GPUI desktop workbench and a scriptable headless CLI sharing the same Rust circuit, simulation, file and Wasm plugin core.
+Slew’s Rune desktop workbench and scriptable headless CLI share the same Rust circuit, simulation, file and Wasm plugin core.
 
 ## Guides
 
 | Document | Covers |
 | --- | --- |
-| [Desktop workbench](desktop.md) | First circuit, keyboard shortcuts, Stable simulation, frame pacing, themes and custom colors, preferences and PNG export. |
+| [Desktop workbench](desktop.md) | First circuit, keyboard shortcuts, Stable simulation, frame pacing, [Performance Overlay](desktop.md#performance-overlay), themes, preferences and PNG export. |
 | [Headless CLI](cli.md) | Command groups, host options, Wasmtime cache, declarative tests and the stateful JSON protocol. |
 | [Python SDK](python-sdk.md) | Typed authoring with `slew`, LSP `.pyi` setup, script-owned routing/layout/partition policies and simulation verification. |
 | [Wasm plugins](plugins.md) | ABI 5 loading and Stable contracts, dependency resolution, resource/fuel limits, Lumen I/O peripherals and Wasmtime module caching. |
@@ -17,7 +17,7 @@ Slew provides a GPUI desktop workbench and a scriptable headless CLI sharing the
 
 ## Architecture & Development
 
-- [Architecture Decision Records (ADRs)](adr/README.md) — recorded design decisions (`0001`–`0014`).
+- [Architecture decision records](https://github.com/Zebraine/slew/blob/main/docs/adr/README.md) — design history through the Rune desktop cutover (ADR 0019).
 - [Examples showcase](../examples/cli/README.md) — [Interrupt pipeline](../examples/cli/pipeline-interrupt/README.md), [LumenOS 1.0](../examples/cli/lumenOS/README.md), course CPUs and G16 games.
-- [Contributing](../CONTRIBUTING.md) — toolchain checks, plugin checkers, benchmarks and release packaging (repository).
-- [Project rules](../AGENTS.md) — architectural boundaries and collaboration constraints (repository).
+- [Contributing](https://github.com/Zebraine/slew/blob/main/CONTRIBUTING.md) — toolchain checks, native Linux probes, plugin checkers, benchmarks and release packaging.
+- [Project rules](https://github.com/Zebraine/slew/blob/main/AGENTS.md) — architectural boundaries and collaboration constraints.

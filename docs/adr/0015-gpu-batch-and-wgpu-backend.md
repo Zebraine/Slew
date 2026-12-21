@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted, implemented
+Partially superseded by [ADR 0019](0019-rune-desktop-cutover.md). Rune still uses `slew-render::gpu_batch` from Step 1. The standalone `slew-render-wgpu` backend from Step 2 was retired. Its commands and measurements below refer to the pre-cutover workspace.
 
 Builds on [ADR 0013](0013-slew-render-extraction-and-headless-rendering.md).
 

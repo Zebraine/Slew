@@ -30,6 +30,8 @@ The runtime probe prints the plugin ABI and private cache flag without opening a
 
 ### Desktop boundaries
 
+See [ADR 0019](docs/adr/0019-rune-desktop-cutover.md) for the Rune cutover, Linux measurements and remaining platform checks.
+
 | Crate | Responsibility |
 | --- | --- |
 | [`slew-editor`](crates/slew-editor/) | Editing transactions, gestures and ordered canvas operations |

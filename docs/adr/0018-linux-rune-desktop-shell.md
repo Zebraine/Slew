@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted, Linux parity implemented; cross-platform cutover deferred
+Superseded by [ADR 0019](0019-rune-desktop-cutover.md). The independent Linux workspace and GPUI default described below were retired. The Linux measurements remain the baseline for the Rune desktop.
 
 ## Context
 
@@ -10,7 +10,7 @@ Accepted, Linux parity implemented; cross-platform cutover deferred
 
 ## Decision
 
-Keep **GPUI 0.3 as the default production desktop**. Build [`apps/slew-rune`](../../apps/slew-rune/README.md) as a separate, excluded Cargo workspace with its own `Cargo.lock`. Pin `anomalyco/rune` and its host crates to `be5483d`. The root lockfile, GPUI build and `slew-cli` dependency graph remain unchanged. Rune consumes `slew-app` and `slew-render` directly and encodes ordered canvas batches into the host pass with `rune-gpu`. Its dependency tree excludes `wgpu`, `naga`, `gpui`, `slew-ui` and `slew-render-wgpu`.
+Keep **GPUI 0.3 as the default production desktop**. Build `apps/slew-rune` as a separate, excluded Cargo workspace with its own `Cargo.lock`. Pin `anomalyco/rune` and its host crates to `be5483d`. The root lockfile, GPUI build and `slew-cli` dependency graph remain unchanged. Rune consumes `slew-app` and `slew-render` directly and encodes ordered canvas batches into the host pass with `rune-gpu`. Its dependency tree excludes `wgpu`, `naga`, `gpui`, `slew-ui` and `slew-render-wgpu`.
 
 Follow [the window pacing policy](0006-frame-pacing-and-performance.md) for both latest-only simulation snapshots and interactive canvas motion. On Linux, Rune lifts its ambient cap during input. The shell therefore forwards input immediately and coalesces pending canvas redraw requests **before** drawable acquisition. Pan, wheel anchors and hover updates share the presentation clock at 60 Hz, 120 Hz by default, or VSync, capped by the reported monitor rate. Press and release remain immediate. The simulator keeps every clock edge.
 
@@ -71,7 +71,7 @@ With `retained-paint`, warmed toolbar work reused 165–175 of 201 nodes. Mean m
 
 The earlier dense-canvas comparison was incomplete. Rune reset its geometry cache every frame and omitted both `slew_render::tile::Bodies` and the live `compact()` hooks used by GPUI. The hierarchical CLI example also exercises a much smaller root circuit than the flat course project with 1,932 components and 1,694 wires.
 
-On 21 December 2026, both Rune releases ran on native Niri Wayland DP-2 at 2560×1440, 240 Hz and scale 1, using the same i5-12600KF and RX 7700 XT. Each run used an isolated profile, a 1256×1371 window, a 930×1259 canvas, foreground VSync pacing and a 32,768 Hz automatic tick target. The [metrics probes](../../apps/slew-rune/README.md#native-linux-checks) kept foreground pacing across focus changes. UI FPS counts compositor calls over the final five seconds of each six-second run. CPU medians exclude submission and scanout. GPUI was not rerun.
+On 21 December 2026, both Rune releases ran on native Niri Wayland DP-2 at 2560×1440, 240 Hz and scale 1, using the same i5-12600KF and RX 7700 XT. Each run used an isolated profile, a 1256×1371 window, a 930×1259 canvas, foreground VSync pacing and a 32,768 Hz automatic tick target. The [metrics probes](../../CONTRIBUTING.md#native-linux-checks) kept foreground pacing across focus changes. UI FPS counts compositor calls over the final five seconds of each six-second run. CPU medians exclude submission and scanout. GPUI was not rerun.
 
 | Project and zoom | UI FPS before → after | UI ms before → after | Canvas ms before → after | Draws before → after | Actual ticks/s after |
 | --- | ---: | ---: | ---: | ---: | ---: |

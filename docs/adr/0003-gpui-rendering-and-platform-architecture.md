@@ -2,9 +2,9 @@
 
 ## Status
 
-Accepted. [ADR 0006](0006-frame-pacing-and-performance.md) updates snapshot cadence and interactive canvas caching. The architecture is implemented with Rust 1.100.0 and GPUI 0.3.0.
+Partially superseded by [ADR 0019](0019-rune-desktop-cutover.md) for the GPUI host and platform backends. CPU export and Rust 1.100.0 remain in use. [ADR 0006](0006-frame-pacing-and-performance.md) updates snapshot cadence and interactive canvas caching.
 
-After Phase 6, the [UI manifest](https://github.com/Zebraine/slew/blob/v0.7.3/crates/logisim-ui/Cargo.toml) retains the three target-specific backends. Selecting only native desktop platforms keeps the web backend out of the dependency graph. The [editor](../../crates/slew-editor/) stays GUI-free. [CI](../../.github/workflows/ci.yml) tests the Agent and file codecs separately, checks desktop engine reports and checks native builds on macOS and Windows. [Release builds](../../.github/workflows/release.yml) compile the Agent in its own Cargo invocation.
+After Phase 6, the [UI manifest](https://github.com/Zebraine/slew/blob/v0.7.3/crates/logisim-ui/Cargo.toml) retained the three target-specific backends. Selecting only native desktop platforms kept the web backend out of the dependency graph. The [editor](../../crates/slew-editor/) stayed GUI-free. [CI](../../.github/workflows/ci.yml) tested the Agent and file codecs separately, checked desktop engine reports and checked native builds on macOS and Windows. [Release builds](../../.github/workflows/release.yml) compiled the Agent in its own Cargo invocation.
 
 Linux desktop verification covers Wayland and X11. Native UI checks on Windows and macOS, including Windows DPI/IME and macOS termination, remain open. Cross-platform build jobs cannot verify these interactions or physical printer output.
 

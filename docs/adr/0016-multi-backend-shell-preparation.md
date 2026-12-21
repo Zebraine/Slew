@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted, implemented.
+Accepted, implemented. [ADR 0019](0019-rune-desktop-cutover.md) retains the shared runtime, ViewModels and input protocol and retires the standalone wgpu backend.
 
 Builds on [ADR 0013](0013-slew-render-extraction-and-headless-rendering.md) and [ADR 0015](0015-gpu-batch-and-wgpu-backend.md).
 

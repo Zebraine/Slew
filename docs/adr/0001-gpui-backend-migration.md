@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. The desktop migration was completed in Phase 6.
+Superseded by [ADR 0019](0019-rune-desktop-cutover.md). The GPUI migration was completed in Phase 6.
 
 The [desktop host](https://github.com/Zebraine/slew/tree/v0.7.3/apps/logisim-desktop) used the standalone GPUI [workbench](https://github.com/Zebraine/slew/tree/v0.7.3/crates/logisim-ui). Phase 5 switched the host. Phase 6 removed the old adapter, promoted the GPUI crate to `logisim-ui` and retained the [shared editor](../../crates/slew-editor/). The roadmap below records the original sequence. See [ADR 0003](0003-gpui-rendering-and-platform-architecture.md) for platform verification limits.
 

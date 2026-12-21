@@ -4,9 +4,9 @@ Record major architectural changes here. Number each record in sequence and use 
 
 | ADR | Status | Decision |
 | --- | --- | --- |
-| [0001](0001-gpui-backend-migration.md) | Accepted, implemented | Migrate the desktop to standalone GPUI in phases |
+| [0001](0001-gpui-backend-migration.md) | Superseded by [ADR 0019](0019-rune-desktop-cutover.md) | Migrate the desktop to standalone GPUI in phases |
 | [0002](0002-editor-core-extraction.md) | Accepted, implemented | Extract a GUI-free editor before replacing the desktop shell |
-| [0003](0003-gpui-rendering-and-platform-architecture.md) | Accepted, implemented | Pin GPUI 0.3.0, CPU export, Rust 1.100.0 and native platform crates |
+| [0003](0003-gpui-rendering-and-platform-architecture.md) | Partially superseded by [ADR 0019](0019-rune-desktop-cutover.md) | Pin GPUI 0.3.0, CPU export, Rust 1.100.0 and native platform crates |
 | [0004](0004-desktop-project-preparation.md) | Accepted, implemented | Prepare project loads on a cancellable desktop worker |
 | [0005](0005-wasmtime-only-abi4-plugin-runtime.md) | Superseded by [ADR 0014](0014-single-stable-engine-and-abi5.md) | Use Wasmtime and ABI 4 for all plugin hosts |
 | [0006](0006-frame-pacing-and-performance.md) | Accepted | Pace snapshots and camera motion per window and retain ordered circuit ink |
@@ -16,12 +16,13 @@ Record major architectural changes here. Number each record in sequence and use 
 | [0010](0010-plugin-wall-clock-and-audio.md) | Accepted | Exchange explicit wall clock actions and state-derived audio commands through optional ABI 4 extensions |
 | [0011](0011-low-zoom-rendering-script-sdk-and-routed-authoring.md) | Accepted, implemented | Optimize low-zoom rendering and provide schema exports, a managed Python SDK, deterministic layout, batch routing and automatic partitioning |
 | [0012](0012-logisim-cli-reorganization-and-python-sdk.md) | Accepted, implemented | Rename to `logisim-cli`, adopt `clap` progressive help, remove MCP and embedded docs, and move circuit policies into typed Python scripts |
-| [0013](0013-slew-render-extraction-and-headless-rendering.md) | Accepted, implemented | Extract pure-Rust `slew-render` from `slew-ui` and add standalone `tiny-skia` headless rendering and `slew-cli render` |
+| [0013](0013-slew-render-extraction-and-headless-rendering.md) | Accepted, implemented | Extract pure-Rust `slew-render` and add standalone `tiny-skia` headless rendering and `slew-cli render` |
 | [0014](0014-single-stable-engine-and-abi5.md) | Accepted, implemented | Use one Stable simulator across hosts, require plugin ABI 5 and reject retired preference fields |
-| [0015](0015-gpu-batch-and-wgpu-backend.md) | Accepted, implemented | Add a pure-Rust GPU batch IR in `slew-render` and a standalone `slew-render-wgpu` backend with borrowed host resources and CPU pixel-parity benchmarks |
-| [0016](0016-multi-backend-shell-preparation.md) | Accepted, implemented | Extract GUI-free `slew-app` runtime, add dynamic texture atlasing and live-overlay parity to `slew-render-wgpu`, and separate framework-agnostic UI ViewModels and input handling |
+| [0015](0015-gpu-batch-and-wgpu-backend.md) | Partially superseded by [ADR 0019](0019-rune-desktop-cutover.md) | Introduce `slew-render::gpu_batch`, retained by Rune, and the now-retired standalone wgpu backend |
+| [0016](0016-multi-backend-shell-preparation.md) | Accepted, implemented | Extract the GUI-free `slew-app` runtime, ViewModels and input protocol and verify texture atlasing and live overlays |
 | [0017](0017-shared-canvas-replay-and-workspace-dispatch.md) | Accepted, implemented | Share canvas atlas and replay planning, observe session snapshot revisions and route workspace actions across shells |
-| [0018](0018-linux-rune-desktop-shell.md) | Accepted, Linux parity implemented; cross-platform cutover deferred | Keep the Linux Rune shell independent while GPUI remains the production desktop |
+| [0018](0018-linux-rune-desktop-shell.md) | Superseded by [ADR 0019](0019-rune-desktop-cutover.md) | Verify the independent Linux Rune shell and record performance and resource baselines |
+| [0019](0019-rune-desktop-cutover.md) | Accepted | Make Rune the sole desktop host, replay shared GPU batches and inject desktop audio into the simulation worker |
 
 Acceptance records a design choice. The [project README](../../README.md) describes the desktop users can run today.
 
