@@ -319,6 +319,28 @@ impl DrawOp {
     }
 }
 
+/// Balanced, disjoint runs of operations whose ink depends on a snapshot.
+/// Bodies exclude contacts and selection marks.
+#[derive(Clone, Copy, Debug)]
+pub enum LiveInk {
+    Wire {
+        id: Id,
+        highlighted: bool,
+    },
+    Junction(Id),
+    Port(Id, usize),
+    Badge {
+        id: Id,
+        segment: [PointF; 2],
+    },
+    /// When the only state-dependent ink is a value label, a backend
+    /// hiding text below its visibility threshold can retain the entire body.
+    Component {
+        index: usize,
+        value_em: Option<f32>,
+    },
+}
+
 /// Backends provide the same layout for measurement and painting. The commands
 /// are owned so the recording backend can retain paths and images without copying.
 pub trait CanvasSink {
@@ -335,6 +357,8 @@ pub trait CanvasSink {
         None
     }
     fn finish_body(&self, _id: Id, _position: PointF) {}
+    fn begin_live(&self, _ink: LiveInk) {}
+    fn end_live(&self) {}
     fn emit(&self, op: DrawOp);
     fn measure(&self, text: &TextOp) -> TextMetrics;
 }

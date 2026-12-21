@@ -135,19 +135,15 @@ fn paint_circuit(
         let style = simulation.wires.style(&w.id);
         let tone = style.map(|s| s.0);
         let bus = style.is_some_and(|s| s.1);
-        let width = if bus {
-            3.0
-        } else if tone == Some(crate::SignalTone::High) {
-            // Keep a full-coverage core inside the light halo at 1x DPI.
-            2.0
-        } else {
-            1.8
-        };
+        p.sink.begin_live(LiveInk::Wire {
+            id: w.id,
+            highlighted,
+        });
         let ink = tone.map_or(paint.ink, |t| palette.ink(t));
-        if tone == Some(crate::SignalTone::High) && !highlighted {
-            p.line_segment(segment, Stroke::new(width + 2.5, ink.opacity(0.13)));
+        let (stroke, halo) = wire_strokes(tone, bus, ink, highlighted);
+        if let Some(halo) = halo {
+            p.line_segment(segment, halo);
         }
-        let stroke = Stroke::new(width, ink);
         if let Some(dash) = tone.and_then(dash_pattern) {
             let clip = p.clip_rect().expand(6.0);
             let visible = segment.map(|point| clip.clamp(point));
@@ -161,42 +157,16 @@ fn paint_circuit(
         } else {
             p.line_segment(segment, stroke);
         }
+        p.sink.end_live();
         if display.show_wire_values
             && bus
             && (highlighted
                 || (canvas.camera.zoom >= 0.8 && segment[0].distance(segment[1]) >= 96.0))
             && let Some(value) = simulation.wires.get(&w.id)
         {
-            let midpoint = segment[0].lerp(segment[1], 0.5);
-            let value_color = match paint.mode {
-                crate::ThemeMode::Light => palette.text_ink(value.tone),
-                crate::ThemeMode::Dark => paint.ink,
-            };
-            let label = TextOp::new(
-                midpoint,
-                Align::Center,
-                value.text.clone(),
-                Font::monospace(12.),
-                value_color,
-            );
-            let size = p.measure(&label).size;
-            let badge = RectF::from_center_size(midpoint, size + vec2(8.0, 4.0));
-            if segment[0].distance(segment[1]) >= badge.width() + 12.0
-                && p.clip_rect().contains_rect(badge)
-                && !badges
-                    .iter()
-                    .any(|r: &RectF| r.intersects(badge.expand(4.0)))
-            {
-                p.rect(
-                    badge,
-                    4.,
-                    paint.surface,
-                    Stroke::new(1.0, paint.border_strong),
-                    Placement::Inside,
-                );
-                p.add(DrawOp::Text(label));
-                badges.push(badge);
-            }
+            p.sink.begin_live(LiveInk::Badge { id: w.id, segment });
+            wire_badge(p, segment, value, badges);
+            p.sink.end_live();
         }
         if selected {
             for endpoint in [w.a, w.b] {
@@ -219,7 +189,13 @@ fn paint_circuit(
             let color = wire
                 .and_then(|id| simulation.wires.style(&id))
                 .map_or(paint.ink, |s| palette.ink(s.0));
+            if let Some(id) = wire {
+                p.sink.begin_live(LiveInk::Junction(id));
+            }
             p.connection(screen, 3.0, color);
+            if wire.is_some() {
+                p.sink.end_live();
+            }
         }
     }
     for i in 0..cache.visible_bodies.len() {
@@ -228,6 +204,69 @@ fn paint_circuit(
         cache.component(index, p, canvas, c, simulation, contrast);
     }
 }
+/// The core and optional underlay use the same style during retained replay.
+pub fn wire_strokes(
+    tone: Option<crate::SignalTone>,
+    bus: bool,
+    ink: Rgba8,
+    highlighted: bool,
+) -> (Stroke, Option<Stroke>) {
+    let high = tone == Some(crate::SignalTone::High);
+    // Keep a full-coverage core inside the light halo at 1x DPI.
+    let width = if bus {
+        3.
+    } else if high {
+        2.
+    } else {
+        1.8
+    };
+    (
+        Stroke::new(width, ink),
+        (high && !highlighted).then(|| Stroke::new(width + 2.5, ink.opacity(0.13))),
+    )
+}
+
+/// Draw candidates in wire order, sharing the occupied rectangles across the pass.
+pub fn wire_badge(
+    p: &Painter,
+    segment: [PointF; 2],
+    value: &crate::SignalView,
+    badges: &mut Vec<RectF>,
+) {
+    let paint = p.palette;
+    let palette = p.signals;
+    let midpoint = segment[0].lerp(segment[1], 0.5);
+    let value_color = match paint.mode {
+        crate::ThemeMode::Light => palette.text_ink(value.tone),
+        crate::ThemeMode::Dark => paint.ink,
+    };
+    let label = TextOp::new(
+        midpoint,
+        Align::Center,
+        value.text.clone(),
+        Font::monospace(12.),
+        value_color,
+    );
+    let size = p.measure(&label).size;
+    let badge = RectF::from_center_size(midpoint, size + vec2(8.0, 4.0));
+    if segment[0].distance(segment[1]) >= badge.width() + 12.0
+        && p.clip_rect().contains_rect(badge)
+        && !badges
+            .iter()
+            .any(|r: &RectF| r.intersects(badge.expand(4.0)))
+    {
+        p.rect(
+            badge,
+            4.,
+            paint.surface,
+            Stroke::new(1.0, paint.border_strong),
+            Placement::Inside,
+        );
+        p.add(DrawOp::Text(label));
+        badges.push(badge);
+    }
+}
+
 pub fn component(
     p: &Painter,
     canvas: &Viewport,
@@ -240,7 +279,7 @@ pub fn component(
     component_with_ports(
         p,
         canvas,
-        (c, &c.ports()),
+        (c, &c.ports(), None),
         selected,
         ghost,
         simulation,
@@ -251,7 +290,7 @@ pub fn component(
 fn component_with_ports(
     p: &Painter,
     canvas: &Viewport,
-    (c, ports): (&Component, &[Point]),
+    (c, ports, index): (&Component, &[Point], Option<usize>),
     selected: bool,
     ghost: bool,
     simulation: Option<&SimulationView>,
@@ -275,7 +314,15 @@ fn component_with_ports(
             p.measuring.set(Some(bounds.union(r)));
         }
     } else {
+        let live = index.filter(|_| !cache::static_extent(c));
+        if let Some(index) = live {
+            let value_em = matches!(c.kind, Kind::Probe | Kind::Pin).then_some(value_em(canvas));
+            p.sink.begin_live(LiveInk::Component { index, value_em });
+        }
         body(p, canvas, c, ghost, simulation, contrast, color);
+        if live.is_some() {
+            p.sink.end_live();
+        }
         if retain {
             p.sink.finish_body(c.id, position);
         }
@@ -284,7 +331,11 @@ fn component_with_ports(
         crate::ThemeMode::Light => accent,
         crate::ThemeMode::Dark => paint.ink,
     };
+    let live_contacts = index.is_some();
     for (index, &port) in ports.iter().enumerate() {
+        if live_contacts {
+            p.sink.begin_live(LiveInk::Port(c.id, index));
+        }
         let signal = simulation.and_then(|s| s.ports.style(&(c.id, index)));
         p.connection(
             canvas.screen(port),
@@ -295,6 +346,9 @@ fn component_with_ports(
                 signal.map_or(port_ink, |s| p.signal(s.0))
             },
         );
+        if live_contacts {
+            p.sink.end_live();
+        }
     }
     if selected {
         let b = bounds(c);
@@ -318,6 +372,31 @@ fn component_with_ports(
             p.rect_filled(RectF::from_center_size(at, vec2(5.0, 5.0)), 1., accent);
         }
     }
+}
+
+/// Repaint just the runtime-dependent body at a recorded document index.
+/// Selection outlines and port contacts occupy separate retained slots.
+pub fn live_body(
+    p: &Painter,
+    canvas: &Viewport,
+    editor: &crate::Editor<impl crate::editor::ProjectObserver>,
+    index: usize,
+    contrast: Option<ArtworkContrast>,
+) {
+    let c = &editor.session.circuit.components[index];
+    body(
+        p,
+        canvas,
+        c,
+        false,
+        Some(&editor.simulation.view),
+        contrast.filter(|_| !editor.session.selection.contains(&c.id)),
+        p.palette.component_ink(c.color, c.color_alpha),
+    );
+}
+
+fn value_em(canvas: &Viewport) -> f32 {
+    12. * canvas.camera.zoom
 }
 
 fn body(
@@ -368,7 +447,7 @@ fn body(
                 at,
                 Align::Center,
                 text,
-                Font::monospace(12. * canvas.camera.zoom),
+                Font::monospace(value_em(canvas)),
                 color,
             )
         }));

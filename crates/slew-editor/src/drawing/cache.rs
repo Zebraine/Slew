@@ -256,7 +256,7 @@ impl CircuitCache {
             super::component_with_ports(
                 p,
                 canvas,
-                (c, &self.ports[index]),
+                (c, &self.ports[index], Some(index)),
                 selected,
                 false,
                 Some(simulation),

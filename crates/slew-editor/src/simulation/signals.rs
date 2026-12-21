@@ -7,6 +7,22 @@ pub trait SignalSource: Send + Sync {
     fn signal(&self, index: usize) -> &Arc<SignalView>;
     fn style(&self, index: usize) -> (SignalTone, bool);
 }
+/// Immutable membership of one dense projection. Keeping the allocation
+/// alive prevents an unrelated projection reusing its address.
+pub struct SignalIndex<K>(Arc<HashMap<K, usize>>);
+impl<K: Eq + Hash> SignalIndex<K> {
+    pub fn slot(&self, key: &K) -> Option<usize> {
+        self.0.get(key).copied()
+    }
+    pub fn source<'a>(&self, map: &'a SignalMap<K>) -> Option<&'a dyn SignalSource> {
+        if map.local.is_empty() && Arc::ptr_eq(&self.0, &map.index) {
+            map.values.as_deref()
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct SignalMap<K> {
     index: Arc<HashMap<K, usize>>,
@@ -20,6 +36,11 @@ impl<K: Eq + Hash + Copy> SignalMap<K> {
             values: Some(values),
             local: HashMap::new(),
         }
+    }
+    /// Dense indices are valid only for snapshots sharing this exact index.
+    /// A locally edited map needs the ordinary keyed lookup.
+    pub fn projection(&self) -> Option<SignalIndex<K>> {
+        (self.local.is_empty() && self.values.is_some()).then(|| SignalIndex(self.index.clone()))
     }
     pub fn get(&self, key: &K) -> Option<&Arc<SignalView>> {
         if let Some(i) = self.index.get(key) {

@@ -4,7 +4,7 @@ mod signals;
 pub mod values;
 use crate::{i18n::tr, tf};
 pub use frequency::{DEFAULT_TICK_HZ, MAX_TICK_HZ};
-pub use signals::{SignalMap, SignalSource};
+pub use signals::{SignalIndex, SignalMap, SignalSource};
 use slew_core::{Component, Id, Point};
 use std::collections::{BTreeMap, BTreeSet};
 
