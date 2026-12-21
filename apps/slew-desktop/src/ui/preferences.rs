@@ -273,7 +273,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
         let mut controls = row().gap(4.).center_y().scroll_x();
         let mut choice = |key: &str, name: &str, next: slew_editor::Settings| {
             controls = std::mem::replace(&mut controls, row()).child(
-                button(t, name, current == next)
+                button(t, tr(name), current == next)
                     .key(key.to_string())
                     .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next)))),
             );
@@ -296,7 +296,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                     ("light", "Light", ThemeMode::Light),
                     ("dark", "Dark", ThemeMode::Dark),
                 ] {
-                    choice(k, tr(name), slew_editor::Settings { theme, ..current });
+                    choice(k, name, slew_editor::Settings { theme, ..current });
                 }
             }
             Setting::MaxFrameRate => {
@@ -355,7 +355,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                 ] {
                     choice(
                         key,
-                        tr(name),
+                        name,
                         slew_editor::Settings {
                             default_zoom,
                             ..current
@@ -367,7 +367,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                 for (n, default_probe_radix) in slew_core::Radix::ALL.into_iter().enumerate() {
                     choice(
                         &format!("radix{n}"),
-                        tr(default_probe_radix.name()),
+                        default_probe_radix.name(),
                         Settings {
                             default_probe_radix,
                             ..current
@@ -419,7 +419,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                 for default_gate_size in [Narrow, Medium, Wide] {
                     choice(
                         default_gate_size.name(),
-                        tr(default_gate_size.name()),
+                        default_gate_size.name(),
                         slew_editor::Settings {
                             default_gate_size,
                             ..current
@@ -442,7 +442,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                     ] {
                         choice(
                             name,
-                            tr(name),
+                            name,
                             Settings {
                                 default_font_size: size,
                                 ..current
@@ -653,6 +653,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
         .child(
             button(t, "×", false)
                 .key("dismiss")
+                .label(tr("Close"))
                 .on_press(State::dismiss),
         );
     col()

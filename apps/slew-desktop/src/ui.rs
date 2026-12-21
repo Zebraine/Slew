@@ -513,7 +513,7 @@ fn footer(s: &State, t: Theme, w: f32) -> El {
         || {
             Hint::Performance.attach(
                 button(t, "FPS", s.performance.is_some())
-                    .label("Performance Overlay")
+                    .label(tr("Performance Overlay"))
                     .checked(s.performance.is_some())
                     .preserve_focus_on_press(true)
                     .on_press(State::toggle_performance),

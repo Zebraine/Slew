@@ -103,6 +103,71 @@ fn performance_overlay_reports_live_metrics_and_passes_input_through() {
 }
 
 #[test]
+fn chinese_settings_choices_dialogs_and_performance_chrome() {
+    use slew_app::workspace::Action;
+    let zh = Language::SimplifiedChinese;
+    let verify = |w: &TestWindow, key: &str| {
+        let translation = zh.translate(key);
+        assert_ne!(translation, key);
+        assert!(
+            w.rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(translation)),
+            "missing {key}"
+        );
+    };
+    let mut w = TestWindow::new(0);
+    w.click("settings");
+    w.click("category0");
+    w.click("zh-CN");
+    w.click("category2");
+    for key in [
+        "VSync",
+        "Indigo",
+        "Blue",
+        "Teal",
+        "Comfortable",
+        "Compact",
+        "Default",
+        "High contrast",
+        "Colorblind-safe",
+    ] {
+        verify(&w, key);
+    }
+    w.click("category3");
+    for key in [
+        "Dialog",
+        "Monospace",
+        "Serif",
+        "Bold",
+        "Italic",
+        "Auto",
+        "Manual",
+    ] {
+        verify(&w, key);
+    }
+    w.click("dismiss");
+    w.act(Action::About);
+    verify(&w, "Slew   /   Rune desktop");
+    verify(&w, "Stable simulation   ·   Wasm ABI 5");
+    w.click("accept");
+    w.rest_on("performanceToggle");
+    assert!(w.tip_text().contains(zh.translate("Performance Overlay")));
+    w.click("performanceToggle");
+    for key in [
+        "UI",
+        "Prepare + encode",
+        "Atlas",
+        "Dedicated textures",
+        "Symbols",
+        "Circuit",
+    ] {
+        verify(&w, key);
+    }
+    w.close();
+}
+
+#[test]
 fn theme_contrast_and_motion_across_all_schemes() {
     let mut w = TestWindow::new(0);
     w.rt.set_system_reduced_motion(false);

@@ -41,9 +41,9 @@ impl Hint {
             ),
             Self::Telemetry => toolbar::telemetry_hint(view),
             Self::Performance if s.performance_key_available() => {
-                "Performance Overlay  ·  F12".into()
+                format!("{}  ·  F12", tr("Performance Overlay"))
             }
-            Self::Performance => "Performance Overlay".into(),
+            Self::Performance => tr("Performance Overlay").into(),
         }
     }
 }

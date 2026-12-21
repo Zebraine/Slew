@@ -47,7 +47,7 @@ fn modal(s: &State, t: Theme, m: &Modal) -> (&'static str, El) {
         Modal::Name(n) => {
             c = c
                 .child(field(s, t, Edit::Modal, &n.name, "name", 310.))
-                .child(label(t, &n.error).key("nameError"));
+                .child(label(t, tr(&n.error)).key("nameError"));
             if n.rename {
                 "Rename circuit"
             } else {
@@ -67,13 +67,13 @@ fn modal(s: &State, t: Theme, m: &Modal) -> (&'static str, El) {
         Modal::Package(true) => "Generate package?",
         Modal::Package(false) => "Restore default appearance?",
         Modal::Error(v) => {
-            c = c.child(label(t, v).wrap());
+            c = c.child(label(t, tr(v)).wrap());
             "Error"
         }
         Modal::About => {
             c = c
-                .child(label(t, "Slew   /   Rune desktop"))
-                .child(label(t, "Stable simulation   ·   Wasm ABI 5"));
+                .child(label(t, tr("Slew   /   Rune desktop")))
+                .child(label(t, tr("Stable simulation   ·   Wasm ABI 5")));
             "About Slew"
         }
         Modal::Color(_, initial, bytes) => {
@@ -429,7 +429,7 @@ fn host(s: &State, t: Theme, d: &H, height: f32) -> (String, El) {
                 {
                     tr("Location changed; Check or Confirm to validate.")
                 } else {
-                    row.error.as_deref().unwrap_or_else(|| tr("Plugin ready"))
+                    tr(row.error.as_deref().unwrap_or("Plugin ready"))
                 };
                 c = c.child(label(t, status).key(format!("pluginStatus{i}")).wrap());
             }
@@ -465,13 +465,15 @@ fn host(s: &State, t: Theme, d: &H, height: f32) -> (String, El) {
                     .error
                     .clone()
                     .unwrap_or_else(|| tr("Damaged recovery snapshot").into());
-                c = c.child(label(t, &detail).key("error").wrap()).child(event(
-                    s,
-                    t,
-                    tr("Copy details"),
-                    "copyDetails",
-                    E::Settings(Op::Copy(detail)),
-                ));
+                c = c
+                    .child(label(t, tr(&detail)).key("error").wrap())
+                    .child(event(
+                        s,
+                        t,
+                        tr("Copy details"),
+                        "copyDetails",
+                        E::Settings(Op::Copy(detail)),
+                    ));
             }
             // Startup observes an unowned snapshot. The host checks the lease
             // and the observed file pair again before deleting it.
@@ -511,8 +513,8 @@ fn host(s: &State, t: Theme, d: &H, height: f32) -> (String, El) {
             tr(title)
         }
         H::Message { title, body } => {
-            c = c.child(label(t, body).wrap());
-            title.as_str()
+            c = c.child(label(t, tr(body)).wrap());
+            tr(title)
         }
     };
     match d {

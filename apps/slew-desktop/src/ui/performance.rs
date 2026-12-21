@@ -83,7 +83,7 @@ impl Performance {
                 .center_y()
                 .justify_between()
                 .child(
-                    text(name)
+                    text(tr(name))
                         .key("label")
                         .font(f(type_::LABEL))
                         .color(t.text_secondary),
@@ -105,8 +105,9 @@ impl Performance {
             0.
         };
         let circuit = &s.m.editor.session.circuit;
-        let count =
-            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let count = |n: usize, one: &str, many: &str| {
+            format!("{n} {}", tr(if n == 1 { one } else { many }))
+        };
         col()
             .key("performance")
             .inert()
@@ -126,7 +127,7 @@ impl Performance {
                     .center_y()
                     .justify_between()
                     .child(
-                        text("UI")
+                        text(tr("UI"))
                             .key("label")
                             .font(f(type_::SECTION))
                             .color(t.text_secondary),
@@ -175,7 +176,7 @@ impl Performance {
             .child(el().key("rule").w_full().h(1.).fill(t.separator))
             .child(line(
                 "clock",
-                tr("Ticks"),
+                "Ticks",
                 format!(
                     "{}   ·   {}",
                     slew_editor::tf!("Target: {} Hz", s.m.settings.tick_hz.get()),
@@ -184,11 +185,11 @@ impl Performance {
             ))
             .child(line(
                 "circuit",
-                tr("Circuit"),
+                "Circuit",
                 format!(
                     "{}   ·   {}",
-                    count(circuit.components.len(), tr("Component"), tr("Components")),
-                    count(circuit.wires.len(), tr("Wire"), tr("Wires"))
+                    count(circuit.components.len(), "Component", "Components"),
+                    count(circuit.wires.len(), "Wire", "Wires")
                 ),
             ))
     }

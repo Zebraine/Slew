@@ -21,6 +21,12 @@ pub fn visible(entry: &Entry, category: Category, q: &str, settings: Settings) -
     }
     if entry.matches(q)
         || (matches!(entry.control, Control::Theme) && indexed(q, &["Light", "Dark"]))
+        || (matches!(entry.control, Control::Accent) && indexed(q, &["Indigo", "Blue", "Teal"]))
+        || (matches!(entry.control, Control::Density) && indexed(q, &["Comfortable", "Compact"]))
+        || (matches!(entry.control, Control::FontFamily)
+            && indexed(q, &["Dialog", "Monospace", "Serif"]))
+        || (matches!(entry.control, Control::FontStyle) && indexed(q, &["Bold", "Italic"]))
+        || (matches!(entry.control, Control::FontSize) && indexed(q, &["Auto", "Manual"]))
         || (matches!(entry.control, Control::SignalPalette)
             && indexed(q, &["Default", "High contrast", "Colorblind-safe"]))
         || (matches!(entry.control, Control::MaxFrameRate)
@@ -35,9 +41,6 @@ pub fn visible(entry: &Entry, category: Category, q: &str, settings: Settings) -
             let text = match entry.control {
                 Control::Language => settings.language.name(),
                 Control::Theme => colors::mode_name(settings.theme),
-                Control::Accent => settings.accent.label(),
-                Control::Density => settings.density.label(),
-                Control::SignalPalette => settings.signal_palette.name(),
                 Control::Zoom => {
                     if settings.default_zoom == DefaultZoom::Fit {
                         tr("Fit to canvas")
@@ -47,7 +50,6 @@ pub fn visible(entry: &Entry, category: Category, q: &str, settings: Settings) -
                 }
                 Control::GateSize => tr(settings.default_gate_size.name()),
                 Control::ProbeRadix => tr(settings.default_probe_radix.name()),
-                Control::FontFamily => tr(settings.default_font_family.family()),
                 Control::Scale => return format!("{}%", settings.ui_scale.percent()).contains(q),
                 _ => "",
             };

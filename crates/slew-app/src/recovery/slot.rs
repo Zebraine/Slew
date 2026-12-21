@@ -153,7 +153,7 @@ impl Pair {
         let bytes = self.data.bytes()?.ok_or("Recovery circuit is missing.")?;
         let mut import = format
             .parse(bytes)
-            .map_err(|e| format!("Invalid recovery circuit: {e}"))?;
+            .map_err(|e| slew_editor::tf!("Invalid recovery circuit: {}", e))?;
         if !import.warnings.is_empty() {
             return Err("The recovery circuit contains unsupported content.".into());
         }

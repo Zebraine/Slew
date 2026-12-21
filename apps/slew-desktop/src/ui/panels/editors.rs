@@ -28,7 +28,7 @@ pub(super) fn memory(s: &State, t: Theme) -> El {
             .key("controls")
             .child(label(
                 t,
-                format!("{}    {} × {} bits", part.kind.name(), cap, part.bits),
+                slew_editor::tf!("{}    {} × {} bits", tr(part.kind.name()), cap, part.bits),
             ))
             .child(event(
                 s,
@@ -254,7 +254,7 @@ pub(super) fn pla(s: &State, t: Theme, width: f32) -> El {
             .child(event(s, t, tr("Clear"), "clear", E::Pla(L::Clear)))
             .child(event(s, t, tr("Undo clear"), "undo", E::Pla(L::Undo)))
             .child(event(s, t, tr("Apply"), "apply", E::Pla(L::Apply)))
-            .child(label(t, "1   0   −    ·    Space    ·    ← ↑ ↓ →")),
+            .child(label(t, tr("1   0   −    ·    Space    ·    ← ↑ ↓ →"))),
     )
 }
 pub(super) fn generator(s: &State, t: Theme, width: f32) -> El {

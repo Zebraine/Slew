@@ -12,11 +12,33 @@ fn catalog_is_complete_for_its_keys_and_keeps_format_arguments_opaque() {
         let source: serde_json::Value = serde_json::from_str(source).unwrap();
         let messages = source["messages"].as_object().unwrap();
         assert_eq!(language.name(), source["name"].as_str().unwrap());
-        assert_eq!(KEYS.len(), messages.len());
+        let mut keys: Vec<_> = messages.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, KEYS, "{}", language.code());
         assert_eq!(KEYS.len(), language.catalog().messages.len());
         for &key in KEYS {
             let translated = messages[key].as_str().unwrap();
             assert!(!translated.is_empty(), "{key}");
+            if language == Language::SimplifiedChinese
+                && !matches!(
+                    key,
+                    "0/1"
+                        | "60 Hz"
+                        | "120 Hz"
+                        | "RGB"
+                        | "LED"
+                        | "PLA ROM"
+                        | "RAM"
+                        | "ROM"
+                        | "Ayu"
+                        | "Gruvbox"
+                        | "Nord"
+                        | "Catppuccin"
+                        | "Solarized"
+                )
+            {
+                assert_ne!(translated, key, "untranslated message");
+            }
             assert_eq!(
                 placeholder_count(key),
                 placeholder_count(translated),
