@@ -100,21 +100,26 @@ enum BitRead {
 }
 
 impl BitRead {
-    fn get(&self, values: &[Packed]) -> Bit {
+    fn source(&self, values: &[Packed]) -> Bit {
         match self {
             Self::Constant(bit) => *bit,
             Self::Slot(slot, bit) => values[*slot].bit(*bit),
-            Self::Resolved(sources, pull) => {
-                let driven = sources
-                    .iter()
-                    .map(|s| s.get(values))
-                    .fold(Bit::Unknown, crate::network::merge);
-                if driven == Bit::Unknown {
-                    *pull
-                } else {
-                    driven
-                }
-            }
+            Self::Resolved(..) => unreachable!("resolution reads only raw drives"),
+        }
+    }
+
+    fn get(&self, values: &[Packed]) -> Bit {
+        let Self::Resolved(sources, pull) = self else {
+            return self.source(values);
+        };
+        let driven = sources
+            .iter()
+            .map(|s| s.source(values))
+            .fold(Bit::Unknown, crate::network::merge);
+        if driven == Bit::Unknown {
+            *pull
+        } else {
+            driven
         }
     }
 
