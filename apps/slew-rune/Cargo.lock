@@ -2257,6 +2257,7 @@ dependencies = [
  "rune-gpu",
  "rune-host",
  "rune-render-core",
+ "rune-runtime-a11y",
  "rune-wgsl",
  "rune-window",
  "slew-app",

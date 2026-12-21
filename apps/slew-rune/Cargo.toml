@@ -42,6 +42,9 @@ rune-host = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996
 rune-window = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879" }
 
 [dev-dependencies]
-rune = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false, features = ["headless", "json"] }
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false, features = ["headless"] }
+# Tests read accessibility JSON. Enabling host JSON as a dev dependency
+# would also change the debug Windows struct in ordinary all-target builds.
+rune-runtime-a11y = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false, features = ["json"] }
 rune-render-core = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false }
 rune-wgsl = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879" }
