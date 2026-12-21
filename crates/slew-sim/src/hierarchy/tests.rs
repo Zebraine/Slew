@@ -225,6 +225,61 @@ fn parked_hierarchy_releases_accelerators_and_restores_pending_drives() {
 }
 
 #[test]
+fn shared_edits_release_old_projects_without_sharing_instance_memory() {
+    let mut p = Project::default();
+    let child = p.add("child".into()).unwrap();
+    let ram = p
+        .circuit_mut(child)
+        .unwrap()
+        .circuit
+        .add_component(Component::new(Kind::Ram, Point::ZERO));
+    let [a, b] = [100, 200].map(|y| {
+        let instance = p.instance(child, Point::new(200, y)).unwrap();
+        p.main_circuit_mut().circuit.add_component(instance)
+    });
+    let mut p = Arc::new(p);
+    let mut sim = ProjectSimulator::default();
+    assert!(sim.synchronize_shared(p.clone(), p.main));
+    assert!(!sim.synchronize_shared(p.clone(), p.main));
+    sim.set_memory_word(&[a], ram, 0, 42);
+    sim.settle().unwrap();
+    let check = |sim: &ProjectSimulator, p: &Arc<Project>| {
+        assert!(Arc::ptr_eq(&sim.project, p));
+        assert!(std::ptr::eq(
+            &*sim.view(&[]).unwrap().circuit,
+            &p.main_circuit().circuit
+        ));
+        for (id, value) in [(a, 42), (b, 0)] {
+            let view = sim.view(&[id]).unwrap();
+            assert!(std::ptr::eq(
+                &*view.circuit,
+                &p.circuit(child).unwrap().circuit
+            ));
+            assert_eq!(view.memory_contents(ram).unwrap().get(0), value);
+        }
+    };
+    check(&sim, &p);
+    let old = Arc::downgrade(&p);
+    Arc::make_mut(&mut p).circuits.reverse();
+    assert!(!sim.synchronize_shared(p.clone(), p.main));
+    assert!(old.upgrade().is_none());
+    check(&sim, &p);
+
+    sim.synchronize_shared(p.clone(), child);
+    let old = Arc::downgrade(&p);
+    let pin = Arc::make_mut(&mut p)
+        .main_circuit_mut()
+        .circuit
+        .add_component(Component::new(Kind::Pin, Point::ZERO));
+    assert!(!sim.synchronize_shared(p.clone(), child));
+    assert!(old.upgrade().is_none());
+    sim.synchronize_shared(p.clone(), p.main);
+    sim.settle().unwrap();
+    assert!(sim.input(pin).is_some());
+    check(&sim, &p);
+}
+
+#[test]
 fn standalone_navigation_retains_inputs_and_reset_clears_them() {
     let mut p = Project::default();
     let (child, _, _) = inverter(&mut p, "child", 1);
@@ -329,11 +384,12 @@ fn shared_template_matches_synchronization_and_restores_settled_instances() {
     assert!(a.estimated_bytes() >= template.initial_runtime_bytes());
     assert_eq!(a.estimated_bytes(), b.estimated_bytes());
     let x = a.view(&[children[0]]).unwrap();
+    assert!(std::ptr::eq(&*x.circuit, &p.circuit(inv).unwrap().circuit));
     for y in [
         a.view(&[children[1]]).unwrap(),
         b.view(&[children[0]]).unwrap(),
     ] {
-        assert!(Arc::ptr_eq(&x.circuit, &y.circuit));
+        assert!(std::ptr::eq(&*x.circuit, &*y.circuit));
         assert!(Arc::ptr_eq(&x.network, &y.network));
         assert!(Arc::ptr_eq(
             x.initial_resolution.as_ref().unwrap(),

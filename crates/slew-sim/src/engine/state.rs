@@ -1,6 +1,6 @@
 //! Topology synchronization, retained instance state and electrical invalidation.
 use crate::network::Network;
-use crate::{Simulator, Value, io, memory, network, pins, sequential, terminal};
+use crate::{CircuitSnapshot, Simulator, Value, io, memory, network, pins, sequential, terminal};
 use slew_core::{Circuit, Id, Kind, Point};
 
 /// State is stored once, sorted for infrequent id-based edits and views.
@@ -46,22 +46,34 @@ impl Simulator {
         if *self.circuit == *circuit {
             return false;
         }
+        self.replace_circuit(CircuitSnapshot::Standalone(circuit.clone().into()))
+    }
+    pub(crate) fn synchronize_snapshot(&mut self, snapshot: CircuitSnapshot) -> bool {
+        if *self.circuit == *snapshot {
+            // Even an unchanged child must release the previous project.
+            self.circuit = snapshot;
+            return false;
+        }
+        self.replace_circuit(snapshot)
+    }
+    fn replace_circuit(&mut self, snapshot: CircuitSnapshot) -> bool {
+        let circuit = &*snapshot;
         self.synchronize_displays(circuit);
         self.synchronize_terminals(circuit);
         self.synchronize_plugins(circuit);
         if electrically_equal(&self.circuit, circuit) {
-            self.circuit = circuit.clone().into();
             // Text insertion/removal can shift indices without changing any nets.
             self.plan = crate::execution::Plan::compile(circuit, &self.network).into();
+            self.circuit = snapshot;
             self.update_displays(None);
             return false;
         }
         self.adapt_state(circuit);
-        self.circuit = circuit.clone().into();
         self.network = Network::compile(circuit).into();
         self.initial_resolution = None;
         self.stable_template = None;
         self.plan = crate::execution::Plan::compile(circuit, &self.network).into();
+        self.circuit = snapshot;
         self.stable_plan = None;
         self.initialize();
         true

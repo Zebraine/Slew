@@ -94,6 +94,53 @@ fn new_context_rejects_old_snapshots_actions_and_memory_targets() {
 }
 
 #[test]
+fn edit_undo_and_redo_replace_shared_snapshots_and_keep_live_ram() {
+    let (mut workspace, _, ram) = workspace();
+    let mut worker = Worker::new(|| {});
+    worker.synchronize(&mut workspace, false);
+    worker.action(SimulationAction::FillMemory {
+        id: ram,
+        start: 0,
+        end: 1,
+        value: 42,
+    });
+    wait(&mut worker, &mut workspace, |v| {
+        v.memories.get(&ram).is_some_and(|m| m.get(0) == 42)
+    });
+    let before = workspace.editor.snapshot();
+    let pin = workspace
+        .editor
+        .session
+        .circuit
+        .add_component(Component::new(Kind::Pin, Point::ZERO));
+    workspace.editor.record(before);
+    for step in 0..3 {
+        match step {
+            1 => workspace.editor.undo(),
+            2 => workspace.editor.redo(),
+            _ => {}
+        }
+        let old = worker.context.as_ref().unwrap();
+        let stale = old.revision;
+        let previous = Arc::downgrade(&old.project);
+        worker.synchronize(&mut workspace, false);
+        worker
+            .shared
+            .send(Command::Action(stale, SimulationAction::Reset));
+        worker.action(SimulationAction::SetTickRate(1 << step));
+        wait(&mut worker, &mut workspace, |v| v.tick_hz == 1 << step);
+        let view = workspace.simulation_mut();
+        assert_eq!(view.memories[&ram].get(0), 42);
+        assert_eq!(view.inputs.contains_key(&pin), step != 1);
+        assert!(previous.upgrade().is_none());
+        let current = &worker.context.as_ref().unwrap().project;
+        assert_eq!(**current, *workspace.project());
+        // Producer and consumer contexts plus the simulator share this snapshot.
+        assert!(Arc::strong_count(current) >= 3);
+    }
+}
+
+#[test]
 fn reset_clock_and_memory_commands_keep_order_while_paused() {
     let (mut workspace, clock, ram) = workspace();
     let mut worker = Worker::new(|| {});

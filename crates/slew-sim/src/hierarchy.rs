@@ -11,7 +11,7 @@ mod links;
 mod stable;
 #[cfg(test)]
 mod tests;
-use crate::{Diagnostic, Problem, Simulator, Value};
+use crate::{CircuitSnapshot, Diagnostic, Problem, Simulator, Value};
 use slew_core::{Id, Kind, Project};
 use std::collections::BTreeMap;
 
@@ -92,7 +92,7 @@ impl Default for ProjectSimulator {
 fn visit_hierarchy(
     project: &Project,
     root: Id,
-    mut visit: impl FnMut(Path, Id, &slew_core::Circuit),
+    mut visit: impl FnMut(Path, usize, &slew_core::CircuitDefinition),
 ) -> Result<(), String> {
     let mut stack = vec![(vec![], root)];
     let (mut items, mut instances) = (0, 0);
@@ -101,7 +101,13 @@ fn visit_hierarchy(
         if path.len() > 32 || instances > 1024 {
             return Err("Hierarchy exceeds 32 levels or 1024 instances.".into());
         }
-        let circuit = &project.circuit(id).ok_or("Missing circuit")?.circuit;
+        let (index, definition) = project
+            .circuits
+            .iter()
+            .enumerate()
+            .find(|(_, d)| d.id == id)
+            .ok_or("Missing circuit")?;
+        let circuit = &definition.circuit;
         items += circuit.components.len() + circuit.wires.len();
         if items > slew_core::MAX_PROJECT_ITEMS {
             return Err("Expanded hierarchy exceeds 65536 items.".into());
@@ -113,7 +119,7 @@ fn visit_hierarchy(
                 stack.push((next, child));
             }
         }
-        visit(path, id, circuit);
+        visit(path, index, definition);
     }
     Ok(())
 }
@@ -255,7 +261,44 @@ impl ProjectSimulator {
         }
     }
     pub fn synchronize(&mut self, project: &Project, root: Id) -> bool {
-        if *self.project == *project && self.root == root {
+        let snapshot = if *self.project == *project {
+            self.project.clone()
+        } else {
+            Arc::new(project.clone())
+        };
+        self.synchronize_shared(snapshot, root)
+    }
+
+    // A parked instance needs its old circuit for state adaptation on return.
+    // Move unchanged definitions to the new snapshot and detach only changed
+    // or removed ones, once per definition, so no old project stays pinned.
+    fn rebind_parked(&mut self, project: &Arc<Project>) {
+        let mut definitions = BTreeMap::new();
+        for root in self.cached_roots.values_mut() {
+            for instance in root.states.values_mut() {
+                let old = &mut instance.sim.circuit;
+                if matches!(old, CircuitSnapshot::Shared(..)) {
+                    let next = definitions.entry(instance.definition).or_insert_with(|| {
+                        match project
+                            .circuits
+                            .iter()
+                            .position(|d| d.id == instance.definition && d.circuit == **old)
+                        {
+                            Some(i) => CircuitSnapshot::Shared(project.clone(), i),
+                            None => CircuitSnapshot::Standalone(Arc::new((**old).clone())),
+                        }
+                    });
+                    *old = next.clone();
+                }
+            }
+        }
+    }
+
+    /// Reuse the caller's immutable project across all active instances.
+    /// Inputs, storage and execution state remain local to each instance.
+    pub fn synchronize_shared(&mut self, project: Arc<Project>, root: Id) -> bool {
+        let same_project = Arc::ptr_eq(&self.project, &project);
+        if same_project && self.root == root {
             return false;
         }
         self.audio_events.clear();
@@ -288,7 +331,10 @@ impl ProjectSimulator {
         };
         self.cached_roots
             .retain(|id, _| project.circuit(*id).is_some());
-        self.project = Arc::new(project.clone());
+        if !same_project {
+            self.rebind_parked(&project);
+        }
+        self.project = project.clone();
         self.template = None;
         self.root = root;
         self.states.clear();
@@ -300,7 +346,8 @@ impl ProjectSimulator {
                 return Err("Missing simulation root.".into());
             }
             let mut changed = !same_root;
-            visit_hierarchy(project, root, |path, definition, circuit| {
+            visit_hierarchy(&project, root, |path, index, entry| {
+                let definition = entry.id;
                 let mut instance = old
                     .remove(&path)
                     .filter(|s| s.definition == definition)
@@ -317,8 +364,14 @@ impl ProjectSimulator {
                         }
                     });
                 instance.sim.set_plugins(self.plugins.clone());
-                changed |= instance.sim.synchronize(circuit);
-                append_bridges(Arc::get_mut(&mut self.bridges).unwrap(), &path, circuit);
+                changed |= instance
+                    .sim
+                    .synchronize_snapshot(CircuitSnapshot::Shared(project.clone(), index));
+                append_bridges(
+                    Arc::get_mut(&mut self.bridges).unwrap(),
+                    &path,
+                    &entry.circuit,
+                );
                 self.states.insert(path, instance);
             })?;
             changed |= !old.is_empty();

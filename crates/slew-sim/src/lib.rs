@@ -65,6 +65,25 @@ pub struct Diagnostic {
     pub wires: Vec<Id>,
 }
 
+/// A definition index belongs to one immutable snapshot. Resolve IDs only
+/// during synchronization, never while evaluating a component.
+#[derive(Clone)]
+enum CircuitSnapshot {
+    Standalone(Arc<Circuit>),
+    Shared(Arc<slew_core::Project>, usize),
+}
+
+impl std::ops::Deref for CircuitSnapshot {
+    type Target = Circuit;
+
+    fn deref(&self) -> &Circuit {
+        match self {
+            Self::Standalone(circuit) => circuit,
+            Self::Shared(project, index) => &project.circuits[*index].circuit,
+        }
+    }
+}
+
 pub struct Simulator {
     headless: bool,
     defer_visuals: bool,
@@ -72,7 +91,7 @@ pub struct Simulator {
     plugins: slew_plugin::Registry,
     plugin_states: BTreeMap<Id, plugins::State>,
     audio_events: plugins::audio::AudioQueue,
-    circuit: Arc<Circuit>,
+    circuit: CircuitSnapshot,
     network: Arc<Network>,
     initial_resolution: Option<Arc<network::Resolution>>,
     resolution: network::Resolution,
@@ -106,7 +125,7 @@ impl Default for Simulator {
             plugins: Default::default(),
             plugin_states: BTreeMap::new(),
             audio_events: Default::default(),
-            circuit: Arc::default(),
+            circuit: CircuitSnapshot::Standalone(Arc::default()),
             network: Arc::default(),
             initial_resolution: None,
             resolution: network::Resolution::default(),

@@ -76,7 +76,9 @@ impl Engine {
                 let recover = self.resume_after_feedback && self.sim.limited();
                 self.sim.set_defer_visuals(true);
                 self.sim.set_plugins(context.plugins.clone());
-                let electrical_changed = self.sim.synchronize(&context.project, context.root);
+                let electrical_changed = self
+                    .sim
+                    .synchronize_shared(Arc::clone(&context.project), context.root);
                 if electrical_changed {
                     self.initial_steps = None;
                 }

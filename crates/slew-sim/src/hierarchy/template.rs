@@ -5,7 +5,7 @@ use slew_core::Circuit;
 use slew_plugin::Registry;
 
 struct Definition {
-    circuit: Arc<Circuit>,
+    circuit: CircuitSnapshot,
     network: Arc<network::Network>,
     initial: Arc<network::Resolution>,
     plan: Arc<execution::Plan>,
@@ -13,12 +13,12 @@ struct Definition {
 }
 
 impl Definition {
-    fn compile(circuit: &Circuit, plugins: &Registry) -> Self {
-        let network = network::Network::compile(circuit);
-        let plan = execution::Plan::compile(circuit, &network);
+    fn compile(circuit: CircuitSnapshot, plugins: &Registry) -> Self {
+        let network = network::Network::compile(&circuit);
+        let plan = execution::Plan::compile(&circuit, &network);
         let mut sim = Simulator {
             plugins: plugins.clone(),
-            circuit: Arc::new(circuit.clone()),
+            circuit,
             network: Arc::new(network),
             plan: Arc::new(plan),
             ..Simulator::default()
@@ -73,7 +73,7 @@ struct Expansion {
 pub struct CompiledTemplate(Arc<Expansion>);
 
 impl CompiledTemplate {
-    /// Shared topology, cloned definitions and compiled programs, excluding
+    /// Shared topology and compiled programs, excluding
     /// the separately owned source project and the module cache.
     pub fn estimated_bytes(&self) -> usize {
         let t = &self.0;
@@ -94,8 +94,6 @@ impl CompiledTemplate {
                 .values()
                 .map(|d| {
                     size_of::<Definition>()
-                        + size_of_val(d.circuit.components.as_slice())
-                        + size_of_val(d.circuit.wires.as_slice())
                         + d.network.buffer_bytes()
                         + d.initial.buffer_bytes()
                         + d.stable.as_ref().map_or(0, |s| s.buffer_bytes())
@@ -133,11 +131,12 @@ impl CompiledTemplate {
         let mut definitions = BTreeMap::new();
         let mut bridges = Vec::new();
         let mut states = BTreeMap::new();
-        visit_hierarchy(&project, root, |path, definition, circuit| {
-            let def = definitions
-                .entry(definition)
-                .or_insert_with(|| Definition::compile(circuit, plugins));
-            append_bridges(&mut bridges, &path, circuit);
+        visit_hierarchy(&project, root, |path, index, entry| {
+            let definition = entry.id;
+            let def = definitions.entry(definition).or_insert_with(|| {
+                Definition::compile(CircuitSnapshot::Shared(project.clone(), index), plugins)
+            });
+            append_bridges(&mut bridges, &path, &entry.circuit);
             states.insert(
                 path,
                 Instance {
