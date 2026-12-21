@@ -13,6 +13,7 @@ use tiny_skia::Path;
 mod atlas;
 mod paths;
 mod replay;
+mod retained;
 
 pub use atlas::{
     ATLAS_MAX_SIDE, AtlasRect, DEFAULT_ATLAS_SIDE, MAX_ATLAS_PAGES, Shelf, atlas_eligible,
@@ -22,6 +23,8 @@ pub use replay::{
     CANVAS_WGSL, FrameStats, PreparedDraw, RenderTarget, TextureCacheStats, plan_frame,
     scissor_in_target,
 };
+
+pub use retained::LivePlan;
 
 use paths::PathCache;
 
@@ -183,7 +186,8 @@ impl GpuBatcher {
             scale,
             ..Default::default()
         };
-        self.replay(sink, scene, text_mode, &[], false, &mut frame)?;
+        self.recorder(&mut frame, text_mode, false)?
+            .record(sink, scene, &[])?;
         Ok(frame)
     }
 
@@ -199,6 +203,17 @@ impl GpuBatcher {
         compact: bool,
         frame: &mut GpuFrame,
     ) -> Result<(), String> {
+        self.live_recorder(sink, viewport, compact, frame)?
+            .record(sink, scene, stamps)
+    }
+
+    fn live_recorder<'a>(
+        &'a mut self,
+        sink: &SceneSink,
+        viewport: RectF,
+        compact: bool,
+        frame: &'a mut GpuFrame,
+    ) -> Result<Recorder<'a>, String> {
         frame.viewport = viewport;
         frame.scale = sink.scale();
         (frame.width, frame.height) = cpu::dimensions(viewport, frame.scale);
@@ -207,18 +222,15 @@ impl GpuBatcher {
         frame.grids.clear();
         frame.textures.clear();
         frame.draws.clear();
-        self.replay(sink, scene, RasterMode::Live, stamps, compact, frame)
+        self.recorder(frame, RasterMode::Live, compact)
     }
 
-    fn replay(
-        &mut self,
-        sink: &SceneSink,
-        scene: &[DrawOp],
+    fn recorder<'a>(
+        &'a mut self,
+        frame: &'a mut GpuFrame,
         text_mode: RasterMode,
-        stamps: &[Stamp<Rc<Bitmap>>],
         compact: bool,
-        frame: &mut GpuFrame,
-    ) -> Result<(), String> {
+    ) -> Result<Recorder<'a>, String> {
         let GpuFrame {
             viewport,
             width,
@@ -237,30 +249,24 @@ impl GpuBatcher {
             return Err("Invalid or oversized export viewport".into());
         }
         self.clip_ids.clear();
-        let mut recorder = Recorder {
+        Ok(Recorder {
             batcher: self,
             frame,
             text_mode,
             compact,
             active: None,
             error: None,
-        };
-        let mut first = 0;
-        for stamp in stamps {
-            let ops = scene
-                .get(first..stamp.index)
-                .ok_or("Invalid body stamp index")?;
-            if !ops.is_empty() || recorder.active.is_none() {
-                sink.replay(&mut recorder, ops, viewport, scale)?;
-            }
-            recorder.bitmap_scaled(stamp.rect, &stamp.texture);
-            first = stamp.index;
-        }
-        sink.replay(&mut recorder, &scene[first..], viewport, scale)?;
-        if let Some(error) = recorder.error {
-            return Err(error.into());
-        }
-        Ok(())
+        })
+    }
+
+    fn swatch(&mut self, fill: Rgba8) -> Rc<Bitmap> {
+        let contacts = &mut self.contacts;
+        contacts.get(&fill).unwrap_or_else(|| {
+            let pixel = image::Rgba([fill.r, fill.g, fill.b, fill.a]);
+            let bitmap = Bitmap::new(image::RgbaImage::from_pixel(1, 1, pixel));
+            let cost = bitmap.cost();
+            contacts.insert(fill, bitmap, cost)
+        })
     }
 }
 
@@ -373,13 +379,7 @@ impl Target for Recorder<'_> {
             let dest = self.relative(rect);
             let scale = self.frame.scale;
             if dest.iter().all(|v| (v * scale).fract() == 0.) {
-                let contacts = &mut self.batcher.contacts;
-                let bitmap = contacts.get(&fill).unwrap_or_else(|| {
-                    let pixel = image::Rgba([fill.r, fill.g, fill.b, fill.a]);
-                    let bitmap = Bitmap::new(image::RgbaImage::from_pixel(1, 1, pixel));
-                    let cost = bitmap.cost();
-                    contacts.insert(fill, bitmap, cost)
-                });
+                let bitmap = self.batcher.swatch(fill);
                 self.texture(dest, bitmap);
                 return true;
             }

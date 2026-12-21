@@ -627,3 +627,69 @@ fn path_lru_evicts_by_count_and_bytes_and_clears_without_invalidating_frames() {
         [3, 0, 0, 255]
     );
 }
+
+#[test]
+fn live_slots_follow_projection_identity_and_reject_dash_transitions() {
+    use slew_editor::{
+        SignalTone, SignalView, SimulationView,
+        scene::LiveInk,
+        simulation::{SignalMap, SignalSource},
+    };
+    struct Source(SignalTone);
+    impl SignalSource for Source {
+        fn signal(&self, _: usize) -> &Arc<SignalView> {
+            panic!("unlabelled wire requested formatted text")
+        }
+        fn style(&self, i: usize) -> (SignalTone, bool) {
+            assert_eq!(i, 7);
+            (self.0, false)
+        }
+    }
+    let wires = Arc::new(HashMap::from([(1, 7)]));
+    let ports = Arc::new(HashMap::new());
+    let snapshot = |tone| SimulationView {
+        wires: SignalMap::shared(wires.clone(), Arc::new(Source(tone))),
+        ports: SignalMap::shared(ports.clone(), Arc::new(Source(tone))),
+        ..Default::default()
+    };
+    let sink = SceneSink::new(1.);
+    let mut b = GpuBatcher::new();
+    let mut f = GpuFrame::default();
+    let theme = sink.theme(&Settings::default());
+    let view = snapshot(SignalTone::Low);
+    let mut plan = LivePlan::new(&view, rect(0., 0., 30., 20.), false, theme).unwrap();
+    plan.begin(
+        &sink,
+        LiveInk::Wire {
+            id: 1,
+            highlighted: false,
+        },
+    );
+    sink.emit(DrawOp::Line {
+        points: [PointF::ZERO, PointF::new(20., 0.)],
+        stroke: Stroke::new(1.8, theme.signals.ink(SignalTone::Low)),
+    });
+    plan.end(&sink);
+    plan.record(&mut b, &sink, &view, &sink.take(), &[], &mut f)
+        .unwrap();
+    let low = f.shapes.clone();
+    assert!(
+        plan.patch(&mut b, &sink, &snapshot(SignalTone::High), &mut f)
+            .unwrap()
+    );
+    assert_eq!(f.shapes[0].stroke_width, 4.5);
+    assert_eq!(f.shapes[1].stroke_width, 2.);
+    assert!(plan.patch(&mut b, &sink, &view, &mut f).unwrap());
+    assert_eq!(f.shapes, low);
+    let mut remapped = snapshot(SignalTone::Low);
+    remapped.wires = SignalMap::shared(
+        Arc::new(HashMap::from([(1, 13)])),
+        Arc::new(Source(SignalTone::High)),
+    );
+    assert!(!plan.patch(&mut b, &sink, &remapped, &mut f).unwrap());
+    assert!(
+        !plan
+            .patch(&mut b, &sink, &snapshot(SignalTone::Error), &mut f)
+            .unwrap()
+    );
+}
