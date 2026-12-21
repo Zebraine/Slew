@@ -118,7 +118,7 @@ fn modal(s: &State, t: Theme, m: &Modal) -> (&'static str, El) {
 }
 // Keys and extents depend only on the row index. Read cell contents from
 // the current state when Rune mounts the visible window, including wheel-only frames.
-fn virtual_list(
+pub(super) fn virtual_list(
     t: Theme,
     scope: &'static str,
     prefix: &'static str,

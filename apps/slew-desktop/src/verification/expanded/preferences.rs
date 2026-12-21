@@ -585,3 +585,77 @@ fn damaged_recovery_requires_explicit_discard() {
     assert!(!w.rt.state.blocked());
     w.close();
 }
+
+#[test]
+fn installed_fonts_in_settings_and_inspector() {
+    use slew_editor::settings::registry::REGISTRY;
+    let profile = Profile::new("fonts");
+    let mut w = profile.window();
+    let i = REGISTRY
+        .iter()
+        .position(|e| e.key == "editor.default_font_family")
+        .unwrap();
+    let families = w.rt.state.fonts.families();
+    w.click("settings");
+    w.click("category3");
+    let open = format!("settingChoice{i}");
+    w.pref(&open);
+    let count = w.rt.state.popup.as_ref().unwrap().levels[0].items.len();
+    assert!(count > 1);
+    let last = format!("menuRow-0-{}", count - 1);
+    if count > 24 {
+        assert!(w.rt.presented(&last).is_none());
+    }
+    w.key(Key::End, Mods::NONE);
+    if count > 12 {
+        w.visible_in("menuChoices", &last);
+    }
+    w.click(&last);
+    let chosen =
+        w.rt.state
+            .m
+            .settings
+            .default_font_family
+            .family()
+            .to_owned();
+    assert!(families.contains(&chosen));
+    w.pref(&format!("default{i}"));
+    assert_eq!(
+        w.rt.state.m.settings.default_font_family,
+        slew_editor::FontPreset::Dialog
+    );
+    w.pref(&open);
+    w.click("menuRow-0-1");
+    let first =
+        w.rt.state
+            .m
+            .settings
+            .default_font_family
+            .family()
+            .to_owned();
+    assert!(families.contains(&first));
+    w.click("dismiss");
+    w.act(A::Tool(Tool::Place(Kind::Text)));
+    assert_eq!(w.rt.state.m.editor.template.font.family, first);
+    w.rt.update(|s, _| {
+        s.m.editor.place(Point::new(150, 150));
+        s.m.editor.set_tool(Tool::Select);
+    });
+    let id = w.rt.state.m.editor.session.circuit.components[0].id;
+    w.act(A::Issue([id].into()));
+    let slot = Form::build(&w.rt.state.m)
+        .rows
+        .into_iter()
+        .find_map(|r| match r {
+            Row::Field(index, _, Control::FontFamily(name)) if name == first => Some(index),
+            _ => None,
+        })
+        .unwrap();
+    w.reveal_and_click(&format!("choice{slot}"));
+    w.key(Key::End, Mods::NONE);
+    w.key(Key::Enter, Mods::NONE);
+    assert_eq!(Form::target(&w.rt.state.m).unwrap().font.family, chosen);
+    w.act(A::Command(C::Undo));
+    assert_eq!(Form::target(&w.rt.state.m).unwrap().font.family, first);
+    w.close();
+}

@@ -66,6 +66,7 @@ pub struct State {
     pub chrome_tip: Option<(String, crate::ui::hints::Hint)>,
     pub placement: Option<crate::placement::Placement>,
     pub fonts: slew_render::text::Fonts,
+    pub font_search: String,
     pub symbols: std::cell::RefCell<crate::symbols::Symbols>,
     pub shell: crate::shell::Shell,
     pub revision: u64,
@@ -140,10 +141,12 @@ impl State {
             }
         })
         .expect("desktop startup");
+        let fonts = slew_render::text::Fonts::default();
         let mut s = Self {
+            font_search: fonts.families().join("\n").to_lowercase(),
             chrome_tip: None,
             placement: None,
-            fonts: Default::default(),
+            fonts,
             symbols: Default::default(),
             shell: Default::default(),
             revision: session.snapshot_revision(),

@@ -248,10 +248,7 @@ impl<R, W, P> File<R, W, P> {
         }
         let workspace = self.workspace.unwrap_or_default();
         if let FontPreset::Named(name) = &self.editor.default_font_family
-            && (self.version < 20
-                || name.trim().is_empty()
-                || name.len() > 256
-                || name.chars().any(char::is_control))
+            && (self.version < 20 || !FontPreset::valid_name(name))
         {
             return Err("Unknown or invalid settings.");
         }

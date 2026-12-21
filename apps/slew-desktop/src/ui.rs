@@ -214,6 +214,38 @@ fn item(t: Theme, i: Item, caption: Option<&str>, at: [f32; 2]) -> El {
     }
     b
 }
+fn font_choice(t: Theme, family: &str, trigger: menus::Trigger) -> El {
+    use menus::Trigger;
+    let (key, limit) = match trigger {
+        Trigger::Property(slot) => (format!("choice{slot}"), 16),
+        Trigger::Setting(i) => (format!("settingChoice{i}"), 36),
+        _ => unreachable!(),
+    };
+    let title = if family.eq_ignore_ascii_case("Dialog") {
+        tr("System default")
+    } else {
+        family
+    };
+    let current = family.to_owned();
+    button(t, &format!("{}  ▾", settings::middle(title, limit)), false)
+        .key(key)
+        .help(title.to_owned())
+        .preserve_focus_on_press(true)
+        .on_press(move |s: &mut State| {
+            let choices = with_language(s.m.language(), || {
+                menus::font_items(&current, &s.fonts.families(), |family| match trigger {
+                    Trigger::Property(slot) => {
+                        Action::Property(slot, Value::Text(family.family().into()))
+                    }
+                    Trigger::Setting(_) => {
+                        Action::Panel(slew_app::dialogs::Event::Settings(Op::FontFamily(family)))
+                    }
+                    _ => unreachable!(),
+                })
+            });
+            s.act(Action::Menu(trigger, choices), [0.; 2]);
+        })
+}
 fn bar(s: &State, t: Theme) -> El {
     let mut r = row()
         .h(t.menu)
@@ -896,6 +928,9 @@ fn inspector(s: &State, t: Theme) -> El {
                         .on_press(move |s: &mut State| {
                             s.act(Action::Property(slot, Value::Check(!on)), [0.; 2])
                         }),
+                    Control::FontFamily(name) => {
+                        font_choice(t, &name, menus::Trigger::Property(slot))
+                    }
                     Control::Choice(names, i) => sidebar::choice(t, slot, names, i),
                     Control::Facing(i) => sidebar::choice(
                         t,

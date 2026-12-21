@@ -59,6 +59,11 @@ pub enum FontPreset {
 }
 
 impl FontPreset {
+    /// Both project encodings limit a family name to 256 UTF-8 bytes.
+    pub fn valid_name(name: &str) -> bool {
+        !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
+    }
+
     pub fn family(&self) -> &str {
         match self {
             Self::Dialog => "Dialog",

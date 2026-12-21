@@ -503,3 +503,19 @@ fn circuit_inspector_keeps_label_and_issues_but_only_selected_components_are_liv
         matches!(rows.last(), Some(Row::Button(_, Action::Issue(ids), true)) if ids.contains(&id))
     );
 }
+
+#[test]
+fn font_choice_preserves_unavailable_names_and_undo_restores_them() {
+    for kind in [Kind::Text, Kind::Pin] {
+        let mut c = Component::new(kind, Point::ZERO);
+        c.font.family = "Unavailable family".into();
+        let mut m = selected(c);
+        let form = Form::build(&m);
+        assert!(form.rows.iter().any(|row| matches!(row, Row::Field(_, _, Control::FontFamily(name)) if name == "Unavailable family")));
+        change(&mut m, "Font family", Value::Text("DejaVu Serif".into()));
+        assert_eq!(target(&m).font.family, "DejaVu Serif");
+        m.editor.undo();
+        assert_eq!(target(&m).font.family, "Unavailable family");
+        assert!(!m.editor.can_undo());
+    }
+}

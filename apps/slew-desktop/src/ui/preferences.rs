@@ -263,7 +263,10 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
         )
     });
     for (i, e) in entries {
-        if !settings::visible(e, page.category, &query, &current)
+        let family_match = matches!(e.control, Setting::FontFamily)
+            && !query.is_empty()
+            && s.font_search.contains(&query);
+        if !(family_match || settings::visible(e, page.category, &query, &current))
             || (query.is_empty()
                 && matches!(e.control, Setting::Accent)
                 && current.color_scheme != slew_editor::ColorScheme::Default)
@@ -395,17 +398,11 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                 }
             }
             Setting::FontFamily => {
-                use slew_editor::FontPreset::*;
-                for default_font_family in [Dialog, Monospace, Serif] {
-                    choice(
-                        default_font_family.family(),
-                        default_font_family.family(),
-                        slew_editor::Settings {
-                            default_font_family: default_font_family.clone(),
-                            ..current.clone()
-                        },
-                    );
-                }
+                controls = controls.child(font_choice(
+                    t,
+                    current.default_font_family.family(),
+                    menus::Trigger::Setting(i),
+                ));
             }
             Setting::FontStyle => {
                 for (key, name, on, next) in [

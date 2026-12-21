@@ -55,6 +55,7 @@ pub enum Control {
     Text(String, usize, bool),
     Number(Number),
     Choice(Vec<String>, usize),
+    FontFamily(String),
     Facing(usize),
     Check(bool),
     Color(Vec<u8>),
@@ -189,7 +190,12 @@ impl Form {
         }
     }
     fn font(&mut self, font: &mut ArtworkFont, max: u8) {
-        self.text("Font family", &mut font.family, 256, false);
+        if let Some(Value::Text(name)) =
+            self.field(tr("Font family"), Control::FontFamily(font.family.clone()))
+            && slew_editor::FontPreset::valid_name(&name)
+        {
+            font.family = name;
+        }
         self.num("Font size", &mut font.size, 1..=max);
         self.toggle("Bold", &mut font.bold);
         self.toggle("Italic", &mut font.italic);

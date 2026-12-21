@@ -60,6 +60,34 @@ pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32, reduced: bool) -> El {
                 ),
             }
         };
+        if depth == 0
+            && matches!(p.trigger, Some(Trigger::Setting(_) | Trigger::Property(_)))
+            && level.items.len() > 12
+        {
+            let selected = level
+                .cursor
+                .or_else(|| level.items.iter().position(|item| item.checked));
+            let list = panels::virtual_list(
+                t,
+                "menuChoices",
+                "menuRow-0-",
+                level.items.len(),
+                selected,
+                (h - 32.).min(12. * (t.row + 5.)),
+                move |s, index| {
+                    let Some(level) = s.popup.as_ref().and_then(|popup| popup.levels.first())
+                    else {
+                        return el();
+                    };
+                    let Some(item) = level.items.get(index) else {
+                        return el();
+                    };
+                    menu_row(t, item, depth, index, level.cursor == Some(index), reduced)
+                },
+            );
+            root = root.child(panel.child(list));
+            continue;
+        }
         let mut list = col()
             .key(format!("menuScroll-{path}"))
             .min_h(0.)
@@ -72,76 +100,78 @@ pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32, reduced: bool) -> El {
                 tx.live_only();
             });
         for (index, i) in level.items.iter().enumerate() {
-            let mut line = if i.label.is_empty() {
-                col()
-                    .min_h(9.)
-                    .py(4.)
-                    .child(el().key("divider").h(1.).fill(t.separator))
-            } else {
-                let current = level.cursor == Some(index);
-                let check = if matches!(
-                    i.action,
-                    Action::Grid | Action::Command(slew_editor::shortcuts::Command::AutomaticTicks)
-                ) {
-                    checkbox(t, i.checked, &i.label).inert()
-                } else {
-                    label(t, if i.checked { "✓" } else { "" })
-                        .w(20. * t.scale)
-                        .color(t.accent_text)
-                };
-                let mut r = row()
-                    .center_y()
-                    .px(7.)
-                    .h(t.row + 1.)
-                    .min_h(t.row + 1.)
-                    .radius(4.)
-                    .gap(6.)
-                    .label(i.label.clone())
-                    .child(check.key("check"))
-                    .child(
-                        label(t, i.label.clone())
-                            .key("name")
-                            .color(if current { t.accent_text } else { t.text })
-                            .grow(1.)
-                            .min_w(0.)
-                            .shrink()
-                            .truncate(),
-                    )
-                    .child(label(t, i.hint.clone()).key("chord").color(if current {
-                        t.accent_text
-                    } else {
-                        t.text_secondary
-                    }));
-                if matches!(i.action, Action::Popup(_)) {
-                    r = r.child(label(t, "▸").key("chevron"));
-                }
-                if current {
-                    r = r.fill(t.selected)
-                }
-                if i.enabled {
-                    r = r.cursor(Cursor::Pointer).on_press(
-                        move |s: &mut State, tx: &mut rune::Tx| {
-                            s.menu_row(depth, index, true);
-                            if s.popup.is_none() {
-                                tx.blur()
-                            }
-                        },
-                    );
-                } else {
-                    r = r.unavailable(t, true)
-                }
-                r
-            };
-            line = line
-                .key(row_key(depth, index))
-                .preserve_focus_on_press(true)
-                .hit()
-                .on_pointer_move_local(move |s: &mut State, _, tx| {
-                    s.hover_menu(depth, index, reduced, tx)
-                });
+            let line = menu_row(t, i, depth, index, level.cursor == Some(index), reduced);
             list = list.child(line);
         }
         root = root.child(panel.child(list));
     }
     root
+}
+
+fn menu_row(t: Theme, i: &Item, depth: usize, index: usize, current: bool, reduced: bool) -> El {
+    let mut line = if i.label.is_empty() {
+        col()
+            .min_h(9.)
+            .py(4.)
+            .child(el().key("divider").h(1.).fill(t.separator))
+    } else {
+        let check = if matches!(
+            i.action,
+            Action::Grid | Action::Command(slew_editor::shortcuts::Command::AutomaticTicks)
+        ) {
+            checkbox(t, i.checked, &i.label).inert()
+        } else {
+            label(t, if i.checked { "✓" } else { "" })
+                .w(20. * t.scale)
+                .color(t.accent_text)
+        };
+        let mut r = row()
+            .center_y()
+            .px(7.)
+            .h(t.row + 1.)
+            .min_h(t.row + 1.)
+            .radius(4.)
+            .gap(6.)
+            .label(i.label.clone())
+            .child(check.key("check"))
+            .child(
+                label(t, i.label.clone())
+                    .key("name")
+                    .color(if current { t.accent_text } else { t.text })
+                    .grow(1.)
+                    .min_w(0.)
+                    .shrink()
+                    .truncate(),
+            )
+            .child(label(t, i.hint.clone()).key("chord").color(if current {
+                t.accent_text
+            } else {
+                t.text_secondary
+            }));
+        if matches!(i.action, Action::Popup(_)) {
+            r = r.child(label(t, "▸").key("chevron"));
+        }
+        if current {
+            r = r.fill(t.selected)
+        }
+        if i.enabled {
+            r = r
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    s.menu_row(depth, index, true);
+                    if s.popup.is_none() {
+                        tx.blur()
+                    }
+                });
+        } else {
+            r = r.unavailable(t, true)
+        }
+        r
+    };
+    line = line
+        .key(row_key(depth, index))
+        .preserve_focus_on_press(true)
+        .hit()
+        .on_pointer_move_local(move |s: &mut State, _, tx| s.hover_menu(depth, index, reduced, tx));
+    line
 }

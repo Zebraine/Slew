@@ -167,6 +167,7 @@ impl SettingsPage {
 pub enum Op {
     Category(Category),
     Set(usize, Box<Settings>),
+    FontFamily(slew_editor::FontPreset),
     Step(usize, i32),
     Picker(ColorSlot),
     ResetColors(Option<ColorSlot>),
@@ -272,6 +273,7 @@ impl super::DialogState {
                     preferences.push(PreferenceRequest::UndoLayout)
                 }
             }
+            Op::FontFamily(family) => s.default_font_family = family,
             Op::Set(i, value) => REGISTRY[i].copy(&mut s, *value),
             Op::Picker(slot) => page.picker = (page.picker != Some(slot)).then_some(slot),
             Op::ResetColors(slot) => {

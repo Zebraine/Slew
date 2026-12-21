@@ -58,6 +58,38 @@ impl Item {
 fn item(label: &str, action: Action) -> Item {
     Item::new(tr(label), action)
 }
+/// Build choices only when the menu opens. A document may have been authored
+/// with a family that is unavailable on this machine.
+pub fn font_items(
+    current: &str,
+    families: &[String],
+    action: impl Fn(slew_editor::FontPreset) -> Action,
+) -> Vec<Item> {
+    use slew_editor::FontPreset;
+    let default = current.eq_ignore_ascii_case("Dialog");
+    let mut choices =
+        vec![Item::new(tr("System default"), action(FontPreset::Dialog)).selected(default)];
+    let mut found = default;
+    for name in families {
+        if FontPreset::valid_name(name) && !name.eq_ignore_ascii_case("Dialog") {
+            let selected = name == current;
+            found |= selected;
+            choices.push(
+                Item::new(name, action(FontPreset::Named(name.as_str().into()))).selected(selected),
+            );
+        }
+    }
+    if !found {
+        choices.insert(
+            1,
+            Item::new(current, Action::Close)
+                .selected(true)
+                .enabled(false),
+        );
+    }
+    choices
+}
+
 pub fn context_menu_items(m: &WorkspaceState, mac: bool) -> Vec<Item> {
     let mut menu = edit_menu(m, mac);
     if !m.editor.session.context.appearance_mode {
