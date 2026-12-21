@@ -71,6 +71,7 @@ impl Compositor<State> for CanvasPass {
     }
 
     fn render(&mut self, f: &mut Frame<'_, State>) {
+        #[cfg(any(target_os = "linux", test, feature = "verify"))]
         let rendering = Instant::now();
         let clear = f.rt.clear_color();
         let key = f.device_key();
@@ -142,6 +143,7 @@ impl Compositor<State> for CanvasPass {
         let recorded = start.elapsed();
         let s = &mut f.rt.state;
         self.timings = [0., recorded.as_secs_f64() * 1e3];
+        let mut preview_resized = false;
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
             let preview = site.mark == PREVIEW_SLOT;
             if site.mark != SLOT && !preview {
@@ -186,7 +188,6 @@ impl Compositor<State> for CanvasPass {
             let replay = Instant::now();
             scene.set_scale(scale);
             if preview {
-                let mut settings = s.m.display_settings();
                 let Some(slew_app::dialogs::HostDialog::ExportPreview(v)) = &s.panels.host else {
                     return;
                 };
@@ -194,11 +195,8 @@ impl Compositor<State> for CanvasPass {
                     slew_editor::PointF::ZERO,
                     slew_editor::Vec2F::new(w / scale, h / scale),
                 );
-                v.rect.set(rect);
-                settings.show_grid = v.grid;
-                slew_editor::i18n::with_language(settings.language, || {
-                    scene.circuit(&s.m.editor, &settings, v.viewport(), None);
-                });
+                preview_resized = v.rect.replace(rect) != rect;
+                canvas::record_preview(scene, &s.m, v);
                 let ops = scene.take();
                 self.batcher
                     .record_live_into(scene, rect, &ops, &[], false, &mut self.frame)
@@ -351,6 +349,11 @@ impl Compositor<State> for CanvasPass {
             }
             live.after_frame(f.rt);
             f.rt.state.live = Some(live);
+        }
+        // The export controls depend on the logical extent of the painted slot.
+        // Refresh them once after first layout and after any resize.
+        if preview_resized {
+            f.rt.invalidate();
         }
     }
     fn release_gpu(&mut self) {

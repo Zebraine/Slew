@@ -195,9 +195,7 @@ impl State {
                     && let Some(scale) = v.apply(op, self.view.camera, &self.m)
                 {
                     let scene = slew_render::SceneSink::with_fonts(scale, self.fonts.clone());
-                    let mut settings = self.m.display_settings();
-                    settings.show_grid = v.grid;
-                    scene.circuit(&self.m.editor, &settings, v.viewport(), None);
+                    crate::canvas::record_preview(&scene, &self.m, v);
                     let bytes = slew_render::cpu::png(&scene, v.rect.get(), &scene.take());
                     p.respond(Response::Captured(bytes));
                 }

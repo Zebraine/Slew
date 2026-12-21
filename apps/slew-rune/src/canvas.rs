@@ -64,6 +64,29 @@ pub struct Picture {
     pub compact: bool,
 }
 
+/// Both the live preview and the exported PNG exclude active tool overlays.
+pub fn record_preview(
+    scene: &SceneSink,
+    model: &slew_app::WorkspaceState,
+    preview: &slew_app::dialogs::ExportPreview,
+) {
+    let mut settings = model.display_settings();
+    settings.show_grid = preview.grid;
+    with_language(settings.language, || {
+        if model.editor.session.context.appearance_mode {
+            let input = slew_editor::input::CanvasInput {
+                camera: preview.camera,
+                rect: preview.rect.get(),
+                blocked: true,
+                ..Default::default()
+            };
+            scene.appearance(&model.editor, &model.appearance, &settings, &input);
+        } else {
+            scene.circuit(&model.editor, &settings, preview.viewport(), None);
+        }
+    });
+}
+
 pub struct LiveScene {
     pub scene: SceneSink,
     bodies: RefCell<Bodies<Rc<Bitmap>>>,

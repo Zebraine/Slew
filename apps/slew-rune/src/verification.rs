@@ -14,6 +14,7 @@ mod canvas;
 mod chrome;
 mod editing;
 mod expanded;
+mod scene;
 struct TestWindow {
     rt: Runtime<State>,
     canvas: CanvasPass,
