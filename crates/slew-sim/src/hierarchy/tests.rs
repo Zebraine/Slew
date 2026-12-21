@@ -408,9 +408,11 @@ fn lazy_children_are_cached_per_pass_and_checkpointed_without_prior_reads() {
     let ram = c.add_component(Component::new(Kind::Ram, Point::new(400, 100)));
     let mut sim = ProjectSimulator::default();
     sim.synchronize(&p, p.main);
+    sim.set_defer_visuals(true);
     for value in [0, 1, 0, 1] {
         sim.set_input(input, value);
         assert_eq!(sim.settle().unwrap().inlined_instances, 1);
+        sim.sync_visuals(&[id]).unwrap();
         assert!(sim.states[&[id][..]].sim.stable_plan.is_none());
         assert_eq!(sim.views.cached().count(), 0);
     }

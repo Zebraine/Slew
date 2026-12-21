@@ -74,6 +74,7 @@ impl Engine {
                     self.release_input();
                 }
                 let recover = self.resume_after_feedback && self.sim.limited();
+                self.sim.set_defer_visuals(true);
                 self.sim.set_plugins(context.plugins.clone());
                 let electrical_changed = self.sim.synchronize(&context.project, context.root);
                 if electrical_changed {
@@ -304,6 +305,11 @@ impl Engine {
     fn snapshot(&mut self) -> Option<Snapshot> {
         let context = self.context.as_ref()?;
         let circuit = &context.project.circuit(context.circuit)?.circuit;
+        if self.sim.sync_visuals(&context.path).is_err() {
+            // The failed plugin has already published its error drives and
+            // paused the hierarchy. Stop playback before exposing the fault.
+            self.audio.clear();
+        }
         let mut view = slew_editor::i18n::with_language(context.language, || {
             project(circuit, &self.sim, &context.path, &mut self.projection)
         });

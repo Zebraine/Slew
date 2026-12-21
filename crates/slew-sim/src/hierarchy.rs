@@ -48,6 +48,7 @@ impl Bridge {
 pub struct ProjectSimulator {
     audio_events: crate::plugins::audio::AudioQueue,
     headless: bool,
+    defer_visuals: bool,
     plugins: slew_plugin::Registry,
     project: Arc<Project>,
     template: Option<CompiledTemplate>,
@@ -69,6 +70,7 @@ impl Default for ProjectSimulator {
         Self {
             audio_events: Default::default(),
             headless: false,
+            defer_visuals: false,
             plugins: Default::default(),
             project: Arc::default(),
             template: None,
@@ -173,6 +175,35 @@ impl ProjectSimulator {
             instance.sim.set_headless(headless);
         }
     }
+    /// Defer only plugin drawing. Audio and electrical work still run at every commit.
+    pub fn set_defer_visuals(&mut self, defer: bool) {
+        if self.defer_visuals == defer {
+            return;
+        }
+        self.defer_visuals = defer;
+        self.views.clear_cache();
+        for instance in self.states.values_mut().chain(
+            self.cached_roots
+                .values_mut()
+                .flat_map(|root| root.states.values_mut()),
+        ) {
+            instance.sim.set_defer_visuals(defer);
+        }
+    }
+
+    /// Refresh only the visible instance, including when paused between batches.
+    /// Inlined instances contain pure logic only and have no plugin state.
+    pub fn sync_visuals(&mut self, path: &[Id]) -> Result<(), crate::stable::Error> {
+        if let Some(instance) = self.states.get_mut(path)
+            && let Err(mut error) = instance.sim.sync_visuals()
+        {
+            self.enabled = false;
+            error.path = path.to_vec();
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn set_plugins(&mut self, plugins: slew_plugin::Registry) {
         if self.plugins.same(&plugins) {
             return;
@@ -279,6 +310,7 @@ impl ProjectSimulator {
                             definition,
                             sim: Simulator {
                                 headless: self.headless,
+                                defer_visuals: self.defer_visuals,
                                 audio_events: self.audio_events.at(&path),
                                 ..Simulator::default()
                             },

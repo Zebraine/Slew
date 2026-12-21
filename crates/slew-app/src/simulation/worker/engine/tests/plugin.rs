@@ -236,6 +236,11 @@ fn clock_deadlines_require_a_visible_running_opted_in_hierarchy() {
     assert_eq!(engine.last_wall_clock, None);
     let (context, id) = context(clock_plugin());
     engine.command(Command::Configure(context));
+    // This clock is a pure display. It samples state but needs no output
+    // calls until a snapshot is requested.
+    let report = engine.sim.settle().unwrap();
+    assert_eq!(report.evaluated_plugins, 0);
+    assert!(report.sampled_plugins > 0);
     assert!(engine.wall_clock_wait().unwrap() <= Duration::from_millis(1002));
     engine.policy.visible = false;
     assert_eq!(engine.wall_clock_wait(), None);
@@ -479,4 +484,29 @@ fn assert_worker_recovery(output_code: &str, sample_code: &str, expected_error: 
             .number(),
         Some(1)
     );
+}
+
+#[test]
+fn deferred_raster_fault_pauses_at_snapshot_and_publishes_error_drives() {
+    let exports = r#"
+        (func (export "slew_raster_version") (result i32) i32.const 1)
+        (func (export "slew_raster_config") (param i32) (result i32) i32.const 0)
+        (func (export "slew_raster_call") (param i32) (result i64) unreachable)"#;
+    let (context, id) = context(module_with_exports(false, "", "", exports));
+    let mut engine = Engine::default();
+    engine.command(Command::Configure(context));
+    super::support::finish(&mut engine);
+    assert!(engine.sim.runtime_plugin_failure().is_none());
+    let view = engine.snapshot().unwrap().view;
+    assert!(!view.enabled);
+    assert_eq!(view.ports[&(id, 0)].binary, "E");
+    assert!(view.plugin_graphics[&id].is_empty());
+    assert!(view.plugin_rasters.is_empty());
+    assert_eq!(
+        view.plugin_errors[&id],
+        engine.sim.runtime_plugin_failure().unwrap()
+    );
+    assert_eq!(view.plugin_error_count, 1);
+    engine.command(Command::Action(1, SimulationAction::ToggleEnabled));
+    assert!(!engine.sim.enabled());
 }

@@ -67,6 +67,7 @@ pub struct Diagnostic {
 
 pub struct Simulator {
     headless: bool,
+    defer_visuals: bool,
     needs_evaluation: bool,
     plugins: slew_plugin::Registry,
     plugin_states: BTreeMap<Id, plugins::State>,
@@ -100,6 +101,7 @@ impl Default for Simulator {
     fn default() -> Self {
         Self {
             headless: false,
+            defer_visuals: false,
             needs_evaluation: false,
             plugins: Default::default(),
             plugin_states: BTreeMap::new(),

@@ -169,10 +169,11 @@ impl Simulator {
             let Some(phase) = plan.plugins.get_mut(&id) else {
                 continue;
             };
-            let ports = if self.headless {
+            let electrical_only = self.headless || self.defer_visuals;
+            let ports = if electrical_only {
                 if phase.vm.contract().outputs.is_empty() {
                     // Reset and actions still use Event. Drop any drawing they produced.
-                    if phase.output_inputs.is_none() {
+                    if self.headless && phase.output_inputs.is_none() {
                         let state = self.plugin_states.get_mut(&id).unwrap();
                         state.graphics = Vec::new();
                         phase.output_inputs = Some(Vec::new());
@@ -198,7 +199,7 @@ impl Simulator {
             let inputs: Vec<_> = entry.values(&self.values).map(Into::into).collect();
             let state = self.plugin_states.get_mut(&id).unwrap();
             evaluated += 1;
-            let result = if self.headless {
+            let result = if electrical_only {
                 phase
                     .vm
                     .outputs_headless(&inputs, &state.state)
@@ -213,9 +214,11 @@ impl Simulator {
             };
             match result {
                 Ok((update, image)) => {
-                    state.raster = image;
                     state.outputs = update.outputs;
-                    state.graphics = update.graphics;
+                    if !self.defer_visuals || self.headless {
+                        state.raster = image;
+                        state.graphics = update.graphics;
+                    }
                     phase.output_inputs = Some(ports.iter().map(|&i| inputs[i]).collect());
                 }
                 Err(message) => {
@@ -238,6 +241,64 @@ impl Simulator {
         }
         Ok(evaluated)
     }
+    /// Read committed state without changing electrical drives, phase caches,
+    /// audio cursors or pending work. Use the instance VM so this also works
+    /// before the first Stable pass after reset, restore or reconfiguration.
+    pub fn sync_visuals(&mut self) -> Result<(), crate::stable::Error> {
+        if self.headless || !self.defer_visuals {
+            return Ok(());
+        }
+        for entry in &self.plan.plugins {
+            let id = self.circuit.components[entry.component].id;
+            let Some(state) = self.plugin_states.get_mut(&id) else {
+                continue;
+            };
+            if state.error.is_some() {
+                continue;
+            }
+            let vm = state.instance.as_mut().expect("valid plugin instance");
+            let contract = vm.contract();
+            // Compare the union of electrical and graphics dependencies against
+            // the last snapshot, even if multiple changes cancelled between them.
+            if let Some(old) = &state.visual_inputs
+                && contract
+                    .outputs
+                    .iter()
+                    .flat_map(|output| &output.inputs)
+                    .chain(&contract.graphics_inputs)
+                    .all(|&port| {
+                        let i = usize::from(port);
+                        old[i] == api::Signal::from(entry.port(i, &self.values))
+                    })
+            {
+                continue;
+            }
+            let inputs: Vec<_> = entry.values(&self.values).map(Into::into).collect();
+            let frame = vm.outputs(&inputs, &state.state).and_then(|update| {
+                vm.raster(&state.state, state.raster.as_ref())
+                    .map(|image| (update.graphics, image))
+            });
+            match frame {
+                Ok((graphics, image)) => {
+                    state.graphics = graphics;
+                    state.raster = image;
+                    state.visual_inputs = Some(inputs);
+                }
+                Err(message) => {
+                    state.fail(message.clone());
+                    let drives = state.drives().map(|(i, v)| ((id, i), v)).collect();
+                    self.publish_plugin_faults(drives);
+                    self.enabled = false;
+                    return Err(crate::stable::Error {
+                        path: vec![],
+                        reason: failure(id, message),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Stage all plugin state transitions without changing any explicit state or drive.
     /// The project coordinator calls this on every instance before built-in sampling.
     pub(crate) fn stage_stable_plugins(&mut self) -> Result<usize, Failure> {
@@ -323,6 +384,7 @@ impl Simulator {
                 self.audio_events.publish(id, state, audio);
                 if next.outputs_changed {
                     phase.output_inputs = None;
+                    state.visual_inputs = None;
                 }
                 if !next.fixed_point {
                     phase.sample_inputs = None;

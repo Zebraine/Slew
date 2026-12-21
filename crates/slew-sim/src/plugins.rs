@@ -43,6 +43,9 @@ pub(crate) struct State {
     initialized: bool,
     outputs: Vec<api::Signal>,
     graphics: Vec<api::Shape>,
+    // Inputs of the last deferred frame. A state change that can affect
+    // presentation invalidates this even for devices with no drives.
+    visual_inputs: Option<Vec<api::Signal>>,
     raster: Option<Arc<api::raster::Image>>,
     error: Option<String>,
 }
@@ -67,6 +70,7 @@ pub(crate) const STORE_BYTES: usize = 256 * 1024;
 impl State {
     pub(crate) fn buffer_bytes(&self) -> usize {
         self.state.capacity()
+            + self.visual_inputs.as_ref().map_or(0, Vec::capacity) * size_of::<api::Signal>()
             + graphics_bytes(&self.graphics)
             + self
                 .raster
@@ -104,6 +108,7 @@ impl State {
         self.initialized = saved.initialized;
         self.outputs.clone_from(&saved.outputs);
         self.error.clone_from(&saved.error);
+        self.visual_inputs = None;
         self.graphics.clear();
         self.raster = None;
         self.invalidate_audio();
@@ -131,6 +136,7 @@ impl State {
             initialized: false,
             outputs,
             graphics: vec![],
+            visual_inputs: None,
             raster: None,
             error,
         }
@@ -141,6 +147,7 @@ impl State {
         inputs: Vec<api::Signal>,
         event: Event,
         headless: bool,
+        defer_visuals: bool,
         audio_events: &mut audio::AudioQueue,
     ) -> bool {
         if self.error.is_some() {
@@ -178,7 +185,9 @@ impl State {
                 } else {
                     None
                 };
-                let image = if headless {
+                let image = if defer_visuals && !headless {
+                    self.raster.clone()
+                } else if headless {
                     None
                 } else {
                     let vm = self.instance.as_mut().expect("valid plugin instance");
@@ -193,6 +202,9 @@ impl State {
                 let raster_changed = action
                     && self.raster.as_ref().map(|i| i.revision)
                         != image.as_ref().map(|i| i.revision);
+                if changed || reset {
+                    self.visual_inputs = None;
+                }
                 self.state = update.state;
                 self.outputs = update.outputs;
                 self.graphics = update.graphics;
@@ -208,6 +220,7 @@ impl State {
     }
     fn fail(&mut self, error: String) {
         self.error = Some(error);
+        self.visual_inputs = None;
         self.graphics.clear();
         self.raster = None;
         for (v, p) in self.outputs.iter_mut().zip(&self.definition.tool.ports) {
@@ -240,10 +253,25 @@ impl Simulator {
         self.invalidate_plugin_outputs();
         self.needs_evaluation |= !self.plugin_states.is_empty();
         for state in self.plugin_states.values_mut() {
+            state.visual_inputs = None;
             state.raster = None;
             if !headless {
                 state.invalidate_audio();
             }
+        }
+    }
+
+    /// Keep live audio but materialize Stable graphics and rasters only on
+    /// `sync_visuals`. Headless mode always suppresses both.
+    pub fn set_defer_visuals(&mut self, defer: bool) {
+        if self.defer_visuals == defer {
+            return;
+        }
+        self.defer_visuals = defer;
+        self.invalidate_plugin_outputs();
+        self.needs_evaluation |= !self.plugin_states.is_empty();
+        for state in self.plugin_states.values_mut() {
+            state.visual_inputs = None;
         }
     }
 
@@ -278,6 +306,7 @@ impl Simulator {
                             Ok(instance) => {
                                 s.definition = p.clone();
                                 s.instance = Some(instance);
+                                s.visual_inputs = None;
                                 s.raster = None;
                                 s.invalidate_audio();
                                 s
@@ -312,8 +341,14 @@ impl Simulator {
             };
             if !state.initialized || matches!(event, Event::Action { .. }) {
                 let inputs = entry.values(&self.values).map(Into::into).collect();
-                changed |=
-                    state.apply_event(id, inputs, event, self.headless, &mut self.audio_events);
+                changed |= state.apply_event(
+                    id,
+                    inputs,
+                    event,
+                    self.headless,
+                    self.defer_visuals,
+                    &mut self.audio_events,
+                );
             }
             // Missing modules have no phase plan. Their diagnostic and error
             // drives persist until a registry change creates a fresh instance.

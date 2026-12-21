@@ -37,6 +37,7 @@ impl Simulator {
         let resolution = Resolution::new(&self.network, &drives);
         Self {
             headless: self.headless,
+            defer_visuals: self.defer_visuals,
             plugins: self.plugins.clone(),
             circuit: self.circuit.clone(),
             network: self.network.clone(),

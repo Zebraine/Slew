@@ -31,6 +31,7 @@ impl Savepoint {
 
 struct Snapshot {
     headless: bool,
+    defer_visuals: bool,
     template: CompiledTemplate,
     states: Vec<State>,
     ticks: u64,
@@ -301,6 +302,7 @@ impl ProjectSimulator {
     fn capture(&self, template: CompiledTemplate) -> ProjectCheckpoint {
         ProjectCheckpoint(Arc::new(Snapshot {
             headless: self.headless,
+            defer_visuals: self.defer_visuals,
             template,
             states: self
                 .states
@@ -330,6 +332,7 @@ impl ProjectSimulator {
         self.views = views::Views::default();
         let snapshot = &checkpoint.0;
         self.set_headless(snapshot.headless);
+        self.set_defer_visuals(snapshot.defer_visuals);
         for (instance, saved) in self.states.values_mut().zip(&snapshot.states) {
             saved.restore(&mut instance.sim)?;
         }

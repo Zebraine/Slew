@@ -251,3 +251,39 @@ fn switching_roots_does_not_leave_held_keys_in_cached_instances() {
     assert_eq!(value(&engine, &target, 3), 0);
     assert_eq!(value(&engine, &target, 8), 0);
 }
+
+#[test]
+fn paused_snapshots_follow_keyboard_actions_instance_switch_and_reset() {
+    let (mut engine, mut context, target, second) = setup();
+    engine.command(Command::Action(1, SimulationAction::ToggleEnabled));
+    let frame = |engine: &mut Engine| {
+        let view = engine.snapshot().unwrap().view;
+        assert!(!view.enabled);
+        view.plugin_graphics[&target.id].clone()
+    };
+    let initial = frame(&mut engine);
+    engine.command(Command::Action(
+        1,
+        SimulationAction::PluginInput {
+            target: target.clone(),
+            event: InputEvent::Key {
+                key: Key::ArrowUp,
+                pressed: true,
+            },
+        },
+    ));
+    let pressed = frame(&mut engine);
+    assert_ne!(pressed, initial);
+    assert_eq!(frame(&mut engine), pressed);
+    context.path = vec![second];
+    context.revision = 2;
+    engine.command(Command::Configure(context.clone()));
+    assert_eq!(frame(&mut engine), initial);
+    context.path = target.path.clone();
+    context.revision = 3;
+    engine.command(Command::Configure(context));
+    // Switching instances releases held keys but retains the FIFO.
+    assert_ne!(frame(&mut engine), pressed);
+    engine.command(Command::Action(3, SimulationAction::Reset));
+    assert_eq!(frame(&mut engine), initial);
+}

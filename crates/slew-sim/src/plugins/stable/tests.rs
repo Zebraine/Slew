@@ -911,3 +911,84 @@ fn combinational_guest_feedback_consumes_the_shared_pass_budget() {
     assert!(sim.limited());
     assert_eq!(sim.pending_count(), 1);
 }
+
+#[test]
+fn deferred_graphics_track_final_declared_inputs_and_publish_visual_faults() {
+    let mut circuit = Circuit::default();
+    let mut registry = Registry::default();
+    let mut contract = contract(false, false);
+    contract.graphics_inputs.push(1);
+    // The second visual call traps. The electrical VM should never see a
+    // change to its own (empty) dependency set.
+    let id = library(
+        &mut circuit,
+        &mut registry,
+        module("display", contract, "second-output"),
+    );
+    let pin = add(&mut circuit, Kind::Pin);
+    link(&mut circuit, (pin, 0), (id, 1));
+    let mut sim = Simulator::default();
+    sim.set_defer_visuals(true);
+    sim.set_plugins(registry);
+    sim.synchronize(&circuit);
+    sim.settle().unwrap();
+    sim.sync_visuals().unwrap();
+    for value in [1, 0] {
+        sim.set_input(pin, value);
+        assert_eq!(sim.settle().unwrap().evaluated_plugins, 0);
+    }
+    sim.sync_visuals().unwrap();
+    sim.set_input(pin, 1);
+    sim.settle().unwrap();
+    assert!(
+        matches!(sim.sync_visuals().unwrap_err().reason, Failure::Plugin { component, .. } if component == id)
+    );
+    assert!(!sim.enabled());
+    assert_eq!(sim.port_value(id, 0), Some(Value::filled(1, Bit::Error)));
+    assert!(sim.plugin_raster(id).is_none());
+}
+
+#[test]
+fn deferred_frames_are_instance_local_across_root_changes_and_restore() {
+    let mut project = Project::default();
+    let mut registry = Registry::default();
+    let (root, id, _, _) = child(
+        &mut project,
+        &mut registry,
+        module("tone", contract(false, true), "tone"),
+    );
+    let mut place = |x| {
+        let part = project.instance(root, Point::new(x, 100)).unwrap();
+        project.main_circuit_mut().circuit.add_component(part)
+    };
+    let (a, b) = (place(100), place(400));
+    let mut sim = ProjectSimulator::default();
+    sim.set_defer_visuals(true);
+    sim.set_plugins(registry);
+    sim.synchronize(&project, project.main);
+    sim.settle().unwrap();
+    let events = sim.drain_audio();
+    assert_eq!(
+        events.iter().map(|e| e.path.clone()).collect::<Vec<_>>(),
+        [vec![a], vec![b]]
+    );
+    let rendered = |sim: &ProjectSimulator, instance| {
+        sim.view(&[instance]).unwrap().plugin_states[&id]
+            .visual_inputs
+            .is_some()
+    };
+    assert!(!rendered(&sim, a));
+    sim.sync_visuals(&[a]).unwrap();
+    assert!(rendered(&sim, a));
+    assert!(!rendered(&sim, b));
+    let saved = sim.checkpoint().unwrap();
+    sim.synchronize(&project, root);
+    sim.synchronize(&project, project.main);
+    sim.restore(&saved).unwrap();
+    assert!(!rendered(&sim, a));
+    sim.sync_visuals(&[b]).unwrap();
+    assert!(rendered(&sim, b));
+    assert!(!rendered(&sim, a));
+    assert!(sim.drain_audio().is_empty());
+    assert!(sim.is_settled());
+}
