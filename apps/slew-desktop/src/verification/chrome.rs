@@ -624,10 +624,10 @@ fn ticking_reuses_chrome_and_refreshes_selected_signals() {
         next - hits
     );
     assert!(cached * 10 > nodes.len() * 9);
-    let current = w.rt.state.m.editor.simulation.view.ticks.to_string();
     assert!(
-        nodes.iter().any(|el| el.path.ends_with("/ticks")
-            && el.text.as_ref().is_some_and(|v| v.contains(&current)))
+        !nodes
+            .iter()
+            .any(|el| el.path.ends_with("/ticks") || el.path.ends_with("/brand"))
     );
     let id =
         w.rt.state

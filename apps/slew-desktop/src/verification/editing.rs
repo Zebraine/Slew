@@ -208,6 +208,33 @@ fn inspector_focus_validation_and_canvas_shortcuts() {
 }
 
 #[test]
+fn modals_absorb_blank_clicks_but_popups_dismiss_outside() {
+    let mut w = TestWindow::new(0);
+    for (page, close) in [
+        (Dialog::Settings, "dismiss"),
+        (Dialog::ProjectOptions, "closePage"),
+    ] {
+        w.act(Action::Dialog(page));
+        let ([x, y, ..], _) = w.rt.presented("dialog").unwrap();
+        w.click_at(x + 12., y + 12.);
+        assert_eq!(w.rt.state.panels.page, Some(page));
+        w.click_at(10., 10.);
+        assert_eq!(w.rt.state.panels.page, Some(page));
+        assert!(w.rt.state.popup.is_none());
+        w.click(close);
+        assert!(!w.rt.state.blocked());
+    }
+    w.click("settings");
+    w.key(Key::Escape, Mods::NONE);
+    assert!(!w.rt.state.blocked());
+    w.click("menu1");
+    assert!(w.rt.state.popup.is_some());
+    w.click("canvas");
+    assert!(w.rt.state.popup.is_none());
+    w.close();
+}
+
+#[test]
 fn modal_submit_escape_and_traversal() {
     let mut w = TestWindow::new(0);
     w.act(Action::CustomRate);

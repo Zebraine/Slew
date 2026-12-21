@@ -697,6 +697,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
         .shadow(10., 28., t.shadow)
         .padding(20.)
         .hit()
+        .on_press(|_: &mut State| {})
         .gap(16.)
         .child(header)
         .child(

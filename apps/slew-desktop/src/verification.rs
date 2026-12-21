@@ -225,6 +225,9 @@ impl TestWindow {
     }
     fn click(&mut self, key: &str) {
         let (x, y) = self.rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        self.click_at(x, y);
+    }
+    fn click_at(&mut self, x: f32, y: f32) {
         self.rt.pointer_move(x, y);
         self.rt.pointer_down(x, y);
         self.rt.pointer_up(x, y);

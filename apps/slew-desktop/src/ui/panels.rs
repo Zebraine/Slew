@@ -667,6 +667,7 @@ pub(super) fn dialog(s: &State, t: Theme, w: f32, h: f32) -> El {
         .radius(11.)
         .border(1., t.card_border)
         .hit()
+        .on_press(|_: &mut State| {})
         .padding(20.)
         .gap(13.)
         .shadow(10., 28., t.shadow)

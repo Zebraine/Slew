@@ -174,13 +174,6 @@ fn bar(s: &State, t: Theme) -> El {
         .px(2. * t.gap)
         .gap(2.)
         .fill(t.bar);
-    r = r.child(
-        text("SLEW")
-            .key("brand")
-            .font(t.font(type_::SECTION))
-            .color(t.accent_text)
-            .mr(11.),
-    );
     if s.bar_index().is_some() {
         r = r
             .preserve_focus_on_press(true)
@@ -416,8 +409,7 @@ fn footer(s: &State, t: Theme, w: f32) -> El {
         .child(status)
         .child(memo("circuitName", s.m.version, || {
             label(t, s.m.circuit_name()).min_w(0.).shrink().truncate()
-        }))
-        .child(label(t, format!("·   {} {}", v.ticks, tr("Ticks"))).key("ticks"));
+        }));
     if s.m.settings.show_telemetry && v.clock_running() && plan.rates {
         let rates_key = (
             s.m.version,
@@ -861,7 +853,7 @@ fn overlay(s: &State, t: Theme, w: f32, h: f32, reduced: bool) -> El {
         .absolute(0., 0.)
         .size(w, h)
         .hit()
-        .on_press(State::dismiss);
+        .on_press(|_: &mut State| {});
     let mut root = el().absolute(0., 0.).size(w, h);
     if s.blocked() {
         root = root.child(scrim.fill(Color {
