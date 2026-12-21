@@ -234,3 +234,40 @@ fn dark_artwork_preference_preserves_saved_project_bytes_on_reopen() {
         assert_eq!(h.ws.project(), &loaded);
     }
 }
+
+#[test]
+fn memory_import_clears_trailing_words_and_rejects_a_closed_target() {
+    let temp = crate::tests::support::Temp::new();
+    let path = temp.path("contents.HEX");
+    std::fs::write(&path, "v2.0 raw\n12 AB 3*cd").unwrap();
+    let mut workspace = Workspace::default();
+    let mut circuit = Circuit::default();
+    let mut part = Component::new(Kind::Rom, Point::new(200, 100));
+    part.memory.address_bits = 4;
+    part.memory.contents.fill(0, 16, 0xaa);
+    let rom = circuit.add_component(part);
+    workspace.replace_circuit(circuit);
+    let mut sim = Simulator::default();
+    workspace.editor.memory_target = Some((false, rom));
+    let target = workspace.editor.memory_import_target().unwrap();
+    crate::memory_import::load(&path, &target, &mut workspace, &mut sim).unwrap();
+    let contents = &workspace.circuit().component(rom).unwrap().memory.contents;
+    assert_eq!(
+        (contents.get(1), contents.get(4), contents.get(15)),
+        (0xab, 0xcd, 0)
+    );
+    let source = temp.path("saved.circ");
+    let mut storage = crate::storage::Storage::new();
+    storage.open_legacy_fixture(workspace.project(), &source);
+    let target = workspace.editor.memory_import_target().unwrap();
+    workspace.editor.memory_target = None;
+    std::fs::write(&path, "v2.0 raw\nFF").unwrap();
+    assert!(crate::memory_import::load(&path, &target, &mut workspace, &mut sim).is_err());
+    assert!(!storage.dirty(workspace.project()));
+    let (loaded, warnings) = storage.load(&source).unwrap();
+    assert!(warnings.is_empty());
+    assert_eq!(
+        &loaded.main_circuit().circuit.components,
+        &workspace.circuit().components
+    );
+}
