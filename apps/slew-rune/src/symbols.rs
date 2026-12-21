@@ -118,7 +118,6 @@ impl Drop for Cached {
 #[derive(Default)]
 pub struct Symbols {
     scope: Option<(u64, ResolvedTheme, u32)>,
-    sink: Option<SceneSink>,
     pub rasterizations: usize,
     usage: Usage,
     images: Cache<Key, Cached, 256, { 8 * 1024 * 1024 }>,
@@ -139,15 +138,12 @@ impl Symbols {
         if self.scope != Some(scope) {
             self.images.clear();
             self.rasterizations = 0;
-            let sink = self.sink.get_or_insert_with(|| SceneSink::new(scale));
-            sink.clear_project_caches();
-            sink.set_scale(scale);
             self.scope = Some(scope);
         }
     }
     pub fn image(&mut self, s: &State, symbol: Symbol, selected: bool) -> Option<Rc<Cached>> {
-        let (_, theme, _) = self.scope?;
-        let sink = self.sink.as_ref()?;
+        let (_, theme, scale) = self.scope?;
+        let scale = f32::from_bits(scale);
         let source = match symbol {
             Symbol::Builtin(k) => Source::Builtin(k.name()),
             Symbol::Plugin(i, j) => {
@@ -167,11 +163,14 @@ impl Symbols {
         let key = Key {
             source,
             ink,
-            pixels: cpu::dimensions(rect, sink.scale()),
+            pixels: cpu::dimensions(rect, scale),
         };
         if let Some(img) = self.images.get(&key) {
             return Some(img);
         }
+        // Only the final pixels belong in the symbol LRU. Release incidental glyphs
+        // and plugin raster scratch as soon as this cache miss is resolved.
+        let sink = &SceneSink::with_fonts(scale, s.fonts.clone());
         let p = sink.painter(rect, &s.m.display_settings());
         match symbol {
             Symbol::Builtin(k) => ComponentIcon::Builtin(k).paint(&p, rect.shrink(2.), ink),
@@ -210,7 +209,6 @@ impl Symbols {
         }
         let ops = sink.take();
         let result = cpu::render(sink, rect, &ops);
-        sink.recycle(ops);
         let map = result.ok()?;
         // Rune expects straight sRGBA. CPU replay uses premultiplied pixels.
         let rgba = map

@@ -95,6 +95,14 @@ fn atlas_clip_coalesce_share_clear() {
         assert_eq!(renderer.last_frame_stats().texture_draws, 1);
         assert_eq!(renderer.cache_stats().atlas_entries, 2);
     }
+    // Prepared bindings survive pruning the last bitmap owner and clearing the atlas.
+    f.textures.clear();
+    f.draws.clear();
+    for _ in 0..120 {
+        canvas.prepare(d, q, &f, RenderTarget::full(32, 12));
+    }
+    assert_eq!(canvas.cache.owners(), 0);
+    assert_eq!(canvas.cache_stats().atlas_entries, 2);
     canvas.clear_textures();
     assert_eq!(sibling.cache_stats().atlas_pages, 0);
     for (restore, right) in [(false, 17), (true, 19)] {
@@ -198,4 +206,27 @@ fn srgb_coverage_and_spill() {
             );
         }
     }
+}
+
+#[test]
+fn atlas_growth_preserves_page_local_uvs() {
+    let gpu = Gpu::try_with_features(Gpu::instance(), None, gpu::Features::empty()).unwrap();
+    let cache = TextureCache::new(&gpu.device);
+    let mut frame = GpuFrame::default();
+    let mut groups = vec![];
+    let mut quads = vec![];
+    for count in 1..=2 {
+        // Padding prevents two 256-pixel squares from sharing a 512-pixel shelf.
+        frame.textures.push(TexturedQuad {
+            dest: [0., 0., 256., 256.],
+            uv: [0., 0., 1., 1.],
+            bitmap: Rc::new(Bitmap::new(RgbaImage::new(256, 256))),
+        });
+        cache.resolve(&gpu.queue, &frame, &mut groups, &mut quads);
+        assert_eq!(groups.len(), count);
+        assert_eq!(quads[0].1.uv, [1., 1., 257., 257.].map(|n| n / 512.));
+    }
+    assert_eq!(quads[1].1.uv, [1., 1., 257., 257.].map(|n| n / 2048.));
+    assert_eq!(cache.stats().atlas_bytes, 17 * 1024 * 1024);
+    assert_eq!(cache.stats().atlas_resets, 0);
 }

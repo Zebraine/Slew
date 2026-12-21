@@ -202,7 +202,7 @@ impl State {
                 if let Some(HostDialog::ExportPreview(v)) = &mut p.host
                     && let Some(scale) = v.apply(op, self.view.camera, &self.m)
                 {
-                    let scene = slew_render::SceneSink::new(scale);
+                    let scene = slew_render::SceneSink::with_fonts(scale, self.fonts.clone());
                     let mut settings = self.m.display_settings();
                     settings.show_grid = v.grid;
                     scene.circuit(&self.m.editor, &settings, v.viewport(), None);

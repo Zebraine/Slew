@@ -29,6 +29,9 @@ struct Cache {
     linear: gpu::Sampler,
     side: u32,
     max_pages: usize,
+    first_side: u32,
+    occupied: usize,
+    until_prune: u8,
     pages: Vec<Page>,
     slots: HashMap<BitmapId, (Weak<Bitmap>, Slot)>,
     dedicated: HashMap<BitmapId, Dedicated>,
@@ -54,6 +57,7 @@ impl Binding {
 }
 
 struct Page {
+    side: u32,
     shelf: Shelf,
     binding: Binding,
 }
@@ -93,6 +97,9 @@ impl TextureCache {
             }),
             side: DEFAULT_ATLAS_SIDE.min(device.limits().max_texture_dimension_2d),
             max_pages: MAX_ATLAS_PAGES,
+            first_side: 0,
+            occupied: 0,
+            until_prune: 120,
             pages: Vec::new(),
             slots: HashMap::new(),
             dedicated: HashMap::new(),
@@ -122,9 +129,13 @@ impl TextureCache {
         let cache = self.0.borrow();
         TextureCacheStats {
             atlas_pages: cache.pages.len(),
-            atlas_entries: cache.slots.len(),
+            atlas_entries: cache.occupied,
             dedicated_textures: cache.dedicated.len(),
-            atlas_bytes: cache.pages.len() as u64 * u64::from(cache.side).pow(2) * 4,
+            atlas_bytes: cache
+                .pages
+                .iter()
+                .map(|p| u64::from(p.side).pow(2) * 4)
+                .sum(),
             dedicated_bytes: cache
                 .dedicated
                 .values()
@@ -136,6 +147,11 @@ impl TextureCache {
             generation: cache.generation,
             atlas_resets: cache.resets,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn owners(&self) -> usize {
+        self.0.borrow().slots.len()
     }
 
     pub(super) fn layout(&self, device: &gpu::Device) -> gpu::BindGroupLayout {
@@ -155,6 +171,22 @@ impl TextureCache {
         resolved: &mut Vec<(usize, Quad)>,
     ) {
         let mut cache = self.0.borrow_mut();
+        // Weak keys prevent address reuse but keep dead allocation headers alive.
+        // Prune off the hot path. Pixels remain occupied until a whole-page reset.
+        cache.until_prune -= 1;
+        if cache.until_prune == 0 {
+            cache
+                .slots
+                .retain(|_, (owner, _)| owner.strong_count() != 0);
+            cache.until_prune = 120;
+        }
+        // Leave headroom for labels which appear after the first snapshot.
+        // Dense frames start with a larger shelf to preserve draw coalescing.
+        cache.first_side = if frame.textures.len() <= 128 {
+            512
+        } else {
+            1024
+        };
         cache.dedicated.retain(|_, d| d.owner.strong_count() != 0);
         // Never recycle a page in place. A sibling canvas may still draw it.
         // Only the second attempt can spill, so even a huge frame terminates.
@@ -183,7 +215,7 @@ impl TextureCache {
                 };
                 let (binding, uv) = match location {
                     Location::Atlas(slot) => {
-                        let uv = slot.rect.remap_uv(cache.side, q.uv);
+                        let uv = slot.rect.remap_uv(cache.pages[slot.page].side, q.uv);
                         (&mut cache.pages[slot.page].binding, uv)
                     }
                     Location::Dedicated(id) => {
@@ -213,6 +245,7 @@ impl Cache {
         self.generation += 1;
         self.pages.clear();
         self.slots.clear();
+        self.occupied = 0;
     }
 
     fn locate(&mut self, queue: &gpu::Queue, q: &TexturedQuad, spill: bool) -> Option<Location> {
@@ -243,6 +276,7 @@ impl Cache {
                 Some(slot.rect),
                 &bitmap.rgba,
             );
+            self.occupied += 1;
             self.slots.insert(id, (Rc::downgrade(bitmap), slot));
             Location::Atlas(slot)
         } else {
@@ -257,7 +291,7 @@ impl Cache {
 
     fn reserve(&mut self, width: u32, height: u32) -> Option<Slot> {
         for (page, atlas) in self.pages.iter_mut().enumerate() {
-            if let Some(rect) = atlas.shelf.reserve(self.side, width, height) {
+            if let Some(rect) = atlas.shelf.reserve(atlas.side, width, height) {
                 return Some(Slot { page, rect });
             }
         }
@@ -265,11 +299,18 @@ impl Cache {
             return None;
         }
         let mut shelf = Shelf::default();
-        let rect = shelf.reserve(self.side, width, height)?;
+        // Append full-size pages without relocating any live UVs or sibling bindings.
+        let side = if self.pages.is_empty() {
+            self.side.min(self.first_side)
+        } else {
+            self.side
+        };
+        let rect = shelf.reserve(side, width, height)?;
         let page = self.pages.len();
         self.pages.push(Page {
             shelf,
-            binding: self.binding(self.side, self.side),
+            side,
+            binding: self.binding(side, side),
         });
         Some(Slot { page, rect })
     }

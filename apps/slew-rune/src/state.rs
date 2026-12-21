@@ -42,6 +42,7 @@ pub enum Edit {
 pub struct State {
     pub chrome_tip: Option<(String, crate::ui::hints::Hint)>,
     pub placement: Option<crate::placement::Placement>,
+    pub fonts: slew_render::text::Fonts,
     pub symbols: std::cell::RefCell<crate::symbols::Symbols>,
     pub shell: crate::shell::Shell,
     pub revision: u64,
@@ -119,6 +120,7 @@ impl State {
         let mut s = Self {
             chrome_tip: None,
             placement: None,
+            fonts: Default::default(),
             symbols: Default::default(),
             shell: Default::default(),
             revision: session.snapshot_revision(),

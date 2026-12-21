@@ -100,7 +100,9 @@ impl Compositor<State> for CanvasPass {
         {
             s.slot = [x / scale, y / scale];
             s.size(w / scale, h / scale);
-            let scene = self.scene.get_or_insert_with(|| LiveScene::new(scale));
+            let scene = self
+                .scene
+                .get_or_insert_with(|| LiveScene::new(scale, s.fonts.clone()));
             if self.generation != s.generation {
                 self.preview = None;
                 scene.clear_project_caches();

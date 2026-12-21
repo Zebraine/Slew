@@ -33,9 +33,9 @@ pub struct LiveScene {
 }
 
 impl LiveScene {
-    pub fn new(scale: f32) -> Self {
+    pub fn new(scale: f32, fonts: slew_render::text::Fonts) -> Self {
         Self {
-            scene: SceneSink::new(scale),
+            scene: SceneSink::with_fonts(scale, fonts),
             bodies: RefCell::default(),
             wires: RefCell::default(),
         }
