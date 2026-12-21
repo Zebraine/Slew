@@ -80,7 +80,8 @@ pub fn demo(s: &mut State) {
     else {
         return;
     };
-    assert!(s.m.editor.focus_plugin_keyboard(id, &s.m.libraries));
+    let m = &mut *s.m;
+    assert!(m.editor.focus_plugin_keyboard(id, &m.libraries));
     for command in ["lumen", "py /demo/art.py"] {
         assert!(s.m.text(command));
         for pressed in [true, false] {
@@ -112,7 +113,8 @@ pub fn sunset(s: &State) -> bool {
         })
 }
 pub fn run(s: &mut State) {
-    let sim = &mut s.m.editor.simulation;
+    let m = &mut *s.m;
+    let sim = &mut m.editor.simulation;
     if !sim.view.enabled {
         sim.actions.push(Sim::ToggleEnabled)
     }
@@ -120,7 +122,7 @@ pub fn run(s: &mut State) {
         sim.actions.push(Sim::ToggleTicks)
     }
     sim.set_tick_rate(
-        &mut s.m.settings.tick_hz,
+        &mut m.settings.tick_hz,
         slew_editor::TickHz::new(32768).unwrap(),
     );
     if !sim.view.has_clocks {

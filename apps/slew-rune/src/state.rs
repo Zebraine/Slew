@@ -39,6 +39,29 @@ pub enum Edit {
     Text(usize, usize, bool),
     Number(usize, Number),
 }
+/// The editor has unpublished previews and private gesture state which do not
+/// advance the document revision. Count every foreground mutable borrow,
+/// including those from widget handlers. Only session refresh has a separate
+/// revision for accepted simulation deliveries and rate-only updates.
+pub struct Model {
+    workspace: WorkspaceState,
+    pub version: u64,
+}
+
+impl std::ops::Deref for Model {
+    type Target = WorkspaceState;
+    fn deref(&self) -> &WorkspaceState {
+        &self.workspace
+    }
+}
+
+impl std::ops::DerefMut for Model {
+    fn deref_mut(&mut self) -> &mut WorkspaceState {
+        self.version += 1;
+        &mut self.workspace
+    }
+}
+
 pub struct State {
     pub chrome_tip: Option<(String, crate::ui::hints::Hint)>,
     pub placement: Option<crate::placement::Placement>,
@@ -46,7 +69,7 @@ pub struct State {
     pub symbols: std::cell::RefCell<crate::symbols::Symbols>,
     pub shell: crate::shell::Shell,
     pub revision: u64,
-    pub m: WorkspaceState,
+    pub m: Model,
     pub session: DesktopSession,
     pub doc: DocumentView,
     pub panels: DialogState,
@@ -74,6 +97,7 @@ pub struct State {
     pub wake: Arc<OnceLock<rune::Waker>>,
     pending: Arc<AtomicBool>,
     last: Instant,
+    maintenance: f64,
     pub fit: bool,
     pub closed_notified: bool,
 }
@@ -124,7 +148,10 @@ impl State {
             symbols: Default::default(),
             shell: Default::default(),
             revision: session.snapshot_revision(),
-            m,
+            m: Model {
+                workspace: m,
+                version: 0,
+            },
             session,
             doc: Default::default(),
             panels: Default::default(),
@@ -152,6 +179,7 @@ impl State {
             wake,
             pending,
             last: Instant::now(),
+            maintenance: 0.,
             fit: true,
             closed_notified: false,
         };
@@ -200,7 +228,8 @@ impl State {
             if std::mem::take(&mut self.m.appearance.fit_requested) {
                 self.fit = true;
             }
-            self.m.set_blocked(self.blocked());
+            let blocked = self.blocked();
+            self.m.set_blocked(blocked);
             self.present();
         } else if self.session.closed() {
             self.shell.join_scans();
@@ -226,6 +255,7 @@ impl State {
         }
         if due || first_frame {
             self.last = now;
+            self.maintenance = 0.;
             // Display has no refresh field. The pinned Rune host exposes a doc-hidden
             // safe native window. Re-query after monitor moves and mode changes.
             let rate = self
@@ -243,8 +273,12 @@ impl State {
                 self.present();
             }
         }
+        if due && self.m.retry_settings {
+            // Maintenance may merge externally edited preferences on retry.
+            self.m.version += 1;
+        }
         let r = self.session.refresh(
-            &mut self.m,
+            &mut self.m.workspace,
             due.then(|| {
                 let mut window = self.session.window();
                 (window.width, window.height) = self.window;
@@ -333,7 +367,6 @@ impl State {
                 );
             }
         }
-        tx.instant();
         let mut redraw = self.refresh() || scanned;
         if self.visible
             && let Some(overlay) = self.performance.as_mut()
@@ -351,10 +384,17 @@ impl State {
             self.probe = Some(probe);
             tx.wake_after_key(WakeKey::new(2), std::time::Duration::from_millis(12));
         }
-        tx.wake_after_key(
-            WakeKey::new(1),
-            MAINTENANCE_INTERVAL.saturating_sub(self.last.elapsed()),
-        );
+        // Input may also commit this poll. Keep overlay and field removal immediate.
+        tx.instant();
+        // A keyed wake survives intervening worker and input polls. Rearm it
+        // only for the initial deadline and after each maintenance pass.
+        if self.maintenance <= tx.clock() {
+            self.maintenance = tx.clock()
+                + MAINTENANCE_INTERVAL
+                    .saturating_sub(self.last.elapsed())
+                    .as_secs_f64();
+            tx.wake_at_key(WakeKey::new(1), self.maintenance);
+        }
         redraw
     }
     pub fn recenter(&mut self) {
@@ -389,6 +429,12 @@ impl State {
         self.update_hover();
     }
     pub fn update_hover(&mut self) {
+        if self.pointer.at.is_none()
+            && !self.pointer.captured()
+            && self.hover == HoverState::default()
+        {
+            return;
+        }
         let sample = self.pointer.sample(self.view.camera, self.view.rect);
         self.hover = with_language(self.m.language(), || {
             let mut hover = if self.art() {

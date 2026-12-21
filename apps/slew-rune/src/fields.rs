@@ -13,7 +13,10 @@ use slew_app::{
     },
 };
 use slew_editor::i18n::tr;
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 struct Field {
     edit: Edit,
@@ -30,6 +33,46 @@ pub struct Fields {
 }
 
 impl Fields {
+    /// A memo hit skips input(), but the fields inside it are still mounted.
+    /// Hash the native edit state (selection, composition and focus included)
+    /// before borrowing anything for a possible rebuild.
+    pub fn memo(
+        &self,
+        pane: &'static str,
+        active: Option<Edit>,
+        version: impl Hash,
+        build: impl FnOnce() -> El,
+    ) -> El {
+        let belongs = |field: &Field| match field.edit {
+            Edit::Catalogue => pane == "project",
+            Edit::Text(..)
+            | Edit::Color(..)
+            | Edit::Number(..)
+            | Edit::Argument(..)
+            | Edit::Input(..)
+            | Edit::Ports => pane == "inspector",
+            _ => false,
+        };
+        let mut h = DefaultHasher::new();
+        for field in self.mounted.borrow().iter().filter(|f| belongs(f)) {
+            field.model.hash(&mut h);
+            (active == Some(field.edit), self.invalid == Some(field.edit)).hash(&mut h);
+        }
+        let mut rebuilt = false;
+        let el = rune::memo(pane, (version, h.finish()), || {
+            rebuilt = true;
+            build()
+        });
+        if !rebuilt {
+            for field in self.mounted.borrow_mut().iter_mut() {
+                if belongs(field) {
+                    field.visible = true;
+                }
+            }
+        }
+        el
+    }
+
     pub fn inspector(&self, target: &str) {
         let mut current = self.target.borrow_mut();
         if current.as_str() != target {

@@ -70,6 +70,31 @@ pub(super) fn workspace(s: &State, t: Theme, width: f32, height: f32) -> El {
                 },
             )
         };
+    let nav = &s.shell.nav;
+    let v = &s.m.editor.simulation.view;
+    let project_key = (
+        s.m.version,
+        s.generation,
+        width.to_bits(),
+        top.to_bits(),
+        s.shell.issues,
+        nav.focused,
+        nav.query(layout.tab),
+        &nav.toggled,
+        v.issues.len(),
+        s.shell.issues.then_some(s.revision),
+    );
+    // Wires as well as components can report live values. Invalidate the
+    // whole selected form on every delivery, including plugin action state.
+    let live = !s.m.editor.session.selection.is_empty() || !v.issues.is_empty();
+    let inspector_key = (
+        s.m.version,
+        s.generation,
+        live.then_some(s.revision),
+        &s.shell.ports,
+        &s.shell.collapsed,
+        &s.shell.number_preview,
+    );
     let workspace = row()
         .grow(1.)
         .min_h(0.)
@@ -78,9 +103,18 @@ pub(super) fn workspace(s: &State, t: Theme, width: f32, height: f32) -> El {
                 .key("sidebar")
                 .w(width)
                 .h_full()
-                .child(project(s, t, width).h(top))
+                .child(if s.placement.is_some() {
+                    project(s, t, width).h(top)
+                } else {
+                    s.fields.memo("project", s.edit, project_key, || {
+                        project(s, t, width).h(top)
+                    })
+                })
                 .child(split(false))
-                .child(inspector(s, t)),
+                .child(
+                    s.fields
+                        .memo("inspector", s.edit, inspector_key, || inspector(s, t)),
+                ),
         )
         .child(split(true))
         .child(canvas(s));

@@ -4,7 +4,7 @@ use crate::{
     state::{Edit, State, mods},
 };
 use rune::{
-    Color, Cursor, Cx, El, Phase, PointerButton, ScrollSpec, col, el, row, text,
+    Color, Cursor, Cx, El, Phase, PointerButton, ScrollSpec, col, el, memo, row, text,
     tok::{self, type_},
 };
 use slew_app::{
@@ -391,14 +391,21 @@ fn footer(s: &State, t: Theme, w: f32) -> El {
     // telemetry. Show one set of rates at a time.
     let mut plan = ToolbarLayout::compute(w, s.art());
     plan.rates &= s.performance.is_none();
-    let sim = toolbar::sim_toolbar(&s.m, MAC, &plan);
-    let status = Hint::Status.attach(
-        button(t, &sim.status.label, false)
-            .preserve_focus_on_press(true)
-            .on_press(move |s: &mut State| s.act(sim.status.action.clone(), [0.; 2])),
-        "status",
-    );
     let v = &s.m.editor.simulation.view;
+    let errors = !v.issues.is_empty() || !v.plugin_errors.is_empty();
+    let status = memo(
+        "status",
+        (s.m.version, v.state_label(), errors.then_some(s.revision)),
+        || {
+            let sim = toolbar::sim_toolbar(&s.m, MAC, &plan);
+            Hint::Status.attach(
+                button(t, &sim.status.label, false)
+                    .preserve_focus_on_press(true)
+                    .on_press(move |s: &mut State| s.act(sim.status.action.clone(), [0.; 2])),
+                "status",
+            )
+        },
+    );
     let mut row = row()
         .h(t.status)
         .min_h(t.status)
@@ -407,54 +414,85 @@ fn footer(s: &State, t: Theme, w: f32) -> El {
         .gap(5.)
         .fill(t.bar)
         .child(status)
-        .child(
-            label(t, s.m.circuit_name())
-                .key("circuitName")
-                .min_w(0.)
-                .shrink()
-                .truncate(),
-        )
+        .child(memo("circuitName", s.m.version, || {
+            label(t, s.m.circuit_name()).min_w(0.).shrink().truncate()
+        }))
         .child(label(t, format!("·   {} {}", v.ticks, tr("Ticks"))).key("ticks"));
-    for (n, (_, rate)) in sim.rates.into_iter().enumerate() {
-        row = row.child(Hint::Telemetry.attach(
-            label(t, rate).ml(if w > 800. { 10. } else { 2. }),
-            format!("rate{n}"),
-        ));
+    if s.m.settings.show_telemetry && v.clock_running() && plan.rates {
+        let rates_key = (
+            s.m.version,
+            v.tick_hz,
+            v.actual_tick_hz.to_bits(),
+            v.frames_per_second.map(f64::to_bits),
+            plan.fps,
+            w > 800.,
+        );
+        row = row.child(memo("rates", rates_key, || {
+            let mut rates = rune::row().center_y().gap(5.);
+            for (n, (rate, _)) in v
+                .telemetry()
+                .into_iter()
+                .skip(usize::from(!plan.fps))
+                .enumerate()
+            {
+                rates = rates.child(Hint::Telemetry.attach(
+                    label(t, rate).ml(if w > 800. { 10. } else { 2. }),
+                    format!("rate{n}"),
+                ));
+            }
+
+            rates
+        }));
     }
     row = row.child(el().key("spacer").grow(1.));
-    row = row.child(
-        Hint::Performance.attach(
-            button(t, "FPS", s.performance.is_some())
-                .label("Performance Overlay")
-                .checked(s.performance.is_some())
-                .preserve_focus_on_press(true)
-                .on_press(State::toggle_performance),
-            "performanceToggle",
-        ),
-    );
+    row = row.child(memo(
+        "performanceToggle",
+        (s.m.version, s.performance.is_some()),
+        || {
+            Hint::Performance.attach(
+                button(t, "FPS", s.performance.is_some())
+                    .label("Performance Overlay")
+                    .checked(s.performance.is_some())
+                    .preserve_focus_on_press(true)
+                    .on_press(State::toggle_performance),
+                "performanceToggle",
+            )
+        },
+    ));
     if plan.zoom {
-        row = row.child(label(t, format!("{:.0}%", s.view.camera.zoom * 100.)).key("zoomLabel"));
-        let symbols = [
-            Symbol::Icon(Icon::Minus),
-            Symbol::Icon(Icon::Home),
-            Symbol::Icon(Icon::Plus),
-            Symbol::Mark(Mark::Fit),
-        ];
-        for (n, ((_, i), symbol)) in toolbar::zoom_buttons(MAC)
-            .into_iter()
-            .zip(symbols)
-            .enumerate()
-        {
-            row = row.child(symbol_button(
-                s,
-                t,
-                i,
-                symbol,
-                (n == 3 && w > 820.).then(|| tr("Fit to canvas")),
-                None,
-                format!("zoom{n}"),
-            ));
-        }
+        let zoom = s.view.camera.zoom;
+        row = row.child(memo(
+            "zoomControls",
+            (s.m.version, zoom.to_bits(), w > 820.),
+            || {
+                let mut controls = rune::row()
+                    .center_y()
+                    .gap(5.)
+                    .child(label(t, format!("{:.0}%", zoom * 100.)).key("zoomLabel"));
+                let symbols = [
+                    Symbol::Icon(Icon::Minus),
+                    Symbol::Icon(Icon::Home),
+                    Symbol::Icon(Icon::Plus),
+                    Symbol::Mark(Mark::Fit),
+                ];
+                for (n, ((_, i), symbol)) in toolbar::zoom_buttons(MAC)
+                    .into_iter()
+                    .zip(symbols)
+                    .enumerate()
+                {
+                    controls = controls.child(symbol_button(
+                        s,
+                        t,
+                        i,
+                        symbol,
+                        (n == 3 && w > 820.).then(|| tr("Fit to canvas")),
+                        None,
+                        format!("zoom{n}"),
+                    ));
+                }
+                controls
+            },
+        ));
     }
     row
 }
@@ -834,16 +872,32 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         let background = |el: El| {
             if s.blocked() { el.inert() } else { el }
         };
+        let v = &s.m.editor.simulation.view;
+        let common = (s.m.version, s.generation, s.blocked());
+        let toolbar_key = (
+            common,
+            w.to_bits(),
+            v.enabled,
+            v.automatic_ticks,
+            v.awaiting_snapshot,
+            v.can_tick(),
+            v.has_clocks,
+            v.limited,
+        );
         let mut root = col()
             .key("workbench")
             .w_full()
             .h_full()
             .fill(t.separator)
             .gap(1.)
-            .child(background(bar(s, t).key("menubar")))
-            .child(background(
-                tools(s, t, logical_width).h(tools_height).key("toolbar"),
+            .child(memo(
+                "menubar",
+                (common, s.bar_index(), s.doc.display_title(), s.doc.dirty),
+                || background(bar(s, t)),
             ))
+            .child(memo("toolbar", toolbar_key, || {
+                background(tools(s, t, logical_width).h(tools_height))
+            }))
             .child(background(center.key("workspace")))
             .child(background(footer(s, t, logical_width).key("footer")));
         if s.blocked() || s.popup.is_some() {

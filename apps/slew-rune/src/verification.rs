@@ -93,6 +93,11 @@ impl TestWindow {
             "Rune identity diagnostics: {:?}",
             rt.key_warnings()
         );
+        assert!(
+            rt.stale_memo_reuses().is_empty(),
+            "stale Rune memo: {:?}",
+            rt.stale_memo_reuses()
+        );
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         canvas.render(&mut Frame {
             device: &gpu.device,
