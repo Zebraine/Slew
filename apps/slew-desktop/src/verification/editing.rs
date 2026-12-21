@@ -145,7 +145,8 @@ fn inspector_focus_validation_and_canvas_shortcuts() {
     w.click("prop0");
     w.type_chars("pending");
     w.key(Key::Tab, Mods::NONE);
-    assert!(matches!(w.rt.state.edit, Some(Edit::Text(1, ..))));
+    assert!(w.rt.state.edit.is_none());
+    w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("choice1")));
     w.key(Key::Tab, SHIFT);
     assert_eq!(w.active().text, "pending");
     w.key(Key::Escape, Mods::NONE);

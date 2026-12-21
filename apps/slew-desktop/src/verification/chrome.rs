@@ -135,15 +135,21 @@ fn chinese_settings_choices_dialogs_and_performance_chrome() {
         verify(&w, key);
     }
     w.click("category3");
-    for key in [
-        "Dialog",
-        "Monospace",
-        "Serif",
-        "Bold",
-        "Italic",
-        "Auto",
-        "Manual",
-    ] {
+    for key in ["Default font family", "Bold", "Italic", "Auto", "Manual"] {
+        verify(&w, key);
+    }
+    let slot = slew_editor::settings::registry::REGISTRY
+        .iter()
+        .position(|entry| entry.key == "editor.default_font_family")
+        .unwrap();
+    let key = format!("settingChoice{slot}");
+    w.rt.update(|_, tx| tx.scroll_into_view_in("settingsList", &key));
+    w.frame(None);
+    w.click(&key);
+    verify(&w, "System default");
+    w.key(Key::Escape, Mods::NONE);
+    w.click("category7");
+    for key in ["File dialog", "Built-in", "System"] {
         verify(&w, key);
     }
     w.click("dismiss");
