@@ -197,6 +197,7 @@ fn split_workspace_survives_resize_and_resets() {
     }
     let saved = w.rt.state.m.layout;
     w.click("settings");
+    w.click("category8");
     w.click("resetLayout");
     assert_eq!(w.rt.state.m.layout, Default::default());
     w.click("undoLayout");

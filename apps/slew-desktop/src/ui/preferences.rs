@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 use super::*;
-use slew_app::dialogs::Input;
+use slew_app::dialogs::{Event, Input, settings::Confirm};
 use slew_editor::{
     Settings,
     shortcuts::{Command, Conflict},
@@ -146,6 +146,65 @@ fn custom_colors(s: &State, t: Theme) -> El {
     }
     controls
 }
+fn action_card(t: Theme, key: &str, title: &str) -> El {
+    col()
+        .key(key.to_owned())
+        .gap(6.)
+        .padding(12.)
+        .fill(t.bg)
+        .radius(8.)
+        .child(section(t, tr(title)).key("heading"))
+}
+
+fn confirm_action(s: &State, t: Theme, action: Confirm) -> El {
+    let (key, name, question) = match action {
+        Confirm::Defaults => (
+            "restoreSettings",
+            "Reset all settings",
+            "Reset all settings to their defaults?",
+        ),
+        Confirm::Shortcuts => (
+            "restoreBindings",
+            "Reset all shortcuts",
+            "Reset all shortcuts to their defaults?",
+        ),
+        Confirm::Recovery => (
+            "clearRecovery",
+            "Clear recovery",
+            "Delete this recovery copy?",
+        ),
+    };
+    let disabled = action == Confirm::Recovery && !s.m.host.recovery.can_clear();
+    if s.panels.settings.confirm != Some(action) {
+        return button(t, tr(name), false)
+            .key(key)
+            .unavailable(t, disabled)
+            .on_press(move |s: &mut State| s.setting(Op::Confirm(Some(action))));
+    }
+    col()
+        .key("confirmation")
+        .gap(t.gap)
+        .child(label(t, tr(question)).key("question").wrap())
+        .child(
+            row()
+                .key("answers")
+                .gap(t.gap)
+                .child(
+                    button(t, tr("Cancel"), false)
+                        .key("keepSettings")
+                        .grow(1.)
+                        .on_press(|s: &mut State| s.setting(Op::Confirm(None))),
+                )
+                .child(
+                    button(t, tr("Confirm"), true)
+                        .key("confirmSettings")
+                        .grow(1.)
+                        .unavailable(t, disabled)
+                        .on_press(move |s: &mut State| s.setting(Op::Apply(action))),
+                ),
+        )
+}
+
 fn recovery(s: &State, t: Theme) -> El {
     use slew_editor::{SnapshotState, settings::recovery::utc_time};
     let v = &s.m.host.recovery;
@@ -159,13 +218,7 @@ fn recovery(s: &State, t: Theme) -> El {
         SnapshotState::Damaged => tr("Damaged recovery snapshot").into(),
         SnapshotState::Unavailable { .. } => tr("Recovery storage unavailable").into(),
     };
-    let mut box_ = col()
-        .key("recovery")
-        .gap(6.)
-        .padding(12.)
-        .fill(t.bg)
-        .radius(8.)
-        .child(section(t, tr("Recovery snapshot")).key("heading"))
+    let mut box_ = action_card(t, "recovery", "Recovery snapshot")
         .child(label(t, status).key("status").wrap());
     if let Some(e) = &v.error {
         box_ = box_.child(label(t, tr(e)).key("error").wrap());
@@ -173,7 +226,7 @@ fn recovery(s: &State, t: Theme) -> El {
     if let Some(path) = &v.directory {
         box_ = box_.child(label(t, path).key("directory").wrap());
     }
-    box_
+    box_.child(confirm_action(s, t, Confirm::Recovery))
 }
 pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
     let (width, height) = (
@@ -585,91 +638,6 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
         );
     }
     let content = content.children(cards);
-    use slew_app::dialogs::{Event, settings::Confirm};
-    use slew_editor::{FileAction, SettingsFileAction};
-    if let Some(c) = page.confirm {
-        let label_key = match c {
-            Confirm::Defaults => "Reset all settings to their defaults?",
-            Confirm::Shortcuts => "Reset all shortcuts to their defaults?",
-            Confirm::Recovery => "Delete this recovery copy?",
-        };
-        categories = categories
-            .child(label(t, tr(label_key)).key("confirmation").wrap())
-            .child(
-                button(t, tr("Cancel"), false)
-                    .key("keepSettings")
-                    .on_press(|s: &mut State| s.setting(Op::Confirm(None))),
-            )
-            .child(
-                button(t, tr("Confirm"), true)
-                    .key("confirmSettings")
-                    .on_press(move |s: &mut State| s.setting(Op::Apply(c))),
-            );
-    } else {
-        categories = categories.child(
-            button(t, tr("Reset workspace layout"), false)
-                .key("resetLayout")
-                .on_press(|s: &mut State| {
-                    s.setting(Op::Host(slew_app::dialogs::PreferenceRequest::ResetLayout))
-                }),
-        );
-        if page.layout.is_some() {
-            categories = categories.child(
-                button(t, tr("Undo layout reset"), false)
-                    .key("undoLayout")
-                    .on_press(|s: &mut State| s.setting(Op::UndoLayout)),
-            );
-        }
-        for (name, key, file) in [
-            (
-                "Import settings…",
-                "importSettings",
-                SettingsFileAction::Import,
-            ),
-            (
-                "Export settings…",
-                "exportSettings",
-                SettingsFileAction::Export,
-            ),
-        ] {
-            categories = categories.child(button(t, tr(name), false).key(key).on_press(
-                move |s: &mut State| {
-                    s.act(
-                        Action::Panel(Event::File(FileAction::Settings(file))),
-                        [0.; 2],
-                    )
-                },
-            ));
-        }
-        for (name, key, confirm, show) in [
-            (
-                "Reset all settings",
-                "restoreSettings",
-                Confirm::Defaults,
-                true,
-            ),
-            (
-                "Reset all shortcuts",
-                "restoreBindings",
-                Confirm::Shortcuts,
-                page.category == Category::Shortcuts,
-            ),
-            (
-                "Clear recovery",
-                "clearRecovery",
-                Confirm::Recovery,
-                settings::recovery_visible(page.category, &query) && s.m.host.recovery.can_clear(),
-            ),
-        ] {
-            if show {
-                categories = categories.child(
-                    button(t, tr(name), false)
-                        .key(key)
-                        .on_press(move |s: &mut State| s.setting(Op::Confirm(Some(confirm)))),
-                );
-            }
-        }
-    }
     let search = panels::field(s, t, Edit::Search, &page.query, "search", 212.);
     let header = row()
         .key("settingsHeader")
@@ -836,8 +804,8 @@ fn shortcuts(s: &State, t: Theme, cards: &mut Vec<El>, query: &str) {
 }
 
 fn host_cards(s: &State, t: Theme, cards: &mut Vec<El>, q: &str) {
-    use slew_app::dialogs::{Event, PreferenceRequest as Request};
-    use slew_editor::FileAction;
+    use slew_app::dialogs::PreferenceRequest as Request;
+    use slew_editor::{FileAction, SettingsFileAction};
     let page = &s.panels.settings;
     let host = &s.m.host;
     let show = |c, keys: &[&str]| {
@@ -873,20 +841,48 @@ fn host_cards(s: &State, t: Theme, cards: &mut Vec<El>, q: &str) {
                 .on_press(move |s: &mut State| s.setting(Op::Copy(value.clone()))),
             )
     };
+    if show(Category::Shortcuts, &["Shortcuts", "Reset all shortcuts"]) {
+        cards.push(
+            action_card(t, "shortcutActions", "Shortcuts").child(confirm_action(
+                s,
+                t,
+                Confirm::Shortcuts,
+            )),
+        );
+    }
+    if show(
+        Category::Advanced,
+        &[
+            "Workspace layout",
+            "Reset workspace layout",
+            "Undo layout reset",
+        ],
+    ) {
+        let mut card = action_card(t, "workspaceLayout", "Workspace layout").child(
+            button(t, tr("Reset workspace layout"), false)
+                .key("resetLayout")
+                .on_press(|s: &mut State| s.setting(Op::Host(Request::ResetLayout))),
+        );
+        if page.layout.is_some() {
+            card = card.child(
+                button(t, tr("Undo layout reset"), false)
+                    .key("undoLayout")
+                    .on_press(|s: &mut State| s.setting(Op::UndoLayout)),
+            );
+        }
+        cards.push(card);
+    }
     if show(
         Category::Advanced,
         &[
             "Configuration",
             "Copy path",
-            "Reset all",
+            "Reset all settings",
             "Import settings…",
             "Export settings…",
         ],
     ) {
-        let mut card = col()
-            .key("configuration")
-            .gap(6.)
-            .child(section(t, tr("Configuration")).key("title"));
+        let mut card = action_card(t, "configuration", "Configuration");
         if let Some(path) = &host.config_path {
             card = card.child(copy(path));
         } else {
@@ -896,7 +892,21 @@ fn host_cards(s: &State, t: Theme, cards: &mut Vec<El>, q: &str) {
                     .wrap(),
             );
         }
-        cards.push(card);
+        for (name, key, op) in [
+            (
+                "Import settings…",
+                "importSettings",
+                SettingsFileAction::Import,
+            ),
+            (
+                "Export settings…",
+                "exportSettings",
+                SettingsFileAction::Export,
+            ),
+        ] {
+            card = card.child(file(key, tr(name), FileAction::Settings(op)));
+        }
+        cards.push(card.child(confirm_action(s, t, Confirm::Defaults)));
     }
     if show(
         Category::Advanced,
@@ -936,10 +946,7 @@ fn host_cards(s: &State, t: Theme, cards: &mut Vec<El>, q: &str) {
             ),
         );
     }
-    if show(
-        Category::Workspace,
-        &["Recent Projects", "Clear recent", "Reset workspace layout"],
-    ) {
+    if show(Category::Workspace, &["Recent Projects", "Clear recent"]) {
         let mut card = col()
             .key("recent")
             .gap(6.)

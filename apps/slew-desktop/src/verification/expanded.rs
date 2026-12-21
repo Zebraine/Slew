@@ -509,6 +509,7 @@ fn catalogue_and_prompts() {
     assert_eq!(w.rt.state.m.active_circuit(), 1);
     assert!(!w.rt.state.blocked());
     w.click("settings");
+    w.click("category8");
     w.click("restoreSettings");
     w.assert_view("restore", &["keepSettings", "confirmSettings"]);
     w.click("keepSettings");

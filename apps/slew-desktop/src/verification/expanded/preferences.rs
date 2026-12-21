@@ -181,6 +181,9 @@ fn shortcut_conflicts() {
     let mut w = TestWindow::new(0);
     w.click("settings");
     w.click("category4");
+    w.visible_in("settingsList", "restoreBindings");
+    w.click("restoreBindings");
+    w.click("keepSettings");
     let default = w.rt.state.m.settings.shortcuts;
     let conflict = |w: &mut TestWindow| {
         w.pref("record-file.save");
@@ -217,6 +220,43 @@ fn shortcut_conflicts() {
     w.close();
 }
 #[test]
+fn settings_actions_are_searchable_in_their_own_cards() {
+    let mut w = TestWindow::new(0);
+    w.click("settings");
+    let nodes = w.rt.elements();
+    let tabs = nodes.iter().filter(|n| {
+        n.path
+            .rsplit_once('/')
+            .is_some_and(|(parent, _)| parent.ends_with("/categories"))
+    });
+    assert_eq!(
+        tabs.count(),
+        slew_editor::settings::registry::Category::ALL.len()
+    );
+    for (query, card, action) in [
+        ("Reset workspace layout", "workspaceLayout", "resetLayout"),
+        ("Reset all settings", "configuration", "restoreSettings"),
+        ("Import settings…", "configuration", "importSettings"),
+        ("Export settings…", "configuration", "exportSettings"),
+        ("Clear recovery", "recovery", "clearRecovery"),
+        ("Reset all shortcuts", "shortcutActions", "restoreBindings"),
+    ] {
+        w.replace("search", Language::SimplifiedChinese.translate(query));
+        w.visible_in("settingsList", action);
+        assert!(
+            w.rt.elements()
+                .iter()
+                .any(|n| n.path.ends_with(&format!("/settingsList/{card}/{action}")))
+        );
+    }
+    w.click("restoreBindings");
+    w.click("confirmSettings");
+    assert!(w.rt.state.panels.settings.confirm.is_none());
+    w.click("dismiss");
+    w.close();
+}
+
+#[test]
 fn settings_transfer() {
     let profile = Profile::new("settings");
     let mut w = profile.window();
@@ -226,7 +266,8 @@ fn settings_transfer() {
     w.pref("schemeNord");
     let saved = w.rt.state.m.settings;
     let path = profile.0.join("export.json");
-    w.click("exportSettings");
+    w.click("category8");
+    w.pref("exportSettings");
     w.picker_ready();
     w.submit_path(&path);
     assert!(matches!(
@@ -237,9 +278,11 @@ fn settings_transfer() {
         })
     ));
     w.click("cancel");
+    w.click("category2");
     w.pref("light");
+    w.click("category8");
     assert_ne!(saved, w.rt.state.m.settings);
-    w.click("importSettings");
+    w.pref("importSettings");
     w.picker_ready();
     w.submit_path(&path);
     assert!(matches!(
@@ -262,7 +305,7 @@ fn settings_transfer() {
         data.replacen('{', r#"{"unknown":4,"#, 1),
     ] {
         fs::write(&path, bad).unwrap();
-        w.click("importSettings");
+        w.pref("importSettings");
         w.picker_ready();
         w.submit_path(&path);
         assert!(matches!(
@@ -362,12 +405,13 @@ fn recovery_guards_and_settings_clear() {
     autosave(&mut w);
     w.click("settings");
     w.click("category7");
+    w.reveal("settingsList", "recovery");
     w.visible_in("settingsList", "recovery");
-    w.click("clearRecovery");
-    w.click("keepSettings");
+    w.pref("clearRecovery");
+    w.pref("keepSettings");
     assert!(w.rt.state.m.host.recovery.can_clear());
-    w.click("clearRecovery");
-    w.click("confirmSettings");
+    w.pref("clearRecovery");
+    w.pref("confirmSettings");
     assert!(!w.rt.state.m.host.recovery.can_clear());
     assert!(!profile.0.join("recovery/current.lrs").exists());
     assert!(!w.rt.state.m.settings.files.autosave);
@@ -428,7 +472,7 @@ fn layout_reset_preserves_the_window_and_panels_for_undo_and_reopen() {
     w.key(Key::Enter, Mods::NONE);
     assert_eq!(w.rt.state.m.settings.ui_scale.percent(), 80);
     w.replace("search", "reset workspace layout");
-    w.reveal("categories", "resetLayout");
+    w.reveal("settingsList", "resetLayout");
     w.click("resetLayout");
     assert_eq!(w.rt.state.session.window(), Default::default());
     assert_eq!(w.rt.state.m.layout, Default::default());
