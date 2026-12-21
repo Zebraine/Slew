@@ -504,7 +504,7 @@ impl Files {
     }
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 impl Files {
     pub(crate) fn block_preparation(
         &mut self,

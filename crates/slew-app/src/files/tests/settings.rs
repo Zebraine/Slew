@@ -155,3 +155,34 @@ fn import_cancel_invalid_and_changed_sources_do_not_mutate_the_document() {
     assert_eq!(h.files.present(&h.ws).dirty, dirty);
     assert_eq!(h.ws.simulation_mut().ticks, 142);
 }
+
+#[test]
+fn plugin_directory_persists_only_after_acceptance() {
+    let mut h = Harness::default();
+    let dir = h.config_dir.path("modules");
+    fs::create_dir(&dir).unwrap();
+    for confirm in [false, true] {
+        h.files
+            .request(FileAction::ChoosePluginFallback, &mut h.ws, &mut h.sim);
+        assert!(!h.files.suspends_simulation());
+        assert!(h.ws.host.fallback_directory.is_none());
+        h.settings_response(if confirm {
+            Response::Pick(dir.clone())
+        } else {
+            Response::Cancel
+        });
+        assert!(!h.files.busy());
+    }
+    assert_eq!(
+        h.ws.host.fallback_directory,
+        Some(dir.canonicalize().unwrap())
+    );
+    h.preferences.synchronize(&mut h.ws);
+    let mut restarted = Workspace::default();
+    let _ = crate::Preferences::at(Some(h.config_dir.path("preferences.json")), &mut restarted);
+    assert_eq!(
+        h.ws.host.fallback_directory,
+        restarted.host.fallback_directory
+    );
+    assert!(!h.files.present(&h.ws).dirty);
+}

@@ -156,3 +156,32 @@ fn snapshot_revision_tracks_deliveries_without_resetting_live_counter() {
     assert_eq!(after.snapshot_revision, revision);
     assert_eq!(session.snapshot_revision(), revision);
 }
+
+#[test]
+fn closing_cancels_and_joins_in_flight_preparation() {
+    let dir = Temp::new();
+    let mut model = WorkspaceState::default();
+    let preferences = Preferences::at(Some(dir.path("preferences.json")), &mut model);
+    let mut session = DesktopSession::start(&mut model, preferences, None, || {}).unwrap();
+    let (started, running) = mpsc::channel();
+    let (finished, joined) = mpsc::channel();
+    session.block_preparation(&mut model, started, finished);
+    assert_ne!(
+        running.recv_timeout(TIMEOUT).unwrap(),
+        std::thread::current().id()
+    );
+    assert!(
+        session
+            .synchronize(
+                &mut model,
+                Trigger::Close,
+                Requests::default(),
+                Layout::default()
+            )
+            .is_none()
+    );
+    assert!(session.closed() && session.loader_stopped());
+    joined
+        .try_recv()
+        .expect("preparation still running after close");
+}

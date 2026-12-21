@@ -101,25 +101,21 @@ fn native_save_as_protects_source_and_rebinds_only_after_confirmed_replace() {
     prefs.files.backup_before_save = true;
     h.ws.apply_settings(prefs);
     assert!(h.files.load(&circ, &mut h.ws, &mut h.sim));
-    fn respond(h: &mut super::Harness, answer: Response) {
-        let dialog = h.files.dialog.take().unwrap();
-        h.files.respond(dialog, answer, &mut h.ws, &mut h.sim);
-    }
     let choose = |h: &mut super::Harness| {
         h.files.request(FileAction::SaveAs, &mut h.ws, &mut h.sim);
-        respond(h, Response::Pick(lrs.clone()));
+        h.respond(Response::Pick(lrs.clone()));
         assert!(matches!(h.files.dialog, Some(Dialog::Replace { .. })));
     };
     choose(&mut h);
-    respond(&mut h, Response::Cancel);
+    h.respond(Response::Cancel);
     assert_eq!(fs::read(&lrs).unwrap(), b"previous");
     choose(&mut h);
     fs::write(&lrs, b"external").unwrap();
-    respond(&mut h, Response::Replace);
+    h.respond(Response::Replace);
     assert_eq!(fs::read(&lrs).unwrap(), b"external");
-    respond(&mut h, Response::Cancel);
+    h.respond(Response::Cancel);
     choose(&mut h);
-    respond(&mut h, Response::Replace);
+    h.respond(Response::Replace);
     assert_eq!(
         fs::read(dir.path("converted.lrs.bak")).unwrap(),
         b"external"
@@ -134,7 +130,7 @@ fn native_save_as_protects_source_and_rebinds_only_after_confirmed_replace() {
     assert!(!h.files.present(&h.ws).dirty);
     assert_eq!(fs::read(&circ).unwrap(), xml.as_bytes());
     h.files.request(FileAction::Open, &mut h.ws, &mut h.sim);
-    respond(&mut h, Response::Pick(lrs.clone()));
+    h.respond(Response::Pick(lrs.clone()));
     assert_eq!(h.ws.project(), &native);
     assert_eq!(h.ws.recent()[0], lrs.to_str().unwrap());
     let mut edit = native;
@@ -146,7 +142,7 @@ fn native_save_as_protects_source_and_rebinds_only_after_confirmed_replace() {
     assert!(h.files.present(&h.ws).dirty);
     assert_eq!(fs::read(&lrs).unwrap(), bytes);
     drop(lock);
-    respond(&mut h, Response::Cancel);
+    h.respond(Response::Cancel);
     h.files.request(FileAction::Save, &mut h.ws, &mut h.sim);
     assert_eq!(
         slew_file::parse_native(&fs::read(&lrs).unwrap()).unwrap(),
@@ -154,4 +150,57 @@ fn native_save_as_protects_source_and_rebinds_only_after_confirmed_replace() {
     );
     assert_eq!(fs::read(dir.path("converted.lrs.bak")).unwrap(), bytes);
     assert_eq!(fs::read(circ).unwrap(), xml.as_bytes());
+}
+
+#[test]
+fn first_save_and_confirmed_legacy_save_as_rebind_and_preserve_ids() {
+    let mut h = super::Harness::default();
+    let dir = Temp::new();
+    let native = dir.path("Untitled.lrs");
+    let legacy = dir.path("Untitled.circ");
+    h.files.request(FileAction::Save, &mut h.ws, &mut h.sim);
+    assert!(
+        matches!(&h.files.dialog, Some(Dialog::Picker(p)) if p.mode == Mode::Save(Format::Lrs))
+    );
+    h.respond(Response::Pick(native.clone()));
+    assert!(slew_file::parse_native(&fs::read(&native).unwrap()).is_ok());
+    for confirm in [false, true] {
+        h.files.request(FileAction::SaveAs, &mut h.ws, &mut h.sim);
+        let Some(Dialog::Picker(p)) = &mut h.files.dialog else {
+            panic!("missing save picker")
+        };
+        p.select_format(Format::Circ);
+        h.respond(Response::Pick(legacy.clone()));
+        assert!(matches!(h.files.dialog, Some(Dialog::ConfirmLegacy(_))));
+        assert!(!legacy.exists());
+        assert_eq!(h.files.storage.path.as_ref(), Some(&native));
+        h.respond(if confirm {
+            Response::Save
+        } else {
+            Response::Cancel
+        });
+    }
+    let circuit_id = || {
+        ProjectFormat::Circ
+            .parse(&fs::read(&legacy).unwrap())
+            .unwrap()
+            .document
+            .main_circuit()
+            .circuit
+            .agent_ids
+            .circuit
+            .unwrap()
+    };
+    let tag = circuit_id();
+    assert_eq!(
+        h.ws.recent(),
+        &[legacy.to_str().unwrap(), native.to_str().unwrap()]
+    );
+    assert_eq!(h.files.storage.path.as_ref(), Some(&legacy));
+    h.files.request(FileAction::Save, &mut h.ws, &mut h.sim);
+    assert_eq!(circuit_id(), tag);
+    h.files.request(FileAction::SaveAs, &mut h.ws, &mut h.sim);
+    assert!(
+        matches!(&h.files.dialog, Some(Dialog::Picker(p)) if p.mode == Mode::Save(Format::Lrs))
+    );
 }

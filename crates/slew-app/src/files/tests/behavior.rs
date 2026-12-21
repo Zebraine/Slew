@@ -139,3 +139,98 @@ fn startup_honors_cli_and_reopen_and_removes_only_the_failed_entry() {
     files.request(FileAction::Save, &mut ws, &mut sim);
     assert_eq!(ws.recent()[0], bad.to_str().unwrap());
 }
+
+#[test]
+fn main_circuit_edits_and_navigation_preserve_input_and_track_the_file_baseline() {
+    use crate::dialogs::project_options::select;
+    let mut h = super::Harness::default();
+    let mut project = Project::default();
+    let child = project.add("second".into()).unwrap();
+    let original = project.main;
+    let pin = project
+        .main_circuit_mut()
+        .circuit
+        .add_component(Component::new(Kind::Pin, Point::ZERO));
+    let path = h.config_dir.path("overview.circ");
+    h.files.storage.open_legacy_fixture(&project, &path);
+    h.ws.replace_project(project);
+    select(&mut h.ws, child, false);
+    assert_eq!(h.ws.active_circuit(), child);
+    assert_eq!(h.ws.project().main, original);
+    assert!(!h.files.present(&h.ws).dirty);
+    select(&mut h.ws, original, false);
+    h.sim.synchronize(h.ws.project(), original);
+    crate::test_support::apply_project(
+        &mut h.sim,
+        &[],
+        slew_editor::SimulationAction::SetInput { id: pin, value: 1 },
+    );
+    for (step, main) in [child, original, child].into_iter().enumerate() {
+        match step {
+            0 => select(&mut h.ws, child, true),
+            1 => h.ws.editor.undo(),
+            _ => h.ws.editor.redo(),
+        }
+        h.ws.editor.sync_after_frame();
+        assert_eq!(h.ws.active_circuit(), original);
+        assert_eq!(h.ws.project().main, main);
+        assert_eq!(h.files.present(&h.ws).dirty, main != original);
+        h.sim.synchronize(h.ws.project(), original);
+        assert_eq!(h.sim.input(pin).unwrap().number(), Some(1));
+    }
+}
+
+#[test]
+fn dark_artwork_preference_preserves_saved_project_bytes_on_reopen() {
+    use slew_core::{Geometry, Paint};
+    let temp = crate::tests::support::Temp::new();
+    let (mut project, wasm) = crate::tests::support::plugins::fixture("test.contrast", 1);
+    let module = temp.path("ink.wasm");
+    std::fs::write(&module, wasm).unwrap();
+    let module = module.canonicalize().unwrap().to_str().unwrap().to_owned();
+    project.plugin_sources[0].path = module.clone();
+    project.plugin_sources[0].fallback = module;
+    let child = project.add("Artwork".into()).unwrap();
+    let def = project.circuit_mut(child).unwrap();
+    let mut artwork = def.editable_appearance();
+    artwork
+        .add(
+            Geometry::Poly {
+                points: vec![Point::ZERO, Point::new(10, 30)],
+                closed: false,
+            },
+            Paint::default(),
+        )
+        .unwrap();
+    def.circuit.appearance = Some(artwork);
+    let instance = project.instance(child, Point::new(220, 160)).unwrap();
+    project.main_circuit_mut().circuit.add_component(instance);
+
+    let path = temp.path("artwork.circ");
+    let mut h = super::Harness::default();
+    h.files
+        .storage
+        .save(
+            &project,
+            &path,
+            SaveMode::Selected(ProjectFormat::Circ, None),
+            false,
+        )
+        .unwrap();
+    let original = std::fs::read(&path).unwrap();
+    assert!(h.files.load(&path, &mut h.ws, &mut h.sim));
+    let loaded = h.ws.project().clone();
+    for enabled in [false, true] {
+        h.ws.apply_settings(slew_editor::Settings {
+            theme: slew_editor::ThemeMode::Dark,
+            dark_artwork_contrast: enabled,
+            ..h.ws.preferences()
+        });
+        assert!(!h.files.present(&h.ws).dirty);
+        h.files.request(FileAction::Save, &mut h.ws, &mut h.sim);
+        assert!(!h.files.busy());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(h.files.load(&path, &mut h.ws, &mut h.sim));
+        assert_eq!(h.ws.project(), &loaded);
+    }
+}

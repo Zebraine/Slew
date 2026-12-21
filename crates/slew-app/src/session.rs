@@ -384,7 +384,7 @@ impl DesktopSession {
     }
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 impl DesktopSession {
     pub fn stop_simulation(&mut self) {
         self.simulator.stop();

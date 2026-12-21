@@ -31,3 +31,11 @@ impl Default for Harness {
         }
     }
 }
+
+impl Harness {
+    fn respond(&mut self, answer: Response) {
+        let dialog = self.files.dialog.take().unwrap();
+        self.files
+            .respond(dialog, answer, &mut self.ws, &mut self.sim);
+    }
+}
