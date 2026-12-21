@@ -12,6 +12,7 @@ use slew_app::AudioSink;
 use slew_core::plugin::api::audio::CommandKind;
 use slew_sim::PluginAudioEvent;
 use std::{
+    ffi::OsStr,
     sync::{Arc, Condvar, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -22,6 +23,20 @@ use synth::ToneSynth;
 pub(crate) struct AudioOutput {
     shared: Arc<Shared>,
     controller: Option<JoinHandle<()>>,
+}
+
+impl AudioOutput {
+    pub(crate) fn for_session(
+        test: bool,
+        mode: Option<&str>,
+        no_audio: Option<&OsStr>,
+    ) -> Option<Self> {
+        if test || mode.is_some() || no_audio.is_some_and(|v| !v.is_empty() && v != "0") {
+            None
+        } else {
+            Some(Self::default())
+        }
+    }
 }
 
 #[derive(Default)]

@@ -51,7 +51,7 @@ Keep GUI, GPU, windowing and audio libraries out of all four trees. Keep `slew-r
 
 ### Native Linux checks
 
-Use a disposable desktop profile and an isolated compositor. The probes open windows, can change settings and may play audio. Build with `--features verify` in a separate target directory to keep the normal release intact.
+Use a disposable desktop profile and an isolated compositor. The probes open windows and can change settings. Desktop tests and all `--verify` modes run silently. Set `SLEW_NO_AUDIO=1` for other automated desktop runs. Build with `--features verify` in a separate target directory to keep the normal release intact.
 
 ```sh
 cargo build -p slew --release --locked --offline --features verify --target-dir target/verify

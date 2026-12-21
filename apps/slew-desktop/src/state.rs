@@ -132,14 +132,23 @@ impl State {
         let pending = Arc::new(AtomicBool::new(false));
         let ready = pending.clone();
         m.presentation_origin = Some(Instant::now());
-        let audio = crate::audio::AudioOutput::default();
-        let session = DesktopSession::start_with_audio(&mut m, prefs, path, audio, move || {
+        let callback = move || {
             if !ready.swap(true, Ordering::AcqRel)
                 && let Some(w) = signal.get()
             {
                 w()
             }
-        })
+        };
+        let audio = crate::audio::AudioOutput::for_session(
+            cfg!(test),
+            mode.as_deref(),
+            std::env::var_os("SLEW_NO_AUDIO").as_deref(),
+        );
+        let session = if let Some(audio) = audio {
+            DesktopSession::start_with_audio(&mut m, prefs, path, audio, callback)
+        } else {
+            DesktopSession::start(&mut m, prefs, path, callback)
+        }
         .expect("desktop startup");
         let fonts = slew_render::text::Fonts::default();
         let mut s = Self {

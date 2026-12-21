@@ -29,6 +29,8 @@ Generate combinational circuits from truth tables (up to **12 inputs**) or Boole
 
 The desktop and [CLI](cli.md) share **Stable** simulation. The simulator settles combinational logic before sampling state. If a level-triggered element changes, it repeats the process until the circuit settles. Only then can the clock advance.
 
+To mute plugin sounds for a desktop session, set `SLEW_NO_AUDIO=1` before starting Slew. Any nonempty value except `0` disables playback. The CLI always runs silently.
+
 - **Ready** means propagation is enabled and settled. Leave automatic ticks off and use **Tick once** to advance the clock manually.
 - **Pause** suspends propagation. **Run** resumes pending work. **Reset Simulation** restores the initial runtime state.
 - Select a component to inspect live values and controls. A width mismatch is reported on the affected net. Unrelated logic keeps running.

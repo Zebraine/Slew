@@ -4,6 +4,21 @@ use std::sync::mpsc;
 
 const RATE: u32 = 48_000;
 
+#[test]
+fn only_interactive_sessions_without_an_opt_out_get_an_audio_output() {
+    assert!(AudioOutput::for_session(true, None, None).is_none());
+    for mode in ["probe", "metrics-fit", "sunset"] {
+        assert!(AudioOutput::for_session(false, Some(mode), None).is_none());
+    }
+    for value in ["1", "yes"] {
+        assert!(AudioOutput::for_session(false, None, Some(OsStr::new(value))).is_none());
+    }
+    for value in [None, Some(OsStr::new("")), Some(OsStr::new("0"))] {
+        let output = AudioOutput::for_session(false, None, value).unwrap();
+        assert!(output.controller.is_none());
+    }
+}
+
 fn event(path: u64, kind: CommandKind) -> PluginAudioEvent {
     PluginAudioEvent {
         path: vec![path],
