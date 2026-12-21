@@ -13,6 +13,44 @@ use slew_render::{
 };
 use std::{cell::RefCell, rc::Rc};
 
+/// The foreground model version includes the document, selection, tool,
+/// appearance gestures and display settings. Pointer samples and the camera
+/// can change without borrowing the model. Hover hints live in the UI tree.
+#[derive(Clone, Copy, PartialEq)]
+pub struct CanvasKey {
+    generation: u64,
+    model: u64,
+    snapshot: u64,
+    slot: [f32; 4],
+    scale: f32,
+    zoom: f32,
+    offset: slew_editor::Vec2F,
+    pointer: Option<PointF>,
+    modifiers: slew_editor::Modifiers,
+    down: bool,
+    panning: bool,
+    captured: bool,
+}
+impl CanvasKey {
+    pub fn new(s: &State, scale: f32, slot: [f32; 4]) -> Self {
+        let input = s.pointer.sample(s.view.camera, s.view.rect);
+        Self {
+            generation: s.generation,
+            model: s.m.version,
+            snapshot: s.revision,
+            slot,
+            scale,
+            zoom: input.camera.zoom,
+            offset: input.camera.offset,
+            pointer: input.pointer,
+            modifiers: input.modifiers,
+            down: input.down,
+            panning: input.panning,
+            captured: s.pointer.captured(),
+        }
+    }
+}
+
 // Rune may skip the effect on a partial frame. Include both collection
 // order and bitmap identity when comparing retained ink and live operations.
 #[derive(PartialEq)]

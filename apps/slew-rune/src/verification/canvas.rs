@@ -518,6 +518,63 @@ fn fractional_backing_and_input() {
 }
 
 #[test]
+fn full_redraw_reuses_only_the_same_prepared_canvas() {
+    let mut w = TestWindow::new(0);
+    w.ui.set_retained_damage_policy(rune_render_core::damaged::RetainedDamagePolicy::Disabled);
+    w.canvas = CanvasPass::default();
+    w.frame(None);
+    let before = w.pixels();
+    let size = (w.off.width, w.off.height);
+    assert_eq!(w.canvas.work, [1; 3]);
+    w.draw(None, size);
+    assert_eq!(w.canvas.slots, 1);
+    assert_eq!(w.canvas.work, [1; 3]);
+    assert!(w.pixels() == before);
+    w.frame(None);
+    assert_eq!(w.canvas.work, [1; 3]);
+
+    let changed = |w: &mut TestWindow| {
+        let expected = w.canvas.work.map(|n| n + 1);
+        w.draw(None, size);
+        assert_eq!(w.canvas.work, expected);
+        w.draw(None, size);
+        assert_eq!(w.canvas.work, expected);
+    };
+    w.rt.state.view.camera.pan(Vec2F::new(37., 19.));
+    changed(&mut w);
+    assert!(w.pixels() != before);
+    w.rt.state.view.camera.zoom *= 1.25;
+    changed(&mut w);
+    w.rt.state.pointer.at = Some(slew_editor::PointF::new(41., 80.));
+    changed(&mut w);
+    w.rt.state.pointer.mods.shift = true;
+    changed(&mut w);
+    w.rt.state.m.editor.tool = Tool::Select;
+    changed(&mut w);
+    let id = w.rt.state.m.editor.session.circuit.components[0].id;
+    w.rt.state.m.editor.session.selection.insert(id);
+    changed(&mut w);
+    w.rt.state.m.settings.theme = ThemeMode::Dark;
+    changed(&mut w);
+    w.rt.state.revision += 1;
+    changed(&mut w);
+    w.rt.state.generation += 1;
+    changed(&mut w);
+    w.canvas.release_gpu();
+    changed(&mut w);
+
+    w.act(Action::File(FileAction::ExportImage));
+    w.frame(None);
+    assert_eq!(w.canvas.slots, 3);
+    assert!(w.canvas.prepared.is_none());
+    w.key(Key::Escape, Mods::NONE);
+    w.frame(None);
+    assert_eq!(w.canvas.slots, 1);
+    assert!(w.canvas.prepared.is_some());
+    w.close();
+}
+
+#[test]
 fn compositor_damage_tracks_effects() {
     let mut w = TestWindow::new(0);
     // Start with an already loaded project, as on a warm native launch.

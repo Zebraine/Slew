@@ -40,4 +40,5 @@ rune-window = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f9
 
 [dev-dependencies]
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false, features = ["headless", "json"] }
+rune-render-core = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false }
 rune-wgsl = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879" }

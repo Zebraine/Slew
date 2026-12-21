@@ -17,7 +17,7 @@ mod ui;
 #[cfg(test)]
 mod verification;
 
-use canvas::{LiveScene, Picture};
+use canvas::{CanvasKey, LiveScene, Picture};
 use rune::{
     AppSpec, CloseResponse, QuitResponse,
     compose::{Compositor, DeviceKey, Frame},
@@ -57,6 +57,9 @@ struct CanvasPass {
     batcher: GpuBatcher,
     frame: GpuFrame,
     picture: Option<Picture>,
+    prepared: Option<(CanvasKey, slew_render::gpu_batch::RenderTarget)>,
+    #[cfg(test)]
+    work: [usize; 3],
     generation: u64,
     timings: [f64; 2],
 }
@@ -93,6 +96,10 @@ impl Compositor<State> for CanvasPass {
         // the first frame after closing it must refresh the entire window.
         let track_damage = !dual && !f.ui.retained_damage_policy().is_disabled();
         let mut current = None;
+        // The preview temporarily borrows the batcher's frame. Partial damage
+        // retains its own picture and may draw with multiple different clips.
+        let mut next = None;
+        let previous = self.prepared.take();
         if let Some((slot @ [x, y, w, h], scale)) = main
             && w >= 1.
             && h >= 1.
@@ -108,7 +115,21 @@ impl Compositor<State> for CanvasPass {
                 scene.clear_project_caches();
                 self.batcher.clear_caches();
             }
-            current = Some(scene.record(s, scale, slot));
+            if !dual && !track_damage {
+                next = Some(CanvasKey::new(s, scale, slot));
+            }
+            let reuse = previous.is_some_and(|(old, _)| Some(old) == next)
+                && self
+                    .gpu
+                    .as_ref()
+                    .is_some_and(|(device, format, _)| *device == key && *format == f.format);
+            if !reuse {
+                #[cfg(test)]
+                {
+                    self.work[0] += 1;
+                }
+                current = Some(scene.record(s, scale, slot));
+            }
             if track_damage && self.picture == current {
                 f.effects_unchanged();
             }
@@ -130,11 +151,11 @@ impl Compositor<State> for CanvasPass {
                 return;
             }
             let origin = [x - site.origin[0], y - site.origin[1]];
-            if self
+            let recreate = self
                 .gpu
                 .as_ref()
-                .is_none_or(|(k, fmt, _)| *k != key || *fmt != site.format)
-            {
+                .is_none_or(|(k, fmt, _)| *k != key || *fmt != site.format);
+            if recreate {
                 eprintln!(
                     "canvas target {:?} scale={scale} slot={:?} size={:?}",
                     site.format, site.instance.rect, site.size
@@ -181,8 +202,11 @@ impl Compositor<State> for CanvasPass {
                     .record_live_into(scene, rect, &ops, &[], false, &mut self.frame)
                     .expect("preview batch");
                 scene.recycle(ops);
-            } else {
-                let Some(picture) = &current else { return };
+            } else if let Some(picture) = &current {
+                #[cfg(test)]
+                {
+                    self.work[1] += 1;
+                }
                 self.batcher
                     .record_live_into(
                         scene,
@@ -193,6 +217,8 @@ impl Compositor<State> for CanvasPass {
                         &mut self.frame,
                     )
                     .expect("canvas batch");
+            } else if next.is_none() {
+                return;
             }
             let upload = Instant::now();
             let [left, top] = origin.map(|n| n.round() as u32);
@@ -208,11 +234,30 @@ impl Compositor<State> for CanvasPass {
                 slot,
                 Some(site.scissor),
             );
-            canvas.prepare(f.device, f.queue, &self.frame, target);
+            // A resized attachment or changed scissor needs a fresh replay
+            // plan even if the existing CPU batch still describes the scene.
+            let replay_only = next.is_some()
+                && current.is_none()
+                && previous.is_some_and(|(_, old)| old == target)
+                && !recreate;
+            if !replay_only {
+                #[cfg(test)]
+                {
+                    self.work[2] += 1;
+                }
+                canvas.prepare(f.device, f.queue, &self.frame, target);
+            }
+            self.prepared = next.map(|key| (key, target));
             let measure = s.performance.is_some();
             #[cfg(any(test, feature = "verify"))]
             let measure = measure || s.live.is_some();
-            let prepared = (!preview && measure).then(|| upload.elapsed());
+            let prepared = (!preview && measure).then(|| {
+                if replay_only {
+                    std::time::Duration::ZERO
+                } else {
+                    upload.elapsed()
+                }
+            });
             canvas.render(pass, site.scissor);
             self.slots |= if preview { 2 } else { 1 };
             if preview {
@@ -228,7 +273,11 @@ impl Compositor<State> for CanvasPass {
             }
             #[cfg(any(test, feature = "verify"))]
             if let (Some(l), Some(prepared)) = (s.live.as_mut(), prepared) {
-                l.batch = upload - replay;
+                l.batch = if current.is_none() {
+                    std::time::Duration::ZERO
+                } else {
+                    upload - replay
+                };
                 l.prepare = prepared;
                 l.cache = canvas.cache_stats();
             }
@@ -304,6 +353,7 @@ impl Compositor<State> for CanvasPass {
     }
     fn release_gpu(&mut self) {
         self.preview = None;
+        self.prepared = None;
         self.gpu = None;
         self.picture = None;
     }
