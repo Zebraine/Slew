@@ -79,6 +79,16 @@ pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32, reduced: bool) -> El {
                     .child(el().key("divider").h(1.).fill(t.separator))
             } else {
                 let current = level.cursor == Some(index);
+                let check = if matches!(
+                    i.action,
+                    Action::Grid | Action::Command(slew_editor::shortcuts::Command::AutomaticTicks)
+                ) {
+                    checkbox(t, i.checked, &i.label).inert()
+                } else {
+                    label(t, if i.checked { "✓" } else { "" })
+                        .w(20. * t.scale)
+                        .color(t.accent_text)
+                };
                 let mut r = row()
                     .center_y()
                     .px(7.)
@@ -87,12 +97,7 @@ pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32, reduced: bool) -> El {
                     .radius(4.)
                     .gap(6.)
                     .label(i.label.clone())
-                    .child(
-                        label(t, if i.checked { "✓" } else { "" })
-                            .key("check")
-                            .w(13.)
-                            .color(t.accent_text),
-                    )
+                    .child(check.key("check"))
                     .child(
                         label(t, i.label.clone())
                             .key("name")

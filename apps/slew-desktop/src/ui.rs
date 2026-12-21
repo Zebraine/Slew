@@ -394,8 +394,19 @@ fn tools(s: &State, t: Theme, w: f32) -> El {
                     })
                 }
                 Action::Command(Command::Tick) => Symbol::Mark(Mark::Tick),
-                Action::Command(Command::Reset) => Symbol::Icon(Icon::Restore),
-                _ => Symbol::Mark(Mark::Auto),
+                Action::Command(Command::AutomaticTicks) => {
+                    let key = format!("sim{n}");
+                    let hint = format!("{}  {}", b.item.label, b.item.hint);
+                    let toggle = labeled_checkbox(t, b.item.checked, b.caption, &key, move |s| {
+                        s.act(Action::Command(Command::AutomaticTicks), [0.; 2])
+                    });
+                    right = right.child(
+                        Hint::Text(hint)
+                            .attach(toggle.unavailable(t, !b.item.enabled), format!("{key}Row")),
+                    );
+                    continue;
+                }
+                _ => Symbol::Icon(Icon::Restore),
             };
             right = right.child(symbol_button(
                 s,
@@ -503,8 +514,10 @@ fn footer(s: &State, t: Theme, w: f32) -> El {
     row = row.child(el().key("spacer").grow(1.));
     if w >= 720. {
         let grid = s.m.settings.show_grid;
-        row = row.child(labeled_checkbox(t, grid, tr("Grid"), "showGrid", |s| {
-            s.act(Action::Grid, [0.; 2])
+        row = row.child(memo("showGridRow", (s.m.version, grid), || {
+            labeled_checkbox(t, grid, tr("Grid"), "showGrid", |s| {
+                s.act(Action::Grid, [0.; 2])
+            })
         }));
     }
     row = row.child(memo(
@@ -772,13 +785,10 @@ fn inspector(s: &State, t: Theme) -> El {
     }
     let issues = s.m.editor.simulation.view.issues.len();
     if issues > 0 {
-        let c = slew_editor::ResolvedTheme::from(&s.m.display_settings())
-            .palette
-            .danger;
         header = header.child(
-            button(t, &format!("! {issues}"), true)
+            button(t, &format!("! {issues}"), false)
                 .key("revealIssues")
-                .fill(Color::srgba_u8(c.r, c.g, c.b, c.a))
+                .border(1., t.danger)
                 .help(tr("Issues"))
                 .on_press(|s: &mut State| s.act(Action::Issues, [0.; 2])),
         );

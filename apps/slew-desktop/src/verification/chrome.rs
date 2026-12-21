@@ -754,6 +754,7 @@ fn ticking_reuses_chrome_and_refreshes_selected_signals() {
                         | "inspector"
                         | "status"
                         | "circuitName"
+                        | "showGridRow"
                         | "performanceToggle"
                         | "zoomControls"
                 )
@@ -858,6 +859,10 @@ fn segmented_tabs_keep_arrow_focus_and_footer_controls_do_not_overlap() {
         w.key(key, Mods::NONE);
         assert_eq!(w.rt.state.m.layout.tab, tab);
         w.rt.update(|_, tx| assert_eq!(tx.focused(), Some(focus)));
+    }
+    for key in ["showGrid", "sim3"] {
+        let [_, _, width, height] = w.bounds(key);
+        assert_eq!((width, height), (20., 20.));
     }
     let grid = w.rt.state.m.settings.show_grid;
     w.rt.update(|_, tx| tx.focus("showGrid", true));

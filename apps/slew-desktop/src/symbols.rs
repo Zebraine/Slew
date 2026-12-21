@@ -33,7 +33,6 @@ pub enum Mark {
     Run,
     Pause,
     Tick,
-    Auto,
     Line,
     Curve,
     Polyline,
@@ -273,7 +272,7 @@ impl Mark {
                     })
                 }
             }
-            Tick | Auto => {
+            Tick => {
                 path(&[
                     (1., 14.),
                     (5., 14.),
@@ -282,11 +281,7 @@ impl Mark {
                     (12., 14.),
                     (18., 14.),
                 ]);
-                if self == Tick {
-                    path(&[(17., 3.), (17., 17.)])
-                } else {
-                    path(&[(18., 14.), (18., 5.)])
-                }
+                path(&[(17., 3.), (17., 17.)])
             }
             Line => path(&[(3., 17.), (17., 3.)]),
             Curve => path(&[

@@ -463,6 +463,10 @@ fn layout_reset_preserves_the_window_and_panels_for_undo_and_reopen() {
         .unwrap();
     let control = format!("settingChoice{i}");
     w.pref(&control);
+    assert!(w.rt.state.popup.is_some());
+    w.click_at(8., 8.);
+    assert!(w.rt.state.popup.is_none() && w.rt.state.blocked());
+    w.pref(&control);
     w.key(Key::End, Mods::NONE);
     w.key(Key::Escape, Mods::NONE);
     assert!(w.rt.state.popup.is_none() && w.rt.state.blocked());
