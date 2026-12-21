@@ -37,9 +37,9 @@ Keep the mature GPUI 0.3 desktop workbench as the primary production frontend, a
 
 ### Step 1 implementation
 
-The [scene sink](../../crates/slew-render/src/scene.rs) records full-detail editor operations and shares a font inventory across workbench sinks. Each sink has its own text, raster, geometry and hover caches. The [GPUI canvas](../../crates/slew-ui/src/canvas.rs) intercepts live body and geometry hooks. The desktop export API delegates to the [CPU target](../../crates/slew-render/src/cpu.rs) with exact text rasterization.
+The [scene sink](../../crates/slew-render/src/scene.rs) records full-detail editor operations and shares a font inventory across workbench sinks. Each sink has its own text, raster, geometry and hover caches. The [GPUI canvas](https://github.com/Zebraine/slew/blob/2d918bc071a2cbe66019ab6c1fb4b5c7cc3c1253/crates/slew-ui/src/canvas.rs) intercepts live body and geometry hooks. The desktop export API delegates to the [CPU target](../../crates/slew-render/src/cpu.rs) with exact text rasterization.
 
-The [tile caches](../../crates/slew-render/src/tile/) pass straight RGBA wire pixels or a premultiplied body pixmap to backend upload callbacks. Body stamps keep a submission handle while the cache owns the release guard. For text, plugin, grid and sprite bitmaps, a lazy attachment owns the guard. The [GPUI texture helpers](../../crates/slew-ui/src/gpu.rs) convert pixels to straight BGRA and queue each evicted image for release once. CPU-only replay allocates no texture.
+The [tile caches](../../crates/slew-render/src/tile/) pass straight RGBA wire pixels or a premultiplied body pixmap to backend upload callbacks. Body stamps keep a submission handle while the cache owns the release guard. For text, plugin, grid and sprite bitmaps, a lazy attachment owns the guard. The [GPUI texture helpers](https://github.com/Zebraine/slew/blob/2d918bc071a2cbe66019ab6c1fb4b5c7cc3c1253/crates/slew-ui/src/gpu.rs) convert pixels to straight BGRA and queue each evicted image for release once. CPU-only replay allocates no texture.
 
 Step 1 added one local package and no external packages. Step 2 reused only locked packages.
 

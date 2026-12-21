@@ -46,10 +46,10 @@ A separate uninstrumented release run at 32768 Hz used Delete on the selected cl
 
 The workspace exercises manual event steps, stable sampling, plugin faults and high-rate commands. A deterministic feedback test checks that a terminal limit stays parked across polls and language changes, and that fixing the topology preserves an explicitly paused simulation. A threaded test submits 32 electrical edits while clocks run, closes and reopens the loop and checks port values and accepted tick accounting. The UI test drives move and endpoint gestures through release, Escape and undo.
 
-The selected-wire CPU comparison can also run without X11. On the historical commits it prints frame-build percentiles for open and closed wire geometry and verifies the net membership and unchanged document after forty frames in each case.
+**Historical command.** The selected-wire CPU comparison ran without X11 at `1accc31`, when the UI crate was named `logisim-ui`. The test was retired before the rename to `slew-ui`. It printed frame-build percentiles for open and closed wire geometry and verified net membership and the unchanged document after forty frames in each case.
 
 ```sh
-cargo test --release -p slew-ui selected_wire_frames_with_an_acyclic_control -- --nocapture
+cargo test --release -p logisim-ui selected_wire_frames_with_an_acyclic_control -- --nocapture
 ```
 
 The first implementation shared the connectivity pass with the simulation compiler. Eight interleaved release process pairs on CPU 15 reproduced a deep-chain throughput loss (12,377 to 11,488 iterations/s, median). Six more pairs showed that inlining did not recover it. The final indexed selection pass uses the core wire index only in the UI. The model and simulation crates are byte-for-byte unchanged from Stage 14. Both historical release benchmark builds with `--no-default-features` had the same SHA-256, `92b0321b9ed78e3f5d4ece93d932af573bd1e8b29d05c90753d71cc1e7375df4`.

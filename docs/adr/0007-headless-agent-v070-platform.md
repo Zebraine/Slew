@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted, implemented. Phases 1–6 are complete. Phases 1–4 are implemented for `v0.7.0`. The `v0.7.x` work adds [native authoring](0008-agent-native-authoring.md), headless plugin execution, [Stable hierarchy scheduling](0009-stable-hierarchy-scheduling.md) and [combinational verification](../agent.md#combinational-verification).
+Accepted, implemented. Phases 1–6 are complete. Phases 1–4 are implemented for `v0.7.0`. The `v0.7.x` work adds [native authoring](0008-agent-native-authoring.md), headless plugin execution, [Stable hierarchy scheduling](0009-stable-hierarchy-scheduling.md) and [combinational verification](../cli.md#simulation-and-combinational-checks).
 
 ## Context
 

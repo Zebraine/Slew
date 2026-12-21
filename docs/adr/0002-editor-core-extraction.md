@@ -4,11 +4,11 @@
 
 Accepted. Extraction is complete.
 
-The [editor](../../crates/logisim-editor/src/editor.rs) owns transactions and gestures. The [GPUI workbench](../../crates/logisim-ui/) translates native input and renders the shared scene. Phase 6 moved regression cases for input capture, grouped edits, cached geometry and connected components into [editor interaction tests](../../crates/logisim-editor/src/editor/tests.rs), [project history tests](../../crates/logisim-editor/src/project/tests.rs), [drawing tests](../../crates/logisim-editor/src/drawing/tests.rs) and [inspector tests](../../crates/logisim-ui/src/inspector/tests.rs).
+The [editor](../../crates/slew-editor/src/editor.rs) owns transactions and gestures. The [GPUI workbench](https://github.com/Zebraine/slew/tree/v0.7.3/crates/logisim-ui) translated native input and rendered the shared scene. Phase 6 moved regression cases for input capture, grouped edits, cached geometry and connected components into [editor interaction tests](../../crates/slew-editor/src/editor/tests.rs), [project history tests](../../crates/slew-editor/src/project/tests.rs), [drawing tests](../../crates/slew-editor/src/drawing/tests.rs) and [inspector tests](https://github.com/Zebraine/slew/blob/v0.7.3/crates/logisim-ui/src/inspector/tests.rs).
 
 ## Context
 
-The original editor handled gestures alongside egui input, geometry and drawing. Its [session](../../crates/logisim-editor/src/editor/session.rs) keeps a working circuit separate from the project during edits. Its [history](../../crates/logisim-editor/src/editor/history.rs) groups changes across editing surfaces. The original interaction tests checked behavior that could easily change if each frontend implemented editing independently.
+The original editor handled gestures alongside egui input, geometry and drawing. Its [session](../../crates/slew-editor/src/editor/session.rs) keeps a working circuit separate from the project during edits. Its [history](../../crates/slew-editor/src/editor/history.rs) groups changes across editing surfaces. The original interaction tests checked behavior that could easily change if each frontend implemented editing independently.
 
 ## Decision
 

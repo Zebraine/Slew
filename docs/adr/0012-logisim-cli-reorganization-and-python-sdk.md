@@ -34,7 +34,7 @@ Reorganize and simplify the headless tool in three focused steps while keeping a
 2. **Step 2 — Typed Python SDK, editor interfaces and repository guides**
    - The standard-library Python 3.10+ SDK exposes `Client`, `CliError`, typed protocol results and batch-scoped `CircuitBuilder`, `ComponentRef` and `PortRef` helpers. `Project.edit` submits one atomic patch on clean exit. `PatchBuilder` remains available for raw operations.
    - Scripts choose `RoutingPolicy` and `SubcircuitPolicy` through `AuthoringPolicy`, with per-operation overrides and per-sheet `LayoutConfig`. The host validates the resulting requests.
-   - Embed the [SDK](../../crates/logisim-cli/python/logisim_cli.py) and [documented stub](../../crates/logisim-cli/python/logisim_cli.pyi) as independent files. Compare their declarations via Python ASTs in integration tests. Exports need no interpreter. `python sdk` and `python stubs` print source or write to a file or existing directory. `python init DIR` creates a starter, Pyright configuration and stub. Replacement requires `--force`.
+   - Embed the [SDK](../../crates/slew-cli/python/slew.py) and [documented stub](../../crates/slew-cli/python/slew.pyi) as independent files. Compare their declarations via Python ASTs in integration tests. Exports need no interpreter. `python sdk` and `python stubs` print source or write to a file or existing directory. `python init DIR` creates a starter, Pyright configuration and stub. Replacement requires `--force`.
    - Maintain the [CLI guide](../cli.md) and [Python SDK guide](../python-sdk.md) in the repository. Command help owns flag details and the stub provides editor reference material.
 
 3. **Step 3 — Run the [showcases](../../examples/cli/README.md) through the typed SDK**

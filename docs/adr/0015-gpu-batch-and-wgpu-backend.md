@@ -56,7 +56,7 @@ Add an isolated workspace crate `crates/slew-render-wgpu` pinned to the already-
 
 ### Vulkan pixel parity
 
-The [release example](../../crates/slew-render-wgpu/examples/parity_bench.rs) and [live tests](../../crates/slew-render-wgpu/src/tests.rs) replay the same full-detail display list through `cpu::render` and `GpuBatcher::record` with `RasterMode::Exact`. The [offscreen target](../../crates/slew-render-wgpu/src/offscreen.rs) uses `Rgba8Unorm`. Exact and ±4 percentages require all four straight RGBA channels to pass per pixel. Maximum and mean absolute errors use RGB channels in 8-bit units.
+The [release example](https://github.com/Zebraine/slew/blob/2d918bc071a2cbe66019ab6c1fb4b5c7cc3c1253/crates/slew-render-wgpu/examples/parity_bench.rs) and [live tests](https://github.com/Zebraine/slew/blob/2d918bc071a2cbe66019ab6c1fb4b5c7cc3c1253/crates/slew-render-wgpu/src/tests.rs) replay the same full-detail display list through `cpu::render` and `GpuBatcher::record` with `RasterMode::Exact`. The [offscreen target](https://github.com/Zebraine/slew/blob/2d918bc071a2cbe66019ab6c1fb4b5c7cc3c1253/crates/slew-render-wgpu/src/offscreen.rs) uses `Rgba8Unorm`. Exact and ±4 percentages require all four straight RGBA channels to pass per pixel. Maximum and mean absolute errors use RGB channels in 8-bit units.
 
 Run `cargo run --release --locked --offline -p slew-render-wgpu --example parity_bench` to export both PNGs for each scene under the system temporary directory in `slew-wgpu-check/` and print the measurements. Font availability, antialiasing and GPU rounding can affect results.
 
