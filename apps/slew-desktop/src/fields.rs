@@ -176,7 +176,7 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
         .placeholder(placeholder, t.text_secondary)
         .color(t.text)
         .caret_color(t.accent_text)
-        .fill(t.bg)
+        .fill(t.control_fill)
         .px(t.gap * 1.75)
         .py(t.gap * 1.25)
         .w(width)
@@ -187,7 +187,7 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
             if invalid || active {
                 border
             } else {
-                t.card_border
+                t.control_border
             },
         )
         .focus_ring(1.5, 1., border)

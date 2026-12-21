@@ -68,7 +68,7 @@ pub(super) fn memory(s: &State, t: Theme) -> El {
                     s.m.memory.address == a,
                 )
                 .w(125.)
-                .border(1., t.separator),
+                .border(1., t.control_border),
             )
         }
         table = table.child(r)
@@ -386,7 +386,7 @@ pub(super) fn generator(s: &State, t: Theme, width: f32) -> El {
                                 grid.row == r && grid.col == j,
                             )
                             .w(51.)
-                            .border(1., t.separator),
+                            .border(1., t.control_border),
                         )
                     }
                     row
@@ -445,13 +445,18 @@ pub(super) fn generator(s: &State, t: Theme, width: f32) -> El {
     if let Some(e) = &g.error {
         c = c.child(err(e).key("generatorError"))
     }
+    let option = |name: &str, key: &str, op: G, on: bool| {
+        labeled_checkbox(t, on, tr(name), key, move |s| {
+            s.act(Action::Panel(E::Generation(op)), [0.; 2])
+        })
+    };
     let mut build = line()
         .key("buildControls")
         .child(input(s, t, I::Name, &g.name, "generatedName", 180.))
-        .child(op("NAND", "nand", G::Nand, g.nand_only))
-        .child(op("Two inputs", "two", G::Two, g.two_input_only));
+        .child(option("NAND", "nand", G::Nand, g.nand_only))
+        .child(option("Two inputs", "two", G::Two, g.two_input_only));
     if g.target.is_some() {
-        build = build.child(op("Replace", "replace", G::Replace, g.replace_target))
+        build = build.child(option("Replace", "replace", G::Replace, g.replace_target))
     }
     c.child(build.child(if g.computing {
         op("Cancel", "stop", G::Cancel, false)

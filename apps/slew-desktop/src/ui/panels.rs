@@ -277,11 +277,20 @@ fn preview(s: &State, t: Theme, v: &slew_app::dialogs::ExportPreview, height: f3
         ("fit", "Fit", Z::Fit),
         ("actual", "Actual size", Z::Actual),
         ("match", "Match", Z::Match),
-        ("grid", "Grid", Z::Grid),
     ] {
         r = r.child(event(s, t, tr(name), key, E::Preview(op)))
     }
+    let mut grid = labeled_checkbox(t, v.grid, tr("Show grid"), "grid", |s| {
+        s.act(Action::Panel(E::Preview(Z::Grid)), [0.; 2])
+    });
+    if s.panels
+        .ring
+        .register(&E::Preview(Z::Grid), s.edit.is_some())
+    {
+        grid = grid.radius(4.).border(1., t.focus);
+    }
     r = r
+        .child(grid)
         .child(input(s, t, I::ViewZoom, &v.zoom, "previewZoom", 86.))
         .child(label(t, "%"));
     let canvas = rune::effect(crate::PREVIEW_SLOT)
@@ -353,14 +362,6 @@ fn preview(s: &State, t: Theme, v: &slew_app::dialogs::ExportPreview, height: f3
     c.child(scale).child(
         line()
             .key("previewActions")
-            .child(label(
-                t,
-                if v.grid {
-                    tr("Grid on")
-                } else {
-                    tr("Grid off")
-                },
-            ))
             .child(
                 event(
                     s,

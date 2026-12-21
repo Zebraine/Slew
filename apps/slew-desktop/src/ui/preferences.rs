@@ -268,10 +268,8 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                 let v = *flag;
                 *flag = !v;
                 controls = controls.child(
-                    button(t, if v { "✓" } else { "–" }, v)
+                    checkbox(t, v, tr(e.label))
                         .key(format!("toggle{i}"))
-                        .label(tr(e.label))
-                        .checked(v)
                         .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next)))),
                 );
             }
@@ -358,11 +356,9 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                         },
                     ),
                 ] {
-                    controls = controls.child(
-                        button(t, tr(name), on)
-                            .key(key)
-                            .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next)))),
-                    );
+                    controls = controls.child(labeled_checkbox(t, on, tr(name), key, move |s| {
+                        s.setting(Op::Set(i, Box::new(next)))
+                    }));
                 }
             }
             Setting::GateSize => {
@@ -499,10 +495,14 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                 .child(presets)
                 .child(section(t, tr("Live")).key("liveHeading"))
                 .child(
-                    button(t, tr("Automatic ticks"), v.automatic_ticks)
-                        .key("automaticTicks")
-                        .unavailable(t, !v.has_clocks)
-                        .on_press(|s: &mut State| s.setting(Op::ToggleTicks)),
+                    labeled_checkbox(
+                        t,
+                        v.automatic_ticks,
+                        tr("Automatic ticks"),
+                        "automaticTicks",
+                        |s| s.setting(Op::ToggleTicks),
+                    )
+                    .unavailable(t, !v.has_clocks),
                 )
                 .child(
                     label(

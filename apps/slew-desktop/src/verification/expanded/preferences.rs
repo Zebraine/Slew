@@ -43,6 +43,40 @@ impl TestWindow {
     }
 }
 #[test]
+fn settings_checkboxes_stay_square_and_toggle_from_labels() {
+    use slew_editor::settings::registry::REGISTRY;
+    let mut w = TestWindow::new(0);
+    w.click("settings");
+    w.click("category3");
+    let i = REGISTRY
+        .iter()
+        .position(|e| e.key == "editor.show_grid")
+        .unwrap();
+    for key in [
+        format!("toggle{i}"),
+        "bold".into(),
+        "italic".into(),
+        "automaticTicks".into(),
+    ] {
+        if key == "automaticTicks" {
+            w.click("category5");
+        }
+        w.reveal("settingsList", &key);
+        let ([_, _, width, height], _) = w.rt.presented(&key).unwrap();
+        assert_eq!((width, height), (20., 20.), "{key}");
+        if key == "bold" {
+            let initial = w.rt.state.m.settings.default_font_bold;
+            w.click("boldRow/caption");
+            assert_ne!(w.rt.state.m.settings.default_font_bold, initial);
+            w.click("bold");
+            assert_eq!(w.rt.state.m.settings.default_font_bold, initial);
+        }
+    }
+    w.click("dismiss");
+    w.close();
+}
+
+#[test]
 fn settings_colors_and_metrics() {
     let mut w = TestWindow::new(0);
     w.click("settings");

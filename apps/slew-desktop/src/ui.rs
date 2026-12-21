@@ -33,6 +33,8 @@ mod sidebar;
 pub(crate) struct Theme {
     colors: tok::Theme,
     pub bar: Color,
+    pub control_fill: Color,
+    pub control_border: Color,
     pub accent_text: Color,
     pub focus: Color,
     pub danger: Color,
@@ -67,7 +69,19 @@ pub(crate) fn chrome(s: &State) -> Theme {
     let color = |v: slew_editor::Rgba8| Color::srgba_u8(v.r, v.g, v.b, v.a);
     let m = settings.density.metrics();
     let scale = f32::from(settings.ui_scale.percent()) / 100.;
+    // Start at the surface nearest the ink so the fill cannot disappear on
+    // an intermediate surface. Rune blends in linear light.
+    let dark = settings.theme == ThemeMode::Dark;
+    let mut base = color(p.chrome);
+    for surface in [color(p.surface), color(p.panel)] {
+        if (surface.luminance() > base.luminance()) == dark {
+            base = surface;
+        }
+    }
+    let control_border = color(p.outline);
     Theme {
+        control_fill: base.mix(control_border, if dark { 0.10 } else { 0.20 }),
+        control_border,
         bar: color(p.chrome),
         accent_text: color(resolved.accent.selected_fg),
         selected: color(resolved.accent.selected),
@@ -136,7 +150,8 @@ fn control(t: Theme, name: &str, on: bool) -> El {
         .h(t.row)
         .min_h(t.row)
         .radius(5.)
-        .fill(if on { t.indicator } else { t.card })
+        .fill(if on { t.indicator } else { t.control_fill })
+        .border(1., if on { t.press } else { t.control_border })
         .hover_fill(if on { t.press } else { t.hover })
         .press_fill(if on { t.pressed } else { t.selected })
         .cursor(Cursor::Pointer)
@@ -146,6 +161,49 @@ fn control(t: Theme, name: &str, on: bool) -> El {
         .focus_ring(2., 1., t.focus)
         .label(name)
 }
+fn checkbox(t: Theme, checked: bool, name: &str) -> El {
+    let side = (20. * t.scale).round();
+    let square = control(t, name, checked)
+        .role("checkbox")
+        .checked(checked)
+        .px(0.)
+        .size(side, side)
+        .min_w(side)
+        .min_h(side)
+        .max_w(side)
+        .max_h(side)
+        .radius(4.);
+    if checked {
+        square.child(label(t, "✓").key("mark").color(t.knob))
+    } else {
+        square
+    }
+}
+
+fn labeled_checkbox(
+    t: Theme,
+    checked: bool,
+    name: &str,
+    key: &str,
+    toggle: impl Fn(&mut State) + Clone + 'static,
+) -> El {
+    row()
+        .key(format!("{key}Row"))
+        .center_y()
+        .gap(t.gap)
+        .child(
+            checkbox(t, checked, name)
+                .key(key.to_owned())
+                .on_press(toggle.clone()),
+        )
+        .child(
+            label(t, name)
+                .key("caption")
+                .cursor(Cursor::Pointer)
+                .on_press(toggle),
+        )
+}
+
 fn button(t: Theme, name: &str, on: bool) -> El {
     control(t, name, on).child(
         text(name)
@@ -290,7 +348,13 @@ fn tools(s: &State, t: Theme, w: f32) -> El {
             left = left.child(tool(n, i, symbol));
         }
         right = right
-            .child(item(t, a.snap, None, [0.; 2]).key("snap"))
+            .child(labeled_checkbox(
+                t,
+                a.snap.checked,
+                &a.snap.label,
+                "snap",
+                move |s| s.act(a.snap.action.clone(), [0.; 2]),
+            ))
             .child(symbol_button(
                 s,
                 t,
@@ -439,12 +503,9 @@ fn footer(s: &State, t: Theme, w: f32) -> El {
     row = row.child(el().key("spacer").grow(1.));
     if w >= 720. {
         let grid = s.m.settings.show_grid;
-        row = row.child(
-            button(t, tr("Grid"), grid)
-                .key("showGrid")
-                .checked(grid)
-                .on_press(|s: &mut State| s.act(Action::Grid, [0.; 2])),
-        );
+        row = row.child(labeled_checkbox(t, grid, tr("Grid"), "showGrid", |s| {
+            s.act(Action::Grid, [0.; 2])
+        }));
     }
     row = row.child(memo(
         "performanceToggle",
@@ -830,17 +891,11 @@ fn inspector(s: &State, t: Theme) -> El {
                         edit_field(s, t, slot, Edit::Text(slot, n, multi), value)
                     }
                     Control::Number(n) => sidebar::number(s, t, &target, slot, n),
-                    Control::Check(on) => item(
-                        t,
-                        Item::new(
-                            if on { "✓" } else { "–" },
-                            Action::Property(slot, Value::Check(!on)),
-                        )
-                        .selected(on),
-                        None,
-                        [0.; 2],
-                    )
-                    .key(format!("check{slot}")),
+                    Control::Check(on) => checkbox(t, on, &name)
+                        .key(format!("check{slot}"))
+                        .on_press(move |s: &mut State| {
+                            s.act(Action::Property(slot, Value::Check(!on)), [0.; 2])
+                        }),
                     Control::Choice(names, i) => sidebar::choice(t, slot, names, i),
                     Control::Facing(i) => sidebar::choice(
                         t,
