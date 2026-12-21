@@ -191,6 +191,14 @@ impl State {
         self.session
             .presentation(&self.m, self.interval, self.active, self.visible)
     }
+    pub fn recovery_settings_open(&self) -> bool {
+        let page = &self.panels.settings;
+        self.panels.page == Some(slew_app::workspace::Dialog::Settings)
+            && slew_app::dialogs::settings::recovery_visible(
+                page.category,
+                &page.query.trim().to_lowercase(),
+            )
+    }
     pub fn sync(&mut self, trigger: Trigger) {
         if self.session.closed() {
             return;
@@ -209,15 +217,10 @@ impl State {
             &mut self.shell.opened,
             &mut self.shell.cancel,
         );
-        let page = &self.panels.settings;
         let layout = Layout {
             window: self.host.update(self.visible, &req.preferences),
             panels: self.shell.layout.take().unwrap_or(self.m.layout),
-            recovery_settings_open: self.panels.page == Some(slew_app::workspace::Dialog::Settings)
-                && slew_app::dialogs::settings::recovery_visible(
-                    page.category,
-                    &page.query.trim().to_lowercase(),
-                ),
+            recovery_settings_open: self.recovery_settings_open(),
         };
         if let Some(u) = self.session.synchronize(&mut self.m, trigger, req, layout) {
             self.host.set_title(u.title);
@@ -376,6 +379,7 @@ impl State {
         }
         let mut redraw = self.refresh() || scanned;
         self.host.flush_title(tx);
+        redraw |= self.poll_menu(tx);
         if self.visible
             && let Some(overlay) = self.performance.as_mut()
         {
@@ -660,6 +664,7 @@ impl State {
                 && self.panels.page == Some(slew_app::workspace::Dialog::Settings)
                 && self.panels.settings.escape()
             {
+                self.sync(Trigger::Workspace);
                 return true;
             }
             if self.blocked() || self.popup.is_some() {

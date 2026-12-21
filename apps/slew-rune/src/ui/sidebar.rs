@@ -16,60 +16,69 @@ pub(super) fn workspace(s: &State, t: Theme, width: f32, height: f32) -> El {
         .round()
         .max(96.)
         .min((usable - 80.).max(1.));
-    let split =
-        |across: bool| {
-            let handle = if across {
-                el().key("columnSplitter")
-                    .w(HANDLE)
-                    .h_full()
-                    .cursor(Cursor::ResizeColumn)
-            } else {
-                el().key("rowSplitter")
-                    .h(HANDLE)
-                    .w_full()
-                    .cursor(Cursor::ResizeRow)
-            };
-            // Rune captures the pointer for the gesture. Deltas are in window
-            // points even as the handle itself moves underneath the pointer.
-            handle.hit().fill(t.separator).hover_fill(t.focus).on_drag(
-                move |s: &mut State, d, tx| {
-                    if d.phase == Phase::Down {
-                        d.data = if across {
-                            layout.sidebar_width
-                        } else {
-                            layout.split
-                        };
-                        return;
-                    }
-                    tx.instant();
-                    let mut start = s.m.layout;
-                    if across {
-                        start.sidebar_width = d.data
-                    } else {
-                        start.split = d.data
-                    }
-                    s.shell.layout = Some(if d.cancelled() {
-                        start
-                    } else {
-                        // Pulling a clamped sidebar inward must move the visible handle
-                        // immediately, even when a wider saved width is in effect.
-                        if across && d.dx < 0. {
-                            start.sidebar_width = start
-                                .sidebar_width
-                                .min(metrics.sidebar.project(limit / t.scale, canonical));
-                        }
-                        slew_app::workspace::layout::resize(
-                            start,
-                            across,
-                            slew_editor::Vec2F::new(d.dx / t.scale, d.dy),
-                            usable,
-                            metrics,
-                        )
-                    });
-                    s.sync(slew_app::Trigger::Workspace);
-                },
-            )
+    let split = |across: bool| {
+        let handle = if across {
+            el().key("columnSplitter")
+                .w(HANDLE)
+                .h_full()
+                .cursor(Cursor::ResizeColumn)
+        } else {
+            el().key("rowSplitter")
+                .h(HANDLE)
+                .w_full()
+                .cursor(Cursor::ResizeRow)
         };
+        // Rune captures the pointer for the gesture. Deltas are in window
+        // points even as the handle itself moves underneath the pointer.
+        handle
+            .hit()
+            .fill(t.separator)
+            .hover_fill(t.focus)
+            .on_drag(move |s: &mut State, d, tx| {
+                if d.phase == Phase::Down {
+                    d.data = if across {
+                        layout.sidebar_width
+                    } else {
+                        layout.split
+                    };
+                    return;
+                }
+                tx.instant();
+                let mut start = s.m.layout;
+                if across {
+                    start.sidebar_width = d.data
+                } else {
+                    start.split = d.data
+                }
+                s.shell.layout = Some(if d.cancelled() {
+                    start
+                } else if d.phase == Phase::Up && d.clicks == 2 && d.dx.abs().max(d.dy.abs()) < 4. {
+                    let defaults = slew_app::workspace::WorkspaceLayout::default();
+                    if across {
+                        start.sidebar_width = defaults.sidebar_width;
+                    } else {
+                        start.split = defaults.split;
+                    }
+                    start
+                } else {
+                    // Pulling a clamped sidebar inward must move the visible handle
+                    // immediately, even when a wider saved width is in effect.
+                    if across && d.dx < 0. {
+                        start.sidebar_width = start
+                            .sidebar_width
+                            .min(metrics.sidebar.project(limit / t.scale, canonical));
+                    }
+                    slew_app::workspace::layout::resize(
+                        start,
+                        across,
+                        slew_editor::Vec2F::new(d.dx / t.scale, d.dy),
+                        usable,
+                        metrics,
+                    )
+                });
+                s.sync(slew_app::Trigger::Workspace);
+            })
+    };
     let nav = &s.shell.nav;
     let v = &s.m.editor.simulation.view;
     let project_key = (
@@ -145,6 +154,17 @@ fn project(s: &State, t: Theme, width: f32) -> El {
                 .key(key)
                 .px(5.)
                 .grow(1.)
+                .on_key(|s: &mut State, e, tx| {
+                    let (next, key) = match e.key {
+                        rune::Key::Left => (LayoutTab::Circuits, "circuits"),
+                        rune::Key::Right => (LayoutTab::Components, "components"),
+                        _ => return false,
+                    };
+                    s.shell.issues = false;
+                    s.act(Action::Tab(next), [0.; 2]);
+                    tx.focus(key, true);
+                    true
+                })
                 .on_press(move |s: &mut State| {
                     s.shell.issues = false;
                     s.act(Action::Tab(id), [0.; 2])
@@ -253,8 +273,13 @@ fn project(s: &State, t: Theme, width: f32) -> El {
                 .truncate()
                 .color(if selected { t.accent_text } else { t.text }),
         )
-        .on_press(move |s: &mut State| {
-            s.act(a.clone(), [0.; 2]);
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            if !matches!(a, Action::Open(..))
+                || tx.press_clicks() == 0
+                || (tx.press_clicks() == 2 && s.shell.nav.focused == Some(i))
+            {
+                s.act(a.clone(), [0.; 2]);
+            }
             s.shell.nav.focused = Some(i);
         })
     };

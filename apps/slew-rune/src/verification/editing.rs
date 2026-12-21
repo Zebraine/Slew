@@ -264,3 +264,177 @@ fn close_commits_an_active_inspector_edit_before_guarding_and_updating_title() {
     assert_eq!(w.rt.window_title(), Some(title.as_str()));
     w.close();
 }
+
+#[test]
+fn numeric_steps_and_invalid_input_stay_in_local_history() {
+    let mut w = TestWindow::new(0);
+    w.click("prop2");
+    w.key(Key::Up, Mods::NONE);
+    w.key(Key::Up, SHIFT);
+    assert_eq!(w.active().text, "23");
+    w.key(Key::End, Mods::NONE);
+    w.type_chars("x");
+    w.key(Key::Enter, Mods::NONE);
+    assert_eq!(w.active().text, "23x");
+    w.ctrl('z');
+    assert_eq!(w.active().text, "23");
+    w.key(
+        Key::Command('z'),
+        Mods {
+            shift: true,
+            ..CTRL
+        },
+    );
+    assert_eq!(w.active().text, "23x");
+    w.key(Key::Escape, Mods::NONE);
+    w.click("prop2");
+    assert_eq!(w.active().text, "12");
+    assert!(!w.rt.state.doc.dirty && !w.rt.state.m.editor.can_undo());
+    w.close();
+}
+
+#[test]
+fn plugin_text_captures_shortcuts_and_yields_to_other_controls() {
+    use slew_app::{
+        WorkspaceState,
+        input::{KeyModifiers, key_event},
+    };
+    use slew_core::{Component, Point};
+    use slew_editor::SimulationAction;
+    use slew_plugin_api::interaction::{InputEvent, Key as GuestKey, SpecialKey};
+    let mut w = TestWindow::with_state(State::new(None, None));
+    w.until(|s| !s.session.loading() && !s.m.editor.simulation.view.awaiting_snapshot);
+    w.act(Action::File(slew_editor::FileAction::LoadPlugin));
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/input/input.wasm")
+        .canonicalize()
+        .unwrap();
+    w.rt.update(|s, _| s.answer(slew_app::dialogs::Response::Pick(path)));
+    w.until(|s| !s.session.loading() && s.panels.host.is_none());
+    let m: &mut WorkspaceState = &mut w.rt.state.m;
+    let library = m.libraries.last_mut().unwrap();
+    // Exercise the host's text binding using the bundled keyboard fixture.
+    let binding = &mut library.interaction.keyboards[0];
+    binding.keys.clear();
+    binding.text = true;
+    let id = m
+        .editor
+        .session
+        .circuit
+        .add_component(Component::from_plugin(
+            library.manifest.components().remove(0),
+            Point::ZERO,
+        ));
+    m.editor.set_tool(Tool::Poke);
+    assert!(m.editor.focus_plugin_keyboard(id, &m.libraries));
+    for text in ["H", "i", "界"] {
+        assert!(m.text(text));
+    }
+    let mut expected: Vec<_> = "Hi界"
+        .chars()
+        .map(|c| InputEvent::Text {
+            text: c.to_string(),
+        })
+        .collect();
+    for (name, key) in [
+        ("tab", SpecialKey::Tab),
+        ("escape", SpecialKey::Escape),
+        ("enter", SpecialKey::Enter),
+        ("backspace", SpecialKey::Backspace),
+        ("delete", SpecialKey::Delete),
+        ("home", SpecialKey::Home),
+        ("end", SpecialKey::End),
+        ("up", SpecialKey::ArrowUp),
+        ("down", SpecialKey::ArrowDown),
+        ("left", SpecialKey::ArrowLeft),
+        ("right", SpecialKey::ArrowRight),
+    ] {
+        assert!(m.key(
+            key_event(name, KeyModifiers::default(), false, true, false).unwrap(),
+            false
+        ));
+        expected.push(InputEvent::Special { key });
+    }
+    for (name, key) in [
+        ("s", GuestKey::S),
+        ("q", GuestKey::Q),
+        ("c", GuestKey::C),
+        ("l", GuestKey::L),
+    ] {
+        let mods = KeyModifiers {
+            control: true,
+            ..Default::default()
+        };
+        assert!(m.key(key_event(name, mods, false, true, false).unwrap(), false));
+        expected.push(InputEvent::Ctrl { key });
+    }
+    let events = m
+        .editor
+        .simulation
+        .actions
+        .iter()
+        .map(|action| match action {
+            SimulationAction::PluginInput { event, .. } => event.clone(),
+            _ => panic!("unexpected action"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(events, expected);
+    assert!(m.file_actions.is_empty());
+    w.ime(Ime::Commit("界".into()));
+    assert_eq!(
+        w.rt.state.m.editor.simulation.text_target(),
+        Some(id),
+        "after IME {:?}",
+        w.rt.state.m.editor.simulation.view.plugin_errors
+    );
+    w.key(Key::Tab, Mods::NONE);
+    assert_eq!(
+        w.rt.state.m.editor.simulation.text_target(),
+        Some(id),
+        "after Tab {:?}",
+        w.rt.state.m.editor.simulation.view.plugin_errors
+    );
+    w.key(Key::Escape, SHIFT);
+    assert!(!w.rt.state.m.editor.simulation.typing());
+    let m: &mut WorkspaceState = &mut w.rt.state.m;
+    assert!(m.editor.focus_plugin_keyboard(id, &m.libraries));
+    w.click("catalogueSearch");
+    assert!(!w.rt.state.m.editor.simulation.typing());
+    w.close();
+}
+
+#[test]
+fn appearance_drag_previews_handles_and_undo_restores_default_artwork() {
+    use slew_editor::appearance::Tool as Art;
+    let mut w = TestWindow::new(0);
+    w.act(Action::Mode(true));
+    let before = w.rt.state.m.editor.session.circuit.appearance.clone();
+    w.act(Action::Draw(Art::Rect));
+    let (x, y) = w.rt.find("canvas").unwrap();
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_move(x + 80., y + 60.);
+    w.frame(None);
+    assert!(w.rt.state.m.appearance.drawing(None).is_some());
+    w.rt.pointer_up(x + 80., y + 60.);
+    w.frame(None);
+    let s = &w.rt.state;
+    assert!(s.m.appearance.has_selected_shape());
+    let scene = slew_render::SceneSink::new(1.25);
+    scene.appearance(
+        &s.m.editor,
+        &s.m.appearance,
+        &s.m.settings,
+        &s.pointer.sample(s.view.camera, s.view.rect),
+    );
+    let ops = scene.take();
+    assert!(
+        ops.iter()
+            .filter(|o| matches!(o, slew_editor::scene::DrawOp::Rect { .. }))
+            .count()
+            > 4
+    );
+    assert!(slew_render::cpu::render(&scene, s.view.rect, &ops).is_ok());
+    w.ctrl('z');
+    assert_eq!(w.rt.state.m.editor.session.circuit.appearance, before);
+    w.close();
+}

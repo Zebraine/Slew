@@ -445,6 +445,15 @@ fn footer(s: &State, t: Theme, w: f32) -> El {
         }));
     }
     row = row.child(el().key("spacer").grow(1.));
+    if w >= 720. {
+        let grid = s.m.settings.show_grid;
+        row = row.child(
+            button(t, tr("Grid"), grid)
+                .key("showGrid")
+                .checked(grid)
+                .on_press(|s: &mut State| s.act(Action::Grid, [0.; 2])),
+        );
+    }
     row = row.child(memo(
         "performanceToggle",
         (s.m.version, s.performance.is_some()),
@@ -521,6 +530,14 @@ fn canvas(s: &State) -> El {
         .hit()
         .cursor(cursor)
         .label(tr("Circuit layout"))
+        .on_any_press(|s: &mut State, _, p, _| {
+            if s.m.editor.simulation.typing() && (p.x < 0. || p.y < 0. || p.x >= p.w || p.y >= p.h)
+            {
+                s.ime.unmark();
+                s.m.editor.simulation.release_keyboard();
+                s.sync(slew_app::Trigger::Workspace);
+            }
+        })
         .preserve_focus_on_press(true)
         .pointer_buttons([PointerButton::Middle])
         .on_drag(|s: &mut State, d, tx| {
@@ -562,6 +579,16 @@ fn canvas(s: &State) -> El {
                 s.pointer.at = None;
                 s.update_hover();
             }
+        })
+        .on_magnify(|s: &mut State, e, _| {
+            s.pointer.zoom(
+                &mut s.view,
+                PointF::new(e.x, e.y),
+                slew_editor::geometry::ZoomEvent::Pinch(1. + e.delta),
+                s.m.settings.invert_wheel_zoom,
+            );
+            s.update_hover();
+            true
         })
         .on_wheel(|s: &mut State, w, _| {
             let delta = w
@@ -828,7 +855,7 @@ fn inspector(s: &State, t: Theme) -> El {
         .child(el().key("rule").h(1.).fill(t.separator))
         .child(panel.key(format!("form-{target}")))
 }
-fn overlay(s: &State, t: Theme, w: f32, h: f32) -> El {
+fn overlay(s: &State, t: Theme, w: f32, h: f32, reduced: bool) -> El {
     let scrim = el()
         .key("scrim")
         .absolute(0., 0.)
@@ -836,9 +863,6 @@ fn overlay(s: &State, t: Theme, w: f32, h: f32) -> El {
         .hit()
         .on_press(State::dismiss);
     let mut root = el().absolute(0., 0.).size(w, h);
-    if let Some(p) = &s.popup {
-        return menu::stack(p, t, w, h);
-    }
     if s.blocked() {
         root = root.child(scrim.fill(Color {
             r: 0.,
@@ -850,9 +874,13 @@ fn overlay(s: &State, t: Theme, w: f32, h: f32) -> El {
             && s.shell.modal.is_none()
             && s.panels.page == Some(Dialog::Settings)
         {
-            return root.child(preferences::settings_modal(s, t, w, h));
+            root = root.child(preferences::settings_modal(s, t, w, h));
+        } else {
+            root = root.child(panels::dialog(s, t, w, h));
         }
-        return root.child(panels::dialog(s, t, w, h));
+    }
+    if let Some(p) = &s.popup {
+        return root.child(menu::stack(p, t, w, h, reduced).key("menus"));
     }
     root
 }
@@ -901,7 +929,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(background(center.key("workspace")))
             .child(background(footer(s, t, logical_width).key("footer")));
         if s.blocked() || s.popup.is_some() {
-            root = root.child(overlay(s, t, w, h).key("overlay"));
+            root = root.child(overlay(s, t, w, h, cx.is_reduced_motion()).key("overlay"));
         } else if let Some(drag) = s.placement {
             if let Some(at) = drag.at {
                 let inside = crate::placement::Placement::snapped(s, at).is_some();

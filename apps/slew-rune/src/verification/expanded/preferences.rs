@@ -307,6 +307,22 @@ fn recovery_guards_and_settings_clear() {
         }
         w.close();
     }
+    let profile = Profile::new("refresh");
+    {
+        let mut w = profile.window();
+        autosave(&mut w);
+        w.click("settings");
+        w.click("category2");
+        fs::remove_file(profile.0.join("recovery/current.lrs")).unwrap();
+        w.replace("search", "recovery snapshot");
+        assert!(w.rt.state.recovery_settings_open());
+        assert!(!matches!(
+            w.rt.state.m.host.recovery.state,
+            slew_editor::SnapshotState::Available { .. }
+        ));
+        w.click("dismiss");
+        w.close();
+    }
     let profile = Profile::new("clear");
     let mut w = profile.window();
     autosave(&mut w);
@@ -343,7 +359,42 @@ fn layout_reset_preserves_the_window_and_panels_for_undo_and_reopen() {
     });
     w.rt.state.sync(Trigger::Workspace);
     let panels = w.rt.state.m.layout;
+    w.rt.set_viewport((620., 584.), 1.);
+    w.frame(None);
     w.click("settings");
+    w.click("category2");
+    let category = w.rt.state.panels.settings.category;
+    w.chord('f');
+    w.key(
+        Key::Text(
+            Language::SimplifiedChinese
+                .translate("Plugin fallback directory")
+                .into(),
+        ),
+        Mods::NONE,
+    );
+    w.visible_in("settingsList", "pluginFallback");
+    w.key(Key::Escape, Mods::NONE);
+    assert!(w.rt.state.panels.settings.query.is_empty());
+    assert_eq!(w.rt.state.panels.settings.category, category);
+    w.replace("search", "interface scale");
+    use slew_editor::settings::registry::{Control, REGISTRY};
+    let i = REGISTRY
+        .iter()
+        .position(|e| matches!(e.control, Control::Scale))
+        .unwrap();
+    let control = format!("settingChoice{i}");
+    w.pref(&control);
+    w.key(Key::End, Mods::NONE);
+    w.key(Key::Escape, Mods::NONE);
+    assert!(w.rt.state.popup.is_none() && w.rt.state.blocked());
+    assert_eq!(w.rt.state.m.settings.ui_scale.percent(), 100);
+    w.pref(&control);
+    w.key(Key::Home, Mods::NONE);
+    w.key(Key::Enter, Mods::NONE);
+    assert_eq!(w.rt.state.m.settings.ui_scale.percent(), 80);
+    w.replace("search", "reset workspace layout");
+    w.reveal("categories", "resetLayout");
     w.click("resetLayout");
     assert_eq!(w.rt.state.session.window(), Default::default());
     assert_eq!(w.rt.state.m.layout, Default::default());
@@ -356,5 +407,85 @@ fn layout_reset_preserves_the_window_and_panels_for_undo_and_reopen() {
     let mut w = profile.window();
     assert_eq!(w.rt.state.session.window(), saved);
     assert_eq!(w.rt.state.m.layout, panels);
+    w.close();
+}
+
+#[test]
+fn filtered_controls_keep_keyboard_focus_and_config_copy_is_local() {
+    use slew_editor::MaxFrameRate::*;
+    let profile = Profile::new("filtered-focus");
+    let mut w = profile.window();
+    let clipboard = rune::clipboard::memory();
+    w.rt.use_clipboard(&clipboard);
+    w.rt.state.m.editor.simulation.view.enabled = false;
+    w.chord('i');
+    assert!(!w.rt.state.m.editor.simulation.view.enabled);
+    assert!(w.rt.state.m.editor.simulation.actions.is_empty());
+    w.click("settings");
+    let tick = w.rt.state.m.settings.tick_hz;
+    let rev = w.rt.state.m.editor.session.revision();
+    w.replace("search", "max frame rate");
+    w.key(Key::Tab, Mods::NONE);
+    for (key, rate) in [(Key::Left, Hz60), (Key::Right, Hz120), (Key::Right, Vsync)] {
+        w.key(key, Mods::NONE);
+        let m = &w.rt.state.m;
+        assert_eq!(m.settings.max_frame_rate, rate);
+        assert_eq!(m.settings.tick_hz, tick);
+        assert_eq!(m.editor.session.revision(), rev);
+        assert!(m.editor.simulation.actions.is_empty());
+    }
+    w.replace("search", "dark artwork outlines");
+    w.key(Key::Tab, Mods::NONE);
+    let initial = w.rt.state.m.settings.dark_artwork_contrast;
+    for expected in [!initial, initial] {
+        w.key(Key::Text(" ".into()), Mods::NONE);
+        assert_eq!(w.rt.state.m.settings.dark_artwork_contrast, expected);
+    }
+    w.replace("search", "configuration");
+    w.pref("copy");
+    let path = w.rt.state.m.host.config_path.as_ref().unwrap();
+    assert_eq!(clipboard.text().as_deref(), Some(path));
+    assert_eq!(w.rt.state.panels.settings.copied.as_ref(), Some(path));
+    for term in [
+        "plugins.wasm_engine",
+        "simulation.mode",
+        "Simulation mode",
+        "Event propagation",
+        "仿真模式",
+    ] {
+        w.replace("search", term);
+        assert!(w.rt.presented("automaticTicks").is_none());
+        assert!(w.rt.presented("noResults").is_some(), "{term}");
+    }
+    w.replace("search", "自动时钟");
+    assert!(w.rt.a11y_json().contains("No clock in this circuit"));
+    assert!(w.rt.presented("rate").is_some());
+    w.pref("automaticTicks");
+    assert!(!w.rt.state.m.editor.simulation.view.automatic_ticks);
+    w.click("dismiss");
+    w.close();
+}
+
+#[test]
+fn damaged_recovery_requires_explicit_discard() {
+    let profile = Profile::new("damaged");
+    let snapshot = profile.0.join("recovery/current.lrs");
+    {
+        let mut w = profile.window();
+        autosave(&mut w);
+    }
+    fs::write(&snapshot, b"damaged").unwrap();
+    let mut w = profile.window();
+    let clipboard = rune::clipboard::memory();
+    w.rt.use_clipboard(&clipboard);
+    for k in [Key::Escape, Key::Escape, Key::Enter] {
+        w.key(k, Mods::NONE);
+        assert!(matches!(w.rt.state.panels.host, Some(H::Recovery(_))));
+        assert!(snapshot.is_file());
+    }
+    w.key(Key::Right, Mods::NONE);
+    w.key(Key::Text(" ".into()), Mods::NONE);
+    assert!(!snapshot.is_file());
+    assert!(!w.rt.state.blocked());
     w.close();
 }

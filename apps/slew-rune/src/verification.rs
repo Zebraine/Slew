@@ -547,6 +547,7 @@ pub fn run(measure: bool) {
                 let generation = w.canvas.generation;
                 let revision = w.rt.state.session.snapshot_revision();
                 w.click(&format!("circuit{id}"));
+                w.click(&format!("circuit{id}"));
                 w.until(|s| s.revision > revision && !s.m.editor.simulation.view.awaiting_snapshot);
                 assert_eq!(w.rt.state.revision, w.rt.state.session.snapshot_revision());
                 assert_eq!(w.rt.state.m.active_circuit(), id);

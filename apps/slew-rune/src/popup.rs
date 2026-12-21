@@ -8,10 +8,13 @@ use slew_app::{
 };
 use slew_editor::i18n::with_language;
 
+const FLYOUT: rune::WakeKey = rune::WakeKey::new(5);
+
 pub struct Popup {
     pub trigger: Option<Trigger>,
     pub at: [f32; 2],
     pub levels: Vec<MenuLevel>,
+    pending: Option<(usize, usize, f64)>,
 }
 
 pub struct MenuLevel {
@@ -67,6 +70,7 @@ impl Popup {
         Self {
             trigger,
             at,
+            pending: None,
             levels: vec![MenuLevel::new(items, false)],
         }
     }
@@ -79,6 +83,7 @@ impl Popup {
     }
     // Selecting a branch never dispatches its Popup action as a new root.
     fn select(&mut self, depth: usize, index: usize, activate: bool) -> Option<Action> {
+        self.pending = None;
         let level = self.levels.get(depth)?;
         let item = level.items.get(index)?;
         let cursor = enabled(item).then_some(index);
@@ -116,8 +121,39 @@ impl State {
         self.popup = Some(Popup {
             trigger: Some(trigger),
             at: [0.; 2],
+            pending: None,
             levels: vec![MenuLevel::new(items, keyboard)],
         });
+    }
+    pub fn hover_menu(&mut self, depth: usize, index: usize, reduced: bool, tx: &mut Tx) {
+        let Some(p) = &mut self.popup else { return };
+        let Some(level) = p.levels.get(depth) else {
+            return;
+        };
+        let Some(item) = level.items.get(index) else {
+            return;
+        };
+        if !reduced && enabled(item) && matches!(item.action, Action::Popup(_)) {
+            if level.cursor == Some(index) && (p.levels.len() > depth + 1 || p.pending.is_some()) {
+                return;
+            }
+            p.levels.truncate(depth + 1);
+            p.levels[depth].cursor = Some(index);
+            let due = tx.clock() + 0.150;
+            p.pending = Some((depth, index, due));
+            tx.wake_at_key(FLYOUT, due);
+        } else {
+            self.menu_row(depth, index, false);
+        }
+    }
+    pub fn poll_menu(&mut self, tx: &mut Tx) -> bool {
+        if let Some((depth, index, due)) = self.popup.as_ref().and_then(|p| p.pending)
+            && tx.clock() >= due
+        {
+            self.menu_row(depth, index, false);
+            return true;
+        }
+        false
     }
     pub fn menu_row(&mut self, depth: usize, index: usize, activate: bool) {
         let Some(p) = &mut self.popup else { return };
@@ -129,6 +165,8 @@ impl State {
     }
     pub fn menu_key(&mut self, key: &Key, tx: &mut Tx) {
         let Some(p) = &mut self.popup else { return };
+        p.pending = None;
+        tx.cancel_wake(FLYOUT);
         let depth = p.levels.len() - 1;
         let bar = p.bar();
         let level = &mut p.levels[depth];

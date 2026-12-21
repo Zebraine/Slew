@@ -269,6 +269,9 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                 *flag = !v;
                 controls = controls.child(
                     button(t, if v { "✓" } else { "–" }, v)
+                        .key(format!("toggle{i}"))
+                        .label(tr(e.label))
+                        .checked(v)
                         .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next)))),
                 );
             }
@@ -433,6 +436,35 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                     );
                 }
             }
+            Setting::Scale if width < 720. * t.scale => {
+                let choices = slew_editor::UiScale::ALL
+                    .into_iter()
+                    .map(|ui_scale| {
+                        let settings = Settings {
+                            ui_scale,
+                            ..current
+                        };
+                        let op = Op::Set(i, Box::new(settings));
+                        Item::new(
+                            format!("{}%", ui_scale.percent()),
+                            Action::Panel(Event::Settings(op)),
+                        )
+                        .selected(current == settings)
+                    })
+                    .collect();
+                controls = controls.child(
+                    item(
+                        t,
+                        Item::new(
+                            format!("{}%  ▾", current.ui_scale.percent()),
+                            Action::Menu(menus::Trigger::Setting(i), choices),
+                        ),
+                        None,
+                        [0.; 2],
+                    )
+                    .key(format!("settingChoice{i}")),
+                );
+            }
             Setting::Scale => {
                 for ui_scale in slew_editor::UiScale::ALL {
                     choice(
@@ -463,7 +495,9 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
             controls = col()
                 .gap(6.)
                 .child(controls.key("rate"))
+                .child(section(t, tr("Presets")).key("presetHeading"))
                 .child(presets)
+                .child(section(t, tr("Live")).key("liveHeading"))
                 .child(
                     button(t, tr("Automatic ticks"), v.automatic_ticks)
                         .key("automaticTicks")

@@ -184,3 +184,120 @@ fn appearance_controls() {
     );
     w.close();
 }
+
+#[test]
+fn parity_bits_and_color_drafts_commit_once() {
+    let mut c = slew_core::Circuit::default();
+    let mut gate = Component::new(Kind::Parity(slew_core::Parity::Odd), Point::new(200, 200));
+    gate.parity.inputs = 32;
+    gate.color = [18; 3];
+    let id = c.add_component(gate);
+    let mut w = fixture("parity", &Project::single("Parity", c));
+    w.act(A::Issue([id].into()));
+    w.reveal_and_click("bit0");
+    assert_eq!(Form::target(&w.rt.state.m).unwrap().parity.negated, 1 << 31);
+    let i = Form::build(&w.rt.state.m)
+        .rows
+        .into_iter()
+        .find_map(|r| match r {
+            Row::Field(i, _, Control::Color(v)) if v == [18; 3] => Some(i),
+            _ => None,
+        })
+        .unwrap();
+    let prop = format!("prop{i}");
+    w.reveal("sidebar", &prop);
+    w.replace(&prop, "#12ABzz");
+    w.key(Key::Enter, Mods::NONE);
+    assert!(w.rt.a11y_json().contains("Enter 6 hex digits"));
+    let color = |w: &TestWindow| {
+        w.rt.state
+            .m
+            .editor
+            .session
+            .circuit
+            .component(id)
+            .unwrap()
+            .color
+    };
+    assert_eq!(color(&w), [18; 3]);
+    w.replace(&prop, "#12AB34");
+    w.key(Key::Tab, Mods::NONE);
+    assert_eq!(color(&w), [18, 171, 52]);
+    w.reveal_and_click(&format!("color{i}"));
+    w.replace("channel1", "23");
+    w.click("cancel");
+    assert_eq!(color(&w), [18, 171, 52]);
+    w.reveal_and_click(&format!("color{i}"));
+    w.replace("channel1", "23");
+    w.click("accept");
+    assert_eq!(color(&w), [18, 23, 52]);
+    w.act(A::Command(C::Undo));
+    assert_eq!(color(&w), [18, 171, 52]);
+    w.act(A::Command(C::Undo));
+    assert_eq!(color(&w), [18; 3]);
+    w.act(A::Command(C::Undo));
+    assert!(!w.rt.state.m.editor.can_undo());
+    w.close();
+}
+
+#[test]
+fn shrinking_a_property_only_truncates_data_on_release_and_undo_restores_it() {
+    let mut c = slew_core::Circuit::default();
+    let mut targets = vec![];
+    for (i, kind) in [Kind::Rom, Kind::Ram, Kind::PlaRom, Kind::Splitter]
+        .into_iter()
+        .enumerate()
+    {
+        let mut part = Component::new(kind, Point::new(200 + 300 * i as i32, 180));
+        let labels: &[&str] = match kind {
+            Kind::Rom | Kind::Ram => {
+                part.memory.address_bits = 24;
+                part.bits = 32;
+                part.memory.contents.set(0xffffff, 0xdeadbeef);
+                &["Address bits", "Data bits"]
+            }
+            Kind::Splitter => {
+                part.bits = 32;
+                part.splitter.distribute(32, false);
+                part.splitter.mapping[31] = None;
+                &["Data bits"]
+            }
+            _ => {
+                part.pla.resize(32, 32, 32);
+                part.pla.set_input(31, 31, slew_core::PlaInput::Inverted);
+                part.pla.set_output(31, 31, true);
+                &["Input bits", "AND terms", "Output bits"]
+            }
+        };
+        targets.push((c.add_component(part), labels));
+    }
+    let mut w = TestWindow::with_state(State::new(None, None));
+    w.rt.state.m.replace_circuit(c);
+    for (id, labels) in targets {
+        for label in labels {
+            w.act(A::Issue([id].into()));
+            let before = w.rt.state.m.editor.session.circuit.clone();
+            let key = format!("slider{}", slot(&w, label));
+            w.reveal("sidebar", &key);
+            let ([x, y, width, h], _) = w.rt.presented(&key).unwrap();
+            let y = y + h / 2.;
+            for shrink in [false, true] {
+                w.rt.pointer_down(x + width / 2., y);
+                w.rt.pointer_move(x, y);
+                w.frame(None);
+                assert_eq!(w.rt.state.m.editor.session.circuit, before);
+                let end = if shrink { x } else { x + width };
+                w.rt.pointer_move(end, y);
+                w.rt.pointer_up(end, y);
+                w.frame(None);
+                if shrink {
+                    assert_ne!(w.rt.state.m.editor.session.circuit, before, "{label}");
+                    w.act(A::Command(C::Undo));
+                }
+                assert_eq!(w.rt.state.m.editor.session.circuit, before);
+                assert!(!w.rt.state.m.editor.can_undo());
+            }
+        }
+    }
+    w.close();
+}

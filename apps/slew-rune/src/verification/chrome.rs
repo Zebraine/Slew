@@ -196,6 +196,13 @@ fn split_workspace_survives_resize_and_resets() {
     w.click("undoLayout");
     assert_eq!(w.rt.state.m.layout, saved);
     w.click("dismiss");
+    for key in ["columnSplitter", "rowSplitter"] {
+        w.click(key);
+        w.click(key);
+    }
+    let default = slew_app::workspace::WorkspaceLayout::default();
+    assert_eq!(w.rt.state.m.layout.sidebar_width, default.sidebar_width);
+    assert_eq!(w.rt.state.m.layout.split, default.split);
     w.close()
 }
 
@@ -247,6 +254,9 @@ fn scrub_bar_hover_and_keyboard_menus() {
     let [x, y, _, height] = w.bounds("menu0");
     assert!((w.bounds("popup")[0] - x).abs() < 1. && w.bounds("popup")[1] >= y + height);
     w.hover_key("menuRow-0-4");
+    w.rt.frame(0.10);
+    w.stack(1);
+    w.rt.frame(0.07);
     w.stack(2);
     w.hover_key("menuRow-0-1");
     w.stack(1);
@@ -254,6 +264,7 @@ fn scrub_bar_hover_and_keyboard_menus() {
     assert_eq!(w.rt.state.bar_index(), Some(3));
     w.stack(1);
     w.hover_key("menuRow-0-5");
+    w.rt.frame(0.17);
     w.stack(2);
     w.key(Key::Escape, Mods::NONE);
     w.stack(1);
@@ -301,6 +312,7 @@ fn scrub_bar_hover_and_keyboard_menus() {
     w.click("simulationMenu");
     w.stack(1);
     w.hover_key("menuRow-0-5");
+    w.rt.frame(0.17);
     w.stack(2);
     w.click("zoom3");
     w.stack(0);
@@ -318,6 +330,7 @@ fn deep_popup_flips_and_scrolls() {
     use slew_app::{menus::Item, workspace::Action};
     let mut w = TestWindow::new(0);
     w.resize(660., 470.);
+    w.rt.set_system_reduced_motion(true);
     let mut items: Vec<_> = (0..40)
         .map(|i| Item::new(format!("entry {i}"), Action::Grid).enabled(i != 0))
         .collect();
@@ -645,5 +658,79 @@ fn ticking_reuses_chrome_and_refreshes_selected_signals() {
     w.frame(None);
     assert!(w.rt.a11y_json().contains("设置"));
     assert!(w.rt.stale_memo_reuses().is_empty());
+    w.close();
+}
+
+#[test]
+fn dismiss_cancels_hover_and_file_menu_keeps_native_workflows() {
+    let mut w = TestWindow::new(0);
+    w.click("menu0");
+    let tree = w.rt.a11y_json();
+    for label in [
+        "New",
+        "Open…",
+        "Save",
+        "Save As…",
+        "Recent Projects",
+        "Export Image…",
+        "Settings",
+        "Exit",
+    ] {
+        assert!(tree.contains(label), "{label}");
+    }
+    for label in ["Open .lrs…", "Convert to .lrs…", "Export .circ…", "Print…"] {
+        assert!(!tree.contains(label));
+    }
+    w.hover_key("menuRow-0-4");
+    w.stack(1);
+    w.key(Key::Escape, Mods::NONE);
+    w.rt.frame(0.250);
+    w.stack(0);
+    w.rt.update(|s, _| s.m.settings.reduce_motion = true);
+    w.click("menu0");
+    w.hover_key("menuRow-0-4");
+    w.stack(2);
+    w.key(Key::Escape, Mods::NONE);
+    w.stack(1);
+    w.key(Key::Escape, Mods::NONE);
+    w.close();
+}
+
+#[test]
+fn segmented_tabs_keep_arrow_focus_and_footer_controls_do_not_overlap() {
+    let mut w = TestWindow::new(0);
+    w.rt.update(|_, tx| tx.focus("circuits", true));
+    w.frame(None);
+    for (key, focus, tab) in [
+        (
+            Key::Right,
+            "components",
+            slew_app::workspace::LayoutTab::Components,
+        ),
+        (
+            Key::Left,
+            "circuits",
+            slew_app::workspace::LayoutTab::Circuits,
+        ),
+    ] {
+        w.key(key, Mods::NONE);
+        assert_eq!(w.rt.state.m.layout.tab, tab);
+        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some(focus)));
+    }
+    let grid = w.rt.state.m.settings.show_grid;
+    w.rt.update(|_, tx| tx.focus("showGrid", true));
+    w.frame(None);
+    w.key(Key::Text(" ".into()), Mods::NONE);
+    assert_ne!(w.rt.state.m.settings.show_grid, grid);
+    for width in [420., 580., 676., 850., 1096., 1280.] {
+        w.resize(width, 720.);
+        let [x, _, status, _] = w.bounds("status");
+        let [left, _, _, _] = w.bounds("zoomLabel");
+        let [right, _, button, _] = w.bounds("zoom3");
+        assert!(
+            status > 20. && x + status <= left && right + button <= width + 1.,
+            "{width}"
+        );
+    }
     w.close();
 }

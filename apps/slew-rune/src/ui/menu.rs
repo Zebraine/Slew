@@ -3,7 +3,7 @@ use crate::popup::{Popup, row_key};
 use menus::Trigger;
 use rune::{Align, Side};
 
-pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32) -> El {
+pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32, reduced: bool) -> El {
     let top = if p.bar().is_some() { t.menu } else { 0. };
     let scrim = el()
         .key("scrim")
@@ -44,6 +44,9 @@ pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32) -> El {
                 }
                 Some(Trigger::Simulation | Trigger::Rate) => {
                     panel.anchored_fit("simulationMenu", Side::Bottom, Align::End, 3.)
+                }
+                Some(Trigger::Setting(i)) => {
+                    panel.anchored_fit(format!("settingChoice{i}"), Side::Bottom, Align::End, 3.)
                 }
                 Some(Trigger::Property(slot)) => {
                     panel.anchored_fit(format!("choice{slot}"), Side::Bottom, Align::End, 3.)
@@ -128,7 +131,9 @@ pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32) -> El {
                 .key(row_key(depth, index))
                 .preserve_focus_on_press(true)
                 .hit()
-                .on_pointer_move(move |s: &mut State, _| s.menu_row(depth, index, false));
+                .on_pointer_move_local(move |s: &mut State, _, tx| {
+                    s.hover_menu(depth, index, reduced, tx)
+                });
             list = list.child(line);
         }
         root = root.child(panel.child(list));

@@ -289,6 +289,53 @@ impl State {
         if self.panels.settings.bindings.capture.is_some() && self.edit.is_none() {
             return self.key(e, true, tx);
         }
+        if self.popup.is_some() {
+            self.menu_key(&e.key, tx);
+            return true;
+        }
+        if self.edit.is_none()
+            && !self.blocked()
+            && self.m.editor.simulation.typing()
+            && e.key == Key::Tab
+        {
+            return self.key(e, true, tx);
+        }
+        if self.edit == Some(Edit::Catalogue) && e.key == Key::Down {
+            let nav = &mut self.shell.nav;
+            nav.focused = nav
+                .rows
+                .borrow()
+                .iter()
+                .position(|a| !matches!(a, Action::Group(_)));
+            if nav.focused.is_some() {
+                self.edit = None;
+                tx.blur();
+            }
+            return true;
+        }
+        if let Some(edit) = self.edit
+            && matches!(e.key, Key::Up | Key::Down)
+            && !(e.mods.alt || e.mods.ctrl || e.mods.cmd || e.mods.logo)
+        {
+            let spin = match edit {
+                Edit::Number(_, n) => Some(n),
+                Edit::Panel(Input::Number(i)) => settings::spin(i, self.m.settings),
+                _ => None,
+            };
+            if let Some(mut n) = spin
+                && let Some(model) = self.fields.model(edit)
+                && model.preedit().is_none()
+                && let Some(value) = n.parse(&model.text)
+            {
+                n.value = value;
+                let steps = if e.mods.shift { 10 } else { 1 };
+                n.value = n.offset(if e.key == Key::Up { steps } else { -steps });
+                model.set_selection(0, model.text.len());
+                model.insert(&n.format());
+                self.fields.invalid = None;
+                return true;
+            }
+        }
         if self.panels.host.is_none()
             && self.panels.page == Some(slew_app::workspace::Dialog::Settings)
         {
@@ -301,6 +348,40 @@ impl State {
                 }
                 return true;
             }
+            if self.edit == Some(Edit::Search)
+                && e.key == Key::Tab
+                && !e.mods.shift
+                && !self.panels.settings.query.trim().is_empty()
+            {
+                self.edit = None;
+                tx.focus_next_in("settingsList", true);
+                return true;
+            }
+            if self.edit.is_none()
+                && matches!(e.key, Key::Left | Key::Right)
+                && let Some(key) = tx.focused()
+            {
+                use slew_editor::MaxFrameRate::{Hz60, Hz120, Vsync};
+                let rates = [("hz60", Hz60), ("hz120", Hz120), ("vsync", Vsync)];
+                if rates.iter().any(|(k, _)| *k == key)
+                    && let Some(i) = rates
+                        .iter()
+                        .position(|(_, v)| *v == self.m.settings.max_frame_rate)
+                {
+                    let index = if e.key == Key::Right {
+                        (i + 1).min(2)
+                    } else {
+                        i.saturating_sub(1)
+                    };
+                    let (key, max_frame_rate) = rates[index];
+                    let mut settings = self.m.settings;
+                    settings.max_frame_rate = max_frame_rate;
+                    self.m.apply_settings(settings);
+                    self.sync(Trigger::Workspace);
+                    tx.focus(key, true);
+                    return true;
+                }
+            }
             if self.edit.is_none() && matches!(e.key, Key::Up | Key::Down) {
                 let category = self.panels.settings.adjacent(e.key == Key::Up);
                 self.setting(settings::Op::Category(category));
@@ -312,10 +393,6 @@ impl State {
                 self.placement = None;
                 tx.cancel_pointer();
             }
-            return true;
-        }
-        if self.popup.is_some() {
-            self.menu_key(&e.key, tx);
             return true;
         }
         if e.key == Key::Function(12)
@@ -334,6 +411,9 @@ impl State {
             && let Some(edit) = self.edit
         {
             self.cancel_field(edit);
+            if edit == Edit::Modal && matches!(self.shell.modal, Some(Modal::Name(_))) {
+                self.dismiss();
+            }
             tx.blur();
             return true;
         }

@@ -213,6 +213,7 @@ impl State {
         }
     }
     pub fn show(&mut self, m: Modal) {
+        self.shell.nav.focused = None;
         self.shell.rename = None;
         self.shell.modal = Some(m);
         self.shell.invalid = false;
@@ -261,7 +262,13 @@ impl State {
     }
     pub fn typed(&mut self, e: Edit, v: &str) {
         match e {
-            Edit::Search => self.panels.settings.search(v),
+            Edit::Search => {
+                let was_open = self.recovery_settings_open();
+                self.panels.settings.search(v);
+                if was_open != self.recovery_settings_open() {
+                    self.sync(Trigger::Workspace);
+                }
+            }
             // These fields invalidate a selection or a plugin check on change.
             // Keep their shared state intact until validation or focus loss.
             Edit::Panel(Input::Location(_) | Input::Path) => {}
@@ -338,7 +345,11 @@ impl State {
             }
         } else if self.shell.modal.is_some() {
             if k == "enter" {
-                self.act(Action::Accept, [0.; 2]);
+                if matches!(self.shell.modal, Some(Modal::Remove(_))) {
+                    self.dismiss();
+                } else {
+                    self.act(Action::Accept, [0.; 2]);
+                }
                 return true;
             }
             return false;

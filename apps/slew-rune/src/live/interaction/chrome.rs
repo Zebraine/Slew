@@ -32,6 +32,7 @@ impl Live {
     pub(super) fn chrome_delay(&self) -> Duration {
         Duration::from_millis(match self.step {
             1 | 5 | 12 | 17 => 1000,
+            4 => 220,
             _ => 105,
         })
     }
