@@ -193,7 +193,7 @@ pub fn run(app: rune::App<State>, motion: Motion) -> Result<(), String> {
             deferred_flash_quit: Default::default(),
             #[cfg(debug_assertions)]
             dev_state: None,
-            #[cfg(debug_assertions)]
+            #[cfg(all(debug_assertions, any(test, feature = "verify")))]
             inspect: None,
         },
     };

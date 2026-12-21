@@ -13,6 +13,9 @@ publish = false
 [profile.dev]
 debug = 0
 
+[features]
+verify = ["rune/headless", "rune/json"]
+
 [dependencies]
 bytemuck = { version = "=1.25.2", features = ["derive"] }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
@@ -25,12 +28,16 @@ slew-preferences = { path = "../../crates/slew-preferences" }
 slew-editor = { path = "../../crates/slew-editor" }
 slew-render = { path = "../../crates/slew-render" }
 slew-app = { path = "../../crates/slew-app" }
-rune = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false, features = ["desktop-shell", "text-full", "embedded-fonts", "headless", "wgsl-compiler", "metal-backend", "metal-wgsl-compiler", "uber-shaders", "x11", "accessibility", "retained-paint", "partial-damage", "json", "text-edit", "virtual-list", "wayland-csd-frame", "wayland-csd-title"] }
-rune-gpu = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879" }
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false, features = ["text-full", "embedded-fonts", "wgsl-compiler", "x11", "accessibility", "retained-paint", "partial-damage", "text-edit", "virtual-list", "wayland-csd-frame", "wayland-csd-title"] }
+rune-gpu = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false, features = ["metal-backend", "metal-wgsl-compiler"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rune-host = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false }
 rune-window = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879" }
 
 [dev-dependencies]
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false, features = ["headless", "json"] }
 rune-wgsl = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879" }

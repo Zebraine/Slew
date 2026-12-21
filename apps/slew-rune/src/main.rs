@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
+#[cfg(any(test, feature = "verify"))]
 mod bench;
 mod canvas;
 mod fields;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(test, feature = "verify"))]
 mod live;
 mod placement;
 mod popup;
@@ -29,11 +31,13 @@ const MAC: bool = cfg!(target_os = "macos");
 const SIZE: (f32, f32) = (1440., 900.);
 const PREVIEW_SLOT: u32 = 124;
 const SLOT: u32 = 123;
+#[cfg(any(test, feature = "verify"))]
 const EXAMPLES: [&str; 3] = [
     "counter.lrs",
     "pipeline-interrupt/pipeline-interrupt.lrs",
     "lumenOS/lumen_soc.lrs",
 ];
+#[cfg(any(test, feature = "verify"))]
 fn example(i: usize) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/cli")
@@ -203,8 +207,10 @@ impl Compositor<State> for CanvasPass {
                 Some(site.scissor),
             );
             canvas.prepare(f.device, f.queue, &self.frame, target);
-            let prepared = (!preview && (s.performance.is_some() || s.live.is_some()))
-                .then(|| upload.elapsed());
+            let measure = s.performance.is_some();
+            #[cfg(any(test, feature = "verify"))]
+            let measure = measure || s.live.is_some();
+            let prepared = (!preview && measure).then(|| upload.elapsed());
             canvas.render(pass, site.scissor);
             self.slots |= if preview { 2 } else { 1 };
             if preview {
@@ -218,11 +224,13 @@ impl Compositor<State> for CanvasPass {
                 let prepare = prepared.as_secs_f64() * 1e3;
                 overlay.record(canvas, [prepare, self.timings[0] - prepare]);
             }
+            #[cfg(any(test, feature = "verify"))]
             if let (Some(l), Some(prepared)) = (s.live.as_mut(), prepared) {
                 l.batch = upload - replay;
                 l.prepare = prepared;
                 l.cache = canvas.cache_stats();
             }
+            #[cfg(any(test, feature = "verify"))]
             if let Some(probe) = s.probe.as_mut() {
                 probe.record(
                     s.view.camera.zoom,
@@ -242,6 +250,7 @@ impl Compositor<State> for CanvasPass {
         if !s.session.closed() {
             s.session.frame_opportunity()();
         }
+        #[cfg(any(test, feature = "verify"))]
         if s.live.is_some()
             && matches!(s.panels.host, Some(slew_app::dialogs::HostDialog::Unsaved))
             && f.rt.presented("discard").is_some()
@@ -249,6 +258,7 @@ impl Compositor<State> for CanvasPass {
         {
             f.rt.state.live.as_mut().unwrap().veto_frame = true;
         }
+        #[cfg(any(test, feature = "verify"))]
         if let Some(mut live) = f.rt.state.live.take() {
             if live.metrics()
                 && let Some((_, _, canvas)) = &self.gpu
@@ -258,7 +268,7 @@ impl Compositor<State> for CanvasPass {
                 }
                 let cache = live.cache;
                 eprintln!(
-                    "frame n={} zoom={} ticks={} revision={} slots={} encode_ms={:.4} canvas_ms={:.4} ui_ms={:.4} time={:.6} scene_ms={:.4} batch_ms={:.4} prepare_ms={:.4} refresh_ms={:.5} hover_ms={:.5} draws={} instances={} pages={} entries={} bytes={} resets={} dedicated={} active={} visible={} pointer={}",
+                    "frame n={} zoom={} ticks={} revision={} slots={} encode_ms={:.4} canvas_ms={:.4} ui_ms={:.4} time={:.6} scene_ms={:.4} batch_ms={:.4} prepare_ms={:.4} refresh_ms={:.5} hover_ms={:.5} draws={} instances={} pages={} entries={} bytes={} resets={} dedicated={} active={} visible={} pointer={} symbols={}",
                     f.rt.state.frames,
                     f.rt.state.view.camera.zoom,
                     f.rt.state.m.editor.simulation.view.ticks,
@@ -283,6 +293,7 @@ impl Compositor<State> for CanvasPass {
                     f.rt.state.active,
                     f.rt.state.visible,
                     f.rt.state.pointer.at.is_some(),
+                    f.rt.state.symbols.borrow().usage().0,
                 );
             }
             live.after_frame(f.rt);
@@ -307,6 +318,7 @@ fn main() {
         );
         return;
     }
+    #[cfg(any(test, feature = "verify"))]
     let (mode, path) = if first.as_deref() == Some(std::ffi::OsStr::new("--verify")) {
         let mode = args.next().expect("missing verification mode");
         (
@@ -314,6 +326,14 @@ fn main() {
             Some(args.next().map_or_else(|| example(0), PathBuf::from)),
         )
     } else {
+        (None, first.map(PathBuf::from))
+    };
+    #[cfg(not(any(test, feature = "verify")))]
+    let (mode, path) = {
+        if first.as_deref() == Some(std::ffi::OsStr::new("--verify")) {
+            eprintln!("slew-rune: --verify requires a build with --features verify");
+            std::process::exit(2);
+        }
         (None, first.map(PathBuf::from))
     };
     let mut spec = AppSpec::without_init("Slew · Rune", SIZE, ui::view);

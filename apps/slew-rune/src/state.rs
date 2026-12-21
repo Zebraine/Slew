@@ -1,4 +1,6 @@
-use crate::{MAC, bench::Probe, popup::Popup};
+#[cfg(any(test, feature = "verify"))]
+use crate::bench::Probe;
+use crate::{MAC, popup::Popup};
 use rune::{Ime, Key, KeyEvent, Mods, Tx, WakeKey};
 use slew_app::{
     DesktopSession, Layout, MAINTENANCE_INTERVAL, Preferences, Trigger, WorkspaceState,
@@ -60,7 +62,9 @@ pub struct State {
     pub generation: u64,
     pub frames: u64,
     pub performance: Option<crate::ui::performance::Performance>,
+    #[cfg(any(test, feature = "verify"))]
     pub probe: Option<Probe>,
+    #[cfg(any(test, feature = "verify"))]
     pub live: Option<crate::live::Live>,
     pub active: bool,
     pub visible: bool,
@@ -97,6 +101,8 @@ impl State {
         mut m: WorkspaceState,
         prefs: Preferences,
     ) -> Self {
+        #[cfg(not(any(test, feature = "verify")))]
+        debug_assert!(mode.is_none());
         let wake = Arc::new(OnceLock::<rune::Waker>::new());
         let signal = wake.clone();
         let pending = Arc::new(AtomicBool::new(false));
@@ -133,7 +139,9 @@ impl State {
             generation: 0,
             frames: 0,
             performance: None,
+            #[cfg(any(test, feature = "verify"))]
             probe: (mode.as_deref() == Some("probe")).then(Probe::new),
+            #[cfg(any(test, feature = "verify"))]
             live: mode.filter(|m| m != "probe").map(crate::live::Live::new),
             active: true,
             visible: true,
@@ -264,16 +272,19 @@ impl State {
             self.sync(Trigger::Workspace)
         }
         if r.redraw || load {
+            #[cfg(any(test, feature = "verify"))]
             let start = self
                 .live
                 .as_ref()
                 .filter(|l| l.metrics())
                 .map(|_| Instant::now());
             self.update_hover();
+            #[cfg(any(test, feature = "verify"))]
             if let (Some(start), Some(live)) = (start, &mut self.live) {
                 live.hover += start.elapsed();
             }
         }
+        #[cfg(any(test, feature = "verify"))]
         if let Some(live) = &mut self.live {
             live.refresh += now.elapsed();
         }
@@ -327,10 +338,12 @@ impl State {
         {
             redraw |= overlay.sample(self.frames, Instant::now());
         }
+        #[cfg(any(test, feature = "verify"))]
         if let Some(mut live) = self.live.take() {
             redraw |= live.poll(self, tx);
             self.live = Some(live);
         }
+        #[cfg(any(test, feature = "verify"))]
         if let Some(mut probe) = self.probe.take() {
             redraw |= probe.step(self, tx);
             self.probe = Some(probe);
