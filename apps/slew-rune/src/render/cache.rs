@@ -299,12 +299,13 @@ impl Cache {
             return None;
         }
         let mut shelf = Shelf::default();
-        // Append full-size pages without relocating any live UVs or sibling bindings.
-        let side = if self.pages.is_empty() {
-            self.side.min(self.first_side)
-        } else {
-            self.side
-        };
+        // Live labels can just overflow the initial page. Add a medium
+        // page before growing to full size, without relocating any live UVs.
+        let side = self.side.min(match self.pages.len() {
+            0 => self.first_side,
+            1 => 1024,
+            _ => self.side,
+        });
         let rect = shelf.reserve(side, width, height)?;
         let page = self.pages.len();
         self.pages.push(Page {

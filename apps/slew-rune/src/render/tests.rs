@@ -215,18 +215,22 @@ fn atlas_growth_preserves_page_local_uvs() {
     let mut frame = GpuFrame::default();
     let mut groups = vec![];
     let mut quads = vec![];
-    for count in 1..=2 {
-        // Padding prevents two 256-pixel squares from sharing a 512-pixel shelf.
+    for count in 1..=11 {
+        // One padded square fits the first page and nine fit the next.
         frame.textures.push(TexturedQuad {
             dest: [0., 0., 256., 256.],
             uv: [0., 0., 1., 1.],
             bitmap: Rc::new(Bitmap::new(RgbaImage::new(256, 256))),
         });
         cache.resolve(&gpu.queue, &frame, &mut groups, &mut quads);
-        assert_eq!(groups.len(), count);
+        assert_eq!(
+            groups.len(),
+            1 + (count > 1) as usize + (count > 10) as usize
+        );
         assert_eq!(quads[0].1.uv, [1., 1., 257., 257.].map(|n| n / 512.));
     }
-    assert_eq!(quads[1].1.uv, [1., 1., 257., 257.].map(|n| n / 2048.));
-    assert_eq!(cache.stats().atlas_bytes, 17 * 1024 * 1024);
+    assert_eq!(quads[1].1.uv, [1., 1., 257., 257.].map(|n| n / 1024.));
+    assert_eq!(quads[10].1.uv, [1., 1., 257., 257.].map(|n| n / 2048.));
+    assert_eq!(cache.stats().atlas_bytes, 21 * 1024 * 1024);
     assert_eq!(cache.stats().atlas_resets, 0);
 }
