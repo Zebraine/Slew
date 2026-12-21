@@ -24,7 +24,6 @@ slew-plugin-api.workspace = true
 slew-preferences.workspace = true
 slew-render.workspace = true
 async-channel = "=2.5.0"
-cpal = "=0.16.0"
 serde.workspace = true
 serde_json.workspace = true
 

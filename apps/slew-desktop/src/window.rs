@@ -1,105 +1,214 @@
-//! GPUI bounds are already in logical pixels, independent of workbench scale.
-use gpui::{
-    App, Bounds, Pixels, Point, Size, Window, WindowBounds, WindowOptions, point, px, size,
-};
-use slew_app::{MIN_WINDOW_SIZE, WindowState};
+//! Native geometry is stored in logical points, independent of workbench zoom.
+use rune::{Display, WindowHandle, WindowPlacement};
+use rune_window::dpi::LogicalSize;
+use slew_app::{MIN_WINDOW_SIZE, WindowState, dialogs::PreferenceRequest};
+use std::{cell::RefCell, rc::Rc};
 
-pub(crate) const APP_ID: &str = "slew";
+pub fn spec(app: rune::App<crate::State>) -> rune::WindowSpec<crate::State> {
+    rune::WindowSpec::from_app(app.primary_window_key().to_owned(), app)
+}
 
-fn minimum() -> Size<Pixels> {
-    size(px(MIN_WINDOW_SIZE.0), px(MIN_WINDOW_SIZE.1))
+#[derive(Default)]
+pub struct Host {
+    pub handle: Rc<RefCell<Option<WindowHandle>>>,
+    pub current: WindowState,
+    positioned: bool,
+    previous: Option<WindowState>,
+    title: String,
+    title_changed: bool,
 }
-fn visible_position(cx: &App) -> bool {
-    #[cfg(target_os = "linux")]
-    return cx.compositor_name() != "Wayland";
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = cx;
-        true
-    }
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
 }
-pub(crate) trait WindowGeometry: Sized {
-    fn size(self) -> Size<Pixels>;
-    fn position(self) -> Option<Point<Pixels>>;
-    fn bounded(self, monitor: Option<Bounds<Pixels>>) -> Self;
-    fn options(self, cx: &App) -> WindowOptions;
-    fn observe(&mut self, bounds: WindowBounds, positioned: bool);
-}
-impl WindowGeometry for WindowState {
-    fn size(self) -> Size<Pixels> {
-        size(px(self.width), px(self.height))
-    }
-    fn position(self) -> Option<Point<Pixels>> {
-        Some(point(px(self.x?), px(self.y?)))
-    }
-    fn bounded(mut self, monitor: Option<Bounds<Pixels>>) -> Self {
-        self.width = self.width.max(minimum().width.into());
-        self.height = self.height.max(minimum().height.into());
-        if let Some(b) = monitor {
-            self.width = self.width.min(b.size.width.into());
-            self.height = self.height.min(b.size.height.into());
-            let room = b.size - self.size();
-            let max = b.origin + point(room.width, room.height);
-            let p = self
-                .position()
-                .filter(|p| p.x >= b.origin.x && p.y >= b.origin.y && p.x <= max.x && p.y <= max.y)
-                .unwrap_or_else(|| b.origin + point(room.width / 2., room.height / 2.));
-            self.x = Some(p.x.into());
-            self.y = Some(p.y.into());
+
+impl Bounds {
+    fn of(display: &Display) -> Self {
+        let points = |n: f64| (n / display.scale) as f32;
+        Self {
+            x: points(display.position.0.into()),
+            y: points(display.position.1.into()),
+            width: points(display.size.0.into()),
+            height: points(display.size.1.into()),
         }
-        self
     }
-    fn options(self, cx: &App) -> WindowOptions {
-        let display = self
-            .position()
-            .and_then(|pos| {
-                cx.displays()
-                    .into_iter()
-                    .find(|d| d.bounds().contains(&pos))
-            })
-            .or_else(|| cx.primary_display());
-        let target = self.bounded(display.as_ref().map(|d| d.bounds()));
-        let normal = Bounds::new(target.position().unwrap_or_default(), target.size());
-        WindowOptions {
-            app_id: Some(APP_ID.into()),
-            window_bounds: Some(if self.maximized {
-                WindowBounds::Maximized(normal)
-            } else {
-                WindowBounds::Windowed(normal)
-            }),
-            window_min_size: Some(size(
-                minimum().width.min(normal.size.width),
-                minimum().height.min(normal.size.height),
-            )),
-            display_id: display.map(|d| d.id()),
+
+    fn contains(self, x: f32, y: f32) -> bool {
+        (self.x..self.x + self.width).contains(&x) && (self.y..self.y + self.height).contains(&y)
+    }
+}
+
+fn bounded(mut state: WindowState, monitor: Option<Bounds>, positioned: bool) -> WindowState {
+    state.width = state.width.max(MIN_WINDOW_SIZE.0);
+    state.height = state.height.max(MIN_WINDOW_SIZE.1);
+    if let Some(b) = monitor {
+        state.width = state.width.min(b.width);
+        state.height = state.height.min(b.height);
+        let dx = b.width - state.width;
+        let dy = b.height - state.height;
+        if !state
+            .x
+            .zip(state.y)
+            .is_some_and(|(x, y)| (b.x..=b.x + dx).contains(&x) && (b.y..=b.y + dy).contains(&y))
+        {
+            state.x = Some(b.x + dx / 2.);
+            state.y = Some(b.y + dy / 2.);
+        }
+    }
+    if !positioned {
+        state.x = None;
+        state.y = None;
+    }
+    state
+}
+
+impl Host {
+    pub fn new(saved: WindowState, displays: &[Display], positioned: bool) -> Self {
+        let target = saved
+            .x
+            .zip(saved.y)
+            .filter(|_| positioned)
+            .and_then(|(x, y)| displays.iter().find(|d| Bounds::of(d).contains(x, y)))
+            .or_else(|| displays.iter().find(|d| d.primary))
+            .or_else(|| displays.first());
+        Self {
+            current: bounded(saved, target.map(Bounds::of), positioned),
+            positioned,
             ..Default::default()
         }
     }
-    fn observe(&mut self, bounds: WindowBounds, positioned: bool) {
-        match bounds {
-            WindowBounds::Fullscreen(_) => {}
-            WindowBounds::Maximized(_) => self.maximized = true,
-            WindowBounds::Windowed(b) if b.size.width > px(0.) && b.size.height > px(0.) => {
-                self.maximized = false;
-                self.width = f32::from(b.size.width).round();
-                self.height = f32::from(b.size.height).round();
-                self.x = positioned.then(|| f32::from(b.origin.x).round());
-                self.y = positioned.then(|| f32::from(b.origin.y).round());
+
+    pub fn size(&self) -> (f32, f32) {
+        (self.current.width, self.current.height)
+    }
+
+    pub fn minimum(&self) -> (f32, f32) {
+        (
+            MIN_WINDOW_SIZE.0.min(self.current.width),
+            MIN_WINDOW_SIZE.1.min(self.current.height),
+        )
+    }
+
+    pub fn set_title(&mut self, title: String) {
+        if self.title != title {
+            self.title = title;
+            self.title_changed = true;
+        }
+    }
+
+    pub fn flush_title(&mut self, tx: &mut rune::Tx) {
+        if std::mem::take(&mut self.title_changed) {
+            // Rune also retains the title for client decorations and window recreation.
+            tx.set_title(self.title.clone());
+        }
+    }
+
+    pub fn minimize(&self) {
+        if let Some(window) = self
+            .handle
+            .borrow()
+            .as_ref()
+            .and_then(WindowHandle::native_window)
+        {
+            window.set_minimized(true);
+        }
+    }
+
+    pub fn toggle_maximized(&self) {
+        if let Some(window) = self
+            .handle
+            .borrow()
+            .as_ref()
+            .and_then(WindowHandle::native_window)
+        {
+            window.set_maximized(!window.is_maximized());
+        }
+    }
+
+    fn observe(&mut self, p: WindowPlacement) {
+        if p.full_screen || p.minimized {
+            return;
+        }
+        if p.maximized {
+            self.current.maximized = true;
+            return;
+        }
+        let (width, height) = p.logical_content_size();
+        if width > 0. && height > 0. {
+            let (x, y) = p.logical_position();
+            self.current = WindowState {
+                width: width.round(),
+                height: height.round(),
+                x: self.positioned.then_some(x.round() as f32),
+                y: self.positioned.then_some(y.round() as f32),
+                maximized: false,
+            };
+        }
+    }
+
+    fn sample(&self) -> Option<WindowPlacement> {
+        let handle = self.handle.borrow();
+        let handle = handle.as_ref()?;
+        if self.positioned {
+            return handle.placement();
+        }
+        // Wayland deliberately omits WindowPlacement because the compositor
+        // owns the origin. Sample only size and flags on the UI thread.
+        let window = handle.native_window()?;
+        let size = window.inner_size();
+        Some(WindowPlacement {
+            content_size: (size.width, size.height),
+            scale: window.scale_factor(),
+            maximized: window.is_maximized(),
+            minimized: window.is_minimized().unwrap_or(false),
+            full_screen: window.fullscreen().is_some(),
+            ..Default::default()
+        })
+    }
+
+    pub fn update(&mut self, visible: bool, requests: &[PreferenceRequest]) -> WindowState {
+        if visible && let Some(placement) = self.sample() {
+            self.observe(placement);
+        }
+        for request in requests {
+            let target = match request {
+                PreferenceRequest::ResetLayout => {
+                    self.previous.get_or_insert(self.current);
+                    WindowState::default()
+                }
+                PreferenceRequest::UndoLayout => {
+                    let Some(previous) = self.previous.take() else {
+                        continue;
+                    };
+                    previous
+                }
+                _ => continue,
+            };
+            let handle = self.handle.borrow();
+            let display = handle.as_ref().and_then(WindowHandle::display);
+            self.current = bounded(target, display.as_ref().map(Bounds::of), self.positioned);
+            if let Some(window) = handle.as_ref().and_then(WindowHandle::native_window) {
+                // Restore the normal rectangle before maximizing again.
+                if window.is_maximized() {
+                    window.set_maximized(false);
+                }
+                let (width, height) = self.size();
+                let _ = window.request_inner_size(LogicalSize::new(width, height));
+                if let Some((x, y)) = self.current.x.zip(self.current.y) {
+                    window.set_outer_position(rune_window::dpi::LogicalPosition::new(x, y));
+                }
+                if self.current.maximized {
+                    window.set_maximized(true);
+                }
             }
-            _ => {}
         }
+        self.current
     }
 }
-pub(crate) fn update(state: &mut WindowState, reset: bool, w: &mut Window, cx: &App) {
-    if reset {
-        *state = WindowState::default().bounded(w.display(cx).map(|d| d.bounds()));
-        if w.is_maximized() {
-            w.zoom_window()
-        }
-        w.resize(state.size());
-    } else if w.is_visible() {
-        state.observe(w.inner_window_bounds(), visible_position(cx));
-    }
-}
+
 #[cfg(test)]
 mod tests;

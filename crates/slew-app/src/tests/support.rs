@@ -8,7 +8,7 @@ use slew_core::{
 };
 use slew_editor::{analysis::AnalysisController, generation::Generator};
 
-/// Use the same editor controllers and pending serials as the GPUI dialogs.
+/// Use the same editor controllers and pending serials as the desktop dialogs.
 #[derive(Default)]
 pub(crate) struct Draft {
     pub model: Workspace,

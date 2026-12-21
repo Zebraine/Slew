@@ -1,54 +1,117 @@
 use super::*;
 
+fn display(x: i32, width: u32, height: u32) -> Display {
+    Display {
+        id: None,
+        name: None,
+        position: (x, 0),
+        size: (width, height),
+        scale: 2.,
+        primary: x == 0,
+    }
+}
+
 #[test]
 fn bounds_center_missing_or_unreachable_positions_and_keep_valid_positions() {
-    let monitor = Bounds::new(Point::default(), size(px(1024.), px(768.)));
-    let centered = WindowState {
+    let displays = [display(0, 2048, 1536), display(-2560, 2560, 1800)];
+    let invalid = WindowState {
         width: 20.,
         height: -2.,
         x: Some(10000.),
         y: Some(-100.),
         ..Default::default()
-    }
-    .bounded(Some(monitor));
-    assert_eq!(centered.size(), minimum());
-    assert_eq!(centered.position(), Some(point(px(152.), px(144.))));
+    };
+    let centered = Host::new(invalid, &displays, true);
+    assert_eq!(centered.size(), MIN_WINDOW_SIZE);
     assert_eq!(
-        WindowState::default().bounded(Some(monitor)).size(),
-        monitor.size
+        centered.current.x.zip(centered.current.y),
+        Some((152., 144.))
     );
     let visible = WindowState {
-        x: Some(56.),
+        x: Some(-1100.),
         y: Some(28.),
-        ..centered
+        ..centered.current
     };
-    assert_eq!(visible.bounded(Some(monitor)), visible);
-    assert!(WindowState::default().bounded(None).position().is_none());
+    assert_eq!(Host::new(visible, &displays, true).current, visible);
+    assert_eq!(
+        Host::new(WindowState::default(), &displays, true).size(),
+        (1024., 768.)
+    );
+    let small = Host::new(visible, &[display(0, 1200, 800)], false);
+    assert_eq!(small.size(), (600., 400.));
+    assert_eq!(small.minimum(), small.size());
+    assert_eq!((small.current.x, small.current.y), (None, None));
+    assert_eq!(
+        Host::new(WindowState::default(), &[], true).current,
+        WindowState::default()
+    );
 }
 
 #[test]
 fn maximized_keeps_normal_rectangle_and_positionless_backend_captures_size() {
-    let mut normal = WindowState::default();
+    let mut host = Host::new(WindowState::default(), &[], true);
+    let p = WindowPlacement {
+        position: (80, 140),
+        content_size: (2100, 1300),
+        scale: 2.,
+        ..Default::default()
+    };
+    host.observe(p);
+    let original = host.current;
+    assert_eq!(host.size(), (1050., 650.));
+    assert_eq!(original.x.zip(original.y), Some((40., 70.)));
+    host.observe(WindowPlacement {
+        maximized: true,
+        ..Default::default()
+    });
+    for ignored in [
+        WindowPlacement {
+            full_screen: true,
+            ..p
+        },
+        WindowPlacement {
+            minimized: true,
+            ..p
+        },
+        WindowPlacement {
+            content_size: (100, 0),
+            ..p
+        },
+    ] {
+        host.observe(ignored);
+        assert_eq!(
+            host.current,
+            WindowState {
+                maximized: true,
+                ..original
+            }
+        );
+    }
+    host.positioned = false;
+    host.observe(WindowPlacement {
+        content_size: (1440, 960),
+        ..p
+    });
+    assert_eq!(host.size(), MIN_WINDOW_SIZE);
+    assert!(!host.current.maximized);
+    assert_eq!((host.current.x, host.current.y), (None, None));
+}
 
-    let normal_bounds = Bounds::new(point(px(40.), px(70.)), size(px(1050.), px(650.)));
-    normal.observe(WindowBounds::Windowed(normal_bounds), true);
-    let original = normal;
-    assert_eq!(normal.size(), normal_bounds.size);
-    assert_eq!(normal.position(), Some(normal_bounds.origin));
-    normal.observe(WindowBounds::Maximized(Bounds::default()), true);
+#[test]
+fn repeated_reset_retains_the_first_normal_rectangle_and_maximized_flag() {
+    use PreferenceRequest::{ResetLayout, UndoLayout};
+    let original = WindowState {
+        width: 890.,
+        height: 570.,
+        x: Some(32.),
+        y: Some(18.),
+        maximized: true,
+    };
+    let mut host = Host::new(original, &[], true);
     assert_eq!(
-        normal,
-        WindowState {
-            maximized: true,
-            ..original
-        }
+        host.update(true, &[ResetLayout, ResetLayout]),
+        WindowState::default()
     );
-    normal.observe(WindowBounds::Fullscreen(Bounds::default()), false);
-    assert!(normal.maximized);
-    normal.observe(
-        WindowBounds::Windowed(Bounds::new(Point::default(), minimum())),
-        false,
-    );
-    assert_eq!(normal.size(), minimum());
-    assert_eq!(normal.position(), None);
+    assert_eq!(host.update(true, &[UndoLayout]), original);
+    assert!(host.previous.is_none());
 }

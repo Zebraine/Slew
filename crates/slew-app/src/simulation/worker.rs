@@ -112,12 +112,19 @@ pub(crate) struct Worker {
     document_revision: Option<u64>,
 }
 impl Worker {
+    #[cfg(test)]
     pub fn new(wake: impl Fn() + Send + 'static) -> Self {
+        Self::with_audio(wake, crate::audio::Silent)
+    }
+    pub fn with_audio(
+        wake: impl Fn() + Send + 'static,
+        audio: impl crate::AudioSink + Send + 'static,
+    ) -> Self {
         let shared = Arc::new(Shared::default());
         let service = Arc::clone(&shared);
         let thread = thread::Builder::new()
             .name("slew-simulation".into())
-            .spawn(move || engine::run(service, wake))
+            .spawn(move || engine::run(service, wake, Box::new(audio)))
             .expect("start simulation worker");
         Self {
             shared,

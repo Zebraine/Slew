@@ -84,16 +84,29 @@ fn wake(callback: &Arc<dyn Fn() + Send + Sync>) -> impl Fn() + Send + 'static {
 }
 
 impl DesktopSession {
-    /// The callback may run on any worker. It must only signal the foreground.
+    /// Start without audio output. The callback may run on any worker and
+    /// must only signal the foreground.
     pub fn start(
         model: &mut WorkspaceState,
         preferences: Preferences,
         cli: Option<PathBuf>,
         callback: impl Fn() + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
+        Self::start_with_audio(model, preferences, cli, crate::audio::Silent, callback)
+    }
+
+    /// Start with a host audio sink. The callback has the same constraints as
+    /// [Self::start].
+    pub fn start_with_audio(
+        model: &mut WorkspaceState,
+        preferences: Preferences,
+        cli: Option<PathBuf>,
+        audio: impl crate::AudioSink + Send + 'static,
+        callback: impl Fn() + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
         let window = preferences.initial_window(model);
         let callback: Arc<dyn Fn() + Send + Sync> = Arc::new(callback);
-        let mut simulator = Worker::new(wake(&callback));
+        let mut simulator = Worker::with_audio(wake(&callback), audio);
         let mut files = Files::for_desktop(preferences.recovery_directory(), model);
         files.enable_loading(wake(&callback))?;
         with_language(model.language(), || {

@@ -36,8 +36,6 @@
 !/apps/**/Cargo.toml
 !/apps/**/build.rs
 !/apps/**/src/**/*.rs
-!/apps/slew-rune/Cargo.lock
-!/apps/slew-rune/README.md
 !/apps/slew-bench/comparisons/evaluator-hotpath.md
 !/apps/slew-bench/comparisons/wire-editing.md
 !/apps/slew-bench/comparisons/wire-editing.py
@@ -50,9 +48,7 @@
 !/crates/**/src/**/*.rs
 !/crates/slew-cli/python/slew.py
 !/crates/slew-cli/python/slew.pyi
-!/crates/slew-ui/examples/*.rs
 !/crates/slew-render/src/**/*.wgsl
-!/crates/slew-render-wgpu/examples/parity_bench.rs
 
 # Bundled plugin source packages and their portable runtime modules.
 !/plugins/

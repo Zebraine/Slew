@@ -1,287 +1,474 @@
-//! Single-window GPUI desktop host.
 #![forbid(unsafe_code)]
-
+mod audio;
+#[cfg(any(test, feature = "verify"))]
+mod bench;
+mod canvas;
+mod fields;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(any(test, feature = "verify"))]
+mod live;
+mod placement;
+mod popup;
+mod render;
+mod shell;
+mod state;
+mod symbols;
+mod ui;
 #[cfg(test)]
-mod tests;
+mod verification;
 mod window;
 
-use gpui::{Context, Entity, Window, prelude::*};
-use slew_app::{
-    DesktopSession, Layout, MAINTENANCE_INTERVAL, Preferences, Trigger, WindowState,
-    workspace::WorkspaceState as Workspace,
+use canvas::{CanvasKey, LiveScene, Picture};
+use rune::{
+    AppSpec, CloseResponse, QuitResponse,
+    compose::{Compositor, DeviceKey, Frame},
 };
-use slew_editor::i18n::with_language;
-use slew_ui::{GpuiWorkspace, dialogs::PreferenceRequest};
-use std::time::Instant;
-use window::WindowGeometry as _;
+use slew_app::Trigger;
+use slew_render::gpu_batch::{GpuBatcher, GpuFrame};
+use state::State;
+use std::{path::PathBuf, time::Instant};
 
-fn main() -> std::io::Result<()> {
-    let argument = std::env::args_os().nth(1);
-    if argument.as_deref() == Some(std::ffi::OsStr::new("--print-plugin-runtime")) {
-        // Packaging queries the actual executable before any preferences or window are opened.
-        println!(
-            "{}",
-            serde_json::json!({
-                "abi": slew_core::plugin::api::ABI_VERSION,
-                "private_disk_cache": cfg!(target_os = "linux"),
-            })
-        );
-        return Ok(());
-    }
-
-    let mut model = Workspace::default();
-    let preferences = Preferences::load(&mut model);
-    let initial = preferences.initial_window(&model);
-    slew_ui::application().run(move |cx| {
-        cx.set_app_identity(window::APP_ID, "Slew");
-        let open = cx.open_window(initial.options(cx), move |w, cx| {
-            cx.new(|cx| DesktopApp::new(model, preferences, argument.map(Into::into), w, cx))
-        });
-        cx.spawn(async move |_| {
-            open.await.expect("open desktop window");
-        })
-        .detach();
-        cx.activate(true);
-    });
-    Ok(())
+const MAC: bool = cfg!(target_os = "macos");
+#[cfg(test)]
+const SIZE: (f32, f32) = (1440., 900.);
+const PREVIEW_SLOT: u32 = 124;
+const SLOT: u32 = 123;
+#[cfg(any(test, feature = "verify"))]
+const EXAMPLES: [&str; 3] = [
+    "counter.lrs",
+    "pipeline-interrupt/pipeline-interrupt.lrs",
+    "lumenOS/lumen_soc.lrs",
+];
+#[cfg(any(test, feature = "verify"))]
+fn example(i: usize) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/cli")
+        .join(EXAMPLES[i])
+        .canonicalize()
+        .unwrap()
 }
 
-struct DesktopApp {
-    view: Entity<GpuiWorkspace>,
-    session: DesktopSession,
-    previous_window: Option<WindowState>,
-    title: String,
-    wake: async_channel::Sender<()>,
+#[derive(Default)]
+struct CanvasPass {
+    #[cfg(target_os = "linux")]
+    motion: linux::Motion,
+    gpu: Option<(DeviceKey, rune_gpu::TextureFormat, render::Canvas)>,
+    preview: Option<render::Canvas>,
+    slots: u8,
+    scene: Option<LiveScene>,
+    batcher: GpuBatcher,
+    frame: GpuFrame,
+    picture: Option<Picture>,
+    prepared: Option<(CanvasKey, slew_render::gpu_batch::RenderTarget)>,
+    #[cfg(test)]
+    work: [usize; 3],
+    generation: u64,
+    timings: [f64; 2],
 }
+impl Compositor<State> for CanvasPass {
+    fn partial_frames(&self) -> bool {
+        true
+    }
 
-impl DesktopApp {
-    fn new(
-        mut model: Workspace,
-        preferences: Preferences,
-        cli: Option<std::path::PathBuf>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let (sender, receiver) = async_channel::bounded(1);
-        let wake = sender.clone();
-        let session = DesktopSession::start(&mut model, preferences, cli, move || {
-            let _ = wake.force_send(());
-        })
-        .expect("start desktop session");
-        let model = cx.new(|_| slew_ui::CanvasModel::from(model));
-        let view = cx.new(|cx| {
-            let mut view = GpuiWorkspace::new(model, w, cx);
-            view.use_host_generation();
-            view
-        });
-        cx.observe_in(&view, w, |app, _, w, cx| {
-            app.update(Trigger::Workspace, w, cx)
-        })
-        .detach();
-        // The editor routes File → Exit and its configurable shortcut.
-        // Veto native closes until the same transaction has finished.
-        let weak = cx.weak_entity();
-        w.on_window_should_close(cx, move |w, cx| {
-            let _ = weak.update(cx, |app, cx| app.update(Trigger::Close, w, cx));
-            false
-        });
-        cx.spawn_in(w, async move |weak, cx| {
-            while receiver.recv().await.is_ok() {
-                let Ok(Ok(())) = cx.update(|w, cx| {
-                    weak.update(cx, |app, cx| app.refresh(false, Instant::now(), w, cx))
-                }) else {
-                    break;
-                };
+    fn render(&mut self, f: &mut Frame<'_, State>) {
+        #[cfg(any(target_os = "linux", test, feature = "verify"))]
+        let rendering = Instant::now();
+        let clear = f.rt.clear_color();
+        let key = f.device_key();
+        let size = f.rt.viewport();
+        // X11 can resize the drawable before Rune receives ConfigureNotify.
+        // Bound both UI and embedded canvas scissors to the acquired surface.
+        let extent = f.target.texture().size();
+        f.size.0 = f.size.0.min(extent.width);
+        f.size.1 = f.size.1.min(extent.height);
+        // The custom effect pass prepares geometry and glyphs separately
+        // from the image atlas used by workbench symbols.
+        f.ui.upload_images(f.device, f.queue, &mut f.rt.images);
+        f.prepare_ui();
+        let start = Instant::now();
+        let main = f.effect_slot(SLOT).map(|slot| (slot.rect, slot.scale));
+        let dual = f.effect_slot(PREVIEW_SLOT).is_some();
+        let s = &mut f.rt.state;
+        s.window = size;
+        s.frames += 1;
+        self.slots = 0;
+        if !dual {
+            self.preview = None;
+        }
+        // A preview has its own camera and grid. Both the dual frame and
+        // the first frame after closing it must refresh the entire window.
+        let track_damage = !dual && !f.ui.retained_damage_policy().is_disabled();
+        let mut current = None;
+        // The preview temporarily borrows the batcher's frame. Partial damage
+        // retains its own picture and may draw with multiple different clips.
+        let mut next = None;
+        let previous = self.prepared.take();
+        if let Some((slot @ [x, y, w, h], scale)) = main
+            && w >= 1.
+            && h >= 1.
+            && scale > 0.
+        {
+            s.slot = [x / scale, y / scale];
+            s.size(w / scale, h / scale);
+            let scene = self
+                .scene
+                .get_or_insert_with(|| LiveScene::new(scale, s.fonts.clone()));
+            if self.generation != s.generation {
+                self.preview = None;
+                scene.clear_project_caches();
+                self.batcher.clear_caches();
             }
-        })
-        .detach();
-        cx.spawn_in(w, async move |weak, cx| {
-            loop {
-                cx.background_executor().timer(MAINTENANCE_INTERVAL).await;
-                let Ok(Ok(())) = cx.update(|w, cx| {
-                    weak.update(cx, |app, cx| app.refresh(true, Instant::now(), w, cx))
-                }) else {
-                    break;
-                };
+            if !dual && !track_damage {
+                next = Some(CanvasKey::new(s, scale, slot));
             }
-        })
-        .detach();
-        cx.observe_window_display(w, Self::presentation).detach();
-        cx.observe_window_activation(w, Self::presentation).detach();
-        cx.observe_window_visibility(w, |app, _, w, cx| app.presentation(w, cx))
-            .detach();
-        let mut app = Self {
-            view,
-            session,
-            previous_window: None,
-            title: String::new(),
-            wake: sender,
-        };
-        app.update(Trigger::Startup, w, cx);
-        app
-    }
-
-    fn presentation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.session.presentation(
-            self.view.read(cx).model.read(cx),
-            w.refresh_interval(cx),
-            w.is_window_active(),
-            w.is_visible(),
-        );
-    }
-
-    fn update(&mut self, trigger: Trigger, w: &mut Window, cx: &mut Context<Self>) {
-        if self.session.closed() {
-            return;
+            let reuse = previous.is_some_and(|(old, _)| Some(old) == next)
+                && self
+                    .gpu
+                    .as_ref()
+                    .is_some_and(|(device, format, _)| *device == key && *format == f.format);
+            if !reuse {
+                #[cfg(test)]
+                {
+                    self.work[0] += 1;
+                }
+                current = Some(scene.record(s, scale, slot));
+            }
+            if track_damage && self.picture == current {
+                f.effects_unchanged();
+            }
         }
-        self.view.clone().update(cx, |view, cx| {
-            with_language(view.settings(cx).language, || {
-                self.synchronize(trigger, view, w, cx)
-            })
-        });
-        if self.session.closed() {
-            self.wake.close();
-            w.remove_window();
-            return;
-        }
-        self.presentation(w, cx);
-    }
-
-    /// The bounded wake carries no commands. Taking its latest snapshot
-    /// must not notify the workspace observer and re-enter synchronization.
-    fn refresh(&mut self, maintenance: bool, now: Instant, w: &mut Window, cx: &mut Context<Self>) {
-        if self.session.closed() {
-            return;
-        }
-        // The loader enqueues its result before waking us. Drain queued UI
-        // intents first so cancellation and superseding opens win this turn.
-        if self.session.load_ready() {
-            self.update(Trigger::Workspace, w, cx);
-            if self.session.closed() {
+        #[cfg(target_os = "linux")]
+        self.motion
+            .presented(&f.rt.state, main.map(|(slot, _)| slot), rendering);
+        let recorded = start.elapsed();
+        let s = &mut f.rt.state;
+        self.timings = [0., recorded.as_secs_f64() * 1e3];
+        let mut preview_resized = false;
+        f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
+            let preview = site.mark == PREVIEW_SLOT;
+            if site.mark != SLOT && !preview {
                 return;
             }
-        }
-        let changed = self.view.clone().update(cx, |view, cx| {
-            let frames = view.painted_frames(cx);
-            let window = maintenance.then(|| {
-                let mut state = self.session.window();
-                window::update(&mut state, false, w, cx);
-                state
-            });
-            let changed = view.model.update(cx, |m, cx| {
-                let refresh = self
-                    .session
-                    .refresh(m, window, now, frames, view.document.dirty);
-                if refresh.request_frame {
-                    let release = self.session.frame_opportunity();
-                    w.on_next_frame(move |_, _| release());
-                }
-                if refresh.notify {
-                    cx.notify();
-                }
-                refresh.redraw
-            });
-            // The completion wake can race JoinHandle::is_finished. Retry
-            // pending work on maintenance, including a panicked worker.
-            if self.session.jobs_active() {
-                with_language(view.settings(cx).language, || {
-                    self.update_jobs(None, view, w, cx)
-                });
+            let [x, y, w, h] = site.instance.rect;
+            let scale = site.scale;
+            if w < 1. || h < 1. || scale <= 0. {
+                return;
             }
-            changed
+            let origin = [x - site.origin[0], y - site.origin[1]];
+            let recreate = self
+                .gpu
+                .as_ref()
+                .is_none_or(|(k, fmt, _)| *k != key || *fmt != site.format);
+            if recreate {
+                eprintln!(
+                    "canvas target {:?} scale={scale} slot={:?} size={:?}",
+                    site.format, site.instance.rect, site.size
+                );
+                eprintln!("adapter {:?}", f.device.adapter_info());
+                self.preview = None;
+                self.gpu = Some((key, site.format, render::Canvas::new(f.device, site.format)));
+            }
+            let canvas = &mut self.gpu.as_mut().unwrap().2;
+            // The project can already be loaded when the first drawable
+            // arrives. Advance the GPU cache only once the canvas exists.
+            if self.generation != s.generation {
+                canvas.clear_textures();
+                self.generation = s.generation;
+            }
+            let Some(live) = &self.scene else {
+                return;
+            };
+            let scene = &live.scene;
+            let canvas = if preview {
+                self.preview
+                    .get_or_insert_with(|| canvas.sibling(f.device, site.format))
+            } else {
+                canvas
+            };
+            let replay = Instant::now();
+            scene.set_scale(scale);
+            if preview {
+                let Some(slew_app::dialogs::HostDialog::ExportPreview(v)) = &s.panels.host else {
+                    return;
+                };
+                let rect = slew_editor::RectF::from_min_size(
+                    slew_editor::PointF::ZERO,
+                    slew_editor::Vec2F::new(w / scale, h / scale),
+                );
+                preview_resized = v.rect.replace(rect) != rect;
+                canvas::record_preview(scene, &s.m, v);
+                let ops = scene.take();
+                self.batcher
+                    .record_live_into(scene, rect, &ops, &[], false, &mut self.frame)
+                    .expect("preview batch");
+                scene.recycle(ops);
+            } else if let Some(picture) = &current {
+                #[cfg(test)]
+                {
+                    self.work[1] += 1;
+                }
+                self.batcher
+                    .record_live_into(
+                        scene,
+                        s.view.rect,
+                        &picture.ops,
+                        &picture.stamps,
+                        picture.compact,
+                        &mut self.frame,
+                    )
+                    .expect("canvas batch");
+            } else if next.is_none() {
+                return;
+            }
+            let upload = Instant::now();
+            let [left, top] = origin.map(|n| n.round() as u32);
+            let slot = [
+                left,
+                top,
+                ((origin[0] + w).round() as u32).saturating_sub(left),
+                ((origin[1] + h).round() as u32).saturating_sub(top),
+            ];
+            let target = slew_render::gpu_batch::RenderTarget::embedded(
+                origin,
+                site.size,
+                slot,
+                Some(site.scissor),
+            );
+            // A resized attachment or changed scissor needs a fresh replay
+            // plan even if the existing CPU batch still describes the scene.
+            let replay_only = next.is_some()
+                && current.is_none()
+                && previous.is_some_and(|(_, old)| old == target)
+                && !recreate;
+            if !replay_only {
+                #[cfg(test)]
+                {
+                    self.work[2] += 1;
+                }
+                canvas.prepare(f.device, f.queue, &self.frame, target);
+            }
+            self.prepared = next.map(|key| (key, target));
+            let measure = s.performance.is_some();
+            #[cfg(any(test, feature = "verify"))]
+            let measure = measure || s.live.is_some();
+            let prepared = (!preview && measure).then(|| {
+                if replay_only {
+                    std::time::Duration::ZERO
+                } else {
+                    upload.elapsed()
+                }
+            });
+            canvas.render(pass, site.scissor);
+            self.slots |= if preview { 2 } else { 1 };
+            if preview {
+                return;
+            }
+            self.timings = [
+                upload.elapsed().as_secs_f64() * 1e3,
+                (recorded + replay.elapsed()).as_secs_f64() * 1e3,
+            ];
+            if let (Some(overlay), Some(prepared)) = (s.performance.as_mut(), prepared) {
+                let prepare = prepared.as_secs_f64() * 1e3;
+                overlay.record(canvas, [prepare, self.timings[0] - prepare]);
+            }
+            #[cfg(any(test, feature = "verify"))]
+            if let (Some(l), Some(prepared)) = (s.live.as_mut(), prepared) {
+                l.batch = if current.is_none() {
+                    std::time::Duration::ZERO
+                } else {
+                    upload - replay
+                };
+                l.prepare = prepared;
+                l.cache = canvas.cache_stats();
+            }
+            #[cfg(any(test, feature = "verify"))]
+            if let Some(probe) = s.probe.as_mut() {
+                probe.record(
+                    s.view.camera.zoom,
+                    self.timings,
+                    canvas.last_frame_stats(),
+                    canvas.cache_stats(),
+                );
+            }
         });
-        if changed {
-            cx.notify();
+        let previous = self.picture.take();
+        if track_damage {
+            self.picture = current.take();
+        }
+        if let (Some(scene), Some(spare)) = (&mut self.scene, current.or(previous)) {
+            scene.recycle(spare);
+        }
+        if !s.session.closed() {
+            s.session.frame_opportunity()();
+        }
+        #[cfg(any(test, feature = "verify"))]
+        if s.live.is_some()
+            && matches!(s.panels.host, Some(slew_app::dialogs::HostDialog::Unsaved))
+            && f.rt.presented("discard").is_some()
+            && f.rt.a11y_json().contains("Unsaved changes")
+        {
+            f.rt.state.live.as_mut().unwrap().veto_frame = true;
+        }
+        #[cfg(any(test, feature = "verify"))]
+        if let Some(mut live) = f.rt.state.live.take() {
+            if live.metrics()
+                && let Some((_, _, canvas)) = &self.gpu
+            {
+                if f.rt.state.frames == 1 {
+                    eprintln!("retained damage policy {:?}", f.ui.retained_damage_policy());
+                }
+                let cache = live.cache;
+                eprintln!(
+                    "frame n={} zoom={} ticks={} revision={} slots={} encode_ms={:.4} canvas_ms={:.4} ui_ms={:.4} time={:.6} scene_ms={:.4} batch_ms={:.4} prepare_ms={:.4} refresh_ms={:.5} hover_ms={:.5} draws={} instances={} pages={} entries={} bytes={} resets={} dedicated={} active={} visible={} pointer={} symbols={}",
+                    f.rt.state.frames,
+                    f.rt.state.view.camera.zoom,
+                    f.rt.state.m.editor.simulation.view.ticks,
+                    f.rt.state.revision,
+                    self.slots,
+                    self.timings[0],
+                    self.timings[1],
+                    f.update_ms + rendering.elapsed().as_secs_f64() * 1e3,
+                    live.elapsed().as_secs_f64(),
+                    recorded.as_secs_f64() * 1e3,
+                    live.batch.as_secs_f64() * 1e3,
+                    live.prepare.as_secs_f64() * 1e3,
+                    std::mem::take(&mut live.refresh).as_secs_f64() * 1e3,
+                    std::mem::take(&mut live.hover).as_secs_f64() * 1e3,
+                    canvas.last_frame_stats().draws,
+                    canvas.instances(),
+                    cache.atlas_pages,
+                    cache.atlas_entries,
+                    cache.atlas_bytes,
+                    cache.atlas_resets,
+                    cache.dedicated_textures,
+                    f.rt.state.active,
+                    f.rt.state.visible,
+                    f.rt.state.pointer.at.is_some(),
+                    f.rt.state.symbols.borrow().usage().0,
+                );
+            }
+            live.after_frame(f.rt);
+            f.rt.state.live = Some(live);
+        }
+        // The export controls depend on the logical extent of the painted slot.
+        // Refresh them once after first layout and after any resize.
+        if preview_resized {
+            f.rt.invalidate();
         }
     }
-
-    fn synchronize(
-        &mut self,
-        trigger: Trigger,
-        view: &mut GpuiWorkspace,
-        w: &mut Window,
-        cx: &mut Context<GpuiWorkspace>,
-    ) {
-        if trigger == Trigger::Close {
-            view.finish_edit(w, cx);
-        }
-        let requests = view.take_requests(cx);
-        let mut window = self.session.window();
-        let reset = requests
-            .preferences
-            .contains(&PreferenceRequest::ResetLayout);
-        let restore = requests
-            .preferences
-            .contains(&PreferenceRequest::UndoLayout);
-        if reset {
-            self.previous_window.get_or_insert(window);
-        }
-        if restore && let Some(previous) = self.previous_window.take() {
-            window = previous.bounded(w.display(cx).map(|d| d.bounds()));
-            if w.is_maximized() != previous.maximized {
-                w.zoom_window()
-            }
-            if !previous.maximized {
-                w.resize(window.size())
-            }
-        } else {
-            window::update(&mut window, reset, w, cx)
-        }
-        let layout = Layout {
-            window,
-            panels: view.layout(),
-            recovery_settings_open: view.recovery_settings_open(),
-        };
-        let Some(update) = view.model.update(cx, |m, cx| {
-            let update = self.session.synchronize(m, trigger, requests, layout)?;
-            if update.notify {
-                cx.notify();
-            }
-            Some(update)
-        }) else {
-            return;
-        };
-        view.set_loading(self.session.loading(), w, cx);
-        if update.replaced {
-            view.document_replaced(w, cx);
-        }
-        if update.title != self.title {
-            w.set_window_title(&update.title);
-            self.title = update.title;
-        }
-        view.set_document(update.document, cx);
-        if view.host_dialog().is_none()
-            && let Some(dialog) = self.session.dialog(|| view.export_preview(cx))
-        {
-            view.present_host(dialog, w, cx);
-        }
-        self.update_jobs(update.analysis, view, w, cx);
-    }
-
-    fn update_jobs(
-        &mut self,
-        analysis: Option<slew_ui::dialogs::AnalysisRequest>,
-        view: &mut GpuiWorkspace,
-        w: &mut Window,
-        cx: &mut Context<GpuiWorkspace>,
-    ) {
-        if let Some((serial, result)) =
-            self.session
-                .update_analysis(view.model.read(cx), analysis, |s| view.analysis_pending(s))
-        {
-            view.receive_analysis(serial, result, w, cx);
-        }
-        let task = view.take_generation_request();
-        if let Some((serial, result)) =
-            self.session
-                .update_generation(view.model.read(cx), task, |s| view.generation_pending(s))
-        {
-            view.receive_generation(serial, result, w, cx);
-        }
+    fn release_gpu(&mut self) {
+        self.preview = None;
+        self.prepared = None;
+        self.gpu = None;
+        self.picture = None;
     }
 }
-impl Render for DesktopApp {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.view.clone()
+
+fn main() {
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next();
+    // Keep the Windows console subsystem so packaging can capture this probe.
+    if first.as_deref() == Some(std::ffi::OsStr::new("--print-plugin-runtime")) {
+        println!(
+            r#"{{"abi":{},"private_disk_cache":{}}}"#,
+            slew_core::plugin::api::ABI_VERSION,
+            cfg!(target_os = "linux")
+        );
+        return;
     }
+    #[cfg(any(test, feature = "verify"))]
+    let (mode, path) = if first.as_deref() == Some(std::ffi::OsStr::new("--verify")) {
+        let mode = args.next().expect("missing verification mode");
+        (
+            Some(mode.into_string().expect("invalid verification mode")),
+            Some(args.next().map_or_else(|| example(0), PathBuf::from)),
+        )
+    } else {
+        (None, first.map(PathBuf::from))
+    };
+    #[cfg(not(any(test, feature = "verify")))]
+    let (mode, path) = {
+        if first.as_deref() == Some(std::ffi::OsStr::new("--verify")) {
+            eprintln!("slew: --verify requires a build with --features verify");
+            std::process::exit(2);
+        }
+        (None, first.map(PathBuf::from))
+    };
+    rune::set_app_id("slew");
+    let mut model = slew_app::WorkspaceState::default();
+    let prefs = slew_app::Preferences::load(&mut model);
+    let saved = prefs.initial_window(&model);
+    let canvas = CanvasPass::default();
+    #[cfg(target_os = "linux")]
+    let motion = canvas.motion.clone();
+    let build = move |displays: &[rune::Display], positioned| {
+        let host = window::Host::new(saved, displays, positioned);
+        let mut spec = AppSpec::without_init("Slew", host.size(), ui::view);
+        spec.min_size = Some(host.minimum());
+        spec.setup = Some(|s, wake| {
+            let _ = s.wake.set(wake);
+        });
+        spec.poll = Some(State::poll);
+        spec.on_key = Some(|s, e, tx| s.key(e, true, tx));
+        let created = host.handle.clone();
+        let released = created.clone();
+        let initial = host.current;
+        let app = spec
+            .with_init(move || State::start(path, mode, model, prefs, host))
+            .on_window(move |handle| *created.borrow_mut() = Some(handle.clone()))
+            .on_window_released(move |_| *released.borrow_mut() = None)
+            .on_key_capture(State::capture)
+            .on_key_up_capture(|s, e, tx| s.key(e, false, tx))
+            .on_modifiers(|s, m, _| {
+                s.pointer.mods = slew_app::input::modifiers(state::mods(m), MAC)
+            })
+            .on_ime(|s, e, _| s.composition(e))
+            .on_focus(|s, active, _| {
+                s.active = active;
+                if !active {
+                    s.placement = None;
+                    s.popup = None;
+                    s.m.blur();
+                    s.pointer = Default::default();
+                    s.update_hover();
+                    s.sync(Trigger::Workspace);
+                }
+                s.present()
+            })
+            .on_visibility(|s, v, _| {
+                s.visible = v;
+                s.present()
+            })
+            .on_close_request(|s, _| {
+                eprintln!("native close request");
+                s.sync(Trigger::Close);
+                if s.session.closed() {
+                    CloseResponse::Close
+                } else {
+                    CloseResponse::Defer
+                }
+            })
+            .on_quit_request(|s, _| {
+                s.sync(Trigger::Close);
+                if s.session.closed() {
+                    QuitResponse::Quit
+                } else {
+                    QuitResponse::Defer
+                }
+            })
+            .compositor(canvas)
+            .maximized(initial.maximized);
+        match initial.x.zip(initial.y) {
+            Some((x, y)) => app.logical_position((x.into(), y.into())),
+            None => app,
+        }
+    };
+    #[cfg(target_os = "linux")]
+    if let Err(error) = linux::run(build, motion) {
+        eprintln!("slew: {error}");
+        std::process::exit(1);
+    }
+    #[cfg(not(target_os = "linux"))]
+    rune::run_windows(move |displays| [window::spec(build(displays, true))]);
 }

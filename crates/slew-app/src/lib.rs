@@ -26,6 +26,7 @@ mod storage;
 #[cfg(test)]
 mod tests;
 
+pub use audio::AudioSink;
 pub use preferences::{MIN_WINDOW_SIZE, Preferences, WindowState};
 pub use runtime_rates::MAINTENANCE_INTERVAL;
 pub use session::{DesktopSession, Layout, Refresh, Trigger, Update};

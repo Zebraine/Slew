@@ -131,7 +131,8 @@ impl State {
         let pending = Arc::new(AtomicBool::new(false));
         let ready = pending.clone();
         m.presentation_origin = Some(Instant::now());
-        let session = DesktopSession::start(&mut m, prefs, path, move || {
+        let audio = crate::audio::AudioOutput::default();
+        let session = DesktopSession::start_with_audio(&mut m, prefs, path, audio, move || {
             if !ready.swap(true, Ordering::AcqRel)
                 && let Some(w) = signal.get()
             {

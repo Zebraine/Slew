@@ -10,6 +10,49 @@ use slew_editor::FileAction;
 use std::{fs, sync::mpsc};
 
 #[test]
+fn session_owns_audio_on_the_simulation_worker_until_close() {
+    use std::{
+        sync::{Arc, OnceLock},
+        thread,
+    };
+
+    struct Sink(Arc<OnceLock<thread::ThreadId>>);
+    impl crate::AudioSink for Sink {
+        fn push(&mut self, _: slew_sim::PluginAudioEvent) {
+            panic!("unexpected audio from a blank document");
+        }
+        fn clear(&mut self) {
+            self.0.get_or_init(|| thread::current().id());
+        }
+    }
+
+    let mut model = WorkspaceState::default();
+    let preferences = Preferences::at(None, &mut model);
+    let cleared = Arc::new(OnceLock::new());
+    let mut session = DesktopSession::start_with_audio(
+        &mut model,
+        preferences,
+        None,
+        Sink(cleared.clone()),
+        || {},
+    )
+    .unwrap();
+    crate::test_support::wait_until(|| session.load_ready());
+    let layout = Layout::default();
+    session
+        .synchronize(&mut model, Trigger::Startup, Requests::default(), layout)
+        .unwrap();
+    crate::test_support::wait_until(|| cleared.get().is_some());
+    assert_ne!(cleared.get(), Some(&thread::current().id()));
+    assert!(
+        session
+            .synchronize(&mut model, Trigger::Close, Requests::default(), layout)
+            .is_none()
+    );
+    assert_eq!(Arc::strong_count(&cleared), 1, "audio sink outlived close");
+}
+
+#[test]
 fn startup_wake_and_dirty_close_round_trip_without_a_window() {
     let dir = Temp::new();
     let path = dir.path("counter.lrs");

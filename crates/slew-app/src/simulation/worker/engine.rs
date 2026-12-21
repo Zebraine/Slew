@@ -335,8 +335,11 @@ fn forward_audio(sim: &mut ProjectSimulator, sink: &mut dyn AudioSink) {
     }
 }
 
-pub(super) fn run(shared: Arc<Shared>, wake: impl Fn()) {
-    let mut engine = Engine::default();
+pub(super) fn run(shared: Arc<Shared>, wake: impl Fn(), audio: Box<dyn AudioSink>) {
+    let mut engine = Engine {
+        audio,
+        ..Default::default()
+    };
     let mut next_display = Instant::now();
     loop {
         let commands = {
