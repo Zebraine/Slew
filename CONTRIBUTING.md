@@ -1,37 +1,74 @@
 # Contributing
 
-Behavioral rules and architectural constraints are in [AGENTS.md](AGENTS.md). Project specifications live under `docs/architecture/`, and architecture decisions are indexed in [docs/adr/](docs/adr/). Experiment notes and draft specifications stay locally in `experiments/` and `specs/`.
+Behavioral rules and architectural constraints are in [AGENTS.md](AGENTS.md). See the [architecture decisions](docs/adr/README.md) and any project specifications under `docs/architecture/`. Experiment notes and draft specifications stay locally in `experiments/` and `specs/`.
 
 All project documentation and dispatched task specifications are written in English; `README.zh-CN.md` is the only Chinese documentation file kept in the repository.
 
 ## Environment and Checks
 
-Use the Rust 1.100.0 toolchain pinned in `rust-toolchain.toml` and `Cargo.lock`. Linux desktop builds require Wayland, X11/XCB, xkbcommon, Fontconfig, Noto fonts and ALSA development headers, plus a Vulkan driver to run the desktop app. See [Build from source](README.md#build-from-source) for Debian/Ubuntu package commands.
-macOS requires full Xcode with Metal tools. Windows x64 uses MSVC and requires `fxc.exe` from the Windows SDK for both debug and release builds.
+Use Rust 1.100.0 from `rust-toolchain.toml` and the Rune revision locked in `Cargo.lock`. See [Build from source](README.md#build-from-source) for Debian/Ubuntu package commands.
 
-Run these checks for Rust code changes:
+- Linux builds need a C toolchain, pkg-config and ALSA development headers. Rune loads Wayland, X11/XCB, xkbcommon, Fontconfig and Vulkan at runtime. Install the Noto fonts and a Vulkan driver even for headless tests. CI uses Mesa's Lavapipe software driver from `mesa-vulkan-drivers`.
+- Windows x64 uses MSVC and the Windows SDK. macOS uses Xcode and its standard SDK. Neither build requires a separate shader compiler step (`fxc.exe` on Windows or `MetalToolchain` on macOS).
+
+Run these checks for Rust changes from the workspace root. Use a disposable profile for desktop tests. `SLEW_NO_TEST_IMAGES=1` suppresses diagnostic PNGs while retaining pixel comparisons. The memoization pass rebuilds cached Rune subtrees to detect stale results.
 
 ```sh
 cargo fmt --all -- --check
 cargo fetch --locked
 cargo check --workspace --all-targets --all-features --locked --offline
 cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
+export SLEW_NO_TEST_IMAGES=1
 cargo test --workspace --all-features --locked --offline
+RUNE_VERIFY_MEMO=1 cargo test -p slew --locked --offline
 cargo test --locked --offline -p slew-cli -p slew-file -p slew-render
+cargo run -p slew --locked --offline -- --print-plugin-runtime
 git diff --check
 ```
 
-`slew-editor` owns editing and emits ordered drawing operations. [`slew-render`](crates/slew-render/) records and replays scenes, shapes text, manages CPU tiles and exports PNGs. `slew-ui` supplies the GPUI target, uploads straight RGBA as BGRA and releases evicted textures through the window. Keep backend types out of the shared renderer.
+The runtime probe prints the plugin ABI and private cache flag without opening a window. On Linux, the offscreen suite can run with `DISPLAY` and `WAYLAND_DISPLAY` unset.
 
-When dependencies change, check both boundaries independently.
+### Desktop boundaries
+
+| Crate | Responsibility |
+| --- | --- |
+| [`slew-editor`](crates/slew-editor/) | Editing transactions, gestures and ordered canvas operations |
+| [`slew-render`](crates/slew-render/) | Scene recording and replay, text shaping, raster and tile caches, CPU export and backend-independent GPU batches |
+| [`slew-app`](crates/slew-app/) | Desktop sessions, simulation worker, workbench state, ViewModels, dialogs, input protocol and the `AudioSink` interface |
+| [`slew`](apps/slew-desktop/) | Rune windows, widgets and platform events, `rune-gpu` canvas replay and the CPAL playback sink injected into the worker |
+
+When dependencies change, inspect the shared crates and CLI independently.
 
 ```sh
-cargo tree -p slew-editor --edges normal,build,dev --locked --offline
-cargo tree -p slew-render --edges normal,build,dev --locked --offline
-cargo tree -p slew-render --edges normal,build,dev,features --locked --offline
+for package in slew-editor slew-render slew-app slew-cli; do
+  cargo tree -p "$package" --edges normal,build,dev --locked --offline
+done
 ```
 
-Both trees must stay free of GUI, GPU, windowing and audio libraries. Keep `slew-render`, `tiny-skia` and `cosmic-text` out of the editor tree. Check that the renderer feature tree excludes `serde_json/preserve_order`. Run the isolated tests after the workspace suite and build release `slew-cli` in its own Cargo invocation so GPUI's features cannot change CLI JSON key ordering.
+Keep GUI, GPU, windowing and audio libraries out of all four trees. Keep `slew-render`, `tiny-skia` and `cosmic-text` out of the editor tree and `slew-app` out of the CLI tree. The CLI builds independently with `cargo build -p slew-cli --release --locked --offline`.
+
+### Native Linux checks
+
+Use a disposable desktop profile and an isolated compositor. The probes open windows, can change settings and may play audio. Build with `--features verify` in a separate target directory to keep the normal release intact.
+
+```sh
+cargo build -p slew --release --locked --offline --features verify --target-dir target/verify
+slew=target/verify/release/slew
+"$slew" --verify smoke examples/cli/counter.lrs
+"$slew" --verify pacing examples/cli/counter.lrs
+"$slew" --verify soak examples/cli/counter.lrs
+"$slew" --verify observe examples/cli/counter.lrs
+"$slew" --verify sunset examples/cli/lumenOS/lumen_soc.lrs
+"$slew" --verify metrics examples/cli/pipeline-interrupt/pipeline-interrupt.lrs
+"$slew" --verify metrics-fit examples/course/pipeline-interrupt.lrs
+"$slew" --verify metrics-100 examples/course/pipeline-interrupt.lrs
+```
+
+- `smoke` exercises text editing, clock input and menus. `pacing` checks 60 Hz, 120 Hz, VSync, inactivity, hiding and resumption. `soak` logs 30 project and 30 circuit round trips.
+- `observe` logs focus, visibility, frames and ticks while you switch workspaces. `sunset` runs the LumenOS demo. `metrics` logs per-frame UI and canvas timings before submission and presentation. Close each of these three windows manually.
+- `metrics-fit` and `metrics-100` use Fit and centered 100% respectively. Keep the window visible on the intended display. Each probe uses foreground VSync and a 32,768 Hz tick target for six seconds, then exits. Discard the first second and divide the change in frame count by elapsed seconds. `canvas_ms` includes `encode_ms`, which includes `prepare_ms`.
+
+### CLI and plugin checks
 
 CLI integration tests use Python 3.10+ and loopback TCP. Keep the [Python SDK](crates/slew-cli/python/slew.py) standard-library only. Keep the [editor interface](crates/slew-cli/python/slew.pyi), [SDK guide](docs/python-sdk.md), [CLI guide](docs/cli.md) and command help current. Register error codes in `errors.rs` and validate script policies in `policy.rs`. The scripting suite compares SDK and stub ASTs, verifies the component catalog, runs the generated starter and exercises managed and standalone clients. Run the focused checks below. Use Ruff and a type checker when installed.
 

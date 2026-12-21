@@ -16,7 +16,7 @@
 
 # Slew
 
-A cleanroom digital logic editor and simulator written in Rust with [GPUI](https://www.gpui.rs/), offering both a native desktop workbench and a scriptable headless CLI (`slew-cli`).
+Slew is a cleanroom digital logic editor and simulator written in Rust. It pairs a native [Rune](https://github.com/anomalyco/rune) desktop workbench with a scriptable headless CLI (`slew-cli`).
 
 Design hierarchical circuits, inspect live four-state signals and advance the clock one tick at a time on the desktop, or build, route, verify and simulate the exact same `.lrs` projects from typed Python scripts and the command line.
 
@@ -26,9 +26,11 @@ Design hierarchical circuits, inspect live four-state signals and advance the cl
 - **Stable simulation across desktop and CLI** includes four-state evaluation, bounded feedback, live signal coloring, acyclic subcircuit inlining, 64-way bit-sliced combinational equivalence and parallel headless batches
 - **Scriptable CLI & typed Python SDK:** eight `slew-cli` command groups, headless PNG export of circuits, symbols and live simulation frames, LSP-ready `.pyi` stubs (`python init`), deterministic layered layout, congestion-aware routing and atomic subcircuit partitioning
 - **Wasmtime ABI 5 plugins** run sandboxed WebAssembly peripherals (including ANSI TTY, pixel framebuffer, keyboard, RTC clock and live desktop PCM buzzer) with zero WASI or host imports
-- **Modern native desktop:** standalone GPUI 0.3 workbench with 60/120 Hz/VSync frame pacing, six light/dark themes with per-mode custom colors, bilingual UI, interactive PNG export and crash recovery
+- **Rune desktop** with GPU-accelerated rendering, 60/120 Hz/VSync frame pacing, a [Performance Overlay](docs/desktop.md#performance-overlay), six light/dark themes with custom colors, bilingual UI, interactive PNG export and crash recovery
 
 ## Showcase
+
+The light and dark views below show the earlier `v0.7.4` workbench.
 
 <p align="center">
   <img src="assets/workbench-light.png" alt="Slew light workbench editing a pipelined CPU" width="49%">
@@ -74,11 +76,11 @@ Run `slew-cli --help` (or `<command> --help`) to explore `run`, `python`, `inspe
 | [Python SDK](docs/python-sdk.md) | Typed authoring (`slew`), LSP `.pyi` setup, script-owned routing/layout/partition policies |
 | [Wasm plugins](docs/plugins.md) | ABI 5 loading, dependency resolution, fuel/memory limits, Lumen I/O and module caching |
 | [Project formats](docs/formats.md) | Native `.lrs` v1 binary CBOR contract, frozen legacy `.circ` XML support and conversion |
-| [Roadmap](docs/roadmap.md) & [ADRs](docs/adr/README.md) | Completed milestones, upcoming work and architecture decision records |
+| [Roadmap](docs/roadmap.md) & [ADRs](https://github.com/Zebraine/slew/blob/main/docs/adr/README.md) | Completed milestones, upcoming work and architecture decision records |
 
 ## Build from Source
 
-Requires the pinned **Rust 1.100.0** toolchain (`rust-toolchain.toml`). Build the desktop and CLI separately so GPUI features do not affect CLI JSON key ordering:
+Use **Rust 1.100.0** from `rust-toolchain.toml`. The workspace pins `anomalyco/rune` to `be5483d`. The CLI builds independently of the desktop and audio libraries.
 
 ```bash
 cargo fetch --locked
@@ -89,23 +91,29 @@ cargo run -p slew --release --locked --offline -- examples/course/redirect-pipel
 <details>
 <summary>Platform GUI build dependencies</summary>
 
-Only needed when building the desktop (`slew-cli` needs none):
+The desktop uses Vulkan on Linux, DirectX 12 on Windows and Metal on macOS.
 
-- **Debian / Ubuntu:** `sudo apt-get update && sudo apt-get install -y build-essential pkg-config libasound2-dev libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 fontconfig fonts-noto-core fonts-noto-mono fonts-noto-cjk` (plus a Vulkan driver)
-- **macOS:** full Xcode with Metal tools
-- **Windows x64:** MSVC and Windows SDK with `fxc.exe`
+- On **Debian / Ubuntu**, install ALSA headers for compilation and a Vulkan driver even for offscreen tests. The following packages include Mesa's Lavapipe software driver.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for workspace checks, plugin checkers and release packaging.
+  ```sh
+  sudo apt-get update
+  sudo apt-get install -y build-essential pkg-config libasound2-dev \
+    libwayland-client0 libx11-6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 \
+    libvulkan1 mesa-vulkan-drivers fontconfig fonts-noto-core fonts-noto-mono fonts-noto-cjk
+  ```
+
+- **Windows x64** uses MSVC and the Windows SDK.
+- **macOS** uses Xcode with the standard macOS SDK.
+
+See [CONTRIBUTING.md](https://github.com/Zebraine/slew/blob/main/CONTRIBUTING.md) for workspace checks, native probes and release packaging.
 
 </details>
 
 ## Acknowledgements
 
-Slew would not exist without these projects:
-
-- **Logisim-ITA** (`v2.16.2.2`): the historical behavioral reference and legacy `.circ` compatibility target that inspired this cleanroom Rust implementation.
-- **[GPUI](https://www.gpui.rs/)** (Zed Industries): powering the current native desktop workbench, canvas renderer and live simulation controls.
-- **[egui](https://github.com/emilk/egui)**: powered the early versions of the desktop interface before the standalone GPUI migration.
+- **Logisim-ITA** (`v2.16.2.2`) inspired this cleanroom implementation and remains the historical behavioral reference for legacy `.circ` compatibility.
+- **[Rune](https://github.com/anomalyco/rune)** powers the current native, GPU-rendered desktop workbench.
+- **[GPUI](https://www.gpui.rs/)** by Zed Industries powered the desktop from `v0.6.x` through `v0.7.4`. **[egui](https://github.com/emilk/egui)** powered the earliest versions.
 
 Thank you to all their authors and contributors.
 

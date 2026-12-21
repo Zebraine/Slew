@@ -2,7 +2,7 @@
 
 [Docs index](README.md) · [Project README](../README.md) · [Plugins](plugins.md) · [Project formats](formats.md)
 
-The desktop workbench uses standalone **GPUI 0.3** on top of the GUI-free `slew-editor`, simulator, file codecs and Wasmtime plugin host.
+The [Rune](https://github.com/anomalyco/rune) desktop workbench (`slew`) renders circuits on the GPU. It shares the editor, Stable simulator, file codecs and Wasmtime plugin host with the [headless CLI](cli.md).
 
 ## First circuit
 
@@ -43,6 +43,15 @@ Slew stores `slew/preferences.json` under the user configuration directory. On L
 - **Fonts**: **Settings → Editor** selects the default font family (Dialog, Monospace or Serif), size, bold and italic for new labels. Remembered templates retain edited fonts; if no system serif face is installed, Serif falls back to the proportional font with a warning.
 - The desktop and CLI write **v19** preferences. For supported files through v18, missing color settings use the **Default** scheme with empty overrides. A missing `appearance.max_frame_rate` in v17 and earlier defaults to **120 Hz**. Both hosts reject unknown fields in the simulation and plugin sections. Remove obsolete fields before retrying.
 
+## Performance Overlay
+
+Press **F12** or click **FPS** in the status bar to show or hide the overlay. A custom F12 shortcut takes precedence. The overlay starts off each session and leaves preferences and projects unchanged. It replaces the status bar’s rate readouts while visible. You can pan, zoom and select through the card in the upper-right corner of the canvas.
+
+- **UI** shows frames submitted per second and the mean interval between submissions. An idle window can show zero FPS because sampling uses normal workbench updates.
+- **Prepare + encode** shows CPU time for the last canvas pass. **GPU** counts draws and instances. Reading these values requires no GPU wait.
+- **Atlas**, **Dedicated textures** and **Symbols** track texture pages, entries, dedicated textures and symbol cache usage. Atlas MiB measures allocated GPU texture capacity.
+- **Ticks** compares the target and actual simulation rates. **Circuit** counts components and wires in the active circuit.
+
 ## Exporting PNG images
 
 1. Choose **File → Export Image…** in the circuit or appearance editor. The preview opens with the current camera and theme. Drag with the left or middle mouse button to pan; scroll or pinch to zoom around the pointer.
@@ -52,6 +61,6 @@ Slew stores `slew/preferences.json` under the user configuration directory. On L
 
 ## Platform notes
 
-- Linux packages target Ubuntu 24.04 and require a Vulkan driver, Wayland or X11, xkbcommon, Fontconfig, ALSA runtime libraries, and Noto Sans / Noto Sans Mono / Noto Sans CJK SC fonts.
+- **Linux x86-64** packages target Ubuntu 24.04. Install a Vulkan driver, Wayland or X11/XCB, xkbcommon, Fontconfig, ALSA runtime libraries and Noto Sans / Noto Sans Mono / Noto Sans CJK SC fonts. Interactive checks have covered Wayland and Xwayland.
+- **Windows x86-64** uses DirectX 12. **macOS 15 or later** uses Metal on Apple Silicon. CI checks both platforms and release jobs build the native packages. Interactive verification on Windows and macOS is still pending. Windows packages are unsigned and macOS bundles are unsigned and unnotarized.
 - Dark mode outlines custom subcircuit artwork and plugin boundaries; plugin authors control interior contrast.
-- Windows and macOS release packages are currently unsigned and unnotarized, and manual interactive verification has covered Linux (Wayland and X11) only.
