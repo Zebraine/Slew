@@ -47,3 +47,18 @@ The clocked workloads had four initial pairs and six follow-up pairs. The plugin
 All four wide pairs cleared the 10% throughput gate (+14.1% to +25.8%). The scoped wide Callgrind run recorded 88,356,731 → 70,939,602 instructions. Each build executed the same logical work, with matching step counts, ticks, diagnostics and digests. The CPU and plugin workloads showed small throughput losses. Stage 0 used an earlier build and a different process order. The decision uses the paired Stage 4 baseline.
 
 Keep the indexed boundary reads. End this round of single-thread optimization here. More changes to scheduling, queues or allocation would need a representative target with a measured bottleneck and a separate comparison.
+
+## Stable evaluator with ABI 5
+
+This separate comparison uses `4257acc` → `74bc61e` on Linux, i5-12600KF logical CPU 8, Rust 1.100.0. At 32,768 Hz, native desktop samples attributed 15.18% of Pipeline Fit simulation cycles to `Simulator::schedule_storage` and 11.58% of Greeter cycles to `BitRead::get` at 120 Hz. The changes streamline storage sampling and gathered reads, drain a topological bitset directly into dense resolution, and reuse plugin input buffers.
+
+Each workload used four fresh release process pairs, alternating which binary ran first, with `--no-default-features --locked` and three warmup runs. The rates are medians across processes. All pairs matched the four-state digests above, ticks, steps, pass counts, instruction counts and plugin calls.
+
+| Workload | Runs per process | Iterations/s before → after | Change | Settle p95 before → after (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| Wide | 160 | 2,209,657 → 2,686,519 | +21.6% | 0.327 → 0.308 |
+| Deep | 32 | 76,439 → 105,089 | +37.5% | 13.806 → 9.928 |
+| Single-cycle | 180 | 106,460 → 121,539 | +14.2% | 20.709 → 17.632 |
+| Plugin | 100 | 253,196 → 279,505 | +10.4% | 4.589 → 4.268 |
+
+The range divided by the median reached 15.2% on baseline Deep and 5.7% on candidate Wide. Every candidate process still exceeded its paired baseline. Independent full-speed runs of 32,768 ticks improved from 39,620 to 48,930 ticks/s on Pipeline and 39,346 to 47,711 ticks/s on LumenOS Greeter.
