@@ -209,3 +209,92 @@ fn shorted_source_bits_and_splitter_pulls_keep_distinct_dependencies() {
         }
     }
 }
+
+#[test]
+fn uniform_slices_match_per_bit_resolution_and_reject_irregular_runs() {
+    use crate::combinational::{InputBit, Source};
+
+    let slots = BTreeMap::from([((1, 0), 0), ((2, 0), 1)]);
+    let compile =
+        |input: &Input| Read::compile(input, &slots, &[false; 2], &[Packed::known(32, 0); 2]);
+    let run = |start: u8, width: u8, pull| Input {
+        port: (3, 1),
+        connected: true,
+        bits: (start..start + width)
+            .map(|bit| InputBit {
+                sources: vec![Source { port: (1, 0), bit }],
+                pull,
+            })
+            .collect(),
+    };
+    for (start, width) in [(31, 1), (3, 8), (16, 16), (0, 32)] {
+        for pull in FOUR {
+            let read = compile(&run(start, width, pull));
+            if pull != Bit::Unknown {
+                assert!(matches!(read, Read::ResolvedSlice(0, s, w, p)
+                    if (s, w, p) == (start, width, pull)));
+            }
+            for phase in 0..4 {
+                let drive = Packed::gather((0..32).map(|i| FOUR[(i + phase) % 4]));
+                let expected = Packed::gather((start..start + width).map(|bit| {
+                    BitRead::Resolved(Box::new([BitRead::Slot(0, bit)]), pull).get(&[drive])
+                }));
+                assert_eq!(read.get(&[drive]), expected);
+            }
+        }
+    }
+
+    let regular = run(0, 8, Bit::One);
+    let mut mixed = regular.clone();
+    mixed.bits[4].pull = Bit::Zero;
+    let mut sparse = regular.clone();
+    sparse.bits[4].sources[0].bit = 17;
+    let mut switched = regular.clone();
+    switched.bits[4].sources[0].port = (2, 0);
+    let mut shared = regular;
+    shared.bits[4].sources.push(Source {
+        port: (2, 0),
+        bit: 4,
+    });
+    for input in [mixed, sparse, switched, shared, run(25, 8, Bit::One)] {
+        assert!(matches!(compile(&input), Read::Gather(_)));
+    }
+}
+
+#[test]
+fn pulled_high_byte_ignores_unrelated_changes_but_tracks_unknown_and_error() {
+    let mut c = Circuit::default();
+    let mut splitter = Component::new(Kind::Splitter, Point::new(600, 500));
+    splitter.bits = 32;
+    splitter.splitter.fanout = 2;
+    splitter.splitter.mapping = [Some(0); 32];
+    splitter.splitter.mapping[24..].fill(Some(1));
+    let mut pin = Component::new(Kind::Pin, splitter.ports()[0]);
+    pin.bits = 32;
+    c.add_component(pin);
+    pull(&mut c, splitter.ports()[2], Pull::One);
+    let split = c.add_component(splitter);
+    let gate = c.add_component(component(Kind::Gate(Gate::Buffer), 8));
+    link(&mut c, (split, 2), (gate, 1), "upper");
+    let plan = CompiledCircuit::new(&c);
+    assert!(matches!(
+        plan.0.instructions[0].inputs[0].1,
+        Read::ResolvedSlice(_, 24, 8, Bit::One)
+    ));
+    let mut eval = plan.evaluator();
+    for (drive, expected, count) in [
+        (Value::known(32, 0), Value::known(8, 0), 1),
+        (Value::known(32, 0x00ff_ffff), Value::known(8, 0), 0),
+        (Value::known(32, 0x81ff_ffff), Value::known(8, 0x81), 1),
+        (Value::filled(32, Bit::Unknown), Value::known(8, 255), 1),
+        (
+            Value::filled(32, Bit::Error),
+            Value::filled(8, Bit::Error),
+            1,
+        ),
+    ] {
+        eval.evaluate_cached(|_| Some(drive)).unwrap();
+        assert_eq!(eval.stats().unwrap().instructions, count);
+        assert_eq!(eval.value((gate, 0)), Some(expected));
+    }
+}

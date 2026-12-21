@@ -15,7 +15,7 @@ pub(super) fn consumers(instructions: &[Instruction], initial: &[Packed]) -> Vec
                 Read::Direct(slot) => {
                     reads.insert(*slot, u32::MAX);
                 }
-                Read::Slice(slot, start, width) => {
+                Read::Slice(slot, start, width) | Read::ResolvedSlice(slot, start, width, _) => {
                     *reads.entry(*slot).or_default() |= crate::packed::mask(*width) << start;
                 }
                 Read::Gather(bits) => {

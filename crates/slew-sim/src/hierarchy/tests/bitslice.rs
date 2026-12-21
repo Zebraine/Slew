@@ -244,3 +244,29 @@ fn feedback_and_width_mismatches_cannot_enter_the_batch_program() {
         assert!(error.to_string().contains(reason), "{error}");
     }
 }
+
+#[test]
+fn pulled_splitter_slices_match_stable_in_all_lanes() {
+    for width in [1, 8, 16, 32] {
+        for pull in [Pull::Zero, Pull::One, Pull::Error] {
+            let mut project = Project::default();
+            let c = &mut project.main_circuit_mut().circuit;
+            let mut splitter = Component::new(Kind::Splitter, Point::new(300, 300));
+            splitter.bits = 32;
+            splitter.splitter.fanout = 2;
+            splitter.splitter.mapping = [None; 32];
+            splitter.splitter.mapping[32 - width..].fill(Some(0));
+            let mut input = Component::new(Kind::Pin, splitter.ports()[0]);
+            input.bits = 32;
+            let mut output = Component::new(Kind::Pin, splitter.ports()[1]);
+            output.bits = width as u8;
+            output.output = true;
+            let mut resistor = Component::new(Kind::PullResistor, output.position);
+            resistor.bus.pull = pull;
+            for component in [splitter, input, output, resistor] {
+                c.add_component(component);
+            }
+            compare(&project);
+        }
+    }
+}

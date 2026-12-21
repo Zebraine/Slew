@@ -88,6 +88,7 @@ struct Instruction {
 enum Read {
     Constant(Packed),
     Slice(usize, u8, u8),
+    ResolvedSlice(usize, u8, u8, Bit),
     Direct(usize),
     Gather(Box<[BitRead]>),
 }
@@ -143,6 +144,28 @@ impl Read {
         known: &[bool],
         values: &[Packed],
     ) -> Self {
+        // Match raw drives before allocating a source list per bit. Known
+        // slots still go through constant folding, even with a pull.
+        if let Some(first) = input.bits.first()
+            && let [source] = first.sources.as_slice()
+            && let slot = slots[&source.port]
+            && !known[slot]
+            && usize::from(source.bit) + input.bits.len() <= usize::from(values[slot].width)
+            && input.bits.iter().enumerate().all(|(offset, bit)| {
+                bit.pull == first.pull
+                    && matches!(bit.sources.as_slice(), [s]
+                        if s.bit == source.bit + offset as u8 && slots[&s.port] == slot)
+            })
+        {
+            let width = input.bits.len() as u8;
+            return if first.pull != Bit::Unknown {
+                Self::ResolvedSlice(slot, source.bit, width, first.pull)
+            } else if width == values[slot].width {
+                Self::Direct(slot)
+            } else {
+                Self::Slice(slot, source.bit, width)
+            };
+        }
         let bits: Box<[_]> = input
             .bits
             .iter()
@@ -174,17 +197,6 @@ impl Read {
             .collect();
         if bits.iter().all(|b| matches!(b, BitRead::Constant(_))) {
             Self::Constant(Packed::gather(bits.iter().map(|b| b.get(values))))
-        } else if let Some(&BitRead::Slot(slot, start)) = bits.first()
-            && usize::from(start) + bits.len() <= usize::from(values[slot].width)
-            && bits.iter().enumerate().all(
-                |(i, b)| matches!(b, BitRead::Slot(s, bit) if *s == slot && usize::from(*bit) == i + usize::from(start)),
-            )
-        {
-            if start == 0 && usize::from(values[slot].width) == bits.len() {
-                Self::Direct(slot)
-            } else {
-                Self::Slice(slot, start, bits.len() as u8)
-            }
         } else {
             Self::Gather(bits)
         }
@@ -195,6 +207,18 @@ impl Read {
             Self::Constant(value) => *value,
             Self::Direct(slot) => values[*slot],
             Self::Slice(slot, start, width) => values[*slot].slice(*start, *width),
+            Self::ResolvedSlice(slot, start, width, pull) => {
+                let mut value = values[*slot].slice(*start, *width);
+                // Only released bits see the pull. Strong errors survive it.
+                match pull {
+                    Bit::One => value.val |= value.unk,
+                    Bit::Error => value.err |= value.unk,
+                    Bit::Zero => {}
+                    Bit::Unknown => return value,
+                }
+                value.unk = 0;
+                value
+            }
             Self::Gather(bits) => Packed::gather(bits.iter().map(|b| b.get(values))),
         }
     }

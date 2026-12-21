@@ -321,6 +321,11 @@ impl BitRead {
 }
 impl Read {
     fn gather_size(&self) -> usize {
+        // Keep the conservative work and memory budgets of the original
+        // gather (one resolved bit and its single source per position).
+        if let Self::ResolvedSlice(_, _, width, _) = self {
+            return usize::from(*width) * 2;
+        }
         let Self::Gather(bits) = self else {
             return 0;
         };
@@ -344,6 +349,13 @@ impl Read {
             Self::Direct(s) => out.copy_from_slice(&slots[*s]),
             Self::Slice(s, start, w) => {
                 out.copy_from_slice(&slots[*s][usize::from(*start)..usize::from(*start + *w)])
+            }
+            Self::ResolvedSlice(s, start, w, pull) => {
+                let drive = &slots[*s][usize::from(*start)..usize::from(*start + *w)];
+                let pull = Plane::splat(*pull);
+                for (p, &bit) in out.iter_mut().zip(drive) {
+                    *p = Plane::choose(bit.unk, pull, bit);
+                }
             }
             Self::Gather(bits) => {
                 for (p, b) in out.iter_mut().zip(bits) {
