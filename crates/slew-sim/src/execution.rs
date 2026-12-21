@@ -85,8 +85,8 @@ impl Entry {
     /// (the counter with separate enable). One stack span serves the batch.
     pub fn sample_state<'a>(&self, values: &[Value], scratch: &'a mut [Value; 9]) -> &'a [Value] {
         let ports = &mut scratch[..self.ports.len()];
-        for (port, value) in ports.iter_mut().zip(self.values(values)) {
-            *port = value;
+        for (index, port) in ports.iter_mut().enumerate() {
+            *port = self.port(index, values);
         }
         ports
     }
