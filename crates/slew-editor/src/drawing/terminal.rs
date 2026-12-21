@@ -61,7 +61,7 @@ pub(super) fn draw(
                         at(row, 0),
                         Align::LeftTop,
                         String::from_utf16_lossy(line),
-                        font,
+                        font.clone(),
                         rgba(c.io.on_color),
                     );
                 }

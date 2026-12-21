@@ -135,7 +135,13 @@ fn zoom_scales_layout_and_glyph_origins_across_raster_levels() {
             Align::RightCenter,
         ),
     ] {
-        let mut op = TextOp::new(PointF::new(7.75, -3.125), align, text, font, Rgba8::WHITE);
+        let mut op = TextOp::new(
+            PointF::new(7.75, -3.125),
+            align,
+            text,
+            font.clone(),
+            Rgba8::WHITE,
+        );
         op.rotation = turn;
         op.bold_offset = 0.5;
         let base = system.measure(&op, 1.);
@@ -193,4 +199,66 @@ fn live_tiles_share_the_smallest_upper_level_across_device_scales() {
     let next = system.label(&op, 1.501, RasterMode::Live).unwrap();
     assert_eq!(next.em, 12.5);
     assert_eq!(next.metrics(&op), tile.metrics(&op));
+}
+
+#[test]
+fn named_families_share_the_inventory_and_keep_distinct_layouts_and_ink() {
+    let fonts = Fonts::default();
+    let names = fonts.families();
+    assert!(Arc::ptr_eq(&names, &fonts.clone().families()));
+    assert!(!names.is_empty());
+    assert!(
+        names
+            .windows(2)
+            .all(|pair| pair[0].to_lowercase() < pair[1].to_lowercase())
+    );
+    let name = fonts
+        .system
+        .borrow()
+        .db()
+        .family_name(&Family::Monospace)
+        .to_owned();
+    assert!(names.contains(&name));
+    let mut text = TextSystem::new(fonts.clone());
+    let mut op = TextOp::new(
+        PointF::ZERO,
+        Align::Center,
+        "Wi",
+        Font::proportional(14.),
+        Rgba8::WHITE,
+    );
+    let sans = text.label(&op, 1., RasterMode::Exact).unwrap();
+    let named = |family| {
+        Font::artwork(
+            &slew_core::ArtworkFont {
+                family,
+                size: 14,
+                ..Default::default()
+            },
+            1.,
+        )
+    };
+    op.font = named(name.clone());
+    assert_eq!(op.font.family, FontFamily::Named(name.as_str().into()));
+    let layout = text.layout(&op);
+    assert!(
+        fonts
+            .system
+            .borrow()
+            .db()
+            .face(layout.glyphs[0].font)
+            .unwrap()
+            .families
+            .iter()
+            .any(|(family, _)| *family == name)
+    );
+    let ink = text.label(&op, 1., RasterMode::Exact).unwrap();
+    assert!(!Rc::ptr_eq(&ink, &sans));
+    op.font = named("Missing Family 58C331".into());
+    let fallback = text.label(&op, 1., RasterMode::Exact).unwrap();
+    assert_eq!(fallback.tiles[0].1.rgba, sans.tiles[0].1.rgba);
+    for family in ["Missing Mono 58C331", "Monospaced"] {
+        op.font = named(family.into());
+        assert_eq!(text.layout(&op).glyphs[0].font, layout.glyphs[0].font);
+    }
 }

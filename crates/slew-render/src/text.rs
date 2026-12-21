@@ -38,15 +38,22 @@ impl RasterMode {
     }
 }
 
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+#[derive(Clone, Eq, Hash, PartialEq)]
 struct Face {
-    family: u8,
+    family: FontFamily,
     italic: bool,
 }
 impl Face {
+    fn name_bytes(&self) -> usize {
+        match &self.family {
+            FontFamily::Named(name) => name.len(),
+            _ => 0,
+        }
+    }
+
     fn of(op: &TextOp) -> Self {
         Self {
-            family: op.font.family as u8,
+            family: op.font.family.clone(),
             italic: op.font.italic,
         }
     }
@@ -161,6 +168,14 @@ impl Ink {
 pub struct Fonts {
     system: Rc<RefCell<FontSystem>>,
     serif: bool,
+    families: Arc<[String]>,
+}
+
+impl Fonts {
+    /// Family names from the same database used to shape document text.
+    pub fn families(&self) -> Arc<[String]> {
+        self.families.clone()
+    }
 }
 
 pub(crate) struct TextSystem {
@@ -227,7 +242,17 @@ impl Default for Fonts {
                 ..Default::default()
             })
             .is_some();
+        let mut families: Vec<_> = db
+            .faces()
+            .flat_map(|face| &face.families)
+            .map(|(name, _)| name)
+            .filter(|name| !name.trim().is_empty())
+            .cloned()
+            .collect();
+        families.sort_by_cached_key(|name| name.to_lowercase());
+        families.dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
         Self {
+            families: families.into(),
             system: Rc::new(RefCell::new(FontSystem::new_with_locale_and_db(
                 "zh-CN".into(),
                 db,
@@ -436,8 +461,31 @@ impl TextSystem {
         if let Some(hit) = self.layouts.get(&key as &dyn Lookup<Face>) {
             return hit;
         }
-        let font = op.font;
-        let family = match font.family {
+        let font = &op.font;
+        let family = match &font.family {
+            FontFamily::Named(name) => {
+                let requested = Family::Name(name);
+                let db = self.fonts.system.borrow();
+                if db
+                    .db()
+                    .query(&fontdb::Query {
+                        families: &[requested],
+                        ..Default::default()
+                    })
+                    .is_some()
+                {
+                    requested
+                } else {
+                    let hint = name.to_lowercase();
+                    if hint.contains("mono") {
+                        Family::Monospace
+                    } else if self.fonts.serif && hint.contains("serif") && !hint.contains("sans") {
+                        Family::Serif
+                    } else {
+                        Family::SansSerif
+                    }
+                }
+            }
             FontFamily::Proportional => Family::SansSerif,
             FontFamily::Monospace => Family::Monospace,
             FontFamily::Serif if self.fonts.serif => Family::Serif,
@@ -489,7 +537,7 @@ impl TextSystem {
                 glyphs: glyphs.into_boxed_slice(),
             }
         };
-        let cost = key.text.len() + size_of_val(layout.glyphs.as_ref());
+        let cost = key.text.len() + key.style.name_bytes() + size_of_val(layout.glyphs.as_ref());
         self.layouts.insert(
             Key {
                 text: Arc::from(key.text),
@@ -636,7 +684,9 @@ impl TextSystem {
                 .map(|(offset, pixels)| (offset, Rc::new(Bitmap::new(pixels))))
                 .collect();
         }
-        let cost = ink.tiles.iter().map(|(_, b)| b.cost()).sum::<usize>() + key.text.len();
+        let cost = ink.tiles.iter().map(|(_, b)| b.cost()).sum::<usize>()
+            + key.text.len()
+            + key.style.face.name_bytes();
         Ok(self.cache.insert(
             Key {
                 text: Arc::from(key.text),
