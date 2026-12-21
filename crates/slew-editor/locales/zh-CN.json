@@ -1129,6 +1129,7 @@
     "View {}": "查看 {}",
     "Viewing this instance. Edits change the shared circuit definition.": "正在查看此实例。编辑会修改共享的电路定义。",
     "Viewport": "视口",
+    "Wasm plugins (*.wasm)": "Wasm 插件 (*.wasm)",
     "Wasm plugins provide component graphics and behavior.": "Wasm 插件提供元件图形与仿真行为。",
     "West": "西",
     "When both project paths fail, try the same .wasm file name in this folder. Subfolders are skipped. Confirm in Project Options to update the project path.": "项目的两条路径都无效时，只尝试此目录下的同名 .wasm 文件。仅在“项目选项”中确认后才更新项目路径。",

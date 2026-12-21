@@ -1129,6 +1129,7 @@
     "View {}": "View {}",
     "Viewing this instance. Edits change the shared circuit definition.": "Viewing this instance. Edits change the shared circuit definition.",
     "Viewport": "Viewport",
+    "Wasm plugins (*.wasm)": "Wasm plugins (*.wasm)",
     "Wasm plugins provide component graphics and behavior.": "Wasm plugins provide component graphics and behavior.",
     "West": "West",
     "When both project paths fail, try the same .wasm file name in this folder. Subfolders are skipped. Confirm in Project Options to update the project path.": "When both project paths fail, try the same .wasm file name in this folder. Subfolders are skipped. Confirm in Project Options to update the project path.",

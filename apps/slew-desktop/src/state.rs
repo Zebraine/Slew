@@ -349,6 +349,7 @@ impl State {
             }
             return false;
         }
+        self.launch_native_dialog(tx);
         self.shell.flush(tx);
         // Home, End and repeated issue jumps can target the same row after
         // a wheel scroll. Rune's selection reveal only fires on a key change.
@@ -468,6 +469,9 @@ impl State {
         });
     }
     pub fn act(&mut self, a: Action, at: [f32; 2]) {
+        if self.native_dialog_active() {
+            return;
+        }
         if matches!(
             a,
             Action::Open(..) | Action::Tool(_) | Action::Plugin(..) | Action::Issue(_)
@@ -627,6 +631,9 @@ impl State {
         }
     }
     pub fn key(&mut self, e: &KeyEvent, down: bool, tx: &mut Tx) -> bool {
+        if self.native_dialog_active() {
+            return true;
+        }
         let repeat = down && tx.key_repeat();
         if self.edit.is_some() {
             return true;

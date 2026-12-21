@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 use crate::{State, state::Edit};
+mod native;
 use slew_app::{
     Trigger,
     dialogs::{
@@ -20,6 +21,7 @@ type Scan = std::thread::JoinHandle<(u64, picker::Op, Result<picker::Outcome, St
 #[derive(Default)]
 pub struct Shell {
     scans: Vec<Scan>,
+    native: native::Dialog,
     show_entry: Option<usize>,
     pub nav: Navigation,
     pub layout: Option<slew_app::workspace::WorkspaceLayout>,
@@ -106,7 +108,11 @@ impl State {
         self.shell.reassign = None;
         self.panels.present_host(h);
         if self.panels.picker().is_some_and(|p| !p.scanned) {
-            self.pick(picker::Op::Refresh)
+            if self.m.settings.files.file_dialog == slew_editor::FileDialogMode::System {
+                self.shell.native = native::Dialog::Queued;
+            } else {
+                self.pick(picker::Op::Refresh)
+            }
         }
     }
     fn pick(&mut self, op: picker::Op) {
@@ -136,11 +142,17 @@ impl State {
                     && let Some(update) = self.panels.receive_picker(serial, &op, result)
                 {
                     changed = true;
+                    if matches!(op, picker::Op::Choose(_)) {
+                        self.shell.native = native::Dialog::Idle;
+                    }
                     match update {
                         picker::Update::Pick(path) => {
                             let memory =
                                 matches!(self.panels.host, Some(HostDialog::MemoryPicker { .. }));
                             self.answer(Response::Pick(path));
+                            if let picker::Op::Choose(original) = op {
+                                self.confirm_native_overwrite(&original);
+                            }
                             if memory
                                 && self.panels.host.is_none()
                                 && let Some(t) = self.m.editor.memory_import_target()
@@ -154,6 +166,14 @@ impl State {
                             }
                             if changed {
                                 tx.scroll_to_instant("listing", 0., 0.);
+                            }
+                        }
+                        picker::Update::Error if matches!(op, picker::Op::Choose(_)) => {
+                            // Keep the validation message visible while loading the fallback list.
+                            let error = self.panels.picker_mut().and_then(|p| p.error.take());
+                            self.pick(picker::Op::Refresh);
+                            if let Some(p) = self.panels.picker_mut() {
+                                p.error = error;
                             }
                         }
                         picker::Update::Error => {}

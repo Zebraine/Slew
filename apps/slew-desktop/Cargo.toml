@@ -26,7 +26,7 @@ slew-preferences.workspace = true
 slew-editor.workspace = true
 slew-render.workspace = true
 slew-app.workspace = true
-rune = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false, features = ["text-full", "embedded-fonts", "uber-shaders", "wgsl-compiler", "accessibility", "retained-paint", "partial-damage", "text-edit", "virtual-list"] }
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false, features = ["text-full", "embedded-fonts", "uber-shaders", "wgsl-compiler", "accessibility", "retained-paint", "partial-damage", "text-edit", "virtual-list", "native-file-dialog"] }
 rune-gpu = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false }
 rune-window = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879" }
 

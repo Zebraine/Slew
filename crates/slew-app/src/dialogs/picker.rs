@@ -363,6 +363,8 @@ pub enum Op {
     Home,
     Raw,
     Visit(PathBuf),
+    /// A complete selection returned by a host picker, validated off the UI thread.
+    Choose(PathBuf),
     Format(Format),
     Select(usize, bool),
     Submit,
@@ -396,17 +398,19 @@ impl Request {
     /// Resolve the complete listing for callers that virtualize directory rows.
     /// Like `resolve`, this must run off the foreground thread.
     pub fn resolve_all(self) -> Result<Outcome, String> {
-        Picker::resolve_with_limit(
-            self.mode,
-            self.directory,
-            self.path,
-            self.submit,
-            usize::MAX,
-        )
+        self.resolve_with_limit(usize::MAX)
     }
 
     pub fn resolve(self) -> Result<Outcome, String> {
-        Picker::resolve(self.mode, self.directory, self.path, self.submit)
+        self.resolve_with_limit(LIMIT)
+    }
+
+    fn resolve_with_limit(self, limit: usize) -> Result<Outcome, String> {
+        if let Op::Choose(path) = self.op {
+            // A directory returned for a file request is invalid, not a request to navigate.
+            return self.mode.validate(path).map(Outcome::Pick);
+        }
+        Picker::resolve_with_limit(self.mode, self.directory, self.path, self.submit, limit)
     }
 }
 pub enum Update {
@@ -480,7 +484,7 @@ impl super::DialogState {
         let mut directory = p.directory.clone();
         let mut submit = false;
         match &op {
-            Op::Refresh => {}
+            Op::Refresh | Op::Choose(_) => {}
             Op::Raw => {
                 p.raw = true;
                 let path = p.path.clone();

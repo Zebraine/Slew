@@ -659,3 +659,47 @@ fn installed_fonts_in_settings_and_inspector() {
     assert_eq!(Form::target(&w.rt.state.m).unwrap().font.family, first);
     w.close();
 }
+
+#[test]
+fn native_picker_setting_persists_and_unavailable_portal_resumes_builtin() {
+    use slew_editor::FileDialogMode;
+    let profile = Profile::new("native-setting");
+    let mut w = profile.window();
+    w.click("settings");
+    w.click("category7");
+    w.pref("system");
+    assert_eq!(
+        w.rt.state.m.settings.files.file_dialog,
+        FileDialogMode::System
+    );
+    w.click("dismiss");
+    w.close();
+    drop(w);
+
+    let mut w = profile.window();
+    assert_eq!(
+        w.rt.state.m.settings.files.file_dialog,
+        FileDialogMode::System
+    );
+    w.act(A::File(F::Open));
+    assert!(w.rt.file_dialog().is_some());
+    assert!(w.rt.presented("filename").is_none());
+    w.rt.refuse_file_dialog("No session portal");
+    w.picker_ready();
+    assert!(w.rt.file_dialog().is_none());
+    assert!(w.rt.presented("filename").is_some());
+    w.click("cancel");
+    w.click("settings");
+    w.click("category7");
+    w.pref("builtIn");
+    w.click("dismiss");
+    assert_eq!(
+        w.rt.state.m.settings.files.file_dialog,
+        FileDialogMode::BuiltIn
+    );
+    w.act(A::File(F::Open));
+    w.picker_ready();
+    assert!(w.rt.file_dialog().is_none());
+    w.click("cancel");
+    w.close();
+}

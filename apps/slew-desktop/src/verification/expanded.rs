@@ -1264,3 +1264,5 @@ fn guarded_dialog_keys() {
     assert!(w.rt.state.panels.host.is_none() && w.rt.state.doc.dirty);
     w.close();
 }
+
+mod native;
