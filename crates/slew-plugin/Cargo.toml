@@ -13,7 +13,7 @@ plugin-metrics = ["slew-plugin-api/plugin-metrics"]
 slew-plugin-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-wasmparser = { version = "=0.239.0", default-features = false, features = ["std", "validate", "features"] }
+wasmparser = { version = "=0.236.1", default-features = false, features = ["std", "validate", "features"] }
 wasmtime = { version = "=36.0.20", default-features = false, features = ["std", "runtime", "cranelift", "parallel-compilation", "cache"] }
 rayon = { version = "=1.12.0" }
 sha2 = { version = "=0.10.9" }

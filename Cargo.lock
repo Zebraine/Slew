@@ -2333,7 +2333,7 @@ version = "0.8.0"
 dependencies = [
  "getrandom 0.4.3",
  "postcard",
- "roxmltree 0.20.0",
+ "roxmltree 0.21.2",
  "serde",
  "serde_cbor",
  "serde_json",
@@ -2376,7 +2376,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "slew-plugin-api",
- "wasmparser 0.239.0",
+ "wasmparser 0.236.1",
  "wasmtime",
  "wat",
 ]
@@ -2877,16 +2877,6 @@ dependencies = [
  "indexmap",
  "semver",
  "serde",
-]
-
-[[package]]
-name = "wasmparser"
-version = "0.239.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c9d90bb93e764f6beabf1d02028c70a2156a6583e63ac4218dd07ef733368b0"
-dependencies = [
- "bitflags 2.13.2",
- "indexmap",
 ]
 
 [[package]]
