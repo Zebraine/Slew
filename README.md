@@ -41,7 +41,7 @@ The light and dark views below show the earlier `v0.7.4` workbench.
 
 ### Download
 
-Grab the archive and `.sha256` checksum for Linux x86-64, Windows x86-64 or macOS Apple Silicon from [Releases](https://github.com/Zebraine/slew/releases), verify the checksum and extract the entire archive before running `./slew` (or `Slew.app` / `slew.exe`) and `./slew-cli`.
+Grab the archive and `.sha256` checksum for Linux x86-64 (`.tar.gz` or `.deb` for Ubuntu 24.04+ / Debian 13+), Windows x86-64 or macOS Apple Silicon from [Releases](https://github.com/Zebraine/slew/releases). Verify the checksum, then either install the `.deb` with `sudo apt install ./slew_*_amd64.deb` (installs `slew`, `slew-cli`, desktop launcher and examples under `/usr/share/slew/`) or extract the entire portable archive before running `./slew` (or `Slew.app` / `slew.exe`) and `./slew-cli`.
 
 ### CLI & Python
 

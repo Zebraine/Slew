@@ -41,7 +41,7 @@ Slew 是用 Rust 独立实现的数字逻辑电路编辑器与仿真器，采用
 
 ### 下载运行
 
-前往 [Releases](https://github.com/Zebraine/slew/releases) 下载 Linux x86-64、Windows x86-64 或 macOS Apple Silicon 压缩包及 `.sha256` 校验文件，核对后**完整解压**，即可启动 `./slew`（macOS 为 `Slew.app`，Windows 为 `slew.exe`）与 `./slew-cli`。
+前往 [Releases](https://github.com/Zebraine/slew/releases) 下载 Linux x86-64（提供通用 `.tar.gz` 与面向 Ubuntu 24.04+ / Debian 13+ 的 `.deb`）、Windows x86-64 或 macOS Apple Silicon 产物及 `.sha256` 校验文件。核对校验和后，Debian/Ubuntu 用户可直接执行 `sudo apt install ./slew_*_amd64.deb` 安装（自带桌面图标、`.lrs` 关联及 `/usr/share/slew/` 示例）；或完整解压便携压缩包后运行 `./slew`（macOS 为 `Slew.app`，Windows 为 `slew.exe`）与 `./slew-cli`。
 
 ### CLI 与 Python 脚本
 

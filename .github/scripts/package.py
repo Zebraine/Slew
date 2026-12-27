@@ -3,6 +3,7 @@
 import argparse
 import gzip
 import hashlib
+import io
 import json
 import os
 import plistlib
@@ -94,6 +95,157 @@ def write_zip(staging, archive):
                 entry.external_attr = 0x20  # Windows archive bit
                 with file.open("rb") as source, bundle.open(entry, "w") as target:
                     shutil.copyfileobj(source, target)
+
+
+DESKTOP_ENTRY = """[Desktop Entry]
+Type=Application
+Name=Slew
+GenericName=Digital Logic Simulator
+Comment=Cleanroom digital logic editor and simulator
+Exec=/usr/bin/slew %f
+Icon=slew
+Terminal=false
+Categories=Education;Electronics;Science;Engineering;
+MimeType=application/x-slew-project;
+StartupWMClass=slew
+"""
+
+MIME_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-slew-project">
+    <comment>Slew digital logic project</comment>
+    <magic priority="60">
+      <match type="string" offset="0" value="LRS\\0"/>
+    </magic>
+    <glob pattern="*.lrs"/>
+  </mime-type>
+</mime-info>
+"""
+
+
+def write_tar_gz_bytes(root):
+    """Create a deterministic tar.gz with ./ root-relative paths and zeroed metadata."""
+    buf = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=buf, compresslevel=9, mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as tar:
+            root_info = tarfile.TarInfo("./")
+            root_info.type = tarfile.DIRTYPE
+            root_info.mode = 0o755
+            root_info.mtime = 0
+            root_info.uid = root_info.gid = 0
+            root_info.uname = root_info.gname = ""
+            tar.addfile(root_info)
+            for path in sorted(root.rglob("*")):
+                rel = path.relative_to(root).as_posix()
+                arcname = f"./{rel}/" if path.is_dir() else f"./{rel}"
+                info = tarfile.TarInfo(arcname)
+                info.mtime = 0
+                info.uid = info.gid = 0
+                info.uname = info.gname = ""
+                if path.is_dir():
+                    info.type = tarfile.DIRTYPE
+                    info.mode = 0o755
+                    tar.addfile(info)
+                else:
+                    data = path.read_bytes()
+                    info.type = tarfile.REGTYPE
+                    info.size = len(data)
+                    info.mode = 0o755 if (path.stat().st_mode & 0o111) else 0o644
+                    tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def ar_member(name, payload):
+    if len(name) > 16:
+        raise ValueError(f"ar member name too long: {name}")
+    header = (
+        f"{name:<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(payload):<10}`\n"
+    ).encode("ascii")
+    assert len(header) == 60
+    pad = b"\n" if len(payload) % 2 else b""
+    return header + payload + pad
+
+
+def write_deb(staging, destination, release):
+    """Build a reproducible Debian amd64 package (deb 2.0 ar archive) from staged Linux files."""
+    with tempfile.TemporaryDirectory(prefix="slew-deb-") as tmp:
+        tmp_path = Path(tmp)
+        data_root = tmp_path / "data"
+        usr_bin = data_root / "usr/bin"
+        usr_share = data_root / "usr/share/slew"
+        usr_doc = data_root / "usr/share/doc/slew"
+        usr_apps = data_root / "usr/share/applications"
+        usr_icons = data_root / "usr/share/icons/hicolor/scalable/apps"
+        usr_mime = data_root / "usr/share/mime/packages"
+        for d in (usr_bin, usr_share, usr_doc, usr_apps, usr_icons, usr_mime):
+            d.mkdir(parents=True)
+
+        for prog in ("slew", "slew-cli"):
+            dst = usr_bin / prog
+            shutil.copyfile(staging / prog, dst)
+            dst.chmod(0o755)
+
+        shutil.copyfile(staging / "desktop-runtime.json", usr_share / "desktop-runtime.json")
+        shutil.copytree(staging / "plugins", usr_share / "plugins")
+        shutil.copytree(staging / "examples", usr_share / "examples")
+
+        shutil.copyfile(staging / "LICENSE", usr_doc / "copyright")
+        for doc in ("README.md", "README.zh-CN.md"):
+            shutil.copyfile(staging / doc, usr_doc / doc)
+        shutil.copytree(staging / "docs", usr_doc / "docs")
+        shutil.copytree(staging / "assets", usr_doc / "assets")
+
+        (usr_apps / "slew.desktop").write_text(DESKTOP_ENTRY, encoding="utf-8")
+        shutil.copyfile(staging / "assets/logo.svg", usr_icons / "slew.svg")
+        (usr_mime / "slew.xml").write_text(MIME_XML, encoding="utf-8")
+
+        md5_lines = []
+        total_bytes = 0
+        for path in sorted(data_root.rglob("*")):
+            if path.is_file():
+                data = path.read_bytes()
+                total_bytes += len(data)
+                rel = path.relative_to(data_root).as_posix()
+                md5_lines.append(f"{hashlib.md5(data).hexdigest()}  {rel}\n")
+        installed_kib = (total_bytes + 1023) // 1024
+
+        control_root = tmp_path / "control"
+        control_root.mkdir()
+        control_text = (
+            f"Package: slew\n"
+            f"Version: {release}\n"
+            f"Section: electronics\n"
+            f"Priority: optional\n"
+            f"Architecture: amd64\n"
+            f"Installed-Size: {installed_kib}\n"
+            f"Maintainer: Slew contributors <https://github.com/Zebraine/slew>\n"
+            f"Homepage: https://github.com/Zebraine/slew\n"
+            f"Depends: libc6 (>= 2.39), libasound2t64 | libasound2, libfontconfig1, "
+            f"libvulkan1, libwayland-client0, libx11-6, libxcb1, libxkbcommon0, libxkbcommon-x11-0\n"
+            f"Recommends: fonts-noto-core, fonts-noto-mono, fonts-noto-cjk, mesa-vulkan-drivers\n"
+            f"Description: Cleanroom digital logic editor and simulator\n"
+            f" Slew pairs a native Rune desktop workbench with a scriptable headless CLI\n"
+            f" (slew-cli) and sandboxed Wasmtime ABI 5 hardware plugins.\n"
+            f" .\n"
+            f" Built on Ubuntu 24.04 for glibc 2.39+ systems (Ubuntu 24.04+, Debian 13+).\n"
+        )
+        (control_root / "control").write_text(control_text, encoding="utf-8")
+        (control_root / "md5sums").write_text("".join(md5_lines), encoding="utf-8")
+
+        control_tar = write_tar_gz_bytes(control_root)
+        data_tar = write_tar_gz_bytes(data_root)
+        deb_path = destination / f"slew_{release}_amd64.deb"
+        with deb_path.open("wb") as out:
+            out.write(b"!<arch>\n")
+            out.write(ar_member("debian-binary", b"2.0\n"))
+            out.write(ar_member("control.tar.gz", control_tar))
+            out.write(ar_member("data.tar.gz", data_tar))
+        with deb_path.open("rb") as built:
+            digest = hashlib.file_digest(built, "sha256").hexdigest()
+        deb_path.with_name(deb_path.name + ".sha256").write_text(
+            f"{digest}  {deb_path.name}\n", encoding="utf-8"
+        )
+        print(deb_path)
 
 
 def desktop_runtime(executable, target):
@@ -225,6 +377,8 @@ def package(target, plugins, profile="release"):
             f"{digest}  {archive.name}\n", encoding="utf-8"
         )
         print(archive)
+        if target == TARGETS[0]:
+            write_deb(staging, destination, release)
 
 
 if __name__ == "__main__":
@@ -241,7 +395,9 @@ if __name__ == "__main__":
     elif args.matrix:
         matrix = build_matrix(version(), args.macos_runner)
         print("matrix=" + json.dumps(matrix, separators=(",", ":")))
-        print("package_count=" + str(len(matrix["include"])))
+        # Linux x86-64 emits both .tar.gz and .deb packages.
+        linux_deb = sum(1 for item in matrix["include"] if item["target"] == TARGETS[0])
+        print("package_count=" + str(len(matrix["include"]) + linux_deb))
     elif args.target and args.plugin:
         plugins = {}
         for item in args.plugin:

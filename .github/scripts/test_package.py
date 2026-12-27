@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import plistlib
@@ -161,9 +162,153 @@ def check_archive(archive, plugin_check=None):
                     raise ValueError(f"Packaged simulation failed for {project.name}")
 
 
+def parse_ar(data):
+    if not data.startswith(b"!<arch>\n"):
+        raise ValueError("Invalid ar archive magic")
+    pos = 8
+    members = []
+    while pos < len(data):
+        if pos + 60 > len(data):
+            raise ValueError("Truncated ar member header")
+        header = data[pos : pos + 60]
+        if header[58:60] != b"`\n":
+            raise ValueError("Invalid ar member trailer")
+        name = header[:16].decode("ascii").rstrip(" /")
+        mtime = header[16:28].decode("ascii").strip()
+        uid = header[28:34].decode("ascii").strip()
+        gid = header[34:40].decode("ascii").strip()
+        mode = header[40:48].decode("ascii").strip()
+        size = int(header[48:58].decode("ascii").strip())
+        if (mtime, uid, gid, mode) != ("0", "0", "0", "100644"):
+            raise ValueError(f"Non-deterministic ar metadata for {name}: {(mtime, uid, gid, mode)}")
+        pos += 60
+        payload = data[pos : pos + size]
+        if len(payload) != size:
+            raise ValueError(f"Truncated ar member payload: {name}")
+        pos += size + (size % 2)
+        members.append((name, payload))
+    return members
+
+
+def check_tar_bytes(payload, executable_names):
+    if payload[3:8] != bytes(5):
+        raise ValueError("Unexpected gzip flags or timestamp inside .deb tar.gz")
+    with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as bundle:
+        for entry in bundle:
+            program = Path(entry.name).name in executable_names
+            mode = 0o755 if entry.isdir() or program else 0o644
+            if (entry.uid, entry.gid, entry.mtime, entry.uname, entry.gname, entry.mode) != (
+                0, 0, 0, "", "", mode
+            ) or not (entry.isfile() or entry.isdir()):
+                raise ValueError(f"Unexpected .deb tar metadata for {entry.name}")
+
+
+def check_deb(archive, plugin_check=None):
+    root = Path(__file__).resolve().parents[2]
+    raw = archive.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if Path(str(archive) + ".sha256").read_text().split() != [digest, archive.name]:
+        raise ValueError(f"Checksum mismatch for {archive.name}")
+    members = parse_ar(raw)
+    if [name for name, _ in members] != ["debian-binary", "control.tar.gz", "data.tar.gz"]:
+        raise ValueError(f"Unexpected .deb members: {[name for name, _ in members]}")
+    if members[0][1] != b"2.0\n":
+        raise ValueError(f"Unexpected debian-binary version: {members[0][1]!r}")
+    check_tar_bytes(members[1][1], set())
+    check_tar_bytes(members[2][1], {"slew", "slew-cli"})
+
+    with tempfile.TemporaryDirectory(prefix="slew-deb-test-") as tmp:
+        tmp_path = Path(tmp)
+        control_dir = tmp_path / "control"
+        data_dir = tmp_path / "data"
+        control_dir.mkdir()
+        data_dir.mkdir()
+        with tarfile.open(fileobj=io.BytesIO(members[1][1]), mode="r:gz") as tar:
+            tar.extractall(control_dir, filter="data")
+        with tarfile.open(fileobj=io.BytesIO(members[2][1]), mode="r:gz") as tar:
+            tar.extractall(data_dir, filter="data")
+
+        control = (control_dir / "control").read_text(encoding="utf-8")
+        for required in (
+            "Package: slew\n",
+            "Architecture: amd64\n",
+            "Depends: libc6 (>= 2.39)",
+            "libasound2t64 | libasound2",
+            "libvulkan1",
+        ):
+            if required not in control:
+                raise ValueError(f"Missing control field in .deb: {required}")
+
+        md5_entries = {}
+        for line in (control_dir / "md5sums").read_text(encoding="utf-8").splitlines():
+            expected_md5, rel = line.split("  ", 1)
+            md5_entries[rel] = expected_md5
+        actual_files = sorted(
+            p.relative_to(data_dir).as_posix() for p in data_dir.rglob("*") if p.is_file()
+        )
+        if sorted(md5_entries) != actual_files:
+            raise ValueError("md5sums file list does not match data.tar.gz contents")
+        for rel, expected_md5 in md5_entries.items():
+            actual_md5 = hashlib.md5((data_dir / rel).read_bytes()).hexdigest()
+            if actual_md5 != expected_md5:
+                raise ValueError(f"md5sum mismatch for {rel}")
+
+        if (data_dir / "usr/share/doc/slew/copyright").read_bytes() != (root / "LICENSE").read_bytes():
+            raise ValueError("Debian copyright file differs from LICENSE")
+        if (data_dir / "usr/share/icons/hicolor/scalable/apps/slew.svg").read_bytes() != (
+            root / "assets/logo.svg"
+        ).read_bytes():
+            raise ValueError("Debian icon differs from assets/logo.svg")
+        desktop_entry = (data_dir / "usr/share/applications/slew.desktop").read_text(encoding="utf-8")
+        for required in ("Exec=/usr/bin/slew %f", "Icon=slew", "StartupWMClass=slew", "MimeType=application/x-slew-project;"):
+            if required not in desktop_entry:
+                raise ValueError(f"Missing .desktop entry line: {required}")
+        mime_xml = (data_dir / "usr/share/mime/packages/slew.xml").read_text(encoding="utf-8")
+        if "application/x-slew-project" not in mime_xml or '*.lrs' not in mime_xml:
+            raise ValueError("Invalid .lrs MIME XML")
+
+        slew_bin = data_dir / "usr/bin/slew"
+        cli_bin = data_dir / "usr/bin/slew-cli"
+        share_dir = data_dir / "usr/share/slew"
+        runtime = json.loads(subprocess.check_output(
+            [slew_bin, "--print-plugin-runtime"], text=True, encoding="utf-8", timeout=15,
+        ))
+        if runtime != {"abi": 5, "private_disk_cache": True}:
+            raise ValueError(f"Unexpected desktop runtime in .deb: {runtime}")
+        if runtime != json.loads((share_dir / "desktop-runtime.json").read_bytes()):
+            raise ValueError("Packaged desktop-runtime.json differs in .deb")
+
+        def cli(*args):
+            result = subprocess.run([cli_bin, *args], check=False, cwd=share_dir, stdout=subprocess.PIPE)
+            reply = json.loads(result.stdout)
+            if result.returncode or not reply["ok"]:
+                raise ValueError(f"Debian CLI failed for {args}: {reply}")
+            return reply["data"]
+
+        for module in sorted((share_dir / "plugins").glob("*/*.wasm")):
+            manifest = cli("inspect", "catalog", "--wasm", module)
+            if manifest["id"] != f"org.slew.{module.stem}":
+                raise ValueError(f"Unexpected plugin identity in .deb: {module.name}")
+            if plugin_check:
+                subprocess.run([plugin_check, module], check=True)
+        for project in sorted((share_dir / "examples").rglob("*.lrs")):
+            report = cli("inspect", "check", project)
+            if not report["ok"]:
+                raise ValueError(f".deb example failed inspection: {project}: {report['summary']}")
+        run = cli("sim", "run", share_dir / "examples/course/single-cycle.lrs", "--ticks", "1", "--include-state")
+        state = run["state"]
+        if run["failure"] or run["ticks_advanced"] != 1 or state["error"] or state["diagnostics"]:
+            raise ValueError(f".deb simulation failed: {run}")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--plugin-check", type=Path, help="Native slew-plugin-check executable")
     args = parser.parse_args()
-    check_archive(args.archive.resolve(), args.plugin_check.resolve() if args.plugin_check else None)
+    archive = args.archive.resolve()
+    plugin_check = args.plugin_check.resolve() if args.plugin_check else None
+    if archive.suffix == ".deb":
+        check_deb(archive, plugin_check)
+    else:
+        check_archive(archive, plugin_check)

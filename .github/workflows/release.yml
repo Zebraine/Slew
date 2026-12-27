@@ -127,13 +127,18 @@ jobs:
           for pass in 1 2; do
             python .github/scripts/package.py "$BUILD_TARGET" --profile dist --plugin course=target/release-plugin/slew_course_plugin.wasm --plugin ttl=target/release-plugin/slew_ttl_plugin.wasm --plugin ttl-combinational=target/release-plugin/slew_ttl_combinational_plugin.wasm --plugin ttl-sequential=target/release-plugin/slew_ttl_sequential_plugin.wasm --plugin input=target/release-plugin/slew_input_plugin.wasm --plugin display=target/release-plugin/slew_display_plugin.wasm --plugin lumen-io=target/release-plugin/slew_lumen_io_plugin.wasm
             if [[ "$pass" == 1 ]]; then
-              cp dist/*.sha256 target/first.sha256
+              cat dist/*.sha256 | sort > target/first.sha256
             else
-              diff -u target/first.sha256 dist/*.sha256
+              cat dist/*.sha256 | sort | diff -u target/first.sha256 -
             fi
           done
           cargo build -p slew-plugin --bin slew-plugin-check --release --target "$BUILD_TARGET" --locked --offline
           python .github/scripts/test_package.py --plugin-check "target/$BUILD_TARGET/release/slew-plugin-check${{ runner.os == 'Windows' && '.exe' || '' }}" dist/*.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            dpkg-deb --info dist/*.deb
+            dpkg-deb --contents dist/*.deb > /dev/null
+            python .github/scripts/test_package.py --plugin-check "target/$BUILD_TARGET/release/slew-plugin-check" dist/*.deb
+          fi
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: package-${{ matrix.target }}
