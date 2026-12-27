@@ -7,7 +7,7 @@
   <a href="https://github.com/Zebraine/slew/releases"><img src="https://img.shields.io/github/v/release/Zebraine/slew?include_prereleases&style=for-the-badge&label=version" alt="当前版本"></a>
   <a href="https://github.com/Zebraine/slew/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Zebraine/slew/ci.yml?style=for-the-badge&label=CI" alt="CI"></a>
   <a href="https://github.com/Zebraine/slew/releases"><img src="https://img.shields.io/github/downloads/Zebraine/slew/total?style=for-the-badge&logo=github" alt="下载数"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="MIT 许可证"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.1-blue?style=for-the-badge" alt="MITNC-1.1 许可证"></a>
 </p>
 
 <p align="center">
@@ -121,4 +121,4 @@ cargo run -p slew --release --locked --offline -- examples/course/redirect-pipel
 
 ## License（许可证）
 
-原创代码采用 [MIT 许可证](LICENSE)。
+原创代码采用 [MIT + No Capture License (MITNC-1.1)](LICENSE)。

@@ -4,7 +4,7 @@ description = "Native .lrs projects, legacy .circ conversion and diagnostics"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [features]

@@ -30,7 +30,7 @@ default-members = ["apps/slew-desktop"]
 version = "0.7.4"
 edition = "2024"
 rust-version = "1.100.0"
-license = "MIT"
+license-file = "LICENSE"
 publish = false
 
 [workspace.dependencies]

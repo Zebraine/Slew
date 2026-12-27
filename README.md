@@ -7,7 +7,7 @@
   <a href="https://github.com/Zebraine/slew/releases"><img src="https://img.shields.io/github/v/release/Zebraine/slew?include_prereleases&style=for-the-badge&label=version" alt="Version"></a>
   <a href="https://github.com/Zebraine/slew/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Zebraine/slew/ci.yml?style=for-the-badge&label=CI" alt="CI"></a>
   <a href="https://github.com/Zebraine/slew/releases"><img src="https://img.shields.io/github/downloads/Zebraine/slew/total?style=for-the-badge&logo=github" alt="Downloads"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="MIT License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.1-blue?style=for-the-badge" alt="MITNC-1.1 License"></a>
 </p>
 
 <p align="center">
@@ -119,4 +119,4 @@ Thank you to all their authors and contributors.
 
 ## License
 
-Original code is licensed under the [MIT License](LICENSE).
+Original code is licensed under the [MIT + No Capture License (MITNC-1.1)](LICENSE).
