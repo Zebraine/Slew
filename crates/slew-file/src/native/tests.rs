@@ -1,4 +1,30 @@
 use super::*;
+
+#[test]
+fn every_native_example_preserves_v1_bytes_and_document_fields() {
+    let mut dirs = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples")];
+    let mut count = 0;
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "lrs") {
+                let original = std::fs::read(&path).unwrap();
+                let project = parse_native(&original).unwrap();
+                assert!(serialize_native(&project).unwrap() == original, "{path:?}");
+                assert!(
+                    Native::encode(&project).unwrap() == cbor::document(&original).unwrap(),
+                    "{path:?}"
+                );
+                count += 1;
+            }
+        }
+    }
+    assert!(count >= 17);
+}
+
 #[test]
 fn required_ids_and_empty_document_envelope() {
     let mut p = Project::default();
@@ -333,7 +359,6 @@ fn builtin_families_and_programmed_memory_planes_roundtrip() {
 
 #[test]
 fn binary_header_versions_keys_types_and_limits_are_checked_before_open() {
-    use serde_cbor::Value as V;
     let mut p = Project::default();
     p.main_circuit_mut().circuit.agent_ids.circuit = Some(9);
     let good = serialize_native(&p).unwrap();
@@ -374,22 +399,32 @@ fn binary_header_versions_keys_types_and_limits_are_checked_before_open() {
             .0
             .contains("version 2")
     );
+    // Allow deliberately ill-typed values in an otherwise valid envelope.
+    use serde_json::json;
+    let dto = Native::encode(&p).unwrap();
+    let fields = BTreeMap::from([
+        (0u8, json!(dto.format)),
+        (1, json!(dto.version)),
+        (2, json!(dto.main)),
+        (3, json!(dto.circuits)),
+        (4, json!(dto.plugin_sources)),
+    ]);
+    let open = |fields: &BTreeMap<u8, serde_json::Value>| {
+        let mut output = limits::Output(header.to_vec());
+        cbor::encode(&mut output, fields).unwrap();
+        parse_native(&output.0)
+    };
+    assert_eq!(open(&fields).unwrap(), p);
     for (key, value) in [
-        (0, V::Text("other".into())),
-        (1, V::Integer(2)),
-        (2, V::Integer(9)),
-        (2, V::Text("missing main".into())),
-        (5, V::Bool(true)),
+        (0, json!("other")),
+        (1, json!(2)),
+        (2, json!(9)),
+        (2, json!("missing main")),
+        (5, json!(true)),
     ] {
-        let V::Map(mut fields) = serde_cbor::from_slice(&good[6..]).unwrap() else {
-            unreachable!()
-        };
-        fields.insert(V::Integer(key), value);
-        let bytes = serde_cbor::to_vec(&V::Map(fields)).unwrap();
-        assert!(
-            parse_native(&[header, &bytes].concat()).is_err(),
-            "field {key}"
-        );
+        let mut bad = fields.clone();
+        bad.insert(key, value);
+        assert!(open(&bad).is_err(), "field {key}");
     }
     let json = serde_json::to_vec(&Native::encode(&p).unwrap()).unwrap();
     assert!(

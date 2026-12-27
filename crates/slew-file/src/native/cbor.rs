@@ -1,8 +1,22 @@
 //! LRS\0, a big-endian u16 version, then a definite-length packed CBOR map.
 //! Preflight does not allocate a DTO or trust a declared container length.
+mod de;
+mod ser;
+#[cfg(test)]
+mod tests;
+
 use super::{Error, FORMAT, MAGIC, MAX_BYTES, Native, Project, Result, limits};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+
+// Keep the success path of the Serde callbacks small.
+type CodecError = Box<Error>;
+type CodecResult<T> = std::result::Result<T, CodecError>;
+
+#[cold]
+fn invalid(reason: &str) -> CodecError {
+    Box::new(Error(reason.into()))
+}
 
 const VERSION: u16 = 1;
 const HEADER_LEN: usize = 6;
@@ -32,8 +46,7 @@ pub(super) fn document(bytes: &[u8]) -> Result<Native> {
     }
     let payload = &bytes[HEADER_LEN..];
     check(payload)?;
-    let mut de = serde_cbor::Deserializer::from_slice(payload).disable_legacy_enums();
-    let dto = Native::deserialize(&mut de).map_err(|e| Error(format!("Invalid .lrs CBOR: {e}")))?;
+    let dto: Native = decode(payload).map_err(|e| Error(format!("Invalid .lrs CBOR: {e}")))?;
     if dto.format != FORMAT || dto.version != u32::from(VERSION) {
         return Err(Error("Unsupported native payload format or version".into()));
     }
@@ -43,13 +56,22 @@ pub(super) fn document(bytes: &[u8]) -> Result<Native> {
 pub fn serialize_native(project: &Project) -> Result<Vec<u8>> {
     let mut output = limits::Output(Vec::from(*MAGIC));
     output.0.extend_from_slice(&VERSION.to_be_bytes());
-    let mut enc =
-        serde_cbor::Serializer::new(serde_cbor::ser::IoWrite::new(&mut output)).packed_format();
-    Native::encode(project)?
-        .serialize(&mut enc)
+    encode(&mut output, &Native::encode(project)?)
         .map_err(|e| Error(format!("Cannot encode .lrs: {e}")))?;
     check(&output.0[HEADER_LEN..])?;
     Ok(output.0)
+}
+
+pub(super) fn encode(output: &mut limits::Output, value: &impl Serialize) -> Result<()> {
+    value.serialize(ser::Encoder(output)).map_err(|e| *e)
+}
+
+// Only for preflighted payloads and the study's own in-memory buffers.
+pub(super) fn decode<'de, T: Deserialize<'de>>(payload: &'de [u8]) -> Result<T> {
+    let mut input = Input { bytes: payload };
+    let value = T::deserialize(&mut input).map_err(|e| *e)?;
+    input.end()?;
+    Ok(value)
 }
 
 fn check(payload: &[u8]) -> Result<()> {
@@ -57,42 +79,45 @@ fn check(payload: &[u8]) -> Result<()> {
         return Err(Error("Expected a native CBOR map".into()));
     }
     let mut scan = Scan {
-        bytes: payload,
+        input: Input { bytes: payload },
         nodes: limits::MAX_NODES,
     };
     scan.value(0)?;
-    if !scan.bytes.is_empty() {
-        return Err(Error("Trailing data in native project".into()));
-    }
-    Ok(())
+    scan.input.end()
 }
 
-struct Scan<'a> {
+// Share the definite-length head and string readers between both passes.
+struct Input<'a> {
     bytes: &'a [u8],
-    nodes: usize,
 }
-impl<'a> Scan<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        let (head, tail) = self
+impl<'a> Input<'a> {
+    fn end(self) -> Result<()> {
+        if !self.bytes.is_empty() {
+            return Err(Error("Trailing data in native project".into()));
+        }
+        Ok(())
+    }
+    fn take<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let (bytes, tail) = self
             .bytes
-            .split_at_checked(n)
+            .split_first_chunk()
             .ok_or_else(|| Error("Truncated CBOR item".into()))?;
         self.bytes = tail;
-        Ok(head)
+        Ok(*bytes)
     }
+
+    #[inline]
     fn head(&mut self) -> Result<(u8, u64)> {
-        let first = self.take(1)?[0];
+        let [first] = self.take()?;
         if first >> 5 == 7 && !matches!(first, 0xf4..=0xf6) {
             return Err(Error("Unsupported CBOR simple value".into()));
         }
         let arg = match first & 31 {
             n @ 0..=23 => u64::from(n),
-            n @ 24..=27 => {
-                let mut v = [0; 8];
-                let width = 1 << (n - 24);
-                v[8 - width..].copy_from_slice(self.take(width)?);
-                u64::from_be_bytes(v)
-            }
+            24 => u8::from_be_bytes(self.take()?).into(),
+            25 => u16::from_be_bytes(self.take()?).into(),
+            26 => u32::from_be_bytes(self.take()?).into(),
+            27 => u64::from_be_bytes(self.take()?),
             _ => return Err(Error("Invalid or indefinite CBOR length".into())),
         };
         Ok((first >> 5, arg))
@@ -101,18 +126,31 @@ impl<'a> Scan<'a> {
         if n > limits::MAX_STRING as u64 {
             return Err(Error("CBOR string length limit exceeded".into()));
         }
-        self.take(n as usize)
+        let (bytes, tail) = self
+            .bytes
+            .split_at_checked(n as usize)
+            .ok_or_else(|| Error("Truncated CBOR item".into()))?;
+        self.bytes = tail;
+        Ok(bytes)
     }
+}
+
+struct Scan<'a> {
+    input: Input<'a>,
+    nodes: usize,
+}
+
+impl Scan<'_> {
     fn value(&mut self, depth: usize) -> Result<()> {
         if depth >= 128 || self.nodes == 0 {
             return Err(Error("CBOR depth or node limit exceeded".into()));
         }
         self.nodes -= 1;
-        let (major, n) = self.head()?;
+        let (major, n) = self.input.head()?;
         match major {
             0 | 1 => (),
             3 => {
-                self.string(n)?;
+                self.input.string(n)?;
             }
             4 | 5 if n > limits::MAX_ENTRIES as u64 || n > self.nodes as u64 => {
                 return Err(Error("CBOR container length or node limit exceeded".into()));
@@ -128,7 +166,7 @@ impl<'a> Scan<'a> {
                 let mut slots = 0u64;
                 let mut names = HashSet::new();
                 for _ in 0..n {
-                    let (kind, key) = self.head()?;
+                    let (kind, key) = self.input.head()?;
                     let unique = match kind {
                         0 if key < 64 => {
                             let mask = 1u64 << key;
@@ -136,7 +174,7 @@ impl<'a> Scan<'a> {
                             slots |= mask;
                             new
                         }
-                        3 => names.insert(self.string(key)?),
+                        3 => names.insert(self.input.string(key)?),
                         _ => return Err(Error("Unknown CBOR field number or key type".into())),
                     };
                     if !unique {

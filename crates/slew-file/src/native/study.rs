@@ -70,8 +70,12 @@ pub fn report(p: &Project, runs: usize) -> Result<Value> {
         runs,
         6,
         make,
-        |n| serde_cbor::ser::to_vec_packed(n).unwrap(),
-        |b| serde_cbor::from_slice(b).unwrap(),
+        |n| {
+            let mut out = limits::Output(Vec::new());
+            cbor::encode(&mut out, n).unwrap();
+            out.0
+        },
+        |b| cbor::decode(b).unwrap(),
         Native::decode,
     )?;
     let postcard = compare(

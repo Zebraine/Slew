@@ -107,12 +107,19 @@ impl<'de> Visitor<'de> for Node<'_> {
 
 /// Bound native output while encoding.
 pub(super) struct Output(pub(super) Vec<u8>);
-impl std::io::Write for Output {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+impl Output {
+    #[inline(always)]
+    pub(super) fn append(&mut self, buf: &[u8]) -> std::result::Result<(), Box<Error>> {
         if buf.len() > super::MAX_BYTES - self.0.len() {
-            return Err(std::io::Error::other("Native project exceeds 8 MiB"));
+            return Err(Box::new(Error("Native project exceeds 8 MiB".into())));
         }
         self.0.extend_from_slice(buf);
+        Ok(())
+    }
+}
+impl std::io::Write for Output {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.append(buf).map_err(std::io::Error::other)?;
         Ok(buf.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
