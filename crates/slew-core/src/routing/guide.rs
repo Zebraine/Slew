@@ -1,6 +1,7 @@
 //! Guides are planning instructions. Only the resulting wires enter a circuit,
 //! and the entire plan must succeed before any are applied.
 mod taps;
+pub use taps::verify_taps;
 mod trunk;
 
 use super::*;
@@ -293,24 +294,21 @@ impl Layout<'_> {
             }));
             leg.check_stops(anchors.iter().skip(1))?;
             let mut spine = leg.follow(&anchors, guide)?;
-            let spine_len = spine.wires.len();
+            spine.spine = spine.wires.clone();
+            let mut branches = vec![];
+            let mut paths = vec![];
             for t in &terminals[1..] {
                 leg.source = t.net;
                 let port = (t.component.id, t.index);
                 if let Some(index) = taps.iter().position(|(p, _)| *p == port) {
                     let at = taps[index].1;
-                    leg.goals = spine.wires[..spine_len]
-                        .iter()
-                        .map(|&(a, b)| Rect::new(a, b))
-                        .collect();
-                    spine.wires.extend(
-                        leg.exact_branch(t.point, at, guide)
-                            .map_err(|error| error.at_tap(index, port, at))?,
-                    );
+                    leg.goals = spine.spine.iter().map(|&(a, b)| Rect::new(a, b)).collect();
+                    leg.pinned(t.point, at, guide, &mut paths, &mut branches)
+                        .map_err(|e| e.at_tap(index, port, at))?;
                 } else {
                     let mut window = Rect::new(t.point, terminals[0].point);
                     leg.goals = vec![Rect::new(terminals[0].point, terminals[0].point)];
-                    for &(a, b) in &spine.wires {
+                    for &(a, b) in spine.wires.iter().chain(&paths) {
                         window.extend(a);
                         window.extend(b);
                         leg.goals.push(Rect::new(a, b));
@@ -324,10 +322,11 @@ impl Layout<'_> {
                             None,
                         )
                         .map_err(RouteError::SearchFailed)?;
-                    spine.wires.extend(branch);
+                    paths.extend(branch);
                 }
             }
-            leg.check_attachments(terminals, taps, &spine.wires, spine_len)?;
+            spine.wires.extend(paths);
+            leg.finish_taps(terminals, exact.unwrap(), guide, &mut spine, branches)?;
             spine
         } else {
             let anchors = guide.anchors(terminals[0].point, terminals[1].point)?;

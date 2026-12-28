@@ -13,13 +13,172 @@ impl RouteError {
     }
 }
 
+/// Reuse the candidate checker on normalized geometry. The caller first proves
+/// coverage of the original spine by surviving segments of the same lineage.
+pub fn verify_taps(
+    circuit: &Circuit,
+    ports: &[(Id, usize)],
+    taps: &[((Id, usize), Point)],
+    spine: &[(Point, Point)],
+) -> Result<(), RouteError> {
+    let nets = circuit.connectivity();
+    let terminals = ports
+        .iter()
+        .map(|&port| {
+            nets.terminals
+                .iter()
+                .find(|t| (t.component.id, t.index) == port)
+                .ok_or(RouteError::InvalidEndpoint)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let root = terminals.first().ok_or(RouteError::InvalidEndpoint)?;
+    let connected = BTreeSet::from([root.net]);
+    let layout = Layout::new(circuit, &nets);
+    let leg = search::Leg {
+        layout: &layout,
+        source: root.net,
+        connected: &connected,
+        goals: vec![],
+    };
+    // Do not inject pre-normalization vertices. A removed stop at an
+    // insulated crossing must not become a junction in the final graph.
+    leg.check_attachments(&terminals, taps, &[], spine)
+}
+
+const MAX_RETRIES: usize = 8;
+pub(super) struct Branch {
+    range: std::ops::Range<usize>,
+    start: Point,
+    at: Point,
+    remaining: usize,
+    avoid: BTreeSet<Point>,
+}
+
 impl search::Leg<'_> {
+    pub(super) fn pinned(
+        &mut self,
+        start: Point,
+        at: Point,
+        guide: &RouteGuide,
+        plan: &mut Vec<(Point, Point)>,
+        branches: &mut Vec<Branch>,
+    ) -> Result<(), RouteError> {
+        let before = self.layout.attempts.borrow().pops;
+        let offset = plan.len();
+        plan.extend(self.exact_branch(start, at, guide)?);
+        let used = self.layout.attempts.borrow().pops - before;
+        branches.push(Branch {
+            range: offset..plan.len(),
+            start,
+            at,
+            remaining: self.layout.costs.pops.saturating_sub(used),
+            avoid: BTreeSet::new(),
+        });
+        Ok(())
+    }
+
+    pub(super) fn finish_taps(
+        &mut self,
+        terminals: &[&Terminal<'_>],
+        constraints: &RouteConstraints,
+        guide: &RouteGuide,
+        plan: &mut Route,
+        mut branches: Vec<Branch>,
+    ) -> Result<(), RouteError> {
+        let offset = plan.spine.len();
+        for attempt in 0..=MAX_RETRIES {
+            let Err(failure) =
+                self.check_attachments(terminals, &constraints.taps, &plan.wires, &plan.spine)
+            else {
+                return Ok(());
+            };
+            let RouteError::AtTap {
+                index,
+                port,
+                at,
+                error,
+            } = &failure
+            else {
+                return Err(failure);
+            };
+            let RouteError::Bypass { path } = error.as_ref() else {
+                return Err(failure);
+            };
+            if constraints.tap_search == TapSearch::Reject || guide.mode == RouteMode::Direct {
+                return Err(failure);
+            }
+            let exhausted =
+                || RouteError::TapExhausted { path: path.clone() }.at_tap(*index, *port, *at);
+            if attempt == MAX_RETRIES {
+                return Err(exhausted());
+            }
+            // Walk the proof back from the alternate spine stop. The last
+            // branch contact can be on another branch or on an existing wire.
+            let (i, contact) = path
+                .iter()
+                .rev()
+                .find_map(|&p| {
+                    branches.iter().enumerate().find_map(|(i, b)| {
+                        (p != b.start
+                            && p != b.at
+                            && !b.avoid.contains(&p)
+                            && plan.wires[offset + b.range.start..offset + b.range.end]
+                                .iter()
+                                .any(|&(a, z)| Rect::new(a, z).contains(p)))
+                        .then_some((i, p))
+                    })
+                })
+                .ok_or_else(exhausted)?;
+            let b = &mut branches[i];
+            b.avoid.insert(contact);
+            self.layout.attempts.borrow_mut().record(
+                "tap",
+                (contact, *path.last().unwrap()),
+                0,
+                Some("candidate_bypass"),
+            );
+            self.goals = vec![Rect::new(b.at, b.at)];
+            let before = self.layout.attempts.borrow().pops;
+            let mut replacement = self
+                .path_with_budget(
+                    &BTreeSet::from([b.start]),
+                    Rect::new(b.start, b.at),
+                    guide.corner,
+                    None,
+                    b.remaining,
+                    &b.avoid,
+                )
+                .map_err(|mut f| {
+                    f.start = Some(b.start);
+                    f.destination = Some(b.at);
+                    RouteError::SearchFailed(f).at_tap(*index, *port, *at)
+                })?;
+            b.remaining -= self.layout.attempts.borrow().pops - before;
+            // Keep the constrained path verbatim. Simplification could restore
+            // the very contact the retry excluded.
+            replacement.reverse();
+            for (a, z) in &mut replacement {
+                std::mem::swap(a, z);
+            }
+            let old = b.range.clone();
+            let end = old.start + replacement.len();
+            plan.wires
+                .splice(offset + old.start..offset + old.end, replacement);
+            b.range.end = end;
+            for later in &mut branches[i + 1..] {
+                later.range =
+                    (later.range.start - old.end + end)..(later.range.end - old.end + end);
+            }
+        }
+        unreachable!()
+    }
+
     pub(super) fn check_attachments(
         &self,
         terminals: &[&Terminal<'_>],
         taps: &[((Id, usize), Point)],
         plan: &[(Point, Point)],
-        spine_len: usize,
+        segments: &[(Point, Point)],
     ) -> Result<(), RouteError> {
         // Use the same contacts as wire normalization. A plain perpendicular
         // crossing is insulated. A port, segment end or explicit stop joins
@@ -64,7 +223,10 @@ impl search::Leg<'_> {
         let mut previous = vec![None; wires.len()];
         for point in contacts {
             index.visit(point, |i, _| {
-                if i < spine_len {
+                if segments
+                    .iter()
+                    .any(|&(a, b)| Rect::new(a, b).contains(point))
+                {
                     spine.insert(point);
                 }
                 if let Some(prior) = previous[i].replace(point) {
@@ -82,25 +244,26 @@ impl search::Leg<'_> {
                 .find(|t| (t.component.id, t.index) == port)
                 .ok_or(RouteError::InvalidEndpoint)?
                 .point;
-            let mut stack = vec![start];
+            let mut stack = vec![(start, None)];
+            let mut prior = BTreeMap::new();
             let mut visited = BTreeSet::new();
             let mut reached = false;
-            while let Some(p) = stack.pop() {
+            while let Some((p, parent)) = stack.pop() {
                 if !visited.insert(p) {
                     continue;
                 }
+                prior.insert(p, parent);
                 if p == at {
                     reached = true;
                 } else if spine.contains(&p) {
-                    return Err(RouteError::InvalidGuide {
-                        off_grid: false,
-                        reason: "The branch reaches a different contact before its requested tap.",
-                        point: Some(p),
-                        waypoint: None,
+                    let mut path = vec![p];
+                    while let Some(prev) = prior[path.last().unwrap()] {
+                        path.push(prev);
                     }
-                    .at_tap(i, port, at));
+                    path.reverse();
+                    return Err(RouteError::Bypass { path }.at_tap(i, port, at));
                 } else if let Some(neighbors) = graph.get(&p) {
-                    stack.extend(neighbors);
+                    stack.extend(neighbors.iter().map(|&next| (next, Some(p))));
                 }
             }
             if !reached {

@@ -93,6 +93,7 @@ impl search::Leg<'_> {
         };
         let mut junctions = BTreeSet::new();
         let mut taps = Vec::new();
+        let mut branches = vec![];
         let fixed = exact.map_or(&[][..], |c| c.taps.as_slice());
         for terminal in terminals {
             self.source = terminal.net;
@@ -113,8 +114,10 @@ impl search::Leg<'_> {
                     waypoint: None,
                 };
                 self.check_stops([&end].into_iter()).map_err(failure)?;
-                self.exact_branch(terminal.point, at, guide)
-                    .map_err(failure)?
+                self.pinned(terminal.point, at, guide, &mut taps, &mut branches)
+                    .map_err(failure)?;
+                junctions.insert(at);
+                continue;
             } else {
                 self.tap(
                     terminal.point,
@@ -131,12 +134,14 @@ impl search::Leg<'_> {
             spine.wires = self.corridor(&junctions, guide)?;
         }
         let detoured = corridor && spine.wires.len() > 1;
-        let spine_len = spine.wires.len();
+        if !fixed.is_empty() {
+            spine.spine = spine.wires.clone();
+        }
         spine.wires.extend(taps);
         if !fixed.is_empty() {
-            self.check_attachments(terminals, fixed, &spine.wires, spine_len)?;
+            self.finish_taps(terminals, exact.unwrap(), guide, &mut spine, branches)?;
         }
-        if detoured {
+        if detoured && fixed.is_empty() {
             for point in junctions {
                 if !exact.is_some_and(|c| c.taps.iter().any(|t| t.1 == point)) {
                     self.trim_return(&mut spine.wires, point);

@@ -1,0 +1,62 @@
+//! Bounded history of actual probes, retained across negotiation and reversal.
+use super::*;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attempt {
+    pub pass: u8,
+    pub reversed: bool,
+    pub kind: &'static str,
+    pub bounds: (Point, Point),
+    pub pops: usize,
+    pub rejection: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Attempts {
+    pub samples: Vec<Attempt>,
+    pub count: usize,
+    pub pops: usize,
+    pub blocker_count: usize,
+    pub blockers: Vec<Blocker>,
+    pub(super) pass: u8,
+    pub(super) reversed: bool,
+}
+
+impl Attempts {
+    pub(super) fn append(&mut self, other: Self) {
+        self.count += other.count;
+        self.pops += other.pops;
+        self.blocker_count += other.blocker_count;
+        self.samples
+            .extend(other.samples.into_iter().take(32 - self.samples.len()));
+        self.blockers
+            .extend(other.blockers.into_iter().take(8 - self.blockers.len()));
+    }
+
+    pub(super) fn record(
+        &mut self,
+        kind: &'static str,
+        bounds: (Point, Point),
+        pops: usize,
+        rejection: Option<&'static str>,
+    ) {
+        self.count += 1;
+        self.pops += pops;
+        if self.samples.len() < 32 {
+            self.samples.push(Attempt {
+                pass: self.pass,
+                reversed: self.reversed,
+                kind,
+                bounds,
+                pops,
+                rejection,
+            });
+        }
+    }
+    pub(super) fn reject(&mut self, blocker: &Blocker) {
+        self.blocker_count += 1;
+        if self.blockers.len() < 8 && !self.blockers.iter().any(|b| b.point == blocker.point) {
+            self.blockers.push(blocker.clone());
+        }
+    }
+}

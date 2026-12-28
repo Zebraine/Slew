@@ -247,7 +247,7 @@ fn batch_pins_long_guides_before_short_automatic_nets_and_keeps_request_order() 
     guided.guide = Some(direct(vec![At(tap)], Auto));
     let jobs = [auto, guided];
     let run = |passes| {
-        route_batch(
+        route_batch_ordered(
             &c,
             &jobs,
             &BatchConfig {
@@ -256,6 +256,7 @@ fn batch_pins_long_guides_before_short_automatic_nets_and_keeps_request_order() 
                 tunnel_policy: TunnelMode::Auto,
                 ..Default::default()
             },
+            false,
         )
         .unwrap()
     };

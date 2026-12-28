@@ -298,7 +298,22 @@ impl Leg<'_> {
         result
     }
 
-    pub(super) fn check_segment(&self, mut p: Point, end: Point) -> Result<(), Blocker> {
+    pub(super) fn check_segment(&self, p: Point, end: Point) -> Result<(), Blocker> {
+        let result = self.segment(p, end);
+        let mut attempts = self.layout.attempts.borrow_mut();
+        attempts.record(
+            "direct",
+            (p, end),
+            0,
+            result.as_ref().err().map(|b| b.reason),
+        );
+        if let Err(b) = &result {
+            attempts.reject(b);
+        }
+        result
+    }
+
+    fn segment(&self, mut p: Point, end: Point) -> Result<(), Blocker> {
         let start = p;
         let delta = end - p;
         let step = Point::new(delta.x.signum() * GRID, delta.y.signum() * GRID);
@@ -326,7 +341,26 @@ impl Leg<'_> {
         corner: RouteCorner,
         preferred: Option<Rect>,
     ) -> Result<Vec<(Point, Point)>, Box<SearchFailure>> {
-        let mut budget = self.layout.costs.pops;
+        self.path_with_budget(
+            starts,
+            window,
+            corner,
+            preferred,
+            self.layout.costs.pops,
+            &BTreeSet::new(),
+        )
+    }
+
+    pub(super) fn path_with_budget(
+        &self,
+        starts: &BTreeSet<Point>,
+        window: Rect,
+        corner: RouteCorner,
+        preferred: Option<Rect>,
+        limit: usize,
+        avoid: &BTreeSet<Point>,
+    ) -> Result<Vec<(Point, Point)>, Box<SearchFailure>> {
+        let mut budget = limit;
         // Prefer the projected span on the first pass. Reserve half the budget
         // for the full corridor if all nearby junctions are blocked.
         let first = preferred.map(|goal| Self {
@@ -339,7 +373,8 @@ impl Leg<'_> {
             reason: "window_exhausted",
             window: (window.min, window.max),
             pops_used: 0,
-            pop_limit: self.layout.costs.pops,
+            pop_limit: limit,
+            blocker_count: 0,
             blockers: Vec::new(),
             start: None,
             destination: None,
@@ -356,7 +391,19 @@ impl Leg<'_> {
             let delta = Point::new(padding, padding);
             let area = Rect::new(window.min - delta, window.max + delta);
             evidence.window = (area.min, area.max);
-            if let Some(path) = leg.search(starts, area, &mut budget, corner, &mut evidence) {
+            let before = budget;
+            let result = leg.search(starts, area, &mut budget, corner, &mut evidence, avoid);
+            self.layout.attempts.borrow_mut().record(
+                "search",
+                evidence.window,
+                before - budget,
+                result.is_none().then_some(if budget == 0 {
+                    "budget_exhausted"
+                } else {
+                    "window_exhausted"
+                }),
+            );
+            if let Some(path) = result {
                 return Ok(path);
             }
         }
@@ -395,6 +442,7 @@ impl Leg<'_> {
         budget: &mut usize,
         corner: RouteCorner,
         evidence: &mut SearchFailure,
+        avoid: &BTreeSet<Point>,
     ) -> Option<Vec<(Point, Point)>> {
         // On long legs a broad front of nearly equal-cost paths can
         // exhaust the pop budget before reaching even a simple obstacle.
@@ -444,16 +492,25 @@ impl Leg<'_> {
                     Dir::Vertical
                 };
                 let q = p + facing.transform(Point::new(GRID, 0));
-                if (crossing && axis != dir) || !window.contains(q) || !routable(q) {
+                if avoid.contains(&q)
+                    || (crossing && axis != dir)
+                    || !window.contains(q)
+                    || !routable(q)
+                {
                     continue;
                 }
                 let mut penalty = match self.step(p, q, axis) {
                     Ok(cost) => cost,
                     Err(at) => {
+                        evidence.blocker_count += 1;
                         if evidence.blockers.len() < 8
                             && !evidence.blockers.iter().any(|b| b.point == at)
                         {
-                            evidence.blockers.push(self.blocker(p, q, at, false));
+                            let blocker = self.blocker(p, q, at, false);
+                            self.layout.attempts.borrow_mut().reject(&blocker);
+                            evidence.blockers.push(blocker);
+                        } else {
+                            self.layout.attempts.borrow_mut().blocker_count += 1;
                         }
                         continue;
                     }

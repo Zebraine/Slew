@@ -289,7 +289,7 @@ fn batch_pins_a_long_trunk_before_short_automatic_wires() {
     ]);
     let jobs = [auto, fixed];
     let run = |passes| {
-        route_batch(
+        route_batch_ordered(
             &c,
             &jobs,
             &BatchConfig {
@@ -298,6 +298,7 @@ fn batch_pins_a_long_trunk_before_short_automatic_wires() {
                 tunnel_policy: TunnelMode::Auto,
                 ..Default::default()
             },
+            false,
         )
         .unwrap()
     };
@@ -381,4 +382,72 @@ fn an_automatic_spine_rejects_an_existing_bypass_between_pinned_branches() {
         route_fixed(&c, &ports, None, &constraints),
         Err(RouteError::AtTap { .. })
     ));
+}
+
+#[test]
+fn w3_bounded_taps_recheck_the_same_spine_and_respect_direct() {
+    let p = Point::new;
+    let mut c = Circuit::default();
+    let ports = [
+        pin(&mut c, 0, 0, Facing::East),
+        pin(&mut c, 240, 80, Facing::West),
+        pin(&mut c, 240, 160, Facing::West),
+    ];
+    let mut fixed = RouteConstraints {
+        taps: vec![(ports[1], p(100, 140)), (ports[2], p(100, 100))],
+        ..Default::default()
+    };
+    let mut g = guide(Polyline(vec![p(100, 0), p(100, 200)]), Guided);
+    assert!(matches!(
+        route_fixed(&c, &ports, Some(&g), &fixed),
+        Err(RouteError::AtTap { .. })
+    ));
+    fixed.tap_search = TapSearch::Bounded;
+    let route = route_fixed(&c, &ports, Some(&g), &fixed).unwrap();
+    assert_eq!(route.spine, [(p(100, 0), p(100, 200))]);
+    let spine = route.spine.clone();
+    g.mode = Direct;
+    assert!(matches!(
+        route_fixed(&c, &ports, Some(&g), &fixed),
+        Err(RouteError::AtTap { .. })
+    ));
+    apply(&mut c, route);
+    c.normalize_wires_at(&fixed.taps.iter().map(|t| t.1).collect());
+    verify_taps(&c, &ports, &fixed.taps, &spine).unwrap();
+    c.add_wire(p(100, 50), p(240, 50));
+    c.add_wire(p(240, 50), p(240, 80));
+    c.normalize_wires();
+    assert!(matches!(
+        verify_taps(&c, &ports, &fixed.taps, &spine),
+        Err(RouteError::AtTap { .. })
+    ));
+}
+
+#[test]
+fn w3_bounded_tap_exhaustion_does_not_reset_leg_budget() {
+    let mut c = Circuit::default();
+    let ports = [
+        pin(&mut c, 0, 0, Facing::East),
+        pin(&mut c, 240, 80, Facing::West),
+        pin(&mut c, 240, 160, Facing::West),
+    ];
+    let nets = c.connectivity();
+    let terminals = nets.terminals.iter().collect::<Vec<_>>();
+    let mut layout = Layout::new(&c, &nets);
+    layout.costs.pops = 3;
+    let fixed = RouteConstraints {
+        taps: vec![
+            (ports[1], Point::new(100, 140)),
+            (ports[2], Point::new(100, 100)),
+        ],
+        tap_search: TapSearch::Bounded,
+        ..Default::default()
+    };
+    let failure = layout
+        .constrained(&terminals, Some(&guide(X(100), Guided)), &fixed)
+        .unwrap_err();
+    assert!(
+        matches!(failure,RouteError::AtTap{error,..} if matches!(*error,RouteError::SearchFailed(ref f) if f.reason=="budget_exhausted"))
+    );
+    assert!(layout.attempts.borrow().pops <= 3);
 }

@@ -78,7 +78,13 @@ impl Layout<'_> {
             let (remaining, _) = resolve(&nets, &endpoints, None, None)?;
             let mut layout = Layout::new(&c, &nets);
             layout.costs = self.costs;
-            plan.wires.extend(layout.tree(&remaining)?.wires);
+            layout.attempts.get_mut().pass = self.attempts.borrow().pass;
+            layout.attempts.get_mut().reversed = self.attempts.borrow().reversed;
+            let tree = layout.tree(&remaining);
+            self.attempts
+                .borrow_mut()
+                .append(layout.attempts.into_inner());
+            plan.wires.extend(tree?.wires);
         }
         Ok(plan)
     }
@@ -91,6 +97,11 @@ impl Layout<'_> {
         plan: &Route,
         blockers: &mut Vec<Blocker>,
     ) -> Option<Component> {
+        let reject = |b: &Blocker| {
+            let mut attempts = self.attempts.borrow_mut();
+            attempts.record("stub", b.segment, 0, Some(b.reason));
+            attempts.reject(b);
+        };
         let p = terminal.point;
         if !routable(p) {
             return None;
@@ -126,6 +137,7 @@ impl Layout<'_> {
                     rejection.component = Some(id);
                     rejection.point = body.nearest(q);
                     rejection.bounds = Some((body.min, body.max));
+                    reject(&rejection);
                     if blockers.len() < 8 {
                         blockers.push(rejection);
                     }
@@ -182,8 +194,10 @@ impl Layout<'_> {
                     rejection.bounds = Some((a, b));
                     rejection.point = Rect::new(a, b).nearest(q);
                 } else {
+                    self.attempts.borrow_mut().record("stub", (p, q), 0, None);
                     return Some(tunnel);
                 }
+                reject(&rejection);
                 if blockers.len() < 8 {
                     blockers.push(rejection);
                 }

@@ -555,3 +555,34 @@ fn explicit_taps_bind_the_actual_spine_and_never_reverse() {
         })
     ));
 }
+
+#[test]
+fn w3_checked_geometry_distinguishes_insulated_crossings_and_joins() {
+    let p = Point::new;
+    let mut c = Circuit::default();
+    c.add_wire(p(80, -30), p(80, 30));
+    let nets = c.connectivity();
+    let check = |points: &[Point], allowed: &BTreeSet<_>| {
+        check_polyline(
+            &c,
+            &nets,
+            &polyline(points, RouteCorner::Auto, false).unwrap(),
+            allowed,
+            &BTreeSet::new(),
+        )
+    };
+    let none = BTreeSet::new();
+    assert!(check(&[p(0, 0), p(100, 0)], &none).is_ok());
+    assert!(check(&[p(80, 0), p(100, 0)], &none).is_err());
+    let taps = BTreeSet::from([(p(80, 0), nets.wire_nets[0])]);
+    assert!(check(&[p(80, 0), p(100, 0)], &taps).is_ok());
+    assert!(check(&[p(80, 0), p(80, 50)], &taps).is_err());
+    let path = [p(0, 0), p(100, 0), p(100, 100), p(50, 100), p(50, -50)];
+    assert_eq!(
+        polyline(&path, RouteCorner::Auto, false)
+            .unwrap_err()
+            .reason,
+        "self_contact"
+    );
+    assert!(polyline(&path, RouteCorner::Auto, true).is_ok());
+}

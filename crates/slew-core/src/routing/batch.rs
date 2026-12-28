@@ -19,6 +19,8 @@ pub enum RoutePreset {
 pub enum TunnelMode {
     #[default]
     Never,
+    Explicit,
+    Blocked,
     GlobalOnly,
     Congested,
     Auto,
@@ -55,6 +57,14 @@ pub struct NetRequest {
     pub constraints: RouteConstraints,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TapSearch {
+    #[default]
+    Reject,
+    Bounded,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RouteConstraints {
     /// The caller orders this terminal first before resolution.
@@ -62,6 +72,7 @@ pub struct RouteConstraints {
     pub taps: Vec<((Id, usize), Point)>,
     pub allow_reverse: Option<bool>,
     pub exact_name: bool,
+    pub tap_search: TapSearch,
 }
 
 impl RouteConstraints {
@@ -69,13 +80,14 @@ impl RouteConstraints {
         self.fixed_root || !self.taps.is_empty()
     }
     pub fn reversible(&self) -> bool {
-        !self.fixed() && self.allow_reverse != Some(false)
+        !self.fixed() && self.allow_reverse == Some(true)
     }
 }
 
 impl RouteError {
     fn in_net(self, index: usize) -> Self {
         Self::InNet {
+            attempts: Box::default(),
             trial_index: None,
             index,
             blocked_nets: vec![index],
@@ -87,6 +99,7 @@ impl RouteError {
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct NetRoute {
     pub route: Route,
+    pub attempts: Attempts,
     pub crossings: usize,
     pub span: u64,
     pub trial_index: usize,
@@ -96,19 +109,6 @@ pub struct NetRoute {
     pub turn_cost: u64,
     pub pop_limit: usize,
     pub tunnel_trigger: Option<&'static str>,
-}
-
-impl NetRoute {
-    /// Effective costs of the standalone wire router.
-    pub fn single() -> Self {
-        let costs = search::Costs::default();
-        Self {
-            crossing_cost: costs.crossing,
-            turn_cost: costs.turn,
-            pop_limit: costs.pops,
-            ..Default::default()
-        }
-    }
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -158,6 +158,7 @@ impl BatchConfig {
         history: &BTreeMap<Point, u64>,
         pass: u8,
         decision: &mut NetRoute,
+        attempts: &mut Attempts,
     ) -> Result<Route, RouteError> {
         let topology = c.connectivity();
         let endpoints = &job.request.endpoints;
@@ -190,102 +191,126 @@ impl BatchConfig {
         decision.turn_cost = layout.costs.turn;
         decision.pop_limit = layout.costs.pops;
         decision.tunnel_trigger = None;
-        if job.request.constraints.fixed() {
-            return layout.constrained(
-                &terminals,
-                job.request.guide.as_ref(),
-                &job.request.constraints,
-            );
-        }
-        if terminals.len() == 1 {
-            return Ok(Route::default());
-        }
-        if let Some(guide) = &job.request.guide {
-            return layout.guided(&terminals, guide);
-        }
-        let policy = self.tunnel_policy;
-        let wire_only = self.preset == RoutePreset::ZeroTunnel
-            || policy == TunnelMode::Never
-            || job.request.style == Some(RouteStyle::Wire);
-        let tunnel_only = job.request.style == Some(RouteStyle::Tunnel)
-            || (policy == TunnelMode::GlobalOnly
-                && job.fanout >= self.max_fanout_direct.unwrap_or(8));
-        if wire_only || (policy == TunnelMode::GlobalOnly && !tunnel_only) {
-            return layout.tree(&terminals);
-        }
-        let automatic = policy == TunnelMode::Auto && !tunnel_only;
-        let tunnels = || {
-            let name = label(c, job.request.name.as_deref());
-            if job.request.constraints.exact_name && (name.is_none() || name != job.request.name) {
-                return Err(RouteError::InvalidTunnelName);
+        layout.attempts.get_mut().pass = decision.pass;
+        layout.attempts.get_mut().reversed = decision.reversed;
+        let result = (|| {
+            if job.request.constraints.fixed() {
+                return layout.constrained(
+                    &terminals,
+                    job.request.guide.as_ref(),
+                    &job.request.constraints,
+                );
             }
-            layout.tunnels(&terminals, bits, name.as_deref(), automatic)
-        };
-        if tunnel_only {
-            decision.tunnel_trigger = Some(if job.request.style == Some(RouteStyle::Tunnel) {
-                "explicit"
-            } else {
-                "global_fanout"
-            });
-            return tunnels();
-        }
+            if terminals.len() == 1 {
+                return Ok(Route::default());
+            }
+            if let Some(guide) = &job.request.guide {
+                return layout.guided(&terminals, guide);
+            }
+            let policy = self.tunnel_policy;
+            let wire_only = self.preset == RoutePreset::ZeroTunnel
+                || policy == TunnelMode::Never
+                || job.request.style == Some(RouteStyle::Wire);
+            let tunnel_only = job.request.style == Some(RouteStyle::Tunnel)
+                || (policy == TunnelMode::GlobalOnly
+                    && job.fanout >= self.max_fanout_direct.unwrap_or(8));
+            if wire_only
+                || (matches!(policy, TunnelMode::GlobalOnly | TunnelMode::Explicit) && !tunnel_only)
+            {
+                return layout.tree(&terminals);
+            }
+            let automatic = policy == TunnelMode::Auto && !tunnel_only;
+            let tunnels = || {
+                let name = label(c, job.request.name.as_deref());
+                if job.request.constraints.exact_name
+                    && (name.is_none() || name != job.request.name)
+                {
+                    return Err(RouteError::InvalidTunnelName);
+                }
+                layout.tunnels(&terminals, bits, name.as_deref(), automatic)
+            };
+            if tunnel_only {
+                decision.tunnel_trigger = Some(if job.request.style == Some(RouteStyle::Tunnel) {
+                    "explicit"
+                } else {
+                    "global_fanout"
+                });
+                return tunnels();
+            }
 
-        let exceeds_limit = self
-            .max_wire_span
-            .is_some_and(|max| job.span > u64::from(max))
-            || self.max_fanout_direct.is_some_and(|max| job.fanout > max);
-        let exceeds_default = automatic
-            && ((self.max_wire_span.is_none() && job.span > 1600)
-                || (self.max_fanout_direct.is_none() && job.fanout > 10));
-        // Try preferred stubs first on long/global Auto nets. If labels
-        // cannot fit, keep direct wiring available within explicit limits.
-        let trigger = if job.span
-            > u64::from(
-                self.max_wire_span
-                    .unwrap_or(if automatic { 1600 } else { u32::MAX }),
-            ) {
-            "span"
-        } else {
-            "fanout"
-        };
-        if automatic && (exceeds_limit || exceeds_default) {
-            decision.tunnel_trigger = Some(trigger);
-            match tunnels() {
-                Err(e) if e.blocked() && !exceeds_limit => {
-                    let route = layout.tree(&terminals)?;
-                    if self
-                        .max_crossings
-                        .is_some_and(|limit| layout.over_budget(&route, &terminals, limit))
-                    {
-                        return Err(e);
+            if policy == TunnelMode::Blocked {
+                return match layout.tree(&terminals) {
+                    Err(e) if e.blocked() => {
+                        decision.tunnel_trigger = Some("blocked");
+                        tunnels()
                     }
-                    return Ok(route);
-                }
-                result => return result,
-            }
-        }
-        match layout.tree(&terminals) {
-            Ok(route) if !exceeds_limit => {
-                let limit = self.max_crossings.or(automatic.then_some(14));
-                if limit.is_none_or(|max| !layout.over_budget(&route, &terminals, max)) {
-                    return Ok(route);
-                }
-                decision.tunnel_trigger = Some("crossings");
-                match tunnels() {
-                    Err(e) if e.blocked() && automatic && self.max_crossings.is_none() => Ok(route),
                     result => result,
+                };
+            }
+            let exceeds_limit = self
+                .max_wire_span
+                .is_some_and(|max| job.span > u64::from(max))
+                || self.max_fanout_direct.is_some_and(|max| job.fanout > max);
+            let exceeds_default = automatic
+                && ((self.max_wire_span.is_none() && job.span > 1600)
+                    || (self.max_fanout_direct.is_none() && job.fanout > 10));
+            // Try preferred stubs first on long/global Auto nets. If labels
+            // cannot fit, keep direct wiring available within explicit limits.
+            let trigger = if job.span
+                > u64::from(
+                    self.max_wire_span
+                        .unwrap_or(if automatic { 1600 } else { u32::MAX }),
+                ) {
+                "span"
+            } else {
+                "fanout"
+            };
+            if automatic && (exceeds_limit || exceeds_default) {
+                decision.tunnel_trigger = Some(trigger);
+                match tunnels() {
+                    Err(e) if e.blocked() && !exceeds_limit => {
+                        let route = layout.tree(&terminals)?;
+                        if self
+                            .max_crossings
+                            .is_some_and(|limit| layout.over_budget(&route, &terminals, limit))
+                        {
+                            return Err(e);
+                        }
+                        return Ok(route);
+                    }
+                    result => return result,
                 }
             }
-            Ok(_) => {
-                decision.tunnel_trigger = Some(trigger);
-                tunnels()
+            match layout.tree(&terminals) {
+                Ok(route) if !exceeds_limit => {
+                    let limit = self.max_crossings.or(automatic.then_some(14));
+                    if limit.is_none_or(|max| !layout.over_budget(&route, &terminals, max)) {
+                        return Ok(route);
+                    }
+                    decision.tunnel_trigger = Some("crossings");
+                    match tunnels() {
+                        Err(e) if e.blocked() && automatic && self.max_crossings.is_none() => {
+                            Ok(route)
+                        }
+                        result => result,
+                    }
+                }
+                Ok(_) => {
+                    decision.tunnel_trigger = Some(trigger);
+                    tunnels()
+                }
+                Err(e) if e.blocked() => {
+                    decision.tunnel_trigger = Some("blocked");
+                    tunnels()
+                }
+                Err(e) => Err(e),
             }
-            Err(e) if e.blocked() => {
-                decision.tunnel_trigger = Some("blocked");
-                tunnels()
-            }
-            Err(e) => Err(e),
+        })();
+        attempts.append(layout.attempts.into_inner());
+        if result.as_ref().is_ok_and(|route| route.tunnels.is_empty()) {
+            decision.tunnel_trigger = None;
         }
+        result
     }
 }
 
@@ -392,7 +417,7 @@ pub fn route_batch(
     requests: &[NetRequest],
     config: &BatchConfig,
 ) -> Result<BatchRoute, RouteError> {
-    route_batch_ordered(circuit, requests, config, false)
+    route_batch_ordered(circuit, requests, config, true)
 }
 
 /// Request order replays every net in sequence on each negotiation pass.
@@ -409,7 +434,15 @@ pub fn route_batch_ordered(
         if !(2..=64).contains(&request.endpoints.len()) {
             return Err(RouteError::InvalidEndpoint.in_net(i));
         }
-        if request.constraints.fixed() && request.style == Some(RouteStyle::Tunnel) {
+        if (request.style == Some(RouteStyle::Tunnel)
+            && (request.constraints.fixed()
+                || matches!(
+                    config.tunnel_policy,
+                    TunnelMode::Never | TunnelMode::Blocked
+                )
+                || config.preset == RoutePreset::ZeroTunnel))
+            || (request.constraints.fixed() && request.constraints.allow_reverse == Some(true))
+        {
             return Err(RouteError::InvalidEndpoint.in_net(i));
         }
         let (terminals, _) = resolve(
@@ -450,6 +483,7 @@ pub fn route_batch_ordered(
     }
     let mut best: Option<Candidate> = None;
     let mut history = BTreeMap::new();
+    let mut attempts = vec![Attempts::default(); jobs.len()];
     let mut stale = 0;
     'passes: for pass in 0..config.congestion_passes.clamp(1, 16) {
         let mut c = circuit.clone();
@@ -514,8 +548,12 @@ pub fn route_batch_ordered(
                     cursor += 1;
                 }
                 // Follow dependencies through pinned links, but never rip them up.
-                order.retain(|&i| jobs[i].request.guide.is_none());
-                selected.retain(|&i| jobs[i].request.guide.is_none());
+                order.retain(|&i| {
+                    jobs[i].request.guide.is_none() && jobs[i].request.constraints.taps.is_empty()
+                });
+                selected.retain(|&i| {
+                    jobs[i].request.guide.is_none() && jobs[i].request.constraints.taps.is_empty()
+                });
                 for (i, net) in old.plan.nets.iter().enumerate() {
                     if selected.contains(&i) {
                         continue;
@@ -542,7 +580,7 @@ pub fn route_batch_ordered(
             net.pass = pass;
             let job = &jobs[i];
             let route = config
-                .plan(&c, job, &history, negotiation, net)
+                .plan(&c, job, &history, negotiation, net, &mut attempts[i])
                 .or_else(|error| {
                     if !error.blocked()
                         || job.request.guide.is_some()
@@ -553,14 +591,18 @@ pub fn route_batch_ordered(
                     }
                     // A different root changes both the first leg and subsequent taps.
                     net.reversed = true;
-                    config.plan(&c, job, &history, negotiation, net)
+                    config.plan(&c, job, &history, negotiation, net, &mut attempts[i])
                 });
             match route {
                 Ok(route) => {
                     apply(&mut c, &mut owners, i, &route);
                     net.route = route;
                 }
-                Err(error) if error.blocked() && job.request.guide.is_none() => {
+                Err(error)
+                    if error.blocked()
+                        && job.request.guide.is_none()
+                        && job.request.constraints.taps.is_empty() =>
+                {
                     candidate.blocked.insert(i, error);
                     // A partial plan can never beat a complete one.
                     if best.as_ref().is_some_and(|b| b.blocked.is_empty()) {
@@ -570,6 +612,7 @@ pub fn route_batch_ordered(
                 }
                 Err(error) => {
                     return Err(RouteError::InNet {
+                        attempts: Box::new(std::mem::take(&mut attempts[i])),
                         index: i,
                         trial_index: Some(trial_index),
                         blocked_nets: vec![i],
@@ -579,7 +622,9 @@ pub fn route_batch_ordered(
             }
         }
         candidate.assess(&c, &owners, &mut history);
-        candidate.retry.retain(|&i| jobs[i].request.guide.is_none());
+        candidate.retry.retain(|&i| {
+            jobs[i].request.guide.is_none() && jobs[i].request.constraints.taps.is_empty()
+        });
         if best.as_ref().is_none_or(|b| candidate.score() < b.score()) {
             best = Some(candidate);
             stale = 0;
@@ -587,13 +632,17 @@ pub fn route_batch_ordered(
             stale += 1;
         }
     }
-    let best = best.unwrap();
+    let mut best = best.unwrap();
     if best.blocked.is_empty() {
+        for (net, trace) in best.plan.nets.iter_mut().zip(attempts) {
+            net.attempts = trace;
+        }
         Ok(best.plan)
     } else {
         let blocked_nets = best.blocked.keys().copied().collect();
         let (index, error) = best.blocked.into_iter().next().unwrap();
         Err(RouteError::InNet {
+            attempts: Box::new(std::mem::take(&mut attempts[index])),
             trial_index: Some(best.plan.nets[index].trial_index),
             index,
             blocked_nets,

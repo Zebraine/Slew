@@ -1,21 +1,25 @@
 //! Bounded Manhattan wiring. Plans borrow no circuit state and allocate no document IDs.
 //! Apply a successful plan with Circuit::add_wire and Circuit::add_component.
+mod attempts;
 mod batch;
+pub use attempts::{Attempt, Attempts};
 mod diagnostics;
 mod guide;
 mod metrics;
+mod polyline;
+pub use polyline::{GeometryError, MAX_SEGMENTS, check_polyline, polyline};
 mod search;
 mod simplify;
 mod tunnels;
 pub use batch::{
-    BatchConfig, BatchRoute, NetRequest, NetRoute, RouteConstraints, RoutePreset, TunnelMode,
-    route_batch, route_batch_ordered,
+    BatchConfig, BatchRoute, NetRequest, NetRoute, RouteConstraints, RoutePreset, TapSearch,
+    TunnelMode, route_batch, route_batch_ordered,
 };
 pub use diagnostics::{
     ComponentOverlap, CrossingPoint, DanglingWireEnd, LayoutDiagnostics, UnconnectedPort,
     WireBodyCollision,
 };
-pub use guide::{RouteCorner, RouteGuide, RouteMode, RouteTrunk, RouteWaypoint};
+pub use guide::{RouteCorner, RouteGuide, RouteMode, RouteTrunk, RouteWaypoint, verify_taps};
 pub use metrics::{CircuitMetrics, NetMetrics};
 
 #[cfg(test)]
@@ -46,6 +50,7 @@ pub struct Blocker {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchFailure {
     pub reason: &'static str,
+    pub blocker_count: usize,
     pub window: (Point, Point),
     pub pops_used: usize,
     pub pop_limit: usize,
@@ -64,6 +69,12 @@ pub enum RouteError {
         reason: &'static str,
         waypoint: Option<usize>,
         point: Option<Point>,
+    },
+    TapExhausted {
+        path: Vec<Point>,
+    },
+    Bypass {
+        path: Vec<Point>,
     },
     AtTap {
         index: usize,
@@ -88,6 +99,7 @@ pub enum RouteError {
     },
     /// Original request indices, independent of negotiation and trial order.
     InNet {
+        attempts: Box<Attempts>,
         trial_index: Option<usize>,
         index: usize,
         blocked_nets: Vec<usize>,
@@ -107,6 +119,8 @@ impl RouteError {
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct Route {
     pub wires: Vec<(Point, Point)>,
+    /// Ordered physical spine before discarding duplicate existing geometry.
+    pub spine: Vec<(Point, Point)>,
     pub tunnels: Vec<Component>,
 }
 
@@ -267,6 +281,7 @@ struct Layout<'a> {
     wires: WireIndex<'a>,
     bodies: Vec<(Id, Rect)>,
     off_grid: bool,
+    attempts: std::cell::RefCell<Attempts>,
     costs: search::Costs<'a>,
     body_columns: BTreeMap<i32, Vec<usize>>,
     wide: Vec<usize>,
@@ -296,6 +311,7 @@ impl<'a> Layout<'a> {
         }
         Self {
             circuit,
+            attempts: Default::default(),
             costs: search::Costs::default(),
             body_columns,
             wide,
