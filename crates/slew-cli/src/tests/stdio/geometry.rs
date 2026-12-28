@@ -8,7 +8,11 @@ const MEASURE: &str = "component_geometry";
 fn builtin_geometry_uses_the_placement_catalog_and_dynamic_layouts() {
     let mut cli = Client::start(&["serve", "--jobs", "4"]);
     let catalog = cli.data("component_catalog", json!({}));
-    assert_eq!(catalog, cli.data("project_catalog", json!({})));
+    assert_eq!(
+        tool_error(&cli.tool("project_catalog", json!({})))["code"],
+        "invalid_arguments"
+    );
+    assert!(catalog["kinds"].is_array());
     assert_eq!(
         cli.data(MEASURE, json!({"kind":"DipSwitch"}))["kind"],
         "Dip Switch"
@@ -42,7 +46,7 @@ fn builtin_geometry_uses_the_placement_catalog_and_dynamic_layouts() {
     assert_eq!(narrow["ports"][2]["offset"], json!([-30, 10]));
     let wide = cli.data(
         MEASURE,
-        json!({"kind":"AND Gate","properties":{"inputs":5,"size":"Wide","facing":"South"}}),
+        json!({"kind":"AND Gate","properties":{"inputs":5,"size":"Wide","facing":"south"}}),
     );
     assert_eq!(
         wide,
@@ -58,7 +62,7 @@ fn builtin_geometry_uses_the_placement_catalog_and_dynamic_layouts() {
         ])
     );
     assert_eq!(wide["bounds"], json!([[-35, -70], [35, 0]]));
-    assert_eq!(wide["facing"], "South");
+    assert_eq!(wide["facing"], "south");
     assert_eq!(wide["ports"][5]["offset"], json!([20, -70]));
     assert_eq!(wide["ports"][5]["side"], "north");
     let mux = cli.data(
@@ -258,7 +262,7 @@ fn geometry_reads_current_default_and_custom_subcircuit_interfaces() {
         definition["appearance"],
         json!({
             "custom":false, "bounds":default["bounds"], "size":[30,30],
-            "anchor":[0,0], "facing":"East", "facing_key":"east", "shape_count":0,
+            "anchor":[0,0], "facing":"east", "shape_count":0,
             "ports":[
                 {"pin":1,"label":"A","bits":1,"output":false,"offset":[-30,0],"position":[0,15],"side":"west"},
                 {"pin":2,"label":"Q","bits":1,"output":true,"offset":[0,0],"position":[30,15],"side":"east"}
@@ -314,7 +318,7 @@ fn geometry_reads_current_default_and_custom_subcircuit_interfaces() {
         "west",
     ]);
     assert_eq!(result["circuit_name"], "Counter");
-    assert_eq!(result["facing"], "West");
+    assert_eq!(result["facing"], "west");
 }
 
 #[test]
@@ -356,7 +360,7 @@ fn snapshot_keeps_rotated_artwork_coordinates_and_the_circuit_label() {
     assert_eq!(
         definition["label"],
         json!({
-            "text":"Bus", "up":"North", "color":[7,8,9],
+            "text":"Bus", "up":"north", "color":[7,8,9],
             "font":{"family":"Dialog","size":12,"bold":false,"italic":true}
         })
     );
@@ -369,8 +373,68 @@ fn snapshot_keeps_rotated_artwork_coordinates_and_the_circuit_label() {
         definition["appearance"],
         json!({
             "custom":true, "bounds":definition["interface_bounds"], "size":definition["interface_size"],
-            "anchor":[60,80], "facing":"South", "facing_key":"south", "shape_count":1,
+            "anchor":[60,80], "facing":"south", "shape_count":1,
             "ports":[{"pin":pin,"label":"D","bits":8,"output":false,"offset":[10,40],"position":[20,90],"side":"west"}]
         })
     );
+}
+
+#[test]
+fn protocol2_directions_are_lowercase_in_catalog_snapshot_proposals_and_changes() {
+    let mut cli = Client::start(&["serve"]);
+    let catalog = cli.data("component_catalog", json!({}));
+    let directions = json!(["east", "south", "west", "north"]);
+    for kind in catalog["kinds"].as_array().unwrap() {
+        for key in ["facing", "label_facing"] {
+            if let Some(rule) = kind["properties"].get(key) {
+                let mut expected = directions.clone();
+                if kind["name"] == "Button" && key == "label_facing" {
+                    expected.as_array_mut().unwrap().push("center".into());
+                }
+                assert_eq!(rule["enum"], expected, "{} {key}", kind["name"]);
+            }
+        }
+    }
+    let id = cli.data("project_create", json!({"path":"directions.lrs"}))["session_id"].clone();
+    for op in [
+        json!({"op":"set_circuit_label","circuit":1,"up":"North"}),
+        json!({"op":"add_component","circuit":1,"kind":"Pin","position":[0,0],"properties":{"facing":"East"}}),
+        json!({"op":"add_component","circuit":1,"kind":"Probe","position":[0,0],"properties":{"label_facing":"West"}}),
+        json!({"op":"set_appearance","circuit":1,"ports":[{"pin":{"id":1},"side":"South"}]}),
+    ] {
+        assert_eq!(
+            cli.tool("project_patch", json!({"session":id,"ops":[op]}))["ok"],
+            false
+        );
+    }
+    let ops = json!([
+        {"op":"set_circuit_label","circuit":1,"up":"north","text":"North"},
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[0,0],"properties":{"facing":"south","label":"South","label_facing":"east"}},
+        {"op":"add_component","circuit":1,"kind":"Probe","position":[200,0],"properties":{"facing":"west","label_facing":"north"}},
+        {"op":"set_appearance","circuit":1,"ports":[{"pin":{"id":1},"side":"south","offset":20}]}
+    ]);
+    let result = cli.data("project_patch", json!({"session":id,"ops":ops}));
+    assert_eq!(result["revision"], 1);
+    assert_eq!(result["changes"][1]["facing"], "south");
+    let sheet = cli.data("project_snapshot", json!({"session":id}))["circuits"][0].clone();
+    assert_eq!(sheet["label"]["up"], "north");
+    assert_eq!(sheet["label"]["text"], "North");
+    assert_eq!(sheet["components"][0]["label"], "South");
+    assert_eq!(sheet["components"][0]["label_facing"], "east");
+    assert_eq!(sheet["components"][1]["label_facing"], "north");
+    assert_eq!(sheet["appearance"]["facing"], "east");
+    assert_eq!(sheet["appearance"]["ports"][0]["side"], "south");
+    assert!(!sheet.to_string().contains("facing_key"));
+    let plan = cli.data(
+        "project_plan",
+        json!({"session":id,"op":{"op":"layout_circuit","circuit":1}}),
+    );
+    let placements = plan["proposal"]["placements"].as_array().unwrap();
+    assert_eq!(placements.len(), 2);
+    for placement in placements {
+        for field in ["facing", "previous_facing"] {
+            assert!(directions.as_array().unwrap().contains(&placement[field]));
+        }
+    }
+    cli.finish();
 }

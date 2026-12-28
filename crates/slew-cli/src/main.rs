@@ -54,7 +54,7 @@ fn inspect(service: &mut Service, args: &ArgMatches) -> Result<Value> {
         ),
         "catalog" => service.call(match args.get_one::<PathBuf>("wasm") {
             Some(path) => Request::PluginCatalog { path: path.clone() },
-            None => Request::ProjectCatalog {},
+            None => Request::ComponentCatalog {},
         }),
         "geometry" => {
             let mut fields = json!({});
@@ -70,9 +70,7 @@ fn inspect(service: &mut Service, args: &ArgMatches) -> Result<Value> {
                 fields["session"] = open(service, project.clone())?.into();
                 fields["circuit"] = json!(circuit(args, "circuit"));
             }
-            service.call(Request::from_json(
-                json!({"tool":"component_geometry","arguments":fields}),
-            )?)
+            service.call(Request::from_arguments("component_geometry", fields)?)
         }
         _ => {
             let session = open(service, path(args, "FILE"))?;
@@ -133,14 +131,17 @@ fn convert(service: &mut Service, args: &ArgMatches) -> Result<Value> {
     service.call(Request::ProjectConvert {
         session,
         output,
-        expected_output_sha256: args.get_one::<String>("expected-output-sha256").cloned(),
+        guard: slew_cli::Guard {
+            destination_sha256: args.get_one::<String>("expected-output-sha256").cloned(),
+            ..Default::default()
+        },
         backup: !args.get_flag("no-backup"),
     })
 }
 
 fn test(service: &mut Service, args: &ArgMatches) -> Result<Value> {
     let bytes = io::read(&service.resolve_path(&path(args, "SPEC.json"))?)?;
-    let mut spec = io::parse_json(&bytes).map_err(|e| Error::new("invalid_json", e))?;
+    let (tool, mut spec) = slew_cli::decode_suite(&bytes)?;
     let fields = spec
         .as_object_mut()
         .ok_or_else(|| Error::invalid("Expected a test spec object."))?;
@@ -159,19 +160,16 @@ fn test(service: &mut Service, args: &ArgMatches) -> Result<Value> {
     if let Some(mode) = args.get_one::<String>("results") {
         fields.insert("results".into(), mode.clone().into());
     }
-    let tool = if fields.contains_key("cases") {
+    if tool == "simulation_batch" {
         if let Some(n) = args.get_one::<u32>("jobs") {
             spec["jobs"] = (*n).into();
         }
         if args.get_flag("fail-fast") {
             spec["fail_fast"] = true.into();
         }
-        "simulation_batch"
-    } else {
-        "simulation_test"
-    };
+    }
     spec["session"] = open(service, file)?.into();
-    service.call(Request::from_json(json!({"tool":tool,"arguments":spec}))?)
+    service.call(Request::from_arguments(tool, spec)?)
 }
 
 fn render(service: &mut Service, args: &ArgMatches) -> Result<Value> {
@@ -200,7 +198,7 @@ fn render(service: &mut Service, args: &ArgMatches) -> Result<Value> {
             fields[key] = if key == "zoom" { value / 100. } else { value }.into();
         }
     }
-    let request = Request::from_json(json!({"tool":"project_render","arguments":fields}))?;
+    let request = Request::from_arguments("project_render", fields)?;
     let ticks = args.get_one::<u64>("ticks").copied();
     if args.get_flag("simulate") || ticks.is_some() {
         let state = service.call(Request::SimulationOpen {
@@ -211,9 +209,10 @@ fn render(service: &mut Service, args: &ArgMatches) -> Result<Value> {
             return Err(Error::new("invalid_state", error));
         }
         if let Some(ticks) = ticks.filter(|t| *t > 0) {
-            let result = service.call(Request::from_json(json!({
-                "tool": "simulation_run", "arguments": {"session":session, "ticks":ticks}
-            }))?)?;
+            let result = service.call(Request::from_arguments(
+                "simulation_run",
+                json!({"session":session,"ticks":ticks}),
+            )?)?;
             if result["stop_reason"] != "tick_limit" {
                 return Err(Error::new(
                     "invalid_state",
@@ -298,7 +297,7 @@ fn sim(service: &mut Service, args: &ArgMatches) -> Result<Value> {
             fields[key.replace('-', "_")] = (*value).into();
         }
     }
-    service.call(Request::from_json(json!({"tool":tool,"arguments":fields}))?)
+    service.call(Request::from_arguments(tool, fields)?)
 }
 
 fn respond(out: &mut impl Write, result: Result<Value>) -> std::io::Result<bool> {

@@ -15,6 +15,8 @@ mod native;
 mod paths;
 mod plugins;
 pub mod policy;
+mod protocol;
+pub use protocol::decode_suite;
 mod project;
 pub mod python;
 mod render;
@@ -22,7 +24,7 @@ pub mod script;
 mod settings;
 mod simulation;
 use project::Session;
-pub use project::patch::ProjectOp;
+pub use project::{Guard, patch::ProjectOp};
 use simulation::{
     control::{Action, Input},
     memory::{MemoryRead, MemoryWrite},
@@ -30,7 +32,18 @@ use simulation::{
     target::Identity,
 };
 
-pub const PROTOCOL: u8 = 1;
+pub const PROTOCOL: u8 = 2;
+
+/// The spelling used only when deriving seeded IDs for built-in placements.
+/// Snapshot-based generators historically hashed display names.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SeedDirectionCase {
+    #[default]
+    Lowercase,
+    Display,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Error {
     pub code: &'static str,
@@ -80,12 +93,7 @@ pub struct Patch<T = Operation> {
     pub ops: Vec<T>,
 }
 #[derive(Debug, Deserialize)]
-#[serde(
-    tag = "tool",
-    content = "arguments",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     SettingsCatalog {},
     SettingsGet {
@@ -97,8 +105,7 @@ pub enum Request {
         expected_sha256: Option<String>,
         ops: Vec<Operation>,
     },
-    #[serde(alias = "component_catalog")]
-    ProjectCatalog {},
+    ComponentCatalog {},
     ComponentGeometry(project::geometry::GeometryRequest),
     PluginCatalog {
         path: PathBuf,
@@ -109,6 +116,8 @@ pub enum Request {
         main: Option<String>,
         #[serde(default, deserialize_with = "supplied")]
         id_seed: Option<String>,
+        #[serde(default)]
+        seed_direction_case: SeedDirectionCase,
     },
     ProjectOpen {
         path: PathBuf,
@@ -148,6 +157,8 @@ pub enum Request {
     ProjectPlan {
         session: String,
         #[serde(default)]
+        guard: Guard,
+        #[serde(default)]
         prefix_ops: Vec<ProjectOp>,
         op: Box<ProjectOp>,
     },
@@ -159,14 +170,16 @@ pub enum Request {
     },
     ProjectSave {
         session: String,
-        expected_sha256: Option<String>,
+        #[serde(default)]
+        guard: Guard,
         #[serde(default = "backup_enabled")]
         backup: bool,
     },
     ProjectConvert {
         session: String,
         output: PathBuf,
-        expected_output_sha256: Option<String>,
+        #[serde(default)]
+        guard: Guard,
         #[serde(default = "backup_enabled")]
         backup: bool,
     },
@@ -264,73 +277,6 @@ fn supplied<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(d).map(Some)
 }
 
-// Serde structs also accept positional arrays. Protocol v1 uses named objects so
-// a write always has an explicit mode and every edit identifies its key.
-fn check_arguments(arguments: &Value) -> Result<()> {
-    if !arguments.is_object() {
-        return Err(Error::invalid(
-            "Expected a JSON object with named arguments.",
-        ));
-    }
-    if let Some(ops) = arguments.get("ops").and_then(Value::as_array) {
-        for (index, op) in ops.iter().enumerate() {
-            if !op.is_object() {
-                return Err(project::patch::indexed(
-                    Error::invalid("Each operation must be a named JSON object."),
-                    index,
-                ));
-            }
-            if op["op"] == "layout_circuit"
-                && op["pinned"]
-                    .as_array()
-                    .is_some_and(|items| items.iter().any(|item| !item.is_object()))
-            {
-                return Err(project::patch::indexed(
-                    Error::invalid("Use named component references for pinned."),
-                    index,
-                ));
-            }
-            if matches!(op["op"].as_str(), Some("route_nets" | "auto_partition")) {
-                let policy = &op["policy"];
-                if op.get("policy").is_some_and(|v| !v.is_object())
-                    || ["routing", "subcircuits"]
-                        .iter()
-                        .any(|key| policy.get(key).is_some_and(|v| !v.is_object()))
-                    || ["nets", "groups"].iter().any(|key| {
-                        op[key]
-                            .as_array()
-                            .is_some_and(|items| items.iter().any(|item| !item.is_object()))
-                    })
-                {
-                    return Err(project::patch::indexed(
-                        Error::invalid("Use named objects for policies, nets and groups."),
-                        index,
-                    ));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn decode_error<T: serde::de::DeserializeOwned>(value: &Value, err: serde_json::Error) -> Error {
-    if let Some(ops) = value["ops"].as_array() {
-        for (i, op) in ops.iter().enumerate() {
-            if let Err(e) = T::deserialize(op) {
-                return project::patch::indexed(Error::invalid(e), i);
-            }
-        }
-    }
-    Error::invalid(err)
-}
-impl<T: serde::de::DeserializeOwned> Patch<T> {
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let value = serde_json::from_slice(bytes).map_err(|e| Error::new("invalid_json", e))?;
-        check_arguments(&value)?;
-        // Decode the original object to retain serde's duplicate-field checks.
-        serde_json::from_slice(bytes).map_err(|e| decode_error::<T>(&value, e))
-    }
-}
 impl Request {
     fn session(&self) -> Option<&str> {
         match self {
@@ -370,30 +316,9 @@ impl Request {
             | Self::SettingsCatalog {}
             | Self::SettingsGet { .. }
             | Self::SettingsPatch { .. }
-            | Self::ProjectCatalog {}
+            | Self::ComponentCatalog {}
             | Self::PluginCatalog { .. } => None,
         }
-    }
-
-    pub fn from_json(value: Value) -> Result<Self> {
-        if value["tool"] == "project_plan" {
-            let mut ops = value["arguments"]["prefix_ops"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            ops.push(value["arguments"]["op"].clone());
-            let args = json!({"ops":ops});
-            check_arguments(&args)?;
-            return Self::deserialize(&value).map_err(|e| decode_error::<ProjectOp>(&args, e));
-        }
-        check_arguments(&value["arguments"])?;
-        Self::deserialize(&value).map_err(|e| {
-            if value["tool"] == "project_patch" {
-                decode_error::<ProjectOp>(&value["arguments"], e)
-            } else {
-                Error::invalid(e)
-            }
-        })
     }
 }
 
@@ -480,6 +405,7 @@ impl Service {
                 path,
                 main,
                 id_seed,
+                seed_direction_case,
             } => {
                 if slew_file::ProjectFormat::from_extension(&path)
                     != Some(slew_file::ProjectFormat::Lrs)
@@ -490,6 +416,7 @@ impl Service {
                     &self.resolve_path(&path)?,
                     main,
                     id_seed,
+                    seed_direction_case,
                     self.wasm_cache.clone(),
                     &self.cache,
                 )?
@@ -531,7 +458,7 @@ impl Service {
             Request::PluginCatalog { path } => {
                 plugins::catalog(&self.resolve_path(&path)?, self.wasm_cache.as_deref())
             }
-            Request::ProjectCatalog {} => Ok(project::catalog::catalog()),
+            Request::ComponentCatalog {} => Ok(project::catalog::catalog()),
             Request::SettingsCatalog {} => Ok(settings::catalog()),
             Request::SettingsGet { config } => settings::get(&self.resolve_path(&config)?),
             Request::SettingsPatch {
@@ -552,6 +479,7 @@ impl Service {
             }
             Request::ProjectPlan {
                 session,
+                guard,
                 mut prefix_ops,
                 op,
             } => {
@@ -559,7 +487,7 @@ impl Service {
                 self.sessions
                     .get(&session)
                     .ok_or_else(unknown_session)?
-                    .plan(&session, &prefix_ops, self.root.as_ref())
+                    .plan(&session, &guard, &prefix_ops, self.root.as_ref())
             }
             Request::ProjectPatch {
                 session,
@@ -573,7 +501,7 @@ impl Service {
             Request::ProjectConvert {
                 session,
                 output,
-                expected_output_sha256,
+                guard,
                 backup,
             } => {
                 let format = slew_file::ProjectFormat::from_extension(&output)
@@ -584,17 +512,11 @@ impl Service {
                     root.resolve(&doc.path)?;
                     root.check_sidecars(&path, backup)?;
                 }
-                doc.convert(
-                    &session,
-                    &path,
-                    format,
-                    expected_output_sha256.as_deref(),
-                    backup,
-                )
+                doc.convert(&session, &path, format, &guard, backup)
             }
             Request::ProjectSave {
                 session,
-                expected_sha256,
+                guard,
                 backup,
             } => {
                 let doc = self
@@ -605,7 +527,7 @@ impl Service {
                     root.resolve(&doc.path)?;
                     root.check_sidecars(&doc.path, backup)?;
                 }
-                doc.save(&session, expected_sha256.as_deref(), backup)
+                doc.save(&session, &guard, backup)
             }
             Request::ProjectClose { session } => {
                 self.sessions.remove(&session).ok_or_else(unknown_session)?;

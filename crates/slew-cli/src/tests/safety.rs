@@ -32,7 +32,7 @@ fn rooted_paths_allow_inside_reads_and_writes_and_reject_outside_before_io() {
     let id = open(&mut s, Path::new("sub/../example.circ"));
     s.call(Request::ProjectSave {
         session: id,
-        expected_sha256: None,
+        guard: Default::default(),
         backup: true,
     })
     .unwrap();
@@ -115,7 +115,7 @@ fn rooted_links_resolve_inside_and_refuse_external_or_dangling_targets_and_sidec
 
     let save = || Request::ProjectSave {
         session: id.clone(),
-        expected_sha256: None,
+        guard: Default::default(),
         backup: true,
     };
     for ext in ["lock", "bak"] {

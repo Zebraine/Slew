@@ -47,10 +47,8 @@ fn hybrid_policies_preserve_all_outputs() {
         board.session = board
             .service
             .call(
-                super::Request::from_json(
-                    json!({"tool":"project_create","arguments":{"path":"routed.lrs"}}),
-                )
-                .unwrap(),
+                super::Request::from_arguments("project_create", json!({"path":"routed.lrs"}))
+                    .unwrap(),
             )
             .unwrap()["session_id"]
             .clone();

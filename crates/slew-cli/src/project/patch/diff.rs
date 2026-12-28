@@ -4,7 +4,7 @@ use crate::project::{geometry, point, wire_summary};
 use slew_core::CircuitDefinition;
 
 fn placed(def: &CircuitDefinition, c: &Component) -> Value {
-    let mut value = json!({"circuit":def.id,"id":c.id,"agent_id":AgentIdKind::Component.encode(def.circuit.agent_ids.items[&c.id]),"kind":c.kind.name(),"position":point(c.position),"facing":c.facing.name(),"facing_key":c.facing});
+    let mut value = json!({"circuit":def.id,"id":c.id,"agent_id":AgentIdKind::Component.encode(def.circuit.agent_ids.items[&c.id]),"kind":c.kind.name(),"position":point(c.position),"facing":c.facing});
     geometry::placed(c, &mut value);
     value
 }

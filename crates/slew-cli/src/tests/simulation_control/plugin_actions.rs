@@ -232,7 +232,7 @@ fn paused_actions_keep_outputs_pending_and_guest_errors_can_be_reset() {
     let again = s
         .call(
             "project_save",
-            json!({"expected_sha256":saved["source_sha256"]}),
+            json!({"guard":{"source_sha256":saved["source_sha256"]}}),
         )
         .unwrap();
     assert_eq!(again["source_sha256"], saved["source_sha256"]);

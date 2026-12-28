@@ -19,8 +19,10 @@ impl Board {
         let mut service = Service::with_root(&dir.0).unwrap();
         let created = service
             .call(
-                Request::from_json(json!({"tool":"project_create",
-            "arguments":{"path":"board.lrs","id_seed":"routing"}}))
+                Request::from_arguments(
+                    "project_create",
+                    json!({"path":"board.lrs","id_seed":"routing"}),
+                )
                 .unwrap(),
             )
             .unwrap();
@@ -33,8 +35,7 @@ impl Board {
 
     fn call(&mut self, tool: &str, mut args: Value) -> crate::Result<Value> {
         args["session"] = self.session.clone();
-        self.service
-            .call(Request::from_json(json!({"tool":tool,"arguments":args}))?)
+        self.service.call(Request::from_arguments(tool, args)?)
     }
 
     fn patch(&mut self, ops: Value, dry_run: bool) -> crate::Result<Value> {

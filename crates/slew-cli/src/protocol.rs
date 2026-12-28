@@ -1,0 +1,283 @@
+//! The service boundary consumes the version before interpreting any tool fields.
+//! Shell commands and Rust callers share the named argument decoder without framing.
+use crate::{Error, PROTOCOL, Patch, ProjectOp, Request, Result, io, project::patch::indexed};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+fn consume_protocol(document: &mut Value) -> Result<()> {
+    let fields = document
+        .as_object_mut()
+        .ok_or_else(|| Error::invalid("Expected a JSON object."))?;
+    let received = fields.remove("protocol").unwrap_or(Value::Null);
+    if received.as_u64() != Some(PROTOCOL.into()) {
+        let mut error = Error::new(
+            "unsupported_protocol",
+            format!("Expected integer protocol {PROTOCOL}."),
+        );
+        error.details = json!({"expected":PROTOCOL,"received":received});
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Validate the source document before shell flags can replace any field.
+pub fn decode_suite(bytes: &[u8]) -> Result<(&'static str, Value)> {
+    let mut spec = io::document(bytes)?;
+    consume_protocol(&mut spec)?;
+    let tool = if spec.get("cases").is_some() {
+        "simulation_batch"
+    } else {
+        "simulation_test"
+    };
+    check_arguments(tool, &spec)?;
+    Ok((tool, spec))
+}
+
+impl Request {
+    pub fn from_json(mut document: Value) -> Result<Self> {
+        consume_protocol(&mut document)?;
+        let fields = document.as_object_mut().expect("protocol object");
+        let arguments = fields
+            .remove("arguments")
+            .ok_or_else(|| invalid("arguments", "Missing arguments object."))?;
+        let Some(Value::String(tool)) = fields.remove("tool") else {
+            return Err(invalid("tool", "Expected a tool name."));
+        };
+        if let Some(key) = fields.keys().next() {
+            return Err(invalid(key, "Unexpected request field."));
+        }
+        Self::from_arguments(&tool, arguments)
+    }
+
+    pub fn from_arguments(tool: &str, arguments: Value) -> Result<Self> {
+        check_arguments(tool, &arguments)?;
+        // Externally tagged enum. Keep the original values for indexed diagnostics.
+        let tagged = Value::Object([(tool.to_owned(), arguments)].into_iter().collect());
+        Self::deserialize(&tagged).map_err(|err| match tool {
+            "project_patch" | "project_plan" => decode_error::<ProjectOp>(&tagged[tool], err),
+            "settings_patch" => decode_error::<crate::Operation>(&tagged[tool], err),
+            _ => Error::invalid(err),
+        })
+    }
+}
+
+impl<T: DeserializeOwned> Patch<T> {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let value = io::document(bytes)?;
+        check_arguments("settings_patch", &value)?;
+        Self::deserialize(&value).map_err(|e| decode_error::<T>(&value, e))
+    }
+}
+
+fn invalid(path: &str, message: impl ToString) -> Error {
+    let mut error = Error::invalid(message);
+    error.details["field_path"] = path.into();
+    error
+}
+
+fn decode_error<T: DeserializeOwned>(args: &Value, err: serde_json::Error) -> Error {
+    for key in ["ops", "prefix_ops"] {
+        if let Some(ops) = args[key].as_array() {
+            for (i, op) in ops.iter().enumerate() {
+                if let Err(error) = T::deserialize(op) {
+                    return indexed(invalid(&format!("{key}[{i}]"), error), i);
+                }
+            }
+        }
+    }
+    if let Some(op) = args.get("op")
+        && let Err(error) = T::deserialize(op)
+    {
+        let i = args["prefix_ops"].as_array().map_or(0, Vec::len);
+        return indexed(invalid("op", error), i);
+    }
+    Error::invalid(err)
+}
+
+fn named(value: &Value, path: &str) -> Result<()> {
+    if !value.is_object() {
+        return Err(invalid(path, "Expected a named JSON object."));
+    }
+    Ok(())
+}
+
+fn check_arguments(tool: &str, args: &Value) -> Result<()> {
+    named(args, "arguments")?;
+    if tool == "simulation_plugin_action"
+        && args.get("id").is_some() == args.get("agent_id").is_some()
+    {
+        return Err(invalid(
+            "arguments",
+            "Supply exactly one of id and agent_id.",
+        ));
+    }
+    for (key, value) in args.as_object().unwrap() {
+        match key.as_str() {
+            "ops" | "prefix_ops" => {
+                let ops = value
+                    .as_array()
+                    .ok_or_else(|| invalid(key, "Expected an operation list."))?;
+                for (i, op) in ops.iter().enumerate() {
+                    let path = format!("{key}[{i}]");
+                    named(op, &path)
+                        .and_then(|()| check(tool, op, key, &path))
+                        .map_err(|e| indexed(e, i))?;
+                }
+            }
+            "op" if tool == "project_plan" => {
+                let i = args["prefix_ops"].as_array().map_or(0, Vec::len);
+                named(value, key)
+                    .and_then(|()| check(tool, value, key, key))
+                    .map_err(|e| indexed(e, i))?;
+            }
+            _ => check(tool, value, key, key)?,
+        }
+    }
+    Ok(())
+}
+
+// Serde can accept positional sequences for structs, including inside untagged
+// enums and flattened fields. Check the named parts before serde buffers them.
+// Coordinates, polylines, matrices and columns retain their documented arrays.
+fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
+    if value.is_null() {
+        return Err(invalid(
+            path,
+            "Omit unset fields instead of supplying null.",
+        ));
+    }
+    let edit = matches!(tool, "project_patch" | "project_plan");
+    let simulation = tool.starts_with("simulation_") || tool == "circuit_equivalence";
+    if field == "guard"
+        || (edit
+            && matches!(
+                field,
+                "policy"
+                    | "routing"
+                    | "subcircuits"
+                    | "hard_limits"
+                    | "source"
+                    | "inside_guide"
+                    | "outside_guide"
+                    | "appearance"
+                    | "pin"
+                    | "of"
+                    | "root"
+                    | "endpoint"
+                    | "target"
+            ))
+        || (simulation
+            && (matches!(field, "observe" | "vcd" | "until")
+                || (field == "explain_on_failure" && !value.is_boolean())))
+    {
+        named(value, path)?;
+    }
+    if edit && matches!(field, "pin" | "of") {
+        crate::project::patch::connect::Target::deserialize(value).map_err(|e| invalid(path, e))?;
+    }
+    if simulation && matches!(field, "target" | "ram") {
+        crate::simulation::target::validate_selector(value, path)?;
+    }
+    if !tool.is_empty()
+        && matches!(field, "circuit" | "circuit_a" | "circuit_b")
+        && !value.is_u64()
+        && !value.is_string()
+    {
+        return Err(invalid(path, "Expected a circuit ID or name."));
+    }
+    match value {
+        Value::Object(map) => {
+            if edit && map.contains_key("op") {
+                for choices in [
+                    ["circuit", "circuit_alias", "owner_agent_id"],
+                    ["circuit_id", "circuit_target_alias", "circuit_agent_id"],
+                ] {
+                    if choices.iter().filter(|&&key| map.contains_key(key)).count() > 1 {
+                        return Err(invalid(
+                            path,
+                            format!("Supply only one of {}.", choices.join(", ")),
+                        ));
+                    }
+                }
+            }
+            for (key, item) in map {
+                if tool == "settings_patch"
+                    && key == "value"
+                    && value["key"] == "editor.default_font_size"
+                {
+                    continue;
+                }
+                let child = format!("{path}.{key}");
+                if edit
+                    && key == "nets"
+                    && value["op"] == "route_nets"
+                    && let Some(nets) = item.as_array()
+                {
+                    for (i, net) in nets.iter().enumerate() {
+                        named(net, &format!("{child}[{i}]"))?;
+                    }
+                }
+                if edit && value["op"] == "connect_ports" && matches!(key.as_str(), "from" | "to") {
+                    named(item, &child)?;
+                }
+                // Map keys in these bags belong to users and plugins.
+                if matches!(field, "properties" | "fixed_inputs" | "vectors" | "pin_map") {
+                    if field == "properties" && key == "mapping" && item.is_array() {
+                        continue; // null maps a Splitter bit to no branch
+                    }
+                    check("", item, "", &child)?;
+                } else {
+                    check(tool, item, key, &child)?;
+                }
+            }
+        }
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                let child = format!("{path}[{i}]");
+                if edit
+                    && matches!(
+                        field,
+                        "pinned"
+                            | "keep_facing"
+                            | "components"
+                            | "groups"
+                            | "boundaries"
+                            | "endpoints"
+                            | "taps"
+                            | "ports"
+                            | "bindings"
+                            | "cells"
+                    )
+                    || simulation && matches!(field, "cases" | "setup" | "steps" | "all" | "any")
+                {
+                    named(item, &child)?;
+                }
+                if edit && field == "columns" {
+                    check(tool, item, "components", &child)?;
+                } else if edit && field == "nets" {
+                    if item.is_array() {
+                        check(tool, item, "endpoints", &child)?;
+                    } else {
+                        named(item, &child)?;
+                        check(tool, item, "", &child)?;
+                    }
+                } else {
+                    if simulation && matches!(field, "watch" | "signals") {
+                        crate::simulation::target::validate_selector(item, &child)?;
+                    }
+                    if simulation && field == "path" && !item.is_string() && !item.is_u64() {
+                        return Err(invalid(&child, "Expected a path segment ID or label."));
+                    }
+                    check(
+                        tool,
+                        item,
+                        if field == "vectors" { field } else { "" },
+                        &child,
+                    )?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}

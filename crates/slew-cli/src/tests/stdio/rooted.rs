@@ -170,7 +170,7 @@ fn rooted_serve_returns_domain_errors_and_preserves_the_source() {
     let error = tool_error(&parallel.tool(
         "project_save",
         json!({
-            "session":session,"expected_sha256":"0".repeat(64)
+            "session":session,"guard":{"source_sha256":"0".repeat(64)}
         }),
     ));
     assert_eq!(error["code"], "conflict");
@@ -277,7 +277,7 @@ fn conversion_checks_the_target_and_keeps_each_session_bound_to_its_format() {
         tool_error(&parallel.tool("project_convert", args.clone()))["code"],
         "conflict"
     );
-    args["expected_output_sha256"] = sha.clone();
+    args["guard"]["destination_sha256"] = sha.clone();
     let lock = slew_preferences::storage::lock_target(&root.join("board.lrs")).unwrap();
     assert_eq!(
         tool_error(&parallel.tool("project_convert", args.clone()))["code"],
@@ -374,7 +374,7 @@ fn partial_import_and_unrepresentable_native_copy_preserve_both_files() {
     let s = cli.read()["data"]["session_id"].clone();
     cli.send(json!({"tool":"project_open","arguments":{"path":"top.circ"}}));
     let sha = cli.read()["data"]["source_sha256"].clone();
-    cli.send(json!({"tool":"project_convert","arguments":{"session":s,"output":"top.circ","expected_output_sha256":sha}}));
+    cli.send(json!({"tool":"project_convert","arguments":{"session":s,"output":"top.circ","guard":{"destination_sha256":sha}}}));
     let e = cli.read();
     assert_eq!(e["error"]["code"], "invalid_project");
     assert!(
@@ -497,7 +497,7 @@ fn seeded_project_creation_matches_between_serial_and_parallel_servers() {
             json!({"path":name,"id_seed":"example","main":"Board"}),
         );
         let session = &created["session_id"];
-        assert_eq!(created["saved"], false);
+        assert_eq!(created["has_baseline"], false);
         assert!(!root.join(name).exists());
         let snapshot = call("project_snapshot", json!({"session":session}));
         assert_eq!(snapshot["circuits"][0]["name"], "Board");
@@ -507,4 +507,199 @@ fn seeded_project_creation_matches_between_serial_and_parallel_servers() {
         bytes.push(fs::read(root.join(name)).unwrap());
     }
     assert_eq!(bytes[0], bytes[1]);
+}
+
+#[test]
+fn protocol2_validates_before_dispatch_and_recovers_in_order() {
+    use std::io::Write;
+    let fixture = Fixture::new();
+    let root = fixture.0.join("work");
+    for jobs in ["1", "4"] {
+        let mut cli = Client::start(&[
+            "--root",
+            root.to_str().unwrap(),
+            "serve",
+            "--protocol",
+            "2",
+            "--jobs",
+            jobs,
+        ]);
+        let session =
+            cli.data("project_create", json!({"path":"unpublished.lrs"}))["session_id"].clone();
+        let before = cli.data("project_snapshot", json!({"session":session}));
+        let versions = [
+            None,
+            Some(json!(1)),
+            Some(json!(3)),
+            Some(json!("2")),
+            Some(json!(null)),
+            Some(json!(2.0)),
+            Some(json!(true)),
+        ];
+        for version in &versions {
+            let mut line = json!({"tool":"project_save","arguments":{"session":session}});
+            if let Some(v) = version {
+                line["protocol"] = v.clone();
+            }
+            cli.send_raw(line);
+        }
+        cli.send(json!({"tool":"project_snapshot","arguments":{"session":session}}));
+        for version in versions {
+            let e = tool_error(&cli.read());
+            assert_eq!(e["code"], "unsupported_protocol");
+            assert_eq!(e["details"], json!({"expected":2,"received":version}));
+        }
+        assert_eq!(cli.read()["data"], before);
+        for (raw, path) in [
+            (
+                r#"{"protocol":1,"protocol":2,"tool":"project_close","arguments":{"session":"missing"}}"#,
+                "protocol",
+            ),
+            (
+                r#"{"protocol":2,"tool":"project_save","arguments":{"session":"missing","guard":{"revision":0,"revision":1}}}"#,
+                "arguments.guard.revision",
+            ),
+            (
+                r#"{"protocol":2,"tool":"project_plan","arguments":{"session":"missing","op":{"op":"layout_circuit","pinned":[{"id":1,"id":2}]}}}"#,
+                "arguments.op.pinned[0].id",
+            ),
+        ] {
+            writeln!(cli.process.stdin.as_mut().unwrap(), "{raw}").unwrap();
+            let e = tool_error(&cli.read());
+            assert_eq!(e["code"], "invalid_arguments");
+            assert_eq!(e["details"]["field_path"], path);
+        }
+        for line in [
+            json!({"tool":"project_save","arguments":{"session":session},"extra":1}),
+            json!({"tool":"project_save","arguments":{"session":session,"guard":[0]}}),
+            json!({"tool":"project_save","arguments":{"session":session,"guard":{"revision":null}}}),
+            json!({"tool":"project_save","arguments":{"session":session,"expected_sha256":"0".repeat(64)}}),
+            json!({"tool":"project_patch","arguments":{"session":session,"expected_revision":0,"ops":[]}}),
+            json!({"tool":"component_catalog"}),
+            json!({"tool":"component_catalog","arguments":[]}),
+            json!({"tool":"project_plan","arguments":["missing",[],{"op":"layout_circuit","circuit":1}]}),
+            json!({"tool":"simulation_run","arguments":{"session":"missing","observe":[["e"]]}}),
+            json!({"tool":"simulation_plugin_action","arguments":{"session":"missing","action":"key","id":2,"agent_id":"a"}}),
+            json!({"tool":"simulation_state","arguments":{"session":"missing","watch":[{"id":1,"label":"x"}]}}),
+        ] {
+            cli.send(line.clone());
+            assert_eq!(
+                tool_error(&cli.read())["code"],
+                "invalid_arguments",
+                "{line}"
+            );
+        }
+        for (tool, args, path) in [
+            (
+                "project_patch",
+                json!({"ops":[{"op":"add_component","kind":"Pin","position":[0,{"of":{"alias":"a","id":3},"port":0}]}]}),
+                "ops[0].position[1].of",
+            ),
+            (
+                "project_plan",
+                json!({"op":{"op":"layout_circuit","circuit":1,"circuit_alias":"a"}}),
+                "op",
+            ),
+            (
+                "project_patch",
+                json!({"ops":[["add_circuit","C"]]}),
+                "ops[0]",
+            ),
+            (
+                "project_patch",
+                json!({"ops":[{"op":"route_nets","nets":[[]]}]}),
+                "ops[0].nets[0]",
+            ),
+            (
+                "project_plan",
+                json!({"op":{"op":"layout_circuit","columns":[[[1]]]}}),
+                "op.columns[0][0]",
+            ),
+            (
+                "project_plan",
+                json!({"op":{"op":"layout_circuit","keep_facing":[[1]]}}),
+                "op.keep_facing[0]",
+            ),
+            (
+                "project_plan",
+                json!({"op":{"op":"set_appearance","ports":[[{"id":1}]]}}),
+                "op.ports[0]",
+            ),
+            (
+                "project_plan",
+                json!({"op":{"op":"auto_partition","groups":[{"components":[[1]]}]}}),
+                "op.groups[0].components[0]",
+            ),
+            (
+                "project_plan",
+                json!({"op":{"op":"auto_partition","policy":{"routing":{"max_crossings":null}}}}),
+                "op.policy.routing.max_crossings",
+            ),
+            (
+                "project_plan",
+                json!({"prefix_ops":[{"op":"route_nets","nets":[],"policy":[]}],"op":{"op":"layout_circuit"}}),
+                "prefix_ops[0].policy",
+            ),
+            (
+                "project_plan",
+                json!({"prefix_ops":[{"op":"update_component","properties":{"label":null}}],"op":{}}),
+                "prefix_ops[0].properties.label",
+            ),
+        ] {
+            let mut args = args;
+            args["session"] = "missing".into();
+            let e = tool_error(&cli.tool(tool, args));
+            assert_eq!(e["code"], "invalid_arguments");
+            assert_eq!(e["details"]["field_path"], path, "{e}");
+            assert_eq!(e["details"]["phase"], "decode");
+        }
+        assert_eq!(
+            cli.data("project_snapshot", json!({"session":session})),
+            before
+        );
+        assert!(!root.join("unpublished.lrs").exists());
+        assert!(!root.join("unpublished.lrs.lock").exists());
+        cli.finish();
+    }
+}
+
+#[test]
+fn protocol2_versions_suite_documents_and_checks_launch_assertions() {
+    let fixture = Fixture::new();
+    let root = fixture.0.join("work");
+    let failure = |args: &[&str]| {
+        let result = Command::new(BIN)
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        tool_error(&serde_json::from_slice(&result.stdout).unwrap())
+    };
+    for version in ["1", "3", "2.0", "unknown"] {
+        assert_eq!(
+            failure(&["serve", "--protocol", version])["code"],
+            "invalid_arguments"
+        );
+    }
+    fs::write(
+        root.join("suite.json"),
+        r#"{"protocol":2,"path":"absent.lrs","cases":[],"jobs":null}"#,
+    )
+    .unwrap();
+    let error = failure(&["sim", "test", "suite.json", "--jobs", "1"]);
+    assert_eq!(error["code"], "invalid_arguments");
+    assert_eq!(error["details"]["field_path"], "jobs");
+    for suite in [
+        json!({"path":"absent.lrs","steps":[]}),
+        json!({"protocol":"2","path":"absent.lrs","cases":[]}),
+    ] {
+        fs::write(root.join("suite.json"), suite.to_string()).unwrap();
+        let error = failure(&["sim", "test", "suite.json"]);
+        assert_eq!(error["code"], "unsupported_protocol");
+        assert_eq!(
+            error["details"],
+            json!({"expected":2,"received":suite["protocol"]})
+        );
+    }
 }

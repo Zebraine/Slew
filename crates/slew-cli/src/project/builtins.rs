@@ -201,24 +201,20 @@ enum_field!(VALIGN, "valign", text_vertical, [VerticalAlign::Top => "top",
 
 const LABEL_FACING: Field = Field {
     name: "label_facing",
-    rule: Rule::Enum(|| Facing::ALL.map(|f| f.name()).to_vec()),
+    rule: super::properties::DIRECTION,
     read: |c| {
         if c.label_center {
-            "center"
+            "center".into()
         } else {
-            c.label_facing.name()
+            json!(c.label_facing)
         }
-        .into()
     },
     write: |c, value| {
-        c.label_center = c.kind == Kind::Button
-            && value
-                .as_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case("center"));
+        c.label_center = c.kind == Kind::Button && value == "center";
         c.label_facing = if c.label_center {
             Facing::North
         } else {
-            choice("label_facing", value, Facing::ALL.map(|f| (f, f.name())))?
+            super::edit::facing("label_facing", value)?
         };
         Ok(())
     },
@@ -298,13 +294,7 @@ const INVERTER_SIZE: Field = Field {
     ..CONTROLLED_SIZE
 };
 const BUTTON_LABEL_FACING: Field = Field {
-    rule: Rule::Enum(|| {
-        Facing::ALL
-            .into_iter()
-            .map(|f| f.name())
-            .chain(["center"])
-            .collect()
-    }),
+    rule: Rule::Direction { center: true },
     ..LABEL_FACING
 };
 const FLIP_FLOP_FIELDS: &[Field] = &[EDGE_TRIGGER, CONTROLS, NEGATE_CONTROLS, NEW_LAYOUT];

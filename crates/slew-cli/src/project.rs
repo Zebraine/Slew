@@ -6,6 +6,8 @@ pub(crate) mod catalog;
 mod checkpoint;
 mod edit;
 pub(crate) mod geometry;
+mod guard;
+pub use guard::Guard;
 mod ids;
 pub(crate) mod inspection;
 mod instances;
@@ -34,6 +36,7 @@ pub(crate) struct Session {
     dirty: bool,
     sha256: Option<String>,
     id_seed: Option<String>,
+    seed_direction_case: crate::SeedDirectionCase,
     warnings: Vec<String>,
     pub(crate) partial: bool,
     issued: ids::Issued,
@@ -70,37 +73,12 @@ fn circuit_id(project: &Project, selector: &Value) -> Result<slew_core::Id> {
 }
 
 impl Session {
-    fn check_editable(&self, expected: Option<&str>) -> Result<()> {
-        if self.partial {
-            let mut e = Error::new(
-                "partial_project",
-                "This import reported omissions. Patching and saving are disabled.",
-            );
-            e.details["warnings"] = json!(self.warnings);
-            return Err(e);
-        }
-        if let Some(hash) = expected {
-            save::validate_hash(hash)?;
-            if !self
-                .sha256
-                .as_deref()
-                .is_some_and(|sha| sha.eq_ignore_ascii_case(hash))
-            {
-                return Err(Error::new(
-                    "conflict",
-                    "Expected SHA-256 differs from the session source.",
-                ));
-            }
-        }
-        Ok(())
-    }
     pub fn summary(&self, id: &str) -> Value {
-        let mut summary = json!({"session_id":id,"path":self.path,"source_sha256":self.sha256,"schema":1,"main":self.project.main,"partial":self.partial,"warnings":self.warnings});
-        if self.sha256.is_none() {
-            summary["saved"] = false.into();
-        }
+        let mut summary = json!({"session_id":id,"path":self.path,"schema":1,"main":self.project.main,"partial":self.partial,"warnings":self.warnings});
+        self.metadata(&mut summary);
         if let Some(seed) = &self.id_seed {
             summary["id_seed"] = json!(seed);
+            summary["seed_direction_case"] = json!(self.seed_direction_case);
         }
         summary
     }
@@ -137,9 +115,6 @@ impl Session {
         }
         let wants = |field: &str| fields.is_none_or(|keys| keys.iter().any(|k| k == field));
         let mut result = self.summary(id);
-        result["revision"] = self.revision.into();
-        result["dirty"] = self.dirty.into();
-        result["saved"] = self.sha256.is_some().into();
         let mut circuits = Vec::with_capacity(self.project.circuits.len());
         let mut manifests = instances::Manifests::new(&self.path, self.wasm_cache.as_deref());
         for def in self
@@ -174,7 +149,7 @@ impl Session {
             let label = &def.circuit.label;
             let mut circuit = json!({
                 "id": def.id, "agent_id":AgentIdKind::Circuit.encode(ids.circuit.expect("assigned by the session")), "name": def.name, "main": def.id == self.project.main,
-                "label": {"text": label.text, "up": label.up.name(), "font": label.font, "color": label.color},
+                "label": {"text": label.text, "up": label.up, "font": label.font, "color": label.color},
                 "custom_appearance":def.circuit.appearance.is_some(),
                 "components": components, "wires": wires, "interface_ports": interface_ports(&interface)
             });
@@ -228,7 +203,7 @@ fn interface_port(port: &InterfacePort) -> Value {
     json!({"pin":port.pin, "label":port.label, "bits":port.bits, "output":port.output, "offset":point(port.offset)})
 }
 fn component(c: &Component) -> Result<Value> {
-    let mut data = json!({"id":c.id,"kind":c.kind.name(),"position":point(c.position),"facing":c.facing.name(),"facing_key":c.facing,"bits":c.bits});
+    let mut data = json!({"id":c.id,"kind":c.kind.name(),"position":point(c.position),"facing":c.facing,"bits":c.bits});
     if !c.kind.is_terminal() {
         data["font"] = json!(c.font);
         if c.kind != Kind::Joystick {

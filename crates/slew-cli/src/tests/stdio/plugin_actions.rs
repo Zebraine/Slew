@@ -145,6 +145,11 @@ fn root_plugin_actions_report_execution_errors() {
         (
             "simulation_plugin_action",
             json!({"id":1,"agent_id":null,"action":"write","argument":"1 DEADBEEF"}),
+            Some("invalid_arguments"),
+        ),
+        (
+            "simulation_plugin_action",
+            json!({"id":1,"action":"write","argument":"1 DEADBEEF"}),
             None,
         ),
         (

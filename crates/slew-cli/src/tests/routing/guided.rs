@@ -15,7 +15,7 @@ fn trunk_errors_report_resolved_ports_and_leave_no_partial_edits() {
     let a = json!({"alias":"a","port":0});
     let b = json!({"alias":"b","port":0});
     for (fields, code, index, point) in [
-        (json!({"trunk":null}), "invalid_edit", None, None),
+        (json!({"trunk":null}), "invalid_arguments", None, None),
         (json!({"trunk":{"x":40,"y":20}}), "invalid_edit", None, None),
         (json!({"trunk":{"x":43}}), "invalid_edit", None, None),
         (
@@ -79,6 +79,18 @@ fn trunk_errors_report_resolved_ports_and_leave_no_partial_edits() {
             let err = board.patch(json!(ops), false).unwrap_err();
             assert_eq!(err.code, code, "{ops:?} {err:?}");
             assert_eq!(err.details["op_index"], 3);
+            if code == "invalid_arguments" {
+                assert_eq!(
+                    err.details["field_path"],
+                    if batch {
+                        "ops[3].nets[1].trunk"
+                    } else {
+                        "ops[3].trunk"
+                    }
+                );
+                assert_eq!(board.snapshot(), before);
+                continue;
+            }
             assert_eq!(err.details["circuit"], 1);
             assert_eq!(err.details["ports"], json!([[1, 0], [2, 0]]));
             assert_eq!(err.details["net_index"], json!(batch.then_some(1)));

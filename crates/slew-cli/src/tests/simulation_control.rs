@@ -20,8 +20,7 @@ impl Session {
     }
     fn call(&mut self, tool: &str, mut args: Value) -> Result<Value> {
         args["session"] = self.id.clone().into();
-        self.service
-            .call(Request::from_json(json!({"tool":tool, "arguments":args}))?)
+        self.service.call(Request::from_arguments(tool, args)?)
     }
     fn state(&mut self) -> Value {
         self.call("simulation_state", json!({})).unwrap()
@@ -55,7 +54,7 @@ fn mode_is_rejected_on_all_simulation_requests_and_batch_cases() {
     ] {
         let mut args = args;
         args["session"] = json!("s1");
-        let error = Request::from_json(json!({"tool":tool,"arguments":args})).unwrap_err();
+        let error = Request::from_arguments(tool, args).unwrap_err();
         assert_eq!(error.code, "invalid_arguments", "{tool}");
         assert!(error.message.contains("mode"), "{error:?}");
     }

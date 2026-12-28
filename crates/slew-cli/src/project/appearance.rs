@@ -18,7 +18,7 @@ pub(super) fn describe(interface: &Interface, circuit: &mut Value) {
     let drawing = art.map_or((Point::ZERO, size), Appearance::bounds);
     let mut symbol = json!({
         "custom": art.is_some(), "bounds": bounds, "size": point(size),
-        "anchor": point(anchor), "facing": facing.name(), "facing_key":facing,
+        "anchor": point(anchor), "facing": facing,
         "shape_count": art.map_or(0, |a| a.shapes.len()),
     });
     symbol["ports"] = interface

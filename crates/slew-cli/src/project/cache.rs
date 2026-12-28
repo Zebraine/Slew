@@ -185,12 +185,16 @@ impl Session {
         path: &Path,
         main: Option<String>,
         id_seed: Option<String>,
+        seed_direction_case: crate::SeedDirectionCase,
         wasm_cache: Option<PathBuf>,
         cache: &Cache,
     ) -> Result<Self> {
         let path = super::save::destination(path)?;
         if slew_file::ProjectFormat::from_extension(&path) != Some(slew_file::ProjectFormat::Lrs) {
             return Err(Error::invalid("Choose a .lrs project path."));
+        }
+        if id_seed.is_none() && seed_direction_case != crate::SeedDirectionCase::Lowercase {
+            return Err(Error::invalid("seed_direction_case requires id_seed."));
         }
         if id_seed
             .as_ref()
@@ -214,6 +218,7 @@ impl Session {
             dirty: true,
             sha256: None,
             id_seed,
+            seed_direction_case,
             wasm_cache,
             issued,
             partial: false,
@@ -236,6 +241,7 @@ impl Session {
             dirty: false,
             sha256: Some(sha256),
             id_seed: None,
+            seed_direction_case: Default::default(),
             wasm_cache,
             issued: source.issued,
             partial: source.partial,
@@ -270,7 +276,7 @@ mod tests {
                     arguments["steps"] = json!([{"tick":{}}]);
                 }
                 service
-                    .call(Request::from_json(json!({"tool":tool,"arguments":arguments})).unwrap())
+                    .call(Request::from_arguments(tool, arguments).unwrap())
                     .unwrap();
                 let entries = service.cache.entries.lock().unwrap();
                 assert_eq!(entries.len(), 1);

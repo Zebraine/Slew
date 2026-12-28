@@ -78,7 +78,7 @@ fn preview_relative_geometry_revision_and_interface_contacts() {
     b.call("project_save", json!({})).unwrap();
     let before = b.snapshot();
     assert_eq!(before["dirty"], false);
-    let mut args = json!({"expected_sha256":before["source_sha256"],"expected_revision":before["revision"],
+    let mut args = json!({"guard":{"source_sha256":before["source_sha256"],"revision":before["revision"]},
         "dry_run":true,"inspect":["check","diff","metrics","netlist"],"ops":[
         {"op":"add_circuit","name":"Child","alias":"child"},
         {"op":"add_component","kind":"Pin","circuit_alias":"child","position":[0,0],"properties":{"label":"A"}},
@@ -90,14 +90,15 @@ fn preview_relative_geometry_revision_and_interface_contacts() {
     assert_eq!(before, b.snapshot());
     args["dry_run"] = false.into();
     let committed = b.call("project_patch", args.clone()).unwrap();
-    for field in [
-        "diff", "check", "metrics", "netlist", "final", "changes", "revision",
-    ] {
+    for field in ["diff", "check", "metrics", "netlist", "final", "changes"] {
         assert_eq!(dry[field], committed[field]);
     }
+    assert_eq!(dry["revision"], before["revision"]);
+    assert_eq!(dry["projected_revision"], committed["revision"]);
+    assert_eq!(dry["projected_dirty"], committed["dirty"]);
     let stale = b.call("project_patch", args).unwrap_err();
-    assert_eq!(stale.details["actual_revision"], committed["revision"]);
-    assert_eq!(stale.details["expected_revision"], before["revision"]);
+    assert_eq!(stale.details["actual"], committed["revision"]);
+    assert_eq!(stale.details["expected"], before["revision"]);
     let s = b
         .call(
             "project_snapshot",

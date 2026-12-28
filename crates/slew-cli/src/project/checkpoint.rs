@@ -98,6 +98,7 @@ pub(crate) struct ForkSeed {
     dirty: bool,
     sha256: Option<String>,
     id_seed: Option<String>,
+    seed_direction_case: crate::SeedDirectionCase,
     warnings: Vec<String>,
     partial: bool,
     issued: ids::Issued,
@@ -126,6 +127,7 @@ impl Service {
             dirty: doc.dirty,
             sha256: doc.sha256.clone(),
             id_seed: doc.id_seed.clone(),
+            seed_direction_case: doc.seed_direction_case,
             warnings: doc.warnings.clone(),
             partial: doc.partial,
             issued: doc.issued.clone(),
@@ -140,25 +142,24 @@ impl Service {
             result["checkpoint_id"] = checkpoint.into();
         }
         result["path"] = json!(seed.path);
-        result["source_sha256"] = json!(seed.sha256);
-        self.sessions.insert(
-            id,
-            Session {
-                project: seed.project,
-                source: seed.source,
-                path: seed.path,
-                revision: seed.revision,
-                dirty: seed.dirty,
-                sha256: seed.sha256,
-                id_seed: seed.id_seed,
-                warnings: seed.warnings,
-                partial: seed.partial,
-                issued: seed.issued,
-                wasm_cache: self.wasm_cache.clone(),
-                checkpoints: Checkpoints::default(),
-                simulation: Some(runtime),
-            },
-        );
+        let fork = Session {
+            project: seed.project,
+            source: seed.source,
+            path: seed.path,
+            revision: seed.revision,
+            dirty: seed.dirty,
+            sha256: seed.sha256,
+            id_seed: seed.id_seed,
+            seed_direction_case: seed.seed_direction_case,
+            warnings: seed.warnings,
+            partial: seed.partial,
+            issued: seed.issued,
+            wasm_cache: self.wasm_cache.clone(),
+            checkpoints: Checkpoints::default(),
+            simulation: Some(runtime),
+        };
+        fork.metadata(&mut result);
+        self.sessions.insert(id, fork);
         Ok(result)
     }
 }

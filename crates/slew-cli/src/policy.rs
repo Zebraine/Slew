@@ -62,11 +62,20 @@ pub struct RoutingPolicy {
     pub intent: Intent,
     pub tunnel_policy: TunnelPolicy,
     pub preset: RoutingPreset,
-    #[serde(deserialize_with = "max_wire_span")]
+    #[serde(
+        deserialize_with = "max_wire_span",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub max_wire_span: Option<u32>,
-    #[serde(deserialize_with = "max_crossings")]
+    #[serde(
+        deserialize_with = "max_crossings",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub max_crossings: Option<u32>,
-    #[serde(deserialize_with = "max_fanout_direct")]
+    #[serde(
+        deserialize_with = "max_fanout_direct",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub max_fanout_direct: Option<u32>,
     #[serde(deserialize_with = "congestion_passes")]
     pub congestion_passes: u8,
@@ -90,9 +99,15 @@ impl Default for RoutingPolicy {
 #[serde(default, deny_unknown_fields)]
 pub struct SubcircuitPolicy {
     pub auto_subcircuits: bool,
-    #[serde(deserialize_with = "max_components_per_sheet")]
+    #[serde(
+        deserialize_with = "max_components_per_sheet",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub max_components_per_sheet: Option<u32>,
-    #[serde(deserialize_with = "max_external_ports")]
+    #[serde(
+        deserialize_with = "max_external_ports",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub max_external_ports: Option<u32>,
 }
 
@@ -144,12 +159,11 @@ macro_rules! optional_limit {
     ($name:ident, $range:ident) => {
         fn $name<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<u32>, D::Error> {
             let (min, max) = $range;
-            let value = Option::<u32>::deserialize(d);
+            let value = u32::deserialize(d);
             match value {
-                Ok(None) => Ok(None),
-                Ok(Some(n)) if (min..=max).contains(&n) => Ok(Some(n)),
+                Ok(n) if (min..=max).contains(&n) => Ok(Some(n)),
                 _ => Err(de::Error::custom(format!(
-                    "{} must be null or an integer from {min} to {max}",
+                    "{} must be an integer from {min} to {max}",
                     stringify!($name)
                 ))),
             }

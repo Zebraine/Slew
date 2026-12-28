@@ -1,5 +1,5 @@
 //! A session advances its disk baseline only after atomic replacement succeeds.
-use super::Session;
+use super::{Guard, Session, guard::conflict};
 use crate::{Error, Result, digest, io};
 use serde_json::{Value, json};
 use slew_preferences::storage::{WriteError, lock_target, replace_checked};
@@ -53,23 +53,59 @@ pub(super) fn destination(target: &Path) -> Result<PathBuf> {
     ))
 }
 
-impl Session {
-    pub fn save(&mut self, id: &str, expected: Option<&str>, with_backup: bool) -> Result<Value> {
-        // Before first publication an explicit hash guards the destination, not a session baseline.
-        if self.sha256.is_some() {
-            self.check_editable(expected)?;
-        } else if let Some(hash) = expected {
-            validate_hash(hash)?;
+// A missing file and a different digest are both failed comparisons. Reject
+// links before reading bytes, even when publication was explicitly authorized.
+fn original(path: &Path, field: &str, expected: Option<&str>) -> Result<Option<Vec<u8>>> {
+    let meta = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return if expected.is_none() {
+                Ok(None)
+            } else {
+                Err(conflict(field, expected, Value::Null))
+            };
         }
+        Err(e) => return Err(io::file_error(e)),
+        Ok(meta) => meta,
+    };
+    if !meta.is_file() || meta.len() > slew_file::MAX_BYTES as u64 {
+        return Err(conflict(field, expected, "unavailable"));
+    }
+    let bytes = io::read(path)?;
+    let actual = digest::sha256(&bytes);
+    if !expected.is_some_and(|hash| hash.eq_ignore_ascii_case(&actual)) {
+        return Err(conflict(field, expected, actual));
+    }
+    Ok(Some(bytes))
+}
+
+impl Session {
+    pub fn save(&mut self, id: &str, guard: &Guard, with_backup: bool) -> Result<Value> {
+        self.check_guard(guard, self.sha256.is_none())?;
         let bytes = super::saveable(&self.project, &self.path)?;
         let next = self.next_revision()?;
         let _guard = lock_target(&self.path).map_err(write_error)?;
-        let original = self
-            .sha256
-            .as_deref()
-            .or(expected)
-            .map(|hash| self.original(hash))
-            .transpose()?;
+        let original = if let Some(hash) = &self.sha256 {
+            original(&self.path, "source_sha256", Some(hash))?
+        } else {
+            original(
+                &self.path,
+                "destination_sha256",
+                guard.destination_sha256.as_deref(),
+            )?
+        };
+        if original.is_some() {
+            if fs::metadata(&self.path)
+                .map_err(io::file_error)?
+                .permissions()
+                .readonly()
+            {
+                return Err(Error::new("io", "Source file is read-only."));
+            }
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&self.path)
+                .map_err(io::file_error)?;
+        }
         let backup_path = if with_backup && let Some(old) = &original {
             Some(backup(&self.path, old)?)
         } else {
@@ -83,37 +119,10 @@ impl Session {
         }
         self.dirty = false;
         self.sha256 = Some(hash);
-        Ok(
-            json!({"session_id":id,"saved":true,"path":self.path,"source_sha256":self.sha256,"backup_path":backup_path}),
-        )
-    }
-
-    fn original(&self, hash: &str) -> Result<Vec<u8>> {
-        let meta = fs::symlink_metadata(&self.path).map_err(|e| {
-            if e.kind() == ErrorKind::NotFound {
-                Error::new("conflict", "Source file was removed.")
-            } else {
-                io::file_error(e)
-            }
-        })?;
-        if !meta.is_file() {
-            return Err(Error::new(
-                "conflict",
-                "Source is no longer a regular file.",
-            ));
-        }
-        let original = io::read(&self.path)?;
-        if !digest::sha256(&original).eq_ignore_ascii_case(hash) {
-            return Err(Error::new("conflict", "Source bytes changed on disk."));
-        }
-        if meta.permissions().readonly() {
-            return Err(Error::new("io", "Source file is read-only."));
-        }
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&self.path)
-            .map_err(io::file_error)?;
-        Ok(original)
+        let mut result =
+            json!({"session_id":id,"saved":true,"path":self.path,"backup_path":backup_path});
+        self.metadata(&mut result);
+        Ok(result)
     }
 
     pub fn convert(
@@ -121,10 +130,10 @@ impl Session {
         id: &str,
         target: &Path,
         format: slew_file::ProjectFormat,
-        expected: Option<&str>,
+        guard: &Guard,
         backup: bool,
     ) -> Result<Value> {
-        self.check_editable(None)?;
+        self.check_guard(guard, true)?;
         let path = destination(target)?;
         let parent = path.parent().expect("absolute destination");
         if path == self.path || slew_file::ProjectFormat::from_extension(&path) != Some(format) {
@@ -132,21 +141,14 @@ impl Session {
                 "Choose a separate destination with the requested extension.",
             ));
         }
-        if let Some(hash) = &self.sha256
-            && *hash != digest::sha256(&io::read(&self.path)?)
-        {
-            return Err(Error::new("conflict", "Source bytes changed on disk."));
+        if let Some(hash) = &self.sha256 {
+            original(&self.path, "source_sha256", Some(hash))?;
         }
-        let old = if let Some(hash) = expected {
-            validate_hash(hash)?;
-            let old = io::read(&path)?;
-            if !hash.eq_ignore_ascii_case(&digest::sha256(&old)) {
-                return Err(Error::new("conflict", "Destination SHA-256 differs."));
-            }
-            Some(old)
-        } else {
-            None
-        };
+        let old = original(
+            &path,
+            "destination_sha256",
+            guard.destination_sha256.as_deref(),
+        )?;
         let mut portable = (*self.project).clone();
         let from = self.path.parent().expect("absolute source file");
         if from != parent {
@@ -174,8 +176,8 @@ impl Session {
                 e
             }
         })?;
-        Ok(
-            json!({"session_id":id,"path":path,"format":format.extension(),"sha256":digest::sha256(&bytes)}),
-        )
+        let mut result = json!({"session_id":id,"path":path,"format":format.extension(),"sha256":digest::sha256(&bytes)});
+        self.metadata(&mut result);
+        Ok(result)
     }
 }

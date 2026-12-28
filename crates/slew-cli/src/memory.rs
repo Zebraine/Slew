@@ -131,7 +131,7 @@ mod tests {
             .to_owned();
         for tool in ["simulation_open", "simulation_checkpoint"] {
             service
-                .call(Request::from_json(json!({"tool":tool,"arguments":{"session":id}})).unwrap())
+                .call(Request::from_arguments(tool, json!({"session":id})).unwrap())
                 .unwrap();
         }
         let used = memory.used.load(Relaxed);

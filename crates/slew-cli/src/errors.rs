@@ -133,6 +133,10 @@ pub(crate) const CODES: &[(&str, &str)] = &[
         "The component does not support this edit.",
     ),
     (
+        "unsupported_protocol",
+        "Use CLI protocol 2 on every request.",
+    ),
+    (
         "width_mismatch",
         "The connected ports require incompatible widths.",
     ),

@@ -29,6 +29,7 @@ fn one_shot_and_session_agree_on_isolated_tests() {
     let root = dir.to_str().unwrap();
     let standalone = |spec: &Value| {
         let mut spec = spec.clone();
+        spec["protocol"] = 2.into();
         spec["path"] = "suite.lrs".into();
         fs::write(dir.join("test.json"), spec.to_string()).unwrap();
         let result = Command::new(BIN)

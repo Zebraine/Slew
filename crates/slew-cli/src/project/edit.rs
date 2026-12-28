@@ -39,7 +39,7 @@ pub(super) fn choice<T: Copy>(
         .ok_or_else(|| invalid(format!("Invalid {key}: {text}.")))
 }
 pub(super) fn facing(key: &str, v: &Value) -> Result<Facing> {
-    choice(key, v, Facing::ALL.map(|f| (f, f.name())))
+    decode(key, v)
 }
 
 pub(super) fn apply(c: &mut Component, properties: &Map<String, Value>) -> Result<()> {

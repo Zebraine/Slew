@@ -109,7 +109,7 @@ fn save_and_open_copy_share_persistent_ids_even_after_numeric_reassignment() {
     };
     let before = snapshot(&mut first);
     assert_eq!(fs::read(&small).unwrap(), xml.as_bytes());
-    first.send(json!({"tool":"project_save","arguments":{"session":id,"expected_sha256":opened["source_sha256"]}}));
+    first.send(json!({"tool":"project_save","arguments":{"session":id,"guard":{"source_sha256":opened["source_sha256"]}}}));
     let saved = first.read()["data"].clone();
     assert_eq!(saved["saved"], true);
     assert_eq!(snapshot(&mut first), before);

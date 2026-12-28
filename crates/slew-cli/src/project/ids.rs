@@ -78,6 +78,7 @@ pub(super) fn initial(seed: &str, main: &str) -> u128 {
 pub(super) struct BatchIds<'a> {
     seed: &'a str,
     issued: &'a Issued,
+    direction_case: crate::SeedDirectionCase,
     pub(super) fresh: HashSet<u128>,
     pub(super) wires: BTreeMap<Id, BTreeMap<Id, BTreeSet<Id>>>,
     pub(super) stops: BTreeMap<Id, BTreeSet<slew_core::Point>>,
@@ -85,10 +86,15 @@ pub(super) struct BatchIds<'a> {
 }
 
 impl<'a> BatchIds<'a> {
-    pub(super) fn new(seed: &'a str, issued: &'a Issued) -> Self {
+    pub(super) fn new(
+        seed: &'a str,
+        issued: &'a Issued,
+        direction_case: crate::SeedDirectionCase,
+    ) -> Self {
         Self {
             seed,
             issued,
+            direction_case,
             fresh: HashSet::new(),
             wires: Default::default(),
             moved: Default::default(),
@@ -115,11 +121,25 @@ impl<'a> BatchIds<'a> {
         change: &mut Value,
     ) {
         change["id"] = id.into();
-        let tag = circuit
-            .agent_ids
-            .items
-            .entry(id)
-            .or_insert_with(|| self.allocate(&*change));
+        let tag = circuit.agent_ids.items.entry(id).or_insert_with(|| {
+            if self.direction_case == crate::SeedDirectionCase::Display
+                && change["op"] == "add_component"
+            {
+                // Keep the identity key private. Labels, plugin property bags and
+                // the returned change always keep their original wire values.
+                let mut key = change.clone();
+                for field in ["facing", "label_facing"] {
+                    if let Some(value) = key["properties"].get_mut(field)
+                        && let Ok(facing) = super::edit::facing(field, value)
+                    {
+                        *value = facing.name().into();
+                    }
+                }
+                self.allocate(key)
+            } else {
+                self.allocate(&*change)
+            }
+        });
         change["agent_id"] = kind.encode(*tag).into();
     }
 

@@ -327,7 +327,7 @@ impl ProjectOp {
                 let id = circuit.add_component(c);
                 ids.add_item(circuit, AgentIdKind::Component, id, change);
                 // Projection-only fields must not change seeded document IDs.
-                change["facing_key"] = json!(facing);
+                change["facing"] = json!(facing);
                 aliases.bind(alias.as_deref(), AgentIdKind::Component, cid, id)?;
             }
             WriteRom(op) => op.apply(project, aliases, root, change)?,
@@ -348,7 +348,7 @@ impl ProjectOp {
                 let id = circuit.add_component(c);
                 ids.add_item(circuit, AgentIdKind::Component, id, change);
                 // Projection-only fields must not change seeded document IDs.
-                change["facing_key"] = json!(facing);
+                change["facing"] = json!(facing);
                 aliases.bind(add.alias.as_deref(), AgentIdKind::Component, cid, id)?;
             }
             UpdatePlugin(update) => {
@@ -366,7 +366,7 @@ impl ProjectOp {
                     .component(id)
                     .expect("resolved component");
                 let c = update.build(old, project, manifests)?;
-                change["facing_key"] = json!(c.facing);
+                change["facing"] = json!(c.facing);
                 slew_file::validate_component(&c, project).map_err(invalid)?;
                 circuit(project, cid)?.replace_component(c);
                 change["circuit"] = cid.into();
@@ -400,7 +400,7 @@ impl ProjectOp {
                         let mut c = old.clone();
                         apply_properties(&mut c, properties, change)?;
                         slew_file::validate_component(&c, project).map_err(invalid)?;
-                        change["facing_key"] = json!(c.facing);
+                        change["facing"] = json!(c.facing);
                         let delta = c.position - old.position;
                         let circuit = circuit(project, cid)?;
                         if delta != Point::ZERO {
@@ -607,6 +607,7 @@ fn preview(
     let mut ids = BatchIds::new(
         session.id_seed.as_deref().unwrap_or(session_id),
         &session.issued,
+        session.seed_direction_case,
     );
     let mut aliases = Aliases::default();
     let mut pending = None;
@@ -739,16 +740,21 @@ pub struct Options {
     planning: bool,
     #[serde(default)]
     dry_run: bool,
-    expected_sha256: Option<String>,
-    #[serde(default, deserialize_with = "crate::supplied")]
-    expected_revision: Option<u64>,
+    #[serde(default)]
+    guard: super::Guard,
     #[serde(default)]
     inspect: Vec<String>,
 }
 
 impl Session {
-    pub fn plan(&self, id: &str, ops: &[ProjectOp], root: Option<&Root>) -> Result<Value> {
-        self.check_editable(None)?;
+    pub fn plan(
+        &self,
+        id: &str,
+        guard: &super::Guard,
+        ops: &[ProjectOp],
+        root: Option<&Root>,
+    ) -> Result<Value> {
+        self.check_guard(guard, false)?;
         if !matches!(
             ops.last(),
             Some(
@@ -776,9 +782,10 @@ impl Session {
                 ..Default::default()
             },
         )?;
-        Ok(
-            json!({"session_id":id,"base_revision":self.revision,"dirty":self.dirty,"proposal":planned.changes.pop()}),
-        )
+        let mut reply =
+            json!({"session_id":id,"base_revision":self.revision,"proposal":planned.changes.pop()});
+        self.metadata(&mut reply);
+        Ok(reply)
     }
 
     pub fn patch(
@@ -789,16 +796,7 @@ impl Session {
         root: Option<&Root>,
     ) -> Result<Value> {
         let dry_run = options.dry_run;
-        if let Some(expected) = options.expected_revision
-            && expected != self.revision
-        {
-            let mut error = Error::new(
-                "conflict",
-                "Expected revision differs from the live session.",
-            );
-            error.details = json!({"expected_revision":expected,"actual_revision":self.revision});
-            return Err(error);
-        }
+        self.check_guard(&options.guard, false)?;
         if options.inspect.iter().any(|k| {
             !matches!(
                 k.as_str(),
@@ -807,7 +805,6 @@ impl Session {
         }) {
             return Err(Error::invalid("Unknown patch inspection."));
         }
-        self.check_editable(options.expected_sha256.as_deref())?;
         let previewed = match preview(self, id, ops, root, &options) {
             Ok(result) => result,
             Err(mut failure) if !ops.is_empty() && failure.details.get("op_index").is_none() => {
@@ -853,12 +850,14 @@ impl Session {
         }
         let mut reply = previewed.projection;
         reply["session_id"] = id.into();
-        reply["source_sha256"] = json!(self.sha256);
+        self.metadata(&mut reply);
         reply["dry_run"] = dry_run.into();
         reply["changed"] = changed.into();
         reply["base_revision"] = base_revision.into();
-        reply["revision"] = revision.into();
-        reply["dirty"] = dirty.into();
+        if dry_run {
+            reply["projected_revision"] = revision.into();
+            reply["projected_dirty"] = dirty.into();
+        }
         reply["changes"] = previewed.changes.into();
         Ok(reply)
     }

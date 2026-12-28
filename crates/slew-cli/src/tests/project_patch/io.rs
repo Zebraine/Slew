@@ -11,7 +11,7 @@ fn io_edits_move_and_reopen_with_only_persistent_properties() {
         ),
         (
             "Joystick",
-            json!({"bits":5,"facing":"West","font":{"family":"Noto Serif","size":24,"bold":true,"italic":true}}),
+            json!({"bits":5,"facing":"west","font":{"family":"Noto Serif","size":24,"bold":true,"italic":true}}),
         ),
         (
             "Keyboard",

@@ -106,7 +106,7 @@ impl GeometryRequest {
         };
         let (min, max) = c.grid_bounds();
         let mut data = json!({
-            "kind": c.kind.name(), "facing": c.facing.name(), "facing_key": c.facing,
+            "kind": c.kind.name(), "facing": c.facing,
             "bounds": [point(min), point(max)], "size": point(max - min),
             "anchor_offset": point(Point::ZERO - min), "ports": ports(&c, "offset")
         });

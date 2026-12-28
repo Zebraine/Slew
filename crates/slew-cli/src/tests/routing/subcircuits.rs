@@ -19,7 +19,7 @@ fn appearance_snapshot_round_trips_package_style_and_all_four_sides() {
         symbol,
         &json!({
             "custom":true, "bounds":[[0,0],[140,80]], "size":[140,80],
-            "anchor":[0,0], "facing":"East", "facing_key":"east", "shape_count":6,
+            "anchor":[0,0], "facing":"east", "shape_count":6,
             "width":140, "height":80, "title":"Select", "fill":[1,2,3], "stroke":[5,6,7], "pin_labels":true,
             "ports":[
                 {"pin":1,"label":"A","bits":1,"output":false,"offset":[0,10],"position":[0,10],"side":"west"},
@@ -84,10 +84,7 @@ fn symbol_layout_binds_pins_and_keeps_parent_wires_across_save_and_reset() {
     assert_eq!(slew_file::serialize_native(&project).unwrap(), bytes);
     let reopened = board
         .service
-        .call(
-            Request::from_json(json!({"tool":"project_open","arguments":{"path":"board.lrs"}}))
-                .unwrap(),
-        )
+        .call(Request::from_arguments("project_open", json!({"path":"board.lrs"})).unwrap())
         .unwrap();
     board.session = reopened["session_id"].clone();
     let before = board.snapshot();

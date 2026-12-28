@@ -3,9 +3,7 @@ use serde_json::Value;
 use std::{fs, path::Path};
 
 fn call(service: &mut Service, tool: &str, arguments: Value) -> crate::Result<Value> {
-    service.call(Request::from_json(
-        json!({"tool":tool,"arguments":arguments}),
-    )?)
+    service.call(Request::from_arguments(tool, arguments)?)
 }
 
 #[test]
@@ -49,7 +47,7 @@ fn create_validates_destination_and_names_before_admission() {
     )
     .unwrap();
     assert_eq!(snapshot["circuits"][0]["name"], "main");
-    assert_eq!(snapshot["saved"], false);
+    assert_eq!(snapshot["has_baseline"], false);
     assert!(!dir.0.join("a.lrs").exists());
 }
 
@@ -65,7 +63,7 @@ fn first_save_requires_absence_or_a_matching_hash_then_tracks_the_source() {
     let id = &created["session_id"];
     for args in [
         json!({"session":id}),
-        json!({"session":id,"expected_sha256":"0".repeat(64)}),
+        json!({"session":id,"guard":{"destination_sha256":"0".repeat(64)}}),
     ] {
         assert_eq!(
             call(&mut service, "project_save", args).unwrap_err().code,
@@ -77,7 +75,7 @@ fn first_save_requires_absence_or_a_matching_hash_then_tracks_the_source() {
     let saved = call(
         &mut service,
         "project_save",
-        json!({"session":id,"expected_sha256":hash.to_uppercase()}),
+        json!({"session":id,"guard":{"destination_sha256":hash.to_uppercase()}}),
     )
     .unwrap();
     assert_eq!(
@@ -87,7 +85,7 @@ fn first_save_requires_absence_or_a_matching_hash_then_tracks_the_source() {
     let bytes = fs::read(&path).unwrap();
     assert_eq!(saved["source_sha256"], digest::sha256(&bytes));
     let snap = call(&mut service, "project_snapshot", json!({"session":id})).unwrap();
-    assert_eq!(snap["saved"], true);
+    assert_eq!(snap["has_baseline"], true);
     assert_eq!(snap["source_sha256"], saved["source_sha256"]);
     call(&mut service, "project_save", json!({"session":id})).unwrap();
     fs::write(&path, previous).unwrap();
@@ -95,7 +93,7 @@ fn first_save_requires_absence_or_a_matching_hash_then_tracks_the_source() {
         call(
             &mut service,
             "project_save",
-            json!({"session":id,"expected_sha256":hash})
+            json!({"session":id,"guard":{"source_sha256":hash}})
         )
         .unwrap_err()
         .code,
@@ -121,8 +119,8 @@ fn seeded_creation_is_reproducible_across_services_and_previews() {
         )
         .unwrap();
         assert_eq!(summary["id_seed"], seed);
-        assert_eq!(summary["saved"], false);
-        assert_eq!(summary.get("source_sha256"), Some(&Value::Null));
+        assert_eq!(summary["has_baseline"], false);
+        assert_eq!(summary.get("source_sha256"), None);
         let id = &summary["session_id"];
         let before = call(&mut service, "project_snapshot", json!({"session":id})).unwrap();
         let patch = |dry_run| {
@@ -213,7 +211,7 @@ fn convert_unsaved_rebases_relative_plugin_without_publishing_source() {
     .unwrap();
     assert!(!path.exists());
     let original = call(&mut service, "project_snapshot", json!({"session":session})).unwrap();
-    assert_eq!(original["saved"], false);
+    assert_eq!(original["has_baseline"], false);
     assert_eq!(original["plugin_sources"], json!([source]));
     let copy = call(&mut service, "project_open", json!({"path":output})).unwrap();
     assert!(copy.get("id_seed").is_none() && copy.get("saved").is_none());
@@ -324,5 +322,251 @@ fn invalid_aliases_and_mixed_references_roll_back_at_the_failing_operation() {
             call(&mut service, "project_snapshot", json!({"session":session})).unwrap(),
             before
         );
+    }
+}
+
+#[test]
+fn protocol2_guards_check_live_state_cached_baseline_and_publication_independently() {
+    let dir = Temp::new();
+    let mut service = Service::with_root(&dir.0).unwrap();
+    let created = call(
+        &mut service,
+        "project_create",
+        json!({"path":"new.lrs","id_seed":"preconditions"}),
+    )
+    .unwrap();
+    let id = &created["session_id"];
+    assert_eq!(created["revision"], 0);
+    assert_eq!(created["dirty"], true);
+    assert_eq!(created["has_baseline"], false);
+    assert!(created.get("source_sha256").is_none());
+    let path = dir.0.join("new.lrs");
+    let dest = dir.0.join("copy.lrs");
+    let source = digest::sha256(b"late arrival");
+    fs::write(&path, b"late arrival").unwrap();
+    let mut invoke = |tool: &str, mut args: Value| {
+        args["session"] = id.clone();
+        call(&mut service, tool, args)
+    };
+    let absent = invoke("project_save", json!({"guard":{"revision":0}})).unwrap_err();
+    assert_eq!(
+        absent.details,
+        json!({"field":"destination_sha256","expected":null,"actual":source})
+    );
+    let missing = invoke(
+        "project_save",
+        json!({"guard":{"revision":0,"source_sha256":source,"destination_sha256":source}}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        missing.details,
+        json!({"field":"source_sha256","expected":source,"actual":null})
+    );
+    let first = invoke(
+        "project_save",
+        json!({"guard":{"revision":0,"destination_sha256":source}}),
+    )
+    .unwrap();
+    let hash = &first["source_sha256"];
+    assert_eq!(first["revision"], 1);
+    assert_eq!(first["dirty"], false);
+    assert_eq!(first["has_baseline"], true);
+    assert_eq!(
+        fs::read(dir.0.join("new.lrs.bak")).unwrap(),
+        b"late arrival"
+    );
+    let guard = json!({"revision":1,"source_sha256":hash});
+    let plan = json!({"op":"reset_appearance","circuit":1});
+    let ops = json!([{"op":"add_circuit","alias":"temp","name":"Temp"},{"op":"remove_circuit","alias":"temp"}]);
+    for (tool, mut args) in [
+        ("project_plan", json!({"op":plan})),
+        ("project_patch", json!({"ops":ops})),
+        ("project_save", json!({})),
+        ("project_convert", json!({"output":"copy.lrs"})),
+    ] {
+        for (field, wrong) in [("revision", json!(0)), ("source_sha256", json!(source))] {
+            args["guard"] = guard.clone();
+            args["guard"][field] = wrong.clone();
+            let error = invoke(tool, args.clone()).unwrap_err();
+            assert_eq!(error.code, "conflict");
+            assert_eq!(
+                error.details,
+                json!({"field":field,"expected":wrong,"actual":guard[field]})
+            );
+        }
+        if tool != "project_convert" {
+            args["guard"] = json!({"destination_sha256":hash});
+            assert_eq!(invoke(tool, args).unwrap_err().code, "invalid_arguments");
+        }
+    }
+    assert!(!dest.exists());
+    assert_eq!(
+        invoke("project_save", json!({"guard":guard})).unwrap()["revision"],
+        1
+    );
+    let noop = invoke("project_patch", json!({"guard":guard,"ops":[]})).unwrap();
+    assert_eq!(noop["revision"], 1);
+    assert_eq!(noop["dirty"], false);
+    let preview = invoke(
+        "project_patch",
+        json!({"guard":guard,"ops":ops,"dry_run":true}),
+    )
+    .unwrap();
+    assert_eq!(preview["base_revision"], 1);
+    assert_eq!(preview["revision"], 1);
+    assert_eq!(preview["projected_revision"], 2);
+    assert_eq!(preview["projected_dirty"], false);
+    let allocated = invoke("project_patch", json!({"guard":guard,"ops":ops})).unwrap();
+    assert_eq!(allocated["changes"], preview["changes"]);
+    assert_eq!(allocated["changed"], false);
+    assert_eq!(allocated["revision"], 2);
+    assert_eq!(allocated["dirty"], false);
+    assert_eq!(allocated["source_sha256"], *hash);
+    let stale = invoke("project_plan", json!({"guard":guard,"op":plan})).unwrap_err();
+    assert_eq!(stale.details["actual"], 2);
+    fs::write(&dest, b"existing").unwrap();
+    let old = digest::sha256(b"existing");
+    let mut conversion = json!({"output":"copy.lrs","guard":{"revision":2,"source_sha256":hash,"destination_sha256":source}});
+    assert_eq!(
+        invoke("project_convert", conversion.clone())
+            .unwrap_err()
+            .details["actual"],
+        old
+    );
+    assert_eq!(fs::read(&dest).unwrap(), b"existing");
+    assert!(!dir.0.join("copy.lrs.bak").exists());
+    conversion["guard"]["destination_sha256"] = old.into();
+    let converted = invoke("project_convert", conversion).unwrap();
+    assert_eq!(converted["revision"], 2);
+    assert_eq!(converted["source_sha256"], *hash);
+    assert_eq!(converted["has_baseline"], true);
+    assert_eq!(fs::read(dir.0.join("copy.lrs.bak")).unwrap(), b"existing");
+    assert_eq!(
+        invoke("project_snapshot", json!({})).unwrap()["path"],
+        created["path"]
+    );
+
+    fs::write(&path, b"late arrival").unwrap();
+    let changed=invoke("project_patch",json!({"guard":{"revision":2,"source_sha256":hash},"ops":[{"op":"add_circuit","name":"Unsaved"}]})).unwrap();
+    assert_eq!(changed["dirty"], true);
+    assert_eq!(changed["revision"], 3);
+    assert_eq!(changed["source_sha256"], *hash);
+    for (tool, mut args) in [
+        ("project_save", json!({})),
+        ("project_convert", json!({"output":"new-copy.lrs"})),
+    ] {
+        args["guard"] = json!({"revision":3,"source_sha256":hash});
+        let e = invoke(tool, args).unwrap_err();
+        assert_eq!(e.code, "conflict");
+        assert_eq!(
+            e.details,
+            json!({"field":"source_sha256","expected":hash,"actual":source})
+        );
+    }
+    assert_eq!(fs::read(&path).unwrap(), b"late arrival");
+    assert!(!dir.0.join("new-copy.lrs").exists());
+    assert_eq!(
+        invoke("project_snapshot", json!({})).unwrap()["revision"],
+        3
+    );
+}
+
+#[test]
+fn protocol2_plan_and_preview_identify_forks_and_ignore_simulation_restores() {
+    let dir = Temp::new();
+    let mut service = Service::with_root(&dir.0).unwrap();
+    let path = dir.0.join("guard.lrs");
+    fs::write(
+        &path,
+        include_bytes!("../../../../examples/cli/counter.lrs"),
+    )
+    .unwrap();
+    let opened = call(&mut service, "project_open", json!({"path":path})).unwrap();
+    let parent = &opened["session_id"];
+    call(&mut service, "simulation_open", json!({"session":parent})).unwrap();
+    let checkpoint = call(
+        &mut service,
+        "simulation_checkpoint",
+        json!({"session":parent}),
+    )
+    .unwrap();
+    let fork = call(&mut service, "simulation_fork", json!({"session":parent})).unwrap();
+    assert_ne!(fork["session_id"], *parent);
+    assert_eq!(fork["revision"], opened["revision"]);
+    call(&mut service, "simulation_tick", json!({"session":parent})).unwrap();
+    call(
+        &mut service,
+        "simulation_restore",
+        json!({"session":parent,"checkpoint":checkpoint["checkpoint_id"]}),
+    )
+    .unwrap();
+    for session in [parent, &fork["session_id"]] {
+        let op = json!({"op":"reset_appearance","circuit":opened["main"]});
+        let guard = json!({"revision":0,"source_sha256":opened["source_sha256"]});
+        for (tool, args) in [
+            (
+                "project_plan",
+                json!({"session":session,"guard":guard,"op":op}),
+            ),
+            (
+                "project_patch",
+                json!({"session":session,"guard":guard,"ops":[op],"dry_run":true}),
+            ),
+        ] {
+            let review = call(&mut service, tool, args).unwrap();
+            assert_eq!(review["session_id"], *session);
+            assert_eq!(review["base_revision"], 0);
+            assert_eq!(review["revision"], 0);
+            assert_eq!(review["dirty"], false);
+            assert_eq!(review["has_baseline"], true);
+            assert_eq!(review["source_sha256"], opened["source_sha256"]);
+        }
+    }
+}
+
+#[test]
+fn protocol2_directions_preserve_seeded_component_wire_and_native_bytes() {
+    // Captured with the base CLI for identical lowercase and display-cased
+    // property inputs. Only the private seed spelling differs in Protocol 2.
+    for (case, component, hash) in [
+        (
+            "lowercase",
+            "c-9ea231a7446fe83f7cecbad469b093e4",
+            "d6d3beca25656b250e0340d7ee91023dbba501e7bff2595576d64b8314e6a1a4",
+        ),
+        (
+            "display",
+            "c-e5676be50fc28ffeceeecd8657ecae71",
+            "1a94fc98d1a78af502ebe3ddab58c90af3189dd66de57d28856945d213e46167",
+        ),
+    ] {
+        let dir = Temp::new();
+        let mut service = Service::with_root(&dir.0).unwrap();
+        let created = call(
+            &mut service,
+            "project_create",
+            json!({"path":"seed.lrs","id_seed":"directions","seed_direction_case":case}),
+        )
+        .unwrap();
+        let id = &created["session_id"];
+        let changes=call(&mut service,"project_patch",json!({"session":id,"inspect":["diff"],"ops":[
+            {"op":"add_component","circuit":1,"kind":"Pin","position":[0,0],"properties":{"facing":"west","label_facing":"north","label":"West"}},
+            {"op":"add_wire","circuit":1,"from":[0,0],"to":[80,0]}
+        ]})).unwrap();
+        assert_eq!(changes["changes"][0]["agent_id"], component);
+        assert_eq!(
+            changes["changes"][1]["agent_id"],
+            "w-4f388dfc3d7d8039fa3088a438e58ff7"
+        );
+        assert_eq!(changes["changes"][0]["properties"]["label"], "West");
+        assert_eq!(changes["changes"][0]["properties"]["label_facing"], "north");
+        assert_eq!(
+            changes["diff"]["circuits"][0]["components"][0]["after"]["facing"],
+            "west"
+        );
+        assert_eq!(changes["final"][0]["components"][0]["facing"], "west");
+        assert!(!changes.to_string().contains("facing_key"));
+        let saved = call(&mut service, "project_save", json!({"session":id})).unwrap();
+        assert_eq!(saved["source_sha256"], hash);
     }
 }

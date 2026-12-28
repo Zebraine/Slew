@@ -60,7 +60,13 @@ impl Client {
         let output = BufReader::new(process.stdout.take().unwrap());
         Self { process, output }
     }
-    fn send(&mut self, v: Value) {
+    fn send(&mut self, mut v: Value) {
+        if v.is_object() {
+            v["protocol"] = 2.into();
+        }
+        self.send_raw(v)
+    }
+    fn send_raw(&mut self, v: Value) {
         writeln!(self.process.stdin.as_mut().unwrap(), "{v}").unwrap();
     }
     fn read(&mut self) -> Value {
@@ -88,7 +94,7 @@ impl Client {
 
 fn tool_error(reply: &Value) -> Value {
     assert_eq!(reply["ok"], false, "{reply}");
-    assert_eq!(reply["protocol"], 1);
+    assert_eq!(reply["protocol"], 2);
     reply["error"].clone()
 }
 
@@ -96,7 +102,7 @@ fn command(args: &[&str]) -> Value {
     let output = Command::new(BIN).args(args).output().unwrap();
     let mut reply: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(output.status.success(), "{args:?}: {reply}");
-    assert_eq!(reply["protocol"], 1);
+    assert_eq!(reply["protocol"], 2);
     assert_eq!(reply["ok"], true);
     reply["data"].take()
 }
@@ -164,7 +170,7 @@ fn serve_requires_request_objects_and_recovers_from_errors() {
         command(&["config", "catalog"])
     );
     assert_eq!(
-        client.data("project_catalog", json!({})),
+        client.data("component_catalog", json!({})),
         command(&["inspect", "catalog"])
     );
     client.finish();
@@ -247,7 +253,7 @@ fn invalid_requests_leave_simulation_state_intact() {
             "invalid_arguments"
         );
     }
-    writeln!(cli.process.stdin.as_mut().unwrap(),r#"{{"tool":"simulation_set_enabled","arguments":{{"session":{a},"enabled":false,"enabled":true}}}}"#).unwrap();
+    writeln!(cli.process.stdin.as_mut().unwrap(),r#"{{"protocol":2,"tool":"simulation_set_enabled","arguments":{{"session":{a},"enabled":false,"enabled":true}}}}"#).unwrap();
     assert_eq!(cli.read()["error"]["code"], "invalid_arguments");
     cli.send(json!({"tool":"simulation_state","arguments":{"session":a}}));
     assert_eq!(cli.read()["data"], last);

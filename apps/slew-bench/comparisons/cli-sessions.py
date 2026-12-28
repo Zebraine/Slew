@@ -64,10 +64,12 @@ def cli(args, root, jobs):
 
 
 def tool(server, name, arguments):
-    send(server, {"tool": name, "arguments": arguments})
+    send(server, {"protocol": 2, "tool": name, "arguments": arguments})
 
 
 def data(envelope):
+    if type(envelope.get("protocol")) is not int or envelope["protocol"] != 2:
+        raise RuntimeError("Expected a Protocol 2 reply")
     if not envelope["ok"]:
         raise RuntimeError(envelope["error"])
     return envelope["data"]
@@ -99,7 +101,7 @@ def update_digest(digest, result, index, session, root):
 def reference(args, root):
     with cli(args, root, 1) as server:
         def call(name, arguments):
-            send(server, {"tool": name, "arguments": arguments})
+            tool(server, name, arguments)
             return data(json.loads(read(server)))
 
         session = call("project_open", {"path": str(PROJECT)})["session_id"]

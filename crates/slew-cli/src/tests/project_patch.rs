@@ -26,8 +26,7 @@ impl Fixture {
     }
     fn call(&mut self, name: &str, mut args: Value) -> Result<Value> {
         args["session"] = self.id.clone().into();
-        self.cli
-            .call(Request::from_json(json!({"tool":name,"arguments":args}))?)
+        self.cli.call(Request::from_arguments(name, args)?)
     }
     fn snapshot(&mut self) -> Value {
         self.call("project_snapshot", json!({})).unwrap()
@@ -82,7 +81,10 @@ fn all_ten_operations_preview_commit_save_and_reopen() {
     assert!(!f.backup().exists());
     let old = first["source_sha256"].clone();
     let saved = f
-        .call("project_save", json!({"expected_sha256":old,"backup":true}))
+        .call(
+            "project_save",
+            json!({"guard":{"source_sha256":old},"backup":true}),
+        )
         .unwrap();
     let bytes = fs::read(&f.path).unwrap();
     assert_eq!(fs::read(f.backup()).unwrap(), SOURCE.as_bytes());
@@ -194,7 +196,7 @@ fn partial_stale_source_and_failed_backup_protect_bytes_and_session() {
     assert_eq!(
         f.call(
             "project_patch",
-            json!({"ops":ops,"dry_run":false,"expected_sha256":wrong})
+            json!({"ops":ops,"dry_run":false,"guard":{"source_sha256":wrong}})
         )
         .unwrap_err()
         .code,
@@ -203,14 +205,14 @@ fn partial_stale_source_and_failed_backup_protect_bytes_and_session() {
     f.patch(ops, false).unwrap();
     let edited = f.snapshot();
     assert_eq!(
-        f.call("project_save", json!({"expected_sha256":wrong}))
+        f.call("project_save", json!({"guard":{"source_sha256":wrong}}))
             .unwrap_err()
             .code,
         "conflict"
     );
     fs::write(&f.path, "external change").unwrap();
     assert_eq!(
-        f.call("project_save", json!({"expected_sha256":old}))
+        f.call("project_save", json!({"guard":{"source_sha256":old}}))
             .unwrap_err()
             .code,
         "conflict"
@@ -369,7 +371,7 @@ fn supported_families_round_trip_and_reject_attributes_the_codec_cannot_persist(
             "Even Parity",
             json!({"inputs":32,"size":"Medium","negation_mask":2147483648u32,"output":"floating/1"}),
         ),
-        ("Probe", json!({"radix":"hex","label_facing":"West"})),
+        ("Probe", json!({"radix":"hex","label_facing":"west"})),
         ("Tunnel", json!({"bits":32,"label":"data"})),
         (
             "Splitter",
@@ -439,9 +441,9 @@ fn concurrent_sessions_cannot_overwrite_a_new_source_or_its_backup() {
             let (path,barrier)=(&f.path,&barrier);
             scope.spawn(move||{
                 let mut cli=Service::default();let session=open(&mut cli,path);
-                let req=Request::from_json(json!({"tool":"project_patch","arguments":{"session":session,"dry_run":false,"ops":[{"op":"add_circuit","name":name}]}})).unwrap();
+                let req=Request::from_arguments("project_patch", json!({"session":session,"dry_run":false,"ops":[{"op":"add_circuit","name":name}]})).unwrap();
                 cli.call(req).unwrap();barrier.wait();
-                cli.call(Request::ProjectSave{session,expected_sha256:None,backup:true})
+                cli.call(Request::ProjectSave{session,guard:Default::default(),backup:true})
             })
         });
         let results = writers.map(|w| w.join().unwrap());

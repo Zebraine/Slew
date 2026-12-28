@@ -1,21 +1,29 @@
 //! Decode transport objects without losing a conflicting argument to last-key-wins parsing.
 use serde::{
-    Deserialize, Deserializer,
-    de::{self, MapAccess, SeqAccess, Visitor},
+    Deserializer,
+    de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor},
 };
 use serde_json::{Map, Value};
-use std::fmt;
+use std::fmt::{self, Write};
 
-pub(super) struct Message(pub Value);
+pub(super) fn decode(bytes: &[u8], path: &mut String) -> serde_json::Result<Value> {
+    let mut parser = serde_json::Deserializer::from_slice(bytes);
+    let value = Json(path).deserialize(&mut parser)?;
+    parser.end()?;
+    Ok(value)
+}
 
-impl<'de> Deserialize<'de> for Message {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        d.deserialize_any(Json).map(Self)
+// Use one reusable path buffer. On failure the innermost visitor leaves
+// the offending field in place, including indices in the original request.
+struct Json<'a>(&'a mut String);
+impl<'de> DeserializeSeed<'de> for Json<'_> {
+    type Value = Value;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+        d.deserialize_any(self)
     }
 }
 
-struct Json;
-impl<'de> Visitor<'de> for Json {
+impl<'de> Visitor<'de> for Json<'_> {
     type Value = Value;
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a JSON value with unique object keys")
@@ -23,16 +31,27 @@ impl<'de> Visitor<'de> for Json {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
         let mut object = Map::new();
         while let Some(key) = map.next_key::<String>()? {
+            let start = self.0.len();
+            if start > 0 {
+                self.0.push('.');
+            }
+            self.0.push_str(&key);
             if object.contains_key(&key) {
                 return Err(de::Error::custom(format!("Duplicate JSON field: {key}")));
             }
-            object.insert(key, map.next_value::<Message>()?.0);
+            object.insert(key, map.next_value_seed(Json(self.0))?);
+            self.0.truncate(start);
         }
         Ok(Value::Object(object))
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
         let mut values = Vec::new();
-        while let Some(Message(value)) = seq.next_element()? {
+        let start = self.0.len();
+        loop {
+            write!(self.0, "[{}]", values.len()).expect("string buffer");
+            let next = seq.next_element_seed(Json(self.0))?;
+            self.0.truncate(start);
+            let Some(value) = next else { break };
             values.push(value);
         }
         Ok(Value::Array(values))

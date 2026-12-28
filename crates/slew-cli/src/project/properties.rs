@@ -1,9 +1,9 @@
 //! Public field names describe the editable subset of the existing component codecs.
 use super::schema::{self, Rule, U32, WIDTH};
 use serde_json::{Value, json};
-use slew_core::{Component, Facing, Gate, GateSize, Kind, ParityOutput, PinPull, Radix};
+use slew_core::{Component, Gate, GateSize, Kind, ParityOutput, PinPull, Radix};
 
-pub(super) const DIRECTION: Rule = Rule::Enum(|| Facing::ALL.map(|f| f.name()).to_vec());
+pub(super) const DIRECTION: Rule = Rule::Direction { center: false };
 const SIZES: [GateSize; 3] = [GateSize::Narrow, GateSize::Medium, GateSize::Wide];
 const SIZE: Rule = Rule::Enum(|| SIZES.map(|s| s.name()).to_vec());
 
@@ -167,7 +167,7 @@ pub(super) fn describe(c: &Component, data: &mut Value) {
             data["output"] = c.output.into();
             data["three_state"] = c.pin.three_state.into();
             data["pull"] = code(&PULL, c.pin.pull).into();
-            data["label_facing"] = c.label_facing.name().into();
+            data["label_facing"] = json!(c.label_facing);
         }
         Kind::Gate(_) => {
             data["inputs"] = c.input_count().into();
@@ -183,7 +183,7 @@ pub(super) fn describe(c: &Component, data: &mut Value) {
         }
         Kind::Probe => {
             data["radix"] = code(&RADIX, c.radix).into();
-            data["label_facing"] = c.label_facing.name().into();
+            data["label_facing"] = json!(c.label_facing);
         }
         Kind::Splitter => {
             data["input_bits"] = c.bits.into();

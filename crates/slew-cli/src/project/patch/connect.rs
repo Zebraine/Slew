@@ -28,7 +28,7 @@ pub struct Endpoint {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Target {
+pub(crate) enum Target {
     Id(Id),
     AgentId(String),
     Alias(String),

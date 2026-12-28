@@ -114,7 +114,7 @@ def check_archive(archive, plugin_check=None):
         def cli(*args):
             result = subprocess.run([binary, *args], check=False, cwd=package, stdout=subprocess.PIPE)
             reply = json.loads(result.stdout)
-            if result.returncode or not reply["ok"]:
+            if result.returncode or reply.get("protocol") != 2 or not reply["ok"]:
                 raise ValueError(f"Packaged CLI failed for {args}: {reply}")
             return reply["data"]
 
@@ -281,7 +281,7 @@ def check_deb(archive, plugin_check=None):
         def cli(*args):
             result = subprocess.run([cli_bin, *args], check=False, cwd=share_dir, stdout=subprocess.PIPE)
             reply = json.loads(result.stdout)
-            if result.returncode or not reply["ok"]:
+            if result.returncode or reply.get("protocol") != 2 or not reply["ok"]:
                 raise ValueError(f"Debian CLI failed for {args}: {reply}")
             return reply["data"]
 

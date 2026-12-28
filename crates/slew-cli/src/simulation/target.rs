@@ -325,6 +325,13 @@ impl<'p> Port<'p> {
     }
 }
 
+pub(crate) fn validate_selector(item: &Value, path: &str) -> Result<()> {
+    Target::parse(item).map(|_| ()).map_err(|mut error| {
+        error.details["field_path"] = path.into();
+        error
+    })
+}
+
 pub(super) fn validate_watch(items: &[Value]) -> Result<()> {
     if items.len() > MAX_WATCH {
         return Err(Error::invalid("watch accepts at most 256 targets."));

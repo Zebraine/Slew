@@ -5,21 +5,21 @@ use std::fs;
 fn cases() -> Vec<(&'static str, Value)> {
     vec![
         ("Constant", json!({"bits":32,"value":4294967295u32})),
-        ("Ground", json!({"bits":4,"facing":"East"})),
-        ("Power", json!({"bits":8,"facing":"West"})),
-        ("Pull Resistor", json!({"pull":"X","facing":"North"})),
+        ("Ground", json!({"bits":4,"facing":"east"})),
+        ("Power", json!({"bits":8,"facing":"west"})),
+        ("Pull Resistor", json!({"pull":"X","facing":"north"})),
         (
             "Button",
             json!({"label":"B","label_facing":"center","color":[9,8,7,255],"on_color":[6,5,4,3]}),
         ),
         (
             "Switch",
-            json!({"bits":7,"on_color":[1,2,3,4],"label_facing":"West"}),
+            json!({"bits":7,"on_color":[1,2,3,4],"label_facing":"west"}),
         ),
-        ("DipSwitch", json!({"switch_count":5,"label_facing":"East"})),
+        ("DipSwitch", json!({"switch_count":5,"label_facing":"east"})),
         (
             "Clock",
-            json!({"high_ticks":65535,"low_ticks":3,"label_facing":"North"}),
+            json!({"high_ticks":65535,"low_ticks":3,"label_facing":"north"}),
         ),
         (
             "Text",
@@ -127,7 +127,7 @@ fn cases() -> Vec<(&'static str, Value)> {
             "HexDisplay",
             json!({"background":[2,3,4,5],"off_color":[1,3,5,7]}),
         ),
-        ("RGBLED", json!({"multibit":true,"label_facing":"South"})),
+        ("RGBLED", json!({"multibit":true,"label_facing":"south"})),
         (
             "DotMatrix",
             json!({"matrix_rows":8,"matrix_columns":13,"matrix_input":"select","matrix_circular":true,"matrix_persistence":2147483647}),
@@ -268,7 +268,7 @@ fn invalid_common_properties_roll_back_the_entire_batch_at_the_failing_index() {
         ("Bit Extender", json!({"type":"unsigned"})),
         ("Shifter", json!({"shift":"leftish"})),
         ("Comparator", json!({"signed":1})),
-        ("Adder", json!({"facing":"West"})),
+        ("Adder", json!({"facing":"west"})),
         ("Multiplexer", json!({"select_bits":6})),
         ("Demultiplexer", json!({"three_state":1})),
         ("Decoder", json!({"bits":2})),
@@ -308,7 +308,11 @@ fn add_and_update_reject_wrong_json_types_for_every_advertised_builtin_key() {
             ] {
                 let batch = json!([{"op":"rename_circuit","id":1,"name":"temporary"},op]);
                 let error = f.patch(batch, false).unwrap_err();
-                assert_eq!(error.code, "invalid_property", "{}.{}", c["kind"], key);
+                assert_eq!(error.code, "invalid_arguments", "{}.{}", c["kind"], key);
+                assert_eq!(
+                    error.details["field_path"],
+                    format!("ops[1].properties.{key}")
+                );
                 assert_eq!(error.details["op_index"], 1);
             }
         }

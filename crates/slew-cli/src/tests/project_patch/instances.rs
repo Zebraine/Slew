@@ -42,7 +42,7 @@ fn nested_instances_derive_the_target_interface_and_follow_core_wire_routing() {
         {"op":"add_wire","circuit":1,"from":at,"to":wire_end},
         {"op":"update_component","circuit":2,"id":pin_id,"properties":{"bits":7,"label":"DATA"}},
         {"op":"rename_circuit","id":2,"name":"alu"},
-        {"op":"update_component","circuit":1,"id":parent_id,"properties":{"position":[260,100],"facing":"South","label":"U1","font":{"bold":true}}},
+        {"op":"update_component","circuit":1,"id":parent_id,"properties":{"position":[260,100],"facing":"south","label":"U1","font":{"bold":true}}},
         {"op":"move_component","circuit":1,"id":parent_id,"position":[260,140]}
     ]),false).unwrap();
     let edited = f.snapshot();
@@ -51,7 +51,7 @@ fn nested_instances_derive_the_target_interface_and_follow_core_wire_routing() {
     assert_eq!(parent["font"]["bold"], true);
     assert_eq!(parent["circuit_name"], "alu");
     assert_eq!(parent["position"], json!([260, 140]));
-    assert_eq!(parent["facing"], "South");
+    assert_eq!(parent["facing"], "south");
     assert_eq!(parent["ports"][0]["bits"], 7);
     assert_eq!(parent["interface_ports"][0]["label"], "DATA");
     assert_eq!(

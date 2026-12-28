@@ -383,7 +383,7 @@ fn repeat_open_and_save_retain_the_initialized_observations() {
     let mut call = |name: &str, mut args: Value| {
         args["session"] = json!(session);
         service
-            .call(Request::from_json(json!({"tool":name,"arguments":args})).unwrap())
+            .call(Request::from_arguments(name, args).unwrap())
             .unwrap()
     };
     let initial = call("simulation_open", json!({}));

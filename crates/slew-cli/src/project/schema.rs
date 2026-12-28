@@ -8,6 +8,7 @@ pub(super) enum Rule {
     Integer(i64, i64),
     IntegerEnum(&'static [i64]),
     Enum(fn() -> Vec<&'static str>),
+    Direction { center: bool },
     Label,
     Font,
     FontFamily,
@@ -37,7 +38,7 @@ impl Rule {
         match self {
             Self::Boolean => "boolean",
             Self::Integer(..) | Self::IntegerEnum(_) => "integer",
-            Self::Enum(_) | Self::Label | Self::FontFamily => "string",
+            Self::Enum(_) | Self::Direction { .. } | Self::Label | Self::FontFamily => "string",
             Self::Font => "object",
             Self::Rgba { .. }
             | Self::Position
@@ -54,6 +55,13 @@ impl Rule {
             Self::IntegerEnum(values) => json!({"type":ty,"enum":values}),
             Self::Integer(min, max) => json!({"type":ty,"minimum":min,"maximum":max}),
             Self::Enum(codes) => json!({"type":ty,"enum":codes()}),
+            Self::Direction { center } => {
+                let mut directions = json!(slew_core::Facing::ALL);
+                if center {
+                    directions.as_array_mut().unwrap().push("center".into());
+                }
+                json!({"type":ty,"enum":directions})
+            }
             Self::Label => json!({"type":ty,"maxLength":LABEL_BYTES,"x-maxUtf8Bytes":LABEL_BYTES,
                 "pattern":r"^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]*$"}),
             Self::FontFamily => json!({"type":ty,"minLength":1,"maxLength":FAMILY_BYTES,
@@ -88,6 +96,9 @@ impl Rule {
             Self::Boolean => value.is_boolean(),
             Self::IntegerEnum(values) => value.as_i64().is_some_and(|n| values.contains(&n)),
             Self::Integer(min, max) => value.as_i64().is_some_and(|n| (min..=max).contains(&n)),
+            Self::Direction { center } => {
+                center && value == "center" || super::edit::facing(key, value).is_ok()
+            }
             Self::Enum(codes) => value
                 .as_str()
                 .is_some_and(|s| codes().iter().any(|code| code.eq_ignore_ascii_case(s))),

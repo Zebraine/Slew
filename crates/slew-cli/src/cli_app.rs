@@ -162,16 +162,17 @@ pub fn app() -> Command {
         command(
             "serve",
             "Serve stateful JSON requests over stdin and stdout",
-            "Send one JSON object per line. Replies follow input order. Keep the process open\n\
+            "Send protocol 2, tool and named arguments on every JSON line. Replies follow input order. Keep the process open\n\
             and pass the session_id from project_open as session in subsequent requests.\n\
-            Use project_plan to review layout, cuts and symbols before guarded replay.\n\
+            Use component_catalog for lowercase directions and guard.revision for project_plan and project_patch.\n\
             In project_patch, use waypoints for two ports or a trunk for 2 to 64 ports.\n\
             route_nets supports request order, exact taps, hard_limits and explain.\n\
             Choose route_mode (guided or direct) and corner (auto, hv or vh).\n\
             Read committed signal bits with simulation_explain.\n\
             Close stdin to drain outstanding requests and end all sessions.",
-            "Example\n  echo '{\"tool\":\"project_open\",\"arguments\":{\"path\":\"examples/cli/counter.lrs\"}}' | slew-cli serve",
+            "Example\n  echo '{\"protocol\":2,\"tool\":\"project_open\",\"arguments\":{\"path\":\"examples/cli/counter.lrs\"}}' | slew-cli serve",
         )
+        .arg(option("protocol", "VERSION", "Assert protocol 2 at launch. Each line still requires protocol.").value_parser(["2"]))
         .arg(jobs().default_value("1")),
     )
     .subcommand(config())
@@ -453,7 +454,7 @@ fn sim() -> Command {
         command(
             "test",
             "Run a testbench or parallel test batch",
-            "Read a JSON object with a project path and either steps or cases. Relative paths\n\
+            "Read a JSON object with \"protocol\":2, a project path and either steps or cases. Relative paths\n\
             start at --root or the working directory. Failed assertions exit nonzero.",
             "Example\n  slew-cli sim test suite.json --jobs 4 --fail-fast",
         )

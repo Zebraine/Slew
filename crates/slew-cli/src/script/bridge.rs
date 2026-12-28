@@ -37,6 +37,7 @@ impl State {
         let mut writer = BufWriter::new(socket);
         io::write(&mut writer, &envelope(Ok(json!({}))))?;
         io::lines(reader, |line| {
+            let request = line.and_then(Request::from_json);
             let mut service = self
                 .service
                 .lock()
@@ -44,10 +45,10 @@ impl State {
             if self.stopped.load(Ordering::Acquire) {
                 return Err(stdio::ErrorKind::Interrupted.into());
             }
-            self.requests.fetch_add(1, Ordering::Relaxed);
-            let result = line
-                .and_then(Request::from_json)
-                .and_then(|request| service.call(request));
+            let result = request.and_then(|request| {
+                self.requests.fetch_add(1, Ordering::Relaxed);
+                service.call(request)
+            });
             drop(service);
             io::write(&mut writer, &envelope(result))
         })

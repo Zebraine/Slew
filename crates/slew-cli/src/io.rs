@@ -57,7 +57,23 @@ pub fn json_option(text: &str) -> Result<Value> {
 }
 
 pub fn parse_json(bytes: &[u8]) -> serde_json::Result<Value> {
-    serde_json::from_slice::<json::Message>(bytes).map(|message| message.0)
+    json::decode(bytes, &mut String::new())
+}
+
+/// Decode an external JSON document before interpreting its schema.
+pub fn document(bytes: &[u8]) -> Result<Value> {
+    let mut path = String::new();
+    json::decode(bytes, &mut path).map_err(|e| {
+        let mut error = if e.is_data() {
+            Error::invalid(e)
+        } else {
+            Error::new("invalid_json", e)
+        };
+        if !path.is_empty() {
+            error.details["field_path"] = path.into();
+        }
+        error
+    })
 }
 
 /// Drain oversized lines without accumulating them or treating their suffix as another request.
@@ -81,13 +97,7 @@ pub fn lines(
             }
             Err(Error::new("too_large", "Request exceeds 8 MiB."))
         } else {
-            parse_json(&bytes).map_err(|e| {
-                if e.is_data() {
-                    Error::invalid(e)
-                } else {
-                    Error::new("invalid_json", e)
-                }
-            })
+            document(&bytes)
         };
         handle(value)?;
     }

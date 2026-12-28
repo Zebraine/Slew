@@ -76,11 +76,13 @@ fn plugin_instance_lifecycle_matches_on_serial_and_parallel_servers() {
     };
     let save = |cli: &mut Client, parallel: &mut Client, ca: &Value, mb: &Value, sha: &Value| {
         let parallel_sha = disk_hash(&dir.join("parallel.circ"));
-        cli.send(json!({"tool":"project_save","arguments":{"session":ca,"expected_sha256":sha}}));
+        cli.send(
+            json!({"tool":"project_save","arguments":{"session":ca,"guard":{"source_sha256":sha}}}),
+        );
         let a = cli.read();
         let b = parallel.tool(
             "project_save",
-            json!({"session":mb,"expected_sha256":parallel_sha}),
+            json!({"session":mb,"guard":{"source_sha256":parallel_sha}}),
         );
         assert_eq!(a["data"]["saved"], true);
         assert_eq!(b["ok"], true);

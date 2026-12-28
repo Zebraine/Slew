@@ -112,6 +112,7 @@ fn standalone_exit_codes_cli_overrides_and_preflight() {
     let mut suite = json!({"jobs":1,"circuit":"Bank","watch":["Clk"],"cases":vec![json!({"steps":[{"assert_memory":{"target":"Data","words":[0]}}]});4]});
     let run = |suite: &Value, passed: bool| {
         let mut input = suite.clone();
+        input["protocol"] = 2.into();
         input["path"] = "test.lrs".into();
         fs::write(files.0.join("suite.json"), input.to_string()).unwrap();
         let result = Command::new(BIN)
@@ -134,6 +135,7 @@ fn standalone_exit_codes_cli_overrides_and_preflight() {
     run(&suite, true);
     suite["cases"][0]["steps"][0]["assert_memory"]["words"] = json!([1]);
     run(&suite, false);
+    suite["protocol"] = 2.into();
     suite["path"] = "test.lrs".into();
     fs::write(files.0.join("batch.json"), suite.to_string()).unwrap();
     let result = Command::new(BIN)

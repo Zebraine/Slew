@@ -22,9 +22,10 @@ fn private_cache_is_a_host_startup_option_only() {
         }
     }
     assert!(
-        Request::from_json(serde_json::json!({
-            "tool":"simulation_open","arguments":{"session":"a","wasm_cache":"/tmp"}
-        }))
+        Request::from_arguments(
+            "simulation_open",
+            json!({"session":"a","wasm_cache":"/tmp"})
+        )
         .is_err()
     );
 }
@@ -45,6 +46,6 @@ fn memory_is_controlled_only_at_startup() {
             _ => serde_json::json!({"session":"a"}),
         };
         args["memory_limit_mib"] = 1.into();
-        assert!(Request::from_json(serde_json::json!({"tool":tool,"arguments":args})).is_err());
+        assert!(Request::from_arguments(tool, args).is_err());
     }
 }
