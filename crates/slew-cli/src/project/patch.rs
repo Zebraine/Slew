@@ -294,6 +294,12 @@ impl ProjectOp {
         };
         let change = &mut result.value;
         let mut pin_edit = false;
+        let mut branches = Vec::new();
+        let mut branch = |owner, part, wire| {
+            if branches.len() <= journal::LIMIT {
+                branches.push((owner, part, wire));
+            }
+        };
         match self {
             AddComponent {
                 scope,
@@ -396,7 +402,7 @@ impl ProjectOp {
                 }
                 change["facing"] = json!(c.facing);
                 slew_file::validate_component(&c, project).map_err(invalid)?;
-                circuit(project, cid)?.replace_component(c);
+                circuit(project, cid)?.replace_component_with(c, |w| branch(cid, id, w));
                 change["circuit"] = cid.into();
             }
             MoveComponent { scope, target, .. }
@@ -425,7 +431,11 @@ impl ProjectOp {
                         if delta != Point::ZERO {
                             ids.journal.record(cid, id, Role::Write, "position", true);
                         }
-                        circuit(project, cid)?.move_selection(&BTreeSet::from([id]), delta);
+                        circuit(project, cid)?.move_selection_with(
+                            &BTreeSet::from([id]),
+                            delta,
+                            |w| branch(cid, id, w),
+                        );
                     }
                     UpdateComponent { properties, .. } => {
                         let mut c = old.clone();
@@ -438,9 +448,11 @@ impl ProjectOp {
                         }
                         let circuit = circuit(project, cid)?;
                         if delta != Point::ZERO {
-                            circuit.move_selection(&BTreeSet::from([id]), delta);
+                            circuit.move_selection_with(&BTreeSet::from([id]), delta, |w| {
+                                branch(cid, id, w)
+                            });
                         }
-                        circuit.replace_component(c);
+                        circuit.replace_component_with(c, |w| branch(cid, id, w));
                     }
                     RemoveComponent { .. } => circuit(project, cid)?.remove(&BTreeSet::from([id])),
                     _ => unreachable!(),
@@ -569,7 +581,10 @@ impl ProjectOp {
             }
         }
         if pin_edit {
-            project.refresh_interfaces(true);
+            project.refresh_interfaces_with(true, branch);
+        }
+        if !branches.is_empty() {
+            record_branches(project, ids, previous, branches)?;
         }
         let value = &result.value;
         let owner = value["circuit"].as_u64().unwrap_or(0);
@@ -658,6 +673,43 @@ impl ProjectOp {
         check_limits(project)?;
         Ok((result, reconnect))
     }
+}
+
+/// Rerouting can cut a wire before the next whole-sheet normalization.
+/// Follow each generated leg back through any earlier cuts in this edit.
+fn record_branches(
+    project: &Project,
+    ids: &mut BatchIds,
+    previous: &mut [Change],
+    branches: Vec<(Id, Id, slew_core::WireBranch)>,
+) -> Result<()> {
+    journal::bound(branches.len(), "wire_branches")?;
+    let mut origins = BTreeMap::new();
+    let mut owners = BTreeSet::new();
+    for (owner, part, branch) in branches {
+        let w = branch.segment;
+        let tag = ids.allocate(("wire_origin", owner, w.id));
+        ids.journal.wire(owner, w, tag, "wires");
+        ids.journal.branch(owner, part, branch);
+        let origin = origins
+            .get(&(owner, branch.source))
+            .copied()
+            .unwrap_or(branch.source);
+        origins.insert((owner, w.id), origin);
+        owners.insert(owner);
+    }
+    for owner in owners {
+        let c = &project.circuit(owner).unwrap().circuit;
+        let mut mapped = BTreeMap::<Id, BTreeSet<Id>>::new();
+        for w in &c.wires {
+            let source = origins.get(&(owner, w.id)).copied().unwrap_or(w.id);
+            mapped.entry(source).or_default().insert(w.id);
+        }
+        ids.compose(owner, &mapped)?;
+        remap(owner, previous, &mapped)?;
+        ids.sync_wires(owner, c);
+    }
+    ids.journal.admit()
 }
 
 fn validate_save(

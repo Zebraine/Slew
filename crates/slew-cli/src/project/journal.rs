@@ -280,6 +280,26 @@ impl Journal {
         }
     }
 
+    pub fn branch(&mut self, owner: Id, part: Id, branch: slew_core::WireBranch) {
+        self.step += 1;
+        let from = self.local[&(owner, branch.source)];
+        let to = self.local[&(owner, branch.segment.id)];
+        self.edge(from, Some(from), "split");
+        self.edge(from, Some(to), "split");
+        if let Some(at) = branch.terminal
+            && !self.full()
+        {
+            self.cuts.push(Cut {
+                step: self.step,
+                wire: from,
+                position: super::point(at),
+                reason: "terminal",
+                subject: Some(self.local[&(owner, part)]),
+                geometry_op_index: Some(self.op),
+            });
+        }
+    }
+
     pub fn changed_wires(&mut self, owner: Id, c: &Circuit) -> Vec<Wire> {
         let mut added = vec![];
         let mut missing: BTreeSet<_> = self

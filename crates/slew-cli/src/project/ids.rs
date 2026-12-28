@@ -254,6 +254,27 @@ impl<'a> BatchIds<'a> {
         }
     }
 
+    pub(super) fn compose(&mut self, owner: Id, mapped: &BTreeMap<Id, BTreeSet<Id>>) -> Result<()> {
+        let history = self.wires.entry(owner).or_default();
+        let mut entries = 0;
+        for survivors in history.values_mut() {
+            *survivors = survivors
+                .iter()
+                .flat_map(|id| mapped.get(id).into_iter().flatten().copied())
+                .collect();
+            entries += survivors.len();
+            journal::bound(entries, "wire_history")?;
+        }
+        for (&id, next) in mapped {
+            if let std::collections::btree_map::Entry::Vacant(slot) = history.entry(id) {
+                entries += next.len();
+                journal::bound(entries, "wire_history")?;
+                slot.insert(next.clone());
+            }
+        }
+        Ok(())
+    }
+
     /// Give pre-existing wire identities priority during a merge, even when the
     /// core retains a new segment's numeric ID. New split segments are tagged last.
     pub(super) fn normalize_wires(
@@ -276,23 +297,7 @@ impl<'a> BatchIds<'a> {
             .normalize_with_evidence(self.stops.entry(owner).or_default(), journal::LIMIT)
             .map_err(|context| journal::admission(context, "normalization"))?;
         let mapped = &report.mapped;
-        let history = self.wires.entry(owner).or_default();
-        let mut entries = 0;
-        for survivors in history.values_mut() {
-            *survivors = survivors
-                .iter()
-                .flat_map(|id| mapped.get(id).into_iter().flatten().copied())
-                .collect();
-            entries += survivors.len();
-            journal::bound(entries, "wire_history")?;
-        }
-        for (&id, next) in mapped {
-            if let std::collections::btree_map::Entry::Vacant(slot) = history.entry(id) {
-                entries += next.len();
-                journal::bound(entries, "wire_history")?;
-                slot.insert(next.clone());
-            }
-        }
+        self.compose(owner, mapped)?;
         for wire in &circuit.wires {
             circuit.agent_ids.items.entry(wire.id).or_insert_with(|| {
                 provisional.get(&wire.id).copied().unwrap_or_else(|| {

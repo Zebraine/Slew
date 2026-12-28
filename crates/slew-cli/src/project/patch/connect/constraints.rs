@@ -186,6 +186,7 @@ pub(in crate::project::patch) struct Verification {
     constraints: RouteConstraints,
     limits: Option<HardLimits>,
     evidence: Value,
+    original_wires: Vec<Id>,
     pub(in crate::project::patch) wires: Vec<Id>,
 }
 
@@ -231,6 +232,7 @@ impl Verification {
             constraints: constraints.clone(),
             limits,
             evidence,
+            original_wires: wires.to_vec(),
             wires: wires.to_vec(),
         }
     }
@@ -293,6 +295,7 @@ pub(in crate::project::patch) fn verify(
         for mut check in change.checks.drain(..) {
             let mut subjects: BTreeSet<_> = check.ports.iter().map(|p| p.0).collect();
             subjects.extend(&check.wires);
+            subjects.extend(&check.original_wires);
             let mut validate = || {
                 // Explanation alone cannot constrain later edits. A split or
                 // removed net has no single final metric to attribute to this route.

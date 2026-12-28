@@ -362,6 +362,15 @@ impl Project {
     /// Default-interface Pin edits reroute surviving connections. Custom appearance edits
     /// keep file/layout wire coordinates, matching the observed appearance editor.
     pub fn refresh_interfaces(&mut self, reroute: bool) {
+        self.refresh_interfaces_with(reroute, |_, _, _| {});
+    }
+
+    /// Reports new segments with the parent circuit and instance that rerouted them.
+    pub fn refresh_interfaces_with(
+        &mut self,
+        reroute: bool,
+        mut branch: impl FnMut(Id, Id, crate::WireBranch),
+    ) {
         if reroute {
             for c in &mut self.circuits {
                 c.reconcile_appearance();
@@ -397,7 +406,10 @@ impl Project {
                         .component(c.id)
                         .is_some_and(|old| old.interface.appearance.is_none());
                 if reroute && default_interface_change {
-                    definition.circuit.replace_component(c);
+                    let instance = c.id;
+                    definition
+                        .circuit
+                        .replace_component_with(c, |wire| branch(definition.id, instance, wire));
                 } else {
                     let id = c.id;
                     *definition

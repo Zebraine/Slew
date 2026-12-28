@@ -376,3 +376,34 @@ fn w1_admission_preserves_state_and_deltas_report_partial_coverage() {
     assert_eq!(decode.details["attribution"], "request");
     assert_eq!(decode.details["phase"], "decode");
 }
+
+#[test]
+fn w1_rerouted_wire_keeps_branches_before_normalization() {
+    let mut b = Board::new();
+    let preview = b
+        .patch(
+            json!([
+                {"op":"add_wire","circuit":1,"from":[0,0],"to":[300,0]},
+                {"op":"add_component","circuit":1,"kind":"Pin","position":[100,0],"alias":"mid"},
+                {"op":"move_component","alias":"mid","position":[100,100]}
+            ]),
+            true,
+        )
+        .unwrap();
+    let id = &preview["identity"];
+    assert_eq!(id["cuts"][0]["reason"], "terminal");
+    assert_eq!(id["cuts"][0]["geometry_op_index"], 2);
+    assert_eq!(id["cuts"][0]["position"], json!([100, 0]));
+    assert!(
+        id["lineage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["kind"] == "split" && edge["from"] != edge["to"])
+    );
+    assert_eq!(
+        preview["changes"][0]["wire_ids"].as_array().unwrap().len(),
+        preview["final"][0]["wires"].as_array().unwrap().len()
+    );
+    assert!(preview["changes"][0]["wire_ids"].as_array().unwrap().len() > 1);
+}

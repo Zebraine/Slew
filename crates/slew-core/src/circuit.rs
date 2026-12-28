@@ -7,6 +7,15 @@ pub use wires::{WireCut, WireNormalization};
 use crate::{Appearance, CircuitLabel, Component, Id, Kind, Point, Wire, WireIndex};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// An additional segment created while retaining connections during an edit.
+/// An interior terminal creates a cut, an elbow just extends the route.
+#[derive(Clone, Copy, Debug)]
+pub struct WireBranch {
+    pub source: Id,
+    pub segment: Wire,
+    pub terminal: Option<Point>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Circuit {
     pub agent_ids: crate::AgentIds,
@@ -83,7 +92,12 @@ impl Circuit {
             .collect()
     }
     /// Split at terminals before rerouting, so a terminal on a wire's interior stays connected.
-    fn split_at(&mut self, points: &[Point], skip: &BTreeSet<Id>) {
+    fn split_at(
+        &mut self,
+        points: &[Point],
+        skip: &BTreeSet<Id>,
+        branch: &mut impl FnMut(WireBranch),
+    ) {
         let old = std::mem::take(&mut self.wires);
         for wire in old {
             if skip.contains(&wire.id) {
@@ -96,15 +110,32 @@ impl Circuit {
             stops.dedup();
             for (index, pair) in stops.windows(2).enumerate() {
                 let id = if index == 0 { wire.id } else { self.id() };
-                self.wires.push(Wire {
+                let segment = Wire {
                     id,
                     a: pair[0],
                     b: pair[1],
-                });
+                };
+                if index != 0 {
+                    branch(WireBranch {
+                        source: wire.id,
+                        segment,
+                        terminal: Some(pair[0]),
+                    });
+                }
+                self.wires.push(segment);
             }
         }
     }
     pub fn move_selection(&mut self, ids: &BTreeSet<Id>, delta: Point) {
+        self.move_selection_with(ids, delta, |_| {});
+    }
+
+    pub fn move_selection_with(
+        &mut self,
+        ids: &BTreeSet<Id>,
+        delta: Point,
+        mut branch: impl FnMut(WireBranch),
+    ) {
         if delta == Point::ZERO {
             return;
         }
@@ -129,7 +160,7 @@ impl Circuit {
         );
         old_ports.sort();
         old_ports.dedup();
-        self.split_at(&old_ports, ids);
+        self.split_at(&old_ports, ids, &mut branch);
         let fixed: BTreeSet<_> = self
             .components
             .iter()
@@ -146,13 +177,21 @@ impl Circuit {
             .filter(|p| !fixed.contains(p))
             .map(|p| (*p, *p + delta))
             .collect();
-        self.reroute(&map, ids, delta);
+        self.reroute(&map, ids, delta, &mut branch);
         for point in old_ports.iter().filter(|p| fixed.contains(p)) {
             self.add_route(*point, *point + delta, true);
         }
     }
     /// Apply an attribute edit using the component family's surviving connection mapping.
     pub fn replace_component(&mut self, replacement: Component) {
+        self.replace_component_with(replacement, |_| {});
+    }
+
+    pub fn replace_component_with(
+        &mut self,
+        replacement: Component,
+        mut branch: impl FnMut(WireBranch),
+    ) {
         let Some(old) = self.component(replacement.id).cloned() else {
             return;
         };
@@ -161,12 +200,18 @@ impl Circuit {
         }
         let map = old.connection_map(&replacement);
         if !map.is_empty() {
-            self.split_at(&old.ports(), &BTreeSet::new());
+            self.split_at(&old.ports(), &BTreeSet::new(), &mut branch);
         }
         *self.components.iter_mut().find(|c| c.id == old.id).unwrap() = replacement;
-        self.reroute(&map, &BTreeSet::new(), Point::ZERO);
+        self.reroute(&map, &BTreeSet::new(), Point::ZERO, &mut branch);
     }
-    fn reroute(&mut self, ports: &BTreeMap<Point, Point>, selected: &BTreeSet<Id>, delta: Point) {
+    fn reroute(
+        &mut self,
+        ports: &BTreeMap<Point, Point>,
+        selected: &BTreeSet<Id>,
+        delta: Point,
+        branch: &mut impl FnMut(WireBranch),
+    ) {
         let old = std::mem::take(&mut self.wires);
         for wire in old {
             let (a, b) = if selected.contains(&wire.id) {
@@ -182,11 +227,19 @@ impl Circuit {
             for pair in route.windows(2) {
                 if pair[0] != pair[1] {
                     let id = if first { wire.id } else { self.id() };
-                    self.wires.push(Wire {
+                    let segment = Wire {
                         id,
                         a: pair[0],
                         b: pair[1],
-                    });
+                    };
+                    if !first {
+                        branch(WireBranch {
+                            source: wire.id,
+                            segment,
+                            terminal: None,
+                        });
+                    }
+                    self.wires.push(segment);
                     first = false;
                 }
             }
