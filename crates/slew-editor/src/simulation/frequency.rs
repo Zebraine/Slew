@@ -19,6 +19,13 @@ pub const PRESETS: [u32; 16] = [
     MAX_TICK_HZ,
 ];
 
+pub fn presets() -> impl Iterator<Item = TickHz> {
+    PRESETS
+        .into_iter()
+        .map(|hz| TickHz::new(hz).unwrap())
+        .chain([TickHz::UNLIMITED])
+}
+
 // Frequency shorthand follows the binary tick presets: 1k = 1024 Hz.
 pub fn format_target(hz: u32) -> String {
     if hz < 1024 {

@@ -198,7 +198,7 @@ pub fn unit(i: usize) -> Option<&'static str> {
 pub fn number(entry: &Entry, mut s: Settings) -> Option<(u32, u32, u32)> {
     Some(match &entry.control {
         Control::Integer(field, r) => (*field(&mut s) as u32, *r.start() as u32, *r.end() as u32),
-        Control::Frequency => (s.tick_hz.get(), 1, slew_editor::MAX_TICK_HZ),
+        Control::Frequency => (s.tick_hz.get(), 0, slew_editor::MAX_TICK_HZ),
         Control::FontSize => (s.default_font_size.unwrap_or(14) as u32, 8, 32),
         Control::AutosaveMinutes => (s.files.autosave_minutes as u32, 1, 30),
         Control::RecentLimit => (s.workspace.recent_limit as u32, 1, 20),
@@ -446,6 +446,15 @@ mod tests {
         page.reveal_input(Input::Number(i));
         assert_eq!(page.reveal_entry.get(), Some(i));
         let n = spin(i, Settings::default()).unwrap();
+        assert_eq!(n.parse("0"), Some(0));
+        assert_eq!(n.parse("-1"), None);
+        assert_eq!(n.parse("32769"), None);
+        let mut settings = Settings::default();
+        assign_number(&REGISTRY[i], &mut settings, 1);
+        assert_eq!(spin(i, settings.clone()).unwrap().offset(-1), 0);
+        assign_number(&REGISTRY[i], &mut settings, 0);
+        assert!(settings.tick_hz.is_unlimited());
+        assert_eq!(spin(i, settings).unwrap().offset(1), 1);
         assert_eq!(n.offset(i64::MAX), i64::from(slew_editor::MAX_TICK_HZ));
         assert_eq!(unit(i), Some("Hz"));
         page.reveal_input(Input::ThemeColor(ColorSlot::ALL[0]));

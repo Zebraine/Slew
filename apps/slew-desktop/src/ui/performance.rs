@@ -3,7 +3,10 @@
 #![forbid(unsafe_code)]
 use super::*;
 use crate::render::{Canvas, TextureCacheStats};
-use slew_editor::shortcuts::{Chord, Scope};
+use slew_editor::{
+    shortcuts::{Chord, Scope},
+    simulation::frequency,
+};
 use std::time::{Duration, Instant};
 
 pub struct Performance {
@@ -179,8 +182,8 @@ impl Performance {
                 "Ticks",
                 format!(
                     "{}   ·   {}",
-                    slew_editor::tf!("Target: {} Hz", s.m.settings.tick_hz.get()),
-                    slew_editor::tf!("Actual: {} Hz", format!("{actual:.1}"))
+                    frequency::target_label(s.m.settings.tick_hz),
+                    slew_editor::tf!("Actual: {} Hz", frequency::format_actual(actual))
                 ),
             ))
             .child(line(

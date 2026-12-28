@@ -5,7 +5,7 @@ use crate::{
 };
 use slew_core::{Id, Kind};
 use slew_editor::{
-    DocumentView, FileAction, TickHz, appearance, editor::Tool, i18n::tr, project::CircuitCommand,
+    DocumentView, FileAction, appearance, editor::Tool, i18n::tr, project::CircuitCommand,
     shortcuts::Command, simulation::frequency, tf, workspace::shortcuts::Commands,
 };
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -279,14 +279,10 @@ pub fn project_menu(m: &WorkspaceState, mac: bool, id: Id, context: bool) -> Vec
     menu
 }
 pub fn rate_menu(m: &WorkspaceState) -> Vec<Item> {
-    let mut menu = frequency::PRESETS
-        .into_iter()
-        .map(|n| {
-            Item::new(
-                dialogs::frequency::preset(n),
-                Action::Rate(TickHz::new(n).unwrap()),
-            )
-            .selected(n == m.settings.tick_hz.get())
+    let mut menu = frequency::presets()
+        .map(|rate| {
+            Item::new(dialogs::frequency::preset(rate), Action::Rate(rate))
+                .selected(rate == m.settings.tick_hz)
         })
         .collect::<Vec<_>>();
     menu.extend([Item::separator(), item("Custom…", Action::CustomRate)]);
@@ -436,5 +432,13 @@ mod tests {
                 == matches!(item.action,Action::Rate(n) if n==m.settings.tick_hz))
         );
         assert!(matches!(rates.last().unwrap().action, Action::CustomRate));
+        let unlimited = frequency::PRESETS.len();
+        assert_eq!(rates[unlimited].label, "Unlimited");
+        assert!(rates[unlimited + 1].label.is_empty());
+        m.apply_action(rates[unlimited].action.clone());
+        assert!(m.settings.tick_hz.is_unlimited());
+        let menu = rate_menu(&m);
+        assert!(menu[unlimited].checked);
+        assert_eq!(menu.iter().filter(|item| item.checked).count(), 1);
     }
 }

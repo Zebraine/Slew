@@ -307,7 +307,7 @@ registry![
         "simulation.tick_hz",
         Simulation,
         "Tick frequency",
-        "Set the automatic clock rate in Hz.",
+        "Set the automatic clock rate in Hz (0 = unlimited).",
         Control::Frequency
     ),
     (

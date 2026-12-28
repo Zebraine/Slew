@@ -103,6 +103,45 @@ fn performance_overlay_reports_live_metrics_and_passes_input_through() {
 }
 
 #[test]
+fn unlimited_menu_updates_the_toolbar_and_running_telemetry() {
+    let mut w = TestWindow::new(0);
+    w.click("simulationMenu");
+    let index = slew_editor::simulation::frequency::PRESETS.len();
+    let row = format!("menuRow-0-{index}");
+    assert_eq!(
+        w.rt.state.popup.as_ref().unwrap().levels[0].items[index].label,
+        "Unlimited"
+    );
+    w.click(&row);
+    assert!(w.rt.state.m.settings.tick_hz.is_unlimited());
+    w.click("simulationMenu");
+    assert!(w.rt.state.popup.as_ref().unwrap().levels[0].items[index].checked);
+    w.key(Key::Escape, Mods::NONE);
+    w.click("sim3");
+    w.until(|s| s.m.editor.simulation.view.ticks > 0);
+    let labels = w.rt.elements();
+    for text in ["Unlimited ▾", "Target: Unlimited"] {
+        assert!(
+            labels.iter().any(|e| e.text.as_deref() == Some(text)),
+            "missing {text}"
+        );
+    }
+    assert!(
+        !labels
+            .iter()
+            .any(|e| matches!(e.text.as_deref(), Some("0 Hz ▾" | "Target: 0 Hz")))
+    );
+    w.click("performanceToggle");
+    assert!(w.rt.elements().iter().any(|e| {
+        e.path.contains("performance/clock/")
+            && e.text
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Target: Unlimited"))
+    }));
+    w.close();
+}
+
+#[test]
 fn chinese_settings_choices_dialogs_and_performance_chrome() {
     use slew_app::workspace::Action;
     let zh = Language::SimplifiedChinese;
@@ -152,7 +191,15 @@ fn chinese_settings_choices_dialogs_and_performance_chrome() {
     for key in ["File dialog", "Built-in", "System"] {
         verify(&w, key);
     }
+    w.click("category5");
+    verify(&w, "Set the automatic clock rate in Hz (0 = unlimited).");
     w.click("dismiss");
+    w.click("simulationMenu");
+    verify(&w, "Unlimited");
+    w.key(Key::Escape, Mods::NONE);
+    w.act(Action::CustomRate);
+    verify(&w, "0 = Unlimited");
+    w.click("cancel");
     w.act(Action::About);
     verify(&w, "Slew   /   Rune desktop");
     verify(&w, "Stable simulation   ·   Wasm ABI 5");

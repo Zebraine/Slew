@@ -55,7 +55,9 @@ fn modal(s: &State, t: Theme, m: &Modal) -> (&'static str, El) {
             }
         }
         Modal::Rate(v) => {
-            c = c.child(field(s, t, Edit::Modal, v, "rate", 205.));
+            c = c
+                .child(field(s, t, Edit::Modal, v, "rate", 205.))
+                .child(label(t, tr("0 = Unlimited")).key("rateHelp"));
             "Tick frequency (Hz)"
         }
         Modal::Remove(id) => {

@@ -726,7 +726,7 @@ fn frequency_presets_stay_inside_settings_dialog_and_scroll_with_bar() {
     let ([tx0, _, tw0, _], _) = w.rt.presented("presetsScrollbar/track/thumb").unwrap();
     assert!(tw0 > 10. && tw0 < bw);
 
-    // Drag the horizontal scrollbar to the right end to reach 32768 Hz.
+    // The last two choices are the fastest fixed rate and Unlimited.
     w.rt.pointer_down(bx + 12., by + bh * 0.5);
     w.rt.pointer_move(bx + bw - 2., by + bh * 0.5);
     w.frame(None);
@@ -739,6 +739,10 @@ fn frequency_presets_stay_inside_settings_dialog_and_scroll_with_bar() {
     assert!(lx >= px - 1. && lx + lw <= px + pw + 1.);
     w.click("preset32768");
     assert_eq!(w.rt.state.m.settings.tick_hz.get(), 32768);
+    let ([ux, _, uw, _], _) = w.rt.presented("presetUnlimited").unwrap();
+    assert!(ux >= lx + lw && ux + uw <= px + pw + 1.);
+    w.click("presetUnlimited");
+    assert!(w.rt.state.m.settings.tick_hz.is_unlimited());
 
     // Drag back to the left edge from the thumb and select 1 Hz.
     let ([bx, by, bw, bh], _) = w.rt.presented("presetsScrollbar").unwrap();
@@ -754,6 +758,17 @@ fn frequency_presets_stay_inside_settings_dialog_and_scroll_with_bar() {
     );
     w.click("preset1");
     assert_eq!(w.rt.state.m.settings.tick_hz.get(), 1);
+    w.click("rate/decrement");
+    assert!(w.rt.state.m.settings.tick_hz.is_unlimited());
+    w.click("rate/increment");
+    assert_eq!(w.rt.state.m.settings.tick_hz.get(), 1);
+    let i = slew_editor::settings::registry::REGISTRY
+        .iter()
+        .position(|e| e.key == "simulation.tick_hz")
+        .unwrap();
+    w.replace(&format!("number{i}"), "0");
+    w.key(Key::Enter, Mods::NONE);
+    assert!(w.rt.state.m.settings.tick_hz.is_unlimited());
     w.click("dismiss");
     w.close();
 }

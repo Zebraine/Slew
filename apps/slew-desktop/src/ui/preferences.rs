@@ -573,14 +573,18 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                         tx.live_only();
                     }
                 });
-            for hz in slew_editor::simulation::frequency::PRESETS {
+            for tick_hz in slew_editor::simulation::frequency::presets() {
+                let (key, label) = match tick_hz.hz() {
+                    Some(hz) => (format!("preset{hz}"), format!("{hz} Hz")),
+                    None => ("presetUnlimited".into(), tr("Unlimited").into()),
+                };
                 let next = Settings {
-                    tick_hz: slew_editor::TickHz::new(hz).unwrap(),
+                    tick_hz,
                     ..current.clone()
                 };
                 presets = presets.child(
-                    button(t, &format!("{hz} Hz"), current == next)
-                        .key(format!("preset{hz}"))
+                    button(t, &label, current.tick_hz == tick_hz)
+                        .key(key)
                         .on_press(move |s: &mut State| {
                             s.setting(Op::Set(i, Box::new(next.clone())))
                         }),

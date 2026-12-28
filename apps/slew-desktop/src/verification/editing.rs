@@ -239,12 +239,20 @@ fn modals_absorb_blank_clicks_but_popups_dismiss_outside() {
 fn modal_submit_escape_and_traversal() {
     let mut w = TestWindow::new(0);
     w.act(Action::CustomRate);
-    let original = w.active().text.clone();
+    assert!(w.rt.a11y_json().contains("0 = Unlimited"));
     w.ctrl('a');
     w.type_chars("0");
     w.key(Key::Enter, Mods::NONE);
+    assert!(w.rt.state.shell.modal.is_none() && w.rt.state.edit.is_none());
+    assert!(w.rt.state.m.settings.tick_hz.is_unlimited());
+    w.act(Action::CustomRate);
+    let original = w.active().text.clone();
+    assert_eq!(original, "0");
+    w.ctrl('a');
+    w.type_chars("32769");
+    w.key(Key::Enter, Mods::NONE);
     assert!(w.rt.state.shell.modal.is_some());
-    assert_eq!(w.active().text, "0");
+    assert_eq!(w.active().text, "32769");
     w.key(Key::Escape, Mods::NONE);
     assert!(matches!(&w.rt.state.shell.modal, Some(Modal::Rate(t)) if t == &original));
     w.click("rate");

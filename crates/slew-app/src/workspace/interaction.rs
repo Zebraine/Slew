@@ -219,8 +219,25 @@ mod tests {
         assert_eq!(parse_color("000000", 4), None);
         assert_eq!(parse_color("zzFF00", 3), None);
         assert_eq!(parse_color("颜色", 3), None);
-        assert_eq!(rate("0"), None);
+        assert_eq!(rate("0"), Some(slew_editor::TickHz::UNLIMITED));
+        assert_eq!(rate(" 1 "), slew_editor::TickHz::new(1));
+        for invalid in ["-1", "1.5", "", "invalid"] {
+            assert_eq!(rate(invalid), None);
+        }
         assert!(rate(&slew_editor::MAX_TICK_HZ.to_string()).is_some());
         assert_eq!(rate(&(slew_editor::MAX_TICK_HZ + 1).to_string()), None);
+    }
+
+    #[test]
+    fn custom_rate_zero_selects_unlimited() {
+        let mut m = WorkspaceState::default();
+        assert!(Modal::Rate("0".into()).accept(&mut m));
+        assert!(m.settings.tick_hz.is_unlimited());
+        assert_eq!(
+            m.editor.simulation.actions,
+            [SimulationAction::SetTickRate(
+                slew_editor::TickHz::UNLIMITED
+            )]
+        );
     }
 }

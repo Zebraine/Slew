@@ -236,10 +236,10 @@ pub fn sim_toolbar(m: &WorkspaceState, mac: bool, plan: &ToolbarLayout) -> SimTo
         )
     } else {
         Item::new(
-            format!(
-                "{} Hz ▾",
-                frequency::format_target(m.settings.tick_hz.get())
-            ),
+            match m.settings.tick_hz.hz() {
+                Some(hz) => format!("{} Hz ▾", frequency::format_target(hz.get())),
+                None => format!("{} ▾", tr("Unlimited")),
+            },
             Action::Menu(Trigger::Rate, Vec::new()),
         )
     }
