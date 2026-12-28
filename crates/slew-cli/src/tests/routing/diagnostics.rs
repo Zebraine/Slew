@@ -117,6 +117,15 @@ fn preview_relative_geometry_revision_and_interface_contacts() {
     let e=b.patch(json!([{"op":"move_component","circuit":1,"id":2,"position":{"x":{"of":{"id":1},"feature":"anchor","delta":3},"y":0}}]),false).unwrap_err();
     assert_eq!(e.details["nearest"], json!([200, 210]));
     assert_eq!(e.details["axis"], "x");
+    let e = b
+        .patch(
+            json!([{"op":"move_component","circuit":1,"id":2,"position":[0,4294967296_u64]}]),
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(e.details["axis"], "y");
+    assert_eq!(e.details["coordinate"], 4294967296_u64);
+    assert_eq!(e.details["nearest"], json!([1000000, 1000000]));
 }
 
 #[test]

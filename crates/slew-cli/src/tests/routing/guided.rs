@@ -117,6 +117,12 @@ fn guide_errors_identify_the_failing_net_and_roll_back_the_patch() {
             Value::Null,
         ),
         (
+            json!({"waypoints":[[50,20],[1000010,20]]}),
+            "invalid_route",
+            json!(1),
+            json!([1000010, 20]),
+        ),
+        (
             json!({"waypoints":[[50,20],[93,20]]}),
             "invalid_route",
             json!(1),
@@ -166,6 +172,10 @@ fn guide_errors_identify_the_failing_net_and_roll_back_the_patch() {
             assert_eq!(err.details["op_index"], 3);
             assert_eq!(err.details["waypoint_index"], waypoint);
             assert_eq!(err.details["conflict_point"], conflict);
+            if conflict == json!([1000010, 20]) {
+                assert_eq!(err.details["axis"], "x");
+                assert_eq!(err.details["nearest"], json!([1000000, 1000000]));
+            }
             assert_eq!(err.details["circuit"], 1);
             assert_eq!(err.details["ports"], json!([[1, 0], [2, 0]]));
             if batch {

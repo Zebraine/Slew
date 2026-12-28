@@ -218,7 +218,10 @@ impl GuideOptions {
         for key in ["waypoints", "trunk"] {
             if let Some(points) = data.get_mut(key).and_then(Value::as_array_mut) {
                 for (i, p) in points.iter_mut().enumerate() {
-                    if key != "trunk" || p.get("x").is_some() && p.get("y").is_some() {
+                    if key != "trunk"
+                        || p.is_array()
+                        || p.get("x").is_some() && p.get("y").is_some()
+                    {
                         resolve(p, &format!("{key}[{i}]"), Some(i))?;
                     }
                 }
@@ -549,15 +552,9 @@ fn route_error(
                         _ => None,
                     },
                 });
-                if let Some((axis, value)) = corridor.or_else(|| {
-                    conflict.map(|p| {
-                        if p.x % 10 != 0 {
-                            ("x", p.x)
-                        } else {
-                            ("y", p.y)
-                        }
-                    })
-                }) {
+                if let Some((axis, value)) =
+                    corridor.or_else(|| conflict.map(super::axes::invalid_axis))
+                {
                     super::axes::limits(&mut e, axis, i64::from(value) * 2);
                 }
                 let field = if guide.is_some_and(|g| g.trunk.is_some()) {
@@ -615,6 +612,8 @@ fn route_error(
         RouteError::OffGrid { port, point: p } => {
             let mut e = invalid("Routing endpoint is outside the supported grid.");
             e.details["reason"] = "off_grid".into();
+            let (axis, value) = super::axes::invalid_axis(p);
+            super::axes::limits(&mut e, axis, i64::from(value) * 2);
             e.details["endpoint_index"] = json!(ports.iter().position(|&v| v == port));
             e.details["position"] = json!(point(p));
             e

@@ -48,6 +48,14 @@ fn feature(c: &Component, x: bool, name: Option<&str>, port: Option<&Port>) -> R
     }
 }
 
+pub(super) fn invalid_axis(p: Point) -> (&'static str, i32) {
+    if p.x % 10 != 0 || p.x.unsigned_abs() > COORD_LIMIT as u32 {
+        ("x", p.x)
+    } else {
+        ("y", p.y)
+    }
+}
+
 pub(super) fn limits(e: &mut Error, axis: &str, raw: i64) {
     let lower = raw.div_euclid(20) * 10;
     let upper = lower + if raw.rem_euclid(20) == 0 { 0 } else { 10 };
@@ -100,6 +108,19 @@ impl<'a> Axes<'a> {
                 };
                 (target, offset, expr.snap)
             } else {
+                // Preserve the rejected value even if it cannot fit a host Point.
+                if (v.is_u64() || v.is_i64())
+                    && v.as_i64().and_then(|n| i32::try_from(n).ok()).is_none()
+                {
+                    let mut e = invalid("Coordinate outside the supported grid.");
+                    let edge = if v.as_i64().is_some_and(|n| n < 0) {
+                        -COORD_LIMIT
+                    } else {
+                        COORD_LIMIT
+                    };
+                    e.details = json!({"reason":"out_of_range","coordinate":v,"nearest":[edge,edge],"limit":COORD_LIMIT});
+                    return Err(e);
+                }
                 (
                     i64::from(i32::deserialize(v).map_err(Error::invalid)?) * 2,
                     0,
@@ -155,14 +176,19 @@ impl<'a> Axes<'a> {
         ))
     }
     pub fn guide(&mut self, v: &mut Value, field: &str) -> Result<()> {
-        if let Some(obj) = v.as_object_mut() {
+        // This method receives undecoded guides, including oversized literals.
+        if v.as_array()
+            .is_some_and(|pair| pair.len() == 2 && pair.iter().all(Value::is_number))
+        {
+            self.point(v, None, field)?;
+        } else if let Some(obj) = v.as_object_mut() {
             if obj.len() == 2 && obj.contains_key("x") && obj.contains_key("y") && field != "trunk"
             {
                 *v = json!(super::super::point(self.point(v, None, field)?));
             } else if obj.len() == 1 {
                 for key in ["x", "y"] {
                     if let Some(expr) = obj.get_mut(key)
-                        && expr.is_object()
+                        && (expr.is_object() || expr.is_number())
                     {
                         *expr = self.resolve(key, expr, None, field)?.into();
                     }
