@@ -56,7 +56,7 @@ pub enum Control {
     Number(Number),
     Choice(Vec<String>, usize),
     FontFamily(String),
-    Facing(usize),
+    Facing { selected: usize, allow_center: bool },
     Check(bool),
     Color(Vec<u8>),
 }
@@ -182,11 +182,30 @@ impl Form {
         })
     }
     fn facing(&mut self, k: &str, v: &mut Facing) {
-        let index = Facing::ALL.iter().position(|f| f == v).unwrap();
-        if let Some(Value::Index(i)) = self.field(tr(k), Control::Facing(index))
-            && let Some(f) = Facing::ALL.get(i)
-        {
-            *v = *f
+        self.direction(k, v, None)
+    }
+    fn direction(&mut self, k: &str, v: &mut Facing, center: Option<&mut bool>) {
+        let selected = if center.as_deref() == Some(&true) {
+            Facing::ALL.len()
+        } else {
+            Facing::ALL.iter().position(|f| f == v).unwrap()
+        };
+        let control = Control::Facing {
+            selected,
+            allow_center: center.is_some(),
+        };
+        if let Some(Value::Index(i)) = self.field(tr(k), control) {
+            if let Some(f) = Facing::ALL.get(i) {
+                *v = *f;
+                if let Some(center) = center {
+                    *center = false;
+                }
+            } else if i == Facing::ALL.len()
+                && let Some(center) = center
+            {
+                *v = Facing::North;
+                *center = true;
+            }
         }
     }
     fn font(&mut self, font: &mut ArtworkFont, max: u8) {

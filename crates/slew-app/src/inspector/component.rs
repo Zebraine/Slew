@@ -137,20 +137,11 @@ impl Form {
             | Kind::DipSwitch
             | Kind::Slider
             | Kind::Led
-            | Kind::RgbLed => {
-                let mut location = (!c.label_center).then_some(c.label_facing);
-                self.choice(
-                    tr("Label location"),
-                    &mut location,
-                    Facing::ALL
-                        .into_iter()
-                        .map(Some)
-                        .chain((c.kind == Kind::Button).then_some(None)),
-                    |v| tr(v.map_or("Center", Facing::name)).into(),
-                );
-                c.label_center = location.is_none();
-                c.label_facing = location.unwrap_or(Facing::North);
-            }
+            | Kind::RgbLed => self.direction(
+                "Label location",
+                &mut c.label_facing,
+                (c.kind == Kind::Button).then_some(&mut c.label_center),
+            ),
             Kind::Constant => {
                 self.number(
                     tr("Value (hex)"),

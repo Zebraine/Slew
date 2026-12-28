@@ -933,12 +933,10 @@ fn inspector(s: &State, t: Theme) -> El {
                         font_choice(t, &name, menus::Trigger::Property(slot))
                     }
                     Control::Choice(names, i) => sidebar::choice(t, slot, names, i),
-                    Control::Facing(i) => sidebar::choice(
-                        t,
-                        slot,
-                        ["→", "↓", "←", "↑"].map(str::to_owned).to_vec(),
-                        i,
-                    ),
+                    Control::Facing {
+                        selected,
+                        allow_center,
+                    } => sidebar::facing(t, slot, selected, allow_center),
                     Control::Color(bytes) => row()
                         .gap(4.)
                         .center_y()

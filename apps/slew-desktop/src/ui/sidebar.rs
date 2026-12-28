@@ -539,6 +539,47 @@ pub(super) fn extra(s: &State, t: Theme, r: Row) -> El {
     }
 }
 
+pub(super) fn facing(t: Theme, slot: usize, selected: usize, allow_center: bool) -> El {
+    let side = (24. * t.scale).round();
+    let cell = |index, name: &str, glyph: &str| {
+        let on = selected == index;
+        flat_control(t, tr(name), on)
+            .key(format!("facing{slot}-{}", name.to_ascii_lowercase()))
+            .help(tr(name))
+            .role("radio")
+            .checked(on)
+            .px(0.)
+            .size(side, side)
+            .min_h(side)
+            .child(
+                label(t, glyph)
+                    .key("arrow")
+                    .color(if on { t.knob } else { t.text }),
+            )
+            .on_press(move |s: &mut State| {
+                s.act(Action::Property(slot, Value::Index(index)), [0.; 2])
+            })
+    };
+    let center = if allow_center {
+        cell(4, "Center", "•")
+    } else {
+        el().key("spacer").size(side, side)
+    };
+    col()
+        .center()
+        .gap(2.)
+        .child(cell(3, "North", "↑"))
+        .child(
+            row()
+                .key("middle")
+                .gap(2.)
+                .child(cell(2, "West", "←"))
+                .child(center)
+                .child(cell(0, "East", "→")),
+        )
+        .child(cell(1, "South", "↓"))
+}
+
 pub(super) fn choice(t: Theme, slot: usize, names: Vec<String>, selected: usize) -> El {
     let title = names.get(selected).map_or("", String::as_str);
     let caption = format!("{}  ▾", settings::middle(title, 16));

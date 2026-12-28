@@ -29,6 +29,40 @@ fn target(m: &WorkspaceState) -> &Component {
 }
 
 #[test]
+fn directional_label_locations_only_offer_center_on_buttons() {
+    for kind in [
+        Kind::Subcircuit(2),
+        Kind::Pin,
+        Kind::Clock,
+        Kind::Button,
+        Kind::Switch,
+        Kind::DipSwitch,
+        Kind::Slider,
+        Kind::Led,
+        Kind::RgbLed,
+        Kind::Probe,
+    ] {
+        let mut m = selected(Component::new(kind, Point::ZERO));
+        change(&mut m, "Label location", Value::Index(2));
+        assert_eq!(target(&m).label_facing, Facing::West);
+        change(&mut m, "Label location", Value::Index(4));
+        let button = kind == Kind::Button;
+        assert_eq!(target(&m).label_center, button);
+        assert!(
+            Form::build(&m).rows.iter().any(|r| matches!(r,
+                Row::Field(_, k, Control::Facing { selected, allow_center })
+                    if k == "Label location" && *allow_center == button
+                        && *selected == if button { 4 } else { 2 }
+            )),
+            "{kind:?}"
+        );
+        change(&mut m, "Label location", Value::Index(0));
+        assert!(!target(&m).label_center);
+        assert_eq!(target(&m).label_facing, Facing::East);
+    }
+}
+
+#[test]
 fn gate_drag_and_label_are_separate_undo_transactions() {
     let mut m = selected(Component::new(Kind::Gate(Gate::And), Point::ZERO));
     let original = target(&m).clone();

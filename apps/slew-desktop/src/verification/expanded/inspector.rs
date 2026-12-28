@@ -13,6 +13,51 @@ fn slot(w: &TestWindow, label: &str) -> usize {
         .unwrap_or_else(|| panic!("missing {label}"))
 }
 #[test]
+fn facing_pads_select_directions_and_optional_center() {
+    use slew_core::Facing;
+    let mut w = TestWindow::new(0);
+    let up = slot(&w, "Label up");
+    w.reveal_and_click(&format!("facing{up}-west"));
+    assert_eq!(w.rt.state.m.editor.session.circuit.label.up, Facing::West);
+    w.act(A::Tool(Tool::Place(Kind::Button)));
+    let facing = slot(&w, "Facing");
+    assert!(w.rt.presented(&format!("choice{facing}")).is_none());
+    assert!(w.rt.presented(&format!("facing{facing}-center")).is_none());
+    for dir in Facing::ALL {
+        let key = format!("facing{facing}-{}", dir.name().to_ascii_lowercase());
+        w.reveal_and_click(&key);
+        assert_eq!(w.rt.state.m.editor.template.facing, dir);
+        let cell =
+            w.rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(&key))
+                .unwrap();
+        assert_eq!(cell.help.as_deref(), Some(dir.name()));
+        assert!(cell.focusable && cell.border_color.is_none());
+        assert_eq!(cell.fill, ui::chrome(&w.rt.state).indicator);
+    }
+    let location = slot(&w, "Label location");
+    let key = |dir| format!("facing{location}-{dir}");
+    w.reveal_and_click(&key("center"));
+    assert!(w.rt.state.m.editor.template.label_center);
+    let [x, y, width, height] = w.rt.presented(&key("center")).unwrap().0;
+    assert_eq!((width, height), (24., 24.));
+    for (dir, dx, dy) in [
+        ("north", 0., -1.),
+        ("south", 0., 1.),
+        ("west", -1., 0.),
+        ("east", 1., 0.),
+    ] {
+        let [left, top, _, _] = w.rt.presented(&key(dir)).unwrap().0;
+        assert_eq!((left - x, top - y), (dx * (width + 2.), dy * (height + 2.)));
+    }
+    w.reveal_and_click(&key("south"));
+    assert!(!w.rt.state.m.editor.template.label_center);
+    assert_eq!(w.rt.state.m.editor.template.label_facing, Facing::South);
+    w.close();
+}
+
+#[test]
 fn slider_and_mapping() {
     let mut c = slew_core::Circuit::default();
     let mut slider = Component::new(Kind::Slider, Point::new(180, 200));
@@ -151,6 +196,13 @@ fn appearance_controls() {
     project.main_circuit_mut().circuit.appearance = Some(art);
     let mut w = fixture("artwork", &project);
     w.act(A::Mode(true));
+    w.act(A::Target(Target::Anchor));
+    let facing = slot(&w, "Facing");
+    w.reveal_and_click(&format!("facing{facing}-north"));
+    assert_eq!(
+        AppearanceEditor::current(&w.rt.state.m.editor).facing,
+        slew_core::Facing::North
+    );
     w.act(A::Target(Target::Shape(ids[1])));
     let current = |w: &TestWindow| AppearanceEditor::current(&w.rt.state.m.editor);
     for (cmd, index) in [
