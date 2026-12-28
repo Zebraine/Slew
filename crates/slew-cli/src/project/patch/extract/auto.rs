@@ -199,7 +199,7 @@ impl AutoPartition {
             .routing
             .validate_intent(self.intent, "policy.routing")?;
         let parent = circuit(project, owner)?;
-        super::super::remap(owner, previous, &ids.normalize_wires(owner, parent)?);
+        super::super::remap(owner, previous, &ids.normalize_wires(owner, parent)?)?;
         let before = counts(parent);
         let groups = self.selections(project, owner, aliases)?;
         let limits = &self.policy.subcircuits;
@@ -218,7 +218,7 @@ impl AutoPartition {
             .then(|| project.circuit(owner).unwrap().circuit.clone());
         let mut chosen = BTreeSet::new();
         for (group_index, group) in groups.into_iter().enumerate() {
-            aliases.2 = format!("groups[{group_index}].");
+            aliases.prefix = format!("groups[{group_index}].");
             if let Some(source) = &original {
                 circuit(project, owner)?.clone_from(source);
             }
@@ -279,7 +279,7 @@ impl AutoPartition {
                 "boundary_pins":step.value["boundary_pins"],"slots":step.value["slots"],"generated_components":count-spec.components.len(),"moved_components":step.value["moved_components"].take(),
                 "instance_id":step.value["instance_id"],"position":step.value["position"]}));
         }
-        aliases.2.clear();
+        aliases.prefix.clear();
         if let Some(source) = original {
             result.value["exclusions"]=source.components.iter().filter(|p|!chosen.contains(&p.id)).map(|p|
                 json!({"id":p.id,"reason":if !automatic {"not_selected"} else if internal(p.kind) {"no_fitting_cluster"} else {"ineligible"},"kind":p.kind.name()})).collect();
@@ -288,7 +288,7 @@ impl AutoPartition {
             return Ok(());
         }
         let parent = circuit(project, owner)?;
-        super::super::remap(owner, previous, &ids.normalize_wires(owner, parent)?);
+        super::super::remap(owner, previous, &ids.normalize_wires(owner, parent)?)?;
         result.value["circuit"] = owner.into();
         result.value["before"] = before;
         result.value["after"] = counts(parent);

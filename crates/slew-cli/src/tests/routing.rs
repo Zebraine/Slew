@@ -15,8 +15,15 @@ struct Board {
 
 impl Board {
     fn new() -> Self {
+        Self::with_limit(None)
+    }
+
+    fn with_limit(limit: Option<usize>) -> Self {
         let dir = Temp::new();
         let mut service = Service::with_root(&dir.0).unwrap();
+        if let Some(mib) = limit {
+            service = service.with_memory_limit_mib(mib).unwrap();
+        }
         let created = service
             .call(
                 Request::from_arguments(
@@ -179,7 +186,7 @@ fn routes_a_plugin_and_its_parent_instance_by_semantic_port_name() {
         board.dir.0.join("input.wasm"),
     )
     .unwrap();
-    let changes = board.patch(json!([
+    let changes = board.call("project_patch", json!({"inspect":["diff"], "ops":[
         {"op":"add_circuit","name":"Keys","alias":"keys"},
         {"op":"add_plugin","alias":"keyboard","circuit_alias":"keys","position":[0,0],"tool":"keyboard",
          "source":{"plugin":"org.slew.input","version":"1.0.0","path":"input.wasm","fallback":""}},
@@ -194,7 +201,14 @@ fn routes_a_plugin_and_its_parent_instance_by_semantic_port_name() {
          "properties":{"output":true,"facing":"west","bits":8,"label":"Result"}},
         {"op":"connect_ports","circuit":1,"from":{"alias":"unit","port":"HeldKeys"},"to":{"alias":"display","port":"io"},
          "style":"tunnel","fallback":"tunnel","tunnel_name":"KeysBus"}
-    ]),false).unwrap();
+    ]})).unwrap();
+    assert!(
+        changes["diff"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["field"] == "plugin_sources" && f["after"][0]["plugin"] == "org.slew.input")
+    );
     assert_eq!(changes["changes"][8]["tunnels"][0]["label"], "KeysBus");
     let check = board.call("project_check", json!({})).unwrap();
     assert_eq!(check["diagnostics"], json!([]), "{check}");
@@ -222,6 +236,8 @@ fn w1_intermediate_overflow_repaired_before_unrelated_final_constraint() {
     assert_eq!(overflow.details["actual"], 4097);
     assert_eq!(overflow.details["limit"], 4096);
     assert_eq!(overflow.details["op_indices"], json!([0]));
+    assert_eq!(overflow.details["attribution"], "exact");
+    assert_eq!(overflow.details["op_index"], 0);
     let ops = json!([pin,{"op":"remove_component","alias":"cut"},{"op":"add_circuit","name":"Elsewhere"},
         {"op":"add_component","circuit":2,"kind":"Pin","position":[0,100]},
         {"op":"add_component","circuit":2,"kind":"Pin","position":[200,100],"properties":{"output":true,"facing":"west"}},
@@ -250,7 +266,13 @@ fn w1_native_aggregate_and_inspection_keep_session_and_external_reads_atomic() {
     let state = b.call("simulation_state", json!({})).unwrap();
     let before = b.snapshot();
     let first = b.patch(json!([ops[0]]), true).unwrap();
+    let reads = crate::io::READS.get();
     let e = b.patch(json!(ops), false).unwrap_err();
+    assert_eq!(
+        crate::io::READS.get() - reads,
+        4,
+        "read each external input exactly once"
+    );
     assert_eq!(e.details["attribution"], "aggregate", "{e:?}");
     assert_eq!(e.details["field_path"], "native.nodes");
     assert_eq!(e.details["limit"], 1_000_000);
@@ -314,4 +336,43 @@ fn w1_diff_projects_document_changes_even_when_placement_is_identical() {
     }
     assert_eq!(diff["circuits"][0]["parent_contacts"][0]["component"], 3);
     assert_eq!(preview["final"][1]["components"][0]["kind"], "Pin");
+}
+
+#[test]
+fn w1_admission_preserves_state_and_deltas_report_partial_coverage() {
+    let mut b = Board::with_limit(Some(1));
+    b.call("simulation_open", json!({})).unwrap();
+    let state = b.call("simulation_state", json!({})).unwrap();
+    let cp = b.call("simulation_checkpoint", json!({})).unwrap();
+    let before = b.snapshot();
+    let path = b.dir.0.join("image.hex");
+    fs::write(&path, format!("v2.0 raw\n{}", "1 2 ".repeat(32768))).unwrap();
+    let ops = json!([
+        {"op":"add_component","kind":"ROM","circuit":1,"position":[0,0],"properties":{"address_bits":16,"bits":8}},
+        {"op":"write_rom","circuit":1,"address":0,"target":{"id":1},"mode":"replace","hex_path":"image.hex"}
+    ]);
+    let preview = b.patch(ops.clone(), true).unwrap();
+    let coverage = &preview["diff"]["coverage"];
+    assert_eq!(coverage["complete"], false);
+    assert_eq!(coverage["returned"], 4096);
+    assert!(coverage["total"].as_u64().unwrap() >= 65536);
+    let e = b.patch(ops, false).unwrap_err();
+    assert_eq!(e.code, "memory_limit");
+    assert_eq!(e.details["attribution"], "request");
+    assert_eq!(e.details["phase"], "admission");
+    assert_eq!(e.details["limit"], 1024 * 1024);
+    assert!(e.details["actual"].as_u64().unwrap() > 1024 * 1024);
+    assert!(e.details.get("op_index").is_none());
+    assert_eq!(before, b.snapshot());
+    assert_eq!(state, b.call("simulation_state", json!({})).unwrap());
+    b.call(
+        "simulation_restore",
+        json!({"checkpoint":cp["checkpoint_id"]}),
+    )
+    .unwrap();
+    let decode = b
+        .call("project_patch", json!({"ops":[],"unsupported":true}))
+        .unwrap_err();
+    assert_eq!(decode.details["attribution"], "request");
+    assert_eq!(decode.details["phase"], "decode");
 }

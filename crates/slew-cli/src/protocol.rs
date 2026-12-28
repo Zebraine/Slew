@@ -50,14 +50,20 @@ impl Request {
     }
 
     pub fn from_arguments(tool: &str, arguments: Value) -> Result<Self> {
-        check_arguments(tool, &arguments)?;
+        let decode = |error| match tool {
+            "project_patch" | "project_plan" => crate::project::patch::decode_request(error),
+            _ => error,
+        };
+        check_arguments(tool, &arguments).map_err(decode)?;
         // Externally tagged enum. Keep the original values for indexed diagnostics.
         let tagged = Value::Object([(tool.to_owned(), arguments)].into_iter().collect());
-        Self::deserialize(&tagged).map_err(|err| match tool {
-            "project_patch" | "project_plan" => decode_error::<ProjectOp>(&tagged[tool], err),
-            "settings_patch" => decode_error::<crate::Operation>(&tagged[tool], err),
-            _ => Error::invalid(err),
-        })
+        Self::deserialize(&tagged)
+            .map_err(|err| match tool {
+                "project_patch" | "project_plan" => decode_error::<ProjectOp>(&tagged[tool], err),
+                "settings_patch" => decode_error::<crate::Operation>(&tagged[tool], err),
+                _ => Error::invalid(err),
+            })
+            .map_err(decode)
     }
 }
 

@@ -277,14 +277,21 @@ impl<'a> BatchIds<'a> {
             .map_err(|context| journal::admission(context, "normalization"))?;
         let mapped = &report.mapped;
         let history = self.wires.entry(owner).or_default();
+        let mut entries = 0;
         for survivors in history.values_mut() {
             *survivors = survivors
                 .iter()
                 .flat_map(|id| mapped.get(id).into_iter().flatten().copied())
                 .collect();
+            entries += survivors.len();
+            journal::bound(entries, "wire_history")?;
         }
         for (&id, next) in mapped {
-            history.entry(id).or_insert_with(|| next.clone());
+            if let std::collections::btree_map::Entry::Vacant(slot) = history.entry(id) {
+                entries += next.len();
+                journal::bound(entries, "wire_history")?;
+                slot.insert(next.clone());
+            }
         }
         for wire in &circuit.wires {
             circuit.agent_ids.items.entry(wire.id).or_insert_with(|| {

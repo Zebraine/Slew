@@ -20,7 +20,13 @@ pub(crate) fn file_error(e: std::io::Error) -> Error {
 pub fn read(path: &Path) -> Result<Vec<u8>> {
     read_limited(path, slew_file::MAX_BYTES)
 }
+#[cfg(test)]
+thread_local! {
+    pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 pub(crate) fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    #[cfg(test)]
+    READS.set(READS.get() + 1);
     if path.to_str().is_none() {
         return Err(Error::invalid("Protocol paths must be valid UTF-8."));
     }

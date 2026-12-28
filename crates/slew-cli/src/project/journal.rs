@@ -78,6 +78,7 @@ pub(super) struct Journal {
     cuts: Vec<Cut>,
     stops: BTreeMap<(Id, Point), usize>,
     wires: BTreeMap<Local, Wire>,
+    provisional: BTreeMap<Local, u128>,
     parents: BTreeMap<Local, slew_core::Interface>,
     overflow: bool,
 }
@@ -143,6 +144,16 @@ impl Journal {
         }
         let key = (kind, self.owners[&owner], tag);
         let slot = (owner, if kind == Kind::Circuit { 0 } else { id });
+        // A routed segment receives its first document tag only at normalization.
+        // Keep its generation unless the tag is transferred from another input.
+        if kind == Kind::Wire
+            && let Some(origin) = self.provisional.remove(&slot)
+            && !self.keys.contains_key(&key)
+        {
+            let index = self.keys.remove(&(kind, key.1, origin)).unwrap();
+            self.keys.insert(key, index);
+            self.objects[index].agent_id = kind.encode(tag);
+        }
         if let Some(&index) = self.keys.get(&key) {
             self.local.insert(slot, index);
             let object = &mut self.objects[index];
@@ -209,7 +220,9 @@ impl Journal {
     }
 
     pub fn resolutions(&mut self, aliases: &mut Aliases) {
-        for (owner, id, role, path) in aliases.take_resolutions() {
+        let resolutions = aliases.take_resolutions();
+        self.overflow |= resolutions.len() > LIMIT;
+        for (owner, id, role, path) in resolutions {
             self.record(owner, id, role, &path, false);
         }
     }
@@ -257,8 +270,14 @@ impl Journal {
     }
 
     pub fn wire(&mut self, owner: Id, w: Wire, tag: u128, field: &str) {
-        self.register(Kind::Wire, owner, w.id, tag, Some(field));
-        self.wires.insert((owner, w.id), w);
+        let existing = self.wires.insert((owner, w.id), w).is_some();
+        let index = self.register(Kind::Wire, owner, w.id, tag, Some(field));
+        if field == "wires" {
+            self.provisional.insert((owner, w.id), tag);
+        } else if existing {
+            // add_wire returns the existing ID for an identical segment.
+            self.effect(index, Role::Read, field, false);
+        }
     }
 
     pub fn changed_wires(&mut self, owner: Id, c: &Circuit) -> Vec<Wire> {
@@ -359,10 +378,11 @@ impl Journal {
             let dest = self.register(Kind::Wire, owner, w.id, tag, None);
             self.wires.insert((owner, w.id), w);
             let mut contributors = BTreeSet::new();
+            let mut cut_writers = BTreeSet::<usize>::new();
             for &src in sources {
                 let (n, writers) = &previous[&src];
                 contributors.extend(writers);
-                contributors.extend(causes.get(&src).into_iter().flatten());
+                cut_writers.extend(causes.get(&src).into_iter().flatten());
                 if *n > 1 {
                     self.edge(src, Some(dest), "split");
                 }
@@ -370,12 +390,19 @@ impl Journal {
                     self.edge(src, Some(dest), "merge");
                 }
             }
+            contributors.extend(&cut_writers);
+            let op = self.op;
             if !previous.contains_key(&dest) && contributors.len() == 1 {
-                let op = self.op;
                 self.op = *contributors.first().unwrap();
                 self.effect(dest, Role::Create, "wires", false);
-                self.op = op;
             }
+            for writer in cut_writers {
+                if previous.contains_key(&dest) && !previous[&dest].1.contains(&writer) {
+                    self.op = writer;
+                    self.effect(dest, Role::Write, "wires", false);
+                }
+            }
+            self.op = op;
             self.objects[dest].geometry_op_index = contributors.last().copied();
             self.objects[dest].contributors = contributors;
         }
@@ -396,6 +423,14 @@ impl Journal {
 }
 
 pub(super) fn request(mut e: Error, phase: &str, path: &str) -> Error {
+    if let (Some(used), Some(requested), Some(limit)) = (
+        e.details["used_bytes"].as_u64(),
+        e.details["requested_bytes"].as_u64(),
+        e.details["limit_bytes"].as_u64(),
+    ) {
+        e.details["actual"] = used.saturating_add(requested).into();
+        e.details["limit"] = limit.into();
+    }
     let fields = e.details.as_object_mut().expect("error details");
     fields.entry("phase").or_insert(phase.into());
     fields.entry("field_path").or_insert(path.into());
@@ -404,6 +439,15 @@ pub(super) fn request(mut e: Error, phase: &str, path: &str) -> Error {
     fields.entry("subjects").or_insert(json!([]));
     fields.entry("truncated").or_insert(false.into());
     e
+}
+
+pub(super) fn bound(count: usize, path: &'static str) -> Result<()> {
+    if count <= LIMIT {
+        return Ok(());
+    }
+    let mut context = slew_core::ValidationContext::default();
+    context.limit(path, count, LIMIT);
+    Err(admission(context, path))
 }
 
 pub(super) fn admission(context: slew_core::ValidationContext, path: &str) -> Error {
@@ -428,7 +472,8 @@ impl Journal {
     ) -> Error {
         let mut subjects = BTreeSet::new();
         let mut ops = BTreeSet::new();
-        let aggregate = context.budget.is_some() || context.circuit.is_none();
+        let aggregate =
+            context.field != "items" && (context.budget.is_some() || context.circuit.is_none());
         if let Some((actual, limit)) = context.budget {
             e.details["actual"] = actual.into();
             e.details["limit"] = limit.into();
@@ -465,9 +510,14 @@ impl Journal {
         }
         if context.field == "items" {
             for cut in &self.cuts {
-                if context
-                    .circuit
-                    .is_none_or(|owner| self.objects[cut.wire].circuit == owner)
+                if self.objects[cut.wire].present
+                    && cut.subject.is_none_or(|i| {
+                        self.objects[i].present
+                            && self.objects[i].geometry_op_index == cut.geometry_op_index
+                    })
+                    && context
+                        .circuit
+                        .is_none_or(|owner| self.objects[cut.wire].circuit == owner)
                 {
                     ops.extend(cut.geometry_op_index);
                     subjects.insert(cut.wire);

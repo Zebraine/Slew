@@ -162,6 +162,9 @@ fn field_error(path: &str, message: &str) -> Error {
     e.details["field_path"] = path.into();
     e
 }
+pub(crate) fn decode_request(e: Error) -> Error {
+    journal::request(e, "decode", "arguments")
+}
 pub(crate) fn indexed(mut error: Error, index: usize) -> Error {
     if error.details.get("phase").is_none() {
         error.details["phase"] = "decode".into();
@@ -621,7 +624,18 @@ impl ProjectOp {
             || matches!(
                 self,
                 SetCircuitLabel(_)
-                    | AddComponent { .. }
+                    | AddComponent {
+                        circuit_id: Some(_),
+                        ..
+                    }
+                    | AddComponent {
+                        circuit_agent_id: Some(_),
+                        ..
+                    }
+                    | AddComponent {
+                        circuit_target_alias: Some(_),
+                        ..
+                    }
                     | ExtractSubcircuit(_)
                     | AutoPartition(_)
                     | RenameCircuit { .. }
@@ -671,25 +685,23 @@ fn validate_save(
     candidate
         .validate_with(&mut context)
         .map_err(|e| journal.failure(Error::new("invalid_project", e), "validation", &context))?;
+    let error = match super::saveable(candidate, path) {
+        Ok(bytes) => return Ok(bytes.len()),
+        Err(error) => error,
+    };
     // The legacy codec identifies custom Pin bindings by position.
     for d in &candidate.circuits {
         if d.circuit.appearance.is_some() {
             let mut pins = BTreeMap::new();
             for p in d.circuit.components.iter().filter(|c| c.kind == Kind::Pin) {
                 if let Some(first) = pins.insert(p.position, p.id) {
-                    return Err(journal.collision(
-                        Error::new("invalid_project", "Ambiguous appearance Pin binding."),
-                        d.id,
-                        [first, p.id],
-                    ));
+                    return Err(journal.collision(error, d.id, [first, p.id]));
                 }
             }
         }
     }
     context.at(None, None, "legacy");
-    super::saveable(candidate, path)
-        .map(|bytes| bytes.len())
-        .map_err(|e| journal.failure(e, "saveability", &context))
+    Err(journal.failure(error, "saveability", &context))
 }
 
 fn check_limits(project: &Project) -> Result<()> {
@@ -714,13 +726,16 @@ fn check_limits(project: &Project) -> Result<()> {
     Ok(())
 }
 
-fn remap(owner: Id, changes: &mut [Change], mapped: &BTreeMap<Id, BTreeSet<Id>>) {
+fn remap(owner: Id, changes: &mut [Change], mapped: &BTreeMap<Id, BTreeSet<Id>>) -> Result<()> {
+    let mut count = 0;
     for change in changes {
         if let Some(wires) = change.routed.get_mut(&owner) {
             let survivors: BTreeSet<_> = wires
                 .iter()
                 .flat_map(|id| mapped.get(id).into_iter().flatten().copied())
                 .collect();
+            count += survivors.len();
+            journal::bound(count, "wire_survivors")?;
             *wires = survivors.into_iter().collect();
             for check in &mut change.checks {
                 check.wires = check
@@ -730,9 +745,12 @@ fn remap(owner: Id, changes: &mut [Change], mapped: &BTreeMap<Id, BTreeSet<Id>>)
                     .collect::<BTreeSet<_>>()
                     .into_iter()
                     .collect();
+                count += check.wires.len();
+                journal::bound(count, "wire_survivors")?;
             }
         }
     }
+    Ok(())
 }
 
 struct Preview {
@@ -810,7 +828,7 @@ fn preview(
                 def.id,
                 &mut changes,
                 &ids.normalize_wires(def.id, &mut def.circuit)?,
-            );
+            )?;
         }
         for (op, result) in ops.iter().zip(&mut changes) {
             let Some(segments) = result.routed.get(&def.id) else {

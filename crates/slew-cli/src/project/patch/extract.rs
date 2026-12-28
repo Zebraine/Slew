@@ -244,7 +244,7 @@ impl Spec {
 
         let c = circuit(project, owner)?;
         // Split at junctions before pruning. Keep earlier routing reports in sync.
-        super::remap(owner, previous, &ids.normalize_wires(owner, c)?);
+        super::remap(owner, previous, &ids.normalize_wires(owner, c)?)?;
         let cut = cut::partition(c, &selected, result.planning)?;
         if result.planning {
             change["candidate_ids"] = json!(selected);
@@ -262,11 +262,16 @@ impl Spec {
                     e.details["selector"] = json!(choice.endpoint);
                     e
                 })?;
+            let field = if aliases.prefix.is_empty() {
+                "endpoint"
+            } else {
+                "witness"
+            };
             aliases.resolved(
                 owner,
                 port.0,
                 super::Role::Constraint,
-                &format!("{path}.endpoint"),
+                &format!("{path}.{field}"),
             );
             let Some(net) = cut
                 .child

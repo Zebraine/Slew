@@ -201,24 +201,25 @@ struct Binding {
 
 /// Owned by one preview. A retired binding stays reserved until the batch ends.
 #[derive(Default)]
-pub(super) struct Aliases(
-    std::collections::HashMap<String, Binding>,
-    std::cell::RefCell<Vec<Resolution>>,
-    pub(super) String,
-);
+pub(super) struct Aliases {
+    bindings: std::collections::HashMap<String, Binding>,
+    resolutions: std::cell::RefCell<Vec<Resolution>>,
+    pub(super) prefix: String,
+}
 type Resolution = (Id, Id, Role, String);
 
 impl Aliases {
     pub(super) fn resolved(&self, owner: Id, id: Id, role: Role, path: &str) {
-        self.1
-            .borrow_mut()
-            .push((owner, id, role, format!("{}{path}", self.2)));
+        let mut buffer = self.resolutions.borrow_mut();
+        if buffer.len() <= super::journal::LIMIT {
+            buffer.push((owner, id, role, format!("{}{path}", self.prefix)));
+        }
     }
     pub(super) fn take_resolutions(&mut self) -> Vec<Resolution> {
-        self.1.take()
+        self.resolutions.take()
     }
     pub(super) fn identity_bindings(&self) -> impl Iterator<Item = (&str, Id, Id)> {
-        self.0.iter().map(|(name, b)| {
+        self.bindings.iter().map(|(name, b)| {
             (
                 name.as_str(),
                 b.owner,
@@ -232,7 +233,7 @@ impl Aliases {
     }
 
     pub(super) fn bindings(&self) -> std::collections::BTreeMap<&str, (Id, Id)> {
-        self.0
+        self.bindings
             .iter()
             .map(|(k, v)| (k.as_str(), (v.owner, v.id)))
             .collect()
@@ -256,7 +257,7 @@ impl Aliases {
             ));
         }
         if self
-            .0
+            .bindings
             .insert(name.into(), Binding { kind, owner, id })
             .is_some()
         {
@@ -276,7 +277,7 @@ impl Aliases {
         scope: Option<Id>,
     ) -> Result<(Id, Id)> {
         let binding = self
-            .0
+            .bindings
             .get(name)
             .filter(|b| b.kind == kind && scope.is_none_or(|s| s == b.owner))
             .ok_or_else(|| {
