@@ -8,7 +8,8 @@ mod search;
 mod simplify;
 mod tunnels;
 pub use batch::{
-    BatchConfig, BatchRoute, NetRequest, NetRoute, RoutePreset, TunnelMode, route_batch,
+    BatchConfig, BatchRoute, NetRequest, NetRoute, RouteConstraints, RoutePreset, TunnelMode,
+    route_batch, route_batch_ordered,
 };
 pub use diagnostics::{
     ComponentOverlap, CrossingPoint, DanglingWireEnd, LayoutDiagnostics, UnconnectedPort,
@@ -81,6 +82,7 @@ pub enum RouteError {
     },
     /// Original request indices, independent of negotiation and trial order.
     InNet {
+        trial_index: Option<usize>,
         index: usize,
         blocked_nets: Vec<usize>,
         error: Box<RouteError>,
@@ -111,6 +113,21 @@ pub fn route(
     tunnel_name: Option<&str>,
 ) -> Result<Route, RouteError> {
     route_with_guide(circuit, endpoints, style, tunnel_name, None)
+}
+
+/// Resolve a constrained single wire without permitting another root or a tunnel fallback.
+pub fn route_fixed(
+    circuit: &Circuit,
+    endpoints: &[(Id, usize)],
+    guide: Option<&RouteGuide>,
+    constraints: &RouteConstraints,
+) -> Result<Route, RouteError> {
+    if !(2..=64).contains(&endpoints.len()) {
+        return Err(RouteError::InvalidEndpoint);
+    }
+    let nets = circuit.connectivity();
+    let (terminals, _) = resolve(&nets, endpoints, guide, Some(RouteStyle::Wire))?;
+    Layout::new(circuit, &nets).constrained(&terminals, guide, constraints)
 }
 
 /// A guide requests wires between the exact ports, even under a tunnel fallback

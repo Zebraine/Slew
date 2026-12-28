@@ -57,6 +57,14 @@ impl Rect {
 
 impl Layout<'_> {
     pub(super) fn tree(&self, terminals: &[&Terminal<'_>]) -> Result<Route, RouteError> {
+        self.tree_from(terminals, false)
+    }
+
+    pub(super) fn tree_from(
+        &self,
+        terminals: &[&Terminal<'_>],
+        exact: bool,
+    ) -> Result<Route, RouteError> {
         let first = terminals[0];
         let mut window = Rect::new(first.point, first.point);
         let requested: BTreeSet<_> = terminals.iter().map(|t| t.net).collect();
@@ -77,14 +85,18 @@ impl Layout<'_> {
         let mut remaining = terminals[1..].to_vec();
         while !remaining.is_empty() {
             let mut goals = Vec::new();
-            for t in &self.nets.terminals {
-                if connected.contains(&t.net) {
-                    goals.push(Rect::new(t.point, t.point));
+            if exact {
+                goals.push(Rect::new(first.point, first.point));
+            } else {
+                for t in &self.nets.terminals {
+                    if connected.contains(&t.net) {
+                        goals.push(Rect::new(t.point, t.point));
+                    }
                 }
-            }
-            for (w, net) in self.circuit.wires.iter().zip(&self.nets.wire_nets) {
-                if connected.contains(net) {
-                    goals.push(Rect::new(w.a, w.b));
+                for (w, net) in self.circuit.wires.iter().zip(&self.nets.wire_nets) {
+                    if connected.contains(net) {
+                        goals.push(Rect::new(w.a, w.b));
+                    }
                 }
             }
             goals.extend(plan.wires.iter().map(|&(a, b)| Rect::new(a, b)));
@@ -111,7 +123,16 @@ impl Layout<'_> {
                 goals,
             };
             let mut path = leg
-                .path(&leg.starts(), window, RouteCorner::Auto, None)
+                .path(
+                    &if exact {
+                        BTreeSet::from([terminal.point])
+                    } else {
+                        leg.starts()
+                    },
+                    window,
+                    RouteCorner::Auto,
+                    None,
+                )
                 .map_err(|mut failure| {
                     failure.start = Some(terminal.point);
                     RouteError::SearchFailed(failure)

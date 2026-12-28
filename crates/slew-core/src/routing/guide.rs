@@ -216,10 +216,34 @@ impl RouteGuide {
 }
 
 impl Layout<'_> {
+    pub(super) fn constrained(
+        &self,
+        terminals: &[&Terminal<'_>],
+        guide: Option<&RouteGuide>,
+        constraints: &RouteConstraints,
+    ) -> Result<Route, RouteError> {
+        if constraints.taps.is_empty() && guide.is_none() {
+            return self.tree_from(terminals, true);
+        }
+        if terminals.len() < 2 {
+            return Err(RouteError::InvalidEndpoint);
+        }
+        let default = RouteGuide::default();
+        self.guided_with(terminals, guide.unwrap_or(&default), Some(constraints))
+    }
     pub(super) fn guided(
         &self,
         terminals: &[&Terminal<'_>],
         guide: &RouteGuide,
+    ) -> Result<Route, RouteError> {
+        self.guided_with(terminals, guide, None)
+    }
+
+    fn guided_with(
+        &self,
+        terminals: &[&Terminal<'_>],
+        guide: &RouteGuide,
+        exact: Option<&RouteConstraints>,
     ) -> Result<Route, RouteError> {
         if let Some(t) = terminals.iter().find(|t| !routable(t.point)) {
             return Err(RouteError::OffGrid {
@@ -234,8 +258,66 @@ impl Layout<'_> {
             connected: &requested,
             goals: Vec::new(),
         };
+        let taps = exact.map_or(&[][..], |c| c.taps.as_slice());
+        if taps.len() >= terminals.len()
+            || taps.iter().any(|(port, at)| {
+                !routable(*at)
+                    || !terminals[1..]
+                        .iter()
+                        .any(|t| (t.component.id, t.index) == *port)
+            })
+        {
+            return Err(RouteError::InvalidEndpoint);
+        }
         let mut plan = if let Some(trunk) = &guide.trunk {
-            leg.trunk(terminals, trunk, guide)?
+            leg.trunk(terminals, trunk, guide, exact)?
+        } else if !taps.is_empty() {
+            if !guide.waypoints.is_empty() {
+                return Err(RouteError::InvalidGuide {
+                    off_grid: false,
+                    reason: "Select taps or waypoints.",
+                    waypoint: None,
+                    point: None,
+                });
+            }
+            // Reach the chosen junctions in caller order, then attach each specified branch
+            // from its exact terminal. The remaining terminals can join the built spine.
+            let mut anchors = vec![Anchor {
+                point: terminals[0].point,
+                waypoint: None,
+            }];
+            anchors.extend(taps.iter().map(|&(_, point)| Anchor {
+                point,
+                waypoint: None,
+            }));
+            leg.check_stops(anchors.iter().skip(1))?;
+            let mut spine = leg.follow(&anchors, guide)?;
+            for t in &terminals[1..] {
+                leg.source = t.net;
+                if let Some((_, at)) = taps.iter().find(|(p, _)| *p == (t.component.id, t.index)) {
+                    leg.goals = spine.wires.iter().map(|&(a, b)| Rect::new(a, b)).collect();
+                    spine.wires.extend(leg.exact_branch(t.point, *at, guide)?);
+                } else {
+                    let mut window = Rect::new(t.point, terminals[0].point);
+                    leg.goals = vec![Rect::new(terminals[0].point, terminals[0].point)];
+                    for &(a, b) in &spine.wires {
+                        window.extend(a);
+                        window.extend(b);
+                        leg.goals.push(Rect::new(a, b));
+                    }
+                    let branch = leg
+                        .guided_path(
+                            &BTreeSet::from([t.point]),
+                            window,
+                            guide.corner,
+                            &spine.wires,
+                            None,
+                        )
+                        .map_err(RouteError::SearchFailed)?;
+                    spine.wires.extend(branch);
+                }
+            }
+            spine
         } else {
             let anchors = guide.anchors(terminals[0].point, terminals[1].point)?;
             leg.check_stops(anchors.iter().skip(1).take(anchors.len().saturating_sub(2)))?;

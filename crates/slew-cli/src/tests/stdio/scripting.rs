@@ -1249,3 +1249,45 @@ with s.managed() as ctx,ctx.client.create("plans.lrs",id_seed="review") as p:
     let reply = fixture.run(&["run", "authoring_proposals.py"]);
     assert_eq!(reply["ok"], true, "{reply}");
 }
+
+#[test]
+fn exact_routing() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("exact_routing.py"),
+        r#"
+import slew as s
+with s.managed() as ctx,ctx.client.create("routes.lrs") as p:
+    with p.edit() as batch:
+        sheet=batch.circuit(1)
+        src=sheet.add("Pin",(0,40))
+        a=sheet.add("Pin",(200,40),facing="west",output=True)
+        b=sheet.add("Pin",(100,160),facing="north",output=True)
+        c=sheet.add("Pin",(300,40))
+        d=sheet.add("Pin",(500,40),facing="west",output=True)
+        sheet.route_nets([s.NetSpec([a[0],b[0],src[0]],root=src[0],
+            taps=[s.Tap(b[0],s.place(x=b.x,y=src.y))],allow_reverse=False,
+            name_mode="exact",hard_limits={"max_crossings":0}),
+            s.NetSpec([c[0],d[0]],waypoints=[(400,40)])],order="request",explain=True)
+    result=batch.result["changes"][-1]
+    assert result["routing_order"]==[0,1]
+    first,second=[n["explanation"] for n in result["nets"]]
+    assert first["root"]=={"id":1,"port":0} and first["reversed"] is False
+    assert first["measured"]["crossings"]==0 and second["trial_index"]==1
+    assert second["guide"]["waypoints"]==[[400,40]]
+    nets=p.netlist(1,include_wires=True)["circuits"][0]["nets"]
+    wires=next(n["wires"] for n in nets if n["net_id"]==first["measured"]["id"])
+    assert set(first["wire_ids"])=={w["id"] for w in wires}
+    assert sum([100,40] in (w["from"],w["to"]) for w in wires)==3
+    with p.edit() as batch:
+        sheet=batch.circuit(1)
+        a=sheet.add("Pin",(0,300))
+        b=sheet.add("Pin",(200,300),facing="west",output=True)
+        sheet.connect_net([b[0],a[0]],root=a[0],taps=[s.Tap(b[0],(100,300))],explain=True)
+    assert len(batch.result["changes"][-1]["wire_ids"])==2
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "exact_routing.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}

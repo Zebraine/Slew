@@ -52,11 +52,31 @@ pub struct NetRequest {
     pub name: Option<String>,
     pub style: Option<RouteStyle>,
     pub guide: Option<RouteGuide>,
+    pub constraints: RouteConstraints,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RouteConstraints {
+    /// The caller orders this terminal first before resolution.
+    pub fixed_root: bool,
+    pub taps: Vec<((Id, usize), Point)>,
+    pub allow_reverse: Option<bool>,
+    pub exact_name: bool,
+}
+
+impl RouteConstraints {
+    pub fn fixed(&self) -> bool {
+        self.fixed_root || !self.taps.is_empty()
+    }
+    pub fn reversible(&self) -> bool {
+        !self.fixed() && self.allow_reverse != Some(false)
+    }
 }
 
 impl RouteError {
     fn in_net(self, index: usize) -> Self {
         Self::InNet {
+            trial_index: None,
             index,
             blocked_nets: vec![index],
             error: Box::new(self),
@@ -69,6 +89,13 @@ pub struct NetRoute {
     pub route: Route,
     pub crossings: usize,
     pub span: u64,
+    pub trial_index: usize,
+    pub reversed: bool,
+    pub pass: u8,
+    pub crossing_cost: u64,
+    pub turn_cost: u64,
+    pub pop_limit: usize,
+    pub tunnel_trigger: Option<&'static str>,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -117,12 +144,12 @@ impl BatchConfig {
         job: &Job<'_>,
         history: &BTreeMap<Point, u64>,
         pass: u8,
-        reverse: bool,
+        decision: &mut NetRoute,
     ) -> Result<Route, RouteError> {
         let topology = c.connectivity();
         let endpoints = &job.request.endpoints;
         let reversed;
-        let endpoints = if reverse {
+        let endpoints = if decision.reversed {
             reversed = endpoints.iter().rev().copied().collect::<Vec<_>>();
             &reversed
         } else {
@@ -134,9 +161,6 @@ impl BatchConfig {
             job.request.guide.as_ref(),
             job.request.style,
         )?;
-        if terminals.len() == 1 {
-            return Ok(Route::default());
-        }
         let mut layout = Layout::new(c, &topology);
         let (crossing, turn) = match self.preset {
             RoutePreset::Compact => (3, 25),
@@ -149,6 +173,20 @@ impl BatchConfig {
             history: (pass > 0).then_some(history),
             pops: if pass == 0 { search::MAX_POPS } else { 12_000 },
         };
+        decision.crossing_cost = layout.costs.crossing;
+        decision.turn_cost = layout.costs.turn;
+        decision.pop_limit = layout.costs.pops;
+        decision.tunnel_trigger = None;
+        if job.request.constraints.fixed() {
+            return layout.constrained(
+                &terminals,
+                job.request.guide.as_ref(),
+                &job.request.constraints,
+            );
+        }
+        if terminals.len() == 1 {
+            return Ok(Route::default());
+        }
         if let Some(guide) = &job.request.guide {
             return layout.guided(&terminals, guide);
         }
@@ -165,9 +203,17 @@ impl BatchConfig {
         let automatic = policy == TunnelMode::Auto && !tunnel_only;
         let tunnels = || {
             let name = label(c, job.request.name.as_deref());
+            if job.request.constraints.exact_name && (name.is_none() || name != job.request.name) {
+                return Err(RouteError::InvalidTunnelName);
+            }
             layout.tunnels(&terminals, bits, name.as_deref(), automatic)
         };
         if tunnel_only {
+            decision.tunnel_trigger = Some(if job.request.style == Some(RouteStyle::Tunnel) {
+                "explicit"
+            } else {
+                "global_fanout"
+            });
             return tunnels();
         }
 
@@ -180,7 +226,17 @@ impl BatchConfig {
                 || (self.max_fanout_direct.is_none() && job.fanout > 10));
         // Try preferred stubs first on long/global Auto nets. If labels
         // cannot fit, keep direct wiring available within explicit limits.
+        let trigger = if job.span
+            > u64::from(
+                self.max_wire_span
+                    .unwrap_or(if automatic { 1600 } else { u32::MAX }),
+            ) {
+            "span"
+        } else {
+            "fanout"
+        };
         if automatic && (exceeds_limit || exceeds_default) {
+            decision.tunnel_trigger = Some(trigger);
             match tunnels() {
                 Err(e) if e.blocked() && !exceeds_limit => {
                     let route = layout.tree(&terminals)?;
@@ -201,13 +257,20 @@ impl BatchConfig {
                 if limit.is_none_or(|max| !layout.over_budget(&route, &terminals, max)) {
                     return Ok(route);
                 }
+                decision.tunnel_trigger = Some("crossings");
                 match tunnels() {
                     Err(e) if e.blocked() && automatic && self.max_crossings.is_none() => Ok(route),
                     result => result,
                 }
             }
-            Ok(_) => tunnels(),
-            Err(e) if e.blocked() => tunnels(),
+            Ok(_) => {
+                decision.tunnel_trigger = Some(trigger);
+                tunnels()
+            }
+            Err(e) if e.blocked() => {
+                decision.tunnel_trigger = Some("blocked");
+                tunnels()
+            }
             Err(e) => Err(e),
         }
     }
@@ -316,11 +379,24 @@ pub fn route_batch(
     requests: &[NetRequest],
     config: &BatchConfig,
 ) -> Result<BatchRoute, RouteError> {
+    route_batch_ordered(circuit, requests, config, false)
+}
+
+/// Request order replays every net in sequence on each negotiation pass.
+pub fn route_batch_ordered(
+    circuit: &Circuit,
+    requests: &[NetRequest],
+    config: &BatchConfig,
+    request_order: bool,
+) -> Result<BatchRoute, RouteError> {
     let topology = circuit.connectivity();
     let mut jobs = Vec::new();
     let mut adjacent = BTreeMap::<usize, Vec<usize>>::new();
     for (i, request) in requests.iter().enumerate() {
         if !(2..=64).contains(&request.endpoints.len()) {
+            return Err(RouteError::InvalidEndpoint.in_net(i));
+        }
+        if request.constraints.fixed() && request.style == Some(RouteStyle::Tunnel) {
             return Err(RouteError::InvalidEndpoint.in_net(i));
         }
         let (terminals, _) = resolve(
@@ -350,13 +426,15 @@ pub fn route_batch(
         });
     }
     let mut order: Vec<_> = (0..jobs.len()).collect();
-    order.sort_by_key(|&i| {
-        if jobs[i].request.guide.is_some() {
-            (false, 0, 0, i)
-        } else {
-            (true, jobs[i].span, jobs[i].fanout, i)
-        }
-    });
+    if !request_order {
+        order.sort_by_key(|&i| {
+            if jobs[i].request.guide.is_some() {
+                (false, 0, 0, i)
+            } else {
+                (true, jobs[i].span, jobs[i].fanout, i)
+            }
+        });
+    }
     let mut best: Option<Candidate> = None;
     let mut history = BTreeMap::new();
     let mut stale = 0;
@@ -372,67 +450,69 @@ pub fn route_batch(
             if old.retry.is_empty() || stale >= 2 {
                 break;
             }
-            order = if !old.blocked.is_empty() {
-                old.blocked.keys().copied().collect()
-            } else {
-                old.retry.iter().copied().take(48).collect()
-            };
-            // If a leg failed, free nearby routes too so it gets first choice.
-            for &i in old.blocked.keys() {
-                if order.len() >= 64 {
-                    break;
-                }
-                let points: Vec<_> = topology
-                    .terminals
-                    .iter()
-                    .filter(|t| jobs[i].original.contains(&t.net))
-                    .map(|t| t.point)
-                    .collect();
-                for (j, net) in old.plan.nets.iter().enumerate() {
+            if !request_order {
+                order = if !old.blocked.is_empty() {
+                    old.blocked.keys().copied().collect()
+                } else {
+                    old.retry.iter().copied().take(48).collect()
+                };
+                // If a leg failed, free nearby routes too so it gets first choice.
+                for &i in old.blocked.keys() {
                     if order.len() >= 64 {
                         break;
                     }
-                    if jobs[j].request.guide.is_none()
-                        && !order.contains(&j)
-                        && net.route.wires.iter().any(|&(a, b)| {
-                            points.iter().any(|&p| Rect::new(a, b).distance(p) <= 100)
-                        })
-                    {
-                        order.push(j);
-                    }
-                }
-            }
-            if pass % 2 == 1 && old.blocked.is_empty() {
-                order.reverse();
-            }
-            // Taps that depend on a ripped-up trunk must move with it.
-            let mut selected: BTreeSet<_> = order.iter().copied().collect();
-            let mut visited = BTreeSet::new();
-            let mut cursor = 0;
-            while cursor < order.len() {
-                for &net in &jobs[order[cursor]].original {
-                    if visited.insert(net) {
-                        for &j in &adjacent[&net] {
-                            if selected.insert(j) {
-                                order.push(j);
-                            }
+                    let points: Vec<_> = topology
+                        .terminals
+                        .iter()
+                        .filter(|t| jobs[i].original.contains(&t.net))
+                        .map(|t| t.point)
+                        .collect();
+                    for (j, net) in old.plan.nets.iter().enumerate() {
+                        if order.len() >= 64 {
+                            break;
+                        }
+                        if jobs[j].request.guide.is_none()
+                            && !order.contains(&j)
+                            && net.route.wires.iter().any(|&(a, b)| {
+                                points.iter().any(|&p| Rect::new(a, b).distance(p) <= 100)
+                            })
+                        {
+                            order.push(j);
                         }
                     }
                 }
-                cursor += 1;
-            }
-            // Follow dependencies through pinned links, but never rip them up.
-            order.retain(|&i| jobs[i].request.guide.is_none());
-            selected.retain(|&i| jobs[i].request.guide.is_none());
-            for (i, net) in old.plan.nets.iter().enumerate() {
-                if selected.contains(&i) {
-                    continue;
+                if pass % 2 == 1 && old.blocked.is_empty() {
+                    order.reverse();
                 }
-                candidate.plan.nets[i] = net.clone();
-                if old.blocked.contains_key(&i) {
-                    candidate.blocked.insert(i, old.blocked[&i].clone());
+                // Taps that depend on a ripped-up trunk must move with it.
+                let mut selected: BTreeSet<_> = order.iter().copied().collect();
+                let mut visited = BTreeSet::new();
+                let mut cursor = 0;
+                while cursor < order.len() {
+                    for &net in &jobs[order[cursor]].original {
+                        if visited.insert(net) {
+                            for &j in &adjacent[&net] {
+                                if selected.insert(j) {
+                                    order.push(j);
+                                }
+                            }
+                        }
+                    }
+                    cursor += 1;
                 }
-                apply(&mut c, &mut owners, i, &net.route);
+                // Follow dependencies through pinned links, but never rip them up.
+                order.retain(|&i| jobs[i].request.guide.is_none());
+                selected.retain(|&i| jobs[i].request.guide.is_none());
+                for (i, net) in old.plan.nets.iter().enumerate() {
+                    if selected.contains(&i) {
+                        continue;
+                    }
+                    candidate.plan.nets[i] = net.clone();
+                    if old.blocked.contains_key(&i) {
+                        candidate.blocked.insert(i, old.blocked[&i].clone());
+                    }
+                    apply(&mut c, &mut owners, i, &net.route);
+                }
             }
         }
         // Recover feasibility before spending search effort on crossing
@@ -442,18 +522,25 @@ pub fn route_batch(
         } else {
             pass
         };
-        for &i in &order {
+        for (trial_index, &i) in order.iter().enumerate() {
             let net = &mut candidate.plan.nets[i];
             net.span = jobs[i].span;
+            net.trial_index = trial_index;
+            net.pass = pass;
             let job = &jobs[i];
             let route = config
-                .plan(&c, job, &history, negotiation, false)
+                .plan(&c, job, &history, negotiation, net)
                 .or_else(|error| {
-                    if !error.blocked() || job.request.guide.is_some() || negotiation != 0 {
+                    if !error.blocked()
+                        || job.request.guide.is_some()
+                        || !job.request.constraints.reversible()
+                        || negotiation != 0
+                    {
                         return Err(error);
                     }
                     // A different root changes both the first leg and subsequent taps.
-                    config.plan(&c, job, &history, negotiation, true)
+                    net.reversed = true;
+                    config.plan(&c, job, &history, negotiation, net)
                 });
             match route {
                 Ok(route) => {
@@ -468,7 +555,14 @@ pub fn route_batch(
                         continue 'passes;
                     }
                 }
-                Err(error) => return Err(error.in_net(i)),
+                Err(error) => {
+                    return Err(RouteError::InNet {
+                        index: i,
+                        trial_index: Some(trial_index),
+                        blocked_nets: vec![i],
+                        error: Box::new(error),
+                    });
+                }
             }
         }
         candidate.assess(&c, &owners, &mut history);
@@ -487,6 +581,7 @@ pub fn route_batch(
         let blocked_nets = best.blocked.keys().copied().collect();
         let (index, error) = best.blocked.into_iter().next().unwrap();
         Err(RouteError::InNet {
+            trial_index: Some(best.plan.nets[index].trial_index),
             index,
             blocked_nets,
             error: Box::new(error),

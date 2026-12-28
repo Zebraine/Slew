@@ -50,6 +50,7 @@ impl search::Leg<'_> {
         terminals: &[&Terminal<'_>],
         trunk: &RouteTrunk,
         guide: &RouteGuide,
+        exact: Option<&RouteConstraints>,
     ) -> Result<Route, RouteError> {
         // A polyline fixes its own extent. For a corridor, route taps to the
         // line first so a detour can move either outer junction in or out.
@@ -94,7 +95,37 @@ impl search::Leg<'_> {
         let mut taps = Vec::new();
         for terminal in terminals {
             self.source = terminal.net;
-            let path = self.tap(terminal.point, guide, &spine.wires, preferred)?;
+            let at = exact
+                .and_then(|c| {
+                    c.taps
+                        .iter()
+                        .find(|(p, _)| *p == (terminal.component.id, terminal.index))
+                })
+                .map(|t| t.1);
+            let path = if let Some(at) = at {
+                if !self.goals.iter().any(|g| g.contains(at)) {
+                    return Err(RouteError::InvalidGuide {
+                        off_grid: false,
+                        reason: "Tap must be on the resolved trunk.",
+                        waypoint: None,
+                        point: Some(at),
+                    });
+                }
+                let end = Anchor {
+                    point: at,
+                    waypoint: None,
+                };
+                self.check_stops([&end].into_iter())?;
+                self.exact_branch(terminal.point, at, guide)?
+            } else {
+                self.tap(
+                    terminal.point,
+                    guide,
+                    &spine.wires,
+                    preferred,
+                    exact.is_some(),
+                )?
+            };
             junctions.insert(path.last().map_or(terminal.point, |edge| edge.1));
             taps.extend(path);
         }
@@ -105,10 +136,63 @@ impl search::Leg<'_> {
         spine.wires.extend(taps);
         if detoured {
             for point in junctions {
-                self.trim_return(&mut spine.wires, point);
+                if !exact.is_some_and(|c| c.taps.iter().any(|t| t.1 == point)) {
+                    self.trim_return(&mut spine.wires, point);
+                }
             }
         }
         Ok(spine)
+    }
+
+    // An elbow along the trunk would join at the elbow instead of at the
+    // selected point. Try both legal elbows before invoking bounded search.
+    pub(super) fn exact_branch(
+        &mut self,
+        start: Point,
+        at: Point,
+        guide: &RouteGuide,
+    ) -> Result<Vec<(Point, Point)>, RouteError> {
+        let valid = |path: &[(Point, Point)], goals: &[Rect]| {
+            path.iter().all(|&(a, b)| {
+                let leg = Rect::new(a, b);
+                goals.iter().all(|g| {
+                    !leg.touches(*g)
+                        || (leg.min.x.max(g.min.x) == at.x
+                            && leg.max.x.min(g.max.x) == at.x
+                            && leg.min.y.max(g.min.y) == at.y
+                            && leg.max.y.min(g.max.y) == at.y)
+                })
+            })
+        };
+        for corner in [RouteCorner::Hv, RouteCorner::Vh] {
+            if guide.mode == RouteMode::Direct
+                && !matches!(guide.corner, RouteCorner::Auto)
+                && guide.corner != corner
+            {
+                continue;
+            }
+            if let Ok(path) = self.direct(start, at, corner)
+                && valid(&path, &self.goals)
+            {
+                return Ok(path);
+            }
+        }
+        let goals = std::mem::take(&mut self.goals);
+        let anchors = [start, at].map(|point| Anchor {
+            point,
+            waypoint: None,
+        });
+        let branch = self.follow(&anchors, guide)?;
+        self.goals = goals;
+        if !valid(&branch.wires, &self.goals) {
+            return Err(RouteError::InvalidGuide {
+                off_grid: false,
+                reason: "Branch would contact the spine before the requested tap.",
+                point: Some(at),
+                waypoint: None,
+            });
+        }
+        Ok(branch.wires)
     }
 
     fn tap(
@@ -117,6 +201,7 @@ impl search::Leg<'_> {
         guide: &RouteGuide,
         spine: &[(Point, Point)],
         preferred: Option<Rect>,
+        exact: bool,
     ) -> Result<Vec<(Point, Point)>, RouteError> {
         let target = self
             .goals
@@ -135,7 +220,11 @@ impl search::Leg<'_> {
         if guide.mode == RouteMode::Direct {
             return Err(blocked);
         }
-        let starts = self.starts();
+        let starts = if exact {
+            BTreeSet::from([start])
+        } else {
+            self.starts()
+        };
         let mut window = Rect::new(start, target);
         for &p in &starts {
             window.extend(p);

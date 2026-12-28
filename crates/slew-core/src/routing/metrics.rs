@@ -122,6 +122,16 @@ impl Circuit {
 
     /// Include even isolated contacts when requesting the complete net ranking.
     pub fn ranked_metrics(&self, all: bool, by_wire_length: bool) -> CircuitMetrics {
+        self.measure(all, by_wire_length, false)
+    }
+
+    /// Compact physical measurements for post-route validation, indexed by local net.
+    /// Exclude unrelated layout diagnostics and cap crossing witnesses per net.
+    pub fn route_measurements(&self) -> CircuitMetrics {
+        self.measure(true, false, true)
+    }
+
+    fn measure(&self, all: bool, by_wire_length: bool, compact: bool) -> CircuitMetrics {
         let topology = self.connectivity();
         let layout = Layout::new(self, &topology);
         let mut nets: Vec<_> = (0..topology.net_count)
@@ -169,11 +179,26 @@ impl Circuit {
                 net.label = Some(t.component.label.clone());
             }
         }
-        result.layout = layout.diagnostics(|a, b| {
-            nets[a].crossings += 1;
-            nets[b].crossings += 1;
-        });
-        result.wire_crossings = result.layout.crossing_points.len();
+        if compact {
+            crossings(self, &topology, |i, j, p| {
+                let (a, b) = (topology.wire_nets[i], topology.wire_nets[j]);
+                nets[a].crossings += 1;
+                nets[b].crossings += 1;
+                result.wire_crossings += 1;
+                if nets[a].crossings <= 16 || nets[b].crossings <= 16 {
+                    result.layout.crossing_points.push(CrossingPoint {
+                        point: [p.x, p.y],
+                        wires: [self.wires[i].id, self.wires[j].id],
+                    });
+                }
+            });
+        } else {
+            result.layout = layout.diagnostics(|a, b| {
+                nets[a].crossings += 1;
+                nets[b].crossings += 1;
+            });
+            result.wire_crossings = result.layout.crossing_points.len();
+        }
         for net in &mut nets {
             let r = bounds[net.id].unwrap();
             net.span = length(r.min, r.max);
@@ -182,6 +207,10 @@ impl Circuit {
             }
             result.max_net_span = result.max_net_span.max(net.span);
             result.multi_endpoint_nets += usize::from(net.fanout >= 2);
+        }
+        if compact {
+            result.top_longest_nets = nets;
+            return result;
         }
         if !all {
             nets.retain(|n| n.span > 0 || n.fanout >= 2);

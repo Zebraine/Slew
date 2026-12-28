@@ -166,6 +166,7 @@ pub fn app() -> Command {
             and pass the session_id from project_open as session in subsequent requests.\n\
             Use project_plan to review layout, cuts and symbols before guarded replay.\n\
             In project_patch, use waypoints for two ports or a trunk for 2 to 64 ports.\n\
+            route_nets supports request order, exact taps, hard_limits and explain.\n\
             Choose route_mode (guided or direct) and corner (auto, hv or vh).\n\
             Close stdin to drain outstanding requests and end all sessions.",
             "Example\n  echo '{\"tool\":\"project_open\",\"arguments\":{\"path\":\"examples/cli/counter.lrs\"}}' | slew-cli serve",

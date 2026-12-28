@@ -25,6 +25,11 @@ impl Circuit {
     /// Run after a complete edit/import, when every wire and terminal is available.
     /// Returns old wire IDs mapped to their surviving segments for selection/history.
     pub fn normalize_wires(&mut self) -> BTreeMap<Id, BTreeSet<Id>> {
+        self.normalize_wires_at(&BTreeSet::new())
+    }
+
+    /// Keep explicit route stops even on collinear segments.
+    pub fn normalize_wires_at(&mut self, stops: &BTreeSet<Point>) -> BTreeMap<Id, BTreeSet<Id>> {
         let mut groups: BTreeMap<Line, Vec<Wire>> = BTreeMap::new();
         for w in &self.wires {
             if w.a != w.b {
@@ -32,6 +37,7 @@ impl Circuit {
             }
         }
         let mut nodes: BTreeSet<_> = self.components.iter().flat_map(Component::ports).collect();
+        nodes.extend(stops);
         for w in &self.wires {
             for p in [w.a, w.b] {
                 let perpendicular = (!w.horizontal(), coordinate(p, w.horizontal()));

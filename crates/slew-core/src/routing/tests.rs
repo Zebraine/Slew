@@ -520,3 +520,38 @@ fn auto_can_tap_a_remote_stub_when_one_label_would_hit_a_foreign_wire() {
     assert_eq!(nets.net_count, 2);
     assert!(nets.terminals.iter().all(|p| p.net != nets.wire_nets[0]));
 }
+
+#[test]
+fn explicit_taps_bind_the_actual_spine_and_never_reverse() {
+    let mut c = Circuit::default();
+    let a = pin(&mut c, 0, 0, Facing::East);
+    let b = pin(&mut c, 240, 80, Facing::West);
+    let d = pin(&mut c, 240, 160, Facing::West);
+    let mut net = request(vec![a, b, d]);
+    net.guide = Some(RouteGuide {
+        trunk: Some(RouteTrunk::X(100)),
+        ..Default::default()
+    });
+    net.constraints = RouteConstraints {
+        fixed_root: true,
+        taps: vec![(b, Point::new(100, 60))],
+        allow_reverse: Some(false),
+        ..Default::default()
+    };
+    let cfg = BatchConfig::default();
+    let result = route_batch_ordered(&c, &[net.clone()], &cfg, true).unwrap();
+    assert!(!result.nets[0].reversed);
+    let mut routed = c.clone();
+    apply(&mut routed, result.nets[0].route.clone());
+    assert!(routed.junctions().contains(&Point::new(100, 60)));
+    assert_eq!(routed.connectivity().net_count, 1);
+    net.constraints.taps[0].1.x = 110;
+    assert!(matches!(
+        route_batch(&c, &[net], &cfg),
+        Err(RouteError::InNet {
+            index: 0,
+            trial_index: Some(0),
+            ..
+        })
+    ));
+}

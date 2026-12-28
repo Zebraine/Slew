@@ -301,3 +301,63 @@ fn strict_routing_rejects_conflicts_and_ignores_empty_auto_guides() {
         "policy.tunnel_policy"
     );
 }
+
+#[test]
+fn final_caps_hold_across_operations_and_invalid_choices_are_atomic() {
+    let mut b = Board::new();
+    let before = b.snapshot();
+    let base = json!([
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[0,100]},
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[200,100],"properties":{"output":true,"facing":"west"}},
+        {"op":"route_nets","circuit":1,"order":"request","explain":true,"nets":[
+            {"endpoints":[{"id":1,"port":0},{"id":2,"port":0}],"hard_limits":{"max_crossings":0}}]},
+        {"op":"add_wire","circuit":1,"from":[100,0],"to":[100,200]}
+    ]);
+    let err = b.patch(base.clone(), false).unwrap_err();
+    assert_eq!(err.details["op_index"], 2);
+    assert_eq!(err.details["net_index"], 0);
+    assert_eq!(err.details["actual"], 1);
+    assert_eq!(
+        err.details["crossing_points"][0]["point"],
+        json!([100, 100])
+    );
+    for (key, val) in [
+        ("root", json!({"id":1,"port":1})),
+        (
+            "taps",
+            json!([{"endpoint":{"id":2,"port":0},"at":[105,100]}]),
+        ),
+    ] {
+        let mut ops = base.clone();
+        ops[2]["nets"][0][key] = val;
+        let err = b.patch(ops, false).unwrap_err();
+        assert_eq!(err.details["net_index"], 0);
+        assert!(err.details["field_path"].as_str().unwrap().contains(key));
+    }
+    let mut ops = base;
+    ops[2]["nets"][0]["taps"] = json!([{"endpoint":{"id":2,"port":0},"at":[100,100]}]);
+    ops[2]["nets"][0]["waypoints"] = json!([[60, 100]]);
+    assert!(
+        b.patch(ops, false).unwrap_err().details["field_path"]
+            .as_str()
+            .unwrap()
+            .contains("taps")
+    );
+    assert_eq!(before, b.snapshot());
+}
+
+#[test]
+fn exact_tunnel_name_collision_cannot_be_suffixed() {
+    let mut b = Board::new();
+    let before = b.snapshot();
+    let ops = json!([
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[0,100]},
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[500,100],"properties":{"output":true,"facing":"west"}},
+        {"op":"add_component","circuit":1,"kind":"Tunnel","position":[0,300],"properties":{"label":"BUS"}},
+        {"op":"route_nets","circuit":1,"policy":{"tunnel_policy":"auto"},"nets":[
+            {"style":"tunnel","name":"BUS","name_mode":"exact","endpoints":[{"id":1,"port":0},{"id":2,"port":0}]}]}
+    ]);
+    let e = b.patch(ops, false).unwrap_err();
+    assert_eq!(e.details["field_path"], "nets[0].name", "{e:?}");
+    assert_eq!(b.snapshot(), before);
+}

@@ -103,6 +103,35 @@ pub struct AuthoringPolicy {
     pub subcircuits: SubcircuitPolicy,
 }
 
+/// Absolute physical-net caps, checked on the final normalized candidate.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HardLimits {
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_wire_span: Option<u32>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_crossings: Option<u32>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_fanout_direct: Option<u32>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_wire_length: Option<u32>,
+}
 // Keep the bounds in one place for script-supplied policy fields.
 const SPAN: (u32, u32) = (100, 100_000);
 const CROSSINGS: (u32, u32) = (0, 500);

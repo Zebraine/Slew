@@ -97,6 +97,8 @@ pub enum ProjectOp {
     },
     ConnectNet {
         #[serde(flatten)]
+        controls: Box<connect::Controls>,
+        #[serde(flatten)]
         scope: Scope,
         endpoints: Vec<connect::Endpoint>,
         #[serde(flatten)]
@@ -237,6 +239,7 @@ fn apply_properties(
 }
 
 struct Change {
+    checks: Vec<connect::Verification>,
     planning: bool,
     value: Value,
     // Final wire IDs and coordinates are only known after batch normalization.
@@ -274,6 +277,7 @@ impl ProjectOp {
 
         let mut reconnect = None;
         let mut result = Change {
+            checks: vec![],
             planning,
             value: serde_json::to_value(self).expect("JSON edit"),
             routed: BTreeMap::new(),
@@ -435,7 +439,15 @@ impl ProjectOp {
                 guide,
             } => {
                 options
-                    .apply(project, scope, [from, to].into_iter(), guide, aliases, ids)
+                    .apply(
+                        project,
+                        scope,
+                        [from, to].into_iter(),
+                        guide,
+                        &Default::default(),
+                        aliases,
+                        ids,
+                    )
                     .map_err(|mut e| {
                         if let Some(path) = e.details["field_path"].as_str() {
                             e.details["field_path"] = path
@@ -448,13 +460,22 @@ impl ProjectOp {
                     .record(&mut result);
             }
             ConnectNet {
+                controls,
                 scope,
                 endpoints,
                 options,
                 guide,
             } => {
                 options
-                    .apply(project, scope, endpoints.iter(), guide, aliases, ids)?
+                    .apply(
+                        project,
+                        scope,
+                        endpoints.iter(),
+                        guide,
+                        controls,
+                        aliases,
+                        ids,
+                    )?
                     .record(&mut result);
             }
             LayoutCircuit(layout) => {
@@ -548,6 +569,15 @@ fn remap(owner: Id, changes: &mut [Change], mapped: &BTreeMap<Id, BTreeSet<Id>>)
                 .flat_map(|id| mapped.get(id).into_iter().flatten().copied())
                 .collect();
             *wires = survivors.into_iter().collect();
+            for check in &mut change.checks {
+                check.wires = check
+                    .wires
+                    .iter()
+                    .flat_map(|id| mapped.get(id).into_iter().flatten().copied())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+            }
         }
     }
 }
@@ -654,6 +684,9 @@ fn preview(
                 }
             }
         }
+    }
+    if !options.planning {
+        connect::verify(candidate, &mut changes)?;
     }
     if ops.iter().any(|op| {
         matches!(

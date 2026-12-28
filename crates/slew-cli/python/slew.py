@@ -890,7 +890,40 @@ class RouteSummary(TypedDict):
     total_crossings: int
 
 
-class RouteOutcome(TypedDict):
+class HardLimits(TypedDict, total=False):
+    """Absolute caps on the final normalized physical net."""
+
+    max_crossings: int
+    max_wire_length: int
+    max_wire_span: int
+    max_fanout_direct: int
+
+
+class RouteExplanation(TypedDict):
+    """Selected search decisions and final net measurements."""
+
+    request_index: int
+    trial_index: int
+    root: Data
+    taps: list[Data]
+    guide: Data | None
+    costs: Data
+    reversed: bool
+    tunnel_trigger: str | None
+    mode: str
+    measured: Data
+    wire_ids: list[int]
+    hard_limits: HardLimits | None
+
+
+class _Evidence(TypedDict, total=False):
+    """Present when explanation or final validation is requested."""
+
+    wire_ids: list[int]
+    explanation: RouteExplanation
+
+
+class RouteOutcome(_Evidence):
     """Result for one requested net, in request order."""
 
     name: str | None
@@ -1166,7 +1199,7 @@ class _GuideFields(TypedDict, total=False):
     corner: RouteCorner
 
 
-class _Connection(_Wiring, _SinglePolicy, _GuideFields):
+class _Connection(_Evidence, _Wiring, _SinglePolicy, _GuideFields):
     """One planned connection."""
 
     mode: Literal["wire", "tunnel", "already_connected"]
@@ -1186,7 +1219,13 @@ class ConnectNetChange(_Connection):
     endpoints: list[Endpoint]
 
 
-class RouteNetsChange(_Wiring):
+class _Order(TypedDict, total=False):
+    """Request indices in the chosen routing order."""
+
+    routing_order: list[int]
+
+
+class RouteNetsChange(_Wiring, _Order):
     """Batch route results in request order."""
 
     op: Literal["route_nets"]
@@ -2945,6 +2984,7 @@ class PatchBuilder:
             "trunk",
             "waypoints",
             "nets",
+            "taps",
             "boundaries",
             "groups",
         ):
@@ -3083,6 +3123,12 @@ class PatchBuilder:
         waypoints: Sequence[Waypoint] | None = None,
         trunk: Trunk | None = None,
         route_mode: RouteMode | None = None,
+        root: Data | None = None,
+        taps: Sequence[Data] | None = None,
+        allow_reverse: bool | None = None,
+        name_mode: Literal["automatic", "exact"] | None = None,
+        hard_limits: HardLimits | None = None,
+        explain: bool | None = None,
         corner: RouteCorner | None = None,
         **options: Any,
     ) -> PatchBuilder:
@@ -3090,6 +3136,12 @@ class PatchBuilder:
         return self._add(
             "connect_net",
             circuit,
+            root=root,
+            taps=taps,
+            allow_reverse=allow_reverse,
+            name_mode=name_mode,
+            hard_limits=hard_limits,
+            explain=explain,
             endpoints=endpoints,
             fallback=fallback,
             intent=intent,
@@ -3137,6 +3189,8 @@ class PatchBuilder:
         nets: Sequence[Data],
         policy: RoutingPolicy | RoutingOptions | Data | None = None,
         *,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
         intent: Intent | None = None,
     ) -> PatchBuilder:
         """Route a batch using the bound routing policy unless overridden."""
@@ -3145,6 +3199,8 @@ class PatchBuilder:
         return self._add(
             "route_nets",
             circuit,
+            order=order,
+            explain=explain,
             nets=nets,
             intent=intent,
             policy=policy.to_dict() if isinstance(policy, RoutingPolicy) else policy,
@@ -3444,6 +3500,14 @@ class AppearancePort:
 
 
 @dataclass(frozen=True)
+class Tap:
+    """Attach the exact endpoint at a required junction."""
+
+    endpoint: PortRef
+    at: Position
+
+
+@dataclass(frozen=True)
 class NetSpec:
     """Group 2–64 endpoints with optional tunnel name and route style.
 
@@ -3459,6 +3523,11 @@ class NetSpec:
     route_mode: RouteMode | None = None
     corner: RouteCorner | None = None
     trunk: Trunk | None = None
+    root: PortRef | None = None
+    taps: Sequence[Tap] | None = None
+    allow_reverse: bool | None = None
+    name_mode: Literal["automatic", "exact"] | None = None
+    hard_limits: HardLimits | None = None
 
 
 Net: TypeAlias = NetSpec | Sequence[PortRef]
@@ -4057,11 +4126,23 @@ class CircuitBuilder:
         waypoints: Sequence[Waypoint] | None = None,
         trunk: Trunk | None = None,
         route_mode: RouteMode | None = None,
+        root: PortRef | None = None,
+        taps: Sequence[Tap] | None = None,
+        allow_reverse: bool | None = None,
+        name_mode: Literal["automatic", "exact"] | None = None,
+        hard_limits: HardLimits | None = None,
+        explain: bool | None = None,
         corner: RouteCorner | None = None,
     ) -> None:
         """Connect 2–64 terminals along an optional trunk. Waypoints require two terminals."""
         self._patch.connect_net(
             self._endpoints(endpoints),
+            root=self._endpoint(root) if root else None,
+            taps=self._taps(taps),
+            allow_reverse=allow_reverse,
+            name_mode=name_mode,
+            hard_limits=hard_limits,
+            explain=explain,
             circuit=self.selector,
             fallback=fallback,
             style=style,
@@ -4154,11 +4235,20 @@ class CircuitBuilder:
             **asdict(config),
         )
 
+    def _taps(self, taps: Sequence[Tap] | None) -> list[Data] | None:
+        return (
+            None
+            if taps is None
+            else [{"endpoint": self._endpoint(t.endpoint), "at": t.at} for t in taps]
+        )
+
     def route_nets(
         self,
         nets: Sequence[Net],
         policy: RoutingPolicy | None = None,
         *,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
         intent: Intent | None = None,
     ) -> None:
         """Route endpoint lists or NetSpecs together. A supplied policy overrides the batch default."""
@@ -4166,12 +4256,24 @@ class CircuitBuilder:
         for net in nets:
             request: Data = {"endpoints": self._endpoints(net)}
             if isinstance(net, NetSpec):
-                request.update(_supplied(name=net.name, style=net.style))
+                request.update(
+                    _supplied(
+                        name=net.name,
+                        style=net.style,
+                        root=self._endpoint(net.root) if net.root else None,
+                        taps=self._taps(net.taps),
+                        allow_reverse=net.allow_reverse,
+                        name_mode=net.name_mode,
+                        hard_limits=net.hard_limits,
+                    )
+                )
                 request.update(
                     _guide_fields(net.waypoints, net.trunk, net.route_mode, net.corner)
                 )
             requests.append(request)
-        self._patch.route_nets(self.selector, requests, policy, intent=intent)
+        self._patch.route_nets(
+            self.selector, requests, policy, intent=intent, order=order, explain=explain
+        )
 
     def partition(
         self,

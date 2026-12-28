@@ -80,6 +80,7 @@ pub(super) struct BatchIds<'a> {
     issued: &'a Issued,
     pub(super) fresh: HashSet<u128>,
     pub(super) wires: BTreeMap<Id, BTreeMap<Id, BTreeSet<Id>>>,
+    pub(super) stops: BTreeMap<Id, BTreeSet<slew_core::Point>>,
     pub(super) moved: BTreeMap<(Id, Id), (Id, Id)>,
 }
 
@@ -91,6 +92,7 @@ impl<'a> BatchIds<'a> {
             fresh: HashSet::new(),
             wires: Default::default(),
             moved: Default::default(),
+            stops: Default::default(),
         }
     }
 
@@ -137,7 +139,7 @@ impl<'a> BatchIds<'a> {
                 provisional.insert(wire.id, entry.remove());
             }
         }
-        let mapped = circuit.normalize_wires();
+        let mapped = circuit.normalize_wires_at(self.stops.entry(owner).or_default());
         let history = self.wires.entry(owner).or_default();
         for survivors in history.values_mut() {
             *survivors = survivors

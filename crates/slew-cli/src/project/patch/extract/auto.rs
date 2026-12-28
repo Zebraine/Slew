@@ -196,6 +196,7 @@ impl AutoPartition {
                 policy: None,
             };
             let mut step = Change {
+                checks: vec![],
                 planning: result.planning,
                 value: json!({}),
                 routed: BTreeMap::new(),
