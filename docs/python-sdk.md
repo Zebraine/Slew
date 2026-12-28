@@ -48,6 +48,29 @@ with Client(binary="slew-cli", root="demo", memory_limit_mib=256) as client:
 
 In both modes, relative service paths start at `--root` or the host working directory. Use `Path(__file__).with_name("board.lrs")` for a sibling output. Python itself retains your account’s filesystem access.
 
+## Measure before placing
+
+`client.component_catalog()["kinds"]` lists names, aliases and writable properties. Each tool in `client.plugin_catalog(path)["tools"]` includes its unrotated manifest `bounds` and `size`. Use `component_geometry` on a client or project for the full rotated bounds, including ports. A project can also measure a circuit's current symbol by numeric ID, persistent ID or name after its edits have been applied.
+
+```python
+from slew import managed
+
+with managed() as ctx, ctx.client.create("layout.lrs") as project:
+    props = {"inputs": 5, "size": "Wide"}
+    gate = ctx.client.component_geometry("AND Gate", properties=props, facing="south")
+    dx, dy = gate["anchor_offset"]
+    at = (65 + dx, 50 + dy)  # Put the top left at (65, 50).
+    with project.edit() as batch:
+        batch.circuit(1).add("AND Gate", at, props=props, facing="south")
+    assert batch.result is not None
+    placed = batch.result["changes"][0]
+    print(gate["size"], placed["bounds"], placed["ports"])
+```
+
+For a Wasm tool, use `client.component_geometry(wasm=path, tool="keyboard", properties={"capacity": "8"})` with string values. For a child, use `project.component_geometry(circuit="Buffer", facing="west")`. The result's `size` is maximum minus minimum. Add a port's `offset` to the anchor to locate it, then use its outward `side` to choose a guide. Its `role` describes how it connects to the local net.
+
+`PortSnapshot` uses absolute `position` and includes `index`, `name`, `bits`, `role` and `side`. Both `add_component` and `add_plugin` return these ports and absolute `bounds` in each `PatchChange`, including previews with `dry_run=True`. For `set_appearance`, `ports` still echoes the requested Pin placements. Netlist endpoints keep `port_name` for display and provide `routing_port` and `side` for routing.
+
 ## Author several sheets in one patch
 
 Save this as `build.py` and run `slew-cli run build.py` from a directory with no `logic.lrs`. The child uses a custom symbol. The parent connects to it through Pin labels.

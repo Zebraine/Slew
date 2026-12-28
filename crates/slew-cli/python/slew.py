@@ -25,6 +25,7 @@ Point: TypeAlias = tuple[int, int] | list[int]
 RGB: TypeAlias = tuple[int, int, int] | list[int]
 Selector: TypeAlias = int | str
 Facing: TypeAlias = Literal["east", "west", "north", "south"]
+PortRole: TypeAlias = Literal["input", "output", "bidirectional"]
 SnapshotFacing: TypeAlias = Literal["East", "West", "North", "South"]
 ThemeMode: TypeAlias = Literal["light", "dark"]
 ColorScheme: TypeAlias = Literal[
@@ -134,13 +135,26 @@ def bounds_dict(bounds: Sequence[Point]) -> BoundsDict:
     return {"min": point_dict(low), "max": point_dict(high)}
 
 
-class PortSnapshot(TypedDict):
-    """Address a terminal by index or name. Position is absolute, bits may be unconstrained."""
+class _Port(TypedDict):
+    """Stable routing name, world exit side and role on the containing net."""
 
     index: int
     name: str
-    position: list[int]
     bits: int | None
+    role: PortRole
+    side: Facing
+
+
+class PortSnapshot(_Port):
+    """Placed terminal with an absolute world position and possibly inferred width."""
+
+    position: list[int]
+
+
+class ComponentGeometryPort(_Port):
+    """Terminal offset from the component anchor after rotation."""
+
+    offset: list[int]
 
 
 class InterfacePort(TypedDict):
@@ -162,14 +176,109 @@ class PluginSourceInfo(TypedDict):
     fallback: str
 
 
-class PluginInfo(TypedDict):
-    """Plugin instance identity and string properties persisted in the document."""
+class PluginIdentity(TypedDict):
+    """Module ID and version plus the selected tool ID and name."""
 
     id: str
     version: str
     tool: str
     name: str
+
+
+class PluginInfo(PluginIdentity):
+    """Plugin instance identity and string properties persisted in the document."""
+
     properties: dict[str, str]
+
+
+class _GeometrySource(TypedDict, total=False):
+    """Additional identity for a Wasm tool or a circuit definition."""
+
+    plugin: PluginIdentity
+    circuit_id: int
+    circuit_name: str
+
+
+class ComponentGeometry(_GeometrySource):
+    """Bounds relative to [0, 0]. Add anchor_offset to a desired top left to place."""
+
+    kind: BuiltinKind | str
+    facing: SnapshotFacing
+    bounds: list[list[int]]
+    size: list[int]
+    anchor_offset: list[int]
+    ports: list[ComponentGeometryPort]
+
+
+class _CatalogSource(TypedDict, total=False):
+    """Extra instructions for kinds that need an external plugin."""
+
+    requires_plugin_source: bool
+    description: str
+
+
+class CatalogKind(_CatalogSource):
+    """A canonical component name, aliases and writable property schemas."""
+
+    name: BuiltinKind | str
+    aliases: list[str]
+    addable: bool
+    editable: bool
+    requires_circuit_id: bool
+    properties: dict[str, Data]
+
+
+class ComponentCatalogResult(TypedDict):
+    """Built-in component directory and schema version."""
+
+    schema: int
+    kinds: list[CatalogKind]
+
+
+class PluginToolPort(TypedDict):
+    """Unrotated terminal from a Wasm tool manifest."""
+
+    id: str
+    label: str
+    at: list[int]
+    width: int
+    output: bool
+
+
+class PluginToolAction(TypedDict):
+    """A tool action and its optional argument description."""
+
+    id: str
+    label: str
+    argument: str | None
+
+
+class _ToolInteraction(TypedDict, total=False):
+    """Keyboard binding when the tool declares one."""
+
+    keyboard: Data
+
+
+class PluginToolMetadata(_ToolInteraction):
+    """Unrotated manifest bounds, terminals, actions and property schemas."""
+
+    id: str
+    name: str
+    bounds: list[list[int]]
+    size: list[int]
+    ports: list[PluginToolPort]
+    actions: list[PluginToolAction]
+    properties: dict[str, Data]
+    property_schema: dict[str, Data]
+
+
+class PluginCatalogResult(TypedDict):
+    """Wasm module identity and available tools."""
+
+    id: str
+    version: str
+    name: str
+    tools: list[PluginToolMetadata]
 
 
 class _ComponentFields(TypedDict, total=False):
@@ -382,7 +491,7 @@ class CheckResult(TypedDict):
 
 
 class NetEndpoint(TypedDict):
-    """Logical terminal role and width. Use snapshot port names for routing."""
+    """Logical terminal with a display name and the exact routing_port selector."""
 
     component_id: int
     agent_id: str
@@ -390,7 +499,9 @@ class NetEndpoint(TypedDict):
     label: str
     port_index: int
     port_name: str
-    role: Literal["input", "output", "bidirectional"]
+    routing_port: str
+    side: Facing
+    role: PortRole
     bits: int
 
 
@@ -641,7 +752,7 @@ class BoundaryPin(_Generated):
 
 
 class PatchChange(_Operation, _Connections, total=False):
-    """Per-operation fields. Additions expose IDs, route_nets has summary, partitions have extracted."""
+    """Additions expose IDs, bounds and placed ports. set_appearance echoes Pin placements."""
 
     id: int
     agent_id: str
@@ -682,7 +793,7 @@ class PatchChange(_Operation, _Connections, total=False):
     fill: list[int]
     stroke: list[int]
     pin_labels: bool
-    ports: list[PortPlacement]
+    ports: list[PortSnapshot] | list[PortPlacement]
     interface_ports: list[InterfacePort]
     bounds: list[list[int]]
     moved_components: int | list[MovedComponent]
@@ -1403,6 +1514,40 @@ class Client(AbstractContextManager["Client"]):
         """Call any tool with its protocol argument names, including explicit nulls."""
         return self._exchange({"tool": tool, "arguments": arguments})
 
+    def component_catalog(self) -> ComponentCatalogResult:
+        """List component names, aliases and writable properties without a session."""
+        return cast(ComponentCatalogResult, self.call("component_catalog"))
+
+    def plugin_catalog(self, path: File) -> PluginCatalogResult:
+        """Read a Wasm manifest, including local tool bounds and sizes."""
+        return cast(PluginCatalogResult, self.call("plugin_catalog", path=path))
+
+    def component_geometry(
+        self,
+        kind: BuiltinKind | str | None = None,
+        *,
+        properties: Mapping[str, object] | None = None,
+        facing: Facing | None = None,
+        wasm: File | None = None,
+        tool: str | None = None,
+    ) -> ComponentGeometry:
+        """Measure a built-in kind or a wasm/tool pair before placement. Plugin values are strings."""
+        return self._geometry(
+            kind=kind, properties=properties, facing=facing, wasm=wasm, tool=tool
+        )
+
+    def _geometry(
+        self, *, properties: Mapping[str, object] | None, **selectors: object
+    ) -> ComponentGeometry:
+        arguments = _supplied(**selectors)
+        if properties is not None:
+            arguments["properties"] = dict(properties)
+        # The plugin selector "tool" is also the name of Client.call's first argument.
+        return cast(
+            ComponentGeometry,
+            self._exchange({"tool": "component_geometry", "arguments": arguments}),
+        )
+
     def create(
         self, path: File, main: str | None = None, id_seed: str | None = None
     ) -> Project:
@@ -1487,6 +1632,27 @@ class Project(AbstractContextManager["Project"]):
     def call(self, tool: str, **arguments: Any) -> Mapping[str, Any]:
         """Invoke a raw session tool, injecting this session ID and returning envelope data."""
         return self.client.call(tool, session=self.session_id, **arguments)
+
+    def component_geometry(
+        self,
+        kind: BuiltinKind | str | None = None,
+        *,
+        circuit: Selector | None = None,
+        properties: Mapping[str, object] | None = None,
+        facing: Facing | None = None,
+        wasm: File | None = None,
+        tool: str | None = None,
+    ) -> ComponentGeometry:
+        """Measure a built-in, a Wasm tool or the current symbol of a circuit by ID or name."""
+        return self.client._geometry(
+            session=self.session_id if circuit is not None else None,
+            circuit=circuit,
+            kind=kind,
+            properties=properties,
+            facing=facing,
+            wasm=wasm,
+            tool=tool,
+        )
 
     def snapshot(self) -> ProjectSnapshot:
         """Read definitions, port names, bounds and source metadata for the current in-memory document."""

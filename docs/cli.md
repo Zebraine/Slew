@@ -8,7 +8,7 @@ Run `slew-cli --help` to discover commands. Append `--help` at any level, for ex
 
 | Command | Use it to |
 | --- | --- |
-| `inspect` | Read a file, check electrical diagnostics, list logical nets, measure a sheet or browse component and Wasm catalogs. |
+| `inspect` | Read a file, check electrical diagnostics, list logical nets, measure a component or sheet, or browse component and Wasm catalogs. |
 | `sim` | Run a circuit, execute a test or batch, enumerate a truth table or compare two files. Each invocation starts fresh. |
 | `render` | Export a native schematic, symbol or live simulation frame as a PNG without a display server. |
 | `python` | Create an editor workspace or export the embedded Python SDK and type stubs. |
@@ -29,6 +29,28 @@ slew-cli run demo/circuit.py
 ```
 
 The counter reaches 3. The starter prints both input/output pairs and saves `demo/inverter.lrs`. See [Python authoring](python-sdk.md) for layout, routing and partition policies, typed results and editor setup. Run only trusted scripts. Python runs with your account’s permissions.
+
+## Measure a component before placement
+
+`slew-cli inspect catalog` lists built-in names, aliases and writable properties. Add `--wasm FILE` for a plugin's tools, including each tool's unrotated manifest `bounds` and `size`.
+
+```sh
+slew-cli inspect geometry --kind 'AND Gate' --props '{"inputs":5,"size":"Wide"}' --facing south
+slew-cli inspect geometry --wasm plugins/input/input.wasm --tool keyboard --props '{"capacity":"8"}'
+slew-cli inspect geometry --project examples/cli/counter.lrs --circuit Counter
+```
+
+In `serve`, use `component_catalog` (also available as `project_catalog`) or `plugin_catalog` with `path`. The read-only `component_geometry` request takes exactly one of these argument sets.
+
+| Arguments | What gets measured |
+| --- | --- |
+| `kind` | Built-in with optional `properties` as for `add_component` |
+| `wasm`, `tool` | Module under the host path policy and a tool ID, with optional string-valued `properties` |
+| `session`, `circuit` | Current default or custom symbol selected by numeric ID, persistent `agent_id` or exact name |
+
+Specify `facing` once, either as a top-level direction (`east`, `south`, `west`, `north`) or in a rotatable built-in's properties. The result reports `kind`, normalized `facing` (such as `South`), inclusive `bounds` relative to the anchor at `[0,0]`, `size` (maximum minus minimum), `anchor_offset` and `ports`. Add `anchor_offset` to the desired top left to obtain the placement position. Add each port's `offset` to that position to get its world coordinates. Tool results include `plugin` identity. Symbols include `circuit_id` and `circuit_name`.
+
+Each port has an `index`, routing `name`, `bits` (null for inferred width), outward `side` and electrical `role` (`input`, `output` or `bidirectional`). A circuit input Pin drives its local net, so its role is `output`. In `project_snapshot` and the `add_component` and `add_plugin` changes of `project_patch`, bounds are absolute and ports use absolute `position` in place of `offset`. A dry run returns the same placement data without applying edits. In `project_netlist`, use `routing_port` for connections and `side` for routing. The original `port_name` remains available for display.
 
 ## Simulation and combinational checks
 

@@ -136,6 +136,79 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
 }
 
 #[test]
+fn geometry_drives_placement_and_guided_routes_before_the_first_patch() {
+    let fixture = Fixture::new();
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/input/input.wasm"),
+        fixture.0.join("input.wasm"),
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("geometry.py"),
+        r#"
+from pathlib import Path
+from slew import managed, via_x, via_y
+
+def anchor(geometry, left, top):
+    dx, dy = geometry["anchor_offset"]
+    return left + dx, top + dy
+
+def exit_guide(at, port):
+    dx, dy = port["offset"]
+    x, y = at[0] + dx, at[1] + dy
+    return {"east": via_x(x + 30), "west": via_x(x - 30),
+            "south": via_y(y + 30), "north": via_y(y - 30)}[port["side"]]
+
+with managed() as ctx:
+    client = ctx.client
+    kinds = {item["name"]: item for item in client.component_catalog()["kinds"]}
+    assert kinds["NOT Gate"]["addable"] and "facing" in kinds["NOT Gate"]["properties"]
+    wasm = Path("input.wasm")
+    tool = client.plugin_catalog(wasm)["tools"][0]
+    keys = client.component_geometry(wasm=wasm, tool=tool["id"], properties={"capacity":"8"})
+    assert keys["size"] == tool["size"] and keys["bounds"] == tool["bounds"]
+    src = client.component_geometry("Pin")
+    with client.create("geometry.lrs", main="Top") as project:
+        assert project.component_geometry(wasm=wasm, tool=tool["id"]) == keys
+        gate = project.component_geometry("NOT Gate", facing="south")
+        dst = project.component_geometry("Pin", properties={"output":True, "facing":"west"})
+        left = 8 + src["size"][0] + 110
+        positions = [anchor(src, 8, 24), anchor(gate, left, 120),
+                     anchor(dst, left + gate["size"][0] + 120, 214)]
+        with project.edit() as batch:
+            sheet = batch.circuit(1)
+            pins = [sheet.add("Pin", positions[0], label="A"),
+                    sheet.add("NOT Gate", positions[1], facing="south"),
+                    sheet.add("Pin", positions[2], label="Y", output=True, facing="west")]
+            for i, a, b, corner in [(0, src["ports"][0], gate["ports"][1], "hv"),
+                                    (1, gate["ports"][0], dst["ports"][0], "vh")]:
+                guides = [exit_guide(positions[i], a), exit_guide(positions[i+1], b)]
+                sheet.connect(pins[i][a["name"]], pins[i+1][b["name"]],
+                              waypoints=guides, route_mode="direct", corner=corner)
+        changes = batch.result["changes"]
+        for i in (0, 1):
+            assert changes[i]["bounds"][1][0] < changes[i+1]["bounds"][0][0]
+        assert changes[1]["ports"][1]["position"] == [160,120]
+        assert changes[1]["ports"][1]["side"] == "north"
+        assert changes[1]["ports"] == project.snapshot()["circuits"][0]["components"][1]["ports"]
+        symbol = project.component_geometry(circuit="Top")
+        assert [p["name"] for p in symbol["ports"]] == ["A","Y"]
+        endpoints = [e for net in project.netlist()["circuits"][0]["nets"] for e in net["endpoints"]]
+        assert any(e["routing_port"] == "in0" and e["side"] == "north" for e in endpoints)
+        assert project.check()["ok"]
+        sim = project.simulation
+        sim.open()
+        for bit in (0, 1):
+            sim.set_input(bit, label="A")
+            assert sim.state(["Y"])["watch"][0]["number"] == 1 - bit
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "geometry.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
 fn guided_connections_and_raw_polylines_match_an_independent_sheet() {
     let fixture = Fixture::new();
     fs::write(
