@@ -214,6 +214,76 @@ with managed() as ctx, ctx.client.create("guides.lrs", main="Top") as project:
 }
 
 #[test]
+fn trunk_fanouts_simulate_and_match_an_automatically_routed_reference() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("trunks.py"),
+        r#"
+from slew import NetSpec, RoutingPolicy, Trunk, managed, via_x, via_y
+
+def banks(sheet):
+    fanouts, outputs = [], []
+    for name, row, locations in [
+        ("A", 0, [(140,140), (300,140), (460,140)]),
+        ("B", 360, [(240,420), (240,520), (240,620)]),
+        ("C", 760, [(300,820), (300,940), (300,1060)]),
+    ]:
+        source = sheet.add("Pin", (0, row), label=name)
+        ports = [source["io"]]
+        for i, (x, y) in enumerate(locations):
+            gate = sheet.add("NOT Gate", (x,y))
+            output = sheet.add("Pin", (x+80,y), label=f"{name}{i}", output=True, facing="west")
+            ports.append(gate["in0"])
+            outputs.append([gate["out"], output["io"]])
+        fanouts.append(ports)
+    return fanouts, outputs
+
+with managed() as ctx, ctx.client.create("trunks.lrs", main="Top") as project:
+    with project.edit() as batch:
+        top = batch.circuit(1)
+        ref = batch.add_circuit("Reference")
+        fanouts, outputs = banks(ref)
+        ref.route_nets(fanouts + outputs)
+        (a,b,c), outputs = banks(top)
+        top.connect_net(a, trunk=via_y(40))
+        assert batch.patch.ops[-1]["trunk"] == {"y":40}
+        top.connect(*outputs[0], trunk=[(160,140),(200,140)], route_mode="direct")
+        spine: Trunk = [(80,760), [80,900], (120,900), (120,1080)]
+        top.connect_net(c, trunk=spine, corner="vh")
+        assert batch.patch.ops[-1]["trunk"] == [list(p) for p in spine]
+        top.route_nets([
+            outputs[1], NetSpec(b, name="fixed", trunk=via_x(100), route_mode="direct"),
+            *outputs[2:],
+        ], RoutingPolicy(tunnel_policy="auto", max_wire_span=100))
+        auto, fixed, *_ = batch.patch.ops[-1]["nets"]
+        assert set(auto) == {"endpoints"} and fixed["trunk"] == {"x":100}
+
+    changes = batch.result["changes"]
+    assert changes[-4]["trunk"] == {"y":40}
+    assert changes[-3]["trunk"] == [[160,140],[200,140]]
+    assert changes[-1]["nets"][1]["mode"] == "wire"
+    assert project.check()["ok"]
+    metrics = project.metrics(1)["circuits"][0]
+    assert metrics["tunnels"] == metrics["wire_crossings"] == 0
+    assert metrics["multi_endpoint_nets"] == 12
+    assert [n["fanout"] for n in metrics["top_longest_nets"][:3]] == [4,4,4]
+    project.save()
+    sim = project.simulation
+    sim.open()
+    for label, value in zip("ABC", [0,1,0]):
+        sim.set_input(value, label=label)
+    state = sim.state([f"{name}{i}" for name in "ABC" for i in range(3)])
+    assert [v["number"] for v in state["watch"]] == [1,1,1,0,0,0,1,1,1]
+    proof = sim.equivalence("Top", "Reference")
+    assert proof["equivalent"] and proof["proof"] == "exhaustive"
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "trunks.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
 fn supervised_script_routes_saves_simulates_and_rejects_bad_auth() {
     let fixture = Fixture::new();
     fs::write(

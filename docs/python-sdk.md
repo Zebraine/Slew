@@ -106,7 +106,7 @@ with managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="logic
 
 ## Guide a wire
 
-Inside a `project.edit()` block, pass a sequence of points and corridors to `connect`, `connect_net` or a two-port `NetSpec`. The same arguments work on `PatchBuilder.connect_ports` and `PatchBuilder.connect_net`.
+Inside a `project.edit()` block, use `waypoints` to steer a two-port wire or `trunk` to share a spine across 2–64 endpoints. Both work with `connect`, `connect_net`, `NetSpec`, `PatchBuilder.connect_ports` and `PatchBuilder.connect_net`.
 
 ```python
 from slew import NetSpec, via_x, via_y
@@ -122,10 +122,22 @@ sheet.route_nets([
 ])
 ```
 
-- Use up to 32 waypoints on the 10-unit grid within ±1,000,000. A point fixes a location. `via_x(80)` moves horizontally to x = 80, then vertically toward the next anchor. `via_y(40)` works symmetrically. Together they meet at (80, 40). Separate parallel corridors with a point or a perpendicular corridor.
+For a clock and three registers already placed on the sheet, run the clock along y = 40. The batch below mixes a vertical data trunk with an automatic connection.
+
+```python
+sheet.connect_net([clk["out"], r0["clk"], r1["clk"], r2["clk"]], trunk=via_y(40))
+sheet.route_nets([
+    NetSpec([data["io"], r0["d"], r1["d"]], trunk=via_x(100)),
+    [r2["q"], result["io"]],
+])
+```
+
+- Use the 10-unit grid within ±1,000,000 for all guides. With `trunk=via_x(100)` or `trunk=via_y(40)`, the spine spans the outermost tap junctions. For a fixed path, use `trunk=[(100, 40), (100, 160), (260, 160)]`. Supply 2–32 points with at least two distinct locations. The router keeps both ends and targets the nearest point on the spine for each tap.
+- Use up to 32 waypoints on a two-port net. A point fixes a location. `via_x(80)` moves horizontally to x = 80, then vertically toward the next anchor. `via_y(40)` works symmetrically. Together they meet at (80, 40). Separate parallel corridors with a point or a perpendicular corridor.
 - With `route_mode="guided"` (default), A* visits every resolved point in order and can detour around obstacles. `corner="auto"` leaves the initial direction open. `"hv"` or `"vh"` gives a small preference to a horizontal or vertical start on each leg.
 - With `route_mode="direct"`, each leg runs straight or takes one elbow. `"hv"` and `"vh"` enforce that order. `"auto"` tries horizontal first and falls back to vertical first. A turn or waypoint cannot land on a foreign wire. A straight segment can cross its interior perpendicularly.
-- Guides require two endpoints and wires. Batch routing pins them before automatic nets and returns outcomes in request order. A blocked guide raises `CliError` even if the policy allows tunnels. Check `error.details` for the zero-based `waypoint_index` and `conflict_point` when available. Already connected ports stay unchanged unless you supply waypoints, which can add a second path. Exact existing segments are reused.
+- Guided taps and corridor segments can detour around obstacles. Direct mode requires clear taps and a clear spine. Use only one guide per net and omit `style="tunnel"` and `tunnel_name`. Batch routing pins guides before automatic nets and returns outcomes in request order.
+- A blocked guide raises `CliError` even if the policy allows tunnels. Check `error.details` for the zero-based `waypoint_index` (also used for polyline points) and `conflict_point` when available. Explicit waypoints or trunks can add a second path between connected ports. Exact existing segments are reused.
 
 For raw geometry use `sheet.add_wire((0, 400), (80, 400))` or `sheet.add_polyline([(80, 400), (140, 440), (200, 440)], corner="hv")`. A polyline needs at least two points, skips repeated neighbors and accepts `"hv"` (default) or `"vh"`. Both helpers bypass the router’s obstacle and contact checks. The patch normalizes touching wires.
 

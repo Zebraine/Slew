@@ -672,6 +672,7 @@ class PatchChange(_Operation, _Connections, total=False):
     style: RouteStyle
     tunnel_name: str
     waypoints: list[list[int] | dict[Literal["x", "y"], int]]
+    trunk: list[list[int]] | dict[Literal["x", "y"], int]
     route_mode: RouteMode
     corner: RouteCorner
     endpoints: list[Endpoint]
@@ -1636,24 +1637,31 @@ class ViaY:
 
 
 Waypoint: TypeAlias = Point | ViaX | ViaY
+Trunk: TypeAlias = ViaX | ViaY | Sequence[Point]
 
 
 def via_x(x: int) -> ViaX:
-    """Move horizontally to x, then vertically toward the next anchor."""
+    """Select a vertical corridor at x for a waypoint or a shared trunk."""
     return ViaX(x)
 
 
 def via_y(y: int) -> ViaY:
-    """Move vertically to y, then horizontally toward the next anchor."""
+    """Select a horizontal corridor at y for a waypoint or a shared trunk."""
     return ViaY(y)
 
 
 def _guide_fields(
     waypoints: Sequence[Waypoint] | None,
+    trunk: Trunk | None,
     route_mode: RouteMode | None,
     corner: RouteCorner | None,
 ) -> Data:
+    if isinstance(trunk, (ViaX, ViaY)):
+        spine = asdict(trunk)
+    else:
+        spine = None if trunk is None else [list(point) for point in trunk]
     return _supplied(
+        trunk=spine,
         waypoints=None
         if waypoints is None
         else [
@@ -1780,17 +1788,18 @@ class PatchBuilder:
         circuit: Selector | None = None,
         fallback: RouteFallback | None = None,
         waypoints: Sequence[Waypoint] | None = None,
+        trunk: Trunk | None = None,
         route_mode: RouteMode | None = None,
         corner: RouteCorner | None = None,
         **options: Any,
     ) -> PatchBuilder:
-        """Route two endpoint mappings through optional points or corridors. Returns this builder."""
+        """Connect two endpoint mappings via waypoints or a trunk. Returns this builder."""
         return self._add(
             "connect_ports",
             circuit,
             **{"from": source, "to": target},
             fallback=fallback,
-            **_guide_fields(waypoints, route_mode, corner),
+            **_guide_fields(waypoints, trunk, route_mode, corner),
             **options,
         )
 
@@ -1801,17 +1810,18 @@ class PatchBuilder:
         circuit: Selector | None = None,
         fallback: RouteFallback | None = None,
         waypoints: Sequence[Waypoint] | None = None,
+        trunk: Trunk | None = None,
         route_mode: RouteMode | None = None,
         corner: RouteCorner | None = None,
         **options: Any,
     ) -> PatchBuilder:
-        """Route 2–64 endpoints. A guide requires exactly two endpoints."""
+        """Route 2–64 endpoints along an optional trunk. Waypoints require two endpoints."""
         return self._add(
             "connect_net",
             circuit,
             endpoints=endpoints,
             fallback=fallback,
-            **_guide_fields(waypoints, route_mode, corner),
+            **_guide_fields(waypoints, trunk, route_mode, corner),
             **options,
         )
 
@@ -1978,8 +1988,9 @@ class AppearancePort:
 class NetSpec:
     """Group 2–64 endpoints with optional tunnel name and route style.
 
-    Use waypoints, route_mode and corner on two-endpoint nets to pin a wire
-    path before automatic routing, e.g. NetSpec([a[0], b[0]], waypoints=[via_x(80)]).
+    Use trunk=via_x(80), trunk=via_y(40) or a polyline of 2–32 grid points
+    to pin a shared wire before automatic routing. A two-port net can use
+    waypoints instead. Both guides accept route_mode and corner.
     """
 
     endpoints: Sequence[PortRef]
@@ -1988,6 +1999,7 @@ class NetSpec:
     waypoints: Sequence[Waypoint] | None = None
     route_mode: RouteMode | None = None
     corner: RouteCorner | None = None
+    trunk: Trunk | None = None
 
 
 Net: TypeAlias = NetSpec | Sequence[PortRef]
@@ -2212,10 +2224,11 @@ class CircuitBuilder:
         style: Literal["auto", "tunnel"] = "auto",
         tunnel_name: str | None = None,
         waypoints: Sequence[Waypoint] | None = None,
+        trunk: Trunk | None = None,
         route_mode: RouteMode | None = None,
         corner: RouteCorner | None = None,
     ) -> None:
-        """Connect two ports through up to 32 grid points or via_x/via_y corridors.
+        """Connect two ports through up to 32 waypoints or along a shared trunk.
 
         Guided routing can detour and favors the specified initial axis per leg.
         Direct routing enforces hv or vh. Auto tries hv first, then vh if blocked.
@@ -2228,6 +2241,7 @@ class CircuitBuilder:
             style=style,
             tunnel_name=tunnel_name,
             waypoints=waypoints,
+            trunk=trunk,
             route_mode=route_mode,
             corner=corner,
         )
@@ -2240,10 +2254,11 @@ class CircuitBuilder:
         style: Literal["auto", "tunnel"] = "auto",
         tunnel_name: str | None = None,
         waypoints: Sequence[Waypoint] | None = None,
+        trunk: Trunk | None = None,
         route_mode: RouteMode | None = None,
         corner: RouteCorner | None = None,
     ) -> None:
-        """Connect 2–64 terminals. Two-terminal nets accept the same guides as connect."""
+        """Connect 2–64 terminals along an optional trunk. Waypoints require two terminals."""
         self._patch.connect_net(
             self._endpoints(endpoints),
             circuit=self.selector,
@@ -2251,6 +2266,7 @@ class CircuitBuilder:
             style=style,
             tunnel_name=tunnel_name,
             waypoints=waypoints,
+            trunk=trunk,
             route_mode=route_mode,
             corner=corner,
         )
@@ -2314,7 +2330,9 @@ class CircuitBuilder:
             request: Data = {"endpoints": self._endpoints(net)}
             if isinstance(net, NetSpec):
                 request.update(_supplied(name=net.name, style=net.style))
-                request.update(_guide_fields(net.waypoints, net.route_mode, net.corner))
+                request.update(
+                    _guide_fields(net.waypoints, net.trunk, net.route_mode, net.corner)
+                )
             requests.append(request)
         self._patch.route_nets(self.selector, requests, policy)
 
