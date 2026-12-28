@@ -363,16 +363,55 @@ class WireSnapshot(_WireEnds):
     id: int
     agent_id: str
 
+class CircuitLabelSnapshot(TypedDict):
+    """Label displayed inside every instance, independent of the symbol title."""
+
+    text: str
+    up: SnapshotFacing
+    font: Data
+    color: list[int]
+
+class AppearancePortSnapshot(InterfacePort):
+    """Pin offset in the interface, plus position and side in the symbol drawing."""
+
+    position: list[int]
+    side: Facing
+
+class _PackageFields(TypedDict, total=False):
+    """Rectangular package details when identifiable from the artwork."""
+
+    width: int
+    height: int
+    title: str
+    fill: list[int]
+    stroke: list[int]
+    pin_labels: bool
+
+class CircuitAppearanceSnapshot(_PackageFields):
+    """Symbol bounds relative to the anchor and Pin bindings in interface order."""
+
+    custom: bool
+    bounds: list[list[int]]
+    size: list[int]
+    anchor: list[int]
+    facing: SnapshotFacing
+    shape_count: int
+    ports: list[AppearancePortSnapshot]
+
 class CircuitSnapshot(TypedDict):
-    """One definition with local geometry, symbol status and child-facing interface."""
+    """Definition, label and interface geometry available before instantiation."""
 
     id: int
     agent_id: str
     name: str
     main: bool
+    label: CircuitLabelSnapshot
     custom_appearance: bool
+    appearance: CircuitAppearanceSnapshot
     components: list[ComponentSnapshot]
     wires: list[WireSnapshot]
+    interface_bounds: list[list[int]]
+    interface_size: list[int]
     interface_ports: list[InterfacePort]
 
 class _Session(TypedDict):

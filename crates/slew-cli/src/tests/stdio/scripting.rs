@@ -712,6 +712,74 @@ fn python_force_rejects_symlink_escapes_before_publishing() {
 }
 
 #[test]
+fn appearance_snapshot_preserves_a_child_package_when_adding_an_input() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("extend.py"),
+        r#"
+from slew import AppearancePort, CircuitAppearanceSnapshot, managed
+
+with managed() as ctx, ctx.client.create("extend.lrs", main="Top") as project:
+    with project.edit() as batch:
+        child = batch.add_circuit("Child")
+        a = child.add("Pin", (0, 0), label="A")
+        gate = child.add("AND Gate", (200, 0), props={"inputs": 2})
+        y = child.add("Pin", (360, 0), label="Y", output=True, facing="west")
+        child.connect(a[0], gate["in0"])
+        child.connect(gate["out"], y[0])
+        child.set_appearance(
+            width=160, height=120, title="Both", fill=(225, 240, 255),
+            stroke=(21, 45, 63), pin_labels=True,
+            ports=[AppearancePort(a, "west", 20), AppearancePort(y, "east", 60)],
+        )
+
+    circuit = next(c for c in project.snapshot()["circuits"] if c["name"] == "Child")
+    symbol: CircuitAppearanceSnapshot = circuit["appearance"]
+    assert symbol["custom"] and symbol["title"] == "Both"
+    assert symbol["size"] == circuit["interface_size"] == [160, 120]
+    assert symbol["bounds"] == circuit["interface_bounds"] == [[0, 0], [160, 120]]
+    gate_id = next(c["id"] for c in circuit["components"] if c["kind"] == "AND Gate")
+    with project.edit() as batch:
+        child = batch.circuit(circuit["id"])
+        b = child.add("Pin", (0, 100), label="B")
+        child.connect(b[0], child.component(gate_id)["in1"])
+        ports = [AppearancePort(child.component(p["pin"]), position=p["position"])
+                 for p in symbol["ports"]]
+        child.set_appearance(
+            width=symbol["width"], height=symbol["height"], title=symbol["title"],
+            fill=symbol["fill"], stroke=symbol["stroke"], pin_labels=symbol["pin_labels"],
+            ports=[*ports, AppearancePort(b, "west", 100)],
+        )
+        top = batch.circuit(1)
+        sub = top.add_subcircuit(child, (180, 60))
+        for name, y_pos in [("A", 80), ("B", 160)]:
+            src = top.add("Pin", (40, y_pos), label=name)
+            top.connect(src[0], sub[name])
+        dst = top.add("Pin", (480, 120), label="Y", output=True, facing="west")
+        top.connect(sub["Y"], dst[0])
+
+    updated = project.snapshot()["circuits"][1]["appearance"]
+    assert updated["ports"][:-1] == symbol["ports"]
+    assert updated["ports"][-1]["position"] == [0, 100]
+    assert updated["shape_count"] == symbol["shape_count"] + 1
+    for key in ("width", "height", "title", "fill", "stroke", "pin_labels"):
+        assert updated[key] == symbol[key]
+    assert project.check()["ok"]
+    assert project.metrics()["totals"]["overlapping_components"] == 0
+    sim = project.simulation
+    sim.open()
+    for a_bit, b_bit in [(0, 0), (0, 1), (1, 1), (1, 0)]:
+        sim.set_input(a_bit, label="A")
+        sim.set_input(b_bit, label="B")
+        assert sim.state(["Y"])["watch"][0]["number"] == a_bit & b_bit
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "extend.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
 fn typed_edit_batches_build_and_verify_a_hierarchy_atomically() {
     let fixture = Fixture::new();
     fs::write(

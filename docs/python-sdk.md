@@ -129,6 +129,38 @@ with managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="logic
 - Explicit aliases share a batch namespace and expire on exit. The host resolves references after preceding edits. Reuse the same `ComponentRef` only on its owning sheet and patch. For low-level operations, use `batch.patch` or submit a standalone `PatchBuilder` with `project.patch`.
 - A clean exit sends one atomic `project_patch` and stores the reply in `batch.result`. A Python exception skips submission. A rejected operation rolls back the whole batch. Applied edits invalidate the current runtime. Saving remains explicit.
 
+## Add a Pin to an existing symbol
+
+`project.snapshot()` includes each definition's `label`, `interface_bounds`, `interface_size` and `appearance` before any instances exist. The circuit label is independent of the package title and the label on a parent instance. Each `AppearancePortSnapshot` pairs an anchor-relative `offset` with a drawing `position` and outward `side`. Use `position` alone to replay a binding on a box created by `set_appearance`.
+
+Run this script on the `logic.lrs` built above. It reserves the two existing positions and adds an input at a free point on the west edge. The new Pin is ready for wiring.
+
+```python
+from slew import AppearancePort, managed
+
+with managed() as ctx, ctx.client.open("logic.lrs") as project:
+    circuit = next(c for c in project.snapshot()["circuits"] if c["name"] == "Buffer")
+    symbol = circuit["appearance"]
+    if "width" not in symbol or "height" not in symbol:
+        raise ValueError("Expected a rectangular package")
+    with project.edit() as batch:
+        child = batch.circuit(circuit["id"])
+        extra = child.add("Pin", (0, 240), label="Extra")
+        ports = [
+            AppearancePort(child.component(p["pin"]), position=p["position"])
+            for p in symbol["ports"]
+        ]
+        child.set_appearance(
+            width=symbol["width"], height=symbol["height"], title=symbol.get("title", ""),
+            fill=symbol.get("fill"), stroke=symbol.get("stroke"),
+            pin_labels=symbol.get("pin_labels"),
+            ports=[*ports, AppearancePort(extra, "west", 50)],
+        )
+    project.save()
+```
+
+Read the snapshot before starting the edit. Rebuild references with `child.component` in the new batch. An empty title produces no text shape, so pass `""` when the title is absent. With no named Pins, the drawing cannot reveal the `pin_labels` setting. Default positions can fall between grid points. Hand-drawn symbols can have different origins and artwork that `set_appearance` would replace.
+
 ## Guide a wire
 
 Inside a `project.edit()` block, use `waypoints` to steer a two-port wire or `trunk` to share a spine across 2–64 endpoints. Both work with `connect`, `connect_net`, `NetSpec`, `PatchBuilder.connect_ports` and `PatchBuilder.connect_net`.

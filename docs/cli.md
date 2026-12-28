@@ -50,7 +50,7 @@ In `serve`, use `component_catalog` (also available as `project_catalog`) or `pl
 
 Specify `facing` once, either as a top-level direction (`east`, `south`, `west`, `north`) or in a rotatable built-in's properties. The result reports `kind`, normalized `facing` (such as `South`), inclusive `bounds` relative to the anchor at `[0,0]`, `size` (maximum minus minimum), `anchor_offset` and `ports`. Add `anchor_offset` to the desired top left to obtain the placement position. Add each port's `offset` to that position to get its world coordinates. Tool results include `plugin` identity. Symbols include `circuit_id` and `circuit_name`.
 
-Each port has an `index`, routing `name`, `bits` (null for inferred width), outward `side` and electrical `role` (`input`, `output` or `bidirectional`). A circuit input Pin drives its local net, so its role is `output`. In `project_snapshot` and the `add_component` and `add_plugin` changes of `project_patch`, bounds are absolute and ports use absolute `position` in place of `offset`. A dry run returns the same placement data without applying edits. In `project_netlist`, use `routing_port` for connections and `side` for routing. The original `port_name` remains available for display.
+Each port has an `index`, routing `name`, `bits` (null for inferred width), outward `side` and electrical `role` (`input`, `output` or `bidirectional`). A circuit input Pin drives its local net, so its role is `output`. For placed components in `project_snapshot` and the `add_component` and `add_plugin` changes of `project_patch`, bounds are absolute and ports use absolute `position` in place of `offset`. A dry run returns the same placement data without applying edits. In `project_netlist`, use `routing_port` for connections and `side` for routing. The original `port_name` remains available for display.
 
 `bounds` encloses the body and ports. `label_bounds` estimates an external label with an eight-unit gap, or is `null` for blank labels, Text, Tunnel, Joystick and centered Buttons. `visual_bounds` is the inclusive union of both boxes. `component_geometry` also returns `visual_size` as maximum minus minimum. These estimates use document font size and line lengths. They reserve space above PLA ROM even though the desktop draws its label inside.
 
@@ -157,6 +157,31 @@ Submit edits as `project_patch` with `session`, `ops` and `dry_run`. An operatio
 `project_render` uses the in-memory native document. It accepts the [Python render options](python-sdk.md#render-a-png) as named JSON fields, including `zoom` as a factor, `viewport` as `[x,y,width,height]` and `instance_path` as an array. An open simulation is included by default. Rendering does not advance the clock.
 
 Call `project_save` explicitly before closing. First publication requires a new destination unless you supply its existing `expected_sha256`. Later saves check the previous disk revision and keep a `.bak` by default. A persistent `.lock` sidecar coordinates writers. `project_convert` writes a separate copy and keeps the current binding. Partial imports are read-only. Use native `.lrs` for new work.
+
+### Inspect a symbol before placement
+
+Each circuit in `project_snapshot` includes its own `label` (`text`, `up`, `font`, RGB `color`), anchor-relative `interface_bounds` and `interface_size` (maximum minus minimum). These match `appearance.bounds` and `appearance.size` even without a parent instance. The existing `custom_appearance` and `interface_ports` remain available.
+
+`appearance` reports `custom`, `anchor`, `facing`, `shape_count` and `ports` in interface order. Each port adds its drawing `position` and nearest `side` to the existing Pin fields. Default positions start at the top left (`offset` minus the minimum bound). Custom positions use the original drawing coordinates. Only rectangular packages provide optional dimensions and styling.
+
+For the [SDK guide's Buffer](python-sdk.md#author-several-sheets-in-one-patch), keep each old binding by Pin ID and let `set_appearance` choose a free slot for the new Pin. This example assumes an open `project`.
+
+```python
+from slew import AppearancePort
+
+circuit = next(c for c in project.snapshot()["circuits"] if c["name"] == "Buffer")
+box = circuit["appearance"]
+assert "width" in box and "height" in box
+with project.edit() as batch:
+    child = batch.circuit(circuit["id"])
+    child.add("Pin", (0, 240), label="Extra")
+    child.set_appearance(
+        width=box["width"], height=box["height"], title=box.get("title", ""),
+        fill=box.get("fill"), stroke=box.get("stroke"), pin_labels=box.get("pin_labels"),
+        ports=[AppearancePort(child.component(p["pin"]), position=p["position"])
+               for p in box["ports"]],
+    )
+```
 
 ### Inspect layout
 
