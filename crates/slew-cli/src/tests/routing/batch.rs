@@ -177,7 +177,7 @@ fn layout_resolves_aliases_and_rolls_back_on_invalid_endpoints_or_geometry() {
         {"op":"add_component","kind":"Pin","position":[0,0],"circuit_alias":"unit","alias":"x"},
         {"op":"add_component","kind":"LED","position":[0,0],"circuit_alias":"unit","alias":"y"},
         {"op":"add_wire","from":[0,0],"to":[100,0],"circuit_alias":"unit"},
-        {"op":"layout_circuit","circuit_alias":"unit","nets":[[{"alias":"x","port":"io"},{"alias":"y","port":0}]],"clear_wires":true,"pinned":[{"alias":"x"}]}
+        {"op":"layout_circuit","circuit_alias":"unit","nets":[[{"alias":"x","port":"io"},{"alias":"y","port":0}]],"wire_action":"clear","pinned":[{"alias":"x"}]}
     ]);
     let before = board.snapshot();
     let preview = board.patch(ops.clone(), true).unwrap();
@@ -219,17 +219,14 @@ fn explicit_layout_wire_actions_are_atomic() {
     )
     .unwrap();
     let before = b.snapshot();
-    let layout = json!({"op":"layout_circuit","owner_agent_id":before["circuits"][0]["agent_id"],"wire_action":"reject"});
+    let layout = json!({"op":"layout_circuit","owner_agent_id":before["circuits"][0]["agent_id"]});
     let error = b.patch(json!([layout]), false).unwrap_err();
     assert_eq!(error.details["wire_count"], 1);
     assert_eq!(error.details["field_path"], "wire_action");
     let mut op = layout;
     op["wire_action"] = "keep_coordinates".into();
-    op["clear_wires"] = false.into();
-    let error = b.patch(json!([op]), false).unwrap_err();
-    assert_eq!(error.details["field_path"], "clear_wires");
+    assert_eq!(error.details["circuit"], 1);
     assert_eq!(b.snapshot(), before);
-    op.as_object_mut().unwrap().remove("clear_wires");
     b.patch(json!([op]), false).unwrap();
     let after = b.snapshot();
     assert_ne!(
@@ -385,4 +382,196 @@ fn a_later_guided_net_can_exceed_an_earlier_final_crossing_limit() {
     assert_eq!(e.details["trial_index"], 0);
     assert_eq!(e.details["actual"], 1);
     assert_eq!(board.snapshot(), before);
+}
+
+#[test]
+fn w2_mixed_keep_preserves_crossing_interiors_and_journals_every_selector() {
+    let mut b = Board::new();
+    b.patch(
+        json!([
+            {"op":"add_wire","circuit":1,"from":[0,60],"to":[200,60]},
+            {"op":"add_wire","circuit":1,"from":[80,0],"to":[80,120]}
+        ]),
+        false,
+    )
+    .unwrap();
+    let old = b.snapshot();
+    let prefix = json!([
+        {"op":"add_component","kind":"Pin","position":[120,60],"alias":"a","circuit":1},
+        {"op":"add_component","kind":"NOT Gate","position":[500,0],"alias":"gate","circuit":1},
+        {"op":"add_component","kind":"LED","position":[800,40],"alias":"y","circuit":1}
+    ]);
+    let op = json!({"op":"layout_circuit","circuit":1,"wire_action":"keep_coordinates",
+        "pinned":[{"alias":"y"}],"lock_y":[{"alias":"a"}],"lock_x":[{"alias":"gate"}],
+        "keep_facing":[{"alias":"gate"}],"partial_columns":[{"index":3,"members":[{"alias":"gate"}]}],
+        "nets":[[{"alias":"a","port":0},{"alias":"gate","port":1}]]});
+    let plan = b
+        .call("project_plan", json!({"prefix_ops":prefix,"op":op}))
+        .unwrap();
+    let mut ops = prefix;
+    ops.as_array_mut().unwrap().push(op);
+    let preview = b.patch(ops.clone(), true).unwrap();
+    assert_eq!(old, b.snapshot());
+    let replay = b.patch(ops, false).unwrap();
+    assert_eq!(preview["changes"], replay["changes"]);
+    assert_eq!(preview["identity"], replay["identity"]);
+    let layout = &replay["changes"][3];
+    assert_eq!(plan["proposal"], *layout);
+    assert_eq!(layout["connectivity"], "explicit");
+    assert_eq!(layout["empty_levels"], json!([1, 2]));
+    assert_eq!(layout["placements"][1]["column"], 3);
+    assert_eq!(layout["placements"][1]["inferred_column"], 1);
+    assert_eq!(layout["placements"][2]["row"], Value::Null);
+    assert_eq!(layout["placements"][2]["column"], Value::Null);
+    assert_eq!(
+        layout["contact_changes"],
+        json!([
+            {"position":[80,60],"wires":[1,2],"before":[],"after":[[3,0]]},
+            {"position":[120,60],"wires":[1],"before":[[3,0]],"after":[]}
+        ])
+    );
+    assert!(layout["wire_warning"].as_str().unwrap().contains("detach"));
+    assert_eq!(
+        b.snapshot()["circuits"][0]["wires"],
+        old["circuits"][0]["wires"]
+    );
+    let effects = replay["identity"]["operations"].as_array().unwrap();
+    for (field, role) in [
+        ("pinned[0]", "constraint"),
+        ("lock_y[0]", "constraint"),
+        ("lock_x[0]", "constraint"),
+        ("keep_facing[0]", "constraint"),
+        ("partial_columns[0].members[0]", "constraint"),
+        ("nets[0][0]", "read"),
+        ("nets[0][1]", "read"),
+        ("placements[0]", "write"),
+        ("placements[1]", "write"),
+    ] {
+        assert!(
+            effects
+                .iter()
+                .any(|e| e["op_index"] == 3 && e["role"] == role && e["field_path"] == field),
+            "{field}: {effects:?}"
+        );
+    }
+}
+
+#[test]
+fn w2_invalid_constraints_report_the_failing_field_without_commit() {
+    let mut b = Board::new();
+    b.patch(
+        json!([
+            {"op":"add_component","circuit":1,"kind":"Pin","position":[0,0]},
+            {"op":"add_component","circuit":1,"kind":"Pin","position":[0,0]}
+        ]),
+        false,
+    )
+    .unwrap();
+    let old = b.snapshot();
+    for (mut op, path) in [
+        (json!({"pinned":[{"id":1},{"id":2}]}), "pinned[1]"),
+        (
+            json!({"pinned":[{"id":1}],"lock_x":[{"id":1}]}),
+            "lock_x[0]",
+        ),
+        (json!({"lock_y":[{"id":1},{"id":1}]}), "lock_y[1]"),
+        (json!({"pinned":[{"alias":"bad"}]}), "pinned[0]"),
+        (json!({"keep_facing":[{"id":9}]}), "keep_facing[0]"),
+        (
+            json!({"columns":[[{"id":1},{"id":2}]],"row_gap":0}),
+            "row_gap",
+        ),
+        (
+            json!({"columns":[[{"id":1},{"id":2}]],"lock_y":[{"id":1},{"id":2}]}),
+            "lock_y[1]",
+        ),
+        (
+            json!({"columns":[],"partial_columns":[]}),
+            "partial_columns",
+        ),
+        (
+            json!({"partial_columns":[{"index":4096,"members":[{"id":1}]}]}),
+            "partial_columns[0].index",
+        ),
+        (
+            json!({"partial_columns":[{"index":0,"members":[{"id":1}]},{"index":0,"members":[{"id":2}]}]}),
+            "partial_columns[1].index",
+        ),
+        (
+            json!({"partial_columns":[{"index":0,"members":[{"id":1},{"id":1}]}]}),
+            "partial_columns[0].members[1]",
+        ),
+        (
+            json!({"pinned":[{"id":1}],"partial_columns":[{"index":1,"members":[{"id":1}]}]}),
+            "partial_columns[0].members[0]",
+        ),
+        (
+            json!({"partial_columns":[{"index":0,"members":[{"id":99}]}]}),
+            "partial_columns[0].members[0]",
+        ),
+        (json!({"origin":[0,1000010]}), "origin[1]"),
+        (
+            json!({"single_fanout":{"mode":"nearby","distance":15}}),
+            "single_fanout.distance",
+        ),
+        (
+            json!({"single_fanout":{"mode":"nearby","offsets":[0,7]}}),
+            "single_fanout.offsets[1]",
+        ),
+        (
+            json!({"nets":[[{"id":1,"port":0},{"id":2,"port":9}]]}),
+            "nets[0][1]",
+        ),
+        (json!({"connectivity":"explicit"}), "nets"),
+        (json!({"connectivity":"physical","nets":[]}), "nets"),
+        (json!({"connectivity":"none","nets":[]}), "nets"),
+        (json!({"connectivity":"contacts_only","nets":[]}), "nets"),
+    ] {
+        op["op"] = "layout_circuit".into();
+        op["circuit"] = 1.into();
+        let e = b.patch(json!([op]), false).unwrap_err();
+        assert_eq!(e.details["field_path"], path, "{op} {e:?}");
+        if path == "pinned[1]" {
+            assert_eq!(e.details["axes"], json!(["x", "y"]));
+            assert_eq!(e.details["component_ids"], json!([2, 1]));
+            assert_eq!(e.details["bounds"].as_array().unwrap().len(), 2);
+            assert!(e.details["layout_search"]["probe_limit"].is_number());
+        }
+    }
+    assert_eq!(old, b.snapshot());
+}
+
+#[test]
+fn w2_clear_distinguishes_supplied_empty_nets_and_preserves_prefix_contacts() {
+    let mut b = Board::new();
+    let prefix = json!([
+        {"op":"add_component","circuit":1,"kind":"NOT Gate","position":[0,0]},
+        {"op":"add_component","circuit":1,"kind":"NOT Gate","position":[200,0]},
+        {"op":"add_wire","circuit":1,"from":[0,0],"to":[190,0]}
+    ]);
+    for (mut op, source, levels) in [
+        (json!({}), "physical", json!([[], [1], [2], []])),
+        (
+            json!({"connectivity":"contacts_only"}),
+            "contacts_only",
+            json!([[], [1, 2], []]),
+        ),
+        (
+            json!({"connectivity":"none"}),
+            "none",
+            json!([[], [1, 2], []]),
+        ),
+        (json!({"nets":[]}), "explicit", json!([[], [1, 2], []])),
+    ] {
+        op["op"] = "layout_circuit".into();
+        op["circuit"] = 1.into();
+        op["wire_action"] = "clear".into();
+        let plan = b
+            .call("project_plan", json!({"prefix_ops":prefix,"op":op}))
+            .unwrap();
+        let change = &plan["proposal"];
+        assert_eq!(change["cleared_wires"], 1);
+        assert_eq!(change["connectivity"], source);
+        assert_eq!(change["ordered_columns"], levels);
+    }
 }

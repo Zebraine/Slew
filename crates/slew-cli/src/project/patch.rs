@@ -530,7 +530,7 @@ impl ProjectOp {
                     .record(&mut result);
             }
             LayoutCircuit(layout) => {
-                layout.apply(project, aliases, change)?;
+                layout.apply(project, aliases, change, ids, previous)?;
                 pin_edit = true;
             }
             RouteNets(batch) => batch.apply(project, aliases, ids, &mut result)?,
@@ -584,7 +584,7 @@ impl ProjectOp {
             }
         }
         if pin_edit {
-            project.refresh_interfaces_with(true, branch);
+            project.refresh_interfaces_with(!matches!(self, LayoutCircuit(_)), branch);
         }
         if !branches.is_empty() {
             record_branches(project, ids, previous, branches)?;
@@ -846,6 +846,7 @@ fn preview(
     ids.journal.load(candidate)?;
     let mut aliases = Aliases::default();
     let mut pending = None;
+    let mut fixed = BTreeMap::new();
     for (index, op) in ops.iter().enumerate() {
         ids.journal.op = index;
         let (change, plan) = op
@@ -859,6 +860,13 @@ fn preview(
                 &mut changes,
             )
             .map_err(|e| applying(e, index))?;
+        if let Some(owner) = change.value["circuit"].as_u64() {
+            if matches!(op, ProjectOp::LayoutCircuit(l) if l.keeps_coordinates()) {
+                fixed.insert(owner, circuit(candidate, owner)?.wires.clone());
+            } else if !op.preserves_wires() {
+                fixed.remove(&owner);
+            }
+        }
         changes.push(change);
         if let Some(plan) = plan {
             pending = Some((index, plan));
@@ -886,7 +894,18 @@ fn preview(
                         .zip(&changes)
                         .any(|(op, c)| !op.preserves_wires() && c.value["circuit"] == def.id))
         });
-        if !unchanged {
+        // A keep operation freezes its input segments even when earlier edits
+        // touched this sheet. Filter retired prefix IDs without cutting interiors.
+        if fixed.get(&def.id) == Some(&def.circuit.wires) {
+            let survivors = def
+                .circuit
+                .wires
+                .iter()
+                .map(|w| (w.id, BTreeSet::from([w.id])))
+                .collect();
+            remap(def.id, &mut changes, &survivors)?;
+            ids.compose(def.id, &survivors)?;
+        } else if !unchanged {
             remap(
                 def.id,
                 &mut changes,

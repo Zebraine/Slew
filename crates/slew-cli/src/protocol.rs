@@ -178,6 +178,9 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
     {
         named(value, path)?;
     }
+    if edit && field == "single_fanout" && !value.is_string() {
+        named(value, path)?;
+    }
     if edit && matches!(field, "pin" | "of") {
         crate::project::patch::connect::Target::deserialize(value).map_err(|e| invalid(path, e))?;
     }
@@ -244,6 +247,10 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                     && matches!(
                         field,
                         "pinned"
+                            | "lock_x"
+                            | "lock_y"
+                            | "partial_columns"
+                            | "members"
                             | "keep_facing"
                             | "components"
                             | "groups"
@@ -257,6 +264,12 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                     || simulation && matches!(field, "cases" | "setup" | "steps" | "all" | "any")
                 {
                     named(item, &child)?;
+                }
+                if edit && field == "partial_columns" && !item["index"].is_u64() {
+                    return Err(invalid(
+                        &format!("{child}.index"),
+                        "Expected a nonnegative level index.",
+                    ));
                 }
                 if edit && field == "columns" {
                     check(tool, item, "components", &child)?;
