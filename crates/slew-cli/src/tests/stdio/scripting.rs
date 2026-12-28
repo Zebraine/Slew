@@ -1509,7 +1509,13 @@ with s.managed() as ctx, ctx.client.create("selectors.lrs") as p:
         assert [c["op"] for c in edit.changes_for(outside)] == [op]
         assert edit.changes_for(outside) == edit.changes_for(inside)
         assert edit.changes_for(other) == []
-        verify(edit.changes_for(outside)[0])
+        change=edit.changes_for(outside)[0]
+        verify(change)
+        group=change["extracted"][0] if partition else change
+        child=edit.circuit(group["circuit_id"] if partition else group["new_circuit_id"])
+        assert edit.change(child)==edit.change(work.component(group["instance_id"]))==change
+        assert len(group["boundary_pins"])==2
+        assert all(edit.change(child.component(pin["id"]))==change for pin in group["boundary_pins"])
 "#).unwrap();
     let reply = fixture.run(&["run", "index_layout_and_cut_selectors.py"]);
     assert_eq!(reply["ok"], true, "{reply}");
@@ -1639,6 +1645,10 @@ for action in (lambda: foreign.add("Pin",s.place(x=a.x,y=0)),
                lambda: sheet.add("Pin",(True,0)),lambda: sheet.add("Pin",(0,0),bits=True),
                lambda: src.move_component((0,0),target={"alias":"x","id":1}),
                lambda: src.remove_component(target=True),
+               lambda: src.remove_component(target={"id":"bad"}),
+               lambda: sheet.add("Constant",(0,0),props={"value":True}),
+               lambda: a.x+True,
+               lambda: a.y-False,
                lambda: src.write_rom(1,address=0,mode="overlay"),
                lambda: src.write_rom(1,address=0,mode="overlay",words=[1],hex_path="missing"),
                lambda: src.write_rom(1,address=0,mode="overlay",words=(True,)),
@@ -1660,6 +1670,12 @@ with s.managed() as ctx, ctx.client.create("journal.lrs",id_seed="w1") as p:
         gone=edit.add_circuit("Gone")
         part=gone.add("Clock",(0,0))
         gone.delete_definition()
+    wires=edit.result["changes"][4]["wires"]
+    assert wires
+    for segment in wires:
+        ref=child.wire(id=segment["id"])
+        assert edit.change(ref)["op"]=="connect_ports"
+        assert edit.final(ref)["status"]=="present"
     tag=edit.change(c)["agent_id"]
     k=edit.change(child)["agent_id"]
     expected=["add_component","add_component","connect_ports","update_component","connect_ports"]

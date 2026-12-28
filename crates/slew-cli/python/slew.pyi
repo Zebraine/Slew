@@ -3853,7 +3853,7 @@ class PatchBuilder:
 
     def program_pla(
         self,
-        ref: ComponentRef | Owner | ItemSelector,
+        ref: ComponentRef | Owner | Target,
         *,
         inputs: int,
         terms: int,

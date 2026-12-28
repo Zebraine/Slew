@@ -3250,10 +3250,14 @@ class Axis:
 
     def __add__(self, delta: int) -> Axis:
         """Offset this target without changing its source."""
+        if type(delta) is not int or type(self.delta) is not int:
+            raise TypeError("Axis deltas must be integers.")
         return replace(self, delta=self.delta + delta)
 
     def __sub__(self, delta: int) -> Axis:
         """Subtract a world-space offset from this target."""
+        if type(delta) is not int:
+            raise TypeError("Axis deltas must be integers.")
         return self + (-delta)
 
 
@@ -4520,6 +4524,27 @@ _INTEGER_FIELDS: frozenset[str] = frozenset(
         "max_external_ports",
         "congestion_passes",
         "address_bits",
+        "bit_inputs",
+        "buffer_len",
+        "counter_max",
+        "fanout",
+        "group_bits",
+        "in_width",
+        "input_bits",
+        "matrix_columns",
+        "matrix_persistence",
+        "matrix_rows",
+        "negation_mask",
+        "out_width",
+        "random_seed",
+        "rows",
+        "select_bits",
+        "slider_value",
+        "switch_count",
+        "constant",
+        "background",
+        "off_color",
+        "on_color",
         "size",
         "mapping",
     ]
@@ -4530,6 +4555,9 @@ def _target_fields(target: Target | Owner) -> Target:
     if isinstance(target, Mapping):
         if len(target) != 1 or not set(target) <= {"id", "agent_id", "alias"}:
             raise ValueError("Supply one id, agent_id or alias.")
+        key, value = next(iter(target.items()))
+        if type(value) is not int if key == "id" else not isinstance(value, str):
+            raise TypeError("Expected an integer id or a string alias or agent_id.")
         return target
     return _selector(target)
 
@@ -4646,6 +4674,8 @@ class PatchBuilder:
         elif isinstance(item, ViaY):
             item = {"y": axis(item.y, "y")}
         if isinstance(item, Mapping):
+            if key == "properties" and isinstance(item.get("value"), bool):
+                raise TypeError("A component value must be an integer.")
             return MappingProxyType(
                 {k: self._encode(owner, v, k) for k, v in item.items()}
             )
@@ -4729,7 +4759,7 @@ class PatchBuilder:
         child: Owner | None = None,
     ) -> PatchBuilder:
         """Place a built-in with protocol properties. A Subcircuit also needs a child selector."""
-        if (kind == "Subcircuit") != (child is not None):
+        if (kind.casefold() == "subcircuit") != (child is not None):
             raise ValueError("Only a Subcircuit requires a child selector.")
         fields = {}
         if child is not None:
@@ -5098,7 +5128,7 @@ class PatchBuilder:
 
     def program_pla(
         self,
-        ref: ComponentRef | Owner | ItemSelector,
+        ref: ComponentRef | Owner | Target,
         *,
         inputs: int,
         terms: int,
