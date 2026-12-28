@@ -14,7 +14,7 @@ fn boundaries(c: &Component) -> impl Iterator<Item = (u32, u32)> + '_ {
         .take_while(move |&(a, _)| a < capacity)
 }
 
-fn check_budget(c: &Component) -> Result<()> {
+pub(super) fn check_budget(c: &Component) -> Result<()> {
     if boundaries(c).nth(MAX_RUNS).is_some() {
         return Err(Error::new(
             "too_large",

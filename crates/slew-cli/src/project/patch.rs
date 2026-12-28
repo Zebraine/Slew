@@ -2,6 +2,7 @@
 mod appearance;
 mod axes;
 pub(crate) mod connect;
+mod data;
 mod diff;
 mod extract;
 mod layout;
@@ -53,6 +54,9 @@ pub enum ProjectOp {
         #[serde(default)]
         properties: Map<String, Value>,
     },
+    WriteRom(data::Rom),
+    EditPla(data::Pla),
+    SetCircuitLabel(data::Label),
     AddPlugin(Box<NewPlugin>),
     UpdatePlugin(Box<PluginUpdate>),
     MoveComponent {
@@ -239,7 +243,11 @@ struct Change {
 
 impl ProjectOp {
     fn preserves_wires(&self) -> bool {
-        self.is_appearance() || matches!(self,Self::LayoutCircuit(l) if l.keeps_coordinates())
+        matches!(
+            self,
+            Self::WriteRom(_) | Self::EditPla(_) | Self::SetCircuitLabel(_)
+        ) || self.is_appearance()
+            || matches!(self,Self::LayoutCircuit(l) if l.keeps_coordinates())
     }
 
     fn is_appearance(&self) -> bool {
@@ -310,6 +318,9 @@ impl ProjectOp {
                 change["facing_key"] = json!(facing);
                 aliases.bind(alias.as_deref(), AgentIdKind::Component, cid, id)?;
             }
+            WriteRom(op) => op.apply(project, aliases, root, change)?,
+            EditPla(op) => op.apply(project, aliases, change)?,
+            SetCircuitLabel(op) => op.apply(project, aliases, change)?,
             AddPlugin(add) => {
                 let cid = add.scope.required(project, aliases)?;
                 change["circuit"] = cid.into();

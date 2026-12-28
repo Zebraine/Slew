@@ -41,13 +41,29 @@ pub fn parse_hex(text: &str, address_bits: u8, data_bits: u8) -> Result<MemoryCo
     if !(2..=24).contains(&address_bits) || !(1..=32).contains(&data_bits) {
         return Err(HexError::Dimensions);
     }
+    let mask = u32::MAX >> (32 - data_bits);
+    let mut contents = MemoryContents::default();
+    visit_hex(text, 1u32 << address_bits, |start, end, value, _| {
+        contents.fill(start, end, value as u32 & mask);
+        Ok(())
+    })?;
+    Ok(contents)
+}
+
+/// Visit explicit half-open runs, including zero words, without expanding the image.
+/// A caller applying runs must discard its candidate on error.
+pub fn visit_hex(
+    text: &str,
+    capacity: u32,
+    mut visit: impl FnMut(u32, u32, i64, usize) -> Result<(), HexError>,
+) -> Result<u32, HexError> {
+    if text.len() > crate::MAX_BYTES {
+        return Err(HexError::TooLarge);
+    }
     let mut lines = text.lines();
     if lines.next() != Some("v2.0 raw") {
         return Err(HexError::Header);
     }
-    let capacity = 1u32 << address_bits;
-    let mask = u32::MAX >> (32 - data_bits);
-    let mut contents = MemoryContents::default();
     let mut address = 0u32;
     for (index, line) in lines.enumerate() {
         let number = index + 2;
@@ -68,18 +84,17 @@ pub fn parse_hex(text: &str, address_bits: u8, data_bits: u8) -> Result<MemoryCo
             if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
                 return Err(HexError::Word { line: number });
             }
-            let value = i64::from_str_radix(word, 16)
-                .map_err(|_| HexError::Word { line: number })? as u32
-                & mask;
+            let value =
+                i64::from_str_radix(word, 16).map_err(|_| HexError::Word { line: number })?;
             let end = address
                 .checked_add(count)
                 .filter(|end| *end <= capacity)
                 .ok_or(HexError::Capacity { line: number })?;
-            contents.fill(address, end, value);
+            visit(address, end, value, number)?;
             address = end;
         }
     }
-    Ok(contents)
+    Ok(address)
 }
 
 #[cfg(test)]

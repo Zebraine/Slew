@@ -105,3 +105,42 @@ fn preview_relative_geometry_revision_and_interface_contacts() {
     assert_eq!(e.details["nearest"], json!([200, 210]));
     assert_eq!(e.details["axis"], "x");
 }
+
+#[test]
+fn rom_pla_and_interface_edits_preserve_unspecified_data() {
+    let mut b = Board::new();
+    fs::write(b.dir.0.join("data.hex"), "v2.0 raw\n2*0 f\n").unwrap();
+    b.patch(json!([
+        {"op":"add_component","circuit":1,"kind":"ROM","alias":"rom","position":[0,0],"properties":{"address_bits":3,"bits":4,"contents":[[0,7]]}},
+        {"op":"write_rom","circuit":1,"target":{"alias":"rom"},"address":1,"mode":"overlay","hex_path":"data.hex"},
+        {"op":"write_rom","circuit":1,"target":{"id":1},"address":2,"mode":"overlay","words":[3]},
+        {"op":"add_component","circuit":1,"kind":"PLA ROM","alias":"pla","position":[200,0],"properties":{"inputs":2,"terms":1,"outputs":2,"input_plane":[["inverted","direct"]],"output_plane":[[true,false]]}},
+        {"op":"edit_pla","circuit":1,"target":{"alias":"pla"},"cells":[{"plane":"and","row":0,"column":1,"value":"disconnected"},{"plane":"or","row":0,"column":1,"value":true}]},
+        {"op":"set_circuit_label","circuit":1,"text":"Unit","font":{"size":15},"up":"south","color":[2,3,4]},
+        {"op":"set_circuit_label","circuit":1,"font":{"italic":true}}
+    ]),false).unwrap();
+    let before = b.snapshot();
+    let sheet = &before["circuits"][0];
+    assert_eq!(sheet["label"]["font"]["size"], 15);
+    assert_eq!(sheet["label"]["text"], "Unit");
+    assert_eq!(
+        sheet["components"][0]["contents"],
+        json!([[0, 7], [1, 0], [2, 3], [3, 15], [4, 7]])
+    );
+    assert_eq!(
+        sheet["components"][1]["input_plane"],
+        json!([["inverted", "disconnected"]])
+    );
+    assert_eq!(
+        sheet["components"][1]["output_plane"],
+        json!([[true, true]])
+    );
+    for (address, words) in [(7, json!([1, 2])), (0, json!([0, 16]))] {
+        let e=b.patch(json!([{"op":"write_rom","circuit":1,"target":{"id":1},"address":address,"mode":"replace","words":words}]),false).unwrap_err();
+        assert_eq!(e.details["word_index"], 1);
+        assert_eq!(e.details["capacity"], 8);
+    }
+    let e=b.patch(json!([{"op":"edit_pla","circuit":1,"target":{"id":2},"cells":[{"plane":"or","row":1,"column":1,"value":true}]}]),false).unwrap_err();
+    assert_eq!(e.details["terms"], 1);
+    assert_eq!(before, b.snapshot());
+}

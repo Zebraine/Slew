@@ -7,7 +7,7 @@ use crate::{Error, Result};
 use serde_json::{Map, Value, json};
 use slew_core::{Pla, PlaInput};
 
-const INPUT_CODES: [(PlaInput, &str); 3] = [
+pub(super) const INPUT_CODES: [(PlaInput, &str); 3] = [
     (PlaInput::Disconnected, "disconnected"),
     (PlaInput::Direct, "direct"),
     (PlaInput::Inverted, "inverted"),

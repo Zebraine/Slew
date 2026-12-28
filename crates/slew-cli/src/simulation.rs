@@ -21,7 +21,7 @@ use slew_sim::{Bit, Problem, ProjectSimulator, Value as Signal};
 use std::sync::Arc;
 use target::{Port, Scope, resolve_watch};
 
-fn word(value: &Value, width: u8) -> Result<u32> {
+pub(crate) fn word(value: &Value, width: u8) -> Result<u32> {
     let number = if let Some(s) = value.as_str() {
         let (digits, radix) = if let Some(hex) = s.strip_prefix("0x") {
             (hex, 16)

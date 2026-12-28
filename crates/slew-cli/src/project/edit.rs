@@ -38,7 +38,7 @@ pub(super) fn choice<T: Copy>(
         .map(|(value, _)| value)
         .ok_or_else(|| invalid(format!("Invalid {key}: {text}.")))
 }
-fn facing(key: &str, v: &Value) -> Result<Facing> {
+pub(super) fn facing(key: &str, v: &Value) -> Result<Facing> {
     choice(key, v, Facing::ALL.map(|f| (f, f.name())))
 }
 
