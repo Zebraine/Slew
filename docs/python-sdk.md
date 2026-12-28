@@ -74,7 +74,7 @@ Use `facing` directly from geometry, snapshots, symbol descriptions and placemen
 
 For a Wasm tool, use `client.component_geometry(wasm=path, tool="keyboard", properties={"capacity": "8"})` with string values. For a child, use `project.component_geometry(circuit="Buffer", facing="west")`. The result's `size` is maximum minus minimum. Add a port's `offset` to the anchor to locate it, then use its outward `side` to choose a guide. Its `role` describes how it connects to the local net.
 
-`PortSnapshot` uses absolute `position` and includes `index`, `name`, `bits`, `role` and `side`. Both `add_component` and `add_plugin` return these ports and absolute `bounds` in each `PatchChange`, including previews with `dry_run=True`. For `set_appearance`, `ports` still echoes the requested Pin placements. Netlist endpoints keep `port_name` for display and provide `routing_port` and `side` for routing.
+`PortSnapshot` uses absolute `position` and includes `index`, `name`, `bits`, `role` and `side`. Both `add_component` and `add_plugin` return these ports and absolute `bounds` in each `PatchChange`, including previews with `dry_run=True`. For `set_appearance`, `ports` echoes the requested placements when supplied. Read `slots` for the complete result. Netlist endpoints keep `port_name` for display and provide `routing_port` and `side` for routing.
 
 Use `visual_bounds` and `visual_size` from `component_geometry()` to reserve space for a label. Subtract the minimum visual corner from the desired top left to get the anchor. The box combines body and ports (`bounds`) with the estimated `label_bounds`, which is `None` without an external label. Snapshots and addition changes return all three boxes in absolute coordinates. Label estimates are independent of installed fonts.
 
@@ -273,7 +273,7 @@ A cut proposal shows `candidate_ids`, exclusions and reasons, original ports, dr
 For `sheet.partition` read `proposal["extracted"]` and translate the candidate IDs to `sheet.component(i)`. Use disjoint `PartitionGroup(name, refs, boundaries=..., position=..., appearance=...)` for replay. Each group uses the same boundary options as `extract`. Plans review all groups on the original sheet. Constrain instance positions if they matter and use the guarded preview to check sequential placement and identities.
 
 - Choose one `Boundary` per constrained net using an original port. The plan's `endpoint` is a suitable selector for the mapping form. Optional `bits` and `output` must match the child Pin. Ambiguous selectors, duplicate bindings, conflicting drivers across the cut and incompatible widths reject the patch.
-- `pin_at` uses child coordinates. `position` places the parent instance. Both use the 10-unit grid within ±1,000,000. `symbol_at` uses drawing coordinates on the box edge. Default symbols can have off-grid drawing positions. Leave these implicit or choose a custom package and explicit legal slots.
+- `pin_at` uses child coordinates. `position` places the parent instance. Both use the 10-unit grid within ±1,000,000. `symbol_at` uses drawing coordinates on the box edge. Default symbols can have off-grid drawing positions. Leave these implicit or choose a custom package and explicit legal slots. For a partial set of slots, include `"require_all_pins": False` in the package.
 - Supply literal guide mappings starting at the generated Pin in the child or the instance contact in the parent. Use a trunk for more than one other contact, up to 63 per side. A guide requires wires. Omitting the guides uses the same routing policy on both sides. The [protocol guide](cli.md#review-a-proposal-before-routing) lists the proposal fields and budgets.
 
 ### Edit an existing definition
@@ -305,6 +305,7 @@ The batch indexes the result once without another host call. An alias, local ID 
 | `move(ref, at)`, `update(ref, props)` | `move_component`, `update_component` |
 | `update_plugin(ref, props=...)` | `update_plugin` |
 | `remove(ref)`, `remove_wire(wire)` | `remove_component`, `remove_wire` |
+| `set_appearance(...)`, `update_appearance(bindings=...)` | `set_appearance`, `update_appearance` |
 | `reset_appearance()`, `extract(name, refs, ...)` | `reset_appearance`, `extract_subcircuit` |
 | `rename(name)`, `delete_definition()`, `set_main()` | `rename_circuit`, `remove_circuit`, `set_main_circuit` |
 
@@ -335,54 +336,88 @@ The first three words are now 2, 5, 2. `replace` clears all unspecified addresse
 
 ## Add a Pin to an existing symbol
 
-`project.snapshot()` includes each definition's `label`, `interface_bounds`, `interface_size` and `appearance` before any instances exist. The circuit label is independent of the package title and the label on a parent instance. Each `AppearancePortSnapshot` pairs an anchor-relative `offset` with a drawing `position` and outward `side`. Use `position` alone to replay a binding on a box created by `set_appearance`.
-
-Run this script on the `logic.lrs` built above. It reserves the two existing positions and adds an input at a free point on the west edge. The new Pin is ready for wiring.
+Use `update_appearance` to edit bindings in place. The host retains custom shapes exactly, including any hand-drawn text. Adding a Pin automatically creates a binding without moving existing slots. This example opens the [Buffer project](#author-several-sheets-in-one-patch), moves the new input to the west edge and verifies that the drawing is unchanged. The new Pin is ready for wiring.
 
 ```python
 from slew import AppearancePort, managed
 
 with managed() as ctx, ctx.client.open("logic.lrs") as project:
-    circuit = next(c for c in project.snapshot()["circuits"] if c["name"] == "Buffer")
+    source = project.snapshot("Buffer", fields=["artwork"])
+    circuit = source["circuits"][0]
     symbol = circuit["appearance"]
-    if "width" not in symbol or "height" not in symbol:
-        raise ValueError("Expected a rectangular package")
-    with project.edit() as batch:
+    assert symbol["kind"] == "custom"
+    with project.edit(guard={"revision": source["revision"]}, inspect=["diff"]) as batch:
         child = batch.circuit(circuit["id"])
         extra = child.add("Pin", (0, 240), label="Extra")
-        ports = [
-            AppearancePort(child.component(p["pin"]), position=p["position"])
-            for p in symbol["ports"]
-        ]
-        child.set_appearance(
-            width=symbol["width"], height=symbol["height"], title=symbol.get("title", ""),
-            fill=symbol.get("fill"), stroke=symbol.get("stroke"),
-            pin_labels=symbol.get("pin_labels"),
-            ports=[*ports, AppearancePort(extra, "west", 50)],
-        )
+        child.update_appearance(bindings=[AppearancePort(extra, position=(0, 50))])
+    assert batch.result is not None
+    for change in batch.result["changes"]:
+        if "binding_changes" in change and "parent_contacts" in change:
+            print(change["binding_changes"], change["parent_contacts"])
+    updated = project.snapshot("Buffer", fields=["artwork"])["circuits"][0]["appearance"]
+    assert "artwork" in updated and "artwork" in symbol
+    assert updated["artwork"] == symbol["artwork"]
+    assert updated["ports"][:-1] == symbol["ports"]
     project.save()
 ```
 
-Read the snapshot before starting the edit. Rebuild references with `child.component` in the new batch. An empty title produces no text shape, so pass `""` when the title is absent. With no named Pins, the drawing cannot reveal the `pin_labels` setting. Default positions can fall between grid points. Hand-drawn symbols can have different origins and artwork that `set_appearance` would replace.
+`fields=["artwork"]` requests the structural symbol with its ordered `ShapeSource` list. Without this opt-in, the standard snapshot reports `shape_count` and omits the shapes. Each port has a local `pin`, persistent `agent_id`, label, bits, direction, east-facing `offset`, actual `drawing` coordinate and `geometric_side`. The side describes the nearest edge. A snapshot cannot recover the generator's intent from rectangles or text.
 
 ### Move bindings without redrawing a symbol
 
-Use `update_appearance` on existing custom art. This example continues the reviewed Cell extraction. It moves D and keeps the artwork and Q binding intact.
+Supply exact `position` values for one or more custom bindings. Omitted Pins stay in place. The anchor and final positions must be on the 10-unit grid within ±1,000,000. You can swap slots in one operation because the host checks uniqueness after applying all replacements. Omit the retired `preserve_artwork` parameter. Use `reset_appearance()` to discard artwork and return to the default symbol.
+
+Symbol edits keep parent wire coordinates fixed. Inspect `parent_contacts` on the plan or change for disconnections across all parents. The transaction journal links `binding_changes` and `parent_contacts` to Pins and instances. For the net effect, check `diff["coverage"]["complete"]` before interpreting absent `binding` or `artwork` deltas. A null `before` or `after` marks an added or removed binding.
+
+### Materialize a default symbol
+
+For a default symbol, `drawing` is the displayed position measured from the top left. Binding edits use `editable_drawing`, which adds `editable_anchor` to the local offset. A single centered Pin illustrates the difference. The displayed position is off grid, so you must explicitly confirm a legal editable position even when the proposed one is already on grid.
 
 ```python
-from slew import AppearancePort
+from slew import PatchBuilder, managed
 
-update = PatchBuilder()
-cell = CircuitBuilder(update, cut["new_circuit_id"])
-pin = cell.component(cut["boundaries"][0]["pin"])
-cell.update_appearance(bindings=[AppearancePort(pin, position=(0, 40))],
-                       preserve_artwork=True)
-update_op = update.pop_plan()
-review = project.plan(update_op)
-print(review["proposal"]["slots"], review["proposal"]["parent_contacts"])
+with managed() as ctx, ctx.client.create("default.lrs") as project:
+    project.patch(PatchBuilder().add_component("Pin", (0, 0)))
+    symbol = project.snapshot()["circuits"][0]["appearance"]
+    port = symbol["ports"][0]
+    assert port["drawing"] == [0, 15] and port["requires_replacement"]
+    assert port["editable_drawing"] == symbol["editable_anchor"] == [100, 100]
+    patch = PatchBuilder().update_appearance(
+        materialize_default=True,
+        bindings=[{"pin": {"agent_id": port["agent_id"]}, "position": [100, 100]}],
+    )
+    op = patch.pop_plan()
+    plan = project.plan(op)
+    assert plan["proposal"].get("materialized_default")
+    assert plan["proposal"].get("default_appearance") == symbol
+    project.patch([op], guard={"revision": plan["base_revision"]})
 ```
 
-Only exact drawing positions are accepted. Supply at least one binding, the default `preserve_artwork=True` and distinct final grid positions within ±1,000,000. Omitted Pins retain their positions. The shapes, anchor and symbol facing stay intact. Parent wire coordinates stay fixed and contacts may change. To replace a package, use `set_appearance(..., require_all_pins=True)` for explicit completeness. Missing bindings raise `CliError` with `details["missing_pins"]`. Omitting the option leaves automatic slot assignment enabled.
+`materialize_default=True` fixes the editable rectangle and curve as custom artwork. Review every port flagged `requires_replacement`. The host never rounds positions or invents a title. If no Pin requires replacement, you can pass `bindings=[]` to materialize without moving Pins. See the [coordinate conventions](cli.md#inspect-a-symbol-before-placement).
+
+### Save and reuse a generation recipe
+
+Keep a `SymbolRecipe` from a `set_appearance` change or creation proposal in your script. The recipe contains the resolved style and exact side offsets for the current local Pin IDs. Use it only with the corresponding Pins. A blank title stays blank. To intentionally redraw existing shapes, opt in with `replace_artwork=True`.
+
+```python
+from slew import PatchBuilder, SymbolRecipe, managed
+
+with managed() as ctx, ctx.client.create("recipe.lrs") as project:
+    patch = PatchBuilder().add_component("Pin", (0, 0), alias="a")
+    patch.set_appearance(width=120, height=60, title="", pin_labels=False,
+                         ports=[{"pin": {"alias": "a"}, "side": "west"}])
+    created = project.patch(patch)["changes"][-1]
+    assert created["op"] == "set_appearance"
+    recipe: SymbolRecipe = created["recipe"]
+    redraw = PatchBuilder().set_appearance(**recipe, replace_artwork=True)
+    op = redraw.pop_plan()
+    plan = project.plan(op)
+    assert plan["proposal"].get("slots") == created["slots"]
+    replay = project.patch([op], guard={"revision": plan["base_revision"]})
+    assert not replay["changed"]
+```
+
+Omit `ports` to generate all slots. Passing a list, even an empty one, requires every Pin by default. Use `require_all_pins=False` to allocate omitted slots automatically. A side without an offset also requests a free position. Inspect `generated_pins` and `slots` on the result. A rejected edit raises `CliError` with `details["field_path"]` and, where applicable, a selector, Pin ID or `missing_pins`.
 
 ## Guide a wire
 

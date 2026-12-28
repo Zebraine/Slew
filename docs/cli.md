@@ -253,11 +253,11 @@ A bound save locks the destination and checks its actual bytes against the sourc
 {"protocol":2,"tool":"project_patch","arguments":{"session":"SESSION","dry_run":true,"guard":{"revision":0},"inspect":["diff","check","metrics","netlist"],"ops":[{"op":"add_component","circuit":1,"kind":"Pin","position":[40,80]}]}}
 ```
 
-- Select a snapshot `circuit` by ID, persistent ID or exact name. `fields` limits the sheet data to `components`, `wires`, `label`, `interface_ports`, `interface_bounds`, `interface_size`, `custom_appearance` or `appearance`. Include `plugin_sources` for that project-level list. Sheet `id`, `agent_id`, `name`, `main` and project metadata remain available. Omit both filters for the full snapshot.
+- Select a snapshot `circuit` by ID, persistent ID or exact name. `fields` limits the sheet data to `components`, `wires`, `label`, `interface_ports`, `interface_bounds`, `interface_size`, `custom_appearance` or `appearance`. Request `artwork` to include the ordered shapes in `appearance.artwork`. Include `plugin_sources` for that project-level list. Sheet `id`, `agent_id`, `name`, `main` and project metadata remain available. Omitting both filters returns all sheets and standard fields, excluding the optional shapes.
 - Use the snapshot's revision as `guard.revision` for both preview and submission. Require the same `session_id` when replaying a preview or plan. Equal revisions in different sessions do not identify the same work.
 - `dry_run:true` executes the whole patch, including normalization and validation, on a disposable copy. `base_revision` identifies the starting state. `projected_revision` and `projected_dirty` describe the candidate. `revision` and `dirty` always describe live state. The live document, revision and simulation stay unchanged. To apply a reviewed edit, resubmit the same operations with the **base** revision and omit `dry_run` (default false).
 - `inspect` selects top-level `check`, `metrics`, `netlist` and `diff` from that same normalized document. Every dry run includes `diff`. Each changed sheet in `diff.circuits` has a `circuit` ID, names `before` and `after`, and `components` and `wires` with `id` and nullable before/after geometry. `component_ids` maps source IDs to surviving `[circuit,id]` pairs or null. `wire_ids` maps each source segment to its surviving IDs, possibly empty or shared after merging. `parent_contacts` compares instance Pins, positions, widths, attached wires and coincident peers when an instance moves or its interface changes.
-- `diff.fields` records document changes even when geometry is identical. Read `field` to distinguish definition `label`, component `property`, project `plugin_sources`, `rom_range` (inclusive `start`, exclusive `end`), `pla_cell` (plane, row and column) and `artwork` (anchor, facing, bindings and shapes). Compare `before` and `after`. An absent value can be null. Check `diff.coverage.complete` before assuming all changes are listed. The report gives `total`, `returned`, `max_entries` (4096) and `max_bytes` (1 MiB of encoded entries).
+- `diff.fields` records document changes even when geometry is identical. Read `field` to distinguish definition `label`, component `property`, project `plugin_sources`, `rom_range` (inclusive `start`, exclusive `end`), `pla_cell` (plane, row and column), `binding` (one custom Pin's drawing coordinates) and `artwork` (anchor, facing, bindings and shapes). Compare `before` and `after`. An absent value can be null. Check `diff.coverage.complete` before assuming all changes are listed. The report gives `total`, `returned`, `max_entries` (4096) and `max_bytes` (1 MiB of encoded entries).
 - A diff includes `final` sheets with all surviving components and wires, including unchanged sheets, plus alias bindings and `moved` identities. Request just `"final"` in `inspect` to get these without a full diff. Per-operation `changes` describe each edit at execution time.
 
 ### Follow an object through a patch
@@ -307,12 +307,21 @@ In either `extract_subcircuit` or an explicit partition group, choose each cut n
 
 ```jsonl
 {"op":"extract_subcircuit","circuit":1,"name":"Cell","components":[{"alias":"g"}],"position":[140,80],"appearance":{"width":100,"height":60,"title":"U"},"boundaries":[{"endpoint":{"alias":"a","port":0},"bits":1,"output":false,"label":"D","pin_at":[100,100],"symbol_at":[0,20],"inside_guide":{"waypoints":[{"x":150}]},"outside_guide":{"waypoints":[{"x":60}]}},{"endpoint":{"alias":"y","port":0},"label":"Q","symbol_at":[100,20]}]}
-{"op":"update_appearance","circuit":2,"preserve_artwork":true,"bindings":[{"pin":{"id":2},"position":[0,40]}]}
+{"op":"update_appearance","circuit":2,"bindings":[{"pin":{"id":2},"position":[0,40]}]}
 ```
 
-Optional `bits` and `output` assert the inferred cut. `pin_at` uses child coordinates and `position` uses parent coordinates. `inside_guide` starts at the generated Pin, `outside_guide` at the instance contact. Use literal grid coordinates, the usual `waypoints` or `trunk`, `route_mode` and `corner`. Use a trunk for multiple contacts, up to 63 per side. Guides require wires. The package accepts `set_appearance` fields with the child as implicit target. `symbol_at` reserves a drawing slot on the package boundary. Omitting both options retains the normal default symbol for extraction or labeled box for partition. A following sequence of symbol operations still delays parent routing and must respect explicit extraction artwork and slots.
+Optional `bits` and `output` assert the inferred cut. `pin_at` uses child coordinates and `position` uses parent coordinates. `inside_guide` starts at the generated Pin, `outside_guide` at the instance contact. Use literal grid coordinates, the usual `waypoints` or `trunk`, `route_mode` and `corner`. Use a trunk for multiple contacts, up to 63 per side. Guides require wires. The package accepts `set_appearance` fields with the child as implicit target. `symbol_at` reserves a drawing slot on the package boundary. If only some cut Pins have explicit slots, set `appearance.require_all_pins` to false to generate the others. Omitting both options retains the normal default symbol for extraction or labeled box for partition. A following sequence of symbol operations still delays parent routing and must respect explicit extraction artwork and slots.
 
-Use `set_appearance.require_all_pins:true` to reject omitted bindings with `missing_pins`. Otherwise the host assigns free slots. `update_appearance` requires `preserve_artwork:true`, existing custom art and nonempty `bindings` with exact `position` only. It keeps all shapes, the anchor, facing and unspecified bindings. Each Pin must remain bound once, with distinct drawing coordinates on the 10-unit grid within ±1,000,000. Package dimensions are 20–2000, also on the grid. Plans and change records expose resolved `slots` and changed `parent_contacts`. Parent wire coordinates stay fixed, so a port can disconnect.
+### Edit symbols and bindings
+
+- `set_appearance` generates a rectangular package. To overwrite existing custom shapes, explicitly pass `replace_artwork:true`. Its omission or false value protects the drawing. Use grid dimensions from 20 through 2000. Each entry in `ports` selects one local Pin by `id`, persistent `agent_id`, batch `alias` or unique `label`. Supply either an exact boundary `position` or a `side` with optional `offset` along the edge. Exact slots are reserved first.
+- Omitting `ports` generates all slots. Supplying a list, including an empty list, defaults `require_all_pins` to true. Missing Pins produce `missing_pins`. For a partial list, pass `require_all_pins:false`. The change reports all resolved `slots`, the effective option and `generated_pins` for every automatically assigned position.
+- A `set_appearance` change or package creation proposal returns `recipe` with resolved dimensions, title, colors, label setting and side/offset assignments by local Pin ID. Keep the recipe in your generator for reuse. A blank title stays empty. Native files store structural artwork and bindings only.
+- `update_appearance` always preserves existing shapes, anchor, facing and omitted bindings. Remove the old `preserve_artwork` argument. Supply nonempty `bindings` on custom artwork. Each binding takes a Pin selector and exact editable drawing `position`. Positions and anchor must be on the 10-unit grid within ±1,000,000. The complete set of positions must be distinct. Swapping two slots in a single operation is valid.
+- On a default symbol, `update_appearance` requires `materialize_default:true`. This fixes the editable default rectangle and curve as custom artwork. Explicitly bind every Pin flagged `requires_replacement` in [the snapshot](#inspect-a-symbol-before-placement). An empty list works only for materialization with no required replacements. Review `default_appearance` for the original coordinates and `materialized_default` for the outcome.
+- `reset_appearance` explicitly discards the custom symbol and restores the default interface. All three operations leave parent wires in place. Plans and changes give the resulting `symbol` geometry, complete `slots` and changed `parent_contacts` across every parent instance. Inspect these contacts for lost or newly coincident connections.
+
+When adding or removing Pins, the host reconciles custom bindings without moving surviving slots or changing text. Pin edits and symbol operations report `binding_changes` with `pin`, `before` and `after` in drawing coordinates. A null endpoint denotes an added or removed binding. Join `identity.operations` paths such as `binding_changes[0]` and `parent_contacts[0]` to the corresponding change. For the final normalized document, inspect `diff.fields`, `diff.coverage.complete` and each sheet’s `parent_contacts`. For errors, use `field_path` with the available `circuit`, `selector`, `pin`, `conflicting_pin` or `missing_pins`.
 
 ### Resolve coordinates in patch order
 
@@ -421,28 +430,22 @@ Use `max_wire_span` (100–100000) and `max_crossings` (0–500) with `congested
 
 ### Inspect a symbol before placement
 
-Each circuit in `project_snapshot` includes its own `label` (`text`, `up`, `font`, RGB `color`), anchor-relative `interface_bounds` and `interface_size` (maximum minus minimum). These match `appearance.bounds` and `appearance.size` even without a parent instance. The existing `custom_appearance` and `interface_ports` remain available.
+Each definition includes its own `label`, `interface_bounds`, `interface_size`, `interface_ports` and `custom_appearance`. The structural `appearance` is available before any parent instance exists. Read `kind` (`default` or `custom`), lowercase `facing`, `shape_count` and ordered `ports`. Each port carries local `pin`, persistent `agent_id`, `label`, `bits`, `output` and the nearest `geometric_side`. This side is a geometry estimate. Only the original generator knows which side was requested at a corner.
 
-`appearance` reports `custom`, `anchor`, `facing`, `shape_count` and `ports` in interface order. Each port adds its drawing `position` and nearest `side` to the existing Pin fields. Default positions start at the top left (`offset` minus the minimum bound). Custom positions use the original drawing coordinates. Only rectangular packages provide optional dimensions and styling.
+| Coordinate system | Bounds and anchor | Pin coordinate |
+| --- | --- | --- |
+| East-facing local | `local_bounds` equals `interface_bounds`. The anchor is the origin. | `offset` |
+| Displayed drawing | `drawing_bounds` and `anchor` | `drawing` uses the original custom binding. Defaults use `offset - local_bounds[0]`. |
+| Editable drawing | `editable_bounds` and `editable_anchor` | `editable_drawing` equals `drawing` for custom art. Defaults use `offset + [100,100]`. |
 
-For the [SDK guide's Buffer](python-sdk.md#author-several-sheets-in-one-patch), keep each old binding by Pin ID and let `set_appearance` choose a free slot for the new Pin. This example assumes an open `project`.
+All bounds are minimum and maximum coordinate pairs. A sole west-side Pin on a 30-unit side has `drawing:[0,15]`, `offset:[0,0]` and `editable_drawing:[100,100]`. Even though the editable position is on grid, its off-grid display position requires an explicit choice when materializing. The example keeps its original offset for Pin 1.
 
-```python
-from slew import AppearancePort
-
-circuit = next(c for c in project.snapshot()["circuits"] if c["name"] == "Buffer")
-box = circuit["appearance"]
-assert "width" in box and "height" in box
-with project.edit() as batch:
-    child = batch.circuit(circuit["id"])
-    child.add("Pin", (0, 240), label="Extra")
-    child.set_appearance(
-        width=box["width"], height=box["height"], title=box.get("title", ""),
-        fill=box.get("fill"), stroke=box.get("stroke"), pin_labels=box.get("pin_labels"),
-        ports=[AppearancePort(child.component(p["pin"]), position=p["position"])
-               for p in box["ports"]],
-    )
+```jsonl
+{"protocol":2,"tool":"project_snapshot","arguments":{"session":"SESSION","circuit":1,"fields":["artwork"]}}
+{"protocol":2,"tool":"project_plan","arguments":{"session":"SESSION","op":{"op":"update_appearance","circuit":1,"materialize_default":true,"bindings":[{"pin":{"id":1},"position":[100,100]}]}}}
 ```
+
+The optional `artwork` field requests `appearance` and adds `appearance.artwork`. Defaults have no stored shapes and return an empty list. Custom shapes appear in drawing order with `id`, `geometry` and `paint` (stroke, fill and width). The geometry contains `rect` with radius, `ellipse`, `poly` with vertices and closure flag, `curve` with control point, or `text` with anchor and font. Shape points use `{x,y}`, as in the artwork diff. Snapshots never infer a package recipe from text or paint. See the [SDK binding example](python-sdk.md#add-a-pin-to-an-existing-symbol).
 
 ### Inspect electrical evidence
 
