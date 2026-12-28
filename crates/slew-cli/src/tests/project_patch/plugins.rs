@@ -143,6 +143,11 @@ fn plugin_failures_rollback_and_missing_module_does_not_advertise_schema() {
             assert_eq!(err.details["received"], "65");
             assert_eq!(err.details["expected"]["x-maximum"], 64);
         }
+        if bad["properties"]["capacity"] == 5 {
+            assert_eq!(err.details["received"], 5);
+            assert_eq!(err.details["expected"]["type"], "string");
+            assert_eq!(err.details["tool"], "keyboard");
+        }
         assert_eq!(err.details["op_index"], 1, "{err:?}");
         assert_eq!(f.snapshot(), before);
     }

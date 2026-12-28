@@ -3,7 +3,7 @@ use super::{catalog, edit, instances, point};
 use crate::{Error, Result, Service, plugins, unknown_session};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use slew_core::{Component, Facing, Kind, Point, Project, plugin::api};
+use slew_core::{Component, Facing, Kind, Point, Project};
 use std::path::PathBuf;
 
 #[derive(Debug, Deserialize)]
@@ -24,7 +24,7 @@ pub enum GeometryRequest {
         wasm: PathBuf,
         tool: String,
         #[serde(default)]
-        properties: api::Properties,
+        properties: Map<String, Value>,
         #[serde(default, deserialize_with = "crate::supplied")]
         facing: Option<Facing>,
     },
@@ -126,7 +126,6 @@ impl GeometryRequest {
 
 pub(super) fn placed(c: &Component, data: &mut Value) {
     let (min, max) = c.grid_bounds();
-    data["facing_key"] = json!(c.facing);
     data["bounds"] = json!([point(min), point(max)]);
     write_visual_bounds(c, data);
     data["ports"] = ports(c, "position");

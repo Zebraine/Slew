@@ -294,10 +294,13 @@ impl ProjectOp {
                 }
                 slew_file::validate_component(&c, project).map_err(invalid)?;
                 super::geometry::placed(&c, change);
+                let facing = c.facing;
                 pin_edit = c.kind == Kind::Pin;
                 let circuit = circuit(project, cid)?;
                 let id = circuit.add_component(c);
                 ids.add_item(circuit, AgentIdKind::Component, id, change);
+                // Projection-only fields must not change seeded document IDs.
+                change["facing_key"] = json!(facing);
                 aliases.bind(alias.as_deref(), AgentIdKind::Component, cid, id)?;
             }
             AddPlugin(add) => {
@@ -306,9 +309,12 @@ impl ProjectOp {
                 let c = add.build(project, manifests, root)?;
                 slew_file::validate_component(&c, project).map_err(invalid)?;
                 super::geometry::placed(&c, change);
+                let facing = c.facing;
                 let circuit = circuit(project, cid)?;
                 let id = circuit.add_component(c);
                 ids.add_item(circuit, AgentIdKind::Component, id, change);
+                // Projection-only fields must not change seeded document IDs.
+                change["facing_key"] = json!(facing);
                 aliases.bind(add.alias.as_deref(), AgentIdKind::Component, cid, id)?;
             }
             UpdatePlugin(update) => {
@@ -464,6 +470,14 @@ impl ProjectOp {
         }
         if pin_edit {
             project.refresh_interfaces(true);
+        }
+        if matches!(
+            self,
+            ConnectNet { .. } | ConnectPorts { .. } | ExtractSubcircuit(_)
+        ) && result.value.get("fallback").is_none()
+            && result.value.get("policy").is_none()
+        {
+            result.value["fallback"] = "error".into();
         }
         check_limits(project)?;
         Ok((result, reconnect))

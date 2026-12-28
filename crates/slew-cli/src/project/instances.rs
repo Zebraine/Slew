@@ -151,7 +151,7 @@ pub struct PluginUpdate {
 #[derive(Debug, Deserialize, Serialize)]
 struct InstanceFields {
     #[serde(default)]
-    properties: api::Properties,
+    properties: Map<String, Value>,
     // The shared document schema limits this map to the four named fields.
     #[serde(flatten)]
     document: Map<String, Value>,
@@ -163,25 +163,35 @@ impl InstanceFields {
             .plugin
             .as_mut()
             .expect("constructed plugin instance");
-        instance.properties.extend(self.properties.clone());
-        instance
-            .tool
-            .validate_properties(&instance.properties)
-            .map_err(|e| {
-                let mut error = Error::new("invalid_property", e);
-                let tool = &instance.tool;
-                if let Some((key, value)) = instance.properties.iter().find(|(key, value)| {
-                    !tool
-                        .properties
-                        .iter()
-                        .any(|p| p.id == **key && p.accepts(value))
-                }) {
-                    error.details = json!({"tool":tool.id, "property":key, "received":value,
-                        "expected":plugins::wire_schema(tool)[key],
-                        "field_path":format!("properties.{key}")});
-                }
+        let tool = &instance.tool;
+        for (key, value) in &self.properties {
+            let describe = |mut error: Error| {
+                let schema = plugins::wire_schema(tool);
+                let expected = schema.get(key).cloned().unwrap_or_else(|| {
+                    let names: Vec<_> = tool.properties.iter().map(|p| &p.id).collect();
+                    json!({"properties": names})
+                });
+                error.details = json!({"tool":tool.id,"property":key,"received":value,
+                    "expected":expected,"field_path":format!("properties.{key}")});
                 error
-            })?;
+            };
+            let text = value
+                .as_str()
+                .ok_or_else(|| describe(Error::invalid("Plugin values must be strings.")))?;
+            if !tool
+                .properties
+                .iter()
+                .any(|p| p.id == *key && p.accepts(text))
+            {
+                return Err(describe(Error::new(
+                    "invalid_property",
+                    "Plugin property does not match the tool schema.",
+                )));
+            }
+            instance.properties.insert(key.clone(), text.to_owned());
+        }
+        tool.validate_properties(&instance.properties)
+            .map_err(|e| Error::new("invalid_property", e))?;
         for (key, value) in &self.document {
             let (_, rule) = DOCUMENT_FIELDS
                 .iter()
@@ -253,7 +263,7 @@ impl NewPlugin {
 pub(super) fn measure_tool(
     library: &Library,
     id: &str,
-    properties: api::Properties,
+    properties: Map<String, Value>,
 ) -> Result<Component> {
     InstanceFields {
         properties,
