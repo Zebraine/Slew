@@ -136,14 +136,18 @@ Call `project_save` explicitly before closing. First publication requires a new 
 
 ### Guide a wire
 
-Use these optional fields on a `connect_ports` operation, a two-endpoint `connect_net` or an individual two-endpoint net in `route_nets`. This example assumes earlier operations created aliases `a` and `b`.
+Use `waypoints` for an ordered path between two ports or `trunk` for a shared wire with 2–64 endpoints. Set the guide on `connect_ports`, `connect_net` or an individual net in `route_nets`. These examples assume earlier operations created the aliases.
 
-```json
+```jsonl
 {"op":"connect_ports","circuit":1,"from":{"alias":"a","port":0},"to":{"alias":"b","port":0},"waypoints":[{"x":80},{"y":120},[200,160]],"route_mode":"direct","corner":"hv"}
+{"op":"connect_net","circuit":1,"endpoints":[{"alias":"clk","port":"out"},{"alias":"r0","port":"clk"},{"alias":"r1","port":"clk"}],"trunk":{"y":40}}
+{"op":"route_nets","circuit":1,"nets":[{"endpoints":[{"alias":"src","port":0},{"alias":"d0","port":0},{"alias":"d1","port":0}],"trunk":{"x":300}},{"endpoints":[{"alias":"c","port":0},{"alias":"d","port":0}]}]}
 ```
 
-- `waypoints` accepts up to 32 exact points `[x,y]`, vertical corridors `{"x":80}` or horizontal corridors `{"y":120}`. Use multiples of 10 within ±1,000,000. Each corridor runs to the next point, perpendicular corridor or destination. Separate parallel corridors with a point or a perpendicular corridor.
+- All coordinates must be multiples of 10 within ±1,000,000. A `trunk` of `{"x":300}` runs vertically and `{"y":40}` runs horizontally. The spine spans the outermost taps. An explicit polyline such as `"trunk":[[80,40],[80,160],[200,160]]` keeps both ends and takes 2–32 points with at least two distinct locations. Taps target the nearest point along the routed spine.
+- `waypoints` accepts up to 32 exact points `[x,y]`, vertical corridors `{"x":80}` or horizontal corridors `{"y":120}`. Each corridor runs to the next point, perpendicular corridor or destination. Separate parallel corridors with a point or a perpendicular corridor. Omit `waypoints` when using a trunk.
 - `route_mode` defaults to `guided`. A* visits the resolved points in order. `corner` defaults to `auto`, while `hv` and `vh` favor horizontal and vertical starts respectively. In `direct` mode each leg runs straight or uses one elbow in the specified order. `auto` tries horizontal first, then vertical first if blocked.
-- Guides require wires and exclude `style:"tunnel"` and `tunnel_name`. Guided nets are planned first and stay fixed during batch retries. A blocked guide fails even with tunnel fallback enabled. For `invalid_route` and `route_blocked`, inspect `error.details` for `circuit`, resolved `ports`, and when applicable `conflict_point`, `waypoint_index` and `net_index`. Indices are zero-based.
+- Guided taps and corridor segments start straight and can detour around obstacles. Direct routing rejects a blocked segment. Guides require wires and exclude `style:"tunnel"` and `tunnel_name`. Guided nets are planned first and stay fixed during batch retries. A blocked guide fails even with tunnel fallback enabled.
+- Invalid trunks return `invalid_edit`. For this error, `invalid_route` and `route_blocked`, inspect `error.details` for `op_index`, `circuit`, resolved `ports` and, when applicable, `conflict_point`, `waypoint_index` and `net_index`. Indices are zero-based. For polylines, `waypoint_index` identifies the affected trunk point.
 
 The [Python SDK](python-sdk.md) provides `via_x` and `via_y` for corridors. Its `add_wire` and `add_polyline` helpers emit raw `add_wire` edits without routing checks.

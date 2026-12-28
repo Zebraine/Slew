@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use slew_core::{
     AgentIdKind, Component, Id, Project,
-    routing::{self, RouteCorner, RouteError, RouteGuide, RouteMode, RouteStyle, RouteWaypoint},
+    routing::{
+        self, RouteCorner, RouteError, RouteGuide, RouteMode, RouteStyle, RouteTrunk, RouteWaypoint,
+    },
 };
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -144,8 +146,8 @@ enum Style {
 // and resolved ports. Never pass it to the router or apply a partial guide.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(untagged)]
-enum WaypointInput {
-    Valid(RouteWaypoint),
+enum GuideInput<T> {
+    Valid(T),
     Invalid(Value),
 }
 
@@ -158,7 +160,13 @@ pub struct GuideOptions {
         deserialize_with = "crate::supplied",
         skip_serializing_if = "Option::is_none"
     )]
-    waypoints: Option<Vec<WaypointInput>>,
+    waypoints: Option<Vec<GuideInput<RouteWaypoint>>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    trunk: Option<GuideInput<RouteTrunk>>,
     #[serde(
         default,
         deserialize_with = "crate::supplied",
@@ -176,12 +184,35 @@ pub struct GuideOptions {
 impl GuideOptions {
     fn resolve(&self, owner: Id, ports: &[(Id, usize)]) -> Result<Option<RouteGuide>> {
         let inputs = self.waypoints.as_deref().unwrap_or_default();
-        if inputs.is_empty() && self.route_mode.is_none() && self.corner.is_none() {
+        if inputs.is_empty()
+            && self.trunk.is_none()
+            && self.route_mode.is_none()
+            && self.corner.is_none()
+        {
             return Ok(None);
         }
+        let trunk = match &self.trunk {
+            Some(GuideInput::Valid(trunk)) => Some(trunk.clone()),
+            Some(GuideInput::Invalid(value)) => {
+                let mut error = invalid(
+                    r#"Use {"x":x}, {"y":y} or an array of [x,y] points with integer coordinates for trunk."#,
+                );
+                if let Some(index) = value.as_array().and_then(|points| {
+                    points
+                        .iter()
+                        .position(|p| <[i32; 2]>::deserialize(p).is_err())
+                }) {
+                    error.details["waypoint_index"] = index.into();
+                }
+                error.details["circuit"] = owner.into();
+                error.details["ports"] = json!(ports);
+                return Err(error);
+            }
+            None => None,
+        };
         let mut waypoints = Vec::with_capacity(inputs.len());
         for (index, input) in inputs.iter().enumerate() {
-            let WaypointInput::Valid(waypoint) = input else {
+            let GuideInput::Valid(waypoint) = input else {
                 let mut error = Error::invalid(
                     r#"Use [x,y], {"x":x} or {"y":y} with integer coordinates for each waypoint."#,
                 );
@@ -194,7 +225,7 @@ impl GuideOptions {
         }
         Ok(Some(RouteGuide {
             waypoints,
-            trunk: None,
+            trunk,
             mode: self.route_mode.unwrap_or_default(),
             corner: self.corner.unwrap_or_default(),
         }))
@@ -229,7 +260,10 @@ impl Options {
         if !(2..=64).contains(&endpoints.len()) {
             return Err(invalid("connect_net requires 2 to 64 endpoints."));
         }
-        if self.tunnel_name.is_some() && self.fallback != RouteFallback::Tunnel {
+        if self.tunnel_name.is_some()
+            && self.fallback != RouteFallback::Tunnel
+            && guide.trunk.is_none()
+        {
             return Err(invalid("tunnel_name requires fallback \"tunnel\"."));
         }
         let ports = endpoints
@@ -295,11 +329,16 @@ pub(super) fn route(
     ids: &mut BatchIds,
 ) -> Result<Routed> {
     let plan = routing::route_with_guide(circuit(project, owner)?, ports, style, name, guide)
-        .map_err(|error| route_error(error, owner, ports))?;
+        .map_err(|error| route_error(error, owner, ports, guide))?;
     apply_plan(project, owner, plan, ids)
 }
 
-fn route_error(error: RouteError, owner: Id, ports: &[(Id, usize)]) -> Error {
+fn route_error(
+    error: RouteError,
+    owner: Id,
+    ports: &[(Id, usize)],
+    guide: Option<&RouteGuide>,
+) -> Error {
     let mut e = match error {
         RouteError::WidthMismatch(widths) => {
             let mut e = Error::new(
@@ -307,9 +346,9 @@ fn route_error(error: RouteError, owner: Id, ports: &[(Id, usize)]) -> Error {
                 "The selected ports have incompatible bit widths.",
             );
             e.details["widths"] = json!(widths);
-            return e;
+            e
         }
-        RouteError::InvalidEndpoint => return invalid("Invalid routing endpoint."),
+        RouteError::InvalidEndpoint => invalid("Invalid routing endpoint."),
         RouteError::InvalidTunnelName => {
             return invalid("Use a fresh, nonblank tunnel label of at most 64 characters.");
         }
@@ -318,7 +357,11 @@ fn route_error(error: RouteError, owner: Id, ports: &[(Id, usize)]) -> Error {
             waypoint,
             point: conflict,
         } => {
-            let mut e = Error::new("invalid_route", reason);
+            let mut e = if guide.is_some_and(|g| g.trunk.is_some()) {
+                invalid(reason)
+            } else {
+                Error::new("invalid_route", reason)
+            };
             if let Some(i) = waypoint {
                 e.details["waypoint_index"] = i.into();
             }
@@ -343,7 +386,7 @@ fn route_error(error: RouteError, owner: Id, ports: &[(Id, usize)]) -> Error {
             "No clear route within the grid search limits.",
         ),
         RouteError::InNet { index, error } => {
-            let mut e = route_error(*error, owner, ports);
+            let mut e = route_error(*error, owner, ports, guide);
             e.details["net_index"] = index.into();
             return e;
         }
@@ -481,11 +524,14 @@ pub(super) fn batch(
 ) -> Result<(Value, Value)> {
     let plan =
         routing::route_batch(circuit(project, owner)?, requests, &policy.into()).map_err(|e| {
-            let ports = match &e {
-                RouteError::InNet { index, .. } => requests[*index].endpoints.as_slice(),
-                _ => &[],
+            let (ports, guide) = match &e {
+                RouteError::InNet { index, .. } => {
+                    let request = &requests[*index];
+                    (request.endpoints.as_slice(), request.guide.as_ref())
+                }
+                _ => (&[][..], None),
             };
-            route_error(e, owner, ports)
+            route_error(e, owner, ports, guide)
         })?;
     let mut outcomes = Vec::new();
     let (mut wired, mut tunneled, mut already) = (0, 0, 0);

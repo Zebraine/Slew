@@ -9,6 +9,95 @@ fn setup() -> Vec<Value> {
 }
 
 #[test]
+fn trunk_errors_report_resolved_ports_and_leave_no_partial_edits() {
+    let mut board = Board::new();
+    let before = board.snapshot();
+    let a = json!({"alias":"a","port":0});
+    let b = json!({"alias":"b","port":0});
+    for (fields, code, index, point) in [
+        (json!({"trunk":null}), "invalid_edit", None, None),
+        (json!({"trunk":{"x":40,"y":20}}), "invalid_edit", None, None),
+        (json!({"trunk":{"x":43}}), "invalid_edit", None, None),
+        (
+            json!({"trunk":[[40,40],[80]]}),
+            "invalid_edit",
+            Some(1),
+            None,
+        ),
+        (
+            json!({"trunk":[[40,40],{"x":80}]}),
+            "invalid_edit",
+            Some(1),
+            None,
+        ),
+        (
+            json!({"trunk":[[40,40],[80,43]]}),
+            "invalid_edit",
+            Some(1),
+            Some([80, 43]),
+        ),
+        (
+            json!({"trunk":{"x":40},"waypoints":[[40,40]]}),
+            "invalid_edit",
+            None,
+            None,
+        ),
+        (
+            json!({"trunk":{"y":40},"style":"tunnel"}),
+            "invalid_edit",
+            None,
+            None,
+        ),
+        (
+            json!({"trunk":{"x":160}}),
+            "route_blocked",
+            None,
+            Some([100, 0]),
+        ),
+        (
+            json!({"trunk":[[40,0],[160,0]]}),
+            "route_blocked",
+            Some(1),
+            Some([100, 0]),
+        ),
+    ] {
+        for batch in [false, true] {
+            let mut op = if batch {
+                json!({"op":"route_nets","circuit":1,"nets":[
+                    {"endpoints":[a,a]}, {"endpoints":[a,b],"route_mode":"direct"}]})
+            } else {
+                json!({"op":"connect_ports","circuit":1,"from":a,"to":b,
+                    "route_mode":"direct","fallback":"tunnel"})
+            };
+            let target = if batch { &mut op["nets"][1] } else { &mut op };
+            target
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let mut ops = setup();
+            ops.push(op);
+            let err = board.patch(json!(ops), false).unwrap_err();
+            assert_eq!(err.code, code, "{ops:?} {err:?}");
+            assert_eq!(err.details["op_index"], 3);
+            assert_eq!(err.details["circuit"], 1);
+            assert_eq!(err.details["ports"], json!([[1, 0], [2, 0]]));
+            assert_eq!(err.details["net_index"], json!(batch.then_some(1)));
+            assert_eq!(err.details["waypoint_index"], json!(index));
+            assert_eq!(err.details["conflict_point"], json!(point));
+            assert_eq!(board.snapshot(), before);
+        }
+    }
+    let mut ops = setup();
+    ops.push(json!({"op":"connect_net","circuit":1,"endpoints":[a,b],
+        "trunk":{"y":40},"tunnel_name":"Bus"}));
+    let err = board.patch(json!(ops), false).unwrap_err();
+    assert_eq!(err.code, "invalid_edit");
+    assert!(err.message.contains("tunnel name"));
+    assert_eq!(err.details["ports"], json!([[1, 0], [2, 0]]));
+    assert_eq!(board.snapshot(), before);
+}
+
+#[test]
 fn guide_errors_identify_the_failing_net_and_roll_back_the_patch() {
     let mut board = Board::new();
     let before = board.snapshot();

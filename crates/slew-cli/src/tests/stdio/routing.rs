@@ -3,6 +3,81 @@ use serde_json::{Value, json};
 use std::fs;
 
 #[test]
+fn trunk_patch_previews_all_three_shapes_and_rolls_back_late_batch_errors() {
+    let mut client = Client::start(&["serve"]);
+    let created = client.data(
+        "project_create",
+        json!({"path":format!("trunk-{}.lrs",getrandom::u64().unwrap())}),
+    );
+    let session = &created["session_id"];
+    let snapshot = json!({"session":session});
+    let before = client.data("project_snapshot", snapshot.clone());
+    let mut ops = Vec::new();
+    for (alias, x, y, output) in [
+        ("a", 0, 0, false),
+        ("b", 200, 80, true),
+        ("c", 0, 200, false),
+        ("d", 200, 280, true),
+        ("e", 200, 360, true),
+        ("f", 0, 480, false),
+        ("g", 100, 640, true),
+        ("h", 200, 640, true),
+    ] {
+        ops.push(json!({"op":"add_component","circuit":1,"kind":"Pin","alias":alias,
+            "position":[x,y],"properties":{"output":output,"facing":if output {"west"} else {"east"}}}));
+    }
+    let port = |alias| json!({"alias":alias,"port":"io"});
+    ops.push(
+        json!({"op":"connect_ports","circuit":1,"from":port("a"),"to":port("b"),
+        "trunk":[[80,0],[80,80]],"route_mode":"direct","corner":"vh"}),
+    );
+    ops.push(
+        json!({"op":"connect_net","circuit":1,"endpoints":[port("c"),port("d"),port("e")],
+        "trunk":{"x":100}}),
+    );
+    ops.push(json!({"op":"route_nets","circuit":1,"nets":[
+        {"endpoints":[port("f"),port("g"),port("h")],"trunk":{"y":560},"route_mode":"direct"}]}));
+    for (bad, code, conflict) in [
+        (json!([[0, 280], [100, "y"]]), "invalid_edit", Value::Null),
+        (
+            json!([[0, 280], [100, 280]]),
+            "route_blocked",
+            json!([100, 280]),
+        ),
+    ] {
+        let mut failed = ops.clone();
+        failed[10]["nets"][0]["trunk"] = bad;
+        let err = super::tool_error(&client.tool(
+            "project_patch",
+            json!({"session":session,"ops":failed,"dry_run":false}),
+        ));
+        assert_eq!(err["code"], code, "{err}");
+        assert_eq!(err["details"]["op_index"], 10);
+        assert_eq!(err["details"]["net_index"], 0);
+        assert_eq!(err["details"]["waypoint_index"], 1);
+        assert_eq!(err["details"]["conflict_point"], conflict);
+        assert_eq!(client.data("project_snapshot", snapshot.clone()), before);
+    }
+    let patch = |dry| json!({"session":session,"ops":ops,"dry_run":dry});
+    let preview = client.data("project_patch", patch(true));
+    assert_eq!(client.data("project_snapshot", snapshot.clone()), before);
+    let result = client.data("project_patch", patch(false));
+    assert_eq!(result["changes"], preview["changes"]);
+    let changes = &result["changes"];
+    for i in [8, 9] {
+        assert_eq!(changes[i]["trunk"], ops[i]["trunk"]);
+        assert_eq!(changes[i]["mode"], "wire");
+    }
+    assert_eq!(changes[8]["wires"].as_array().unwrap().len(), 3);
+    assert_eq!(changes[9]["wires"].as_array().unwrap().len(), 5);
+    assert_eq!(changes[10]["nets"][0]["wires_added"], 4);
+    assert_eq!(changes[10]["wires"].as_array().unwrap().len(), 5);
+    assert_eq!(changes[10]["summary"]["total_crossings"], 0);
+    assert_eq!(client.data("project_check", snapshot)["ok"], true);
+    client.finish();
+}
+
+#[test]
 fn guided_patch_previews_exact_wires_and_reports_batch_conflicts() {
     let mut client = Client::start(&["serve"]);
     let created = client.data(
