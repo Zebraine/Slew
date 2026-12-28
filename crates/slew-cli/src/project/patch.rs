@@ -6,6 +6,7 @@ mod data;
 mod diff;
 mod diff_fields;
 mod extract;
+mod geometry;
 mod layout;
 use super::{
     Session, edit,
@@ -86,8 +87,34 @@ pub enum ProjectOp {
         scope: Scope,
         from: Value,
         to: Value,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        contacts: Vec<geometry::Contact>,
+    },
+    AddRawWire {
+        #[serde(flatten)]
+        scope: Scope,
+        from: Value,
+        to: Value,
+    },
+    AddPolyline {
+        #[serde(flatten)]
+        scope: Scope,
+        points: Vec<Value>,
+        #[serde(default)]
+        corner: slew_core::routing::RouteCorner,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        contacts: Vec<geometry::Contact>,
+    },
+    AddRawPolyline {
+        #[serde(flatten)]
+        scope: Scope,
+        points: Vec<Value>,
+        #[serde(default)]
+        corner: slew_core::routing::RouteCorner,
     },
     ConnectPorts {
+        #[serde(flatten)]
+        controls: Box<connect::Controls>,
         #[serde(flatten)]
         scope: Scope,
         from: connect::Endpoint,
@@ -192,6 +219,9 @@ pub(super) fn point([x, y]: [i32; 2]) -> Result<Point> {
     Ok(Point::new(x, y))
 }
 fn applying(mut error: Error, index: usize) -> Error {
+    if error.details["phase"] == "route" && error.details["attempts"].is_null() {
+        connect::evidence(&mut error.details, &Default::default());
+    }
     if error.details.get("phase").is_none() {
         error.details["phase"] = "apply".into();
     }
@@ -449,6 +479,10 @@ impl ProjectOp {
                         if old.ports() != c.ports() {
                             ids.journal.record(cid, id, Role::Write, "properties", true);
                         }
+                        if c.kind == Kind::Tunnel && c.label != old.label {
+                            ids.journal
+                                .record(cid, id, Role::Write, "properties.label", true);
+                        }
                         let circuit = circuit(project, cid)?;
                         if delta != Point::ZERO {
                             circuit.move_selection_with(&BTreeSet::from([id]), delta, |w| {
@@ -461,26 +495,15 @@ impl ProjectOp {
                     _ => unreachable!(),
                 }
             }
-            AddWire { scope, from, to } => {
-                let cid = scope.required(project, aliases)?;
-                change["circuit"] = cid.into();
-                let mut axes = axes::Axes::new(project, cid, aliases);
-                let a = axes.point(from, None, "from")?;
-                let b = axes.point(to, None, "to")?;
-                axes.record(change);
-                change["from"] = json!(super::point(a));
-                change["to"] = json!(super::point(b));
-                let circuit = circuit(project, cid)?;
-                let id = circuit
-                    .add_wire(a, b)
-                    .ok_or_else(|| invalid("A wire requires distinct orthogonal endpoints."))?;
-                ids.add_item(cid, circuit, AgentIdKind::Wire, id, change, "id");
-                // The owner itself may be removed before final normalization.
-                result.routed.insert(cid, vec![id]);
-                change["wire_ids"] = json!([]);
-                change["wire_agent_ids"] = json!([]);
+            AddWire { scope, .. }
+            | AddRawWire { scope, .. }
+            | AddPolyline { scope, .. }
+            | AddRawPolyline { scope, .. } => {
+                let owner = scope.required(project, aliases)?;
+                geometry::apply(self, project, owner, aliases, ids, &mut result)?;
             }
             ConnectPorts {
+                controls,
                 scope,
                 from,
                 to,
@@ -493,10 +516,11 @@ impl ProjectOp {
                         scope,
                         [from, to].into_iter(),
                         guide,
-                        &Default::default(),
+                        controls,
                         true,
                         aliases,
                         ids,
+                        &mut result,
                     )
                     .map_err(|mut e| {
                         if let Some(path) = e.details["field_path"].as_str() {
@@ -506,8 +530,7 @@ impl ProjectOp {
                                 .into();
                         }
                         e
-                    })?
-                    .record(&mut result);
+                    })?;
             }
             ConnectNet {
                 controls,
@@ -516,18 +539,17 @@ impl ProjectOp {
                 options,
                 guide,
             } => {
-                options
-                    .apply(
-                        project,
-                        scope,
-                        endpoints.iter(),
-                        guide,
-                        controls,
-                        false,
-                        aliases,
-                        ids,
-                    )?
-                    .record(&mut result);
+                options.apply(
+                    project,
+                    scope,
+                    endpoints.iter(),
+                    guide,
+                    controls,
+                    false,
+                    aliases,
+                    ids,
+                    &mut result,
+                )?;
             }
             LayoutCircuit(layout) => {
                 layout.apply(project, aliases, change, ids, previous)?;
@@ -536,8 +558,7 @@ impl ProjectOp {
             RouteNets(batch) => batch.apply(project, aliases, ids, &mut result)?,
             AutoPartition(spec) => spec.apply(project, aliases, ids, &mut result, previous)?,
             ExtractSubcircuit(spec) => {
-                reconnect =
-                    Some(spec.prepare(project, aliases, ids, &mut result, previous, None)?);
+                reconnect = Some(spec.prepare(project, aliases, ids, &mut result, previous)?);
             }
             RemoveWire { scope, target } => {
                 let (cid, id) = target.resolve_in(
@@ -673,14 +694,6 @@ impl ProjectOp {
         }
         ids.journal.resolutions(aliases);
         ids.journal.admit()?;
-        if matches!(
-            self,
-            ConnectNet { .. } | ConnectPorts { .. } | ExtractSubcircuit(_)
-        ) && result.value.get("fallback").is_none()
-            && result.value.get("policy").is_none()
-        {
-            result.value["fallback"] = "error".into();
-        }
         check_limits(project)?;
         Ok((result, reconnect))
     }
@@ -801,6 +814,7 @@ fn remap(owner: Id, changes: &mut [Change], mapped: &BTreeMap<Id, BTreeSet<Id>>)
             journal::bound(count, "wire_survivors")?;
             *wires = survivors.into_iter().collect();
             for check in &mut change.checks {
+                check.remap_spine(mapped, &mut count)?;
                 check.wires = check
                     .wires
                     .iter()
@@ -877,7 +891,7 @@ fn preview(
             && let Some((i, plan)) = pending.take()
         {
             ids.journal.op = i;
-            plan.finish(candidate, &mut aliases, &mut ids, &mut changes[i], None)
+            plan.finish(candidate, &mut aliases, &mut ids, &mut changes[i])
                 .and_then(|_| check_limits(candidate))
                 .map_err(|e| applying(e, i))?;
         }
@@ -919,7 +933,13 @@ fn preview(
                 continue;
             };
             let change = &mut result.value;
-            if let ProjectOp::AddWire { .. } = op {
+            if matches!(
+                op,
+                ProjectOp::AddWire { .. }
+                    | ProjectOp::AddRawWire { .. }
+                    | ProjectOp::AddPolyline { .. }
+                    | ProjectOp::AddRawPolyline { .. }
+            ) {
                 let tags: Vec<_> = segments
                     .iter()
                     .map(|id| AgentIdKind::Wire.encode(def.circuit.agent_ids.items[id]))

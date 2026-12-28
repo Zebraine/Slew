@@ -51,7 +51,7 @@ fn all_ten_operations_preview_commit_save_and_reopen() {
         {"op":"update_component","id":1,"properties":{"bits":4,"output":true,"three_state":true,"pull":"down","label_facing":"west","label":"A & B","color":[1,2,3,255],"font":{"size":22,"italic":true}}},
         {"op":"add_circuit","name":"unit"},{"op":"rename_circuit","id":2,"name":"alu"},{"op":"set_main_circuit","id":2},
         {"op":"add_component","circuit":2,"kind":"Tunnel","position":[100,50],"properties":{"bits":8,"label":"BUS"}},
-        {"op":"add_wire","circuit":2,"from":[100,50],"to":[150,50]},
+        {"op":"add_raw_wire","circuit":2,"from":[100,50],"to":[150,50]},
         {"op":"add_circuit","name":"unused"},{"op":"remove_circuit","id":3}]);
     let dry = f.patch(ops.clone(), true).unwrap();
     assert_eq!(first, f.snapshot());
@@ -408,7 +408,7 @@ fn wire_normalization_returns_surviving_ids_and_preserves_other_geometry() {
         .patch(
             json!([
                 {"op":"add_component","circuit":1,"kind":"Probe","position":[40,80]},
-                {"op":"add_wire","circuit":1,"from":[10,80],"to":[90,80]}
+                {"op":"add_raw_wire","circuit":1,"from":[10,80],"to":[90,80]}
             ]),
             false,
         )

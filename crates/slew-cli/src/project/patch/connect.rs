@@ -3,11 +3,11 @@ mod constraints;
 use super::{Aliases, BatchIds, Reference, Scope, circuit, invalid};
 use crate::{
     Error, Result,
-    policy::{Intent, RoutingPolicy, RoutingPreset, TunnelPolicy},
+    policy::{RoutingPolicy, RoutingPreset, TunnelPolicy},
     project::point,
 };
 pub use constraints::Controls;
-use constraints::Order;
+pub use constraints::Order;
 pub(in crate::project::patch) use constraints::{Verification, verify};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -141,15 +141,7 @@ impl Port {
     }
 }
 
-#[derive(Debug, Default, Deserialize, Serialize, PartialEq, Clone, Copy)]
-#[serde(rename_all = "snake_case")]
-pub enum RouteFallback {
-    #[default]
-    Error,
-    Tunnel,
-}
-
-#[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum Style {
     #[default]
@@ -203,7 +195,6 @@ impl GuideOptions {
         axes: &mut super::axes::Axes<'_>,
         owner: Id,
         ports: &[(Id, usize)],
-        strict: bool,
     ) -> Result<Option<RouteGuide>> {
         if !matches!(self.trunk, Some(GuideInput::Invalid(_)))
             && !self
@@ -212,7 +203,7 @@ impl GuideOptions {
                 .flatten()
                 .any(|p| matches!(p, GuideInput::Invalid(_)))
         {
-            return self.resolve(owner, ports, strict);
+            return self.resolve(owner, ports);
         }
         // Preserve the existing router's validation, field paths and error attribution.
         let mut data = json!(self);
@@ -242,34 +233,26 @@ impl GuideOptions {
         }
         Self::deserialize(data)
             .map_err(Error::invalid)?
-            .resolve(owner, ports, strict)
+            .resolve(owner, ports)
     }
 
-    fn constraint(&self, strict: bool) -> Option<&'static str> {
+    fn constraint(&self) -> Option<&'static str> {
         if self.waypoints.as_ref().is_some_and(|w| !w.is_empty()) {
             Some("waypoints")
         } else if self.trunk.is_some() {
             Some("trunk")
         } else if self.route_mode.is_some() {
             Some("route_mode")
-        } else if self
-            .corner
-            .is_some_and(|c| !strict || c != RouteCorner::Auto)
-        {
+        } else if self.corner.is_some_and(|c| c != RouteCorner::Auto) {
             Some("corner")
         } else {
             None
         }
     }
 
-    fn resolve(
-        &self,
-        owner: Id,
-        ports: &[(Id, usize)],
-        strict: bool,
-    ) -> Result<Option<RouteGuide>> {
+    fn resolve(&self, owner: Id, ports: &[(Id, usize)]) -> Result<Option<RouteGuide>> {
         let inputs = self.waypoints.as_deref().unwrap_or_default();
-        if self.constraint(strict).is_none() {
+        if self.constraint().is_none() {
             return Ok(None);
         }
         let trunk = match &self.trunk {
@@ -333,19 +316,7 @@ pub struct Options {
         deserialize_with = "crate::supplied",
         skip_serializing_if = "Option::is_none"
     )]
-    intent: Option<Intent>,
-    #[serde(
-        default,
-        deserialize_with = "crate::supplied",
-        skip_serializing_if = "Option::is_none"
-    )]
     policy: Option<RoutingPolicy>,
-    #[serde(
-        default,
-        deserialize_with = "crate::supplied",
-        skip_serializing_if = "Option::is_none"
-    )]
-    fallback: Option<RouteFallback>,
     #[serde(default)]
     style: Style,
     #[serde(
@@ -353,8 +324,7 @@ pub struct Options {
         deserialize_with = "crate::supplied",
         skip_serializing_if = "Option::is_none"
     )]
-    #[serde(alias = "name")]
-    tunnel_name: Option<String>,
+    name: Option<String>,
 }
 
 fn field_error(path: &str, message: &str) -> Error {
@@ -363,167 +333,215 @@ fn field_error(path: &str, message: &str) -> Error {
     error
 }
 
+/// Shared input for pairs, individual trees and batch members.
+struct Input<'a> {
+    endpoints: Vec<&'a Endpoint>,
+    guide: &'a GuideOptions,
+    controls: &'a Controls,
+    style: Style,
+    name: Option<&'a str>,
+    pair: bool,
+}
+
+struct Resolved {
+    request: routing::NetRequest,
+    original: Vec<(Id, usize)>,
+}
+
+impl Input<'_> {
+    fn field(&self, i: usize) -> String {
+        if self.pair {
+            ["from", "to"][i].into()
+        } else {
+            format!("endpoints[{i}]")
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve(
+        &self,
+        project: &Project,
+        owner: Id,
+        aliases: &Aliases,
+        policy: &RoutingPolicy,
+        index: Option<usize>,
+        change: &mut Value,
+    ) -> Result<Resolved> {
+        let prefix = index.map_or_else(String::new, |i| format!("nets[{i}]."));
+        let mut endpoints = self
+            .endpoints
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                p.resolve(project, owner, aliases)
+                    .inspect(|p| {
+                        aliases.resolved(
+                            owner,
+                            p.0,
+                            super::Role::Read,
+                            &format!("{prefix}{}", self.field(i)),
+                        )
+                    })
+                    .map_err(|e| endpoint_error(e, i, owner))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut axes = super::axes::Axes::new(project, owner, aliases);
+        axes.prefix = prefix;
+        let guide = self.guide.resolved(&mut axes, owner, &endpoints)?;
+        let style = match self.style {
+            Style::Auto => None,
+            Style::Wire => Some(RouteStyle::Wire),
+            Style::Tunnel => Some(RouteStyle::Tunnel),
+        };
+        if self.style == Style::Tunnel {
+            if let Some(field) = self.guide.constraint() {
+                return Err(field_error(field, "A tunnel cannot have a wire guide."));
+            }
+            if policy.preset == RoutingPreset::ZeroTunnel || policy.zero_tunnel {
+                return Err(field_error(
+                    if policy.zero_tunnel {
+                        "policy.zero_tunnel"
+                    } else {
+                        "policy.preset"
+                    },
+                    "Zero tunnel routing forbids tunnels.",
+                ));
+            }
+            if matches!(
+                policy.tunnel_policy,
+                TunnelPolicy::Never | TunnelPolicy::Blocked
+            ) {
+                return Err(field_error(
+                    "policy.tunnel_policy",
+                    "This policy forbids explicit tunnels.",
+                ));
+            }
+        }
+        let original = endpoints.clone();
+        let constraints = self.controls.resolve(
+            project,
+            owner,
+            aliases,
+            &mut axes,
+            &mut endpoints,
+            guide.as_ref(),
+            style.unwrap_or(RouteStyle::WireOrTunnel),
+            self.name,
+        )?;
+        let wire_only = self.style == Style::Wire
+            || guide.is_some()
+            || constraints.fixed()
+            || policy.tunnel_policy == TunnelPolicy::Never
+            || (self.style == Style::Auto
+                && (policy.tunnel_policy == TunnelPolicy::Explicit
+                    || (policy.tunnel_policy == TunnelPolicy::GlobalOnly
+                        && endpoints
+                            .iter()
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .len()
+                            < policy.max_fanout_direct.unwrap_or(8) as usize)));
+        if wire_only && self.name.is_some() {
+            return Err(field_error(
+                "name",
+                "A wire-only path cannot request a tunnel name.",
+            ));
+        }
+        if !axes.reports.is_empty() {
+            if let Some(i) = index {
+                change["alignment"][i.to_string()] = axes.reports.into();
+            } else {
+                axes.record(change);
+            }
+        }
+        Ok(Resolved {
+            original,
+            request: routing::NetRequest {
+                endpoints,
+                style,
+                guide,
+                constraints,
+                name: self.name.map(str::to_owned),
+            },
+        })
+    }
+
+    fn attribute(
+        &self,
+        e: &mut Error,
+        project: &Project,
+        owner: Id,
+        aliases: &Aliases,
+        request: &routing::NetRequest,
+    ) {
+        self.controls
+            .attribute_tap(e, project, owner, aliases, self.endpoints.iter().copied());
+        if e.details["tap_index"].is_number() {
+            return;
+        }
+        let port = e.details["endpoint_index"]
+            .as_u64()
+            .and_then(|i| request.endpoints.get(i as usize))
+            .copied();
+        let start = &e.details["leg"]["from"];
+        let original = self.endpoints.iter().position(|endpoint| {
+            let Ok(p) = endpoint.resolve(project, owner, aliases) else {
+                return false;
+            };
+            if let Some(port) = port {
+                return p == port;
+            }
+            project
+                .circuit(owner)
+                .unwrap()
+                .circuit
+                .component(p.0)
+                .is_some_and(|c| *start == json!(point(c.ports()[p.1])))
+        });
+        if let Some(i) = original {
+            e.details["endpoint_index"] = i.into();
+            if e.details["field_path"].is_null() || e.details["field_path"] == "endpoints" {
+                e.details["field_path"] = self.field(i).into();
+            }
+        }
+    }
+}
+
 impl Options {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn apply<'a>(
         &self,
         project: &mut Project,
         scope: &Scope,
-        endpoints: impl ExactSizeIterator<Item = &'a Endpoint> + Clone,
+        endpoints: impl Iterator<Item = &'a Endpoint>,
         guide: &GuideOptions,
         controls: &Controls,
         pair: bool,
         aliases: &Aliases,
         ids: &mut BatchIds,
-    ) -> Result<Routed> {
+        change: &mut super::Change,
+    ) -> Result<()> {
         let owner = scope.required(project, aliases)?;
-        if !(2..=64).contains(&endpoints.len()) {
-            return Err(invalid("connect_net requires 2 to 64 endpoints."));
-        }
-        let default_policy = RoutingPolicy::default();
-        let policy = self.policy.as_ref().unwrap_or(&default_policy);
-        policy.validate_intent(self.intent, "policy")?;
-        let strict = policy.strict(self.intent);
-        let constraint = guide.constraint(strict);
-        let wire = self.style == Style::Wire || constraint.is_some();
-        let fallback = self.fallback.unwrap_or_else(|| {
-            if !wire && policy.allows_fallback() {
-                RouteFallback::Tunnel
-            } else {
-                RouteFallback::Error
-            }
-        });
-        if strict {
-            if self.style == Style::Tunnel
-                && let Some(field) = constraint
-            {
-                return Err(field_error(field, "A tunnel cannot have a wire guide."));
-            }
-            if wire && fallback == RouteFallback::Tunnel {
-                return Err(field_error(
-                    "fallback",
-                    "Wire routes and guides cannot fall back to tunnels.",
-                ));
-            }
-            if (self.style == Style::Tunnel || fallback == RouteFallback::Tunnel)
-                && policy.preset == RoutingPreset::ZeroTunnel
-            {
-                return Err(field_error(
-                    "policy.preset",
-                    "The zero_tunnel preset forbids tunnels.",
-                ));
-            }
-            if self.tunnel_name.is_some()
-                && self.style != Style::Tunnel
-                && (wire || fallback != RouteFallback::Tunnel)
-            {
-                return Err(field_error(
-                    "tunnel_name",
-                    "Supply a name only for an explicit or permitted tunnel.",
-                ));
-            }
-        } else if !(controls.exact_tunnel() && self.style == Style::Tunnel)
-            && self.tunnel_name.is_some()
-            && fallback != RouteFallback::Tunnel
-            && guide.trunk.is_none()
-        {
-            return Err(invalid("tunnel_name requires fallback \"tunnel\"."));
-        }
-        let mut ports = endpoints
-            .clone()
-            .enumerate()
-            .map(|(index, e)| {
-                e.resolve(project, owner, aliases)
-                    .inspect(|p| {
-                        let path = if pair {
-                            ["from", "to"][index].to_owned()
-                        } else {
-                            format!("endpoints[{index}]")
-                        };
-                        aliases.resolved(owner, p.0, super::Role::Read, &path);
-                    })
-                    .map_err(|error| endpoint_error(error, index, owner))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let style = if self.style == Style::Tunnel {
-            RouteStyle::Tunnel
-        } else if self.style == Style::Wire {
-            RouteStyle::Wire
-        } else {
-            fallback.style()
+        let policy = self.policy.clone().unwrap_or_default();
+        let input = Input {
+            endpoints: endpoints.collect(),
+            guide,
+            controls,
+            style: self.style,
+            name: self.name.as_deref(),
+            pair,
         };
-        let mut axes = super::axes::Axes::new(project, owner, aliases);
-        let guide = guide.resolved(&mut axes, owner, &ports, strict)?;
-        let constraints = controls.resolve(
+        apply_inputs(
             project,
             owner,
             aliases,
-            &mut axes,
-            &mut ports,
-            guide.as_ref(),
-            style,
-            self.tunnel_name.as_deref(),
-        )?;
-        if constraints.fixed() && self.fallback == Some(RouteFallback::Tunnel) {
-            return Err(field_error(
-                "fallback",
-                "A fixed root or tap requires a wire.",
-            ));
-        }
-        let alignment = axes.reports;
-        let mut routed = if constraints.fixed() {
-            let plan = routing::route_fixed(
-                circuit(project, owner)?,
-                &ports,
-                guide.as_ref(),
-                &constraints,
-            )
-            .map_err(|err| {
-                let mut e = route_error(err, owner, &ports, guide.as_ref());
-                controls.attribute_tap(&mut e, project, owner, aliases, endpoints);
-                e
-            })?;
-            apply_plan(project, owner, plan, ids)?
-        } else {
-            route(
-                project,
-                owner,
-                &ports,
-                style,
-                self.tunnel_name.as_deref(),
-                guide.as_ref(),
-                ids,
-            )?
-        };
-        if constraints.exact_name && !routed.tunnels.is_empty() && self.tunnel_name.is_none() {
-            return Err(field_error(
-                "tunnel_name",
-                "An exact tunnel requires a name.",
-            ));
-        }
-        routed.alignment = alignment;
-        if self.explain == Some(true) || controls.checked() {
-            let mut evidence = routing::NetRoute::single();
-            if !routed.tunnels.is_empty() {
-                evidence.tunnel_trigger = Some(if style == RouteStyle::Tunnel {
-                    "explicit"
-                } else {
-                    "blocked"
-                });
-            }
-            routed.check = Some(Verification::new(
-                ids,
-                owner,
-                None,
-                &ports,
-                &constraints,
-                guide.as_ref(),
-                controls.hard_limits,
-                &evidence,
-                &routed.wires,
-            ));
-        }
-        Ok(routed)
+            ids,
+            change,
+            &policy,
+            &[input],
+            false,
+            true,
+            self.explain == Some(true),
+        )
     }
 }
 
@@ -540,64 +558,61 @@ fn endpoint_error(mut error: Error, index: usize, owner: Id) -> Error {
     error
 }
 
-impl RouteFallback {
-    pub(super) fn style(self) -> RouteStyle {
-        match self {
-            Self::Tunnel => RouteStyle::WireOrTunnel,
-            Self::Error => RouteStyle::Wire,
-        }
-    }
-}
-
-pub(super) struct Routed {
-    check: Option<Verification>,
-    owner: Id,
-    alignment: Vec<Value>,
-    pub wires: Vec<Id>,
-    pub tunnels: Vec<Value>,
-}
-
-impl Routed {
-    pub(super) fn record(self, change: &mut super::Change) {
-        if let Some(check) = self.check {
-            change.checks.push(check);
-        }
-        if !self.alignment.is_empty() {
-            change.value["alignment"] = self.alignment.into();
-        }
-        change.value["circuit"] = self.owner.into();
-        change.value["mode"] = if !self.tunnels.is_empty() {
-            "tunnel"
-        } else if self.wires.is_empty() {
-            "already_connected"
-        } else {
-            "wire"
-        }
-        .into();
-        change.value["tunnels"] = Value::Array(self.tunnels);
-        change.value["wires"] = json!([]);
-        change.routed.insert(self.owner, self.wires);
-    }
-}
-
-pub(super) fn route(
-    project: &mut Project,
-    owner: Id,
-    ports: &[(Id, usize)],
-    style: RouteStyle,
-    name: Option<&str>,
-    guide: Option<&RouteGuide>,
-    ids: &mut BatchIds,
-) -> Result<Routed> {
-    let plan = routing::route_with_guide(circuit(project, owner)?, ports, style, name, guide)
-        .map_err(|error| route_error(error, owner, ports, guide))?;
-    apply_plan(project, owner, plan, ids)
+struct Routed {
+    wires: Vec<Id>,
+    tunnels: Vec<Value>,
 }
 
 fn blocker(b: &routing::Blocker) -> Value {
     json!({"reason":b.reason,"point":point(b.point),"component_id":b.component,"wire_id":b.wire,
     "foreign_net":b.foreign_net,"bounds":b.bounds.map(|(a,b)|[point(a),point(b)]),
     "segment":[point(b.segment.0),point(b.segment.1)]})
+}
+
+fn guide_field(guide: Option<&RouteGuide>, waypoint: Option<usize>) -> String {
+    let field = match guide {
+        Some(g) if g.trunk.is_some() => "trunk",
+        Some(g) if !g.waypoints.is_empty() => "waypoints",
+        Some(g) if g.mode == RouteMode::Direct => "route_mode",
+        _ => "endpoints",
+    };
+    waypoint.map_or_else(|| field.into(), |i| format!("{field}[{i}]"))
+}
+
+pub(super) fn evidence(value: &mut Value, trace: &routing::Attempts) {
+    let samples: Vec<_> = trace
+        .samples
+        .iter()
+        .map(|a| {
+            json!({"kind":a.kind,"pass_index":a.pass,"reversed":a.reversed,
+        "bounds":[point(a.bounds.0),point(a.bounds.1)],"pops_used":a.pops,"rejected":a.rejection})
+        })
+        .collect();
+    value["windows"] = samples
+        .iter()
+        .filter(|v| v["kind"] == "search")
+        .cloned()
+        .collect();
+    value["rejected_alternatives"] = samples
+        .iter()
+        .filter(|v| v["rejected"].is_string())
+        .cloned()
+        .collect();
+    value["attempts"] = samples.into();
+    if value["blockers"].is_null() || !trace.blockers.is_empty() {
+        value["blockers"] = trace.blockers.iter().map(blocker).collect();
+    }
+    if value["contact_proof"].is_null() {
+        value["contact_proof"] = json!([]);
+    }
+    let count = value["blockers"].as_array().unwrap().len();
+    value["candidate_count"] = trace.count.max(usize::from(count > 0)).into();
+    value["blocker_count"] = trace.blocker_count.max(count).into();
+    value["pops_used"] = trace.pops.into();
+    value["truncated"] = (trace.count > trace.samples.len()
+        || trace.blocker_count > count
+        || value["contact_count"].as_u64().unwrap_or(0) > 64)
+        .into();
 }
 
 pub(super) fn route_error(
@@ -615,6 +630,32 @@ pub(super) fn route_error(
             e.details["widths"] = json!(widths);
             e
         }
+        RouteError::Bypass { ref path } | RouteError::TapExhausted { ref path } => {
+            let exhausted = matches!(error, RouteError::TapExhausted { .. });
+            let mut e = Error::new(
+                if exhausted {
+                    "route_blocked"
+                } else {
+                    "invalid_route"
+                },
+                "The candidate reached another spine contact before the requested tap.",
+            );
+            e.details["reason"] = if exhausted {
+                "tap_search_exhausted"
+            } else {
+                "candidate_bypass"
+            }
+            .into();
+            e.details["conflict_point"] = json!(path.last().copied().map(point));
+            e.details["contact_proof"] = path
+                .iter()
+                .copied()
+                .take(64)
+                .map(|p| json!(point(p)))
+                .collect();
+            e.details["contact_count"] = path.len().into();
+            e
+        }
         RouteError::AtTap {
             index,
             port,
@@ -630,7 +671,7 @@ pub(super) fn route_error(
         }
         RouteError::InvalidEndpoint => invalid("Invalid routing endpoint."),
         RouteError::InvalidTunnelName => field_error(
-            "tunnel_name",
+            "name",
             "Use a fresh, nonblank tunnel label of at most 64 characters.",
         ),
         RouteError::InvalidGuide {
@@ -639,11 +680,10 @@ pub(super) fn route_error(
             waypoint,
             point: conflict,
         } => {
-            let mut e = if guide.is_some_and(|g| g.trunk.is_some()) {
-                invalid(reason)
-            } else {
-                Error::new("invalid_route", reason)
-            };
+            let mut e = Error::new("invalid_route", reason);
+            let field = guide_field(guide, waypoint);
+            e.details["field_path"] = field.into();
+            e.details["reason"] = "invalid_guide".into();
             if let Some(i) = waypoint {
                 e.details["waypoint_index"] = i.into();
             }
@@ -685,6 +725,7 @@ pub(super) fn route_error(
                 "route_blocked",
                 "The requested wire path is blocked or exceeds the search limits.",
             );
+            e.details["field_path"] = guide_field(guide, waypoint).into();
             e.details["conflict_point"] = json!(point(b.point));
             e.details["reason"] = b.reason.into();
             e.details["blockers"] = json!([blocker(&b)]);
@@ -699,8 +740,16 @@ pub(super) fn route_error(
                 "route_blocked",
                 "No clear route within the grid search limits.",
             );
+            e.details["field_path"] = guide_field(guide, f.waypoint).into();
             e.details["reason"] = f.reason.into();
             e.details["blockers"] = f.blockers.iter().map(blocker).collect();
+            e.details["contact_count"] = f.contact_proof.len().into();
+            e.details["contact_proof"] = f
+                .contact_proof
+                .iter()
+                .take(64)
+                .map(|&p| json!(point(p)))
+                .collect();
             e.details["leg"] = json!({"from":f.start.map(point),"to":f.destination.map(point)});
             e.details["search"] = json!({"window":[point(f.window.0),point(f.window.1)],"pops_used":f.pops_used,"pop_limit":f.pop_limit});
             if let Some(i) = f.waypoint {
@@ -729,6 +778,7 @@ pub(super) fn route_error(
             "No clear route within the grid search limits.",
         ),
         RouteError::InNet {
+            attempts,
             trial_index,
             index,
             blocked_nets,
@@ -739,9 +789,7 @@ pub(super) fn route_error(
                 e.details["trial_index"] = trial.into();
             }
             e.details["net_index"] = index.into();
-            if let Some(path) = e.details["field_path"].as_str() {
-                e.details["field_path"] = format!("nets[{index}].{path}").into();
-            }
+            evidence(&mut e.details, &attempts);
             if e.code == "route_blocked" {
                 e.details["blocked_nets"] = json!(blocked_nets);
             }
@@ -750,6 +798,13 @@ pub(super) fn route_error(
     };
     e.details["phase"] = "route".into();
     e.details["circuit"] = owner.into();
+    if e.details["field_path"].is_null() {
+        e.details["field_path"] = "endpoints".into();
+    }
+    if e.details["reason"].is_null() {
+        e.details["reason"] = e.code.into();
+    }
+    evidence(&mut e.details, &Default::default());
     if !ports.is_empty() {
         e.details["ports"] = json!(ports);
     }
@@ -789,13 +844,7 @@ fn apply_plan(
         })
         .collect();
     ids.sync_wires(owner, c);
-    Ok(Routed {
-        check: None,
-        alignment: vec![],
-        owner,
-        wires,
-        tunnels,
-    })
+    Ok(Routed { wires, tunnels })
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -817,12 +866,6 @@ pub struct Batch {
     #[serde(flatten)]
     scope: Scope,
     nets: Vec<Net>,
-    #[serde(
-        default,
-        deserialize_with = "crate::supplied",
-        skip_serializing_if = "Option::is_none"
-    )]
-    intent: Option<Intent>,
     #[serde(default)]
     policy: crate::policy::RoutingPolicy,
 }
@@ -842,16 +885,7 @@ struct Net {
     )]
     name: Option<String>,
     #[serde(default)]
-    style: NetStyle,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum NetStyle {
-    #[default]
-    Auto,
-    Wire,
-    Tunnel,
+    style: Style,
 }
 
 impl Batch {
@@ -863,145 +897,141 @@ impl Batch {
         change: &mut super::Change,
     ) -> Result<()> {
         let owner = self.scope.required(project, aliases)?;
-        self.policy.validate_intent(self.intent, "policy")?;
         if self.nets.is_empty() {
-            return Err(invalid("Supply at least one net."));
+            return Err(field_error("nets", "Supply at least one net."));
         }
-        let requests = self
+        let inputs = self
             .nets
             .iter()
-            .enumerate()
-            .map(|(index, net)| {
-                let strict = self.policy.strict(self.intent);
-                let in_net = |mut error: Error| {
-                    error.details["net_index"] = index.into();
-                    if let Some(path) = error.details["field_path"].as_str()
-                        && !path.starts_with("policy.")
-                    {
-                        error.details["field_path"] = format!("nets[{index}].{path}").into();
-                    }
-                    error
-                };
-                if strict && matches!(net.style, NetStyle::Tunnel) {
-                    if let Some(field) = net.guide.constraint(strict) {
-                        return Err(in_net(field_error(
-                            field,
-                            "A tunnel cannot have a wire guide.",
-                        )));
-                    }
-                    if self.policy.preset == RoutingPreset::ZeroTunnel {
-                        return Err(in_net(field_error(
-                            "policy.preset",
-                            "The zero_tunnel preset forbids tunnels.",
-                        )));
-                    }
-                    if self.policy.tunnel_policy == TunnelPolicy::Never {
-                        return Err(in_net(field_error(
-                            "policy.tunnel_policy",
-                            "The never policy forbids batch tunnels.",
-                        )));
-                    }
-                }
-                let mut endpoints = net
-                    .endpoints
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| {
-                        p.resolve(project, owner, aliases)
-                            .inspect(|p| {
-                                aliases.resolved(
-                                    owner,
-                                    p.0,
-                                    super::Role::Read,
-                                    &format!("nets[{index}].endpoints[{i}]"),
-                                );
-                            })
-                            .map_err(|e| in_net(endpoint_error(e, i, owner)))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                let mut axes = super::axes::Axes::new(project, owner, aliases);
-                axes.prefix = format!("nets[{index}].");
-                let guide = net
-                    .guide
-                    .resolved(&mut axes, owner, &endpoints, strict)
-                    .map_err(in_net)?;
-                let style = match net.style {
-                    NetStyle::Auto => None,
-                    NetStyle::Wire => Some(RouteStyle::Wire),
-                    NetStyle::Tunnel => Some(RouteStyle::Tunnel),
-                };
-                let constraints = net
-                    .controls
-                    .resolve(
-                        project,
-                        owner,
-                        aliases,
-                        &mut axes,
-                        &mut endpoints,
-                        guide.as_ref(),
-                        style.unwrap_or(RouteStyle::WireOrTunnel),
-                        net.name.as_deref(),
-                    )
-                    .map_err(in_net)?;
-                if constraints.exact_name
-                    && style == Some(RouteStyle::Tunnel)
-                    && (self.policy.tunnel_policy == TunnelPolicy::Never
-                        || self.policy.preset == RoutingPreset::ZeroTunnel)
-                {
-                    return Err(in_net(field_error(
-                        "style",
-                        "The selected policy forbids this exact tunnel.",
-                    )));
-                }
-                if !axes.reports.is_empty() {
-                    change.value["alignment"][index.to_string()] = axes.reports.into();
-                }
-                Ok(routing::NetRequest {
-                    constraints,
-                    endpoints,
-                    style,
-                    name: net.name.clone(),
-                    guide,
-                })
+            .map(|net| Input {
+                endpoints: net.endpoints.iter().collect(),
+                guide: &net.guide,
+                controls: &net.controls,
+                style: net.style,
+                name: net.name.as_deref(),
+                pair: false,
             })
-            .collect::<Result<Vec<_>>>()?;
-        change.value["circuit"] = owner.into();
-        change.value["wires"] = json!([]);
-        change.value["tunnels"] = json!([]);
-        let (outcomes, summary) = plan_batch(
+            .collect::<Vec<_>>();
+        apply_inputs(
             project,
             owner,
-            &requests,
-            &self.policy,
+            aliases,
             ids,
             change,
-            Some(self),
+            &self.policy,
+            &inputs,
+            true,
+            !matches!(self.order, Some(Order::Optimized)),
+            self.explain == Some(true),
         )
-        .map_err(|mut e| {
-            if let Some(i) = e.details["net_index"].as_u64() {
-                let net = &self.nets[i as usize];
-                net.controls
-                    .attribute_tap(&mut e, project, owner, aliases, net.endpoints.iter());
-            }
-            e
-        })?;
+    }
+}
+
+fn indexed(mut e: Error, index: Option<usize>) -> Error {
+    if let Some(i) = index {
+        e.details["net_index"] = i.into();
+        if let Some(path) = e.details["field_path"].as_str()
+            && !path.starts_with("policy.")
+        {
+            e.details["field_path"] = format!("nets[{i}].{path}").into();
+        }
+    }
+    e
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_inputs(
+    project: &mut Project,
+    owner: Id,
+    aliases: &Aliases,
+    ids: &mut BatchIds,
+    change: &mut super::Change,
+    policy: &RoutingPolicy,
+    inputs: &[Input<'_>],
+    batch: bool,
+    ordered: bool,
+    explain: bool,
+) -> Result<()> {
+    policy.validate("policy")?;
+    let (requests, mut original_ports): (Vec<_>, Vec<_>) = inputs
+        .iter()
+        .enumerate()
+        .map(|(i, net)| {
+            net.resolve(
+                project,
+                owner,
+                aliases,
+                policy,
+                batch.then_some(i),
+                &mut change.value,
+            )
+            .map(|resolved| (resolved.request, resolved.original))
+            .map_err(|mut e| {
+                e.details["circuit"] = owner.into();
+                if let Ok(ports) = net
+                    .endpoints
+                    .iter()
+                    .map(|p| p.resolve(project, owner, aliases))
+                    .collect::<Result<Vec<_>>>()
+                {
+                    e.details["ports"] = json!(ports);
+                }
+                indexed(e, batch.then_some(i))
+            })
+        })
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .unzip();
+    change.value["circuit"] = owner.into();
+    change.value["wires"] = json!([]);
+    change.value["tunnels"] = json!([]);
+    let (outcomes, summary) = plan_batch(
+        project,
+        owner,
+        &requests,
+        policy,
+        ids,
+        change,
+        Some(inputs),
+        batch,
+        ordered,
+        explain,
+    )
+    .map_err(|mut e| {
+        if let Some(i) = e.details["net_index"].as_u64() {
+            let i = i as usize;
+            inputs[i].attribute(&mut e, project, owner, aliases, &requests[i]);
+            e = indexed(e, batch.then_some(i));
+        }
+        e
+    })?;
+    for check in &mut change.checks {
+        check.original_ports = std::mem::take(&mut original_ports[check.index.unwrap_or(0)]);
+    }
+    if batch {
         change.value["nets"] = outcomes;
         change.value["summary"] = summary;
-        Ok(())
+    } else {
+        change.value["mode"] = outcomes[0]["mode"].clone();
     }
+    Ok(())
 }
 
 pub(super) fn batch(
     project: &mut Project,
     owner: Id,
     requests: &[routing::NetRequest],
-    policy: &crate::policy::RoutingPolicy,
+    policy: &RoutingPolicy,
     ids: &mut BatchIds,
     change: &mut super::Change,
+    ordered: bool,
 ) -> Result<(Value, Value)> {
-    plan_batch(project, owner, requests, policy, ids, change, None)
+    plan_batch(
+        project, owner, requests, policy, ids, change, None, true, ordered, false,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plan_batch(
     project: &mut Project,
     owner: Id,
@@ -1009,59 +1039,53 @@ fn plan_batch(
     policy: &RoutingPolicy,
     ids: &mut BatchIds,
     change: &mut super::Change,
-    batch: Option<&Batch>,
+    inputs: Option<&[Input<'_>]>,
+    batch: bool,
+    ordered: bool,
+    explain: bool,
 ) -> Result<(Value, Value)> {
-    let ordered = batch.is_some_and(|b| matches!(b.order, Some(Order::Request)));
     let plan =
         routing::route_batch_ordered(circuit(project, owner)?, requests, &policy.into(), ordered)
             .map_err(|e| {
             let (ports, guide) = match &e {
                 RouteError::InNet { index, .. } => {
-                    let request = &requests[*index];
-                    (request.endpoints.as_slice(), request.guide.as_ref())
+                    let r = &requests[*index];
+                    (r.endpoints.as_slice(), r.guide.as_ref())
                 }
                 _ => (&[][..], None),
             };
-            let mut error = route_error(e, owner, ports, guide);
-            if let Some(index) = error.details["net_index"].as_u64() {
-                let request = &requests[index as usize];
-                if request.constraints.exact_name
-                    && error.details["field_path"] == format!("nets[{index}].tunnel_name")
-                {
-                    error.details["field_path"] = format!("nets[{index}].name").into();
-                    error.details["name"] = json!(request.name);
-                }
-                if !request.constraints.taps.is_empty() && error.details.get("field_path").is_none()
-                {
-                    error.details["field_path"] = format!("nets[{index}].taps").into();
-                }
-            }
-            error
+            route_error(e, owner, ports, guide)
         })?;
     let mut outcomes = Vec::new();
     let (mut wired, mut tunneled, mut already) = (0, 0, 0);
     let (mut wires, mut tunnels) = (0, 0);
-    if batch.is_some_and(|b| b.explain == Some(true)) {
+    if explain && batch {
         let mut order: Vec<_> = (0..plan.nets.len()).collect();
         order.sort_by_key(|i| (plan.nets[*i].pass, plan.nets[*i].trial_index));
         change.value["routing_order"] = json!(order);
     }
     for (index, (request, mut net)) in requests.iter().zip(plan.nets).enumerate() {
+        let spine = std::mem::take(&mut net.route.spine);
         let route = apply_plan(project, owner, std::mem::take(&mut net.route), ids)?;
-        if let Some(batch) = batch
-            && (batch.explain == Some(true) || batch.nets[index].controls.checked())
+        if let Some(inputs) = inputs
+            && (explain
+                || inputs[index].controls.checked()
+                || request.constraints.exact_name && !route.tunnels.is_empty())
         {
-            change.checks.push(Verification::new(
+            let mut check = Verification::new(
                 ids,
                 owner,
-                Some(index),
+                batch.then_some(index),
                 &request.endpoints,
                 &request.constraints,
                 request.guide.as_ref(),
-                batch.nets[index].controls.hard_limits,
+                inputs[index].controls.hard_limits,
                 &net,
                 &route.wires,
-            ));
+            );
+            check.capture(project, spine, &route.tunnels, policy, ordered, &net)?;
+
+            change.checks.push(check);
         }
         let mode = if !route.tunnels.is_empty() {
             tunneled += 1;
@@ -1076,10 +1100,12 @@ fn plan_batch(
         wires += route.wires.len();
         tunnels += route.tunnels.len();
         outcomes.push(json!({"name":request.name,"mode":mode,"wires_added":route.wires.len(),"tunnels_added":route.tunnels.len(),
-            "crossings":net.crossings,"span":net.span,"tunnel_label":route.tunnels.first().map(|t|&t["label"])}));
+            "crossings":net.crossings,"span":net.span,"tunnel_label":route.tunnels.first().map(|t|&t["label"]),"tunnel_trigger":net.tunnel_trigger,"pass_index":net.pass,"trial_index":net.trial_index}));
         change.routed.entry(owner).or_default().extend(route.wires);
         for mut item in route.tunnels {
-            item["circuit"] = owner.into();
+            if batch {
+                item["circuit"] = owner.into();
+            }
             change.value["tunnels"].as_array_mut().unwrap().push(item);
         }
     }

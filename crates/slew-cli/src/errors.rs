@@ -104,7 +104,14 @@ pub(crate) const CODES: &[(&str, &str)] = &[
     ),
     ("read_only", "The selected data cannot be modified."),
     ("resource_limit", "The request exceeds a resource budget."),
-    ("route_blocked", "The bounded router found no legal route."),
+    (
+        "placement_blocked",
+        "No clear instance placement within the requested bounds.",
+    ),
+    (
+        "route_blocked",
+        "The requested segment was blocked or a routing search reached its limit.",
+    ),
     (
         "script_failed",
         "Python exited unsuccessfully. See exit_code, stdout and stderr.",

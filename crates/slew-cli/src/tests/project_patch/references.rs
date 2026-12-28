@@ -123,7 +123,7 @@ fn invalid_references_report_the_operation_and_roll_back() {
 fn wire_changes_report_survivors_after_merging_splitting_and_duplicate_adds() {
     let mut f = Fixture::new(SOURCE);
     let wire =
-        |left, right| json!({"op":"add_wire","circuit":1,"from":[left,100],"to":[right,100]});
+        |left, right| json!({"op":"add_raw_wire","circuit":1,"from":[left,100],"to":[right,100]});
     let old = f.patch(json!([wire(200, 300)]), false).unwrap()["changes"][0].clone();
     let extended = f.patch(json!([wire(100, 200)]), true).unwrap()["changes"][0].clone();
     assert_eq!(
@@ -165,7 +165,7 @@ fn wire_changes_report_survivors_after_merging_splitting_and_duplicate_adds() {
         assert_eq!(w["agent_id"], *tag);
         let duplicate = f
             .patch(
-                json!([{"op":"add_wire","circuit":1,"from":w["to"],"to":w["from"]}]),
+                json!([{"op":"add_raw_wire","circuit":1,"from":w["to"],"to":w["from"]}]),
                 false,
             )
             .unwrap();
@@ -211,7 +211,7 @@ fn wire_added_then_removed_with_its_circuit_has_no_surviving_segments() {
     let mut f = Fixture::new(SOURCE);
     let ops = json!([
         {"op":"add_circuit","name":"temporary"},
-        {"op":"add_wire","circuit":2,"from":[10,10],"to":[50,10]},
+        {"op":"add_raw_wire","circuit":2,"from":[10,10],"to":[50,10]},
         {"op":"remove_circuit","id":2}
     ]);
     let dry = f.patch(ops.clone(), true).unwrap();

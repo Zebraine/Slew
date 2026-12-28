@@ -328,7 +328,7 @@ fn increasing_mux_inputs_preserves_the_wired_input_role_on_reopen() {
         .patch(
             json!([
                 {"op":"add_component","kind":"Multiplexer","circuit":1,"position":[200,200]},
-                {"op":"add_wire","circuit":1,"from":[100,190],"to":[170,190]}
+                {"op":"add_raw_wire","circuit":1,"from":[100,190],"to":[170,190]}
             ]),
             false,
         )

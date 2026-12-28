@@ -18,48 +18,51 @@ impl From<&RoutingPolicy> for slew_core::routing::BatchConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Intent {
-    #[default]
-    Legacy,
-    Strict,
-}
-
 impl RoutingPolicy {
-    pub(crate) fn strict(&self, intent: Option<Intent>) -> bool {
-        intent.unwrap_or(self.intent) == Intent::Strict
-    }
-
-    pub(crate) fn validate_intent(&self, intent: Option<Intent>, path: &str) -> Result<()> {
-        if self.strict(intent)
-            && self.preset == RoutingPreset::ZeroTunnel
+    pub(crate) fn validate(&self, path: &str) -> Result<()> {
+        let error = |key: &str, message: &str| {
+            let mut e = Error::new("invalid_edit", message);
+            e.details["field_path"] = format!("{path}.{key}").into();
+            e.details["phase"] = "route".into();
+            e
+        };
+        if (self.zero_tunnel || self.preset == RoutingPreset::ZeroTunnel)
             && self.tunnel_policy != TunnelPolicy::Never
         {
-            let mut e = Error::new(
-                "invalid_edit",
-                "The zero_tunnel preset requires tunnel_policy never.",
-            );
-            e.details["field_path"] = format!("{path}.tunnel_policy").into();
-            e.details["phase"] = "route".into();
-            return Err(e);
+            return Err(error(
+                "tunnel_policy",
+                "Zero tunnel routing requires tunnel_policy never.",
+            ));
+        }
+        let cost = matches!(
+            self.tunnel_policy,
+            TunnelPolicy::Congested | TunnelPolicy::Auto
+        );
+        for (key, unused) in [
+            ("max_wire_span", !cost && self.max_wire_span.is_some()),
+            ("max_crossings", !cost && self.max_crossings.is_some()),
+            (
+                "max_fanout_direct",
+                !cost
+                    && self.tunnel_policy != TunnelPolicy::GlobalOnly
+                    && self.max_fanout_direct.is_some(),
+            ),
+        ] {
+            if unused {
+                return Err(error(
+                    key,
+                    "This soft threshold has no effect under the selected policy.",
+                ));
+            }
         }
         Ok(())
-    }
-
-    pub(crate) fn allows_fallback(&self) -> bool {
-        self.preset != RoutingPreset::ZeroTunnel
-            && matches!(
-                self.tunnel_policy,
-                TunnelPolicy::Congested | TunnelPolicy::Auto
-            )
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RoutingPolicy {
-    pub intent: Intent,
+    pub zero_tunnel: bool,
     pub tunnel_policy: TunnelPolicy,
     pub preset: RoutingPreset,
     #[serde(
@@ -84,7 +87,7 @@ pub struct RoutingPolicy {
 impl Default for RoutingPolicy {
     fn default() -> Self {
         Self {
-            intent: Intent::Legacy,
+            zero_tunnel: false,
             tunnel_policy: TunnelPolicy::default(),
             preset: RoutingPreset::default(),
             max_wire_span: None,

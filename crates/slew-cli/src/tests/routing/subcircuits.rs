@@ -61,7 +61,7 @@ fn symbol_layout_binds_pins_and_keeps_parent_wires_across_save_and_reset() {
         {"op":"set_appearance","circuit_alias":"cell","width":140,"height":80,"title":"Mux","fill":[1,2,3],"stroke":[5,6,7],
             "ports":[{"pin":{"alias":"en"},"side":"west","offset":10},{"pin":{"label":"Result"},"position":[140,40]}]},
         {"op":"add_component","circuit":1,"kind":"subcircuit","circuit_target_alias":"cell","position":[100,100]},
-        {"op":"add_wire","circuit":1,"from":[0,110],"to":[100,110]}
+        {"op":"add_raw_wire","circuit":1,"from":[0,110],"to":[100,110]}
     ]);
     let changes = board.patch(ops, false).unwrap();
     let symbol = &changes["changes"][4];
@@ -254,9 +254,9 @@ fn extracting_one_branch_preserves_the_trunk_and_all_four_states() {
         {"op":"add_component","circuit":1,"kind":"Pin","position":[0,100],"properties":{"label":"B","three_state":true}},
         {"op":"add_component","circuit":1,"kind":"Probe","position":[400,0],"properties":{"label":"Trunk","facing":"west"}},
         {"op":"add_component","circuit":1,"kind":"Probe","position":[200,160],"properties":{"label":"Branch","facing":"west"}},
-        {"op":"add_wire","circuit":1,"from":[0,0],"to":[400,0]},
-        {"op":"add_wire","circuit":1,"from":[0,100],"to":[0,0]},
-        {"op":"add_wire","circuit":1,"from":[200,0],"to":[200,160]}
+        {"op":"add_raw_wire","circuit":1,"from":[0,0],"to":[400,0]},
+        {"op":"add_raw_wire","circuit":1,"from":[0,100],"to":[0,0]},
+        {"op":"add_raw_wire","circuit":1,"from":[200,0],"to":[200,160]}
     ]);
     board.patch(setup, false).unwrap();
     let mut steps = Vec::new();
@@ -367,7 +367,7 @@ fn blocked_parent_route_can_use_tunnels_without_leaking_the_failed_cut() {
     assert_eq!(err.code, "route_blocked", "{err:?}");
     assert_eq!(err.details["op_index"], setup.len() - 1);
     assert_eq!(board.snapshot(), before);
-    setup.last_mut().unwrap()["fallback"] = json!("tunnel");
+    setup.last_mut().unwrap()["policy"] = json!({"tunnel_policy":"blocked"});
     let result = board.patch(json!(setup), false).unwrap();
     let change = &result["changes"][setup.len() - 1];
     let tunnels = change["tunnels"].as_array().unwrap();
@@ -408,6 +408,22 @@ fn cut_is_reviewable_before_blocked_guides_and_partition_replays_explicit_slots(
     };
     let err = b.patch(submit(&group), false).unwrap_err();
     assert_eq!(err.code, "route_blocked");
+    assert_eq!(
+        err.details["field_path"],
+        "groups[0].boundaries[0].outside_guide.waypoints[0]"
+    );
+    assert_eq!(err.details["side"], "outside");
+    for k in ["group_index", "boundary_index", "net_index"] {
+        assert_eq!(err.details[k], 0);
+    }
+    let mut collision = group.clone();
+    collision["position"] = json!([0, -20]);
+    let blocked = b.patch(submit(&collision), false).unwrap_err();
+    assert_eq!(blocked.code, "placement_blocked", "{blocked:?}");
+    assert_eq!(blocked.details["field_path"], "groups[0].position");
+    assert_eq!(blocked.details["candidate_count"], 1);
+    assert_eq!(blocked.details["windows"], json!([]));
+    assert_eq!(blocked.details["blockers"][0]["component_id"], 1);
     assert_eq!(b.snapshot(), initial);
     group["boundaries"][0]["outside_guide"] = json!({"waypoints":[[50,0]]});
     let replay = b.patch(submit(&group), false).unwrap();

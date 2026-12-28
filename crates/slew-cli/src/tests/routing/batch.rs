@@ -14,9 +14,13 @@ fn chain(count: usize, policy: Value) -> Vec<Value> {
         nets.push(json!({"endpoints":[source,{"alias":alias,"port":"in0"}]}));
         source = json!({"alias":alias,"port":"out"});
     }
-    nets.push(
-        json!({"name":"result","endpoints":[source,{"alias":"b","port":0},{"id":3,"port":"in"}]}),
-    );
+    nets.push(json!({"endpoints":[source,{"alias":"b","port":0},{"id":3,"port":"in"}]}));
+    if policy["tunnel_policy"]
+        .as_str()
+        .is_some_and(|v| v != "never")
+    {
+        nets.last_mut().unwrap()["name"] = "result".into();
+    }
     ops.push(json!({"op":"route_nets","circuit":1,"policy":policy,"nets":nets}));
     ops
 }
@@ -37,9 +41,13 @@ fn hybrid_policies_preserve_all_outputs() {
         let mut board = Board::new();
         let mut ops = chain(
             2,
-            json!({"tunnel_policy":policy,"max_fanout_direct":3,"max_wire_span":800}),
+            match policy {
+                "never" => json!({}),
+                "global_only" => json!({"tunnel_policy":policy,"max_fanout_direct":3}),
+                _ => json!({"tunnel_policy":policy,"max_fanout_direct":3,"max_wire_span":800}),
+            },
         );
-        let mut baseline = ops.clone();
+        let mut baseline = chain(2, json!({}));
         baseline.last_mut().unwrap()["policy"] = json!({});
         board.patch(json!(baseline), false).unwrap();
         board.call("project_save", json!({})).unwrap();
@@ -82,7 +90,7 @@ fn grouped_and_automatic_partitions_preserve_the_root_and_truth_table() {
         let before = board.snapshot();
         let mut partition = json!({"op":"auto_partition","circuit":1,"name_prefix":"Stage",
             "policy":{"subcircuits":{"max_components_per_sheet":16,"max_external_ports":2},
-                "routing":{"tunnel_policy":if automatic {"never"}else{"auto"},"max_wire_span":800}}});
+                "routing":if automatic {json!({})}else{json!({"tunnel_policy":"auto","max_wire_span":800})}}});
         if !automatic {
             partition["groups"] = json!([
                 {"name":"Stage_1","alias":"first","instance_alias":"front","components":[{"id":4},{"agent_id":before["circuits"][0]["components"][4]["agent_id"]}]},
@@ -176,7 +184,7 @@ fn layout_resolves_aliases_and_rolls_back_on_invalid_endpoints_or_geometry() {
         {"op":"add_circuit","name":"Stage","alias":"unit"},
         {"op":"add_component","kind":"Pin","position":[0,0],"circuit_alias":"unit","alias":"x"},
         {"op":"add_component","kind":"LED","position":[0,0],"circuit_alias":"unit","alias":"y"},
-        {"op":"add_wire","from":[0,0],"to":[100,0],"circuit_alias":"unit"},
+        {"op":"add_raw_wire","from":[0,0],"to":[100,0],"circuit_alias":"unit"},
         {"op":"layout_circuit","circuit_alias":"unit","nets":[[{"alias":"x","port":"io"},{"alias":"y","port":0}]],"wire_action":"clear","pinned":[{"alias":"x"}]}
     ]);
     let before = board.snapshot();
@@ -213,7 +221,7 @@ fn explicit_layout_wire_actions_are_atomic() {
         json!([
             {"op":"add_component","kind":"Pin","position":[0,0],"circuit":1},
             {"op":"add_component","kind":"Pin","position":[200,0],"circuit":1},
-            {"op":"add_wire","from":[0,0],"to":[200,0],"circuit":1}
+            {"op":"add_raw_wire","from":[0,0],"to":[200,0],"circuit":1}
         ]),
         false,
     )
@@ -248,10 +256,10 @@ fn explicit_layout_wire_actions_are_atomic() {
 #[test]
 fn strict_routing_rejects_conflicts_and_ignores_empty_auto_guides() {
     let mut b = Board::new();
-    let ops = chain(1, json!({"intent":"strict"}));
+    let ops = chain(1, json!({}));
     b.patch(json!(&ops[..4]), false).unwrap();
     let endpoints = json!([{"id":1,"port":0},{"id":2,"port":0}]);
-    let mut op = json!({"op":"connect_net","circuit":1,"endpoints":endpoints,"intent":"strict","style":"tunnel","name":"Bus"});
+    let mut op = json!({"op":"connect_net","circuit":1,"endpoints":endpoints,"policy":{"tunnel_policy":"explicit"},"style":"tunnel","name":"Bus"});
     assert_eq!(
         b.patch(json!([op]), true).unwrap()["changes"][0]["tunnels"][0]["label"],
         "Bus"
@@ -272,14 +280,14 @@ fn strict_routing_rejects_conflicts_and_ignores_empty_auto_guides() {
     op["style"] = "wire".into();
     assert_eq!(
         b.patch(json!([op]), true).unwrap_err().details["field_path"],
-        "tunnel_name"
+        "name"
     );
     op["fallback"] = "tunnel".into();
     assert_eq!(
         b.patch(json!([op]), true).unwrap_err().details["field_path"],
-        "fallback"
+        "ops[0].fallback"
     );
-    let mut batch = json!({"op":"route_nets","circuit":1,"policy":{"intent":"strict"},"nets":[{"endpoints":[{"id":1,"port":0},{"id":2,"port":0},{"id":3,"port":0}],"corner":"auto","waypoints":[]}]});
+    let mut batch = json!({"op":"route_nets","circuit":1,"policy":{},"nets":[{"endpoints":[{"id":1,"port":0},{"id":2,"port":0},{"id":3,"port":0}],"corner":"auto","waypoints":[]}]});
     assert_eq!(
         b.patch(json!([batch]), true).unwrap()["changes"][0]["nets"][0]["mode"],
         "wire"
@@ -390,7 +398,7 @@ fn w2_mixed_keep_preserves_crossing_interiors_and_journals_every_selector() {
     b.patch(
         json!([
             {"op":"add_wire","circuit":1,"from":[0,60],"to":[200,60]},
-            {"op":"add_wire","circuit":1,"from":[80,0],"to":[80,120]}
+            {"op":"add_raw_wire","circuit":1,"from":[80,0],"to":[80,120]}
         ]),
         false,
     )
@@ -547,7 +555,7 @@ fn w2_clear_distinguishes_supplied_empty_nets_and_preserves_prefix_contacts() {
     let prefix = json!([
         {"op":"add_component","circuit":1,"kind":"NOT Gate","position":[0,0]},
         {"op":"add_component","circuit":1,"kind":"NOT Gate","position":[200,0]},
-        {"op":"add_wire","circuit":1,"from":[0,0],"to":[190,0]}
+        {"op":"add_raw_wire","circuit":1,"from":[0,0],"to":[190,0]}
     ]);
     for (mut op, source, levels) in [
         (json!({}), "physical", json!([[], [1], [2], []])),

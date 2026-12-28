@@ -5,9 +5,7 @@ mod cut;
 pub use auto::AutoPartition;
 
 use super::{
-    Aliases, BatchIds, Change, Reference, Scope, check_limits, circuit,
-    connect::{self, RouteFallback},
-    invalid, point,
+    Aliases, BatchIds, Change, Reference, Scope, check_limits, circuit, connect, invalid, point,
 };
 use crate::{Error, Result, project::point as coords};
 use cut::{Partition, Port};
@@ -53,24 +51,10 @@ pub struct Spec {
         skip_serializing_if = "Option::is_none"
     )]
     position: Option<[i32; 2]>,
-    #[serde(
-        default,
-        deserialize_with = "crate::supplied",
-        skip_serializing_if = "Option::is_none"
-    )]
-    intent: Option<crate::policy::Intent>,
-    #[serde(
-        default,
-        deserialize_with = "crate::supplied",
-        skip_serializing_if = "Option::is_none"
-    )]
-    policy: Option<crate::policy::RoutingPolicy>,
-    #[serde(
-        default,
-        deserialize_with = "crate::supplied",
-        skip_serializing_if = "Option::is_none"
-    )]
-    fallback: Option<RouteFallback>,
+    #[serde(default)]
+    policy: crate::policy::RoutingPolicy,
+    #[serde(flatten)]
+    routing: BankOptions,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -128,6 +112,7 @@ struct Link {
     ports: Vec<Port>,
     guide: Option<Guide>,
     field: String,
+    boundary: usize,
 }
 
 pub(super) struct Reconnect {
@@ -136,8 +121,8 @@ pub(super) struct Reconnect {
     instance_alias: Option<String>,
     position: Option<Point>,
     center: Point,
-    fallback: RouteFallback,
-    policy: Option<crate::policy::RoutingPolicy>,
+    policy: crate::policy::RoutingPolicy,
+    routing: BankOptions,
     parent: Partition,
     links: Vec<Link>,
     explicit_symbol: Option<slew_core::Appearance>,
@@ -198,24 +183,10 @@ impl Spec {
         ids: &mut BatchIds,
         result: &mut Change,
         previous: &mut [Change],
-        policy: Option<&crate::policy::RoutingPolicy>,
     ) -> Result<Reconnect> {
         let owner = self.scope.required(project, aliases)?;
-        if let Some(manual) = &self.policy {
-            manual.validate_intent(self.intent, "policy")?;
-        }
-        let manual = self.policy.as_ref().filter(|p| p.strict(self.intent));
-        if self.fallback == Some(RouteFallback::Tunnel)
-            && manual.is_some_and(|p| p.preset == crate::policy::RoutingPreset::ZeroTunnel)
-        {
-            return Err(super::field_error(
-                "policy.preset",
-                "The zero_tunnel preset forbids tunnel fallback.",
-            ));
-        }
-        // An explicit single-operation fallback selects the original per-leg router.
-        let policy = policy.or(manual.filter(|_| self.fallback.is_none()));
-        let fallback = self.fallback.unwrap_or_default();
+        let policy = &self.policy;
+        policy.validate("policy")?;
         let change = &mut result.value;
         let position = self.position.map(point).transpose()?;
         if position.is_some_and(|p| p.x % 10 != 0 || p.y % 10 != 0) {
@@ -368,7 +339,8 @@ impl Spec {
         let mut proposals = vec![];
         for boundary in cut.boundaries {
             let choice = choices.get(&boundary.net).copied();
-            let path = format!("boundaries[{}]", choice.map_or(pins.len(), |c| c.0));
+            let boundary_index = choice.map_or(pins.len(), |c| c.0);
+            let path = format!("boundaries[{boundary_index}]");
             let choice = choice.map(|c| c.1);
             if choice.is_some_and(|c| {
                 c.bits.is_some_and(|v| v != boundary.bits)
@@ -379,8 +351,12 @@ impl Spec {
                     "Boundary direction or width differs from the cut.",
                 ));
             }
-            let inside_guide = choice.and_then(|c| c.inside_guide.clone());
-            let outside_guide = choice.and_then(|c| c.outside_guide.clone());
+            let inside_guide = choice
+                .and_then(|c| c.inside_guide.clone())
+                .filter(|g| g != &Guide::default());
+            let outside_guide = choice
+                .and_then(|c| c.outside_guide.clone())
+                .filter(|g| g != &Guide::default());
             for (field, guide, ports) in [
                 ("inside_guide", &inside_guide, &boundary.inside),
                 ("outside_guide", &outside_guide, &boundary.outside),
@@ -394,7 +370,9 @@ impl Spec {
                     }
                     g.check(ports.len() + 1).map_err(|err| {
                         let mut e = connect::route_error(err, owner, ports, Some(g));
-                        e.details["field_path"] = format!("{path}.{field}").into();
+                        guide_path(&mut e, &format!("{path}.{field}"));
+                        e.details["boundary_index"] = boundary_index.into();
+                        e.details["side"] = field.trim_end_matches("_guide").into();
                         e
                     })?;
                 }
@@ -461,11 +439,13 @@ impl Spec {
                 pin: id,
                 ports: boundary.outside,
                 guide: outside_guide,
+                boundary: boundary_index,
                 field: format!("{path}.outside_guide"),
             });
             inside.push(Link {
                 pin: id,
                 guide: inside_guide,
+                boundary: boundary_index,
                 field: format!("{path}.inside_guide"),
                 ports: boundary
                     .inside
@@ -502,28 +482,15 @@ impl Spec {
         }
         check_limits(project)?;
         // Place every body before routing so later Pins cannot obscure earlier paths.
-        let mut requests = Vec::new();
         if !result.planning {
+            let mut bank = Bank {
+                options: self.routing,
+                ..Default::default()
+            };
             for link in inside {
-                if link.guide.is_some() {
-                    guided(project, child, &link, 0, ids, result)?;
-                } else if policy.is_some() {
-                    add_requests(&mut requests, (link.pin, 0), &link.ports, None);
-                } else {
-                    route(
-                        project,
-                        child,
-                        (link.pin, 0),
-                        &link.ports,
-                        fallback,
-                        ids,
-                        result,
-                    )?;
-                }
+                bank.push((link.pin, 0), link, None);
             }
-            if let Some(policy) = policy {
-                connect::batch(project, child, &requests, policy, ids, result)?;
-            }
+            bank.route(project, child, "inside", policy, ids, result)?;
             cut::verify(circuit(project, child)?, &expected)?;
         }
         project.refresh_interfaces(false);
@@ -533,8 +500,8 @@ impl Spec {
             instance_alias: self.instance_alias.clone(),
             position,
             center,
-            fallback,
-            policy: policy.cloned(),
+            policy: policy.clone(),
+            routing: self.routing,
             parent: cut.parent,
             links,
             explicit_symbol: if explicit {
@@ -553,9 +520,7 @@ impl Reconnect {
         aliases: &mut Aliases,
         ids: &mut BatchIds,
         change: &mut Change,
-        policy: Option<&crate::policy::RoutingPolicy>,
     ) -> Result<()> {
-        let policy = policy.or(self.policy.as_ref());
         if let Some(symbol) = &self.explicit_symbol
             && circuit(project, self.child)?.appearance.as_ref() != Some(symbol)
         {
@@ -567,10 +532,16 @@ impl Reconnect {
         let mut instance = project
             .instance(self.child, Point::ZERO)
             .expect("new definition");
-        instance.position = match self.position {
-            Some(p) => p,
-            None => placement(circuit(project, self.owner)?, &instance, self.center)?,
-        };
+        instance.position = placement(
+            circuit(project, self.owner)?,
+            &instance,
+            self.center,
+            self.position,
+        )
+        .map_err(|mut e| {
+            e.details["circuit"] = self.owner.into();
+            e
+        })?;
         let value = &mut change.value;
         value["position"] = json!(coords(instance.position));
         let mut item = json!({"circuit":self.owner,"circuit_id":self.child,"position":coords(instance.position)});
@@ -597,7 +568,10 @@ impl Reconnect {
         )?;
         value["instance_id"] = id.into();
         value["instance_agent_id"] = item["agent_id"].take();
-        let mut requests = Vec::new();
+        let mut bank = Bank {
+            options: self.routing,
+            ..Default::default()
+        };
         let mut symbol = json!({});
         crate::project::appearance::describe(
             &project.circuit(self.child).unwrap().interface(),
@@ -616,169 +590,167 @@ impl Reconnect {
             }
             return Ok(());
         }
-        for mut link in self.links {
-            let pin = link.pin;
-            let external = std::mem::take(&mut link.ports);
-            let port = (id, ports[&pin]);
-            self.parent.insert(port, self.parent[&external[0]]);
-            if link.guide.is_some() {
-                link.pin = id;
-                link.ports = external;
-                guided(project, self.owner, &link, port.1, ids, change)?;
-                continue;
-            }
-            if policy.is_some() {
-                let name = circuit(project, self.child)?
-                    .component(pin)
-                    .unwrap()
-                    .label
-                    .clone();
-                add_requests(&mut requests, port, &external, Some(name));
-            } else {
-                route(
-                    project,
-                    self.owner,
-                    port,
-                    &external,
-                    self.fallback,
-                    ids,
-                    change,
-                )?;
-            }
+        for link in self.links {
+            let port = (id, ports[&link.pin]);
+            self.parent.insert(port, self.parent[&link.ports[0]]);
+            let name = circuit(project, self.child)?
+                .component(link.pin)
+                .unwrap()
+                .label
+                .clone();
+            bank.push(port, link, Some(name));
         }
-        if let Some(policy) = policy {
-            connect::batch(project, self.owner, &requests, policy, ids, change)?;
-        }
+        bank.route(project, self.owner, "outside", &self.policy, ids, change)?;
         cut::verify(circuit(project, self.owner)?, &self.parent)?;
         Ok(())
     }
 }
 
-fn guided(
-    project: &mut Project,
-    owner: Id,
-    link: &Link,
-    index: usize,
-    ids: &mut BatchIds,
-    change: &mut Change,
-) -> Result<()> {
-    let mut endpoints = vec![(link.pin, index)];
-    endpoints.extend_from_slice(&link.ports);
-    let routed = connect::route(
-        project,
-        owner,
-        &endpoints,
-        slew_core::routing::RouteStyle::Wire,
-        None,
-        link.guide.as_ref(),
-        ids,
-    )
-    .map_err(|mut e| {
-        e.details["field_path"] = link.field.clone().into();
-        e
-    })?;
-    change.routed.entry(owner).or_default().extend(routed.wires);
-    check_limits(project)
+#[derive(Default, Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(default)]
+struct BankOptions {
+    order: connect::Order,
+    allow_reverse: bool,
 }
 
-// Both sides of an automatic extraction can have dense banks of new
-// terminals. Negotiate each bank together, sharing the root on wide nets.
-fn add_requests(
-    requests: &mut Vec<slew_core::routing::NetRequest>,
-    root: Port,
-    ports: &[Port],
-    name: Option<String>,
-) {
-    for chunk in ports.chunks(63) {
-        let mut endpoints = vec![root];
-        endpoints.extend_from_slice(chunk);
-        requests.push(slew_core::routing::NetRequest {
-            endpoints,
-            name: name.clone(),
-            ..Default::default()
-        });
+/// Keep each chunk's original cut witness beside the resolved router request.
+#[derive(Default)]
+struct Bank {
+    options: BankOptions,
+    requests: Vec<slew_core::routing::NetRequest>,
+    fields: Vec<(usize, String)>,
+}
+impl Bank {
+    fn push(&mut self, root: Port, link: Link, name: Option<String>) {
+        for chunk in link.ports.chunks(63) {
+            let mut endpoints = vec![root];
+            endpoints.extend_from_slice(chunk);
+            self.requests.push(slew_core::routing::NetRequest {
+                endpoints,
+                constraints: slew_core::routing::RouteConstraints {
+                    allow_reverse: Some(self.options.allow_reverse && link.guide.is_none()),
+                    ..Default::default()
+                },
+                guide: link.guide.clone(),
+                name: name.clone(),
+                ..Default::default()
+            });
+            self.fields.push((link.boundary, link.field.clone()));
+        }
+    }
+    fn route(
+        self,
+        project: &mut Project,
+        owner: Id,
+        side: &str,
+        policy: &crate::policy::RoutingPolicy,
+        ids: &mut BatchIds,
+        change: &mut Change,
+    ) -> Result<()> {
+        let (outcomes, summary) = connect::batch(
+            project,
+            owner,
+            &self.requests,
+            policy,
+            ids,
+            change,
+            matches!(self.options.order, connect::Order::Request),
+        )
+        .map_err(|mut e| {
+            e.details["side"] = side.into();
+            if let Some(i) = e.details["net_index"].as_u64()
+                && let Some((index, path)) = self.fields.get(i as usize)
+            {
+                e.details["boundary_index"] = (*index).into();
+                guide_path(&mut e, path);
+            }
+            e
+        })?;
+        change.value["routing"][side] = json!({"nets":outcomes,"summary":summary});
+        Ok(())
     }
 }
 
-fn placement(c: &Circuit, instance: &Component, center: Point) -> Result<Point> {
+fn guide_path(e: &mut Error, prefix: &str) {
+    let path = e.details["field_path"].as_str().unwrap_or("");
+    e.details["field_path"] =
+        if path.starts_with("waypoints") || path.starts_with("trunk") || path == "route_mode" {
+            format!("{prefix}.{path}")
+        } else {
+            prefix.to_owned()
+        }
+        .into();
+}
+
+fn placement(
+    c: &Circuit,
+    instance: &Component,
+    center: Point,
+    explicit: Option<Point>,
+) -> Result<Point> {
     let (a, b) = instance.grid_bounds();
-    let origin = Point::snapped(
-        (center.x - (a.x + b.x) / 2) as f32,
-        (center.y - (a.y + b.y) / 2) as f32,
+    let origin = explicit.unwrap_or_else(|| {
+        Point::snapped(
+            (center.x - (a.x + b.x) / 2) as f32,
+            (center.y - (a.y + b.y) / 2) as f32,
+        )
+    });
+    let ports = instance.ports();
+    let mut obstacles = Vec::new();
+    for part in &c.components {
+        obstacles.push(("component_id", part.id, part.grid_bounds()));
+        obstacles.extend(
+            part.ports()
+                .into_iter()
+                .map(|p| ("component_id", part.id, (p, p))),
+        );
+    }
+    obstacles.extend(
+        c.wires
+            .iter()
+            .map(|w| ("wire_id", w.id, (w.a.min(w.b), w.a.max(w.b)))),
     );
-    let mut obstacles: Vec<_> = c.components.iter().map(Component::grid_bounds).collect();
-    obstacles.extend(c.wires.iter().map(|w| (w.a.min(w.b), w.a.max(w.b))));
-    // Search around the selection if centering would overlap a retained
-    // component or create an electrical junction on a retained wire.
-    for radius in 0i32..=24 {
+    let limit = if explicit.is_some() { 0 } else { 24 };
+    let mut samples = Vec::new();
+    let mut attempts = Vec::new();
+    let mut count = 0;
+    let mut blockers = 0;
+    for radius in 0i32..=limit {
         for dx in -radius..=radius {
             let dy = radius - dx.abs();
-            for y in [dy, -dy] {
+            for y in [dy, -dy].into_iter().take(if dy == 0 { 1 } else { 2 }) {
                 let p = origin + Point::new(dx * 10, y * 10);
+                count += 1;
                 let (min, max) = (p + a, p + b);
-                if point(coords(p)).is_ok()
-                    && !obstacles.iter().any(|(lo, hi)| {
+                let out = point(coords(p)).is_err()
+                    || ports.iter().any(|&q| point(coords(q + p)).is_err());
+                let conflict = obstacles.iter().find(|(_, _, (lo, hi))| {
+                    let touches = |min: Point, max: Point| {
                         min.x <= hi.x && min.y <= hi.y && max.x >= lo.x && max.y >= lo.y
-                    })
-                {
+                    };
+                    touches(min, max) || ports.iter().any(|&q| touches(p + q, p + q))
+                });
+                if !out && conflict.is_none() {
                     return Ok(p);
+                }
+                if let Some(&(key, id, (lo, hi))) = conflict {
+                    blockers += 1;
+                    if samples.len() < 8 {
+                        samples.push(json!({key:id,"bounds":[coords(lo),coords(hi)],"position":coords(p),"reason":"overlap"}));
+                    }
+                }
+                if attempts.len() < 8 {
+                    attempts.push(json!({"kind":"placement","bounds":[coords(min),coords(max)],"position":coords(p),"pops_used":0,"rejected":if out{"out_of_range"}else{"overlap"}}));
                 }
             }
         }
     }
-    let mut error = Error::new(
-        "route_blocked",
-        "No clear instance position near this selection. Supply position.",
+    let mut e = Error::new(
+        "placement_blocked",
+        "No clear instance placement among the tested positions.",
     );
-    let (min, max) = (origin + a, origin + b);
-    let blockers: Vec<_> = obstacles
-        .iter()
-        .enumerate()
-        .filter(|(_, (lo, hi))| min.x <= hi.x && min.y <= hi.y && max.x >= lo.x && max.y >= lo.y)
-        .take(8)
-        .map(|(i, &(lo, hi))| {
-            let mut item = json!({"bounds":[coords(lo),coords(hi)]});
-            if let Some(component) = c.components.get(i) {
-                item["component_id"] = component.id.into();
-            } else {
-                item["wire_id"] = c.wires[i - c.components.len()].id.into();
-            }
-            item
-        })
-        .collect();
-    error.details = json!({"phase":"placement","reason":"instance_placement","blockers":blockers,
-        "position":coords(origin),"bounds":[coords(min),coords(max)],"radius":240});
-    Err(error)
-}
-
-fn route(
-    project: &mut Project,
-    owner: Id,
-    root: Port,
-    ports: &[Port],
-    fallback: RouteFallback,
-    ids: &mut BatchIds,
-    change: &mut Change,
-) -> Result<()> {
-    // The common root joins chunks on fan-outs larger than one router call.
-    for chunk in ports.chunks(63) {
-        let mut endpoints = vec![root];
-        endpoints.extend_from_slice(chunk);
-        let route = connect::route(
-            project,
-            owner,
-            &endpoints,
-            fallback.style(),
-            None,
-            None,
-            ids,
-        )?;
-        change.routed.entry(owner).or_default().extend(route.wires);
-        for mut t in route.tunnels {
-            t["circuit"] = owner.into();
-            change.value["tunnels"].as_array_mut().unwrap().push(t);
-        }
-        check_limits(project)?;
-    }
-    Ok(())
+    e.details = json!({"phase":"placement","side":"outside","field_path":"position","reason":if explicit.is_some(){"instance_collision"}else{"placement_exhausted"},
+        "position":coords(origin),"bounds":[coords(origin+a),coords(origin+b)],"radius":limit*10,"blockers":samples,"blocker_count":blockers,
+        "attempts":attempts,"candidate_count":count,"truncated":count>8,"windows":[],"contact_proof":[],"pops_used":0,"rejected_alternatives":attempts});
+    Err(e)
 }

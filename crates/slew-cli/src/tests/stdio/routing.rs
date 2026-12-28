@@ -334,8 +334,8 @@ fn project_metrics_locate_layout_defects_without_changing_electrical_checks() {
             {"op":"add_component","kind":"Pin","position":[50,0],"circuit":1},
             {"op":"add_component","kind":"Pin","position":[70,20],"circuit":1},
             {"op":"add_component","kind":"Pin","position":[0,10],"circuit":1},
-            {"op":"add_wire","from":[0,10],"to":[100,10],"circuit":1},
-            {"op":"add_wire","from":[80,-40],"to":[80,40],"circuit":1}
+            {"op":"add_raw_wire","from":[0,10],"to":[100,10],"circuit":1},
+            {"op":"add_raw_wire","from":[80,-40],"to":[80,40],"circuit":1}
         ]}),
     );
     let before = peer.data("project_snapshot", args.clone());

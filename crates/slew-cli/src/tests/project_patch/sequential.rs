@@ -47,7 +47,7 @@ fn flip_flop_layout_edit_keeps_the_inverted_output_connected_on_reopen() {
         .patch(
             json!([
                 {"op":"add_component","circuit":1,"kind":"D Flip-Flop","position":[200,200]},
-                {"op":"add_wire","circuit":1,"from":[200,240],"to":[300,240]}
+                {"op":"add_raw_wire","circuit":1,"from":[200,240],"to":[300,240]}
             ]),
             false,
         )

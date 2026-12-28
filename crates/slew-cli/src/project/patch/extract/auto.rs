@@ -18,12 +18,8 @@ pub struct AutoPartition {
     groups: Option<Vec<Group>>,
     #[serde(default)]
     policy: AuthoringPolicy,
-    #[serde(
-        default,
-        deserialize_with = "crate::supplied",
-        skip_serializing_if = "Option::is_none"
-    )]
-    intent: Option<crate::policy::Intent>,
+    #[serde(flatten)]
+    routing: BankOptions,
     #[serde(
         default,
         deserialize_with = "crate::supplied",
@@ -195,9 +191,7 @@ impl AutoPartition {
         previous: &mut [Change],
     ) -> Result<()> {
         let owner = self.scope.required(project, aliases)?;
-        self.policy
-            .routing
-            .validate_intent(self.intent, "policy.routing")?;
+        self.policy.routing.validate("policy.routing")?;
         let parent = circuit(project, owner)?;
         super::super::remap(owner, previous, &ids.normalize_wires(owner, parent)?)?;
         let before = counts(parent);
@@ -231,9 +225,8 @@ impl AutoPartition {
                 boundaries: group.boundaries,
                 appearance: group.appearance,
                 position: group.position,
-                fallback: None,
-                intent: self.intent,
-                policy: None,
+                policy: routing.clone(),
+                routing: self.routing,
             };
             let mut step = Change {
                 checks: vec![],
@@ -241,7 +234,17 @@ impl AutoPartition {
                 value: json!({}),
                 routed: BTreeMap::new(),
             };
-            let plan = spec.prepare(project, aliases, ids, &mut step, previous, Some(routing))?;
+            let group_error = |mut e: Error| {
+                e.details["group_index"] = group_index.into();
+                let path = e.details["field_path"].as_str().unwrap_or("");
+                if !path.starts_with("groups[") && !path.starts_with("policy.") {
+                    e.details["field_path"] = format!("groups[{group_index}].{path}").into();
+                }
+                e
+            };
+            let plan = spec
+                .prepare(project, aliases, ids, &mut step, previous)
+                .map_err(group_error)?;
             let child = plan.child;
             let ports = plan.links.len();
             let count = circuit(project, child)?.components.len();
@@ -259,7 +262,8 @@ impl AutoPartition {
                     .target
                     .apply(project, aliases, Some(&layout), &mut json!({}))?;
             }
-            plan.finish(project, aliases, ids, &mut step, Some(routing))?;
+            plan.finish(project, aliases, ids, &mut step)
+                .map_err(group_error)?;
             if result.planning {
                 chosen.extend(
                     step.value["candidate_ids"]
@@ -277,7 +281,7 @@ impl AutoPartition {
             }
             extracted.push(json!({"circuit_id":child,"name":spec.name,"component_count":spec.components.len(),"port_count":ports,
                 "boundary_pins":step.value["boundary_pins"],"slots":step.value["slots"],"generated_components":count-spec.components.len(),"moved_components":step.value["moved_components"].take(),
-                "instance_id":step.value["instance_id"],"position":step.value["position"]}));
+                "routing":step.value["routing"],"instance_id":step.value["instance_id"],"position":step.value["position"]}));
         }
         aliases.prefix.clear();
         if let Some(source) = original {

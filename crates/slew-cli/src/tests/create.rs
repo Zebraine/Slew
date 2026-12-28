@@ -130,7 +130,7 @@ fn seeded_creation_is_reproducible_across_services_and_previews() {
                 {"op":"add_component","kind":"subcircuit","circuit":1,"circuit_target_alias":"unit","position":[100,0]},
                 {"op":"update_component","alias":"a.0-pin","properties":{"label":"Data"}},
                 {"op":"set_main_circuit","alias":"unit"},
-                {"op":"add_wire","circuit_alias":"unit","from":[0,0],"to":[80,0]}
+                {"op":"add_raw_wire","circuit_alias":"unit","from":[0,0],"to":[80,0]}
             ]})
         };
         let dry = call(&mut service, "project_patch", patch(true)).unwrap();
@@ -554,7 +554,7 @@ fn protocol2_directions_preserve_seeded_component_wire_and_native_bytes() {
         let id = &created["session_id"];
         let changes=call(&mut service,"project_patch",json!({"session":id,"inspect":["diff"],"ops":[
             {"op":"add_component","circuit":1,"kind":"Pin","position":[0,0],"properties":{"facing":"west","label_facing":"north","label":"West"}},
-            {"op":"add_wire","circuit":1,"from":[0,0],"to":[80,0]}
+            {"op":"add_raw_wire","circuit":1,"from":[0,0],"to":[80,0]}
         ]})).unwrap();
         assert_eq!(changes["changes"][0]["agent_id"], component);
         assert_eq!(

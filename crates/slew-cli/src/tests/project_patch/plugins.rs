@@ -264,7 +264,7 @@ fn moving_a_plugin_reroutes_attached_wire_and_removing_last_keeps_source() {
     fs::copy(module(), f.path.with_file_name("input.wasm")).unwrap();
     let added = f
         .patch(
-            json!([add(), {"op":"add_wire","circuit":1,"from":[100,300],"to":[200,300]}]),
+            json!([add(), {"op":"add_raw_wire","circuit":1,"from":[100,300],"to":[200,300]}]),
             false,
         )
         .unwrap();

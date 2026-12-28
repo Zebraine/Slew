@@ -7,9 +7,9 @@ fn normalized_wire_joins_aliases_and_estimated_labels() {
         {"op":"add_component","circuit":1,"kind":"Splitter","position":[300,0]},
         {"op":"add_component","circuit":1,"kind":"PLA ROM","position":[0,0],"properties":{"label":"Logic"}},
         {"op":"add_component","circuit":1,"kind":"PLA ROM","position":[10,0],"properties":{"label":"Other"}},
-        {"op":"add_wire","circuit":1,"from":[-20,-10],"to":[20,-10]},
-        {"op":"add_wire","circuit":1,"from":[20,-10],"to":[90,-10]},
-        {"op":"add_wire","circuit":1,"from":[30,-60],"to":[30,20]},
+        {"op":"add_raw_wire","circuit":1,"from":[-20,-10],"to":[20,-10]},
+        {"op":"add_raw_wire","circuit":1,"from":[20,-10],"to":[90,-10]},
+        {"op":"add_raw_wire","circuit":1,"from":[30,-60],"to":[30,20]},
         {"op":"add_component","circuit":1,"kind":"NOT Gate","position":[500,0],"properties":{"bits":4,"label":"Flip"}}
     ]})).unwrap();
     let ids = &reply["diff"]["circuits"][0]["wire_ids"];
@@ -84,7 +84,7 @@ fn preview_relative_geometry_revision_and_interface_contacts() {
         {"op":"add_component","kind":"Pin","circuit_alias":"child","position":[0,0],"properties":{"label":"A"}},
         {"op":"add_component","kind":"subcircuit","circuit":1,"circuit_target_alias":"child","position":[200,100],"alias":"unit","properties":{"facing":"south"}},
         {"op":"add_component","kind":"NOT Gate","circuit":1,"position":{"x":{"of":{"alias":"unit"},"port":"A","self_port":"in0"},"y":{"of":{"alias":"unit"},"feature":"visual.bottom","delta":41,"snap":"ceil"}},"properties":{"facing":"south"}},
-        {"op":"add_wire","circuit":1,"from":{"x":{"of":{"alias":"unit"},"port":0},"y":{"of":{"alias":"unit"},"port":0}},"to":{"x":{"of":{"alias":"unit"},"port":0},"y":-50}}
+        {"op":"add_raw_wire","circuit":1,"from":{"x":{"of":{"alias":"unit"},"port":0},"y":{"of":{"alias":"unit"},"port":0}},"to":{"x":{"of":{"alias":"unit"},"port":0},"y":-50}}
     ]});
     let dry = b.call("project_patch", args.clone()).unwrap();
     assert_eq!(before, b.snapshot());

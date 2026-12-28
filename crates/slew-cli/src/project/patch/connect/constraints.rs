@@ -4,9 +4,10 @@ use crate::policy::HardLimits;
 use routing::RouteConstraints;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Default, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Order {
+pub enum Order {
+    #[default]
     Request,
     Optimized,
 }
@@ -49,6 +50,8 @@ pub struct Controls {
         skip_serializing_if = "Option::is_none"
     )]
     allow_reverse: Option<bool>,
+    #[serde(default)]
+    tap_search: routing::TapSearch,
     #[serde(
         default,
         deserialize_with = "crate::supplied",
@@ -79,9 +82,6 @@ impl Controls {
         }
     }
 
-    pub(super) fn exact_tunnel(&self) -> bool {
-        matches!(self.name_mode, Some(NameMode::Exact))
-    }
     pub(super) fn checked(&self) -> bool {
         self.hard_limits.is_some()
             || self.root.is_some()
@@ -102,7 +102,9 @@ impl Controls {
         name: Option<&str>,
     ) -> Result<RouteConstraints> {
         let mut result = RouteConstraints {
-            exact_name: matches!(self.name_mode, Some(NameMode::Exact)),
+            exact_name: matches!(self.name_mode, Some(NameMode::Exact))
+                || self.name_mode.is_none() && name.is_some(),
+            tap_search: self.tap_search,
             allow_reverse: self.allow_reverse,
             ..Default::default()
         };
@@ -150,6 +152,22 @@ impl Controls {
             let at = axes.point(&tap.at, None, &format!("{path}.at"))?;
             result.taps.push((p, at));
         }
+        if self.allow_reverse == Some(true)
+            && (result.fixed() || guide.is_some() || style == RouteStyle::Tunnel)
+        {
+            return Err(field_error(
+                "allow_reverse",
+                "Reversal is available only for automatic wire searches without fixed roots or taps.",
+            ));
+        }
+        if self.tap_search == routing::TapSearch::Bounded
+            && (result.taps.is_empty() || guide.is_some_and(|g| g.mode == RouteMode::Direct))
+        {
+            return Err(field_error(
+                "tap_search",
+                "Bounded search requires pinned automatic or guided branches.",
+            ));
+        }
         if result.fixed() && style == RouteStyle::Tunnel {
             return Err(field_error(
                 "style",
@@ -162,14 +180,15 @@ impl Controls {
                 "Use taps with an automatic tree or a trunk, without waypoints.",
             ));
         }
-        if result.exact_name
-            && (name.is_some_and(|v| {
-                v.trim() != v
-                    || v.is_empty()
-                    || v.chars().count() > 64
-                    || v.chars().any(char::is_control)
-            }) || style == RouteStyle::Tunnel && name.is_none())
-        {
+        if result.exact_name && name.is_none() {
+            return Err(field_error("name_mode", "Exact naming requires a name."));
+        }
+        if name.is_some_and(|v| {
+            v.trim() != v
+                || v.is_empty()
+                || v.chars().count() > 64
+                || v.chars().any(char::is_control)
+        }) {
             return Err(field_error(
                 "name",
                 "Use an exact nonblank tunnel name of at most 64 characters.",
@@ -181,12 +200,16 @@ impl Controls {
 
 pub(in crate::project::patch) struct Verification {
     owner: Id,
-    index: Option<usize>,
+    pub(super) index: Option<usize>,
     ports: Vec<(Id, usize)>,
     constraints: RouteConstraints,
     limits: Option<HardLimits>,
     evidence: Value,
     original_wires: Vec<Id>,
+    spine: Vec<(slew_core::Point, slew_core::Point)>,
+    lineage: Vec<BTreeSet<Id>>,
+    labels: Vec<(Id, String)>,
+    pub(super) original_ports: Vec<(Id, usize)>,
     pub(in crate::project::patch) wires: Vec<Id>,
 }
 
@@ -223,8 +246,8 @@ impl Verification {
         let evidence = json!({"request_index":index.unwrap_or(0),"trial_index":net.trial_index,"pass_index":net.pass,
             "name_mode":if constraints.exact_name {"exact"} else {"automatic"},
             "costs":{"crossing":net.crossing_cost,"turn":net.turn_cost,"pop_limit":net.pop_limit},
-            "allow_reverse":index.is_some()&&constraints.reversible()&&guide.is_none(),"root":{"id":root.0,"port":root.1},"taps":taps,"reversed":net.reversed,"guide":guide,
-            "tunnel_trigger":net.tunnel_trigger,"hard_limits":limits});
+            "allow_reverse":constraints.reversible()&&guide.is_none(),"root":{"id":root.0,"port":root.1},"taps":taps,"reversed":net.reversed,"guide":guide,
+            "junctions":[],"tunnel_trigger":net.tunnel_trigger,"hard_limits":limits});
         Self {
             owner,
             index,
@@ -233,8 +256,164 @@ impl Verification {
             limits,
             evidence,
             original_wires: wires.to_vec(),
+            spine: vec![],
+            lineage: vec![],
+            labels: vec![],
+            original_ports: vec![],
             wires: wires.to_vec(),
         }
+    }
+
+    pub(super) fn capture(
+        &mut self,
+        project: &Project,
+        spine: Vec<(slew_core::Point, slew_core::Point)>,
+        tunnels: &[Value],
+        policy: &RoutingPolicy,
+        ordered: bool,
+        net: &routing::NetRoute,
+    ) -> Result<()> {
+        if self.constraints.exact_name {
+            self.labels = tunnels
+                .iter()
+                .map(|t| {
+                    (
+                        t["id"].as_u64().unwrap(),
+                        t["label"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect();
+        }
+        let c = &project.circuit(self.owner).unwrap().circuit;
+        for &(a, b) in &spine {
+            let ids = c
+                .wires
+                .iter()
+                .filter(|w| (w.a, w.b) == (a, b) || (w.b, w.a) == (a, b))
+                .map(|w| w.id)
+                .collect::<BTreeSet<_>>();
+            if ids.len() != 1 {
+                return Err(self.error("taps", "Missing or ambiguous source spine segment."));
+            }
+            self.original_wires.extend(&ids);
+            self.lineage.push(ids);
+        }
+        self.evidence["spine"] = spine
+            .iter()
+            .map(|&(a, b)| json!([point(a), point(b)]))
+            .collect();
+        self.spine = spine;
+        self.evidence["policy"] = json!(policy);
+        self.evidence["order"] = if ordered { "request" } else { "optimized" }.into();
+        self.evidence["tap_search"] = json!(self.constraints.tap_search);
+        let mut order = self.ports.clone();
+        if net.reversed {
+            order.reverse();
+        }
+        self.evidence["endpoint_order"] = json!(order);
+        evidence(&mut self.evidence, &net.attempts);
+        Ok(())
+    }
+
+    pub(in crate::project::patch) fn remap_spine(
+        &mut self,
+        mapped: &BTreeMap<Id, BTreeSet<Id>>,
+        count: &mut usize,
+    ) -> Result<()> {
+        for ids in &mut self.lineage {
+            *ids = ids
+                .iter()
+                .flat_map(|id| mapped.get(id).into_iter().flatten().copied())
+                .collect();
+            *count += ids.len();
+            crate::project::journal::bound(*count, "spine_survivors")?;
+        }
+        Ok(())
+    }
+
+    fn verify_spine(&self, c: &slew_core::Circuit, subjects: &mut BTreeSet<Id>) -> Result<()> {
+        for (i, (&(a, b), ids)) in self.spine.iter().zip(&self.lineage).enumerate() {
+            let lo = a.min(b);
+            let hi = a.max(b);
+            let mut spans = c
+                .wires
+                .iter()
+                .filter(|w| {
+                    ids.contains(&w.id)
+                        && if a.y == b.y {
+                            w.horizontal() && w.a.y == a.y
+                        } else {
+                            !w.horizontal() && w.a.x == a.x
+                        }
+                })
+                .map(|w| (w.a.min(w.b).max(lo), w.a.max(w.b).min(hi)))
+                .filter(|(x, y)| x < y)
+                .collect::<Vec<_>>();
+            spans.sort_unstable();
+            let mut cursor = lo;
+            let mut ambiguous = false;
+            for (x, y) in spans {
+                if cursor != x {
+                    ambiguous = cursor > x;
+                    break;
+                }
+                cursor = y;
+            }
+            if cursor != hi || ambiguous {
+                subjects.extend(ids);
+                let mut e = self.error("taps", "A spine segment was removed or became ambiguous.");
+                e.details["reason"] = if ambiguous {
+                    "ambiguous_spine"
+                } else {
+                    "removed_spine"
+                }
+                .into();
+                e.details["spine_index"] = i.into();
+                e.details["segment"] = json!([point(a), point(b)]);
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_contacts(&self, c: &slew_core::Circuit, subjects: &mut BTreeSet<Id>) -> Result<()> {
+        if let Err(failure) =
+            routing::verify_taps(c, &self.ports, &self.constraints.taps, &self.spine)
+        {
+            if let RouteError::AtTap { error, .. } = &failure
+                && let RouteError::Bypass { path } = error.as_ref()
+            {
+                // Only writers along the first-contact witness contributed to
+                // this bypass. Other arms of the final net can be unrelated.
+                let edges = path
+                    .windows(2)
+                    .map(|p| (p[0].min(p[1]), p[0].max(p[1])))
+                    .collect::<BTreeSet<_>>();
+                let points = path.iter().copied().collect::<BTreeSet<_>>();
+                subjects.clear();
+                subjects.extend(
+                    c.wires
+                        .iter()
+                        .filter(|w| edges.contains(&(w.a.min(w.b), w.a.max(w.b))))
+                        .map(|w| w.id),
+                );
+                subjects.extend(
+                    c.components
+                        .iter()
+                        .filter(|part| part.ports().iter().any(|p| points.contains(p)))
+                        .map(|part| part.id),
+                );
+            }
+            let mut e = route_error(failure, self.owner, &self.ports, None);
+            e.details["phase"] = "normalize".into();
+            if let Some(i) = e.details["tap_index"].as_u64() {
+                let port = self.constraints.taps[i as usize].0;
+                e.details["endpoint_index"] =
+                    json!(self.original_ports.iter().position(|p| *p == port));
+            }
+            return Err(indexed(e, self.index));
+        }
+        Ok(())
     }
 
     fn record(
@@ -299,9 +478,8 @@ pub(in crate::project::patch) fn verify(
             let mut validate = || {
                 // Explanation alone cannot constrain later edits. A split or
                 // removed net has no single final metric to attribute to this route.
-                let enforce = check.constraints.fixed()
-                    || check.constraints.exact_name
-                    || check.limits.is_some();
+                let enforce =
+                    check.constraints.fixed() || !check.labels.is_empty() || check.limits.is_some();
                 let Some(def) = project.circuit(check.owner) else {
                     if enforce {
                         subjects = BTreeSet::from([0]);
@@ -311,21 +489,49 @@ pub(in crate::project::patch) fn verify(
                     return Ok(());
                 };
                 let c = &def.circuit;
-                let (ports, metrics, wires) = sheets.entry(check.owner).or_insert_with(|| {
-                    let topology = c.connectivity();
-                    let ports = topology
-                        .terminals
-                        .iter()
-                        .map(|t| ((t.component.id, t.index), t.net))
-                        .collect::<BTreeMap<_, _>>();
-                    let wires = c
-                        .wires
-                        .iter()
-                        .zip(topology.wire_nets)
-                        .map(|(w, n)| (w.id, n))
-                        .collect::<BTreeMap<_, _>>();
-                    (ports, c.route_measurements(), wires)
-                });
+                let (ports, metrics, wires, junctions) =
+                    sheets.entry(check.owner).or_insert_with(|| {
+                        let topology = c.connectivity();
+                        let ports = topology
+                            .terminals
+                            .iter()
+                            .map(|t| ((t.component.id, t.index), t.net))
+                            .collect::<BTreeMap<_, _>>();
+                        let wires = c
+                            .wires
+                            .iter()
+                            .zip(topology.wire_nets)
+                            .map(|(w, n)| (w.id, n))
+                            .collect::<BTreeMap<_, _>>();
+                        let mut junctions = BTreeMap::<usize, Vec<_>>::new();
+                        let mut points = c.junctions().into_iter().collect::<BTreeSet<_>>();
+                        for wire in &c.wires {
+                            for p in [wire.a, wire.b] {
+                                if points.remove(&p) {
+                                    junctions.entry(wires[&wire.id]).or_default().push(point(p));
+                                }
+                            }
+                        }
+                        for points in junctions.values_mut() {
+                            points.sort_unstable();
+                        }
+                        (ports, c.route_measurements(), wires, junctions)
+                    });
+                for (id, label) in &check.labels {
+                    if !c
+                        .component(*id)
+                        .is_some_and(|t| t.kind == slew_core::Kind::Tunnel && t.label == *label)
+                    {
+                        subjects.clear();
+                        subjects.insert(*id);
+                        let mut e = check.error("name", "An exact tunnel was removed or renamed.");
+                        e.details["reason"] = "altered_tunnel".into();
+                        e.details["component_id"] = (*id).into();
+                        e.details["name"] = label.clone().into();
+                        return Err(e);
+                    }
+                }
+                check.verify_spine(c, &mut subjects)?;
                 let Some(&net) = ports
                     .get(&check.ports[0])
                     .filter(|net| check.ports.iter().all(|p| ports.get(p) == Some(*net)))
@@ -339,6 +545,12 @@ pub(in crate::project::patch) fn verify(
                     return Ok(());
                 };
                 let metric = &metrics.top_longest_nets[net];
+                if let Some(points) = junctions.get(&net) {
+                    check.evidence["junctions"] = json!(points);
+                }
+                if !check.constraints.taps.is_empty() {
+                    check.verify_contacts(c, &mut subjects)?;
+                }
                 for (k, &(_, at)) in check.constraints.taps.iter().enumerate() {
                     if !c
                         .wires

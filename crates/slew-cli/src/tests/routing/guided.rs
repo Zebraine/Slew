@@ -17,7 +17,7 @@ fn trunk_errors_report_resolved_ports_and_leave_no_partial_edits() {
     for (fields, code, index, point) in [
         (json!({"trunk":null}), "invalid_arguments", None, None),
         (json!({"trunk":{"x":40,"y":20}}), "invalid_edit", None, None),
-        (json!({"trunk":{"x":43}}), "invalid_edit", None, None),
+        (json!({"trunk":{"x":43}}), "invalid_route", None, None),
         (
             json!({"trunk":[[40,40],[80]]}),
             "invalid_edit",
@@ -32,13 +32,13 @@ fn trunk_errors_report_resolved_ports_and_leave_no_partial_edits() {
         ),
         (
             json!({"trunk":[[40,40],[80,43]]}),
-            "invalid_edit",
+            "invalid_route",
             Some(1),
             Some([80, 43]),
         ),
         (
             json!({"trunk":{"x":40},"waypoints":[[40,40]]}),
-            "invalid_edit",
+            "invalid_route",
             None,
             None,
         ),
@@ -67,7 +67,7 @@ fn trunk_errors_report_resolved_ports_and_leave_no_partial_edits() {
                     {"endpoints":[a,a]}, {"endpoints":[a,b],"route_mode":"direct"}]})
             } else {
                 json!({"op":"connect_ports","circuit":1,"from":a,"to":b,
-                    "route_mode":"direct","fallback":"tunnel"})
+                    "route_mode":"direct","policy":{"tunnel_policy":"blocked"}})
             };
             let target = if batch { &mut op["nets"][1] } else { &mut op };
             target
@@ -93,7 +93,9 @@ fn trunk_errors_report_resolved_ports_and_leave_no_partial_edits() {
             }
             assert_eq!(err.details["circuit"], 1);
             assert_eq!(err.details["ports"], json!([[1, 0], [2, 0]]));
-            assert_eq!(err.details["net_index"], json!(batch.then_some(1)));
+            if batch {
+                assert_eq!(err.details["net_index"], 1);
+            }
             assert_eq!(err.details["waypoint_index"], json!(index));
             if fields["trunk"] == json!({"x":43}) || point == Some([80, 43]) {
                 assert_eq!(err.details["reason"], "off_grid");
@@ -107,7 +109,7 @@ fn trunk_errors_report_resolved_ports_and_leave_no_partial_edits() {
     }
     let mut ops = setup();
     ops.push(json!({"op":"connect_net","circuit":1,"endpoints":[a,b],
-        "trunk":{"y":40},"tunnel_name":"Bus"}));
+        "trunk":{"y":40},"name":"Bus"}));
     let err = board.patch(json!(ops), false).unwrap_err();
     assert_eq!(err.code, "invalid_edit");
     assert!(err.message.contains("tunnel name"));
@@ -160,7 +162,7 @@ fn guide_errors_identify_the_failing_net_and_roll_back_the_patch() {
         ),
         (
             json!({"route_mode":"direct","style":"tunnel"}),
-            "invalid_route",
+            "invalid_edit",
             Value::Null,
             Value::Null,
         ),
@@ -170,7 +172,7 @@ fn guide_errors_identify_the_failing_net_and_roll_back_the_patch() {
                 json!({"op":"route_nets","circuit":1,"policy":{"tunnel_policy":"auto"},
                     "nets":[{"endpoints":[a,a]}, {"endpoints":[a,b]}]})
             } else {
-                json!({"op":"connect_ports","circuit":1,"from":a,"to":b,"fallback":"tunnel"})
+                json!({"op":"connect_ports","circuit":1,"from":a,"to":b,"policy":{"tunnel_policy":"blocked"}})
             };
             let target = if batch { &mut op["nets"][1] } else { &mut op };
             target
@@ -207,13 +209,13 @@ fn connect_net_accepts_two_terminals_and_rejects_ambiguous_or_malformed_guides()
         "waypoints":[{"x":40},{"y":40},[160,60]],"route_mode":"guided","corner":"vh"}));
     let preview = board.patch(json!(ops), true).unwrap();
     assert_eq!(preview["changes"][3]["mode"], "wire");
-    assert_eq!(preview["changes"][3]["fallback"], "error");
+    assert!(preview["changes"][3].get("fallback").is_none());
     assert_eq!(preview["changes"][3]["waypoints"], ops[3]["waypoints"]);
     let mut named = ops.clone();
-    named[3]["fallback"] = json!("tunnel");
-    named[3]["tunnel_name"] = json!("Bus");
+    named[3]["policy"] = json!({"tunnel_policy":"auto"});
+    named[3]["name"] = json!("Bus");
     let err = board.patch(json!(named), true).unwrap_err();
-    assert_eq!(err.code, "invalid_route");
+    assert_eq!(err.code, "invalid_edit");
     assert!(err.message.contains("tunnel name"));
     ops[3]["endpoints"]
         .as_array_mut()
@@ -264,6 +266,8 @@ fn unguided_retry_keeps_request_indices_and_search_evidence() {
     b.patch(json!(ops), false).unwrap();
     let endpoints = json!([{"id":3,"port":0},{"id":4,"port":0}]);
     let mut op = json!({"op":"route_nets","circuit":1,"nets":[{"endpoints":[{"id":1,"port":0},{"id":2,"port":0}]},{"endpoints":endpoints}]});
+    op["nets"][1]["allow_reverse"] = true.into();
+    op["order"] = "optimized".into();
     let err = b.patch(json!([op]), false).unwrap_err();
     assert_eq!(err.code, "route_blocked");
     let d = err.details;
@@ -286,6 +290,7 @@ fn unguided_retry_keeps_request_indices_and_search_evidence() {
     assert_eq!(evidence["net_index"], 1);
     assert_eq!(evidence["trial_index"], 1);
     assert_eq!(evidence["leg"]["from"], json!([200, 200]));
+    op["nets"][1]["allow_reverse"] = false.into();
     op["nets"][1]["route_mode"] = "guided".into();
     let d = b.patch(json!([op]), true).unwrap_err().details;
     assert_eq!(d["leg"]["to"], json!([200, 200]));

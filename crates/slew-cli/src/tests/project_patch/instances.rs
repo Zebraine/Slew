@@ -39,7 +39,7 @@ fn nested_instances_derive_the_target_interface_and_follow_core_wire_routing() {
     }
     let wire_end = json!([at[0].as_i64().unwrap() - 80, at[1]]);
     f.patch(json!([
-        {"op":"add_wire","circuit":1,"from":at,"to":wire_end},
+        {"op":"add_raw_wire","circuit":1,"from":at,"to":wire_end},
         {"op":"update_component","circuit":2,"id":pin_id,"properties":{"bits":7,"label":"DATA"}},
         {"op":"rename_circuit","id":2,"name":"alu"},
         {"op":"update_component","circuit":1,"id":parent_id,"properties":{"position":[260,100],"facing":"south","label":"U1","font":{"bold":true}}},

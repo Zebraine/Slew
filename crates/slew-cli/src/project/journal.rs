@@ -664,7 +664,10 @@ impl Journal {
             }
         };
         e.details["attribution"] = attribution.into();
-        e.details["truncated"] = (ops.len() > MAX_EVIDENCE || subjects.len() > MAX_EVIDENCE).into();
+        e.details["truncated"] = (e.details["truncated"] == true
+            || ops.len() > MAX_EVIDENCE
+            || subjects.len() > MAX_EVIDENCE)
+            .into();
         e.details["op_indices"] = ops
             .into_iter()
             .take(MAX_EVIDENCE)

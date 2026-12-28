@@ -214,6 +214,54 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                     continue;
                 }
                 let child = format!("{path}.{key}");
+                if edit
+                    && (field == "routing"
+                        || (field == "policy"
+                            && !matches!(key.as_str(), "routing" | "subcircuits")))
+                {
+                    crate::policy::RoutingPolicy::deserialize(json!({key:item}))
+                        .map_err(|e| invalid(&child, e))?;
+                }
+                if edit && field == "hard_limits" {
+                    crate::policy::HardLimits::deserialize(json!({key:item}))
+                        .map_err(|e| invalid(&child, e))?;
+                }
+                if edit
+                    && (field == "net"
+                        || matches!(
+                            value["op"].as_str(),
+                            Some(
+                                "connect_ports"
+                                    | "connect_net"
+                                    | "route_nets"
+                                    | "auto_partition"
+                                    | "extract_subcircuit"
+                            )
+                        ))
+                {
+                    use crate::project::patch::connect;
+                    match key.as_str() {
+                        "intent" | "tunnel_name" | "fallback" => {
+                            return Err(invalid(&child, "Retired routing field."));
+                        }
+                        "order" => {
+                            connect::Order::deserialize(item).map_err(|e| invalid(&child, e))?;
+                        }
+                        "tap_search" | "name_mode" | "allow_reverse" => {
+                            connect::Controls::deserialize(json!({key:item}))
+                                .map_err(|e| invalid(&child, e))?;
+                        }
+                        "style" => {
+                            connect::Options::deserialize(json!({key:item}))
+                                .map_err(|e| invalid(&child, e))?;
+                        }
+                        "corner" | "route_mode" => {
+                            connect::GuideOptions::deserialize(json!({key:item}))
+                                .map_err(|e| invalid(&child, e))?;
+                        }
+                        _ => {}
+                    }
+                }
                 if edit && value["op"] == "layout_circuit" {
                     use slew_core::layout::{
                         ConnectivitySource, FanoutMode, TextPolicy, WireAction,
@@ -279,6 +327,7 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                             | "groups"
                             | "boundaries"
                             | "endpoints"
+                            | "contacts"
                             | "taps"
                             | "ports"
                             | "bindings"
@@ -310,7 +359,7 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                         check(tool, item, "endpoints", &child)?;
                     } else {
                         named(item, &child)?;
-                        check(tool, item, "", &child)?;
+                        check(tool, item, "net", &child)?;
                     }
                 } else {
                     if simulation && matches!(field, "watch" | "signals") {

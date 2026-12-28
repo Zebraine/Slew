@@ -5,6 +5,7 @@ use std::{fs, path::Path};
 mod batch;
 mod diagnostics;
 mod guided;
+mod strict;
 mod subcircuits;
 
 struct Board {
@@ -84,15 +85,15 @@ fn rejects_invalid_endpoints_and_rolls_back_the_entire_batch() {
             "invalid_arguments",
         ),
         (
-            json!({"op":"connect_ports","circuit":1,"from":pin,"to":pin,"tunnel_name":"bad"}),
+            json!({"op":"connect_ports","circuit":1,"from":pin,"to":pin,"name":"bad"}),
             "invalid_edit",
         ),
         (
-            json!({"op":"connect_ports","circuit":1,"from":pin,"to":pin,"fallback":"tunnel","tunnel_name":"x".repeat(65)}),
+            json!({"op":"connect_ports","circuit":1,"from":pin,"to":pin,"policy":{"tunnel_policy":"explicit"},"name":"x".repeat(65)}),
             "invalid_edit",
         ),
         (
-            json!({"op":"connect_ports","circuit":1,"from":pin,"to":pin,"fallback":"tunnel","tunnel_name":""}),
+            json!({"op":"connect_ports","circuit":1,"from":pin,"to":pin,"policy":{"tunnel_policy":"explicit"},"name":""}),
             "invalid_edit",
         ),
     ];
@@ -149,7 +150,7 @@ fn tunnel_fallback_is_atomic_and_reconnecting_via_persistent_id_is_a_noop() {
     assert_eq!(err.code, "route_blocked", "{err:?}");
     assert_eq!(err.details["op_index"], ops.len() - 1);
     assert_eq!(board.snapshot(), before);
-    ops.last_mut().unwrap()["fallback"] = json!("tunnel");
+    ops.last_mut().unwrap()["policy"] = json!({"tunnel_policy":"blocked"});
     let dry = board.patch(json!(ops), true).unwrap();
     assert_eq!(board.snapshot(), before);
     let result = board.patch(json!(ops), false).unwrap();
@@ -166,7 +167,7 @@ fn tunnel_fallback_is_atomic_and_reconnecting_via_persistent_id_is_a_noop() {
     }
     let again = board
         .patch(
-            json!([{"op":"connect_net","circuit":1,"style":"tunnel","endpoints":[
+            json!([{"op":"connect_net","circuit":1,"style":"tunnel","policy":{"tunnel_policy":"explicit"},"endpoints":[
         {"agent_id":result["changes"][0]["agent_id"],"port":0},
         {"id":result["changes"][1]["id"],"port":"IN"}]}]),
             false,
@@ -200,7 +201,7 @@ fn routes_a_plugin_and_its_parent_instance_by_semantic_port_name() {
         {"op":"add_component","circuit":1,"kind":"Pin","alias":"display","position":[320,0],
          "properties":{"output":true,"facing":"west","bits":8,"label":"Result"}},
         {"op":"connect_ports","circuit":1,"from":{"alias":"unit","port":"HeldKeys"},"to":{"alias":"display","port":"io"},
-         "style":"tunnel","fallback":"tunnel","tunnel_name":"KeysBus"}
+         "style":"tunnel","policy":{"tunnel_policy":"explicit"},"name":"KeysBus"}
     ]})).unwrap();
     assert!(
         changes["diff"]["fields"]
@@ -225,7 +226,7 @@ fn routes_a_plugin_and_its_parent_instance_by_semantic_port_name() {
 fn w1_intermediate_overflow_repaired_before_unrelated_final_constraint() {
     let mut b = Board::new();
     let wires: Vec<_> = (0..4095)
-        .map(|i| json!({"op":"add_wire","circuit":1,"from":[0,i*20],"to":[200,i*20]}))
+        .map(|i| json!({"op":"add_raw_wire","circuit":1,"from":[0,i*20],"to":[200,i*20]}))
         .collect();
     b.patch(json!(wires), false).unwrap();
     let before = b.snapshot();
@@ -383,7 +384,7 @@ fn w1_rerouted_wire_keeps_branches_before_normalization() {
     let preview = b
         .patch(
             json!([
-                {"op":"add_wire","circuit":1,"from":[0,0],"to":[300,0]},
+                {"op":"add_raw_wire","circuit":1,"from":[0,0],"to":[300,0]},
                 {"op":"add_component","circuit":1,"kind":"Pin","position":[100,0],"alias":"mid"},
                 {"op":"move_component","alias":"mid","position":[100,100]}
             ]),
@@ -435,9 +436,9 @@ fn w1_each_segment_tracks_only_its_own_cut_writers() {
     let result = b
         .patch(
             json!([
-                {"op":"add_wire","circuit":1,"from":[0,0],"to":[400,0]},
+                {"op":"add_raw_wire","circuit":1,"from":[0,0],"to":[400,0]},
                 {"op":"add_component","circuit":1,"kind":"Pin","position":[100,0]},
-                {"op":"add_wire","circuit":1,"from":[300,0],"to":[300,100]}
+                {"op":"add_raw_wire","circuit":1,"from":[300,0],"to":[300,100]}
             ]),
             true,
         )
