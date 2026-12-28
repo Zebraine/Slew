@@ -1,5 +1,6 @@
 //! Guides are planning instructions. Only the resulting wires enter a circuit,
 //! and the entire plan must succeed before any are applied.
+mod taps;
 mod trunk;
 
 use super::*;
@@ -292,11 +293,20 @@ impl Layout<'_> {
             }));
             leg.check_stops(anchors.iter().skip(1))?;
             let mut spine = leg.follow(&anchors, guide)?;
+            let spine_len = spine.wires.len();
             for t in &terminals[1..] {
                 leg.source = t.net;
-                if let Some((_, at)) = taps.iter().find(|(p, _)| *p == (t.component.id, t.index)) {
-                    leg.goals = spine.wires.iter().map(|&(a, b)| Rect::new(a, b)).collect();
-                    spine.wires.extend(leg.exact_branch(t.point, *at, guide)?);
+                let port = (t.component.id, t.index);
+                if let Some(index) = taps.iter().position(|(p, _)| *p == port) {
+                    let at = taps[index].1;
+                    leg.goals = spine.wires[..spine_len]
+                        .iter()
+                        .map(|&(a, b)| Rect::new(a, b))
+                        .collect();
+                    spine.wires.extend(
+                        leg.exact_branch(t.point, at, guide)
+                            .map_err(|error| error.at_tap(index, port, at))?,
+                    );
                 } else {
                     let mut window = Rect::new(t.point, terminals[0].point);
                     leg.goals = vec![Rect::new(terminals[0].point, terminals[0].point)];
@@ -317,6 +327,7 @@ impl Layout<'_> {
                     spine.wires.extend(branch);
                 }
             }
+            leg.check_attachments(terminals, taps, &spine.wires, spine_len)?;
             spine
         } else {
             let anchors = guide.anchors(terminals[0].point, terminals[1].point)?;

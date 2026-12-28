@@ -369,7 +369,7 @@ impl Options {
         &self,
         project: &mut Project,
         scope: &Scope,
-        endpoints: impl ExactSizeIterator<Item = &'a Endpoint>,
+        endpoints: impl ExactSizeIterator<Item = &'a Endpoint> + Clone,
         guide: &GuideOptions,
         controls: &Controls,
         aliases: &Aliases,
@@ -429,6 +429,7 @@ impl Options {
             return Err(invalid("tunnel_name requires fallback \"tunnel\"."));
         }
         let mut ports = endpoints
+            .clone()
             .enumerate()
             .map(|(index, e)| {
                 e.resolve(project, owner, aliases)
@@ -468,7 +469,11 @@ impl Options {
                 guide.as_ref(),
                 &constraints,
             )
-            .map_err(|err| route_error(err, owner, &ports, guide.as_ref()))?;
+            .map_err(|err| {
+                let mut e = route_error(err, owner, &ports, guide.as_ref());
+                controls.attribute_tap(&mut e, project, owner, aliases, endpoints);
+                e
+            })?;
             apply_plan(project, owner, plan, ids)?
         } else {
             route(
@@ -600,6 +605,19 @@ pub(super) fn route_error(
             );
             e.details["widths"] = json!(widths);
             e
+        }
+        RouteError::AtTap {
+            index,
+            port,
+            at,
+            error,
+        } => {
+            let mut e = route_error(*error, owner, ports, guide);
+            e.details["field_path"] = format!("taps[{index}].at").into();
+            e.details["tap_index"] = index.into();
+            e.details["endpoint"] = json!({"id":port.0, "port":port.1});
+            e.details["tap_at"] = json!(point(at));
+            return e;
         }
         RouteError::InvalidEndpoint => invalid("Invalid routing endpoint."),
         RouteError::InvalidTunnelName => field_error(
@@ -932,7 +950,15 @@ impl Batch {
             ids,
             change,
             Some(self),
-        )?;
+        )
+        .map_err(|mut e| {
+            if let Some(i) = e.details["net_index"].as_u64() {
+                let net = &self.nets[i as usize];
+                net.controls
+                    .attribute_tap(&mut e, project, owner, aliases, net.endpoints.iter());
+            }
+            e
+        })?;
         change.value["nets"] = outcomes;
         change.value["summary"] = summary;
         Ok(())

@@ -318,3 +318,67 @@ fn batch_pins_a_long_trunk_before_short_automatic_wires() {
     assert_eq!(c.metrics().wire_crossings, best.total_crossings);
     assert_eq!(c.connectivity().net_count, 2);
 }
+
+#[test]
+fn exact_attachments_distinguish_crossings_contacts_and_shared_taps() {
+    let p = Point::new;
+    let mut c = Circuit::default();
+    let ports = [
+        pin(&mut c, 0, 0, Facing::East),
+        pin(&mut c, 200, 80, Facing::West),
+        pin(&mut c, 300, 160, Facing::West),
+    ];
+    let mut fixed = RouteConstraints {
+        fixed_root: true,
+        taps: vec![(ports[1], p(100, 140)), (ports[2], p(100, 110))],
+        ..Default::default()
+    };
+    let g = guide(X(100), Direct);
+    let crossing = route_fixed(&c, &ports, Some(&g), &fixed).unwrap();
+    let mut routed = c.clone();
+    apply(&mut routed, crossing);
+    assert_attached(&routed, 3);
+    let at = p(200, 110);
+    assert_eq!(routed.wires.iter().filter(|w| w.contains(at)).count(), 2);
+    assert!(!routed.junctions().contains(&at));
+
+    // A requested terminal makes that same crossing a real electrical contact.
+    let mut joined = c.clone();
+    let contact = pin(&mut joined, 200, 110, Facing::West);
+    let all = [ports[0], ports[1], ports[2], contact];
+    assert!(matches!(
+        route_fixed(&joined, &all, Some(&g), &fixed),
+        Err(RouteError::AtTap { .. })
+    ));
+
+    // It is fine for branches leading to the same stop to share segments.
+    fixed.taps[1].1 = p(100, 140);
+    let shared = route_fixed(&c, &ports, Some(&g), &fixed).unwrap();
+    apply(&mut c, shared);
+    assert_attached(&c, 3);
+    assert!(c.junctions().contains(&p(200, 140)));
+}
+
+#[test]
+fn an_automatic_spine_rejects_an_existing_bypass_between_pinned_branches() {
+    let p = Point::new;
+    let mut c = Circuit::default();
+    let ports = [
+        pin(&mut c, 100, 0, Facing::East),
+        pin(&mut c, 240, 80, Facing::West),
+        pin(&mut c, 240, 160, Facing::West),
+    ];
+    let constraints = RouteConstraints {
+        fixed_root: true,
+        taps: vec![(ports[1], p(100, 80)), (ports[2], p(100, 160))],
+        ..Default::default()
+    };
+    assert!(route_fixed(&c, &ports, None, &constraints).is_ok());
+    c.add_wire(p(180, 80), p(180, 160));
+    // Make the existing link part of the requested source net.
+    c.add_wire(p(180, 80), p(240, 80));
+    assert!(matches!(
+        route_fixed(&c, &ports, None, &constraints),
+        Err(RouteError::AtTap { .. })
+    ));
+}

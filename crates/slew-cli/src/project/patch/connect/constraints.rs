@@ -58,6 +58,27 @@ pub struct Controls {
 }
 
 impl Controls {
+    // The resolved port list may have been rotated to put the selected
+    // root first. Report the index and selector in the caller's order.
+    pub(super) fn attribute_tap<'a>(
+        &self,
+        e: &mut Error,
+        project: &Project,
+        owner: Id,
+        aliases: &Aliases,
+        mut endpoints: impl Iterator<Item = &'a Endpoint>,
+    ) {
+        if let Some(index) = e.details["tap_index"].as_u64()
+            && let Some(tap) = self.taps.as_ref().and_then(|t| t.get(index as usize))
+            && let Ok(port) = tap.endpoint.resolve(project, owner, aliases)
+        {
+            e.details["selector"] = json!(tap.endpoint);
+            e.details["endpoint_index"] = json!(
+                endpoints.position(|p| p.resolve(project, owner, aliases).ok() == Some(port))
+            );
+        }
+    }
+
     pub(super) fn exact_tunnel(&self) -> bool {
         matches!(self.name_mode, Some(NameMode::Exact))
     }

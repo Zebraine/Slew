@@ -1357,3 +1357,70 @@ with s.managed() as ctx,ctx.client.create("trace.lrs") as p:
     let reply = fixture.run(&["run", "committed_bit_graphs.py"]);
     assert_eq!(reply["ok"], true, "{reply}");
 }
+
+#[test]
+fn pinned_branch_contacts() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("pinned_branch_contacts.py"),
+        r#"
+import slew as s
+from collections import defaultdict
+
+def first_contacts(wires, terminal):
+    # Traverse normalized endpoints only. Interior crossings stay insulated.
+    neighbors = defaultdict(set)
+    for wire in wires:
+        a, b = tuple(wire["from"]), tuple(wire["to"])
+        neighbors[a].add(b)
+        neighbors[b].add(a)
+    visited, contacts, stack = set(), set(), [terminal]
+    while stack:
+        v = stack.pop()
+        if v in visited:
+            continue
+        visited.add(v)
+        if v[0] == 100:
+            contacts.add(v)
+        else:
+            stack.extend(neighbors[v])
+    return contacts
+
+with s.managed() as ctx, ctx.client.create("pinned.lrs") as p:
+    before = p.snapshot()
+    for batch in (False, True):
+        for a,b,mode,valid in [(60,180,"direct",True), (110,120,"guided",True),
+                               (140,100,"guided",False), (160,80,"direct",False)]:
+            try:
+                with p.edit(dry_run=valid) as edit:
+                    sh = edit.circuit(1)
+                    src = sh.add("Pin",(0,0))
+                    x = sh.add("Pin",(240,80),output=True,facing="west")
+                    y = sh.add("Pin",(240,160),output=True,facing="west")
+                    ports = [x[0],y[0],src[0]]
+                    choices = dict(root=src[0],trunk=[(100,0),(100,200)],route_mode=mode,
+                                   taps=[s.Tap(x[0],(100,a)),s.Tap(y[0],(100,b))])
+                    if batch:
+                        sh.route_nets([s.NetSpec(ports,**choices)],order="request",explain=True)
+                    else:
+                        sh.connect_net(ports,**choices,explain=True)
+                assert valid, edit.result
+                wires = edit.result["changes"][-1]["wires"]
+                assert first_contacts(wires,(240,80)) == {(100,a)}
+                assert first_contacts(wires,(240,160)) == {(100,b)}
+            except s.CliError as err:
+                assert not valid, err
+                d = err.route_details()
+                assert d["op_index"] == 3 and d["attribution"] == "exact"
+                assert d["tap_index"] == d["endpoint_index"] == 0 and d["endpoint"]["id"] == 2
+                assert d["tap_at"] == [100,a] and d["conflict_point"] == [100,b]
+                assert d["field_path"] == ("nets[0]." if batch else "") + "taps[0].at"
+                if batch:
+                    assert d["net_index"] == 0
+            assert p.snapshot() == before
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "pinned_branch_contacts.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}

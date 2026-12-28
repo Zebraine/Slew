@@ -65,6 +65,12 @@ pub enum RouteError {
         waypoint: Option<usize>,
         point: Option<Point>,
     },
+    AtTap {
+        index: usize,
+        port: (Id, usize),
+        at: Point,
+        error: Box<RouteError>,
+    },
     WidthMismatch(Vec<Option<u8>>),
     Blocked,
     StubFailed {

@@ -93,30 +93,28 @@ impl search::Leg<'_> {
         };
         let mut junctions = BTreeSet::new();
         let mut taps = Vec::new();
+        let fixed = exact.map_or(&[][..], |c| c.taps.as_slice());
         for terminal in terminals {
             self.source = terminal.net;
-            let at = exact
-                .and_then(|c| {
-                    c.taps
-                        .iter()
-                        .find(|(p, _)| *p == (terminal.component.id, terminal.index))
-                })
-                .map(|t| t.1);
-            let path = if let Some(at) = at {
+            let port = (terminal.component.id, terminal.index);
+            let path = if let Some(index) = fixed.iter().position(|(p, _)| *p == port) {
+                let at = fixed[index].1;
+                let failure = |e: RouteError| e.at_tap(index, port, at);
                 if !self.goals.iter().any(|g| g.contains(at)) {
-                    return Err(RouteError::InvalidGuide {
+                    return Err(failure(RouteError::InvalidGuide {
                         off_grid: false,
                         reason: "Tap must be on the resolved trunk.",
                         waypoint: None,
                         point: Some(at),
-                    });
+                    }));
                 }
                 let end = Anchor {
                     point: at,
                     waypoint: None,
                 };
-                self.check_stops([&end].into_iter())?;
-                self.exact_branch(terminal.point, at, guide)?
+                self.check_stops([&end].into_iter()).map_err(failure)?;
+                self.exact_branch(terminal.point, at, guide)
+                    .map_err(failure)?
             } else {
                 self.tap(
                     terminal.point,
@@ -133,7 +131,11 @@ impl search::Leg<'_> {
             spine.wires = self.corridor(&junctions, guide)?;
         }
         let detoured = corridor && spine.wires.len() > 1;
+        let spine_len = spine.wires.len();
         spine.wires.extend(taps);
+        if !fixed.is_empty() {
+            self.check_attachments(terminals, fixed, &spine.wires, spine_len)?;
+        }
         if detoured {
             for point in junctions {
                 if !exact.is_some_and(|c| c.taps.iter().any(|t| t.1 == point)) {
@@ -156,7 +158,9 @@ impl search::Leg<'_> {
             path.iter().all(|&(a, b)| {
                 let leg = Rect::new(a, b);
                 goals.iter().all(|g| {
-                    !leg.touches(*g)
+                    // An interior-to-interior crossing has no electrical contact.
+                    // Existing contacts and other branches are checked on the full plan.
+                    !(g.contains(a) || g.contains(b) || leg.contains(g.min) || leg.contains(g.max))
                         || (leg.min.x.max(g.min.x) == at.x
                             && leg.max.x.min(g.max.x) == at.x
                             && leg.min.y.max(g.min.y) == at.y
