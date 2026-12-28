@@ -78,11 +78,15 @@ pub fn route_with_guide(
     }
     let nets = circuit.connectivity();
     let (terminals, bits) = resolve(&nets, endpoints, guide, Some(style))?;
+    if guide.is_some() && tunnel_name.is_some() {
+        return Err(RouteError::InvalidGuide {
+            reason: "A wire guide cannot specify a tunnel name.",
+            waypoint: None,
+            point: None,
+        });
+    }
     if let Some(name) = tunnel_name
-        && (guide.is_some()
-            || style == RouteStyle::Wire
-            || name.trim().is_empty()
-            || name.chars().count() > 64)
+        && (style == RouteStyle::Wire || name.trim().is_empty() || name.chars().count() > 64)
     {
         return Err(RouteError::InvalidTunnelName);
     }

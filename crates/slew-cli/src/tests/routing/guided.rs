@@ -16,6 +16,12 @@ fn guide_errors_identify_the_failing_net_and_roll_back_the_patch() {
     let b = json!({"alias":"b","port":0});
     for (fields, code, waypoint, conflict) in [
         (
+            json!({"waypoints":[[30,30],{"x":40,"y":60}]}),
+            "invalid_arguments",
+            json!(1),
+            Value::Null,
+        ),
+        (
             json!({"waypoints":[[50,20],[93,20]]}),
             "invalid_route",
             json!(1),
@@ -85,6 +91,12 @@ fn connect_net_accepts_two_terminals_and_rejects_ambiguous_or_malformed_guides()
     let preview = board.patch(json!(ops), true).unwrap();
     assert_eq!(preview["changes"][3]["mode"], "wire");
     assert_eq!(preview["changes"][3]["waypoints"], ops[3]["waypoints"]);
+    let mut named = ops.clone();
+    named[3]["fallback"] = json!("tunnel");
+    named[3]["tunnel_name"] = json!("Bus");
+    let err = board.patch(json!(named), true).unwrap_err();
+    assert_eq!(err.code, "invalid_route");
+    assert!(err.message.contains("tunnel name"));
     ops[3]["endpoints"]
         .as_array_mut()
         .unwrap()

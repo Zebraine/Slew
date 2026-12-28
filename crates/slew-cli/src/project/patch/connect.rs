@@ -140,6 +140,15 @@ enum Style {
     Tunnel,
 }
 
+// Retain a malformed element until the operation can report its array index
+// and resolved ports. Never pass it to the router or apply a partial guide.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+enum WaypointInput {
+    Valid(RouteWaypoint),
+    Invalid(Value),
+}
+
 /// Preserve omission in patch previews. In particular an ordinary automatic
 /// net must not acquire a guide merely by decoding its implicit defaults.
 #[derive(Debug, Deserialize, Serialize)]
@@ -149,7 +158,7 @@ pub struct GuideOptions {
         deserialize_with = "crate::supplied",
         skip_serializing_if = "Option::is_none"
     )]
-    waypoints: Option<Vec<RouteWaypoint>>,
+    waypoints: Option<Vec<WaypointInput>>,
     #[serde(
         default,
         deserialize_with = "crate::supplied",
@@ -165,18 +174,29 @@ pub struct GuideOptions {
 }
 
 impl GuideOptions {
-    fn to_guide(&self) -> Option<RouteGuide> {
-        if self.waypoints.as_deref().unwrap_or_default().is_empty()
-            && self.route_mode.is_none()
-            && self.corner.is_none()
-        {
-            return None;
+    fn resolve(&self, owner: Id, ports: &[(Id, usize)]) -> Result<Option<RouteGuide>> {
+        let inputs = self.waypoints.as_deref().unwrap_or_default();
+        if inputs.is_empty() && self.route_mode.is_none() && self.corner.is_none() {
+            return Ok(None);
         }
-        Some(RouteGuide {
-            waypoints: self.waypoints.clone().unwrap_or_default(),
+        let mut waypoints = Vec::with_capacity(inputs.len());
+        for (index, input) in inputs.iter().enumerate() {
+            let WaypointInput::Valid(waypoint) = input else {
+                let mut error = Error::invalid(
+                    r#"Use [x,y], {"x":x} or {"y":y} with integer coordinates for each waypoint."#,
+                );
+                error.details["waypoint_index"] = index.into();
+                error.details["circuit"] = owner.into();
+                error.details["ports"] = json!(ports);
+                return Err(error);
+            };
+            waypoints.push(*waypoint);
+        }
+        Ok(Some(RouteGuide {
+            waypoints,
             mode: self.route_mode.unwrap_or_default(),
             corner: self.corner.unwrap_or_default(),
-        })
+        }))
     }
 }
 
@@ -219,13 +239,14 @@ impl Options {
         } else {
             self.fallback.style()
         };
+        let guide = guide.resolve(owner, &ports)?;
         route(
             project,
             owner,
             &ports,
             style,
             self.tunnel_name.as_deref(),
-            guide.to_guide().as_ref(),
+            guide.as_ref(),
             ids,
         )
     }
@@ -415,12 +436,17 @@ impl Batch {
         let requests = self
             .nets
             .iter()
-            .map(|net| {
+            .enumerate()
+            .map(|(index, net)| {
                 let endpoints = net
                     .endpoints
                     .iter()
                     .map(|p| p.resolve(project, owner, aliases))
-                    .collect::<Result<_>>()?;
+                    .collect::<Result<Vec<_>>>()?;
+                let guide = net.guide.resolve(owner, &endpoints).map_err(|mut error| {
+                    error.details["net_index"] = index.into();
+                    error
+                })?;
                 let style = match net.style {
                     NetStyle::Auto => None,
                     NetStyle::Wire => Some(RouteStyle::Wire),
@@ -430,7 +456,7 @@ impl Batch {
                     endpoints,
                     style,
                     name: net.name.clone(),
-                    guide: net.guide.to_guide(),
+                    guide,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
