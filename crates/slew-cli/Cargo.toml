@@ -18,10 +18,10 @@ slew-sim.workspace = true
 slew-plugin.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-getrandom = "=0.4.3"
+getrandom = "=0.4.4"
 
 [dev-dependencies]
-wat = "=1.245.1"
+wat = "=1.264.0"
 
 [lints]
 workspace = true

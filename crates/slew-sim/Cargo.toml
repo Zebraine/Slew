@@ -16,7 +16,7 @@ slew-plugin.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
-wat = "=1.245.1"
+wat = "=1.264.0"
 
 [lints]
 workspace = true

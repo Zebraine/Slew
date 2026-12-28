@@ -15,7 +15,7 @@ verify = ["rune/headless", "rune/json"]
 
 [dependencies]
 bytemuck = { version = "=1.25.2", features = ["derive"] }
-cpal = "=0.16.0"
+cpal = "=0.18.2"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 slew-core.workspace = true
 slew-file.workspace = true
@@ -26,22 +26,22 @@ slew-preferences.workspace = true
 slew-editor.workspace = true
 slew-render.workspace = true
 slew-app.workspace = true
-rune = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false, features = ["text-full", "embedded-fonts", "uber-shaders", "wgsl-compiler", "accessibility", "retained-paint", "partial-damage", "text-edit", "virtual-list", "native-file-dialog"] }
-rune-gpu = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false }
-rune-window = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879" }
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "5cd6a1aea5cf4aabc5ffedd46853a6fdda01ea62", default-features = false, features = ["text-full", "embedded-fonts", "uber-shaders", "wgsl-compiler", "accessibility", "retained-paint", "partial-damage", "text-edit", "virtual-list", "native-file-dialog"] }
+rune-gpu = { git = "https://github.com/anomalyco/rune.git", rev = "5cd6a1aea5cf4aabc5ffedd46853a6fdda01ea62", default-features = false }
+rune-window = { git = "https://github.com/anomalyco/rune.git", rev = "5cd6a1aea5cf4aabc5ffedd46853a6fdda01ea62" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-rune = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false, features = ["metal-backend", "metal-wgsl-compiler"] }
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "5cd6a1aea5cf4aabc5ffedd46853a6fdda01ea62", default-features = false, features = ["metal-backend", "metal-wgsl-compiler"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rune = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false, features = ["x11", "wayland-csd-frame", "wayland-csd-title"] }
-rune-host = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false }
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "5cd6a1aea5cf4aabc5ffedd46853a6fdda01ea62", default-features = false, features = ["x11", "wayland-csd-frame", "wayland-csd-title"] }
+rune-host = { git = "https://github.com/anomalyco/rune.git", rev = "5cd6a1aea5cf4aabc5ffedd46853a6fdda01ea62", default-features = false }
 
 [dev-dependencies]
 slew-app = { workspace = true, features = ["test-support"] }
-rune = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false, features = ["headless"] }
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "5cd6a1aea5cf4aabc5ffedd46853a6fdda01ea62", default-features = false, features = ["headless"] }
 # Tests read accessibility JSON. Enabling host JSON as a dev dependency
 # would also change the debug Windows struct in ordinary all-target builds.
-rune-runtime-a11y = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false, features = ["json"] }
-rune-render-core = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false }
-rune-wgsl = { git = "https://github.com/anomalyco/rune.git", rev = "be5483d4f996ae89454e2f06410dffff49380879" }
+rune-runtime-a11y = { git = "https://github.com/anomalyco/rune.git", rev = "5cd6a1aea5cf4aabc5ffedd46853a6fdda01ea62", default-features = false, features = ["json"] }
+rune-render-core = { git = "https://github.com/anomalyco/rune.git", rev = "5cd6a1aea5cf4aabc5ffedd46853a6fdda01ea62", default-features = false }
+rune-wgsl = { git = "https://github.com/anomalyco/rune.git", rev = "5cd6a1aea5cf4aabc5ffedd46853a6fdda01ea62" }

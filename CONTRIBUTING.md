@@ -6,7 +6,7 @@ All project documentation and dispatched task specifications are written in Engl
 
 ## Environment and Checks
 
-Use Rust 1.100.0 from `rust-toolchain.toml` and the Rune revision locked in `Cargo.lock`. See [Build from source](README.md#build-from-source) for Debian/Ubuntu package commands.
+Use Rust 1.101.0 from `rust-toolchain.toml` and the Rune revision locked in `Cargo.lock`. See [Build from source](README.md#build-from-source) for Debian/Ubuntu package commands.
 
 - Linux builds need a C toolchain, pkg-config and ALSA development headers. Rune loads Wayland, X11/XCB, xkbcommon, Fontconfig and Vulkan at runtime. Install the Noto fonts and a Vulkan driver even for headless tests. CI uses Mesa's Lavapipe software driver from `mesa-vulkan-drivers`.
 - Windows x64 uses MSVC and the Windows SDK. macOS uses Xcode and its standard SDK. Neither build requires a separate shader compiler step (`fxc.exe` on Windows or `MetalToolchain` on macOS).

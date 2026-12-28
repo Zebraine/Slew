@@ -31,4 +31,4 @@ serde_json.workspace = true
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 tiny-skia = "=0.12.0"
 slew-cli = { path = "../slew-cli" }
-wat = "=1.245.1"
+wat = "=1.264.0"

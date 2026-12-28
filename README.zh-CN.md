@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.100.0-orange?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 1.100.0"></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.101.0-orange?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 1.101.0"></a>
   <a href="https://github.com/Zebraine/slew/releases"><img src="https://img.shields.io/github/v/release/Zebraine/slew?include_prereleases&style=for-the-badge&label=version" alt="当前版本"></a>
   <a href="https://github.com/Zebraine/slew/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Zebraine/slew/ci.yml?style=for-the-badge&label=CI" alt="CI"></a>
   <a href="https://github.com/Zebraine/slew/releases"><img src="https://img.shields.io/github/downloads/Zebraine/slew/total?style=for-the-badge&logo=github" alt="下载数"></a>
@@ -82,7 +82,7 @@ slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 
 ## 从源码构建
 
-使用 `rust-toolchain.toml` 指定的 **Rust 1.100.0** 工具链。工作区将 `anomalyco/rune` 固定在 `be5483d`。CLI 可独立构建，无需桌面或音频库。
+使用 `rust-toolchain.toml` 指定的 **Rust 1.101.0** 工具链。工作区将 `anomalyco/rune` 固定在 `5cd6a1a`。CLI 可独立构建，无需桌面或音频库。
 
 ```bash
 cargo fetch --locked

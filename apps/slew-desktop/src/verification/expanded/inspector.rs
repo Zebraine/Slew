@@ -272,7 +272,9 @@ fn parity_bits_and_color_drafts_commit_once() {
     w.reveal("sidebar", &prop);
     w.replace(&prop, "#12ABzz");
     w.key(Key::Enter, Mods::NONE);
-    assert!(w.rt.a11y_json().contains("Enter 6 hex digits"));
+    assert!(w.rt.elements().iter().any(|e| {
+        e.key.as_deref() == Some("error") && e.text.as_deref() == Some("Enter 6 hex digits")
+    }));
     let color = |w: &TestWindow| {
         w.rt.state
             .m

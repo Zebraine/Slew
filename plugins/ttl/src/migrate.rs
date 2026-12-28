@@ -104,6 +104,7 @@ pub fn convert_many(
         roxmltree::ParsingOptions {
             allow_dtd: false,
             nodes_limit: 1_000_000,
+            ..Default::default()
         },
     )
     .map_err(|e| e.to_string())?;

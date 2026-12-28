@@ -188,6 +188,7 @@ pub fn run(
             clipboard_watch: Default::default(),
             memory_pressure: Default::default(),
             network_watch: Default::default(),
+            input_source_watch: Default::default(),
             clock_watch: Default::default(),
             session_lock: Default::default(),
             focus_order: Default::default(),

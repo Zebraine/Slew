@@ -5,7 +5,7 @@ mod synth;
 mod tests;
 
 use cpal::{
-    BufferSize, FromSample, SampleFormat, SampleRate, SizedSample, Stream, SupportedBufferSize,
+    BufferSize, FromSample, SampleFormat, SizedSample, Stream, SupportedBufferSize,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use slew_app::AudioSink;
@@ -162,7 +162,7 @@ fn open(shared: &Arc<Shared>) -> Option<Stream> {
     let config = device
         .supported_output_configs()
         .ok()?
-        .filter_map(|range| range.try_with_sample_rate(SampleRate(48_000)))
+        .filter_map(|range| range.try_with_sample_rate(48_000))
         .filter(|c| {
             matches!(
                 c.sample_format(),
@@ -203,7 +203,7 @@ fn build<T: SizedSample + FromSample<f32>>(
     shared: &Arc<Shared>,
 ) -> Option<Stream> {
     let channels = usize::from(config.channels);
-    let rate = config.sample_rate.0;
+    let rate = config.sample_rate;
     if channels == 0 || rate == 0 {
         return None;
     }
@@ -211,7 +211,7 @@ fn build<T: SizedSample + FromSample<f32>>(
     let errors = shared.clone();
     device
         .build_output_stream(
-            &config,
+            config,
             move |out: &mut [T], _| playback.render(out, channels, rate),
             move |_| errors.shutdown(),
             None,

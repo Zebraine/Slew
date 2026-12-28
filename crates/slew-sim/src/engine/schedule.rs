@@ -22,7 +22,7 @@ impl Simulator {
     pub fn pending_count(&self) -> usize {
         self.dense
             .as_ref()
-            .map_or_else(|| self.pending.len(), |d| d.count)
+            .map_or(self.pending.len(), |d| d.count)
             .max(usize::from(self.needs_evaluation))
     }
     pub fn limited(&self) -> bool {

@@ -16,7 +16,7 @@ serde_json.workspace = true
 slew-plugin = { workspace = true, optional = true }
 slew-sim = { workspace = true, optional = true }
 slew-file = { workspace = true, optional = true }
-roxmltree = { version = "=0.20.0", optional = true }
+roxmltree = { version = "=0.21.3", optional = true }
 [features]
 host-check = ["dep:slew-plugin", "dep:slew-sim", "dep:slew-file", "dep:roxmltree"]
 [[bin]]

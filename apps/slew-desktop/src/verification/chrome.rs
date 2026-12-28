@@ -932,7 +932,9 @@ fn ticking_reuses_chrome_and_refreshes_selected_signals() {
     // Evict just this subtree to distinguish a real footer memo from its
     // individual controls. The next tick must rebuild them together.
     let misses = counts(&w).1;
-    w.rt.core_mut().commit.evict_memo_prefix("footer");
+    let core = w.rt.core_mut();
+    core.commit
+        .evict_memo_prefix("footer", &mut core.tree, &mut core.scene);
     let ticks = w.rt.state.m.editor.simulation.view.ticks;
     w.until(|s| s.m.editor.simulation.view.ticks > ticks);
     assert!(counts(&w).1 >= misses + 5);
