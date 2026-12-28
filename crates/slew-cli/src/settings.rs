@@ -62,7 +62,7 @@ pub fn catalog() -> Value {
                     json!({"type":"string","minLength":1,"x-maxUtf8Bytes":256,"presets":["dialog","monospace","serif"]})
                 }
                 "files.file_dialog" => choices(json!(["built-in", "system"])),
-                "simulation.tick_hz" => range(1, MAX_TICK_HZ),
+                "simulation.tick_hz" => range(0, MAX_TICK_HZ),
                 "editor.default_gate_inputs" => range(2, 32),
                 "editor.default_pin_bits" | "editor.default_tunnel_width" => range(1, 32),
                 "editor.default_font_size" => {

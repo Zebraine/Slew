@@ -34,6 +34,37 @@ impl Drop for Temp {
 }
 
 #[test]
+fn settings_catalog_and_patch_support_unlimited_ticks_in_v21() {
+    let catalog = settings::catalog();
+    let key = "simulation.tick_hz";
+    let entry = catalog["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["key"] == key)
+        .unwrap();
+    assert_eq!(catalog["version"], 21);
+    assert_eq!(entry["minimum"], 0);
+    assert_eq!(entry["maximum"], 32768);
+    assert_eq!(entry["default"], 4);
+
+    let temp = Temp::new();
+    let path = temp.0.join("prefs.json");
+    std::fs::write(&path, br#"{"version":20}"#).unwrap();
+    let op = Operation {
+        key: key.into(),
+        value: json!(0),
+    };
+    let patched = settings::patch(&path, None, vec![op], false).unwrap();
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["version"], 21);
+    assert_eq!(saved["simulation"]["tick_hz"], 0);
+    let read = settings::get(&path).unwrap();
+    assert_eq!(read["settings"], patched["settings"]);
+    assert_eq!(read["settings"]["simulation"]["tick_hz"], 0);
+}
+
+#[test]
 fn settings_patch_validates_the_entire_transaction_before_writing() {
     use std::fs;
     let temp = Temp::new();

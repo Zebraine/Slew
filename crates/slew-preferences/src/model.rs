@@ -1,6 +1,6 @@
 pub const DEFAULT_TICK_HZ: u32 = 4;
 pub const MAX_TICK_HZ: u32 = 32768;
-pub const CONFIG_VERSION: u32 = 20;
+pub const CONFIG_VERSION: u32 = 21;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MaxFrameRate {
@@ -81,11 +81,20 @@ pub enum DefaultZoom {
     Actual,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TickHz(u32);
 impl TickHz {
+    pub const UNLIMITED: Self = Self(0);
+
     pub fn new(hz: u32) -> Option<Self> {
-        (1..=MAX_TICK_HZ).contains(&hz).then_some(Self(hz))
+        (hz <= MAX_TICK_HZ).then_some(Self(hz))
+    }
+    pub const fn is_unlimited(self) -> bool {
+        self.0 == 0
+    }
+    /// The paced frequency, or None when running as fast as possible.
+    pub const fn hz(self) -> Option<std::num::NonZeroU32> {
+        std::num::NonZeroU32::new(self.0)
     }
     pub const fn get(self) -> u32 {
         self.0

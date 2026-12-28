@@ -418,8 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn v20_stepper_and_typing_share_the_same_limits_and_reset() {
-        assert_eq!(slew_editor::CONFIG_VERSION, 20);
+    fn stepper_and_typing_share_the_same_limits_and_reset() {
         let mut s = Settings::default();
         for e in REGISTRY {
             if let Some((_, min, max)) = number(e, s.clone()) {

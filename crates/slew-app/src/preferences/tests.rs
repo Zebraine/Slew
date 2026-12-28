@@ -116,7 +116,7 @@ fn missing_fields_default_and_invalid_json_stays_intact_after_edits() {
     for json in [
         "{",
         "{}",
-        r#"{"version":21}"#,
+        r#"{"version":22}"#,
         r#"{"version":16,"editor":{"default_font_family":"unknown"}}"#,
         r#"{"version":16,"editor":{"default_font_italic":1}}"#,
         r#"{"version":15,"appearance":{"dark_artwork_contrast":"false"}}"#,
@@ -417,7 +417,7 @@ fn layout_waits_for_idle_or_close_and_restores_only_when_enabled() {
 }
 
 #[test]
-fn supported_preferences_round_trip_with_v20_defaults() {
+fn supported_preferences_round_trip_with_current_defaults() {
     for version in 1..=slew_editor::CONFIG_VERSION {
         let json = serde_json::json!({"version":version,"editor":{"show_grid":false}});
         let config = schema::decode(json.to_string().as_bytes()).unwrap();
@@ -754,7 +754,7 @@ fn portable_files_migrate_validate_bindings_and_ignore_host_metadata() {
     for json in [
         "",
         "{}",
-        r#"{"version":21}"#,
+        r#"{"version":22}"#,
         r#"{"version":16,"editor":{"default_font_family":"unknown"}}"#,
         r#"{"version":16,"editor":{"default_font_italic":1}}"#,
         r#"{"version":15,"appearance":{"dark_artwork_contrast":"false"}}"#,
@@ -1047,7 +1047,7 @@ fn desktop_and_cli_edits_preserve_upgraded_v17_preferences() {
     assert_eq!(patched["settings"]["simulation"]["tick_hz"], 16);
     assert!(patched["settings"].get("plugins").is_none());
     let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["version"], 20);
+    assert_eq!(saved["version"], slew_editor::CONFIG_VERSION);
     assert_eq!(saved["appearance"]["max_frame_rate"], "120-hz");
     assert_eq!(saved["appearance"]["color_scheme"], "default");
     let mut reopened = Workspace::default();
@@ -1279,7 +1279,7 @@ fn legacy_font_presets_and_v20_named_family_round_trip() {
         settings.files.file_dialog = FileDialogMode::System;
         let bytes = schema::encode_settings(&settings);
         let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(saved["version"], 20);
+        assert_eq!(saved["version"], slew_editor::CONFIG_VERSION);
         assert_eq!(saved["editor"]["default_font_family"], "DejaVu Serif");
         assert_eq!(saved["files"]["file_dialog"], "system");
         assert_eq!(schema::decode_settings(&bytes).unwrap(), settings);

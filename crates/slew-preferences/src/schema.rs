@@ -277,7 +277,9 @@ impl<R, W, P> File<R, W, P> {
             .into_iter()
             .find(|s| f64::from(s.percent()) / 100.0 == self.appearance.ui_scale)
             .ok_or("Invalid interface scale.")?;
-        let tick_hz = TickHz::new(self.simulation.tick_hz).ok_or("Invalid tick frequency.")?;
+        let tick_hz = TickHz::new(self.simulation.tick_hz)
+            .filter(|rate| self.version >= 21 || !rate.is_unlimited())
+            .ok_or("Invalid tick frequency.")?;
         Ok((ui_scale, tick_hz))
     }
 }
@@ -305,3 +307,6 @@ impl File {
         self
     }
 }
+
+#[cfg(test)]
+mod tests;
