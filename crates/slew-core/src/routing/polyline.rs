@@ -83,7 +83,13 @@ pub fn check_polyline(
     for (index, &(a, b)) in segments.iter().enumerate() {
         let edge = Rect::new(a, b);
         let blocked = |at| (index, Box::new(leg.blocker(a, b, at, true)));
-        if let Some(i) = layout.blocking_bodies(a, b).next() {
+        // A port inside its own padding may clear that padding in one grid
+        // step. Check both exits as the router does, even on a long segment.
+        let step = Point::new((b.x - a.x).signum() * GRID, (b.y - a.y).signum() * GRID);
+        if let Some(i) = [(a, a + step), (b, b - step), (a, b)]
+            .into_iter()
+            .find_map(|(u, v)| layout.blocking_bodies(u, v).next())
+        {
             let (id, body) = layout.bodies[i];
             let mut e = blocked(body.nearest(a));
             e.1.component = Some(id);

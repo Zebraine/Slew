@@ -292,7 +292,11 @@ impl Layout<'_> {
                 point,
                 waypoint: None,
             }));
-            leg.check_stops(anchors.iter().skip(1))?;
+            for (i, stop) in anchors.iter().skip(1).enumerate() {
+                let (port, at) = taps[i];
+                leg.check_stops(std::iter::once(stop))
+                    .map_err(|e| e.at_tap(i, port, at))?;
+            }
             let mut spine = leg.follow(&anchors, guide)?;
             spine.spine = spine.wires.clone();
             let mut branches = vec![];
@@ -321,7 +325,10 @@ impl Layout<'_> {
                             &spine.wires,
                             None,
                         )
-                        .map_err(RouteError::SearchFailed)?;
+                        .map_err(|mut f| {
+                            f.start = Some(t.point);
+                            RouteError::SearchFailed(f)
+                        })?;
                     paths.extend(branch);
                 }
             }

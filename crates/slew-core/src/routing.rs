@@ -372,9 +372,7 @@ impl<'a> Layout<'a> {
                 (false, true) => b,
                 _ => return true,
             };
-            let delta = if port == a { b - a } else { a - b };
-            let next = port + Point::new(delta.x.signum() * GRID, delta.y.signum() * GRID);
-            !self.owns_port(i, port) || body.inside(next)
+            !self.owns_port(i, port)
         })
     }
 }
