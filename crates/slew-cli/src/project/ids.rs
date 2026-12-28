@@ -72,6 +72,97 @@ pub(super) fn initial(seed: &str, main: &str) -> u128 {
     digest_id(&serde_json::to_vec(&(seed, "init", main)).expect("serializable identity key"))
 }
 
+/// Frozen v1 identity input. JSON key order and omitted fields are significant.
+/// Keep this allowlist independent of the public change and geometry projections.
+/// User property dictionaries are opaque, including plugin keys named "facing".
+#[derive(serde::Serialize)]
+#[serde(transparent)]
+struct SeedKey(BTreeMap<&'static str, Value>);
+
+impl SeedKey {
+    fn new(change: &Value, case: crate::SeedDirectionCase) -> Self {
+        const FIELDS: &[&str] = &[
+            "op",
+            "id",
+            "circuit",
+            "alias",
+            "circuit_alias",
+            "owner_agent_id",
+            "kind",
+            "circuit_id",
+            "circuit_agent_id",
+            "circuit_target_alias",
+            "position",
+            "properties",
+            "bounds",
+            "label_bounds",
+            "visual_bounds",
+            "ports",
+            "alignment",
+            "from",
+            "to",
+            "name",
+            "tool",
+            "plugin",
+            "version",
+            "source",
+            "font",
+            "color",
+            "label",
+            "source_id",
+            "bits",
+            "output",
+        ];
+        let mut fields: BTreeMap<_, _> = FIELDS
+            .iter()
+            .filter_map(|&key| change.get(key).map(|v| (key, v.clone())))
+            .collect();
+        if change["op"] == "add_plugin"
+            && let Some(v) = change.get("facing")
+        {
+            fields.insert("facing", v.clone());
+        }
+        for (key, allowed) in [
+            (
+                "ports",
+                &["index", "name", "position", "bits", "role", "side"][..],
+            ),
+            (
+                "alignment",
+                &[
+                    "field",
+                    "axis",
+                    "anchor",
+                    "target",
+                    "achieved",
+                    "rounding_delta",
+                ][..],
+            ),
+        ] {
+            if let Some(Value::Array(rows)) = fields.get_mut(key) {
+                for row in rows {
+                    if let Some(row) = row.as_object_mut() {
+                        row.retain(|k, _| allowed.contains(&k.as_str()));
+                    }
+                }
+            }
+        }
+        if case == crate::SeedDirectionCase::Display
+            && change["op"] == "add_component"
+            && let Some(properties) = fields.get_mut("properties")
+        {
+            for field in ["facing", "label_facing"] {
+                if let Some(value) = properties.get_mut(field)
+                    && let Ok(facing) = super::edit::facing(field, value)
+                {
+                    *value = facing.name().into();
+                }
+            }
+        }
+        Self(fields)
+    }
+}
+
 /// Derive provisional identities from the seed (defaulting to the session nonce) and edit.
 /// A preview consumes no randomness or session state. Committed and retired IDs
 /// remain reserved even when an object is removed later in the same transaction.
@@ -113,6 +204,10 @@ impl<'a> BatchIds<'a> {
         }
     }
 
+    pub(super) fn creation(&mut self, change: &Value) -> u128 {
+        self.allocate(SeedKey::new(change, self.direction_case))
+    }
+
     pub(super) fn add_item(
         &mut self,
         circuit: &mut Circuit,
@@ -121,25 +216,11 @@ impl<'a> BatchIds<'a> {
         change: &mut Value,
     ) {
         change["id"] = id.into();
-        let tag = circuit.agent_ids.items.entry(id).or_insert_with(|| {
-            if self.direction_case == crate::SeedDirectionCase::Display
-                && change["op"] == "add_component"
-            {
-                // Keep the identity key private. Labels, plugin property bags and
-                // the returned change always keep their original wire values.
-                let mut key = change.clone();
-                for field in ["facing", "label_facing"] {
-                    if let Some(value) = key["properties"].get_mut(field)
-                        && let Ok(facing) = super::edit::facing(field, value)
-                    {
-                        *value = facing.name().into();
-                    }
-                }
-                self.allocate(key)
-            } else {
-                self.allocate(&*change)
-            }
-        });
+        let tag = circuit
+            .agent_ids
+            .items
+            .entry(id)
+            .or_insert_with(|| self.creation(change));
         change["agent_id"] = kind.encode(*tag).into();
     }
 

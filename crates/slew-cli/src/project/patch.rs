@@ -503,7 +503,7 @@ impl ProjectOp {
                 let id = project.add(name.clone()).map_err(invalid)?;
                 change["id"] = id.into();
                 aliases.bind(alias.as_deref(), AgentIdKind::Circuit, id, id)?;
-                let tag = ids.allocate(&*change);
+                let tag = ids.creation(change);
                 circuit(project, id)?.agent_ids.circuit = Some(tag);
                 change["agent_id"] = AgentIdKind::Circuit.encode(tag).into();
             }
