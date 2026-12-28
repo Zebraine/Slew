@@ -124,12 +124,12 @@ fn slider_and_mapping() {
     w.close();
 }
 #[test]
-fn plugin_action_argument() {
+fn plugin_source_precedes_label_and_action_argument_stays_editable() {
     use slew_plugin_api as api;
     let manifest = api::Manifest {
         abi: api::ABI_VERSION,
         id: "test.rune".into(),
-        name: "Display".into(),
+        name: "Display library".into(),
         version: "1".into(),
         tools: vec![api::Tool {
             id: "action".into(),
@@ -158,6 +158,14 @@ fn plugin_action_argument() {
     m.libraries.push(manifest.into());
     m.editor.sync_project();
     w.act(A::Issue([id].into()));
+    let nodes = w.rt.elements();
+    let source = nodes
+        .iter()
+        .find(|e| e.text.as_deref() == Some("Source Display library"))
+        .unwrap();
+    assert!(!source.focusable && source.border_color.is_none());
+    assert!(source.rect[1] < w.rt.presented("prop0").unwrap().0[1]);
+    assert!(!nodes.iter().any(|e| e.text.as_deref() == Some("Component")));
     let key = format!("argument-{id}-0");
     w.reveal("sidebar", &key);
     w.replace(&key, "sample 42");

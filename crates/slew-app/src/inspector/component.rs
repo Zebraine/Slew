@@ -2,7 +2,10 @@ use super::Value;
 use super::*;
 use slew_core::*;
 use slew_editor::editor::supported_gate_size;
-use slew_plugin_api::{PropertyKind, presentation::Library};
+use slew_plugin_api::{
+    PropertyKind,
+    presentation::{Library, Presentation},
+};
 
 macro_rules! select {
     ($form:expr,$key:expr,$value:expr,$values:expr) => {
@@ -44,6 +47,7 @@ impl Form {
                 "Resizing preserves the upper-left connections; removed cells are discarded.",
             ))
         }
+        let meta = self.plugin_source(c, libraries);
         if k.has_label() {
             if k == Kind::Text {
                 self.text("Text", &mut c.label, 4096, true)
@@ -55,7 +59,7 @@ impl Form {
             self.facing("Facing", &mut c.facing)
         }
         if k == Kind::Plugin {
-            self.plugin(c, libraries)
+            self.plugin(c, meta)
         } else {
             self.bits(c);
             self.wiring(c);
@@ -585,8 +589,12 @@ impl Form {
             self.toggle("Active on high", &mut io.active_high);
         }
     }
-    fn plugin(&mut self, c: &mut Component, libraries: &[Library]) {
-        let Some(p) = &mut c.plugin else { return };
+    fn plugin_source<'a>(
+        &mut self,
+        c: &Component,
+        libraries: &'a [Library],
+    ) -> Option<&'a Presentation> {
+        let p = c.plugin.as_ref()?;
         let lib = libraries
             .iter()
             .find(|l| l.manifest.id == p.plugin && l.manifest.version == p.version);
@@ -594,41 +602,9 @@ impl Form {
         if let Some(l) = lib {
             self.note(format!(
                 "{} {}",
-                plugins::text(meta, &l.manifest.name),
-                p.version
+                tr("Source"),
+                plugins::text(meta, &l.manifest.name)
             ));
-            let mut selected = p.tool.id.clone();
-            self.choice(
-                tr("Component"),
-                &mut selected,
-                l.manifest.tools.iter().map(|t| t.id.clone()),
-                |id| {
-                    plugins::text(
-                        meta,
-                        &l.manifest.tools.iter().find(|t| t.id == *id).unwrap().name,
-                    )
-                    .into()
-                },
-            );
-            if selected != p.tool.id
-                && let Some(t) = l.manifest.tools.iter().find(|t| t.id == selected)
-            {
-                p.properties = t
-                    .properties
-                    .iter()
-                    .map(|prop| {
-                        (
-                            prop.id.clone(),
-                            p.properties
-                                .get(&prop.id)
-                                .filter(|v| prop.accepts(v))
-                                .unwrap_or(&prop.default)
-                                .clone(),
-                        )
-                    })
-                    .collect();
-                p.tool = t.clone()
-            }
         } else {
             self.rows.push(Row::Error(format!(
                 "{} · {} {}",
@@ -642,6 +618,10 @@ impl Form {
                 true,
             )
         }
+        meta
+    }
+    fn plugin(&mut self, c: &mut Component, meta: Option<&Presentation>) {
+        let Some(p) = &mut c.plugin else { return };
         for prop in &p.tool.properties {
             let Some(v) = p.properties.get_mut(&prop.id) else {
                 continue;

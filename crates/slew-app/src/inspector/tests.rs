@@ -229,12 +229,17 @@ fn plugin_kinds_arguments_and_faults_use_manifest_definitions() {
         manifest.components().remove(0),
         Point::ZERO,
     ));
+    let missing = Form::build(&m);
     assert!(
-        Form::build(&m)
+        missing
             .rows
             .iter()
-            .any(|r| matches!(r,Row::Error(s) if s.contains("Missing plugin")))
+            .any(|r| matches!(r, Row::Error(s) if s.contains("Missing plugin")))
     );
+    assert!(missing.rows.iter().any(|r| matches!(r,
+        Row::Button(s, Action::File(slew_editor::FileAction::ResolvePlugins), true)
+            if s == "Load Wasm Plugin…"
+    )));
     m.libraries.push(manifest.into());
     change(&mut m, "bool", Value::Check(true));
     change(&mut m, "int", Value::Number(90));
@@ -389,7 +394,7 @@ fn localized_terminal_and_logic_edits_keep_attached_wires_and_undo_atomically() 
 }
 
 #[test]
-fn switching_plugin_tools_and_rotating_preserves_compatible_properties_and_wires() {
+fn plugin_source_is_read_only_and_rotation_keeps_the_tool_and_wires() {
     let tool = api::Tool {
         id: "first".into(),
         name: "Plugin tool A".into(),
@@ -421,7 +426,7 @@ fn switching_plugin_tools_and_rotating_preserves_compatible_properties_and_wires
             argument: None,
         }],
     };
-    let mut manifest = api::Manifest {
+    let manifest = api::Manifest {
         abi: 5,
         id: "test.graphics".into(),
         version: "1".into(),
@@ -435,17 +440,6 @@ fn switching_plugin_tools_and_rotating_preserves_compatible_properties_and_wires
             },
         ],
     };
-    manifest.tools[1].bounds = [[0, -10], [60, 10]];
-    manifest.tools[1].ports[0].at = [60, 0];
-    manifest.tools[1]
-        .properties
-        .push(slew_core::plugin::api::Property {
-            id: "extra".into(),
-            label: "Extra option".into(),
-            default: "true".into(),
-            kind: slew_core::plugin::api::PropertyKind::Boolean,
-        });
-
     manifest.validate().unwrap();
     let mut c = Component::from_plugin(manifest.components().remove(0), Point::new(200, 200));
     c.label = "User label".into();
@@ -455,7 +449,27 @@ fn switching_plugin_tools_and_rotating_preserves_compatible_properties_and_wires
         .properties
         .insert("mode".into(), "second".into());
     let mut model = selected(c);
-    model.libraries.push(manifest.into());
+    let mut lib = api::presentation::Library::from(manifest);
+    lib.presentation.translations.insert(
+        "zh-CN".into(),
+        [("User library".into(), "用户库".into())].into(),
+    );
+    model.libraries.push(lib);
+    for (language, source) in [
+        (slew_editor::Language::English, "Source User library"),
+        (slew_editor::Language::SimplifiedChinese, "来源 用户库"),
+    ] {
+        slew_editor::i18n::with_language(language, || {
+            let form = Form::build(&model);
+            assert!(form.rows.windows(3).any(|rows| matches!(rows,
+                [Row::Section(1, _), Row::Note(s), Row::Field(0, label, Control::Text(..))]
+                if s == source && label == tr("Label")
+            )));
+            assert!(!form.rows.iter().any(|r| matches!(r,
+                Row::Field(_, k, _) if k == tr("Component") || k == tr("Source")
+            )));
+        });
+    }
     model
         .editor
         .session
@@ -464,26 +478,20 @@ fn switching_plugin_tools_and_rotating_preserves_compatible_properties_and_wires
         .unwrap();
     model.editor.sync_project();
     let before = model.editor.session.circuit.clone();
-    change(&mut model, "Component", Value::Index(1));
+    change(&mut model, "Facing", Value::Index(1));
     let edited = target(&model);
     let plugin = edited.plugin.as_ref().unwrap();
-    assert_eq!(plugin.tool.id, "second");
+    assert_eq!(plugin.tool.id, "first");
     assert_eq!(plugin.properties["mode"], "second");
-    assert_eq!(plugin.properties["extra"], "true");
-    assert_eq!(edited.ports(), [Point::new(260, 200)]);
+    assert_eq!(edited.facing, Facing::South);
+    assert_eq!(edited.ports(), [Point::new(200, 220)]);
     assert_eq!(edited.label, "User label");
     assert_eq!(model.editor.session.circuit.wires, before.wires);
-    let switched = model.editor.session.circuit.clone();
-    change(&mut model, "Facing", Value::Index(1));
-    assert_eq!(target(&model).facing, Facing::South);
-    assert_eq!(target(&model).ports(), [Point::new(200, 260)]);
-    assert_eq!(model.editor.session.circuit.wires, before.wires);
-    model.editor.undo();
-    assert_eq!(model.editor.session.circuit, switched);
+    let rotated = model.editor.session.circuit.clone();
     model.editor.undo();
     assert_eq!(model.editor.session.circuit, before);
     model.editor.redo();
-    assert_eq!(model.editor.session.circuit, switched);
+    assert_eq!(model.editor.session.circuit, rotated);
 }
 
 #[test]
