@@ -56,10 +56,23 @@ impl Session {
                 *totals.entry(field).or_default() +=
                     item[field].as_u64().expect("integer geometry metric");
             }
+            for field in [
+                "overlapping_components",
+                "wire_body_collisions",
+                "dangling_wire_ends",
+                "unconnected_ports",
+            ] {
+                *totals.entry(field).or_default() += item["layout"][field]
+                    .as_array()
+                    .expect("layout diagnostic list")
+                    .len() as u64;
+            }
             circuits.push(item);
         }
         totals.insert("circuits", circuits.len() as u64);
-        Ok(json!({"totals":totals,"circuits":circuits}))
+        let mut report = json!({"totals":totals});
+        report["circuits"] = Value::Array(circuits);
+        Ok(report)
     }
 
     pub fn check(&self, circuit: Option<&Value>) -> Result<Value> {

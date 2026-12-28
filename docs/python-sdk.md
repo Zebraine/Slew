@@ -187,6 +187,18 @@ Partition explicit disjoint groups after routing. To infer groups, omit `groups`
 
 `snapshot()` returns document geometry and definitions. Coordinates remain `[x, y]` pairs. Use `point_dict` and `bounds_dict` for named coordinates. `netlist()` reports logical endpoints, widths and tunnels. `metrics()` counts each definition once. `check()` reports electrical errors and warnings separately. These three inspections accept an optional numeric ID, persistent circuit ID or exact circuit name.
 
+Inspect `project.metrics()["circuits"][i]["layout"]` after applying a patch. For example, on a sheet intended to have no overlaps or loose ends, check the results before saving.
+
+```python
+layout = project.metrics(1)["circuits"][0]["layout"]
+assert not layout["overlapping_components"], layout["overlapping_components"]
+assert not layout["dangling_wire_ends"], layout["dangling_wire_ends"]
+for crossing in layout["crossing_points"]:
+    print(crossing["point"], crossing["wires"])
+```
+
+Review `wire_body_collisions` and `unconnected_ports` against the snapshot. Open ports can be intentional. To reroute a crossing, match its wire IDs to snapshot segments and choose a clear grid row beyond the obstacle. In one edit, remove the old segment with `batch.patch.remove_wire(circuit=1, id=wire_id)` and reconnect the ports using `waypoints=[via_y(row)]` or a shared `trunk=via_y(row)`. Measure again to confirm the crossing is gone. The [layout report](cli.md#inspect-layout) is independent of `check()["ok"]`.
+
 Run this from the repository or package root after building `logic.lrs` above.
 
 ```python

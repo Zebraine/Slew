@@ -258,8 +258,9 @@ fn inspect() -> Command {
         ),
         command(
             "metrics",
-            "Measure wire length, crossings and tunnels",
-            "Report wire counts, Manhattan lengths, orthogonal crossings, tunnels and longest nets.\n\
+            "Measure wiring and inspect component layout",
+            "Report wire counts, Manhattan lengths, crossings, tunnels and longest nets.\n\
+            Locate overlaps, wire collisions, dangling ends, open ports and crossings.\n\
             Omit --circuit to measure all circuit definitions.",
             "Example\n  slew-cli inspect metrics examples/cli/counter.lrs --circuit Counter",
         ),

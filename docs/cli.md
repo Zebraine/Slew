@@ -158,6 +158,20 @@ Submit edits as `project_patch` with `session`, `ops` and `dry_run`. An operatio
 
 Call `project_save` explicitly before closing. First publication requires a new destination unless you supply its existing `expected_sha256`. Later saves check the previous disk revision and keep a `.bak` by default. A persistent `.lock` sidecar coordinates writers. `project_convert` writes a separate copy and keeps the current binding. Partial imports are read-only. Use native `.lrs` for new work.
 
+### Inspect layout
+
+`inspect metrics` and `project_metrics` return a sorted `layout` report for each selected definition. IDs refer to that sheet's snapshot. Findings are advisory and leave `project_check` unchanged.
+
+| List | What to inspect |
+| --- | --- |
+| `overlapping_components` | IDs `a`, `b` and the positive-area intersection `bounds`. Shared edges are allowed. |
+| `wire_body_collisions` | `wire_id`, `from`, `to` and the unrelated `component_id` whose interior the segment enters. Wires ending at the component's own ports are excluded. |
+| `dangling_wire_ends` | `wire_id` and endpoint `point` touching no port or other wire. |
+| `unconnected_ports` | `component_id`, `port_index`, `port_name`, `role`, `side` and `position` of a port touching no wire or other port. |
+| `crossing_points` | `point` and the two segment IDs in `wires` at an orthogonal crossing of different nets. Its count equals `wire_crossings`. |
+
+The first two checks use body and port bounds, excluding Text and external labels. Wire interiors count as contacts for ends and ports. `totals` sums the first four lists by name and keeps `wire_crossings` for the fifth. After fixing overlaps and dangling ends, use crossing coordinates to choose a clear corridor for `waypoints` or a shared `trunk`.
+
 ### Guide a wire
 
 Use `waypoints` for an ordered path between two ports or `trunk` for a shared wire with 2–64 endpoints. Set the guide on `connect_ports`, `connect_net` or an individual net in `route_nets`. These examples assume earlier operations created the aliases.

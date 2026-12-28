@@ -215,6 +215,50 @@ with managed() as ctx:
 }
 
 #[test]
+fn layout_crossing_guides_a_replacement_wire_around_an_existing_net() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("reroute.py"),
+        r#"
+from slew import LayoutDiagnostics, managed, via_y
+
+with managed() as ctx, ctx.client.create("reroute.lrs") as project:
+    with project.edit() as batch:
+        sheet = batch.circuit(1)
+        a = sheet.add("Pin", (0, 0), label="A")
+        b = sheet.add("Pin", (200, 0), label="B", facing="west", output=True)
+        c = sheet.add("Pin", (100, -60), label="C", facing="south")
+        d = sheet.add("Pin", (100, 60), label="D", facing="north", output=True)
+        sheet.connect(a["io"], b["io"], route_mode="direct")
+        sheet.connect(c["io"], d["io"], route_mode="direct")
+
+    layout: LayoutDiagnostics = project.metrics()["circuits"][0]["layout"]
+    crossing, = layout["crossing_points"]
+    assert crossing["point"] == [100, 0]
+    snapshot = project.snapshot()["circuits"][0]
+    horizontal, = [w for w in snapshot["wires"] if w["id"] in crossing["wires"]
+                   and w["from"][1] == w["to"][1]]
+    pins = {part["label"]: part["id"] for part in snapshot["components"]}
+    y = crossing["point"][1] - 120
+    with project.edit() as batch:
+        sheet = batch.circuit(1)
+        batch.patch.remove_wire(circuit=1, id=horizontal["id"])
+        sheet.connect(sheet.component(pins["A"])["io"], sheet.component(pins["B"])["io"],
+                      waypoints=[via_y(y)], route_mode="direct")
+
+    after = project.metrics()["circuits"][0]["layout"]
+    assert after["crossing_points"] == after["overlapping_components"] == []
+    assert after["wire_body_collisions"] == after["dangling_wire_ends"] == after["unconnected_ports"] == []
+    assert any(w["from"][1] == w["to"][1] == y for w in project.snapshot()["circuits"][0]["wires"])
+    assert project.check()["ok"]
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "reroute.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
 fn guided_connections_and_raw_polylines_match_an_independent_sheet() {
     let fixture = Fixture::new();
     fs::write(

@@ -30,6 +30,7 @@ pub struct CircuitMetrics {
     pub max_net_span: u64,
     pub bounds: Option<[[i32; 2]; 2]>,
     pub top_longest_nets: Vec<NetMetrics>,
+    pub layout: LayoutDiagnostics,
 }
 
 pub(super) fn length(a: Point, b: Point) -> u64 {
@@ -117,6 +118,7 @@ pub(super) fn crossings(
 impl Circuit {
     pub fn metrics(&self) -> CircuitMetrics {
         let topology = self.connectivity();
+        let layout = Layout::new(self, &topology);
         let mut nets: Vec<_> = (0..topology.net_count)
             .map(|id| NetMetrics {
                 id,
@@ -133,10 +135,9 @@ impl Circuit {
             junctions: self.junctions().len(),
             ..Default::default()
         };
-        for c in &self.components {
-            let (a, b) = c.grid_bounds();
-            include(&mut sheet, a);
-            include(&mut sheet, b);
+        for (c, (_, body)) in self.components.iter().zip(&layout.bodies) {
+            include(&mut sheet, body.min);
+            include(&mut sheet, body.max);
             result.tunnels += usize::from(c.kind == Kind::Tunnel);
         }
         result.non_tunnel_components = result.components - result.tunnels;
@@ -163,11 +164,11 @@ impl Circuit {
                 net.label = Some(t.component.label.clone());
             }
         }
-        crossings(self, &topology, |i, j, _| {
-            result.wire_crossings += 1;
-            nets[topology.wire_nets[i]].crossings += 1;
-            nets[topology.wire_nets[j]].crossings += 1;
+        result.layout = layout.diagnostics(|a, b| {
+            nets[a].crossings += 1;
+            nets[b].crossings += 1;
         });
+        result.wire_crossings = result.layout.crossing_points.len();
         for net in &mut nets {
             let r = bounds[net.id].unwrap();
             net.span = length(r.min, r.max);

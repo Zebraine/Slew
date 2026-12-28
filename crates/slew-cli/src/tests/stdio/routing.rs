@@ -324,6 +324,78 @@ fn seeded_full_adder_routes_and_simulates_identically_with_one_or_four_workers()
 }
 
 #[test]
+fn project_metrics_locate_layout_defects_without_changing_electrical_checks() {
+    let mut peer = Client::start(&["serve"]);
+    let session = peer.data("project_create", json!({"path":"layout.lrs"}))["session_id"].clone();
+    let args = json!({"session":session});
+    peer.data(
+        "project_patch",
+        json!({"session":session,"dry_run":false,"ops":[
+            {"op":"add_component","kind":"Pin","position":[50,0],"circuit":1},
+            {"op":"add_component","kind":"Pin","position":[70,20],"circuit":1},
+            {"op":"add_component","kind":"Pin","position":[0,10],"circuit":1},
+            {"op":"add_wire","from":[0,10],"to":[100,10],"circuit":1},
+            {"op":"add_wire","from":[80,-40],"to":[80,40],"circuit":1}
+        ]}),
+    );
+    let before = peer.data("project_snapshot", args.clone());
+    let report = peer.data("project_metrics", args.clone());
+    let main = &report["circuits"][0];
+    assert_eq!(
+        main["layout"],
+        json!({
+            "overlapping_components":[{"a":1,"b":2,"bounds":[[38,4],[50,16]]}],
+            "wire_body_collisions":[
+                {"wire_id":4,"component_id":1,"from":[0,10],"to":[100,10]},
+                {"wire_id":4,"component_id":2,"from":[0,10],"to":[100,10]}
+            ],
+            "dangling_wire_ends":[
+                {"wire_id":4,"point":[100,10]},
+                {"wire_id":5,"point":[80,-40]},
+                {"wire_id":5,"point":[80,40]}
+            ],
+            "unconnected_ports":[
+                {"component_id":1,"port_index":0,"port_name":"io","role":"output","side":"east","position":[50,0]},
+                {"component_id":2,"port_index":0,"port_name":"io","role":"output","side":"east","position":[70,20]}
+            ],
+            "crossing_points":[{"point":[80,10],"wires":[4,5]}]
+        })
+    );
+    assert_eq!(main["wire_crossings"], 1);
+    for (key, value) in main["layout"].as_object().unwrap() {
+        let total = if key == "crossing_points" {
+            "wire_crossings"
+        } else {
+            key
+        };
+        assert_eq!(report["totals"][total], value.as_array().unwrap().len());
+    }
+    assert_eq!(peer.data("project_snapshot", args.clone()), before);
+    let check = peer.data("project_check", args);
+    assert_eq!(check["ok"], true);
+    assert_eq!(check["diagnostics"], json!([]));
+    peer.finish();
+}
+
+#[test]
+fn routed_examples_have_no_overlaps_collisions_or_dangling_ends() {
+    for name in ["counter.lrs", "adder.lrs"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/cli")
+            .join(name);
+        let report = super::command(&["inspect", "metrics", path.to_str().unwrap()]);
+        for key in [
+            "overlapping_components",
+            "wire_body_collisions",
+            "dangling_wire_ends",
+        ] {
+            assert_eq!(report["totals"][key], 0, "{name}: {key}");
+            assert_eq!(report["circuits"][0]["layout"][key], json!([]));
+        }
+    }
+}
+
+#[test]
 fn project_metrics_match_between_inspect_and_serve_on_both_pipeline_projects() {
     let mut peer = Client::start(&["serve"]);
     for (relative, components, nets, tunnels, crossings) in [
@@ -345,6 +417,12 @@ fn project_metrics_match_between_inspect_and_serve_on_both_pipeline_projects() {
         let file = path.to_str().unwrap();
         let report = super::command(&["inspect", "metrics", file]);
         assert_eq!(report, peer.data("project_metrics", json!({"session":id})));
+        for sheet in report["circuits"].as_array().unwrap() {
+            assert_eq!(
+                sheet["wire_crossings"],
+                sheet["layout"]["crossing_points"].as_array().unwrap().len()
+            );
+        }
         let main = report["circuits"]
             .as_array()
             .unwrap()

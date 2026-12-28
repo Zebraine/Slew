@@ -558,6 +558,50 @@ class _Geometry(_Counts):
     total_wire_length: int
     wire_crossings: int
 
+class ComponentOverlap(TypedDict):
+    """Two component IDs in increasing order and their positive-area intersection."""
+
+    a: int
+    b: int
+    bounds: list[list[int]]
+
+class WireBodyCollision(_WireEnds):
+    """A segment that enters an unrelated component body."""
+
+    wire_id: int
+    component_id: int
+
+class DanglingWireEnd(TypedDict):
+    """A wire endpoint with no other wire or port at its position."""
+
+    wire_id: int
+    point: list[int]
+
+class UnconnectedPort(TypedDict):
+    """A terminal with no physical contact, identified by its routing name and index."""
+
+    component_id: int
+    port_index: int
+    port_name: str
+    role: PortRole
+    side: Facing
+    position: list[int]
+
+class CrossingPoint(TypedDict):
+    """A crossing of distinct logical nets with both segment IDs in increasing order."""
+
+    point: list[int]
+    wires: list[int]
+
+class LayoutDiagnostics(TypedDict):
+    """Sorted layout findings in world coordinates for one definition."""
+
+    overlapping_components: list[ComponentOverlap]
+    wire_body_collisions: list[WireBodyCollision]
+    dangling_wire_ends: list[DanglingWireEnd]
+    unconnected_ports: list[UnconnectedPort]
+    crossing_points: list[CrossingPoint]
+
 class CircuitMetrics(_Definition, _Geometry):
     """Geometry and longest nets of one sheet. Empty sheets have no bounds."""
 
@@ -565,11 +609,16 @@ class CircuitMetrics(_Definition, _Geometry):
     max_net_span: int
     bounds: list[list[int]] | None
     top_longest_nets: list[LongestNetMetric]
+    layout: LayoutDiagnostics
 
 class MetricsTotals(_Geometry):
     """Counts summed once per selected definition, regardless of instance count."""
 
     circuits: int
+    overlapping_components: int
+    wire_body_collisions: int
+    dangling_wire_ends: int
+    unconnected_ports: int
 
 class MetricsResult(TypedDict):
     """Compare totals and per-sheet wiring costs across placement or routing policies."""
@@ -1375,7 +1424,7 @@ class Project(AbstractContextManager[Project]):
         """Read logical nets for all definitions or one selected by ID or name."""
 
     def metrics(self, circuit: Selector | None = None) -> MetricsResult:
-        """Measure one circuit or all definitions in the current document."""
+        """Measure wiring and inspect layout for one circuit or all definitions."""
 
     def check(self, circuit: Selector | None = None) -> CheckResult:
         """Read electrical diagnostics. Check result["ok"] for circuit errors."""

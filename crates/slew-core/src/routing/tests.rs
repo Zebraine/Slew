@@ -1,6 +1,7 @@
 use super::*;
 use crate::Wire;
 
+mod diagnostics;
 mod guided;
 mod trunk;
 

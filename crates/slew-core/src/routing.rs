@@ -1,6 +1,7 @@
 //! Bounded Manhattan wiring. Plans borrow no circuit state and allocate no document IDs.
 //! Apply a successful plan with Circuit::add_wire and Circuit::add_component.
 mod batch;
+mod diagnostics;
 mod guide;
 mod metrics;
 mod search;
@@ -8,6 +9,10 @@ mod simplify;
 mod tunnels;
 pub use batch::{
     BatchConfig, BatchRoute, NetRequest, NetRoute, RoutePreset, TunnelMode, route_batch,
+};
+pub use diagnostics::{
+    ComponentOverlap, CrossingPoint, DanglingWireEnd, LayoutDiagnostics, UnconnectedPort,
+    WireBodyCollision,
 };
 pub use guide::{RouteCorner, RouteGuide, RouteMode, RouteTrunk, RouteWaypoint};
 pub use metrics::{CircuitMetrics, NetMetrics};
@@ -235,33 +240,46 @@ impl<'a> Layout<'a> {
     }
 
     fn clears_bodies(&self, a: Point, b: Point) -> bool {
-        let edge = Rect::new(a, b);
+        self.blocking_bodies(a, b).next().is_none()
+    }
+
+    /// Visit a body only in its first column shared with the query.
+    fn body_candidates(&self, area: Rect) -> impl Iterator<Item = usize> {
+        let first = area.min.x.div_euclid(100);
         self.body_columns
-            .range(edge.min.x.div_euclid(100)..=edge.max.x.div_euclid(100))
-            .flat_map(|(_, v)| v)
-            .chain(&self.wide)
-            .all(|&i| {
-                let (id, body) = self.bodies[i];
-                if edge.max.x <= body.min.x
-                    || edge.min.x >= body.max.x
-                    || edge.max.y <= body.min.y
-                    || edge.min.y >= body.max.y
-                {
-                    return true;
-                }
-                // Some terminal bounds include padding (e.g. a splitter). Permit
-                // only a single step clearing its own body, never a path through it.
-                let port = match (body.inside(a), body.inside(b)) {
-                    (true, false) => a,
-                    (false, true) => b,
-                    _ => return false,
-                };
-                self.pins.contains_key(&port)
-                    && self
-                        .nets
-                        .terminals
-                        .iter()
-                        .any(|t| t.point == port && t.component.id == id)
+            .range(first..=area.max.x.div_euclid(100))
+            .flat_map(move |(&col, indices)| {
+                indices
+                    .iter()
+                    .copied()
+                    .filter(move |&i| col == first || col == self.bodies[i].1.min.x.div_euclid(100))
             })
+            .chain(self.wide.iter().copied())
+    }
+
+    fn owns_port(&self, i: usize, p: Point) -> bool {
+        self.pins.contains_key(&p) && self.circuit.components[i].ports().contains(&p)
+    }
+
+    fn blocking_bodies(&self, a: Point, b: Point) -> impl Iterator<Item = usize> {
+        let edge = Rect::new(a, b);
+        self.body_candidates(edge).filter(move |&i| {
+            let (_, body) = self.bodies[i];
+            if edge.max.x <= body.min.x
+                || edge.min.x >= body.max.x
+                || edge.max.y <= body.min.y
+                || edge.min.y >= body.max.y
+            {
+                return false;
+            }
+            // Some terminal bounds include padding (e.g. a splitter). Permit
+            // only a single step clearing its own body, never a path through it.
+            let port = match (body.inside(a), body.inside(b)) {
+                (true, false) => a,
+                (false, true) => b,
+                _ => return true,
+            };
+            !self.owns_port(i, port)
+        })
     }
 }
