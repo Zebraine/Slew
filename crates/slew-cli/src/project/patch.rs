@@ -356,7 +356,7 @@ impl ProjectOp {
                 pin_edit = c.kind == Kind::Pin;
                 let circuit = circuit(project, cid)?;
                 let id = circuit.add_component(c);
-                ids.add_item(cid, circuit, AgentIdKind::Component, id, change);
+                ids.add_item(cid, circuit, AgentIdKind::Component, id, change, "id");
                 // Projection-only fields must not change seeded document IDs.
                 change["facing"] = json!(facing);
                 aliases.bind(alias.as_deref(), AgentIdKind::Component, cid, id)?;
@@ -377,7 +377,7 @@ impl ProjectOp {
                 let facing = c.facing;
                 let circuit = circuit(project, cid)?;
                 let id = circuit.add_component(c);
-                ids.add_item(cid, circuit, AgentIdKind::Component, id, change);
+                ids.add_item(cid, circuit, AgentIdKind::Component, id, change, "id");
                 // Projection-only fields must not change seeded document IDs.
                 change["facing"] = json!(facing);
                 aliases.bind(add.alias.as_deref(), AgentIdKind::Component, cid, id)?;
@@ -471,7 +471,7 @@ impl ProjectOp {
                 let id = circuit
                     .add_wire(a, b)
                     .ok_or_else(|| invalid("A wire requires distinct orthogonal endpoints."))?;
-                ids.add_item(cid, circuit, AgentIdKind::Wire, id, change);
+                ids.add_item(cid, circuit, AgentIdKind::Wire, id, change, "id");
                 // The owner itself may be removed before final normalization.
                 result.routed.insert(cid, vec![id]);
                 change["wire_ids"] = json!([]);
@@ -617,7 +617,15 @@ impl ProjectOp {
             }
             WriteRom(_) | EditPla(_) => ids.journal.record(owner, id, Role::Write, "target", false),
             RenameCircuit { .. } | SetMainCircuit { .. } => {
-                ids.journal.record(id, 0, Role::Write, selector, false)
+                ids.journal.record(id, 0, Role::Write, selector, false);
+                if matches!(self, RenameCircuit { .. }) {
+                    ids.journal.record(id, 0, Role::Write, "name", false);
+                }
+            }
+            SetCircuitLabel(_) => ids.journal.record(owner, 0, Role::Write, "label", false),
+            SetAppearance(_) | UpdateAppearance(_) | ResetAppearance { .. } => {
+                ids.journal
+                    .record(owner, 0, Role::Write, "appearance", false)
             }
             LayoutCircuit(_) => {
                 for (i, p) in value["placements"].as_array().unwrap().iter().enumerate() {
@@ -921,14 +929,30 @@ fn preview(
     if ops.iter().any(|op| {
         matches!(
             op,
-            ProjectOp::ExtractSubcircuit(_) | ProjectOp::AutoPartition(_)
+            ProjectOp::ExtractSubcircuit(_)
+                | ProjectOp::AutoPartition(_)
+                | ProjectOp::AddComponent {
+                    circuit_id: Some(_),
+                    ..
+                }
+                | ProjectOp::AddComponent {
+                    circuit_agent_id: Some(_),
+                    ..
+                }
+                | ProjectOp::AddComponent {
+                    circuit_target_alias: Some(_),
+                    ..
+                }
         )
     }) {
         // Expanded budgets include all segments created by final normalization.
         for def in &candidate.circuits {
             let mut context = Default::default();
             slew_sim::ProjectSimulator::check_hierarchy_with(candidate, def.id, &mut context)
-                .map_err(|message| ids.journal.failure(invalid(message), "hierarchy", &context))?;
+                .map_err(|message| {
+                    ids.journal
+                        .hierarchy(invalid(message), candidate, def.id, &context)
+                })?;
         }
     }
     let encoded = validate_save(candidate, &session.path, &ids.journal)?;

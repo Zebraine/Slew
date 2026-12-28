@@ -218,6 +218,7 @@ impl<'a> BatchIds<'a> {
         kind: AgentIdKind,
         id: Id,
         change: &mut Value,
+        path: &str,
     ) {
         change["id"] = id.into();
         let tag = circuit
@@ -230,17 +231,6 @@ impl<'a> BatchIds<'a> {
             let w = *circuit.wires.iter().find(|w| w.id == id).unwrap();
             self.journal.wire(owner, w, *tag, "id");
         } else {
-            let path = if change.get("op").is_some() {
-                "id"
-            } else if change.get("source_id").is_some() {
-                "moved_components"
-            } else if change.get("circuit_id").is_some() {
-                "instance_id"
-            } else if change.get("output").is_some() {
-                "boundary_pins"
-            } else {
-                "tunnels"
-            };
             self.journal.register(kind, owner, id, *tag, Some(path));
         }
     }

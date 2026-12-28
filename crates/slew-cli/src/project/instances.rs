@@ -218,10 +218,8 @@ impl NewPlugin {
         let at = Point::ZERO;
         let source = if let Some(input) = &self.source {
             input.validate().map_err(Error::invalid)?;
-            if self.plugin.as_ref().is_some_and(|id| id != &input.plugin)
-                || self.version.as_ref().is_some_and(|v| v != &input.version)
-            {
-                return Err(Error::invalid("The plugin and version must match source."));
+            if self.plugin.is_some() || self.version.is_some() {
+                return Err(Error::invalid("Supply source or plugin and version."));
             }
             if let Some(root) = root {
                 for name in [&input.path, &input.fallback]

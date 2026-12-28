@@ -149,11 +149,12 @@ fn add(
     component: Component,
     ids: &mut BatchIds,
     item: &mut Value,
+    path: &str,
 ) -> Result<Id> {
     slew_file::validate_component(&component, project).map_err(invalid)?;
     let c = circuit(project, owner)?;
     let id = c.add_component(component);
-    ids.add_item(owner, c, AgentIdKind::Component, id, item);
+    ids.add_item(owner, c, AgentIdKind::Component, id, item, path);
     Ok(id)
 }
 
@@ -234,7 +235,7 @@ impl Spec {
             child,
             child,
             tag,
-            Some("new_circuit_id"),
+            Some(&format!("{}new_circuit_id", aliases.prefix)),
         );
         change["circuit"] = owner.into();
         change["new_circuit_id"] = child.into();
@@ -320,7 +321,17 @@ impl Spec {
             point(coords(part.position))?;
             let mut item =
                 json!({"circuit":child,"source_id":old,"position":coords(part.position)});
-            mapping.insert(old, add(project, child, part, ids, &mut item)?);
+            mapping.insert(
+                old,
+                add(
+                    project,
+                    child,
+                    part,
+                    ids,
+                    &mut item,
+                    &format!("{}moved_components[{}].id", aliases.prefix, moved.len()),
+                )?,
+            );
             ids.journal
                 .retire(owner, old, Some((child, mapping[&old])), "components");
             ids.moved.insert((owner, old), (child, mapping[&old]));
@@ -421,7 +432,14 @@ impl Spec {
                 ));
             }
             let mut item = json!({"circuit":child,"label":pin.label,"output":pin.output,"bits":pin.bits,"position":[x,y]});
-            let id = add(project, child, pin, ids, &mut item)?;
+            let id = add(
+                project,
+                child,
+                pin,
+                ids,
+                &mut item,
+                &format!("{}boundary_pins[{}].id", aliases.prefix, pins.len()),
+            )?;
             if let Some(slot) = choice.and_then(|c| c.symbol_at) {
                 slots.push(json!({"pin":{"id":id},"position":slot}));
             }
@@ -563,7 +581,14 @@ impl Reconnect {
             .enumerate()
             .map(|(i, p)| (p.pin, i))
             .collect();
-        let id = add(project, self.owner, instance, ids, &mut item)?;
+        let id = add(
+            project,
+            self.owner,
+            instance,
+            ids,
+            &mut item,
+            &format!("{}instance_id", aliases.prefix),
+        )?;
         aliases.bind(
             self.instance_alias.as_deref(),
             AgentIdKind::Component,

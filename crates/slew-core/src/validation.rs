@@ -7,6 +7,8 @@ pub struct ValidationContext {
     pub item: Option<Id>,
     pub field: &'static str,
     pub budget: Option<(usize, usize)>,
+    /// Scoped instance path when a hierarchy depth check fails.
+    pub path: Vec<Id>,
 }
 
 impl ValidationContext {
@@ -16,6 +18,7 @@ impl ValidationContext {
             item,
             field,
             budget: None,
+            path: Vec::new(),
         };
     }
 

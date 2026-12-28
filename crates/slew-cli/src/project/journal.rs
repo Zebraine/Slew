@@ -484,6 +484,65 @@ pub(super) fn admission(context: slew_core::ValidationContext, path: &str) -> Er
 }
 
 impl Journal {
+    pub fn hierarchy(
+        &self,
+        mut e: Error,
+        project: &Project,
+        root: Id,
+        context: &slew_core::ValidationContext,
+    ) -> Error {
+        e.details["definition"] = root.into();
+        e.details["circuit"] = context.circuit.into();
+        if let Some((actual, limit)) = context.budget {
+            e.details["actual"] = actual.into();
+            e.details["limit"] = limit.into();
+        }
+        // Depth has one concrete path. Expansion counts span the reachable graph.
+        let mut pending = vec![(root, 0)];
+        let mut visited = BTreeSet::new();
+        let mut subjects = BTreeSet::new();
+        while let Some((owner, depth)) = pending.pop() {
+            if !visited.insert(owner) {
+                continue;
+            }
+            let Some(c) = project.circuit(owner) else {
+                continue;
+            };
+            for part in &c.circuit.components {
+                if context.path.get(depth).is_some_and(|&id| part.id != id) {
+                    continue;
+                }
+                if let slew_core::Kind::Subcircuit(child) = part.kind {
+                    subjects.insert(self.local[&(owner, part.id)]);
+                    if context.path.is_empty() || depth + 1 < context.path.len() {
+                        pending.push((child, depth + 1));
+                    }
+                }
+            }
+        }
+        let mut ops = BTreeSet::new();
+        for effect in &self.operations {
+            let obj = &self.objects[effect.object];
+            if effect.role != Role::Create || !obj.present {
+                continue;
+            }
+            if subjects.contains(&effect.object)
+                || (context.field == "hierarchy.items"
+                    && visited.contains(&obj.circuit)
+                    && obj.kind != "circuit")
+            {
+                subjects.insert(effect.object);
+                ops.insert(effect.op_index);
+            }
+        }
+        self.attribute(
+            request(e, "hierarchy", context.field),
+            subjects,
+            ops,
+            context.path.is_empty(),
+        )
+    }
+
     pub fn failure(
         &self,
         mut e: Error,
@@ -501,14 +560,9 @@ impl Journal {
         if let Some(owner) = context.circuit {
             e.details["circuit"] = owner.into();
         }
-        if context.field.starts_with("hierarchy.") {
-            e.details["definition"] = e.details["circuit"].clone();
-        }
         for effect in &self.operations {
             let obj = &self.objects[effect.object];
-            if context
-                .circuit
-                .is_some_and(|owner| owner != obj.circuit && phase != "hierarchy")
+            if context.circuit.is_some_and(|owner| owner != obj.circuit)
                 || context
                     .item
                     .is_some_and(|id| id != obj.id || obj.kind == "circuit")
@@ -522,8 +576,13 @@ impl Journal {
             if context.field == "items" && effect.role != Role::Create {
                 continue;
             }
-            if context.field == "label" && obj.kind != "circuit" {
-                continue;
+            if matches!(context.field, "name" | "label" | "appearance") {
+                if obj.kind != "circuit"
+                    || (effect.role != Role::Create && effect.field_path != context.field)
+                {
+                    continue;
+                }
+                ops.clear();
             }
             subjects.insert(effect.object);
             ops.insert(effect.op_index);

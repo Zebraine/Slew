@@ -104,6 +104,7 @@ fn visit_hierarchy(
         if path.len() > 32 || instances > 1024 {
             if path.len() > 32 {
                 context.limit("hierarchy.depth", path.len(), 32);
+                context.path = path;
             } else {
                 context.limit("hierarchy.instances", instances, 1024);
             }

@@ -770,7 +770,14 @@ fn apply_plan(
     for t in plan.tunnels {
         let mut item = json!({"label":t.label,"position":point(t.position),"bits":t.bits});
         let id = c.add_component(t);
-        ids.add_item(owner, c, AgentIdKind::Component, id, &mut item);
+        ids.add_item(
+            owner,
+            c,
+            AgentIdKind::Component,
+            id,
+            &mut item,
+            &format!("tunnels[{}].id", tunnels.len()),
+        );
         tunnels.push(item);
     }
     let wires = plan

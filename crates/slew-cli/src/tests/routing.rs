@@ -407,3 +407,24 @@ fn w1_rerouted_wire_keeps_branches_before_normalization() {
     );
     assert!(preview["changes"][0]["wire_ids"].as_array().unwrap().len() > 1);
 }
+
+#[test]
+fn w1_hierarchy_attribution_follows_the_instance_path() {
+    let mut b = Board::new();
+    let mut ops = vec![json!({"op":"add_component","kind":"Pin","circuit":1,"position":[0,0]})];
+    for i in 1..=33 {
+        ops.push(json!({"op":"add_circuit","name":format!("level{i}")}));
+        ops.push(json!({"op":"add_component","kind":"Subcircuit","circuit":i,"circuit_id":i+1,"position":[100,0]}));
+    }
+    let e = b.patch(json!(ops), true).unwrap_err();
+    assert_eq!(e.details["field_path"], "hierarchy.depth");
+    assert_eq!(e.details["actual"], 33);
+    assert_eq!(e.details["limit"], 32);
+    assert_eq!(e.details["definition"], 1);
+    assert_eq!(e.details["attribution"], "joint");
+    assert_eq!(
+        e.details["op_indices"],
+        json!((2..=66).step_by(2).collect::<Vec<_>>())
+    );
+    assert!(e.details.get("op_index").is_none());
+}
