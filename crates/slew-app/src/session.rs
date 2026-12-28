@@ -315,7 +315,7 @@ impl DesktopSession {
                 // Component IDs in queued input belong to the previous document.
                 self.simulator
                     .action(slew_editor::SimulationAction::SetTickRate(
-                        m.settings.tick_hz.get(),
+                        m.settings.tick_hz,
                     ));
             } else {
                 for action in requests.simulation {

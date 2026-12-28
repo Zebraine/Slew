@@ -34,21 +34,16 @@ fn poll(clocks: &mut Clocks, now: Instant, sim: &mut ProjectSimulator) -> Option
     clocks.poll_with_elapsed(now, sim, |sim| sim.step_batch().is_ok(), || Duration::ZERO)
 }
 #[test]
-fn defaults_custom_rates_and_invalid_commands() {
+fn defaults_custom_rates_and_unlimited() {
     let mut c = Clocks::default();
     let mut view = SimulationView::default();
     c.present(&mut view);
-    assert_eq!(view.tick_hz, 4);
+    assert_eq!(view.tick_hz.get(), 4);
     assert!(!view.automatic_ticks);
-    for hz in [1, 3, 250, 4096, 8192, 16384, 32768] {
-        c.action(&SimulationAction::SetTickRate(hz));
+    for hz in [0, 1, 3, 250, 4096, 8192, 16384, 32768] {
+        c.action(&SimulationAction::SetTickRate(TickHz::new(hz).unwrap()));
         c.present(&mut view);
-        assert_eq!(view.tick_hz, hz);
-    }
-    for hz in [0, 32769, u32::MAX] {
-        c.action(&SimulationAction::SetTickRate(hz));
-        c.present(&mut view);
-        assert_eq!(view.tick_hz, 32768);
+        assert_eq!(view.tick_hz.get(), hz);
     }
 }
 #[test]
@@ -92,7 +87,7 @@ fn pacing_pauses_without_backlog_and_waits_for_propagation() {
         poll(&mut c, start + Duration::from_secs(100), &mut sim),
         Some(period)
     );
-    c.action(&SimulationAction::SetTickRate(250));
+    c.action(&SimulationAction::SetTickRate(TickHz::new(250).unwrap()));
     assert_eq!(
         poll(&mut c, start + Duration::from_secs(101), &mut sim),
         Some(Duration::from_millis(4))
@@ -102,7 +97,7 @@ fn pacing_pauses_without_backlog_and_waits_for_propagation() {
 fn high_frequency_batches_preserve_every_edge_at_worker_poll_cadence() {
     let (mut sim, id) = fixture();
     let mut c = Clocks::default();
-    c.action(&SimulationAction::SetTickRate(32768));
+    c.action(&SimulationAction::SetTickRate(TickHz::new(32768).unwrap()));
     c.action(&SimulationAction::ToggleTicks);
     let start = Instant::now();
     let period = Duration::from_secs_f64(1.0 / 32768.0);
@@ -124,7 +119,7 @@ fn high_frequency_batches_preserve_every_edge_at_worker_poll_cadence() {
 fn expensive_work_yields_with_the_edge_pending_and_discards_backlog() {
     let (mut sim, _) = fixture();
     let mut c = Clocks::default();
-    c.action(&SimulationAction::SetTickRate(4096));
+    c.action(&SimulationAction::SetTickRate(TickHz::new(4096).unwrap()));
     c.action(&SimulationAction::ToggleTicks);
     let start = Instant::now();
     poll(&mut c, start, &mut sim);
@@ -148,7 +143,7 @@ fn expensive_work_yields_with_the_edge_pending_and_discards_backlog() {
 fn automatic_clocks_use_the_supplied_compiled_scheduler_for_every_edge() {
     let (mut sim, id) = fixture();
     let mut c = Clocks::default();
-    c.action(&SimulationAction::SetTickRate(4096));
+    c.action(&SimulationAction::SetTickRate(TickHz::new(4096).unwrap()));
     c.action(&SimulationAction::ToggleTicks);
     let start = Instant::now();
     let period = Duration::from_secs_f64(1.0 / 4096.0);
@@ -179,7 +174,7 @@ fn automatic_clocks_use_the_supplied_compiled_scheduler_for_every_edge() {
 fn presentation_yields_only_at_a_settled_edge_and_keeps_remaining_ticks() {
     let (mut sim, _) = fixture();
     let mut c = Clocks::default();
-    c.action(&SimulationAction::SetTickRate(1000));
+    c.action(&SimulationAction::SetTickRate(TickHz::new(1000).unwrap()));
     c.action(&SimulationAction::ToggleTicks);
     let start = Instant::now();
     poll(&mut c, start, &mut sim);
@@ -197,4 +192,141 @@ fn presentation_yields_only_at_a_settled_edge_and_keeps_remaining_ticks() {
     );
     poll(&mut c, now, &mut sim);
     assert_eq!((sim.ticks(), sim.pending_count()), (8, 0));
+}
+
+fn unlimited() -> Clocks {
+    let mut clocks = Clocks::default();
+    clocks.action(&SimulationAction::SetTickRate(TickHz::UNLIMITED));
+    clocks.action(&SimulationAction::ToggleTicks);
+    clocks
+}
+
+#[test]
+fn unlimited_settles_every_edge_and_yields_to_commands_and_display() {
+    let (mut sim, counter) = fixture();
+    let mut clocks = unlimited();
+    let now = Instant::now();
+    let mut steps = 0;
+    let delay = clocks.poll_with_elapsed(
+        now,
+        &mut sim,
+        |sim| {
+            steps += 1;
+            sim.step_batch().unwrap();
+            true
+        },
+        || Duration::ZERO,
+    );
+    assert_eq!(delay, Some(Duration::ZERO));
+    assert_eq!(clocks.deadline, None);
+    assert_eq!(steps, 4096);
+    assert!(sim.ticks() > 256);
+    sim.settle().unwrap();
+    let before = sim.ticks();
+    let delay = clocks.poll_slice(
+        now,
+        &mut sim,
+        |sim| sim.step_batch().is_ok(),
+        || Duration::from_millis(1),
+        Some(now + Duration::from_millis(1)),
+    );
+    assert_eq!(delay, Some(Duration::ZERO));
+    assert_eq!((sim.ticks(), sim.pending_count()), (before + 1, 0));
+    assert_eq!(
+        sim.view(&[])
+            .unwrap()
+            .stored_value(counter)
+            .unwrap()
+            .number(),
+        Some(sim.ticks().div_ceil(2) as u32)
+    );
+    clocks.action(&SimulationAction::SetTickRate(TickHz::default()));
+    assert_eq!(
+        poll(&mut clocks, now, &mut sim),
+        Some(Duration::from_millis(250))
+    );
+    assert_eq!(sim.ticks(), before + 1);
+}
+
+#[test]
+fn unlimited_resumes_an_expensive_edge_before_advancing() {
+    let (mut sim, counter) = fixture();
+    let mut clocks = unlimited();
+    let now = Instant::now();
+    let delay = clocks.poll_with_elapsed(
+        now,
+        &mut sim,
+        |sim| sim.step_batch().is_ok(),
+        || Duration::from_millis(4),
+    );
+    assert_eq!(delay, Some(Duration::ZERO));
+    assert_eq!(sim.ticks(), 1);
+    assert!(sim.pending_count() > 0);
+    sim.set_enabled(false);
+    assert_eq!(poll(&mut clocks, now, &mut sim), None);
+    sim.set_enabled(true);
+    assert_eq!(poll(&mut clocks, now, &mut sim), Some(Duration::ZERO));
+    assert_eq!((sim.ticks(), sim.pending_count()), (1, 0));
+    assert_eq!(
+        sim.view(&[])
+            .unwrap()
+            .stored_value(counter)
+            .unwrap()
+            .number(),
+        Some(1)
+    );
+    clocks.action(&SimulationAction::ToggleTicks);
+    assert_eq!(poll(&mut clocks, now, &mut sim), None);
+}
+
+#[test]
+fn unlimited_bounds_ticks_and_samples_time_in_batches_during_long_phases() {
+    let mut p = Project::default();
+    let mut clock = Component::new(Kind::Clock, Point::ZERO);
+    clock.sequential.low_ticks = 10_000;
+    p.main_circuit_mut().circuit.add_component(clock);
+    let mut sim = ProjectSimulator::default();
+    sim.synchronize(&p, p.main);
+    sim.settle().unwrap();
+    let mut clocks = unlimited();
+    let now = Instant::now();
+    let mut samples = 0;
+    let delay = clocks.poll_with_elapsed(
+        now,
+        &mut sim,
+        |sim| sim.step_batch().is_ok(),
+        || {
+            samples += 1;
+            Duration::ZERO
+        },
+    );
+    assert_eq!(delay, Some(Duration::ZERO));
+    assert_eq!((sim.ticks(), samples), (4096, 256));
+}
+
+#[test]
+fn unlimited_stops_on_feedback_errors_and_clockless_circuits() {
+    let mut p = Project::default();
+    let mut sim = ProjectSimulator::default();
+    let mut clocks = unlimited();
+    let now = Instant::now();
+    sim.synchronize(&p, p.main);
+    assert_eq!(poll(&mut clocks, now, &mut sim), None);
+    sim.synchronize(&p, p.main + 1);
+    assert!(sim.error().is_some());
+    assert_eq!(poll(&mut clocks, now, &mut sim), None);
+
+    let c = &mut p.main_circuit_mut().circuit;
+    let gate = Component::new(Kind::Gate(slew_core::Gate::Nor), Point::new(200, 100));
+    let ports = gate.ports();
+    c.add_component(gate);
+    c.add_route(ports[0], ports[1], false);
+    c.add_component(Component::new(Kind::Clock, ports[2]));
+    sim.synchronize(&p, p.main);
+    sim.settle().unwrap();
+    assert_eq!(poll(&mut clocks, now, &mut sim), None);
+    assert!(sim.limited());
+    assert_eq!(sim.ticks(), 2);
+    assert_eq!(poll(&mut clocks, now, &mut sim), None);
+    assert_eq!(clocks.deadline, None);
 }

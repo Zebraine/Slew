@@ -222,14 +222,17 @@ impl Engine {
             .poll(Instant::now(), &mut self.sim, display, &mut propagate);
         self.total_ticks += self.sim.ticks().saturating_sub(before.0);
         let started = Instant::now();
-        // Finish pending manual/automatic propagation, yielding between batches so
-        // pause and editor commands do not wait for an entire expensive clock edge.
-        for _ in 0..4096 {
-            if !self.sim.enabled() || self.sim.pending_count() == 0 || !propagate(&mut self.sim) {
-                break;
-            }
-            if started.elapsed() >= Duration::from_millis(2) {
-                break;
+        // A zero delay yields directly to commands and presentation. Do not add
+        // another propagation budget to an already exhausted clock slice.
+        if delay != Some(Duration::ZERO) {
+            for _ in 0..4096 {
+                if !self.sim.enabled() || self.sim.pending_count() == 0 || !propagate(&mut self.sim)
+                {
+                    break;
+                }
+                if started.elapsed() >= Duration::from_millis(2) {
+                    break;
+                }
             }
         }
         if before.2 && self.sim.limited() {

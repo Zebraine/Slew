@@ -4,7 +4,7 @@ use super::*;
 fn measures_completed_frames_and_actual_ticks_over_wall_time() {
     let mut rates = RuntimeRates::default();
     let mut view = SimulationView {
-        tick_hz: 4096,
+        tick_hz: slew_editor::TickHz::new(4096).unwrap(),
         ..Default::default()
     };
     let start = Instant::now();
@@ -19,7 +19,7 @@ fn measures_completed_frames_and_actual_ticks_over_wall_time() {
     }
     assert_eq!(view.frames_per_second, Some(60.0));
     assert_eq!(view.actual_tick_hz, 960.0);
-    assert_eq!(view.tick_hz, 4096);
+    assert_eq!(view.tick_hz.get(), 4096);
     // Paused/idle work reports its real low redraw rate and zero ticks.
     rates.present(start + Duration::from_secs(2), 164, &mut view);
     assert_eq!(view.frames_per_second, Some(4.0));

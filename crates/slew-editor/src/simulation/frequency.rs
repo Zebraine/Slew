@@ -1,3 +1,4 @@
+use crate::{TickHz, i18n::tr, tf};
 pub use slew_preferences::model::{DEFAULT_TICK_HZ, MAX_TICK_HZ};
 pub const PRESETS: [u32; 16] = [
     1,
@@ -28,10 +29,19 @@ pub fn format_target(hz: u32) -> String {
     }
 }
 
+pub fn target_label(rate: TickHz) -> String {
+    match rate.hz() {
+        Some(hz) => tf!("Target: {} Hz", format_target(hz.get())),
+        None => tr("Target: Unlimited").into(),
+    }
+}
+
 pub fn format_actual(hz: f64) -> String {
     if hz < 1024.0 {
         format!("{hz:.1}")
-    } else {
+    } else if hz < 1_048_576.0 {
         format!("{:.1}k", hz / 1024.0)
+    } else {
+        format!("{:.1}M", hz / 1_048_576.0)
     }
 }

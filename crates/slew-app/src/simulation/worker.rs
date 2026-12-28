@@ -220,11 +220,7 @@ impl Worker {
                 awaiting_snapshot: true,
                 enabled: previous_view.enabled,
                 automatic_ticks: previous_view.automatic_ticks,
-                tick_hz: if previous_view.tick_hz == 0 {
-                    slew_editor::DEFAULT_TICK_HZ
-                } else {
-                    previous_view.tick_hz
-                },
+                tick_hz: previous_view.tick_hz,
                 ..Default::default()
             });
         }

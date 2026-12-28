@@ -219,7 +219,7 @@ fn rate_selection_edits_an_open_draft_or_applies_to_the_model() {
     assert_eq!(s.model.settings.tick_hz, rate);
     assert_eq!(
         s.model.editor.simulation.actions,
-        [SimulationAction::SetTickRate(37)]
+        [SimulationAction::SetTickRate(rate)]
     );
 }
 

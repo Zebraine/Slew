@@ -1,21 +1,16 @@
 //! Wall-clock pacing belongs to the host. The simulator accepts deterministic integer ticks.
-use slew_editor::{DEFAULT_TICK_HZ, MAX_TICK_HZ, SimulationAction, SimulationView};
+use slew_editor::{SimulationAction, SimulationView, TickHz};
 use slew_sim::ProjectSimulator;
 use std::time::{Duration, Instant};
 
+const MAX_STEPS: usize = 4096;
+const SLICE: Duration = Duration::from_millis(4);
+
+#[derive(Default)]
 pub struct Clocks {
     automatic: bool,
-    hz: u32,
+    hz: TickHz,
     deadline: Option<Instant>,
-}
-impl Default for Clocks {
-    fn default() -> Self {
-        Self {
-            automatic: false,
-            hz: DEFAULT_TICK_HZ,
-            deadline: None,
-        }
-    }
 }
 impl Clocks {
     pub fn action(&mut self, action: &SimulationAction) {
@@ -24,7 +19,7 @@ impl Clocks {
                 self.automatic = !self.automatic;
                 self.deadline = None;
             }
-            SimulationAction::SetTickRate(hz) if (1..=MAX_TICK_HZ).contains(hz) => {
+            SimulationAction::SetTickRate(hz) => {
                 self.hz = *hz;
                 self.deadline = None;
             }
@@ -76,7 +71,11 @@ impl Clocks {
             self.deadline = None;
             return None;
         }
-        let period = Duration::from_secs_f64(1.0 / f64::from(self.hz));
+        let Some(hz) = self.hz.hz() else {
+            self.suspend();
+            return Self::poll_unlimited(now, sim, propagate, elapsed, display);
+        };
+        let period = Duration::from_secs_f64(1.0 / f64::from(hz.get()));
         let mut due = *self.deadline.get_or_insert(now + period);
         // Absorb normal scheduling jitter, but never replay a stalled worker's backlog.
         if now.saturating_duration_since(due) > Duration::from_millis(50) {
@@ -96,8 +95,8 @@ impl Clocks {
             while sim.pending_count() > 0
                 && sim.enabled()
                 && !sim.limited()
-                && steps < 4096
-                && elapsed() < Duration::from_millis(4)
+                && steps < MAX_STEPS
+                && elapsed() < SLICE
             {
                 steps += 1;
                 if !propagate(sim) {
@@ -108,11 +107,7 @@ impl Clocks {
                 self.suspend();
                 return None;
             }
-            if sim.pending_count() > 0
-                || ticks >= 256
-                || steps >= 4096
-                || elapsed() >= Duration::from_millis(4)
-            {
+            if sim.pending_count() > 0 || ticks >= 256 || steps >= MAX_STEPS || elapsed() >= SLICE {
                 due = now + elapsed() + period;
                 break;
             }
@@ -124,6 +119,52 @@ impl Clocks {
         }
         self.deadline = Some(due);
         Some(due.saturating_duration_since(now + elapsed()))
+    }
+
+    fn poll_unlimited(
+        now: Instant,
+        sim: &mut ProjectSimulator,
+        mut propagate: impl FnMut(&mut ProjectSimulator) -> bool,
+        mut elapsed: impl FnMut() -> Duration,
+        display: Option<Instant>,
+    ) -> Option<Duration> {
+        let mut ticks = 0u32;
+        let mut steps = 0;
+        let mut pending = sim.pending_count() > 0;
+        loop {
+            if !pending {
+                if ticks >= 4096 || !sim.tick() {
+                    break;
+                }
+                ticks += 1;
+                pending = sim.pending_count() > 0;
+                // Long clock phases can advance without changing a drive.
+                if !pending && !ticks.is_multiple_of(16) {
+                    continue;
+                }
+            }
+            if pending {
+                steps += 1;
+                let advanced = propagate(sim);
+                if sim.limited() || !sim.enabled() || sim.error().is_some() {
+                    return None;
+                }
+                if !advanced || steps >= MAX_STEPS {
+                    break;
+                }
+                pending = sim.pending_count() > 0;
+            }
+            let spent = elapsed();
+            // A time slice can end mid-edge. Present only at settled boundaries,
+            // including the initial settle before the worker records setup steps.
+            if spent >= SLICE
+                || (!pending
+                    && (ticks == 0 || display.is_some_and(|deadline| now + spent >= deadline)))
+            {
+                break;
+            }
+        }
+        Some(Duration::ZERO)
     }
 }
 

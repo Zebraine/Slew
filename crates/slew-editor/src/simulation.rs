@@ -2,7 +2,7 @@
 pub mod frequency;
 mod signals;
 pub mod values;
-use crate::{i18n::tr, tf};
+use crate::{TickHz, i18n::tr, tf};
 pub use frequency::{DEFAULT_TICK_HZ, MAX_TICK_HZ};
 pub use signals::{SignalIndex, SignalMap, SignalSource};
 use slew_core::{Component, Id, Point};
@@ -105,7 +105,7 @@ pub struct SimulationView {
     pub has_clocks: bool,
     pub ticks: u64,
     pub automatic_ticks: bool,
-    pub tick_hz: u32,
+    pub tick_hz: TickHz,
     /// Host measurements over a wall-clock sampling interval, not target rates.
     pub frames_per_second: Option<f64>,
     pub actual_tick_hz: f64,
@@ -154,7 +154,7 @@ pub enum SimulationAction {
     Reset,
     Tick,
     ToggleTicks,
-    SetTickRate(u32),
+    SetTickRate(TickHz),
     PokeClock {
         id: Id,
     },
@@ -248,7 +248,7 @@ impl SimulationView {
                 "Completed UI frames per second, measured over about one second. Idle redraws are included.",
             ),
             (
-                tf!("Target: {} Hz", frequency::format_target(self.tick_hz)),
+                frequency::target_label(self.tick_hz),
                 "Configured automatic clock tick frequency.",
             ),
             (
@@ -286,6 +286,11 @@ pub struct SimulationControls {
     held_joystick: Option<(Id, Point)>,
 }
 impl SimulationControls {
+    pub(crate) fn new(tick_hz: TickHz) -> Self {
+        let mut controls = Self::default();
+        controls.view.tick_hz = tick_hz;
+        controls
+    }
     pub fn press_button(&mut self, id: Id) {
         if self.held_button != Some(id) {
             self.release_momentary();
@@ -393,10 +398,11 @@ impl SimulationControls {
             self.actions.push(focus.release());
         }
     }
-    pub fn set_tick_rate(&mut self, current: &mut crate::TickHz, rate: crate::TickHz) {
+    pub fn set_tick_rate(&mut self, current: &mut TickHz, rate: TickHz) {
         if *current != rate {
             *current = rate;
-            self.actions.push(SimulationAction::SetTickRate(rate.get()));
+            self.view.tick_hz = rate;
+            self.actions.push(SimulationAction::SetTickRate(rate));
         }
     }
 }

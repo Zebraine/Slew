@@ -161,7 +161,7 @@ impl<O: ProjectObserver> Editor<O> {
             memory_target: None,
             pla_target: None,
             focus_text: false,
-            simulation: SimulationControls::default(),
+            simulation: SimulationControls::new(settings.tick_hz),
             clipboard: None,
             publish_clipboard: false,
             paste_count: 0,

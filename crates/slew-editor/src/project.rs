@@ -47,7 +47,10 @@ impl<O: ProjectObserver> Editor<O> {
     }
     fn finish_navigation(&mut self) {
         self.set_tool(Tool::Select);
-        self.simulation.view = Default::default();
+        self.simulation.view = crate::SimulationView {
+            tick_hz: self.simulation.view.tick_hz,
+            ..Default::default()
+        };
         self.simulation.plugin_arguments.clear();
     }
     pub fn switch_circuit(&mut self, id: Id) {
@@ -181,9 +184,7 @@ impl<O: ProjectObserver> Editor<O> {
         } else {
             self.session.context.appearance_mode = false;
             self.session.selection.clear();
-            self.set_tool(crate::editor::Tool::Select);
-            self.simulation.view = Default::default();
-            self.simulation.plugin_arguments.clear();
+            self.finish_navigation();
         }
         self.record(before);
         Ok(())

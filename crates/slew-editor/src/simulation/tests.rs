@@ -15,7 +15,7 @@ fn telemetry_separates_target_and_measured_rates_and_status_prioritizes_faults()
         enabled: true,
         has_clocks: true,
         automatic_ticks: true,
-        tick_hz: 2048,
+        tick_hz: TickHz::new(2048).unwrap(),
         actual_tick_hz: 1536.,
         pending: 2,
         ..Default::default()
@@ -31,4 +31,23 @@ fn telemetry_separates_target_and_measured_rates_and_status_prioritizes_faults()
     view.limited = true;
     assert_eq!(view.status(), "Propagation limit — paused");
     assert!(!view.clock_running());
+}
+
+#[test]
+fn unlimited_targets_are_localized_and_measured_rates_use_binary_units() {
+    assert_eq!(SimulationView::default().tick_hz.get(), 4);
+    assert_eq!(frequency::format_actual(1023.0), "1023.0");
+    assert_eq!(frequency::format_actual(1024.0), "1.0k");
+    assert_eq!(frequency::format_actual(1_048_576.0), "1.0M");
+    let view = SimulationView {
+        tick_hz: TickHz::UNLIMITED,
+        actual_tick_hz: 1_572_864.0,
+        ..Default::default()
+    };
+    assert_eq!(view.telemetry()[1].0, "Target: Unlimited");
+    assert_eq!(view.telemetry()[2].0, "Actual: 1.5M Hz");
+    crate::i18n::with_language(crate::Language::SimplifiedChinese, || {
+        assert_eq!(view.telemetry()[1].0, "目标：无限制");
+        assert_eq!(view.telemetry()[2].0, "实际：1.5M Hz");
+    });
 }

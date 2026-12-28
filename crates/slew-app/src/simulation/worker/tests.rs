@@ -1,5 +1,6 @@
 use super::*;
 use slew_core::{Component, Kind, Point};
+use slew_editor::TickHz;
 use std::time::Instant;
 
 fn workspace() -> (Workspace, Id, Id) {
@@ -35,27 +36,72 @@ fn simulation_continues_without_gui_and_latest_slot_does_not_queue_frames() {
     let (mut workspace, _, _) = workspace();
     let mut worker = Worker::new(|| {});
     worker.synchronize(&mut workspace, false);
-    worker.action(SimulationAction::SetTickRate(32768));
+    worker.action(SimulationAction::SetTickRate(TickHz::new(32768).unwrap()));
     worker.action(SimulationAction::ToggleTicks);
     // No receive/render calls: the first snapshot must not block computation.
     thread::sleep(Duration::from_millis(150));
     let first = worker.shared.latest.lock().unwrap().take().unwrap();
     assert!(first.view.ticks > 1);
     assert!(first.view.automatic_ticks);
-    assert_eq!(first.view.tick_hz, 32768);
+    assert_eq!(first.view.tick_hz.get(), 32768);
     thread::sleep(Duration::from_millis(100));
     let second = worker.shared.latest.lock().unwrap().take().unwrap();
     assert!(second.view.ticks > first.view.ticks);
     assert!(second.total_ticks > first.total_ticks);
     worker.action(SimulationAction::ToggleEnabled);
     wait(&mut worker, &mut workspace, |v| {
-        !v.enabled && v.tick_hz == 32768
+        !v.enabled && v.tick_hz.get() == 32768
     });
     let ticks = workspace.simulation_mut().ticks;
     thread::sleep(Duration::from_millis(40));
     worker.receive(&mut workspace);
     assert_eq!(workspace.simulation_mut().ticks, ticks);
     assert!(workspace.simulation_mut().automatic_ticks);
+}
+
+#[test]
+fn unlimited_survives_navigation_reconfiguration_and_document_replacement() {
+    let mut project = Project::default();
+    let other = project.add("other".into()).unwrap();
+    for circuit in &mut project.circuits {
+        circuit
+            .circuit
+            .add_component(Component::new(Kind::Clock, Point::ZERO));
+    }
+    let mut workspace = Workspace::default();
+    workspace.replace_project(project.clone());
+    let mut worker = Worker::new(|| {});
+    worker.synchronize(&mut workspace, false);
+    workspace.apply_action(crate::workspace::Action::Rate(TickHz::UNLIMITED));
+    for action in workspace.editor.simulation.actions.drain(..) {
+        worker.action(action);
+    }
+    worker.action(SimulationAction::ToggleTicks);
+    wait(&mut worker, &mut workspace, |v| {
+        v.ticks > 0 && v.tick_hz.is_unlimited()
+    });
+    workspace.editor.switch_circuit(other);
+    for replace in [false, true] {
+        if replace {
+            worker.new_document();
+            workspace.replace_project(project.clone());
+        }
+        assert!(workspace.simulation_mut().tick_hz.is_unlimited());
+        worker.synchronize(&mut workspace, false);
+        assert!(workspace.simulation_mut().awaiting_snapshot);
+        assert!(workspace.simulation_mut().tick_hz.is_unlimited());
+        wait(&mut worker, &mut workspace, |v| {
+            !v.awaiting_snapshot && v.ticks > 0
+        });
+        assert!(workspace.simulation_mut().tick_hz.is_unlimited());
+    }
+    worker.action(SimulationAction::ToggleEnabled);
+    wait(&mut worker, &mut workspace, |v| !v.enabled);
+    worker.action(SimulationAction::Reset);
+    wait(&mut worker, &mut workspace, |v| v.ticks == 0);
+    assert!(workspace.simulation_mut().tick_hz.is_unlimited());
+    worker.stop();
+    assert!(worker.stopped());
 }
 
 #[test]
@@ -127,8 +173,12 @@ fn edit_undo_and_redo_replace_shared_snapshots_and_keep_live_ram() {
         worker
             .shared
             .send(Command::Action(stale, SimulationAction::Reset));
-        worker.action(SimulationAction::SetTickRate(1 << step));
-        wait(&mut worker, &mut workspace, |v| v.tick_hz == 1 << step);
+        worker.action(SimulationAction::SetTickRate(
+            TickHz::new(1 << step).unwrap(),
+        ));
+        wait(&mut worker, &mut workspace, |v| {
+            v.tick_hz.get() == 1 << step
+        });
         let view = workspace.simulation_mut();
         assert_eq!(view.memories[&ram].get(0), 42);
         assert_eq!(view.inputs.contains_key(&pin), step != 1);
@@ -427,7 +477,7 @@ fn high_rate_wire_edits_publish_a_bounded_fault_then_resume_the_clock() {
     workspace.replace_project(project.clone());
     let mut worker = Worker::new(|| {});
     worker.synchronize(&mut workspace, false);
-    worker.action(SimulationAction::SetTickRate(32768));
+    worker.action(SimulationAction::SetTickRate(TickHz::new(32768).unwrap()));
     worker.action(SimulationAction::ToggleTicks);
     wait(&mut worker, &mut workspace, |v| {
         v.ticks > 0 && v.pending == 0
@@ -460,7 +510,7 @@ fn high_rate_wire_edits_publish_a_bounded_fault_then_resume_the_clock() {
         v.enabled && !v.limited && v.ticks > stopped && v.pending == 0
     });
     let view = workspace.simulation_mut();
-    assert_eq!(view.tick_hz, 32768);
+    assert_eq!(view.tick_hz.get(), 32768);
     assert!(view.automatic_ticks);
     assert_eq!(view.ticks, worker.reported_ticks);
     assert!(

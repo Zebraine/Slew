@@ -162,6 +162,7 @@ impl WorkspaceState {
         self.editor.window_input(false, false);
         self.editor.simulation.view = SimulationView {
             awaiting_snapshot: true,
+            tick_hz: self.settings.tick_hz,
             ..Default::default()
         };
         let (tx, rx) = async_channel::bounded(1);
@@ -196,6 +197,7 @@ impl WorkspaceState {
             version,
             context,
             SimulationView {
+                tick_hz: self.settings.tick_hz,
                 issues: vec![slew_editor::SimulationIssue {
                     message: self
                         .settings
