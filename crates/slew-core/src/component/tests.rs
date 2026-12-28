@@ -8,6 +8,8 @@ fn check(mut c: Component) {
         assert!(min.x <= max.x && min.y <= max.y);
         let mut names = BTreeSet::new();
         for (i, p) in c.ports().into_iter().enumerate() {
+            assert!(c.port_role(i).is_some());
+            assert!(c.port_side(i).is_some());
             let name = c.port_name(i).unwrap();
             assert!(
                 !name.trim().is_empty() && names.insert(name),
@@ -20,9 +22,145 @@ fn check(mut c: Component) {
                 c.kind
             );
         }
-        assert_eq!(c.port_name(c.local_ports().len()), None, "{:?}", c.kind);
-        assert_eq!(c.port_name(usize::MAX), None);
+        for i in [c.local_ports().len(), usize::MAX] {
+            assert_eq!(c.port_name(i), None, "{:?}", c.kind);
+            assert_eq!(c.port_role(i), None);
+            assert_eq!(c.port_side(i), None);
+        }
     }
+}
+
+fn check_ports(mut c: Component, expected: &[(PortRole, Facing)]) {
+    c.position = Point::new(-120, 370);
+    for (turns, facing) in Facing::ALL.into_iter().enumerate() {
+        c.facing = facing;
+        assert_eq!(c.ports().len(), expected.len());
+        for (i, &(role, side)) in expected.iter().enumerate() {
+            let side = (0..turns).fold(side, |s, _| s.next());
+            assert_eq!(c.port_role(i), Some(role), "{:?} {facing:?} {i}", c.kind);
+            assert_eq!(c.port_side(i), Some(side), "{:?} {facing:?} {i}", c.kind);
+        }
+    }
+}
+
+#[test]
+fn port_roles_and_sides_follow_electrical_direction_and_world_edges() {
+    use Facing::*;
+    use PortRole::*;
+    let new = |kind| Component::new(kind, Point::ZERO);
+    let out = (Output, East);
+    let back = (Input, West);
+    let bottom = (Input, South);
+    let top = (Input, North);
+    for kind in [Kind::Pin, Kind::Clock, Kind::Constant, Kind::PullResistor] {
+        check_ports(new(kind), &[out]);
+    }
+    let mut pin = new(Kind::Pin);
+    pin.output = true;
+    check_ports(pin, &[(Input, East)]);
+    for kind in [Kind::Power, Kind::Ground] {
+        check_ports(new(kind), &[(Output, West)]);
+    }
+    check_ports(new(Kind::Tunnel), &[(Bidirectional, East)]);
+    check_ports(new(Kind::Gate(Gate::And)), &[out, back, back]);
+    let mut splitter = [(Bidirectional, East); 5];
+    splitter[0].1 = West;
+    check_ports(new(Kind::Splitter), &splitter);
+    check_ports(
+        new(Kind::Arithmetic(Arithmetic::Adder)),
+        &[out, back, back, top, (Output, South)],
+    );
+    check_ports(
+        new(Kind::Register),
+        &[out, back, bottom, back, back, top, bottom],
+    );
+    let mut ram = new(Kind::Ram);
+    for interface in [MemoryInterface::SharedSync, MemoryInterface::SharedAsync] {
+        ram.memory.interface = interface;
+        let count = ram.ports().len();
+        check_ports(
+            ram.clone(),
+            &[(Bidirectional, East), back, bottom, bottom, bottom][..count],
+        );
+    }
+    ram.memory.interface = MemoryInterface::Separate;
+    check_ports(ram, &[out, back, back, bottom]);
+}
+
+#[test]
+fn mux_select_follows_screen_side_while_data_ports_follow_facing() {
+    use Facing::*;
+    let mut mux = Component::new(Kind::Plexer(Plexer::Multiplexer), Point::ZERO);
+    for (facing, select) in Facing::ALL.into_iter().zip([South, West, South, West]) {
+        mux.facing = facing;
+        assert_eq!(mux.port_side(0), Some(facing));
+        assert_eq!(mux.port_role(0), Some(PortRole::Output));
+        assert_eq!(mux.port_side(1), Some(select));
+        for i in 1..4 {
+            assert_eq!(mux.port_role(i), Some(PortRole::Input));
+        }
+        for i in 2..4 {
+            assert_eq!(mux.port_side(i), Some(facing.next().next()));
+        }
+    }
+}
+
+#[test]
+fn interface_and_plugin_corner_ports_prefer_the_facing_axis() {
+    use Facing::*;
+    use PortRole::*;
+    let mut c = Component::new(Kind::Subcircuit(1), Point::ZERO);
+    c.interface.ports = vec![
+        InterfacePort {
+            pin: 1,
+            ..Default::default()
+        },
+        InterfacePort {
+            pin: 2,
+            output: true,
+            ..Default::default()
+        },
+    ];
+    let expected = [(Input, West), (Output, East)];
+    check_ports(c.clone(), &expected);
+    c.interface.min = Point::new(0, -10);
+    c.interface.max = Point::new(0, 10);
+    check_ports(c.clone(), &expected);
+    c.interface.max.x = 30;
+    c.interface.ports[0].offset = c.interface.min;
+    c.interface.ports[1].offset = c.interface.max;
+    check_ports(c, &expected);
+    let plugin = Component::from_plugin(
+        api::Component {
+            plugin: "demo".into(),
+            version: "1".into(),
+            properties: Default::default(),
+            tool: api::Tool {
+                id: "logic".into(),
+                name: "Logic".into(),
+                bounds: [[-20, -10], [0, 10]],
+                ports: [
+                    ("a", [-20, -10], false),
+                    ("b", [10, 10], true),
+                    ("en", [-10, -10], false),
+                ]
+                .into_iter()
+                .map(|(id, at, output)| api::Port {
+                    id: id.into(),
+                    label: id.into(),
+                    at,
+                    width: 1,
+                    output,
+                })
+                .collect(),
+                graphics: vec![],
+                properties: vec![],
+                actions: vec![],
+            },
+        },
+        Point::ZERO,
+    );
+    check_ports(plugin, &[(Input, West), (Output, East), (Input, North)]);
 }
 
 #[test]

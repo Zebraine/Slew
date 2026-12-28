@@ -1,7 +1,65 @@
 //! Common port dispatch and world-coordinate transforms. Family modules own their layouts.
-use crate::{Component, Extension, Facing, Gate, GateSize, Kind, Point, SplitAppearance};
+use crate::{
+    Component, Extension, Facing, Gate, GateSize, Kind, MemoryInterface, Point, SplitAppearance,
+};
+
+/// Electrical direction as seen by the containing circuit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PortRole {
+    Input,
+    Output,
+    Bidirectional,
+}
+
+impl PortRole {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Input => "input",
+            Self::Output => "output",
+            Self::Bidirectional => "bidirectional",
+        }
+    }
+}
 
 impl Component {
+    pub fn port_role(&self, index: usize) -> Option<PortRole> {
+        self.local_ports().get(index)?;
+        Some(self.terminal_role(index))
+    }
+
+    fn terminal_role(&self, index: usize) -> PortRole {
+        match self.kind {
+            Kind::Tunnel | Kind::Splitter => PortRole::Bidirectional,
+            Kind::Ram if index == 0 && self.memory.interface != MemoryInterface::Separate => {
+                PortRole::Bidirectional
+            }
+            Kind::PullResistor => PortRole::Output,
+            _ if self.drives_port(index) => PortRole::Output,
+            _ => PortRole::Input,
+        }
+    }
+
+    /// Nearest outward edge in world space. Prefer the facing axis at corners,
+    /// then the clockwise edge. If front and rear tie, inputs prefer the rear.
+    pub fn port_side(&self, index: usize) -> Option<Facing> {
+        let ports = self.local_ports();
+        let p = self.position + self.facing.transform(*ports.get(index)?);
+        let (min, max) = self.bounds_with_ports(&ports);
+        let front = self.facing;
+        let rear = front.next().next();
+        let mut order = [front, rear, front.next(), rear.next()];
+        if self.terminal_role(index) == PortRole::Input {
+            order.swap(0, 1);
+        }
+        order.into_iter().min_by_key(|side| match side {
+            Facing::East => max.x.abs_diff(p.x),
+            Facing::West => p.x.abs_diff(min.x),
+            Facing::South => max.y.abs_diff(p.y),
+            Facing::North => p.y.abs_diff(min.y),
+        })
+    }
+
     pub fn input_count(&self) -> u8 {
         match self.kind {
             Kind::Gate(g) if g.unary() => 1,

@@ -69,7 +69,7 @@ pub use spatial::WireIndex;
 mod kind;
 
 pub use circuit::Circuit;
-pub use component::{Component, HorizontalAlign, VerticalAlign};
+pub use component::{Component, HorizontalAlign, PortRole, VerticalAlign};
 pub use geometry::{Facing, GRID, Point, Wire};
 pub use kind::Kind;
 

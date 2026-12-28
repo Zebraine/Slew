@@ -3,6 +3,7 @@ mod bounds;
 mod connections;
 mod names;
 mod ports;
+pub use ports::PortRole;
 
 use crate::{
     ArithmeticOptions, ArtworkFont, BusControl, Extension, Facing, GateOptions, Id, Interface, Io,

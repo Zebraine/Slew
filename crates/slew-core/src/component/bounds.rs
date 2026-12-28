@@ -4,8 +4,11 @@ use crate::{Component, HorizontalAlign, Kind, Point, Radix, VerticalAlign};
 impl Component {
     /// Inclusive world bounds of the component body and terminals, excluding external labels.
     pub fn grid_bounds(&self) -> (Point, Point) {
-        let ports = self.local_ports();
-        let [a, b] = self.body_bounds(&ports);
+        self.bounds_with_ports(&self.local_ports())
+    }
+
+    pub(super) fn bounds_with_ports(&self, ports: &[Point]) -> (Point, Point) {
+        let [a, b] = self.body_bounds(ports);
         let mut min = Point::new(a.x.min(b.x), a.y.min(b.y));
         let mut max = Point::new(a.x.max(b.x), a.y.max(b.y));
         for port in ports {
