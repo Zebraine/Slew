@@ -201,7 +201,7 @@ impl Symbols {
                 };
                 let component =
                     slew_core::Component::from_plugin(plugin, slew_core::Point::new(0, 0));
-                drawing::component_icon(&p, &view, &component);
+                drawing::component_icon(&p, &view, &component, ink);
             }
             Symbol::Mark(mark) => mark.paint(sink, ink),
         }

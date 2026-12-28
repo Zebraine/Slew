@@ -286,13 +286,13 @@ pub fn component(
     );
 }
 
-/// Draw a catalogue miniature with small, screen-space port markers.
-pub fn component_icon(p: &Painter, canvas: &Viewport, c: &Component) {
+/// Draw a monochrome catalogue miniature with small, screen-space port markers.
+pub fn component_icon(p: &Painter, canvas: &Viewport, c: &Component, ink: Rgba8) {
     component_with_ports(
         p,
         canvas,
         (c, &c.ports(), None),
-        ComponentStyle::Icon,
+        ComponentStyle::Icon(ink),
         None,
         None,
     );
@@ -300,7 +300,7 @@ pub fn component_icon(p: &Painter, canvas: &Viewport, c: &Component) {
 
 enum ComponentStyle {
     Canvas { selected: bool, ghost: bool },
-    Icon,
+    Icon(Rgba8),
 }
 
 fn component_with_ports(
@@ -311,20 +311,23 @@ fn component_with_ports(
     simulation: Option<&SimulationView>,
     contrast: Option<ArtworkContrast>,
 ) {
-    let (selected, ghost, port_radius) = match style {
-        ComponentStyle::Canvas { selected, ghost } => (selected, ghost, 2.6),
-        ComponentStyle::Icon => (false, false, 1.0),
+    let (selected, ghost, icon_ink, port_radius) = match style {
+        ComponentStyle::Canvas { selected, ghost } => (selected, ghost, None, 2.6),
+        ComponentStyle::Icon(ink) => (false, false, Some(ink), 1.0),
     };
-    let contrast = contrast.filter(|_| !selected && !ghost);
+    let contrast = contrast.filter(|_| !selected && !ghost && icon_ink.is_none());
     let paint = p.palette;
     let accent = p.accent.base;
-    let color = if ghost {
+    let color = if let Some(ink) = icon_ink {
+        ink
+    } else if ghost {
         accent.opacity(0.45)
     } else {
         paint.component_ink(c.color, c.color_alpha)
     };
     let position = canvas.screen(c.position);
-    let retain = !ghost
+    let retain = icon_ink.is_none()
+        && !ghost
         && !selected
         && cache::static_extent(c)
         && !(c.kind == Kind::Text && p.sink.compact());
@@ -338,7 +341,13 @@ fn component_with_ports(
             let value_em = matches!(c.kind, Kind::Probe | Kind::Pin).then_some(value_em(canvas));
             p.sink.begin_live(LiveInk::Component { index, value_em });
         }
-        body(p, canvas, c, ghost, simulation, contrast, color);
+        if let Some(ink) = icon_ink
+            && c.kind == Kind::Plugin
+        {
+            plugins::draw_icon(p, canvas, c, ink);
+        } else {
+            body(p, canvas, c, ghost, simulation, contrast, color);
+        }
         if live.is_some() {
             p.sink.end_live();
         }
@@ -346,10 +355,10 @@ fn component_with_ports(
             p.sink.finish_body(c.id, position);
         }
     }
-    let port_ink = match paint.mode {
+    let port_ink = icon_ink.unwrap_or(match paint.mode {
         crate::ThemeMode::Light => accent,
         crate::ThemeMode::Dark => paint.ink,
-    };
+    });
     let live_contacts = index.is_some();
     for (index, &port) in ports.iter().enumerate() {
         if live_contacts {

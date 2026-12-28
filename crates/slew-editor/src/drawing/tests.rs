@@ -296,22 +296,54 @@ fn plugin_icon_keeps_visible_body_and_smaller_port_dots() {
     };
     let sink = RecordingCanvasSink::default();
     let p = painter(&sink);
+    let icon_ink = Rgba8::new(34, 48, 62, 255);
     for (icon, expected) in [(true, 1.), (false, 2.6)] {
         if icon {
-            component_icon(&p, &canvas, &c);
+            component_icon(&p, &canvas, &c, icon_ink);
         } else {
             component(&p, &canvas, &c, false, false, None, None);
         }
         let ops = sink.take();
-        assert!(
-            ops.iter()
-                .any(|op| matches!(op, DrawOp::Rect { rect, fill, .. }
-            if canvas.rect.contains_rect(*rect) && rect.width() >= 15. && fill.a > 0))
-        );
-        assert!(
-            matches!(ops.last(), Some(DrawOp::Circle { center, radius, fill, .. })
-            if *center == PointF::new(18., 10.) && *radius == expected && fill.a > 0)
-        );
+        if icon {
+            assert!(ops.iter().any(|op| matches!(
+                op,
+                DrawOp::Rect { rect, fill, stroke, .. }
+                    if canvas.rect.contains_rect(*rect)
+                        && rect.width() >= 15.
+                        && *fill == Rgba8::TRANSPARENT
+                        && stroke.color == icon_ink
+            )));
+            assert!(ops.iter().all(|op| match op {
+                DrawOp::Rect { fill, stroke, .. } | DrawOp::Ellipse { fill, stroke, .. } => {
+                    *fill == Rgba8::TRANSPARENT && stroke.color == icon_ink
+                }
+                DrawOp::Circle { fill, stroke, .. } => {
+                    (*fill == icon_ink || *fill == Rgba8::TRANSPARENT)
+                        && (stroke.width == 0. || stroke.color == icon_ink)
+                }
+                DrawOp::Line { stroke, .. } | DrawOp::Path { stroke, .. } => {
+                    stroke.color == icon_ink
+                }
+                DrawOp::PushClip(_) | DrawOp::PopClip => true,
+                _ => false,
+            }));
+            assert!(matches!(
+                ops.last(),
+                Some(DrawOp::Circle { center, radius, fill, .. })
+                    if *center == PointF::new(18., 10.) && *radius == expected && *fill == icon_ink
+            ));
+        } else {
+            assert!(ops.iter().any(|op| matches!(
+                op,
+                DrawOp::Rect { rect, fill, .. }
+                    if canvas.rect.contains_rect(*rect) && rect.width() >= 15. && fill.a > 0
+            )));
+            assert!(matches!(
+                ops.last(),
+                Some(DrawOp::Circle { center, radius, fill, .. })
+                    if *center == PointF::new(18., 10.) && *radius == expected && fill.a > 0
+            ));
+        }
     }
 }
 

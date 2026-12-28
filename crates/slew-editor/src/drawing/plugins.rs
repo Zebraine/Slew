@@ -128,3 +128,48 @@ pub(super) fn draw(
         }
     });
 }
+
+/// Monochrome miniature matching built-in catalogue line icons.
+pub(super) fn draw_icon(p: &Painter, canvas: &Viewport, c: &Component, ink: Rgba8) {
+    let Some(plugin) = &c.plugin else {
+        return;
+    };
+    let at =
+        |pt: [i32; 2]| canvas.screen(c.position + c.facing.transform(Point::new(pt[0], pt[1])));
+    let bounds = RectF::from_points(at(plugin.tool.bounds[0]), at(plugin.tool.bounds[1]));
+    let stroke = Stroke::new(1.2, ink);
+    let mut drew_geometry = false;
+    p.clipped(bounds.expand(2.0), |p| {
+        for shape in &plugin.tool.graphics {
+            match shape {
+                PluginShape::Rect { min, max, .. } => {
+                    p.rect_stroke(
+                        RectF::from_points(at(*min), at(*max)),
+                        0.,
+                        stroke,
+                        Placement::Inside,
+                    );
+                    drew_geometry = true;
+                }
+                PluginShape::Ellipse { min, max, .. } => {
+                    let r = RectF::from_points(at(*min), at(*max));
+                    p.add(DrawOp::Ellipse {
+                        center: r.center(),
+                        radii: r.size() / 2.,
+                        fill: Rgba8::TRANSPARENT,
+                        stroke,
+                    });
+                    drew_geometry = true;
+                }
+                PluginShape::Line { a, b, .. } => {
+                    p.line_segment([at(*a), at(*b)], stroke);
+                    drew_geometry = true;
+                }
+                PluginShape::Text { .. } => {}
+            }
+        }
+        if !drew_geometry {
+            p.rect_stroke(bounds, 0., stroke, Placement::Inside);
+        }
+    });
+}
