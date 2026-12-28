@@ -127,6 +127,8 @@ pub enum Request {
     ProjectCheck {
         session: String,
         #[serde(default, deserialize_with = "supplied")]
+        detail: Option<String>,
+        #[serde(default, deserialize_with = "supplied")]
         circuit: Option<Value>,
     },
     ProjectSnapshot {
@@ -566,11 +568,15 @@ impl Service {
                 .get(&session)
                 .ok_or_else(unknown_session)?
                 .metrics(circuit.as_ref()),
-            Request::ProjectCheck { session, circuit } => self
+            Request::ProjectCheck {
+                session,
+                circuit,
+                detail,
+            } => self
                 .sessions
                 .get(&session)
                 .ok_or_else(unknown_session)?
-                .check(circuit.as_ref()),
+                .check(circuit.as_ref(), detail.as_deref()),
             Request::ProjectSnapshot { session } => self
                 .sessions
                 .get(&session)

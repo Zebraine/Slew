@@ -78,7 +78,11 @@ fn inspect(service: &mut Service, args: &ArgMatches) -> Result<Value> {
             let session = open(service, path(args, "FILE"))?;
             let circuit = circuit(args, "circuit");
             service.call(match cmd {
-                "check" => Request::ProjectCheck { session, circuit },
+                "check" => Request::ProjectCheck {
+                    session,
+                    circuit,
+                    detail: args.get_one::<String>("detail").cloned(),
+                },
                 "metrics" => Request::ProjectMetrics { session, circuit },
                 "netlist" => Request::ProjectNetlist { session, circuit },
                 _ => unreachable!(),

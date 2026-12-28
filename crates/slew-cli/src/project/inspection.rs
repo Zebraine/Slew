@@ -75,7 +75,12 @@ impl Session {
         Ok(report)
     }
 
-    pub fn check(&self, circuit: Option<&Value>) -> Result<Value> {
+    pub fn check(&self, circuit: Option<&Value>, detail: Option<&str>) -> Result<Value> {
+        if detail.is_some_and(|d| d != "ports") {
+            return Err(crate::Error::invalid(
+                "Use detail=ports for electrical witnesses.",
+            ));
+        }
         let definitions = self.definitions(circuit)?;
         let mut diagnostics = Vec::new();
         if let Err(message) = self.project.validate() {
@@ -122,7 +127,7 @@ impl Session {
                     reported.insert(index);
                 }
             }
-            check_nets(def, &mut diagnostics);
+            check_nets(def, &mut diagnostics, detail.is_some());
         }
         // Sources remain recorded after deleting the last instance.
         if circuit.is_none() {
@@ -287,8 +292,10 @@ fn report(diagnostics: Vec<Value>) -> Value {
 }
 
 // Drivers that can deliberately release a line. Plugin internals are opaque.
-fn releases(c: &Component, i: usize) -> bool {
-    match c.kind {
+fn releases(c: &Component, i: usize) -> Option<bool> {
+    Some(match c.kind {
+        Kind::Parity(_) => c.parity.output != slew_core::ParityOutput::Normal,
+        Kind::Plugin => return None,
         Kind::ControlledBuffer
         | Kind::ControlledInverter
         | Kind::Transistor
@@ -307,12 +314,125 @@ fn releases(c: &Component, i: usize) -> bool {
                     && c.plexing.three_state)
         }
         _ => false,
+    })
+}
+
+#[derive(Default)]
+struct Contacts {
+    pulls: Vec<(Id, usize, usize, slew_core::Pull)>,
+    sinks: Vec<(Id, usize, usize)>,
+    ports: BTreeSet<(Id, usize)>,
+}
+
+impl Contacts {
+    fn opposing(&self) -> bool {
+        use slew_core::Pull;
+        [Pull::Zero, Pull::One]
+            .into_iter()
+            .all(|v| self.pulls.iter().any(|p| p.3 == v))
     }
 }
 
-fn check_nets(def: &CircuitDefinition, diagnostics: &mut Vec<Value>) {
+struct Evidence<'a> {
+    def: &'a CircuitDefinition,
+    components: Components<'a>,
+    contacts: BTreeMap<usize, Contacts>,
+    detailed: bool,
+}
+
+impl Evidence<'_> {
+    fn attach(&self, d: &mut Value, net: &LogicalNet<'_>, bits: &[usize]) {
+        if !self.detailed {
+            return;
+        }
+        let mut endpoints: BTreeSet<_> = net.ports.iter().copied().collect();
+        let mut aliases = vec![];
+        for &bit in bits {
+            let alias = net.bit_ids[bit];
+            let contacts = &self.contacts[&alias];
+            endpoints.extend(&contacts.ports);
+            let drivers: Vec<_> = net
+                .drivers(bit)
+                .map(|(id, port, source_bit)| {
+                    json!({"component_id":id,"port_index":port,"source_bit":source_bit,
+                    "can_release":releases(self.components[&id],port)})
+                })
+                .collect();
+            let pulls:Vec<_>=contacts.pulls.iter().map(|&(id,port,bit,pull)| json!({"component_id":id,"port_index":port,"bit":bit,"value":pull})).collect();
+            let sinks: Vec<_> = contacts
+                .sinks
+                .iter()
+                .map(|&(id, port, bit)| json!({"component_id":id,"port_index":port,"bit":bit}))
+                .collect();
+            aliases.push(json!({"bit_index":bit,"bit_id":alias,"drivers":drivers,"pulls":pulls,"sinks":sinks}));
+        }
+        d["aliases"] = aliases.into();
+        d["bit_indices"] = json!(bits);
+        d["widths"] = json!(widths(net, &self.components));
+        d["endpoints"]=endpoints.into_iter().map(|(id,i)| {
+            let c=self.components[&id];
+            json!({"circuit_id":self.def.id,"component_id":id,"agent_id":self.def.circuit.agent_ids.items.get(&id).map(|&tag|AgentIdKind::Component.encode(tag)),
+            "label":c.label,"port_index":i,"port_name":port_name(c,i),"routing_port":c.port_name(i),
+            "position":super::point(c.ports()[i]),"declared_width":c.port_width(i)})
+        }).collect();
+    }
+}
+
+#[derive(Default)]
+struct Risk {
+    components: BTreeSet<Id>,
+    bits: Vec<usize>,
+}
+
+impl Risk {
+    fn add(&mut self, bit: usize, ids: impl Iterator<Item = Id>) {
+        self.bits.push(bit);
+        self.components.extend(ids);
+    }
+}
+
+fn check_nets(def: &CircuitDefinition, diagnostics: &mut Vec<Value>, detailed: bool) {
     let topology = Topology::new(&def.circuit);
     let components: Components = def.circuit.components.iter().map(|c| (c.id, c)).collect();
+    // Collect resistor identities before deduplicating aliases. Pull::Error by
+    // itself is not proof of two opposing resistors.
+    let mut contacts = BTreeMap::<usize, Contacts>::new();
+    for net in topology.nets().filter(|n| !n.mismatch) {
+        if !detailed
+            && !net
+                .ports
+                .iter()
+                .any(|p| components[&p.0].kind == Kind::PullResistor)
+        {
+            continue;
+        }
+        for (bit, &alias) in net.bit_ids.iter().enumerate() {
+            let group = contacts.entry(alias).or_default();
+            for &(id, i) in net.ports {
+                let c = components[&id];
+                if c.kind == Kind::PullResistor {
+                    group.pulls.push((id, i, bit, c.bus.pull));
+                }
+                if detailed {
+                    group.ports.insert((id, i));
+                    if matches!(
+                        c.port_role(i),
+                        Some(PortRole::Input | PortRole::Bidirectional)
+                    ) && !matches!(c.kind, Kind::Splitter | Kind::Tunnel)
+                    {
+                        group.sinks.push((id, i, bit));
+                    }
+                }
+            }
+        }
+    }
+    let evidence = Evidence {
+        def,
+        components,
+        contacts,
+        detailed,
+    };
+    let components = &evidence.components;
     let mut seen = BTreeSet::new();
     for (id, net) in topology.nets().enumerate() {
         if net.mismatch {
@@ -324,33 +444,78 @@ fn check_nets(def: &CircuitDefinition, diagnostics: &mut Vec<Value>) {
                 &ids.into_iter().collect::<Vec<_>>(),
                 "Connected ports have incompatible widths.",
             );
-            d["bits"] = json!(widths(&net, &components));
+            d["bits"] = json!(widths(&net, components));
             d["net_id"] = id.into();
+            evidence.attach(&mut d, &net, &[]);
             diagnostics.push(d);
             continue;
         }
+        // An isolated pair of resistors has no declared width and therefore
+        // no simulator bit IDs. Report the physical conflict without inventing a bit.
+        if net.bit_ids.is_empty() {
+            let pulls: Vec<_> = net
+                .ports
+                .iter()
+                .map(|p| components[&p.0])
+                .filter(|c| c.kind == Kind::PullResistor)
+                .collect();
+            if [slew_core::Pull::Zero, slew_core::Pull::One]
+                .iter()
+                .all(|v| pulls.iter().any(|c| c.bus.pull == *v))
+            {
+                let mut d = finding(
+                    def,
+                    "warning",
+                    "opposing_pulls",
+                    &pulls.iter().map(|c| c.id).collect::<Vec<_>>(),
+                    "Opposing weak pulls share a net of unspecified width.",
+                );
+                d["net_id"] = id.into();
+                evidence.attach(&mut d, &net, &[]);
+                diagnostics.push(d);
+            }
+        }
         let mut floating = vec![];
-        let mut conflicts = BTreeSet::new();
-        let mut unpulled = BTreeSet::new();
+        let mut conflicts = Risk::default();
+        let mut unpulled = Risk::default();
+        let mut opposing = Risk::default();
+        let mut contention = Risk::default();
         for (bit, &alias) in net.bit_ids.iter().enumerate() {
             let pulled = net.pull(bit) != Bit::Unknown;
             if !pulled && net.drivers(bit).next().is_none() {
                 floating.push(bit);
             }
-            // Report driver risks only once for a bit shared across splitter branches.
             if !seen.insert(alias) {
                 continue;
             }
-            let (conditional, always): (Vec<_>, Vec<_>) = net
+            if let Some(contacts) = evidence.contacts.get(&alias)
+                && contacts.opposing()
+            {
+                opposing.add(
+                    bit,
+                    contacts
+                        .pulls
+                        .iter()
+                        .filter(|p| p.3 != slew_core::Pull::Error)
+                        .map(|p| p.0),
+                );
+            }
+            let drivers: Vec<_> = net
                 .drivers(bit)
-                .partition(|&(id, i, _)| releases(components[&id], i));
-            if always.len() > 1 {
-                conflicts.extend(always.into_iter().map(|p| p.0));
-            } else if !pulled && always.is_empty() {
-                unpulled.extend(conditional.into_iter().map(|p| p.0));
+                .map(|(id, i, _)| (id, releases(components[&id], i)))
+                .collect();
+            let always = drivers.iter().filter(|p| p.1 == Some(false));
+            if always.clone().count() > 1 {
+                conflicts.add(bit, always.map(|p| p.0));
+            }
+            if drivers.len() > 1 && drivers.iter().any(|p| p.1 != Some(false)) {
+                contention.add(bit, drivers.iter().map(|p| p.0));
+            }
+            if !pulled && !drivers.is_empty() && drivers.iter().all(|p| p.1 == Some(true)) {
+                unpulled.add(bit, drivers.iter().map(|p| p.0));
             }
         }
-        for (ids, severity, code, message) in [
+        for (risk, severity, code, message) in [
             (
                 conflicts,
                 "error",
@@ -363,16 +528,29 @@ fn check_nets(def: &CircuitDefinition, diagnostics: &mut Vec<Value>) {
                 "unpulled_tri_state",
                 "All drivers can release a bit with no pull resistor.",
             ),
+            (
+                opposing,
+                "warning",
+                "opposing_pulls",
+                "Opposing weak pulls resolve to error without an active driver.",
+            ),
+            (
+                contention,
+                "warning",
+                "conditional_contention",
+                "Multiple drivers share a bit and some may release it or have unknown behavior.",
+            ),
         ] {
-            if !ids.is_empty() {
+            if !risk.bits.is_empty() {
                 let mut d = finding(
                     def,
                     severity,
                     code,
-                    &ids.into_iter().collect::<Vec<_>>(),
+                    &risk.components.into_iter().collect::<Vec<_>>(),
                     message,
                 );
                 d["net_id"] = id.into();
+                evidence.attach(&mut d, &net, &risk.bits);
                 diagnostics.push(d);
             }
         }
@@ -380,16 +558,33 @@ fn check_nets(def: &CircuitDefinition, diagnostics: &mut Vec<Value>) {
             for &(cid, i) in net.ports {
                 let c = components[&cid];
                 if c.port_role(i) == Some(PortRole::Input) && c.kind != Kind::Probe {
-                    let mut d = finding(
-                        def,
-                        "warning",
-                        "floating_input",
-                        &[cid],
-                        "Input has undriven bits with no pull resistor.",
-                    );
+                    let implicit = i == 3
+                        && floating.len() == net.bit_ids.len()
+                        && matches!(
+                            c.kind,
+                            Kind::Arithmetic(
+                                Arithmetic::Adder
+                                    | Arithmetic::Subtractor
+                                    | Arithmetic::Multiplier
+                                    | Arithmetic::Divider
+                            )
+                        );
+                    let (code, message) = if implicit {
+                        (
+                            "implicit_input_default",
+                            "This undriven arithmetic input defaults to zero.",
+                        )
+                    } else {
+                        (
+                            "floating_input",
+                            "Input has undriven bits with no pull resistor.",
+                        )
+                    };
+                    let mut d = finding(def, "warning", code, &[cid], message);
                     d["port"] = i.into();
                     d["bits"] = json!(floating);
                     d["net_id"] = id.into();
+                    evidence.attach(&mut d, &net, &floating);
                     diagnostics.push(d);
                 }
             }

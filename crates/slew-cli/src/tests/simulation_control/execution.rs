@@ -678,3 +678,67 @@ fn checkpoint_bytes_include_compressed_ram_even_when_the_image_is_shared() {
     )
     .unwrap();
 }
+
+#[test]
+fn electrical_witnesses_explain_release_pulls_splitter_aliases_and_defaults() {
+    use slew_core::{Arithmetic, Parity, ParityOutput, Pull};
+    let mut p = Project::default();
+    let c = &mut p.main_circuit_mut().circuit;
+    for (x, mode) in [
+        (0, ParityOutput::ZeroFloating),
+        (200, ParityOutput::FloatingOne),
+        (200, ParityOutput::ZeroFloating),
+    ] {
+        let mut gate = component(Kind::Parity(Parity::Even), x, 0);
+        gate.parity.output = mode;
+        c.add_component(gate);
+    }
+    c.add_component(component(Kind::Arithmetic(Arithmetic::Adder), 500, 0));
+    let splitter = component(Kind::Splitter, 800, 0);
+    let branch = splitter.ports()[1];
+    c.add_component(splitter);
+    c.add_component(Component::new(Kind::Led, branch));
+    let mut pull = component(Kind::PullResistor, 800, 0);
+    pull.bus.pull = Pull::One;
+    c.add_component(pull);
+    c.add_component(Component::new(Kind::PullResistor, branch));
+    let mut s = open_project(&native(p));
+    let compact = s.call("project_check", json!({})).unwrap();
+    assert_eq!(compact["ok"], true, "{compact}");
+    assert!(
+        compact["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d.get("endpoints").is_none())
+    );
+    let data = s.call("project_check", json!({"detail":"ports"})).unwrap();
+    let ds = data["diagnostics"].as_array().unwrap();
+    assert_eq!(
+        ds.iter()
+            .filter(|d| d["code"] == "unpulled_tri_state")
+            .count(),
+        2,
+        "{data}"
+    );
+    let find = |code: &str| ds.iter().find(|d| d["code"] == code).unwrap();
+    assert_eq!(
+        find("implicit_input_default")["endpoints"][0]["routing_port"],
+        "cin"
+    );
+    let a = &find("conditional_contention")["aliases"][0];
+    assert_eq!(a["drivers"].as_array().unwrap().len(), 2);
+    assert!(
+        a["drivers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["can_release"] == true)
+    );
+    let pulls = find("opposing_pulls");
+    assert_eq!(pulls["aliases"][0]["pulls"].as_array().unwrap().len(), 2);
+    assert_eq!(pulls["aliases"][0]["sinks"][0]["component_id"], 6);
+    assert_eq!(pulls["bit_indices"], json!([0]));
+    assert!(pulls["endpoints"][0]["agent_id"].is_string());
+    assert_eq!(pulls["endpoints"][0]["position"], json!([800, 0]));
+}

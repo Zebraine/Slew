@@ -249,6 +249,10 @@ fn inspect() -> Command {
             "Check wiring, circuit hierarchy, combinational feedback and Wasm dependencies.\n\
             Read data.ok and the diagnostics to identify circuit errors.",
             "Example\n  slew-cli inspect check examples/cli/register-file.lrs",
+        )
+        .arg(
+            option("detail", "DETAIL", "Include per-bit electrical witnesses")
+                .value_parser(["ports"]),
         ),
         command(
             "netlist",
