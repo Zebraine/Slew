@@ -104,13 +104,38 @@ with managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="logic
 - Explicit aliases share a batch namespace and expire on exit. The host resolves references after preceding edits. Reuse the same `ComponentRef` only on its owning sheet and patch. For low-level operations, use `batch.patch` or submit a standalone `PatchBuilder` with `project.patch`.
 - A clean exit sends one atomic `project_patch` and stores the reply in `batch.result`. A Python exception skips submission. A rejected operation rolls back the whole batch. Applied edits invalidate the current runtime. Saving remains explicit.
 
+## Guide a wire
+
+Inside a `project.edit()` block, pass a sequence of points and corridors to `connect`, `connect_net` or a two-port `NetSpec`. The same arguments work on `PatchBuilder.connect_ports` and `PatchBuilder.connect_net`.
+
+```python
+from slew import NetSpec, via_x, via_y
+
+sheet = batch.circuit(1)
+a = sheet.add("Pin", (0, 0), label="A")
+b = sheet.add("Pin", (300, 80), label="B", output=True, facing="west")
+c = sheet.add("Pin", (0, 200), label="C")
+d = sheet.add("Pin", (300, 280), label="D", output=True, facing="west")
+sheet.connect(a[0], b[0], waypoints=[via_x(80), via_y(40), (200, 60)])
+sheet.route_nets([
+    NetSpec([c[0], d[0]], waypoints=[(120, 240)], route_mode="direct", corner="vh"),
+])
+```
+
+- Use up to 32 waypoints on the 10-unit grid within ±1,000,000. A point fixes a location. `via_x(80)` moves horizontally to x = 80, then vertically toward the next anchor. `via_y(40)` works symmetrically. Together they meet at (80, 40). Separate parallel corridors with a point or a perpendicular corridor.
+- With `route_mode="guided"` (default), A* visits every resolved point in order and can detour around obstacles. `corner="auto"` leaves the initial direction open. `"hv"` or `"vh"` gives a small preference to a horizontal or vertical start on each leg.
+- With `route_mode="direct"`, each leg runs straight or takes one elbow. `"hv"` and `"vh"` enforce that order. `"auto"` tries horizontal first and falls back to vertical first. A turn or waypoint cannot land on a foreign wire. A straight segment can cross its interior perpendicularly.
+- Guides require two endpoints and wires. Batch routing pins them before automatic nets and returns outcomes in request order. A blocked guide raises `CliError` even if the policy allows tunnels. Check `error.details` for the zero-based `waypoint_index` and `conflict_point` when available. Already connected ports stay unchanged unless you supply waypoints, which can add a second path. Exact existing segments are reused.
+
+For raw geometry use `sheet.add_wire((0, 400), (80, 400))` or `sheet.add_polyline([(80, 400), (140, 440), (200, 440)], corner="hv")`. A polyline needs at least two points, skips repeated neighbors and accepts `"hv"` (default) or `"vh"`. Both helpers bypass the router’s obstacle and contact checks. The patch normalizes touching wires.
+
 ## Tune a circuit
 
 `project.edit(policy=...)` supplies batch defaults. Pass a `RoutingPolicy` to one `route_nets` call or a full `AuthoringPolicy` to one `partition` call to replace those defaults locally. Layout takes a separate `LayoutConfig` on each call.
 
 | `tunnel_policy` | Automatic routing choice |
 | --- | --- |
-| `never` (default) | Require direct wires. A blocked route fails the patch. |
+| `never` (default) | Require wires. A blocked route fails the patch. |
 | `global_only` | Use tunnels at the direct fanout threshold (default 8 distinct endpoints). |
 | `congested` | Try wires first, allowing tunnels on blockage or when explicit limits are exceeded. |
 | `auto` | Apply defaults of 1600 units, 14 crossings and 10 endpoints unless overridden. |

@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field
 from io import BufferedRWPair
+from itertools import pairwise
 from pathlib import Path
 from typing import IO, Any, Literal, TypeAlias, TypedDict, cast
 
@@ -34,6 +35,8 @@ TunnelPolicy: TypeAlias = Literal["never", "global_only", "congested", "auto"]
 RoutingPreset: TypeAlias = Literal["compact", "balanced", "low_crossing", "zero_tunnel"]
 RouteFallback: TypeAlias = Literal["error", "tunnel"]
 RouteStyle: TypeAlias = Literal["auto", "wire", "tunnel"]
+RouteMode: TypeAlias = Literal["guided", "direct"]
+RouteCorner: TypeAlias = Literal["auto", "hv", "vh"]
 BuiltinKind: TypeAlias = Literal[
     "7-Segment Display",
     "7-Segment Display Decoder",
@@ -668,6 +671,9 @@ class PatchChange(_Operation, _Connections, total=False):
     fallback: RouteFallback
     style: RouteStyle
     tunnel_name: str
+    waypoints: list[list[int] | dict[Literal["x", "y"], int]]
+    route_mode: RouteMode
+    corner: RouteCorner
     endpoints: list[Endpoint]
     width: int
     height: int
@@ -1615,12 +1621,56 @@ class Project(AbstractContextManager["Project"]):
         )
 
 
+@dataclass(frozen=True)
+class ViaX:
+    """Vertical routing corridor at world coordinate x."""
+
+    x: int
+
+
+@dataclass(frozen=True)
+class ViaY:
+    """Horizontal routing corridor at world coordinate y."""
+
+    y: int
+
+
+Waypoint: TypeAlias = Point | ViaX | ViaY
+
+
+def via_x(x: int) -> ViaX:
+    """Move horizontally to x, then vertically toward the next anchor."""
+    return ViaX(x)
+
+
+def via_y(y: int) -> ViaY:
+    """Move vertically to y, then horizontally toward the next anchor."""
+    return ViaY(y)
+
+
+def _guide_fields(
+    waypoints: Sequence[Waypoint] | None,
+    route_mode: RouteMode | None,
+    corner: RouteCorner | None,
+) -> Data:
+    return _supplied(
+        waypoints=None
+        if waypoints is None
+        else [
+            asdict(item) if isinstance(item, (ViaX, ViaY)) else list(item)
+            for item in waypoints
+        ],
+        route_mode=route_mode,
+        corner=corner,
+    )
+
+
 class PatchBuilder:
     """Build a single atomic batch. A string circuit is a batch-local alias.
 
     Use endpoint dictionaries such as {"alias": "a", "port": "io"}.
     Pass an AuthoringPolicy with congested or auto routing to allow
-    tunnel fallback on blocked routes. Per-operation fallback always wins.
+    tunnel fallback on automatic routes. Guided paths always require wires.
     """
 
     ops: list[Data]
@@ -1729,14 +1779,18 @@ class PatchBuilder:
         *,
         circuit: Selector | None = None,
         fallback: RouteFallback | None = None,
+        waypoints: Sequence[Waypoint] | None = None,
+        route_mode: RouteMode | None = None,
+        corner: RouteCorner | None = None,
         **options: Any,
     ) -> PatchBuilder:
-        """Route two endpoint mappings with optional tunnel fallback. Returns this builder."""
+        """Route two endpoint mappings through optional points or corridors. Returns this builder."""
         return self._add(
             "connect_ports",
             circuit,
             **{"from": source, "to": target},
             fallback=fallback,
+            **_guide_fields(waypoints, route_mode, corner),
             **options,
         )
 
@@ -1746,11 +1800,19 @@ class PatchBuilder:
         *,
         circuit: Selector | None = None,
         fallback: RouteFallback | None = None,
+        waypoints: Sequence[Waypoint] | None = None,
+        route_mode: RouteMode | None = None,
+        corner: RouteCorner | None = None,
         **options: Any,
     ) -> PatchBuilder:
-        """Route 2–64 endpoints in order. A blocked route fails the entire patch by default."""
+        """Route 2–64 endpoints. A guide requires exactly two endpoints."""
         return self._add(
-            "connect_net", circuit, endpoints=endpoints, fallback=fallback, **options
+            "connect_net",
+            circuit,
+            endpoints=endpoints,
+            fallback=fallback,
+            **_guide_fields(waypoints, route_mode, corner),
+            **options,
         )
 
     def layout_circuit(
@@ -1916,12 +1978,16 @@ class AppearancePort:
 class NetSpec:
     """Group 2–64 endpoints with optional tunnel name and route style.
 
-    NetSpec([a[0], b[0]], name="enable", style="wire") requires direct wiring.
+    Use waypoints, route_mode and corner on two-endpoint nets to pin a wire
+    path before automatic routing, e.g. NetSpec([a[0], b[0]], waypoints=[via_x(80)]).
     """
 
     endpoints: Sequence[PortRef]
     name: str | None = None
     style: RouteStyle | None = None
+    waypoints: Sequence[Waypoint] | None = None
+    route_mode: RouteMode | None = None
+    corner: RouteCorner | None = None
 
 
 Net: TypeAlias = NetSpec | Sequence[PortRef]
@@ -2115,6 +2181,28 @@ class CircuitBuilder:
         )
         return self.component(alias)
 
+    def add_wire(self, start: Point, end: Point) -> None:
+        """Add one raw orthogonal segment without routing or obstacle checks."""
+        self._patch.add_wire(start, end, circuit=self.selector)
+
+    def add_polyline(
+        self, points: Sequence[Point], *, corner: RouteCorner = "hv"
+    ) -> None:
+        """Join at least two points with raw wires. Use hv or vh for elbows. Skip repeats."""
+        if len(points) < 2:
+            raise ValueError("A polyline requires at least two points.")
+        if corner not in ("hv", "vh"):
+            raise ValueError("A polyline corner must be 'hv' or 'vh'.")
+        for (x, y), (u, v) in pairwise(points):
+            if (x, y) == (u, v):
+                continue
+            if x == u or y == v:
+                self.add_wire((x, y), (u, v))
+            else:
+                elbow = (u, y) if corner == "hv" else (x, v)
+                self.add_wire((x, y), elbow)
+                self.add_wire(elbow, (u, v))
+
     def connect(
         self,
         src: PortRef,
@@ -2123,8 +2211,15 @@ class CircuitBuilder:
         fallback: RouteFallback | None = None,
         style: Literal["auto", "tunnel"] = "auto",
         tunnel_name: str | None = None,
+        waypoints: Sequence[Waypoint] | None = None,
+        route_mode: RouteMode | None = None,
+        corner: RouteCorner | None = None,
     ) -> None:
-        """Connect two ports, e.g. connect(pin[0], gate["in0"]). A tunnel name requires tunnel fallback."""
+        """Connect two ports through up to 32 grid points or via_x/via_y corridors.
+
+        Guided routing can detour and favors the specified initial axis per leg.
+        Direct routing enforces hv or vh. Auto tries hv first, then vh if blocked.
+        """
         self._patch.connect_ports(
             self._endpoint(src),
             self._endpoint(dst),
@@ -2132,6 +2227,9 @@ class CircuitBuilder:
             fallback=fallback,
             style=style,
             tunnel_name=tunnel_name,
+            waypoints=waypoints,
+            route_mode=route_mode,
+            corner=corner,
         )
 
     def connect_net(
@@ -2141,14 +2239,20 @@ class CircuitBuilder:
         fallback: RouteFallback | None = None,
         style: Literal["auto", "tunnel"] = "auto",
         tunnel_name: str | None = None,
+        waypoints: Sequence[Waypoint] | None = None,
+        route_mode: RouteMode | None = None,
+        corner: RouteCorner | None = None,
     ) -> None:
-        """Connect 2–64 terminals in order. Use fallback="tunnel" to permit blocked-route recovery."""
+        """Connect 2–64 terminals. Two-terminal nets accept the same guides as connect."""
         self._patch.connect_net(
             self._endpoints(endpoints),
             circuit=self.selector,
             fallback=fallback,
             style=style,
             tunnel_name=tunnel_name,
+            waypoints=waypoints,
+            route_mode=route_mode,
+            corner=corner,
         )
 
     def set_appearance(
@@ -2210,6 +2314,7 @@ class CircuitBuilder:
             request: Data = {"endpoints": self._endpoints(net)}
             if isinstance(net, NetSpec):
                 request.update(_supplied(name=net.name, style=net.style))
+                request.update(_guide_fields(net.waypoints, net.route_mode, net.corner))
             requests.append(request)
         self._patch.route_nets(self.selector, requests, policy)
 

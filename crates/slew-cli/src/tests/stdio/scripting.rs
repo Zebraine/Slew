@@ -136,6 +136,84 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
 }
 
 #[test]
+fn guided_connections_and_raw_polylines_match_an_independent_sheet() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("guides.py"),
+        r#"
+from slew import NetSpec, RoutingPolicy, ViaX, ViaY, Waypoint, managed, via_x, via_y
+
+def pins(circuit, row):
+    y = row * 200
+    a = circuit.add("Pin", (0, y), label=f"A{row}")
+    b = circuit.add("Pin", (300, y + 80), label=f"Y{row}", output=True, facing="west")
+    return [a[0], b[0]]
+
+with managed() as ctx, ctx.client.create("guides.lrs", main="Top") as project:
+    with project.edit() as batch:
+        top = batch.circuit(1)
+        ref = batch.add_circuit("Reference")
+        for row in range(7):
+            pins(ref, row)
+            ref.add_polyline([(0, row * 200), (300, row * 200 + 80)])
+        assert batch.patch.ops[-2]["to"] == (300, 1200)
+        ports = [pins(top, row) for row in range(7)]
+        stops: list[Waypoint] = [via_x(80), via_y(40), (200, 60)]
+        assert stops[:2] == [ViaX(80), ViaY(40)]
+        top.connect(*ports[0], waypoints=stops, route_mode="guided", corner="hv")
+        assert batch.patch.ops[-1]["waypoints"] == [{"x":80}, {"y":40}, [200,60]]
+        top.connect(*ports[1], waypoints=[[120, 240]], route_mode="direct", corner="vh")
+        top.route_nets([
+            NetSpec(ports[3]),
+            NetSpec(ports[2], name="fixed", waypoints=[via_x(100)], route_mode="direct", corner="hv"),
+        ], RoutingPolicy(tunnel_policy="auto", max_wire_span=200))
+        index = len(batch.patch.ops) - 1
+        auto, fixed = batch.patch.ops[index]["nets"]
+        assert set(auto) == {"endpoints"}
+        assert fixed["waypoints"] == [{"x":100}] and fixed["corner"] == "hv"
+        assert fixed["route_mode"] == "direct"
+
+        count = len(batch.patch.ops)
+        for points, corner in [([], "hv"), ([(0,0)], "vh"), ([(0,0),(10,10)], "auto")]:
+            try:
+                top.add_polyline(points, corner=corner)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Invalid polyline accepted")
+        assert len(batch.patch.ops) == count
+        top.add_wire((0, 800), (50, 800))
+        top.add_polyline([(50, 800), [50, 800], (180, 850), (300, 880)], corner="vh")
+        assert len(batch.patch.ops) == count + 5
+        assert batch.patch.ops[count + 1]["to"] == (50, 850)
+        batch.patch.connect_ports({"label":"A5", "port":0}, {"label":"Y5", "port":0},
+                                  waypoints=[via_y(1040)], route_mode="direct")
+        top.connect_net(ports[6], waypoints=[(120, 1240)])
+        assert "route_mode" not in batch.patch.ops[-1] and "corner" not in batch.patch.ops[-1]
+
+    changes = batch.result["changes"]
+    assert changes[index - 1]["wires"][0]["to"] == [0, 240]
+    assert changes[index]["nets"][1]["name"] == "fixed"
+    assert changes[index]["nets"][1]["mode"] == "wire"
+    assert changes[index]["nets"][0]["mode"] == "tunnel"
+    assert project.check()["ok"]
+    project.save()
+    sim = project.simulation
+    sim.open()
+    for row in range(7):
+        sim.set_input(row % 2, label=f"A{row}")
+    state = sim.state([f"Y{i}" for i in range(7)])
+    assert [v["number"] for v in state["watch"]] == [i % 2 for i in range(7)]
+    proof = sim.equivalence("Top", "Reference")
+    assert proof["equivalent"] and proof["proof"] == "exhaustive"
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "guides.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
 fn supervised_script_routes_saves_simulates_and_rejects_bad_auth() {
     let fixture = Fixture::new();
     fs::write(
@@ -163,6 +241,7 @@ with sdk.managed() as ctx:
                                 properties={"label":"B","output":True,"facing":"west"})
                  .connect_ports({"alias":"a","port":"io"}, {"alias":"b","port":"io"}))
         assert patch.ops[-1]["fallback"] == "tunnel"
+        assert set(patch.ops[-1]) == {"op", "circuit", "from", "to", "fallback"}
         assert project.patch(patch, dry_run=True)["changes"] == project.patch(patch)["changes"]
         assert project.check()["summary"]["errors"] == 0
         assert project.save()["saved"]
