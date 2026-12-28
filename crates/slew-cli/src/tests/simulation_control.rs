@@ -83,7 +83,10 @@ fn paused_input_single_batch_and_clock_edges() {
         "not_settled"
     );
     assert_eq!(s.state(), stimulus["state"]);
-    let mid = s.act("simulation_step", json!({}));
+    let mid = s.act("simulation_step", json!({"report":true}));
+    assert_eq!(mid["report"]["batches"], 1);
+    assert_eq!(mid["report"]["pending"], false);
+    assert_eq!(mid["fault"], Value::Null);
     assert_eq!(mid["changed"], true);
     assert_eq!(
         mid["state"]["steps"].as_u64().unwrap(),

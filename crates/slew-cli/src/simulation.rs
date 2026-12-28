@@ -199,7 +199,7 @@ impl Runtime {
     }
 
     fn propagate(&mut self) {
-        let outcome = self.sim.settle().map(|r| self.progress.include(r));
+        let outcome = self.progress.capture(self.sim.settle_report());
         self.finish_propagation(outcome);
     }
 
@@ -243,7 +243,11 @@ impl Runtime {
         if path.is_none() && watch.is_none() && observe.is_none() {
             return Ok(self.state(project, session));
         }
-        let scope = Scope::resolve(project, &self.sim, path.unwrap_or_default())?;
+        let scope = if path.is_none_or(<[Value]>::is_empty) && watch.is_none() {
+            Scope::root(project, &self.sim)
+        } else {
+            Scope::resolve(project, &self.sim, path.unwrap_or_default())?
+        };
         let mut state = if let Some(references) = watch {
             let ports = resolve_watch(project, &self.sim, &scope, references)?;
             self.compact(project, session, &scope, Some(&ports))

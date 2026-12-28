@@ -22,7 +22,7 @@ pub struct Observation {
     issues: Vec<String>,
     #[serde(default)]
     scope: Extent,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::supplied")]
     limit: Option<usize>,
     #[serde(default)]
     offset: usize,
@@ -42,7 +42,10 @@ pub(super) struct Progress {
 }
 
 impl Progress {
-    pub fn include(&mut self, r: Report) {
+    pub fn capture(
+        &mut self,
+        (r, outcome): (Report, std::result::Result<(), stable::Error>),
+    ) -> std::result::Result<(), stable::Error> {
         let total = &mut self.counters;
         total.instances = r.instances;
         total.inlined_instances = r.inlined_instances;
@@ -55,6 +58,7 @@ impl Progress {
         total.evaluated_plugins += r.evaluated_plugins;
         total.sampled_plugins += r.sampled_plugins;
         total.evaluated_memories += r.evaluated_memories;
+        outcome
     }
 }
 
@@ -80,7 +84,7 @@ impl Runtime {
                 .sim
                 .plugin_failures()
                 .into_iter()
-                .find(|(_, _, s)| message.contains(s));
+                .find(|(_, _, s)| message == s);
             let (reason, path, component) = match detail {
                 Some((path, id, _)) => ("plugin", path, Some(id)),
                 None if self.sim.limited() => ("propagation_limit", vec![], None),
@@ -107,9 +111,6 @@ impl Runtime {
         } else {
             Scope::resolve(project, &self.sim, &options.path)?
         };
-        if self.failure.is_none() {
-            self.progress = Progress::default();
-        }
         let mut result = self.control(project, session, action);
         let data = match &mut result {
             Ok(v) => v,

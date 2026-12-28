@@ -555,6 +555,9 @@ fn run_stops_at_the_first_unsettled_edge_and_preserves_the_limit() {
         .unwrap();
     assert_eq!(run["fault"]["reason"], "propagation_limit");
     assert_eq!(run["fault"]["path"], json!([]));
+    assert!(run["report"]["batches"].as_u64().unwrap() > 1);
+    assert_eq!(run["report"]["limited"], true);
+    assert_eq!(run["report"]["pending_count"], run["pending_count"]);
     let fault = s
         .call("simulation_step", json!({"report":true}))
         .unwrap_err();

@@ -62,7 +62,7 @@ impl Runtime {
         if self.sim.is_settled() {
             return false;
         }
-        let outcome = self.sim.step_batch().map(|r| self.progress.include(r));
+        let outcome = self.progress.capture(self.sim.step_batch_report());
         self.finish_propagation(outcome);
         true
     }
@@ -90,7 +90,7 @@ impl Runtime {
     pub(super) fn advance_tick(&mut self) -> std::result::Result<(), slew_sim::stable::Error> {
         self.sim.tick();
         if self.sim.pending_count() != 0 {
-            self.progress.include(self.sim.settle()?);
+            self.progress.capture(self.sim.settle_report())?;
         }
         Ok(())
     }
@@ -244,6 +244,9 @@ impl Runtime {
             _ => self.require_ready()?,
         }
 
+        if self.failure.is_none() {
+            self.progress = Default::default();
+        }
         let pausing = matches!(action, Action::SetEnabled(false));
         let mut reason = None;
         let mut before_reset = None;

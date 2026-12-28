@@ -52,6 +52,12 @@ impl ProjectSimulator {
 
     /// Settle a stimulus completely, using simultaneous whole-design state samples.
     pub fn settle(&mut self) -> Result<Report, Error> {
+        let (report, result) = self.settle_report();
+        result.map(|()| report)
+    }
+
+    /// Preserve measurements from completed work even when settling fails.
+    pub fn settle_report(&mut self) -> (Report, Result<(), Error>) {
         self.propagate_batches(true)
     }
 
@@ -59,16 +65,25 @@ impl ProjectSimulator {
     /// `pending_count` includes unfinished state closure even with no queued drives.
     /// Repeated calls retain the convergence budget.
     pub fn step_batch(&mut self) -> Result<Report, Error> {
+        let (report, result) = self.step_batch_report();
+        result.map(|()| report)
+    }
+
+    /// Like step_batch, retaining measurements on a fault.
+    pub fn step_batch_report(&mut self) -> (Report, Result<(), Error>) {
         self.propagate_batches(false)
     }
 
-    fn propagate_batches(&mut self, settle: bool) -> Result<Report, Error> {
-        self.prepare()
-            .and_then(|mut report| {
+    fn propagate_batches(&mut self, settle: bool) -> (Report, Result<(), Error>) {
+        let mut report = Report::default();
+        let result = self
+            .prepare()
+            .and_then(|initial| {
+                report = initial;
                 loop {
                     self.run_batch(&mut report)?;
                     if !settle || !self.stable_active {
-                        return Ok(report);
+                        return Ok(());
                     }
                 }
             })
@@ -76,7 +91,8 @@ impl ProjectSimulator {
                 if matches!(error.reason, Failure::Plugin { .. }) {
                     self.enabled = false;
                 }
-            })
+            });
+        (report, result)
     }
 
     fn run_batch(&mut self, report: &mut Report) -> Result<(), Error> {
