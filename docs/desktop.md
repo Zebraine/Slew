@@ -18,6 +18,7 @@ To try a clock, open [`examples/cli/counter.lrs`](../examples/cli/counter.lrs) v
 - **Tools**: `V` Select, `W` Wire, `P` Poke, `T` Text, `U` Tunnel, `R` Rotate.
 - **History & search**: `Ctrl+Z` Undo, `Ctrl+Shift+Z` Redo, `Ctrl+F` searches the focused catalogue or settings panel.
 - Press `Ctrl+T` to **Tick once** or `Ctrl+K` to toggle **Automatic ticks**. The toolbar shows the target rate (4 Hz by default) and the measured rate.
+- Choose **Simulate → Tick frequency → Unlimited** to run as fast as the circuit can settle. Entering `0` under **Custom…** or in **Settings → Simulation** selects the same rate. For a fixed target, enter a whole number from 1 to 32,768 Hz. Changing the target leaves **Automatic ticks** on or off as before.
 - On macOS, substitute `Cmd` for `Ctrl` in these shortcuts.
 - Open **File → Settings** to configure language (English or Simplified Chinese), tick frequency, theme, interface density, editor defaults, shortcuts, autosave and crash recovery.
 
@@ -44,7 +45,7 @@ Slew stores `slew/preferences.json` under the user configuration directory. On L
 - **Themes & custom colors**: Choose **Light** or **Dark** mode and a built-in color scheme (**Default**, **Ayu**, **Gruvbox**, **Nord**, **Catppuccin** or **Solarized**). Default keeps your Indigo, Blue or Teal accent; named schemes provide their own accent. Under **Custom colors**, Light and Dark modes each store 8 workbench/canvas colors and 6 signal colors that override the active scheme and accent with live RGB slider or `#RRGGBB` preview.
 - In **Settings → Editor → Default font family**, choose **System default** or an installed font for new labels. Remembered templates retain edited fonts. Use **Font family** in the Inspector to change text, component labels, circuit labels or appearance text. If a font is missing, the canvas and PNG exports use a fallback while the project keeps the original name.
 - **Settings → Files & Recovery → File dialog** offers **Built-in** (default) and **System**. If the operating system cannot open its picker, Slew opens the built-in picker for that request. Both pickers support open, save and folder selection. The memory editor imports and exports standalone `.hex` images in `v2.0 raw` format.
-- The desktop and CLI write **v20** preferences. Supported versions through v19 retain their font presets and default to **Built-in**. For supported files through v18, missing color settings use the **Default** scheme with empty overrides. A missing `appearance.max_frame_rate` in v17 and earlier defaults to **120 Hz**. Both hosts reject unknown fields in the simulation and plugin sections. Remove obsolete fields before retrying.
+- The desktop and CLI write **v21** preferences. In v21, `simulation.tick_hz` stores **Unlimited** as `0`. Files from v1–v20 keep their fixed rates and reject zero. Supported versions through v19 retain their font presets and default to **Built-in**. For supported files through v18, missing color settings use the **Default** scheme with empty overrides. A missing `appearance.max_frame_rate` in v17 and earlier defaults to **120 Hz**. Both hosts reject unknown fields in the simulation and plugin sections. Remove obsolete fields before retrying.
 
 ## Performance Overlay
 
@@ -53,7 +54,7 @@ Press **F12** or click **FPS** in the status bar to show or hide the overlay. A 
 - **UI** shows frames submitted per second and the mean interval between submissions. An idle window can show zero FPS because sampling uses normal workbench updates.
 - **Prepare + encode** shows CPU time for the last canvas pass. **GPU** counts draws and instances. Reading these values requires no GPU wait.
 - **Atlas**, **Dedicated textures** and **Symbols** track texture pages, entries, dedicated textures and symbol cache usage. Atlas MiB measures allocated GPU texture capacity.
-- **Ticks** compares the target and actual simulation rates. **Circuit** counts components and wires in the active circuit.
+- **Ticks** compares the target and actual simulation rates. The readouts use binary units of 1,024 Hz per `1k` and 1,048,576 Hz per `1M`. **Circuit** counts components and wires in the active circuit.
 
 ## Exporting PNG images
 

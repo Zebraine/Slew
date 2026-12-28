@@ -36,6 +36,16 @@ The counter reaches 3. The starter prints both input/output pairs and saves `dem
 
 `sim truth-table` and `sim equiv` use `bitslice64` to check up to 64 input combinations at a time. These checks require acyclic, width-matched combinational logic. Inspect `proof` in an equivalence result to distinguish exhaustive comparison from sampling.
 
+## Desktop tick preferences
+
+`slew-cli config catalog` lists `simulation.tick_hz` as an integer from 0 to 32,768 (default 4). A positive value sets the [desktop automatic clock](desktop.md#controls-and-shortcuts) in Hz. Use `0` for **Unlimited**. The CLI’s `--ticks` option still specifies a count.
+
+Preferences v1–v20 require a positive rate. To set Unlimited in a valid older file, save this patch as `changes.json` and run `slew-cli config patch preferences.json --ops changes.json --apply`. The CLI validates the original file before writing v21.
+
+```json
+{"ops":[{"key":"simulation.tick_hz","value":0}]}
+```
+
 ## Render a PNG
 
 ```sh
