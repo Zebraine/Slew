@@ -296,7 +296,7 @@ A violated contract identifies its declaring edit in `constraint_op_index`. The 
 
 Choose `layout_circuit`, `extract_subcircuit`, `auto_partition`, `set_appearance`, `update_appearance` or `reset_appearance`. To approve, assemble the prefix and chosen edits into ordinary `project_patch.ops`. Preview with `dry_run:true`, then submit with `guard.revision` equal to the proposal's `base_revision` both times. A stale guard returns `conflict`. There is no stored plan handle or implicit approval.
 
-- Layout reports logical `ordered_columns` from left to right with rows from top to bottom. `placements` includes each ID, previous and chosen position and facing, `rotated`, zero-based `column` and `row` (null outside the ordering), `pinned`, `keep_facing` and `reason`. Automatic layout can place Text separately and tuck a single-fanout source near its consumer. Use the reported coordinates for selective `move_component` edits and apply desired facing changes with `update_component`. Moving a wired component can reroute it. For exact column order, pass nonempty `columns` covering every unpinned component exactly once, including Text. `keep_facing` prevents automatic source rotation. Repeated or out-of-scope selectors and pinned members in explicit columns fail. Existing `wire_action` rules still apply.
+- Layout reports the same [constraints and placement decisions](#constrain-placement) as a patch. Check `ordered_columns`, `placements` and any `contact_changes`. To accept selected positions or rotations, submit individual `move_component` or `update_component` edits. Preview these separately because a manual move can reroute wires.
 - Extraction reports `candidate_ids`, `exclusions` with reasons, `moved_components` with translated child positions, `boundaries`, `slots`, instance `position` and `budget`. Each boundary includes a replayable original `endpoint`, all `inside` and `outside` contacts, driver records with source and destination bits and splitter contributions, width `bits`, direction `output` relative to the child, and generated Pin ID, label, `pin_at` and `symbol_at`. Pull records identify weak contributions. Driver evidence is limited to 32,768 source-bit records per cut. `budget` separates selected components from generated Pins, external ports and internal wires. It excludes future routing additions.
 - Partition proposals place the same data in `extracted` with per-group component and port limits and one shared `exclusions` list. Automatic groups use 128 components and 32 external ports by default. Use explicit disjoint `groups` to approve chosen members. The groups are reviewed against one pre-routing sheet. Automatic placement, instance IDs and routed counts can change during sequential application. Specify `position` to constrain it and inspect the guarded dry run for the final identities.
 - Planning validates the cut and guide syntax before either bank is routed. A plan can succeed while a later dry run returns `route_blocked`. Opposing drivers, incompatible widths, invalid selectors and duplicate or conflicting bindings reject the edit. Review `op_index`, `field_path` and available selector, net and endpoint evidence. No alternate direction or snapped location is substituted.
@@ -340,6 +340,33 @@ The host computes the target coordinate plus signed `delta` (default 0) minus th
 - `edit_pla` changes only the supplied cells. Rows index terms from zero. Columns index inputs for `and` (`disconnected`, `direct`, `inverted`) or outputs for `or` (boolean). Errors include `cell_index`, plane, row, column, dimensions and `max_dimension`. Complete term-major planes still use `update_component`.
 - Both data operations use the same component selectors as `of`. `set_circuit_label` edits the definition's label. Omitted text, direction, font properties and RGB color are preserved.
 
+### Constrain placement
+
+`layout_circuit` operates on one circuit at its point in the patch. The default `wire_action:"reject"` protects wired sheets. A rejection identifies `circuit`, `wire_count` and `field_path:"wire_action"`. Choose the wiring action separately from the graph used to order components.
+
+| `wire_action` | Effect |
+| --- | --- |
+| `reject` | Place components only on a sheet with zero wires. |
+| `keep_coordinates` | Keep existing segments, coordinates and IDs. Moving terminals can detach them, join a wire interior or connect two crossing wires. Review `wire_warning` and `contact_changes` before applying. |
+| `clear` | Capture the selected graph first. Remove all wires only when placement succeeds. Route separately afterward. |
+
+Omit both `connectivity` and `nets` for `physical` connectivity, including wires, coincident terminals and named tunnels. Supplying `nets` selects `explicit`. Each group has 2–64 endpoints and each terminal can occur only once. An empty list supplies zero edges. Explicit mode requires the list and other modes reject it. Use `contacts_only` for the graph the sheet would have without wires, including coincident terminals and matching tunnel names. Use `none` to ignore all connections. To migrate a generator that cleared wires before inference, choose `contacts_only` or supply its endpoint groups.
+
+The following edit places the gate first in logical level 2, keeps its X coordinate and reserves the input at its current anchor. It assumes the aliases from the proposal example.
+
+```jsonl
+{"op":"layout_circuit","circuit":1,"nets":[[{"alias":"a","port":0},{"alias":"g","port":"in0"}]],"pinned":[{"alias":"a"}],"partial_columns":[{"index":2,"members":[{"alias":"g"}]}],"lock_x":[{"alias":"g"}],"text":"header","single_fanout":{"mode":"nearby_or_flow","distance":30,"offsets":[0,-40,40],"rotate":true}}
+```
+
+- Use `columns` for exhaustive left-to-right order. Each nonempty column lists rows top to bottom. Cover every unpinned component once, including Text. Alternatively, use `partial_columns` with distinct indices from 0 through 4095 and nonempty `members`. Each list runs first at its level. Unlisted flow components retain their inferred order after listed members are removed. Empty levels keep their logical indices without taking horizontal space.
+- `lock_x` and `lock_y` independently fix current anchor coordinates. `pinned` fixes both and facing, removes the component from flow and reserves its body. Use `keep_facing` to block rotation independently. Select by `id`, `alias` or `agent_id`. Duplicate selectors in one constraint, out-of-scope components, pinned column members and redundant axis locks on pinned components fail.
+- `text` defaults to `keep`, leaving unlisted Text fixed. `header` reserves a row above flow. `flow` includes Text in graph order. Listed Text follows the requested column.
+- `single_fanout` defaults to `flow`. For an unpinned Constant, Power or Ground driving just one consumer terminal, `nearby` requires an available offset by that terminal. `nearby_or_flow` permits fallback. A listed source has an assigned row and conflicts with required nearby placement. The object form above shows the defaults for the optional parameters. Use a positive distance and 1–64 distinct perpendicular offsets, all multiples of 10 with magnitude at most 1,000,000. Trials follow array order. `rotate:false` preserves facing.
+
+The default `origin` is `[40,40]`. `column_gap` and `row_gap` default to 100 and 60 and accept multiples of 10 from 20 to 1000. The solver reserves space backwards from locked positions, then advances past occupied rectangles. Locks can shift the starting point. Anchors use the 10-unit grid and inclusive rotated body and terminal bounds must stay within ±1,000,000. External labels are excluded. Search stops after 33,554,432 collision probes. A failed placement leaves the sheet unchanged. Inspect `field_path`, `component_ids`, `selector_paths`, `axes`, `bounds` and `layout_search` for the conflict and limits.
+
+Compare `inferred_columns` with `ordered_columns` and `empty_levels`. `displaced_edges` lists graph edges as `[from_id,to_id]` when the relative order of their assigned levels changes, including a split or newly shared level. Feedback groups start together. Four alternating barycenter sweeps break ties by component ID. `tie_break` records these choices. Each placement gives the previous and actual anchor and facing, inclusive bounds, effective locks, `reason`, `obstacle`, `nearby_target`, `nearby_offset` and `fallback_reason`. Compare `inferred_column` and `inferred_row` with zero-based `column` and `row`. Components outside the assigned ordering have null indices there. Each contact change groups terminal pairs `[component_id,port_index]` by fixed `position`, with incident wire IDs in `wires` and terminal lists in `before` and `after`.
+
 ### Select layout and routing intent
 
 ```jsonl
@@ -347,8 +374,6 @@ The host computes the target coordinate plus signed `delta` (default 0) minus th
 {"op":"connect_ports","circuit":1,"from":{"alias":"a","port":"io"},"to":{"alias":"b","port":"io"},"intent":"strict","style":"tunnel","name":"Bus"}
 {"op":"route_nets","circuit":1,"policy":{"intent":"strict","tunnel_policy":"never"},"nets":[{"style":"wire","endpoints":[{"alias":"a","port":0},{"alias":"b","port":0}]}]}
 ```
-
-`wire_action` and explicit `clear_wires` are mutually exclusive. `reject` refuses wired sheets. `keep_coordinates` allows placement while keeping wire coordinates, which can disconnect terminals. `clear` removes the wires before placement. Provide logical nets when needed and route them explicitly afterward. Omission preserves legacy `clear_wires`, default false. Legacy true clears after planning from current connectivity.
 
 Routing defaults to `legacy`. Single connections use `style` and `fallback` (default `error`). Explicit tunnels bypass the fallback, but legacy named tunnels need `fallback:"tunnel"`. Manual extraction uses per-leg fallback. In legacy batches `never` or `zero_tunnel` forces wires even for a tunnel request.
 

@@ -234,7 +234,7 @@ layout = project.plan(layout_op, after=patch)
 print(layout["proposal"]["ordered_columns"], layout["proposal"]["placements"])
 ```
 
-Explicit columns cover every unpinned component once. The inner lists determine row order. Automatic layout uses logical nets or existing connectivity, with separate Text placement and optional single-use constant rotation. Read `reason`, `previous_facing`, `facing` and `rotated` alongside the final `position`. To accept selected placements, build a patch from the original prefix plus `sheet.move(ref, placement["position"])` for the chosen components and `sheet.update(ref, {"facing": placement["facing"]})` for desired rotations. Preview wire changes because moving a wired component can reroute it. For whole-sheet replay use the [layout wire policy](#tune-a-circuit).
+Explicit columns cover every unpinned component once. The inner lists determine row order. Compare `inferred_columns` with `ordered_columns`, `empty_levels` and `displaced_edges`. For each placement, inspect `position`, `facing`, `rotated`, `reason`, `obstacle` and `fallback_reason`. Components outside the assigned ordering have `column=None` and `row=None` even if they had inferred indices. To accept selected placements, add `sheet.move(ref, placement["position"])` and any desired rotations with `sheet.update(ref, {"facing": placement["facing"]})` to the original prefix. Preview manual moves because they can reroute wires. For whole-sheet replay use the [layout wire policy](#tune-a-circuit).
 
 Here we keep the original coordinates, route the three components and propose moving the gate to a child. Start the cut with a new builder for the unchanged layout prefix. The original aliases resolve when the host executes the combined patch.
 
@@ -478,7 +478,34 @@ With `RoutingPolicy(intent="strict")`, the patch and all sheet editors share one
 - `sheet.connect(a, b, style="tunnel", name="Bus")` requests a named tunnel directly. Use either `name` or `tunnel_name`. Omit waypoints, trunk, route mode and forced corners. The `zero_tunnel` preset requires `tunnel_policy="never"` in strict mode. For batch `NetSpec`, choose a tunnel-enabled policy before requesting tunnel style.
 - `style="auto"` allows fallback only by explicit choice or an enabling policy. With no other guide fields, `corner="auto"` and empty or omitted waypoints leave routing priority unchanged. Check `field_path` for a rejected combination.
 
-Layout accepts lists of 2–64 endpoints or the same `NetSpec` objects as routing. The default origin is `(40, 40)`. Column and row gaps default to 100 and 60 and accept multiples of 10 from 20 to 1000. Pin fixed components, or disable nearby placement of single-use constants with `place_single_fanout_constants=False`. Use `LayoutConfig(wire_action="reject")` to refuse wired sheets. `"keep_coordinates"` allows relocation with fixed wire coordinates, which can disconnect ports. `"clear"` removes wires before placement. Keep logical nets for explicit rerouting. Do not combine `wire_action` with `clear_wires`, even false. Omitting `wire_action` preserves legacy behavior. The default keeps old coordinates, and `clear_wires=True` clears after planning. Set child appearances before routing parents because later symbol edits preserve parent wire coordinates.
+**Layout protects wired sheets by default.** Choose `wire_action="clear"` to capture connectivity before deleting the wires. Keep your logical nets for rerouting. Choose `"keep_coordinates"` to retain wire segments and IDs. Check `wire_warning` and `contact_changes` for detachments and new connections, including contacts on wire interiors. Both operations leave routing to the caller.
+
+Omit `nets` for physical connectivity. Pass lists of 2–64 endpoints or reuse `NetSpec` objects for explicit connectivity. Layout uses their endpoints only. `nets=[]` supplies zero edges. Use `connectivity="none"` to ignore connections or `"contacts_only"` to infer without wires. Only `"explicit"` accepts a list and it requires one.
+
+On a fresh project, this proposal fixes the input, locks the gate's X coordinate and places it first in level 2.
+
+```python
+from slew import CircuitBuilder, LayoutConfig, PatchBuilder
+
+patch = PatchBuilder()
+sheet = CircuitBuilder(patch, 1)
+a = sheet.add("Pin", (0, 100))
+gate = sheet.add("NOT Gate", (200, 100))
+policy = LayoutConfig(
+    lock_x=[gate],
+    partial_columns=[{"index": 2, "members": [gate]}],
+    single_fanout={"mode": "nearby_or_flow", "distance": 50, "offsets": [0, 40], "rotate": False},
+)
+sheet.layout([[a[0], gate["in0"]]], pinned=[a], config=policy)
+op = patch.pop_plan()
+plan = project.plan(op, after=patch)
+preview = project.patch(patch.ops + (op,), dry_run=True, guard={"revision": plan["base_revision"]})
+assert preview["changes"][-1] == plan["proposal"]
+```
+
+`CircuitBuilder.layout` accepts component handles and `LayoutColumn` dictionaries. Explicit keywords override matching fields of the frozen `LayoutConfig`. Use `PatchBuilder.layout_circuit` with `Target` selectors and `PartialColumn` dictionaries for low-level operations. Choose either exhaustive `columns` or ordered prefixes in `partial_columns` with distinct indices from 0 to 4095. `lock_x` and `lock_y` preserve current anchor axes. `pinned` fixes both axes and facing outside flow. `keep_facing` blocks rotation independently.
+
+The default origin is `(40, 40)`. Column and row gaps default to 100 and 60 and accept multiples of 10 from 20 to 1000. Unlisted Text stays fixed unless you request `text="header"` or `"flow"`. Single-use Constant, Power and Ground sources stay in flow unless you request `single_fanout="nearby"` or `"nearby_or_flow"`. Required nearby placement fails if no offset fits. The second mode allows fallback. See [placement constraints](cli.md#constrain-placement) for grid limits, option defaults and failure evidence.
 
 Partition explicit disjoint groups after routing. To infer groups, omit `groups` and set `SubcircuitPolicy(auto_subcircuits=True)` or a sheet limit. Generated names start at `Block_1` unless you supply `name_prefix`. Automatic budgets default to 128 components and 32 external ports per child. Valid overrides are 16–2000 components and 2–128 ports.
 
