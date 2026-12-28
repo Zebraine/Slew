@@ -83,6 +83,12 @@ fn trunk_errors_report_resolved_ports_and_leave_no_partial_edits() {
             assert_eq!(err.details["ports"], json!([[1, 0], [2, 0]]));
             assert_eq!(err.details["net_index"], json!(batch.then_some(1)));
             assert_eq!(err.details["waypoint_index"], json!(index));
+            if fields["trunk"] == json!({"x":43}) || point == Some([80, 43]) {
+                assert_eq!(err.details["reason"], "off_grid");
+                let field = if index.is_some() { "trunk[1]" } else { "trunk" };
+                let prefix = if batch { "nets[1]." } else { "" };
+                assert_eq!(err.details["field_path"], format!("{prefix}{field}"));
+            }
             assert_eq!(err.details["conflict_point"], json!(point));
             assert_eq!(board.snapshot(), before);
         }
@@ -179,6 +185,7 @@ fn connect_net_accepts_two_terminals_and_rejects_ambiguous_or_malformed_guides()
         "waypoints":[{"x":40},{"y":40},[160,60]],"route_mode":"guided","corner":"vh"}));
     let preview = board.patch(json!(ops), true).unwrap();
     assert_eq!(preview["changes"][3]["mode"], "wire");
+    assert_eq!(preview["changes"][3]["fallback"], "error");
     assert_eq!(preview["changes"][3]["waypoints"], ops[3]["waypoints"]);
     let mut named = ops.clone();
     named[3]["fallback"] = json!("tunnel");
@@ -256,4 +263,46 @@ fn unguided_retry_keeps_request_indices_and_search_evidence() {
     assert_eq!(d["field_path"], "nets[1].endpoints[1].port");
     assert_eq!(d["endpoint_index"], 1);
     assert_eq!(d["net_index"], 1);
+}
+
+#[test]
+fn direct_collisions_and_search_limits_have_distinct_evidence() {
+    let mut b = Board::new();
+    let direct = json!({"op":"connect_net","circuit":1,"endpoints":[{"alias":"a","port":0},{"alias":"b","port":0}],
+        "route_mode":"direct","corner":"hv"});
+    for (obstacle, reason, id) in [
+        (setup().pop().unwrap(), "foreign_contact", "component_id"),
+        (
+            json!({"op":"add_component","kind":"Pin","position":[100,0],"circuit":1}),
+            "body",
+            "component_id",
+        ),
+        (
+            json!({"op":"add_wire","circuit":1,"from":[200,-30],"to":[200,30]}),
+            "turn_on_wire",
+            "wire_id",
+        ),
+    ] {
+        let mut ops = setup();
+        ops[2] = obstacle;
+        ops.push(direct.clone());
+        let err = b.patch(json!(ops), true).unwrap_err();
+        let d = &err.details;
+        assert_eq!(d["reason"], reason, "{err:?}");
+        assert_eq!(d["blockers"][0][id], 3);
+        assert_eq!(d["blockers"][0]["point"], d["conflict_point"]);
+        assert_eq!(d["blockers"][0]["segment"].as_array().unwrap().len(), 2);
+        if reason != "body" {
+            assert!(d["blockers"][0]["foreign_net"].is_number());
+        }
+    }
+    let mut far = setup();
+    far[1]["position"] = json!([500000, 80]);
+    far[2] = direct;
+    far[2].as_object_mut().unwrap().remove("route_mode");
+    far[2].as_object_mut().unwrap().remove("corner");
+    let err = b.patch(json!(far), true).unwrap_err();
+    assert_eq!(err.details["reason"], "budget_exhausted", "{err:?}");
+    assert_eq!(err.details["search"]["pops_used"], 0);
+    assert!(err.details.get("conflict_point").is_none());
 }

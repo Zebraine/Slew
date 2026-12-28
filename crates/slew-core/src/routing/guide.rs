@@ -128,6 +128,7 @@ impl RouteGuide {
         style: Option<RouteStyle>,
     ) -> Result<(), RouteError> {
         let invalid = |reason, waypoint| RouteError::InvalidGuide {
+            off_grid: false,
             reason,
             waypoint,
             point: None,
@@ -171,6 +172,7 @@ impl RouteGuide {
                 (Y(y), At(Point { x, .. }) | X(x)) => (Point::new(a.x, y), Point::new(x, y)),
                 (X(_), X(_)) | (Y(_), Y(_)) => {
                     return Err(RouteError::InvalidGuide {
+                        off_grid: false,
                         reason: "Separate parallel corridors with a point or perpendicular corridor.",
                         waypoint: Some(i + 1),
                         point: None,
@@ -181,6 +183,7 @@ impl RouteGuide {
             // other coordinate of an exit belongs to the next entry or end.
             if !routable(entry) {
                 return Err(RouteError::InvalidGuide {
+                    off_grid: true,
                     reason: "Waypoint coordinates must be multiples of 10 within ±1000000.",
                     waypoint: Some(i),
                     point: Some(entry),

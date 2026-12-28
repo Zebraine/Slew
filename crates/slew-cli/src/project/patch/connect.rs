@@ -1,5 +1,4 @@
 //! Semantic port addressing and application of a complete core wiring plan.
-use super::field_error;
 use super::{Aliases, BatchIds, Reference, Scope, circuit, invalid};
 use crate::{
     Error, Result,
@@ -227,7 +226,11 @@ impl GuideOptions {
                         .position(|p| <[i32; 2]>::deserialize(p).is_err())
                 }) {
                     error.details["waypoint_index"] = index.into();
+                    error.details["field_path"] = format!("trunk[{index}]").into();
+                } else {
+                    error.details["field_path"] = "trunk".into();
                 }
+                error.details["phase"] = "route".into();
                 error.details["circuit"] = owner.into();
                 error.details["ports"] = json!(ports);
                 return Err(error);
@@ -241,6 +244,8 @@ impl GuideOptions {
                     r#"Use [x,y], {"x":x} or {"y":y} with integer coordinates for each waypoint."#,
                 );
                 error.details["waypoint_index"] = index.into();
+                error.details["field_path"] = format!("waypoints[{index}]").into();
+                error.details["phase"] = "route".into();
                 error.details["circuit"] = owner.into();
                 error.details["ports"] = json!(ports);
                 return Err(error);
@@ -287,6 +292,12 @@ pub struct Options {
     tunnel_name: Option<String>,
 }
 
+fn field_error(path: &str, message: &str) -> Error {
+    let mut error = super::field_error(path, message);
+    error.details["phase"] = "route".into();
+    error
+}
+
 impl Options {
     pub(super) fn apply<'a>(
         &self,
@@ -303,6 +314,7 @@ impl Options {
         }
         let default_policy = RoutingPolicy::default();
         let policy = self.policy.as_ref().unwrap_or(&default_policy);
+        policy.validate_intent(self.intent, "policy")?;
         let strict = policy.strict(self.intent);
         let constraint = guide.constraint(strict);
         let wire = self.style == Style::Wire || constraint.is_some();
@@ -376,6 +388,7 @@ impl Options {
 }
 
 fn endpoint_error(mut error: Error, index: usize, owner: Id) -> Error {
+    error.details["phase"] = "route".into();
     error.details["endpoint_index"] = index.into();
     error.details["circuit"] = owner.into();
     let suffix = if error.details.get("available_ports").is_some() {
@@ -460,6 +473,7 @@ fn route_error(
             "Use a fresh, nonblank tunnel label of at most 64 characters.",
         ),
         RouteError::InvalidGuide {
+            off_grid,
             reason,
             waypoint,
             point: conflict,
@@ -472,8 +486,16 @@ fn route_error(
             if let Some(i) = waypoint {
                 e.details["waypoint_index"] = i.into();
             }
-            if reason.contains("multiples of 10") {
+            if off_grid {
                 e.details["reason"] = "off_grid".into();
+                let field = if guide.is_some_and(|g| g.trunk.is_some()) {
+                    "trunk"
+                } else {
+                    "waypoints"
+                };
+                e.details["field_path"] = waypoint
+                    .map_or_else(|| field.to_owned(), |i| format!("{field}[{i}]"))
+                    .into();
             }
             if let Some(p) = conflict {
                 e.details["conflict_point"] = json!(point(p));
@@ -536,6 +558,9 @@ fn route_error(
         } => {
             let mut e = route_error(*error, owner, ports, guide);
             e.details["net_index"] = index.into();
+            if let Some(path) = e.details["field_path"].as_str() {
+                e.details["field_path"] = format!("nets[{index}].{path}").into();
+            }
             if e.code == "route_blocked" {
                 e.details["blocked_nets"] = json!(blocked_nets);
             }
@@ -632,6 +657,7 @@ impl Batch {
         change: &mut super::Change,
     ) -> Result<()> {
         let owner = self.scope.required(project, aliases)?;
+        self.policy.validate_intent(self.intent, "policy")?;
         if self.nets.is_empty() {
             return Err(invalid("Supply at least one net."));
         }

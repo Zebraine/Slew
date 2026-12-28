@@ -124,6 +124,9 @@ impl Spec {
         policy: Option<&crate::policy::RoutingPolicy>,
     ) -> Result<Reconnect> {
         let owner = self.scope.required(project, aliases)?;
+        if let Some(manual) = &self.policy {
+            manual.validate_intent(self.intent, "policy")?;
+        }
         let manual = self.policy.as_ref().filter(|p| p.strict(self.intent));
         if self.fallback == Some(RouteFallback::Tunnel)
             && manual.is_some_and(|p| p.preset == crate::policy::RoutingPreset::ZeroTunnel)
@@ -139,7 +142,11 @@ impl Spec {
         let change = &mut result.value;
         let position = self.position.map(point).transpose()?;
         if position.is_some_and(|p| p.x % 10 != 0 || p.y % 10 != 0) {
-            return Err(invalid("Place the new instance on the 10-unit grid."));
+            let mut error =
+                super::field_error("position", "Place the new instance on the 10-unit grid.");
+            error.details["phase"] = "placement".into();
+            error.details["reason"] = "off_grid".into();
+            return Err(error);
         }
         let selected = self.selection(project, owner, aliases)?;
         let child = project.add(self.name.clone()).map_err(invalid)?;

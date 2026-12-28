@@ -289,6 +289,12 @@ fn strict_routing_rejects_conflicts_and_ignores_empty_auto_guides() {
         b.patch(json!([batch]), true).unwrap()["changes"][0]["nets"][0]["mode"],
         "wire"
     );
+    let mut contradictory = batch.clone();
+    contradictory["policy"]["preset"] = "zero_tunnel".into();
+    contradictory["policy"]["tunnel_policy"] = "auto".into();
+    let error = b.patch(json!([contradictory]), true).unwrap_err();
+    assert_eq!(error.details["field_path"], "policy.tunnel_policy");
+    assert_eq!(error.details["phase"], "route");
     batch["nets"][0]["style"] = "tunnel".into();
     assert_eq!(
         b.patch(json!([batch]), true).unwrap_err().details["field_path"],

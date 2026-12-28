@@ -59,6 +59,7 @@ pub enum RouteError {
     InvalidEndpoint,
     InvalidTunnelName,
     InvalidGuide {
+        off_grid: bool,
         reason: &'static str,
         waypoint: Option<usize>,
         point: Option<Point>,
@@ -128,6 +129,7 @@ pub fn route_with_guide(
     let (terminals, bits) = resolve(&nets, endpoints, guide, Some(style))?;
     if guide.is_some() && tunnel_name.is_some() {
         return Err(RouteError::InvalidGuide {
+            off_grid: false,
             reason: "A wire guide cannot specify a tunnel name.",
             waypoint: None,
             point: None,

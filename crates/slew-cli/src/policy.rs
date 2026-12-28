@@ -31,6 +31,22 @@ impl RoutingPolicy {
         intent.unwrap_or(self.intent) == Intent::Strict
     }
 
+    pub(crate) fn validate_intent(&self, intent: Option<Intent>, path: &str) -> Result<()> {
+        if self.strict(intent)
+            && self.preset == RoutingPreset::ZeroTunnel
+            && self.tunnel_policy != TunnelPolicy::Never
+        {
+            let mut e = Error::new(
+                "invalid_edit",
+                "The zero_tunnel preset requires tunnel_policy never.",
+            );
+            e.details["field_path"] = format!("{path}.tunnel_policy").into();
+            e.details["phase"] = "route".into();
+            return Err(e);
+        }
+        Ok(())
+    }
+
     pub(crate) fn allows_fallback(&self) -> bool {
         self.preset != RoutingPreset::ZeroTunnel
             && matches!(

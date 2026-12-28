@@ -140,6 +140,9 @@ impl AutoPartition {
         previous: &mut [Change],
     ) -> Result<()> {
         let owner = self.scope.required(project, aliases)?;
+        self.policy
+            .routing
+            .validate_intent(self.intent, "policy.routing")?;
         let parent = circuit(project, owner)?;
         super::super::remap(owner, previous, &ids.normalize_wires(owner, parent));
         let before = counts(parent);

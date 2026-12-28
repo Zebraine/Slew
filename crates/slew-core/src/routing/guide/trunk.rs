@@ -2,16 +2,22 @@ use super::*;
 
 impl RouteTrunk {
     pub(super) fn validate(&self) -> Result<(), RouteError> {
-        let invalid = |reason, waypoint, point| RouteError::InvalidGuide {
+        let invalid = |reason, waypoint| RouteError::InvalidGuide {
+            off_grid: false,
             reason,
+            waypoint,
+            point: None,
+        };
+        let off_grid = |waypoint, point| RouteError::InvalidGuide {
+            off_grid: true,
+            reason: "Trunk coordinates must be multiples of 10 within ±1000000.",
             waypoint,
             point,
         };
-        let coordinates = "Trunk coordinates must be multiples of 10 within ±1000000.";
         match self {
             Self::X(v) | Self::Y(v) => {
                 if !routable(Point::new(*v, 0)) {
-                    return Err(invalid(coordinates, None, None));
+                    return Err(off_grid(None, None));
                 }
             }
             Self::Polyline(points) => {
@@ -19,18 +25,16 @@ impl RouteTrunk {
                     return Err(invalid(
                         "A trunk polyline requires 2 to 32 points.",
                         (points.len() > 32).then_some(32),
-                        None,
                     ));
                 }
                 for (i, &point) in points.iter().enumerate() {
                     if !routable(point) {
-                        return Err(invalid(coordinates, Some(i), Some(point)));
+                        return Err(off_grid(Some(i), Some(point)));
                     }
                 }
                 if points.iter().all(|&p| p == points[0]) {
                     return Err(invalid(
                         "A trunk polyline requires at least two distinct points.",
-                        None,
                         None,
                     ));
                 }
