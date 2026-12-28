@@ -39,6 +39,8 @@ pub struct Canvas {
     textures: Vec<gpu::BindGroup>,
     resolved: Vec<(usize, Quad)>,
     binding_epoch: Option<u64>,
+    #[cfg(test)]
+    pub rebinds: usize,
     draws: Vec<PreparedDraw>,
     stats: FrameStats,
 }
@@ -104,6 +106,8 @@ impl Canvas {
             textures: Vec::new(),
             resolved: Vec::new(),
             binding_epoch: None,
+            #[cfg(test)]
+            rebinds: 0,
             draws: Vec::new(),
             stats: FrameStats::default(),
         }
@@ -147,6 +151,11 @@ impl Canvas {
         self.binding_epoch == Some(self.cache.binding_epoch())
     }
 
+    #[cfg(test)]
+    pub fn binding_epochs(&self) -> (Option<u64>, u64) {
+        (self.binding_epoch, self.cache.binding_epoch())
+    }
+
     /// The stationary recorder emits each texture exactly once, in order.
     /// With no culled quads and unchanged bindings the replay plan and
     /// staging offsets stay valid. Re-resolve on a repack or binding change.
@@ -185,6 +194,10 @@ impl Canvas {
     ) {
         self.cache
             .resolve(queue, frame, &mut self.textures, &mut self.resolved);
+        #[cfg(test)]
+        {
+            self.rebinds += 1;
+        }
         self.binding_epoch = Some(self.cache.binding_epoch());
         let uniforms = Uniform {
             viewport: [frame.width as f32, frame.height as f32],

@@ -155,15 +155,14 @@ impl TestWindow {
     }
 
     pub(super) fn pixels(&self) -> RgbaImage {
+        self.read_target(&self.off)
+    }
+
+    pub(super) fn read_target(&self, target: &Offscreen) -> RgbaImage {
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        self.off.copy(&mut encoder);
+        target.copy(&mut encoder);
         self.ui.submit(&self.gpu.queue, encoder);
-        RgbaImage::from_raw(
-            self.off.width,
-            self.off.height,
-            self.off.read(&self.gpu.device),
-        )
-        .unwrap()
+        RgbaImage::from_raw(target.width, target.height, target.read(&self.gpu.device)).unwrap()
     }
 
     fn compare_canvas(&self, name: &str, min_close: f64, max_mean: f64) {

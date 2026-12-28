@@ -363,9 +363,11 @@ fn identical_instances_skip_writes_and_tick_repack_replans_bindings() {
     assert_eq!(writes(&canvas), [1, 1, 1]);
     f.shapes[0].fill[0] = 0.;
     canvas.prepare_tick(d, q, &f, target, &[]);
+    assert_eq!(canvas.rebinds, 2);
     assert_eq!(writes(&canvas), [1, 2, 1]);
     f.textures[0].bitmap = bitmap(0);
     canvas.prepare_tick(d, q, &f, target, &[0]);
+    assert_eq!(canvas.rebinds, 3);
     assert_eq!(canvas.cache_stats().atlas_resets, 1);
     assert!(canvas.bindings_current());
     // The new page reuses the same UV coordinates.

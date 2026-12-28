@@ -61,7 +61,9 @@ struct CanvasPass {
     frame: GpuFrame,
     plan: Option<slew_render::gpu_batch::LivePlan>,
     #[cfg(test)]
-    patches: usize,
+    cpu_patches: usize,
+    #[cfg(test)]
+    trace: verification::CanvasTrace,
     #[cfg(test)]
     cold: bool,
     picture: Option<Picture>,
@@ -77,6 +79,32 @@ impl Compositor<State> for CanvasPass {
     }
 
     fn render(&mut self, f: &mut Frame<'_, State>) {
+        let prepared = PreparedFrame::new(f);
+        let outcome = self.draw_prepared(f, &prepared, f.target);
+        self.complete(f, outcome);
+    }
+
+    fn release_gpu(&mut self) {
+        self.preview = None;
+        self.prepared = None;
+        self.plan = None;
+        self.gpu = None;
+        self.picture = None;
+    }
+}
+
+struct PreparedFrame {
+    clear: [f32; 4],
+    key: DeviceKey,
+    main: Option<([f32; 4], f32)>,
+    dual: bool,
+    start: Instant,
+    #[cfg(any(target_os = "linux", test, feature = "verify"))]
+    rendering: Instant,
+}
+
+impl PreparedFrame {
+    fn new(f: &mut Frame<'_, State>) -> Self {
         #[cfg(any(target_os = "linux", test, feature = "verify"))]
         let rendering = Instant::now();
         let clear = f.rt.clear_color();
@@ -96,7 +124,45 @@ impl Compositor<State> for CanvasPass {
         let dual = f.effect_slot(PREVIEW_SLOT).is_some();
         let s = &mut f.rt.state;
         s.window = size;
-        s.frames += 1;
+        if let Some(([x, y, w, h], scale)) = main
+            && w >= 1.
+            && h >= 1.
+            && scale > 0.
+        {
+            s.slot = [x / scale, y / scale];
+            s.size(w / scale, h / scale);
+        }
+        Self {
+            clear,
+            key,
+            main,
+            dual,
+            start,
+            #[cfg(any(target_os = "linux", test, feature = "verify"))]
+            rendering,
+        }
+    }
+}
+
+struct DrawOutcome {
+    preview_resized: bool,
+    #[cfg(any(test, feature = "verify"))]
+    rendering: Instant,
+    #[cfg(any(test, feature = "verify"))]
+    recorded: std::time::Duration,
+}
+
+impl CanvasPass {
+    fn draw_prepared(
+        &mut self,
+        f: &mut Frame<'_, State>,
+        prepared: &PreparedFrame,
+        target: &rune_gpu::TextureView,
+    ) -> DrawOutcome {
+        let PreparedFrame {
+            key, main, dual, ..
+        } = *prepared;
+        let s = &f.rt.state;
         self.slots = 0;
         if !dual {
             self.preview = None;
@@ -109,14 +175,16 @@ impl Compositor<State> for CanvasPass {
         // The preview temporarily borrows the batcher's frame. Partial damage
         // retains its own picture and may draw with multiple different clips.
         let mut next = None;
+        #[cfg(test)]
+        if self.cold {
+            self.prepared = None;
+        }
         let previous = self.prepared.take();
-        if let Some((slot @ [x, y, w, h], scale)) = main
+        if let Some((slot @ [_, _, w, h], scale)) = main
             && w >= 1.
             && h >= 1.
             && scale > 0.
         {
-            s.slot = [x / scale, y / scale];
-            s.size(w / scale, h / scale);
             let scene = self
                 .scene
                 .get_or_insert_with(|| LiveScene::new(scale, s.fonts.clone()));
@@ -134,6 +202,15 @@ impl Compositor<State> for CanvasPass {
                     .is_some_and(|(device, format, _)| *device == key && *format == f.format)
             });
             let reuse = compatible.is_some_and(|(old, _)| Some(old) == next);
+            #[cfg(test)]
+            {
+                self.trace = verification::CanvasTrace::start(
+                    previous.map(|(old, _)| old),
+                    next,
+                    compatible.is_some(),
+                    self.cold,
+                );
+            }
             if !reuse {
                 #[cfg(test)]
                 {
@@ -146,6 +223,8 @@ impl Compositor<State> for CanvasPass {
                         .plan
                         .as_mut()
                         .is_some_and(|plan| scene.refresh(plan, s));
+                #[cfg(test)]
+                self.trace.refresh(self.plan.is_some(), tick);
                 if !tick {
                     let retain = next.is_some();
                     #[cfg(test)]
@@ -161,12 +240,12 @@ impl Compositor<State> for CanvasPass {
         }
         #[cfg(target_os = "linux")]
         self.motion
-            .presented(&f.rt.state, main.map(|(slot, _)| slot), rendering);
-        let recorded = start.elapsed();
+            .presented(&f.rt.state, main.map(|(slot, _)| slot), prepared.rendering);
+        let recorded = prepared.start.elapsed();
         let s = &mut f.rt.state;
         self.timings = [0., recorded.as_secs_f64() * 1e3];
         let mut preview_resized = false;
-        f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
+        f.ui.draw_with(f.encoder, target, prepared.clear, &mut |pass, site| {
             let preview = site.mark == PREVIEW_SLOT;
             if site.mark != SLOT && !preview {
                 return;
@@ -217,7 +296,10 @@ impl Compositor<State> for CanvasPass {
                     slew_editor::PointF::ZERO,
                     slew_editor::Vec2F::new(w / scale, h / scale),
                 );
-                preview_resized = v.rect.replace(rect) != rect;
+                if v.rect.get() != rect {
+                    v.rect.set(rect);
+                    preview_resized = true;
+                }
                 canvas::record_preview(scene, &s.m, v);
                 let ops = scene.take();
                 self.batcher
@@ -245,8 +327,9 @@ impl Compositor<State> for CanvasPass {
                         current = Some(picture);
                     }
                     #[cfg(test)]
-                    if tick {
-                        self.patches += 1;
+                    {
+                        self.trace.patch(tick);
+                        self.cpu_patches += usize::from(tick);
                     }
                 }
                 if let Some(picture) = &current {
@@ -291,6 +374,10 @@ impl Compositor<State> for CanvasPass {
             // A resized attachment or changed scissor needs a fresh replay
             // plan even if the existing CPU batch still describes the scene.
             let same_target = previous.is_some_and(|(_, old)| old == target) && !recreate;
+            #[cfg(test)]
+            if !preview {
+                self.trace.target = Some(target);
+            }
             let replay_only = !tick
                 && next.is_some()
                 && current.is_none()
@@ -329,6 +416,10 @@ impl Compositor<State> for CanvasPass {
             if preview {
                 return;
             }
+            #[cfg(test)]
+            if self.cold {
+                return;
+            }
             self.timings = [
                 upload.elapsed().as_secs_f64() * 1e3,
                 (recorded + replay.elapsed()).as_secs_f64() * 1e3,
@@ -364,6 +455,18 @@ impl Compositor<State> for CanvasPass {
         if let (Some(scene), Some(spare)) = (&mut self.scene, current.or(previous)) {
             scene.recycle(spare);
         }
+        DrawOutcome {
+            preview_resized,
+            #[cfg(any(test, feature = "verify"))]
+            rendering: prepared.rendering,
+            #[cfg(any(test, feature = "verify"))]
+            recorded,
+        }
+    }
+
+    fn complete(&self, f: &mut Frame<'_, State>, outcome: DrawOutcome) {
+        let s = &mut f.rt.state;
+        s.frames += 1;
         if !s.session.closed() {
             s.session.frame_opportunity()();
         }
@@ -393,9 +496,9 @@ impl Compositor<State> for CanvasPass {
                     self.slots,
                     self.timings[0],
                     self.timings[1],
-                    f.update_ms + rendering.elapsed().as_secs_f64() * 1e3,
+                    f.update_ms + outcome.rendering.elapsed().as_secs_f64() * 1e3,
                     live.elapsed().as_secs_f64(),
-                    recorded.as_secs_f64() * 1e3,
+                    outcome.recorded.as_secs_f64() * 1e3,
                     live.batch.as_secs_f64() * 1e3,
                     live.prepare.as_secs_f64() * 1e3,
                     std::mem::take(&mut live.refresh).as_secs_f64() * 1e3,
@@ -418,16 +521,9 @@ impl Compositor<State> for CanvasPass {
         }
         // The export controls depend on the logical extent of the painted slot.
         // Refresh them once after first layout and after any resize.
-        if preview_resized {
+        if outcome.preview_resized {
             f.rt.invalidate();
         }
-    }
-    fn release_gpu(&mut self) {
-        self.preview = None;
-        self.prepared = None;
-        self.plan = None;
-        self.gpu = None;
-        self.picture = None;
     }
 }
 

@@ -16,10 +16,126 @@ mod editing;
 mod expanded;
 mod retained;
 mod scene;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Replay {
+    #[default]
+    Unretained,
+    Cold,
+    Initial,
+    DeviceChanged,
+    KeyChanged,
+    Reused,
+    NoPlan,
+    ProjectionChanged,
+    InkOrLayoutChanged,
+    Patched,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct CanvasTrace {
+    key: Option<CanvasKey>,
+    changes: Vec<&'static str>,
+    replay: Replay,
+    projection_compatible: Option<bool>,
+    pub(super) target: Option<slew_render::gpu_batch::RenderTarget>,
+}
+
+impl CanvasTrace {
+    pub(super) fn start(
+        old: Option<CanvasKey>,
+        key: Option<CanvasKey>,
+        compatible: bool,
+        cold: bool,
+    ) -> Self {
+        let replay = match (old, key) {
+            _ if cold => Replay::Cold,
+            (_, None) => Replay::Unretained,
+            (None, _) => Replay::Initial,
+            _ if !compatible => Replay::DeviceChanged,
+            (Some(a), Some(b)) if a == b => Replay::Reused,
+            (Some(a), Some(b)) if a.stationary(b) => Replay::NoPlan,
+            _ => Replay::KeyChanged,
+        };
+        Self {
+            key,
+            changes: old.zip(key).map(|(a, b)| a.changes(b)).unwrap_or_default(),
+            replay,
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn refresh(&mut self, has_plan: bool, accepted: bool) {
+        if self.replay == Replay::NoPlan && has_plan {
+            self.projection_compatible = Some(accepted);
+            if !accepted {
+                self.replay = Replay::ProjectionChanged;
+            }
+        }
+    }
+
+    pub(super) fn patch(&mut self, accepted: bool) {
+        assert_eq!(self.projection_compatible, Some(true));
+        self.replay = if accepted {
+            Replay::Patched
+        } else {
+            Replay::InkOrLayoutChanged
+        };
+    }
+}
+
+impl CanvasPass {
+    fn evidence(&self) -> String {
+        let canvas = &self.gpu.as_ref().unwrap().2;
+        format!(
+            "{:?} cpu_patches={} gpu_rebinds={} binding_epochs={:?}",
+            self.trace,
+            self.cpu_patches,
+            canvas.rebinds,
+            canvas.binding_epochs()
+        )
+    }
+}
+
+struct ReferencePass {
+    canvas: CanvasPass,
+    off: Offscreen,
+    wakes: std::sync::mpsc::Receiver<()>,
+}
+
+// On RADV we observed sporadic 4x4 blocks of the window clear colour in
+// the bars even replaying identical, already-uploaded batches. Use a mipmapped
+// allocation for both offscreen attachments. Only level zero is ever drawn
+// or copied, at full resolution, with the usual full attachment clear.
+fn paired_target(device: &rune_gpu::Device, width: u32, height: u32) -> Offscreen {
+    use rune_gpu as gpu;
+    let texture = device.create_texture(&gpu::TextureDescriptor {
+        label: Some("paired window"),
+        size: gpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 2,
+        sample_count: 1,
+        dimension: gpu::TextureDimension::D2,
+        format: OFFSCREEN_FORMAT,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&gpu::TextureViewDescriptor {
+        mip_level_count: Some(1),
+        ..Default::default()
+    });
+    let mut off = Offscreen::from_texture(texture).with_readback(device);
+    off.view = view;
+    off
+}
+
 struct TestWindow {
     rt: Runtime<State>,
     canvas: CanvasPass,
-    reference_pass: Option<(CanvasPass, Offscreen)>,
+    reference_pass: Option<ReferencePass>,
     gpu: Gpu,
     ui: Renderer,
     off: Offscreen,
@@ -85,19 +201,13 @@ impl TestWindow {
         self.draw(snap, size);
     }
     fn draw(&mut self, snap: Option<&str>, size: (u32, u32)) {
-        self.render_frame(snap, size);
-        if self.reference_pass.is_some() {
-            self.render_reference(size);
-        }
-    }
-    fn render_frame(&mut self, snap: Option<&str>, size: (u32, u32)) {
         let Self {
             rt,
             canvas,
+            reference_pass,
             gpu,
             ui,
             off,
-            ..
         } = self;
         assert!(
             rt.key_warnings().unwrap().is_empty(),
@@ -110,7 +220,7 @@ impl TestWindow {
             rt.stale_memo_reuses()
         );
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        canvas.render(&mut Frame {
+        let mut frame = Frame {
             device: &gpu.device,
             queue: &gpu.queue,
             encoder: &mut encoder,
@@ -121,7 +231,26 @@ impl TestWindow {
             update_ms: 0.,
             rt,
             ui,
-        });
+        };
+        if let Some(reference) = reference_pass {
+            // Replay the prepared chrome in painter order. Both
+            // targets use the same uploads and submission, but no scene,
+            // batch, texture cache or canvas pixels cross between them.
+            if (reference.off.width, reference.off.height) != size {
+                reference.off = paired_target(&gpu.device, size.0, size.1);
+            }
+            let count = frame.rt.state.frames;
+            let prepared = PreparedFrame::new(&mut frame);
+            let outcome = canvas.draw_prepared(&mut frame, &prepared, &off.view);
+            reference
+                .canvas
+                .draw_prepared(&mut frame, &prepared, &reference.off.view);
+            assert!(reference.canvas.plan.is_none());
+            canvas.complete(&mut frame, outcome);
+            assert_eq!(frame.rt.state.frames, count + 1);
+        } else {
+            canvas.render(&mut frame);
+        }
         if snap.is_some() {
             off.copy(&mut encoder);
         }
@@ -225,7 +354,8 @@ impl TestWindow {
             assert!(self.rt.a11y_json().contains("Unsaved changes"));
             self.click("discard")
         }
-        assert!(self.rt.state.session.closed())
+        assert!(self.rt.state.session.closed());
+        assert!(self.rt.state.session.loader_stopped());
     }
     fn reveal_and_click(&mut self, key: &str) {
         self.rt

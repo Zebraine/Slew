@@ -18,6 +18,7 @@ use std::{cell::RefCell, rc::Rc};
 /// appearance gestures and display settings. Pointer samples and the camera
 /// can change without borrowing the model. Hover hints live in the UI tree.
 #[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 pub struct CanvasKey {
     generation: u64,
     model: u64,
@@ -35,6 +36,21 @@ pub struct CanvasKey {
     captured: bool,
 }
 impl CanvasKey {
+    #[cfg(test)]
+    pub fn changes(self, next: Self) -> Vec<&'static str> {
+        let mut changes = Vec::new();
+        macro_rules! compare {
+            ($($field:ident),*) => {
+                $(if self.$field != next.$field { changes.push(stringify!($field)); })*
+            };
+        }
+        compare!(
+            generation, model, circuit, appearance, snapshot, slot, scale, zoom, offset, pointer,
+            modifiers, down, panning, captured
+        );
+        changes
+    }
+
     pub fn stationary(self, next: Self) -> bool {
         !next.appearance
             && Self {
