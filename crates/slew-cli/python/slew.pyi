@@ -459,6 +459,8 @@ class _Seed(TypedDict, total=False):
 
     id_seed: str
 
+Inspection: TypeAlias = Literal["diff", "check", "netlist", "metrics", "final"]
+
 class ProjectSnapshot(_Session, _Seed):
     """All definitions and sources in memory. Check partial and warnings before editing."""
 
@@ -467,6 +469,8 @@ class ProjectSnapshot(_Session, _Seed):
     partial: bool
     warnings: list[str]
     saved: bool
+    revision: int
+    dirty: bool
     circuits: list[CircuitSnapshot]
     plugin_sources: list[PluginSourceInfo]
 
@@ -539,7 +543,15 @@ class CheckSummary(TypedDict):
     errors: int
     warnings: int
 
-class CheckResult(TypedDict):
+class _CycleEvidence(TypedDict, total=False):
+    """Definition-local structural witnesses and exclusions."""
+
+    analysis: str
+    cycles: list[Data]
+    boundaries: list[Data]
+    coverage_gaps: list[Data]
+
+class CheckResult(_CycleEvidence):
     """Successful inspection can still report circuit errors. Check result["ok"]."""
 
     ok: bool
@@ -565,6 +577,7 @@ class _NetWidths(TypedDict, total=False):
 
     bits: int
     bit_ids: list[int]
+    wires: list[WireSnapshot]
     widths: list[int]
 
 class NetInfo(_NetWidths):
@@ -617,7 +630,13 @@ class _Definition(CircuitInfo):
     agent_id: str
     is_main: bool
 
-class CircuitNetlist(_Definition):
+class _CircuitNetlistDetails(TypedDict, total=False):
+    """Physical membership scope and per-bit alias groups."""
+
+    scope: Data
+    aliases: list[Data]
+
+class CircuitNetlist(_Definition, _CircuitNetlistDetails):
     """Logical connectivity, external Pins, clocks and instantiated children."""
 
     interface: list[NetPin]
@@ -630,7 +649,12 @@ class NetlistResult(TypedDict):
 
     circuits: list[CircuitNetlist]
 
-class LongestNetMetric(TypedDict):
+class _LongestNetMetricDetails(TypedDict, total=False):
+    """Indices into the sheet crossing points."""
+
+    crossing_indices: list[int]
+
+class LongestNetMetric(_LongestNetMetricDetails):
     """Ranked by bounding-box span, then wire length, then ID. Fanout excludes tunnels."""
 
     id: int
@@ -685,13 +709,25 @@ class UnconnectedPort(TypedDict):
     side: Facing
     position: list[int]
 
-class CrossingPoint(TypedDict):
+class _CrossingPointDetails(TypedDict, total=False):
+    """Optional net and wire pairs in segment order."""
+
+    legs: list[Data]
+
+class CrossingPoint(_CrossingPointDetails):
     """A crossing of distinct logical nets with both segment IDs in increasing order."""
 
     point: list[int]
     wires: list[int]
 
-class LayoutDiagnostics(TypedDict):
+class _LayoutDiagnosticsDetails(TypedDict, total=False):
+    """Estimated label and wire intersections in world coordinates."""
+
+    label_overlaps: list[Data]
+    wire_label_collisions: list[Data]
+    labels: Data
+
+class LayoutDiagnostics(_LayoutDiagnosticsDetails):
     """Sorted layout findings in world coordinates for one definition."""
 
     overlapping_components: list[ComponentOverlap]
@@ -700,7 +736,12 @@ class LayoutDiagnostics(TypedDict):
     unconnected_ports: list[UnconnectedPort]
     crossing_points: list[CrossingPoint]
 
-class CircuitMetrics(_Definition, _Geometry):
+class _CircuitMetricsDetails(TypedDict, total=False):
+    """Complete ranked net list when requested."""
+
+    nets: list[LongestNetMetric]
+
+class CircuitMetrics(_Definition, _Geometry, _CircuitMetricsDetails):
     """Geometry and longest nets of one sheet. Empty sheets have no bounds."""
 
     multi_endpoint_nets: int
@@ -823,6 +864,7 @@ class _ScopeFields(TypedDict, total=False):
     alias: str
     agent_id: str
     circuit_alias: str
+    alignment: list[Data] | dict[str, list[Data]]
     owner_agent_id: str
 
 class _OwnedChange(_ScopeFields):
@@ -848,6 +890,7 @@ class _PlacementOptions(TypedDict, total=False):
 
     alias: str
     circuit_alias: str
+    alignment: list[Data] | dict[str, list[Data]]
     owner_agent_id: str
     circuit_id: int
     circuit_agent_id: str
@@ -1056,8 +1099,32 @@ class DefinitionChange(_ScopeFields):
     op: Literal["remove_circuit", "set_main_circuit"]
     id: int
 
+class RomChange(_OwnedChange):
+    """Target and explicit extent programmed in document ROM."""
+
+    op: Literal["write_rom"]
+    id: int
+    address: int
+    mode: Literal["overlay", "replace"]
+    count: int
+
+class PlaChange(_OwnedChange):
+    """Target and updated PLA cells."""
+
+    op: Literal["edit_pla"]
+    id: int
+    cells: list[Data]
+
+class LabelChange(_OwnedChange):
+    """Circuit whose interface label was edited."""
+
+    op: Literal["set_circuit_label"]
+
 PatchChange: TypeAlias = (
-    AddComponentChange
+    RomChange
+    | PlaChange
+    | LabelChange
+    | AddComponentChange
     | AddPluginChange
     | UpdatePluginChange
     | UpdateComponentChange
@@ -1076,7 +1143,38 @@ PatchChange: TypeAlias = (
     | DefinitionChange
 )
 
-class PatchResult(TypedDict):
+class _FinalStatus(TypedDict):
+    """Resolution of a reference at the end of a successful batch."""
+
+    status: Literal["present", "moved", "removed"]
+
+class FinalComponent(_FinalStatus, total=False):
+    """Final world geometry for present parts, or the new identity of a moved part."""
+
+    kind: str
+    id: int
+    circuit: int
+    agent_id: str
+    position: list[int]
+    facing: SnapshotFacing
+    facing_key: Facing
+    bounds: list[list[int]]
+    label_bounds: list[list[int]] | None
+    visual_bounds: list[list[int]]
+    ports: list[PortSnapshot]
+
+class _Inspections(TypedDict, total=False):
+    """Optional projections from the same normalized candidate."""
+
+    diff: Data
+    check: CheckResult
+    metrics: MetricsResult
+    netlist: NetlistResult
+    final: list[Data]
+    moved: list[Data]
+    aliases: dict[str, list[int]]
+
+class PatchResult(_Inspections):
     """One change per operation. A dry run reports the same plan without applying it."""
 
     session_id: str
@@ -1084,6 +1182,9 @@ class PatchResult(TypedDict):
     dry_run: bool
     changed: bool
     changes: list[PatchChange]
+    base_revision: int
+    revision: int
+    dirty: bool
 
 class RenderResult(TypedDict):
     """Published PNG, its pixel dimensions and the captured circuit and clock."""
@@ -1260,7 +1361,31 @@ class _Runtime(TypedDict):
     ticks: int
     pending_count: int
 
-class _Projection(_Runtime):
+class SignalIssue(TypedDict):
+    """One resolved port issue at the observed Stable boundary."""
+
+    issue: Literal["x", "e", "width_mismatch"]
+    path: list[int]
+    circuit: int
+    net: int
+    component: int
+    port: int
+    driver: SignalValue | None
+    resolved: SignalValue
+    bit_indices: list[int]
+    tick: int
+    step: int
+    pending: bool
+
+class _Observation(TypedDict, total=False):
+    """Optional scoped issues and Stable progress."""
+
+    report: Data
+    fault: Data | None
+    issues: list[SignalIssue]
+    observation: Data
+
+class _Projection(_Runtime, _Observation):
     """Runtime diagnostics and document main, which can differ from root."""
 
     main: int
@@ -1296,7 +1421,7 @@ class _Reason(TypedDict, total=False):
 
     reason: str
 
-class ControlResult(_Reason):
+class ControlResult(_Reason, _Observation):
     """Whether a stimulus changed the runtime, plus its full resulting state."""
 
     session_id: str
@@ -1517,6 +1642,12 @@ class Counterexample(TypedDict):
     outputs_b: dict[str, SignalValue]
     differing_outputs: list[str]
 
+class Replay(Counterexample):
+    """Indexed differing vector with output pair and bit details."""
+
+    vector_index: int
+    differences: list[Data]
+
 class _Difference(TypedDict, total=False):
     """A failed equivalence check provides a replayable counterexample."""
 
@@ -1530,6 +1661,11 @@ class ComparedCircuit(CircuitInfo, _Probes, total=False):
 class EquivalenceResult(_Verification, _Difference):
     """Check proof to distinguish exhaustive binary coverage from deterministic sampling."""
 
+    counterexamples: list[Replay]
+    seed: int
+    vector_counts: dict[str, int]
+    planned_vectors: dict[str, int]
+    pairings: dict[str, list[Data]]
     circuit_a: ComparedCircuit
     circuit_b: ComparedCircuit
     equivalent: bool
@@ -1800,17 +1936,35 @@ class Project(AbstractContextManager[Project]):
     ) -> ComponentGeometry:
         """Measure a built-in, a Wasm tool or the current symbol of a circuit by ID or name."""
 
-    def snapshot(self) -> ProjectSnapshot:
+    def snapshot(
+        self, circuit: Selector | None = None, *, fields: Sequence[str] | None = None
+    ) -> ProjectSnapshot:
         """Read definitions, port names, bounds and source metadata for the current in-memory document."""
 
-    def netlist(self, circuit: Selector | None = None) -> NetlistResult:
+    def netlist(
+        self,
+        circuit: Selector | None = None,
+        *,
+        include_wires: bool = False,
+        include_bits: bool = False,
+    ) -> NetlistResult:
         """Read logical nets for all definitions or one selected by ID or name."""
 
-    def metrics(self, circuit: Selector | None = None) -> MetricsResult:
+    def metrics(
+        self,
+        circuit: Selector | None = None,
+        *,
+        labels: Literal["estimated"] | None = None,
+        nets: Literal["top10", "all"] | None = None,
+        sort: Literal["span", "wire_length"] | None = None,
+    ) -> MetricsResult:
         """Measure wiring and inspect layout for one circuit or all definitions."""
 
     def check(
-        self, circuit: Selector | None = None, *, detail: Literal["ports"] | None = None
+        self,
+        circuit: Selector | None = None,
+        *,
+        detail: Literal["ports", "cycles", "all"] | None = None,
     ) -> CheckResult:
         """Read electrical diagnostics. Check result["ok"] for circuit errors."""
 
@@ -1846,6 +2000,8 @@ class Project(AbstractContextManager[Project]):
         dry_run: bool = False,
         expected_sha256: str | None = None,
         *,
+        expected_revision: int | None = None,
+        inspect: Sequence[Inspection] | None = None,
         policy: AuthoringPolicy | RoutingPolicy | None = None,
     ) -> EditBatch:
         """Collect one atomic patch. Use 'with project.edit() as batch' and inspect batch.result afterward.
@@ -1858,6 +2014,9 @@ class Project(AbstractContextManager[Project]):
         ops: PatchBuilder | Sequence[Data],
         dry_run: bool = False,
         expected_sha256: str | None = None,
+        *,
+        expected_revision: int | None = None,
+        inspect: Sequence[Inspection] | None = None,
     ) -> PatchResult:
         """Preview or commit an atomic batch. Applied edits invalidate simulation."""
 
@@ -1874,26 +2033,98 @@ class Project(AbstractContextManager[Project]):
     ) -> ConvertResult:
         """Write a separate copy while keeping the current session binding."""
 
+Snap: TypeAlias = Literal["ceil", "floor", "nearest", "none"]
+
+@dataclass(frozen=True)
+class Axis:
+    """One component coordinate, resolved by the host at operation time."""
+
+    ref: ComponentRef
+    axis: Literal["x", "y"]
+    feature: str | None = None
+    port: Selector | None = None
+    delta: int = 0
+    attachment: str | None = None
+    self_port: Selector | None = None
+    snap: Snap | None = None
+
+    def __add__(self, delta: int) -> Axis:
+        """Offset this target without changing its source."""
+
+    def __sub__(self, delta: int) -> Axis:
+        """Subtract a world-space offset from this target."""
+
+@dataclass(frozen=True)
+class Bounds:
+    """World-space feature expressions for the body or visual rectangle."""
+
+    ref: ComponentRef
+    feature: Literal["bounds", "visual"]
+
+    @property
+    def left(self) -> Axis:
+        """Read the left coordinate after preceding operations."""
+
+    @property
+    def right(self) -> Axis:
+        """Read the right coordinate after preceding operations."""
+
+    @property
+    def center_x(self) -> Axis:
+        """Read the center_x coordinate after preceding operations."""
+
+    @property
+    def top(self) -> Axis:
+        """Read the top coordinate after preceding operations."""
+
+    @property
+    def bottom(self) -> Axis:
+        """Read the bottom coordinate after preceding operations."""
+
+    @property
+    def center_y(self) -> Axis:
+        """Read the center_y coordinate after preceding operations."""
+
+@dataclass(frozen=True)
+class Placement:
+    """A point with two independently resolved axes."""
+
+    x: int | Axis
+    y: int | Axis
+
+Position: TypeAlias = Point | Placement
+
+def place(*, x: int | Axis, y: int | Axis) -> Placement:
+    """Combine literal coordinates or scoped axis expressions without rounding."""
+
+def align(self_feature: str, target_expr: Axis, *, snap: Snap | None = None) -> Axis:
+    """Attach a rotated local anchor or edge to a target coordinate."""
+
+def align_port(
+    self_port: Selector, target_expr: Axis, *, snap: Snap | None = None
+) -> Axis:
+    """Attach a named or numbered local port along this axis."""
+
 @dataclass(frozen=True)
 class ViaX:
     """Vertical routing corridor at world coordinate x."""
 
-    x: int
+    x: int | Axis
 
 @dataclass(frozen=True)
 class ViaY:
     """Horizontal routing corridor at world coordinate y."""
 
-    y: int
+    y: int | Axis
 
-Waypoint: TypeAlias = Point | ViaX | ViaY
-Trunk: TypeAlias = ViaX | ViaY | Sequence[Point]
+Waypoint: TypeAlias = Position | ViaX | ViaY
+Trunk: TypeAlias = ViaX | ViaY | Sequence[Position]
 
-def via_x(x: int) -> ViaX:
-    """Select a vertical corridor at x for a waypoint or a shared trunk."""
+def via_x(x: int | Axis, *, snap: Snap | None = None) -> ViaX:
+    """Select a vertical corridor at x for a waypoint or shared trunk."""
 
-def via_y(y: int) -> ViaY:
-    """Select a horizontal corridor at y for a waypoint or a shared trunk."""
+def via_y(y: int | Axis, *, snap: Snap | None = None) -> ViaY:
+    """Select a horizontal corridor at y for a waypoint or shared trunk."""
 
 @dataclass(frozen=True)
 class AgentId:
@@ -1928,7 +2159,7 @@ class PatchBuilder:
     def add_component(
         self,
         kind: BuiltinKind | str,
-        position: Point,
+        position: Position,
         *,
         alias: str | None = None,
         properties: Data | None = None,
@@ -1940,7 +2171,7 @@ class PatchBuilder:
     def add_plugin(
         self,
         tool: str,
-        position: Point,
+        position: Position,
         *,
         source: Data | None = None,
         facing: Facing | None = None,
@@ -2051,8 +2282,53 @@ class PatchBuilder:
     ) -> PatchBuilder:
         """Move selected components to a child and reconnect the replacement instance."""
 
+    def write_rom(
+        self,
+        ref: ComponentRef | Owner | Mapping[str, object],
+        *,
+        address: int,
+        mode: Literal["overlay", "replace"],
+        words: Sequence[int | str] | None = None,
+        hex_path: File | None = None,
+        circuit: Owner | None = None,
+    ) -> PatchBuilder:
+        """Write explicit words or a v2.0 raw file into document ROM."""
+
+    def edit_pla(
+        self,
+        ref: ComponentRef | Owner | Mapping[str, object],
+        *,
+        cells: Sequence[Mapping[str, object]],
+        circuit: Owner | None = None,
+    ) -> PatchBuilder:
+        """Change selected zero-based term and plane cells."""
+
+    def program_pla(
+        self,
+        ref: ComponentRef | Owner | Mapping[str, object],
+        *,
+        inputs: int,
+        terms: int,
+        outputs: int,
+        input_plane: Sequence[Sequence[str]],
+        output_plane: Sequence[Sequence[bool]],
+        circuit: Owner | None = None,
+    ) -> PatchBuilder:
+        """Resize and replace both complete planes in one update."""
+
+    def set_label(
+        self,
+        text: str | None = None,
+        *,
+        up: Facing | None = None,
+        font: Mapping[str, object] | None = None,
+        color: RGB | None = None,
+        circuit: Owner | None = None,
+    ) -> PatchBuilder:
+        """Edit the definition label shown inside its instances."""
+
     def move_component(
-        self, position: Point, *, circuit: Owner | None = None, **target: Any
+        self, position: Position, *, circuit: Owner | None = None, **target: Any
     ) -> PatchBuilder:
         """Move one selected component using host rerouting."""
 
@@ -2103,7 +2379,7 @@ class PatchBuilder:
         """Remove the component identified by id, agent_id or batch alias."""
 
     def add_wire(
-        self, start: Point, end: Point, circuit: Owner | None = None
+        self, start: Position, end: Position, circuit: Owner | None = None
     ) -> PatchBuilder:
         """Add an orthogonal segment. The final patch normalizes touching segments."""
 
@@ -2133,6 +2409,22 @@ class ComponentRef:
     circuit: CircuitBuilder
     selector: Owner
 
+    @property
+    def visual(self) -> Bounds:
+        """Select estimated visual edges or centers."""
+
+    @property
+    def bounds(self) -> Bounds:
+        """Select rotated body and terminal edges or centers."""
+
+    @property
+    def x(self) -> Axis:
+        """Select the world x coordinate of this anchor."""
+
+    @property
+    def y(self) -> Axis:
+        """Select the world y coordinate of this anchor."""
+
     def __getitem__(self, port: Selector) -> PortRef:
         """Select a zero-based port or a snapshot name (exact match first) without an RPC."""
 
@@ -2142,6 +2434,14 @@ class PortRef:
 
     component: ComponentRef
     port: Selector
+
+    @property
+    def x(self) -> Axis:
+        """Select the world x coordinate of this port."""
+
+    @property
+    def y(self) -> Axis:
+        """Select the world y coordinate of this port."""
 
 @dataclass(frozen=True)
 class AppearancePort:
@@ -2227,6 +2527,8 @@ class EditBatch(AbstractContextManager[EditBatch]):
         dry_run: bool = False,
         expected_sha256: str | None = None,
         *,
+        expected_revision: int | None = None,
+        inspect: Sequence[Inspection] | None = None,
         policy: AuthoringPolicy | RoutingPolicy | None = None,
     ) -> None:
         """Bind an unsent patch to project with optional revision guard and policy defaults."""
@@ -2242,6 +2544,9 @@ class EditBatch(AbstractContextManager[EditBatch]):
 
     def change(self, ref: ComponentRef | CircuitBuilder) -> PatchChange:
         """Get the creation change for a reference created by this batch."""
+
+    def final(self, ref: ComponentRef) -> FinalComponent:
+        """Read final geometry by scoped identity, or report extraction or removal."""
 
     def changes_for(
         self, ref: ComponentRef | WireRef | CircuitBuilder | PolylineHandle
@@ -2277,7 +2582,7 @@ class CircuitBuilder:
     def add(
         self,
         kind: BuiltinKind | str,
-        at: Point,
+        at: Position,
         *,
         label: str | None = None,
         bits: int | None = None,
@@ -2296,7 +2601,7 @@ class CircuitBuilder:
     def add_subcircuit(
         self,
         target: CircuitBuilder | Owner,
-        at: Point,
+        at: Position,
         *,
         label: str | None = None,
         facing: Facing | None = None,
@@ -2308,7 +2613,7 @@ class CircuitBuilder:
         self,
         plugin: PluginSource | PluginSourceInfo | str,
         tool: str,
-        at: Point,
+        at: Position,
         *,
         label: str | None = None,
         props: Mapping[str, str] | None = None,
@@ -2323,7 +2628,45 @@ class CircuitBuilder:
         Supply string properties, e.g. props={"capacity": "8"}. The label is a document field.
         """
 
-    def move(self, ref: ComponentRef, at: Point) -> None:
+    def write_rom(
+        self,
+        ref: ComponentRef,
+        *,
+        address: int,
+        mode: Literal["overlay", "replace"],
+        words: Sequence[int | str] | None = None,
+        hex_path: File | None = None,
+    ) -> None:
+        """Write explicit document words, preserving unspecified addresses in overlay mode."""
+
+    def edit_pla(
+        self, ref: ComponentRef, *, cells: Sequence[Mapping[str, object]]
+    ) -> None:
+        """Edit individual input or output cells, indexed from zero."""
+
+    def program_pla(
+        self,
+        ref: ComponentRef,
+        *,
+        inputs: int,
+        terms: int,
+        outputs: int,
+        input_plane: Sequence[Sequence[str]],
+        output_plane: Sequence[Sequence[bool]],
+    ) -> None:
+        """Set both term-major planes and dimensions in one update."""
+
+    def set_label(
+        self,
+        text: str | None = None,
+        *,
+        up: Facing | None = None,
+        font: Mapping[str, object] | None = None,
+        color: RGB | None = None,
+    ) -> None:
+        """Change the circuit label, preserving omitted style fields."""
+
+    def move(self, ref: ComponentRef, at: Position) -> None:
         """Move a component and let the host reroute surviving connections."""
 
     def update(self, ref: ComponentRef, props: Mapping[str, object]) -> None:
@@ -2373,7 +2716,7 @@ class CircuitBuilder:
     def set_main(self) -> None:
         """Select this definition as main."""
 
-    def add_wire(self, start: Point, end: Point) -> None:
+    def add_wire(self, start: Position, end: Position) -> None:
         """Add one raw orthogonal segment without routing or obstacle checks."""
 
     def add_polyline(
@@ -2709,6 +3052,8 @@ class Simulation:
         self,
         watch: Sequence[Watch] | None = None,
         path: Sequence[Selector] | None = None,
+        *,
+        observe: Mapping[str, object] | None = None,
     ) -> SimStateResult:
         """Read a full state or compact ordered watch values, e.g. state(watch=["Y"]).
 
@@ -2739,10 +3084,22 @@ class Simulation:
     ) -> ControlResult:
         """Send a declared action and argument to a root plugin instance by ID."""
 
-    def settle(self) -> ControlResult:
+    def settle(
+        self,
+        *,
+        observe: Mapping[str, object] | None = None,
+        report: bool = False,
+        path: Sequence[Selector] | None = None,
+    ) -> ControlResult:
         """Propagate pending changes to convergence and return the resulting state."""
 
-    def step(self) -> ControlResult:
+    def step(
+        self,
+        *,
+        observe: Mapping[str, object] | None = None,
+        report: bool = False,
+        path: Sequence[Selector] | None = None,
+    ) -> ControlResult:
         """Advance one Stable batch and inspect state.pending_count."""
 
     def tick(self) -> ControlResult:
@@ -2758,6 +3115,8 @@ class Simulation:
         sample_every: int | None = None,
         trace_window: int | None = None,
         include_state: bool = False,
+        state_scope: Literal["root", "selected"] = "root",
+        observe: Mapping[str, object] | None = None,
         vcd: VcdConfig | None = None,
     ) -> SimRunResult:
         """Advance 1–1000000 ticks, or zero with until to check the initial boundary.
@@ -2806,6 +3165,8 @@ class Simulation:
         fixed_inputs: Vector | None = None,
         vectors: Sequence[Vector] | None = None,
         limit: int | None = None,
+        rows: Literal["all", "abnormal"] = "all",
+        issues: Sequence[Literal["x", "e"]] = ("x", "e"),
     ) -> TruthTableResult:
         """Enumerate binary combinations or evaluate supplied vectors without touching live state.
 
@@ -2822,6 +3183,9 @@ class Simulation:
         samples: int | None = None,
         seed: int | None = None,
         four_state_corners: bool = True,
+        match: Literal["auto", "labels", "order", "explicit"] = "auto",
+        pin_map: Mapping[str, object] | None = None,
+        max_counterexamples: int | None = None,
     ) -> EquivalenceResult:
         """Compare combinational definitions, optionally against another file.
 

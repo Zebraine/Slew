@@ -1051,6 +1051,7 @@ with s.managed() as ctx,ctx.client.create("edits.lrs") as project:
         gate=sheet.add("NOT Gate",(400,500))
         child=sheet.extract("Gate",[gate])
         sheet.add_subcircuit(child,(900,500))
+    assert edit.final(gate)["status"]=="moved" and edit.final(gate)["circuit"]==edit.change(child)["new_circuit_id"]
     assert edit.change(child)["new_circuit_id"]>1
     assert [c["op"] for c in edit.changes_for(child)]==["extract_subcircuit","add_component"]
 
@@ -1066,5 +1067,91 @@ with s.managed() as ctx,ctx.client.open("counter.lrs") as project:
     assert [case["index"] for case in result["cases"]]==[1]
 "#).unwrap();
     let reply = fixture.run(&["run", "intent.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
+fn guarded_sdk_preview_and_programming_use_final_geometry() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("review.py"),r#"
+import slew as s
+
+with s.managed() as ctx,ctx.client.create("review.lrs") as p:
+    p.save()
+    base=p.snapshot()
+    def build(dry):
+        with p.edit(dry_run=dry, expected_revision=base["revision"],expected_sha256=base["source_sha256"],
+                    inspect=("diff","check","metrics","netlist")) as batch:
+            top=batch.circuit(1)
+            child=batch.add_circuit("Unit")
+            child.add("Pin",(0,0),label="A")
+            child.add("Pin",(0,0),output=True,label="Y")
+            child.set_label("Unit",up="north",font={"italic":True},color=[4,5,6])
+            child.set_label(font={"size":15})
+            unit=top.add_subcircuit(child,(200,100),facing="south",label="U")
+            gate=top.add("NOT Gate",s.place(x=s.align_port("in0",unit["Y"].x),
+                y=s.align("bounds.top",unit.visual.bottom+41,snap="ceil")),facing="south")
+            before=top.add("Pin",(0,500))
+            after=top.add("Pin",s.place(x=before.x+200,y=before.y+60),output=True,facing="west")
+            top.connect(before[0],after[0],waypoints=[s.via_x(before.visual.right+35,snap="ceil")])
+            rom=top.add("ROM",(600,300),props={"bits":4,"address_bits":3})
+            top.write_rom(rom,address=0,mode="replace",words=[2,2,2])
+            top.write_rom(rom,address=1,mode="overlay",words=[5])
+            pla=top.add("PLA ROM",(600,500))
+            top.program_pla(pla,inputs=2,terms=1,outputs=1,input_plane=[["inverted","direct"]],output_plane=[[False]])
+            top.edit_pla(pla,cells=[{"plane":"or","row":0,"column":0,"value":True}])
+            trash=top.add("Pin",(700,700))
+            top.remove(trash)
+            clock=top.add("Clock",(600,700))
+            top.move(clock,s.place(x=rom.x,y=rom.y+300))
+        assert batch.final(trash)["status"]=="removed"
+        assert batch.final(clock)["position"]==[600,600] and batch.change(clock)["position"]==[600,700]
+        final=batch.final(gate)
+        assert final["ports"][1]["position"][0]==batch.final(unit)["ports"][1]["position"][0]
+        assert batch.change(gate)["alignment"][1]["rounding_delta"]>0
+        return batch.result,final
+
+    preview,gate=build(True)
+    assert base==p.snapshot()
+    commit,actual=build(False)
+    assert preview["diff"]==commit["diff"] and gate==actual
+    assert preview["netlist"]==p.netlist() and preview["metrics"]==p.metrics()
+    assert preview["check"]==p.check()
+    selected=p.snapshot(1,fields=["components"])
+    assert len(selected["circuits"])==1 and "wires" not in selected["circuits"][0]
+    component=next(c for c in selected["circuits"][0]["components"] if c["id"]==actual["id"])
+    for key in ("bounds","ports","position","facing","visual_bounds"):
+        assert actual[key]==component[key]
+    try:
+        build(False)
+    except s.CliError as e:
+        assert e.details["actual_revision"]==commit["revision"]
+    else:
+        raise AssertionError("stale edit accepted")
+    assert "cycles" in p.check(detail="all")
+    assert "aliases" in p.netlist(1,include_bits=True,include_wires=True)["circuits"][0]
+    assert "nets" in p.metrics(1,nets="all",labels="estimated",sort="wire_length")["circuits"][0]
+    sim=p.simulation
+    assert sim.truth_table("Unit",rows="abnormal")["rows"]==[]
+    proof=sim.equivalence("Unit","Unit",match="explicit",pin_map={"A":"A","Y":"Y"},max_counterexamples=2)
+    assert proof["equivalent"] and proof["seed"]==1
+    sim.open()
+    obs={"issues":["x","e","width_mismatch"],"scope":"subtree","limit":4}
+    assert "issues" in sim.state(observe=obs)
+    assert sim.step(observe=obs,report=True)["report"]["batches"]==0
+    assert sim.settle(observe=obs,report=True)["report"]["pending"] is False
+    run=sim.run(1,path=["U"],observe=obs,state_scope="selected",include_state=True)
+    assert run["state"]["circuit"]["name"]=="Unit"
+    p.save()
+    with ctx.client.open("review.lrs") as again:
+        snapshot=again.snapshot()
+        unit=next(d for d in snapshot["circuits"] if d["name"]=="Unit")
+        assert unit["label"]["font"]["italic"] and unit["label"]["font"]["size"]==15
+        parts={c["kind"]:c for d in snapshot["circuits"] for c in d["components"]}
+        assert parts["PLA ROM"]["input_plane"]==[["inverted","direct"]]
+        assert parts["PLA ROM"]["output_plane"]==[[True]]
+        assert parts["ROM"]["contents"]==[[0,2],[1,5],[2,2],[3,0]]
+"#).unwrap();
+    let reply = fixture.run(&["run", "review.py"]);
     assert_eq!(reply["ok"], true, "{reply}");
 }
