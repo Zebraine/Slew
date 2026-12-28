@@ -1424,3 +1424,72 @@ with s.managed() as ctx, ctx.client.create("pinned.lrs") as p:
     let reply = fixture.run(&["run", "pinned_branch_contacts.py"]);
     assert_eq!(reply["ok"], true, "{reply}");
 }
+
+#[test]
+fn index_layout_and_cut_selectors() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("index_layout_and_cut_selectors.py"),r#"
+import slew as s
+def verify(change: s.PatchChange) -> None:
+    if change["op"] == "layout_circuit":
+        columns: list[list[int]] = change["ordered_columns"]
+        placements: list[s.PlannedPlacement] = change["placements"]
+        assert len(placements) == 3
+        if "columns" in change:
+            assert columns == [[1,3],[2]] and len(change["columns"]) == 2
+    elif change["op"] == "extract_subcircuit":
+        slots: list[s.AppearancePortSnapshot] = change["slots"]
+        assert len(slots) == len(change["boundary_pins"]) == 2
+        assert "boundaries" in change and len(change["boundaries"]) == 2
+    elif change["op"] == "auto_partition":
+        group = change["extracted"][0]
+        generated: int = group["generated_components"]
+        pins: list[s.BoundaryPin] = group["boundary_pins"]
+        assert generated == len(pins) == len(group["slots"]) == 2
+        assert "groups" in change and "boundaries" in change["groups"][0]
+
+assert {"ordered_columns","placements"} <= s.LayoutChange.__required_keys__
+assert {"columns","keep_facing"} <= s.LayoutChange.__optional_keys__
+assert "slots" in s.ExtractChange.__required_keys__
+assert {"generated_components","boundary_pins","slots"} <= s.ExtractedGroup.__required_keys__
+with s.managed() as ctx, ctx.client.create("selectors.lrs") as p:
+    with p.edit() as first:
+        main=first.circuit(1)
+        a=main.add("Pin",(0,0),label="A")
+        y=main.add("Pin",(320,0),output=True,facing="west",label="Y")
+        clock=main.add("Clock",(0,250))
+        main.layout(columns=[[a,clock],[y]], keep_facing=[a])
+        main.layout(keep_facing=[a])
+        source=first.add_circuit("Source")
+        src=source.add("Pin",(0,100))
+        gate=source.add("NOT Gate",(200,100))
+        dst=source.add("Pin",(400,100),output=True,facing="west")
+        source.connect(src[0],gate["in0"])
+        source.connect(gate["out"],dst[0])
+    assert [c["op"] for c in first.changes_for(a)] == ["add_component","layout_circuit","layout_circuit"]
+    for ref in (clock,y):
+        assert [c["op"] for c in first.changes_for(ref)] == ["add_component","layout_circuit"]
+    for c in first.changes_for(a)[1:]:
+        verify(c)
+    for partition in (False, True):
+        with p.edit(dry_run=not partition) as edit:
+            work=edit.circuit_by_agent_id(first.change(source)["agent_id"])
+            outside=work.by_agent_id(first.final(src)["agent_id"])
+            inside=work.component(2)
+            other=edit.circuit(1).component(2)
+            boundaries=[s.Boundary(outside[0],"D",symbol_at=(0,20)),
+                        s.Boundary(inside["out"],"Q",symbol_at=(100,20))]
+            options=dict(position=(140,80),boundaries=boundaries,appearance={"width":100,"height":60})
+            if partition:
+                work.partition([s.PartitionGroup("Cell",[inside],**options)])
+            else:
+                work.extract("Cell",[inside],**options)
+        op = "auto_partition" if partition else "extract_subcircuit"
+        assert [c["op"] for c in edit.changes_for(outside)] == [op]
+        assert edit.changes_for(outside) == edit.changes_for(inside)
+        assert edit.changes_for(other) == []
+        verify(edit.changes_for(outside)[0])
+"#).unwrap();
+    let reply = fixture.run(&["run", "index_layout_and_cut_selectors.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}

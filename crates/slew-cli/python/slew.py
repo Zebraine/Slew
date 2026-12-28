@@ -956,6 +956,9 @@ class ExtractedGroup(TypedDict):
     name: str
     component_count: int
     port_count: int
+    generated_components: int
+    boundary_pins: list[BoundaryPin]
+    slots: list[AppearancePortSnapshot]
     moved_components: list[MovedComponent]
     instance_id: int
     position: list[int]
@@ -988,14 +991,44 @@ class PortPlacement(TypedDict, total=False):
     position: list[int]
 
 
-class GroupSelection(TypedDict, total=False):
+class _BoundaryFields(TypedDict, total=False):
+    """Explicit constraints on a generated boundary Pin."""
+
+    label: str
+    bits: int
+    output: bool
+    pin_at: list[int]
+    symbol_at: list[int]
+    inside_guide: Data
+    outside_guide: Data
+
+
+class BoundarySelection(_BoundaryFields):
+    """Echoed selector on the original cut net."""
+
+    endpoint: Endpoint
+
+
+class _ExtractionFields(TypedDict, total=False):
+    """Optional replacement instance binding, cut choices and symbol layout."""
+
+    instance_alias: str
+    boundaries: list[BoundarySelection]
+    appearance: Data
+
+
+class _GroupFields(_ExtractionFields, total=False):
+    """Optional definition alias and requested position before placement."""
+
+    alias: str
+    position: list[int]
+
+
+class GroupSelection(_GroupFields):
     """Explicit selection supplied to the partitioner before IDs are remapped."""
 
     name: str
     components: list[ItemSelector]
-    alias: str
-    instance_alias: str
-    position: list[int]
 
 
 class _Generated(TypedDict):
@@ -1145,6 +1178,9 @@ class _AppearanceFields(TypedDict, total=False):
     stroke: list[int]
     pin_labels: bool
     ports: list[PortPlacement]
+    require_all_pins: bool
+    bindings: list[PortPlacement]
+    preserve_artwork: bool
 
 
 class AppearanceChange(_OwnedChange, _AppearanceFields):
@@ -1160,6 +1196,8 @@ class AppearanceChange(_OwnedChange, _AppearanceFields):
 class _LayoutFields(TypedDict, total=False):
     """Placement options supplied by the caller."""
 
+    columns: list[list[ItemSelector]]
+    keep_facing: list[ItemSelector]
     origin: list[int]
     column_gap: int
     row_gap: int
@@ -1169,11 +1207,13 @@ class _LayoutFields(TypedDict, total=False):
 
 
 class LayoutChange(_OwnedChange, _LayoutFields):
-    """Counts after placement."""
+    """Logical order, chosen placements and edit counts."""
 
     op: Literal["layout_circuit"]
     nets: list[list[Endpoint]]
     pinned: list[ItemSelector]
+    ordered_columns: list[list[int]]
+    placements: list[PlannedPlacement]
     moved_components: int
     cleared_wires: int
 
@@ -1216,7 +1256,25 @@ class ConnectPortsChange(_Connection, _ConnectedPorts):
     op: Literal["connect_ports"]
 
 
-class ConnectNetChange(_Connection):
+class TapSelection(TypedDict):
+    """Echoed tap endpoint and literal or relative point."""
+
+    endpoint: Endpoint
+    at: list[int] | Data
+
+
+class _NetFields(TypedDict, total=False):
+    """Optional single-net decisions from the original request."""
+
+    root: Endpoint
+    taps: list[TapSelection]
+    allow_reverse: bool
+    name_mode: Literal["automatic", "exact"]
+    hard_limits: HardLimits
+    explain: bool
+
+
+class ConnectNetChange(_Connection, _NetFields):
     """Resolved multi-port operation."""
 
     op: Literal["connect_net"]
@@ -1226,6 +1284,8 @@ class ConnectNetChange(_Connection):
 class _Order(TypedDict, total=False):
     """Request indices in the chosen routing order."""
 
+    explain: bool
+    order: Literal["request", "optimized"]
     routing_order: list[int]
 
 
@@ -1238,13 +1298,7 @@ class RouteNetsChange(_Wiring, _Order):
     summary: RouteSummary
 
 
-class _InstanceAlias(TypedDict, total=False):
-    """Optional replacement instance binding."""
-
-    instance_alias: str
-
-
-class ExtractChange(_Wiring, _SinglePolicy, _InstanceAlias):
+class ExtractChange(_Wiring, _SinglePolicy, _ExtractionFields):
     """Definition, placement and moved component mapping."""
 
     op: Literal["extract_subcircuit"]
@@ -1256,6 +1310,7 @@ class ExtractChange(_Wiring, _SinglePolicy, _InstanceAlias):
     instance_agent_id: str
     moved_components: list[MovedComponent]
     boundary_pins: list[BoundaryPin]
+    slots: list[AppearancePortSnapshot]
     components: list[ItemSelector]
 
 
@@ -2135,6 +2190,12 @@ class RouteFailure(TypedDict, total=False):
     circuit: int
     ports: list[list[int]]
     net_index: int
+    request_index: int
+    trial_index: int
+    tap_index: int
+    tap_at: list[int]
+    endpoint: Endpoint
+    selector: Endpoint
     endpoint_index: int
     waypoint_index: int
     conflict_point: list[int]
@@ -3030,11 +3091,29 @@ class PatchBuilder:
         if op == "connect_ports":
             component(fields["from"])
             component(fields["to"])
-        for target in [*(fields.get("endpoints") or ()), *(fields.get("pinned") or ())]:
-            component(target)
-        for net in fields.get("nets") or ():
-            for target in net.get("endpoints", ()) if isinstance(net, dict) else net:
+        for key in ("pinned", "keep_facing"):
+            for target in fields.get(key) or ():
                 component(target)
+        for column in fields.get("columns") or ():
+            for target in column:
+                component(target)
+
+        def net_selectors(net: Data) -> None:
+            for target in net.get("endpoints") or ():
+                component(target)
+            if net.get("root") is not None:
+                component(net["root"])
+            for tap in net.get("taps") or ():
+                component(tap.get("endpoint", {}))
+
+        if op == "connect_net":
+            net_selectors(fields)
+        for net in fields.get("nets") or ():
+            if isinstance(net, dict):
+                net_selectors(net)
+            else:
+                for target in net:
+                    component(target)
         if op in ("set_appearance", "update_appearance"):
             for placement in fields.get("ports") or fields.get("bindings") or ():
                 component(placement.get("pin", {}))
@@ -3042,6 +3121,8 @@ class PatchBuilder:
             for group in fields.get("groups") or [fields]:
                 for target in group.get("components", ()):
                     component(target)
+                for boundary in group.get("boundaries") or ():
+                    component(boundary.get("endpoint", {}))
                 if isinstance(alias := group.get("alias"), str):
                     link((alias, "circuit", alias), True)
                 if isinstance(instance := group.get("instance_alias"), str):
