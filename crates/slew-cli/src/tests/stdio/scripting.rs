@@ -79,7 +79,10 @@ def signatures(src):
                 # Stub ellipses stand for the two dataclass default factories.
                 if isinstance(node.value, ast.Call) and ast.unparse(node.value.func) == "field":
                     node.value = ast.Constant(Ellipsis)
-                result[prefix + node.target.id] = ast.dump(node)
+                if node.target.id == "JsonValue":
+                    result[prefix+node.target.id] = ast.unparse(node).replace("'", "")
+                else:
+                    result[prefix + node.target.id] = ast.dump(node)
             elif isinstance(node, ast.Assign):  # Functional TypedDict for keyword keys.
                 result[prefix + ast.unparse(node.targets[0])] = ast.dump(node)
             elif isinstance(node, (ast.ClassDef, ast.FunctionDef)):
@@ -96,7 +99,11 @@ def signatures(src):
                     result[key] = decorators, bases, tuple(map(ast.dump, node.keywords)), fields
                     visit(node.body, key + ".")
                 else:
-                    result[key] = decorators, ast.dump(node.args), ast.dump(node.returns)
+                    signature = decorators, ast.dump(node.args), ast.dump(node.returns)
+                    if any(ast.unparse(d)=="overload" for d in node.decorator_list):
+                        result.setdefault(key, []).append(signature)
+                    elif not isinstance(result.get(key), list):
+                        result[key] = signature
     visit(ast.parse(src).body, "")
     return result
 
@@ -261,7 +268,7 @@ with managed() as ctx, ctx.client.create("reroute.lrs") as project:
     y = crossing["point"][1] - 120
     with project.edit() as batch:
         sheet = batch.circuit(1)
-        batch.patch.remove_wire(circuit=1, id=horizontal["id"])
+        batch.patch.remove_wire(owner=1, target=horizontal["id"])
         sheet.connect(sheet.component(pins["A"])["io"], sheet.component(pins["B"])["io"],
                       waypoints=[via_y(y)], route_mode="direct")
 
@@ -303,7 +310,7 @@ with managed() as ctx, ctx.client.create("guides.lrs", main="Top") as project:
         stops: list[Waypoint] = [via_x(80), via_y(40), (200, 60)]
         assert stops[:2] == [ViaX(80), ViaY(40)]
         top.connect(*ports[0], waypoints=stops, route_mode="guided", corner="hv")
-        assert batch.patch.ops[-1]["waypoints"] == [{"x":80}, {"y":40}, [200,60]]
+        assert batch.patch.ops[-1]["waypoints"] == ({"x":80}, {"y":40}, (200,60))
         top.connect(*ports[1], waypoints=[[120, 240]], route_mode="direct", corner="vh")
         top.route_nets([
             NetSpec(ports[3]),
@@ -312,7 +319,7 @@ with managed() as ctx, ctx.client.create("guides.lrs", main="Top") as project:
         index = len(batch.patch.ops) - 1
         auto, fixed = batch.patch.ops[index]["nets"]
         assert set(auto) == {"endpoints"}
-        assert fixed["waypoints"] == [{"x":100}] and fixed["corner"] == "hv"
+        assert fixed["waypoints"] == ({"x":100},) and fixed["corner"] == "hv"
         assert fixed["route_mode"] == "direct"
 
         count = len(batch.patch.ops)
@@ -392,7 +399,7 @@ with managed() as ctx, ctx.client.create("trunks.lrs", main="Top") as project:
         top.connect(*outputs[0], trunk=[(160,140),(200,140)], route_mode="direct")
         spine: Trunk = [(80,760), [80,900], (120,900), (120,1080)]
         top.connect_net(c, trunk=spine, corner="vh")
-        assert batch.patch.ops[-1]["trunk"] == [list(p) for p in spine]
+        assert batch.patch.ops[-1]["trunk"] == tuple(map(tuple,spine))
         top.route_nets([
             outputs[1], NetSpec(b, name="fixed", trunk=via_x(100), route_mode="direct"),
             *outputs[2:],
@@ -1207,7 +1214,7 @@ with s.managed() as ctx,ctx.client.create("plans.lrs",id_seed="review") as p:
     gate=sheet.add("NOT Gate",(200,100))
     y=sheet.add("Pin",(400,100),label="Y",output=True,facing="west")
     sheet.layout(columns=[[gate],[y]],pinned=[a],keep_facing=[gate])
-    op=prefix.ops.pop()
+    op=prefix.pop_plan()
     layout=p.plan(op,after=prefix)
     assert layout==p.plan(op,after=prefix)
     assert layout["proposal"]["ordered_columns"]==[[2],[3]]
@@ -1225,7 +1232,7 @@ with s.managed() as ctx,ctx.client.create("plans.lrs",id_seed="review") as p:
     sheet.extract("Cell",[gate],position=(140,80),appearance={"width":100,"height":60,"title":"U"},
         boundaries=[s.Boundary(a[0],"D",(100,100),(0,20),guide,{"waypoints":[{"x":60}]}),
                     s.Boundary(y[0],"Q",symbol_at=(100,20))])
-    cut=prefix.ops.pop()
+    cut=prefix.pop_plan()
     plan=p.plan(cut,after=prefix)
     assert plan==p.plan(cut,after=prefix)
     data=plan["proposal"]
@@ -1234,15 +1241,15 @@ with s.managed() as ctx,ctx.client.create("plans.lrs",id_seed="review") as p:
     assert data["boundaries"][1]["output"] and data["budget"]["generated_pins"]==2
     for bad in [dict(cut,boundaries=[cut["boundaries"][0]]*2),
                 dict(cut,boundaries=[dict(cut["boundaries"][0],bits=2)])]:
-        try:p.patch(prefix.ops+[bad])
+        try:p.patch(prefix.ops+(bad,))
         except s.CliError as e:assert "boundaries" in e.details["field_path"]
         else:assert False
-    try:p.patch(prefix.ops+[cut,{"op":"reset_appearance","circuit":2}])
+    try:p.patch(prefix.ops+(cut,{"op":"reset_appearance","circuit":2}))
     except s.CliError as e:assert e.details["field_path"]=="appearance"
     else:assert False
     assert p.snapshot()==before and sim.state()==state
     sim.restore(cp["checkpoint_id"])
-    prefix.ops.append(cut)
+    prefix.append(cut)
     dry=p.patch(prefix,dry_run=True,guard={"revision":plan["base_revision"]})
     actual=p.patch(prefix,guard={"revision":plan["base_revision"]})
     assert dry["changes"]==actual["changes"]
@@ -1482,7 +1489,7 @@ with s.managed() as ctx, ctx.client.create("selectors.lrs") as p:
         source.connect(gate["out"],dst[0])
     assert [c["op"] for c in first.changes_for(a)] == ["add_component","layout_circuit","layout_circuit"]
     for ref in (clock,y):
-        assert [c["op"] for c in first.changes_for(ref)] == ["add_component","layout_circuit"]
+        assert [c["op"] for c in first.changes_for(ref)] == ["add_component","layout_circuit","layout_circuit"]
     for c in first.changes_for(a)[1:]:
         verify(c)
     for partition in (False, True):
@@ -1599,4 +1606,259 @@ assert peer.sent==[{"auth":"test"}]
     let result = fixture.run(&["run", "protocol.py"]);
     assert_eq!(result["ok"], true, "{result}");
     assert_eq!(result["data"]["requests_served"], 2);
+}
+
+#[test]
+fn w1_identity_index_and_scoped_replay() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("journal.py"),r#"
+import slew as s
+from typing import get_args, get_type_hints
+
+def invalid(fn):
+    try: fn()
+    except (ValueError,TypeError): return
+    raise AssertionError(fn)
+
+# The builder owns a deeply frozen value. Even tuple-contained axes are scoped.
+src=s.PatchBuilder()
+sheet=s.CircuitBuilder(src,1)
+a=sheet.add("Pin",(0,0))
+props={"font":{"size":14}}
+b=sheet.add("Pin",(300,0),props=props)
+props["font"]["size"]=18
+sheet.route_nets((s.NetSpec((a[0],b[0]),waypoints=(s.via_x(a.x+100),)),))
+snap=src.ops
+assert snap[1]["properties"]["font"]["size"]==14
+assert snap[2]["nets"][0]["waypoints"][0]["x"]["of"]=={"alias":a.selector}
+try: snap[1]["properties"]["font"]["size"]=20
+except TypeError: pass
+else: raise AssertionError("mutable snapshot")
+foreign=s.CircuitBuilder(s.PatchBuilder(),1)
+for action in (lambda: foreign.add("Pin",s.place(x=a.x,y=0)),
+               lambda: sheet.add("Pin",(True,0)),lambda: sheet.add("Pin",(0,0),bits=True),
+               lambda: src.move_component((0,0),target={"alias":"x","id":1}),
+               lambda: src.remove_component(target=True),
+               lambda: src.write_rom(1,address=0,mode="overlay"),
+               lambda: src.write_rom(1,address=0,mode="overlay",words=[1],hex_path="missing"),
+               lambda: src.write_rom(1,address=0,mode="overlay",words=(True,)),
+               lambda: sheet.edit_pla(a,cells=({"row":0,"column":0,"plane":"or","value":1},)),
+               lambda: sheet.edit_pla(a,cells=({"row":0,"column":0,"plane":"and","value":False},)),
+               lambda: sheet.add_plugin("plugin","tool",(0,0),version="1",props={"x":3})):
+    invalid(action)
+assert src.ops==snap
+with s.managed() as ctx, ctx.client.create("journal.lrs",id_seed="w1") as p:
+    with p.edit() as edit:
+        main=edit.circuit(1)
+        child=edit.add_circuit("Child",alias="child")
+        c=child.add("Pin",(0,0),label="before",alias="item")
+        main.add("Pin",(0,0),alias="same")
+        child.add("Pin",s.place(x=c.x+200,y=c.y),output=True)
+        edit.patch.connect_ports({"label":"before","port":0},{"id":2,"port":0},owner=2)
+        child.update(child.component(1),{"label":"after"})
+        edit.patch.connect_ports({"label":"after","port":0},{"id":2,"port":0},owner="child")
+        gone=edit.add_circuit("Gone")
+        part=gone.add("Clock",(0,0))
+        gone.delete_definition()
+    tag=edit.change(c)["agent_id"]
+    k=edit.change(child)["agent_id"]
+    expected=["add_component","add_component","connect_ports","update_component","connect_ports"]
+    for owner in [child,edit.circuit(2),edit.circuit_by_agent_id(k)]:
+        for ref in [owner.component("item"),owner.component(1),owner.by_agent_id(tag)]:
+            assert edit.change(ref)==edit.change(c)
+            assert [v["op"] for v in edit.changes_for(ref)]==expected
+            assert [v["op"] for v in edit.changes_for(ref,roles=("write",))]==["update_component"]
+            assert edit.final(ref)["status"]=="present"
+    assert edit.final(main.component(1))["agent_id"]!=tag
+    assert edit.final(edit.circuit_by_agent_id(k).component("same"))["status"]=="wrong_scope"
+    assert edit.final(child.component(999))["status"]=="unknown"
+    assert edit.final(gone)["status"]==edit.final(part)["status"]=="removed"
+    paths={u["field_path"] for u in edit.result["identity"]["operations"]}
+    assert {"from","to","position.x.of","position.y.of"}<=paths
+    invalid(lambda:edit.final(a))
+    with p.edit(dry_run=True) as chain:
+        sheet=chain.circuit(1)
+        g=sheet.add("NOT Gate",(300,500))
+        first=sheet.extract("One",[g],instance_alias="one")
+        second=first.extract("Two",[first.component(1)])
+        second.remove(second.component(1))
+    assert chain.final(g)["status"]=="removed"
+    assert chain.change(sheet.component("one"))==chain.change(first)
+    assert [u["op"] for u in chain.changes_for(g,follow=True)]==["add_component","extract_subcircuit","extract_subcircuit","remove_component"]
+    assert len(chain.changes_for(g))==2
+    assert [e["kind"] for e in chain.result["identity"]["lineage"]]==["move","move","remove"]
+    with p.edit(dry_run=True) as preview:
+        sheet=preview.circuit(1)
+        g=sheet.add("NOT Gate",(300,500))
+        child=sheet.extract("Nested",[g])
+    assert preview.result["moved"][0]["agent_id"]==preview.change(g)["agent_id"]
+    assert preview.final(g)["agent_id"]==preview.final(child.component(1))["agent_id"]
+    assert preview.final(sheet.component(1))["status"]=="present"
+    with p.edit(dry_run=True) as split:
+        sheet=split.circuit(1)
+        line=sheet.add_polyline([(0,200),(400,200)])
+        cut=sheet.add("Pin",(200,200))
+    wire=sheet.wire(id=split.changes_for(line)[0]["id"])
+    assert split.final(wire)["status"]=="split" and len(split.final(wire)["survivors"])==2
+    assert split.result["identity"]["cuts"][0]["reason"]=="terminal"
+    with p.edit(dry_run=True) as merged:
+        sheet=merged.circuit(1)
+        line=sheet.add_polyline([(0,200),(400,200)])
+        cut=sheet.add("Pin",(200,200))
+        g=sheet.add("NOT Gate",(600,500))
+        sheet.extract("Unrelated",[g])
+        sheet.remove(cut)
+    inserted=merged.changes_for(line)[0]
+    wire=sheet.wire(agent_id=inserted["agent_id"])
+    assert merged.final(wire)["status"]=="merged", merged.result["identity"]
+    assert len(merged.final(wire)["survivors"])==1
+    assert {"merge","split"}<={e["kind"] for e in merged.result["identity"]["lineage"]}
+    # Supply a successful reply without a geometry projection.
+    bare=p.edit()
+    bare.result=p.patch([])
+    assert bare.final(bare.circuit(1).component(1))["status"]=="not_projected"
+    with p.edit() as base:
+        sheet=base.circuit(1)
+        sheet.add_wire((200,400),(400,400))
+    with p.edit(dry_run=True) as extension:
+        sheet=extension.circuit(1)
+        sheet.add_wire((0,400),(200,400))
+    inserted=extension.result["changes"][0]
+    assert inserted["agent_id"]!=inserted["wire_agent_ids"][0]
+    assert extension.final(sheet.wire(id=inserted["id"]))["status"]=="ambiguous"
+    assert extension.final(sheet.wire(agent_id=inserted["agent_id"]))["status"]=="merged"
+    assert extension.change(sheet.wire(agent_id=inserted["agent_id"]))==inserted
+    try:
+        with p.edit() as failed:
+            child=failed.add_circuit("Crossing")
+            a=child.add("Pin",(0,100))
+            b=child.add("Pin",(200,100),output=True,facing="west")
+            child.connect_net([a[0],b[0]],hard_limits={"max_crossings":0})
+            child.add_wire((100,0),(100,200))
+    except s.CliError as e:
+        assert e.details["attribution"]=="joint" and e.details["constraint_op_index"]==3
+        assert failed.operation_for(e) is None
+        assert [op["op"] for op in failed.operations_for(e)]==["connect_net","add_wire"]
+        assert failed.operation_for(s.CliError("invalid_edit","",{"op_index":1})) is None
+    else: raise AssertionError("crossing accepted")
+"#).unwrap();
+    let reply = fixture.run(&["run", "journal.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
+fn w1_patch_and_plan_types_cover_rust_and_reject_invalid_usage() {
+    let fixture = Fixture::new();
+    for (command, path) in [("sdk", "slew.py"), ("stubs", "slew.pyi")] {
+        let result = fixture.run(&["python", command, "--output", path]);
+        assert_eq!(result["ok"], true, "{result}");
+    }
+    let variants = include_str!("../../project/patch.rs")
+        .split_once("pub enum ProjectOp {")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0
+        .lines()
+        .filter_map(|l| l.strip_prefix("    "))
+        .filter(|l| l.starts_with(char::is_uppercase))
+        .map(|l| l.split([' ', '(']).next().unwrap())
+        .collect::<Vec<_>>();
+    let check=Command::new(if cfg!(windows) {"python"} else {"python3"})
+        .current_dir(&fixture.0).args(["-c",r#"
+import re,sys,typing
+import slew as s
+def tags(union):
+    return {tag for op in typing.get_args(union) for tag in typing.get_args(typing.get_type_hints(op)["op"])}
+rust={re.sub(r"(?<!^)([A-Z])",r"_\1",v).lower() for v in sys.argv[1:]}
+assert tags(s.PatchOp)==rust,(tags(s.PatchOp)^rust)
+assert tags(s.PatchChange)==rust,(tags(s.PatchChange)^rust)
+assert tags(s.PlanOp)=={"layout_circuit","auto_partition","extract_subcircuit","set_appearance","reset_appearance","update_appearance"}
+"#]).args(variants).output().unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let positive = r#"import slew as s
+import json
+from typing import cast
+p=s.PatchBuilder(owner=s.AgentId("k-example"))
+p.move_component((10,20),target={"id":1},owner="cell")
+p.add_component("Subcircuit",(0,0),child=1)
+p.write_rom(1,address=0,mode="overlay",words=(1,"0x2"))
+p.write_rom({"label":"rom"},address=0,mode="replace",hex_path="table.hex")
+p.edit_pla(2,cells=({"plane":"and","column":0,"row":0,"value":"direct"},{"plane":"or","column":0,"row":0,"value":True}))
+p.route_nets(1,[{"endpoints":[{"id":1,"port":0},{"label":"Output","port":"in"}]}],policy={"preset":"balanced"})
+p.update_appearance(1,bindings=[{"pin":{"alias":"in"},"position":(0,10)}])
+op:s.PatchOp={"op":"write_rom","circuit":1,"target":{"id":1},"words":[1],"mode":"replace","address":0}
+plan:s.PlanOp={"op":"layout_circuit","owner_agent_id":"k-example","pinned":[{"alias":"in"}]}
+snapshot:tuple[s.PatchOp,...]=p.ops
+result=cast(s.PatchResult,json.loads('{"identity":{"objects":[]},"changes":[]}'))
+for obj in result["identity"]["objects"]:
+    item: str=obj["agent_id"]
+for change in result["changes"]:
+    if change["op"]=="edit_pla":
+        cells:list[s.PlaCell]=change["cells"]
+if "diff" in result:
+    for delta in result["diff"]["fields"]:
+        if delta["field"]=="rom_range":
+            address:int=delta["start"]
+"#;
+    let negative = r#"import slew as s
+p=s.PatchBuilder()
+p.remove_component(target={"alias":"a","id":1})
+p.update_component({"bits":"one"},target=1)
+p.edit_pla(1,cells=[{"plane":"and","column":0,"row":0,"value":True}])
+p.edit_pla(1,cells=[{"plane":"or","column":0,"row":0,"value":"direct"}])
+p.write_rom(1,address=0,mode="overlay")
+p.write_rom(1,address=0,mode="overlay",words=[1],hex_path="a")
+p.route_nets(1,[],policy={"invalid":True})
+p.connect_ports({"port":0},{"id":2,"port":0})
+p.add_plugin("tool",(0,0),properties={"bad":3})
+p.update_appearance(1,bindings=[{"pin":{"id":1},"side":"east"}])
+p.move_component((0,0),id=1)
+plan:s.PlanOp={"op":"remove_circuit","id":1}
+op:s.PatchOp={"op":"typo","circuit":1}
+rom:s.PatchOp={"op":"write_rom","circuit":1,"target":{"id":1},"mode":"overlay","address":0,"words":[2],"hex_path":"a"}
+"#;
+    fs::write(fixture.0.join("positive.py"), positive).unwrap();
+    fs::write(fixture.0.join("negative.py"), negative).unwrap();
+    let mut cmd = if Command::new("pyright").arg("--version").output().is_ok() {
+        Command::new("pyright")
+    } else {
+        let mut uvx = Command::new("uvx");
+        uvx.args(["--offline", "pyright"]);
+        if !uvx
+            .arg("--version")
+            .output()
+            .is_ok_and(|v| v.status.success())
+        {
+            eprintln!("Pyright is unavailable offline. Operation coverage passed.");
+            return;
+        }
+        let mut uvx = Command::new("uvx");
+        uvx.args(["--offline", "pyright"]);
+        uvx
+    };
+    let result = cmd
+        .current_dir(&fixture.0)
+        .args([
+            "--outputjson",
+            "--pythonversion",
+            "3.10",
+            "positive.py",
+            "negative.py",
+        ])
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&result.stdout).expect("Pyright JSON report");
+    let mut rejected = std::collections::BTreeSet::new();
+    for d in report["generalDiagnostics"].as_array().unwrap() {
+        assert!(d["file"].as_str().unwrap().ends_with("negative.py"), "{d}");
+        assert_eq!(d["severity"], "error");
+        rejected.insert(d["range"]["start"]["line"].as_u64().unwrap() as usize);
+    }
+    assert_eq!(rejected, (2..negative.lines().count()).collect());
 }

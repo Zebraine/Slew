@@ -48,7 +48,7 @@ class Sheet:
         **props: object,
     ) -> None:
         """One side per terminal in CLI order. None leaves a port for direct wiring or unused."""
-        self.patch.add_component(kind, at, circuit=self.circuit, properties=props)
+        self.patch.add_component(kind, at, owner=self.circuit, properties=props)
         self.connections.append((sides, nets))
 
     def text(self, x: int, y: int, title: str, size: int = 15) -> None:
@@ -146,7 +146,8 @@ class Sheet:
                 gap = 40 if part["kind"] == "Splitter" and side == "R" else 0
                 self.fan(side, sorted(pins, key=lambda p: p[1]), first, gap)
         # Placement aliases expire after the first batch. Bind the queued routes to the resolved ID.
-        patch.ops.extend(dict(op, circuit=snapshot["id"]) for op in self.routes.ops)
+        for op in self.routes.ops:
+            patch.append(dict(op, circuit=snapshot["id"]))
 
     def fan(self, side: str, pins: list[Pin], first: int | None = None, gap: int = 0) -> None:
         """Expand dense rows, leaving room for the width annotation below each bus."""
@@ -775,13 +776,13 @@ def board(
     source: sdk.PluginSourceInfo,
 ) -> None:
     def device(tool: str, x: int, y: int, sides: str, nets: str) -> None:
-        c.patch.add_plugin(tool, (x, y), source=dict(source), circuit=c.circuit)
+        c.patch.add_plugin(tool, (x, y), source=dict(source), owner=c.circuit)
         c.connections.append((sides, [None if net == "-" else net for net in nets.split()]))
 
     def block(name: str, x: int, y: int, **bindings: str) -> None:
         definition = definitions[name]
         c.patch.add_component(
-            "Subcircuit", (x, y), properties={}, circuit=c.circuit, circuit_id=definition["id"]
+            "Subcircuit", (x, y), properties={}, owner=c.circuit, child=definition["id"]
         )
         c.connections.append(("", ()))
         height = max(len(pins.split()) for pins in BLOCKS[name][1:])

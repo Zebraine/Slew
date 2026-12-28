@@ -15,12 +15,17 @@ from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
+from heapq import heapify, heappop, heappush
 from io import BufferedRWPair
 from itertools import pairwise
 from pathlib import Path
-from typing import IO, Any, Literal, TypeAlias, TypedDict, cast
+from types import MappingProxyType
+from typing import IO, Any, Literal, TypeAlias, TypedDict, cast, overload
 
-Data: TypeAlias = dict[str, Any]
+JsonValue: TypeAlias = (
+    bool | int | float | str | None | list["JsonValue"] | dict[str, "JsonValue"]
+)
+JsonObject: TypeAlias = dict[str, JsonValue]
 File: TypeAlias = str | Path
 Point: TypeAlias = tuple[int, int] | list[int]
 RGB: TypeAlias = tuple[int, int, int] | list[int]
@@ -231,7 +236,7 @@ class CatalogKind(_CatalogSource):
     addable: bool
     editable: bool
     requires_circuit_id: bool
-    properties: dict[str, Data]
+    properties: dict[str, JsonObject]
 
 
 class ComponentCatalogResult(TypedDict):
@@ -262,7 +267,7 @@ class PluginToolAction(TypedDict):
 class _ToolInteraction(TypedDict, total=False):
     """Keyboard binding when the tool declares one."""
 
-    keyboard: Data
+    keyboard: JsonObject
 
 
 class PluginToolMetadata(_ToolInteraction):
@@ -274,8 +279,8 @@ class PluginToolMetadata(_ToolInteraction):
     size: list[int]
     ports: list[PluginToolPort]
     actions: list[PluginToolAction]
-    properties: dict[str, Data]
-    property_schema: dict[str, Data]
+    properties: dict[str, JsonObject]
+    property_schema: dict[str, JsonObject]
 
 
 def tool_properties(
@@ -284,7 +289,7 @@ def tool_properties(
     """Validate supplied semantic values for one catalog tool and encode its wire strings."""
     result: dict[str, str] = {}
     for key, value in values.items():
-        schema = tool["property_schema"].get(key)
+        schema = cast(dict[str, Any] | None, tool["property_schema"].get(key))
         if schema is None:
             raise ValueError(f"Unknown property {key!r} on {tool['id']}.")
         kind = tool["properties"][key]["type"]
@@ -332,7 +337,7 @@ class _ComponentFields(TypedDict, total=False):
     disabled_zero: bool
     enable: bool
     fanout: int
-    font: Data
+    font: FontFields
     gate_bottom_right: bool
     group_bits: int
     halign: str
@@ -393,7 +398,7 @@ class _ComponentFields(TypedDict, total=False):
     interface_ports: list[InterfacePort]
     plugin: PluginInfo
     source: PluginSourceInfo | None
-    tool: Data
+    tool: JsonObject
     plugin_error: str
 
 
@@ -416,7 +421,7 @@ class ComponentSnapshot(_ComponentFields):
     ports: list[PortSnapshot]
     patchable_properties: list[str]
     property_types: dict[str, str]
-    property_schema: dict[str, Data]
+    property_schema: dict[str, JsonObject]
 
 
 # The wire protocol uses a Python keyword as a field name.
@@ -435,7 +440,7 @@ class CircuitLabelSnapshot(TypedDict):
 
     text: str
     up: Facing
-    font: Data
+    font: FontFields
     color: list[int]
 
 
@@ -638,9 +643,9 @@ class _CycleEvidence(TypedDict, total=False):
     """Definition-local structural witnesses and exclusions."""
 
     analysis: str
-    cycles: list[Data]
-    boundaries: list[Data]
-    coverage_gaps: list[Data]
+    cycles: list[JsonObject]
+    boundaries: list[JsonObject]
+    coverage_gaps: list[JsonObject]
 
 
 class CheckResult(_CycleEvidence):
@@ -735,8 +740,8 @@ class _Definition(CircuitInfo):
 class _CircuitNetlistDetails(TypedDict, total=False):
     """Physical membership scope and per-bit alias groups."""
 
-    scope: Data
-    aliases: list[Data]
+    scope: JsonObject
+    aliases: list[JsonObject]
 
 
 class CircuitNetlist(_Definition, _CircuitNetlistDetails):
@@ -826,7 +831,7 @@ class _CrossingPointDetails(TypedDict, total=False):
     """Optional net and wire pairs in segment order."""
 
     wire_ids: list[int]
-    legs: list[Data]
+    legs: list[JsonObject]
 
 
 class CrossingPoint(_CrossingPointDetails):
@@ -839,9 +844,9 @@ class CrossingPoint(_CrossingPointDetails):
 class _LayoutDiagnosticsDetails(TypedDict, total=False):
     """Estimated label and wire intersections in world coordinates."""
 
-    label_overlaps: list[Data]
-    wire_label_collisions: list[Data]
-    labels: Data
+    label_overlaps: list[JsonObject]
+    wire_label_collisions: list[JsonObject]
+    labels: JsonObject
 
 
 class LayoutDiagnostics(_LayoutDiagnosticsDetails):
@@ -916,14 +921,14 @@ class RouteExplanation(TypedDict):
     allow_reverse: bool
     name_mode: Literal["automatic", "exact"]
     tunnel_label: str | None
-    root: Data
-    taps: list[Data]
-    guide: Data | None
-    costs: Data
+    root: Endpoint
+    taps: list[TapRequest]
+    guide: Guide | None
+    costs: RoutingCosts
     reversed: bool
     tunnel_trigger: str | None
     mode: str
-    measured: Data | None
+    measured: LongestNetMetric | None
     wire_ids: list[int]
     hard_limits: HardLimits | None
 
@@ -972,20 +977,61 @@ class ExtractedGroup(TypedDict):
     position: list[int]
 
 
-class ItemSelector(TypedDict, total=False):
-    """An echoed patch reference using exactly one local ID, persistent ID, alias or label."""
+class ById(TypedDict):
+    """Fields for by id."""
 
     id: int
-    agent_id: str
-    alias: str
-    label: str
 
 
-class Endpoint(ItemSelector):
-    """A component selector and its port index or name in an echoed route request."""
+class ByIdEndpoint(ById):
+    """Fields for by id endpoint."""
 
     port: Selector
 
+
+class ByAlias(TypedDict):
+    """Fields for by alias."""
+
+    alias: str
+
+
+class ByAliasEndpoint(ByAlias):
+    """Fields for by alias endpoint."""
+
+    port: Selector
+
+
+class ByAgentId(TypedDict):
+    """Fields for by agent id."""
+
+    agent_id: str
+
+
+class ByAgentIdEndpoint(ByAgentId):
+    """Fields for by agent id endpoint."""
+
+    port: Selector
+
+
+class ByLabel(TypedDict):
+    """Fields for by label."""
+
+    label: str
+
+
+class ByLabelEndpoint(ByLabel):
+    """Fields for by label endpoint."""
+
+    port: Selector
+
+
+Target: TypeAlias = ById | ByAlias | ByAgentId
+
+ItemSelector: TypeAlias = Target | ByLabel
+
+Endpoint: TypeAlias = (
+    ByIdEndpoint | ByAliasEndpoint | ByAgentIdEndpoint | ByLabelEndpoint
+)
 
 _ConnectedPorts = TypedDict("_ConnectedPorts", {"from": Endpoint, "to": Endpoint})
 
@@ -1007,8 +1053,8 @@ class _BoundaryFields(TypedDict, total=False):
     output: bool
     pin_at: list[int]
     symbol_at: list[int]
-    inside_guide: Data
-    outside_guide: Data
+    inside_guide: Guide
+    outside_guide: Guide
 
 
 class BoundarySelection(_BoundaryFields):
@@ -1022,7 +1068,7 @@ class _ExtractionFields(TypedDict, total=False):
 
     instance_alias: str
     boundaries: list[BoundarySelection]
-    appearance: Data
+    appearance: SymbolLayout
 
 
 class _GroupFields(_ExtractionFields, total=False):
@@ -1068,7 +1114,7 @@ class _ScopeFields(TypedDict, total=False):
     alias: str
     agent_id: str
     circuit_alias: str
-    alignment: list[Data] | dict[str, list[Data]]
+    alignment: list[Alignment] | dict[str, list[Alignment]]
     owner_agent_id: str
 
 
@@ -1097,7 +1143,7 @@ class _PlacementOptions(TypedDict, total=False):
 
     alias: str
     circuit_alias: str
-    alignment: list[Data] | dict[str, list[Data]]
+    alignment: list[Alignment] | dict[str, list[Alignment]]
     owner_agent_id: str
     circuit_id: int
     circuit_agent_id: str
@@ -1109,7 +1155,7 @@ class AddComponentChange(_Placement, _PlacementOptions):
 
     op: Literal["add_component"]
     kind: str
-    properties: Data
+    properties: DocumentProperties
 
 
 class _PluginFields(TypedDict, total=False):
@@ -1120,7 +1166,7 @@ class _PluginFields(TypedDict, total=False):
     source: PluginSourceInfo
     label: str
     color: list[int]
-    font: Data
+    font: FontFields
 
 
 class AddPluginChange(_Placement, _PlacementOptions, _PluginFields):
@@ -1145,7 +1191,7 @@ class UpdateComponentChange(_OwnedChange):
 
     op: Literal["update_component"]
     id: int
-    properties: Data
+    properties: DocumentProperties
     facing: Facing
 
 
@@ -1195,7 +1241,7 @@ class AppearanceChange(_OwnedChange, _AppearanceFields):
 
     op: Literal["set_appearance", "reset_appearance", "update_appearance"]
     slots: list[AppearancePortSnapshot]
-    parent_contacts: list[Data]
+    parent_contacts: list[ParentContactDelta]
     bounds: list[list[int]]
     interface_ports: list[InterfacePort]
 
@@ -1267,7 +1313,7 @@ class TapSelection(TypedDict):
     """Echoed tap endpoint and literal or relative point."""
 
     endpoint: Endpoint
-    at: list[int] | Data
+    at: PatchPoint
 
 
 class _NetFields(TypedDict, total=False):
@@ -1377,7 +1423,7 @@ class PlaChange(_OwnedChange):
 
     op: Literal["edit_pla"]
     id: int
-    cells: list[Data]
+    cells: list[PlaCell]
 
 
 class LabelChange(_OwnedChange):
@@ -1410,15 +1456,323 @@ PatchChange: TypeAlias = (
 )
 
 
+IdentityRole: TypeAlias = Literal["create", "read", "write", "remove", "constraint"]
+
+ObjectKind: TypeAlias = Literal["component", "wire", "circuit"]
+
+
+class IdentityObject(TypedDict):
+    """Fields for identity object."""
+
+    kind: ObjectKind
+    circuit: int
+    id: int
+    local_ids: list[int]
+    agent_id: str
+    owner_agent_id: str
+    aliases: list[str]
+    present: bool
+    geometry_op_index: int | None
+
+
+class IdentityUse(TypedDict):
+    """Fields for identity use."""
+
+    op_index: int
+    object: int
+    field_path: str
+    role: IdentityRole
+
+
+LineageEdge = TypedDict(
+    "LineageEdge",
+    {
+        "step": int,
+        "from": int,
+        "to": int | None,
+        "kind": Literal["move", "merge", "split", "remove"],
+    },
+)
+
+
+class WireCut(TypedDict):
+    """Fields for wire cut."""
+
+    step: int
+    wire: int
+    position: list[int]
+    reason: Literal["terminal", "perpendicular_endpoint", "intentional_stop"]
+    subject: int | None
+    geometry_op_index: int | None
+
+
+class IdentityJournal(TypedDict):
+    """Fields for identity journal."""
+
+    objects: list[IdentityObject]
+    operations: list[IdentityUse]
+    lineage: list[LineageEdge]
+    cuts: list[WireCut]
+
+
+class FinalPlacement(_Placement):
+    """Fields for final placement."""
+
+    kind: str
+
+
+class FinalSheet(TypedDict):
+    """Fields for final sheet."""
+
+    circuit: int
+    agent_id: str
+    components: list[FinalPlacement]
+    wires: list[WireSnapshot]
+
+
+class MoveDestination(TypedDict):
+    """Fields for move destination."""
+
+    circuit: int
+    id: int
+    agent_id: str
+    to: list[int]
+
+
+class DeltaCoverage(TypedDict):
+    """Fields for delta coverage."""
+
+    total: int
+    returned: int
+    complete: bool
+    max_entries: int
+    max_bytes: int
+
+
+class ShapeSource(TypedDict):
+    """Fields for shape source."""
+
+    id: int
+    geometry: JsonObject
+    paint: JsonObject
+
+
+class SymbolSource(TypedDict):
+    """Fields for symbol source."""
+
+    anchor: PointDict
+    facing: Facing
+    ports: dict[str, PointDict]
+    shapes: list[ShapeSource]
+
+
+class LabelDelta(TypedDict):
+    """Fields for label delta."""
+
+    field: Literal["label"]
+    before: CircuitLabelSnapshot | None
+    after: CircuitLabelSnapshot | None
+    circuit: int
+
+
+class ArtworkDelta(TypedDict):
+    """Fields for artwork delta."""
+
+    field: Literal["artwork"]
+    before: SymbolSource | None
+    after: SymbolSource | None
+    circuit: int
+
+
+class PluginSourcesDelta(TypedDict):
+    """Fields for plugin sources delta."""
+
+    field: Literal["plugin_sources"]
+    before: list[PluginSourceInfo]
+    after: list[PluginSourceInfo]
+
+
+class PropertyDelta(TypedDict):
+    """Fields for property delta."""
+
+    field: Literal["property"]
+    before: JsonValue
+    after: JsonValue
+    circuit: int
+    id: int
+    name: str
+
+
+class RomRangeDelta(TypedDict):
+    """Fields for rom range delta."""
+
+    field: Literal["rom_range"]
+    before: int
+    after: int
+    circuit: int
+    id: int
+    start: int
+    end: int
+
+
+class PlaCellDelta(TypedDict):
+    """Fields for pla cell delta."""
+
+    field: Literal["pla_cell"]
+    before: bool | AndValue | None
+    after: bool | AndValue | None
+    circuit: int
+    id: int
+    plane: Literal["and", "or"]
+    row: int
+    column: int
+
+
+DocumentDelta: TypeAlias = (
+    LabelDelta
+    | ArtworkDelta
+    | PluginSourcesDelta
+    | PropertyDelta
+    | RomRangeDelta
+    | PlaCellDelta
+)
+
+
+class PortContact(TypedDict):
+    """Fields for port contact."""
+
+    pin: int
+    position: list[int]
+    bits: int
+    output: bool
+    wires: list[int]
+    peers: list[list[int]]
+
+
+class ContactDelta(TypedDict):
+    """Fields for contact delta."""
+
+    component: int
+    before: list[PortContact]
+    after: list[PortContact]
+
+
+class ParentContactDelta(ContactDelta):
+    """Fields for parent contact delta."""
+
+    circuit: int
+
+
+class PlacementDelta(TypedDict):
+    """Fields for placement delta."""
+
+    id: int
+    before: FinalPlacement | None
+    after: FinalPlacement | None
+
+
+class WireDelta(TypedDict):
+    """Fields for wire delta."""
+
+    id: int
+    before: WireSnapshot | None
+    after: WireSnapshot | None
+
+
+class SheetDelta(TypedDict):
+    """Fields for sheet delta."""
+
+    circuit: int
+    before: str | None
+    after: str | None
+    components: list[PlacementDelta]
+    wires: list[WireDelta]
+    component_ids: dict[str, list[int] | None]
+    wire_ids: dict[str, list[int]]
+    parent_contacts: list[ContactDelta]
+
+
+class PatchDiff(TypedDict):
+    """Fields for patch diff."""
+
+    circuits: list[SheetDelta]
+    main_before: int
+    main_after: int
+    fields: list[DocumentDelta]
+    coverage: DeltaCoverage
+
+
+class Alignment(TypedDict):
+    """Fields for alignment."""
+
+    field: str
+    axis: Literal["x", "y"]
+    anchor: int
+    target: float
+    achieved: float
+    rounding_delta: float
+
+
+class Exclusion(TypedDict, total=False):
+    """Fields for exclusion."""
+
+    id: int
+    reason: str
+    kind: str
+
+
+class CutBudget(TypedDict, total=False):
+    """Fields for cut budget."""
+
+    selected: int
+    generated_pins: int
+    components: int
+    external_ports: int
+    internal_wires: int
+    component_limit: int | None
+    port_limit: int | None
+
+
+class CutDriver(TypedDict, total=False):
+    """Fields for driver witness."""
+
+    id: int
+    port: int
+    inside: bool
+    pull: bool
+
+
+class RoutingCosts(TypedDict):
+    """Fields for routing costs."""
+
+    crossing: int
+    turn: int
+    pop_limit: int
+
+
+FinalStatus: TypeAlias = Literal[
+    "present",
+    "removed",
+    "moved",
+    "merged",
+    "split",
+    "unknown",
+    "ambiguous",
+    "wrong_scope",
+    "not_projected",
+]
+
+
 class _FinalStatus(TypedDict):
     """Resolution of a reference at the end of a successful batch."""
 
-    status: Literal["present", "moved", "removed"]
+    status: FinalStatus
 
 
 class FinalComponent(_FinalStatus, total=False):
     """Final world geometry for present parts, or the new identity of a moved part."""
 
+    survivors: list[WireSnapshot]
     kind: str
     id: int
     circuit: int
@@ -1434,12 +1788,12 @@ class FinalComponent(_FinalStatus, total=False):
 class _Inspections(TypedDict, total=False):
     """Optional projections from the same normalized candidate."""
 
-    diff: Data
+    diff: PatchDiff
     check: CheckResult
     metrics: MetricsResult
     netlist: NetlistResult
-    final: list[Data]
-    moved: list[Data]
+    final: list[FinalSheet]
+    moved: list[MoveDestination]
     aliases: dict[str, list[int]]
 
 
@@ -1464,12 +1818,12 @@ class PlannedBoundary(TypedDict):
 
     net: int
     pin: int
-    inside_guide: Data | None
-    outside_guide: Data | None
+    inside_guide: Guide | None
+    outside_guide: Guide | None
     endpoint: Endpoint
     inside: list[Endpoint]
     outside: list[Endpoint]
-    drivers: list[Data]
+    drivers: list[CutDriver]
     bits: int
     output: bool
     label: str
@@ -1481,7 +1835,14 @@ class Proposal(TypedDict, total=False):
     """Operation-specific decisions on a disposable candidate."""
 
     circuit: int
-    op: str
+    op: Literal[
+        "layout_circuit",
+        "extract_subcircuit",
+        "auto_partition",
+        "update_appearance",
+        "set_appearance",
+        "reset_appearance",
+    ]
     name: str
     new_circuit_id: int
     new_circuit_agent_id: str
@@ -1491,12 +1852,12 @@ class Proposal(TypedDict, total=False):
     ordered_columns: list[list[int]]
     placements: list[PlannedPlacement]
     candidate_ids: list[int]
-    exclusions: list[Data]
+    exclusions: list[Exclusion]
     boundaries: list[PlannedBoundary]
     position: list[int]
     slots: list[AppearancePortSnapshot]
-    parent_contacts: list[Data]
-    budget: Data
+    parent_contacts: list[ParentContactDelta]
+    budget: CutBudget
     extracted: list[Proposal]
     moved_components: int | list[MovedComponent]
 
@@ -1520,6 +1881,7 @@ class PatchResult(_Baseline, _Inspections, _PreviewState):
 
     dry_run: bool
     changed: bool
+    identity: IdentityJournal
     changes: list[PatchChange]
     base_revision: int
 
@@ -1738,10 +2100,10 @@ class SignalIssue(TypedDict):
 class _Observation(TypedDict, total=False):
     """Optional scoped issues and Stable progress."""
 
-    report: Data
-    fault: Data | None
+    report: JsonObject
+    fault: JsonObject | None
     issues: list[SignalIssue]
-    observation: Data
+    observation: JsonObject
 
 
 class _Projection(_Runtime, _Observation):
@@ -1965,7 +2327,7 @@ class _FailureFields(TypedDict, total=False):
 
     explanation: SignalExplanation
     explanation_stop: str
-    explanation_error: Data
+    explanation_error: JsonObject
     target: Watch
     resolved_target: ResolvedSignal | ResolvedMemory
     address: int
@@ -1986,7 +2348,7 @@ class TestFailure(_FailureFields):
 
     step_index: int
     tick: int
-    assertion: Data
+    assertion: JsonObject
     message: str
     expected: int | str | list[int] | Condition
     actual: SignalValue | list[int] | bool
@@ -2019,7 +2381,7 @@ class ErrorInfo(TypedDict):
 
     code: str
     message: str
-    details: Data
+    details: ErrorDetails
 
 
 class _Case(TypedDict):
@@ -2104,7 +2466,7 @@ class Replay(Counterexample):
     """Indexed differing vector with output pair and bit details."""
 
     vector_index: int
-    differences: list[Data]
+    differences: list[JsonObject]
 
 
 class _Difference(TypedDict, total=False):
@@ -2126,7 +2488,7 @@ class EquivalenceResult(_Verification, _Difference):
     seed: int
     vector_counts: dict[str, int]
     planned_vectors: dict[str, int]
-    pairings: dict[str, list[Data]]
+    pairings: dict[str, list[JsonObject]]
     circuit_a: ComparedCircuit
     circuit_b: ComparedCircuit
     equivalent: bool
@@ -2190,7 +2552,16 @@ class RouteFailure(TypedDict, total=False):
 
     phase: str
     op_index: int
-    attribution: Literal["exact", "prefix_candidate"]
+    attribution: Literal["exact", "joint", "aggregate", "request"]
+    op_indices: list[int]
+    constraint_op_index: int
+    subjects: list[IdentityObject]
+    truncated: bool
+    actual: int | str | None
+    limit: int
+    expected: JsonValue
+    received: JsonValue
+    field: str
     field_path: str
     circuit: int
     ports: list[list[int]]
@@ -2211,14 +2582,30 @@ class RouteFailure(TypedDict, total=False):
     search: RouteSearch
 
 
+class ErrorDetails(RouteFailure, total=False):
+    """Typed failure context. Evidence varies with the validator and tool."""
+
+    coordinate: float
+    nearest: list[int]
+    axis: Literal["x", "y"]
+    missing_pins: list[int]
+    segments: list[WireSnapshot]
+    net_id: int
+    address: int
+    word_index: int
+    cell_index: int
+
+
 class CliError(Exception):
     """A protocol failure. Inspect details for the operation index or candidates."""
 
     code: str
     message: str
-    details: Data
+    details: ErrorDetails
 
-    def __init__(self, code: str, message: str, details: Data | None = None) -> None:
+    def __init__(
+        self, code: str, message: str, details: ErrorDetails | None = None
+    ) -> None:
         """Store a stable code, diagnostic message and optional details such as op_index."""
         super().__init__(f"{code}: {message}")
         self.code = code
@@ -2246,7 +2633,7 @@ class _RoutingLimits(TypedDict, total=False):
     max_fanout_direct: int
 
 
-class RoutingOptions(_RoutingLimits):
+class RoutingOptions(_RoutingLimits, total=False):
     """Serialized routing options."""
 
     tunnel_policy: TunnelPolicy
@@ -2261,13 +2648,13 @@ class _SheetLimits(TypedDict, total=False):
     max_external_ports: int
 
 
-class SubcircuitOptions(_SheetLimits):
+class SubcircuitOptions(_SheetLimits, total=False):
     """Serialized partitioning switch and size limits."""
 
     auto_subcircuits: bool
 
 
-class AuthoringOptions(TypedDict):
+class AuthoringOptions(TypedDict, total=False):
     """Nested routing and partition options sent to auto_partition."""
 
     routing: RoutingOptions
@@ -2308,7 +2695,7 @@ class RoutingPolicy:
         return result
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> RoutingPolicy:
+    def from_dict(cls, data: RoutingOptions) -> RoutingPolicy:
         """Construct from protocol fields. The host validates numeric limits when applying the patch."""
         return cls(**data)
 
@@ -2334,7 +2721,7 @@ class SubcircuitPolicy:
         return result
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> SubcircuitPolicy:
+    def from_dict(cls, data: SubcircuitOptions) -> SubcircuitPolicy:
         """Construct from protocol fields. The host validates numeric limits when applying the patch."""
         return cls(**data)
 
@@ -2356,22 +2743,24 @@ class AuthoringPolicy:
         }
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> AuthoringPolicy:
+    def from_dict(cls, data: AuthoringOptions) -> AuthoringPolicy:
         """Construct from protocol fields. The host validates numeric limits when applying the patch."""
-        args = dict(data)
         return cls(
-            routing=RoutingPolicy.from_dict(args.pop("routing", {})),
-            subcircuits=SubcircuitPolicy.from_dict(args.pop("subcircuits", {})),
-            **args,
+            routing=RoutingPolicy.from_dict(data["routing"])
+            if "routing" in data
+            else RoutingPolicy(),
+            subcircuits=SubcircuitPolicy.from_dict(data["subcircuits"])
+            if "subcircuits" in data
+            else SubcircuitPolicy(),
         )
 
 
-def _supplied(**fields: Any) -> Data:
+def _supplied(**fields: object) -> dict[str, object]:
     # Protocol 2 distinguishes an omitted argument from explicit JSON null.
     return {key: value for key, value in fields.items() if value is not None}
 
 
-def _unique_object(pairs: list[tuple[str, Any]]) -> Data:
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     value = dict(pairs)
     if len(value) != len(pairs):
         raise ValueError("Duplicate field in CLI reply.")
@@ -2445,9 +2834,12 @@ class Client(AbstractContextManager["Client"]):
                     self._process.kill()
                     self._process.wait()
 
-    def _exchange(self, request: Data) -> Data:
+    def _exchange(self, request: dict[str, object]) -> dict[str, Any]:
         raw = json.dumps(
-            request, default=os.fspath, allow_nan=False, separators=(",", ":")
+            request,
+            default=lambda v: dict(v) if isinstance(v, Mapping) else os.fspath(v),
+            allow_nan=False,
+            separators=(",", ":"),
         )
         self._writer.write(raw.encode("utf-8") + b"\n")
         self._writer.flush()
@@ -2472,7 +2864,7 @@ class Client(AbstractContextManager["Client"]):
             and set(reply) == {"protocol", "ok", "data"}
             and isinstance(reply["data"], dict)
         ):
-            return cast(Data, reply["data"])
+            return cast(dict[str, Any], reply["data"])
         if reply.get("ok") is False and set(reply) == {"protocol", "ok", "error"}:
             error = reply["error"]
             if (
@@ -2482,7 +2874,11 @@ class Client(AbstractContextManager["Client"]):
                 and isinstance(error["message"], str)
                 and isinstance(error["details"], dict)
             ):
-                raise CliError(error["code"], error["message"], error["details"])
+                raise CliError(
+                    error["code"],
+                    error["message"],
+                    cast(ErrorDetails, error["details"]),
+                )
         raise CliError("invalid_json", "Malformed CLI reply envelope.")
 
     def call(self, tool: str, /, **arguments: Any) -> Mapping[str, Any]:
@@ -2768,9 +3164,9 @@ class Project(AbstractContextManager["Project"]):
 
     def plan(
         self,
-        op: Data,
+        op: PlanOp,
         *,
-        after: PatchBuilder | Sequence[Data] = (),
+        after: PatchBuilder | Sequence[PatchOp] = (),
         guard: Guard | None = None,
     ) -> PlanResult:
         """Review an operation after a disposable prefix. Check session_id and replay with guard.revision set to base_revision."""
@@ -2786,7 +3182,7 @@ class Project(AbstractContextManager["Project"]):
 
     def patch(
         self,
-        ops: PatchBuilder | Sequence[Data],
+        ops: PatchBuilder | Sequence[PatchOp],
         dry_run: bool = False,
         *,
         guard: Guard | None = None,
@@ -2968,7 +3364,7 @@ def _guide_fields(
     trunk: Trunk | None,
     route_mode: RouteMode | None,
     corner: RouteCorner | None,
-) -> Data:
+) -> dict[str, object]:
     def guide(item: Waypoint) -> object:
         return item if isinstance(item, (ViaX, ViaY, Placement)) else list(item)
 
@@ -2992,10 +3388,1150 @@ class AgentId:
 Owner: TypeAlias = Selector | AgentId
 
 
-def _selector(selector: Owner) -> Data:
+class FontFields(TypedDict, total=False):
+    """Fields for font fields."""
+
+    family: str
+    size: int
+    bold: bool
+    italic: bool
+
+
+AndValue: TypeAlias = Literal["disconnected", "direct", "inverted"]
+
+
+class DocumentProperties(TypedDict, total=False):
+    """Sparse built-in document fields. The component catalog determines which keys apply."""
+
+    active_high: bool
+    address_bits: int
+    background: Sequence[int]
+    bit_inputs: int
+    buffer_len: int
+    color: Sequence[int]
+    columns: int
+    contents: Sequence[Sequence[int]]
+    control_left: bool
+    controls: str
+    counter_max: int
+    counter_old: bool
+    counter_overflow: str
+    disabled_zero: bool
+    enable: bool
+    fanout: int
+    font: FontFields
+    gate_bottom_right: bool
+    group_bits: int
+    halign: str
+    high_ticks: int
+    in_width: int
+    input_bits: int
+    input_plane: Sequence[Sequence[AndValue]]
+    inputs: int
+    interface: str
+    label: str
+    label_facing: Facing | Literal["center"]
+    low_ticks: int
+    mapping: Sequence[int | None]
+    matrix_circular: bool
+    matrix_columns: int
+    matrix_input: str
+    matrix_persistence: int
+    matrix_rows: int
+    multibit: bool
+    negate_control: bool
+    negate_controls: bool
+    negation_mask: int
+    new_layout: bool
+    no_input_zero: bool
+    off_color: Sequence[int]
+    on_color: Sequence[int]
+    out_width: int
+    output: bool | str
+    output_plane: Sequence[Sequence[bool]]
+    outputs: int
+    pull: str
+    radix: str
+    random_seed: int
+    rows: int
+    search: str
+    select_bits: int
+    select_high: bool
+    shift: str
+    signed: bool
+    simple: bool
+    size: str
+    slider_reverse: bool
+    slider_value: int
+    switch_count: int
+    terms: int
+    text: str
+    three_state: bool
+    top_right: bool
+    transistor_type: str
+    trigger: str
+    type: str
+    valign: str
+    value: int
+    xor_odd: bool
+    constant: int
+    position: Point
+    facing: Facing
+    bits: int
+
+
+class PlaProgram(TypedDict):
+    """Complete replacement of both term-major planes and dimensions."""
+
+    inputs: int
+    terms: int
+    outputs: int
+    input_plane: Sequence[Sequence[AndValue]]
+    output_plane: Sequence[Sequence[bool]]
+
+
+class AndCell(TypedDict):
+    """Fields for and cell."""
+
+    plane: Literal["and"]
+    row: int
+    column: int
+    value: AndValue
+
+
+class OrCell(TypedDict):
+    """Fields for or cell."""
+
+    plane: Literal["or"]
+    row: int
+    column: int
+    value: bool
+
+
+PlaCell: TypeAlias = AndCell | OrCell
+
+PropertyValue: TypeAlias = (
+    bool
+    | int
+    | str
+    | FontFields
+    | Sequence[int | None]
+    | Sequence[Sequence[int | bool | str]]
+)
+
+
+class _AxisOptions(TypedDict, total=False):
+    """Fields for axis options."""
+
+    delta: int
+    snap: Snap
+    self: str
+    self_port: Selector
+
+
+class FeatureAxis(_AxisOptions):
+    """Fields for feature axis."""
+
+    of: ItemSelector
+    feature: str
+
+
+class PortAxis(_AxisOptions):
+    """Fields for port axis."""
+
+    of: ItemSelector
+    port: Selector
+
+
+Coordinate: TypeAlias = int | FeatureAxis | PortAxis
+
+
+class RelativePoint(TypedDict):
+    """Fields for relative point."""
+
+    x: Coordinate
+    y: Coordinate
+
+
+class VerticalGuide(TypedDict):
+    """Fields for vertical guide."""
+
+    x: Coordinate
+
+
+class HorizontalGuide(TypedDict):
+    """Fields for horizontal guide."""
+
+    y: Coordinate
+
+
+PatchPoint: TypeAlias = Point | RelativePoint
+
+GuidePoint: TypeAlias = PatchPoint | VerticalGuide | HorizontalGuide
+
+
+class Guide(TypedDict, total=False):
+    """Fields for guide."""
+
+    waypoints: Sequence[GuidePoint]
+    trunk: VerticalGuide | HorizontalGuide | Sequence[PatchPoint]
+    corner: RouteCorner
+    route_mode: RouteMode
+
+
+class BindingEdit(TypedDict):
+    """Fields for binding edit."""
+
+    pin: ItemSelector
+    position: Point
+
+
+class _Offset(TypedDict, total=False):
+    """Fields for offset."""
+
+    offset: int
+
+
+class SideBinding(_Offset):
+    """Fields for side binding."""
+
+    pin: ItemSelector
+    side: Facing
+
+
+Binding: TypeAlias = SideBinding | BindingEdit
+
+
+class SymbolLayout(TypedDict, total=False):
+    """Fields for symbol layout."""
+
+    width: int
+    height: int
+    title: str
+    fill: RGB
+    stroke: RGB
+    pin_labels: bool
+    require_all_pins: bool
+    ports: Sequence[Binding]
+
+
+class TapRequest(TypedDict):
+    """Fields for tap request."""
+
+    endpoint: Endpoint
+    at: PatchPoint
+
+
+class _NetControls(TypedDict, total=False):
+    """Fields for net controls."""
+
+    root: Endpoint
+    taps: Sequence[TapRequest]
+    name_mode: Literal["automatic", "exact"]
+    allow_reverse: bool
+    hard_limits: HardLimits
+
+
+class _NetOptions(Guide, _NetControls, total=False):
+    """Fields for net options."""
+
+    style: RouteStyle
+    name: str
+
+
+class NetRequest(_NetOptions):
+    """Fields for net request."""
+
+    endpoints: Sequence[Endpoint]
+
+
+class _RouteOptions(Guide, _SinglePolicy, total=False):
+    """Fields for route options."""
+
+    style: RouteStyle
+    explain: bool
+    tunnel_name: str
+
+
+class _LayoutInput(TypedDict, total=False):
+    """Fields for layout input."""
+
+    nets: Sequence[Sequence[Endpoint]]
+    pinned: Sequence[Target]
+    columns: Sequence[Sequence[Target]]
+    keep_facing: Sequence[Target]
+    origin: Point
+    column_gap: int
+    row_gap: int
+    place_single_fanout_constants: bool
+    clear_wires: bool
+    wire_action: WireAction
+
+
+class _GroupInput(TypedDict, total=False):
+    """Fields for group input."""
+
+    alias: str
+    instance_alias: str
+    position: Point
+    boundaries: Sequence[BoundarySelection]
+    appearance: SymbolLayout
+
+
+class GroupRequest(_GroupInput):
+    """Fields for group request."""
+
+    name: str
+    components: Sequence[Target]
+
+
+class _PluginDocument(TypedDict, total=False):
+    """Fields for plugin document."""
+
+    label: str
+    facing: Facing
+    font: FontFields
+    color: Sequence[int]
+    properties: Mapping[str, str]
+
+
+class _PluginInput(_PluginDocument, total=False):
+    """Fields for plugin input."""
+
+    alias: str
+
+
+class _NewComponent(TypedDict, total=False):
+    """Fields for new component."""
+
+    alias: str
+    properties: DocumentProperties
+    circuit_id: int
+    circuit_target_alias: str
+    circuit_agent_id: str
+
+
+class _NewDefinition(TypedDict, total=False):
+    """Fields for new definition."""
+
+    alias: str
+
+
+class _LabelInput(TypedDict, total=False):
+    """Fields for label input."""
+
+    text: str
+    up: Facing
+    font: FontFields
+    color: RGB
+
+
+class _RouteBatch(TypedDict, total=False):
+    """Fields for route batch."""
+
+    order: Literal["request", "optimized"]
+    intent: Intent
+    policy: RoutingOptions
+    explain: bool
+
+
+class _PartitionInput(TypedDict, total=False):
+    """Fields for partition input."""
+
+    groups: Sequence[GroupRequest]
+    name_prefix: str
+    intent: Intent
+    policy: AuthoringOptions
+
+
+class _OptionalOwner(TypedDict, total=False):
+    """Fields for optional owner."""
+
+    circuit: int
+    circuit_alias: str
+    owner_agent_id: str
+
+
+class _LocalOwner(TypedDict):
+    """Fields for local owner."""
+
+    circuit: int
+
+
+class _AliasOwner(TypedDict):
+    """Fields for alias owner."""
+
+    circuit_alias: str
+
+
+class _PersistentOwner(TypedDict):
+    """Fields for persistent owner."""
+
+    owner_agent_id: str
+
+
+_Segment = TypedDict("_Segment", {"from": PatchPoint, "to": PatchPoint})
+
+
+class _AddComponent(_NewComponent):
+    """Fields for add component."""
+
+    op: Literal["add_component"]
+    kind: str
+    position: PatchPoint
+
+
+class _AddComponentLocalOwner(_AddComponent, _LocalOwner):
+    """AddComponent with LocalOwner scope."""
+
+
+class _AddComponentAliasOwner(_AddComponent, _AliasOwner):
+    """AddComponent with AliasOwner scope."""
+
+
+class _AddComponentPersistentOwner(_AddComponent, _PersistentOwner):
+    """AddComponent with PersistentOwner scope."""
+
+
+AddComponentOp: TypeAlias = (
+    _AddComponentLocalOwner | _AddComponentAliasOwner | _AddComponentPersistentOwner
+)
+
+
+class _AddSourcePlugin(_PluginInput):
+    """Fields for add source plugin."""
+
+    op: Literal["add_plugin"]
+    tool: str
+    position: PatchPoint
+    source: PluginSource | PluginSourceInfo
+
+
+class _AddSourcePluginLocalOwner(_AddSourcePlugin, _LocalOwner):
+    """AddSourcePlugin with LocalOwner scope."""
+
+
+class _AddSourcePluginAliasOwner(_AddSourcePlugin, _AliasOwner):
+    """AddSourcePlugin with AliasOwner scope."""
+
+
+class _AddSourcePluginPersistentOwner(_AddSourcePlugin, _PersistentOwner):
+    """AddSourcePlugin with PersistentOwner scope."""
+
+
+AddSourcePluginOp: TypeAlias = (
+    _AddSourcePluginLocalOwner
+    | _AddSourcePluginAliasOwner
+    | _AddSourcePluginPersistentOwner
+)
+
+
+class _AddRecordedPlugin(_PluginInput):
+    """Fields for add recorded plugin."""
+
+    op: Literal["add_plugin"]
+    tool: str
+    position: PatchPoint
+    plugin: str
+    version: str
+
+
+class _AddRecordedPluginLocalOwner(_AddRecordedPlugin, _LocalOwner):
+    """AddRecordedPlugin with LocalOwner scope."""
+
+
+class _AddRecordedPluginAliasOwner(_AddRecordedPlugin, _AliasOwner):
+    """AddRecordedPlugin with AliasOwner scope."""
+
+
+class _AddRecordedPluginPersistentOwner(_AddRecordedPlugin, _PersistentOwner):
+    """AddRecordedPlugin with PersistentOwner scope."""
+
+
+AddRecordedPluginOp: TypeAlias = (
+    _AddRecordedPluginLocalOwner
+    | _AddRecordedPluginAliasOwner
+    | _AddRecordedPluginPersistentOwner
+)
+
+
+class _UpdatePlugin(_PluginDocument, _OptionalOwner):
+    """Fields for update plugin."""
+
+    op: Literal["update_plugin"]
+
+
+class _UpdatePluginById(_UpdatePlugin, ById):
+    """UpdatePlugin with ById scope."""
+
+
+class _UpdatePluginByAlias(_UpdatePlugin, ByAlias):
+    """UpdatePlugin with ByAlias scope."""
+
+
+class _UpdatePluginByAgentId(_UpdatePlugin, ByAgentId):
+    """UpdatePlugin with ByAgentId scope."""
+
+
+UpdatePluginOp: TypeAlias = (
+    _UpdatePluginById | _UpdatePluginByAlias | _UpdatePluginByAgentId
+)
+
+
+class _MoveComponent(_OptionalOwner):
+    """Fields for move component."""
+
+    op: Literal["move_component"]
+    position: PatchPoint
+
+
+class _MoveComponentById(_MoveComponent, ById):
+    """MoveComponent with ById scope."""
+
+
+class _MoveComponentByAlias(_MoveComponent, ByAlias):
+    """MoveComponent with ByAlias scope."""
+
+
+class _MoveComponentByAgentId(_MoveComponent, ByAgentId):
+    """MoveComponent with ByAgentId scope."""
+
+
+MoveComponentOp: TypeAlias = (
+    _MoveComponentById | _MoveComponentByAlias | _MoveComponentByAgentId
+)
+
+
+class _UpdateComponent(_OptionalOwner):
+    """Fields for update component."""
+
+    op: Literal["update_component"]
+    properties: DocumentProperties | PlaProgram
+
+
+class _UpdateComponentById(_UpdateComponent, ById):
+    """UpdateComponent with ById scope."""
+
+
+class _UpdateComponentByAlias(_UpdateComponent, ByAlias):
+    """UpdateComponent with ByAlias scope."""
+
+
+class _UpdateComponentByAgentId(_UpdateComponent, ByAgentId):
+    """UpdateComponent with ByAgentId scope."""
+
+
+UpdateComponentOp: TypeAlias = (
+    _UpdateComponentById | _UpdateComponentByAlias | _UpdateComponentByAgentId
+)
+
+
+class _RemoveComponent(_OptionalOwner):
+    """Fields for remove component."""
+
+    op: Literal["remove_component"]
+
+
+class _RemoveComponentById(_RemoveComponent, ById):
+    """RemoveComponent with ById scope."""
+
+
+class _RemoveComponentByAlias(_RemoveComponent, ByAlias):
+    """RemoveComponent with ByAlias scope."""
+
+
+class _RemoveComponentByAgentId(_RemoveComponent, ByAgentId):
+    """RemoveComponent with ByAgentId scope."""
+
+
+RemoveComponentOp: TypeAlias = (
+    _RemoveComponentById | _RemoveComponentByAlias | _RemoveComponentByAgentId
+)
+
+
+class _AddWire(_Segment):
+    """Fields for add wire."""
+
+    op: Literal["add_wire"]
+
+
+class _AddWireLocalOwner(_AddWire, _LocalOwner):
+    """AddWire with LocalOwner scope."""
+
+
+class _AddWireAliasOwner(_AddWire, _AliasOwner):
+    """AddWire with AliasOwner scope."""
+
+
+class _AddWirePersistentOwner(_AddWire, _PersistentOwner):
+    """AddWire with PersistentOwner scope."""
+
+
+AddWireOp: TypeAlias = _AddWireLocalOwner | _AddWireAliasOwner | _AddWirePersistentOwner
+
+
+class _RemoveWire(_OptionalOwner):
+    """Fields for remove wire."""
+
+    op: Literal["remove_wire"]
+
+
+class _RemoveWireById(_RemoveWire, ById):
+    """RemoveWire with ById scope."""
+
+
+class _RemoveWireByAlias(_RemoveWire, ByAlias):
+    """RemoveWire with ByAlias scope."""
+
+
+class _RemoveWireByAgentId(_RemoveWire, ByAgentId):
+    """RemoveWire with ByAgentId scope."""
+
+
+RemoveWireOp: TypeAlias = _RemoveWireById | _RemoveWireByAlias | _RemoveWireByAgentId
+
+
+class _ConnectPorts(_ConnectedPorts, _RouteOptions):
+    """Fields for connect ports."""
+
+    op: Literal["connect_ports"]
+
+
+class _ConnectPortsLocalOwner(_ConnectPorts, _LocalOwner):
+    """ConnectPorts with LocalOwner scope."""
+
+
+class _ConnectPortsAliasOwner(_ConnectPorts, _AliasOwner):
+    """ConnectPorts with AliasOwner scope."""
+
+
+class _ConnectPortsPersistentOwner(_ConnectPorts, _PersistentOwner):
+    """ConnectPorts with PersistentOwner scope."""
+
+
+ConnectPortsOp: TypeAlias = (
+    _ConnectPortsLocalOwner | _ConnectPortsAliasOwner | _ConnectPortsPersistentOwner
+)
+
+
+class _ConnectNet(_RouteOptions, _NetControls):
+    """Fields for connect net."""
+
+    op: Literal["connect_net"]
+    endpoints: Sequence[Endpoint]
+
+
+class _ConnectNetLocalOwner(_ConnectNet, _LocalOwner):
+    """ConnectNet with LocalOwner scope."""
+
+
+class _ConnectNetAliasOwner(_ConnectNet, _AliasOwner):
+    """ConnectNet with AliasOwner scope."""
+
+
+class _ConnectNetPersistentOwner(_ConnectNet, _PersistentOwner):
+    """ConnectNet with PersistentOwner scope."""
+
+
+ConnectNetOp: TypeAlias = (
+    _ConnectNetLocalOwner | _ConnectNetAliasOwner | _ConnectNetPersistentOwner
+)
+
+
+class _RouteNets(_RouteBatch):
+    """Fields for route nets."""
+
+    op: Literal["route_nets"]
+    nets: Sequence[NetRequest]
+
+
+class _RouteNetsLocalOwner(_RouteNets, _LocalOwner):
+    """RouteNets with LocalOwner scope."""
+
+
+class _RouteNetsAliasOwner(_RouteNets, _AliasOwner):
+    """RouteNets with AliasOwner scope."""
+
+
+class _RouteNetsPersistentOwner(_RouteNets, _PersistentOwner):
+    """RouteNets with PersistentOwner scope."""
+
+
+RouteNetsOp: TypeAlias = (
+    _RouteNetsLocalOwner | _RouteNetsAliasOwner | _RouteNetsPersistentOwner
+)
+
+
+class _LayoutCircuit(_LayoutInput):
+    """Fields for layout circuit."""
+
+    op: Literal["layout_circuit"]
+
+
+class _LayoutCircuitLocalOwner(_LayoutCircuit, _LocalOwner):
+    """LayoutCircuit with LocalOwner scope."""
+
+
+class _LayoutCircuitAliasOwner(_LayoutCircuit, _AliasOwner):
+    """LayoutCircuit with AliasOwner scope."""
+
+
+class _LayoutCircuitPersistentOwner(_LayoutCircuit, _PersistentOwner):
+    """LayoutCircuit with PersistentOwner scope."""
+
+
+LayoutCircuitOp: TypeAlias = (
+    _LayoutCircuitLocalOwner | _LayoutCircuitAliasOwner | _LayoutCircuitPersistentOwner
+)
+
+
+class AddCircuitOp(_NewDefinition):
+    """Fields for add circuit op."""
+
+    op: Literal["add_circuit"]
+    name: str
+
+
+class _RenameCircuit(TypedDict):
+    """Fields for rename circuit."""
+
+    op: Literal["rename_circuit"]
+    name: str
+
+
+class _RenameCircuitById(_RenameCircuit, ById):
+    """RenameCircuit with ById scope."""
+
+
+class _RenameCircuitByAlias(_RenameCircuit, ByAlias):
+    """RenameCircuit with ByAlias scope."""
+
+
+class _RenameCircuitByAgentId(_RenameCircuit, ByAgentId):
+    """RenameCircuit with ByAgentId scope."""
+
+
+RenameCircuitOp: TypeAlias = (
+    _RenameCircuitById | _RenameCircuitByAlias | _RenameCircuitByAgentId
+)
+
+
+class _RemoveCircuit(TypedDict):
+    """Fields for remove circuit."""
+
+    op: Literal["remove_circuit"]
+
+
+class _RemoveCircuitById(_RemoveCircuit, ById):
+    """RemoveCircuit with ById scope."""
+
+
+class _RemoveCircuitByAlias(_RemoveCircuit, ByAlias):
+    """RemoveCircuit with ByAlias scope."""
+
+
+class _RemoveCircuitByAgentId(_RemoveCircuit, ByAgentId):
+    """RemoveCircuit with ByAgentId scope."""
+
+
+RemoveCircuitOp: TypeAlias = (
+    _RemoveCircuitById | _RemoveCircuitByAlias | _RemoveCircuitByAgentId
+)
+
+
+class _SetMainCircuit(TypedDict):
+    """Fields for set main circuit."""
+
+    op: Literal["set_main_circuit"]
+
+
+class _SetMainCircuitById(_SetMainCircuit, ById):
+    """SetMainCircuit with ById scope."""
+
+
+class _SetMainCircuitByAlias(_SetMainCircuit, ByAlias):
+    """SetMainCircuit with ByAlias scope."""
+
+
+class _SetMainCircuitByAgentId(_SetMainCircuit, ByAgentId):
+    """SetMainCircuit with ByAgentId scope."""
+
+
+SetMainCircuitOp: TypeAlias = (
+    _SetMainCircuitById | _SetMainCircuitByAlias | _SetMainCircuitByAgentId
+)
+
+
+class _SetCircuitLabel(_LabelInput):
+    """Fields for set circuit label."""
+
+    op: Literal["set_circuit_label"]
+
+
+class _SetCircuitLabelLocalOwner(_SetCircuitLabel, _LocalOwner):
+    """SetCircuitLabel with LocalOwner scope."""
+
+
+class _SetCircuitLabelAliasOwner(_SetCircuitLabel, _AliasOwner):
+    """SetCircuitLabel with AliasOwner scope."""
+
+
+class _SetCircuitLabelPersistentOwner(_SetCircuitLabel, _PersistentOwner):
+    """SetCircuitLabel with PersistentOwner scope."""
+
+
+SetCircuitLabelOp: TypeAlias = (
+    _SetCircuitLabelLocalOwner
+    | _SetCircuitLabelAliasOwner
+    | _SetCircuitLabelPersistentOwner
+)
+
+
+class _SetAppearance(SymbolLayout):
+    """Fields for set appearance."""
+
+    op: Literal["set_appearance"]
+
+
+class _SetAppearanceLocalOwner(_SetAppearance, _LocalOwner):
+    """SetAppearance with LocalOwner scope."""
+
+
+class _SetAppearanceAliasOwner(_SetAppearance, _AliasOwner):
+    """SetAppearance with AliasOwner scope."""
+
+
+class _SetAppearancePersistentOwner(_SetAppearance, _PersistentOwner):
+    """SetAppearance with PersistentOwner scope."""
+
+
+class _SetAppearanceById(_SetAppearance, ById):
+    """SetAppearance with ById scope."""
+
+
+class _SetAppearanceByAlias(_SetAppearance, ByAlias):
+    """SetAppearance with ByAlias scope."""
+
+
+class _SetAppearanceByAgentId(_SetAppearance, ByAgentId):
+    """SetAppearance with ByAgentId scope."""
+
+
+SetAppearanceOp: TypeAlias = (
+    _SetAppearanceLocalOwner
+    | _SetAppearanceAliasOwner
+    | _SetAppearancePersistentOwner
+    | _SetAppearanceById
+    | _SetAppearanceByAlias
+    | _SetAppearanceByAgentId
+)
+
+
+class _ResetAppearance(TypedDict):
+    """Fields for reset appearance."""
+
+    op: Literal["reset_appearance"]
+
+
+class _ResetAppearanceLocalOwner(_ResetAppearance, _LocalOwner):
+    """ResetAppearance with LocalOwner scope."""
+
+
+class _ResetAppearanceAliasOwner(_ResetAppearance, _AliasOwner):
+    """ResetAppearance with AliasOwner scope."""
+
+
+class _ResetAppearancePersistentOwner(_ResetAppearance, _PersistentOwner):
+    """ResetAppearance with PersistentOwner scope."""
+
+
+class _ResetAppearanceById(_ResetAppearance, ById):
+    """ResetAppearance with ById scope."""
+
+
+class _ResetAppearanceByAlias(_ResetAppearance, ByAlias):
+    """ResetAppearance with ByAlias scope."""
+
+
+class _ResetAppearanceByAgentId(_ResetAppearance, ByAgentId):
+    """ResetAppearance with ByAgentId scope."""
+
+
+ResetAppearanceOp: TypeAlias = (
+    _ResetAppearanceLocalOwner
+    | _ResetAppearanceAliasOwner
+    | _ResetAppearancePersistentOwner
+    | _ResetAppearanceById
+    | _ResetAppearanceByAlias
+    | _ResetAppearanceByAgentId
+)
+
+
+class _UpdateAppearance(TypedDict):
+    """Fields for update appearance."""
+
+    op: Literal["update_appearance"]
+    bindings: Sequence[BindingEdit]
+    preserve_artwork: Literal[True]
+
+
+class _UpdateAppearanceLocalOwner(_UpdateAppearance, _LocalOwner):
+    """UpdateAppearance with LocalOwner scope."""
+
+
+class _UpdateAppearanceAliasOwner(_UpdateAppearance, _AliasOwner):
+    """UpdateAppearance with AliasOwner scope."""
+
+
+class _UpdateAppearancePersistentOwner(_UpdateAppearance, _PersistentOwner):
+    """UpdateAppearance with PersistentOwner scope."""
+
+
+class _UpdateAppearanceById(_UpdateAppearance, ById):
+    """UpdateAppearance with ById scope."""
+
+
+class _UpdateAppearanceByAlias(_UpdateAppearance, ByAlias):
+    """UpdateAppearance with ByAlias scope."""
+
+
+class _UpdateAppearanceByAgentId(_UpdateAppearance, ByAgentId):
+    """UpdateAppearance with ByAgentId scope."""
+
+
+UpdateAppearanceOp: TypeAlias = (
+    _UpdateAppearanceLocalOwner
+    | _UpdateAppearanceAliasOwner
+    | _UpdateAppearancePersistentOwner
+    | _UpdateAppearanceById
+    | _UpdateAppearanceByAlias
+    | _UpdateAppearanceByAgentId
+)
+
+
+class _ExtractSubcircuit(GroupRequest, _SinglePolicy):
+    """Fields for extract subcircuit."""
+
+    op: Literal["extract_subcircuit"]
+
+
+class _ExtractSubcircuitLocalOwner(_ExtractSubcircuit, _LocalOwner):
+    """ExtractSubcircuit with LocalOwner scope."""
+
+
+class _ExtractSubcircuitAliasOwner(_ExtractSubcircuit, _AliasOwner):
+    """ExtractSubcircuit with AliasOwner scope."""
+
+
+class _ExtractSubcircuitPersistentOwner(_ExtractSubcircuit, _PersistentOwner):
+    """ExtractSubcircuit with PersistentOwner scope."""
+
+
+ExtractSubcircuitOp: TypeAlias = (
+    _ExtractSubcircuitLocalOwner
+    | _ExtractSubcircuitAliasOwner
+    | _ExtractSubcircuitPersistentOwner
+)
+
+
+class _AutoPartition(_PartitionInput):
+    """Fields for auto partition."""
+
+    op: Literal["auto_partition"]
+
+
+class _AutoPartitionLocalOwner(_AutoPartition, _LocalOwner):
+    """AutoPartition with LocalOwner scope."""
+
+
+class _AutoPartitionAliasOwner(_AutoPartition, _AliasOwner):
+    """AutoPartition with AliasOwner scope."""
+
+
+class _AutoPartitionPersistentOwner(_AutoPartition, _PersistentOwner):
+    """AutoPartition with PersistentOwner scope."""
+
+
+AutoPartitionOp: TypeAlias = (
+    _AutoPartitionLocalOwner | _AutoPartitionAliasOwner | _AutoPartitionPersistentOwner
+)
+
+
+class _EditPla(TypedDict):
+    """Fields for edit pla."""
+
+    op: Literal["edit_pla"]
+    target: ItemSelector
+    cells: Sequence[PlaCell]
+
+
+class _EditPlaLocalOwner(_EditPla, _LocalOwner):
+    """EditPla with LocalOwner scope."""
+
+
+class _EditPlaAliasOwner(_EditPla, _AliasOwner):
+    """EditPla with AliasOwner scope."""
+
+
+class _EditPlaPersistentOwner(_EditPla, _PersistentOwner):
+    """EditPla with PersistentOwner scope."""
+
+
+EditPlaOp: TypeAlias = _EditPlaLocalOwner | _EditPlaAliasOwner | _EditPlaPersistentOwner
+
+
+class _WriteRomWords(TypedDict):
+    """Fields for write rom words."""
+
+    op: Literal["write_rom"]
+    target: ItemSelector
+    address: int
+    mode: Literal["overlay", "replace"]
+    words: Sequence[int | str]
+
+
+class _WriteRomWordsLocalOwner(_WriteRomWords, _LocalOwner):
+    """WriteRomWords with LocalOwner scope."""
+
+
+class _WriteRomWordsAliasOwner(_WriteRomWords, _AliasOwner):
+    """WriteRomWords with AliasOwner scope."""
+
+
+class _WriteRomWordsPersistentOwner(_WriteRomWords, _PersistentOwner):
+    """WriteRomWords with PersistentOwner scope."""
+
+
+WriteRomWordsOp: TypeAlias = (
+    _WriteRomWordsLocalOwner | _WriteRomWordsAliasOwner | _WriteRomWordsPersistentOwner
+)
+
+
+class _WriteRomHex(TypedDict):
+    """Fields for write rom hex."""
+
+    op: Literal["write_rom"]
+    target: ItemSelector
+    address: int
+    mode: Literal["overlay", "replace"]
+    hex_path: File
+
+
+class _WriteRomHexLocalOwner(_WriteRomHex, _LocalOwner):
+    """WriteRomHex with LocalOwner scope."""
+
+
+class _WriteRomHexAliasOwner(_WriteRomHex, _AliasOwner):
+    """WriteRomHex with AliasOwner scope."""
+
+
+class _WriteRomHexPersistentOwner(_WriteRomHex, _PersistentOwner):
+    """WriteRomHex with PersistentOwner scope."""
+
+
+WriteRomHexOp: TypeAlias = (
+    _WriteRomHexLocalOwner | _WriteRomHexAliasOwner | _WriteRomHexPersistentOwner
+)
+
+PlanOp: TypeAlias = (
+    LayoutCircuitOp
+    | SetAppearanceOp
+    | ResetAppearanceOp
+    | UpdateAppearanceOp
+    | ExtractSubcircuitOp
+    | AutoPartitionOp
+)
+
+PatchOp: TypeAlias = (
+    AddComponentOp
+    | AddSourcePluginOp
+    | AddRecordedPluginOp
+    | UpdatePluginOp
+    | MoveComponentOp
+    | UpdateComponentOp
+    | RemoveComponentOp
+    | AddWireOp
+    | RemoveWireOp
+    | ConnectPortsOp
+    | ConnectNetOp
+    | RouteNetsOp
+    | AddCircuitOp
+    | RenameCircuitOp
+    | RemoveCircuitOp
+    | SetMainCircuitOp
+    | SetCircuitLabelOp
+    | EditPlaOp
+    | WriteRomWordsOp
+    | WriteRomHexOp
+    | PlanOp
+)
+
+
+def _selector(selector: Owner) -> Target:
     if isinstance(selector, AgentId):
         return {"agent_id": selector.value}
-    return {"id" if isinstance(selector, int) else "alias": selector}
+    if type(selector) is int:
+        return {"id": selector}
+    if isinstance(selector, str):
+        return {"alias": selector}
+    raise TypeError("An ID must be an integer, alias or AgentId.")
+
+
+_INTEGER_FIELDS: frozenset[str] = frozenset(
+    [
+        "id",
+        "port",
+        "circuit",
+        "circuit_id",
+        "position",
+        "origin",
+        "from",
+        "to",
+        "x",
+        "y",
+        "delta",
+        "self_port",
+        "bits",
+        "address",
+        "words",
+        "row",
+        "column",
+        "width",
+        "height",
+        "offset",
+        "pin_at",
+        "symbol_at",
+        "color",
+        "stroke",
+        "fill",
+        "high_ticks",
+        "low_ticks",
+        "inputs",
+        "outputs",
+        "terms",
+        "contents",
+        "column_gap",
+        "row_gap",
+        "max_wire_length",
+        "max_wire_span",
+        "max_crossings",
+        "max_fanout_direct",
+        "max_components_per_sheet",
+        "max_external_ports",
+        "congestion_passes",
+        "address_bits",
+        "size",
+        "mapping",
+    ]
+)
+
+
+def _target_fields(target: Target | Owner) -> Target:
+    if isinstance(target, Mapping):
+        if len(target) != 1 or not set(target) <= {"id", "agent_id", "alias"}:
+            raise ValueError("Supply one id, agent_id or alias.")
+        return target
+    return _selector(target)
 
 
 def _tunnel_name(name: str | None, tunnel_name: str | None) -> str | None:
@@ -3005,33 +4541,31 @@ def _tunnel_name(name: str | None, tunnel_name: str | None) -> str | None:
 
 
 class PatchBuilder:
-    """Build a single atomic batch. A string circuit is a batch-local alias.
+    """Build a single atomic batch. A string owner is a batch-local alias.
 
     Use endpoint dictionaries such as {"alias": "a", "port": "io"}.
     Pass an AuthoringPolicy with congested or auto routing to allow
     tunnel fallback on automatic routes. Guided paths always require wires.
     """
 
-    ops: list[Data]
     fallback: RouteFallback
 
     def __init__(
         self,
-        circuit: Owner = 1,
+        owner: Owner = 1,
         *,
         policy: AuthoringPolicy | RoutingPolicy | None = None,
     ) -> None:
         """Choose the default owner (ID 1 or an alias) and optional policy for subsequent edits."""
-        self.ops = []
-        self._circuit = circuit
+        self._ops: list[PatchOp] = []
+        _selector(owner)
+        self._owner = owner
         self._aliases: set[str] = set()
         if isinstance(policy, RoutingPolicy):
             policy = AuthoringPolicy(policy)
         self._policy = (
             deepcopy(policy) if policy and policy.routing.intent == "strict" else policy
         )
-        self._related: dict[tuple[Owner, str, Owner], list[int]] = {}
-        self._created: dict[tuple[Owner, str, Owner], int] = {}
         self.fallback = "error"
         if (
             policy
@@ -3041,20 +4575,53 @@ class PatchBuilder:
             self.fallback = "tunnel"
 
     def _alias(self) -> str:
-        index = len(self.ops)
+        index = len(self._ops)
         while f"_item_{index}" in self._aliases:
             index += 1
         return f"_item_{index}"
 
-    def _encode(self, owner: Owner, item: Any) -> Any:
-        def axis(expr: int | Axis, name: str) -> int | Data:
-            if isinstance(expr, int):
+    @property
+    def ops(self) -> tuple[PatchOp, ...]:
+        """Read a recursively immutable snapshot, suitable for slicing and replay."""
+        return tuple(self._ops)
+
+    def append(self, operation: PatchOp) -> PatchBuilder:
+        """Append a fully specified operation without applying the builder defaults."""
+        snapshot = cast(PatchOp, self._encode(self._owner, operation))
+        self._remember(snapshot)
+        return self
+
+    def pop_plan(self) -> PlanOp:
+        """Remove the last operation for planning, retaining the prefix."""
+        if not self._ops or self._ops[-1]["op"] not in (
+            "layout_circuit",
+            "auto_partition",
+            "extract_subcircuit",
+            "set_appearance",
+            "update_appearance",
+            "reset_appearance",
+        ):
+            raise ValueError("Expected a plannable operation.")
+        return cast(PlanOp, self._ops.pop())
+
+    def _remember(self, op: PatchOp) -> None:
+        for binding in (op, *(op.get("groups") or ())):
+            for key in ("alias", "instance_alias"):
+                alias = binding.get(key)
+                if isinstance(alias, str):
+                    self._aliases.add(alias)
+        self._ops.append(op)
+
+    def _encode(self, owner: Owner, item: object, key: str = "") -> object:
+        def axis(expr: int | Axis, name: str) -> object:
+            if type(expr) is int:
                 return expr
+            if not isinstance(expr, Axis) or type(expr.delta) is not int:
+                raise TypeError("Coordinates and deltas require integers.")
             if expr.axis != name:
                 raise ValueError(f"Expected a {name} coordinate.")
-            selector = CircuitBuilder(self, owner)._target(expr.ref)
             return _supplied(
-                of=selector,
+                of=expr.ref,
                 feature=expr.feature,
                 port=expr.port,
                 delta=expr.delta or None,
@@ -3063,26 +4630,44 @@ class PatchBuilder:
                 snap=expr.snap,
             )
 
-        if isinstance(item, Placement):
-            return {"x": axis(item.x, "x"), "y": axis(item.y, "y")}
-        if isinstance(item, ViaX):
-            return {"x": axis(item.x, "x")}
-        if isinstance(item, ViaY):
-            return {"y": axis(item.y, "y")}
-        if isinstance(item, dict):
-            return {k: self._encode(owner, v) for k, v in item.items()}
-        if isinstance(item, list):
-            return [self._encode(owner, v) for v in item]
+        if isinstance(item, (ComponentRef, WireRef)):
+            if item.circuit._patch is not self or item.circuit.selector != owner:
+                raise ValueError("Reference belongs to another owner or patch.")
+            item = _selector(item.selector)
+        elif isinstance(item, PortRef):
+            item = {
+                **cast(Target, self._encode(owner, item.component)),
+                "port": item.port,
+            }
+        elif isinstance(item, Placement):
+            item = {"x": axis(item.x, "x"), "y": axis(item.y, "y")}
+        elif isinstance(item, ViaX):
+            item = {"x": axis(item.x, "x")}
+        elif isinstance(item, ViaY):
+            item = {"y": axis(item.y, "y")}
+        if isinstance(item, Mapping):
+            return MappingProxyType(
+                {k: self._encode(owner, v, k) for k, v in item.items()}
+            )
+        if isinstance(item, Sequence) and not isinstance(item, str):
+            if isinstance(item, (bytes, bytearray)):
+                raise TypeError("Expected a protocol sequence.")
+            return tuple(self._encode(owner, v, key) for v in item)
+        if isinstance(item, bool) and key in _INTEGER_FIELDS:
+            raise TypeError(f"{key} requires an integer.")
         return item
 
-    def _routing(self, op: str, fields: Data) -> None:
+    def _routing(self, op: str, fields: dict[str, object]) -> None:
         bound = self._policy or AuthoringPolicy()
-        provided = fields.get("policy")
+        provided = cast(dict[str, object] | None, fields.get("policy"))
         auto = op == "auto_partition"
-        routing = (
-            (provided.get("routing", {}) if auto else provided)
-            if provided is not None
-            else bound.routing.to_dict()
+        routing = cast(
+            dict[str, object],
+            (
+                (provided.get("routing", {}) if auto else provided)
+                if provided is not None
+                else bound.routing.to_dict()
+            ),
         )
         intent = fields.get("intent") or routing.get("intent", "legacy")
         if intent == "strict" or (
@@ -3105,91 +4690,11 @@ class PatchBuilder:
             )
             fields["fallback"] = "error" if fixed else self.fallback
 
-    def _index(self, owner: Owner, op: str, fields: Data) -> None:
-        index = len(self.ops)
-
-        def link(key: tuple[Owner, str, Owner], created: bool = False) -> None:
-            entries = self._related.setdefault(key, [])
-            if not entries or entries[-1] != index:
-                entries.append(index)
-            if created:
-                self._created[key] = index
-
-        def component(
-            target: Data, kind: str = "component", created: bool = False
-        ) -> None:
-            if "id" in target:
-                link((owner, kind, target["id"]), created)
-            elif "agent_id" in target:
-                link((owner, kind, AgentId(target["agent_id"])), created)
-            elif isinstance(target.get("alias"), str):
-                link((owner, kind, target["alias"]), created)
-
-        if op != "add_circuit":
-            link((owner, "circuit", owner))
-        if op in (
-            "add_component",
-            "add_plugin",
-            "update_component",
-            "move_component",
-            "remove_component",
-            "update_plugin",
-        ):
-            component(fields, created=op.startswith("add_"))
-        if op == "add_component" and fields.get("kind") == "Subcircuit":
-            child = fields.get("circuit_id", fields.get("circuit_target_alias"))
-            if "circuit_agent_id" in fields:
-                child = AgentId(fields["circuit_agent_id"])
-            if child is not None:
-                link((child, "circuit", child))
-        if op in ("write_rom", "edit_pla"):
-            component(fields["target"])
-        if op == "remove_wire":
-            component(fields, "wire")
-        if op == "connect_ports":
-            component(fields["from"])
-            component(fields["to"])
-        for key in ("pinned", "keep_facing"):
-            for target in fields.get(key) or ():
-                component(target)
-        for column in fields.get("columns") or ():
-            for target in column:
-                component(target)
-
-        def net_selectors(net: Data) -> None:
-            for target in net.get("endpoints") or ():
-                component(target)
-            if net.get("root") is not None:
-                component(net["root"])
-            for tap in net.get("taps") or ():
-                component(tap.get("endpoint", {}))
-
-        if op == "connect_net":
-            net_selectors(fields)
-        for net in fields.get("nets") or ():
-            if isinstance(net, dict):
-                net_selectors(net)
-            else:
-                for target in net:
-                    component(target)
-        if op in ("set_appearance", "update_appearance"):
-            for placement in fields.get("ports") or fields.get("bindings") or ():
-                component(placement.get("pin", {}))
-        if op in ("add_circuit", "extract_subcircuit", "auto_partition"):
-            for group in fields.get("groups") or [fields]:
-                for target in group.get("components", ()):
-                    component(target)
-                for boundary in group.get("boundaries") or ():
-                    component(boundary.get("endpoint", {}))
-                if isinstance(alias := group.get("alias"), str):
-                    link((alias, "circuit", alias), True)
-                if isinstance(instance := group.get("instance_alias"), str):
-                    component({"alias": instance}, created=True)
-
     def _add(
-        self, op: str, circuit: Owner | None = None, **fields: Any
+        self, op: str, owner: Owner | None = None, **fields: object
     ) -> PatchBuilder:
-        owner = self._circuit if circuit is None else circuit
+        owner = self._owner if owner is None else owner
+        _selector(owner)
         if op in ("rename_circuit", "remove_circuit", "set_main_circuit"):
             fields.update(_selector(owner))
         elif op != "add_circuit":
@@ -3205,25 +4710,8 @@ class PatchBuilder:
             "auto_partition",
         ):
             self._routing(op, fields)
-        for key in (
-            "position",
-            "from",
-            "to",
-            "trunk",
-            "waypoints",
-            "nets",
-            "taps",
-            "boundaries",
-            "groups",
-        ):
-            if key in fields:
-                fields[key] = self._encode(owner, fields[key])
-        self._index(owner, op, fields)
-        for binding in (fields, *(fields.get("groups") or ())):
-            for key in ("alias", "instance_alias"):
-                if isinstance(alias := binding.get(key), str):
-                    self._aliases.add(alias)
-        self.ops.append({"op": op, **_supplied(**fields)})
+        operation = {"op": op, **_supplied(**fields)}
+        self._remember(cast(PatchOp, self._encode(owner, operation)))
         return self
 
     def add_circuit(self, name: str, alias: str | None = None) -> PatchBuilder:
@@ -3236,19 +4724,30 @@ class PatchBuilder:
         position: Position,
         *,
         alias: str | None = None,
-        properties: Data | None = None,
-        circuit: Owner | None = None,
-        **target: Any,
+        properties: DocumentProperties | None = None,
+        owner: Owner | None = None,
+        child: Owner | None = None,
     ) -> PatchBuilder:
-        """Place a built-in with protocol properties. A Subcircuit also needs a circuit target."""
+        """Place a built-in with protocol properties. A Subcircuit also needs a child selector."""
+        if (kind == "Subcircuit") != (child is not None):
+            raise ValueError("Only a Subcircuit requires a child selector.")
+        fields = {}
+        if child is not None:
+            _selector(child)
+            if isinstance(child, AgentId):
+                fields["circuit_agent_id"] = child.value
+            elif isinstance(child, str):
+                fields["circuit_target_alias"] = child
+            else:
+                fields["circuit_id"] = child
         return self._add(
             "add_component",
-            circuit,
+            owner,
             kind=kind,
             position=position,
             alias=alias,
             properties=properties,
-            **target,
+            **fields,
         )
 
     def add_plugin(
@@ -3256,19 +4755,29 @@ class PatchBuilder:
         tool: str,
         position: Position,
         *,
-        source: Data | None = None,
+        source: PluginSource | PluginSourceInfo | None = None,
         facing: Facing | None = None,
-        font: Mapping[str, object] | None = None,
+        font: FontFields | None = None,
         color: Sequence[int] | None = None,
         properties: Mapping[str, str] | None = None,
         alias: str | None = None,
-        circuit: Owner | None = None,
-        **fields: Any,
+        owner: Owner | None = None,
+        label: str | None = None,
+        plugin: str | None = None,
+        version: str | None = None,
     ) -> PatchBuilder:
         """Place a Wasm tool by source or recorded plugin and version with string properties."""
+        if (source is None and (plugin is None or version is None)) or (
+            source is not None and (plugin is not None or version is not None)
+        ):
+            raise ValueError("Supply source or plugin and version.")
+        if properties is not None and any(
+            type(v) is not str for v in properties.values()
+        ):
+            raise TypeError("Plugin properties require strings.")
         return self._add(
             "add_plugin",
-            circuit,
+            owner,
             tool=tool,
             position=position,
             source=source,
@@ -3277,46 +4786,63 @@ class PatchBuilder:
             color=color,
             properties=properties,
             alias=alias,
-            **fields,
+            plugin=plugin,
+            version=version,
+            label=label,
         )
 
     def set_appearance(
         self,
-        circuit: Owner | None = None,
+        owner: Owner | None = None,
         *,
         require_all_pins: bool | None = None,
-        **layout: Any,
+        width: int | None = None,
+        height: int | None = None,
+        title: str | None = None,
+        fill: RGB | None = None,
+        stroke: RGB | None = None,
+        pin_labels: bool | None = None,
+        ports: Sequence[Binding] | None = None,
     ) -> PatchBuilder:
         """Set a grid-aligned symbol using width, height, title, colors and Pin placements."""
         return self._add(
-            "set_appearance", circuit, require_all_pins=require_all_pins, **layout
+            "set_appearance",
+            owner,
+            require_all_pins=require_all_pins,
+            width=width,
+            height=height,
+            title=title,
+            fill=fill,
+            stroke=stroke,
+            pin_labels=pin_labels,
+            ports=ports,
         )
 
     def update_appearance(
         self,
-        circuit: Owner | None = None,
+        owner: Owner | None = None,
         *,
-        bindings: Sequence[Data],
-        preserve_artwork: bool = True,
+        bindings: Sequence[BindingEdit],
+        preserve_artwork: Literal[True] = True,
     ) -> PatchBuilder:
         """Move exact drawing bindings on an existing custom symbol."""
         return self._add(
             "update_appearance",
-            circuit,
+            owner,
             bindings=bindings,
             preserve_artwork=preserve_artwork,
         )
 
-    def reset_appearance(self, circuit: Owner | None = None) -> PatchBuilder:
+    def reset_appearance(self, owner: Owner | None = None) -> PatchBuilder:
         """Restore the default symbol while preserving parent wire coordinates."""
-        return self._add("reset_appearance", circuit)
+        return self._add("reset_appearance", owner)
 
     def connect_ports(
         self,
-        source: Data,
-        target: Data,
+        source: Endpoint,
+        target: Endpoint,
         *,
-        circuit: Owner | None = None,
+        owner: Owner | None = None,
         fallback: RouteFallback | None = None,
         intent: Intent | None = None,
         style: RouteStyle | None = None,
@@ -3327,12 +4853,12 @@ class PatchBuilder:
         trunk: Trunk | None = None,
         route_mode: RouteMode | None = None,
         corner: RouteCorner | None = None,
-        **options: Any,
+        explain: bool | None = None,
     ) -> PatchBuilder:
         """Connect two endpoint mappings via waypoints or a trunk. Returns this builder."""
         return self._add(
             "connect_ports",
-            circuit,
+            owner,
             **{"from": source, "to": target},
             fallback=fallback,
             intent=intent,
@@ -3340,14 +4866,14 @@ class PatchBuilder:
             policy=policy.to_dict() if policy else None,
             tunnel_name=_tunnel_name(name, tunnel_name),
             **_guide_fields(waypoints, trunk, route_mode, corner),
-            **options,
+            explain=explain,
         )
 
     def connect_net(
         self,
-        endpoints: Sequence[Data],
+        endpoints: Sequence[Endpoint],
         *,
-        circuit: Owner | None = None,
+        owner: Owner | None = None,
         fallback: RouteFallback | None = None,
         intent: Intent | None = None,
         style: RouteStyle | None = None,
@@ -3357,19 +4883,18 @@ class PatchBuilder:
         waypoints: Sequence[Waypoint] | None = None,
         trunk: Trunk | None = None,
         route_mode: RouteMode | None = None,
-        root: Data | None = None,
-        taps: Sequence[Data] | None = None,
+        root: Endpoint | None = None,
+        taps: Sequence[TapRequest] | None = None,
         allow_reverse: bool | None = None,
         name_mode: Literal["automatic", "exact"] | None = None,
         hard_limits: HardLimits | None = None,
         explain: bool | None = None,
         corner: RouteCorner | None = None,
-        **options: Any,
     ) -> PatchBuilder:
         """Route 2–64 endpoints along an optional trunk. Waypoints require two endpoints."""
         return self._add(
             "connect_net",
-            circuit,
+            owner,
             root=root,
             taps=taps,
             allow_reverse=allow_reverse,
@@ -3383,17 +4908,16 @@ class PatchBuilder:
             policy=policy.to_dict() if policy else None,
             tunnel_name=_tunnel_name(name, tunnel_name),
             **_guide_fields(waypoints, trunk, route_mode, corner),
-            **options,
         )
 
     def layout_circuit(
         self,
-        circuit: Owner,
-        nets: Sequence[Sequence[Data]] | None = None,
+        owner: Owner,
+        nets: Sequence[Sequence[Endpoint]] | None = None,
         *,
-        columns: Sequence[Sequence[Data]] | None = None,
-        keep_facing: Sequence[Data] | None = None,
-        pinned: Sequence[Data] | None = None,
+        columns: Sequence[Sequence[Target]] | None = None,
+        keep_facing: Sequence[Target] | None = None,
+        pinned: Sequence[Target] | None = None,
         origin: Point | None = None,
         column_gap: int | None = None,
         row_gap: int | None = None,
@@ -3404,7 +4928,7 @@ class PatchBuilder:
         """Place components using explicit endpoint lists or current connectivity."""
         return self._add(
             "layout_circuit",
-            circuit,
+            owner,
             nets=nets,
             columns=columns,
             keep_facing=keep_facing,
@@ -3419,9 +4943,9 @@ class PatchBuilder:
 
     def route_nets(
         self,
-        circuit: Owner,
-        nets: Sequence[Data],
-        policy: RoutingPolicy | RoutingOptions | Data | None = None,
+        owner: Owner,
+        nets: Sequence[NetRequest],
+        policy: RoutingPolicy | RoutingOptions | None = None,
         *,
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
@@ -3432,7 +4956,7 @@ class PatchBuilder:
             policy = self._policy.routing
         return self._add(
             "route_nets",
-            circuit,
+            owner,
             order=order,
             explain=explain,
             nets=nets,
@@ -3442,9 +4966,9 @@ class PatchBuilder:
 
     def auto_partition(
         self,
-        circuit: Owner,
-        groups: Sequence[Data] | None = None,
-        policy: AuthoringPolicy | AuthoringOptions | Data | None = None,
+        owner: Owner,
+        groups: Sequence[GroupRequest] | None = None,
+        policy: AuthoringPolicy | AuthoringOptions | None = None,
         name_prefix: str | None = None,
         *,
         intent: Intent | None = None,
@@ -3454,7 +4978,7 @@ class PatchBuilder:
             policy = self._policy
         return self._add(
             "auto_partition",
-            circuit,
+            owner,
             groups=groups,
             intent=intent,
             policy=policy.to_dict() if isinstance(policy, AuthoringPolicy) else policy,
@@ -3464,22 +4988,22 @@ class PatchBuilder:
     def extract_subcircuit(
         self,
         name: str,
-        components: Sequence[Data],
+        components: Sequence[Target],
         *,
         alias: str | None = None,
         instance_alias: str | None = None,
-        circuit: Owner | None = None,
+        owner: Owner | None = None,
         fallback: RouteFallback | None = None,
         intent: Intent | None = None,
         policy: RoutingPolicy | None = None,
-        boundaries: Sequence[Data] | None = None,
-        appearance: Data | None = None,
+        boundaries: Sequence[BoundarySelection] | None = None,
+        appearance: SymbolLayout | None = None,
         position: Point | None = None,
     ) -> PatchBuilder:
         """Move selected components to a child and reconnect the replacement instance."""
         return self._add(
             "extract_subcircuit",
-            circuit,
+            owner,
             name=name,
             components=components,
             alias=alias,
@@ -3493,29 +5017,59 @@ class PatchBuilder:
         )
 
     def _part(
-        self, ref: ComponentRef | Owner | Mapping[str, object], circuit: Owner | None
-    ) -> Data:
+        self, ref: ComponentRef | Owner | ItemSelector, owner: Owner | None
+    ) -> ItemSelector:
         if isinstance(ref, ComponentRef):
             return CircuitBuilder(
-                self, self._circuit if circuit is None else circuit
+                self, self._owner if owner is None else owner
             )._target(ref)
-        return dict(ref) if isinstance(ref, Mapping) else _selector(ref)
+        if isinstance(ref, Mapping):
+            if len(ref) != 1 or not set(ref) <= {"id", "agent_id", "alias", "label"}:
+                raise ValueError("Expected a single component selector.")
+            return ref
+        return _selector(ref)
+
+    @overload
+    def write_rom(
+        self,
+        ref: ComponentRef | Owner | ItemSelector,
+        *,
+        address: int,
+        mode: Literal["overlay", "replace"],
+        words: Sequence[int | str],
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Write words or one external image, exclusively."""
+
+    @overload
+    def write_rom(
+        self,
+        ref: ComponentRef | Owner | ItemSelector,
+        *,
+        address: int,
+        mode: Literal["overlay", "replace"],
+        hex_path: File,
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Write words or one external image, exclusively."""
 
     def write_rom(
         self,
-        ref: ComponentRef | Owner | Mapping[str, object],
+        ref: ComponentRef | Owner | ItemSelector,
         *,
         address: int,
         mode: Literal["overlay", "replace"],
         words: Sequence[int | str] | None = None,
         hex_path: File | None = None,
-        circuit: Owner | None = None,
+        owner: Owner | None = None,
     ) -> PatchBuilder:
         """Write explicit words or a v2.0 raw file into document ROM."""
+        if (words is None) == (hex_path is None):
+            raise ValueError("Choose exactly one of words and hex_path.")
         return self._add(
             "write_rom",
-            circuit,
-            target=self._part(ref, circuit),
+            owner,
+            target=self._part(ref, owner),
             address=address,
             mode=mode,
             words=words,
@@ -3524,26 +5078,34 @@ class PatchBuilder:
 
     def edit_pla(
         self,
-        ref: ComponentRef | Owner | Mapping[str, object],
+        ref: ComponentRef | Owner | ItemSelector,
         *,
-        cells: Sequence[Mapping[str, object]],
-        circuit: Owner | None = None,
+        cells: Sequence[PlaCell],
+        owner: Owner | None = None,
     ) -> PatchBuilder:
         """Change selected zero-based term and plane cells."""
-        return self._add(
-            "edit_pla", circuit, target=self._part(ref, circuit), cells=cells
-        )
+        for cell in cells:
+            if cell["plane"] == "or":
+                if type(cell["value"]) is not bool:
+                    raise TypeError("OR cells require booleans.")
+            elif cell["plane"] != "and" or cell["value"] not in (
+                "direct",
+                "inverted",
+                "disconnected",
+            ):
+                raise TypeError("AND cells require an input code.")
+        return self._add("edit_pla", owner, target=self._part(ref, owner), cells=cells)
 
     def program_pla(
         self,
-        ref: ComponentRef | Owner | Mapping[str, object],
+        ref: ComponentRef | Owner | ItemSelector,
         *,
         inputs: int,
         terms: int,
         outputs: int,
-        input_plane: Sequence[Sequence[str]],
+        input_plane: Sequence[Sequence[AndValue]],
         output_plane: Sequence[Sequence[bool]],
-        circuit: Owner | None = None,
+        owner: Owner | None = None,
     ) -> PatchBuilder:
         """Resize and replace both complete planes in one update."""
         return self.update_component(
@@ -3554,8 +5116,8 @@ class PatchBuilder:
                 "input_plane": input_plane,
                 "output_plane": output_plane,
             },
-            circuit=circuit,
-            **self._part(ref, circuit),
+            owner=owner,
+            target=cast(Target, self._part(ref, owner)),
         )
 
     def set_label(
@@ -3563,96 +5125,107 @@ class PatchBuilder:
         text: str | None = None,
         *,
         up: Facing | None = None,
-        font: Mapping[str, object] | None = None,
+        font: FontFields | None = None,
         color: RGB | None = None,
-        circuit: Owner | None = None,
+        owner: Owner | None = None,
     ) -> PatchBuilder:
         """Edit the definition label shown inside its instances."""
         return self._add(
-            "set_circuit_label", circuit, text=text, up=up, font=font, color=color
+            "set_circuit_label", owner, text=text, up=up, font=font, color=color
         )
 
     def move_component(
-        self, position: Position, *, circuit: Owner | None = None, **target: Any
+        self, position: Position, *, owner: Owner | None = None, target: Target | Owner
     ) -> PatchBuilder:
         """Move one selected component using host rerouting."""
-        return self._add("move_component", circuit, position=position, **target)
+        return self._add(
+            "move_component", owner, position=position, **_target_fields(target)
+        )
 
     def update_component(
         self,
-        properties: Mapping[str, object],
+        properties: DocumentProperties | PlaProgram,
         *,
-        circuit: Owner | None = None,
-        **target: Any,
+        owner: Owner | None = None,
+        target: Target | Owner,
     ) -> PatchBuilder:
         """Apply related properties in one operation."""
         return self._add(
-            "update_component", circuit, properties=dict(properties), **target
+            "update_component",
+            owner,
+            properties=dict(properties),
+            **_target_fields(target),
         )
 
     def update_plugin(
         self,
         properties: Mapping[str, str] | None = None,
         *,
-        circuit: Owner | None = None,
+        owner: Owner | None = None,
         label: str | None = None,
         facing: Facing | None = None,
-        font: Mapping[str, object] | None = None,
+        font: FontFields | None = None,
         color: Sequence[int] | None = None,
-        **target: Any,
+        target: Target | Owner,
     ) -> PatchBuilder:
         """Edit raw plugin values and separate document fields."""
+        if properties is not None and any(
+            type(v) is not str for v in properties.values()
+        ):
+            raise TypeError("Plugin properties require strings.")
         return self._add(
             "update_plugin",
-            circuit,
+            owner,
             properties=properties,
             label=label,
             facing=facing,
             font=font,
             color=color,
-            **target,
+            **_target_fields(target),
         )
 
-    def rename_circuit(self, name: str, circuit: Owner | None = None) -> PatchBuilder:
+    def rename_circuit(self, name: str, owner: Owner | None = None) -> PatchBuilder:
         """Rename a definition selected by ID, alias or persistent ID."""
-        return self._add("rename_circuit", circuit, name=name)
+        return self._add("rename_circuit", owner, name=name)
 
-    def remove_circuit(self, circuit: Owner | None = None) -> PatchBuilder:
+    def remove_circuit(self, owner: Owner | None = None) -> PatchBuilder:
         """Remove an unused definition."""
-        return self._add("remove_circuit", circuit)
+        return self._add("remove_circuit", owner)
 
-    def set_main_circuit(self, circuit: Owner | None = None) -> PatchBuilder:
+    def set_main_circuit(self, owner: Owner | None = None) -> PatchBuilder:
         """Choose the project main definition."""
-        return self._add("set_main_circuit", circuit)
+        return self._add("set_main_circuit", owner)
 
     def set_property(
         self,
         key: str,
-        value: Any,
+        value: PropertyValue,
         *,
-        circuit: Owner | None = None,
-        **target: Any,
+        owner: Owner | None = None,
+        target: Target | Owner,
     ) -> PatchBuilder:
         """Target a component by id, agent_id or alias."""
-        return self._add("update_component", circuit, properties={key: value}, **target)
+        return self._add(
+            "update_component", owner, properties={key: value}, **_target_fields(target)
+        )
 
     def remove_component(
-        self, *, circuit: Owner | None = None, **target: Any
+        self, *, owner: Owner | None = None, target: Target | Owner
     ) -> PatchBuilder:
         """Remove the component identified by id, agent_id or batch alias."""
-        return self._add("remove_component", circuit, **target)
+        return self._add("remove_component", owner, **_target_fields(target))
 
     def add_wire(
-        self, start: Position, end: Position, circuit: Owner | None = None
+        self, start: Position, end: Position, owner: Owner | None = None
     ) -> PatchBuilder:
         """Add an orthogonal segment. The final patch normalizes touching segments."""
-        return self._add("add_wire", circuit, **{"from": start, "to": end})
+        return self._add("add_wire", owner, **{"from": start, "to": end})
 
     def remove_wire(
-        self, *, circuit: Owner | None = None, **target: Any
+        self, *, owner: Owner | None = None, target: Target | Owner
     ) -> PatchBuilder:
         """Remove a wire by id or agent_id in the chosen definition."""
-        return self._add("remove_wire", circuit, **target)
+        return self._add("remove_wire", owner, **_target_fields(target))
 
 
 @dataclass(frozen=True)
@@ -3775,8 +5348,8 @@ class Boundary:
     label: str | None = None
     pin_at: Point | None = None
     symbol_at: Point | None = None
-    inside_guide: Data | None = None
-    outside_guide: Data | None = None
+    inside_guide: Guide | None = None
+    outside_guide: Guide | None = None
     bits: int | None = None
     output: bool | None = None
 
@@ -3790,8 +5363,8 @@ class PartitionGroup:
     alias: str | None = None
     instance_alias: str | None = None
     position: Point | None = None
-    boundaries: Sequence[Boundary | Data] | None = None
-    appearance: Data | None = None
+    boundaries: Sequence[Boundary | BoundarySelection] | None = None
+    appearance: SymbolLayout | None = None
 
 
 class _Source(TypedDict):
@@ -3825,6 +5398,126 @@ class PolylineHandle:
     stop: int
 
 
+class _IdentityIndex:
+    """Scoped lookup and directed history of a single successful submission."""
+
+    def __init__(self, result: PatchResult) -> None:
+        """Build indices once, without resolving any selector again on the host."""
+        journal = result["identity"]
+        self.objects = journal["objects"]
+        self.changes = result["changes"]
+        self._by_key: dict[tuple[str, Owner], set[int]] = {}
+        self._uses: dict[int, list[IdentityUse]] = {}
+        self._edges: dict[int, dict[int, list[LineageEdge]]] = {}
+        self._geometry: dict[str, dict[str, object]] = {}
+        for i, obj in enumerate(self.objects):
+            keys: list[Owner] = [
+                AgentId(obj["agent_id"]),
+                *obj["local_ids"],
+                *obj["aliases"],
+            ]
+            for key in keys:
+                self._by_key.setdefault((obj["kind"], key), set()).add(i)
+        for use in journal["operations"]:
+            self._uses.setdefault(use["object"], []).append(use)
+        for edge in journal["lineage"]:
+            self._edges.setdefault(edge["from"], {}).setdefault(
+                edge["step"], []
+            ).append(edge)
+        for sheet in result.get("final", []):
+            self._geometry[sheet["agent_id"]] = {
+                "id": sheet["circuit"],
+                "circuit": sheet["circuit"],
+                "agent_id": sheet["agent_id"],
+            }
+            for part in sheet["components"]:
+                self._geometry[part["agent_id"]] = dict(part)
+            for wire in sheet["wires"]:
+                self._geometry[wire["agent_id"]] = {"circuit": sheet["circuit"], **wire}
+
+    def resolve(
+        self, owner: Owner, kind: str, key: Owner
+    ) -> tuple[int | None, FinalStatus]:
+        """Intersect owner and item generations before testing liveness."""
+        candidates = self._by_key.get((kind, key), set())
+        owners = self._by_key.get(("circuit", owner), set())
+        if not candidates or not owners:
+            return None, "unknown"
+        scope = {self.objects[i]["agent_id"] for i in owners}
+        matches = [i for i in candidates if self.objects[i]["owner_agent_id"] in scope]
+        if not matches:
+            return None, "wrong_scope"
+        if len(matches) != 1:
+            return None, "ambiguous"
+        return matches[0], "present"
+
+    def walk(self, index: int) -> tuple[set[int], set[int], FinalStatus]:
+        """Apply simultaneous edges in step order, even when a split retains its own ID."""
+        reached = {index}
+        live = {index}
+        pending = list(self._edges.get(index, {}))
+        heapify(pending)
+        scheduled = set(pending)
+        status: FinalStatus = "present"
+        while pending:
+            step = heappop(pending)
+            next_live = set(live)
+            destinations: set[int] = set()
+            for source in live:
+                edges = self._edges.get(source, {}).get(step)
+                if not edges:
+                    continue
+                next_live.discard(source)
+                for edge in edges:
+                    target = edge["to"]
+                    if target is not None:
+                        destinations.add(target)
+                        reached.add(target)
+                        if edge["kind"] == "move":
+                            status = "moved"
+                        elif edge["kind"] == "merge":
+                            status = "merged"
+                        elif edge["kind"] == "split":
+                            status = "split"
+            live = next_live | destinations
+            for target in destinations:
+                for later in self._edges.get(target, {}):
+                    if later > step and later not in scheduled:
+                        scheduled.add(later)
+                        heappush(pending, later)
+        present = {i for i in live if self.objects[i]["present"]}
+        if not present:
+            status = "removed"
+        elif len(present) > 1:
+            status = "split"
+        return reached, present, status
+
+    def indices(
+        self, indices: set[int], roles: Sequence[IdentityRole] | None
+    ) -> list[int]:
+        """Collect each matching change once, in submission order."""
+        return sorted(
+            {
+                use["op_index"]
+                for i in indices
+                for use in self._uses.get(i, [])
+                if roles is None or use["role"] in roles
+            }
+        )
+
+    def final(self, index: int) -> FinalComponent:
+        """Read only geometry explicitly included by this reply."""
+        _, live, status = self.walk(index)
+        if not live:
+            return {"status": "removed"}
+        rows = [self._geometry.get(self.objects[i]["agent_id"]) for i in sorted(live)]
+        if any(row is None for row in rows):
+            return {"status": "not_projected"}
+        if self.objects[index]["kind"] == "wire":
+            return cast(FinalComponent, {"status": status, "survivors": rows})
+        return cast(FinalComponent, {"status": status, **(rows[0] or {})})
+
+
 class EditBatch(AbstractContextManager["EditBatch"]):
     """Collect edits across sheets and send one atomic patch on successful context exit.
 
@@ -3852,13 +5545,17 @@ class EditBatch(AbstractContextManager["EditBatch"]):
         if not dry_run and not {"diff", "final"}.intersection(self._inspect):
             self._inspect.append("final")
         self.patch = PatchBuilder(policy=policy)
+        self._cache: _IdentityIndex | None = None
+        self._submitted: tuple[PatchOp, ...] = ()
         self.result = None
 
     def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
         """Submit once on clean exit. Propagate Python and host errors to the caller."""
         if exc_type is None:
+            self._submitted = self.patch.ops
+            self._cache = None
             self.result = self._project.patch(
-                self.patch,
+                self._submitted,
                 self._dry_run,
                 guard=self._guard,
                 inspect=self._inspect,
@@ -3868,18 +5565,42 @@ class EditBatch(AbstractContextManager["EditBatch"]):
         """Select a definition by persistent ID without a lookup."""
         return CircuitBuilder(self.patch, AgentId(id))
 
-    def operation_for(self, error: CliError) -> Data | None:
-        """Look up the submitted operation. Check attribution for inferred indices."""
+    def operation_for(self, error: CliError) -> PatchOp | None:
+        """Return an operation only for a proven unique cause."""
         index = error.details.get("op_index")
-        return (
-            self.patch.ops[index]
-            if type(index) is int and 0 <= index < len(self.patch.ops)
-            else None
-        )
+        if (
+            error.details.get("attribution") == "exact"
+            and type(index) is int
+            and 0 <= index < len(self._submitted)
+        ):
+            return self._submitted[index]
+        return None
 
-    def _key(
+    def operations_for(self, error: CliError) -> list[PatchOp]:
+        """Include both the contract owner and reported contributors, in submission order."""
+        indices = [
+            *error.details.get("op_indices", []),
+            error.details.get("constraint_op_index"),
+        ]
+        if error.details.get("attribution") == "exact":
+            indices.append(error.details.get("op_index"))
+        return [
+            self._submitted[i]
+            for i in sorted(
+                {i for i in indices if type(i) is int and 0 <= i < len(self._submitted)}
+            )
+        ]
+
+    def _identity(self) -> _IdentityIndex:
+        if self.result is None:
+            raise RuntimeError("The batch has no successful result.")
+        if self._cache is None:
+            self._cache = _IdentityIndex(self.result)
+        return self._cache
+
+    def _resolve(
         self, ref: ComponentRef | WireRef | CircuitBuilder
-    ) -> tuple[Owner, str, Owner]:
+    ) -> tuple[int | None, FinalStatus]:
         sheet = ref if isinstance(ref, CircuitBuilder) else ref.circuit
         if sheet._patch is not self.patch:
             raise ValueError("Reference belongs to another patch.")
@@ -3890,65 +5611,48 @@ class EditBatch(AbstractContextManager["EditBatch"]):
             if isinstance(ref, WireRef)
             else "component"
         )
-        return sheet.selector, kind, ref.selector
+        _selector(sheet.selector)
+        _selector(ref.selector)
+        return self._identity().resolve(sheet.selector, kind, ref.selector)
 
-    def change(self, ref: ComponentRef | CircuitBuilder) -> PatchChange:
-        """Get the creation change for a reference created by this batch."""
-        if self.result is None:
-            raise RuntimeError("The batch has no successful result.")
-        return self.result["changes"][self.patch._created[self._key(ref)]]
+    def change(self, ref: ComponentRef | WireRef | CircuitBuilder) -> PatchChange:
+        """Get the unique creation change. Existing items have no creation in this batch."""
+        i, status = self._resolve(ref)
+        if i is None:
+            raise KeyError(status)
+        index = self._identity()
+        created = index.indices({i}, ["create"])
+        if len(created) != 1:
+            raise KeyError("No unique creation in this patch.")
+        return index.changes[created[0]]
 
-    def final(self, ref: ComponentRef) -> FinalComponent:
-        """Read final geometry by scoped identity, or report extraction or removal."""
-        if self.result is None:
-            raise RuntimeError("The batch has no successful result.")
-        owner, _, key = self._key(ref)
-        data = cast(Data, self.result)
-        aliases = data["aliases"]
-        if isinstance(owner, str):
-            owner = aliases[owner][1]
-        if isinstance(key, str):
-            sheet_id, key = aliases[key]
-            if isinstance(owner, int) and sheet_id != owner:
-                raise ValueError("Alias belongs to another circuit.")
-        for sheet in data["final"]:
-            if (owner.value if isinstance(owner, AgentId) else owner) != sheet[
-                "agent_id" if isinstance(owner, AgentId) else "circuit"
-            ]:
-                continue
-            owner = sheet["circuit"]
-            for part in sheet["components"]:
-                if (key.value if isinstance(key, AgentId) else key) == part[
-                    "agent_id" if isinstance(key, AgentId) else "id"
-                ]:
-                    return cast(FinalComponent, {**part, "status": "present"})
-            break
-        for move in data["moved"]:
-            if (
-                move["circuit"] == owner
-                and (key.value if isinstance(key, AgentId) else key)
-                == move["agent_id" if isinstance(key, AgentId) else "id"]
-            ):
-                return {
-                    "status": "moved",
-                    "circuit": move["to"][0],
-                    "id": move["to"][1],
-                }
-        return {"status": "removed"}
+    def final(self, ref: ComponentRef | WireRef | CircuitBuilder) -> FinalComponent:
+        """Resolve final geometry, wire survivors or a precise lookup status."""
+        index, status = self._resolve(ref)
+        return {"status": status} if index is None else self._identity().final(index)
 
     def changes_for(
-        self, ref: ComponentRef | WireRef | CircuitBuilder | PolylineHandle
+        self,
+        ref: ComponentRef | WireRef | CircuitBuilder | PolylineHandle,
+        roles: Sequence[IdentityRole] | None = None,
+        follow: bool = False,
     ) -> list[PatchChange]:
-        """Return emitted changes for this selector or polyline in operation order."""
-        if self.result is None:
-            raise RuntimeError("The batch has no successful result.")
+        """Read direct references and effects. Set follow to traverse directed lineage."""
+        index = self._identity()
         if isinstance(ref, PolylineHandle):
-            self._key(ref.circuit)
-            return self.result["changes"][ref.start : ref.stop]
-        return [
-            self.result["changes"][i]
-            for i in self.patch._related.get(self._key(ref), [])
-        ]
+            self._resolve(ref.circuit)
+            return (
+                index.changes[ref.start : ref.stop]
+                if roles is None or "create" in roles
+                else []
+            )
+        i, status = self._resolve(ref)
+        if i is None:
+            if status == "unknown":
+                return []
+            raise ValueError(status)
+        reached = index.walk(i)[0] if follow else {i}
+        return [index.changes[k] for k in index.indices(reached, roles)]
 
     def circuit(self, selector_or_alias: Selector) -> CircuitBuilder:
         """Select a numeric circuit ID or an earlier alias, e.g. batch.circuit(1)."""
@@ -3970,6 +5674,7 @@ class CircuitBuilder:
     def __init__(self, patch: PatchBuilder, selector: Owner) -> None:
         """Bind a low-level patch to a circuit ID or local alias. Usually use batch.circuit."""
         self._patch = patch
+        _selector(selector)
         self.selector = selector
 
     def component(self, selector: Selector) -> ComponentRef:
@@ -3990,28 +5695,25 @@ class CircuitBuilder:
         """Use a netlist terminal's exact routing name on this sheet."""
         return self.by_agent_id(net_endpoint["agent_id"])[net_endpoint["routing_port"]]
 
-    def _target(self, ref: ComponentRef | WireRef) -> Data:
-        if (
-            ref.circuit._patch is not self._patch
-            or ref.circuit.selector != self.selector
-        ):
-            raise ValueError("Component belongs to another circuit or patch.")
-        return _selector(ref.selector)
+    def _target(self, ref: ComponentRef | WireRef) -> Target:
+        return cast(Target, self._patch._encode(self.selector, ref))
 
-    def _endpoint(self, ref: PortRef) -> Data:
-        return {**self._target(ref.component), "port": ref.port}
+    def _endpoint(self, ref: PortRef) -> Endpoint:
+        return cast(Endpoint, self._patch._encode(self.selector, ref))
 
-    def _endpoints(self, net: Net) -> list[Data]:
-        ports = net.endpoints if isinstance(net, NetSpec) else net
-        return [self._endpoint(port) for port in ports]
+    def _endpoints(self, net: Net) -> list[Endpoint]:
+        return [
+            self._endpoint(port)
+            for port in (net.endpoints if isinstance(net, NetSpec) else net)
+        ]
 
     def _add(
         self,
         kind: str,
         at: Position,
         alias: str | None,
-        properties: Data,
-        **target: Any,
+        properties: DocumentProperties,
+        child: Owner | None = None,
     ) -> ComponentRef:
         if alias is None:
             alias = self._patch._alias()
@@ -4019,9 +5721,9 @@ class CircuitBuilder:
             kind,
             at,
             alias=alias,
-            circuit=self.selector,
+            owner=self.selector,
             properties=properties,
-            **target,
+            child=child,
         )
         return self.component(alias)
 
@@ -4035,7 +5737,7 @@ class CircuitBuilder:
         facing: Facing | None = None,
         output: bool | None = None,
         value: int | None = None,
-        props: Mapping[str, object] | None = None,
+        props: DocumentProperties | None = None,
         alias: str | None = None,
     ) -> ComponentRef:
         """Place a component at (x, y) within ±1000000. Explicit keywords override props.
@@ -4047,7 +5749,7 @@ class CircuitBuilder:
         properties.update(
             _supplied(label=label, bits=bits, facing=facing, output=output, value=value)
         )
-        return self._add(kind, at, alias, properties)
+        return self._add(kind, at, alias, cast(DocumentProperties, properties))
 
     def add_subcircuit(
         self,
@@ -4063,16 +5765,12 @@ class CircuitBuilder:
             if target._patch is not self._patch:
                 raise ValueError("Child definition belongs to another patch.")
             target = target.selector
-        key = "circuit_id" if isinstance(target, int) else "circuit_target_alias"
-        if isinstance(target, AgentId):
-            key = "circuit_agent_id"
-            target = target.value
         return self._add(
             "Subcircuit",
             at,
             alias,
-            _supplied(label=label, facing=facing),
-            **{key: target},
+            cast(DocumentProperties, _supplied(label=label, facing=facing)),
+            target,
         )
 
     def add_plugin(
@@ -4084,7 +5782,7 @@ class CircuitBuilder:
         label: str | None = None,
         props: Mapping[str, str] | None = None,
         facing: Facing | None = None,
-        font: Mapping[str, object] | None = None,
+        font: FontFields | None = None,
         color: Sequence[int] | None = None,
         alias: str | None = None,
         version: str | None = None,
@@ -4099,7 +5797,7 @@ class CircuitBuilder:
             tool,
             at,
             alias=alias,
-            circuit=self.selector,
+            owner=self.selector,
             label=label,
             properties=dict(props or {}),
             facing=facing,
@@ -4107,9 +5805,31 @@ class CircuitBuilder:
             color=color,
             version=version,
             plugin=plugin if isinstance(plugin, str) else None,
-            source=None if isinstance(plugin, str) else dict(plugin),
+            source=None if isinstance(plugin, str) else plugin,
         )
         return self.component(alias)
+
+    @overload
+    def write_rom(
+        self,
+        ref: ComponentRef,
+        *,
+        address: int,
+        mode: Literal["overlay", "replace"],
+        words: Sequence[int | str],
+    ) -> None:
+        """Write words or one external image, exclusively."""
+
+    @overload
+    def write_rom(
+        self,
+        ref: ComponentRef,
+        *,
+        address: int,
+        mode: Literal["overlay", "replace"],
+        hex_path: File,
+    ) -> None:
+        """Write words or one external image, exclusively."""
 
     def write_rom(
         self,
@@ -4121,20 +5841,20 @@ class CircuitBuilder:
         hex_path: File | None = None,
     ) -> None:
         """Write explicit document words, preserving unspecified addresses in overlay mode."""
-        self._patch.write_rom(
-            ref,
-            address=address,
-            mode=mode,
-            words=words,
-            hex_path=hex_path,
-            circuit=self.selector,
-        )
+        if words is not None and hex_path is None:
+            self._patch.write_rom(
+                ref, address=address, mode=mode, words=words, owner=self.selector
+            )
+        elif hex_path is not None and words is None:
+            self._patch.write_rom(
+                ref, address=address, mode=mode, hex_path=hex_path, owner=self.selector
+            )
+        else:
+            raise ValueError("Choose exactly one of words and hex_path.")
 
-    def edit_pla(
-        self, ref: ComponentRef, *, cells: Sequence[Mapping[str, object]]
-    ) -> None:
+    def edit_pla(self, ref: ComponentRef, *, cells: Sequence[PlaCell]) -> None:
         """Edit individual input or output cells, indexed from zero."""
-        self._patch.edit_pla(ref, cells=cells, circuit=self.selector)
+        self._patch.edit_pla(ref, cells=cells, owner=self.selector)
 
     def program_pla(
         self,
@@ -4143,7 +5863,7 @@ class CircuitBuilder:
         inputs: int,
         terms: int,
         outputs: int,
-        input_plane: Sequence[Sequence[str]],
+        input_plane: Sequence[Sequence[AndValue]],
         output_plane: Sequence[Sequence[bool]],
     ) -> None:
         """Set both term-major planes and dimensions in one update."""
@@ -4154,7 +5874,7 @@ class CircuitBuilder:
             outputs=outputs,
             input_plane=input_plane,
             output_plane=output_plane,
-            circuit=self.selector,
+            owner=self.selector,
         )
 
     def set_label(
@@ -4162,21 +5882,21 @@ class CircuitBuilder:
         text: str | None = None,
         *,
         up: Facing | None = None,
-        font: Mapping[str, object] | None = None,
+        font: FontFields | None = None,
         color: RGB | None = None,
     ) -> None:
         """Change the circuit label, preserving omitted style fields."""
-        self._patch.set_label(
-            text, up=up, font=font, color=color, circuit=self.selector
-        )
+        self._patch.set_label(text, up=up, font=font, color=color, owner=self.selector)
 
     def move(self, ref: ComponentRef, at: Position) -> None:
         """Move a component and let the host reroute surviving connections."""
-        self._patch.move_component(at, circuit=self.selector, **self._target(ref))
+        self._patch.move_component(at, owner=self.selector, target=self._target(ref))
 
-    def update(self, ref: ComponentRef, props: Mapping[str, object]) -> None:
+    def update(self, ref: ComponentRef, props: DocumentProperties | PlaProgram) -> None:
         """Update a group of component properties together."""
-        self._patch.update_component(props, circuit=self.selector, **self._target(ref))
+        self._patch.update_component(
+            props, owner=self.selector, target=self._target(ref)
+        )
 
     def update_plugin(
         self,
@@ -4185,39 +5905,39 @@ class CircuitBuilder:
         props: Mapping[str, str] | None = None,
         label: str | None = None,
         facing: Facing | None = None,
-        font: Mapping[str, object] | None = None,
+        font: FontFields | None = None,
         color: Sequence[int] | None = None,
     ) -> None:
         """Update plugin properties or document styling."""
         self._patch.update_plugin(
             props,
-            circuit=self.selector,
+            owner=self.selector,
             label=label,
             facing=facing,
             font=font,
             color=color,
-            **self._target(ref),
+            target=self._target(ref),
         )
 
     def remove(self, ref: ComponentRef) -> None:
         """Remove one selected component."""
-        self._patch.remove_component(circuit=self.selector, **self._target(ref))
+        self._patch.remove_component(owner=self.selector, target=self._target(ref))
 
     def remove_wire(self, wire: WireRef | int) -> None:
         """Remove a wire by a scoped reference or numeric ID."""
         ref = self.wire(id=wire) if isinstance(wire, int) else wire
-        self._patch.remove_wire(circuit=self.selector, **self._target(ref))
+        self._patch.remove_wire(owner=self.selector, target=self._target(ref))
 
     def reset_appearance(self) -> None:
         """Restore the default symbol without moving parent wires."""
         self._patch.reset_appearance(self.selector)
 
     def _boundaries(
-        self, choices: Sequence[Boundary | Data] | None
-    ) -> list[Data] | None:
+        self, choices: Sequence[Boundary | BoundarySelection] | None
+    ) -> list[BoundarySelection] | None:
         if choices is None:
             return None
-        result: list[Data] = []
+        result: list[dict[str, object]] = []
         for b in choices:
             if isinstance(b, Boundary):
                 result.append(
@@ -4233,11 +5953,8 @@ class CircuitBuilder:
                     )
                 )
             else:
-                item = b.copy()
-                if isinstance(item.get("endpoint"), PortRef):
-                    item["endpoint"] = self._endpoint(item["endpoint"])
-                result.append(item)
-        return result
+                result.append(dict(b))
+        return cast(list[BoundarySelection], result)
 
     def extract(
         self,
@@ -4246,8 +5963,8 @@ class CircuitBuilder:
         *,
         alias: str | None = None,
         instance_alias: str | None = None,
-        boundaries: Sequence[Boundary | Data] | None = None,
-        appearance: Data | None = None,
+        boundaries: Sequence[Boundary | BoundarySelection] | None = None,
+        appearance: SymbolLayout | None = None,
         position: Point | None = None,
         fallback: RouteFallback | None = None,
         intent: Intent | None = None,
@@ -4259,7 +5976,7 @@ class CircuitBuilder:
         self._patch.extract_subcircuit(
             name,
             [self._target(ref) for ref in refs],
-            circuit=self.selector,
+            owner=self.selector,
             alias=alias,
             instance_alias=instance_alias,
             boundaries=self._boundaries(boundaries),
@@ -4285,7 +6002,7 @@ class CircuitBuilder:
 
     def add_wire(self, start: Position, end: Position) -> None:
         """Add one raw orthogonal segment without routing or obstacle checks."""
-        self._patch.add_wire(start, end, circuit=self.selector)
+        self._patch.add_wire(start, end, owner=self.selector)
 
     def add_polyline(
         self, points: Sequence[Point], *, corner: Literal["hv", "vh"] = "hv"
@@ -4331,7 +6048,7 @@ class CircuitBuilder:
         self._patch.connect_ports(
             self._endpoint(src),
             self._endpoint(dst),
-            circuit=self.selector,
+            owner=self.selector,
             fallback=fallback,
             style=style,
             name=name,
@@ -4374,7 +6091,7 @@ class CircuitBuilder:
             name_mode=name_mode,
             hard_limits=hard_limits,
             explain=explain,
-            circuit=self.selector,
+            owner=self.selector,
             fallback=fallback,
             style=style,
             name=name,
@@ -4388,20 +6105,26 @@ class CircuitBuilder:
         )
 
     def update_appearance(
-        self, *, bindings: Sequence[AppearancePort], preserve_artwork: bool = True
+        self,
+        *,
+        bindings: Sequence[AppearancePort],
+        preserve_artwork: Literal[True] = True,
     ) -> None:
         """Update exact positions in drawing coordinates without replacing artwork."""
         self._patch.update_appearance(
             self.selector,
-            bindings=[
-                _supplied(
-                    pin=self._target(b.pin),
-                    position=b.position,
-                    side=b.side,
-                    offset=b.offset,
-                )
-                for b in bindings
-            ],
+            bindings=cast(
+                list[BindingEdit],
+                [
+                    _supplied(
+                        pin=self._target(b.pin),
+                        position=b.position,
+                        side=b.side,
+                        offset=b.offset,
+                    )
+                    for b in bindings
+                ],
+            ),
             preserve_artwork=preserve_artwork,
         )
 
@@ -4440,7 +6163,7 @@ class CircuitBuilder:
             stroke=stroke,
             pin_labels=pin_labels,
             require_all_pins=require_all_pins,
-            ports=placements,
+            ports=cast(list[Binding], placements),
         )
 
     def layout(
@@ -4466,11 +6189,17 @@ class CircuitBuilder:
             **asdict(config),
         )
 
-    def _taps(self, taps: Sequence[Tap] | None) -> list[Data] | None:
+    def _taps(self, taps: Sequence[Tap] | None) -> list[TapRequest] | None:
         return (
             None
             if taps is None
-            else [{"endpoint": self._endpoint(t.endpoint), "at": t.at} for t in taps]
+            else [
+                {
+                    "endpoint": self._endpoint(t.endpoint),
+                    "at": cast(PatchPoint, self._patch._encode(self.selector, t.at)),
+                }
+                for t in taps
+            ]
         )
 
     def route_nets(
@@ -4483,9 +6212,9 @@ class CircuitBuilder:
         intent: Intent | None = None,
     ) -> None:
         """Route endpoint lists or NetSpecs together. A supplied policy overrides the batch default."""
-        requests: list[Data] = []
+        requests: list[NetRequest] = []
         for net in nets:
-            request: Data = {"endpoints": self._endpoints(net)}
+            request: dict[str, object] = {"endpoints": self._endpoints(net)}
             if isinstance(net, NetSpec):
                 request.update(
                     _supplied(
@@ -4501,7 +6230,7 @@ class CircuitBuilder:
                 request.update(
                     _guide_fields(net.waypoints, net.trunk, net.route_mode, net.corner)
                 )
-            requests.append(request)
+            requests.append(cast(NetRequest, request))
         self._patch.route_nets(
             self.selector, requests, policy, intent=intent, order=order, explain=explain
         )
@@ -4535,7 +6264,11 @@ class CircuitBuilder:
             ]
         )
         self._patch.auto_partition(
-            self.selector, selections, policy, name_prefix, intent=intent
+            self.selector,
+            cast(list[GroupRequest] | None, selections),
+            policy,
+            name_prefix,
+            intent=intent,
         )
 
 
@@ -4834,7 +6567,7 @@ class TestCase(_Steps, total=False):
     circuit: Selector
     reset: bool
     auto_settle: bool
-    setup: Sequence[TestStep | Data]
+    setup: Sequence[TestStep]
     trace_window: int
     watch: Sequence[Watch]
     vcd: VcdConfig
@@ -5032,7 +6765,7 @@ class Simulation:
         circuit: Selector | None = None,
         reset: bool | None = None,
         auto_settle: bool | None = None,
-        setup: Sequence[TestStep | Data] | None = None,
+        setup: Sequence[TestStep] | None = None,
         explain_on_failure: bool | ExplanationOptions | None = None,
         trace_window: int | None = None,
         watch: Sequence[Watch] | None = None,

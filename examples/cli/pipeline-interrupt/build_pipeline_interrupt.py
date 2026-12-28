@@ -60,7 +60,7 @@ class Layout:
             patch.add_component(
                 "Text",
                 (x, y),
-                circuit=circuit,
+                owner=circuit,
                 properties={
                     "text": text,
                     "halign": "left",
@@ -383,7 +383,7 @@ def clear_of_wires(bounds: list[list[int]], wires: list[sdk.WireSnapshot], dx: i
 
 def move_component(patch: sdk.PatchBuilder, circuit: int, key: int, position: sdk.Point) -> None:
     # Text has no writable position property. Use the dedicated move operation.
-    patch.ops.append({"op": "move_component", "circuit": circuit, "id": key, "position": position})
+    patch.move_component(position, owner=circuit, target=key)
 
 
 def finish_titles(project: sdk.Project) -> None:
@@ -392,7 +392,7 @@ def finish_titles(project: sdk.Project) -> None:
     for sheet in indexed(project).values():
         for c in sheet["components"]:
             if c["kind"] == "Text":
-                patch.set_property("font", {"size": 17}, circuit=sheet["id"], id=c["id"])
+                patch.set_property("font", {"size": 17}, owner=sheet["id"], target=c["id"])
     project.patch(patch)
     moves = sdk.PatchBuilder()
     for sheet in indexed(project).values():
@@ -479,7 +479,7 @@ class Sheet:
         if key in self.plan.facing:
             props["facing"] = self.plan.facing[key]
         target = sheets[c["circuit_name"]].id if "circuit_name" in c else None
-        patch.add_component(c["kind"], pos, properties=props, circuit_id=target)
+        patch.add_component(c["kind"], pos, properties=props, child=target)
 
     def place(
         self,
@@ -644,7 +644,7 @@ def arrange_dashboard(
     positions[stats_id] = [780, 1740]
     for i, c in parts.items():
         if c["kind"] == "Text":
-            patch.remove_component(id=i)
+            patch.remove_component(target=i)
         else:
             move_component(patch, main.id, i, positions[i])
     plan.add_titles(patch, main.id)
