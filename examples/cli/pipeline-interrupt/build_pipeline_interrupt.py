@@ -703,6 +703,7 @@ def arrange_dashboard(
                 bind(cpu_id, port, side, 50 + 80 * j)
     for group, height in ((cpu, 820), (stats, 210)):
         children[group["instance_id"]].set_appearance(
+            replace_artwork=True,
             width=2000,
             height=height,
             ports=bindings[group["instance_id"]],

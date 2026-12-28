@@ -738,12 +738,57 @@ fn python_force_rejects_symlink_escapes_before_publishing() {
 }
 
 #[test]
-fn appearance_snapshot_preserves_a_child_package_when_adding_an_input() {
+fn w4_sdk_distinguishes_omitted_ports_and_materializes_mixed_defaults() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("materialize.py"),
+        r#"
+import slew as s
+with s.managed() as ctx, ctx.client.create("symbol.lrs") as p:
+    with p.edit() as batch:
+        sheet = batch.circuit(1)
+        sheet.add("Pin", (0, 0))
+        sheet.add("Pin", (40, 0), facing="south")
+    default = p.snapshot()["circuits"][0]["appearance"]
+    assert all(not port["requires_replacement"] for port in default["ports"])
+    patch = s.PatchBuilder()
+    sheet = s.CircuitBuilder(patch, 1)
+    sheet.update_appearance(bindings=[s.AppearancePort(sheet.component(1), position=(90, 110))],
+                            materialize_default=True)
+    assert patch.ops[0]["materialize_default"]
+    result = p.patch(patch)["changes"][0]
+    assert result["materialized_default"] and result["default_appearance"] == default
+    assert result["slots"][1]["drawing"] == default["ports"][1]["editable_drawing"]
+    assert result["slots"][0]["drawing"] == [90, 110]
+    patch = s.PatchBuilder()
+    sheet = s.CircuitBuilder(patch, 1)
+    sheet.set_appearance(replace_artwork=True, ports=[])
+    try: p.patch(patch)
+    except s.CliError as e: assert e.details["missing_pins"] == [1, 2]
+    else: raise AssertionError("Explicit empty port list accepted")
+    patch.pop_plan()
+    sheet.set_appearance(replace_artwork=True)
+    assert "ports" not in patch.ops[0]
+    generated = p.patch(patch)["changes"][0]
+    assert generated["generated_pins"] == [1, 2] and not generated["require_all_pins"]
+    assert not generated["materialized_default"]
+    with p.edit() as batch:
+        batch.circuit(1).reset_appearance()
+    assert p.snapshot()["circuits"][0]["appearance"] == default
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "materialize.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
+fn w4_sdk_replays_an_explicit_recipe_and_extends_bindings_in_place() {
     let fixture = Fixture::new();
     fs::write(
         fixture.0.join("extend.py"),
         r#"
-from slew import AppearancePort, CircuitAppearanceSnapshot, managed
+from slew import AppearancePort, CircuitAppearanceSnapshot, PatchBuilder, managed
 
 with managed() as ctx, ctx.client.create("extend.lrs", main="Top") as project:
     with project.edit() as batch:
@@ -759,23 +804,25 @@ with managed() as ctx, ctx.client.create("extend.lrs", main="Top") as project:
             ports=[AppearancePort(a, "west", 20), AppearancePort(y, "east", 60)],
         )
 
-    circuit = next(c for c in project.snapshot()["circuits"] if c["name"] == "Child")
+    created = batch.result["changes"][-1]
+    assert created["op"] == "set_appearance"
+    recipe = created["recipe"]
+    assert recipe["title"] == "Both" and recipe["require_all_pins"]
+    circuit = project.snapshot("Child", fields=["artwork", "components", "interface_bounds"])["circuits"][0]
     symbol: CircuitAppearanceSnapshot = circuit["appearance"]
-    assert symbol["custom"] and symbol["title"] == "Both"
-    assert symbol["size"] == circuit["interface_size"] == [160, 120]
-    assert symbol["bounds"] == circuit["interface_bounds"] == [[0, 0], [160, 120]]
+    assert symbol["kind"] == "custom" and "title" not in symbol and "recipe" not in symbol
+    assert symbol["local_bounds"] == circuit["interface_bounds"] == [[0, 0], [160, 120]]
+    replay = PatchBuilder(circuit["id"]).set_appearance(**recipe, replace_artwork=True)
+    plan = project.plan(replay.pop_plan())
+    assert plan["proposal"]["recipe"] == recipe
+    assert plan["proposal"]["slots"] == symbol["ports"]
+    assert not project.patch(PatchBuilder(circuit["id"]).set_appearance(**recipe, replace_artwork=True))["changed"]
     gate_id = next(c["id"] for c in circuit["components"] if c["kind"] == "AND Gate")
     with project.edit() as batch:
         child = batch.circuit(circuit["id"])
         b = child.add("Pin", (0, 100), label="B")
         child.connect(b[0], child.component(gate_id)["in1"])
-        ports = [AppearancePort(child.component(p["pin"]), position=p["position"])
-                 for p in symbol["ports"]]
-        child.set_appearance(
-            width=symbol["width"], height=symbol["height"], title=symbol["title"],
-            fill=symbol["fill"], stroke=symbol["stroke"], pin_labels=symbol["pin_labels"],
-            ports=[*ports, AppearancePort(b, "west", 100)],
-        )
+        child.update_appearance(bindings=[AppearancePort(b, position=(0, 100))])
         top = batch.circuit(1)
         sub = top.add_subcircuit(child, (180, 60))
         for name, y_pos in [("A", 80), ("B", 160)]:
@@ -784,12 +831,11 @@ with managed() as ctx, ctx.client.create("extend.lrs", main="Top") as project:
         dst = top.add("Pin", (480, 120), label="Y", output=True, facing="west")
         top.connect(sub["Y"], dst[0])
 
-    updated = project.snapshot()["circuits"][1]["appearance"]
+    updated = project.snapshot("Child", fields=["artwork"])["circuits"][0]["appearance"]
     assert updated["ports"][:-1] == symbol["ports"]
-    assert updated["ports"][-1]["position"] == [0, 100]
-    assert updated["shape_count"] == symbol["shape_count"] + 1
-    for key in ("width", "height", "title", "fill", "stroke", "pin_labels"):
-        assert updated[key] == symbol[key]
+    assert updated["ports"][-1]["drawing"] == [0, 100]
+    assert updated["artwork"] == symbol["artwork"]
+    assert updated["shape_count"] == symbol["shape_count"]
     assert project.check()["ok"]
     assert project.metrics()["totals"]["overlapping_components"] == 0
     sim = project.simulation
@@ -1254,7 +1300,9 @@ with s.managed() as ctx,ctx.client.create("plans.lrs",id_seed="review") as p:
     assert all(n["explanation"]["measured"] is None for n in actual["changes"][-2]["nets"])
     snapshot=p.snapshot()
     child=snapshot["circuits"][1]
-    assert child["appearance"]["title"]=="U"
+    assert data["recipe"]["title"]=="U" and "recipe" not in actual["changes"][-1]
+    assert child["appearance"]["kind"]=="custom"
+    assert "title" not in child["appearance"]
     assert p.check()["ok"]
     p.save()
     with ctx.client.open("plans.lrs") as reopened:
@@ -1273,7 +1321,7 @@ with s.managed() as ctx,ctx.client.create("plans.lrs",id_seed="review") as p:
     art=now["circuits"][1]["appearance"]
     assert art["shape_count"]==child["appearance"]["shape_count"]
     assert art["ports"][1]==child["appearance"]["ports"][1]
-    try:p.patch([{"op":"set_appearance","circuit":2,"require_all_pins":True}])
+    try:p.patch([{"op":"set_appearance","circuit":2,"require_all_pins":True,"replace_artwork":True}])
     except s.CliError as e:assert len(e.details["missing_pins"])==2
     else:assert False
     assert p.snapshot()==now
@@ -1810,7 +1858,11 @@ p.write_rom(1,address=0,mode="overlay",words=(1,"0x2"))
 p.write_rom({"label":"rom"},address=0,mode="replace",hex_path="table.hex")
 p.edit_pla(2,cells=({"plane":"and","column":0,"row":0,"value":"direct"},{"plane":"or","column":0,"row":0,"value":True}))
 p.route_nets(1,[{"endpoints":[{"id":1,"port":0},{"label":"Output","port":"in"}]}],policy={"preset":"balanced"})
-p.update_appearance(1,bindings=[{"pin":{"alias":"in"},"position":(0,10)}])
+p.update_appearance(1,bindings=[{"pin":{"alias":"in"},"position":(0,10)}],materialize_default=True)
+standard:s.PatchOp={"op":"update_appearance","circuit":1,"bindings":[{"pin":{"id":1},"position":[100,110]}]}
+regen:s.PlanOp={"op":"set_appearance","id":1,"replace_artwork":True,"require_all_pins":False}
+bind:s.PlanOp={"op":"update_appearance","alias":"cell","materialize_default":True,"bindings":[]}
+p.reset_appearance(1)
 op:s.PatchOp={"op":"write_rom","circuit":1,"target":{"id":1},"words":[1],"mode":"replace","address":0}
 plan:s.PlanOp={"op":"layout_circuit","owner_agent_id":"k-example","pinned":[{"alias":"in"}],
     "partial_columns":[{"index":3,"members":[{"id":2}]}],"lock_x":[{"id":2}],"text":"flow",
@@ -1824,6 +1876,13 @@ result=cast(s.PatchResult,json.loads('{"identity":{"objects":[]},"changes":[]}')
 for obj in result["identity"]["objects"]:
     item: str=obj["agent_id"]
 for change in result["changes"]:
+    if change["op"]=="set_appearance":
+        recipe:s.SymbolRecipe=change["recipe"]
+        p.set_appearance(change["circuit"],**recipe,replace_artwork=True)
+    if change["op"]=="update_appearance":
+        fixed:bool=change["materialized_default"]
+        side:s.Facing=change["slots"][0]["geometric_side"]
+        edits:list[s.BindingChange]=change["binding_changes"]
     if change["op"]=="edit_pla":
         cells:list[s.PlaCell]=change["cells"]
     if change["op"]=="layout_circuit":
@@ -1835,6 +1894,8 @@ if "diff" in result:
     for delta in result["diff"]["fields"]:
         if delta["field"]=="rom_range":
             address:int=delta["start"]
+        if delta["field"]=="binding":
+            new_slot:list[int]|None=delta["after"]
         if delta["field"]=="artwork":
             art=delta["after"]
             if art is not None:
@@ -1861,6 +1922,11 @@ p.route_nets(1,[],policy={"invalid":True})
 p.connect_ports({"port":0},{"id":2,"port":0})
 p.add_plugin("tool",(0,0),properties={"bad":3})
 p.update_appearance(1,bindings=[{"pin":{"id":1},"side":"east"}])
+p.update_appearance(1,bindings=[],preserve_artwork=True)
+p.set_appearance(1,replace_artwork="yes")
+old:s.PatchOp={"op":"update_appearance","circuit":1,"bindings":[],"preserve_artwork":True}
+wrong:s.PlanOp={"op":"update_appearance","id":1,"bindings":[],"materialize_default":1}
+bad_symbol:s.PlanOp={"op":"set_appearance","circuit":1,"materialize_default":True}
 p.move_component((0,0),id=1)
 p.layout_circuit(1, lock_x=[1])
 p.layout_circuit(1, single_fanout={"rotate":True})

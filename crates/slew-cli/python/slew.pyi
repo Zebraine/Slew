@@ -386,30 +386,34 @@ class CircuitLabelSnapshot(TypedDict):
     color: list[int]
 
 class AppearancePortSnapshot(InterfacePort):
-    """Pin offset in the interface, plus position and side in the symbol drawing."""
+    """Ordered Pin identity with displayed and editable drawing coordinates."""
 
-    position: list[int]
-    side: Facing
+    agent_id: str
+    drawing: list[int]
+    editable_drawing: list[int]
+    requires_replacement: bool
+    geometric_side: Facing
 
-class _PackageFields(TypedDict, total=False):
-    """Rectangular package details when identifiable from the artwork."""
+class SymbolGeometry(TypedDict):
+    """Local bounds use east-facing offsets. Drawing bounds use the actual facing."""
 
-    width: int
-    height: int
-    title: str
-    fill: list[int]
-    stroke: list[int]
-    pin_labels: bool
-
-class CircuitAppearanceSnapshot(_PackageFields):
-    """Symbol bounds relative to the anchor and Pin bindings in interface order."""
-
-    custom: bool
-    bounds: list[list[int]]
-    size: list[int]
+    kind: Literal["default", "custom"]
+    local_bounds: list[list[int]]
+    drawing_bounds: list[list[int]]
     anchor: list[int]
     facing: Facing
+    editable_anchor: list[int]
+    editable_bounds: list[list[int]]
     shape_count: int
+
+class _ArtworkProjection(TypedDict, total=False):
+    """Include artwork in snapshot fields to read the ordered custom shapes."""
+
+    artwork: list[ShapeSource]
+
+class CircuitAppearanceSnapshot(SymbolGeometry, _ArtworkProjection):
+    """Structural symbol and Pin bindings in interface order."""
+
     ports: list[AppearancePortSnapshot]
 
 class CircuitSnapshot(TypedDict):
@@ -903,6 +907,7 @@ class ExtractedGroup(TypedDict):
     port_count: int
     generated_components: int
     boundary_pins: list[BoundaryPin]
+    symbol: SymbolGeometry
     slots: list[AppearancePortSnapshot]
     moved_components: list[MovedComponent]
     instance_id: int
@@ -1059,7 +1064,20 @@ class _PlacementOptions(TypedDict, total=False):
     circuit_agent_id: str
     circuit_target_alias: str
 
-class AddComponentChange(_Placement, _PlacementOptions):
+class BindingChange(TypedDict):
+    """Custom drawing coordinates before and after a binding edit."""
+
+    pin: int
+    before: list[int] | None
+    after: list[int] | None
+
+class _PinEffects(TypedDict, total=False):
+    """Reconciled bindings and changed contacts when the component is a Pin."""
+
+    binding_changes: list[BindingChange]
+    parent_contacts: list[ParentContactDelta]
+
+class AddComponentChange(_Placement, _PlacementOptions, _PinEffects):
     """Placed built-in or subcircuit instance."""
 
     op: Literal["add_component"]
@@ -1091,7 +1109,7 @@ class UpdatePluginChange(_OwnedChange, _PluginFields):
     properties: dict[str, str]
     facing: Facing
 
-class UpdateComponentChange(_OwnedChange):
+class UpdateComponentChange(_OwnedChange, _PinEffects):
     """Updated component properties."""
 
     op: Literal["update_component"]
@@ -1099,14 +1117,14 @@ class UpdateComponentChange(_OwnedChange):
     properties: DocumentProperties
     facing: Facing
 
-class MoveChange(_OwnedChange):
+class MoveChange(_OwnedChange, _PinEffects):
     """Requested destination of the moved component."""
 
     op: Literal["move_component"]
     id: int
     position: list[int]
 
-class RemoveChange(_OwnedChange):
+class RemoveChange(_OwnedChange, _PinEffects):
     """Removed local item."""
 
     op: Literal["remove_wire", "remove_component"]
@@ -1140,8 +1158,31 @@ class AddPolylineChange(_PlacementOptions):
     wire_agent_ids: list[str]
     collision_checks: bool
 
-class _AppearanceFields(TypedDict, total=False):
-    """Echoed custom package fields."""
+class SymbolRecipe(TypedDict):
+    """Resolved generator inputs for replay with the same local Pin IDs."""
+
+    width: int
+    height: int
+    title: str
+    fill: list[int]
+    stroke: list[int]
+    pin_labels: bool
+    ports: list[SideBinding]
+    require_all_pins: bool
+
+class _AppearanceResult(_OwnedChange):
+    """Resulting geometry, complete slots and effects at execution time."""
+
+    symbol: SymbolGeometry
+    slots: list[AppearancePortSnapshot]
+    binding_changes: list[BindingChange]
+    parent_contacts: list[ParentContactDelta]
+    bounds: list[list[int]]
+    interface_ports: list[InterfacePort]
+    materialized_default: bool
+
+class _PackageOptions(TypedDict, total=False):
+    """Generator inputs echoed when supplied."""
 
     title: str
     width: int
@@ -1150,18 +1191,36 @@ class _AppearanceFields(TypedDict, total=False):
     stroke: list[int]
     pin_labels: bool
     ports: list[PortPlacement]
+
+class SetAppearanceChange(_AppearanceResult, _PackageOptions):
+    """Creation recipe and all automatically assigned Pin IDs."""
+
+    op: Literal["set_appearance"]
+    recipe: SymbolRecipe
+    generated_pins: list[int]
     require_all_pins: bool
+    replace_artwork: bool
+
+class _DefaultSource(TypedDict, total=False):
+    """Original drawing and editable coordinates when fixing default styling."""
+
+    default_appearance: CircuitAppearanceSnapshot
+
+class UpdateAppearanceChange(_AppearanceResult, _DefaultSource):
+    """Exact binding edits that retain existing artwork."""
+
+    op: Literal["update_appearance"]
+    materialize_default: bool
     bindings: list[PortPlacement]
-    preserve_artwork: bool
 
-class AppearanceChange(_OwnedChange, _AppearanceFields):
-    """Updated or restored interface."""
+class ResetAppearanceChange(_AppearanceResult):
+    """Restored default interface."""
 
-    op: Literal["set_appearance", "reset_appearance", "update_appearance"]
-    slots: list[AppearancePortSnapshot]
-    parent_contacts: list[ParentContactDelta]
-    bounds: list[list[int]]
-    interface_ports: list[InterfacePort]
+    op: Literal["reset_appearance"]
+
+AppearanceChange: TypeAlias = (
+    SetAppearanceChange | UpdateAppearanceChange | ResetAppearanceChange
+)
 
 class PartialColumn(TypedDict):
     """An ordered prefix of component selectors at one logical level."""
@@ -1335,6 +1394,7 @@ class ExtractChange(_Wiring, _SinglePolicy, _ExtractionFields):
     instance_agent_id: str
     moved_components: list[MovedComponent]
     boundary_pins: list[BoundaryPin]
+    symbol: SymbolGeometry
     slots: list[AppearancePortSnapshot]
     components: list[ItemSelector]
 
@@ -1589,6 +1649,12 @@ class LabelDelta(TypedDict):
     after: CircuitLabelSnapshot | None
     circuit: int
 
+class BindingDelta(BindingChange):
+    """One normalized, circuit-scoped custom binding change."""
+
+    field: Literal["binding"]
+    circuit: int
+
 class ArtworkDelta(TypedDict):
     """Fields for artwork delta."""
 
@@ -1639,6 +1705,7 @@ class PlaCellDelta(TypedDict):
 
 DocumentDelta: TypeAlias = (
     LabelDelta
+    | BindingDelta
     | ArtworkDelta
     | PluginSourcesDelta
     | PropertyDelta
@@ -1879,6 +1946,17 @@ class Proposal(TypedDict, total=False):
     exclusions: list[Exclusion]
     boundaries: list[PlannedBoundary]
     position: list[int]
+    recipe: SymbolRecipe
+    generated_pins: list[int]
+    binding_changes: list[BindingChange]
+    materialized_default: bool
+    default_appearance: CircuitAppearanceSnapshot
+    require_all_pins: bool
+    replace_artwork: bool
+    materialize_default: bool
+    bounds: list[list[int]]
+    interface_ports: list[InterfacePort]
+    symbol: SymbolGeometry
     slots: list[AppearancePortSnapshot]
     parent_contacts: list[ParentContactDelta]
     budget: CutBudget
@@ -2543,7 +2621,7 @@ class RouteFailure(AttemptEvidence, total=False):
     tap_index: int
     tap_at: list[int]
     endpoint: Endpoint
-    selector: Endpoint | Target
+    selector: Endpoint | ItemSelector | _LocalOwner | _AliasOwner | _PersistentOwner
     endpoint_index: int
     waypoint_index: int
     conflict_point: list[int]
@@ -2563,7 +2641,10 @@ class ErrorDetails(RouteFailure, total=False):
     coordinate: float
     nearest: list[int]
     axis: Literal["x", "y"]
+    pin: int
+    conflicting_pin: int
     missing_pins: list[int]
+    foreign_pins: list[int]
     wire_count: int
     axes: list[Literal["x", "y"]]
     bounds: list[list[int]] | list[list[list[int]]]
@@ -2797,7 +2878,7 @@ class Project(AbstractContextManager[Project]):
     def snapshot(
         self, circuit: Selector | None = None, *, fields: Sequence[str] | None = None
     ) -> ProjectSnapshot:
-        """Read definitions, port names, bounds and source metadata for the current in-memory document."""
+        """Read current definitions. Include "artwork" in fields for ordered shapes under appearance."""
 
     def netlist(
         self,
@@ -3755,7 +3836,12 @@ SetCircuitLabelOp: TypeAlias = (
     | _SetCircuitLabelPersistentOwner
 )
 
-class _SetAppearance(SymbolLayout):
+class _ReplaceArtwork(TypedDict, total=False):
+    """Explicit authorization to regenerate existing custom artwork."""
+
+    replace_artwork: bool
+
+class _SetAppearance(SymbolLayout, _ReplaceArtwork):
     """Fields for set appearance."""
 
     op: Literal["set_appearance"]
@@ -3819,12 +3905,16 @@ ResetAppearanceOp: TypeAlias = (
     | _ResetAppearanceByAgentId
 )
 
-class _UpdateAppearance(TypedDict):
+class _MaterializeDefault(TypedDict, total=False):
+    """Opt in to making default styling fixed custom shapes."""
+
+    materialize_default: bool
+
+class _UpdateAppearance(_MaterializeDefault):
     """Fields for update appearance."""
 
     op: Literal["update_appearance"]
     bindings: Sequence[BindingEdit]
-    preserve_artwork: Literal[True]
 
 class _UpdateAppearanceLocalOwner(_UpdateAppearance, _LocalOwner):
     """UpdateAppearance with LocalOwner scope."""
@@ -4052,6 +4142,7 @@ class PatchBuilder:
         self,
         owner: Owner | None = None,
         *,
+        replace_artwork: bool = False,
         require_all_pins: bool | None = None,
         width: int | None = None,
         height: int | None = None,
@@ -4061,16 +4152,16 @@ class PatchBuilder:
         pin_labels: bool | None = None,
         ports: Sequence[Binding] | None = None,
     ) -> PatchBuilder:
-        """Set a grid-aligned symbol using width, height, title, colors and Pin placements."""
+        """Generate a package. Supplying ports requires every Pin unless require_all_pins is false."""
 
     def update_appearance(
         self,
         owner: Owner | None = None,
         *,
         bindings: Sequence[BindingEdit],
-        preserve_artwork: Literal[True] = True,
+        materialize_default: bool = False,
     ) -> PatchBuilder:
-        """Move exact drawing bindings on an existing custom symbol."""
+        """Edit exact positions. Enable materialize_default to fix default styling as artwork."""
 
     def reset_appearance(self, owner: Owner | None = None) -> PatchBuilder:
         """Restore the default symbol while preserving parent wire coordinates."""
@@ -4393,9 +4484,10 @@ class PortRef:
 
 @dataclass(frozen=True)
 class AppearancePort:
-    """Bind a Pin to a side with optional offset, or to a position on the symbol edge.
+    """Bind a Pin by package edge or exact editable drawing position.
 
-    Use multiples of 10 from 0 to 2000, e.g. AppearancePort(pin, "west", 20).
+    Package edges use multiples of 10 from 0 to 2000. Binding edits use
+    position alone on the 10-unit grid within ±1,000,000.
     """
 
     pin: ComponentRef
@@ -4818,9 +4910,9 @@ class CircuitBuilder:
         self,
         *,
         bindings: Sequence[AppearancePort],
-        preserve_artwork: Literal[True] = True,
+        materialize_default: bool = False,
     ) -> None:
-        """Update exact positions in drawing coordinates without replacing artwork."""
+        """Preserve artwork and edit exact drawing positions. Defaults need explicit materialization."""
 
     def set_appearance(
         self,
@@ -4831,12 +4923,14 @@ class CircuitBuilder:
         fill: RGB | None = None,
         stroke: RGB | None = None,
         pin_labels: bool | None = None,
+        replace_artwork: bool = False,
         require_all_pins: bool | None = None,
-        ports: Sequence[AppearancePort] = (),
+        ports: Sequence[AppearancePort] | None = None,
     ) -> None:
         """Draw a custom symbol before parent routing. Dimensions are multiples of 10 from 20 to 2000.
 
-        Colors are RGB triples (0–255). Unlisted Pins are spaced automatically.
+        Colors are RGB triples (0–255). Omit ports to generate all slots.
+        For partial lists set require_all_pins=False. Replacing shapes requires replace_artwork=True.
         Existing parent wire coordinates stay fixed.
         """
 
