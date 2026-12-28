@@ -229,7 +229,10 @@ fn project(s: &State, t: Theme, width: f32) -> El {
             )
             .child(item(t, Item::new("×", Action::Clear), None, [0.; 2]).key("clearSearch")),
     );
-    let entry = |name: &str, id: String, a: Action, on: bool| {
+    const INSET: f32 = 7.;
+    const CHEVRON: f32 = 10.;
+    const GAP: f32 = 6.;
+    let entry = |name: &str, id: String, a: Action, on: bool, disclosure: Option<El>| {
         let i = nav.add(a.clone());
         let symbol = match a {
             Action::Tool(Tool::Place(k)) => Some(Symbol::Builtin(k)),
@@ -238,17 +241,19 @@ fn project(s: &State, t: Theme, width: f32) -> El {
             _ => None,
         };
         let selected = on || nav.focused == Some(i);
-        let mut b = Hint::Text(name.to_owned()).attach(control(t, name, false).gap(8.).px(7.), id);
+        let mut b =
+            Hint::Text(name.to_owned()).attach(flat_control(t, name, false).gap(GAP).px(INSET), id);
         if selected {
-            b = b
-                .fill(t.selected)
-                .hover_fill(t.selected)
-                .border(1., t.focus)
+            b = b.fill(t.selected).hover_fill(t.selected)
+        }
+        if let Some(disclosure) = disclosure {
+            b = b.child(disclosure);
         }
         if let Some(symbol) = symbol {
             let height = if matches!(symbol, Symbol::Circuit(_)) {
                 44.
             } else {
+                b = b.pl(INSET + CHEVRON + GAP + 14.);
                 29.
             };
             b = crate::placement::source(
@@ -276,20 +281,30 @@ fn project(s: &State, t: Theme, width: f32) -> El {
             s.shell.nav.focused = Some(i);
         })
     };
-    let group = |key: &str, title: &str, n: usize| {
+    let group = |key: &str, title: &str, n: usize, icon: Option<Symbol>| {
         let id = if q.is_empty() {
             key.to_owned()
         } else {
             format!("search/{key}")
         };
         let open = !q.is_empty() ^ nav.toggled.contains(&id);
+        let mut disclosure = row().key("disclosure").center_y().gap(GAP).child(
+            label(t, if open { "▾" } else { "▸" })
+                .key("chevron")
+                .w(CHEVRON),
+        );
+        if let Some(icon) = icon {
+            disclosure = disclosure.child(icon.view(s, false));
+        }
         (
             entry(
-                &format!("{}  {title}   {n}", if open { "▾" } else { "▸" }),
+                &format!("{title}   {n}"),
                 format!("group{key}"),
                 Action::Group(id),
                 false,
-            ),
+                Some(disclosure),
+            )
+            .expanded(open),
             open,
         )
     };
@@ -304,7 +319,12 @@ fn project(s: &State, t: Theme, width: f32) -> El {
             if tools.is_empty() {
                 continue;
             }
-            let (header, open) = group(g.key, tr(g.key), tools.len());
+            let (header, open) = group(
+                g.key,
+                tr(g.key),
+                tools.len(),
+                Some(Symbol::Builtin(g.tools[0])),
+            );
             p = p.child(header);
             if open {
                 for k in tools {
@@ -314,6 +334,7 @@ fn project(s: &State, t: Theme, width: f32) -> El {
                         format!("kind{}", k.name()),
                         Action::Tool(tool),
                         tool == s.m.editor.tool,
+                        None,
                     ))
                 }
             }
@@ -334,7 +355,12 @@ fn project(s: &State, t: Theme, width: f32) -> El {
             if tools.is_empty() {
                 continue;
             }
-            let (header, open) = group(&m.id, name(&m.name), tools.len());
+            let (header, open) = group(
+                &m.id,
+                name(&m.name),
+                tools.len(),
+                Some(Symbol::Plugin(i, 0)),
+            );
             p = p.child(header);
             if open {
                 for (j, v) in tools {
@@ -343,6 +369,7 @@ fn project(s: &State, t: Theme, width: f32) -> El {
                         format!("plugin-{}-{}", m.id, v.id),
                         Action::Plugin(i, j),
                         false,
+                        None,
                     ))
                 }
             }
@@ -357,6 +384,7 @@ fn project(s: &State, t: Theme, width: f32) -> El {
                 format!("circuit{}", c.id),
                 Action::Open(c.id, false),
                 s.m.active_circuit() == c.id,
+                None,
             ))
         }
     }
@@ -373,7 +401,7 @@ fn project(s: &State, t: Theme, width: f32) -> El {
         if children.is_empty() {
             continue;
         }
-        let (header, open) = group(&format!("lib/{first}"), &g.name, children.len());
+        let (header, open) = group(&format!("lib/{first}"), &g.name, children.len(), None);
         p = p.child(header);
         if open {
             for c in children {
@@ -382,6 +410,7 @@ fn project(s: &State, t: Theme, width: f32) -> El {
                     format!("circuit{}", c.id),
                     Action::Open(c.id, false),
                     s.m.active_circuit() == c.id,
+                    None,
                 ))
             }
         }

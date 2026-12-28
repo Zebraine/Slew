@@ -134,14 +134,18 @@ impl Availability for El {
 }
 
 fn control(t: Theme, name: &str, on: bool) -> El {
-    row()
+    flat_control(t, name, on)
+        .fill(if on { t.indicator } else { t.control_fill })
+        .border(1., if on { t.press } else { t.control_border })
+}
+
+fn flat_control(t: Theme, name: &str, on: bool) -> El {
+    let control = row()
         .center()
         .px(2. * t.gap)
         .h(t.row)
         .min_h(t.row)
         .radius(5.)
-        .fill(if on { t.indicator } else { t.control_fill })
-        .border(1., if on { t.press } else { t.control_border })
         .hover_fill(if on { t.press } else { t.hover })
         .press_fill(if on { t.pressed } else { t.selected })
         .cursor(Cursor::Pointer)
@@ -149,7 +153,12 @@ fn control(t: Theme, name: &str, on: bool) -> El {
         .keyboard_focus_only()
         .press_on_return()
         .focus_ring(2., 1., t.focus)
-        .label(name)
+        .label(name);
+    if on {
+        control.fill(t.indicator)
+    } else {
+        control
+    }
 }
 fn checkbox(t: Theme, checked: bool, name: &str) -> El {
     let side = (20. * t.scale).round();
@@ -260,8 +269,14 @@ fn bar(s: &State, t: Theme) -> El {
             .on_background_press(State::dismiss);
     }
     for (i, name) in menus::menu_bar_labels().iter().enumerate() {
+        let active = s.bar_index() == Some(i);
         r = r.child(
-            button(t, name, s.bar_index() == Some(i))
+            flat_control(t, name, active)
+                .child(
+                    label(t, *name)
+                        .key("caption")
+                        .color(if active { t.knob } else { t.text }),
+                )
                 .key(format!("menu{i}"))
                 .preserve_focus_on_press(true)
                 .press_on_down()

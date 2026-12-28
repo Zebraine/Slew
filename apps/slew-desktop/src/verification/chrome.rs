@@ -485,6 +485,65 @@ fn deep_popup_flips_and_scrolls() {
 }
 
 #[test]
+fn flat_menus_and_catalogue_keep_full_width_rows_and_nested_symbols() {
+    use slew_editor::libraries::LibraryGroup;
+
+    let mut w = TestWindow::new(1);
+    let m = &mut w.rt.state.m;
+    let circuit = format!("circuit{}", m.active_circuit());
+    let child = m.editor.session.project.add("Child".into()).unwrap();
+    m.groups.push(LibraryGroup {
+        name: "Library".into(),
+        circuits: vec![child],
+    });
+    let lib = &m.libraries[0].manifest;
+    let group = format!("group{}", lib.id);
+    let plugin = format!("plugin-{}-{}", lib.id, lib.tools[0].id);
+    w.click("circuits");
+    let element = |w: &TestWindow, key: &str| {
+        w.rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+    };
+    let flat = |w: &TestWindow, key: &str| {
+        let e = element(w, key);
+        assert!(
+            e.focusable && e.label.is_some() && e.border_color.is_none(),
+            "{key}"
+        );
+    };
+    for i in 0..7 {
+        let key = format!("menu{i}");
+        flat(&w, &key);
+        assert_eq!(element(&w, &key).fill.a, 0.);
+    }
+    assert!(element(&w, "settings").border_color.is_some());
+    assert!(element(&w, "tool0").border_color.is_some());
+    flat(&w, &circuit);
+    assert_eq!(element(&w, &circuit).fill, ui::chrome(&w.rt.state).selected);
+    flat(&w, &format!("grouplib/{child}"));
+    w.click("components");
+    for (group, tool) in [("groupWiring", "kindPin"), (&group, &plugin)] {
+        w.reveal_and_click(group);
+        flat(&w, group);
+        flat(&w, tool);
+        let [gx, _, gw, _] = w.bounds(group);
+        let [tx, _, tw, _] = w.bounds(tool);
+        assert_eq!((gx, gw), (tx, tw));
+        let [x, _, width, height] = w.bounds(&format!("{group}/disclosure/symbol"));
+        assert_eq!((width, height), (20., 20.));
+        assert!(w.bounds(&format!("{group}/disclosure/chevron"))[0] < x);
+        assert!(w.bounds(&format!("{group}/entryTitle"))[0] >= x + width);
+        let [left, _, width, height] = w.bounds(&format!("{tool}/symbol"));
+        assert_eq!((width, height), (20., 20.));
+        assert_eq!(left - x, 14.);
+        w.reveal_and_click(group);
+    }
+    w.close();
+}
+
+#[test]
 fn cached_symbols_follow_the_document_and_display() {
     use crate::symbols::Symbol;
     use std::rc::Rc;
