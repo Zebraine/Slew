@@ -194,6 +194,35 @@ pub fn recent_items(m: &WorkspaceState) -> Vec<Item> {
     }
     recent
 }
+
+/// Keep a fitting path intact. Otherwise give the circuit name first claim on
+/// the row and let the shell truncate the directory in the remaining space.
+pub fn recent_label(
+    path: &str,
+    width: f32,
+    measure: impl FnOnce(&str) -> f32,
+) -> (&str, Option<&str>) {
+    if measure(path) <= width {
+        return (path, None);
+    }
+    let file = std::path::Path::new(path);
+    let name = file.file_name().and_then(|s| s.to_str()).unwrap_or(path);
+    let stem = match name.rsplit_once('.') {
+        Some((stem, ext))
+            if !stem.is_empty()
+                && (ext.eq_ignore_ascii_case("lrs") || ext.eq_ignore_ascii_case("circ")) =>
+        {
+            stem
+        }
+        _ => name,
+    };
+    let directory = file
+        .parent()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty());
+    (stem, directory)
+}
+
 pub fn file_menu(m: &WorkspaceState, mac: bool) -> Vec<Item> {
     use Command::*;
     let mut recent = recent_items(m);
@@ -355,6 +384,25 @@ pub fn menu_bar_labels() -> [&'static str; 7] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_labels_only_split_when_the_measured_path_overflows() {
+        let width = |s: &str| s.chars().map(|c| if c.is_ascii() { 1. } else { 2. }).sum();
+        for (path, stem, parent) in [
+            ("a.b.LrS", "a.b", None),
+            (
+                "/data/designs/version.2.lrs",
+                "version.2",
+                Some("/data/designs"),
+            ),
+            ("工程/实验/全加器.CiRc", "全加器", Some("工程/实验")),
+            ("work/board.circ.bak", "board.circ.bak", Some("work")),
+        ] {
+            let exact = width(path);
+            assert_eq!(recent_label(path, exact, width), (path, None));
+            assert_eq!(recent_label(path, exact - 1., width), (stem, parent));
+        }
+    }
 
     #[test]
     fn menus_track_document_selection_and_editor_mode() {

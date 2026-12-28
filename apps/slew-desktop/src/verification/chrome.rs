@@ -370,6 +370,63 @@ impl TestWindow {
 }
 
 #[test]
+fn recent_projects_keep_fitting_paths_and_prioritize_names_in_deep_directories() {
+    let mut w = TestWindow::new(0);
+    let cases = [
+        ("demo/cpu.lrs", "demo/cpu.lrs"),
+        ("lab/加法器.circ", "lab/加法器.circ"),
+        (
+            "/home/student/digital-logic/course/projects/chapter-four/cpu.v2.LRS",
+            "cpu.v2",
+        ),
+        (
+            "课程/数字逻辑与计算机组成/第一学期/多周期处理器/控制器.Circ",
+            "控制器",
+        ),
+    ];
+    w.rt.state.m.recent = cases.iter().map(|(path, _)| path.to_string()).collect();
+    w.click("menu0");
+    w.click("menuRow-0-4");
+    w.stack(2);
+    let t = ui::chrome(&w.rt.state);
+    let elements = w.rt.elements();
+    for (i, (path, expected)) in cases.into_iter().enumerate() {
+        let key = format!("menuRow-1-{i}");
+        let row = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(&key))
+            .unwrap();
+        assert_eq!(row.help.as_deref(), Some(path));
+        assert_eq!(row.label.as_deref(), Some(path));
+        let child = |key| {
+            elements
+                .iter()
+                .find(|e| e.path == format!("{}/{key}", row.path))
+        };
+        let name = child("name").unwrap();
+        assert_eq!(name.text.as_deref(), Some(expected));
+        assert!(!name.text_cut, "{path}");
+        assert_eq!(name.text_color, Some(t.text));
+        if path == expected {
+            assert!(child("directory").is_none());
+        } else {
+            let dir = child("directory").unwrap();
+            assert_eq!(
+                dir.text.as_deref(),
+                path.rsplit_once('/').map(|(dir, _)| dir)
+            );
+            assert_eq!(dir.text_color, Some(t.text_secondary));
+            assert!(dir.rect[0] > name.rect[0] + name.rect[2]);
+            assert!(dir.rect[2] > 0. && dir.text_cut);
+            assert!(dir.rect[0] + dir.rect[2] <= row.rect[0] + row.rect[2]);
+        }
+    }
+    w.key(Key::Escape, Mods::NONE);
+    w.key(Key::Escape, Mods::NONE);
+    w.close();
+}
+
+#[test]
 fn scrub_bar_hover_and_keyboard_menus() {
     let mut w = TestWindow::new(0);
     w.resize(860., 700.);

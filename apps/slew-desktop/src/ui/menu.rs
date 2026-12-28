@@ -1,10 +1,17 @@
 use super::*;
-use crate::popup::{Popup, row_key};
+use crate::popup::{MenuLevel, Popup, row_key};
 use menus::Trigger;
 use rune::{Align, Side};
 
+const PANEL_PADDING: f32 = 5.;
+const PANEL_BORDER: f32 = 1.;
+const ROW_PADDING: f32 = 7.;
+const GAP: f32 = 6.;
+
 pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32, reduced: bool) -> El {
     let top = if p.bar().is_some() { t.menu } else { 0. };
+    let width = 286_f32.min(w - 16.);
+    let row_width = width - 2. * (PANEL_PADDING + PANEL_BORDER);
     let scrim = el()
         .key("scrim")
         .absolute(0., top)
@@ -21,12 +28,12 @@ pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32, reduced: bool) -> El {
             } else {
                 format!("popup{depth}")
             })
-            .w(286_f32.min(w - 16.))
+            .w(width)
             .max_h(h - 16.)
-            .padding(5.)
+            .padding(PANEL_PADDING)
             .fill(t.card)
             .radius(7.)
-            .border(1., t.card_border)
+            .border(PANEL_BORDER, t.card_border)
             .shadow(8., 20., t.shadow)
             .hit()
             .preserve_focus_on_press(true);
@@ -79,10 +86,7 @@ pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32, reduced: bool) -> El {
                     else {
                         return el();
                     };
-                    let Some(item) = level.items.get(index) else {
-                        return el();
-                    };
-                    menu_row(t, item, depth, index, level.cursor == Some(index), reduced)
+                    menu_row(t, level, depth, index, reduced, row_width)
                 },
             );
             root = root.child(panel.child(list));
@@ -99,22 +103,56 @@ pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32, reduced: bool) -> El {
                 }
                 tx.live_only();
             });
-        for (index, i) in level.items.iter().enumerate() {
-            let line = menu_row(t, i, depth, index, level.cursor == Some(index), reduced);
-            list = list.child(line);
+        for index in 0..level.items.len() {
+            list = list.child(menu_row(t, level, depth, index, reduced, row_width));
         }
         root = root.child(panel.child(list));
     }
     root
 }
 
-fn menu_row(t: Theme, i: &Item, depth: usize, index: usize, current: bool, reduced: bool) -> El {
+fn recent_row(t: Theme, row: El, path: &str, width: f32) -> El {
+    let measure = |s: &str| rune::text::measure(s, &[], t.font(type_::LABEL), None).0;
+    let (name, directory) = menus::recent_label(path, width, measure);
+    let row = row
+        .help(path)
+        .child(label(t, name).key("name").max_w(width).truncate());
+    if let Some(dir) = directory
+        && measure(name) + GAP < width
+    {
+        row.child(
+            label(t, dir)
+                .key("directory")
+                .color(t.text_secondary)
+                .grow(1.)
+                .min_w(0.)
+                .shrink()
+                .truncate(),
+        )
+    } else {
+        row
+    }
+}
+
+fn menu_row(
+    t: Theme,
+    level: &MenuLevel,
+    depth: usize,
+    index: usize,
+    reduced: bool,
+    width: f32,
+) -> El {
+    let Some(i) = level.items.get(index) else {
+        return el();
+    };
+    let current = level.cursor == Some(index);
     let mut line = if i.label.is_empty() {
         col()
             .min_h(9.)
             .py(4.)
             .child(el().key("divider").h(1.).fill(t.separator))
     } else {
+        let check_width = 20. * t.scale;
         let check = if matches!(
             i.action,
             Action::Grid | Action::Command(slew_editor::shortcuts::Command::AutomaticTicks)
@@ -122,32 +160,41 @@ fn menu_row(t: Theme, i: &Item, depth: usize, index: usize, current: bool, reduc
             checkbox(t, i.checked, &i.label).inert()
         } else {
             label(t, if i.checked { "✓" } else { "" })
-                .w(20. * t.scale)
+                .w(check_width)
                 .color(t.accent_text)
         };
         let mut r = row()
             .center_y()
-            .px(7.)
+            .px(ROW_PADDING)
             .h(t.row + 1.)
             .min_h(t.row + 1.)
             .radius(4.)
-            .gap(6.)
+            .gap(GAP)
             .label(i.label.clone())
-            .child(check.key("check"))
-            .child(
-                label(t, i.label.clone())
-                    .key("name")
-                    .color(if current { t.accent_text } else { t.text })
-                    .grow(1.)
-                    .min_w(0.)
-                    .shrink()
-                    .truncate(),
-            )
-            .child(label(t, i.hint.clone()).key("chord").color(if current {
-                t.accent_text
-            } else {
-                t.text_secondary
-            }));
+            .child(check.key("check"));
+        if matches!(
+            i.action,
+            Action::File(slew_editor::FileAction::OpenRecent(_))
+        ) {
+            let available = (width - 2. * ROW_PADDING - check_width - GAP).max(0.);
+            r = recent_row(t, r, &i.label, available);
+        } else {
+            r = r
+                .child(
+                    label(t, i.label.clone())
+                        .key("name")
+                        .color(if current { t.accent_text } else { t.text })
+                        .grow(1.)
+                        .min_w(0.)
+                        .shrink()
+                        .truncate(),
+                )
+                .child(label(t, i.hint.clone()).key("chord").color(if current {
+                    t.accent_text
+                } else {
+                    t.text_secondary
+                }));
+        }
         if matches!(i.action, Action::Popup(_)) {
             r = r.child(label(t, "▸").key("chevron"));
         }
