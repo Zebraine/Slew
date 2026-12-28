@@ -103,6 +103,13 @@ fn cli_sweeps_and_finds_the_first_bad_lane() {
     assert_eq!(proof["seed"], 1);
     assert_eq!(proof["pairings"]["inputs"][0]["b"], "A");
     assert_eq!(proof["counterexamples"], json!([]));
+    let by_label = cli(
+        &mut c,
+        json!({"tool":"circuit_equivalence","arguments":{
+            "session":id,"circuit_b":"Other","match":"labels","fixed_inputs":{"A":1,"B":0}
+        }}),
+    );
+    assert_eq!(by_label["pairings"], proof["pairings"]);
     let abnormal = super::command(&[
         "sim",
         "truth-table",
@@ -220,6 +227,18 @@ fn cli_sweeps_and_finds_the_first_bad_lane() {
             "invalid_arguments",
         ),
         ("circuit_equivalence", json!({}), "invalid_arguments"),
+        // The reversed adder output order would compare the sum to the carry.
+        (
+            "circuit_equivalence",
+            json!({"circuit_b":"Other","match":"order"}),
+            "interface_mismatch",
+        ),
+        (
+            "circuit_equivalence",
+            json!({"circuit_b":"Other","match":"explicit",
+            "pin_map":{"inputs":{"A":"A","B":"A"},"outputs":{"Carry":"Carry","Sum":"Sum"}}}),
+            "interface_mismatch",
+        ),
         (
             "circuit_equivalence",
             json!({"circuit_b":"Wire"}),

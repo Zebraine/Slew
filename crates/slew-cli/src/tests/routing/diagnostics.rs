@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn normalized_wire_joins_aliases_and_estimated_labels() {
     let mut b = Board::new();
-    b.patch(json!([
+    let reply=b.call("project_patch",json!({"inspect":["diff"],"ops":[
         {"op":"add_component","circuit":1,"kind":"Splitter","position":[300,0]},
         {"op":"add_component","circuit":1,"kind":"PLA ROM","position":[0,0],"properties":{"label":"Logic"}},
         {"op":"add_component","circuit":1,"kind":"PLA ROM","position":[10,0],"properties":{"label":"Other"}},
@@ -11,7 +11,11 @@ fn normalized_wire_joins_aliases_and_estimated_labels() {
         {"op":"add_wire","circuit":1,"from":[20,-10],"to":[90,-10]},
         {"op":"add_wire","circuit":1,"from":[30,-60],"to":[30,20]},
         {"op":"add_component","circuit":1,"kind":"NOT Gate","position":[500,0],"properties":{"bits":4,"label":"Flip"}}
-    ]),false).unwrap();
+    ]})).unwrap();
+    let ids = &reply["diff"]["circuits"][0]["wire_ids"];
+    assert_eq!(ids["4"], reply["changes"][3]["wire_ids"]);
+    assert_eq!(ids["5"], ids["4"]);
+    assert_eq!(ids["4"].as_array().unwrap().len(), 1);
     let n = b
         .call(
             "project_netlist",

@@ -843,25 +843,36 @@ fn cycle_witnesses_separate_groups_and_report_coverage() {
     wide.bits = 4;
     c.add_component(wide);
     c.add_component(component(Kind::Gate(Gate::Not), 800, 0));
-    for y in [0, 100] {
-        let gate = component(Kind::Gate(Gate::Not), 0, y);
-        let ports = gate.ports();
-        c.add_component(gate);
-        c.add_wire(ports[0], ports[1]);
-    }
+    let gate = component(Kind::Gate(Gate::Not), 0, 0);
+    let ports = gate.ports();
+    c.add_component(gate);
+    c.add_wire(ports[0], ports[1]);
+    let gate = component(Kind::Gate(Gate::Not), 0, 100);
+    let mut opposite = Component::new(gate.kind, gate.ports()[1]);
+    opposite.facing = slew_core::Facing::West;
+    c.add_component(gate);
+    c.add_component(opposite);
     let mut s = open_project(&native(p));
     for detail in ["cycles", "all"] {
         let r = s.call("project_check", json!({"detail":detail})).unwrap();
         let cycles = r["cycles"].as_array().unwrap();
         assert_eq!(cycles.len(), 2);
         assert_ne!(cycles[0]["components"], cycles[1]["components"]);
+        assert!(
+            cycles
+                .iter()
+                .any(|c| c["path"].as_array().unwrap().len() == 2)
+        );
         for cycle in cycles {
             let path = cycle["path"].as_array().unwrap();
-            assert_eq!(
-                path[0]["from"]["component"],
-                path.last().unwrap()["to"]["component"]
-            );
-            assert!(path[0]["from"]["net_id"].is_number());
+            for (i, edge) in path.iter().enumerate() {
+                let next = &path[(i + 1) % path.len()];
+                assert_eq!(edge["to"]["component"], next["from"]["component"]);
+                assert_eq!(edge["from"]["net_id"], edge["to"]["net_id"]);
+                assert_eq!(edge["from"]["port"], 0);
+                assert_eq!(edge["to"]["port"], 1);
+                assert_eq!(edge["to"]["bit"], 0);
+            }
         }
         for kind in ["state", "subcircuit"] {
             assert!(
