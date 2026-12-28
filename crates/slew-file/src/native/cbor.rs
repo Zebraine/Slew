@@ -54,11 +54,25 @@ pub(super) fn document(bytes: &[u8]) -> Result<Native> {
 }
 
 pub fn serialize_native(project: &Project) -> Result<Vec<u8>> {
-    let mut output = limits::Output(Vec::from(*MAGIC));
+    serialize_native_with(project, &mut Default::default())
+}
+
+/// Single-pass native save with a cause-neutral failure location.
+pub fn serialize_native_with(
+    project: &Project,
+    context: &mut slew_core::ValidationContext,
+) -> Result<Vec<u8>> {
+    let dto = Native::encode_with(project, context)?;
+    context.at(None, None, "native");
+    let mut output = limits::Output(Vec::from(*MAGIC), None);
     output.0.extend_from_slice(&VERSION.to_be_bytes());
-    encode(&mut output, &Native::encode(project)?)
-        .map_err(|e| Error(format!("Cannot encode .lrs: {e}")))?;
-    check(&output.0[HEADER_LEN..])?;
+    encode(&mut output, &dto).map_err(|e| {
+        if let Some(actual) = output.1 {
+            context.limit("native.bytes", actual, MAX_BYTES);
+        }
+        Error(format!("Cannot encode .lrs: {e}"))
+    })?;
+    check_with(&output.0[HEADER_LEN..], context)?;
     Ok(output.0)
 }
 
@@ -75,12 +89,16 @@ pub(super) fn decode<'de, T: Deserialize<'de>>(payload: &'de [u8]) -> Result<T> 
 }
 
 fn check(payload: &[u8]) -> Result<()> {
+    check_with(payload, &mut Default::default())
+}
+fn check_with(payload: &[u8], context: &mut slew_core::ValidationContext) -> Result<()> {
     if !payload.first().is_some_and(|b| b >> 5 == 5) {
         return Err(Error("Expected a native CBOR map".into()));
     }
     let mut scan = Scan {
         input: Input { bytes: payload },
         nodes: limits::MAX_NODES,
+        context,
     };
     scan.value(0)?;
     scan.input.end()
@@ -138,11 +156,18 @@ impl<'a> Input<'a> {
 struct Scan<'a> {
     input: Input<'a>,
     nodes: usize,
+    context: &'a mut slew_core::ValidationContext,
 }
 
 impl Scan<'_> {
     fn value(&mut self, depth: usize) -> Result<()> {
         if depth >= 128 || self.nodes == 0 {
+            if depth >= 128 {
+                self.context.limit("native.depth", depth + 1, 128);
+            } else {
+                self.context
+                    .limit("native.nodes", limits::MAX_NODES + 1, limits::MAX_NODES);
+            }
             return Err(Error("CBOR depth or node limit exceeded".into()));
         }
         self.nodes -= 1;
@@ -150,9 +175,23 @@ impl Scan<'_> {
         match major {
             0 | 1 => (),
             3 => {
+                if n > limits::MAX_STRING as u64 {
+                    self.context
+                        .limit("native.string", n as usize, limits::MAX_STRING);
+                }
                 self.input.string(n)?;
             }
             4 | 5 if n > limits::MAX_ENTRIES as u64 || n > self.nodes as u64 => {
+                if n > limits::MAX_ENTRIES as u64 {
+                    self.context
+                        .limit("native.entries", n as usize, limits::MAX_ENTRIES);
+                } else {
+                    self.context.limit(
+                        "native.nodes",
+                        limits::MAX_NODES - self.nodes + n as usize,
+                        limits::MAX_NODES,
+                    );
+                }
                 return Err(Error("CBOR container length or node limit exceeded".into()));
             }
             4 => {

@@ -68,10 +68,12 @@ mod spatial;
 pub use spatial::WireIndex;
 mod kind;
 
-pub use circuit::Circuit;
+pub use circuit::{Circuit, WireCut, WireNormalization};
+mod validation;
 pub use component::{Component, HorizontalAlign, LabelEstimate, PortRole, VerticalAlign};
 pub use geometry::{Facing, GRID, Point, Wire};
 pub use kind::Kind;
+pub use validation::ValidationContext;
 
 pub type Id = u64;
 

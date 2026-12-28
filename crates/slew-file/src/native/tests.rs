@@ -410,7 +410,7 @@ fn binary_header_versions_keys_types_and_limits_are_checked_before_open() {
         (4, json!(dto.plugin_sources)),
     ]);
     let open = |fields: &BTreeMap<u8, serde_json::Value>| {
-        let mut output = limits::Output(header.to_vec());
+        let mut output = limits::Output(header.to_vec(), None);
         cbor::encode(&mut output, fields).unwrap();
         parse_native(&output.0)
     };

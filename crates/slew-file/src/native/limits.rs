@@ -106,11 +106,13 @@ impl<'de> Visitor<'de> for Node<'_> {
 }
 
 /// Bound native output while encoding.
-pub(super) struct Output(pub(super) Vec<u8>);
+#[derive(Default)]
+pub(super) struct Output(pub(super) Vec<u8>, pub(super) Option<usize>);
 impl Output {
     #[inline(always)]
     pub(super) fn append(&mut self, buf: &[u8]) -> std::result::Result<(), Box<Error>> {
         if buf.len() > super::MAX_BYTES - self.0.len() {
+            self.1 = Some(self.0.len() + buf.len());
             return Err(Box::new(Error("Native project exceeds 8 MiB".into())));
         }
         self.0.extend_from_slice(buf);

@@ -92,7 +92,11 @@ fn budget(components: usize, wires: usize, total: &mut usize) -> Result<()> {
 }
 impl Native {
     fn encode(project: &Project) -> Result<Self> {
-        project.validate().map_err(Error)?;
+        Self::encode_with(project, &mut Default::default())
+    }
+    fn encode_with(project: &Project, context: &mut slew_core::ValidationContext) -> Result<Self> {
+        project.validate_with(context).map_err(Error)?;
+        context.at(None, None, "circuits");
         let names: BTreeMap<_, _> = project
             .circuits
             .iter()
@@ -108,6 +112,14 @@ impl Native {
         let mut total = 0;
         for (display_order, d) in project.circuits.iter().enumerate() {
             let c = &d.circuit;
+            context.at(Some(d.id), None, "items");
+            let count = c.components.len() + c.wires.len();
+            if count > MAX_CIRCUIT_ITEMS {
+                context.limit("items", count, MAX_CIRCUIT_ITEMS);
+            } else if total + count > MAX_ITEMS {
+                context.circuit = None;
+                context.limit("items", total + count, MAX_ITEMS);
+            }
             budget(c.components.len(), c.wires.len(), &mut total)?;
             register(Tag::Circuit, &names[&d.id], &mut used)?;
             let tag = |kind, id| {
@@ -119,6 +131,7 @@ impl Native {
             };
             let mut components = vec![];
             for part in &c.components {
+                context.at(Some(d.id), Some(part.id), "properties");
                 let id = tag(Tag::Component, part.id)?;
                 register(Tag::Component, &id, &mut used)?;
                 component::validate(part).map_err(|e| Error(format!("{} {id}: {e}", d.name)))?;
@@ -127,6 +140,7 @@ impl Native {
             let mut wires = vec![];
             let mut segments = BTreeSet::new();
             for w in &c.wires {
+                context.at(Some(d.id), Some(w.id), "wire");
                 let agent_id = tag(Tag::Wire, w.id)?;
                 register(Tag::Wire, &agent_id, &mut used)?;
                 if !wire_valid(w.a, w.b) || !segments.insert((w.a.min(w.b), w.a.max(w.b))) {
@@ -138,6 +152,7 @@ impl Native {
                     to: w.b,
                 });
             }
+            context.at(Some(d.id), None, "appearance");
             let appearance = c
                 .appearance
                 .as_ref()
@@ -168,6 +183,7 @@ impl Native {
                     })
                 })
                 .transpose()?;
+            context.field = "label";
             validate_label(&c.label)?;
             circuits.push(Definition {
                 display_order,
@@ -312,11 +328,11 @@ pub fn parse_legacy_json(bytes: &[u8]) -> Result<Project> {
         .map_err(|e| Error(format!("Invalid .lrs JSON: {e}")))?
         .decode()
 }
-pub use cbor::{parse_native, serialize_native};
+pub use cbor::{parse_native, serialize_native, serialize_native_with};
 
 /// A bounded human-readable projection for diagnostics.
 pub fn diagnostic_json(project: &Project) -> Result<Vec<u8>> {
-    let mut out = limits::Output(Vec::new());
+    let mut out = limits::Output::default();
     serde_json::to_writer_pretty(&mut out, &Native::encode(project)?)
         .map_err(|e| Error(format!("Cannot write JSON diagnostic: {e}")))?;
     Ok(out.0)

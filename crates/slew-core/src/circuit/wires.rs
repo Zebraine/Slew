@@ -21,6 +21,20 @@ fn interval(w: Wire) -> (i32, i32) {
     let b = coordinate(w.b, w.horizontal());
     (a.min(b), a.max(b))
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WireCut {
+    Terminal(Id),
+    PerpendicularEndpoint(Id),
+    IntentionalStop,
+}
+
+#[derive(Default)]
+pub struct WireNormalization {
+    pub mapped: BTreeMap<Id, BTreeSet<Id>>,
+    /// Interior cut points indexed by source wire and location.
+    pub cuts: BTreeMap<(Id, Point), BTreeSet<WireCut>>,
+}
+
 impl Circuit {
     /// Run after a complete edit/import, when every wire and terminal is available.
     /// Returns old wire IDs mapped to their surviving segments for selection/history.
@@ -30,6 +44,53 @@ impl Circuit {
 
     /// Keep explicit route stops even on collinear segments.
     pub fn normalize_wires_at(&mut self, stops: &BTreeSet<Point>) -> BTreeMap<Id, BTreeSet<Id>> {
+        self.normalize(stops, false, usize::MAX)
+            .expect("unlimited normalization")
+            .mapped
+    }
+
+    /// Bounded provenance for a disposable edit candidate.
+    pub fn normalize_with_evidence(
+        &mut self,
+        stops: &BTreeSet<Point>,
+        limit: usize,
+    ) -> Result<WireNormalization, crate::ValidationContext> {
+        self.normalize(stops, true, limit)
+    }
+
+    fn normalize(
+        &mut self,
+        stops: &BTreeSet<Point>,
+        trace: bool,
+        limit: usize,
+    ) -> Result<WireNormalization, crate::ValidationContext> {
+        let mut evidence = WireNormalization::default();
+        let mut causes: BTreeMap<Point, BTreeSet<WireCut>> = BTreeMap::new();
+        let mut cost = 0;
+        let mut admit = |count| {
+            cost += count;
+            if cost > limit {
+                let mut context = crate::ValidationContext::default();
+                context.limit("normalization", cost, limit);
+                return Err(context);
+            }
+            Ok(())
+        };
+        if trace {
+            for c in &self.components {
+                for p in c.ports() {
+                    admit(1)?;
+                    causes.entry(p).or_default().insert(WireCut::Terminal(c.id));
+                }
+            }
+            for &p in stops {
+                admit(1)?;
+                causes
+                    .entry(p)
+                    .or_default()
+                    .insert(WireCut::IntentionalStop);
+            }
+        }
         let mut groups: BTreeMap<Line, Vec<Wire>> = BTreeMap::new();
         for w in &self.wires {
             if w.a != w.b {
@@ -46,6 +107,13 @@ impl Circuit {
                     .is_some_and(|wires| wires.iter().any(|w| w.contains(p)))
                 {
                     nodes.insert(p);
+                    if trace {
+                        admit(1)?;
+                        causes
+                            .entry(p)
+                            .or_default()
+                            .insert(WireCut::PerpendicularEndpoint(w.id));
+                    }
                 }
             }
         }
@@ -96,7 +164,17 @@ impl Circuit {
                         .map(|w| w.id)
                         .unwrap_or_else(|| self.id());
                     used.insert(id);
+                    if trace {
+                        admit(members.len())?;
+                    }
                     for old in members {
+                        if trace && a > interval(old).0 {
+                            let p = point(line, a);
+                            if let Some(reasons) = causes.get(&p) {
+                                admit(reasons.len())?;
+                                evidence.cuts.insert((old.id, p), reasons.clone());
+                            }
+                        }
                         mapped.entry(old.id).or_default().insert(id);
                     }
                     result.push(Wire {
@@ -125,7 +203,8 @@ impl Circuit {
         }
         self.wires = result;
         self.retain_agent_ids();
-        mapped
+        evidence.mapped = mapped;
+        Ok(evidence)
     }
 
     /// Open wire ends, excluding component terminals, elbows and attached branches.

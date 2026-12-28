@@ -2,6 +2,7 @@
 #[cfg(test)]
 mod tests;
 mod wires;
+pub use wires::{WireCut, WireNormalization};
 
 use crate::{Appearance, CircuitLabel, Component, Id, Kind, Point, Wire, WireIndex};
 use std::collections::{BTreeMap, BTreeSet};

@@ -287,7 +287,13 @@ impl Project {
         true
     }
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_with(&mut Default::default())
+    }
+
+    pub fn validate_with(&self, context: &mut crate::ValidationContext) -> Result<(), String> {
+        context.at(None, None, "plugin_sources");
         if self.plugin_sources.len() > 64 {
+            context.limit("plugin_sources", self.plugin_sources.len(), 64);
             return Err("Too many plugin sources.".into());
         }
         let mut plugins = BTreeSet::new();
@@ -296,6 +302,10 @@ impl Project {
             if !plugins.insert((&source.plugin, &source.version)) {
                 return Err("Duplicate plugin source.".into());
             }
+        }
+        context.at(None, None, "circuits");
+        if self.circuits.len() > MAX_CIRCUITS {
+            context.limit("circuits", self.circuits.len(), MAX_CIRCUITS);
         }
         if self.circuits.is_empty()
             || self.circuits.len() > MAX_CIRCUITS
@@ -306,11 +316,13 @@ impl Project {
         let mut ids = BTreeSet::new();
         let mut names = BTreeSet::new();
         for c in &self.circuits {
+            context.at(Some(c.id), None, "name");
             if !ids.insert(c.id) || !names.insert(&c.name) || !self.valid_name(&c.name, Some(c.id))
             {
                 return Err("Invalid or duplicate circuit identity/name.".into());
             }
             if let Some(a) = &c.circuit.appearance {
+                context.field = "appearance";
                 a.validate(
                     &c.circuit
                         .components
@@ -321,6 +333,7 @@ impl Project {
                 )?;
             }
             for component in &c.circuit.components {
+                context.at(Some(c.id), Some(component.id), "plugin");
                 if component.kind == Kind::Plugin {
                     let definition = component
                         .plugin
@@ -329,11 +342,13 @@ impl Project {
                     definition.validate()?;
                     plugins.insert((&definition.plugin, &definition.version));
                     if plugins.len() > 64 {
+                        context.limit("plugin_sources", plugins.len(), 64);
                         return Err("Too many plugin sources.".into());
                     }
                 } else if component.plugin.is_some() {
                     return Err("Plugin definition on a non-plugin component.".into());
                 }
+                context.field = "circuit_id";
                 if let Kind::Subcircuit(target) = component.kind
                     && !self.can_instantiate(c.id, target)
                 {

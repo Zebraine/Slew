@@ -93,13 +93,20 @@ impl Default for ProjectSimulator {
 fn visit_hierarchy(
     project: &Project,
     root: Id,
+    context: &mut slew_core::ValidationContext,
     mut visit: impl FnMut(Path, usize, &slew_core::CircuitDefinition),
 ) -> Result<(), String> {
     let mut stack = vec![(vec![], root)];
     let (mut items, mut instances) = (0, 0);
     while let Some((path, id)) = stack.pop() {
+        context.at(Some(id), None, "hierarchy");
         instances += 1;
         if path.len() > 32 || instances > 1024 {
+            if path.len() > 32 {
+                context.limit("hierarchy.depth", path.len(), 32);
+            } else {
+                context.limit("hierarchy.instances", instances, 1024);
+            }
             return Err("Hierarchy exceeds 32 levels or 1024 instances.".into());
         }
         let (index, definition) = project
@@ -111,6 +118,7 @@ fn visit_hierarchy(
         let circuit = &definition.circuit;
         items += circuit.components.len() + circuit.wires.len();
         if items > slew_core::MAX_PROJECT_ITEMS {
+            context.limit("hierarchy.items", items, slew_core::MAX_PROJECT_ITEMS);
             return Err("Expanded hierarchy exceeds 65536 items.".into());
         }
         for component in &circuit.components {
@@ -147,7 +155,15 @@ fn append_bridges(bridges: &mut Vec<Bridge>, path: &[Id], circuit: &slew_core::C
 impl ProjectSimulator {
     /// Check expansion budgets for one root of a validated project without creating runtime state.
     pub fn check_hierarchy(project: &Project, root: Id) -> Result<(), String> {
-        visit_hierarchy(project, root, |_, _, _| {})
+        Self::check_hierarchy_with(project, root, &mut Default::default())
+    }
+
+    pub fn check_hierarchy_with(
+        project: &Project,
+        root: Id,
+        context: &mut slew_core::ValidationContext,
+    ) -> Result<(), String> {
+        visit_hierarchy(project, root, context, |_, _, _| {})
     }
 
     /// First execution fault across active instances, excluding missing modules.
@@ -347,34 +363,39 @@ impl ProjectSimulator {
                 return Err("Missing simulation root.".into());
             }
             let mut changed = !same_root;
-            visit_hierarchy(&project, root, |path, index, entry| {
-                let definition = entry.id;
-                let mut instance = old
-                    .remove(&path)
-                    .filter(|s| s.definition == definition)
-                    .unwrap_or_else(|| {
-                        changed = true;
-                        Instance {
-                            definition,
-                            sim: Simulator {
-                                headless: self.headless,
-                                defer_visuals: self.defer_visuals,
-                                audio_events: self.audio_events.at(&path),
-                                ..Simulator::default()
-                            },
-                        }
-                    });
-                instance.sim.set_plugins(self.plugins.clone());
-                changed |= instance
-                    .sim
-                    .synchronize_snapshot(CircuitSnapshot::Shared(project.clone(), index));
-                append_bridges(
-                    Arc::get_mut(&mut self.bridges).unwrap(),
-                    &path,
-                    &entry.circuit,
-                );
-                self.states.insert(path, instance);
-            })?;
+            visit_hierarchy(
+                &project,
+                root,
+                &mut Default::default(),
+                |path, index, entry| {
+                    let definition = entry.id;
+                    let mut instance = old
+                        .remove(&path)
+                        .filter(|s| s.definition == definition)
+                        .unwrap_or_else(|| {
+                            changed = true;
+                            Instance {
+                                definition,
+                                sim: Simulator {
+                                    headless: self.headless,
+                                    defer_visuals: self.defer_visuals,
+                                    audio_events: self.audio_events.at(&path),
+                                    ..Simulator::default()
+                                },
+                            }
+                        });
+                    instance.sim.set_plugins(self.plugins.clone());
+                    changed |= instance
+                        .sim
+                        .synchronize_snapshot(CircuitSnapshot::Shared(project.clone(), index));
+                    append_bridges(
+                        Arc::get_mut(&mut self.bridges).unwrap(),
+                        &path,
+                        &entry.circuit,
+                    );
+                    self.states.insert(path, instance);
+                },
+            )?;
             changed |= !old.is_empty();
             Ok(changed)
         })();

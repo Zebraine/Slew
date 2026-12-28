@@ -4,7 +4,7 @@ use serde::Serializer;
 use slew_core::plugin::api;
 
 fn bytes(value: &impl Serialize) -> Vec<u8> {
-    let mut out = limits::Output(Vec::new());
+    let mut out = limits::Output::default();
     encode(&mut out, value).unwrap();
     out.0
 }
@@ -181,7 +181,7 @@ fn malformed_or_unsupported_wire_values_are_rejected() {
 
 #[test]
 fn encoder_rejects_unsupported_types_and_bounds_the_entire_output() {
-    let mut out = limits::Output(Vec::new());
+    let mut out = limits::Output::default();
     assert!(ser::Encoder(&mut out).serialize_bytes(&[1]).is_err());
     assert!(ser::Encoder(&mut out).serialize_seq(None).is_err());
     assert!(ser::Encoder(&mut out).serialize_map(None).is_err());

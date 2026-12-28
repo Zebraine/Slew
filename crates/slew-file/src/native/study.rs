@@ -71,7 +71,7 @@ pub fn report(p: &Project, runs: usize) -> Result<Value> {
         6,
         make,
         |n| {
-            let mut out = limits::Output(Vec::new());
+            let mut out = limits::Output::default();
             cbor::encode(&mut out, n).unwrap();
             out.0
         },
@@ -102,7 +102,7 @@ pub fn report(p: &Project, runs: usize) -> Result<Value> {
     cbor["checked_open"] = measure(|| super::parse_native(&binary).unwrap(), runs);
     json["checked_save"] = measure(
         || {
-            let mut out = limits::Output(Vec::new());
+            let mut out = limits::Output::default();
             serde_json::to_writer(&mut out, &make(p)).unwrap();
             limits::check(&out.0).unwrap();
             out.0

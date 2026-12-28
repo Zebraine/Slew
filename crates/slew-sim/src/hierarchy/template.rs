@@ -131,20 +131,25 @@ impl CompiledTemplate {
         let mut definitions = BTreeMap::new();
         let mut bridges = Vec::new();
         let mut states = BTreeMap::new();
-        visit_hierarchy(&project, root, |path, index, entry| {
-            let definition = entry.id;
-            let def = definitions.entry(definition).or_insert_with(|| {
-                Definition::compile(CircuitSnapshot::Shared(project.clone(), index), plugins)
-            });
-            append_bridges(&mut bridges, &path, &entry.circuit);
-            states.insert(
-                path,
-                Instance {
-                    definition,
-                    sim: def.bind(plugins),
-                },
-            );
-        })?;
+        visit_hierarchy(
+            &project,
+            root,
+            &mut Default::default(),
+            |path, index, entry| {
+                let definition = entry.id;
+                let def = definitions.entry(definition).or_insert_with(|| {
+                    Definition::compile(CircuitSnapshot::Shared(project.clone(), index), plugins)
+                });
+                append_bridges(&mut bridges, &path, &entry.circuit);
+                states.insert(
+                    path,
+                    Instance {
+                        definition,
+                        sim: def.bind(plugins),
+                    },
+                );
+            },
+        )?;
         let topology = ProjectSimulator {
             plugins: plugins.clone(),
             project,
