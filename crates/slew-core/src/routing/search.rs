@@ -35,7 +35,7 @@ enum Dir {
 type State = (Point, Dir);
 
 impl Rect {
-    fn nearest(self, p: Point) -> Point {
+    pub(super) fn nearest(self, p: Point) -> Point {
         Point::new(
             p.x.clamp(self.min.x, self.max.x),
             p.y.clamp(self.min.y, self.max.y),
@@ -104,39 +104,6 @@ impl Layout<'_> {
                 })
                 .expect("remaining terminal");
             let terminal = remaining.swap_remove(index);
-            let mut starts = BTreeSet::new();
-            let mut source_wires = Vec::new();
-            for t in &self.nets.terminals {
-                if t.net == terminal.net {
-                    starts.insert(t.point);
-                }
-            }
-            for (w, &net) in self.circuit.wires.iter().zip(&self.nets.wire_nets) {
-                if net == terminal.net {
-                    starts.extend([w.a, w.b]);
-                    source_wires.push(Rect::new(w.a, w.b));
-                }
-            }
-            // A source wire can extend far beyond the search budget in both
-            // directions. Seed near the tree too, without walking its length.
-            // Adjacent taps allow a branch beside a crossing, never on it.
-            for wire in source_wires {
-                let (_, tap) = goals
-                    .iter()
-                    .map(|goal| {
-                        let p = wire.nearest(goal.min);
-                        (goal.distance(p), p)
-                    })
-                    .min()
-                    .expect("nonempty tree");
-                starts.insert(tap);
-                for dir in Facing::ALL {
-                    let p = tap + dir.transform(Point::new(GRID, 0));
-                    if wire.contains(p) {
-                        starts.insert(p);
-                    }
-                }
-            }
             let leg = Leg {
                 layout: self,
                 source: terminal.net,
@@ -144,7 +111,7 @@ impl Layout<'_> {
                 goals,
             };
             let mut path = leg
-                .path(&starts, window, RouteCorner::Auto)
+                .path(&leg.starts(), window, RouteCorner::Auto, None)
                 .ok_or(RouteError::Blocked)?;
             self.simplify(&mut path, &plan.wires);
             plan.wires.extend(path);
@@ -164,6 +131,50 @@ pub(super) struct Leg<'a> {
 }
 
 impl Leg<'_> {
+    pub(super) fn starts(&self) -> BTreeSet<Point> {
+        let mut starts = BTreeSet::new();
+        let mut source_wires = Vec::new();
+        for t in &self.layout.nets.terminals {
+            if t.net == self.source {
+                starts.insert(t.point);
+            }
+        }
+        for (w, &net) in self
+            .layout
+            .circuit
+            .wires
+            .iter()
+            .zip(&self.layout.nets.wire_nets)
+        {
+            if net == self.source {
+                starts.extend([w.a, w.b]);
+                source_wires.push(Rect::new(w.a, w.b));
+            }
+        }
+        // A source wire can extend far beyond the search budget in both
+        // directions. Seed near the tree too, without walking its length.
+        // Adjacent taps allow a branch beside a crossing, never on it.
+        for wire in source_wires {
+            let (_, tap) = self
+                .goals
+                .iter()
+                .map(|goal| {
+                    let p = wire.nearest(goal.min);
+                    (goal.distance(p), p)
+                })
+                .min()
+                .expect("nonempty tree");
+            starts.insert(tap);
+            for dir in Facing::ALL {
+                let p = tap + dir.transform(Point::new(GRID, 0));
+                if wire.contains(p) {
+                    starts.insert(p);
+                }
+            }
+        }
+        starts
+    }
+
     fn foreign(&self, net: usize) -> bool {
         net != self.source && !self.connected.contains(&net)
     }
@@ -238,11 +249,26 @@ impl Leg<'_> {
         starts: &BTreeSet<Point>,
         window: Rect,
         corner: RouteCorner,
+        preferred: Option<Rect>,
     ) -> Option<Vec<(Point, Point)>> {
         let mut budget = self.layout.costs.pops;
-        [120, 240].into_iter().find_map(|padding| {
+        // Prefer the projected span on the first pass. Reserve half the budget
+        // for the full corridor if all nearby junctions are blocked.
+        let first = preferred.map(|goal| Self {
+            goals: vec![goal],
+            ..*self
+        });
+        let reserve = if first.is_some() { budget / 2 } else { 0 };
+        budget -= reserve;
+        [
+            (first.as_ref().unwrap_or(self), 120, 0),
+            (self, 240, reserve),
+        ]
+        .into_iter()
+        .find_map(|(leg, padding, extra)| {
+            budget += extra;
             let delta = Point::new(padding, padding);
-            self.search(
+            leg.search(
                 starts,
                 Rect::new(window.min - delta, window.max + delta),
                 &mut budget,

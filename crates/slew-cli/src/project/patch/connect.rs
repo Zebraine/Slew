@@ -194,6 +194,7 @@ impl GuideOptions {
         }
         Ok(Some(RouteGuide {
             waypoints,
+            trunk: None,
             mode: self.route_mode.unwrap_or_default(),
             corner: self.corner.unwrap_or_default(),
         }))

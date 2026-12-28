@@ -1,5 +1,7 @@
-//! Point-to-point guides are planning instructions. Only the resulting wires
-//! enter a circuit, and the entire path must succeed before any are applied.
+//! Guides are planning instructions. Only the resulting wires enter a circuit,
+//! and the entire plan must succeed before any are applied.
+mod trunk;
+
 use super::*;
 use serde::{Deserialize, Serialize};
 
@@ -13,12 +15,23 @@ pub enum RouteWaypoint {
     Y(i32),
 }
 
-// Keep the public model independent of the compact [x,y], {"x":x}, {"y":y}
-// encoding. An externally tagged axis accepts exactly one named coordinate.
+/// A shared corridor trimmed to its taps, or an ordered, fixed-ended spine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "TrunkData", into = "TrunkData")]
+pub enum RouteTrunk {
+    X(i32),
+    Y(i32),
+    Polyline(Vec<Point>),
+}
+
+type WaypointData = GuideData<[i32; 2]>;
+type TrunkData = GuideData<Vec<[i32; 2]>>;
+
+// An externally tagged axis accepts exactly one named coordinate.
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
-enum WaypointData {
-    Point([i32; 2]),
+enum GuideData<T> {
+    Coordinates(T),
     Corridor(Axis),
 }
 
@@ -32,7 +45,7 @@ enum Axis {
 impl From<WaypointData> for RouteWaypoint {
     fn from(data: WaypointData) -> Self {
         match data {
-            WaypointData::Point([x, y]) => Self::Point(Point::new(x, y)),
+            WaypointData::Coordinates([x, y]) => Self::Point(Point::new(x, y)),
             WaypointData::Corridor(Axis::X(x)) => Self::X(x),
             WaypointData::Corridor(Axis::Y(y)) => Self::Y(y),
         }
@@ -42,9 +55,33 @@ impl From<WaypointData> for RouteWaypoint {
 impl From<RouteWaypoint> for WaypointData {
     fn from(waypoint: RouteWaypoint) -> Self {
         match waypoint {
-            RouteWaypoint::Point(p) => Self::Point([p.x, p.y]),
+            RouteWaypoint::Point(p) => Self::Coordinates([p.x, p.y]),
             RouteWaypoint::X(x) => Self::Corridor(Axis::X(x)),
             RouteWaypoint::Y(y) => Self::Corridor(Axis::Y(y)),
+        }
+    }
+}
+
+impl From<TrunkData> for RouteTrunk {
+    fn from(data: TrunkData) -> Self {
+        match data {
+            TrunkData::Coordinates(points) => {
+                Self::Polyline(points.into_iter().map(|[x, y]| Point::new(x, y)).collect())
+            }
+            TrunkData::Corridor(Axis::X(x)) => Self::X(x),
+            TrunkData::Corridor(Axis::Y(y)) => Self::Y(y),
+        }
+    }
+}
+
+impl From<RouteTrunk> for TrunkData {
+    fn from(trunk: RouteTrunk) -> Self {
+        match trunk {
+            RouteTrunk::Polyline(points) => {
+                Self::Coordinates(points.into_iter().map(|p| [p.x, p.y]).collect())
+            }
+            RouteTrunk::X(x) => Self::Corridor(Axis::X(x)),
+            RouteTrunk::Y(y) => Self::Corridor(Axis::Y(y)),
         }
     }
 }
@@ -70,6 +107,8 @@ pub enum RouteCorner {
 #[serde(default, deny_unknown_fields)]
 pub struct RouteGuide {
     pub waypoints: Vec<RouteWaypoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trunk: Option<RouteTrunk>,
     #[serde(rename = "route_mode")]
     pub mode: RouteMode,
     /// Preferred initial axis per A* leg, or mandatory elbow order in direct mode.
@@ -93,7 +132,7 @@ impl RouteGuide {
             waypoint,
             point: None,
         };
-        if count != 2 {
+        if self.trunk.is_none() && count != 2 {
             return Err(invalid(
                 "A route guide requires exactly two endpoints.",
                 None,
@@ -105,6 +144,12 @@ impl RouteGuide {
                 None,
             ));
         }
+        if let Some(trunk) = &self.trunk {
+            if !self.waypoints.is_empty() {
+                return Err(invalid("A trunk cannot be combined with waypoints.", None));
+            }
+            return trunk.validate();
+        }
         if self.waypoints.len() > 32 {
             return Err(invalid("A route accepts at most 32 waypoints.", Some(32)));
         }
@@ -113,9 +158,6 @@ impl RouteGuide {
 
     fn anchors(&self, start: Point, end: Point) -> Result<Vec<Anchor>, RouteError> {
         use RouteWaypoint::{Point as At, X, Y};
-        if !routable(start) || !routable(end) {
-            return Err(RouteError::InvalidEndpoint);
-        }
         let mut anchors = vec![Anchor {
             point: start,
             waypoint: None,
@@ -169,50 +211,25 @@ impl Layout<'_> {
         terminals: &[&Terminal<'_>],
         guide: &RouteGuide,
     ) -> Result<Route, RouteError> {
-        let (from, to) = (terminals[0], terminals[1]);
-        let anchors = guide.anchors(from.point, to.point)?;
-        // Earlier legs are implicitly friendly. They never become search goals.
+        if terminals.iter().any(|t| !routable(t.point)) {
+            return Err(RouteError::InvalidEndpoint);
+        }
+        let requested = terminals.iter().map(|t| t.net).collect();
         let mut leg = search::Leg {
             layout: self,
-            source: from.net,
-            connected: &BTreeSet::from([to.net]),
+            source: terminals[0].net,
+            connected: &requested,
             goals: Vec::new(),
         };
-        for &Anchor { point, waypoint } in
-            anchors.iter().skip(1).take(anchors.len().saturating_sub(2))
-        {
-            if !leg.can_stop(point) || self.bodies.iter().any(|(_, body)| body.inside(point)) {
-                return Err(RouteError::BlockedAt { point, waypoint });
-            }
-        }
-
-        let mut plan = Route::default();
-        for pair in anchors.windows(2) {
-            let (a, b) = (pair[0].point, pair[1].point);
-            let waypoint = pair[1].waypoint.or(pair[0].waypoint);
-            let mut path = match guide.mode {
-                RouteMode::Guided => {
-                    leg.goals = vec![Rect::new(b, b)];
-                    let mut path = leg
-                        .path(&BTreeSet::from([a]), Rect::new(a, b), guide.corner)
-                        .ok_or(RouteError::BlockedAt { point: b, waypoint })?;
-                    // Search reconstructs goal-to-start. Simplify *only* this
-                    // leg, so every resolved waypoint remains a fixed endpoint.
-                    path.reverse();
-                    for edge in &mut path {
-                        *edge = (edge.1, edge.0);
-                    }
-                    self.simplify(&mut path, &plan.wires);
-                    path
-                }
-                RouteMode::Direct => leg
-                    .direct(a, b, guide.corner)
-                    .map_err(|point| RouteError::BlockedAt { point, waypoint })?,
-            };
-            plan.wires.append(&mut path);
-        }
-        // Repeating a guide on a connected pair should not claim existing
-        // segments as new batch wires, even if their orientation is reversed.
+        let mut plan = if let Some(trunk) = &guide.trunk {
+            leg.trunk(terminals, trunk, guide)?
+        } else {
+            let anchors = guide.anchors(terminals[0].point, terminals[1].point)?;
+            leg.check_stops(anchors.iter().skip(1).take(anchors.len().saturating_sub(2)))?;
+            leg.follow(&anchors, guide)?
+        };
+        // Repeating a guide should not claim existing segments as new batch
+        // wires, even if their orientation is reversed.
         let mut seen = BTreeSet::new();
         plan.wires.retain(|&(a, b)| {
             let mut exists = false;
@@ -226,6 +243,69 @@ impl Layout<'_> {
 }
 
 impl search::Leg<'_> {
+    fn check_stops<'a>(&self, stops: impl Iterator<Item = &'a Anchor>) -> Result<(), RouteError> {
+        for &Anchor { point, waypoint } in stops {
+            if !self.can_stop(point)
+                || self
+                    .layout
+                    .bodies
+                    .iter()
+                    .any(|(_, body)| body.inside(point))
+            {
+                return Err(RouteError::BlockedAt { point, waypoint });
+            }
+        }
+        Ok(())
+    }
+
+    fn follow(&mut self, anchors: &[Anchor], guide: &RouteGuide) -> Result<Route, RouteError> {
+        let mut plan = Route::default();
+        for pair in anchors.windows(2) {
+            let (a, b) = (pair[0].point, pair[1].point);
+            if a == b {
+                continue;
+            }
+            let waypoint = pair[1].waypoint.or(pair[0].waypoint);
+            let mut path = match guide.mode {
+                RouteMode::Guided => {
+                    self.goals = vec![Rect::new(b, b)];
+                    self.guided_path(
+                        &BTreeSet::from([a]),
+                        Rect::new(a, b),
+                        guide.corner,
+                        &plan.wires,
+                        None,
+                    )
+                    .ok_or(RouteError::BlockedAt { point: b, waypoint })?
+                }
+                RouteMode::Direct => self
+                    .direct(a, b, guide.corner)
+                    .map_err(|point| RouteError::BlockedAt { point, waypoint })?,
+            };
+            plan.wires.append(&mut path);
+        }
+        Ok(plan)
+    }
+
+    fn guided_path(
+        &self,
+        starts: &BTreeSet<Point>,
+        window: Rect,
+        corner: RouteCorner,
+        protected: &[(Point, Point)],
+        preferred: Option<Rect>,
+    ) -> Option<Vec<(Point, Point)>> {
+        // Search reconstructs goal-to-start. Simplify only this leg so every
+        // resolved waypoint remains a fixed endpoint.
+        let mut path = self.path(starts, window, corner, preferred)?;
+        path.reverse();
+        for edge in &mut path {
+            *edge = (edge.1, edge.0);
+        }
+        self.layout.simplify(&mut path, protected);
+        Some(path)
+    }
+
     fn direct(
         &self,
         a: Point,

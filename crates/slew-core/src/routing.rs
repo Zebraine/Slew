@@ -9,7 +9,7 @@ mod tunnels;
 pub use batch::{
     BatchConfig, BatchRoute, NetRequest, NetRoute, RoutePreset, TunnelMode, route_batch,
 };
-pub use guide::{RouteCorner, RouteGuide, RouteMode, RouteWaypoint};
+pub use guide::{RouteCorner, RouteGuide, RouteMode, RouteTrunk, RouteWaypoint};
 pub use metrics::{CircuitMetrics, NetMetrics};
 
 #[cfg(test)]
@@ -65,7 +65,7 @@ pub fn route(
 }
 
 /// A guide requests wires between the exact ports, even under a tunnel fallback
-/// policy. Explicit waypoints can add a path to an already connected pair.
+/// policy. Explicit waypoints or trunks can add a path to already connected ports.
 pub fn route_with_guide(
     circuit: &Circuit,
     endpoints: &[(Id, usize)],
@@ -115,6 +115,7 @@ fn resolve<'a>(
     let mut terminals = Vec::new();
     let mut widths = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut locations = BTreeSet::new();
     for &(id, index) in endpoints {
         let t = nets
             .terminals
@@ -122,7 +123,12 @@ fn resolve<'a>(
             .find(|t| t.component.id == id && t.index == index)
             .ok_or(RouteError::InvalidEndpoint)?;
         widths.push(t.component.port_width(index));
-        if seen.insert(t.net) || guide.is_some_and(|g| !g.waypoints.is_empty()) {
+        let include = match guide {
+            Some(g) if g.trunk.is_some() => locations.insert(t.point),
+            Some(g) if !g.waypoints.is_empty() => true,
+            _ => seen.insert(t.net),
+        };
+        if include {
             terminals.push(t);
         }
     }

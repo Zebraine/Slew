@@ -9,6 +9,7 @@ fn pair(c: &mut Circuit, x: i32, y: i32) -> [(Id, usize); 2] {
 fn direct(waypoints: Vec<RouteWaypoint>, corner: RouteCorner) -> RouteGuide {
     RouteGuide {
         waypoints,
+        trunk: None,
         mode: RouteMode::Direct,
         corner,
     }
@@ -230,6 +231,7 @@ fn foreign_contacts_block_stops_and_segments_but_allow_straight_crossings() {
         for mode in [RouteMode::Guided, RouteMode::Direct] {
             let guide = RouteGuide {
                 waypoints: vec![At(p(20, 0)), At(point)],
+                trunk: None,
                 mode,
                 corner: Auto,
             };

@@ -325,7 +325,7 @@ pub fn route_batch(
     let mut adjacent = BTreeMap::<usize, Vec<usize>>::new();
     for (i, request) in requests.iter().enumerate() {
         if !(2..=64).contains(&request.endpoints.len()) {
-            return Err(RouteError::InvalidEndpoint);
+            return Err(request.error(i, RouteError::InvalidEndpoint));
         }
         let (terminals, _) = resolve(
             &topology,

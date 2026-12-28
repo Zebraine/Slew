@@ -2,6 +2,7 @@ use super::*;
 use crate::Wire;
 
 mod guided;
+mod trunk;
 
 fn pin(circuit: &mut Circuit, x: i32, y: i32, facing: Facing) -> (Id, usize) {
     let mut component = Component::new(Kind::Pin, Point::new(x, y));
