@@ -48,9 +48,9 @@ In `serve`, use `component_catalog` (also available as `project_catalog`) or `pl
 | `wasm`, `tool` | Module under the host path policy and a tool ID, with optional string-valued `properties` |
 | `session`, `circuit` | Current default or custom symbol selected by numeric ID, persistent `agent_id` or exact name |
 
-Specify `facing` once, either as a top-level direction (`east`, `south`, `west`, `north`) or in a rotatable built-in's properties. The result reports `kind`, normalized `facing` (such as `South`), inclusive `bounds` relative to the anchor at `[0,0]`, `size` (maximum minus minimum), `anchor_offset` and `ports`. Add `anchor_offset` to the desired top left to obtain the placement position. Add each port's `offset` to that position to get its world coordinates. Tool results include `plugin` identity. Symbols include `circuit_id` and `circuit_name`.
+Specify `facing` once, either as a top-level direction (`east`, `south`, `west`, `north`) or in a rotatable built-in's properties. The result reports `kind`, display `facing` (such as `South`), lowercase `facing_key` (such as `south`), inclusive `bounds` relative to the anchor at `[0,0]`, `size` (maximum minus minimum), `anchor_offset` and `ports`. Add `anchor_offset` to the desired top left to obtain the placement position. Add each port's `offset` to that position to get its world coordinates. Tool results include `plugin` identity. Symbols include `circuit_id` and `circuit_name`.
 
-Each port has an `index`, routing `name`, `bits` (null for inferred width), outward `side` and electrical `role` (`input`, `output` or `bidirectional`). A circuit input Pin drives its local net, so its role is `output`. For placed components in `project_snapshot` and the `add_component` and `add_plugin` changes of `project_patch`, bounds are absolute and ports use absolute `position` in place of `offset`. A dry run returns the same placement data without applying edits. In `project_netlist`, use `routing_port` for connections and `side` for routing. The original `port_name` remains available for display.
+Each port has an `index`, routing `name`, `bits` (null for inferred width), outward `side` and electrical `role` (`input`, `output` or `bidirectional`). A circuit input Pin drives its local net, so its role is `output`. For placed components in `project_snapshot` and the `add_component` and `add_plugin` changes of `project_patch`, bounds are absolute and ports use absolute `position` in place of `offset`. Snapshots and placement changes also expose `facing_key`. Geometry in a change describes that operation, even when a later move or layout changes the same component. A dry run returns the same placement data without applying edits. In `project_netlist`, use `routing_port` for connections and `side` for routing. The original `port_name` remains available for display.
 
 `bounds` encloses the body and ports. `label_bounds` estimates an external label with an eight-unit gap, or is `null` for blank labels, Text, Tunnel, Joystick and centered Buttons. `visual_bounds` is the inclusive union of both boxes. `component_geometry` also returns `visual_size` as maximum minus minimum. These estimates use document font size and line lengths. They reserve space above PLA ROM even though the desktop draws its label inside.
 
@@ -58,7 +58,7 @@ Each port has an `index`, routing `name`, `bits` (null for inferred width), outw
 
 `sim run`, `sim test`, live rendering and server sessions use the same Stable simulation as the desktop. Each tick settles the circuit before the next edge. Width errors are reported per net. Feedback that fails to converge stops simulation at the propagation limit.
 
-`sim truth-table` and `sim equiv` use `bitslice64` to check up to 64 input combinations at a time. These checks require acyclic, width-matched combinational logic. Inspect `proof` in an equivalence result to distinguish exhaustive comparison from sampling.
+`sim truth-table` and `sim equiv` use `bitslice64` to check up to 64 input combinations at a time. These checks require acyclic, width-matched combinational logic. Inspect `proof` in an equivalence result to distinguish exhaustive comparison from sampling. Truth-table `limit` caps binary expansion. Explicit `vectors` bypass it and have an independent cap of 4096. Equivalence checks every binary assignment through 16 free bits. Beyond that, `samples` caps random vectors at 262144. Deterministic vectors and optional four-state corners can increase `evaluated_vectors`. If output Probes supply the comparison columns, each circuit descriptor includes `output_probes`.
 
 ## Desktop tick preferences
 
@@ -106,7 +106,7 @@ Check the outer `ok` first. Then inspect `data.ok` for electrical checks, `data.
 | Common error codes | What to check |
 | --- | --- |
 | `invalid_json`, `invalid_arguments` | JSON syntax, duplicated keys, unsupported fields or out-of-range policy values |
-| `invalid_edit`, `invalid_property`, `invalid_route`, `route_blocked`, `width_mismatch` | Zero-based `error.details.op_index`, catalog schemas, guide coordinates, terminal widths and placement |
+| `invalid_edit`, `invalid_property`, `invalid_route`, `route_blocked`, `width_mismatch` | When available, zero-based `error.details.op_index`, catalog schemas, guide coordinates, terminal widths and placement |
 | `invalid_settings` | Configuration version, value ranges and unknown fields in the [preferences file](desktop.md#frame-pacing-themes-and-preferences) |
 | `conflict`, `path_outside_root`, `partial_project` | Existing target or changed revision, link destinations, import warnings |
 | `unknown_session`, `simulation_not_open`, `not_settled` | Session lifetime, active simulation root and pending propagation |
@@ -133,6 +133,19 @@ Save the following as `counter-test.json` and run `slew-cli sim test counter-tes
 
 Each step has one operation. Use `setup` to load RAM, drive inputs or invoke plugin actions before sampling. Use `vcd` with a new `output` path for a waveform. For a batch, replace `steps` with `cases` containing individual named step lists. `sim test suite.json --jobs 4` runs independent cases and returns them in input order. Give every waveform its own output path. See the [typed test and simulation interfaces](https://github.com/Zebraine/slew/blob/main/crates/slew-cli/python/slew.pyi) for step fields and result shapes.
 
+A `run` step requires `ticks`. Its optional `until` predicate is an early stop by default. Reaching the limit without a match can still pass. To make that a failed step, use the following operation in `simulation_test` or a `simulation_batch` case.
+
+```json
+{"run":{"ticks":32,"until":{"target":{"id":3,"port":"in"},"op":"eq","value":3},"require_match":true}}
+```
+
+The initial settled boundary counts. With `until`, zero ticks checks only that boundary. Live `simulation_run` returns `deadline` with the tick budget, ticks advanced, `matched`, `expired`, zero-based `matched_leaves` and the final observed and previous operands in `leaves`. Test `deadlines` adds the step and tick location for each executed predicate. Every leaf samples each boundary, including temporal predicates inside groups.
+
+- `sim run --trace-window N` and `sim test --trace-window N` set `trace_window`. Supply `watch` for samples. A window retains up to 4096 records and 65536 signal values. Zero disables the window. Without a request, isolated failures retain the last 16 records. Live runs can combine periodic `sample_every` output in `trace` with a rolling `recent_trace`. With only a window, `trace` contains that window.
+- Records include `step_index` (null for initial and live samples), absolute simulator `tick`, `relative_tick` since run or test start, simulator `batch`, `settled` and binary `values` in watch order. Manual batches and unpropagated input changes can share a tick. The simulator tick can restart at reset while relative test time continues.
+- An assertion failure carries the original operation, `recent_trace` and, when resolved, `resolved_target.component`. Signal evidence adds numeric `port`, routing `port_name`, LSB-first `differing_bits` and `differing_mask`. Comparison bits describe differing operands, so failed inequality can have a zero mask. Memory evidence gives the first differing `address` and requested `start_address`. Execution errors include available context in `error.details`.
+- `sim test --results failures` selects `simulation_batch.results="failures"`. Only failed and errored cases remain, with their original `index`. The default `all` includes passes and skips. Summary counts and `fail_fast` scheduling are independent of filtering. Cases can override the batch trace window.
+
 ## Stateful JSON protocol
 
 Start `slew-cli serve`. Send one JSON object per line on stdin and read one envelope per line from stdout. Wait for `data.session_id` from the first request, then replace `SESSION` on subsequent lines in the same process.
@@ -146,6 +159,8 @@ Start `slew-cli serve`. Send one JSON object per line on stdin and read one enve
 {"tool":"project_close","arguments":{"session":"SESSION"}}
 ```
 
+A signal target accepts numeric `port` or a routing name from `project_netlist`, such as `cin`. Resolution prefers exact spelling, then a unique case-insensitive match. Omission retains the first driven port or port zero. Full state uses `error` and compact state uses `failure`.
+
 If you disable automatic propagation with `simulation_set_enabled`, use `simulation_settle` to finish pending input changes before ticking. For a closer look, `simulation_step` processes one pending Stable batch and returns `state.pending_count`.
 
 The default server is sequential. With `serve --jobs N` (1–64), independent sessions can run concurrently. Commands in a session and all replies retain input order. EOF drains pending work. Close unused projects and forks to stay within 64 open sessions.
@@ -157,6 +172,22 @@ Submit edits as `project_patch` with `session`, `ops` and `dry_run`. An operatio
 `project_render` uses the in-memory native document. It accepts the [Python render options](python-sdk.md#render-a-png) as named JSON fields, including `zoom` as a factor, `viewport` as `[x,y,width,height]` and `instance_path` as an array. An open simulation is included by default. Rendering does not advance the clock.
 
 Call `project_save` explicitly before closing. First publication requires a new destination unless you supply its existing `expected_sha256`. Later saves check the previous disk revision and keep a `.bak` by default. A persistent `.lock` sidecar coordinates writers. `project_convert` writes a separate copy and keeps the current binding. Partial imports are read-only. Use native `.lrs` for new work.
+
+Use one of `circuit`, `circuit_alias` and `owner_agent_id` for a scoped patch owner. The last selects a persistent definition directly. Component and wire targets use `id`, `agent_id` or supported aliases. Labels work only where named endpoint selectors are supported. Definition management takes a definition target. For `add_plugin` and `update_plugin`, keep `label`, `facing`, `font` and opaque RGBA `color` outside the string-valued `properties` object. Check `plugin_catalog.tools[].property_schema`. A rejected property can include `tool`, `property`, `expected` and `received`. The host validates the merged tool configuration. Snapshot `saved` indicates a disk baseline. `expected_sha256` guards that baseline and cannot detect intervening unsaved edits.
+
+### Select layout and routing intent
+
+```jsonl
+{"op":"layout_circuit","circuit":1,"wire_action":"reject"}
+{"op":"connect_ports","circuit":1,"from":{"alias":"a","port":"io"},"to":{"alias":"b","port":"io"},"intent":"strict","style":"tunnel","name":"Bus"}
+{"op":"route_nets","circuit":1,"policy":{"intent":"strict","tunnel_policy":"never"},"nets":[{"style":"wire","endpoints":[{"alias":"a","port":0},{"alias":"b","port":0}]}]}
+```
+
+`wire_action` and explicit `clear_wires` are mutually exclusive. `reject` refuses wired sheets. `keep_coordinates` allows placement while keeping wire coordinates, which can disconnect terminals. `clear` removes the wires before placement. Provide logical nets when needed and route them explicitly afterward. Omission preserves legacy `clear_wires`, default false. Legacy true clears after planning from current connectivity.
+
+Routing defaults to `legacy`. Single connections use `style` and `fallback` (default `error`). Explicit tunnels bypass the fallback, but legacy named tunnels need `fallback:"tunnel"`. Manual extraction uses per-leg fallback. In legacy batches `never` or `zero_tunnel` forces wires even for a tunnel request.
+
+Opt in with `policy.intent:"strict"` on `route_nets`, single connections and `extract_subcircuit`, or `policy.routing.intent` on `auto_partition`. An operation-level `intent` takes precedence. Explicit `wire` forbids a tunnel name or tunnel fallback on a single connection. Explicit `tunnel` accepts `name` (or `tunnel_name`) directly and rejects wire guides. The `zero_tunnel` preset requires `tunnel_policy` to be `never` in strict mode. A strict batch rejects tunnel style under `never`. `auto` permits tunnel fallback only by explicit fallback or an enabling policy. Strict manual extraction can route both banks using its supplied policy. Explicit fallback selects per-leg routing. An empty waypoints list with only `corner:"auto"` creates no strict guide and receives no scheduling priority.
 
 ### Inspect a symbol before placement
 
@@ -183,9 +214,15 @@ with project.edit() as batch:
     )
 ```
 
+### Inspect electrical evidence
+
+Run `slew-cli inspect check FILE.lrs --detail ports` or pass `detail:"ports"` to `project_check`. Net findings add `endpoints` with circuit and component IDs, persistent IDs where available, labels, display and routing names, port indices, positions and declared widths. `widths` lists declared widths and `bit_indices` identifies affected local bits. Each `aliases` entry gives a logical bit ID, driver component/port/source-bit triples, `can_release`, weak pulls and sinks across splitter branches. A width mismatch has no reliable bit mapping. Compact findings retain legacy `bits` (widths on mismatch, local bit positions on floating inputs).
+
+Floating parity modes `0/floating` and `floating/1` can release their output. An unpulled one now warns with `unpulled_tri_state`. Two such drivers can contend conditionally and no longer trigger a continuous `multiple_drivers` error, which may change `data.ok`. Plugin release behavior is unknown (null). `conditional_contention`, `opposing_pulls` and `implicit_input_default` are advisory. Opposing weak pulls yield E without an active drive. An undriven adder carry defaults to zero. Checks never insert pulls or change simulation.
+
 ### Inspect layout
 
-`inspect metrics` and `project_metrics` return a sorted `layout` report for each selected definition. IDs refer to that sheet's snapshot. Findings are advisory and leave `project_check` unchanged.
+`inspect metrics` and `project_metrics` return a sorted `layout` report for each selected definition. IDs refer to that sheet's snapshot. Findings are advisory and leave `project_check` unchanged. The ten longest nets rank by descending bounding-box span over terminals and wire ends, then wire length, then net ID.
 
 | List | What to inspect |
 | --- | --- |
@@ -211,6 +248,8 @@ Use `waypoints` for an ordered path between two ports or `trunk` for a shared wi
 - `waypoints` accepts up to 32 exact points `[x,y]`, vertical corridors `{"x":80}` or horizontal corridors `{"y":120}`. Each corridor runs to the next point, perpendicular corridor or destination. Separate parallel corridors with a point or a perpendicular corridor. Omit `waypoints` when using a trunk.
 - `route_mode` defaults to `guided`. A* visits the resolved points in order. `corner` defaults to `auto`, while `hv` and `vh` favor horizontal and vertical starts respectively. In `direct` mode each leg runs straight or uses one elbow in the specified order. `auto` tries horizontal first, then vertical first if blocked.
 - Guided taps and corridor segments start straight and can detour around obstacles. Direct routing rejects a blocked segment. Guides require wires and exclude `style:"tunnel"` and `tunnel_name`. Guided nets are planned first and stay fixed during batch retries. A blocked guide fails even with tunnel fallback enabled.
-- Invalid trunks return `invalid_edit`. For this error, `invalid_route` and `route_blocked`, inspect `error.details` for `op_index`, `circuit`, resolved `ports` and, when applicable, `conflict_point`, `waypoint_index` and `net_index`. Indices are zero-based. For polylines, `waypoint_index` identifies the affected trunk point.
+- Error details depend on the failure phase. A decoded operation can have `op_index`, `phase`, `field_path` and `attribution:"exact"`. A failure after normalization retains the original aggregate error. Its inferred prefix index has `attribution:"prefix_candidate"` and may refer to an unrelated operation.
+- For routing errors, inspect available `circuit`, `ports`, `endpoint_index`, `waypoint_index`, `net_index` and `blocked_nets`. Indices are zero-based and net indices refer to original request order. `leg` describes the attempted path. A search destination alone cannot establish a collision. Direct failures may identify a `conflict_point`. For invalid coordinates that field identifies the rejected input.
+- `route_blocked` can include up to eight sampled `blockers` with component or wire IDs, bounds, attempted segments and foreign nets. IDs in a trial can refer to temporary geometry. Search evidence includes the final window, cumulative `pops_used` and `pop_limit`. Reasons distinguish `body`, `foreign_contact`, `turn_on_wire`, `off_grid`, `window_exhausted`, `budget_exhausted` and `instance_placement`. Exhausting a bounded search does not prove that every path is blocked.
 
 The [Python SDK](python-sdk.md) provides `via_x` and `via_y` for corridors. Its `add_wire` and `add_polyline` helpers emit raw `add_wire` edits without routing checks.

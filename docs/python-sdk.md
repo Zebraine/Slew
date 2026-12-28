@@ -64,8 +64,11 @@ with managed() as ctx, ctx.client.create("layout.lrs") as project:
         batch.circuit(1).add("AND Gate", at, props=props, facing="south")
     assert batch.result is not None
     placed = batch.result["changes"][0]
+    assert placed["op"] == "add_component"
     print(gate["size"], placed["bounds"], placed["ports"])
 ```
+
+Use the lowercase `facing_key` from geometry, snapshots, symbol descriptions and placement changes directly in a new request. For a display value such as `"South"`, call `slew.facing_key("South")`. Geometry in a change describes the placement at that operation. Later edits can move the component.
 
 For a Wasm tool, use `client.component_geometry(wasm=path, tool="keyboard", properties={"capacity": "8"})` with string values. For a child, use `project.component_geometry(circuit="Buffer", facing="west")`. The result's `size` is maximum minus minimum. Add a port's `offset` to the anchor to locate it, then use its outward `side` to choose a guide. Its `role` describes how it connects to the local net.
 
@@ -123,11 +126,45 @@ with managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="logic
     print(project.save()["source_sha256"])
 ```
 
-- `batch.circuit(1)` selects the initial definition. Strings in this builder refer to earlier patch aliases such as `"buf"`. Each `CircuitBuilder` appends to the same ordered patch. Pass `dry_run=True` to `project.edit` to preview, or `expected_sha256` to check the session revision.
+- `batch.circuit(1)` selects the initial definition. Strings in this builder refer to earlier patch aliases such as `"buf"`. Each `CircuitBuilder` appends to the same ordered patch. Pass `dry_run=True` to `project.edit` to preview, or `expected_sha256` to check the disk baseline. Unsaved edits leave this hash unchanged. Snapshot `saved` means a baseline exists.
 - `add` returns a `ComponentRef`. Explicit `label`, `bits`, `facing`, `output` and `value` override keys in `props`. Use `circuit.component(3)` for an existing local ID. Indexing returns a `PortRef` without a host call. Use zero-based indices or names from `project.snapshot()`. A Pin uses `io`, a gate uses `out` and `in0`, and subcircuits expose unique Pin labels.
-- `add_plugin` accepts a source mapping with `plugin`, `version` and project-relative `path`, or a recorded plugin ID and `version=`. Inspect the module with `slew-cli inspect catalog --wasm FILE`. Tool properties are strings. Keep the document label separate.
+- `add_plugin` accepts a source mapping with `plugin`, `version` and project-relative `path`, or a recorded plugin ID and `version=`. Inspect the module with `slew-cli inspect catalog --wasm FILE`. Keep the document fields `label`, `facing`, `font` and opaque RGBA `color` separate from string properties. Both `sheet.add_plugin` and `sheet.update_plugin` support these fields.
 - Explicit aliases share a batch namespace and expire on exit. The host resolves references after preceding edits. Reuse the same `ComponentRef` only on its owning sheet and patch. For low-level operations, use `batch.patch` or submit a standalone `PatchBuilder` with `project.patch`.
 - A clean exit sends one atomic `project_patch` and stores the reply in `batch.result`. A Python exception skips submission. A rejected operation rolls back the whole batch. Applied edits invalidate the current runtime. Saving remains explicit.
+
+### Edit an existing definition
+
+Use `batch.circuit_by_agent_id(id)` for a persistent definition, `sheet.by_agent_id(id)` for a component and `sheet.wire(id=...)` or `sheet.wire(agent_id=...)` for an existing wire. `sheet.endpoint(net_endpoint)` converts a netlist record to a `PortRef` with the exact `routing_port`. It uses the endpoint’s persistent component ID. Ordinary strings remain aliases. Labels are available only on operations that accept them.
+
+```python
+from slew import RoutingPolicy
+
+with project.edit(policy=RoutingPolicy(intent="strict")) as batch:
+    sheet = batch.circuit(1)
+    gate = sheet.add("NOT Gate", (200, 40))
+    sheet.move(gate, (200, 60))
+    sheet.update(gate, {"label": "Enable", "facing": "west"})
+    handle = sheet.add_polyline([(0, 200), (100, 240)], corner="vh")
+
+created = batch.change(gate)
+assert created["op"] == "add_component"
+print(created["id"], [change["op"] for change in batch.changes_for(gate)])
+print(batch.changes_for(handle))
+```
+
+`batch.change(ref)` looks up a creation in this patch. `batch.changes_for(ref)` lists operations that refer to that selector in order. A polyline handle covers its entire emitted range. The index uses the supplied selectors, so different selectors for the same physical item remain distinct. Inspect `change["op"]` to narrow `PatchChange`. Layout reports a moved count and extraction returns a list of moved components. `batch.result["changes"]` retains the original payload.
+
+| Sheet method | Chainable `PatchBuilder` operation |
+| --- | --- |
+| `move(ref, at)`, `update(ref, props)` | `move_component`, `update_component` |
+| `update_plugin(ref, props=...)` | `update_plugin` |
+| `remove(ref)`, `remove_wire(wire)` | `remove_component`, `remove_wire` |
+| `reset_appearance()`, `extract(name, refs, ...)` | `reset_appearance`, `extract_subcircuit` |
+| `rename(name)`, `delete_definition()`, `set_main()` | `rename_circuit`, `remove_circuit`, `set_main_circuit` |
+
+For example, `batch.patch.move_component((200, 60), circuit=1, id=3)` uses the same host rerouting as `sheet.move`. Apply related properties in one `update`. Extraction returns the new child editor and accepts `alias`, `instance_alias` and `position`. An immediately following appearance edit can set the child geometry before parent reconnection. Resetting appearance preserves existing parent wire coordinates. The host rejects deletion of a referenced definition.
+
+For Wasm values, select a tool explicitly from `client.plugin_catalog(path)["tools"]` and call `tool_properties(tool, {"capacity": 8})` for a tool declaring that integer. The helper checks exact booleans, integer ranges and choice strings against the catalog and returns only the supplied properties as strings. Booleans cannot stand in for integers. Pass that result as `props` or use raw strings directly. The host validates the merged values. Look for `property`, `expected`, `received` and `tool` in validation errors.
 
 ## Add a Pin to an existing symbol
 
@@ -209,15 +246,25 @@ For raw geometry use `sheet.add_wire((0, 400), (80, 400))` or `sheet.add_polylin
 | `congested` | Try wires first, allowing tunnels on blockage or when explicit limits are exceeded. |
 | `auto` | Apply defaults of 1600 units, 14 crossings and 10 endpoints unless overridden. |
 
-Choose `compact`, `balanced` (default), `low_crossing` or `zero_tunnel` as the preset. The last preset and `never` force wires even for an explicit tunnel request. `max_wire_span` accepts 100–100000, `max_crossings` 0–500, `max_fanout_direct` 2–64 and `congestion_passes` 1–16 (default 4). Use `NetSpec` for per-net `auto`, `wire` or `tunnel` style and a preferred tunnel name. For single connections, `connect` and `connect_net` inherit only blocked-route fallback. Override with `fallback="error"` or `fallback="tunnel"`.
+Choose `compact`, `balanced` (default), `low_crossing` or `zero_tunnel` as the preset. In legacy batches the last preset and `never` force wires even for an explicit tunnel request. `max_wire_span` accepts 100–100000, `max_crossings` 0–500, `max_fanout_direct` 2–64 and `congestion_passes` 1–16 (default 4). Use `NetSpec` for per-net `auto`, `wire` or `tunnel` style and a preferred tunnel name. These thresholds influence routing decisions. Later routes can change crossing counts.
 
-Layout accepts lists of 2–64 endpoints or the same `NetSpec` objects as routing. The default origin is `(40, 40)`. Column and row gaps default to 100 and 60 and accept multiples of 10 from 20 to 1000. Pin fixed components, or disable nearby placement of single-use constants with `place_single_fanout_constants=False`. Relayout of wired sheets requires `clear_wires=True`. Keep logical nets for rerouting. Set child appearances before routing parents because later symbol edits preserve parent wire coordinates.
+With `intent="legacy"` (default), `connect`, `connect_net` and `extract` capture fallback when the patch builder is created. It is `"tunnel"` for `auto` or `congested` outside `zero_tunnel`, otherwise `"error"`. Legacy `route_nets` and `partition` read the bound policy at call time. A legacy explicit tunnel bypasses fallback but needs `fallback="tunnel"` to specify a name. Supplying `corner="auto"` alone in legacy mode creates a two-endpoint guide.
+
+With `RoutingPolicy(intent="strict")`, the patch and all sheet editors share one policy snapshot. Per-call `intent` and `policy` override the defaults. Single connections use the policy for fallback. Strict extraction without a fallback override uses the batch policy for both sides. Set `fallback` explicitly for per-leg extraction.
+
+- `sheet.connect(a, b, style="wire")` forbids tunnel options. A guide always requires wires. Combining either with explicit `fallback="tunnel"` fails.
+- `sheet.connect(a, b, style="tunnel", name="Bus")` requests a named tunnel directly. Use either `name` or `tunnel_name`. Omit waypoints, trunk, route mode and forced corners. The `zero_tunnel` preset requires `tunnel_policy="never"` in strict mode. For batch `NetSpec`, choose a tunnel-enabled policy before requesting tunnel style.
+- `style="auto"` allows fallback only by explicit choice or an enabling policy. With no other guide fields, `corner="auto"` and empty or omitted waypoints leave routing priority unchanged. Check `field_path` for a rejected combination.
+
+Layout accepts lists of 2–64 endpoints or the same `NetSpec` objects as routing. The default origin is `(40, 40)`. Column and row gaps default to 100 and 60 and accept multiples of 10 from 20 to 1000. Pin fixed components, or disable nearby placement of single-use constants with `place_single_fanout_constants=False`. Use `LayoutConfig(wire_action="reject")` to refuse wired sheets. `"keep_coordinates"` allows relocation with fixed wire coordinates, which can disconnect ports. `"clear"` removes wires before placement. Keep logical nets for explicit rerouting. Do not combine `wire_action` with `clear_wires`, even false. Omitting `wire_action` preserves legacy behavior. The default keeps old coordinates, and `clear_wires=True` clears after planning. Set child appearances before routing parents because later symbol edits preserve parent wire coordinates.
 
 Partition explicit disjoint groups after routing. To infer groups, omit `groups` and set `SubcircuitPolicy(auto_subcircuits=True)` or a sheet limit. Generated names start at `Block_1` unless you supply `name_prefix`. Automatic budgets default to 128 components and 32 external ports per child. Valid overrides are 16–2000 components and 2–128 ports.
 
 ## Inspect and simulate
 
 `snapshot()` returns document geometry and definitions. Coordinates remain `[x, y]` pairs. Use `point_dict` and `bounds_dict` for named coordinates. `netlist()` reports logical endpoints, widths and tunnels. `metrics()` counts each definition once. `check()` reports electrical errors and warnings separately. These three inspections accept an optional numeric ID, persistent circuit ID or exact circuit name.
+
+Use `project.check(detail="ports")` for `endpoints` with declared widths, positions, IDs, labels and routing names. Inspect `widths` and `bit_indices` separately. Legacy `bits` can mean conflicting widths or floating local bits. `aliases` groups driver triples, release capability, weak pulls and sinks per logical bit across splitters. `can_release=None` means unknown for an opaque plugin. A floating-mode parity output can release a bit. One unpulled output warns with `unpulled_tri_state`. Two can trigger `conditional_contention` without a false continuous-driver error. `opposing_pulls` and `implicit_input_default` are also advisory. No pulls are inserted. The longest-net list ranks by bounding-box span, then wire length, then ID.
 
 Inspect `project.metrics()["circuits"][i]["layout"]` after applying a patch. For example, on a sheet intended to have no overlaps or loose ends, check the results before saving.
 
@@ -264,9 +311,28 @@ with managed() as ctx:
 
 Use `sim.open()` for the main circuit or `sim.open(circuit)` to select a root by name or ID. Both use Stable simulation. If you call `sim.set_enabled(False)`, finish pending input changes with `sim.settle()` before ticking. To inspect one Stable batch at a time, call `result = sim.step()` and check `result["state"]["pending_count"]`.
 
-Use `state(watch=["Y"])` for an ordered watch list. A watch selector can include an instance `path` and numeric `port`. Four-state signals expose `bits`, `binary` and `number`. An X or E bit makes `number` equal to `None`. To stop early, pass `until={"target": 3, "op": "eq", "value": 3}` to `run` and inspect `stop_reason`. A run can write a new waveform with `vcd={"output": "wave.vcd"}` and watched signals.
+Use `state(watch=["Y"])` for an ordered watch list. A watch selector can include an instance `path` and a numeric `port` or routing name such as `"cin"`. Exact names win, followed by a unique case-insensitive match. Full state reports `error` and compact state reports `failure`. Four-state signals expose `bits`, `binary` and `number`. An X or E bit makes `number` equal to `None`. To stop early, pass `until={"target": 3, "op": "eq", "value": 3}` to `run` and inspect `stop_reason`. A run can write a new waveform with `vcd={"output": "wave.vcd"}` and watched signals.
 
-Checkpoints retain settled instance state in memory. A fork owns an independent project session. `test` and `batch` use isolated runtimes. Check `passed` for assertion failures. Truth tables and equivalence use `bitslice64` on acyclic, width-matched combinational definitions. Equivalence exhausts binary assignments through 16 free bits, then uses deterministic sampling for wider designs. Inspect `proof` before interpreting a match.
+Checkpoints retain settled instance state in memory. A fork owns an independent project session. `test` and `batch` use isolated runtimes. Check `passed` for assertion failures. Truth tables and equivalence use `bitslice64` on acyclic, width-matched combinational definitions. Equivalence exhausts binary assignments through 16 free bits, then uses deterministic sampling for wider designs. Inspect `proof` before interpreting a match. `samples` caps random samples and additional deterministic vectors can increase the total. Explicit truth-table vectors bypass `limit` and have their own 4096-row cap. Probe-based equivalence exposes `output_probes` on both circuit records.
+
+### Require a deadline
+
+```python
+from slew import step
+
+target = {"id": 3, "port": "in"}
+stop = {"target": target, "op": "eq", "value": 3}
+steps = [step.run(32, until=stop, require_match=True), step.assert_signal(target, "eq", 3)]
+report = sim.test(steps, watch=[target], trace_window=16)
+if not report["passed"]:
+    print(report["failure"])
+```
+
+`step` builds ordinary mappings. Raw dictionaries still work. Use exactly one operation per step, including `step.tick()`, `step.step()` for pending batches, `step.settle()`, `step.set_input(...)`, `step.plugin_action(...)`, `step.memory_write(...)`, `step.assert_memory(...)` or `step.reset()`. A run step requires `ticks`. The default `until` is an early stop and an unmatched limit can pass. Require a match to fail that step explicitly. Initial settled values count. Live `sim.run` returns `deadline` for a predicate. Test `deadlines` contains executed predicate outcomes, observed operands, `matched_leaves` indices and elapsed ticks.
+
+Use `sim.run(..., trace_window=16)` or `sim.test(..., trace_window=16)` with a watch list to retain recent samples in `trace`. Live `sample_every` keeps periodic samples there and the window in `recent_trace`. Each record includes absolute simulator `tick`, `relative_tick`, `batch`, `settled`, watch `values` and `step_index` (None for live or initial samples). Several unsettled records can share a tick. The window accepts zero to disable capture, up to 4096 samples and 65536 values. Failure traces default to 16 samples in tests.
+
+A failed assertion includes the original step and available `resolved_target` evidence. Look for component, port and routing name, LSB-based `differing_bits` and `differing_mask`, or the first differing memory `address`. Runtime errors carry available context and recent samples in `CliError.details`. `sim.batch(cases, results="failures")` retains failed and errored cases with original indices. All counts, skipped cases in the summary and fail-fast scheduling are preserved.
 
 ## Render a PNG
 
@@ -302,5 +368,7 @@ try:
 except CliError as error:
     print(error.code, error.message, error.details.get("op_index"))
 ```
+
+Use `batch.operation_for(error)` for a locally indexed operation and `error.route_details()` for routing evidence. Either can return `None`. `attribution="exact"` identifies a direct failure. `"prefix_candidate"` is an inferred index for the original aggregate error after normalization. Depending on phase, inspect `field_path`, `net_index` in request order, `endpoint_index`, `ports`, `blocked_nets`, `leg`, `reason`, sampled `blockers` and search window and pop counts in `search`. A leg destination alone gives no evidence of a collision. Neither helper changes the patch or retries it.
 
 Use `client.call(tool, **arguments)` or `project.call(tool, **arguments)` for raw protocol access. The latter supplies the session ID. See [replies and failures](cli.md#replies-and-failures) and the [stub](https://github.com/Zebraine/slew/blob/main/crates/slew-cli/python/slew.pyi) for exact return fields.
