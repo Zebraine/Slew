@@ -3,6 +3,7 @@ use serde_json::Value;
 use std::{fs, path::Path};
 
 mod batch;
+mod guided;
 mod subcircuits;
 
 struct Board {

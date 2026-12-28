@@ -82,7 +82,7 @@ Check the outer `ok` first. Then inspect `data.ok` for electrical checks, `data.
 | Common error codes | What to check |
 | --- | --- |
 | `invalid_json`, `invalid_arguments` | JSON syntax, duplicated keys, unsupported fields or out-of-range policy values |
-| `invalid_edit`, `invalid_property`, `route_blocked`, `width_mismatch` | Zero-based `error.details.op_index`, catalog schemas, terminal widths and placement |
+| `invalid_edit`, `invalid_property`, `invalid_route`, `route_blocked`, `width_mismatch` | Zero-based `error.details.op_index`, catalog schemas, guide coordinates, terminal widths and placement |
 | `invalid_settings` | Configuration version, value ranges and unknown fields in the [preferences file](desktop.md#frame-pacing-themes-and-preferences) |
 | `conflict`, `path_outside_root`, `partial_project` | Existing target or changed revision, link destinations, import warnings |
 | `unknown_session`, `simulation_not_open`, `not_settled` | Session lifetime, active simulation root and pending propagation |
@@ -133,3 +133,17 @@ Submit edits as `project_patch` with `session`, `ops` and `dry_run`. An operatio
 `project_render` uses the in-memory native document. It accepts the [Python render options](python-sdk.md#render-a-png) as named JSON fields, including `zoom` as a factor, `viewport` as `[x,y,width,height]` and `instance_path` as an array. An open simulation is included by default. Rendering does not advance the clock.
 
 Call `project_save` explicitly before closing. First publication requires a new destination unless you supply its existing `expected_sha256`. Later saves check the previous disk revision and keep a `.bak` by default. A persistent `.lock` sidecar coordinates writers. `project_convert` writes a separate copy and keeps the current binding. Partial imports are read-only. Use native `.lrs` for new work.
+
+### Guide a wire
+
+Use these optional fields on a `connect_ports` operation, a two-endpoint `connect_net` or an individual two-endpoint net in `route_nets`. This example assumes earlier operations created aliases `a` and `b`.
+
+```json
+{"op":"connect_ports","circuit":1,"from":{"alias":"a","port":0},"to":{"alias":"b","port":0},"waypoints":[{"x":80},{"y":120},[200,160]],"route_mode":"direct","corner":"hv"}
+```
+
+- `waypoints` accepts up to 32 exact points `[x,y]`, vertical corridors `{"x":80}` or horizontal corridors `{"y":120}`. Use multiples of 10 within ±1,000,000. Each corridor runs to the next point, perpendicular corridor or destination. Separate parallel corridors with a point or a perpendicular corridor.
+- `route_mode` defaults to `guided`. A* visits the resolved points in order. `corner` defaults to `auto`, while `hv` and `vh` favor horizontal and vertical starts respectively. In `direct` mode each leg runs straight or uses one elbow in the specified order. `auto` tries horizontal first, then vertical first if blocked.
+- Guides require wires and exclude `style:"tunnel"`. Guided nets are planned first and stay fixed during batch retries. A blocked guide fails even with tunnel fallback enabled. For `invalid_route` and `route_blocked`, inspect `error.details` for `circuit`, resolved `ports`, and when applicable `conflict_point`, `waypoint_index` and `net_index`. Indices are zero-based.
+
+The [Python SDK](python-sdk.md) provides `via_x` and `via_y` for corridors. Its `add_wire` and `add_polyline` helpers emit raw `add_wire` edits without routing checks.

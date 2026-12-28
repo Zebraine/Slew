@@ -2,6 +2,61 @@ use super::Client;
 use serde_json::{Value, json};
 use std::fs;
 
+#[test]
+fn guided_patch_previews_exact_wires_and_reports_batch_conflicts() {
+    let mut client = Client::start(&["serve"]);
+    let created = client.data(
+        "project_create",
+        json!({"path":format!("guide-{}.lrs", getrandom::u64().unwrap())}),
+    );
+    let session = &created["session_id"];
+    let mut ops = json!([
+        {"op":"add_component","circuit":1,"kind":"Pin","alias":"a","position":[0,0]},
+        {"op":"add_component","circuit":1,"kind":"Pin","alias":"b","position":[200,80],"properties":{"output":true,"facing":"west"}},
+        {"op":"add_component","circuit":1,"kind":"Pin","alias":"c","position":[0,200]},
+        {"op":"add_component","circuit":1,"kind":"Pin","alias":"d","position":[200,280],"properties":{"output":true,"facing":"west"}},
+        {"op":"connect_ports","circuit":1,"from":{"alias":"a","port":0},"to":{"alias":"b","port":0},
+         "waypoints":[{"x":40},{"y":30},[150,60]],"route_mode":"direct","corner":"hv"},
+        {"op":"route_nets","circuit":1,"nets":[{"endpoints":[{"alias":"c","port":0},{"alias":"d","port":0}],
+         "waypoints":[{"y":230},{"x":90},[40,0]],"route_mode":"guided","corner":"vh"}]}
+    ]);
+    let snapshot = json!({"session":session});
+    let before = client.data("project_snapshot", snapshot.clone());
+    let error = super::tool_error(&client.tool(
+        "project_patch",
+        json!({"session":session,"ops":ops,"dry_run":false}),
+    ));
+    assert_eq!(error["code"], "route_blocked");
+    assert_eq!(error["details"]["op_index"], 5);
+    assert_eq!(error["details"]["net_index"], 0);
+    assert_eq!(error["details"]["waypoint_index"], 2);
+    assert_eq!(error["details"]["conflict_point"], json!([40, 0]));
+    ops[5]["nets"][0]["waypoints"][2] = json!([150, 260]);
+    let patch = |dry| json!({"session":session,"ops":ops,"dry_run":dry});
+    let preview = client.data("project_patch", patch(true));
+    assert_eq!(client.data("project_snapshot", snapshot.clone()), before);
+    let result = client.data("project_patch", patch(false));
+    assert_eq!(preview["changes"], result["changes"]);
+    let wires = result["changes"][4]["wires"].as_array().unwrap();
+    let points = [
+        [0, 0],
+        [40, 0],
+        [40, 30],
+        [150, 30],
+        [150, 60],
+        [200, 60],
+        [200, 80],
+    ];
+    assert_eq!(wires.len(), points.len() - 1);
+    for (wire, edge) in wires.iter().zip(points.windows(2)) {
+        assert_eq!(wire["from"], json!(edge[0]));
+        assert_eq!(wire["to"], json!(edge[1]));
+    }
+    assert_eq!(result["changes"][5]["summary"]["routed_wire"], 1);
+    assert_eq!(client.data("project_check", snapshot)["ok"], true);
+    client.finish();
+}
+
 fn full_adder() -> Vec<Value> {
     let mut ops = Vec::new();
     for (label, x, y, output) in [

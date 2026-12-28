@@ -86,6 +86,8 @@ pub enum ProjectOp {
         to: connect::Endpoint,
         #[serde(flatten)]
         options: connect::Options,
+        #[serde(flatten)]
+        guide: connect::GuideOptions,
     },
     ConnectNet {
         #[serde(flatten)]
@@ -93,6 +95,8 @@ pub enum ProjectOp {
         endpoints: Vec<connect::Endpoint>,
         #[serde(flatten)]
         options: connect::Options,
+        #[serde(flatten)]
+        guide: connect::GuideOptions,
     },
     RemoveWire {
         #[serde(flatten)]
@@ -359,19 +363,21 @@ impl ProjectOp {
                 from,
                 to,
                 options,
+                guide,
             } => {
-                let (owner, wires) =
-                    options.apply(project, scope, [from, to].into_iter(), aliases, ids, change)?;
-                result.routed.insert(owner, wires);
+                options
+                    .apply(project, scope, [from, to].into_iter(), guide, aliases, ids)?
+                    .record(&mut result);
             }
             ConnectNet {
                 scope,
                 endpoints,
                 options,
+                guide,
             } => {
-                let (owner, wires) =
-                    options.apply(project, scope, endpoints.iter(), aliases, ids, change)?;
-                result.routed.insert(owner, wires);
+                options
+                    .apply(project, scope, endpoints.iter(), guide, aliases, ids)?
+                    .record(&mut result);
             }
             LayoutCircuit(layout) => {
                 layout.apply(project, aliases, change)?;

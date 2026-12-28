@@ -1,0 +1,117 @@
+use super::{Board, Value, json};
+
+fn setup() -> Vec<Value> {
+    vec![
+        json!({"op":"add_component","circuit":1,"kind":"Pin","alias":"a","position":[0,0]}),
+        json!({"op":"add_component","circuit":1,"kind":"Pin","alias":"b","position":[200,80],"properties":{"facing":"west","output":true}}),
+        json!({"op":"add_component","circuit":1,"kind":"Pin","alias":"block","position":[100,0],"properties":{"facing":"west"}}),
+    ]
+}
+
+#[test]
+fn guide_errors_identify_the_failing_net_and_roll_back_the_patch() {
+    let mut board = Board::new();
+    let before = board.snapshot();
+    let a = json!({"alias":"a","port":"io"});
+    let b = json!({"alias":"b","port":0});
+    for (fields, code, waypoint, conflict) in [
+        (
+            json!({"waypoints":[[50,20],[93,20]]}),
+            "invalid_route",
+            json!(1),
+            json!([93, 20]),
+        ),
+        (
+            json!({"waypoints":[{"x":50},{"x":100}]}),
+            "invalid_route",
+            json!(1),
+            Value::Null,
+        ),
+        (
+            json!({"waypoints":[[50,20],{"x":100},[100,0]]}),
+            "route_blocked",
+            json!(1),
+            json!([100, 0]),
+        ),
+        (
+            json!({"route_mode":"direct","corner":"hv"}),
+            "route_blocked",
+            Value::Null,
+            json!([100, 0]),
+        ),
+        (
+            json!({"route_mode":"direct","style":"tunnel"}),
+            "invalid_route",
+            Value::Null,
+            Value::Null,
+        ),
+    ] {
+        for batch in [false, true] {
+            let mut op = if batch {
+                json!({"op":"route_nets","circuit":1,"policy":{"tunnel_policy":"auto"},
+                    "nets":[{"endpoints":[a,a]}, {"endpoints":[a,b]}]})
+            } else {
+                json!({"op":"connect_ports","circuit":1,"from":a,"to":b,"fallback":"tunnel"})
+            };
+            let target = if batch { &mut op["nets"][1] } else { &mut op };
+            target
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let mut ops = setup();
+            ops.push(op);
+            let err = board.patch(json!(ops), false).unwrap_err();
+            assert_eq!(err.code, code, "{ops:?} {err:?}");
+            assert_eq!(err.details["op_index"], 3);
+            assert_eq!(err.details["waypoint_index"], waypoint);
+            assert_eq!(err.details["conflict_point"], conflict);
+            assert_eq!(err.details["circuit"], 1);
+            assert_eq!(err.details["ports"], json!([[1, 0], [2, 0]]));
+            if batch {
+                assert_eq!(err.details["net_index"], 1);
+            }
+            assert_eq!(before, board.snapshot());
+        }
+    }
+}
+
+#[test]
+fn connect_net_accepts_two_terminals_and_rejects_ambiguous_or_malformed_guides() {
+    let mut board = Board::new();
+    let mut ops = setup();
+    let endpoints = json!([{"alias":"a","port":0},{"alias":"b","port":0}]);
+    ops.push(json!({"op":"connect_net","circuit":1,"endpoints":endpoints,
+        "waypoints":[{"x":40},{"y":40},[160,60]],"route_mode":"guided","corner":"vh"}));
+    let preview = board.patch(json!(ops), true).unwrap();
+    assert_eq!(preview["changes"][3]["mode"], "wire");
+    assert_eq!(preview["changes"][3]["waypoints"], ops[3]["waypoints"]);
+    ops[3]["endpoints"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"alias":"block","port":0}));
+    let err = board.patch(json!(ops), true).unwrap_err();
+    assert_eq!(err.code, "invalid_route");
+    assert!(err.message.contains("two endpoints"));
+    ops[3]["endpoints"] = endpoints;
+    for fields in [
+        json!({"route_mode":"unknown"}),
+        json!({"corner":null}),
+        json!({"waypoints":null}),
+        json!({"waypoints":[[40]]}),
+        json!({"waypoints":[{"x":30,"y":20}]}),
+        json!({"waypoints":[{"via_x":20}]}),
+    ] {
+        let mut bad = ops.clone();
+        bad[3]
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let err = board.patch(json!(bad), true).unwrap_err();
+        assert_eq!(err.code, "invalid_arguments", "{fields} {err:?}");
+        assert_eq!(err.details["op_index"], 3);
+    }
+    assert_eq!(
+        board.patch(json!(ops), false).unwrap()["changes"],
+        preview["changes"]
+    );
+}

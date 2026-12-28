@@ -371,7 +371,15 @@ fn route(
     for chunk in ports.chunks(63) {
         let mut endpoints = vec![root];
         endpoints.extend_from_slice(chunk);
-        let route = connect::route(project, owner, &endpoints, fallback.style(), None, ids)?;
+        let route = connect::route(
+            project,
+            owner,
+            &endpoints,
+            fallback.style(),
+            None,
+            None,
+            ids,
+        )?;
         change.routed.entry(owner).or_default().extend(route.wires);
         for mut t in route.tunnels {
             t["circuit"] = owner.into();

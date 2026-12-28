@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use slew_core::{
     AgentIdKind, Component, Id, Project,
-    routing::{self, RouteError, RouteStyle},
+    routing::{self, RouteCorner, RouteError, RouteGuide, RouteMode, RouteStyle, RouteWaypoint},
 };
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -140,6 +140,46 @@ enum Style {
     Tunnel,
 }
 
+/// Preserve omission in patch previews. In particular an ordinary automatic
+/// net must not acquire a guide merely by decoding its implicit defaults.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct GuideOptions {
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    waypoints: Option<Vec<RouteWaypoint>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    route_mode: Option<RouteMode>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    corner: Option<RouteCorner>,
+}
+
+impl GuideOptions {
+    fn to_guide(&self) -> Option<RouteGuide> {
+        if self.waypoints.as_deref().unwrap_or_default().is_empty()
+            && self.route_mode.is_none()
+            && self.corner.is_none()
+        {
+            return None;
+        }
+        Some(RouteGuide {
+            waypoints: self.waypoints.clone().unwrap_or_default(),
+            mode: self.route_mode.unwrap_or_default(),
+            corner: self.corner.unwrap_or_default(),
+        })
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Options {
     #[serde(default)]
@@ -160,10 +200,10 @@ impl Options {
         project: &mut Project,
         scope: &Scope,
         endpoints: impl ExactSizeIterator<Item = &'a Endpoint>,
+        guide: &GuideOptions,
         aliases: &Aliases,
         ids: &mut BatchIds,
-        change: &mut Value,
-    ) -> Result<(Id, Vec<Id>)> {
+    ) -> Result<Routed> {
         let owner = scope.required(project, aliases)?;
         if !(2..=64).contains(&endpoints.len()) {
             return Err(invalid("connect_net requires 2 to 64 endpoints."));
@@ -179,26 +219,15 @@ impl Options {
         } else {
             self.fallback.style()
         };
-        let route = route(
+        route(
             project,
             owner,
             &ports,
             style,
             self.tunnel_name.as_deref(),
+            guide.to_guide().as_ref(),
             ids,
-        )?;
-        change["circuit"] = owner.into();
-        change["mode"] = if !route.tunnels.is_empty() {
-            "tunnel"
-        } else if route.wires.is_empty() {
-            "already_connected"
-        } else {
-            "wire"
-        }
-        .into();
-        change["tunnels"] = Value::Array(route.tunnels);
-        change["wires"] = json!([]);
-        Ok((owner, route.wires))
+        )
     }
 }
 
@@ -212,8 +241,26 @@ impl RouteFallback {
 }
 
 pub(super) struct Routed {
+    owner: Id,
     pub wires: Vec<Id>,
     pub tunnels: Vec<Value>,
+}
+
+impl Routed {
+    pub(super) fn record(self, change: &mut super::Change) {
+        change.value["circuit"] = self.owner.into();
+        change.value["mode"] = if !self.tunnels.is_empty() {
+            "tunnel"
+        } else if self.wires.is_empty() {
+            "already_connected"
+        } else {
+            "wire"
+        }
+        .into();
+        change.value["tunnels"] = Value::Array(self.tunnels);
+        change.value["wires"] = json!([]);
+        change.routed.insert(self.owner, self.wires);
+    }
 }
 
 pub(super) fn route(
@@ -222,9 +269,10 @@ pub(super) fn route(
     ports: &[(Id, usize)],
     style: RouteStyle,
     name: Option<&str>,
+    guide: Option<&RouteGuide>,
     ids: &mut BatchIds,
 ) -> Result<Routed> {
-    let plan = routing::route(circuit(project, owner)?, ports, style, name)
+    let plan = routing::route_with_guide(circuit(project, owner)?, ports, style, name, guide)
         .map_err(|error| route_error(error, owner, ports))?;
     apply_plan(project, owner, plan, ids)
 }
@@ -310,7 +358,11 @@ fn apply_plan(
                 .expect("distinct axis-aligned router segment")
         })
         .collect();
-    Ok(Routed { wires, tunnels })
+    Ok(Routed {
+        owner,
+        wires,
+        tunnels,
+    })
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -327,6 +379,8 @@ pub struct Batch {
 #[serde(deny_unknown_fields)]
 struct Net {
     endpoints: Vec<Endpoint>,
+    #[serde(flatten)]
+    guide: GuideOptions,
     #[serde(
         default,
         deserialize_with = "crate::supplied",
@@ -376,7 +430,7 @@ impl Batch {
                     endpoints,
                     style,
                     name: net.name.clone(),
-                    guide: None,
+                    guide: net.guide.to_guide(),
                 })
             })
             .collect::<Result<Vec<_>>>()?;

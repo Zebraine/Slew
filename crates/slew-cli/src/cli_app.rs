@@ -164,6 +164,7 @@ pub fn app() -> Command {
             "Serve stateful JSON requests over stdin and stdout",
             "Send one JSON object per line. Replies follow input order. Keep the process open\n\
             and pass the session_id from project_open as session in subsequent requests.\n\
+            In project_patch, guide two-port connections with waypoints, route_mode and corner.\n\
             Close stdin to drain outstanding requests and end all sessions.",
             "Example\n  echo '{\"tool\":\"project_open\",\"arguments\":{\"path\":\"examples/cli/counter.lrs\"}}' | slew-cli serve",
         )
