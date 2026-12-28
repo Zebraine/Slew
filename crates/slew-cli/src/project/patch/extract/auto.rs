@@ -83,9 +83,25 @@ impl AutoPartition {
             if explicit.is_empty() {
                 return Err(invalid("Select at least one group."));
             }
+            // Resolve boundary selectors before earlier groups can move their
+            // referents. A cut is identified by its net. Keep one terminal on
+            // the selected side as its witness for the sequential replay.
+            let mut nets = BTreeMap::new();
+            if explicit.iter().any(|g| g.boundaries.is_some()) {
+                for t in project
+                    .circuit(owner)
+                    .unwrap()
+                    .circuit
+                    .connectivity()
+                    .terminals
+                {
+                    nets.insert((t.component.id, t.index), t.net);
+                }
+            }
             let mut seen = BTreeSet::new();
-            for group in explicit {
+            for (group_index, group) in explicit.iter().enumerate() {
                 let mut components = Vec::new();
+                let mut witnesses = BTreeMap::new();
                 for reference in &group.components {
                     let (_, id) = reference.resolve_in(
                         project,
@@ -96,14 +112,36 @@ impl AutoPartition {
                     if !seen.insert(id) {
                         return Err(invalid("Extraction groups must be disjoint."));
                     }
+                    for (&port, &net) in nets.range((id, 0)..=(id, usize::MAX)) {
+                        witnesses.entry(net).or_insert(port);
+                    }
                     components.push(Reference::Id(id));
+                }
+                let mut boundaries = group.boundaries.clone();
+                for (index, choice) in boundaries.iter_mut().flatten().enumerate() {
+                    let path = format!("groups[{group_index}].boundaries[{index}].endpoint");
+                    let endpoint = choice
+                        .endpoint
+                        .resolve(project, owner, aliases)
+                        .and_then(|p| {
+                            nets.get(&p)
+                                .and_then(|n| witnesses.get(n))
+                                .copied()
+                                .ok_or_else(|| invalid("Endpoint is not connected to this group."))
+                        })
+                        .map_err(|mut e| {
+                            e.details["field_path"] = path.into();
+                            e.details["selector"] = json!(choice.endpoint);
+                            e
+                        })?;
+                    choice.endpoint = connect::Endpoint::local(endpoint);
                 }
                 groups.push(Group {
                     name: group.name.clone(),
                     components,
                     alias: group.alias.clone(),
                     instance_alias: group.instance_alias.clone(),
-                    boundaries: group.boundaries.clone(),
+                    boundaries,
                     appearance: group.appearance.clone(),
                     position: group.position,
                 });
@@ -240,7 +278,7 @@ impl AutoPartition {
                 "instance_id":step.value["instance_id"],"position":step.value["position"]}));
         }
         if let Some(source) = original {
-            result.value["exclusions"]=source.components.iter().filter(|p|!chosen.contains(&u64::from(p.id))).map(|p|
+            result.value["exclusions"]=source.components.iter().filter(|p|!chosen.contains(&p.id)).map(|p|
                 json!({"id":p.id,"reason":if !automatic {"not_selected"} else if internal(p.kind) {"no_fitting_cluster"} else {"ineligible"},"kind":p.kind.name()})).collect();
             result.value["circuit"] = owner.into();
             result.value["extracted"] = extracted.into();

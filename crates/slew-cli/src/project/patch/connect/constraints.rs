@@ -156,7 +156,7 @@ pub(in crate::project::patch) struct Verification {
     index: Option<usize>,
     ports: Vec<(Id, usize)>,
     constraints: RouteConstraints,
-    limits: HardLimits,
+    limits: Option<HardLimits>,
     evidence: Value,
     pub(in crate::project::patch) wires: Vec<Id>,
 }
@@ -188,7 +188,8 @@ impl Verification {
             .entry(owner)
             .or_default()
             .extend(constraints.taps.iter().map(|t| t.1));
-        let evidence = json!({"request_index":index.unwrap_or(0),"trial_index":net.trial_index,"pass":net.pass,
+        let evidence = json!({"request_index":index.unwrap_or(0),"trial_index":net.trial_index,"pass_index":net.pass,
+            "name_mode":if constraints.exact_name {"exact"} else {"automatic"},
             "costs":{"crossing":net.crossing_cost,"turn":net.turn_cost,"pop_limit":net.pop_limit},
             "allow_reverse":index.is_some()&&constraints.reversible()&&guide.is_none(),"root":{"id":root.0,"port":root.1},"taps":taps,"reversed":net.reversed,"guide":guide,
             "tunnel_trigger":net.tunnel_trigger,"hard_limits":limits});
@@ -197,10 +198,43 @@ impl Verification {
             index,
             ports: ports.to_vec(),
             constraints: constraints.clone(),
-            limits: limits.unwrap_or_default(),
+            limits,
             evidence,
             wires: wires.to_vec(),
         }
+    }
+
+    fn record(
+        &mut self,
+        change: &mut Value,
+        metric: Option<&routing::NetMetrics>,
+        wires: &BTreeMap<Id, usize>,
+    ) {
+        let outcome = if let Some(i) = self.index {
+            &mut change["nets"][i]
+        } else {
+            change
+        };
+        self.evidence["mode"] = outcome["mode"].clone();
+        self.evidence["tunnel_label"] = if self.index.is_some() {
+            outcome["tunnel_label"].clone()
+        } else {
+            outcome["tunnels"][0]["label"].clone()
+        };
+        self.evidence["measured"] = json!(metric);
+        self.evidence["wire_ids"] = self
+            .wires
+            .iter()
+            .filter(|id| {
+                wires
+                    .get(id)
+                    .is_some_and(|net| metric.is_none_or(|m| m.id == *net))
+            })
+            .copied()
+            .map(Value::from)
+            .collect();
+        outcome["wire_ids"] = self.evidence["wire_ids"].clone();
+        outcome["explanation"] = self.evidence.take();
     }
 
     fn error(&self, field: &str, message: &str) -> Error {
@@ -212,6 +246,7 @@ impl Verification {
             e.details["net_index"] = index.into();
             e.details["field_path"] = format!("nets[{index}].{field}").into();
         }
+        e.details["request_index"] = self.evidence["request_index"].clone();
         e.details["trial_index"] = self.evidence["trial_index"].clone();
         e
     }
@@ -225,10 +260,19 @@ pub(in crate::project::patch) fn verify(
     for (op, change) in changes.iter_mut().enumerate() {
         for mut check in change.checks.drain(..) {
             let mut validate = || {
-                let c = &project
-                    .circuit(check.owner)
-                    .ok_or_else(|| check.error("circuit", "Constrained sheet was removed."))?
-                    .circuit;
+                // Explanation alone cannot constrain later edits. A split or
+                // removed net has no single final metric to attribute to this route.
+                let enforce = check.constraints.fixed()
+                    || check.constraints.exact_name
+                    || check.limits.is_some();
+                let Some(def) = project.circuit(check.owner) else {
+                    if enforce {
+                        return Err(check.error("circuit", "Constrained sheet was removed."));
+                    }
+                    check.record(&mut change.value, None, &BTreeMap::new());
+                    return Ok(());
+                };
+                let c = &def.circuit;
                 let (ports, metrics, wires) = sheets.entry(check.owner).or_insert_with(|| {
                     let topology = c.connectivity();
                     let ports = topology
@@ -244,14 +288,18 @@ pub(in crate::project::patch) fn verify(
                         .collect::<BTreeMap<_, _>>();
                     (ports, c.route_measurements(), wires)
                 });
-                let Some(&net) = ports.get(&check.ports[0]) else {
-                    return Err(check.error("root", "Constrained terminal was removed."));
+                let Some(&net) = ports
+                    .get(&check.ports[0])
+                    .filter(|net| check.ports.iter().all(|p| ports.get(p) == Some(*net)))
+                else {
+                    if enforce {
+                        return Err(
+                            check.error("endpoints", "Requested ports are no longer on one net.")
+                        );
+                    }
+                    check.record(&mut change.value, None, wires);
+                    return Ok(());
                 };
-                if check.ports.iter().any(|p| ports.get(p) != Some(&net)) {
-                    return Err(
-                        check.error("endpoints", "Requested ports are no longer on one net.")
-                    );
-                }
                 let metric = &metrics.top_longest_nets[net];
                 for (k, &(_, at)) in check.constraints.taps.iter().enumerate() {
                     if !c
@@ -267,7 +315,7 @@ pub(in crate::project::patch) fn verify(
                         return Err(e);
                     }
                 }
-                let limits = check.limits;
+                let limits = check.limits.unwrap_or_default();
                 for (field, limit, actual) in [
                     (
                         "max_crossings",
@@ -314,22 +362,7 @@ pub(in crate::project::patch) fn verify(
                         return Err(e);
                     }
                 }
-                let outcome = if let Some(i) = check.index {
-                    &mut change.value["nets"][i]
-                } else {
-                    &mut change.value
-                };
-                check.evidence["mode"] = outcome["mode"].clone();
-                check.evidence["measured"] = json!(metric);
-                check.evidence["wire_ids"] = check
-                    .wires
-                    .iter()
-                    .filter(|id| wires.get(id) == Some(&net))
-                    .copied()
-                    .map(Value::from)
-                    .collect();
-                outcome["wire_ids"] = check.evidence["wire_ids"].clone();
-                outcome["explanation"] = check.evidence.take();
+                check.record(&mut change.value, Some(metric), wires);
                 Ok(())
             };
             validate().map_err(|e| super::super::applying(e, op))?;

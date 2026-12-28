@@ -175,6 +175,11 @@ impl Layout {
         } else if self.wire_action.is_none() {
             change["clear_wires"] = clear.into();
         }
+        let original: std::collections::BTreeMap<_, _> = c
+            .components
+            .iter()
+            .map(|part| (part.id, (part.position, part.facing)))
+            .collect();
         let report = layout_with_report(c, &config, &nets).map_err(|s| {
             super::field_error(
                 if self.columns.is_some() {
@@ -186,11 +191,27 @@ impl Layout {
             )
         })?;
         let moved = report.moved;
+        let rows: std::collections::BTreeMap<_, _> = report
+            .columns
+            .iter()
+            .enumerate()
+            .flat_map(|(column, ids)| {
+                ids.iter()
+                    .enumerate()
+                    .map(move |(row, &id)| (id, (column, row)))
+            })
+            .collect();
         change["ordered_columns"] = json!(report.columns);
-        change["placements"]=c.components.iter().map(|part|{
-            json!({"id":part.id,"position":super::super::point(part.position),"facing":part.facing,
-            "reason":report.reasons[&part.id],"pinned":config.keep_pinned.contains(&part.id),
-            "keep_facing":config.keep_facing.contains(&part.id)||config.keep_pinned.contains(&part.id)})
+        change["placements"] = c.components.iter().map(|part| {
+            let (previous, facing) = original[&part.id];
+            let pinned = config.keep_pinned.contains(&part.id);
+            json!({
+                "id":part.id, "position":super::super::point(part.position), "facing":part.facing,
+                "previous_position":super::super::point(previous), "previous_facing":facing,
+                "rotated":part.facing != facing, "column":rows.get(&part.id).map(|r|r.0),
+                "row":rows.get(&part.id).map(|r|r.1), "reason":report.reasons[&part.id],
+                "pinned":pinned, "keep_facing":config.keep_facing.contains(&part.id) || pinned
+            })
         }).collect();
         change["circuit"] = owner.into();
         change["moved_components"] = json!(moved);

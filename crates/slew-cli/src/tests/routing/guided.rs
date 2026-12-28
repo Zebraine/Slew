@@ -264,6 +264,16 @@ fn unguided_retry_keeps_request_indices_and_search_evidence() {
     assert!(d["search"]["pops_used"].as_u64().unwrap() > 0);
     assert!(d["blockers"][0]["component_id"].is_number());
     assert!(d.get("conflict_point").is_none());
+    // The last failed attempt normally reverses the endpoints. With reversal
+    // disabled, search must still start at the sink and aim for the first root.
+    assert_eq!(d["leg"]["from"], json!([0, 200]));
+    let mut forward = op.clone();
+    forward["order"] = "request".into();
+    forward["nets"][1]["allow_reverse"] = false.into();
+    let evidence = b.patch(json!([forward]), true).unwrap_err().details;
+    assert_eq!(evidence["net_index"], 1);
+    assert_eq!(evidence["trial_index"], 1);
+    assert_eq!(evidence["leg"]["from"], json!([200, 200]));
     op["nets"][1]["route_mode"] = "guided".into();
     let d = b.patch(json!([op]), true).unwrap_err().details;
     assert_eq!(d["leg"]["to"], json!([200, 200]));

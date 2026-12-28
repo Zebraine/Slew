@@ -320,6 +320,21 @@ fn splitter_aliases_drive_the_extracted_branch_outputs() {
         {"op":"extract_subcircuit","circuit":1,"name":"Bus","components":[{"alias":"split"}],"alias":"bus"},
         {"op":"add_component","circuit":1,"kind":"subcircuit","position":[600,0],"circuit_target_alias":"bus"}
     ]);
+    let plan = board
+        .call(
+            "project_plan",
+            json!({"prefix_ops":&ops.as_array().unwrap()[..7],"op":ops[7]}),
+        )
+        .unwrap();
+    let cut = &plan["proposal"]["boundaries"];
+    for (index, bit) in [(1, 0), (2, 1)] {
+        assert_eq!(cut[index]["output"], true);
+        let driver = &cut[index]["drivers"][0];
+        assert_eq!(driver["id"], 1);
+        assert_eq!(driver["bit"], 0);
+        assert_eq!(driver["source_bit"], bit);
+        assert_eq!(driver["via_splitter"], true);
+    }
     let result = board.patch(ops, false).unwrap();
     assert_eq!(result["changes"][7]["boundary_pins"][0]["bits"], 2);
     let test = board
@@ -402,4 +417,34 @@ fn cut_is_reviewable_before_blocked_guides_and_partition_replays_explicit_slots(
     let actual = &replay["changes"][3]["extracted"][0];
     assert_eq!(actual["slots"], proposal["slots"]);
     assert_eq!(actual["generated_components"], 1);
+}
+
+#[test]
+fn grouped_boundary_selectors_resolve_before_the_first_group_moves() {
+    let mut board = Board::new();
+    let prefix = json!([
+        {"op":"add_component","circuit":1,"kind":"NOT Gate","position":[100,0],"alias":"a"},
+        {"op":"add_component","circuit":1,"kind":"NOT Gate","position":[400,0],"alias":"b"},
+        {"op":"connect_ports","circuit":1,"from":{"alias":"a","port":"out"},"to":{"alias":"b","port":"in0"}}
+    ]);
+    let cut = json!({"op":"auto_partition","circuit":1,"groups":[
+        {"name":"Source","components":[{"alias":"a"}],"position":[0,-20],
+         "boundaries":[{"endpoint":{"alias":"b","port":"in0"},"label":"Q","symbol_at":[120,20]}]},
+        {"name":"Sink","components":[{"alias":"b"}],"position":[300,-20],
+         "boundaries":[{"endpoint":{"alias":"a","port":"out"},"label":"D","symbol_at":[0,20]}]}
+    ]});
+    let plan = board
+        .call("project_plan", json!({"prefix_ops":prefix,"op":cut}))
+        .unwrap();
+    let mut ops = prefix;
+    ops.as_array_mut().unwrap().push(cut);
+    let actual = board.patch(ops, false).unwrap();
+    for i in 0..2 {
+        let child = &plan["proposal"]["extracted"][i];
+        assert_eq!(child["boundaries"][0]["output"], i == 0);
+        assert_eq!(
+            actual["changes"][3]["extracted"][i]["slots"],
+            child["slots"]
+        );
+    }
 }

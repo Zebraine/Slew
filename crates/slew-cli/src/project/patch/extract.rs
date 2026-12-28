@@ -140,6 +140,7 @@ pub(super) struct Reconnect {
     policy: Option<crate::policy::RoutingPolicy>,
     parent: Partition,
     links: Vec<Link>,
+    explicit_symbol: Option<slew_core::Appearance>,
 }
 
 fn add(
@@ -425,7 +426,8 @@ impl Spec {
             change["boundaries"] = proposals.into();
             change["budget"] = json!({"selected":selected.len(),"generated_pins":inside.len(),"components":selected.len()+inside.len(),"external_ports":inside.len(),"internal_wires":child_wires.len()});
         }
-        if self.appearance.is_some() || !slots.is_empty() {
+        let explicit = self.appearance.is_some() || !slots.is_empty();
+        if explicit {
             let mut fields = self.appearance.clone().unwrap_or_default();
             if fields.insert("circuit".into(), child.into()).is_some() {
                 return Err(super::field_error(
@@ -482,6 +484,11 @@ impl Spec {
             policy: policy.cloned(),
             parent: cut.parent,
             links,
+            explicit_symbol: if explicit {
+                circuit(project, child)?.appearance.clone()
+            } else {
+                None
+            },
         })
     }
 }
@@ -496,6 +503,14 @@ impl Reconnect {
         policy: Option<&crate::policy::RoutingPolicy>,
     ) -> Result<()> {
         let policy = policy.or(self.policy.as_ref());
+        if let Some(symbol) = &self.explicit_symbol
+            && circuit(project, self.child)?.appearance.as_ref() != Some(symbol)
+        {
+            return Err(super::field_error(
+                "appearance",
+                "The following symbol edit conflicts with the explicit extraction symbol.",
+            ));
+        }
         let mut instance = project
             .instance(self.child, Point::ZERO)
             .expect("new definition");

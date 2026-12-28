@@ -361,3 +361,27 @@ fn exact_tunnel_name_collision_cannot_be_suffixed() {
     assert_eq!(e.details["field_path"], "nets[0].name", "{e:?}");
     assert_eq!(b.snapshot(), before);
 }
+
+#[test]
+fn a_later_guided_net_can_exceed_an_earlier_final_crossing_limit() {
+    let mut board = Board::new();
+    let before = board.snapshot();
+    let ops = json!([
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[0,100]},
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[200,100],"properties":{"output":true,"facing":"west"}},
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[100,0],"properties":{"facing":"south"}},
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[100,200],"properties":{"output":true,"facing":"north"}},
+        {"op":"route_nets","circuit":1,"order":"request","explain":true,"nets":[
+            {"endpoints":[{"id":1,"port":0},{"id":2,"port":0}],"allow_reverse":false,"hard_limits":{"max_crossings":0}},
+            {"endpoints":[{"id":3,"port":0},{"id":4,"port":0}],"route_mode":"direct"}]}
+    ]);
+    let e = board.patch(ops, false).unwrap_err();
+    assert_eq!(
+        e.details["field_path"], "nets[0].hard_limits.max_crossings",
+        "{e:?}"
+    );
+    assert_eq!(e.details["net_index"], 0);
+    assert_eq!(e.details["trial_index"], 0);
+    assert_eq!(e.details["actual"], 1);
+    assert_eq!(board.snapshot(), before);
+}

@@ -1198,8 +1198,15 @@ with s.managed() as ctx,ctx.client.create("plans.lrs",id_seed="review") as p:
     assert layout==p.plan(op,after=prefix)
     assert layout["proposal"]["ordered_columns"]==[[2],[3]]
     assert layout["proposal"]["placements"][0]["pinned"]
-    sheet.connect(a[0],gate["in0"])
-    sheet.connect(gate["out"],y[0])
+    moves=layout["proposal"]["placements"]
+    assert moves[1]["column"]==0 and moves[1]["row"]==0 and not moves[1]["rotated"]
+    assert moves[1]["facing"]==moves[1]["previous_facing"] and moves[1]["keep_facing"]
+    selective=s.PatchBuilder()
+    selected=s.CircuitBuilder(selective,1)
+    selected.move(selected.component(moves[1]["id"]),moves[1]["position"])
+    partial=p.patch(prefix.ops+selective.ops,dry_run=True,expected_revision=layout["base_revision"])
+    assert partial["changes"][-1]["id"]==moves[1]["id"]
+    sheet.route_nets([[a[0],gate["in0"]],[gate["out"],y[0]]],order="request",explain=True)
     guide={"waypoints":[{"x":150}]}
     sheet.extract("Cell",[gate],position=(140,80),appearance={"width":100,"height":60,"title":"U"},
         boundaries=[s.Boundary(a[0],"D",(100,100),(0,20),guide,{"waypoints":[{"x":60}]}),
@@ -1216,6 +1223,9 @@ with s.managed() as ctx,ctx.client.create("plans.lrs",id_seed="review") as p:
         try:p.patch(prefix.ops+[bad])
         except s.CliError as e:assert "boundaries" in e.details["field_path"]
         else:assert False
+    try:p.patch(prefix.ops+[cut,{"op":"reset_appearance","circuit":2}])
+    except s.CliError as e:assert e.details["field_path"]=="appearance"
+    else:assert False
     assert p.snapshot()==before and sim.state()==state
     sim.restore(cp["checkpoint_id"])
     prefix.ops.append(cut)
@@ -1223,6 +1233,7 @@ with s.managed() as ctx,ctx.client.create("plans.lrs",id_seed="review") as p:
     actual=p.patch(prefix,expected_revision=plan["base_revision"])
     assert dry["changes"]==actual["changes"]
     assert actual["changes"][-1]["slots"]==data["slots"]
+    assert all(n["explanation"]["measured"] is None for n in actual["changes"][-2]["nets"])
     snapshot=p.snapshot()
     child=snapshot["circuits"][1]
     assert child["appearance"]["title"]=="U"

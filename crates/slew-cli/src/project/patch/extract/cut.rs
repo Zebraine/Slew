@@ -163,13 +163,20 @@ pub(super) fn partition(c: &Circuit, selected: &BTreeSet<Id>, planning: bool) ->
                 "width_mismatch",
                 "Incompatible widths on an extraction boundary.",
             );
+            error.details["net_id"] = index.into();
+            error.details["inside"] = json!(net.inside);
+            error.details["outside"] = json!(net.outside);
             error.details["widths"] = json!(net.widths);
             return Err(error);
         }
         if net.drivers == [true, true] {
-            return Err(invalid(
+            let mut error = invalid(
                 "Drivers on both sides of a net require a bidirectional connection. Extraction requires a directional boundary.",
-            ));
+            );
+            error.details["net_id"] = index.into();
+            error.details["inside"] = json!(net.inside);
+            error.details["outside"] = json!(net.outside);
+            return Err(error);
         }
         boundaries.push(Boundary {
             net: index,

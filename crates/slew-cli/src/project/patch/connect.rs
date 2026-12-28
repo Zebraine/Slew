@@ -43,6 +43,13 @@ pub(crate) enum Port {
 }
 
 impl Endpoint {
+    pub(super) fn local((id, index): (Id, usize)) -> Self {
+        Self {
+            target: Target::Id(id),
+            port: Port::Index(index as u64),
+        }
+    }
+
     pub(super) fn resolve(
         &self,
         project: &Project,
@@ -474,14 +481,15 @@ impl Options {
                 ids,
             )?
         };
+        if constraints.exact_name && !routed.tunnels.is_empty() && self.tunnel_name.is_none() {
+            return Err(field_error(
+                "tunnel_name",
+                "An exact tunnel requires a name.",
+            ));
+        }
         routed.alignment = alignment;
         if self.explain == Some(true) || controls.checked() {
-            let mut evidence = routing::NetRoute {
-                crossing_cost: 8,
-                turn_cost: 15,
-                pop_limit: 40000,
-                ..Default::default()
-            };
+            let mut evidence = routing::NetRoute::single();
             if !routed.tunnels.is_empty() {
                 evidence.tunnel_trigger = Some(if style == RouteStyle::Tunnel {
                     "explicit"

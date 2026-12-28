@@ -98,6 +98,19 @@ pub struct NetRoute {
     pub tunnel_trigger: Option<&'static str>,
 }
 
+impl NetRoute {
+    /// Effective costs of the standalone wire router.
+    pub fn single() -> Self {
+        let costs = search::Costs::default();
+        Self {
+            crossing_cost: costs.crossing,
+            turn_cost: costs.turn,
+            pop_limit: costs.pops,
+            ..Default::default()
+        }
+    }
+}
+
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct BatchRoute {
     /// Outcomes are in request order regardless of routing priority.

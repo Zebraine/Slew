@@ -685,7 +685,14 @@ fn preview(
             }
         }
     }
-    if !options.planning {
+    // Cut proposals intentionally stop before routing. Other proposals
+    // already have a complete candidate for validating prefix constraints.
+    if !options.planning
+        || !matches!(
+            ops.last(),
+            Some(ProjectOp::ExtractSubcircuit(_) | ProjectOp::AutoPartition(_))
+        )
+    {
         connect::verify(candidate, &mut changes)?;
     }
     if ops.iter().any(|op| {

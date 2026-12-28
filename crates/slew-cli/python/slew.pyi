@@ -789,6 +789,10 @@ class RouteExplanation(TypedDict):
 
     request_index: int
     trial_index: int
+    pass_index: int
+    allow_reverse: bool
+    name_mode: Literal["automatic", "exact"]
+    tunnel_label: str | None
     root: Data
     taps: list[Data]
     guide: Data | None
@@ -796,7 +800,7 @@ class RouteExplanation(TypedDict):
     reversed: bool
     tunnel_trigger: str | None
     mode: str
-    measured: Data
+    measured: Data | None
     wire_ids: list[int]
     hard_limits: HardLimits | None
 
@@ -1218,6 +1222,11 @@ class PlannedPlacement(TypedDict):
     id: int
     position: list[int]
     facing: Facing
+    previous_position: list[int]
+    previous_facing: Facing
+    rotated: bool
+    column: int | None
+    row: int | None
     reason: str
     pinned: bool
     keep_facing: bool
@@ -1225,6 +1234,10 @@ class PlannedPlacement(TypedDict):
 class PlannedBoundary(TypedDict):
     """Directional cut and original endpoint witnesses."""
 
+    net: int
+    pin: int
+    inside_guide: Data | None
+    outside_guide: Data | None
     endpoint: Endpoint
     inside: list[Endpoint]
     outside: list[Endpoint]
@@ -1240,6 +1253,12 @@ class Proposal(TypedDict, total=False):
 
     circuit: int
     op: str
+    name: str
+    new_circuit_id: int
+    new_circuit_agent_id: str
+    instance_id: int
+    instance_agent_id: str
+    boundary_pins: list[BoundaryPin]
     ordered_columns: list[list[int]]
     placements: list[PlannedPlacement]
     candidate_ids: list[int]
@@ -2339,7 +2358,11 @@ class PatchBuilder:
         """Place a Wasm tool by source or recorded plugin and version with string properties."""
 
     def set_appearance(
-        self, circuit: Owner | None = None, **layout: Any
+        self,
+        circuit: Owner | None = None,
+        *,
+        require_all_pins: bool | None = None,
+        **layout: Any,
     ) -> PatchBuilder:
         """Set a grid-aligned symbol using width, height, title, colors and Pin placements."""
 
