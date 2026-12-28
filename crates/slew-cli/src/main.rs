@@ -250,16 +250,22 @@ fn sim(service: &mut Service, args: &ArgMatches) -> Result<Value> {
             )
         }
         "truth-table" => {
+            if let Some(rows) = args.get_one::<String>("rows") {
+                fields["rows"] = json!(rows);
+            }
             if let Some(sel) = circuit(args, "circuit") {
                 fields["circuit"] = sel;
             }
             (
                 "simulation_truth_table",
-                &["fixed-inputs", "vectors"],
+                &["fixed-inputs", "vectors", "issues"],
                 &["limit"],
             )
         }
         "equiv" => {
+            if let Some(mode) = args.get_one::<String>("match") {
+                fields["match"] = json!(mode);
+            }
             for key in ["circuit-a", "circuit-b"] {
                 if let Some(sel) = circuit(args, key) {
                     fields[key.replace('-', "_")] = sel;
@@ -276,8 +282,8 @@ fn sim(service: &mut Service, args: &ArgMatches) -> Result<Value> {
             }
             (
                 "circuit_equivalence",
-                &["fixed-inputs"],
-                &["samples", "seed"],
+                &["fixed-inputs", "pin-map"],
+                &["samples", "seed", "max-counterexamples"],
             )
         }
         _ => unreachable!(),

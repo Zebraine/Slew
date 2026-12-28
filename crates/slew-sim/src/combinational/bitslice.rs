@@ -17,10 +17,40 @@ pub struct Pin {
 }
 
 #[derive(Debug)]
-pub struct CombinationalError(String);
+pub struct CombinationalError {
+    pub path: Vec<Id>,
+    pub component: Option<Id>,
+    pub(crate) message: String,
+}
+impl From<String> for CombinationalError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            path: vec![],
+            component: None,
+        }
+    }
+}
+impl From<crate::stable::Error> for CombinationalError {
+    fn from(e: crate::stable::Error) -> Self {
+        use crate::stable::Failure;
+        let component = match e.reason {
+            Failure::Topology { component, .. }
+            | Failure::Plugin { component, .. }
+            | Failure::HierarchyRequiresProject(component) => Some(component),
+            _ => None,
+        };
+        Self {
+            message: e.to_string(),
+            path: e.path,
+            component,
+        }
+    }
+}
+
 impl fmt::Display for CombinationalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 impl std::error::Error for CombinationalError {}
@@ -46,8 +76,7 @@ pub struct CombinationalModel {
 impl CombinationalModel {
     pub fn compile(project: &Project, circuit: Id) -> Result<Self, CombinationalError> {
         let template =
-            CompiledTemplate::new(Arc::new(project.clone()), circuit, &Default::default())
-                .map_err(CombinationalError)?;
+            CompiledTemplate::new(Arc::new(project.clone()), circuit, &Default::default())?;
         Self::from_template(&template)
     }
 
@@ -67,8 +96,7 @@ impl CombinationalModel {
     }
 
     fn build(template: &CompiledTemplate, fallback: bool) -> Result<Self, CombinationalError> {
-        let (circuit, network, compiled) =
-            template.combinational_parts().map_err(CombinationalError)?;
+        let (circuit, network, compiled) = template.combinational_parts()?;
         let program = compiled.0;
         let mut slots = program.outputs.clone();
         slots.extend(program.inputs.iter().copied());
@@ -461,6 +489,19 @@ pub fn check_equivalence(
     input_map: &[usize],
     output_map: &[usize],
 ) -> Option<Mismatch> {
+    equivalence_mismatches(a, b, inputs, count, input_map, output_map, 1).pop()
+}
+
+/// Decode only differing lanes, in vector order, up to the caller's remaining budget.
+pub fn equivalence_mismatches(
+    a: &mut CombinationalEvaluator<'_>,
+    b: &mut CombinationalEvaluator<'_>,
+    inputs: &[&[Value]],
+    count: usize,
+    input_map: &[usize],
+    output_map: &[usize],
+    limit: usize,
+) -> Vec<Mismatch> {
     a.pack(inputs, count);
     assert_eq!(input_map.len(), a.model.inputs.len());
     assert_eq!(output_map.len(), a.outputs.len());
@@ -478,14 +519,21 @@ pub fn check_equivalence(
         }
     }
     mask &= u64::MAX.checked_shr((64 - count) as u32).unwrap_or(0);
-    (mask != 0).then(|| {
-        let lane = mask.trailing_zeros() as usize;
-        Mismatch {
-            lane,
-            outputs_a: unpack(&a.outputs, lane),
-            outputs_b: unpack(&b.outputs, lane),
+    std::iter::from_fn(|| {
+        if mask == 0 {
+            return None;
         }
+        let lane = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        Some(lane)
     })
+    .take(limit)
+    .map(|lane| Mismatch {
+        lane,
+        outputs_a: unpack(&a.outputs, lane),
+        outputs_b: unpack(&b.outputs, lane),
+    })
+    .collect()
 }
 
 impl Operation {

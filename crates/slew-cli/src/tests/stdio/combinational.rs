@@ -99,6 +99,54 @@ fn cli_sweeps_and_finds_the_first_bad_lane() {
         "--four-state-corners",
         "false",
     ]);
+    assert_eq!(proof["vector_counts"]["binary"], 65536);
+    assert_eq!(proof["seed"], 1);
+    assert_eq!(proof["pairings"]["inputs"][0]["b"], "A");
+    assert_eq!(proof["counterexamples"], json!([]));
+    let abnormal = super::command(&[
+        "sim",
+        "truth-table",
+        file,
+        "--circuit",
+        "Wire",
+        "--vectors",
+        r#"[{"I":0},{"I":"X"},{"I":"E"}]"#,
+        "--rows",
+        "abnormal",
+        "--issues",
+        r#"["x"]"#,
+    ]);
+    assert_eq!(abnormal["evaluated_vectors"], 3);
+    assert_eq!(abnormal["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(abnormal["rows"][0]["inputs"]["I"], "X");
+    let multi = super::command(&[
+        "sim",
+        "equiv",
+        file,
+        "--circuit-b",
+        "Bug",
+        "--seed",
+        "89",
+        "--match",
+        "explicit",
+        "--pin-map",
+        r#"{"inputs":{"A":"B","B":"A"},"outputs":{"Carry":"Carry","Sum":"Sum"}}"#,
+        "--max-counterexamples",
+        "3",
+    ]);
+    assert_eq!(multi["pairings"]["inputs"][0]["b"], "B");
+    assert_eq!(multi["seed"], 89);
+    assert_eq!(multi["counterexamples"].as_array().unwrap().len(), 3);
+    assert_eq!(multi["counterexamples"][2]["vector_index"], 34);
+    assert_eq!(
+        multi["counterexamples"][0]["differences"][0]["bit_indices"],
+        json!([5])
+    );
+    assert_eq!(
+        multi["counterexamples"][0]["inputs"],
+        multi["counterexample"]["inputs"]
+    );
+    assert_eq!(multi["vector_counts"]["binary"], 35);
     assert_eq!(proof["proof"], "exhaustive", "{proof}");
     assert_eq!(proof["evaluated_vectors"], 65536);
     let bad = super::command(&["sim", "equiv", file, file, "--circuit-b", "Bug"]);
@@ -204,6 +252,16 @@ fn rooted_read_only_verification_and_sampling() {
     let before = client.tool("simulation_open", args.clone());
     assert_eq!(before["ok"], true);
     let before = client.tool("simulation_state", args.clone());
+    let refused = client.tool(
+        "circuit_equivalence",
+        json!({"session":counter,"circuit_b":1}),
+    );
+    let evidence = &tool_error(&refused)["details"];
+    assert!(
+        evidence["kind"].is_string()
+            && evidence["component"].is_number()
+            && evidence["path"].is_array()
+    );
     assert_eq!(
         tool_error(&client.tool("simulation_truth_table", args.clone()))["code"],
         "not_combinational"

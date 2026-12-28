@@ -133,6 +133,10 @@ impl<'a> Sweep<'a> {
     pub fn len(&self) -> usize {
         self.binary + self.corners + self.samples
     }
+    pub fn counts(&self, n: usize) -> Value {
+        json!({"binary":n.min(self.binary),"corners":n.saturating_sub(self.binary).min(self.corners),
+            "samples":n.saturating_sub(self.binary+self.corners).min(self.samples)})
+    }
     pub fn proof(&self) -> &'static str {
         if self.samples == 0 {
             "exhaustive"

@@ -474,6 +474,8 @@ fn sim() -> Command {
         .arg(path("FILE", "Combinational project"))
         .arg(circuit("circuit"))
         .arg(fixed.clone())
+        .arg(option("rows","MODE","Emit all rows or only abnormal outputs").value_parser(["all","abnormal"]))
+        .arg(option("issues","JSON","Array of x or e output states"))
         .arg(option(
             "vectors",
             "JSON",
@@ -503,6 +505,9 @@ fn sim() -> Command {
         .arg(circuit("circuit-a"))
         .arg(circuit("circuit-b").required_unless_present("FILE_B"))
         .arg(fixed)
+        .arg(option("match","MODE","Pin matching mode").value_parser(["auto","labels","order","explicit"]))
+        .arg(option("pin-map","JSON","Explicit A to B input and output mappings"))
+        .arg(option("max-counterexamples","N","Stop after 1 to 256 differences").value_parser(value_parser!(u64)))
         .arg(
             option(
                 "samples",

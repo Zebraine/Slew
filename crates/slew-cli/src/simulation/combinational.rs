@@ -4,7 +4,7 @@ use super::{Bit, Category, Compilation, MemoryLease, Session, Signal, condition,
 use crate::{Error, Result, Service};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use slew_sim::combinational::{CombinationalModel, Pin, check_equivalence};
+use slew_sim::combinational::{CombinationalModel, Pin, equivalence_mismatches};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Instant};
 mod vectors;
 use vectors::{Inputs, Sweep};
@@ -29,6 +29,10 @@ pub struct TruthTable {
     vectors: Option<Vec<Vector>>,
     #[serde(default, deserialize_with = "crate::supplied")]
     limit: Option<usize>,
+    #[serde(default)]
+    rows: Rows,
+    #[serde(default, deserialize_with = "crate::supplied")]
+    issues: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -49,6 +53,32 @@ pub struct Equivalence {
     seed: Option<u64>,
     #[serde(default, deserialize_with = "crate::supplied")]
     four_state_corners: Option<bool>,
+    #[serde(default, rename = "match")]
+    matching: Matching,
+    #[serde(default, deserialize_with = "crate::supplied")]
+    pin_map: Option<Map>,
+    #[serde(default, deserialize_with = "crate::supplied")]
+    max_counterexamples: Option<usize>,
+}
+
+type Map = serde_json::Map<String, Value>;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Rows {
+    #[default]
+    All,
+    Abnormal,
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum Matching {
+    #[default]
+    Auto,
+    Labels,
+    Order,
+    Explicit,
 }
 
 struct Design {
@@ -75,12 +105,25 @@ impl Design {
             service
                 .cache
                 .compile(&doc.project, root, &Default::default(), &doc.source)?;
-        let template = compilation
-            .template
-            .as_ref()
-            .map_err(|e| Error::new("not_combinational", e))?;
+        let template = compilation.template.as_ref().map_err(|e| {
+            let mut error = Error::new("not_combinational", e);
+            error.details =
+                json!({"circuit":root,"path":[],"component":null,"reason":"invalid_hierarchy"});
+            error
+        })?;
         let model = CombinationalModel::with_probe_fallback(template)
-            .map_err(|e| Error::new("not_combinational", e))?;
+            .map_err(|e| {
+                let mut error=Error::new("not_combinational",&e);
+                let mut def=definition;
+                for &id in &e.path {
+                    if let Some(slew_core::Kind::Subcircuit(child))=def.circuit.component(id).map(|c|c.kind){
+                        def=doc.project.circuit(child).expect("validated hierarchy");
+                    }
+                }
+                let kind=e.component.and_then(|id|def.circuit.component(id)).map(|c|c.kind.name());
+                error.details=json!({"root":root,"circuit":def.id,"path":e.path,"component":e.component,"kind":kind,"reason":e.to_string()});
+                error
+            })?;
         let lease = service
             .cache
             .memory
@@ -93,7 +136,13 @@ impl Design {
         })
     }
 
-    fn admit(&self, service: &Service, count: usize, other: Option<&Self>) -> Result<MemoryLease> {
+    fn admit(
+        &self,
+        service: &Service,
+        count: usize,
+        other: Option<&Self>,
+        rows: usize,
+    ) -> Result<MemoryLease> {
         let work = |model: &CombinationalModel| model.batch_work(count.min(LANES));
         let per_batch = work(&self.model).saturating_add(other.map_or(0, |b| work(&b.model)));
         if per_batch.saturating_mul(count.div_ceil(LANES)) > MAX_WORK {
@@ -102,8 +151,7 @@ impl Design {
                 "Evaluation exceeds the work budget. Reduce the vectors, samples or free inputs.",
             ));
         }
-        // The table materializes all rows. Equivalence only materializes a
-        // single pair of output maps for the first failure.
+        // Reserve the bounded materialized output as well as evaluator scratch.
         let inputs = self.model.inputs();
         let row_bytes = inputs
             .iter()
@@ -112,7 +160,7 @@ impl Design {
             .map(|pin| 512 + pin.label.len())
             .sum::<usize>()
             + 256;
-        let rows = if other.is_some() { 1 } else { count };
+
         let bytes = rows
             .saturating_mul(row_bytes)
             .saturating_add(inputs.len() * (LANES * size_of::<Signal>() + 256))
@@ -157,7 +205,13 @@ fn output_map(keys: &[String], outputs: &[Signal]) -> Value {
         .collect()
 }
 
-fn match_pins(a: &[Pin], b: &[Pin], direction: &str) -> Result<Vec<usize>> {
+fn match_pins(
+    a: &[Pin],
+    b: &[Pin],
+    direction: &str,
+    mode: Matching,
+    mapping: &mut Map,
+) -> Result<Vec<usize>> {
     let mismatch = |reason: &str| {
         let mut error = Error::new(
             "interface_mismatch",
@@ -169,7 +223,43 @@ fn match_pins(a: &[Pin], b: &[Pin], direction: &str) -> Result<Vec<usize>> {
     if a.len() != b.len() {
         return Err(mismatch("different counts"));
     }
-    let by_order = a.iter().chain(b).any(|p| p.label.is_empty());
+    if mode == Matching::Explicit {
+        let left = keys(a);
+        let right = keys(b);
+        let mut names = BTreeMap::new();
+        for (i, key) in right.into_iter().enumerate() {
+            names.insert(key, i);
+            names.insert(b[i].id.to_string(), i);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        return left
+            .into_iter()
+            .enumerate()
+            .map(|(i, key)| {
+                let dst = mapping
+                    .remove(&key)
+                    .or_else(|| mapping.remove(&a[i].id.to_string()))
+                    .ok_or_else(|| mismatch("incomplete pin_map"))?;
+                let name = match dst {
+                    Value::String(s) => s,
+                    Value::Number(n) if n.is_u64() => n.to_string(),
+                    _ => return Err(mismatch("expected a label or ID")),
+                };
+                let &j = names
+                    .get(&name)
+                    .ok_or_else(|| mismatch("unknown mapped pin"))?;
+                if !seen.insert(j) || b[j].bits != a[i].bits {
+                    return Err(mismatch("duplicate target or width mismatch"));
+                }
+                Ok(j)
+            })
+            .collect();
+    }
+    let blank = a.iter().chain(b).any(|p| p.label.is_empty());
+    if mode == Matching::Labels && blank {
+        return Err(mismatch("blank label"));
+    }
+    let by_order = mode == Matching::Order || mode == Matching::Auto && blank;
     let mut labels = BTreeMap::new();
     if !by_order {
         for (index, p) in b.iter().enumerate() {
@@ -196,8 +286,23 @@ fn match_pins(a: &[Pin], b: &[Pin], direction: &str) -> Result<Vec<usize>> {
         .collect()
 }
 
+impl Rows {
+    fn matches(&self, out: &[Signal], issues: &[String]) -> bool {
+        matches!(self, Self::All)
+            || out.iter().any(|v| {
+                issues
+                    .iter()
+                    .any(|k| v.contains(if k == "x" { Bit::Unknown } else { Bit::Error }))
+            })
+    }
+}
+
 impl TruthTable {
     pub(crate) fn execute(self, service: &Service, doc: &Session) -> Result<Value> {
+        let issues = self.issues.unwrap_or_else(|| vec!["x".into(), "e".into()]);
+        if issues.is_empty() || issues.iter().any(|s| !matches!(s.as_str(), "x" | "e")) {
+            return Err(Error::invalid("Use x or e for truth table issues."));
+        }
         let limit = self.limit.unwrap_or(DEFAULT_LIMIT);
         if !(1..=MAX_ROWS).contains(&limit)
             || self
@@ -227,7 +332,7 @@ impl TruthTable {
             }
             1usize << inputs.free_bits
         };
-        let _lease = a.admit(service, count, None)?;
+        let _lease = a.admit(service, count, None, count)?;
         let mut evaluator = a.model.evaluator();
         let output_keys = keys(a.model.outputs());
         let mut rows = Vec::with_capacity(count);
@@ -249,7 +354,9 @@ impl TruthTable {
             }
             let refs: Vec<_> = columns.iter().map(Vec::as_slice).collect();
             for (lane, out) in evaluator.eval_batch(&refs, n).iter().enumerate() {
-                rows.push(json!({"inputs":inputs.row(&columns,lane),"outputs":output_map(&output_keys,out)}));
+                if self.rows.matches(out, &issues) {
+                    rows.push(json!({"inputs":inputs.row(&columns,lane),"outputs":output_map(&output_keys,out)}));
+                }
             }
         }
         let mut result = json!({"session_id":self.session,"circuit":a.info,"engine":"bitslice64",
@@ -295,7 +402,35 @@ impl Equivalence {
         if let Some(doc) = &other {
             b.info["path"] = json!(doc.path);
         }
-        let input_order = match_pins(a.model.inputs(), b.model.inputs(), "input")?;
+        let max_examples = self.max_counterexamples.unwrap_or(1);
+        if !(1..=256).contains(&max_examples)
+            || (self.matching == Matching::Explicit) != self.pin_map.is_some()
+        {
+            return Err(Error::invalid(
+                "Use 1..=256 counterexamples and supply pin_map exactly for explicit matching.",
+            ));
+        }
+        let mut mapping = self.pin_map.unwrap_or_default();
+        let mut pairs = json!({});
+        let mut pair = |direction: &str, left: &[Pin], right: &[Pin]| {
+            let group = format!("{direction}s");
+            let nested = mapping.get(&group).is_some_and(Value::is_object);
+            let order = if nested {
+                let mut subset = mapping.remove(&group).unwrap();
+                let map = subset.as_object_mut().unwrap();
+                let order = match_pins(left, right, direction, self.matching, map)?;
+                if !map.is_empty() {
+                    return Err(Error::invalid("Unused pin_map entry."));
+                }
+                order
+            } else {
+                match_pins(left, right, direction, self.matching, &mut mapping)?
+            };
+            let (ka, kb) = (keys(left), keys(right));
+            pairs[group]=order.iter().enumerate().map(|(i,&j)|json!({"a":ka[i],"b":kb[j],"id_a":left[i].id,"id_b":right[j].id,"bits":left[i].bits})).collect();
+            Ok(order)
+        };
+        let input_order = pair("input", a.model.inputs(), b.model.inputs())?;
         if a.model.uses_probes() != b.model.uses_probes()
             || a.model.outputs().is_empty() && b.model.outputs().is_empty()
         {
@@ -308,7 +443,10 @@ impl Equivalence {
             a.info["output_probes"] = pin_list(a.model.outputs());
             b.info["output_probes"] = pin_list(b.model.outputs());
         }
-        let output_order = match_pins(a.model.outputs(), b.model.outputs(), "output")?;
+        let output_order = pair("output", a.model.outputs(), b.model.outputs())?;
+        if !mapping.is_empty() {
+            return Err(Error::invalid("Unused pin_map entry."));
+        }
         let inputs = Inputs::new(a.model.inputs(), self.fixed_inputs)?;
         let mut sweep = Sweep::new(
             &inputs,
@@ -317,38 +455,64 @@ impl Equivalence {
             self.four_state_corners.unwrap_or(true),
         );
         let count = sweep.len();
-        let _lease = a.admit(service, count, Some(&b))?;
+        let _lease = a.admit(service, count, Some(&b), 2 * max_examples.min(count) + 1)?;
         let (mut left, mut right) = (a.model.evaluator(), b.model.evaluator());
         let mut columns = inputs.columns();
         let mut result = json!({"session_id":self.session,"circuit_a":a.info,"circuit_b":b.info,
             "engine":"bitslice64","total_input_bits":inputs.total_bits,"free_input_bits":inputs.free_bits,
             "equivalent":true,"proof":sweep.proof(),"evaluated_vectors":count});
-        for base in (0..count).step_by(LANES) {
+        result["pairings"] = pairs;
+        result["seed"] = self.seed.unwrap_or(1).into();
+        result["planned_vectors"] = sweep.counts(count);
+        let mut examples = vec![];
+        let keys_a = keys(a.model.outputs());
+        let keys_b = keys(b.model.outputs());
+        'sweep: for base in (0..count).step_by(LANES) {
             let n = LANES.min(count - base);
             for lane in 0..n {
                 sweep.fill(&mut columns, lane, base + lane);
             }
             let refs: Vec<_> = columns.iter().map(Vec::as_slice).collect();
-            if let Some(diff) =
-                check_equivalence(&mut left, &mut right, &refs, n, &input_order, &output_order)
-            {
-                let keys_a = keys(a.model.outputs());
-                let keys_b = keys(b.model.outputs());
-                let differing: Vec<_> = output_order
-                    .iter()
-                    .enumerate()
-                    .filter(|&(i, &j)| diff.outputs_a[i] != diff.outputs_b[j])
-                    .map(|(i, _)| &keys_a[i])
-                    .collect();
-                result["equivalent"] = false.into();
-                result["proof"] = "counterexample".into();
-                result["evaluated_vectors"] = (base + diff.lane + 1).into();
-                result["counterexample"] = json!({"inputs":inputs.row(&columns,diff.lane),
-                    "outputs_a":output_map(&keys_a,&diff.outputs_a),"outputs_b":output_map(&keys_b,&diff.outputs_b),
-                    "differing_outputs":differing});
-                break;
+            for diff in equivalence_mismatches(
+                &mut left,
+                &mut right,
+                &refs,
+                n,
+                &input_order,
+                &output_order,
+                max_examples - examples.len(),
+            ) {
+                let mut differing = vec![];
+                let mut differences = vec![];
+                for (i, &j) in output_order.iter().enumerate() {
+                    let (x, y) = (diff.outputs_a[i], diff.outputs_b[j]);
+                    if x != y {
+                        differing.push(&keys_a[i]);
+                        let indices: Vec<_> =
+                            (0..x.width()).filter(|&k| x.bit(k) != y.bit(k)).collect();
+                        differences
+                            .push(json!({"a":keys_a[i],"b":keys_b[j],"bit_indices":indices}));
+                    }
+                }
+                let index = base + diff.lane;
+                let mut example = json!({"inputs":inputs.row(&columns,diff.lane),"outputs_a":output_map(&keys_a,&diff.outputs_a),"outputs_b":output_map(&keys_b,&diff.outputs_b),"differing_outputs":differing});
+                if examples.is_empty() {
+                    result["equivalent"] = false.into();
+                    result["proof"] = "counterexample".into();
+                    result["counterexample"] = example.clone();
+                }
+                example["differences"] = differences.into();
+                example["vector_index"] = index.into();
+                examples.push(example);
+                if examples.len() == max_examples {
+                    result["evaluated_vectors"] = (index + 1).into();
+                    break 'sweep;
+                }
             }
         }
+        result["vector_counts"] =
+            sweep.counts(result["evaluated_vectors"].as_u64().unwrap() as usize);
+        result["counterexamples"] = examples.into();
         result["elapsed_ms"] = json!(start.elapsed().as_secs_f64() * 1000.);
         Ok(result)
     }

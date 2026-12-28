@@ -209,10 +209,22 @@ impl CompiledTemplate {
             &network::Network,
             crate::combinational::CompiledCircuit,
         ),
-        String,
+        crate::combinational::CombinationalError,
     > {
         use crate::combinational::{BoundaryReason, Classification, classify};
         for (&id, d) in &self.0.definitions {
+            let refusal = |component, message| crate::combinational::CombinationalError {
+                path: self
+                    .0
+                    .instances
+                    .iter()
+                    .find(|(_, def)| *def == id)
+                    .expect("instantiated definition")
+                    .0
+                    .clone(),
+                component: Some(component),
+                message,
+            };
             for c in &d.circuit.components {
                 if let Classification::Boundary(reason) = classify(c)
                     && !matches!(
@@ -220,9 +232,12 @@ impl CompiledTemplate {
                         BoundaryReason::Hierarchy | BoundaryReason::ExternalInput
                     )
                 {
-                    return Err(format!(
-                        "Circuit {id}, component {} ({:?}): {reason:?}",
-                        c.id, c.kind
+                    return Err(refusal(
+                        c.id,
+                        format!(
+                            "Circuit {id}, component {} ({:?}): {reason:?}",
+                            c.id, c.kind
+                        ),
                     ));
                 }
                 if id != self.root()
@@ -231,20 +246,21 @@ impl CompiledTemplate {
                     && c.pin.three_state
                     && c.pin.pull != slew_core::PinPull::None
                 {
-                    return Err(format!(
-                        "Circuit {id}, pulled three-state input {} retains initial state",
-                        c.id
+                    return Err(refusal(
+                        c.id,
+                        format!(
+                            "Circuit {id}, pulled three-state input {} retains initial state",
+                            c.id
+                        ),
                     ));
                 }
             }
         }
-        let schedule = self.schedule().map_err(|e| e.to_string())?;
-        schedule
-            .require_combinational_topology()
-            .map_err(|e| e.to_string())?;
+        let schedule = self.schedule()?;
+        schedule.require_combinational_topology()?;
         let root = &self.0.definitions[&self.root()];
         let compiled = if schedule.active.len() > 1 {
-            schedule::Schedule::flatten(&self.bind(self.registry())?).map_err(|e| e.to_string())?
+            schedule::Schedule::flatten(&self.bind(self.registry())?)?
         } else {
             schedule
                 .programs

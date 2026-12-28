@@ -7,7 +7,7 @@ mod expression;
 pub(crate) use expression::InlineFrame;
 pub use expression::bitslice::{
     CombinationalError, CombinationalEvaluator, CombinationalModel, Mismatch, Pin,
-    check_equivalence,
+    check_equivalence, equivalence_mismatches,
 };
 pub(crate) mod graph;
 pub use expression::{CompileStats, CompiledCircuit, EvaluationError, EvaluationStats, Evaluator};
