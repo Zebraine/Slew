@@ -100,7 +100,7 @@ with managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="logic
         last = child.add("NOT Gate", (400, 0))
         b = child.add("Pin", (700, 80), label="B", output=True, facing="west")
         nets = [
-            NetSpec([a["io"], first["in0"]], name="start", style="wire"),
+            NetSpec([a["io"], first["in0"]], style="wire"),
             NetSpec([first["out"], last["in0"]]),
             NetSpec([last[0], b[0]]),
         ]
@@ -159,7 +159,7 @@ print(preview.final(gate), preview.result["check"]["summary"])
 print(preview.result["diff"]["circuits"])
 ```
 
-`place(x=..., y=...)` also works with `sheet.move`, plugin placement, raw wire endpoints, waypoint points and trunk vertices. Choose each axis independently. For a component `src`, use `src.x` or `src.y` for its anchor, `src["out"].y` for a routing port, and expressions such as `src.bounds.left - 40` or `src.visual.right + 20`. Both boxes offer `left`, `right`, `top`, `bottom`, `center_x` and `center_y`. Targets must already exist on this sheet when the operation executes.
+`place(x=..., y=...)` also works with `sheet.move`, plugin placement, checked and raw wire endpoints, waypoints and trunk vertices. Choose each axis independently. For a component `src`, use `src.x` or `src.y` for its anchor, `src["out"].y` for a routing port, and expressions such as `src.bounds.left - 40` or `src.visual.right + 20`. Both boxes offer `left`, `right`, `top`, `bottom`, `center_x` and `center_y`. Targets must already exist on this sheet when the operation executes.
 
 `align` attaches the specified feature of the rotated part. `align_port` attaches its named or numbered port. Without either helper the coordinate places the anchor. Only explicit `snap="ceil"`, `"floor"` or `"nearest"` rounds the anchor to the 10-unit grid after subtracting the rotated offset. Use `batch.change(ref)["alignment"]` for the requested target, achieved position and rounding delta. Invalid grid values report the axis and nearest legal coordinates in `CliError.details`.
 
@@ -274,7 +274,7 @@ For `sheet.partition` read `proposal["extracted"]` and translate the candidate I
 
 - Choose one `Boundary` per constrained net using an original port. The plan's `endpoint` is a suitable selector for the mapping form. Optional `bits` and `output` must match the child Pin. Ambiguous selectors, duplicate bindings, conflicting drivers across the cut and incompatible widths reject the patch.
 - `pin_at` uses child coordinates. `position` places the parent instance. Both use the 10-unit grid within ±1,000,000. `symbol_at` uses drawing coordinates on the box edge. Default symbols can have off-grid drawing positions. Leave these implicit or choose a custom package and explicit legal slots.
-- Supply literal guide mappings starting at the generated Pin in the child or the instance contact in the parent. Use a trunk for more than one other contact, up to 63 per side. A guide requires wires. Omitting the guides keeps the existing fallback rules. The [protocol guide](cli.md#review-a-proposal-before-routing) lists the proposal fields and budgets.
+- Supply literal guide mappings starting at the generated Pin in the child or the instance contact in the parent. Use a trunk for more than one other contact, up to 63 per side. A guide requires wires. Omitting the guides uses the same routing policy on both sides. The [protocol guide](cli.md#review-a-proposal-before-routing) lists the proposal fields and budgets.
 
 ### Edit an existing definition
 
@@ -283,7 +283,7 @@ Use `batch.circuit_by_agent_id(id)` for a persistent definition, `sheet.by_agent
 ```python
 from slew import RoutingPolicy
 
-with project.edit(policy=RoutingPolicy(intent="strict")) as batch:
+with project.edit(policy=RoutingPolicy()) as batch:
     sheet = batch.circuit(1)
     gate = sheet.add("NOT Gate", (200, 40))
     sheet.move(gate, (200, 60))
@@ -417,10 +417,31 @@ sheet.route_nets([
 - Use up to 32 waypoints on a two-port net. A point fixes a location. `via_x(80)` moves horizontally to x = 80, then vertically toward the next anchor. `via_y(40)` works symmetrically. Together they meet at (80, 40). Separate parallel corridors with a point or a perpendicular corridor.
 - With `route_mode="guided"` (default), A* visits every resolved point in order and can detour around obstacles. `corner="auto"` leaves the initial direction open. `"hv"` or `"vh"` gives a small preference to a horizontal or vertical start on each leg.
 - With `route_mode="direct"`, each leg runs straight or takes one elbow. `"hv"` and `"vh"` enforce that order. `"auto"` tries horizontal first and falls back to vertical first. A turn or waypoint cannot land on a foreign wire. A straight segment can cross its interior perpendicularly.
-- Guided taps and corridor segments can detour around obstacles. Direct mode requires clear taps and a clear spine. Use only one guide per net and omit `style="tunnel"` and `tunnel_name`. Optimized batches pin guides before automatic nets. Both ordering modes return outcomes in request order.
+- Guided taps and corridor segments can detour around obstacles. Direct mode requires clear taps and a clear spine. Use only one guide per net and omit `style="tunnel"` and `name`. Optimized batches pin guides before automatic nets. Both ordering modes return outcomes in request order.
 - A blocked guide raises `CliError` even if the policy allows tunnels. Check `error.details` for the zero-based `waypoint_index` (also used for polyline points) and `conflict_point` when available. Explicit waypoints or trunks can add a second path between connected ports. Exact existing segments are reused.
 
-For raw geometry use `sheet.add_wire((0, 400), (80, 400))` or `sheet.add_polyline([(80, 400), (140, 440), (200, 440)], corner="hv")`. A polyline needs at least two points, skips repeated neighbors and accepts `"hv"` (default) or `"vh"`. Both helpers bypass the router’s obstacle and contact checks. The patch normalizes touching wires.
+### Draw checked wires and polylines
+
+```python
+from slew import Tap
+
+with project.edit() as batch:
+    sheet = batch.circuit(1)
+    src = sheet.add("Pin", (0, 400))
+    dst = sheet.add("Pin", (160, 440), facing="west", output=True)
+    handle = sheet.add_polyline(
+        [(0, 400), (80, 400), (80, 440), (160, 440)],
+        contacts=[Tap(src[0], at=(0, 400)), Tap(dst[0], at=(160, 440))],
+    )
+
+print(batch.changes_for(handle))
+```
+
+`sheet.add_wire(start, end, contacts=...)` draws one orthogonal segment. `sheet.add_polyline` draws one atomic path with 2–257 points and up to 256 segments. Diagonal pairs require `corner="hv"` or `"vh"`. Keep points on the 10-unit grid within ±1,000,000. Checked drawing rejects repeated neighbors, reversals, self-contact, overlaps, component bodies and unauthorized joins. It never detours.
+
+Authorize a terminal with `Tap` or an existing wire with `WireTap(sheet.wire(id=7), at=(80, 420))`. Use an exact point on both the new path and the selected item. A perpendicular crossing of two interiors stays insulated unless a stop or terminal makes contact. The host checks the staged sheet and validates the normalized joins. `PatchBuilder` accepts equivalent `{"endpoint": ..., "at": ...}` and `{"wire": ..., "at": ...}` mappings.
+
+For deliberate unchecked geometry, use `sheet.add_raw_wire` and `sheet.add_raw_polyline`. Both retain grid, range, elbow and segment checks. They bypass collision checks and can create electrical joins. The change reports `collision_checks=False`. An atomic polyline change lists insertion IDs in `segments` and normalized survivors in `wire_ids`. Use `sheet.add_raw_polyline(points, split=True)` to emit individual raw wire edits for literal coordinates. The returned `PolylineHandle` covers that whole range. Both forms work with `batch.changes_for(handle)`.
 
 ### Require exact junctions and final limits
 
@@ -440,7 +461,7 @@ with project.edit() as batch:
     sheet.route_nets([
         NetSpec([a[0], b[0], src[0]], root=src[0],
                 taps=[Tap(b[0], at=place(x=b.x, y=src.y))],
-                allow_reverse=False, name_mode="exact", hard_limits=limits),
+                tap_search="bounded", hard_limits=limits),
         NetSpec([c[0], d[0]], waypoints=[(400, 40)]),
     ], order="request", explain=True)
 
@@ -451,32 +472,31 @@ evidence = change["nets"][0]["explanation"]
 print(evidence["root"], evidence["wire_ids"], evidence["measured"])
 ```
 
-`order="optimized"` is the default. `"request"` preserves request order for guided and automatic routes on every pass. In both modes results stay in request order. With `explain=True` inspect `request_index`, `pass_index`, `trial_index`, effective costs, guide, root, taps, reversal, chosen mode, tunnel trigger and label. Join the final `measured.id` and surviving `wire_ids` with `project.netlist(1, include_wires=True)`. When a later edit splits or removes an unconstrained route, `measured` is `None`. `sheet.connect_net` accepts the same per-net controls and `explain`, with the explanation directly on its change.
+`order="request"` preserves input order on every pass by default. Opt into `order="optimized"` to route guides first. Results always stay in input order. Endpoint reversal also requires explicit `allow_reverse=True`. The extraction and partition helpers accept both options for generated routes. With `explain=True`, inspect `request_index`, `pass_index`, `trial_index`, `policy`, `endpoint_order`, `costs`, `attempts`, `spine`, `junctions`, `mode`, `tunnel_trigger` and `tunnel_label`. Match `measured.id` and surviving `wire_ids` to `project.netlist(1, include_wires=True)`. If later edits remove or split an unconstrained route, `measured` is `None`. `sheet.connect` and `sheet.connect_net` accept the same per-net controls and provide the explanation directly on their change.
 
-- A fixed root or tap requires wires. Choose each endpoint exactly once and tap each non-root branch at most once. Supply exact points on a trunk, or omit the guide to build a spine through the taps in order. Waypoints and taps cannot be combined. The host rejects blocked constraints. `allow_reverse=False` also disables reversed retries on an automatic tree without a fixed root.
-- `name_mode="automatic"` preserves batch suffixing. `"exact"` requires a fresh name if a tunnel is used, up to 64 characters without surrounding whitespace or controls. A wire-only request needs no tunnel name.
+- Fixed roots and taps require wires. Select each terminal once. Pin each non-root branch at most once, using an exact point on a trunk or omitting the guide to build a spine through the taps in order. Multiple branches may share a tap. Omit waypoints with taps. A guide, fixed root, pinned tap or tunnel style rules out reversal.
+- `tap_search="reject"` rejects a path that reaches another spine contact first. `"bounded"` allows up to eight retries across automatic or guided branches with the remaining leg budgets. The router excludes the observed alternate contact and preserves the spine and requested junctions. Direct routes reject this option.
+- The host rechecks all first contacts after normalization, including existing paths and tunnel links. A missing or ambiguous spine, a later bypass or an altered exact tunnel label rolls back the patch. Inspect `constraint_op_index`, `op_indices` and `contact_proof`. Exact labels constrain only tunnels actually created.
 - Each optional `HardLimits` field is an unsigned 32-bit integer. `max_crossings` counts foreign crossings, `max_wire_span` bounds box width plus height, `max_wire_length` limits summed lengths and `max_fanout_direct` counts non-tunnel terminals including drivers. Caps cover the whole physical net in the final normalized patch. A later route can cause an earlier request to fail atomically. Check `CliError.details` for `constraint_op_index`, `op_indices`, `net_index`, `field_path`, `actual`, `limit`, crossing and segment witnesses. The [protocol contract](cli.md#constrain-and-explain-a-route) describes route evidence and validation.
 
 ## Tune a circuit
 
-`project.edit(policy=...)` supplies batch defaults. Pass a `RoutingPolicy` to one `route_nets` call or a full `AuthoringPolicy` to one `partition` call to replace those defaults locally. Layout takes a separate `LayoutConfig` on each call.
+`project.edit(policy=...)` and `PatchBuilder(policy=...)` take a snapshot of the bound policy. Mutating the original later leaves every sheet’s defaults unchanged. A per-call policy or mapping replaces the full policy once. For example, passing `policy={"preset": "compact"}` to a connection restores the default `tunnel_policy="never"` even if the builder allows tunnels. Partition takes a full `AuthoringPolicy` with routing under `routing`. Extraction uses one routing policy for the child and parent. Layout takes a separate `LayoutConfig`.
 
-| `tunnel_policy` | Automatic routing choice |
+| `tunnel_policy` | Choice for automatic routing |
 | --- | --- |
-| `never` (default) | Require wires. A blocked route fails the patch. |
-| `global_only` | Use tunnels at the direct fanout threshold (default 8 distinct endpoints). |
-| `congested` | Try wires first, allowing tunnels on blockage or when explicit limits are exceeded. |
-| `auto` | Apply defaults of 1600 units, 14 crossings and 10 endpoints unless overridden. |
+| `never` (default) | Require wires. Also reject explicit tunnel requests. |
+| `explicit` | Require wires unless the caller requests `style="tunnel"`. |
+| `blocked` | Allow a tunnel only after a blocked wire search. Reject explicit tunnel requests. |
+| `global_only` | Choose tunnels at the direct fanout threshold (default 8 distinct endpoints). |
+| `congested` | Try wires first. Allow tunnels on blockage or when an explicit threshold is exceeded. |
+| `auto` | Consider span, crossings, fanout and blockage. Defaults are 1600 units, 14 crossings and 10 endpoints. |
 
-Choose `compact`, `balanced` (default), `low_crossing` or `zero_tunnel` as the preset. In legacy batches the last preset and `never` force wires even for an explicit tunnel request. `max_wire_span` accepts 100–100000, `max_crossings` 0–500, `max_fanout_direct` 2–64 and `congestion_passes` 1–16 (default 4). Use `NetSpec` for per-net `auto`, `wire` or `tunnel` style and a preferred tunnel name. These thresholds influence routing decisions. Later routes can change crossing counts.
+Choose `compact`, `balanced` (default), `low_crossing` or `zero_tunnel` as the preset. The last preset and `zero_tunnel=True` require `never`. Use `max_wire_span` (100–100000) and `max_crossings` (0–500) with `congested` or `auto`. Those policies and `global_only` accept `max_fanout_direct` (2–64). `congestion_passes` accepts 1–16 (default 4). These are soft policy controls. Unused thresholds fail validation.
 
-With `intent="legacy"` (default), `connect`, `connect_net` and `extract` capture fallback when the patch builder is created. It is `"tunnel"` for `auto` or `congested` outside `zero_tunnel`, otherwise `"error"`. Legacy `route_nets` and `partition` read the bound policy at call time. A legacy explicit tunnel bypasses fallback but needs `fallback="tunnel"` to specify a name. Supplying `corner="auto"` alone in legacy mode creates a two-endpoint guide.
+Use `style="auto"` (default), `"wire"` or `"tunnel"`. For an explicit tunnel use `sheet.connect(a, b, style="tunnel", name="Bus", policy=RoutingPolicy(tunnel_policy="explicit"))`. A supplied `name` defaults to `name_mode="exact"`. Use 1–64 characters without surrounding whitespace or controls. `"automatic"` allows suffixes on collision. Omit the name on wire-only paths. An empty waypoint list with only `corner="auto"` has no effect. Direct mode without a trunk takes two endpoints. The retired `intent`, `fallback` and `tunnel_name` arguments are rejected.
 
-With `RoutingPolicy(intent="strict")`, the patch and all sheet editors share one policy snapshot. Per-call `intent` and `policy` override the defaults. Single connections use the policy for fallback. Strict extraction without a fallback override uses the batch policy for both sides. Set `fallback` explicitly for per-leg extraction.
-
-- `sheet.connect(a, b, style="wire")` forbids tunnel options. A guide always requires wires. Combining either with explicit `fallback="tunnel"` fails.
-- `sheet.connect(a, b, style="tunnel", name="Bus")` requests a named tunnel directly. Use either `name` or `tunnel_name`. Omit waypoints, trunk, route mode and forced corners. The `zero_tunnel` preset requires `tunnel_policy="never"` in strict mode. For batch `NetSpec`, choose a tunnel-enabled policy before requesting tunnel style.
-- `style="auto"` allows fallback only by explicit choice or an enabling policy. With no other guide fields, `corner="auto"` and empty or omitted waypoints leave routing priority unchanged. Check `field_path` for a rejected combination.
+Use `error.route_details()` for a typed `RouteFailure`. A `route_blocked` error can identify a specific obstacle or a search limit. `error.placement_details()` returns `PlacementFailure` for `placement_blocked`. An explicit instance position is checked once. Automatic search considers up to 1,201 distinct positions. Review `field_path`, `group_index`, `boundary_index`, `side`, `net_index`, `endpoint_index`, `leg` or `bounds` as available. Pair errors preserve `from` and `to`. Inspect `attempts`, `windows`, `pops_used`, `rejected_alternatives`, `blockers`, `candidate_count`, `blocker_count` and `truncated`. A search destination alone gives no evidence of a collision.
 
 **Layout protects wired sheets by default.** Choose `wire_action="clear"` to capture connectivity before deleting the wires. Keep your logical nets for rerouting. Choose `"keep_coordinates"` to retain wire segments and IDs. Check `wire_warning` and `contact_changes` for detachments and new connections, including contacts on wire interiors. Both operations leave routing to the caller.
 
