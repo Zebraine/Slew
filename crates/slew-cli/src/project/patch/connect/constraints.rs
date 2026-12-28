@@ -109,9 +109,16 @@ impl Controls {
         if !(2..=64).contains(&ports.len()) {
             return Err(field_error("endpoints", "Select 2 to 64 endpoints."));
         }
+        let prefix = axes.prefix.clone();
         let select = |endpoint: &Endpoint, field: &str, ports: &[(Id, usize)]| {
             let resolve = || {
                 let port = endpoint.resolve(project, owner, aliases)?;
+                aliases.resolved(
+                    owner,
+                    port.0,
+                    super::super::Role::Constraint,
+                    &format!("{prefix}{field}"),
+                );
                 if ports.iter().filter(|&&p| p == port).count() != 1 {
                     return Err(field_error(
                         field,
@@ -205,6 +212,9 @@ impl Verification {
             .iter()
             .map(|&((id, port), at)| json!({"endpoint":{"id":id,"port":port},"at":point(at)}))
             .collect();
+        for (_, at) in &constraints.taps {
+            ids.journal.stop(owner, *at);
+        }
         ids.stops
             .entry(owner)
             .or_default()
@@ -276,10 +286,13 @@ impl Verification {
 pub(in crate::project::patch) fn verify(
     project: &Project,
     changes: &mut [super::super::Change],
+    journal: &crate::project::journal::Journal,
 ) -> Result<()> {
     let mut sheets = BTreeMap::new();
     for (op, change) in changes.iter_mut().enumerate() {
         for mut check in change.checks.drain(..) {
+            let mut subjects: BTreeSet<_> = check.ports.iter().map(|p| p.0).collect();
+            subjects.extend(&check.wires);
             let mut validate = || {
                 // Explanation alone cannot constrain later edits. A split or
                 // removed net has no single final metric to attribute to this route.
@@ -288,6 +301,7 @@ pub(in crate::project::patch) fn verify(
                     || check.limits.is_some();
                 let Some(def) = project.circuit(check.owner) else {
                     if enforce {
+                        subjects = BTreeSet::from([0]);
                         return Err(check.error("circuit", "Constrained sheet was removed."));
                     }
                     check.record(&mut change.value, None, &BTreeMap::new());
@@ -362,6 +376,23 @@ pub(in crate::project::patch) fn verify(
                             &format!("hard_limits.{field}"),
                             "Final physical net exceeds the requested hard limit.",
                         );
+                        subjects.clear();
+                        if field == "max_crossings" {
+                            for p in &metrics.layout.crossing_points {
+                                if p.wires.iter().any(|id| wires[id] == net) {
+                                    subjects.extend(p.wires.iter().copied());
+                                }
+                            }
+                        } else {
+                            subjects.extend(
+                                wires.iter().filter(|(_, n)| **n == net).map(|(&id, _)| id),
+                            );
+                            if field == "max_fanout_direct" {
+                                subjects.extend(
+                                    ports.iter().filter(|(_, n)| **n == net).map(|(p, _)| p.0),
+                                );
+                            }
+                        }
                         e.details["limit"] = limit.into();
                         e.details["actual"] = actual.into();
                         e.details["net_id"] = net.into();
@@ -386,7 +417,7 @@ pub(in crate::project::patch) fn verify(
                 check.record(&mut change.value, Some(metric), wires);
                 Ok(())
             };
-            validate().map_err(|e| super::super::applying(e, op))?;
+            validate().map_err(|e| journal.constraint(e, op, check.owner, &subjects))?;
         }
     }
     Ok(())

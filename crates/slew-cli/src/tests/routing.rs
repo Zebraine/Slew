@@ -206,3 +206,112 @@ fn routes_a_plugin_and_its_parent_instance_by_semantic_port_name() {
         .unwrap();
     assert_eq!(result["passed"], true, "{result}");
 }
+
+#[test]
+fn w1_intermediate_overflow_repaired_before_unrelated_final_constraint() {
+    let mut b = Board::new();
+    let wires: Vec<_> = (0..4095)
+        .map(|i| json!({"op":"add_wire","circuit":1,"from":[0,i*20],"to":[200,i*20]}))
+        .collect();
+    b.patch(json!(wires), false).unwrap();
+    let before = b.snapshot();
+    let pin =
+        json!({"op":"add_component","kind":"Pin","alias":"cut","position":[100,0],"circuit":1});
+    let overflow = b.patch(json!([pin]), true).unwrap_err();
+    assert_eq!(overflow.details["phase"], "normalize");
+    assert_eq!(overflow.details["actual"], 4097);
+    assert_eq!(overflow.details["limit"], 4096);
+    assert_eq!(overflow.details["op_indices"], json!([0]));
+    let ops = json!([pin,{"op":"remove_component","alias":"cut"},{"op":"add_circuit","name":"Elsewhere"},
+        {"op":"add_component","circuit":2,"kind":"Pin","position":[0,100]},
+        {"op":"add_component","circuit":2,"kind":"Pin","position":[200,100],"properties":{"output":true,"facing":"west"}},
+        {"op":"connect_net","circuit":2,"endpoints":[{"id":1,"port":0},{"id":2,"port":0}],"hard_limits":{"max_crossings":0}},
+        {"op":"add_wire","circuit":2,"from":[100,0],"to":[100,200]}]);
+    let error = b.patch(ops, false).unwrap_err();
+    assert_eq!(error.details["constraint_op_index"], 5);
+    assert_eq!(error.details["op_indices"], json!([5, 6]));
+    assert_eq!(error.details["attribution"], "joint");
+    assert!(error.details.get("op_index").is_none());
+    assert_eq!(b.snapshot(), before);
+}
+
+#[test]
+fn w1_native_aggregate_and_inspection_keep_session_and_external_reads_atomic() {
+    let mut b = Board::new();
+    let path = b.dir.0.join("image.hex");
+    fs::write(&path, format!("v2.0 raw\n{}", "1 2 ".repeat(32768))).unwrap();
+    let mut ops = vec![];
+    for i in 1..=4 {
+        ops.push(json!({"op":"add_component","kind":"ROM","circuit":1,"position":[i*200,0],"properties":{"address_bits":16,"bits":8}}));
+        ops.push(json!({"op":"write_rom","circuit":1,"address":0,"target":{"id":i},"mode":"replace","hex_path":"image.hex"}));
+    }
+    b.call("simulation_open", json!({})).unwrap();
+    let cp = b.call("simulation_checkpoint", json!({})).unwrap();
+    let state = b.call("simulation_state", json!({})).unwrap();
+    let before = b.snapshot();
+    let first = b.patch(json!([ops[0]]), true).unwrap();
+    let e = b.patch(json!(ops), false).unwrap_err();
+    assert_eq!(e.details["attribution"], "aggregate", "{e:?}");
+    assert_eq!(e.details["field_path"], "native.nodes");
+    assert_eq!(e.details["limit"], 1_000_000);
+    assert!(e.details["actual"].as_u64().unwrap() > 1_000_000);
+    assert!(e.details.get("op_index").is_none());
+    assert_eq!(e.details["op_indices"], json!([0, 1, 2, 3, 4, 5, 6, 7]));
+    fs::write(path, "invalid").unwrap();
+    let changed = b.patch(json!(ops), false).unwrap_err();
+    assert_eq!(changed.details["op_index"], 1);
+    assert_eq!(changed.details["attribution"], "exact");
+    let error = b
+        .call("project_patch", json!({"ops":ops,"inspect":["bad"]}))
+        .unwrap_err();
+    assert_eq!(error.details["phase"], "inspection");
+    assert_eq!(error.details["attribution"], "request");
+    assert!(error.details.get("op_index").is_none());
+    assert_eq!(before, b.snapshot());
+    assert_eq!(state, b.call("simulation_state", json!({})).unwrap());
+    b.call(
+        "simulation_restore",
+        json!({"checkpoint":cp["checkpoint_id"]}),
+    )
+    .unwrap();
+    assert_eq!(first, b.patch(json!([ops[0]]), true).unwrap());
+}
+
+#[test]
+fn w1_diff_projects_document_changes_even_when_placement_is_identical() {
+    let mut b = Board::new();
+    b.patch(
+        json!([
+            {"op":"add_component","kind":"ROM","position":[0,0],"circuit":1},
+            {"op":"add_component","kind":"PLA ROM","position":[300,0],"circuit":1},
+            {"op":"add_circuit","name":"Cell"},
+            {"op":"add_component","kind":"Pin","position":[0,0],"circuit":2},
+            {"op":"set_appearance","circuit":2,"width":100,"height":60,"title":"A"},
+            {"op":"add_component","kind":"Subcircuit","circuit":1,"position":[600,0],"circuit_id":2}
+        ]),
+        false,
+    )
+    .unwrap();
+    let preview=b.patch(json!([
+        {"op":"write_rom","target":{"id":1},"circuit":1,"address":2,"mode":"overlay","words":[3,3]},
+        {"op":"edit_pla","target":{"id":2},"circuit":1,"cells":[{"plane":"and","row":0,"column":0,"value":"inverted"}]},
+        {"op":"set_circuit_label","circuit":2,"text":"cell"},
+        {"op":"set_appearance","circuit":2,"width":100,"height":60,"title":"B"},
+        {"op":"move_component","circuit":1,"id":3,"position":[700,0]},
+        {"op":"update_component","circuit":1,"id":1,"properties":{"label":"image"}}
+    ]),true).unwrap();
+    let diff = &preview["diff"];
+    assert_eq!(diff["coverage"]["complete"], true);
+    for field in ["rom_range", "pla_cell", "label", "artwork", "property"] {
+        assert!(
+            diff["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["field"] == field && d["before"] != d["after"]),
+            "{field}: {diff}"
+        );
+    }
+    assert_eq!(diff["circuits"][0]["parent_contacts"][0]["component"], 3);
+    assert_eq!(preview["final"][1]["components"][0]["kind"], "Pin");
+}

@@ -122,9 +122,10 @@ impl Layout {
             clear_wires: clear,
             ..defaults
         };
-        for target in &self.pinned {
+        for (i, target) in self.pinned.iter().enumerate() {
             let (_, id) =
                 target.resolve_in(project, AgentIdKind::Component, Some(owner), aliases)?;
+            aliases.resolved(owner, id, super::Role::Constraint, &format!("pinned[{i}]"));
             if !config.keep_pinned.insert(id) {
                 return Err(invalid("Duplicate pinned component."));
             }
@@ -132,15 +133,21 @@ impl Layout {
         let resolve = |target: &Reference, field: &str| {
             target
                 .resolve_in(project, AgentIdKind::Component, Some(owner), aliases)
-                .map(|(_, id)| id)
+                .map(|(_, id)| {
+                    aliases.resolved(owner, id, super::Role::Constraint, field);
+                    id
+                })
                 .map_err(|mut e| {
                     e.details["field_path"] = field.into();
                     e.details["selector"] = json!(target);
                     e
                 })
         };
-        for target in self.keep_facing.iter().flatten() {
-            if !config.keep_facing.insert(resolve(target, "keep_facing")?) {
+        for (i, target) in self.keep_facing.iter().flatten().enumerate() {
+            if !config
+                .keep_facing
+                .insert(resolve(target, &format!("keep_facing[{i}]"))?)
+            {
                 return Err(super::field_error(
                     "keep_facing",
                     "Repeated facing constraint.",
@@ -151,19 +158,36 @@ impl Layout {
             config.columns = Some(
                 columns
                     .iter()
-                    .map(|col| col.iter().map(|t| resolve(t, "columns")).collect())
+                    .enumerate()
+                    .map(|(i, col)| {
+                        col.iter()
+                            .enumerate()
+                            .map(|(j, t)| resolve(t, &format!("columns[{i}][{j}]")))
+                            .collect()
+                    })
                     .collect::<Result<_>>()?,
             );
         }
         let nets = self
             .nets
             .iter()
-            .map(|net| {
+            .enumerate()
+            .map(|(i, net)| {
                 if !(2..=64).contains(&net.len()) {
                     return Err(invalid("Layout nets require 2 to 64 endpoints."));
                 }
                 net.iter()
-                    .map(|e| e.resolve(project, owner, aliases))
+                    .enumerate()
+                    .map(|(j, e)| {
+                        e.resolve(project, owner, aliases).inspect(|p| {
+                            aliases.resolved(
+                                owner,
+                                p.0,
+                                super::Role::Read,
+                                &format!("nets[{i}][{j}]"),
+                            )
+                        })
+                    })
                     .collect::<Result<_>>()
             })
             .collect::<Result<Vec<_>>>()?;

@@ -389,10 +389,13 @@ fn protocol2_guards_check_live_state_cached_baseline_and_publication_independent
             args["guard"][field] = wrong.clone();
             let error = invoke(tool, args.clone()).unwrap_err();
             assert_eq!(error.code, "conflict");
-            assert_eq!(
-                error.details,
-                json!({"field":field,"expected":wrong,"actual":guard[field]})
-            );
+            assert_eq!(error.details["field"], field);
+            assert_eq!(error.details["expected"], wrong);
+            assert_eq!(error.details["actual"], guard[field]);
+            if matches!(tool, "project_patch" | "project_plan") {
+                assert_eq!(error.details["attribution"], "request");
+                assert!(error.details.get("op_index").is_none());
+            }
         }
         if tool != "project_convert" {
             args["guard"] = json!({"destination_sha256":hash});

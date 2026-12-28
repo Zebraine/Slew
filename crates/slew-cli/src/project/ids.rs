@@ -1,4 +1,5 @@
 //! Only CLI sessions allocate persistent IDs. A preview reserves nothing in the live session.
+use super::journal::{self, Journal};
 use crate::{Error, Result};
 use serde_json::Value;
 use slew_core::{AgentIdKind, Circuit, Id, Project};
@@ -167,6 +168,7 @@ impl SeedKey {
 /// A preview consumes no randomness or session state. Committed and retired IDs
 /// remain reserved even when an object is removed later in the same transaction.
 pub(super) struct BatchIds<'a> {
+    pub(super) journal: Journal,
     seed: &'a str,
     issued: &'a Issued,
     direction_case: crate::SeedDirectionCase,
@@ -186,6 +188,7 @@ impl<'a> BatchIds<'a> {
             seed,
             issued,
             direction_case,
+            journal: Journal::default(),
             fresh: HashSet::new(),
             wires: Default::default(),
             moved: Default::default(),
@@ -210,6 +213,7 @@ impl<'a> BatchIds<'a> {
 
     pub(super) fn add_item(
         &mut self,
+        owner: Id,
         circuit: &mut Circuit,
         kind: AgentIdKind,
         id: Id,
@@ -222,6 +226,32 @@ impl<'a> BatchIds<'a> {
             .entry(id)
             .or_insert_with(|| self.creation(change));
         change["agent_id"] = kind.encode(*tag).into();
+        if kind == AgentIdKind::Wire {
+            let w = *circuit.wires.iter().find(|w| w.id == id).unwrap();
+            self.journal.wire(owner, w, *tag, "id");
+        } else {
+            let path = if change.get("op").is_some() {
+                "id"
+            } else if change.get("source_id").is_some() {
+                "moved_components"
+            } else if change.get("circuit_id").is_some() {
+                "instance_id"
+            } else if change.get("output").is_some() {
+                "boundary_pins"
+            } else {
+                "tunnels"
+            };
+            self.journal.register(kind, owner, id, *tag, Some(path));
+        }
+    }
+
+    /// Intermediate router and reroute segments are untagged until normalization.
+    /// Give them transaction-only origins, without changing the document allocator.
+    pub(super) fn sync_wires(&mut self, owner: Id, c: &Circuit) {
+        for w in self.journal.changed_wires(owner, c) {
+            let tag = self.allocate(("wire_origin", owner, w.id));
+            self.journal.wire(owner, w, tag, "wires");
+        }
     }
 
     /// Give pre-existing wire identities priority during a merge, even when the
@@ -230,7 +260,9 @@ impl<'a> BatchIds<'a> {
         &mut self,
         owner: Id,
         circuit: &mut Circuit,
-    ) -> BTreeMap<Id, BTreeSet<Id>> {
+    ) -> Result<BTreeMap<Id, BTreeSet<Id>>> {
+        self.sync_wires(owner, circuit);
+        self.journal.admit()?;
         let mut provisional = BTreeMap::new();
         let items = &mut circuit.agent_ids.items;
         for wire in &circuit.wires {
@@ -240,7 +272,10 @@ impl<'a> BatchIds<'a> {
                 provisional.insert(wire.id, entry.remove());
             }
         }
-        let mapped = circuit.normalize_wires_at(self.stops.entry(owner).or_default());
+        let report = circuit
+            .normalize_with_evidence(self.stops.entry(owner).or_default(), journal::LIMIT)
+            .map_err(|context| journal::admission(context, "normalization"))?;
+        let mapped = &report.mapped;
         let history = self.wires.entry(owner).or_default();
         for survivors in history.values_mut() {
             *survivors = survivors
@@ -248,7 +283,7 @@ impl<'a> BatchIds<'a> {
                 .flat_map(|id| mapped.get(id).into_iter().flatten().copied())
                 .collect();
         }
-        for (&id, next) in &mapped {
+        for (&id, next) in mapped {
             history.entry(id).or_insert_with(|| next.clone());
         }
         for wire in &circuit.wires {
@@ -266,6 +301,7 @@ impl<'a> BatchIds<'a> {
                 })
             });
         }
-        mapped
+        self.journal.normalized(owner, circuit, &report)?;
+        Ok(report.mapped)
     }
 }

@@ -71,6 +71,7 @@ pub(super) struct Axes<'a> {
     owner: Id,
     aliases: &'a Aliases,
     pub reports: Vec<Value>,
+    pub prefix: String,
 }
 
 impl<'a> Axes<'a> {
@@ -80,6 +81,7 @@ impl<'a> Axes<'a> {
             owner,
             aliases,
             reports: vec![],
+            prefix: String::new(),
         }
     }
     fn resolve(
@@ -96,6 +98,12 @@ impl<'a> Axes<'a> {
                 let c = expr
                     .of
                     .component(self.project, self.owner, self.aliases, false)?;
+                self.aliases.resolved(
+                    self.owner,
+                    c.id,
+                    Role::Read,
+                    &format!("{}{field}.{axis}.of", self.prefix),
+                );
                 let target = feature(c, x, expr.feature.as_deref(), expr.port.as_ref())?
                     + i64::from(expr.delta) * 2;
                 let offset = if expr.attachment.is_some() || expr.self_port.is_some() {

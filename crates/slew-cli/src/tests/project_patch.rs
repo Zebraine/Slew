@@ -262,14 +262,7 @@ fn referenced_circuits_and_custom_port_bindings_survive_failed_transactions() {
         );
         let error = result.unwrap_err();
         assert_eq!(error.code, code, "{op}");
-        assert_eq!(
-            error.details["attribution"],
-            if code == "invalid_project" {
-                "prefix_candidate"
-            } else {
-                "exact"
-            }
-        );
+        assert_eq!(error.details["attribution"], "exact");
         assert_eq!(error.details["op_index"], 1);
         assert_eq!(f.snapshot(), before);
     }

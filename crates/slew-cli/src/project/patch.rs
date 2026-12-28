@@ -4,12 +4,14 @@ mod axes;
 pub(crate) mod connect;
 mod data;
 mod diff;
+mod diff_fields;
 mod extract;
 mod layout;
 use super::{
     Session, edit,
     ids::BatchIds,
     instances::{Manifests, NewPlugin, PluginUpdate},
+    journal::{self, Role},
     reference::{self, Aliases, Reference, Scope},
 };
 use crate::paths::Root;
@@ -164,7 +166,12 @@ pub(crate) fn indexed(mut error: Error, index: usize) -> Error {
     if error.details.get("phase").is_none() {
         error.details["phase"] = "decode".into();
     }
+    if error.details.get("attribution").is_some() {
+        return error;
+    }
     error.details["attribution"] = "exact".into();
+    error.details["op_indices"] = json!([index]);
+    error = journal::request(error, "decode", "op");
     error.details["op_index"] = index.into();
     error
 }
@@ -310,6 +317,21 @@ impl ProjectOp {
                 let at = Point::ZERO;
                 let mut c =
                     new_component(project, cid, name, target, circuit_agent_id.as_deref(), at)?;
+                if let Kind::Subcircuit(child) = c.kind {
+                    ids.journal.record(
+                        child,
+                        0,
+                        Role::Read,
+                        if circuit_agent_id.is_some() {
+                            "circuit_agent_id"
+                        } else if circuit_target_alias.is_some() {
+                            "circuit_target_alias"
+                        } else {
+                            "circuit_id"
+                        },
+                        false,
+                    );
+                }
                 apply_properties(&mut c, properties, change)?;
                 let mut axes = axes::Axes::new(project, cid, aliases);
                 let resolved = axes.point(position, Some(&c), "position")?;
@@ -325,7 +347,7 @@ impl ProjectOp {
                 pin_edit = c.kind == Kind::Pin;
                 let circuit = circuit(project, cid)?;
                 let id = circuit.add_component(c);
-                ids.add_item(circuit, AgentIdKind::Component, id, change);
+                ids.add_item(cid, circuit, AgentIdKind::Component, id, change);
                 // Projection-only fields must not change seeded document IDs.
                 change["facing"] = json!(facing);
                 aliases.bind(alias.as_deref(), AgentIdKind::Component, cid, id)?;
@@ -346,7 +368,7 @@ impl ProjectOp {
                 let facing = c.facing;
                 let circuit = circuit(project, cid)?;
                 let id = circuit.add_component(c);
-                ids.add_item(circuit, AgentIdKind::Component, id, change);
+                ids.add_item(cid, circuit, AgentIdKind::Component, id, change);
                 // Projection-only fields must not change seeded document IDs.
                 change["facing"] = json!(facing);
                 aliases.bind(add.alias.as_deref(), AgentIdKind::Component, cid, id)?;
@@ -366,6 +388,9 @@ impl ProjectOp {
                     .component(id)
                     .expect("resolved component");
                 let c = update.build(old, project, manifests)?;
+                if old.ports() != c.ports() {
+                    ids.journal.record(cid, id, Role::Write, "ports", true);
+                }
                 change["facing"] = json!(c.facing);
                 slew_file::validate_component(&c, project).map_err(invalid)?;
                 circuit(project, cid)?.replace_component(c);
@@ -394,6 +419,9 @@ impl ProjectOp {
                         axes.record(change);
                         change["position"] = json!(super::point(at));
                         let delta = at - old.position;
+                        if delta != Point::ZERO {
+                            ids.journal.record(cid, id, Role::Write, "position", true);
+                        }
                         circuit(project, cid)?.move_selection(&BTreeSet::from([id]), delta);
                     }
                     UpdateComponent { properties, .. } => {
@@ -402,6 +430,9 @@ impl ProjectOp {
                         slew_file::validate_component(&c, project).map_err(invalid)?;
                         change["facing"] = json!(c.facing);
                         let delta = c.position - old.position;
+                        if old.ports() != c.ports() {
+                            ids.journal.record(cid, id, Role::Write, "properties", true);
+                        }
                         let circuit = circuit(project, cid)?;
                         if delta != Point::ZERO {
                             circuit.move_selection(&BTreeSet::from([id]), delta);
@@ -425,7 +456,7 @@ impl ProjectOp {
                 let id = circuit
                     .add_wire(a, b)
                     .ok_or_else(|| invalid("A wire requires distinct orthogonal endpoints."))?;
-                ids.add_item(circuit, AgentIdKind::Wire, id, change);
+                ids.add_item(cid, circuit, AgentIdKind::Wire, id, change);
                 // The owner itself may be removed before final normalization.
                 result.routed.insert(cid, vec![id]);
                 change["wire_ids"] = json!([]);
@@ -445,6 +476,7 @@ impl ProjectOp {
                         [from, to].into_iter(),
                         guide,
                         &Default::default(),
+                        true,
                         aliases,
                         ids,
                     )
@@ -473,6 +505,7 @@ impl ProjectOp {
                         endpoints.iter(),
                         guide,
                         controls,
+                        false,
                         aliases,
                         ids,
                     )?
@@ -505,6 +538,8 @@ impl ProjectOp {
                 aliases.bind(alias.as_deref(), AgentIdKind::Circuit, id, id)?;
                 let tag = ids.creation(change);
                 circuit(project, id)?.agent_ids.circuit = Some(tag);
+                ids.journal
+                    .register(AgentIdKind::Circuit, id, id, tag, Some("id"));
                 change["agent_id"] = AgentIdKind::Circuit.encode(tag).into();
             }
             SetAppearance(layout) => layout
@@ -533,6 +568,71 @@ impl ProjectOp {
         if pin_edit {
             project.refresh_interfaces(true);
         }
+        let value = &result.value;
+        let owner = value["circuit"].as_u64().unwrap_or(0);
+        let id = value["id"].as_u64().unwrap_or(0);
+        let selector = if value.get("alias").is_some() {
+            "alias"
+        } else if value.get("agent_id").is_some() {
+            "agent_id"
+        } else {
+            "id"
+        };
+        if owner != 0 {
+            let path = if value.get("circuit_alias").is_some() {
+                "circuit_alias"
+            } else if value.get("owner_agent_id").is_some() {
+                "owner_agent_id"
+            } else {
+                "circuit"
+            };
+            ids.journal.record(owner, 0, Role::Write, path, false);
+        }
+        match self {
+            RemoveCircuit { .. } => ids.journal.remove_owner(id),
+            RemoveComponent { .. } | RemoveWire { .. } => {
+                ids.journal.retire(owner, id, None, selector)
+            }
+            MoveComponent { .. } | UpdateComponent { .. } | UpdatePlugin(_) => {
+                ids.journal.record(owner, id, Role::Write, selector, false);
+                ids.sync_wires(owner, &project.circuit(owner).unwrap().circuit);
+            }
+            WriteRom(_) | EditPla(_) => ids.journal.record(owner, id, Role::Write, "target", false),
+            RenameCircuit { .. } | SetMainCircuit { .. } => {
+                ids.journal.record(id, 0, Role::Write, selector, false)
+            }
+            LayoutCircuit(_) => {
+                for (i, p) in value["placements"].as_array().unwrap().iter().enumerate() {
+                    let changed = p["position"] != p["previous_position"] || p["rotated"] == true;
+                    ids.journal.record(
+                        owner,
+                        p["id"].as_u64().unwrap(),
+                        if changed { Role::Write } else { Role::Read },
+                        &format!("placements[{i}]"),
+                        changed,
+                    );
+                }
+                ids.sync_wires(owner, &project.circuit(owner).unwrap().circuit);
+            }
+            _ => {}
+        }
+        if pin_edit
+            || self.is_appearance()
+            || matches!(
+                self,
+                SetCircuitLabel(_)
+                    | AddComponent { .. }
+                    | ExtractSubcircuit(_)
+                    | AutoPartition(_)
+                    | RenameCircuit { .. }
+            )
+        {
+            for cid in ids.journal.changed_interfaces(project) {
+                ids.sync_wires(cid, &project.circuit(cid).unwrap().circuit);
+            }
+        }
+        ids.journal.resolutions(aliases);
+        ids.journal.admit()?;
         if matches!(
             self,
             ConnectNet { .. } | ConnectPorts { .. } | ExtractSubcircuit(_)
@@ -546,17 +646,70 @@ impl ProjectOp {
     }
 }
 
+fn validate_save(
+    candidate: &Project,
+    path: &std::path::Path,
+    journal: &journal::Journal,
+) -> Result<usize> {
+    let mut context = slew_core::ValidationContext::default();
+    let native = slew_file::ProjectFormat::binding(path) == slew_file::ProjectFormat::Lrs;
+    if native {
+        return slew_file::native::serialize_native_with(candidate, &mut context)
+            .map(|bytes| bytes.len())
+            .map_err(|e| {
+                journal.failure(
+                    Error::new("invalid_project", e),
+                    if context.field == "items" {
+                        "normalize"
+                    } else {
+                        "saveability"
+                    },
+                    &context,
+                )
+            });
+    }
+    candidate
+        .validate_with(&mut context)
+        .map_err(|e| journal.failure(Error::new("invalid_project", e), "validation", &context))?;
+    // The legacy codec identifies custom Pin bindings by position.
+    for d in &candidate.circuits {
+        if d.circuit.appearance.is_some() {
+            let mut pins = BTreeMap::new();
+            for p in d.circuit.components.iter().filter(|c| c.kind == Kind::Pin) {
+                if let Some(first) = pins.insert(p.position, p.id) {
+                    return Err(journal.collision(
+                        Error::new("invalid_project", "Ambiguous appearance Pin binding."),
+                        d.id,
+                        [first, p.id],
+                    ));
+                }
+            }
+        }
+    }
+    context.at(None, None, "legacy");
+    super::saveable(candidate, path)
+        .map(|bytes| bytes.len())
+        .map_err(|e| journal.failure(e, "saveability", &context))
+}
+
 fn check_limits(project: &Project) -> Result<()> {
     let mut total = 0;
     for def in &project.circuits {
         let count = def.circuit.components.len() + def.circuit.wires.len();
         if count > slew_file::MAX_CIRCUIT_ITEMS {
-            return Err(invalid("Circuit item limit exceeded."));
+            let mut e = field_error("items", "Circuit item limit exceeded.");
+            e.details["circuit"] = def.id.into();
+            e.details["actual"] = count.into();
+            e.details["limit"] = slew_file::MAX_CIRCUIT_ITEMS.into();
+            return Err(e);
         }
         total += count;
     }
     if total > slew_file::MAX_ITEMS {
-        return Err(invalid("Project item limit exceeded."));
+        let mut e = field_error("items", "Project item limit exceeded.");
+        e.details["actual"] = total.into();
+        e.details["limit"] = slew_file::MAX_ITEMS.into();
+        return Err(e);
     }
     Ok(())
 }
@@ -609,9 +762,11 @@ fn preview(
         &session.issued,
         session.seed_direction_case,
     );
+    ids.journal.load(candidate)?;
     let mut aliases = Aliases::default();
     let mut pending = None;
     for (index, op) in ops.iter().enumerate() {
+        ids.journal.op = index;
         let (change, plan) = op
             .apply(
                 options.planning && index + 1 == ops.len(),
@@ -632,6 +787,7 @@ fn preview(
         if !ops.get(index + 1).is_some_and(ProjectOp::is_appearance)
             && let Some((i, plan)) = pending.take()
         {
+            ids.journal.op = i;
             plan.finish(candidate, &mut aliases, &mut ids, &mut changes[i], None)
                 .and_then(|_| check_limits(candidate))
                 .map_err(|e| applying(e, i))?;
@@ -653,7 +809,7 @@ fn preview(
             remap(
                 def.id,
                 &mut changes,
-                &ids.normalize_wires(def.id, &mut def.circuit),
+                &ids.normalize_wires(def.id, &mut def.circuit)?,
             );
         }
         for (op, result) in ops.iter().zip(&mut changes) {
@@ -666,10 +822,6 @@ fn preview(
                     .iter()
                     .map(|id| AgentIdKind::Wire.encode(def.circuit.agent_ids.items[id]))
                     .collect();
-                if let (Some(id), Some(tag)) = (segments.first(), tags.first()) {
-                    change["id"] = (*id).into();
-                    change["agent_id"] = tag.as_str().into();
-                }
                 change["wire_ids"] = json!(segments);
                 change["wire_agent_ids"] = json!(tags);
             } else {
@@ -694,7 +846,7 @@ fn preview(
             Some(ProjectOp::ExtractSubcircuit(_) | ProjectOp::AutoPartition(_))
         )
     {
-        connect::verify(candidate, &mut changes)?;
+        connect::verify(candidate, &mut changes, &ids.journal)?;
     }
     if ops.iter().any(|op| {
         matches!(
@@ -704,10 +856,12 @@ fn preview(
     }) {
         // Expanded budgets include all segments created by final normalization.
         for def in &candidate.circuits {
-            slew_sim::ProjectSimulator::check_hierarchy(candidate, def.id).map_err(invalid)?;
+            let mut context = Default::default();
+            slew_sim::ProjectSimulator::check_hierarchy_with(candidate, def.id, &mut context)
+                .map_err(|message| ids.journal.failure(invalid(message), "hierarchy", &context))?;
         }
     }
-    let encoded = super::saveable(candidate, &session.path)?.len();
+    let encoded = validate_save(candidate, &session.path, &ids.journal)?;
     // Extraction always creates a fresh child. Follow the resulting acyclic
     // chain to its final owner, omitting targets removed later in the batch.
     let moves = std::mem::take(&mut ids.moved);
@@ -724,7 +878,11 @@ fn preview(
             ids.moved.insert(source, target);
         }
     }
-    let projection = diff::project(session, candidate, &aliases, &ids, options)?;
+    let mut projection = diff::project(session, candidate, &aliases, &ids, options)
+        .map_err(|e| journal::request(e, "inspection", "inspect"))?;
+    if !options.planning {
+        projection["identity"] = ids.journal.project(&aliases);
+    }
     Ok(Preview {
         projection,
         encoded,
@@ -754,7 +912,8 @@ impl Session {
         ops: &[ProjectOp],
         root: Option<&Root>,
     ) -> Result<Value> {
-        self.check_guard(guard, false)?;
+        self.check_guard(guard, false)
+            .map_err(|e| journal::request(e, "precondition", "guard"))?;
         if !matches!(
             ops.last(),
             Some(
@@ -796,35 +955,22 @@ impl Session {
         root: Option<&Root>,
     ) -> Result<Value> {
         let dry_run = options.dry_run;
-        self.check_guard(&options.guard, false)?;
+        self.check_guard(&options.guard, false)
+            .map_err(|e| journal::request(e, "precondition", "guard"))?;
         if options.inspect.iter().any(|k| {
             !matches!(
                 k.as_str(),
                 "diff" | "final" | "check" | "netlist" | "metrics"
             )
         }) {
-            return Err(Error::invalid("Unknown patch inspection."));
+            return Err(journal::request(
+                Error::invalid("Unknown patch inspection."),
+                "inspection",
+                "inspect",
+            ));
         }
-        let previewed = match preview(self, id, ops, root, &options) {
-            Ok(result) => result,
-            Err(mut failure) if !ops.is_empty() && failure.details.get("op_index").is_none() => {
-                // Aggregate codec or topology limits can surface only after normalization.
-                // Locate a failing prefix without reserializing after every successful edit.
-                let (mut good, mut bad) = (0, ops.len());
-                while bad - good > 1 {
-                    let mid = good + (bad - good) / 2;
-                    match preview(self, id, &ops[..mid], root, &Options::default()) {
-                        Ok(_) => good = mid,
-                        Err(_) => bad = mid,
-                    }
-                }
-                failure.details["phase"] = "normalize".into();
-                failure.details["op_index"] = (bad - 1).into();
-                failure.details["attribution"] = "prefix_candidate".into();
-                return Err(failure);
-            }
-            Err(e) => return Err(e),
-        };
+        let previewed = preview(self, id, ops, root, &options)
+            .map_err(|e| journal::request(e, "validation", "project"))?;
         let changed = previewed.project != self.project;
         let base_revision = self.revision;
         let revision = if changed || !previewed.allocated.is_empty() {
@@ -839,7 +985,8 @@ impl Session {
                     &self.source.governor,
                     &previewed.project,
                     previewed.encoded,
-                )?;
+                )
+                .map_err(|e| journal::request(e, "admission", "memory"))?;
                 self.project = previewed.project;
                 self.checkpoints.clear();
                 self.simulation = None;

@@ -44,7 +44,7 @@ fn sheet(
         components.push(json!({"id":key,"before":a.map(|c|placed(old.unwrap(),c)),"after":b.map(|c|placed(new.unwrap(),c))}));
         if let (Some(a), Some(b)) = (a, b)
             && matches!(a.kind, Kind::Subcircuit(_))
-            && a.interface.ports != b.interface.ports
+            && (a.interface.ports != b.interface.ports || a.ports() != b.ports())
         {
             parent_contacts.push(json!({"component":key,"before":contacts(old.unwrap(),a),"after":contacts(new.unwrap(),b)}));
         }
@@ -107,17 +107,14 @@ pub(super) fn project(
         result["aliases"] = json!(aliases.bindings());
         result["final"]=candidate.circuits.iter().map(|d|{
             let components:Vec<_>=d.circuit.components.iter().map(|c|placed(d,c)).collect();
-            json!({"circuit":d.id,"agent_id":d.circuit.agent_ids.circuit.map(|tag|AgentIdKind::Circuit.encode(tag)),"components":components})
+            let wires:Vec<_>=d.circuit.wires.iter().map(|w|wire_summary(w,&d.circuit.agent_ids)).collect();
+            json!({"circuit":d.id,"wires":wires,"agent_id":d.circuit.agent_ids.circuit.map(|tag|AgentIdKind::Circuit.encode(tag)),"components":components})
         }).collect();
         result["moved"] = ids
             .moved
             .iter()
             .map(|(&(owner, id), target)| {
-                let agent = session
-                    .project
-                    .circuit(owner)
-                    .and_then(|d| d.circuit.agent_ids.items.get(&id))
-                    .map(|tag| AgentIdKind::Component.encode(*tag));
+                let agent = ids.journal.object(owner, id).map(|o| &o.agent_id);
                 json!({"circuit":owner,"id":id,"agent_id":agent,"to":target})
             })
             .collect();
@@ -139,6 +136,11 @@ pub(super) fn project(
             })
             .collect();
         result["diff"] = json!({"circuits":changes,"main_before":session.project.main,"main_after":candidate.main});
+        let fields = super::diff_fields::Fields::default().diff(&session.project, candidate);
+        result["diff"]
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
     }
     Ok(result)
 }

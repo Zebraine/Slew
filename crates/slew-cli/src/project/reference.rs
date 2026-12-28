@@ -1,4 +1,5 @@
 //! Numeric, persistent and transaction-local references share scope and existence checks.
+use super::journal::Role;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use slew_core::{AgentIdKind, Id, Project};
@@ -200,9 +201,36 @@ struct Binding {
 
 /// Owned by one preview. A retired binding stays reserved until the batch ends.
 #[derive(Default)]
-pub(super) struct Aliases(std::collections::HashMap<String, Binding>);
+pub(super) struct Aliases(
+    std::collections::HashMap<String, Binding>,
+    std::cell::RefCell<Vec<Resolution>>,
+    pub(super) String,
+);
+type Resolution = (Id, Id, Role, String);
 
 impl Aliases {
+    pub(super) fn resolved(&self, owner: Id, id: Id, role: Role, path: &str) {
+        self.1
+            .borrow_mut()
+            .push((owner, id, role, format!("{}{path}", self.2)));
+    }
+    pub(super) fn take_resolutions(&mut self) -> Vec<Resolution> {
+        self.1.take()
+    }
+    pub(super) fn identity_bindings(&self) -> impl Iterator<Item = (&str, Id, Id)> {
+        self.0.iter().map(|(name, b)| {
+            (
+                name.as_str(),
+                b.owner,
+                if b.kind == AgentIdKind::Circuit {
+                    0
+                } else {
+                    b.id
+                },
+            )
+        })
+    }
+
     pub(super) fn bindings(&self) -> std::collections::BTreeMap<&str, (Id, Id)> {
         self.0
             .iter()

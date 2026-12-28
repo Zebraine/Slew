@@ -372,6 +372,7 @@ impl Options {
         endpoints: impl ExactSizeIterator<Item = &'a Endpoint> + Clone,
         guide: &GuideOptions,
         controls: &Controls,
+        pair: bool,
         aliases: &Aliases,
         ids: &mut BatchIds,
     ) -> Result<Routed> {
@@ -433,6 +434,14 @@ impl Options {
             .enumerate()
             .map(|(index, e)| {
                 e.resolve(project, owner, aliases)
+                    .inspect(|p| {
+                        let path = if pair {
+                            ["from", "to"][index].to_owned()
+                        } else {
+                            format!("endpoints[{index}]")
+                        };
+                        aliases.resolved(owner, p.0, super::Role::Read, &path);
+                    })
                     .map_err(|error| endpoint_error(error, index, owner))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -761,7 +770,7 @@ fn apply_plan(
     for t in plan.tunnels {
         let mut item = json!({"label":t.label,"position":point(t.position),"bits":t.bits});
         let id = c.add_component(t);
-        ids.add_item(c, AgentIdKind::Component, id, &mut item);
+        ids.add_item(owner, c, AgentIdKind::Component, id, &mut item);
         tunnels.push(item);
     }
     let wires = plan
@@ -772,6 +781,7 @@ fn apply_plan(
                 .expect("distinct axis-aligned router segment")
         })
         .collect();
+    ids.sync_wires(owner, c);
     Ok(Routed {
         check: None,
         alignment: vec![],
@@ -891,10 +901,19 @@ impl Batch {
                     .enumerate()
                     .map(|(i, p)| {
                         p.resolve(project, owner, aliases)
+                            .inspect(|p| {
+                                aliases.resolved(
+                                    owner,
+                                    p.0,
+                                    super::Role::Read,
+                                    &format!("nets[{index}].endpoints[{i}]"),
+                                );
+                            })
                             .map_err(|e| in_net(endpoint_error(e, i, owner)))
                     })
                     .collect::<Result<Vec<_>>>()?;
                 let mut axes = super::axes::Axes::new(project, owner, aliases);
+                axes.prefix = format!("nets[{index}].");
                 let guide = net
                     .guide
                     .resolved(&mut axes, owner, &endpoints, strict)

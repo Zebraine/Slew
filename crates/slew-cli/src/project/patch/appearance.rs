@@ -125,6 +125,7 @@ impl Update {
                     e.details["field_path"] = path.as_str().into();
                     e
                 })?;
+            aliases.resolved(id, pin.id, super::Role::Constraint, &format!("{path}.pin"));
             let Some(pos) = binding.position else {
                 return Err(super::field_error(
                     &path,
@@ -293,11 +294,17 @@ impl Layout {
             .collect();
         let mut explicit = BTreeMap::new();
         let mut max = Point::ZERO;
-        for port in &self.ports {
+        for (index, port) in self.ports.iter().enumerate() {
             let pin = port
                 .pin
                 .component(project, owner, aliases, true)
                 .map_err(|e| invalid(e.message))?;
+            aliases.resolved(
+                owner,
+                pin.id,
+                super::Role::Constraint,
+                &format!("ports[{index}].pin"),
+            );
             if pin.kind != Kind::Pin || explicit.insert(pin.id, port).is_some() {
                 return Err(invalid("Bind each Pin at most once."));
             }

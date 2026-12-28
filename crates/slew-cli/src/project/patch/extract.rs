@@ -153,7 +153,7 @@ fn add(
     slew_file::validate_component(&component, project).map_err(invalid)?;
     let c = circuit(project, owner)?;
     let id = c.add_component(component);
-    ids.add_item(c, AgentIdKind::Component, id, item);
+    ids.add_item(owner, c, AgentIdKind::Component, id, item);
     Ok(id)
 }
 
@@ -163,9 +163,15 @@ impl Spec {
             return Err(invalid("Select at least one component to extract."));
         }
         let mut selected = BTreeSet::new();
-        for reference in &self.components {
+        for (index, reference) in self.components.iter().enumerate() {
             let (_, id) =
                 reference.resolve_in(project, AgentIdKind::Component, Some(owner), aliases)?;
+            aliases.resolved(
+                owner,
+                id,
+                super::Role::Read,
+                &format!("components[{index}]"),
+            );
             if !selected.insert(id) {
                 return Err(invalid("Duplicate component in extraction."));
             }
@@ -223,6 +229,13 @@ impl Spec {
         aliases.bind(self.alias.as_deref(), AgentIdKind::Circuit, child, child)?;
         let tag = ids.allocate(("extract", owner, child, &self.name, &selected));
         circuit(project, child)?.agent_ids.circuit = Some(tag);
+        ids.journal.register(
+            AgentIdKind::Circuit,
+            child,
+            child,
+            tag,
+            Some("new_circuit_id"),
+        );
         change["circuit"] = owner.into();
         change["new_circuit_id"] = child.into();
         change["new_circuit_agent_id"] = AgentIdKind::Circuit.encode(tag).into();
@@ -231,7 +244,7 @@ impl Spec {
 
         let c = circuit(project, owner)?;
         // Split at junctions before pruning. Keep earlier routing reports in sync.
-        super::remap(owner, previous, &ids.normalize_wires(owner, c));
+        super::remap(owner, previous, &ids.normalize_wires(owner, c)?);
         let cut = cut::partition(c, &selected, result.planning)?;
         if result.planning {
             change["candidate_ids"] = json!(selected);
@@ -249,6 +262,12 @@ impl Spec {
                     e.details["selector"] = json!(choice.endpoint);
                     e
                 })?;
+            aliases.resolved(
+                owner,
+                port.0,
+                super::Role::Constraint,
+                &format!("{path}.endpoint"),
+            );
             let Some(net) = cut
                 .child
                 .get(&port)
@@ -272,6 +291,11 @@ impl Spec {
             moving.push(part.clone());
         }
         let center = Point::new((min.x + max.x) / 2, (min.y + max.y) / 2);
+        for &id in &cut.remove {
+            if !selected.contains(&id) && !cut.internal.iter().any(|w| w.id == id) {
+                ids.journal.retire(owner, id, None, "wires");
+            }
+        }
         c.remove(&cut.remove);
         // Include wire detours in the child margins. Translate by a whole grid
         // offset even when a component's visual bounds include odd padding.
@@ -292,12 +316,14 @@ impl Spec {
             let mut item =
                 json!({"circuit":child,"source_id":old,"position":coords(part.position)});
             mapping.insert(old, add(project, child, part, ids, &mut item)?);
+            ids.journal
+                .retire(owner, old, Some((child, mapping[&old])), "components");
             ids.moved.insert((owner, old), (child, mapping[&old]));
             moved.push(item);
         }
         change["moved_components"] = moved.into();
         let child_wires = result.routed.entry(child).or_default();
-        for w in cut.internal {
+        for w in &cut.internal {
             let a = point(coords(w.a + delta))?;
             let b = point(coords(w.b + delta))?;
             child_wires.push(
@@ -307,6 +333,10 @@ impl Spec {
             );
         }
 
+        ids.sync_wires(child, circuit(project, child)?);
+        for (w, &id) in cut.internal.iter().zip(child_wires.iter()) {
+            ids.journal.retire(owner, w.id, Some((child, id)), "wires");
+        }
         let mut expected: Partition = cut
             .child
             .into_iter()

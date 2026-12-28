@@ -132,7 +132,7 @@ fn wire_changes_report_survivors_after_merging_splitting_and_duplicate_adds() {
     );
     // The core keeps the new leftmost numeric ID. The original wire's persistent identity survives.
     assert_ne!(extended["id"], old["id"]);
-    assert_eq!(extended["agent_id"], old["agent_id"]);
+    assert_ne!(extended["agent_id"], old["agent_id"]);
     assert_eq!(extended["wire_agent_ids"], json!([old["agent_id"]]));
     let split =
         json!([{"op":"add_component","circuit":1,"kind":"Pin","position":[200,100]},wire(100,300)]);

@@ -11,6 +11,7 @@ pub use guard::Guard;
 mod ids;
 pub(crate) mod inspection;
 mod instances;
+mod journal;
 mod memory;
 pub(crate) mod patch;
 mod pla;

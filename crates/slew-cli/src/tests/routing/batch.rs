@@ -312,7 +312,10 @@ fn final_caps_hold_across_operations_and_invalid_choices_are_atomic() {
         {"op":"add_wire","circuit":1,"from":[100,0],"to":[100,200]}
     ]);
     let err = b.patch(base.clone(), false).unwrap_err();
-    assert_eq!(err.details["op_index"], 2);
+    assert!(err.details.get("op_index").is_none());
+    assert_eq!(err.details["constraint_op_index"], 2);
+    assert_eq!(err.details["op_indices"], json!([2, 3]));
+    assert_eq!(err.details["attribution"], "joint");
     assert_eq!(err.details["net_index"], 0);
     assert_eq!(err.details["actual"], 1);
     assert_eq!(
