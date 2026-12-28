@@ -350,10 +350,20 @@ fn breakpoints_use_every_settled_boundary_and_validate_before_ticking() {
     assert_eq!(run["ticks_advanced"], 5);
     assert_eq!(run["watch"][1]["stored"]["number"], 3);
     assert_eq!(run["watch"][2]["binary"], "0011");
-    assert_eq!(
-        run["trace"],
-        json!([{"tick":2,"values":["0","0001","0001"]},{"tick":4,"values":["0","0010","0010"]}])
-    );
+    let trace = run["trace"].as_array().unwrap();
+    assert_eq!(trace.len(), 2);
+    for (i, words) in [["0", "0001", "0001"], ["0", "0010", "0010"]]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(trace[i]["tick"], 2 * (i + 1));
+        assert_eq!(trace[i]["relative_tick"], trace[i]["tick"]);
+        assert_eq!(trace[i]["values"], json!(words));
+        assert_eq!(trace[i]["settled"], true);
+        assert!(trace[i]["batch"].is_number());
+    }
+    assert_eq!(run["deadline"]["matched_leaves"], json!([0, 1, 2, 3]));
+    assert_eq!(run["deadline"]["leaves"][1]["previous"]["number"], 2);
     for key in ["state", "wires", "components", "pins", "probes"] {
         assert!(run.get(key).is_none());
     }
@@ -741,4 +751,73 @@ fn electrical_witnesses_explain_release_pulls_splitter_aliases_and_defaults() {
     assert_eq!(pulls["bit_indices"], json!([0]));
     assert!(pulls["endpoints"][0]["agent_id"].is_string());
     assert_eq!(pulls["endpoints"][0]["position"], json!([800, 0]));
+}
+
+#[test]
+fn required_deadlines_trace_windows_and_filtered_results_preserve_case_identity() {
+    let mut s = session(&memory_project());
+    let watch = json!([{"label":"Clk","port":"OUT"}]);
+    let until = json!({"all":[{"target":"Clk","op":"is_known"},{"target":"Clk","op":"has_e"}]});
+    let mut run = json!({"run":{"ticks":3,"until":until}});
+    let case =
+        |step: &Value| json!({"circuit":"Bank","steps":[step],"watch":watch,"trace_window":2});
+    let optional = s.call("simulation_test", case(&run)).unwrap();
+    assert_eq!(optional["passed"], true);
+    let deadline = &optional["deadlines"][0];
+    assert_eq!(deadline["expired"], true);
+    assert_eq!(deadline["matched_leaves"], json!([0]));
+    assert_eq!(deadline["leaves"][1]["observed"]["number"], 1);
+    run["run"]["require_match"] = true.into();
+    let required = s.call("simulation_test", case(&run)).unwrap();
+    assert_eq!(required["passed"], false);
+    assert_eq!(required["failure"]["deadline"]["matched"], false);
+    assert_eq!(
+        required["failure"]["recent_trace"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(required["failure"]["recent_trace"][0]["relative_tick"], 2);
+    let pass = case(
+        &json!({"run":{"ticks":3,"until":{"target":"Clk","op":"rising"},"require_match":true}}),
+    );
+    let matched = s.call("simulation_test", pass.clone()).unwrap();
+    assert_eq!(matched["deadlines"][0]["matched"], true);
+    assert_eq!(matched["ticks"], 1);
+    let batch = s
+        .call(
+            "simulation_batch",
+            json!({"cases":[pass,case(&run),pass],"jobs":1,"fail_fast":true,"results":"failures"}),
+        )
+        .unwrap();
+    assert_eq!(batch["cases"].as_array().unwrap().len(), 1);
+    assert_eq!(batch["cases"][0]["index"], 1);
+    assert_eq!(batch["cases"][0]["failure"], required["failure"]);
+    assert_eq!(batch["passed_count"], 1);
+    assert_eq!(batch["failed_count"], 1);
+    assert_eq!(batch["skipped_count"], 1);
+    let mem = s
+        .call(
+            "simulation_test",
+            case(&json!({"assert_memory":{"target":"Data","words":[0,0,42]}})),
+        )
+        .unwrap();
+    assert_eq!(mem["failure"]["address"], 2);
+    let err = s
+        .call(
+            "simulation_test",
+            case(&json!({"assert":{"target":"Clk","op":"eq","value":4}})),
+        )
+        .unwrap_err();
+    assert_eq!(err.details["resolved_target"]["port_name"], "out");
+    assert_eq!(err.details["recent_trace"][0]["tick"], 0);
+    let result = s
+        .call(
+            "simulation_run",
+            json!({"watch":["Left/Clk"],"ticks":5,"trace_window":2}),
+        )
+        .unwrap();
+    assert_eq!(result["trace"][0]["tick"], 4);
+    assert_eq!(result["trace"][1]["relative_tick"], 5);
 }

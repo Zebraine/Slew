@@ -1,6 +1,6 @@
 //! Multi-tick execution. No JSON construction or signal formatting between boundaries.
 use super::{
-    ProjectSimulator, Runtime, Scope, Signal,
+    Port, ProjectSimulator, Runtime, Scope, Signal,
     condition::{Condition, MAX_PREDICATES},
     resolve_watch,
     vcd::{Vcd, Wave},
@@ -9,6 +9,7 @@ use crate::{Error, Result, supplied};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use slew_core::Project;
+use std::collections::VecDeque;
 
 pub(crate) const MAX_TICKS: u64 = 1_000_000;
 const MAX_SAMPLES: u64 = 4096;
@@ -28,43 +29,81 @@ pub struct Run {
     until: Option<Value>,
     #[serde(default, deserialize_with = "supplied")]
     sample_every: Option<u64>,
+    #[serde(default, deserialize_with = "supplied")]
+    trace_window: Option<usize>,
     #[serde(default)]
     include_state: bool,
     #[serde(default, deserialize_with = "supplied")]
     pub(crate) vcd: Option<Vcd>,
 }
 
-struct Trace {
-    interval: u64,
-    samples: Vec<Signal>,
+struct Record {
+    step_index: Option<usize>,
+    tick: u64,
+    relative_tick: u64,
+    batch: u64,
+    settled: bool,
+    values: Vec<Signal>,
+}
+
+pub(super) struct Trace {
+    limit: usize,
+    samples: VecDeque<Record>,
 }
 
 impl Trace {
-    fn new(interval: u64, ticks: u64, ports: usize) -> Result<Self> {
-        if interval == 0 || ports == 0 {
+    pub fn new(limit: usize, ports: usize) -> Result<Self> {
+        if limit > MAX_SAMPLES as usize || limit.saturating_mul(ports) > MAX_TRACE_VALUES as usize {
             return Err(Error::invalid(
-                "sample_every requires a positive interval and a nonempty watch.",
-            ));
-        }
-        let count = ticks / interval;
-        if count > MAX_SAMPLES || count * ports as u64 > MAX_TRACE_VALUES {
-            return Err(Error::invalid(
-                "Trace would exceed 4096 samples or 65536 values. Increase sample_every.",
+                "Trace would exceed 4096 samples or 65536 values.",
             ));
         }
         Ok(Self {
-            interval,
-            samples: Vec::with_capacity(count as usize * ports),
+            limit,
+            samples: VecDeque::new(),
         })
     }
 
-    fn project(self, start: u64, ports: usize) -> Value {
+    pub fn record(
+        &mut self,
+        watch: &[Port<'_>],
+        sim: &ProjectSimulator,
+        step_index: Option<usize>,
+        relative_tick: u64,
+    ) {
+        if self.limit == 0 || watch.is_empty() {
+            return;
+        }
+        let mut values = if self.samples.len() == self.limit {
+            self.samples.pop_front().unwrap().values
+        } else {
+            Vec::with_capacity(watch.len())
+        };
+        values.clear();
+        values.extend(watch.iter().map(|p| p.read(sim)));
+        self.samples.push_back(Record {
+            step_index,
+            tick: sim.ticks(),
+            relative_tick,
+            batch: sim.steps(),
+            settled: sim.pending_count() == 0
+                && !sim.limited()
+                && sim.runtime_plugin_failure().is_none(),
+            values,
+        });
+    }
+
+    pub fn clear(&mut self) {
+        self.samples.clear();
+    }
+
+    pub fn project(&self) -> Value {
         self.samples
-            .chunks_exact(ports)
-            .enumerate()
-            .map(|(i, row)| {
-                let values: Vec<_> = row.iter().map(|v| v.binary()).collect();
-                json!({"tick":start.saturating_add((i as u64+1)*self.interval),"values":values})
+            .iter()
+            .map(|r| {
+                json!({"step_index":r.step_index,"tick":r.tick,
+            "relative_tick":r.relative_tick,"batch":r.batch,"settled":r.settled,
+            "values":r.values.iter().map(|v|v.binary()).collect::<Vec<_>>()})
             })
             .collect()
     }
@@ -91,15 +130,23 @@ impl Runtime {
             request.watch.as_deref().unwrap_or_default(),
         )?;
         let mut budget = MAX_PREDICATES;
-        let condition = request
+        let mut condition = request
             .until
             .as_ref()
             .map(|spec| Condition::compile(project, &self.sim, &scope, spec, 1, &mut budget))
             .transpose()?;
         let mut trace = request
             .sample_every
-            .map(|n| Trace::new(n, ticks, watch.len()))
+            .map(|n| {
+                if n == 0 || watch.is_empty() {
+                    return Err(Error::invalid(
+                        "sample_every requires a positive interval and a nonempty watch.",
+                    ));
+                }
+                Trace::new((ticks / n) as usize, watch.len())
+            })
             .transpose()?;
+        let mut recent = Trace::new(request.trace_window.unwrap_or_default(), watch.len())?;
         let mut wave = request
             .vcd
             .map(|spec| {
@@ -118,20 +165,24 @@ impl Runtime {
         {
             wave.check_capacity(ticks)?;
         }
-        let start = self.sim.ticks();
-        let (advanced, matched) = self.run_ticks(ticks, condition, |sim, advanced| {
-            if let Some(trace) = &mut trace
-                && advanced.is_multiple_of(trace.interval)
-            {
-                trace
-                    .samples
-                    .extend(watch.iter().map(|port| port.read(sim)));
-            }
-            if let Some(wave) = &mut wave {
-                wave.capture(sim, advanced)?;
-            }
-            Ok(())
-        })?;
+        recent.record(&watch, &self.sim, None, 0);
+        let (advanced, matched) = self
+            .run_ticks(ticks, condition.as_mut(), |sim, advanced| {
+                recent.record(&watch, sim, None, advanced);
+                if let (Some(trace), Some(n)) = (&mut trace, request.sample_every)
+                    && advanced.is_multiple_of(n)
+                {
+                    trace.record(&watch, sim, None, advanced);
+                }
+                if let Some(wave) = &mut wave {
+                    wave.capture(sim, advanced)?;
+                }
+                Ok(())
+            })
+            .map_err(|mut e| {
+                e.details["recent_trace"] = recent.project();
+                e
+            })?;
         self.account()?;
 
         if let Some(reason) = &self.failure
@@ -139,7 +190,7 @@ impl Runtime {
         {
             let mut error = Error::new("plugin_error", reason);
             error.details = json!({"ticks": self.sim.ticks(), "ticks_advanced":advanced,
-                "state":self.state(project,&request.session)});
+                "state":self.state(project,&request.session),"recent_trace":recent.project()});
             return Err(error);
         }
         let mut data = self.compact(
@@ -157,13 +208,22 @@ impl Runtime {
             "tick_limit"
         }
         .into();
+        if let (Some(c), Some(spec)) = (&condition, &request.until) {
+            data["deadline"] = c.deadline(spec, ticks, advanced, matched, false);
+        }
+        if request.trace_window.is_some() {
+            data["recent_trace"] = recent.project();
+            if trace.is_none() {
+                data["trace"] = data["recent_trace"].clone();
+            }
+        }
         data["matched_condition"] = if matched {
             request.until.unwrap()
         } else {
             Value::Null
         };
         if let Some(trace) = trace {
-            data["trace"] = trace.project(start, watch.len());
+            data["trace"] = trace.project();
         }
         if request.include_state {
             data["state"] = self.state(project, &request.session);
@@ -178,7 +238,7 @@ impl Runtime {
     pub(super) fn run_ticks(
         &mut self,
         ticks: u64,
-        mut condition: Option<Condition<'_>>,
+        mut condition: Option<&mut Condition<'_>>,
         mut sample: impl FnMut(&ProjectSimulator, u64) -> Result<()>,
     ) -> Result<(u64, bool)> {
         self.require_settled()?;

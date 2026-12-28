@@ -10,7 +10,13 @@ pub(crate) const MAX_PREDICATES: usize = 64;
 pub(super) enum Condition<'p> {
     All(Vec<Self>),
     Any(Vec<Self>),
-    Test(Port<'p>, Test),
+    Test {
+        port: Port<'p>,
+        test: Test,
+        observed: Signal,
+        previous: Option<Signal>,
+        matched: bool,
+    },
 }
 
 pub(super) enum Test {
@@ -155,7 +161,60 @@ impl<'p> Condition<'p> {
             .ok_or_else(|| Error::invalid("Missing predicate op."))?;
         let port = Port::resolve(project, sim, scope, &spec["target"])?;
         let test = Test::compile(op, obj.get("value"), port.read(sim))?;
-        Ok(Self::Test(port, test))
+        Ok(Self::Test {
+            observed: port.read(sim),
+            previous: None,
+            port,
+            test,
+            matched: false,
+        })
+    }
+
+    // Project only the final observation. Sampling again would consume
+    // the edge detector and change the result for temporal predicates.
+    pub fn deadline(
+        &self,
+        spec: &Value,
+        ticks: u64,
+        advanced: u64,
+        matched: bool,
+        required: bool,
+    ) -> Value {
+        let mut leaves = Vec::new();
+        self.leaves(spec, &mut leaves);
+        let matched_leaves: Vec<_> = leaves
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| (l["matched"] == true).then_some(i))
+            .collect();
+        serde_json::json!({"ticks":ticks,"ticks_advanced":advanced,"matched":matched,
+            "expired":!matched && advanced==ticks,"require_match":required,
+            "matched_leaves":matched_leaves,"leaves":leaves})
+    }
+
+    fn leaves(&self, spec: &Value, leaves: &mut Vec<Value>) {
+        match self {
+            Self::All(children) | Self::Any(children) => {
+                let items = spec.get("all").unwrap_or(&spec["any"]).as_array().unwrap();
+                for (child, item) in children.iter().zip(items) {
+                    child.leaves(item, leaves);
+                }
+            }
+            Self::Test {
+                port,
+                observed,
+                previous,
+                matched,
+                ..
+            } => {
+                let mut leaf = port.resolved();
+                leaf["predicate"] = spec.clone();
+                leaf["observed"] = super::value(*observed);
+                leaf["previous"] = previous.map(super::value).unwrap_or(Value::Null);
+                leaf["matched"] = (*matched).into();
+                leaves.push(leaf);
+            }
+        }
     }
 
     pub fn sample(&mut self, sim: &ProjectSimulator) -> bool {
@@ -167,7 +226,18 @@ impl<'p> Condition<'p> {
             Self::Any(children) => children
                 .iter_mut()
                 .fold(false, |result, child| result | child.sample(sim)),
-            Self::Test(port, test) => test.sample(port.read(sim)),
+            Self::Test {
+                port,
+                test,
+                observed,
+                previous,
+                matched,
+            } => {
+                *previous = Some(*observed);
+                *observed = port.read(sim);
+                *matched = test.sample(*observed);
+                *matched
+            }
         }
     }
 }

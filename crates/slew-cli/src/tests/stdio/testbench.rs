@@ -94,10 +94,14 @@ fn one_shot_and_session_agree_on_isolated_tests() {
         failure["actual"],
         json!({"bits":8,"binary":"10100101","number":165})
     );
-    assert_eq!(
-        failure["recent_trace"][3],
-        json!({"tick":2,"values":["1","10100101","0"]})
-    );
+    let last = &failure["recent_trace"][3];
+    assert_eq!(last["tick"], 2);
+    assert_eq!(last["step_index"], 2);
+    assert_eq!(last["settled"], true);
+    assert_eq!(last["values"], json!(["1", "10100101", "0"]));
+    assert_eq!(failure["differing_mask"], 165 ^ 12);
+    assert_eq!(failure["differing_bits"], json!([0, 3, 5, 7]));
+    assert_eq!(failure["resolved_target"]["component"]["label"], "Output");
     suite["vcd"] = json!({"output":"failed.vcd"});
     suite["session"] = a.clone();
     cli.send(json!({"tool":"simulation_test","arguments":suite}));

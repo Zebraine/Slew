@@ -142,6 +142,12 @@ fn test(service: &mut Service, args: &ArgMatches) -> Result<Value> {
         .remove("path")
         .and_then(|p| p.as_str().map(PathBuf::from))
         .ok_or_else(|| Error::invalid("Tests require a project path."))?;
+    if let Some(n) = args.get_one::<u64>("trace-window") {
+        fields.insert("trace_window".into(), (*n).into());
+    }
+    if let Some(mode) = args.get_one::<String>("results") {
+        fields.insert("results".into(), mode.clone().into());
+    }
     let tool = if fields.contains_key("cases") {
         if let Some(n) = args.get_one::<u32>("jobs") {
             spec["jobs"] = (*n).into();
@@ -226,7 +232,7 @@ fn sim(service: &mut Service, args: &ArgMatches) -> Result<Value> {
             (
                 "simulation_run",
                 &["watch", "until", "vcd"],
-                &["ticks", "sample-every"],
+                &["ticks", "sample-every", "trace-window"],
             )
         }
         "truth-table" => {

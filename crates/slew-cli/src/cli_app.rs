@@ -417,6 +417,7 @@ fn sim() -> Command {
             option("sample-every", "N", "Record watched signals every N ticks")
                 .value_parser(value_parser!(u64)),
         )
+        .arg(option("trace-window","N","Keep the last N watched samples").value_parser(value_parser!(u64)))
         .arg(flag("include-state", "Return the full final state"))
         .arg(option(
             "vcd",
@@ -433,6 +434,8 @@ fn sim() -> Command {
             "Example\n  slew-cli sim test suite.json --jobs 4 --fail-fast",
         )
         .arg(path("SPEC.json", "Test or batch specification"))
+        .arg(option("trace-window","N","Keep the last N watched samples").value_parser(value_parser!(u64)))
+        .arg(option("results","MODE","Select batch case results").value_parser(["all","failures"]))
         .arg(jobs())
         .arg(flag(
             "fail-fast",

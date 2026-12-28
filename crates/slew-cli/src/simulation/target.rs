@@ -297,6 +297,11 @@ impl<'p> Port<'p> {
         })
     }
 
+    pub(super) fn resolved(&self) -> Value {
+        json!({"component":self.scope.describe_component(self.component), "port":self.port,
+            "port_name":self.component.port_name(self.port)})
+    }
+
     pub fn read(&self, sim: &ProjectSimulator) -> Signal {
         sim.view(&self.scope.path)
             .and_then(|v| v.port_value(self.component.id, self.port))

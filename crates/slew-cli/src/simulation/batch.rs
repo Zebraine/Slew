@@ -34,6 +34,10 @@ pub struct Batch {
     jobs: Option<usize>,
     #[serde(default)]
     fail_fast: bool,
+    #[serde(default, deserialize_with = "supplied")]
+    trace_window: Option<usize>,
+    #[serde(default)]
+    results: Results,
     cases: Vec<Case>,
 }
 
@@ -46,6 +50,14 @@ struct Case {
     checkpoint: Option<String>,
     #[serde(flatten)]
     spec: testbench::Spec,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Results {
+    #[default]
+    All,
+    Failures,
 }
 
 enum Seed {
@@ -124,6 +136,7 @@ impl Batch {
                 .transpose()?
                 .or_else(|| saved.clone());
             check_selection(snapshot.is_some(), spec.circuit.is_some())?;
+            spec.trace_window = spec.trace_window.or(self.trace_window);
             spec.reset = spec.reset.or(self.reset).or(Some(snapshot.is_none()));
             spec.auto_settle = spec.auto_settle.or(self.auto_settle);
             let seed = if let Some(snapshot) = snapshot {
@@ -168,7 +181,13 @@ impl Batch {
         let mut summary = json!({"session_id":self.session,"jobs":jobs,"total":total,
             "passed":passed==total,"passed_count":passed,"failed_count":count("failed"),
             "error_count":count("error"),"skipped_count":count("skipped")});
-        summary["cases"] = Value::Array(cases);
+        summary["cases"] = match self.results {
+            Results::All => Value::Array(cases),
+            Results::Failures => cases
+                .into_iter()
+                .filter(|c| c["status"] == "failed" || c["status"] == "error")
+                .collect(),
+        };
         Ok(summary)
     }
 }

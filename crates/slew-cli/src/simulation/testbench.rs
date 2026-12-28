@@ -1,11 +1,11 @@
 //! Declarative tests own a fresh runtime and share immutable projects, circuit plans and Wasm modules.
 use super::{
-    Port, ProjectSimulator, Runtime, Scope, Signal,
+    Port, Runtime, Scope,
     condition::{Condition, MAX_PREDICATES, Test},
     control::Input,
     memory::{MemoryEdit, MemoryWrite, range_end},
     resolve_watch,
-    run::MAX_TICKS,
+    run::{MAX_TICKS, Trace},
     target::component_target,
     value,
     vcd::{Vcd, Wave},
@@ -19,7 +19,7 @@ use crate::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use slew_core::{Kind, Project};
-use std::{collections::VecDeque, sync::Arc};
+use std::sync::Arc;
 
 pub(crate) const MAX_STEPS: usize = 4096;
 const WINDOW: usize = 16;
@@ -40,6 +40,8 @@ pub struct Spec {
     #[serde(default)]
     setup: Vec<Value>,
     steps: Vec<Value>,
+    #[serde(default, deserialize_with = "supplied")]
+    pub(super) trace_window: Option<usize>,
     #[serde(default, deserialize_with = "supplied")]
     pub(super) watch: Option<Vec<Value>>,
     #[serde(default, deserialize_with = "supplied")]
@@ -81,6 +83,8 @@ enum Step {
         ticks: u64,
         #[serde(default, deserialize_with = "supplied")]
         until: Option<Value>,
+        #[serde(default)]
+        require_match: bool,
     },
     Assert {
         target: Value,
@@ -153,11 +157,17 @@ fn parse(item: &Value, setup: bool, service: &Service) -> Result<Step> {
                 "Setup accepts memory_write, set_input or plugin_action.",
             ));
         }
+        Step::Run {
+            until: None,
+            require_match: true,
+            ..
+        } => return Err(Error::invalid("require_match requires until.")),
         Step::Tick { count: 0 }
         | Step::Batch { count: 0 }
         | Step::Run {
             ticks: 0,
             until: None,
+            ..
         } => {
             return Err(Error::invalid(
                 "Positive count required, except for run with until.",
@@ -289,7 +299,9 @@ impl Plan {
             session,
             watch: resolve_watch(&project, &runtime.sim, &scope, watch)?,
             wave: None,
-            trace: VecDeque::new(),
+            trace: Trace::new(self.spec.trace_window.unwrap_or(WINDOW), watch.len())?,
+            index: None,
+            deadlines: Vec::new(),
             runtime,
             ticks: 0,
         };
@@ -318,10 +330,20 @@ impl Plan {
                     })
                     .transpose()?;
                 bench.trace.clear();
+                bench.index = None;
                 bench.record();
             }
             let assertion = matches!(step, Step::Assert { .. } | Step::AssertMemory { .. });
-            let result = bench.execute(step).map_err(|e| indexed(e, setup, index))?;
+            bench.index = (!setup).then_some(index);
+            let result = bench.execute(step).map_err(|mut e| {
+                e.details["recent_trace"] = bench.trace.project();
+                e.details["relative_tick"] = bench.ticks.into();
+                e.details["tick"] = bench.runtime.sim.ticks().into();
+                if !setup {
+                    e.details["step"] = self.spec.steps[index].clone();
+                }
+                indexed(e, setup, index)
+            })?;
             if setup {
                 continue;
             }
@@ -330,7 +352,7 @@ impl Plan {
                 mismatch["step_index"] = index.into();
                 mismatch["tick"] = bench.ticks.into();
                 mismatch["assertion"] = self.spec.steps[index].clone();
-                mismatch["recent_trace"] = bench.recent();
+                mismatch["recent_trace"] = bench.trace.project();
                 failure = mismatch;
                 break;
             }
@@ -344,11 +366,16 @@ impl Plan {
             .map(|p| p.project(&bench.runtime.sim))
             .collect();
         let wave = bench.wave.map(Wave::finish).transpose()?;
-        Ok(
-            json!({"passed":failure.is_null(),"assertions_passed":passed,"assertions_total":self.total,
+        let mut report = json!({"passed":failure.is_null(),"assertions_passed":passed,"assertions_total":self.total,
             "ticks":bench.ticks,"steps":executed,"failure":failure,"root":bench.runtime.root_info(&project),
-            "watch":{"signals":final_values},"vcd":wave}),
-        )
+            "watch":{"signals":final_values},"vcd":wave});
+        if self.spec.trace_window.is_some() {
+            report["trace"] = bench.trace.project();
+        }
+        if !bench.deadlines.is_empty() {
+            report["deadlines"] = bench.deadlines.into();
+        }
+        Ok(report)
     }
 }
 
@@ -357,56 +384,59 @@ struct Bench<'p> {
     session: &'p str,
     runtime: Runtime,
     watch: Vec<Port<'p>>,
-    trace: VecDeque<(u64, Vec<Signal>)>,
+    trace: Trace,
+    index: Option<usize>,
+    deadlines: Vec<Value>,
     wave: Option<Wave<'p>>,
     ticks: u64,
 }
 
-fn record(
-    trace: &mut VecDeque<(u64, Vec<Signal>)>,
-    watch: &[Port<'_>],
-    sim: &ProjectSimulator,
-    tick: u64,
-) {
-    if watch.is_empty() {
-        return;
-    }
-    let mut row = if trace.len() == WINDOW {
-        trace.pop_front().unwrap().1
-    } else {
-        Vec::with_capacity(watch.len())
-    };
-    row.clear();
-    row.extend(watch.iter().map(|p| p.read(sim)));
-    trace.push_back((tick, row));
-}
-
 impl Bench<'_> {
-    fn recent(&self) -> Value {
-        self.trace.iter().map(|(tick,row)|json!({"tick":tick,"values":row.iter().map(|v|v.binary()).collect::<Vec<_>>() })).collect()
-    }
-
     fn record(&mut self) {
-        record(&mut self.trace, &self.watch, &self.runtime.sim, self.ticks);
+        self.trace
+            .record(&self.watch, &self.runtime.sim, self.index, self.ticks);
     }
 
-    fn advance(&mut self, ticks: u64, until: Option<Value>) -> Result<()> {
+    fn advance(
+        &mut self,
+        ticks: u64,
+        until: Option<Value>,
+        require_match: bool,
+    ) -> Result<Option<Value>> {
         let mut budget = MAX_PREDICATES;
         let scope = Scope::root(self.project, &self.runtime.sim);
-        let condition = until
+        let mut condition = until
             .as_ref()
             .map(|v| Condition::compile(self.project, &self.runtime.sim, &scope, v, 1, &mut budget))
             .transpose()?;
-        let (advanced, _) = self.runtime.run_ticks(ticks, condition, |sim, offset| {
-            let tick = self.ticks + offset;
-            record(&mut self.trace, &self.watch, sim, tick);
-            if let Some(wave) = &mut self.wave {
-                wave.capture(sim, tick)?;
+        let start = self.runtime.sim.ticks();
+        let outcome = self
+            .runtime
+            .run_ticks(ticks, condition.as_mut(), |sim, offset| {
+                let tick = self.ticks + offset;
+                self.trace.record(&self.watch, sim, self.index, tick);
+                if let Some(wave) = &mut self.wave {
+                    wave.capture(sim, tick)?;
+                }
+                Ok(())
+            });
+        self.ticks += self.runtime.sim.ticks().saturating_sub(start);
+        let (advanced, matched) = outcome?;
+        self.runtime.require_ready()?;
+        if let (Some(condition), Some(spec)) = (condition, until) {
+            let mut deadline = condition.deadline(&spec, ticks, advanced, matched, require_match);
+            deadline["step_index"] = json!(self.index);
+            deadline["tick"] = self.runtime.sim.ticks().into();
+            deadline["relative_tick"] = self.ticks.into();
+            if require_match && !matched {
+                let failure = json!({"message":"Required predicate did not match by the tick limit.","deadline":deadline,
+                    "expected":spec,"actual":false});
+                self.deadlines.push(deadline);
+                return Ok(Some(failure));
             }
-            Ok(())
-        })?;
-        self.ticks += advanced;
-        self.runtime.require_ready()
+            self.deadlines.push(deadline);
+        }
+        Ok(None)
     }
 
     fn execute(&mut self, step: Step) -> Result<Option<Value>> {
@@ -421,6 +451,7 @@ impl Bench<'_> {
             }
             Ok(scope.component(&identity)?.id)
         };
+        let manual_batch = matches!(step, Step::Batch { .. });
         match step {
             Step::SetInput {
                 target,
@@ -462,6 +493,10 @@ impl Bench<'_> {
             Step::Batch { count } => {
                 for _ in 0..count {
                     let advanced = rt.step_pending();
+                    if advanced {
+                        self.trace
+                            .record(&self.watch, &rt.sim, self.index, self.ticks);
+                    }
                     rt.require_ready()?;
                     if !advanced {
                         break;
@@ -473,26 +508,61 @@ impl Bench<'_> {
             }
             Step::Reset {} => rt.reset_runtime()?,
             Step::Tick { count } => {
-                self.advance(count, None)?;
-                return Ok(None);
+                return self.advance(count, None, false);
             }
-            Step::Run { ticks, until } => {
-                self.advance(ticks, until)?;
-                return Ok(None);
-            }
+            Step::Run {
+                ticks,
+                until,
+                require_match,
+            } => return self.advance(ticks, until, require_match),
             Step::Assert {
                 target,
                 op,
                 value: expected,
                 message,
             } => {
-                let actual = Port::resolve(self.project, &rt.sim, &scope, &target)?.read(&rt.sim);
+                let port = Port::resolve(self.project, &rt.sim, &scope, &target)?;
+                let actual = port.read(&rt.sim);
+                let describe = |mut e: Error| {
+                    e.details["resolved_target"] = port.resolved();
+                    e
+                };
                 if matches!(op.as_str(), "changed" | "rising" | "falling") {
-                    return Err(Error::invalid("Use temporal predicates with run.until."));
+                    return Err(describe(Error::invalid(
+                        "Use temporal predicates with run.until.",
+                    )));
                 }
-                let mut test = Test::compile(&op, expected.as_ref(), actual)?;
-                return Ok((!test.sample(actual)).then(||json!({"target":target,"expected":expected.unwrap_or(Value::String(op)),
-                    "actual":value(actual),"message":message.unwrap_or_else(||"Signal assertion failed.".into())})));
+                let mut test = Test::compile(&op, expected.as_ref(), actual).map_err(describe)?;
+                if test.sample(actual) {
+                    return Ok(None);
+                }
+                let mut failure = json!({"target":target,"resolved_target":port.resolved(),
+                    "expected":expected.clone().unwrap_or(Value::String(op)),"actual":value(actual),
+                    "message":message.unwrap_or_else(||"Signal assertion failed.".into())});
+                let operand = expected
+                    .as_ref()
+                    .map(|v| super::condition::operand(v, actual.width()))
+                    .transpose()?;
+                let bits: Vec<_> = (0..actual.width())
+                    .filter(|&bit| {
+                        if let Some(ref expected) = operand {
+                            actual.bit(bit) != expected.bit(bit)
+                        } else {
+                            match test {
+                                Test::Contains(value) => actual.bit(bit) != value,
+                                Test::Known => matches!(
+                                    actual.bit(bit),
+                                    super::Bit::Unknown | super::Bit::Error
+                                ),
+                                _ => false,
+                            }
+                        }
+                    })
+                    .collect();
+                failure["differing_mask"] =
+                    bits.iter().fold(0u32, |mask, i| mask | (1u32 << i)).into();
+                failure["differing_bits"] = json!(bits);
+                return Ok(Some(failure));
             }
             Step::AssertMemory {
                 target,
@@ -503,14 +573,28 @@ impl Bench<'_> {
                 let (identity, path) = component_target(&target)?;
                 let memory = Scope::resolve(self.project, &rt.sim, &path)?;
                 let c = memory.component(&identity)?;
-                let contents = rt.contents(&memory, c)?;
-                let end = range_end(c, address, words.len().try_into().map_err(Error::invalid)?)?;
+                let resolved = json!({"component":memory.describe_component(c)});
+                let describe = |mut e: Error| {
+                    e.details["resolved_target"] = resolved.clone();
+                    e.details["address"] = address.into();
+                    e
+                };
+                let contents = rt.contents(&memory, c).map_err(describe)?;
+                let end = range_end(c, address, words.len().try_into().map_err(Error::invalid)?)
+                    .map_err(describe)?;
                 let expected = words
                     .iter()
-                    .map(|v| word(v, c.bits))
+                    .enumerate()
+                    .map(|(i, v)| {
+                        word(v, c.bits).map_err(|e| {
+                            let mut e = describe(e);
+                            e.details["address"] = (address + i as u32).into();
+                            e
+                        })
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 let actual: Vec<_> = (address..end).map(|i| contents.get(i)).collect();
-                return Ok((actual!=expected).then(||json!({"target":target,"address":address,"expected":expected,
+                return Ok(actual.iter().zip(&expected).position(|(a,b)|a!=b).map(|i|json!({"target":target,"resolved_target":resolved,"address":address+i as u32,"start_address":address,"expected":expected,
                     "actual":actual,"message":message.unwrap_or_else(||"Memory assertion failed.".into())})));
             }
         }
@@ -518,7 +602,9 @@ impl Bench<'_> {
         if let Some(wave) = &mut self.wave {
             wave.capture(&rt.sim, self.ticks)?;
         }
-        self.record();
+        if !manual_batch {
+            self.record();
+        }
         Ok(None)
     }
 }
