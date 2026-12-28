@@ -57,7 +57,7 @@ def export_legacy(ctx: sdk.Context, source: Path, destination: Path) -> None:
     try:
         with open_project(ctx.client, source) as project:
             result = project.convert(
-                staged, expected_output_sha256=hashlib.sha256(b"").hexdigest(), backup=False
+                staged, guard={"destination_sha256": hashlib.sha256(b"").hexdigest()}, backup=False
             )
         with open_project(ctx.client, staged) as project:
             summary = verify(project, source.stem)

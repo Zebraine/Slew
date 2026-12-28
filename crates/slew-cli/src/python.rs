@@ -19,7 +19,7 @@ from slew import RoutingPolicy, managed  # pyright: ignore[reportMissingModuleSo
 def main() -> None:
     output = Path(__file__).with_name("inverter.lrs")
     with managed() as ctx, ctx.client.create(output, id_seed="inverter") as project:
-        with project.edit() as batch:
+        with project.edit(guard={"revision": project.info["revision"]}) as batch:
             circuit = batch.circuit(1)
             source = circuit.add("Pin", (40, 80), label="A")
             gate = circuit.add("NOT Gate", (160, 80))
@@ -40,7 +40,8 @@ def main() -> None:
             result = sim.state(watch=["Y"])
             assert "watch" in result and result["watch"][0]["number"] == 1 - bit
             print(f"A={bit}, Y={result['watch'][0]['binary']}")
-        print(project.save()["path"])
+        assert batch.result is not None
+        print(project.save(guard={"revision": batch.result["revision"]})["path"])
 
 
 if __name__ == "__main__":

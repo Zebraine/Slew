@@ -106,10 +106,24 @@ assert runtime.keys() == stubs.keys(), runtime.keys() ^ stubs.keys()
 for name, signature in runtime.items():
     assert signature == stubs[name], (name, signature, stubs[name])
 with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", memory_limit_mib=256) as client:
-    names = {kind["name"] for kind in client.call("project_catalog")["kinds"]}
+    names = {kind["name"] for kind in client.call("component_catalog")["kinds"]}
     assert set(typing.get_args(sdk.BuiltinKind)) == names
+    raw = client.call("component_geometry", wasm="input.wasm", tool="keyboard")
+    assert raw == client.component_geometry(wasm="input.wasm", tool="keyboard")
+    assert not hasattr(sdk, "SnapshotFacing") and not hasattr(sdk, "facing_key")
+    assert sdk.SubcircuitPolicy().to_dict() == {"auto_subcircuits": False}
+    assert sdk.RoutingPolicy(max_crossings=0).to_dict() == {
+        "tunnel_policy":"never","preset":"balanced","congestion_passes":4,"max_crossings":0}
+
     with client.create("test.lrs", main="Top", id_seed="test") as project:
         assert project.snapshot()["circuits"][0]["name"] == "Top"
+        try:
+            project.call("component_geometry", wasm="input.wasm", tool="keyboard")
+        except sdk.CliError as error:
+            # The host rejects mixing the injected session with a Wasm selector.
+            assert error.code == "invalid_arguments"
+        else:
+            raise AssertionError("accepted mixed selectors")
         with project.edit() as batch:
             source = {"plugin": "org.slew.input", "version": "1.0.0", "path": "input.wasm"}
             batch.circuit(1).add_plugin(source, "keyboard", (100, 100), label="Keys", props={"capacity": "8"})
@@ -120,7 +134,7 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
         assert added["visual_bounds"] == keyboard["visual_bounds"]
         assert keyboard["visual_bounds"][0][1] == keyboard["label_bounds"][0][1]
         assert keyboard["label_bounds"][1][1] == keyboard["bounds"][0][1] - 8
-        assert keyboard["facing"] in typing.get_args(sdk.SnapshotFacing)
+        assert keyboard["facing"] in typing.get_args(sdk.Facing)
         assert keyboard["label"] == "Keys" and keyboard["plugin"]["properties"]["capacity"] == "8"
         project.simulation.open()
         snapshot=project.simulation.state()
@@ -427,7 +441,7 @@ with sdk.managed() as ctx:
     assert sys.argv[1:] == ["--hello", "two words"]
     host, port = os.environ["SLEW_CLI_ADDR"].split(":")
     with socket.create_connection((host, int(port)), timeout=2) as sock:
-        sock.sendall(b'{"auth":"bad"}\n{"tool":"project_catalog","arguments":{}}\n')
+        sock.sendall(b'{"auth":"bad"}\n{"protocol":2,"tool":"component_catalog","arguments":{}}\n')
         try:
             assert sock.recv(1) == b""
         except ConnectionResetError:
@@ -1005,7 +1019,7 @@ with s.managed() as ctx,ctx.client.create("edits.lrs") as project:
         else:
             raise AssertionError(bad)
     geom=ctx.client.component_geometry("Pin",facing="north")
-    assert s.facing_key(geom["facing"])==geom["facing_key"]=="north"
+    assert geom["facing"]=="north" and "facing_key" not in geom
     with project.edit(policy=s.RoutingPolicy(intent="strict")) as batch:
         sheet=batch.circuit(1)
         first=sheet.add("Pin",(0,0),label="A")
@@ -1027,10 +1041,10 @@ with s.managed() as ctx,ctx.client.create("edits.lrs") as project:
     assert [c["op"] for c in batch.changes_for(first)]==["add_component","move_component","update_component","connect_ports"]
     assert [c["op"] for c in batch.changes_for(line)]==["add_wire"]*3
     assert batch.change(child)["name"]=="Old"
-    assert batch.change(plugin)["facing_key"]=="west"
+    assert batch.change(plugin)["facing"]=="west"
     snap=project.snapshot()["circuits"][0]
     keyboard=next(c for c in snap["components"] if c["id"]==batch.change(plugin)["id"])
-    assert keyboard["facing_key"]==s.facing_key(keyboard["facing"])=="south"
+    assert keyboard["facing"]=="south" and "facing_key" not in keyboard
     assert keyboard["font"]["bold"] and keyboard["color"]==[9,8,7,255]
     assert keyboard["plugin"]["properties"]["capacity"]=="7"
     endpoint=project.netlist()["circuits"][0]["nets"][0]["endpoints"][0]
@@ -1097,7 +1111,7 @@ with s.managed() as ctx,ctx.client.create("review.lrs") as p:
     p.save()
     base=p.snapshot()
     def build(dry):
-        with p.edit(dry_run=dry, expected_revision=base["revision"],expected_sha256=base["source_sha256"],
+        with p.edit(dry_run=dry, guard={"revision":base["revision"],"source_sha256":base["source_sha256"]},
                     inspect=("diff","check","metrics","netlist")) as batch:
             top=batch.circuit(1)
             child=batch.add_circuit("Unit")
@@ -1142,7 +1156,7 @@ with s.managed() as ctx,ctx.client.create("review.lrs") as p:
     try:
         build(False)
     except s.CliError as e:
-        assert e.details["actual_revision"]==commit["revision"]
+        assert e.details["actual"]==commit["revision"]
     else:
         raise AssertionError("stale edit accepted")
     assert "cycles" in p.check(detail="all")
@@ -1204,7 +1218,7 @@ with s.managed() as ctx,ctx.client.create("plans.lrs",id_seed="review") as p:
     selective=s.PatchBuilder()
     selected=s.CircuitBuilder(selective,1)
     selected.move(selected.component(moves[1]["id"]),moves[1]["position"])
-    partial=p.patch(prefix.ops+selective.ops,dry_run=True,expected_revision=layout["base_revision"])
+    partial=p.patch(prefix.ops+selective.ops,dry_run=True,guard={"revision":layout["base_revision"]})
     assert partial["changes"][-1]["id"]==moves[1]["id"]
     sheet.route_nets([[a[0],gate["in0"]],[gate["out"],y[0]]],order="request",explain=True)
     guide={"waypoints":[{"x":150}]}
@@ -1229,8 +1243,8 @@ with s.managed() as ctx,ctx.client.create("plans.lrs",id_seed="review") as p:
     assert p.snapshot()==before and sim.state()==state
     sim.restore(cp["checkpoint_id"])
     prefix.ops.append(cut)
-    dry=p.patch(prefix,dry_run=True,expected_revision=plan["base_revision"])
-    actual=p.patch(prefix,expected_revision=plan["base_revision"])
+    dry=p.patch(prefix,dry_run=True,guard={"revision":plan["base_revision"]})
+    actual=p.patch(prefix,guard={"revision":plan["base_revision"]})
     assert dry["changes"]==actual["changes"]
     assert actual["changes"][-1]["slots"]==data["slots"]
     assert all(n["explanation"]["measured"] is None for n in actual["changes"][-2]["nets"])
@@ -1492,4 +1506,97 @@ with s.managed() as ctx, ctx.client.create("selectors.lrs") as p:
 "#).unwrap();
     let reply = fixture.run(&["run", "index_layout_and_cut_selectors.py"]);
     assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
+fn protocol2_bridge_authenticates_first_and_sdk_rejects_invalid_replies_once() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("protocol.py"),r#"
+import io, json, os, socket
+from unittest.mock import patch
+from pathlib import Path
+import slew as sdk
+
+host, port = os.environ["SLEW_CLI_ADDR"].split(":")
+token = os.environ["SLEW_CLI_TOKEN"]
+def connect():
+    return socket.create_connection((host,int(port)),timeout=3)
+
+for message in [
+    {"auth":token, "protocol":2},
+    {"protocol":2,"tool":"project_create","arguments":{"path":"early.lrs"}},
+]:
+    with connect() as peer:
+        peer.sendall(json.dumps(message).encode()+b"\n")
+        assert peer.recv(1)==b""
+
+with connect() as peer, peer.makefile("rwb") as stream:
+    def send(obj):
+        stream.write(json.dumps(obj).encode()+b"\n")
+        stream.flush()
+    def read():
+        response=json.loads(stream.readline())
+        assert type(response["protocol"]) is int and response["protocol"]==2
+        return response
+    send({"auth":token})
+    assert read()=={"protocol":2,"ok":True,"data":{}}
+    send({"protocol":2,"tool":"project_create","arguments":{"path":"early.lrs"}})
+    session = read()["data"]["session_id"]
+    for header in [{},{"protocol":1},{"protocol":3},{"protocol":"2"},{"protocol":None}]:
+        send({**header,"tool":"project_save","arguments":{"session":session}})
+        error = read()["error"]
+        assert error["code"]=="unsupported_protocol"
+        assert error["details"]=={"expected":2,"received":header.get("protocol")}
+    send({"protocol":2,"tool":"project_patch","arguments":{"session":session,"ops":[],"guard":None}})
+    assert read()["error"]["code"]=="invalid_arguments"
+    send({"protocol":2,"tool":"project_snapshot","arguments":{"session":session}})
+    snapshot=read()["data"]
+    assert snapshot["revision"]==0 and not snapshot["has_baseline"]
+    assert "source_sha256" not in snapshot
+    assert not Path(__file__).with_name("early.lrs").exists()
+
+for bad in [
+    b'{"ok":true,"data":{}}', b'{"protocol":1,"ok":true,"data":{}}',
+    b'{"protocol":"2","ok":true,"data":{}}', b'{"protocol":2.0,"ok":true,"data":{}}',
+    b'{"protocol":2,"ok":1,"data":{}}', b'{"protocol":2,"ok":true,"data":[]}',
+    b'{"protocol":2,"ok":false,"error":{}}', b'{"protocol":2,"ok":true,"error":{},"data":{}}',
+    b'{"protocol":1,"protocol":2,"ok":true,"data":{}}', b'[]', b'invalid',
+]:
+    client=sdk.Client.__new__(sdk.Client)
+    client._reader=io.BytesIO(bad+b"\n")
+    client._writer=io.BytesIO()
+    try:
+        client.call("project_save",session="one")
+    except sdk.CliError as exc:
+        assert exc.code in {"invalid_json","unsupported_protocol"}
+    else:
+        raise AssertionError(bad)
+    assert json.loads(client._writer.getvalue())=={"protocol":2,"tool":"project_save","arguments":{"session":"one"}}
+
+class Peer(io.BytesIO):
+    def __init__(self):
+        self.sent=[]
+    def write(self, frame):
+        self.sent.append(json.loads(frame))
+        return len(frame)
+    def readline(self):
+        return b'{"protocol":1,"ok":true,"data":{}}\n'
+    def makefile(self, mode):
+        stream=Peer()
+        stream.sent=self.sent
+        return stream
+
+peer=Peer()
+with patch.object(socket,"create_connection",return_value=peer):
+    try:
+        sdk.Client._connect("127.0.0.1:9000","test")
+    except sdk.CliError as exc:
+        assert exc.code=="unsupported_protocol"
+    else:
+        raise AssertionError("mismatched auth reply")
+assert peer.sent==[{"auth":"test"}]
+"#).unwrap();
+    let result = fixture.run(&["run", "protocol.py"]);
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["data"]["requests_served"], 2);
 }

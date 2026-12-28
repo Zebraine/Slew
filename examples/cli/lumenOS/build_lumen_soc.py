@@ -926,7 +926,7 @@ def build(client: sdk.Client, firmware: Path, output: Path) -> None:
         snapshot = project.snapshot()
         if snapshot["plugin_sources"] != [source]:
             raise ValueError(f"Non-portable source: {snapshot['plugin_sources']}")
-        project.save(expected_sha256=expected, backup=False)
+        project.save(guard={"destination_sha256": expected} if expected else None, backup=False)
     with open_project(client, output) as saved:
         check(saved)
     circuits = snapshot["circuits"]

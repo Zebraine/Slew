@@ -18,7 +18,7 @@ RGB: TypeAlias = tuple[int, int, int] | list[int]
 Selector: TypeAlias = int | str
 Facing: TypeAlias = Literal["east", "west", "north", "south"]
 PortRole: TypeAlias = Literal["input", "output", "bidirectional"]
-SnapshotFacing: TypeAlias = Literal["East", "West", "North", "South"]
+SeedDirectionCase: TypeAlias = Literal["lowercase", "display"]
 ThemeMode: TypeAlias = Literal["light", "dark"]
 ColorScheme: TypeAlias = Literal[
     "default", "ayu", "gruvbox", "nord", "catppuccin", "solarized"
@@ -114,9 +114,6 @@ class BoundsDict(TypedDict):
     min: PointDict
     max: PointDict
 
-def facing_key(snapshot_facing: SnapshotFacing | Facing) -> Facing:
-    """Return the canonical orientation accepted by geometry and symbol inputs."""
-
 def point_dict(point: Point) -> PointDict:
     """Unpack a protocol coordinate pair into named world coordinates."""
 
@@ -183,8 +180,7 @@ class ComponentGeometry(_GeometrySource):
     """Bounds relative to [0, 0]. Add anchor_offset to a desired top left to place."""
 
     kind: BuiltinKind | str
-    facing: SnapshotFacing
-    facing_key: Facing
+    facing: Facing
     bounds: list[list[int]]
     label_bounds: list[list[int]] | None
     visual_bounds: list[list[int]]
@@ -291,7 +287,7 @@ class _ComponentFields(TypedDict, total=False):
     inputs: int
     interface: str
     label: str
-    label_facing: SnapshotFacing
+    label_facing: Facing | Literal["center"]
     low_ticks: int
     mapping: list[int | None]
     matrix_circular: bool
@@ -358,8 +354,7 @@ class ComponentSnapshot(_ComponentFields):
     bounds: list[list[int]]
     label_bounds: list[list[int]] | None
     visual_bounds: list[list[int]]
-    facing: SnapshotFacing
-    facing_key: Facing
+    facing: Facing
     bits: int
     ports: list[PortSnapshot]
     patchable_properties: list[str]
@@ -379,7 +374,7 @@ class CircuitLabelSnapshot(TypedDict):
     """Label displayed inside every instance, independent of the symbol title."""
 
     text: str
-    up: SnapshotFacing
+    up: Facing
     font: Data
     color: list[int]
 
@@ -406,8 +401,7 @@ class CircuitAppearanceSnapshot(_PackageFields):
     bounds: list[list[int]]
     size: list[int]
     anchor: list[int]
-    facing: SnapshotFacing
-    facing_key: Facing
+    facing: Facing
     shape_count: int
     ports: list[AppearancePortSnapshot]
 
@@ -427,12 +421,30 @@ class CircuitSnapshot(TypedDict):
     interface_size: list[int]
     interface_ports: list[InterfacePort]
 
-class _Session(TypedDict):
-    """Shared project binding. The source hash is absent on disk until first save."""
+class Guard(TypedDict, total=False):
+    """Conjunctive checks. Only first publication or conversion accepts a destination digest."""
+
+    revision: int
+    source_sha256: str
+    destination_sha256: str
+
+class _Live(TypedDict):
+    """Session-local document and allocation state."""
 
     session_id: str
+    revision: int
+    dirty: bool
+    has_baseline: bool
+
+class _Baseline(_Live, total=False):
+    """The cached source digest is present only after open or first save."""
+
+    source_sha256: str
+
+class _Session(_Baseline):
+    """Shared project binding."""
+
     path: str
-    source_sha256: str | None
 
 class ProjectInfo(_Session, total=False):
     """Initial session metadata. Forks identify the parent and optional checkpoint."""
@@ -441,8 +453,8 @@ class ProjectInfo(_Session, total=False):
     main: int
     partial: bool
     warnings: list[str]
-    saved: bool
     id_seed: str
+    seed_direction_case: SeedDirectionCase
     parent_session_id: str
     checkpoint_id: str
     root: CircuitInfo
@@ -458,6 +470,7 @@ class _Seed(TypedDict, total=False):
     """Reproducible ID seed when supplied at creation."""
 
     id_seed: str
+    seed_direction_case: SeedDirectionCase
 
 Inspection: TypeAlias = Literal["diff", "check", "netlist", "metrics", "final"]
 
@@ -468,9 +481,6 @@ class ProjectSnapshot(_Session, _Seed):
     main: int
     partial: bool
     warnings: list[str]
-    saved: bool
-    revision: int
-    dirty: bool
     circuits: list[CircuitSnapshot]
     plugin_sources: list[PluginSourceInfo]
 
@@ -943,7 +953,7 @@ class _Placement(TypedDict):
     agent_id: str
     circuit: int
     position: list[int]
-    facing_key: Facing
+    facing: Facing
     bounds: list[list[int]]
     label_bounds: list[list[int]] | None
     visual_bounds: list[list[int]]
@@ -974,7 +984,6 @@ class _PluginFields(TypedDict, total=False):
     version: str
     source: PluginSourceInfo
     label: str
-    facing: Facing | SnapshotFacing
     color: list[int]
     font: Data
 
@@ -991,7 +1000,7 @@ class UpdatePluginChange(_OwnedChange, _PluginFields):
     op: Literal["update_plugin"]
     id: int
     properties: dict[str, str]
-    facing_key: Facing
+    facing: Facing
 
 class UpdateComponentChange(_OwnedChange):
     """Updated component properties."""
@@ -999,7 +1008,7 @@ class UpdateComponentChange(_OwnedChange):
     op: Literal["update_component"]
     id: int
     properties: Data
-    facing_key: Facing
+    facing: Facing
 
 class MoveChange(_OwnedChange):
     """Requested destination of the moved component."""
@@ -1248,8 +1257,7 @@ class FinalComponent(_FinalStatus, total=False):
     circuit: int
     agent_id: str
     position: list[int]
-    facing: SnapshotFacing
-    facing_key: Facing
+    facing: Facing
     bounds: list[list[int]]
     label_bounds: list[list[int]] | None
     visual_bounds: list[list[int]]
@@ -1321,25 +1329,25 @@ class Proposal(TypedDict, total=False):
     extracted: list[Proposal]
     moved_components: int | list[MovedComponent]
 
-class PlanResult(TypedDict):
+class PlanResult(_Baseline):
     """Read-only proposal with a revision for explicit replay."""
 
-    session_id: str
     base_revision: int
-    dirty: bool
     proposal: Proposal
 
-class PatchResult(_Inspections):
+class _PreviewState(TypedDict, total=False):
+    """Candidate state reported by a dry run."""
+
+    projected_revision: int
+    projected_dirty: bool
+
+class PatchResult(_Baseline, _Inspections, _PreviewState):
     """One change per operation. A dry run reports the same plan without applying it."""
 
-    session_id: str
-    source_sha256: str | None
     dry_run: bool
     changed: bool
     changes: list[PatchChange]
     base_revision: int
-    revision: int
-    dirty: bool
 
 class RenderResult(TypedDict):
     """Published PNG, its pixel dimensions and the captured circuit and clock."""
@@ -1354,19 +1362,17 @@ class RenderResult(TypedDict):
     simulated: bool
     ticks: int
 
-class SaveResult(TypedDict):
+class SaveResult(_Live):
     """New disk baseline and optional backup of the replaced revision."""
 
-    session_id: str
     path: str
     saved: bool
     source_sha256: str
     backup_path: str | None
 
-class ConvertResult(TypedDict):
+class ConvertResult(_Baseline):
     """Independent destination and digest. The original session keeps its binding."""
 
-    session_id: str
     path: str
     format: Literal["lrs", "circ"]
     sha256: str
@@ -1974,27 +1980,31 @@ class CliError(Exception):
     def route_details(self) -> RouteFailure | None:
         """Return available routing evidence without interpreting message text."""
 
-class _Intent(TypedDict, total=False):
-    """Omitted for legacy policy serialization."""
+class _RoutingLimits(TypedDict, total=False):
+    """Only supplied thresholds and non-default intent travel on the wire."""
 
     intent: Intent
+    max_wire_span: int
+    max_crossings: int
+    max_fanout_direct: int
 
-class RoutingOptions(_Intent):
-    """Serialized routing options, including None for unset thresholds."""
+class RoutingOptions(_RoutingLimits):
+    """Serialized routing options."""
 
     tunnel_policy: TunnelPolicy
     preset: RoutingPreset
-    max_wire_span: int | None
-    max_crossings: int | None
-    max_fanout_direct: int | None
     congestion_passes: int
 
-class SubcircuitOptions(TypedDict):
+class _SheetLimits(TypedDict, total=False):
+    """Optional partition budgets."""
+
+    max_components_per_sheet: int
+    max_external_ports: int
+
+class SubcircuitOptions(_SheetLimits):
     """Serialized partitioning switch and size limits."""
 
     auto_subcircuits: bool
-    max_components_per_sheet: int | None
-    max_external_ports: int | None
 
 class AuthoringOptions(TypedDict):
     """Nested routing and partition options sent to auto_partition."""
@@ -2019,7 +2029,7 @@ class RoutingPolicy:
     intent: Intent = "legacy"
 
     def to_dict(self) -> RoutingOptions:
-        """Serialize all policy fields, including unset thresholds, for the host."""
+        """Serialize policy fields and omit unset thresholds."""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> RoutingPolicy:
@@ -2037,7 +2047,7 @@ class SubcircuitPolicy:
     max_external_ports: int | None = None
 
     def to_dict(self) -> SubcircuitOptions:
-        """Serialize all policy fields, including unset thresholds, for the host."""
+        """Serialize policy fields and omit unset thresholds."""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> SubcircuitPolicy:
@@ -2053,7 +2063,7 @@ class AuthoringPolicy:
     subcircuits: SubcircuitPolicy = ...
 
     def to_dict(self) -> AuthoringOptions:
-        """Serialize all policy fields, including unset thresholds, for the host."""
+        """Serialize policy fields and omit unset thresholds."""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> AuthoringPolicy:
@@ -2078,8 +2088,8 @@ class Client(AbstractContextManager[Client]):
     def close(self) -> None:
         """Close the bridge or close stdin and reap the owned service process."""
 
-    def call(self, tool: str, **arguments: Any) -> Mapping[str, Any]:
-        """Call any tool with its protocol argument names, including explicit nulls."""
+    def call(self, tool: str, /, **arguments: Any) -> Mapping[str, Any]:
+        """Pass the tool name positionally and supply named protocol arguments."""
 
     def component_catalog(self) -> ComponentCatalogResult:
         """List component names, aliases and writable properties without a session."""
@@ -2099,11 +2109,17 @@ class Client(AbstractContextManager[Client]):
         """Measure a built-in kind or a wasm/tool pair before placement. Plugin values are strings."""
 
     def create(
-        self, path: File, main: str | None = None, id_seed: str | None = None
+        self,
+        path: File,
+        main: str | None = None,
+        id_seed: str | None = None,
+        *,
+        seed_direction_case: SeedDirectionCase | None = None,
     ) -> Project:
         """Start an unsaved .lrs project in an existing directory with main circuit ID 1.
 
         Supply id_seed (1–128 characters) for repeatable IDs and save explicitly.
+        Use seed_direction_case="display" only for seeds derived from display-cased snapshots.
         """
 
     def open(self, path: File) -> Project:
@@ -2145,7 +2161,7 @@ class Project(AbstractContextManager[Project]):
     def close(self) -> None:
         """Release the session and discard unsaved changes. Repeated closes are harmless."""
 
-    def call(self, tool: str, **arguments: Any) -> Mapping[str, Any]:
+    def call(self, tool: str, /, **arguments: Any) -> Mapping[str, Any]:
         """Invoke a raw session tool, injecting this session ID and returning envelope data."""
 
     def component_geometry(
@@ -2222,9 +2238,8 @@ class Project(AbstractContextManager[Project]):
     def edit(
         self,
         dry_run: bool = False,
-        expected_sha256: str | None = None,
         *,
-        expected_revision: int | None = None,
+        guard: Guard | None = None,
         inspect: Sequence[Inspection] | None = None,
         policy: AuthoringPolicy | RoutingPolicy | None = None,
     ) -> EditBatch:
@@ -2234,30 +2249,32 @@ class Project(AbstractContextManager[Project]):
         """
 
     def plan(
-        self, op: Data, *, after: PatchBuilder | Sequence[Data] = ()
+        self,
+        op: Data,
+        *,
+        after: PatchBuilder | Sequence[Data] = (),
+        guard: Guard | None = None,
     ) -> PlanResult:
-        """Review an operation after a disposable prefix. Replay explicitly with expected_revision."""
+        """Review an operation after a disposable prefix. Check session_id and replay with guard.revision set to base_revision."""
 
     def patch(
         self,
         ops: PatchBuilder | Sequence[Data],
         dry_run: bool = False,
-        expected_sha256: str | None = None,
         *,
-        expected_revision: int | None = None,
+        guard: Guard | None = None,
         inspect: Sequence[Inspection] | None = None,
     ) -> PatchResult:
         """Preview or commit an atomic batch. Applied edits invalidate simulation."""
 
-    def save(
-        self, expected_sha256: str | None = None, backup: bool = True
-    ) -> SaveResult:
+    def save(self, *, guard: Guard | None = None, backup: bool = True) -> SaveResult:
         """Publish to the bound path with a revision check and optional one-generation backup. Returns source_sha256."""
 
     def convert(
         self,
         output: File,
-        expected_output_sha256: str | None = None,
+        *,
+        guard: Guard | None = None,
         backup: bool = True,
     ) -> ConvertResult:
         """Write a separate copy while keeping the current session binding."""
@@ -2806,9 +2823,8 @@ class EditBatch(AbstractContextManager[EditBatch]):
         self,
         project: Project,
         dry_run: bool = False,
-        expected_sha256: str | None = None,
         *,
-        expected_revision: int | None = None,
+        guard: Guard | None = None,
         inspect: Sequence[Inspection] | None = None,
         policy: AuthoringPolicy | RoutingPolicy | None = None,
     ) -> None:

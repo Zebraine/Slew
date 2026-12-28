@@ -427,10 +427,10 @@ def tie_position(c: sdk.ComponentSnapshot, port: int) -> tuple[list[int], str]:
     (left, top), (right, bottom) = c["bounds"]
     _, facing, dx, dy = min(
         [
-            (x - left, "East", -1, 0),
-            (right - x, "West", 1, 0),
-            (y - top, "South", 0, -1),
-            (bottom - y, "North", 0, 1),
+            (x - left, "east", -1, 0),
+            (right - x, "west", 1, 0),
+            (y - top, "south", 0, -1),
+            (bottom - y, "north", 0, 1),
         ]
     )
     return [x + 40 * dx, y + 30 * dy], facing
@@ -513,7 +513,7 @@ class Sheet:
         for k, (target, port) in self.ties.items():
             pos, facing = tie_position(parts[self.ids[target]], port)
             # Two ties on adjacent inputs need a small fan-out to clear their labels.
-            if facing == "East" and fanin[target] >= 2:
+            if facing == "east" and fanin[target] >= 2:
                 cy = parts[self.ids[target]]["position"][1]
                 pos[1] += 20 if pos[1] > cy else -20
             self.plan.positions[k] = pos
@@ -928,7 +928,7 @@ def build(client: sdk.Client, output: Path, verify: bool, policy: sdk.AuthoringP
             "path": Path(os.path.relpath(MODULE, output.parent)).as_posix(),
             "fallback": "",
         }
-        with client.create(output, main=MAIN, id_seed=SEED) as project:
+        with client.create(output, main=MAIN, id_seed=SEED, seed_direction_case="display") as project:
             hierarchy = policy.subcircuits.auto_subcircuits
             # Extraction needs directional cuts. Keep the source nets wired
             # across boundaries and apply the selected policy on the dashboard.
@@ -938,7 +938,7 @@ def build(client: sdk.Client, output: Path, verify: bool, policy: sdk.AuthoringP
             if hierarchy:
                 partition(project, sheets[MAIN], policy)
                 _, expected = inspect(project, sheets, source, True)
-            project.save(expected_sha256=expected_hash, backup=False)
+            project.save(guard={"destination_sha256": expected_hash} if expected_hash else None, backup=False)
         with open_project(client, output) as project:
             saved, actual = inspect(project, sheets, source, hierarchy)
             if actual != expected:
@@ -948,7 +948,7 @@ def build(client: sdk.Client, output: Path, verify: bool, policy: sdk.AuthoringP
             root = next(c for c in report["circuits"] if c["is_main"])
             if policy.routing.tunnel_policy == "never" and total["tunnels"]:
                 raise ValueError("Unexpected tunnel in a wire-only build")
-            print(f"{output}: {saved['source_sha256']}")
+            print(f"{output}: {saved.get('source_sha256')}")
             print(
                 f"Project: {total['components']} components, {total['circuits'] - 1} subcircuits, "
                 f"{total['tunnels']} tunnels, {total['wires']} wires, "
