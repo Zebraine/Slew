@@ -30,7 +30,7 @@ pub(crate) const CODES: &[(&str, &str)] = &[
     ),
     (
         "invalid_edit",
-        "The operation violates an editing rule. Check op_index.",
+        "The operation violates an editing rule. Check op_index, field_path and any selector or Pin details.",
     ),
     ("invalid_hex", "The memory image is invalid."),
     (

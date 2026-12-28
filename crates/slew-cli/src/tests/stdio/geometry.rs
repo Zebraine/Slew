@@ -261,11 +261,11 @@ fn geometry_reads_current_default_and_custom_subcircuit_interfaces() {
     assert_eq!(
         definition["appearance"],
         json!({
-            "custom":false, "bounds":default["bounds"], "size":[30,30],
-            "anchor":[0,0], "facing":"east", "shape_count":0,
+            "kind":"default", "local_bounds":default["bounds"], "drawing_bounds":[[0,0],[30,30]],
+            "anchor":[30,15], "editable_anchor":[100,100],"editable_bounds":[[70,85],[100,115]], "facing":"east", "shape_count":0,
             "ports":[
-                {"pin":1,"label":"A","bits":1,"output":false,"offset":[-30,0],"position":[0,15],"side":"west"},
-                {"pin":2,"label":"Q","bits":1,"output":true,"offset":[0,0],"position":[30,15],"side":"east"}
+                {"pin":1,"agent_id":definition["components"][0]["agent_id"],"label":"A","bits":1,"output":false,"offset":[-30,0],"drawing":[0,15],"editable_drawing":[70,100],"requires_replacement":true,"geometric_side":"west"},
+                {"pin":2,"agent_id":definition["components"][1]["agent_id"],"label":"Q","bits":1,"output":true,"offset":[0,0],"drawing":[30,15],"editable_drawing":[100,100],"requires_replacement":true,"geometric_side":"east"}
             ]
         })
     );
@@ -372,9 +372,10 @@ fn snapshot_keeps_rotated_artwork_coordinates_and_the_circuit_label() {
     assert_eq!(
         definition["appearance"],
         json!({
-            "custom":true, "bounds":definition["interface_bounds"], "size":definition["interface_size"],
+            "kind":"custom", "local_bounds":definition["interface_bounds"],"drawing_bounds":[[20,60],[120,120]],
+            "editable_bounds":[[20,60],[120,120]],"editable_anchor":[60,80],
             "anchor":[60,80], "facing":"south", "shape_count":1,
-            "ports":[{"pin":pin,"label":"D","bits":8,"output":false,"offset":[10,40],"position":[20,90],"side":"west"}]
+            "ports":[{"pin":pin,"agent_id":definition["components"][0]["agent_id"],"label":"D","bits":8,"output":false,"offset":[10,40],"drawing":[20,90],"editable_drawing":[20,90],"requires_replacement":false,"geometric_side":"west"}]
         })
     );
 }
@@ -423,7 +424,7 @@ fn protocol2_directions_are_lowercase_in_catalog_snapshot_proposals_and_changes(
     assert_eq!(sheet["components"][0]["label_facing"], "east");
     assert_eq!(sheet["components"][1]["label_facing"], "north");
     assert_eq!(sheet["appearance"]["facing"], "east");
-    assert_eq!(sheet["appearance"]["ports"][0]["side"], "south");
+    assert_eq!(sheet["appearance"]["ports"][0]["geometric_side"], "south");
     assert!(!sheet.to_string().contains("facing_key"));
     let plan = cli.data(
         "project_plan",
@@ -437,4 +438,132 @@ fn protocol2_directions_are_lowercase_in_catalog_snapshot_proposals_and_changes(
         }
     }
     cli.finish();
+}
+
+#[test]
+fn w4_hand_drawn_box_and_text_keep_every_shape_and_binding_across_native_reopen() {
+    use slew_core::{
+        Appearance, ArtworkFont, Component, Facing, Geometry, Kind, Paint, Point, Project,
+        TextAnchor,
+    };
+    let mut project = Project::default();
+    let circuit = &mut project.main_circuit_mut().circuit;
+    let a = circuit.add_component(Component::new(Kind::Pin, Point::ZERO));
+    let b = circuit.add_component(Component::new(Kind::Pin, Point::new(0, 100)));
+    let mut art = Appearance {
+        anchor: Point::new(30, 50),
+        facing: Facing::North,
+        ports: [(a, Point::new(0, 20)), (b, Point::new(140, 40))].into(),
+        shapes: vec![],
+    };
+    let start = Point::new(30, 20);
+    let end = Point::new(70, 40);
+    for (index, geometry) in [
+        Geometry::Rect {
+            a: Point::ZERO,
+            b: Point::new(140, 80),
+            radius: 0,
+        },
+        Geometry::Text {
+            at: Point::new(70, 45),
+            text: "Fake".into(),
+            font: ArtworkFont {
+                bold: true,
+                italic: true,
+                ..Default::default()
+            },
+            anchor: TextAnchor::Middle,
+        },
+        Geometry::Ellipse { a: start, b: end },
+        Geometry::Poly {
+            points: vec![start, end, Point::new(100, 30)],
+            closed: true,
+        },
+        Geometry::Curve {
+            a: start,
+            b: end,
+            control: Point::new(50, 70),
+        },
+        Geometry::Rect {
+            a: start,
+            b: end,
+            radius: 5,
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        art.add(
+            geometry,
+            Paint {
+                stroke: Some([6, 7, 8]),
+                fill: (index % 2 == 0).then_some([12, 22, 32]),
+                width: index as u8 + 1,
+            },
+        )
+        .unwrap();
+    }
+    let shapes: Vec<_> = art
+        .shapes
+        .iter()
+        .map(|s| json!({"id":s.id,"geometry":s.geometry,"paint":s.paint}))
+        .collect();
+    circuit.appearance = Some(art.clone());
+    let dir = std::env::temp_dir().join(format!("symbol-{:016x}", getrandom::u64().unwrap()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("custom.lrs");
+    std::fs::write(&path, super::memory_project::native(project)).unwrap();
+    let mut cli = Client::start(&["serve"]);
+    let opened = cli.data("project_open", json!({"path":path}));
+    let session = &opened["session_id"];
+    let inspect = |cli: &mut Client, session: &Value| {
+        cli.data(
+            "project_snapshot",
+            json!({"session":session,"fields":["artwork","interface_ports"]}),
+        )["circuits"][0]
+            .clone()
+    };
+    let before = inspect(&mut cli, session);
+    let symbol = &before["appearance"];
+    for key in [
+        "title",
+        "width",
+        "height",
+        "stroke",
+        "fill",
+        "pin_labels",
+        "recipe",
+    ] {
+        assert!(symbol.get(key).is_none(), "{key}");
+    }
+    assert_eq!(symbol["artwork"], json!(shapes));
+    let patch=cli.data("project_patch",json!({"session":session,"inspect":["diff"],"ops":[
+        {"op":"update_appearance","circuit":1,"bindings":[{"pin":{"agent_id":symbol["ports"][0]["agent_id"]},"position":[-10,20]}]}
+    ]}));
+    let after = inspect(&mut cli, session);
+    let updated = &after["appearance"];
+    assert_eq!(updated["artwork"], symbol["artwork"]);
+    assert_eq!(updated["ports"][1], symbol["ports"][1]);
+    assert_eq!(updated["ports"][0]["drawing"], json!([-10, 20]));
+    assert_eq!(updated["ports"][0]["offset"], json!([30, -40]));
+    let delta = patch["diff"]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["field"] == "artwork")
+        .unwrap();
+    assert_eq!(delta["after"]["shapes"], updated["artwork"]);
+    cli.data("project_save", json!({"session":session}));
+    let reopened = cli.data("project_open", json!({"path":path}));
+    assert_eq!(inspect(&mut cli, &reopened["session_id"]), after);
+    cli.finish();
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let restored = slew_file::parse_native(&bytes).unwrap();
+    art.ports.insert(a, Point::new(-10, 20));
+    assert_eq!(
+        restored.main_circuit().circuit.appearance.as_ref(),
+        Some(&art)
+    );
+    assert_eq!(slew_file::serialize_native(&restored).unwrap(), bytes);
 }

@@ -1,16 +1,18 @@
 //! Declarative, grid-aligned symbols. Pin identity owns each binding.
-use super::{Aliases, Reference, circuit, connect, invalid};
+mod effects;
+use super::{Aliases, Reference, circuit, connect, field_error, invalid};
 use crate::{
-    Result,
-    project::{appearance::text_baseline, interface_ports, point},
+    Error, Result,
+    project::{appearance, interface_ports, point},
 };
+pub(super) use effects::{Effects, binding_changes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use slew_core::{
     AgentIdKind, Appearance, ArtworkFont, Component, Facing, Geometry, Id, Kind, Paint, Point,
     Project, Rgb, TextAnchor,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -32,32 +34,62 @@ impl Target {
         change: &mut Value,
     ) -> Result<()> {
         let id = self.resolve(project, aliases)?;
-        let appearance = layout.map(|l| l.build(project, id, aliases)).transpose()?;
+        let appearance = if let Some(layout) = layout {
+            if !layout.replace_artwork
+                && project
+                    .circuit(id)
+                    .unwrap()
+                    .circuit
+                    .appearance
+                    .as_ref()
+                    .is_some_and(|a| !a.shapes.is_empty())
+            {
+                return Err(target_error(
+                    field_error(
+                        "replace_artwork",
+                        "Set replace_artwork:true to replace custom shapes, or use update_appearance for binding edits.",
+                    ),
+                    id,
+                ));
+            }
+            Some(
+                layout
+                    .build(project, id, aliases, change)
+                    .map_err(|e| target_error(e, id))?,
+            )
+        } else {
+            None
+        };
         install(project, id, appearance, change)
     }
     fn resolve(&self, project: &Project, aliases: &Aliases) -> Result<Id> {
-        let target = match self {
-            Self::Id(id) | Self::Circuit(id) => Reference::Id(*id),
-            Self::Alias(name) | Self::CircuitAlias(name) => Reference::Alias(name.clone()),
-            Self::AgentId(id) | Self::OwnerAgentId(id) => Reference::AgentId(id.clone()),
+        let (field, target) = match self {
+            Self::Id(id) => ("id", Reference::Id(*id)),
+            Self::Circuit(id) => ("circuit", Reference::Id(*id)),
+            Self::Alias(name) => ("alias", Reference::Alias(name.clone())),
+            Self::CircuitAlias(name) => ("circuit_alias", Reference::Alias(name.clone())),
+            Self::AgentId(id) => ("agent_id", Reference::AgentId(id.clone())),
+            Self::OwnerAgentId(id) => ("owner_agent_id", Reference::AgentId(id.clone())),
         };
-        let (_, id) = target.resolve_in(project, AgentIdKind::Circuit, None, aliases)?;
+        let (_, id) = target
+            .resolve_in(project, AgentIdKind::Circuit, None, aliases)
+            .map_err(|mut e| {
+                e.details["field_path"] = field.into();
+                e.details["selector"] = json!(self);
+                e
+            })?;
         Ok(id)
     }
 }
 
-fn contacts(project: &Project, id: Id) -> BTreeMap<(Id, Id), Value> {
-    project
-        .circuits
-        .iter()
-        .flat_map(|def| {
-            def.circuit
-                .components
-                .iter()
-                .filter(move |c| c.kind == Kind::Subcircuit(id))
-                .map(|c| ((def.id, c.id), super::diff::contacts(def, c)))
-        })
-        .collect()
+fn target_error(mut error: Error, id: Id) -> Error {
+    error.details["circuit"] = id.into();
+    error
+}
+
+fn pin_error(mut error: Error, pin: Id) -> Error {
+    error.details["pin"] = pin.into();
+    error
 }
 
 fn install(
@@ -66,24 +98,17 @@ fn install(
     appearance: Option<Appearance>,
     change: &mut Value,
 ) -> Result<()> {
-    let before = contacts(project, id);
+    let before = Effects::capture(project, id);
     circuit(project, id)?.appearance = appearance;
     project.refresh_interfaces(false);
-    let interface = project.circuit(id).expect("resolved circuit").interface();
+    let def = project.circuit(id).expect("resolved circuit");
+    let interface = def.interface();
     change["circuit"] = id.into();
     change["bounds"] = json!([point(interface.min), point(interface.max)]);
     change["interface_ports"] = interface_ports(&interface);
-    let mut symbol = json!({});
-    crate::project::appearance::describe(&interface, &mut symbol);
-    change["slots"] = symbol["appearance"]["ports"].take();
-    change["parent_contacts"] = contacts(project, id)
-        .into_iter()
-        .filter_map(|(key, after)| {
-            let old = before.get(&key)?;
-            (old != &after)
-                .then(|| json!({"circuit":key.0,"component":key.1,"before":old,"after":after}))
-        })
-        .collect();
+    appearance::report(def, &interface, change)?;
+    change["materialized_default"] = change.get("default_appearance").is_some().into();
+    before.report(project, change);
     Ok(())
 }
 
@@ -92,7 +117,8 @@ fn install(
 pub struct Update {
     #[serde(flatten)]
     target: Target,
-    preserve_artwork: bool,
+    #[serde(default)]
+    materialize_default: bool,
     bindings: Vec<PortPlacement>,
 }
 impl Update {
@@ -103,52 +129,105 @@ impl Update {
         change: &mut Value,
     ) -> Result<()> {
         let id = self.target.resolve(project, aliases)?;
-        if !self.preserve_artwork || self.bindings.is_empty() {
-            return Err(super::field_error(
-                "bindings",
-                "Supply exact binding positions and preserve_artwork:true.",
+        let art = self
+            .edit(project, id, aliases, change)
+            .map_err(|e| target_error(e, id))?;
+        install(project, id, Some(art), change)
+    }
+
+    fn edit(
+        &self,
+        project: &Project,
+        id: Id,
+        aliases: &Aliases,
+        change: &mut Value,
+    ) -> Result<Appearance> {
+        let def = project.circuit(id).unwrap();
+        let default = def.circuit.appearance.is_none();
+        if default && !self.materialize_default {
+            return Err(field_error(
+                "materialize_default",
+                "Use materialize_default:true to fix default styling as custom artwork, or use set_appearance.",
             ));
         }
-        let def = project.circuit(id).unwrap();
-        let mut art = def
-            .circuit
-            .appearance
-            .clone()
-            .ok_or_else(|| invalid("update_appearance requires an existing custom symbol."))?;
-        let mut seen = BTreeSet::new();
+        if !default && self.bindings.is_empty() {
+            return Err(field_error(
+                "bindings",
+                "Supply at least one exact drawing position.",
+            ));
+        }
+        let mut art = def.editable_appearance();
+        let mut seen = BTreeMap::new();
         for (index, binding) in self.bindings.iter().enumerate() {
             let path = format!("bindings[{index}]");
-            let pin = binding
-                .pin
-                .component(project, id, aliases, true)
-                .map_err(|mut e| {
-                    e.details["field_path"] = path.as_str().into();
-                    e
-                })?;
-            aliases.resolved(id, pin.id, super::Role::Constraint, &format!("{path}.pin"));
-            let Some(pos) = binding.position else {
-                return Err(super::field_error(
-                    &path,
-                    "Specify an exact drawing position.",
-                ));
-            };
-            if binding.side.is_some()
-                || binding.offset.is_some()
-                || !seen.insert(pin.id)
-                || !art.ports.contains_key(&pin.id)
-            {
-                return Err(super::field_error(
-                    &path,
-                    "Bind each existing Pin once using only position.",
+            let pin = binding.resolve(project, id, aliases, &path)?;
+            if seen.insert(pin, index).is_some() || !art.ports.contains_key(&pin) {
+                return Err(pin_error(
+                    field_error(&format!("{path}.pin"), "Bind each existing Pin once."),
+                    pin,
                 ));
             }
-            art.ports.insert(pin.id, super::point(pos)?);
+            let (None, None, Some([x, y])) = (binding.side, binding.offset, binding.position)
+            else {
+                return Err(pin_error(
+                    field_error(
+                        &format!("{path}.position"),
+                        "Specify an exact drawing position only.",
+                    ),
+                    pin,
+                ));
+            };
+            let at = Point::new(x, y);
+            if !Appearance::valid_position(at) {
+                return Err(pin_error(
+                    field_error(
+                        &format!("{path}.position"),
+                        "Use a drawing position on the 10-unit grid within ±1,000,000.",
+                    ),
+                    pin,
+                ));
+            }
+            art.ports.insert(pin, at);
         }
-        if art.ports.values().collect::<BTreeSet<_>>().len() != art.ports.len() {
-            return Err(super::field_error(
-                "bindings",
-                "Symbol slots must be distinct.",
-            ));
+        if default {
+            let interface = def.default_interface();
+            let missing: Vec<_> = interface
+                .ports
+                .iter()
+                .filter(|p| {
+                    !seen.contains_key(&p.pin)
+                        && appearance::requires_replacement(&interface, p.offset)
+                })
+                .map(|p| p.pin)
+                .collect();
+            if !missing.is_empty() {
+                let mut error = field_error(
+                    "bindings",
+                    "Supply explicit editable positions for all off-grid default Pins.",
+                );
+                error.details["missing_pins"] = json!(missing);
+                return Err(error);
+            }
+            change["default_appearance"] = appearance::describe(def, &interface, false)?;
+        }
+        // Check the final assignment so two Pins can exchange slots in one edit.
+        let mut used = BTreeMap::new();
+        for (&pin, &at) in &art.ports {
+            if let Some(other) = used.insert(at, pin) {
+                let (pin, other) = if seen.contains_key(&pin) {
+                    (pin, other)
+                } else {
+                    (other, pin)
+                };
+                let path = seen.get(&pin).map_or_else(
+                    || "bindings".to_owned(),
+                    |i| format!("bindings[{i}].position"),
+                );
+                let mut error =
+                    pin_error(field_error(&path, "Symbol slots must be distinct."), pin);
+                error.details["conflicting_pin"] = other.into();
+                return Err(error);
+            }
         }
         art.validate(
             &def.circuit
@@ -158,8 +237,8 @@ impl Update {
                 .map(|p| p.id)
                 .collect(),
         )
-        .map_err(|s| super::field_error("bindings", &s))?;
-        install(project, id, Some(art), change)
+        .map_err(|message| field_error("bindings", &message))?;
+        Ok(art)
     }
 }
 
@@ -205,7 +284,13 @@ pub struct Layout {
     )]
     pin_labels: Option<bool>,
     #[serde(default)]
-    ports: Vec<PortPlacement>,
+    replace_artwork: bool,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    ports: Option<Vec<PortPlacement>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -238,19 +323,43 @@ struct PortPlacement {
     position: Option<[i32; 2]>,
 }
 
-fn grid(n: i32) -> Result<i32> {
+impl PortPlacement {
+    fn resolve(&self, project: &Project, owner: Id, aliases: &Aliases, path: &str) -> Result<Id> {
+        let field = format!("{path}.pin");
+        let pin = self
+            .pin
+            .component(project, owner, aliases, true)
+            .and_then(|p| {
+                if p.kind == Kind::Pin {
+                    Ok(p)
+                } else {
+                    Err(pin_error(invalid("Only Pins can be bound."), p.id))
+                }
+            })
+            .map_err(|mut e| {
+                e.details["field_path"] = field.as_str().into();
+                e.details["selector"] = json!(self.pin);
+                e
+            })?;
+        aliases.resolved(owner, pin.id, super::Role::Constraint, &field);
+        Ok(pin.id)
+    }
+}
+
+fn grid(n: i32, path: &str) -> Result<i32> {
     if !(0..=2000).contains(&n) || n % 10 != 0 {
-        return Err(invalid(
+        return Err(field_error(
+            path,
             "Use multiples of 10 from 0 to 2000 for symbol coordinates.",
         ));
     }
     Ok(n)
 }
 
-fn dimension(explicit: Option<i32>, auto: i32) -> Result<i32> {
-    let n = grid(explicit.unwrap_or((auto + 9) / 10 * 10))?;
+fn dimension(path: &str, explicit: Option<i32>, auto: i32) -> Result<i32> {
+    let n = grid(explicit.unwrap_or((auto + 9) / 10 * 10), path)?;
     if n < 20 {
-        return Err(invalid("Symbol dimensions must be at least 20."));
+        return Err(field_error(path, "Symbol dimensions must be at least 20."));
     }
     Ok(n)
 }
@@ -278,12 +387,19 @@ impl Layout {
             fill: None,
             stroke: None,
             pin_labels: Some(true),
-            ports: Vec::new(),
+            ports: None,
+            replace_artwork: false,
             require_all_pins: None,
         }
     }
 
-    fn build(&self, project: &Project, owner: Id, aliases: &Aliases) -> Result<Appearance> {
+    fn build(
+        &self,
+        project: &Project,
+        owner: Id,
+        aliases: &Aliases,
+        change: &mut Value,
+    ) -> Result<Appearance> {
         let def = project.circuit(owner).expect("resolved circuit");
         let title = self.title.as_deref().unwrap_or(&def.name);
         let pins: Vec<_> = def
@@ -294,23 +410,20 @@ impl Layout {
             .collect();
         let mut explicit = BTreeMap::new();
         let mut max = Point::ZERO;
-        for (index, port) in self.ports.iter().enumerate() {
-            let pin = port
-                .pin
-                .component(project, owner, aliases, true)
-                .map_err(|e| invalid(e.message))?;
-            aliases.resolved(
-                owner,
-                pin.id,
-                super::Role::Constraint,
-                &format!("ports[{index}].pin"),
-            );
-            if pin.kind != Kind::Pin || explicit.insert(pin.id, port).is_some() {
-                return Err(invalid("Bind each Pin at most once."));
+        for (index, port) in self.ports.iter().flatten().enumerate() {
+            let path = format!("ports[{index}]");
+            let pin = port.resolve(project, owner, aliases, &path)?;
+            if explicit.insert(pin, (index, port)).is_some() {
+                return Err(pin_error(
+                    field_error(&format!("{path}.pin"), "Bind each Pin at most once."),
+                    pin,
+                ));
             }
+            let coordinate =
+                |n, key| grid(n, &format!("{path}.{key}")).map_err(|e| pin_error(e, pin));
             match (port.side, port.offset, port.position) {
                 (Some(side), offset, None) => {
-                    let offset = grid(offset.unwrap_or(0))?;
+                    let offset = coordinate(offset.unwrap_or(0), "offset")?;
                     if vertical(side) {
                         max.y = max.y.max(offset);
                     } else {
@@ -318,18 +431,24 @@ impl Layout {
                     }
                 }
                 (None, None, Some([x, y])) => {
-                    max.x = max.x.max(grid(x)?);
-                    max.y = max.y.max(grid(y)?);
+                    max.x = max.x.max(coordinate(x, "position[0]")?);
+                    max.y = max.y.max(coordinate(y, "position[1]")?);
                 }
                 _ => {
-                    return Err(invalid(
-                        "Supply side with optional offset, or position alone.",
+                    return Err(pin_error(
+                        field_error(
+                            &path,
+                            "Supply side with optional offset, or position alone.",
+                        ),
+                        pin,
                     ));
                 }
             }
         }
 
-        if self.require_all_pins == Some(true) && explicit.len() != pins.len() {
+        let require_all = self.require_all_pins.unwrap_or(self.ports.is_some());
+        change["require_all_pins"] = require_all.into();
+        if require_all && explicit.len() != pins.len() {
             let mut error =
                 super::field_error("ports", "Bind every Pin when require_all_pins is true.");
             error.details["missing_pins"] = pins
@@ -343,7 +462,7 @@ impl Layout {
         let mut counts = [0; 4];
         let mut label_width = 0;
         for &pin in &pins {
-            let placement = explicit.get(&pin.id);
+            let placement = explicit.get(&pin.id).map(|e| e.1);
             let position = placement
                 .and_then(|p| p.position)
                 .map(|[x, y]| Point::new(x, y));
@@ -381,12 +500,14 @@ impl Layout {
         let text_width = title.chars().count() as i32 * 9 + 2 * label_width + 30;
         let size = Point::new(
             dimension(
+                "width",
                 width,
                 text_width
                     .max((max.x + 10).min(2000))
                     .max(pitch(Facing::North, Facing::South)),
             )?,
             dimension(
+                "height",
                 height,
                 60.max((max.y + 10).min(2000))
                     .max(pitch(Facing::West, Facing::East)),
@@ -398,22 +519,42 @@ impl Layout {
             ports: BTreeMap::new(),
             shapes: vec![],
         };
-        let mut used = BTreeSet::new();
+        let mut used = BTreeMap::new();
         // Reserve all exact locations before filling gaps, independent of request order.
         for &(pin, side, offset, position) in &slots {
             if let Some(p) = position.or_else(|| offset.map(|n| edge(side, n, size))) {
                 if p.x > size.x
                     || p.y > size.y
                     || (p.x != 0 && p.x != size.x && p.y != 0 && p.y != size.y)
-                    || !used.insert(p)
                 {
-                    return Err(invalid(
-                        "Port positions must be distinct points on the box boundary.",
+                    let field = if position.is_some() {
+                        "position"
+                    } else {
+                        "offset"
+                    };
+                    return Err(pin_error(
+                        field_error(
+                            &format!("ports[{}].{field}", explicit[&pin.id].0),
+                            "Port positions must be on the box boundary.",
+                        ),
+                        pin.id,
                     ));
+                }
+                if let Some(other) = used.insert(p, pin.id) {
+                    let mut error = pin_error(
+                        field_error(
+                            &format!("ports[{}]", explicit[&pin.id].0),
+                            "Symbol slots must be distinct.",
+                        ),
+                        pin.id,
+                    );
+                    error.details["conflicting_pin"] = other.into();
+                    return Err(error);
                 }
                 art.ports.insert(pin.id, p);
             }
         }
+        let mut generated = Vec::new();
         for &(pin, side, _, _) in &slots {
             if art.ports.contains_key(&pin.id) {
                 continue;
@@ -424,11 +565,30 @@ impl Layout {
                 .chain((20..length).step_by(20))
                 .chain([0, length])
                 .map(|n| edge(side, n, size))
-                .find(|&p| used.insert(p))
-                .ok_or_else(|| invalid("No free port position on this edge."))?;
+                .find(|p| !used.contains_key(p))
+                .ok_or_else(|| {
+                    pin_error(
+                        field_error("ports", "No free port position on this edge."),
+                        pin.id,
+                    )
+                })?;
+            used.insert(p, pin.id);
+            generated.push(pin.id);
             art.ports.insert(pin.id, p);
         }
         let ink = self.stroke.unwrap_or([23, 39, 56]);
+        let fill = self.fill.unwrap_or([244, 248, 252]);
+        let pin_labels = self.pin_labels.unwrap_or(true);
+        let ports: Vec<_> = slots
+            .iter()
+            .map(|(pin, side, _, _)| {
+                let at = art.ports[&pin.id];
+                json!({"pin":{"id":pin.id},"side":side,"offset":if vertical(*side){at.y}else{at.x}})
+            })
+            .collect();
+        change["generated_pins"] = json!(generated);
+        change["recipe"] = json!({"width":size.x,"height":size.y,"title":title,
+            "fill":fill,"stroke":ink,"pin_labels":pin_labels,"ports":ports,"require_all_pins":require_all});
         art.add(
             Geometry::Rect {
                 a: Point::ZERO,
@@ -436,12 +596,12 @@ impl Layout {
                 radius: 0,
             },
             Paint {
-                fill: Some(self.fill.unwrap_or([244, 248, 252])),
+                fill: Some(fill),
                 stroke: Some(ink),
                 width: 2,
             },
         )
-        .ok_or_else(|| invalid("Invalid symbol rectangle."))?;
+        .ok_or_else(|| field_error("width", "Invalid symbol rectangle."))?;
         text(
             &mut art,
             title,
@@ -450,14 +610,16 @@ impl Layout {
             size,
             ink,
             true,
-        )?;
-        if self.pin_labels.unwrap_or(true) {
+        )
+        .map_err(|e| field_error("title", &e.message))?;
+        if pin_labels {
             for (pin, side, _, _) in slots {
-                label(&mut art, pin, side, size, ink)?;
+                label(&mut art, pin, side, size, ink)
+                    .map_err(|e| pin_error(field_error("pin_labels", &e.message), pin.id))?;
             }
         }
         art.validate(&pins.iter().map(|p| p.id).collect())
-            .map_err(invalid)?;
+            .map_err(|s| field_error("ports", &s))?;
         Ok(art)
     }
 }
@@ -500,7 +662,7 @@ fn text(
     };
     let at = Point::new(
         at.x.clamp(left, size.x - width + left),
-        text_baseline(at.y, pixels, size.y),
+        (at.y + pixels / 2 - 1).max(pixels).min(size.y - 3),
     );
     let font = ArtworkFont {
         size: pixels as u8,

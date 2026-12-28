@@ -107,6 +107,33 @@ fn named(value: &Value, path: &str) -> Result<()> {
     Ok(())
 }
 
+// A flattened operation otherwise reports only the enclosing operation on
+// malformed drawing coordinates. Keep the original selector and slot index.
+fn check_binding(item: &Value, path: &str) -> Result<()> {
+    use crate::project::patch::connect::Target;
+    let selector = &item["pin"];
+    let error = |key: &str, message: String| {
+        let mut e = invalid(&format!("{path}.{key}"), message);
+        if selector.is_object() {
+            e.details["selector"] = selector.clone();
+        }
+        e
+    };
+    named(selector, &format!("{path}.pin"))?;
+    Target::deserialize(selector).map_err(|e| error("pin", e.to_string()))?;
+    for (key, value) in item.as_object().expect("named binding") {
+        match key.as_str() {
+            "pin" => continue,
+            "side" => slew_core::Facing::deserialize(value).map(|_| ()),
+            "offset" => i32::deserialize(value).map(|_| ()),
+            "position" => <[i32; 2]>::deserialize(value).map(|_| ()),
+            _ => return Err(error(key, "Unknown binding field.".into())),
+        }
+        .map_err(|e| error(key, e.to_string()))?;
+    }
+    Ok(())
+}
+
 fn check_arguments(tool: &str, args: &Value) -> Result<()> {
     named(args, "arguments")?;
     if tool == "simulation_plugin_action"
@@ -214,6 +241,34 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                     continue;
                 }
                 let child = format!("{path}.{key}");
+                if edit && value["op"] == "update_appearance" && key == "preserve_artwork" {
+                    return Err(invalid(
+                        &child,
+                        "Binding edits always preserve artwork. Omit preserve_artwork.",
+                    ));
+                }
+                if edit
+                    && (field == "appearance"
+                        || matches!(
+                            value["op"].as_str(),
+                            Some("set_appearance" | "update_appearance")
+                        ))
+                {
+                    match key.as_str() {
+                        "replace_artwork"
+                        | "materialize_default"
+                        | "require_all_pins"
+                        | "pin_labels" => bool::deserialize(item).map(|_| ()),
+                        "width" | "height" => i32::deserialize(item).map(|_| ()),
+                        "fill" | "stroke" => slew_core::Rgb::deserialize(item).map(|_| ()),
+                        "title" => String::deserialize(item).map(|_| ()),
+                        "ports" | "bindings" if !item.is_array() => {
+                            return Err(invalid(&child, "Expected a list of Pin bindings."));
+                        }
+                        _ => Ok(()),
+                    }
+                    .map_err(|e| invalid(&child, e))?;
+                }
                 if edit
                     && (field == "routing"
                         || (field == "policy"
@@ -342,6 +397,10 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                         &format!("{child}.index"),
                         "Expected a nonnegative level index.",
                     ));
+                }
+                if edit && matches!(field, "ports" | "bindings") {
+                    check_binding(item, &child)?;
+                    continue;
                 }
                 if edit
                     && matches!(

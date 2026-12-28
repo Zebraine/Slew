@@ -105,6 +105,7 @@ impl Session {
             "interface_bounds",
             "interface_size",
             "appearance",
+            "artwork",
             "plugin_sources",
         ];
         if let Some(field) = fields
@@ -115,6 +116,7 @@ impl Session {
             return Err(Error::invalid(format!("Unknown snapshot field {field}.")));
         }
         let wants = |field: &str| fields.is_none_or(|keys| keys.iter().any(|k| k == field));
+        let artwork = fields.is_some() && wants("artwork");
         let mut result = self.summary(id);
         let mut circuits = Vec::with_capacity(self.project.circuits.len());
         let mut manifests = instances::Manifests::new(&self.path, self.wasm_cache.as_deref());
@@ -154,11 +156,14 @@ impl Session {
                 "custom_appearance":def.circuit.appearance.is_some(),
                 "components": components, "wires": wires, "interface_ports": interface_ports(&interface)
             });
-            appearance::describe(&interface, &mut circuit);
-            circuit
-                .as_object_mut()
-                .unwrap()
-                .retain(|key, _| identity.contains(&key.as_str()) || wants(key));
+            circuit["interface_bounds"] = json!([point(interface.min), point(interface.max)]);
+            circuit["interface_size"] = json!(point(interface.max - interface.min));
+            if wants("appearance") || artwork {
+                circuit["appearance"] = appearance::describe(def, &interface, artwork)?;
+            }
+            circuit.as_object_mut().unwrap().retain(|key, _| {
+                identity.contains(&key.as_str()) || wants(key) || (key == "appearance" && artwork)
+            });
             circuits.push(circuit);
         }
         result["circuits"] = circuits.into();

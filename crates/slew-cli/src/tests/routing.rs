@@ -7,6 +7,7 @@ mod diagnostics;
 mod guided;
 mod strict;
 mod subcircuits;
+mod symbols;
 
 struct Board {
     service: Service,
@@ -319,7 +320,7 @@ fn w1_diff_projects_document_changes_even_when_placement_is_identical() {
         {"op":"write_rom","target":{"id":1},"circuit":1,"address":2,"mode":"overlay","words":[3,3]},
         {"op":"edit_pla","target":{"id":2},"circuit":1,"cells":[{"plane":"and","row":0,"column":0,"value":"inverted"}]},
         {"op":"set_circuit_label","circuit":2,"text":"cell"},
-        {"op":"set_appearance","circuit":2,"width":100,"height":60,"title":"B"},
+        {"op":"set_appearance","circuit":2,"width":100,"height":60,"title":"B","replace_artwork":true},
         {"op":"move_component","circuit":1,"id":3,"position":[700,0]},
         {"op":"update_component","circuit":1,"id":1,"properties":{"label":"image"}}
     ]),true).unwrap();

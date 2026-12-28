@@ -232,6 +232,7 @@ impl AutoPartition {
                 checks: vec![],
                 planning: result.planning,
                 value: json!({}),
+                fixed_parents: BTreeSet::new(),
                 routed: BTreeMap::new(),
             };
             let group_error = |mut e: Error| {
@@ -258,9 +259,14 @@ impl AutoPartition {
             }
             if circuit(project, child)?.appearance.is_none() {
                 let layout = Layout::labeled(child);
+                let mut package = json!({});
                 layout
                     .target
-                    .apply(project, aliases, Some(&layout), &mut json!({}))?;
+                    .apply(project, aliases, Some(&layout), &mut package)
+                    .map_err(group_error)?;
+                if result.planning {
+                    step.value["recipe"] = package["recipe"].take();
+                }
             }
             plan.finish(project, aliases, ids, &mut step)
                 .map_err(group_error)?;
@@ -280,7 +286,7 @@ impl AutoPartition {
                 continue;
             }
             extracted.push(json!({"circuit_id":child,"name":spec.name,"component_count":spec.components.len(),"port_count":ports,
-                "boundary_pins":step.value["boundary_pins"],"slots":step.value["slots"],"generated_components":count-spec.components.len(),"moved_components":step.value["moved_components"].take(),
+                "boundary_pins":step.value["boundary_pins"],"slots":step.value["slots"],"symbol":step.value["symbol"],"generated_components":count-spec.components.len(),"moved_components":step.value["moved_components"].take(),
                 "routing":step.value["routing"],"instance_id":step.value["instance_id"],"position":step.value["position"]}));
         }
         aliases.prefix.clear();

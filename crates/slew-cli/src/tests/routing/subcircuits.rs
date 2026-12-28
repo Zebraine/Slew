@@ -1,9 +1,9 @@
 use super::{Board, Request, json};
 
 #[test]
-fn appearance_snapshot_round_trips_package_style_and_all_four_sides() {
+fn w4_recipe_replays_all_four_sides_without_snapshot_inference() {
     let mut board = Board::new();
-    board.patch(json!([
+    let reply = board.patch(json!([
         {"op":"add_component","circuit":1,"kind":"Pin","position":[0,0],"properties":{"label":"A"}},
         {"op":"add_component","circuit":1,"kind":"Pin","position":[0,60],"properties":{"label":"B"}},
         {"op":"add_component","circuit":1,"kind":"Pin","position":[0,120],"properties":{"label":"S"}},
@@ -15,38 +15,40 @@ fn appearance_snapshot_round_trips_package_style_and_all_four_sides() {
     let before = board.snapshot();
     let circuit = &before["circuits"][0];
     let symbol = &circuit["appearance"];
-    assert_eq!(
-        symbol,
-        &json!({
-            "custom":true, "bounds":[[0,0],[140,80]], "size":[140,80],
-            "anchor":[0,0], "facing":"east", "shape_count":6,
-            "width":140, "height":80, "title":"Select", "fill":[1,2,3], "stroke":[5,6,7], "pin_labels":true,
-            "ports":[
-                {"pin":1,"label":"A","bits":1,"output":false,"offset":[0,10],"position":[0,10],"side":"west"},
-                {"pin":2,"label":"B","bits":1,"output":false,"offset":[60,0],"position":[60,0],"side":"north"},
-                {"pin":3,"label":"S","bits":1,"output":false,"offset":[100,80],"position":[100,80],"side":"south"},
-                {"pin":4,"label":"Y","bits":1,"output":true,"offset":[140,40],"position":[140,40],"side":"east"}
-            ]
-        })
-    );
-    assert_eq!(symbol["bounds"], circuit["interface_bounds"]);
-    assert_eq!(symbol["size"], circuit["interface_size"]);
-    let ports: Vec<_> = symbol["ports"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| json!({"pin":{"id":p["pin"]}, "position":p["position"]}))
-        .collect();
-    board
-        .patch(
-            json!([{
-                "op":"set_appearance","circuit":1,"ports":ports,
-                "width":symbol["width"],"height":symbol["height"],"title":symbol["title"],
-                "fill":symbol["fill"],"stroke":symbol["stroke"],"pin_labels":symbol["pin_labels"]
-            }]),
-            false,
-        )
-        .unwrap();
+    assert_eq!(symbol["kind"], "custom");
+    assert_eq!(symbol["shape_count"], 6);
+    assert_eq!(symbol["local_bounds"], circuit["interface_bounds"]);
+    assert_eq!(symbol["drawing_bounds"], json!([[0, 0], [140, 80]]));
+    let set = &reply["changes"][4];
+    assert_eq!(set["slots"], symbol["ports"]);
+    assert_eq!(set["generated_pins"], json!([1]));
+    assert_eq!(set["require_all_pins"], true);
+    for (i, (side, at)) in [
+        ("west", [0, 10]),
+        ("north", [60, 0]),
+        ("south", [100, 80]),
+        ("east", [140, 40]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let port = &symbol["ports"][i];
+        assert_eq!(port["geometric_side"], side);
+        assert_eq!(port["agent_id"], circuit["components"][i]["agent_id"]);
+        assert_eq!(port["drawing"], json!(at));
+        assert_eq!(port["editable_drawing"], port["drawing"]);
+        assert_eq!(port["drawing"], port["offset"]);
+    }
+    let mut recipe = set["recipe"].clone();
+    for field in ["width", "height", "title", "fill", "stroke", "pin_labels"] {
+        assert!(symbol.get(field).is_none());
+        assert!(recipe.get(field).is_some());
+    }
+    assert_eq!(recipe["title"], "Select");
+    recipe["op"] = "set_appearance".into();
+    recipe["circuit"] = 1.into();
+    recipe["replace_artwork"] = true.into();
+    board.patch(json!([recipe]), false).unwrap();
     assert_eq!(board.snapshot(), before);
 }
 
@@ -58,7 +60,7 @@ fn symbol_layout_binds_pins_and_keeps_parent_wires_across_save_and_reset() {
         {"op":"add_component","circuit_alias":"cell","kind":"Pin","position":[0,0],"properties":{"label":"Data"}},
         {"op":"add_component","circuit_alias":"cell","kind":"Pin","position":[0,60],"properties":{"label":"Enable"},"alias":"en"},
         {"op":"add_component","circuit_alias":"cell","kind":"Pin","position":[100,0],"properties":{"label":"Result","output":true,"facing":"west"}},
-        {"op":"set_appearance","circuit_alias":"cell","width":140,"height":80,"title":"Mux","fill":[1,2,3],"stroke":[5,6,7],
+        {"op":"set_appearance","circuit_alias":"cell","width":140,"height":80,"title":"Mux","require_all_pins":false,"fill":[1,2,3],"stroke":[5,6,7],
             "ports":[{"pin":{"alias":"en"},"side":"west","offset":10},{"pin":{"label":"Result"},"position":[140,40]}]},
         {"op":"add_component","circuit":1,"kind":"subcircuit","circuit_target_alias":"cell","position":[100,100]},
         {"op":"add_raw_wire","circuit":1,"from":[0,110],"to":[100,110]}
@@ -99,19 +101,22 @@ fn symbol_layout_binds_pins_and_keeps_parent_wires_across_save_and_reset() {
         json!([{"pin":{"id":1},"side":"south"},{"pin":{"id":1},"side":"north"}]),
         json!([{"pin":{"label":"missing"},"side":"north"}]),
     ] {
-        let err = board.patch(json!([{"op":"reset_appearance","circuit":cid},{"op":"set_appearance","circuit":cid,"width":100,"height":60,"ports":bad}]),false).unwrap_err();
+        let err = board.patch(json!([{"op":"reset_appearance","circuit":cid},{"op":"set_appearance","circuit":cid,"width":100,"height":60,"require_all_pins":false,"ports":bad}]),false).unwrap_err();
         assert_eq!(err.code, "invalid_edit");
         assert_eq!(err.details["op_index"], 1);
         assert_eq!(before, board.snapshot());
     }
-    let restyled = board.patch(json!([{"op":"set_appearance","agent_id":cell["agent_id"],"ports":[{"pin":{"agent_id":cell["components"][1]["agent_id"]},"side":"north"}],"title":"","pin_labels":false}]),false).unwrap();
+    let restyled = board.patch(json!([{"op":"set_appearance","agent_id":cell["agent_id"],"replace_artwork":true,"require_all_pins":false,"ports":[{"pin":{"agent_id":cell["components"][1]["agent_id"]},"side":"north"}],"title":"","pin_labels":false}]),false).unwrap();
     assert_eq!(
         restyled["changes"][0]["interface_ports"][1]["offset"],
         json!([10, 0])
     );
     let snapshot = board.snapshot();
     let appearance = &snapshot["circuits"][1]["appearance"];
-    assert_eq!(appearance["pin_labels"], false);
+    assert_eq!(restyled["changes"][0]["recipe"]["pin_labels"], false);
+    assert_eq!(restyled["changes"][0]["recipe"]["title"], "");
+    assert_eq!(appearance["shape_count"], 1);
+    assert!(appearance.get("pin_labels").is_none());
     assert!(appearance.get("title").is_none());
     assert_eq!(snapshot["circuits"][0]["wires"], *wires);
     let reset = board
@@ -416,6 +421,15 @@ fn cut_is_reviewable_before_blocked_guides_and_partition_replays_explicit_slots(
     for k in ["group_index", "boundary_index", "net_index"] {
         assert_eq!(err.details[k], 0);
     }
+    let mut off_grid = group.clone();
+    off_grid["boundaries"][0]["symbol_at"] = json!([0, 15]);
+    let invalid = b.patch(submit(&off_grid), false).unwrap_err();
+    assert_eq!(
+        invalid.details["field_path"],
+        "groups[0].boundaries[0].symbol_at"
+    );
+    assert_eq!(invalid.details["boundary_index"], 0);
+    assert_eq!(invalid.details["group_index"], 0);
     let mut collision = group.clone();
     collision["position"] = json!([0, -20]);
     let blocked = b.patch(submit(&collision), false).unwrap_err();

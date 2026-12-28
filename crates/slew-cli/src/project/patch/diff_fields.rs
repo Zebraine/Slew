@@ -12,11 +12,7 @@ pub(super) struct Fields {
 }
 
 fn artwork(a: &Appearance) -> Value {
-    let shapes: Vec<_> = a
-        .shapes
-        .iter()
-        .map(|s| json!({"id":s.id,"geometry":s.geometry,"paint":s.paint}))
-        .collect();
+    let shapes = crate::project::appearance::shapes(a);
     json!({"anchor":a.anchor,"facing":a.facing,"ports":a.ports,"shapes":shapes})
 }
 
@@ -69,6 +65,11 @@ impl Fields {
                 b.and_then(|s| s.appearance.as_ref()),
             );
             if art.0 != art.1 {
+                for (pin, before, after) in
+                    appearance::binding_changes(art.0.map(|a| &a.ports), art.1.map(|a| &a.ports))
+                {
+                    self.add(||json!({"field":"binding","circuit":circuit,"pin":pin,"before":before,"after":after}));
+                }
                 self.add(||json!({"field":"artwork","circuit":circuit,"before":art.0.map(artwork),"after":art.1.map(artwork)}));
             }
             let mut parts = BTreeMap::new();

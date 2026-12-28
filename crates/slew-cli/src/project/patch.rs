@@ -285,6 +285,8 @@ struct Change {
     checks: Vec<connect::Verification>,
     planning: bool,
     value: Value,
+    // Reconciling a custom symbol can bring a new Pin onto a wire interior.
+    fixed_parents: BTreeSet<Id>,
     // Final wire IDs and coordinates are only known after batch normalization.
     routed: BTreeMap<Id, Vec<Id>>,
 }
@@ -323,6 +325,7 @@ impl ProjectOp {
             checks: vec![],
             planning,
             value: serde_json::to_value(self).expect("JSON edit"),
+            fixed_parents: BTreeSet::new(),
             routed: BTreeMap::new(),
         };
         let change = &mut result.value;
@@ -605,7 +608,13 @@ impl ProjectOp {
             }
         }
         if pin_edit {
+            let effects = (!matches!(self, LayoutCircuit(_))).then(|| {
+                appearance::Effects::capture(project, result.value["circuit"].as_u64().unwrap())
+            });
             project.refresh_interfaces_with(!matches!(self, LayoutCircuit(_)), branch);
+            if let Some(effects) = effects {
+                effects.report(project, &mut result.value);
+            }
         }
         if !branches.is_empty() {
             record_branches(project, ids, previous, branches)?;
@@ -613,6 +622,9 @@ impl ProjectOp {
         let value = &result.value;
         let owner = value["circuit"].as_u64().unwrap_or(0);
         let id = value["id"].as_u64().unwrap_or(0);
+        if pin_edit || self.is_appearance() {
+            appearance::Effects::record(&mut ids.journal, owner, value);
+        }
         let selector = if value.get("alias").is_some() {
             "alias"
         } else if value.get("agent_id").is_some() {
@@ -688,7 +700,14 @@ impl ProjectOp {
                     | RenameCircuit { .. }
             )
         {
+            let custom_pin_edit = pin_edit
+                && project
+                    .circuit(owner)
+                    .is_some_and(|d| d.circuit.appearance.is_some());
             for cid in ids.journal.changed_interfaces(project) {
+                if custom_pin_edit {
+                    result.fixed_parents.insert(cid);
+                }
                 ids.sync_wires(cid, &project.circuit(cid).unwrap().circuit);
             }
         }
@@ -902,8 +921,10 @@ fn preview(
         let unchanged = original.circuit(def.id).is_some_and(|old| {
             old.circuit == def.circuit
                 || (old.circuit.wires == def.circuit.wires
-                    && ops.iter().any(|op| {
-                        op.preserves_wires() || matches!(op, ProjectOp::LayoutCircuit(_))
+                    && ops.iter().zip(&changes).any(|(op, change)| {
+                        op.preserves_wires()
+                            || matches!(op, ProjectOp::LayoutCircuit(_))
+                            || change.fixed_parents.contains(&def.id)
                     })
                     && !ops
                         .iter()

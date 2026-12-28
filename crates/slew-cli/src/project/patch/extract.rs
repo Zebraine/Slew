@@ -419,7 +419,7 @@ impl Spec {
                 &format!("{}boundary_pins[{}].id", aliases.prefix, pins.len()),
             )?;
             if let Some(slot) = choice.and_then(|c| c.symbol_at) {
-                slots.push(json!({"pin":{"id":id},"position":slot}));
+                slots.push((boundary_index, id, slot));
             }
             if result.planning {
                 let endpoints = |ports: &[Port]| {
@@ -468,17 +468,42 @@ impl Spec {
                     "The child is the implicit appearance target.",
                 ));
             }
-            fields
-                .entry("ports")
-                .or_insert(json!([]))
-                .as_array_mut()
-                .ok_or_else(|| invalid("Use a list of appearance ports."))?
-                .extend(slots);
+            let mut boundaries = BTreeMap::new();
+            if !slots.is_empty() {
+                let ports = fields
+                    .entry("ports")
+                    .or_insert(json!([]))
+                    .as_array_mut()
+                    .ok_or_else(|| {
+                        super::field_error("appearance.ports", "Use a list of appearance ports.")
+                    })?;
+                for (index, pin, slot) in slots {
+                    boundaries.insert(pin, index);
+                    ports.push(json!({"pin":{"id":pin},"position":slot}));
+                }
+            }
             let layout = super::appearance::Layout::deserialize(Value::Object(fields))
                 .map_err(|e| super::field_error("appearance", &e.to_string()))?;
+            let mut package = json!({});
             layout
                 .target
-                .apply(project, aliases, Some(&layout), &mut json!({}))?;
+                .apply(project, aliases, Some(&layout), &mut package)
+                .map_err(|mut e| {
+                    let path = e.details["field_path"].as_str().unwrap_or("ports");
+                    if let Some(index) = e.details["pin"]
+                        .as_u64()
+                        .and_then(|pin| boundaries.get(&pin))
+                    {
+                        e.details["boundary_index"] = (*index).into();
+                        e.details["field_path"] = format!("boundaries[{index}].symbol_at").into();
+                    } else {
+                        e.details["field_path"] = format!("appearance.{path}").into();
+                    }
+                    e
+                })?;
+            if result.planning {
+                change["recipe"] = package["recipe"].take();
+            }
         }
         check_limits(project)?;
         // Place every body before routing so later Pins cannot obscure earlier paths.
@@ -572,18 +597,14 @@ impl Reconnect {
             options: self.routing,
             ..Default::default()
         };
-        let mut symbol = json!({});
-        crate::project::appearance::describe(
-            &project.circuit(self.child).unwrap().interface(),
-            &mut symbol,
-        );
-        value["slots"] = symbol["appearance"]["ports"].take();
+        let def = project.circuit(self.child).unwrap();
+        crate::project::appearance::report(def, &def.interface(), value)?;
         if change.planning {
             let slots = value["slots"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|s| (s["pin"].as_u64().unwrap(), s["position"].clone()))
+                .map(|s| (s["pin"].as_u64().unwrap(), s["drawing"].clone()))
                 .collect::<BTreeMap<_, _>>();
             for b in value["boundaries"].as_array_mut().unwrap() {
                 b["symbol_at"] = slots[&b["pin"].as_u64().unwrap()].clone();
