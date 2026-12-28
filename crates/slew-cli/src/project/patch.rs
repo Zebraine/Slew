@@ -389,7 +389,16 @@ impl ProjectOp {
                 guide,
             } => {
                 options
-                    .apply(project, scope, [from, to].into_iter(), guide, aliases, ids)?
+                    .apply(project, scope, [from, to].into_iter(), guide, aliases, ids)
+                    .map_err(|mut e| {
+                        if let Some(path) = e.details["field_path"].as_str() {
+                            e.details["field_path"] = path
+                                .replace("endpoints[0]", "from")
+                                .replace("endpoints[1]", "to")
+                                .into();
+                        }
+                        e
+                    })?
                     .record(&mut result);
             }
             ConnectNet {

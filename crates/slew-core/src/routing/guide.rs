@@ -211,8 +211,11 @@ impl Layout<'_> {
         terminals: &[&Terminal<'_>],
         guide: &RouteGuide,
     ) -> Result<Route, RouteError> {
-        if terminals.iter().any(|t| !routable(t.point)) {
-            return Err(RouteError::InvalidEndpoint);
+        if let Some(t) = terminals.iter().find(|t| !routable(t.point)) {
+            return Err(RouteError::OffGrid {
+                port: (t.component.id, t.index),
+                point: t.point,
+            });
         }
         let requested = terminals.iter().map(|t| t.net).collect();
         let mut leg = search::Leg {
@@ -252,7 +255,10 @@ impl search::Leg<'_> {
                     .iter()
                     .any(|(_, body)| body.inside(point))
             {
-                return Err(RouteError::BlockedAt { point, waypoint });
+                return Err(RouteError::BlockedAt {
+                    blocker: Box::new(self.blocker(point, point, point, true)),
+                    waypoint,
+                });
             }
         }
         Ok(())
@@ -276,11 +282,20 @@ impl search::Leg<'_> {
                         &plan.wires,
                         None,
                     )
-                    .ok_or(RouteError::BlockedAt { point: b, waypoint })?
+                    .map_err(|mut f| {
+                        f.start = Some(a);
+                        f.destination = Some(b);
+                        f.waypoint = waypoint;
+                        RouteError::SearchFailed(f)
+                    })?
                 }
-                RouteMode::Direct => self
-                    .direct(a, b, guide.corner)
-                    .map_err(|point| RouteError::BlockedAt { point, waypoint })?,
+                RouteMode::Direct => {
+                    self.direct(a, b, guide.corner)
+                        .map_err(|blocker| RouteError::BlockedAt {
+                            blocker: Box::new(blocker),
+                            waypoint,
+                        })?
+                }
             };
             plan.wires.append(&mut path);
         }
@@ -294,7 +309,7 @@ impl search::Leg<'_> {
         corner: RouteCorner,
         protected: &[(Point, Point)],
         preferred: Option<Rect>,
-    ) -> Option<Vec<(Point, Point)>> {
+    ) -> Result<Vec<(Point, Point)>, Box<SearchFailure>> {
         // Search reconstructs goal-to-start. Simplify only this leg so every
         // resolved waypoint remains a fixed endpoint.
         let mut path = self.path(starts, window, corner, preferred)?;
@@ -303,7 +318,7 @@ impl search::Leg<'_> {
             *edge = (edge.1, edge.0);
         }
         self.layout.simplify(&mut path, protected);
-        Some(path)
+        Ok(path)
     }
 
     fn direct(
@@ -311,7 +326,7 @@ impl search::Leg<'_> {
         a: Point,
         b: Point,
         corner: RouteCorner,
-    ) -> Result<Vec<(Point, Point)>, Point> {
+    ) -> Result<Vec<(Point, Point)>, Blocker> {
         let attempt = |horizontal| {
             let [_, elbow, _] = Circuit::route(a, b, horizontal);
             let mut path = Vec::new();

@@ -216,3 +216,44 @@ fn connect_net_accepts_two_terminals_and_rejects_ambiguous_or_malformed_guides()
         preview["changes"]
     );
 }
+
+#[test]
+fn unguided_retry_keeps_request_indices_and_search_evidence() {
+    let mut b = Board::new();
+    let mut ops = vec![];
+    for (x, y) in [
+        (0, 0),
+        (500, 0),
+        (0, 200),
+        (200, 200),
+        (10, 200),
+        (0, 190),
+        (0, 210),
+    ] {
+        ops.push(json!({"op":"add_component","kind":"Pin","position":[x,y],"circuit":1}));
+    }
+    b.patch(json!(ops), false).unwrap();
+    let endpoints = json!([{"id":3,"port":0},{"id":4,"port":0}]);
+    let mut op = json!({"op":"route_nets","circuit":1,"nets":[{"endpoints":[{"id":1,"port":0},{"id":2,"port":0}]},{"endpoints":endpoints}]});
+    let err = b.patch(json!([op]), false).unwrap_err();
+    assert_eq!(err.code, "route_blocked");
+    let d = err.details;
+    assert_eq!(d["net_index"], 1);
+    assert_eq!(d["blocked_nets"], json!([1]));
+    assert_eq!(d["ports"], json!([[3, 0], [4, 0]]));
+    assert_eq!(d["attribution"], "exact");
+    assert_eq!(d["reason"], "window_exhausted");
+    assert_eq!(d["search"]["pop_limit"], 40000);
+    assert!(d["search"]["pops_used"].as_u64().unwrap() > 0);
+    assert!(d["blockers"][0]["component_id"].is_number());
+    assert!(d.get("conflict_point").is_none());
+    op["nets"][1]["route_mode"] = "guided".into();
+    let d = b.patch(json!([op]), true).unwrap_err().details;
+    assert_eq!(d["leg"]["to"], json!([200, 200]));
+    assert!(d.get("conflict_point").is_none());
+    op["nets"][1]["endpoints"][1]["port"] = "missing".into();
+    let d = b.patch(json!([op]), true).unwrap_err().details;
+    assert_eq!(d["field_path"], "nets[1].endpoints[1].port");
+    assert_eq!(d["endpoint_index"], 1);
+    assert_eq!(d["net_index"], 1);
+}

@@ -27,9 +27,11 @@ impl Layout<'_> {
                 .unwrap(),
         };
         let mut plan = Route::default();
+        let mut failed = None;
         for t in terminals {
             // Prefer the requested terminal. An already wired group may have
             // another accessible terminal even if this one is boxed in.
+            let mut blockers = Vec::new();
             let Some((start, tunnel)) = std::iter::once(*t)
                 .chain(
                     self.nets
@@ -37,12 +39,20 @@ impl Layout<'_> {
                         .iter()
                         .filter(|p| p.net == t.net && p.point != t.point),
                 )
-                .find_map(|p| self.stub(p, &label, bits, &plan).map(|c| (p.point, c)))
+                .find_map(|p| {
+                    self.stub(p, &label, bits, &plan, &mut blockers)
+                        .map(|c| (p.point, c))
+                })
             else {
+                let error = RouteError::StubFailed {
+                    start: t.point,
+                    blockers,
+                };
                 if allow_taps {
+                    failed = Some(error);
                     continue;
                 }
-                return Err(RouteError::Blocked);
+                return Err(error);
             };
             plan.wires.push((start, tunnel.position));
             plan.tunnels.push(tunnel);
@@ -52,7 +62,7 @@ impl Layout<'_> {
         // become obstacles and all their anchors form one logical trunk.
         if plan.tunnels.len() != terminals.len() {
             if plan.tunnels.len() < 2 {
-                return Err(RouteError::Blocked);
+                return Err(failed.expect("at least one stub failed"));
             }
             let mut c = self.circuit.clone();
             let mut anchor = None;
@@ -79,6 +89,7 @@ impl Layout<'_> {
         label: &str,
         bits: u8,
         plan: &Route,
+        blockers: &mut Vec<Blocker>,
     ) -> Option<Component> {
         let p = terminal.point;
         if !routable(p) {
@@ -98,7 +109,26 @@ impl Layout<'_> {
             for length in 1..=4 {
                 let previous = q;
                 q = q + step;
-                if !routable(q) || !self.clears_bodies(previous, q) {
+                if !routable(q) {
+                    break;
+                }
+                let mut rejection = Blocker {
+                    reason: "body",
+                    point: q,
+                    segment: (p, q),
+                    component: None,
+                    wire: None,
+                    foreign_net: None,
+                    bounds: None,
+                };
+                if let Some(i) = self.blocking_bodies(previous, q).next() {
+                    let (id, body) = self.bodies[i];
+                    rejection.component = Some(id);
+                    rejection.point = body.nearest(q);
+                    rejection.bounds = Some((body.min, body.max));
+                    if blockers.len() < 8 {
+                        blockers.push(rejection);
+                    }
                     break;
                 }
                 if length < 2 {
@@ -113,19 +143,50 @@ impl Layout<'_> {
                 // open stub may touch an existing conductor only at its root.
                 let stub = Rect::new(p + dir.transform(Point::new(1, 0)), q);
                 let touches = |r: Rect| r.touches(bounds) || r.touches(stub);
-                if self.bodies.iter().any(|(_, b)| b.touches(bounds))
-                    || self.pins.keys().any(|&pin| stub.contains(pin))
-                    || self
-                        .circuit
-                        .wires
-                        .iter()
-                        .any(|w| touches(Rect::new(w.a, w.b)))
-                    || plan.tunnels.iter().any(|t| touches(Rect::body(t)))
-                    || plan.wires.iter().any(|&(a, b)| touches(Rect::new(a, b)))
+                if let Some(&(id, body)) = self.bodies.iter().find(|(_, b)| b.touches(bounds)) {
+                    rejection.component = Some(id);
+                    rejection.point = body.nearest(q);
+                    rejection.bounds = Some((body.min, body.max));
+                } else if let Some((&pin, &net)) =
+                    self.pins.iter().find(|(pin, _)| stub.contains(**pin))
                 {
-                    continue;
+                    rejection.reason = "foreign_contact";
+                    rejection.point = pin;
+                    rejection.foreign_net = (net != terminal.net).then_some(net);
+                    rejection.component = self
+                        .nets
+                        .terminals
+                        .iter()
+                        .find(|t| t.point == pin)
+                        .map(|t| t.component.id);
+                } else if let Some((i, w)) = self
+                    .circuit
+                    .wires
+                    .iter()
+                    .enumerate()
+                    .find(|(_, w)| touches(Rect::new(w.a, w.b)))
+                {
+                    let net = self.nets.wire_nets[i];
+                    rejection.reason = "foreign_contact";
+                    rejection.wire = Some(w.id);
+                    rejection.foreign_net = (net != terminal.net).then_some(net);
+                    rejection.bounds = Some((w.a, w.b));
+                    rejection.point = Rect::new(w.a, w.b).nearest(q);
+                } else if let Some(t) = plan.tunnels.iter().find(|t| touches(Rect::body(t))) {
+                    rejection.bounds = Some(t.grid_bounds());
+                    rejection.point = Rect::body(t).nearest(q);
+                } else if let Some(&(a, b)) =
+                    plan.wires.iter().find(|&&(a, b)| touches(Rect::new(a, b)))
+                {
+                    rejection.reason = "foreign_contact";
+                    rejection.bounds = Some((a, b));
+                    rejection.point = Rect::new(a, b).nearest(q);
+                } else {
+                    return Some(tunnel);
                 }
-                return Some(tunnel);
+                if blockers.len() < 8 {
+                    blockers.push(rejection);
+                }
             }
         }
         None

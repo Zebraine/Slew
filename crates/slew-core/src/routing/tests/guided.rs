@@ -161,7 +161,7 @@ fn guided_legs_keep_requested_dogleg_and_straight_stops_while_avoiding_rom() {
         );
     }
     assert!(
-        matches!(plan(&c, &ports, &direct(vec![], Auto)), Err(RouteError::BlockedAt { point, .. }) if body.contains(point))
+        matches!(plan(&c, &ports, &direct(vec![], Auto)), Err(RouteError::BlockedAt { blocker, .. }) if body.contains(blocker.point))
     );
     apply(&mut c, route);
     let nets = c.connectivity();
@@ -183,12 +183,8 @@ fn corners_choose_the_exit_axis_and_only_direct_auto_tries_the_other_elbow() {
         }
     }
     c.add_wire(p(200, -30), p(200, 30));
-    assert_eq!(
-        plan(&c, &ports, &direct(vec![], Hv)),
-        Err(RouteError::BlockedAt {
-            point: p(200, 0),
-            waypoint: None
-        })
+    assert!(
+        matches!(plan(&c, &ports, &direct(vec![], Hv)), Err(RouteError::BlockedAt {blocker,waypoint:None}) if blocker.point==p(200, 0))
     );
     assert_eq!(
         plan(&c, &ports, &direct(vec![], Auto)).unwrap().wires[0].1,
@@ -210,12 +206,8 @@ fn foreign_contacts_block_stops_and_segments_but_allow_straight_crossings() {
             let mut c = Circuit::default();
             let ports = pair(&mut c, 200, 0);
             c.add_wire(at, end);
-            assert_eq!(
-                plan(&c, &ports, &direct(vec![], Hv)),
-                Err(RouteError::BlockedAt {
-                    point: at,
-                    waypoint: None
-                })
+            assert!(
+                matches!(plan(&c, &ports, &direct(vec![], Hv)), Err(RouteError::BlockedAt {blocker,waypoint:None}) if blocker.point==at)
             );
         }
     }
@@ -235,12 +227,8 @@ fn foreign_contacts_block_stops_and_segments_but_allow_straight_crossings() {
                 mode,
                 corner: Auto,
             };
-            assert_eq!(
-                plan(&c, &ports, &guide),
-                Err(RouteError::BlockedAt {
-                    point,
-                    waypoint: Some(1)
-                })
+            assert!(
+                matches!(plan(&c, &ports, &guide), Err(RouteError::BlockedAt {blocker,waypoint:Some(1)}) if blocker.point==point)
             );
         }
     }

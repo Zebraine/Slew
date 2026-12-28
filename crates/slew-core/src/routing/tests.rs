@@ -145,9 +145,8 @@ fn blocked_tree_discards_partial_legs_and_falls_back_to_fresh_tunnels() {
     for y in (-280..=280).step_by(70) {
         c.add_component(Component::new(Kind::Rom, Point::new(300, y)));
     }
-    assert_eq!(
-        route(&c, &ports, RouteStyle::Wire, None).unwrap_err(),
-        RouteError::Blocked
+    assert!(
+        matches!(route(&c, &ports, RouteStyle::Wire, None),Err(RouteError::SearchFailed(f)) if !f.blockers.is_empty() && f.pops_used<=f.pop_limit)
     );
     assert_eq!(
         route(&c, &ports, RouteStyle::WireOrTunnel, Some("net_1")).unwrap_err(),
@@ -186,9 +185,8 @@ fn boxed_in_terminal_cannot_escape_by_tunnel() {
     for (x, y) in [(10, 0), (0, -10), (0, 10)] {
         pin(&mut c, x, y, Facing::East);
     }
-    assert_eq!(
-        route(&c, &ports, RouteStyle::WireOrTunnel, None).unwrap_err(),
-        RouteError::Blocked
+    assert!(
+        matches!(route(&c,&ports,RouteStyle::WireOrTunnel,None),Err(RouteError::StubFailed{blockers,..}) if !blockers.is_empty())
     );
 }
 
@@ -502,7 +500,7 @@ fn auto_can_tap_a_remote_stub_when_one_label_would_hit_a_foreign_wire() {
     let pair = request(vec![crowded, remote]);
     let flexible = route_batch(&c, std::slice::from_ref(&pair), &auto).unwrap();
     assert!(flexible.nets[0].route.tunnels.is_empty());
-    assert_eq!(
+    assert!(matches!(
         route_batch(
             &c,
             &[pair],
@@ -511,8 +509,8 @@ fn auto_can_tap_a_remote_stub_when_one_label_would_hit_a_foreign_wire() {
                 ..auto
             }
         ),
-        Err(RouteError::Blocked)
-    );
+        Err(RouteError::InNet { index: 0, .. })
+    ));
     let mut batch = route_batch(&c, &[job], &auto).unwrap();
     let net = batch.nets.pop().unwrap();
     assert_eq!(net.route.tunnels.len(), 2);

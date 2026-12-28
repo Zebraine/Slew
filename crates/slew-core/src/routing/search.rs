@@ -112,7 +112,10 @@ impl Layout<'_> {
             };
             let mut path = leg
                 .path(&leg.starts(), window, RouteCorner::Auto, None)
-                .ok_or(RouteError::Blocked)?;
+                .map_err(|mut failure| {
+                    failure.start = Some(terminal.point);
+                    RouteError::SearchFailed(failure)
+                })?;
             self.simplify(&mut path, &plan.wires);
             plan.wires.extend(path);
             connected.insert(terminal.net);
@@ -225,7 +228,57 @@ impl Leg<'_> {
         Ok(penalty)
     }
 
-    pub(super) fn check_segment(&self, mut p: Point, end: Point) -> Result<(), Point> {
+    pub(super) fn blocker(&self, a: Point, b: Point, at: Point, stop: bool) -> Blocker {
+        let mut result = Blocker {
+            reason: "foreign_contact",
+            point: at,
+            segment: (a, b),
+            component: None,
+            wire: None,
+            foreign_net: None,
+            bounds: None,
+        };
+        if let Some(&net) = self.layout.pins.get(&at).filter(|&&n| self.foreign(n)) {
+            result.foreign_net = Some(net);
+            result.component = self
+                .layout
+                .nets
+                .terminals
+                .iter()
+                .find(|t| t.point == at)
+                .map(|t| t.component.id);
+            return result;
+        }
+        self.layout.wires.visit(at, |i, w| {
+            let net = self.layout.nets.wire_nets[i];
+            let interior = at != w.a && at != w.b;
+            if self.foreign(net) && (stop || !interior || w.horizontal() == (a.y == b.y)) {
+                result.reason = if stop && interior {
+                    "turn_on_wire"
+                } else {
+                    "foreign_contact"
+                };
+                result.wire = Some(w.id);
+                result.bounds = Some((w.a, w.b));
+                result.foreign_net = Some(net);
+            }
+        });
+        if result.wire.is_none()
+            && let Some(i) = self.layout.blocking_bodies(a, b).next()
+        {
+            let (id, body) = self.layout.bodies[i];
+            result.reason = "body";
+            result.component = Some(id);
+            result.bounds = Some((body.min, body.max));
+            // The step end may be outside a narrow body. Report a point
+            // within its intersection with the attempted segment.
+            result.point = body.nearest(at);
+        }
+        result
+    }
+
+    pub(super) fn check_segment(&self, mut p: Point, end: Point) -> Result<(), Blocker> {
+        let start = p;
         let delta = end - p;
         let step = Point::new(delta.x.signum() * GRID, delta.y.signum() * GRID);
         let axis = if step.y == 0 {
@@ -235,11 +288,12 @@ impl Leg<'_> {
         };
         while p != end {
             let next = p + step;
-            self.step(p, next, axis)?;
+            self.step(p, next, axis)
+                .map_err(|at| self.blocker(p, next, at, false))?;
             p = next;
         }
         if !self.can_stop(end) {
-            return Err(end);
+            return Err(self.blocker(start, end, end, true));
         }
         Ok(())
     }
@@ -250,7 +304,7 @@ impl Leg<'_> {
         window: Rect,
         corner: RouteCorner,
         preferred: Option<Rect>,
-    ) -> Option<Vec<(Point, Point)>> {
+    ) -> Result<Vec<(Point, Point)>, Box<SearchFailure>> {
         let mut budget = self.layout.costs.pops;
         // Prefer the projected span on the first pass. Reserve half the budget
         // for the full corridor if all nearby junctions are blocked.
@@ -260,21 +314,49 @@ impl Leg<'_> {
         });
         let reserve = if first.is_some() { budget / 2 } else { 0 };
         budget -= reserve;
-        [
+        let mut evidence = SearchFailure {
+            reason: "window_exhausted",
+            window: (window.min, window.max),
+            pops_used: 0,
+            pop_limit: self.layout.costs.pops,
+            blockers: Vec::new(),
+            start: None,
+            destination: None,
+            waypoint: None,
+        };
+        for (leg, padding, extra) in [
             (first.as_ref().unwrap_or(self), 120, 0),
             (self, 240, reserve),
-        ]
-        .into_iter()
-        .find_map(|(leg, padding, extra)| {
+        ] {
             budget += extra;
+            if budget == 0 {
+                break;
+            }
             let delta = Point::new(padding, padding);
-            leg.search(
-                starts,
-                Rect::new(window.min - delta, window.max + delta),
-                &mut budget,
-                corner,
-            )
-        })
+            let area = Rect::new(window.min - delta, window.max + delta);
+            evidence.window = (area.min, area.max);
+            if let Some(path) = leg.search(starts, area, &mut budget, corner, &mut evidence) {
+                return Ok(path);
+            }
+        }
+        evidence.pops_used = evidence.pop_limit - budget;
+        evidence.reason = if starts.iter().all(|&p| !routable(p))
+            || self
+                .goals
+                .iter()
+                .all(|g| g.min == g.max && !routable(g.min))
+        {
+            "off_grid"
+        } else if budget == 0
+            || starts
+                .iter()
+                .all(|&p| self.distance(p) > evidence.pop_limit as u64 * GRID as u64)
+        {
+            "budget_exhausted"
+        } else {
+            "window_exhausted"
+        };
+        Err(Box::new(evidence))
     }
 
     fn distance(&self, p: Point) -> u64 {
@@ -291,6 +373,7 @@ impl Leg<'_> {
         window: Rect,
         budget: &mut usize,
         corner: RouteCorner,
+        evidence: &mut SearchFailure,
     ) -> Option<Vec<(Point, Point)>> {
         // On long legs a broad front of nearly equal-cost paths can
         // exhaust the pop budget before reaching even a simple obstacle.
@@ -343,8 +426,16 @@ impl Leg<'_> {
                 if (crossing && axis != dir) || !window.contains(q) || !routable(q) {
                     continue;
                 }
-                let Ok(mut penalty) = self.step(p, q, axis) else {
-                    continue;
+                let mut penalty = match self.step(p, q, axis) {
+                    Ok(cost) => cost,
+                    Err(at) => {
+                        if evidence.blockers.len() < 8
+                            && !evidence.blockers.iter().any(|b| b.point == at)
+                        {
+                            evidence.blockers.push(self.blocker(p, q, at, false));
+                        }
+                        continue;
+                    }
                 };
                 // A turn beside a foreign pin can seal its only exit.
                 // A straight crossing here leaves the exit usable.

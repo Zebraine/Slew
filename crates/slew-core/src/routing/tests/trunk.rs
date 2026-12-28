@@ -140,12 +140,8 @@ fn direct_polyline_and_diagonal_taps_honor_corner_and_auto_fallback() {
     }
     c.add_wire(p(180, 10), p(180, 60));
     g.corner = Hv;
-    assert_eq!(
-        plan(&c, &ports, &g),
-        Err(RouteError::BlockedAt {
-            point: p(180, 40),
-            waypoint: Some(1)
-        })
+    assert!(
+        matches!(plan(&c, &ports, &g), Err(RouteError::BlockedAt {blocker,waypoint:Some(1)}) if blocker.point==p(180, 40))
     );
     g.corner = Auto;
     assert_eq!(plan(&c, &ports, &g).unwrap().wires[0].1, p(80, 120));
@@ -158,12 +154,8 @@ fn blocked_taps_shift_the_outer_junction_and_spine_detours_stay_local() {
         let mut c = Circuit::default();
         let ports = bus(&mut c, true);
         pin(&mut c, obstacle.x, obstacle.y, Facing::West);
-        assert_eq!(
-            plan(&c, &ports, &guide(X(100), Direct)),
-            Err(RouteError::BlockedAt {
-                point: obstacle,
-                waypoint: None
-            })
+        assert!(
+            matches!(plan(&c, &ports, &guide(X(100), Direct)), Err(RouteError::BlockedAt {blocker,waypoint:None}) if blocker.point==obstacle)
         );
         assert!(c.wires.is_empty());
         let route = plan(&c, &ports, &guide(X(100), Guided)).unwrap();
@@ -203,12 +195,8 @@ fn guided_taps_can_start_on_existing_wires_and_join_a_polyline_interior() {
     pin(&mut c, 50, 0, Facing::West);
     c.add_wire(p(0, 0), p(0, 60));
     let trunk = Polyline(vec![p(100, -40), p(100, 280)]);
-    assert_eq!(
-        plan(&c, &ports, &guide(trunk.clone(), Direct)),
-        Err(RouteError::BlockedAt {
-            point: p(50, 0),
-            waypoint: None,
-        })
+    assert!(
+        matches!(plan(&c, &ports, &guide(trunk.clone(), Direct)), Err(RouteError::BlockedAt {blocker,waypoint:None}) if blocker.point==p(50, 0))
     );
     let route = plan(&c, &ports, &guide(trunk, Guided)).unwrap();
     let (a, b) = route.wires[1];
@@ -237,12 +225,8 @@ fn foreign_wire_interiors_allow_only_straight_crossings() {
     ] {
         let mut blocked = c.clone();
         blocked.add_wire(a, b);
-        assert_eq!(
-            plan(&blocked, &ports, &g),
-            Err(RouteError::BlockedAt {
-                point: a,
-                waypoint: None
-            })
+        assert!(
+            matches!(plan(&blocked, &ports, &g), Err(RouteError::BlockedAt {blocker,waypoint:None}) if blocker.point==a)
         );
     }
 }

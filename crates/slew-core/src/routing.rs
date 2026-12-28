@@ -30,7 +30,31 @@ pub enum RouteStyle {
     Tunnel,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+/// One observed rejection, not necessarily the cause of a failed search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blocker {
+    pub reason: &'static str,
+    pub point: Point,
+    pub segment: (Point, Point),
+    pub component: Option<Id>,
+    pub wire: Option<Id>,
+    pub foreign_net: Option<usize>,
+    pub bounds: Option<(Point, Point)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchFailure {
+    pub reason: &'static str,
+    pub window: (Point, Point),
+    pub pops_used: usize,
+    pub pop_limit: usize,
+    pub blockers: Vec<Blocker>,
+    pub start: Option<Point>,
+    pub destination: Option<Point>,
+    pub waypoint: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RouteError {
     InvalidEndpoint,
     InvalidTunnelName,
@@ -41,15 +65,34 @@ pub enum RouteError {
     },
     WidthMismatch(Vec<Option<u8>>),
     Blocked,
-    BlockedAt {
+    StubFailed {
+        start: Point,
+        blockers: Vec<Blocker>,
+    },
+    OffGrid {
+        port: (Id, usize),
         point: Point,
+    },
+    SearchFailed(Box<SearchFailure>),
+    BlockedAt {
+        blocker: Box<Blocker>,
         waypoint: Option<usize>,
     },
-    /// Index in the original request list for a failed guided net.
+    /// Original request indices, independent of negotiation and trial order.
     InNet {
         index: usize,
+        blocked_nets: Vec<usize>,
         error: Box<RouteError>,
     },
+}
+
+impl RouteError {
+    fn blocked(&self) -> bool {
+        matches!(
+            self,
+            Self::Blocked | Self::SearchFailed(_) | Self::StubFailed { .. }
+        )
+    }
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -104,7 +147,7 @@ pub fn route_with_guide(
     }
     if style != RouteStyle::Tunnel {
         match layout.tree(&terminals) {
-            Err(RouteError::Blocked) if style == RouteStyle::WireOrTunnel => {}
+            Err(e) if e.blocked() && style == RouteStyle::WireOrTunnel => {}
             result => return result,
         }
     }

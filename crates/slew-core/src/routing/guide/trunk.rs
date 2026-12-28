@@ -125,7 +125,7 @@ impl search::Leg<'_> {
             Err(point) => point,
         };
         let blocked = RouteError::BlockedAt {
-            point,
+            blocker: Box::new(point),
             waypoint: None,
         };
         if guide.mode == RouteMode::Direct {
@@ -137,7 +137,10 @@ impl search::Leg<'_> {
             window.extend(p);
         }
         self.guided_path(&starts, window, guide.corner, spine, preferred)
-            .ok_or(blocked)
+            .map_err(|mut f| {
+                f.start = Some(start);
+                RouteError::SearchFailed(f)
+            })
     }
 
     fn corridor(
@@ -151,7 +154,7 @@ impl search::Leg<'_> {
             Ok(()) => return Ok(vec![(a, b)]),
             Err(point) if guide.mode == RouteMode::Direct => {
                 return Err(RouteError::BlockedAt {
-                    point,
+                    blocker: Box::new(point),
                     waypoint: None,
                 });
             }
@@ -163,7 +166,7 @@ impl search::Leg<'_> {
         let mut spine = Vec::new();
         let mut previous = a;
         for &next in junctions.iter().skip(1) {
-            if let Err(point) = self.check_segment(previous, next) {
+            if self.check_segment(previous, next).is_err() {
                 self.goals = vec![Rect::new(next, next)];
                 let path = self
                     .guided_path(
@@ -173,9 +176,10 @@ impl search::Leg<'_> {
                         &spine,
                         None,
                     )
-                    .ok_or(RouteError::BlockedAt {
-                        point,
-                        waypoint: None,
+                    .map_err(|mut f| {
+                        f.start = Some(previous);
+                        f.destination = Some(next);
+                        RouteError::SearchFailed(f)
                     })?;
                 spine.extend(path);
             } else {

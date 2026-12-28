@@ -54,15 +54,12 @@ pub struct NetRequest {
     pub guide: Option<RouteGuide>,
 }
 
-impl NetRequest {
-    fn error(&self, index: usize, error: RouteError) -> RouteError {
-        if self.guide.is_some() {
-            RouteError::InNet {
-                index,
-                error: Box::new(error),
-            }
-        } else {
-            error
+impl RouteError {
+    fn in_net(self, index: usize) -> Self {
+        Self::InNet {
+            index,
+            blocked_nets: vec![index],
+            error: Box::new(self),
         }
     }
 }
@@ -185,13 +182,13 @@ impl BatchConfig {
         // cannot fit, keep direct wiring available within explicit limits.
         if automatic && (exceeds_limit || exceeds_default) {
             match tunnels() {
-                Err(RouteError::Blocked) if !exceeds_limit => {
+                Err(e) if e.blocked() && !exceeds_limit => {
                     let route = layout.tree(&terminals)?;
                     if self
                         .max_crossings
                         .is_some_and(|limit| layout.over_budget(&route, &terminals, limit))
                     {
-                        return Err(RouteError::Blocked);
+                        return Err(e);
                     }
                     return Ok(route);
                 }
@@ -205,13 +202,12 @@ impl BatchConfig {
                     return Ok(route);
                 }
                 match tunnels() {
-                    Err(RouteError::Blocked) if automatic && self.max_crossings.is_none() => {
-                        Ok(route)
-                    }
+                    Err(e) if e.blocked() && automatic && self.max_crossings.is_none() => Ok(route),
                     result => result,
                 }
             }
-            Ok(_) | Err(RouteError::Blocked) => tunnels(),
+            Ok(_) => tunnels(),
+            Err(e) if e.blocked() => tunnels(),
             Err(e) => Err(e),
         }
     }
@@ -238,7 +234,7 @@ impl Layout<'_> {
 #[derive(Default)]
 struct Candidate {
     plan: BatchRoute,
-    blocked: BTreeSet<usize>,
+    blocked: BTreeMap<usize, RouteError>,
     segments: usize,
     length: u64,
     retry: Vec<usize>,
@@ -287,7 +283,7 @@ impl Candidate {
                 .sum();
             self.length += length;
             self.segments += net.route.wires.len();
-            if self.blocked.contains(&i)
+            if self.blocked.contains_key(&i)
                 || (net.route.tunnels.is_empty() && (net.crossings > 0 || length > net.span * 2))
             {
                 self.retry.push(i);
@@ -295,7 +291,7 @@ impl Candidate {
         }
         self.retry.sort_by_key(|&i| {
             (
-                !self.blocked.contains(&i),
+                !self.blocked.contains_key(&i),
                 Reverse(self.plan.nets[i].crossings),
                 i,
             )
@@ -325,7 +321,7 @@ pub fn route_batch(
     let mut adjacent = BTreeMap::<usize, Vec<usize>>::new();
     for (i, request) in requests.iter().enumerate() {
         if !(2..=64).contains(&request.endpoints.len()) {
-            return Err(request.error(i, RouteError::InvalidEndpoint));
+            return Err(RouteError::InvalidEndpoint.in_net(i));
         }
         let (terminals, _) = resolve(
             &topology,
@@ -333,7 +329,7 @@ pub fn route_batch(
             request.guide.as_ref(),
             request.style,
         )
-        .map_err(|e| request.error(i, e))?;
+        .map_err(|e| e.in_net(i))?;
         let original: BTreeSet<_> = terminals.iter().map(|t| t.net).collect();
         for &net in &original {
             adjacent.entry(net).or_default().push(i);
@@ -377,12 +373,12 @@ pub fn route_batch(
                 break;
             }
             order = if !old.blocked.is_empty() {
-                old.blocked.iter().copied().collect()
+                old.blocked.keys().copied().collect()
             } else {
                 old.retry.iter().copied().take(48).collect()
             };
             // If a leg failed, free nearby routes too so it gets first choice.
-            for &i in &old.blocked {
+            for &i in old.blocked.keys() {
                 if order.len() >= 64 {
                     break;
                 }
@@ -433,8 +429,8 @@ pub fn route_batch(
                     continue;
                 }
                 candidate.plan.nets[i] = net.clone();
-                if old.blocked.contains(&i) {
-                    candidate.blocked.insert(i);
+                if old.blocked.contains_key(&i) {
+                    candidate.blocked.insert(i, old.blocked[&i].clone());
                 }
                 apply(&mut c, &mut owners, i, &net.route);
             }
@@ -453,7 +449,7 @@ pub fn route_batch(
             let route = config
                 .plan(&c, job, &history, negotiation, false)
                 .or_else(|error| {
-                    if error != RouteError::Blocked || negotiation != 0 {
+                    if !error.blocked() || job.request.guide.is_some() || negotiation != 0 {
                         return Err(error);
                     }
                     // A different root changes both the first leg and subsequent taps.
@@ -464,15 +460,15 @@ pub fn route_batch(
                     apply(&mut c, &mut owners, i, &route);
                     net.route = route;
                 }
-                Err(RouteError::Blocked) => {
-                    candidate.blocked.insert(i);
+                Err(error) if error.blocked() && job.request.guide.is_none() => {
+                    candidate.blocked.insert(i, error);
                     // A partial plan can never beat a complete one.
                     if best.as_ref().is_some_and(|b| b.blocked.is_empty()) {
                         stale += 1;
                         continue 'passes;
                     }
                 }
-                Err(error) => return Err(job.request.error(i, error)),
+                Err(error) => return Err(error.in_net(i)),
             }
         }
         candidate.assess(&c, &owners, &mut history);
@@ -488,6 +484,12 @@ pub fn route_batch(
     if best.blocked.is_empty() {
         Ok(best.plan)
     } else {
-        Err(RouteError::Blocked)
+        let blocked_nets = best.blocked.keys().copied().collect();
+        let (index, error) = best.blocked.into_iter().next().unwrap();
+        Err(RouteError::InNet {
+            index,
+            blocked_nets,
+            error: Box::new(error),
+        })
     }
 }

@@ -433,6 +433,12 @@ pub(super) fn route(
     apply_plan(project, owner, plan, ids)
 }
 
+fn blocker(b: &routing::Blocker) -> Value {
+    json!({"reason":b.reason,"point":point(b.point),"component_id":b.component,"wire_id":b.wire,
+    "foreign_net":b.foreign_net,"bounds":b.bounds.map(|(a,b)|[point(a),point(b)]),
+    "segment":[point(b.segment.0),point(b.segment.1)]})
+}
+
 fn route_error(
     error: RouteError,
     owner: Id,
@@ -449,9 +455,10 @@ fn route_error(
             e
         }
         RouteError::InvalidEndpoint => invalid("Invalid routing endpoint."),
-        RouteError::InvalidTunnelName => {
-            return invalid("Use a fresh, nonblank tunnel label of at most 64 characters.");
-        }
+        RouteError::InvalidTunnelName => field_error(
+            "tunnel_name",
+            "Use a fresh, nonblank tunnel label of at most 64 characters.",
+        ),
         RouteError::InvalidGuide {
             reason,
             waypoint,
@@ -465,32 +472,77 @@ fn route_error(
             if let Some(i) = waypoint {
                 e.details["waypoint_index"] = i.into();
             }
+            if reason.contains("multiples of 10") {
+                e.details["reason"] = "off_grid".into();
+            }
             if let Some(p) = conflict {
                 e.details["conflict_point"] = json!(point(p));
             }
             e
         }
-        RouteError::BlockedAt { point: p, waypoint } => {
+        RouteError::BlockedAt {
+            blocker: b,
+            waypoint,
+        } => {
             let mut e = Error::new(
                 "route_blocked",
                 "The requested wire path is blocked or exceeds the search limits.",
             );
-            e.details["conflict_point"] = json!(point(p));
+            e.details["conflict_point"] = json!(point(b.point));
+            e.details["reason"] = b.reason.into();
+            e.details["blockers"] = json!([blocker(&b)]);
+            e.details["leg"] = json!({"from":point(b.segment.0),"to":point(b.segment.1)});
             if let Some(i) = waypoint {
                 e.details["waypoint_index"] = i.into();
             }
+            e
+        }
+        RouteError::SearchFailed(f) => {
+            let mut e = Error::new(
+                "route_blocked",
+                "No clear route within the grid search limits.",
+            );
+            e.details["reason"] = f.reason.into();
+            e.details["blockers"] = f.blockers.iter().map(blocker).collect();
+            e.details["leg"] = json!({"from":f.start.map(point),"to":f.destination.map(point)});
+            e.details["search"] = json!({"window":[point(f.window.0),point(f.window.1)],"pops_used":f.pops_used,"pop_limit":f.pop_limit});
+            if let Some(i) = f.waypoint {
+                e.details["waypoint_index"] = i.into();
+            }
+            e
+        }
+        RouteError::StubFailed { start, blockers } => {
+            let mut e = Error::new("route_blocked", "No clear tunnel stub.");
+            e.details["reason"] = blockers.first().map_or("off_grid", |b| b.reason).into();
+            e.details["leg"] = json!({"from":point(start)});
+            e.details["blockers"] = blockers.iter().map(blocker).collect();
+            e
+        }
+        RouteError::OffGrid { port, point: p } => {
+            let mut e = invalid("Routing endpoint is outside the supported grid.");
+            e.details["reason"] = "off_grid".into();
+            e.details["endpoint_index"] = json!(ports.iter().position(|&v| v == port));
+            e.details["position"] = json!(point(p));
             e
         }
         RouteError::Blocked => Error::new(
             "route_blocked",
             "No clear route within the grid search limits.",
         ),
-        RouteError::InNet { index, error } => {
+        RouteError::InNet {
+            index,
+            blocked_nets,
+            error,
+        } => {
             let mut e = route_error(*error, owner, ports, guide);
             e.details["net_index"] = index.into();
+            if e.code == "route_blocked" {
+                e.details["blocked_nets"] = json!(blocked_nets);
+            }
             return e;
         }
     };
+    e.details["phase"] = "route".into();
     e.details["circuit"] = owner.into();
     if !ports.is_empty() {
         e.details["ports"] = json!(ports);

@@ -383,10 +383,29 @@ fn placement(c: &Circuit, instance: &Component, center: Point) -> Result<Point> 
             }
         }
     }
-    Err(Error::new(
+    let mut error = Error::new(
         "route_blocked",
         "No clear instance position near this selection. Supply position.",
-    ))
+    );
+    let (min, max) = (origin + a, origin + b);
+    let blockers: Vec<_> = obstacles
+        .iter()
+        .enumerate()
+        .filter(|(_, (lo, hi))| min.x <= hi.x && min.y <= hi.y && max.x >= lo.x && max.y >= lo.y)
+        .take(8)
+        .map(|(i, &(lo, hi))| {
+            let mut item = json!({"bounds":[coords(lo),coords(hi)]});
+            if let Some(component) = c.components.get(i) {
+                item["component_id"] = component.id.into();
+            } else {
+                item["wire_id"] = c.wires[i - c.components.len()].id.into();
+            }
+            item
+        })
+        .collect();
+    error.details = json!({"phase":"placement","reason":"instance_placement","blockers":blockers,
+        "position":coords(origin),"bounds":[coords(min),coords(max)],"radius":240});
+    Err(error)
 }
 
 fn route(
