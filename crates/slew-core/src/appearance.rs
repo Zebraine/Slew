@@ -219,6 +219,16 @@ pub struct Appearance {
     pub facing: Facing,
 }
 impl Appearance {
+    /// Drawing origin for a default symbol converted into editable shapes.
+    pub const DEFAULT_ANCHOR: Point = Point::new(100, 100);
+
+    /// Shared by complete artwork validation and individual binding edits.
+    pub fn valid_position(p: Point) -> bool {
+        [p.x, p.y]
+            .into_iter()
+            .all(|n| n.unsigned_abs() <= 1_000_000 && n % crate::GRID == 0)
+    }
+
     pub fn add(&mut self, geometry: Geometry, paint: Paint) -> Option<Id> {
         if self.shapes.len() >= MAX_SHAPES || !geometry.valid() {
             return None;
@@ -271,12 +281,7 @@ impl Appearance {
             .ports
             .values()
             .chain(std::iter::once(&self.anchor))
-            .any(|p| {
-                p.x.unsigned_abs() > 1_000_000
-                    || p.y.unsigned_abs() > 1_000_000
-                    || p.x % 10 != 0
-                    || p.y % 10 != 0
-            })
+            .any(|&p| !Self::valid_position(p))
         {
             return Err("Appearance ports and anchor must be on the 10-unit grid.".into());
         }
@@ -289,7 +294,7 @@ impl CircuitDefinition {
             return a.clone();
         }
         let interface = self.default_interface();
-        let anchor = Point::new(100, 100);
+        let anchor = Appearance::DEFAULT_ANCHOR;
         let a = interface.min + anchor;
         let b = interface.max + anchor;
         let mut result = Appearance {

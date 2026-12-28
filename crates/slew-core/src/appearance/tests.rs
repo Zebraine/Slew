@@ -1,5 +1,25 @@
 use super::*;
 use crate::{Component, Project};
+
+#[test]
+fn w4_display_and_editable_coordinates_of_a_centered_pin() {
+    let mut project = Project::default();
+    let def = project.main_circuit_mut();
+    let pin = def
+        .circuit
+        .add_component(Component::new(Kind::Pin, Point::ZERO));
+    let interface = def.interface();
+    let display = interface.ports[0].offset - interface.min;
+    assert_eq!(display, Point::new(0, 15));
+    assert!(!Appearance::valid_position(display));
+    let art = def.editable_appearance();
+    assert_eq!(art.ports[&pin], Point::new(100, 100));
+    assert_eq!(art.local(art.ports[&pin]), interface.ports[0].offset);
+    assert!(Appearance::valid_position(art.anchor));
+    assert!(art.validate(&[pin].into()).is_ok());
+    assert!(def.circuit.appearance.is_none());
+}
+
 fn project() -> (Project, Id, Id, Id) {
     let mut p = Project::default();
     let child = p.add("part".into()).unwrap();
