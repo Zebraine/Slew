@@ -192,6 +192,12 @@ pub enum Request {
         #[serde(default, deserialize_with = "supplied")]
         checkpoint: Option<String>,
     },
+    SimulationExplain {
+        session: String,
+        target: Value,
+        #[serde(flatten)]
+        options: simulation::explain::Options,
+    },
     SimulationState {
         #[serde(default, deserialize_with = "supplied")]
         observe: Option<simulation::observe::Observation>,
@@ -346,6 +352,7 @@ impl Request {
             | Self::SimulationCheckpoint { session, .. }
             | Self::SimulationRestore { session, .. }
             | Self::SimulationFork { session, .. }
+            | Self::SimulationExplain { session, .. }
             | Self::SimulationState { session, .. }
             | Self::SimulationTest { session, .. }
             | Self::SimulationRun(Run { session, .. })
@@ -745,6 +752,17 @@ impl Service {
             Request::SimulationReset { session } => self.control(&session, Action::Reset),
             Request::SimulationSetEnabled { session, enabled } => {
                 self.control(&session, Action::SetEnabled(enabled))
+            }
+            Request::SimulationExplain {
+                session,
+                target,
+                options,
+            } => {
+                let query = simulation::explain::Query { target, options };
+                let (project, runtime) = self.runtime(&session)?;
+                let mut report = query.execute(runtime, project)?;
+                report["session_id"] = session.into();
+                Ok(report)
             }
             Request::SimulationState {
                 observe,

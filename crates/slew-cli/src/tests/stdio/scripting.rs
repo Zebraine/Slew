@@ -122,6 +122,11 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
         assert keyboard["label_bounds"][1][1] == keyboard["bounds"][0][1] - 8
         assert keyboard["facing"] in typing.get_args(sdk.SnapshotFacing)
         assert keyboard["label"] == "Keys" and keyboard["plugin"]["properties"]["capacity"] == "8"
+        project.simulation.open()
+        snapshot=project.simulation.state()
+        trace=project.simulation.explain("Keys", bits=[0])
+        assert any(n["stop"]=="opaque_plugin" for n in trace["nodes"])
+        assert project.simulation.state()==snapshot
         project.save()
         project.convert("copy.lrs")
     with client.open("copy.lrs") as project:
@@ -1289,5 +1294,55 @@ with s.managed() as ctx,ctx.client.create("routes.lrs") as p:
     )
     .unwrap();
     let reply = fixture.run(&["run", "exact_routing.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
+fn committed_bit_graphs() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("committed_bit_graphs.py"),r#"
+import slew as s
+with s.managed() as ctx,ctx.client.create("trace.lrs") as p:
+    with p.edit() as batch:
+        main=batch.circuit(1)
+        child=batch.add_circuit("Split")
+        bus=child.add("Pin",(0,0),bits=4,label="Bus")
+        split=child.add("Splitter",(150,0),props={"input_bits":4,"fanout":2,"mapping":[0,0,0,1]})
+        hi=child.add("Pin",(320,0),label="Hi",facing="west",output=True)
+        child.connect(bus[0],split[0])
+        child.connect(split[2],hi[0])
+        for row in [1,2]:
+            a=main.add("Pin",(0,row*200),bits=4,label=f"A{row}")
+            inst=main.add_subcircuit(child,(240,row*200),label=f"U{row}")
+            main.connect(a[0],inst["Bus"])
+    sim=p.simulation
+    sim.open()
+    sim.set_input(8,label="A2")
+    before=sim.state()
+    graph=sim.explain("Hi",path=["U2"],bits=[0])
+    assert graph==sim.explain("U2/Hi",bits=[0])
+    assert graph["nodes"][0]["resolved"]=="1"
+    assert any(n["bit"]==3 and n["drive"]=="1" and n["path"]==[] for n in graph["nodes"])
+    assert sim.explain("U1/Hi")["nodes"][0]["resolved"]=="0"
+    for args in ({"bits":[]},{"bits":[1]},{"bits":[0,0]},{"max_depth":33},{"max_nodes":0}):
+        try:sim.explain("U2/Hi",**args)
+        except s.CliError:pass
+        else:assert False
+    assert sim.state()==before
+    steps=[s.step.assert_signal("U2/Hi","eq",1)]
+    result=sim.test(steps,explain_on_failure=True,watch=["U2/Hi"])
+    failure=result["failure"]
+    assert failure["recent_trace"] and failure["explanation"]["nodes"][0]["resolved"]=="0"
+    batch=sim.batch([{"steps":steps}],explain_on_failure={"target":"U2/Hi","bits":[0],"max_nodes":1})
+    assert batch["cases"][0]["failure"]["explanation"]["truncated"]
+    assert sim.state()==before
+    sim.set_enabled(False)
+    sim.set_input(0,label="A2")
+    before=sim.state()
+    pending=sim.explain("U2/Hi",max_depth=0)
+    assert pending["pending"] and pending["truncation"]==["max_depth"]
+    assert pending["pending_count"]==before["pending_count"] and sim.state()==before
+"#).unwrap();
+    let reply = fixture.run(&["run", "committed_bit_graphs.py"]);
     assert_eq!(reply["ok"], true, "{reply}");
 }

@@ -1,5 +1,6 @@
 //! Isolated circuit instances linked by directional, four-state interface signals.
 mod checkpoint;
+pub mod explain;
 pub use checkpoint::{ProjectCheckpoint, Savepoint};
 mod control;
 mod schedule;

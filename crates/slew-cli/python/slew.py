@@ -1817,9 +1817,76 @@ class TestWatch(TypedDict):
     signals: list[WatchEntry]
 
 
+class ExplanationOptions(TypedDict, total=False):
+    """Optional signal and traversal budgets to use before disposing of a failed case."""
+
+    target: Watch
+    path: Sequence[Selector]
+    bits: Sequence[int]
+    max_depth: int
+    max_nodes: int
+
+
+class ExplanationNode(TypedDict):
+    """One scoped terminal bit. The local net and bit IDs apply to this revision."""
+
+    id: int
+    path: list[int]
+    circuit: int
+    component: int
+    kind: str
+    port: int
+    bit: int
+    net_id: int
+    bit_id: int | None
+    role: Literal["resolved", "drive", "pull", "alias"]
+    inlined: bool
+    resolved: str
+    drive: str | None
+    pull: str | None
+    finding: str | None
+    stop: str | None
+    fault: str | None
+
+
+ExplanationEdge = TypedDict(
+    "ExplanationEdge",
+    {
+        "from": int,
+        "to": int,
+        "relation": str,
+        "cycle": bool,
+        "shared": bool,
+        "possible": bool,
+    },
+)
+
+
+class SignalExplanation(TypedDict):
+    """Bounded upstream graph of an already committed signal."""
+
+    resolved_target: ResolvedSignal
+    bits: list[int]
+    tick: int
+    step: int
+    pending_count: int
+    pending: bool
+    settled: bool
+    max_depth: int
+    max_nodes: int
+    roots: list[int]
+    nodes: list[ExplanationNode]
+    edges: list[ExplanationEdge]
+    truncated: bool
+    truncation: list[str]
+
+
 class _FailureFields(TypedDict, total=False):
     """Evidence depends on the failed operation."""
 
+    explanation: SignalExplanation
+    explanation_stop: str
+    explanation_error: Data
     target: Watch
     resolved_target: ResolvedSignal | ResolvedMemory
     address: int
@@ -4597,6 +4664,7 @@ class _Steps(TypedDict):
 class TestCase(_Steps, total=False):
     """Named steps for batch(), optionally seeded from a settled checkpoint."""
 
+    explain_on_failure: bool | ExplanationOptions
     name: str
     checkpoint: str
     circuit: Selector
@@ -4643,6 +4711,28 @@ class Simulation:
         return Project(
             self.project.client,
             cast(ProjectInfo, self._call("fork", checkpoint=checkpoint)),
+        )
+
+    def explain(
+        self,
+        target: Watch,
+        *,
+        bits: Sequence[int] | None = None,
+        path: Sequence[Selector] | None = None,
+        max_depth: int = 12,
+        max_nodes: int = 128,
+    ) -> SignalExplanation:
+        """Trace committed LSB-indexed bits without settling. Possible inputs are structural evidence."""
+        return cast(
+            SignalExplanation,
+            self._call(
+                "explain",
+                target=target,
+                bits=bits,
+                path=path,
+                max_depth=max_depth,
+                max_nodes=max_nodes,
+            ),
         )
 
     def state(
@@ -4779,6 +4869,7 @@ class Simulation:
         reset: bool | None = None,
         auto_settle: bool | None = None,
         setup: Sequence[TestStep | Data] | None = None,
+        explain_on_failure: bool | ExplanationOptions | None = None,
         trace_window: int | None = None,
         watch: Sequence[Watch] | None = None,
         vcd: VcdConfig | None = None,
@@ -4793,6 +4884,7 @@ class Simulation:
                 reset=reset,
                 auto_settle=auto_settle,
                 setup=setup,
+                explain_on_failure=explain_on_failure,
                 trace_window=trace_window,
                 watch=watch,
                 vcd=vcd,
@@ -4810,6 +4902,7 @@ class Simulation:
         auto_settle: bool | None = None,
         watch: Sequence[Watch] | None = None,
         fail_fast: bool = False,
+        explain_on_failure: bool | ExplanationOptions | None = None,
         trace_window: int | None = None,
         results: Literal["all", "failures"] | None = None,
     ) -> SimBatchResult:
@@ -4829,6 +4922,7 @@ class Simulation:
                 auto_settle=auto_settle,
                 watch=watch,
                 fail_fast=fail_fast,
+                explain_on_failure=explain_on_failure,
                 trace_window=trace_window,
                 results=results,
             ),

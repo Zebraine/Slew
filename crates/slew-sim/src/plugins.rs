@@ -475,6 +475,9 @@ impl Simulator {
             .values()
             .find_map(|s| s.runtime_failure(&self.plugins))
     }
+    pub(crate) fn plugin_error(&self, id: Id) -> Option<&str> {
+        self.plugin_states.get(&id)?.error.as_deref()
+    }
     pub fn plugin_errors(&self) -> impl Iterator<Item = (Id, &str)> {
         self.plugin_states
             .iter()

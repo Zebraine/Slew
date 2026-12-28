@@ -559,3 +559,180 @@ fn held_segments_are_charged_to_live_and_checkpoint_storage() {
     assert_eq!(live - sim.estimated_bytes(), bytes);
     assert_eq!(saved - sim.checkpoint().unwrap().estimated_bytes(), bytes);
 }
+
+#[test]
+fn explains_split_bits_in_repeated_inline_and_scheduled_instances() {
+    for bridged in [false, true] {
+        let mut p = Project::default();
+        let child = p.add("Split".into()).unwrap();
+        let c = &mut p.circuit_mut(child).unwrap().circuit;
+        let mut split = Component::new(Kind::Splitter, Point::new(200, 100));
+        split.bits = 4;
+        let points = split.ports();
+        let splitter = c.add_component(split);
+        let mut input = Component::new(Kind::Pin, points[0]);
+        input.bits = 4;
+        let pin = c.add_component(input);
+        let mut output = Component::new(Kind::Pin, points[4]);
+        output.output = true;
+        output.facing = Facing::West;
+        let out = c.add_component(output);
+        if bridged {
+            c.add_component(Component::new(Kind::Register, Point::new(500, 300)));
+        }
+        p.refresh_interfaces(false);
+        let mut ids = vec![];
+        for y in [100, 300] {
+            let part = p.instance(child, Point::new(200, y)).unwrap();
+            let index = |id| {
+                part.interface
+                    .ports
+                    .iter()
+                    .position(|p| p.pin == id)
+                    .unwrap()
+            };
+            let mut src = Component::new(Kind::Pin, part.ports()[index(pin)]);
+            src.bits = 4;
+            let port = index(out);
+            let c = &mut p.main_circuit_mut().circuit;
+            ids.push((c.add_component(part), port, c.add_component(src)));
+        }
+        let mut sim = ProjectSimulator::default();
+        sim.synchronize(&p, p.main);
+        sim.set_input(ids[1].2, 8);
+        assert_eq!(
+            sim.settle().unwrap().inlined_instances,
+            if bridged { 0 } else { 2 }
+        );
+        for (i, &(instance, port, src)) in ids.iter().enumerate() {
+            let graph = sim.explain(&[], (instance, port), &[0], 12, 128).unwrap();
+            assert!(graph.truncated.is_empty());
+            assert!(
+                graph
+                    .nodes
+                    .iter()
+                    .all(|n| n.path.is_empty() || n.path == [instance])
+            );
+            assert!(graph.nodes.iter().any(|n| n.component == splitter
+                && n.path == [instance]
+                && n.role == "alias"
+                && n.bit == 3
+                && n.inlined != bridged));
+            assert!(graph.nodes.iter().any(|n| n.component == src
+                && n.path.is_empty()
+                && n.bit == 3
+                && n.drive == Some(if i == 0 { Bit::Zero } else { Bit::One })));
+            for relation in ["child_output", "splitter_drive", "parent_input"] {
+                assert!(graph.edges.iter().any(|e| e.relation == relation));
+            }
+            assert_eq!(
+                graph,
+                sim.explain(&[], (instance, port), &[0], 12, 128).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn distinguishes_contention_floating_width_faults_and_storage_without_time_changes() {
+    let mut p = Project::default();
+    let c = &mut p.main_circuit_mut().circuit;
+    let a = c.add_component(Component::new(Kind::Pin, Point::ZERO));
+    let b = c.add_component(Component::new(Kind::Pin, Point::ZERO));
+    let floating = c.add_component(Component::new(Kind::Led, Point::new(200, 0)));
+    let mut wide = Component::new(Kind::Pin, Point::new(300, 0));
+    wide.bits = 4;
+    let mismatch = c.add_component(wide);
+    c.add_component(Component::new(Kind::Led, Point::new(300, 0)));
+    let reg = c.add_component(Component::new(Kind::Register, Point::new(500, 0)));
+    let mut sim = ProjectSimulator::default();
+    sim.synchronize(&p, p.main);
+    sim.set_input(b, 1);
+    sim.settle().unwrap();
+    for (id, expected) in [
+        (a, "conflicting_drives"),
+        (floating, "floating_input"),
+        (mismatch, "width_mismatch"),
+    ] {
+        let g = sim.explain(&[], (id, 0), &[0], 12, 128).unwrap();
+        assert_eq!(g.nodes[0].finding, Some(expected));
+    }
+    let g = sim.explain(&[], (reg, 0), &[0], 12, 128).unwrap();
+    assert!(g.nodes.iter().any(|n| n.stop == Some("storage")));
+    sim.set_enabled(false);
+    sim.set_input(a, 1);
+    let before = (
+        sim.ticks(),
+        sim.steps(),
+        sim.pending_count(),
+        sim.view(&[]).unwrap().stored_value(reg),
+    );
+    assert!(before.2 > 0);
+    for (depth, nodes, reason) in [(0, 8, "max_depth"), (5, 1, "max_nodes")] {
+        let g = sim.explain(&[], (a, 0), &[0], depth, nodes).unwrap();
+        assert!(g.truncated.contains(reason));
+        assert!(g.nodes.len() <= nodes);
+    }
+    assert_eq!(
+        before,
+        (
+            sim.ticks(),
+            sim.steps(),
+            sim.pending_count(),
+            sim.view(&[]).unwrap().stored_value(reg)
+        )
+    );
+}
+
+#[test]
+fn explanation_labels_only_back_edges_as_cycles() {
+    let mut p = Project::default();
+    let c = &mut p.main_circuit_mut().circuit;
+    let mut gate = Component::new(Kind::Gate(Gate::And), Point::new(200, 100));
+    gate.gate_options.inputs = 2;
+    let ports = gate.ports();
+    let id = c.add_component(gate);
+    c.add_wire(ports[1], ports[2]).unwrap();
+    let a = c.add_component(Component::new(Kind::Pin, ports[1]));
+    let loop_id = c.add_component(Component::new(Kind::Gate(Gate::Not), Point::new(500, 0)));
+    let contacts = c.component(loop_id).unwrap().ports();
+    c.add_wire(contacts[0], contacts[1]).unwrap();
+    let mut sim = ProjectSimulator::default();
+    sim.synchronize(&p, p.main);
+    let _ = sim.settle();
+    let g = sim.explain(&[], (id, 0), &[0], 16, 64).unwrap();
+    assert!(
+        g.edges
+            .iter()
+            .any(|e| e.shared && g.nodes[e.to].component == a)
+    );
+    assert!(!g.edges.iter().any(|e| e.cycle));
+    let g = sim.explain(&[], (loop_id, 0), &[0], 16, 64).unwrap();
+    assert!(g.edges.iter().any(|e| e.cycle && !e.shared));
+}
+
+#[test]
+fn explanations_bound_fanout_and_distinguish_pull_witnesses() {
+    let mut p = Project::default();
+    let c = &mut p.main_circuit_mut().circuit;
+    let id = c.add_component(Component::new(Kind::Led, Point::ZERO));
+    for pull in [slew_core::Pull::One, slew_core::Pull::Zero] {
+        let mut resistor = Component::new(Kind::PullResistor, Point::ZERO);
+        resistor.bus.pull = pull;
+        c.add_component(resistor);
+    }
+    let crowded = Point::new(300, 0);
+    let bus = c.add_component(Component::new(Kind::Led, crowded));
+    for _ in 0..256 {
+        c.add_component(Component::new(Kind::Pin, crowded));
+    }
+    let mut sim = ProjectSimulator::default();
+    sim.synchronize(&p, p.main);
+    sim.settle().unwrap();
+    let result = sim.explain(&[], (id, 0), &[0], 4, 8).unwrap();
+    assert_eq!(result.nodes[0].finding, Some("conflicting_pulls"));
+    assert_eq!(result.nodes.iter().filter(|n| n.role == "pull").count(), 2);
+    let crowded = sim.explain(&[], (bus, 0), &[0], 4, 8).unwrap();
+    assert_eq!(crowded.nodes.len(), 8);
+    assert!(crowded.truncated.contains("max_nodes"));
+}

@@ -13,7 +13,7 @@ pub mod stable;
 #[cfg(test)]
 mod tests;
 mod work;
-pub use hierarchy::{CompiledTemplate, ProjectCheckpoint, ProjectSimulator, Savepoint};
+pub use hierarchy::{CompiledTemplate, ProjectCheckpoint, ProjectSimulator, Savepoint, explain};
 mod arithmetic;
 mod bus;
 mod displays;

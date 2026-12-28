@@ -348,3 +348,29 @@ fn stable_compiles_level_triggered_register_files() {
         assert!(state["error"].is_null());
     }
 }
+
+#[test]
+fn explain_missing_plugin_reports_the_committed_fault_and_stops() {
+    use super::{Temp, memory_project::native, open};
+    let mut p = register_file();
+    p.plugin_sources[0].path = "missing.wasm".into();
+    let temp = Temp::new();
+    let path = temp.0.join("offline.lrs");
+    std::fs::write(&path, native(p)).unwrap();
+    let mut service = crate::Service::default();
+    let mut s = Session {
+        id: open(&mut service, &path),
+        service,
+        temp,
+    };
+    s.call("simulation_open", json!({})).unwrap();
+    let before = s.state();
+    let graph = s
+        .call("simulation_explain", json!({"target":1,"bits":[0]}))
+        .unwrap();
+    let drive = &graph["nodes"][1];
+    assert_eq!(drive["drive"], "E", "{graph}");
+    assert_eq!(drive["finding"], "plugin_fault");
+    assert_eq!(drive["stop"], "opaque_plugin");
+    assert_eq!(s.state(), before);
+}

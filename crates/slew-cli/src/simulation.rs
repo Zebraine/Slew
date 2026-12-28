@@ -5,6 +5,7 @@ pub(crate) mod combinational;
 pub(crate) use checkpoint::Saved;
 pub(crate) mod condition;
 pub(crate) mod control;
+pub(crate) mod explain;
 pub(crate) mod memory;
 pub(crate) mod observe;
 pub(crate) mod run;

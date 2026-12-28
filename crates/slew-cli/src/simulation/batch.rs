@@ -19,6 +19,8 @@ pub(crate) const MAX_JOBS: usize = 64;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Batch {
+    #[serde(default, deserialize_with = "supplied")]
+    explain_on_failure: Option<super::explain::OnFailure>,
     pub(crate) session: String,
     #[serde(default, deserialize_with = "supplied")]
     circuit: Option<Value>,
@@ -137,6 +139,9 @@ impl Batch {
                 .or_else(|| saved.clone());
             check_selection(snapshot.is_some(), spec.circuit.is_some())?;
             spec.trace_window = spec.trace_window.or(self.trace_window);
+            spec.explain_on_failure = spec
+                .explain_on_failure
+                .or_else(|| self.explain_on_failure.clone());
             spec.reset = spec.reset.or(self.reset).or(Some(snapshot.is_none()));
             spec.auto_settle = spec.auto_settle.or(self.auto_settle);
             let seed = if let Some(snapshot) = snapshot {

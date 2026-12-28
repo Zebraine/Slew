@@ -189,13 +189,7 @@ impl<'a> Topology<'a> {
         }
     }
     pub fn nets(&self) -> impl Iterator<Item = LogicalNet<'_>> {
-        self.network.nets.iter().map(|net| LogicalNet {
-            ports: &net.ports,
-            wires: &net.wires,
-            bit_ids: &net.bits,
-            mismatch: net.mismatch,
-            network: &self.network,
-        })
+        (0..self.network.nets.len()).map(|index| self.network.logical_net(index))
     }
     /// Retain a structural witness for each local feedback group on request.
     pub fn feedback_analysis(

@@ -168,6 +168,7 @@ pub fn app() -> Command {
             In project_patch, use waypoints for two ports or a trunk for 2 to 64 ports.\n\
             route_nets supports request order, exact taps, hard_limits and explain.\n\
             Choose route_mode (guided or direct) and corner (auto, hv or vh).\n\
+            Read committed signal bits with simulation_explain.\n\
             Close stdin to drain outstanding requests and end all sessions.",
             "Example\n  echo '{\"tool\":\"project_open\",\"arguments\":{\"path\":\"examples/cli/counter.lrs\"}}' | slew-cli serve",
         )

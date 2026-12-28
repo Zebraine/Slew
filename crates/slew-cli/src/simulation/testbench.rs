@@ -32,6 +32,8 @@ fn one() -> u64 {
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     #[serde(default, deserialize_with = "supplied")]
+    pub(super) explain_on_failure: Option<super::explain::OnFailure>,
+    #[serde(default, deserialize_with = "supplied")]
     pub(super) circuit: Option<Value>,
     #[serde(default, deserialize_with = "supplied")]
     pub(super) reset: Option<bool>,
@@ -282,17 +284,34 @@ impl Plan {
         session: &str,
         default_watch: &[Value],
     ) -> Result<Value> {
-        runtime.require_ready()?;
-        if self.spec.reset.unwrap_or(true) {
-            runtime.reset_runtime()?;
+        let ready = (|| {
             runtime.require_ready()?;
-        }
+            if self.spec.reset.unwrap_or(true) {
+                runtime.reset_runtime()?;
+                runtime.require_ready()?;
+            }
+            Ok(())
+        })();
+        ready.map_err(|mut e: Error| {
+            if let Some(request) = &self.spec.explain_on_failure {
+                request.capture(
+                    &runtime,
+                    &runtime.template.project,
+                    &mut e.details,
+                    self.spec.watch.as_deref().unwrap_or(default_watch),
+                );
+            }
+            e
+        })?;
         // Setup always propagates, including when the source checkpoint was paused.
         if !self.spec.setup.is_empty() && !runtime.sim.enabled() {
             runtime.sim.set_enabled(true);
         }
         let project = runtime.template.project.clone();
         let watch = self.spec.watch.as_deref().unwrap_or(default_watch);
+        if let Some(request) = &self.spec.explain_on_failure {
+            request.validate(&project, &runtime)?;
+        }
         let scope = Scope::root(&project, &runtime.sim);
         let mut bench = Bench {
             project: &project,
@@ -342,6 +361,9 @@ impl Plan {
                 if !setup {
                     e.details["step"] = self.spec.steps[index].clone();
                 }
+                if let Some(request) = &self.spec.explain_on_failure {
+                    request.capture(&bench.runtime, &project, &mut e.details, watch);
+                }
                 indexed(e, setup, index)
             })?;
             if setup {
@@ -353,6 +375,9 @@ impl Plan {
                 mismatch["tick"] = bench.ticks.into();
                 mismatch["assertion"] = self.spec.steps[index].clone();
                 mismatch["recent_trace"] = bench.trace.project();
+                if let Some(request) = &self.spec.explain_on_failure {
+                    request.capture(&bench.runtime, &project, &mut mismatch, watch);
+                }
                 failure = mismatch;
                 break;
             }
