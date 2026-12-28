@@ -163,7 +163,9 @@ print(preview.result["diff"]["circuits"])
 
 `align` attaches the specified feature of the rotated part. `align_port` attaches its named or numbered port. Without either helper the coordinate places the anchor. Only explicit `snap="ceil"`, `"floor"` or `"nearest"` rounds the anchor to the 10-unit grid after subtracting the rotated offset. Use `batch.change(ref)["alignment"]` for the requested target, achieved position and rounding delta. Invalid grid values report the axis and nearest legal coordinates in `CliError.details`.
 
-After the block exits, `batch.final(ref)` returns `status="present"` with the resulting position, facing, ports, bounds and visual bounds even after layout or a move. Extraction returns `"moved"` with the destination circuit and ID. Deletion returns `"removed"`. This lookup uses the normalized candidate that produced all requested inspections. The [diff schema](cli.md#preview-and-guard-an-edit) includes surviving wire IDs and changes to parent contacts.
+After the block exits, `batch.final(ref)` follows the host's [identity journal](cli.md#follow-an-object-through-a-patch) through all normalization steps. A component with `status="present"` includes its final position, facing, ports, bounds and visual bounds even after layout. An extraction can return `"moved"` with a new owner and ID. Wires expose `survivors` and can be `"split"` or `"merged"`. A known object with no survivor is `"removed"`.
+
+A lookup can also report `"unknown"` for a missing key, `"wrong_scope"` for a known item in another owner, `"ambiguous"` for a local ID spanning generations or `"not_projected"` for missing final geometry. Use `sheet.wire(agent_id=...)` to disambiguate an insertion. Edit batches request final geometry automatically. For low-level calls choose `inspect=["final"]` or request a [diff](cli.md#preview-and-guard-an-edit). The diff includes moved parent contacts and bounded document field changes. Check `diff["coverage"]["complete"]` before relying on the list of fields.
 
 To commit the reviewed operations, reuse the builder. A stale revision raises `CliError` with `details["field"] == "revision"` and `expected` and `actual` values. Read a fresh snapshot and review the changes before deciding whether to resubmit.
 
@@ -193,9 +195,29 @@ An unbound project's first save or a conversion requires a new destination by de
 
 For reproducible generators, keep `id_seed` and the order of edits stable. If a generator previously copied display-cased direction properties from snapshots, pass `seed_direction_case="display"` to `client.create`. Only the private ID input changes. Send lowercase directions in either case.
 
+### Build and replay typed operations
+
+`PatchOp` is a closed union of operation dictionaries discriminated by `op`. `PlanOp` covers layout, extraction, partition and the three appearance operations. Pass a `PatchBuilder` or a sequence of `PatchOp` values to `project.patch`. The host checks unknown fields, selector exclusivity and component-specific schemas. Python permits booleans in some integer annotations, so the builder and host also check integer inputs at runtime.
+
+```python
+from slew import PatchBuilder, PatchOp
+
+patch = PatchBuilder(owner=1)
+patch.add_circuit("Cell", alias="child")
+patch.add_component("Pin", (0, 0), owner="child", alias="data")
+patch.add_component("Subcircuit", (180, 80), child="child", alias="unit")
+patch.move_component((200, 80), owner=1, target={"alias": "unit"})
+saved: tuple[PatchOp, ...] = patch.ops
+preview = project.patch(saved, dry_run=True)
+```
+
+- `owner` and `child` accept local IDs, batch alias strings or `AgentId` values. `target` also accepts a dictionary with exactly one of `id`, `alias` or `agent_id`. Use labels only in supported selectors, such as endpoints. A later rename leaves earlier resolutions intact.
+- `patch.append(operation)` accepts a complete typed operation. Appending takes a recursive snapshot of mappings and sequences, including tuples. `patch.ops` is immutable and supports slicing for selective replay. Keep the prerequisite operations for any aliases used in the slice.
+- Use `DocumentProperties` for built-ins and string-valued properties for plugin tools. Supply exactly one of `words` and `hex_path` to `write_rom`. `program_pla` takes both complete planes and their dimensions. `edit_pla` accepts sparse AND cells with input codes and OR cells with booleans.
+
 ### Review chosen placements and cuts
 
-On a fresh native project, build a prefix containing aliased components. A plan takes an operation mapping and a `PatchBuilder` (including `batch.patch`) or a list of preceding operations. No call to `plan` commits a change, reserves IDs, touches disk or invalidates a simulation or checkpoint.
+On a fresh native project, build a prefix containing aliased components. `project.plan(op, after=...)` takes a `PlanOp` and a `PatchBuilder` or a sequence of preceding edits. `pop_plan()` removes the last plannable operation from the builder and returns it for review. No call to `plan` commits a change, reserves IDs, touches disk or invalidates a simulation or checkpoint.
 
 ```python
 from slew import Boundary, CircuitBuilder, PatchBuilder
@@ -207,7 +229,8 @@ gate = sheet.add("NOT Gate", (200, 100), alias="inv")
 y = sheet.add("Pin", (400, 100), label="Y", alias="out", output=True, facing="west")
 
 sheet.layout(columns=[[gate], [y]], pinned=[a], keep_facing=[gate])
-layout = project.plan(patch.ops[-1], after=patch.ops[:-1])
+layout_op = patch.pop_plan()
+layout = project.plan(layout_op, after=patch)
 print(layout["proposal"]["ordered_columns"], layout["proposal"]["placements"])
 ```
 
@@ -216,7 +239,7 @@ Explicit columns cover every unpinned component once. The inner lists determine 
 Here we keep the original coordinates, route the three components and propose moving the gate to a child. Start the cut with a new builder for the unchanged layout prefix. The original aliases resolve when the host executes the combined patch.
 
 ```python
-prefix = patch.ops[:-1]
+prefix = patch.ops
 edits = PatchBuilder()
 parent = CircuitBuilder(edits, 1)
 src, inv, out = (parent.component(i) for i in ("src", "inv", "out"))
@@ -233,8 +256,9 @@ parent.extract(
         Boundary(out[0], "Q", symbol_at=(100, 20)),
     ],
 )
-ops = [*prefix, *edits.ops]
-plan = project.plan(ops[-1], after=ops[:-1])
+cut_op = edits.pop_plan()
+ops = (*prefix, *edits.ops, cut_op)
+plan = project.plan(cut_op, after=ops[:-1])
 cut = plan["proposal"]
 print(cut["boundaries"], cut["moved_components"], cut["budget"])
 assert project.session_id == plan["session_id"]
@@ -272,7 +296,9 @@ print(created["id"], [change["op"] for change in batch.changes_for(gate)])
 print(batch.changes_for(handle))
 ```
 
-`batch.change(ref)` looks up a creation in this patch. `batch.changes_for(ref)` lists operations that refer to that selector in order. A polyline handle covers its entire emitted range. The index uses the supplied selectors, so different selectors for the same physical item remain distinct. Inspect `change["op"]` to narrow `PatchChange`. Layout reports a moved count and extraction returns a list of moved components. `batch.result["changes"]` retains the original payload.
+`batch.change(ref)` returns the unique creation in this patch, including generated objects. It raises `KeyError` if there is no unique creation. `batch.changes_for(ref, roles=None, follow=False)` lists direct references and effects once each in submission order. For example, `roles=("write", "remove")` selects mutations and removals. Other roles are `"create"`, `"read"` and `"constraint"`. Set `follow=True` to include later generations reached through moves, splits and merges. A polyline handle covers its emitted range.
+
+The batch indexes the result once without another host call. An alias, local ID and `AgentId` for the same generation share a history within their owner. References from other batches are rejected. Inspect `change["op"]` to narrow `PatchChange`. `batch.result["changes"]` retains the original payload.
 
 | Sheet method | Chainable `PatchBuilder` operation |
 | --- | --- |
@@ -282,7 +308,7 @@ print(batch.changes_for(handle))
 | `reset_appearance()`, `extract(name, refs, ...)` | `reset_appearance`, `extract_subcircuit` |
 | `rename(name)`, `delete_definition()`, `set_main()` | `rename_circuit`, `remove_circuit`, `set_main_circuit` |
 
-For example, `batch.patch.move_component((200, 60), circuit=1, id=3)` uses the same host rerouting as `sheet.move`. Apply related properties in one `update`. Extraction returns the new child editor and accepts `alias`, `instance_alias` and `position`. An immediately following appearance edit can set the child geometry before parent reconnection. Resetting appearance preserves existing parent wire coordinates. The host rejects deletion of a referenced definition.
+For example, `batch.patch.move_component((200, 60), owner=1, target=3)` uses the same host rerouting as `sheet.move`. Apply related properties in one `update`. Extraction returns the new child editor and accepts `alias`, `instance_alias` and `position`. An immediately following appearance edit can set the child geometry before parent reconnection. Resetting appearance preserves existing parent wire coordinates. The host rejects deletion of a referenced definition.
 
 For Wasm values, select a tool explicitly from `client.plugin_catalog(path)["tools"]` and call `tool_properties(tool, {"capacity": 8})` for a tool declaring that integer. The helper checks exact booleans, integer ranges and choice strings against the catalog and returns only the supplied properties as strings. Booleans cannot stand in for integers. Pass that result as `props` or use raw strings directly. The host validates the merged values. Look for `property`, `expected`, `received` and `tool` in validation errors.
 
@@ -305,7 +331,7 @@ with project.edit() as batch:
 
 The first three words are now 2, 5, 2. `replace` clears all unspecified addresses. `overlay` preserves them. Pass `hex_path="image.hex"` instead of `words` to load explicit runs from a host-side `v2.0 raw` file at the supplied address. Word literals can be unsigned integers, hexadecimal strings starting with `0x` or binary strings. A failed write reports the zero-based `word_index`, width and capacity when applicable. `sim.memory_write` operates only on live RAM.
 
-`program_pla` sends one `update_component` with dimensions and both complete term-major planes. For sparse edits, use zero-based term rows and input or output columns. Plane `"and"` accepts `"disconnected"`, `"direct"` and `"inverted"`. Plane `"or"` accepts booleans. Errors identify the cell, plane and shape. `set_label` changes only supplied fields, including individual font properties. All four helpers are also chainable on `PatchBuilder`, with an optional `circuit=` owner. See [document operations](cli.md#program-document-data) for host limits.
+`program_pla` sends one `update_component` with dimensions and both complete term-major planes. For sparse edits, use zero-based term rows and input or output columns. Plane `"and"` accepts `"disconnected"`, `"direct"` and `"inverted"`. Plane `"or"` accepts booleans. Errors identify the cell, plane and shape. `set_label` changes only supplied fields, including individual font properties. All four helpers are also chainable on `PatchBuilder`, with an optional `owner=` selector. See [document operations](cli.md#program-document-data) for host limits.
 
 ## Add a Pin to an existing symbol
 
@@ -351,7 +377,8 @@ cell = CircuitBuilder(update, cut["new_circuit_id"])
 pin = cell.component(cut["boundaries"][0]["pin"])
 cell.update_appearance(bindings=[AppearancePort(pin, position=(0, 40))],
                        preserve_artwork=True)
-review = project.plan(update.ops[0])
+update_op = update.pop_plan()
+review = project.plan(update_op)
 print(review["proposal"]["slots"], review["proposal"]["parent_contacts"])
 ```
 
@@ -428,7 +455,7 @@ print(evidence["root"], evidence["wire_ids"], evidence["measured"])
 
 - A fixed root or tap requires wires. Choose each endpoint exactly once and tap each non-root branch at most once. Supply exact points on a trunk, or omit the guide to build a spine through the taps in order. Waypoints and taps cannot be combined. The host rejects blocked constraints. `allow_reverse=False` also disables reversed retries on an automatic tree without a fixed root.
 - `name_mode="automatic"` preserves batch suffixing. `"exact"` requires a fresh name if a tunnel is used, up to 64 characters without surrounding whitespace or controls. A wire-only request needs no tunnel name.
-- Each optional `HardLimits` field is an unsigned 32-bit integer. `max_crossings` counts foreign crossings, `max_wire_span` bounds box width plus height, `max_wire_length` limits summed lengths and `max_fanout_direct` counts non-tunnel terminals including drivers. Caps cover the whole physical net in the final normalized patch. A later route can cause an earlier request to fail atomically. Check `CliError.details` for `op_index`, `net_index`, `field_path`, `actual`, `limit`, crossing and segment witnesses. The [protocol contract](cli.md#constrain-and-explain-a-route) describes route evidence and validation.
+- Each optional `HardLimits` field is an unsigned 32-bit integer. `max_crossings` counts foreign crossings, `max_wire_span` bounds box width plus height, `max_wire_length` limits summed lengths and `max_fanout_direct` counts non-tunnel terminals including drivers. Caps cover the whole physical net in the final normalized patch. A later route can cause an earlier request to fail atomically. Check `CliError.details` for `constraint_op_index`, `op_indices`, `net_index`, `field_path`, `actual`, `limit`, crossing and segment witnesses. The [protocol contract](cli.md#constrain-and-explain-a-route) describes route evidence and validation.
 
 ## Tune a circuit
 
@@ -471,7 +498,7 @@ for crossing in layout["crossing_points"]:
     print(crossing["point"], crossing["wires"])
 ```
 
-Review `wire_body_collisions` and `unconnected_ports` against the snapshot. Open ports can be intentional. To reroute a crossing, match its wire IDs to snapshot segments and choose a clear grid row beyond the obstacle. In one edit, remove the old segment with `batch.patch.remove_wire(circuit=1, id=wire_id)` and reconnect the ports using `waypoints=[via_y(row)]` or a shared `trunk=via_y(row)`. Measure again to confirm the crossing is gone. The [layout report](cli.md#inspect-layout) is independent of `check()["ok"]`.
+Review `wire_body_collisions` and `unconnected_ports` against the snapshot. Open ports can be intentional. To reroute a crossing, match its wire IDs to snapshot segments and choose a clear grid row beyond the obstacle. In one edit, remove the old segment with `batch.patch.remove_wire(owner=1, target=wire_id)` and reconnect the ports using `waypoints=[via_y(row)]` or a shared `trunk=via_y(row)`. Measure again to confirm the crossing is gone. The [layout report](cli.md#inspect-layout) is independent of `check()["ok"]`.
 
 Run this from the repository or package root after building `logic.lrs` above.
 
@@ -666,7 +693,9 @@ except CliError as error:
     print(error.code, error.message, error.details.get("op_index"))
 ```
 
-Use `batch.operation_for(error)` for a locally indexed operation and `error.route_details()` for routing evidence. Either can return `None`. `attribution="exact"` identifies a direct failure. `"prefix_candidate"` is an inferred index for the original aggregate error after normalization. Depending on phase, inspect `field_path`, `net_index` in request order, `endpoint_index`, `ports`, `blocked_nets`, `leg`, `reason`, sampled `blockers` and search window and pop counts in `search`. A leg destination alone gives no evidence of a collision. Neither helper changes the patch or retries it.
+`batch.operation_for(error)` returns a submitted operation only for `attribution="exact"` and a valid `op_index`. Otherwise it returns `None`. `batch.operations_for(error)` returns deduplicated contributors and any constraint owner in submission order. Inspect `op_indices` and `constraint_op_index` separately to distinguish those roles. A `"joint"` failure has multiple contributors. `"aggregate"` describes a combined failure and `"request"` leaves it unassigned. Check `truncated`, `subjects`, `actual` and `limit` in the [error details](cli.md#interpret-a-patch-failure).
+
+Use `error.route_details()` for routing evidence when present. Depending on phase, inspect `field_path`, `net_index` in request order, `endpoint_index`, `ports`, `blocked_nets`, `leg`, `reason`, sampled `blockers` and search window and pop counts in `search`. A leg destination alone gives no evidence of a collision. These lookups leave the patch unchanged and never retry it.
 
 Pass the tool name positionally to `client.call(tool, /, **arguments)` or `project.call(tool, /, **arguments)`. The latter supplies the session ID. For example, `client.call("component_geometry", wasm=path, tool="keyboard")` passes a plugin selector named `tool`. Use `client.component_catalog()` for built-ins.
 
