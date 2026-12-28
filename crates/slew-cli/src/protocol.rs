@@ -178,9 +178,6 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
     {
         named(value, path)?;
     }
-    if edit && field == "single_fanout" && !value.is_string() {
-        named(value, path)?;
-    }
     if edit && matches!(field, "pin" | "of") {
         crate::project::patch::connect::Target::deserialize(value).map_err(|e| invalid(path, e))?;
     }
@@ -217,6 +214,32 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                     continue;
                 }
                 let child = format!("{path}.{key}");
+                if edit && value["op"] == "layout_circuit" {
+                    use slew_core::layout::{
+                        ConnectivitySource, FanoutMode, TextPolicy, WireAction,
+                    };
+                    match key.as_str() {
+                        "single_fanout" if !item.is_string() => {
+                            named(item, &child)?;
+                            FanoutMode::deserialize(&item["mode"])
+                                .map_err(|e| invalid(&format!("{child}.mode"), e))?;
+                        }
+                        "single_fanout" => {
+                            FanoutMode::deserialize(item).map_err(|e| invalid(&child, e))?;
+                        }
+                        "wire_action" => {
+                            WireAction::deserialize(item).map_err(|e| invalid(&child, e))?;
+                        }
+                        "connectivity" => {
+                            ConnectivitySource::deserialize(item)
+                                .map_err(|e| invalid(&child, e))?;
+                        }
+                        "text" => {
+                            TextPolicy::deserialize(item).map_err(|e| invalid(&child, e))?;
+                        }
+                        _ => {}
+                    }
+                }
                 if edit
                     && key == "nets"
                     && value["op"] == "route_nets"
@@ -271,8 +294,17 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                         "Expected a nonnegative level index.",
                     ));
                 }
+                if edit
+                    && matches!(
+                        field,
+                        "pinned" | "keep_facing" | "members" | "lock_x" | "lock_y"
+                    )
+                {
+                    crate::project::reference::Reference::deserialize(item)
+                        .map_err(|e| invalid(&child, e))?;
+                }
                 if edit && field == "columns" {
-                    check(tool, item, "components", &child)?;
+                    check(tool, item, "members", &child)?;
                 } else if edit && field == "nets" {
                     if item.is_array() {
                         check(tool, item, "endpoints", &child)?;

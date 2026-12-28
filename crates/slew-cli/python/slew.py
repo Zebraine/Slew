@@ -2757,7 +2757,7 @@ class RouteFailure(TypedDict, total=False):
     tap_index: int
     tap_at: list[int]
     endpoint: Endpoint
-    selector: Endpoint
+    selector: Endpoint | Target
     endpoint_index: int
     waypoint_index: int
     conflict_point: list[int]

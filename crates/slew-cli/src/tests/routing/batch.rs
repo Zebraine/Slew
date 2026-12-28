@@ -575,3 +575,37 @@ fn w2_clear_distinguishes_supplied_empty_nets_and_preserves_prefix_contacts() {
         assert_eq!(change["ordered_columns"], levels);
     }
 }
+
+#[test]
+fn w2_layout_decode_errors_keep_nested_paths_and_operation_indices() {
+    let mut b = Board::new();
+    for (mut op, path) in [
+        (json!({"partial_columns":[[1,[]]]}), "partial_columns[0]"),
+        (
+            json!({"partial_columns":[{"index":-1,"members":[]}]}),
+            "partial_columns[0].index",
+        ),
+        (
+            json!({"partial_columns":[{"index":1,"members":[{"id":2,"alias":"dup"}]}]}),
+            "partial_columns[0].members[0]",
+        ),
+        (json!({"lock_x":[{"label":"unscoped"}]}), "lock_x[0]"),
+        (json!({"lock_y":[null]}), "lock_y[0]"),
+        (json!({"wire_action":"keep"}), "wire_action"),
+        (json!({"connectivity":"auto"}), "connectivity"),
+        (
+            json!({"single_fanout":{"mode":"invalid"}}),
+            "single_fanout.mode",
+        ),
+        (json!({"text":"top"}), "text"),
+    ] {
+        op["op"] = "layout_circuit".into();
+        op["circuit"] = 1.into();
+        let e = b
+            .patch(json!([{"op":"add_circuit","name":"prefix"},op]), false)
+            .unwrap_err();
+        assert_eq!(e.code, "invalid_arguments");
+        assert_eq!(e.details["op_index"], 1);
+        assert_eq!(e.details["field_path"], format!("ops[1].{path}"));
+    }
+}

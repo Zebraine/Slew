@@ -883,12 +883,14 @@ fn preview(
         }
     }
     for def in &mut candidate.circuits {
-        // Appearance-only refreshes can move a port onto or off a wire interior.
+        // Symbol and layout refreshes can move a parent port onto or off a wire interior.
         // Even normalization would change that parent's segment coordinates and IDs.
         let unchanged = original.circuit(def.id).is_some_and(|old| {
             old.circuit == def.circuit
                 || (old.circuit.wires == def.circuit.wires
-                    && ops.iter().any(ProjectOp::preserves_wires)
+                    && ops.iter().any(|op| {
+                        op.preserves_wires() || matches!(op, ProjectOp::LayoutCircuit(_))
+                    })
                     && !ops
                         .iter()
                         .zip(&changes)
