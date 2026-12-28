@@ -486,7 +486,7 @@ impl Service {
                 prefix_ops.push(*op);
                 self.sessions
                     .get(&session)
-                    .ok_or_else(unknown_session)?
+                    .ok_or_else(project::patch::missing_session)?
                     .plan(&session, &guard, &prefix_ops, self.root.as_ref())
             }
             Request::ProjectPatch {
@@ -496,7 +496,7 @@ impl Service {
             } => self
                 .sessions
                 .get_mut(&session)
-                .ok_or_else(unknown_session)?
+                .ok_or_else(project::patch::missing_session)?
                 .patch(&session, options, &ops, self.root.as_ref()),
             Request::ProjectConvert {
                 session,

@@ -428,3 +428,41 @@ fn w1_hierarchy_attribution_follows_the_instance_path() {
     );
     assert!(e.details.get("op_index").is_none());
 }
+
+#[test]
+fn w1_each_segment_tracks_only_its_own_cut_writers() {
+    let mut b = Board::new();
+    let result = b
+        .patch(
+            json!([
+                {"op":"add_wire","circuit":1,"from":[0,0],"to":[400,0]},
+                {"op":"add_component","circuit":1,"kind":"Pin","position":[100,0]},
+                {"op":"add_wire","circuit":1,"from":[300,0],"to":[300,100]}
+            ]),
+            true,
+        )
+        .unwrap();
+    let journal = &result["identity"];
+    let first = &result["changes"][0];
+    let inserted = journal["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["agent_id"] == first["agent_id"])
+        .unwrap();
+    assert_eq!(first["wire_ids"].as_array().unwrap().len(), 3);
+    assert_eq!(inserted["geometry_op_index"], 1);
+    assert_eq!(journal["cuts"][0]["reason"], "terminal");
+    assert_eq!(journal["cuts"][1]["reason"], "perpendicular_endpoint");
+    assert_eq!(journal["cuts"][1]["geometry_op_index"], 2);
+    let e = b
+        .service
+        .call(
+            Request::from_arguments("project_patch", json!({"session":"missing","ops":[]}))
+                .unwrap(),
+        )
+        .unwrap_err();
+    assert_eq!(e.details["attribution"], "request");
+    assert_eq!(e.details["phase"], "precondition");
+    assert!(e.details.get("op_index").is_none());
+}

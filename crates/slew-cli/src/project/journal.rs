@@ -350,7 +350,7 @@ impl Journal {
     pub fn normalized(&mut self, owner: Id, c: &Circuit, report: &WireNormalization) -> Result<()> {
         self.step += 1;
         let mut inputs = BTreeMap::<Id, Vec<Index>>::new();
-        let mut causes = BTreeMap::<Index, BTreeSet<usize>>::new();
+        let mut causes = BTreeMap::<(Index, Point), BTreeSet<usize>>::new();
         for (&(wire, p), reasons) in &report.cuts {
             let index = self.local[&(owner, wire)];
             for cause in reasons {
@@ -368,7 +368,7 @@ impl Journal {
                     || self.stops.get(&(owner, p)).copied(),
                     |i| self.objects[i].geometry_op_index,
                 );
-                causes.entry(index).or_default().extend(writer);
+                causes.entry((index, p)).or_default().extend(writer);
                 self.cuts.push(Cut {
                     step: self.step,
                     wire: index,
@@ -392,6 +392,7 @@ impl Journal {
                 inputs.entry(dest).or_default().push(index);
             }
         }
+        let mut contributor_count = 0;
         for &w in &c.wires {
             let sources = &inputs[&w.id];
             let tag = c.agent_ids.items[&w.id];
@@ -402,7 +403,11 @@ impl Journal {
             for &src in sources {
                 let (n, writers) = &previous[&src];
                 contributors.extend(writers);
-                cut_writers.extend(causes.get(&src).into_iter().flatten());
+                // Only cuts bounding this survivor can have written its endpoints.
+                // Avoid the quadratic product of every cut with every segment.
+                for at in [w.a, w.b] {
+                    cut_writers.extend(causes.get(&(src, at)).into_iter().flatten());
+                }
                 if *n > 1 {
                     self.edge(src, Some(dest), "split");
                 }
@@ -411,6 +416,8 @@ impl Journal {
                 }
             }
             contributors.extend(&cut_writers);
+            contributor_count += contributors.len();
+            bound(contributor_count, "wire_contributors")?;
             let op = self.op;
             if !previous.contains_key(&dest) && contributors.len() == 1 {
                 self.op = *contributors.first().unwrap();

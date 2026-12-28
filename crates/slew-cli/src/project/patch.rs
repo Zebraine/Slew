@@ -162,6 +162,9 @@ fn field_error(path: &str, message: &str) -> Error {
     e.details["field_path"] = path.into();
     e
 }
+pub(crate) fn missing_session() -> Error {
+    journal::request(crate::unknown_session(), "precondition", "session")
+}
 pub(crate) fn decode_request(e: Error) -> Error {
     journal::request(e, "decode", "arguments")
 }
@@ -1034,7 +1037,8 @@ impl Session {
                 planning: true,
                 ..Default::default()
             },
-        )?;
+        )
+        .map_err(|e| journal::request(e, "validation", "project"))?;
         let mut reply =
             json!({"session_id":id,"base_revision":self.revision,"proposal":planned.changes.pop()});
         self.metadata(&mut reply);
@@ -1068,7 +1072,8 @@ impl Session {
         let changed = previewed.project != self.project;
         let base_revision = self.revision;
         let revision = if changed || !previewed.allocated.is_empty() {
-            self.next_revision()?
+            self.next_revision()
+                .map_err(|e| journal::request(e, "precondition", "revision"))?
         } else {
             self.revision
         };
