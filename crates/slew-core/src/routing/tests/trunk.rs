@@ -378,6 +378,8 @@ fn an_automatic_spine_rejects_an_existing_bypass_between_pinned_branches() {
     c.add_wire(p(180, 80), p(180, 160));
     // Make the existing link part of the requested source net.
     c.add_wire(p(180, 80), p(240, 80));
+    // Even if two terminals already share a net, each pin has its own constraint.
+    c.add_wire(p(180, 160), p(240, 160));
     assert!(matches!(
         route_fixed(&c, &ports, None, &constraints),
         Err(RouteError::AtTap { .. })
@@ -447,7 +449,7 @@ fn w3_bounded_tap_exhaustion_does_not_reset_leg_budget() {
         .constrained(&terminals, Some(&guide(X(100), Guided)), &fixed)
         .unwrap_err();
     assert!(
-        matches!(failure,RouteError::AtTap{error,..} if matches!(*error,RouteError::SearchFailed(ref f) if f.reason=="budget_exhausted"))
+        matches!(failure,RouteError::AtTap{error,..} if matches!(*error,RouteError::SearchFailed(ref f) if f.reason=="budget_exhausted" && !f.contact_proof.is_empty()))
     );
     assert!(layout.attempts.borrow().pops <= 3);
 }

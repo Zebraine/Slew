@@ -357,10 +357,11 @@ impl search::Leg<'_> {
                     .iter()
                     .any(|(_, body)| body.inside(point))
             {
-                return Err(RouteError::BlockedAt {
-                    blocker: Box::new(self.blocker(point, point, point, true)),
-                    waypoint,
-                });
+                let blocker = Box::new(self.blocker(point, point, point, true));
+                let mut attempts = self.layout.attempts.borrow_mut();
+                attempts.record("stop", (point, point), 0, Some(blocker.reason));
+                attempts.reject(&blocker);
+                return Err(RouteError::BlockedAt { blocker, waypoint });
             }
         }
         Ok(())

@@ -191,17 +191,11 @@ impl search::Leg<'_> {
             point,
             waypoint: None,
         });
-        let branch = self.follow(&anchors, guide)?;
+        // Let the assembled graph identify any alternate contact. The
+        // requested tap is not a witness for a bypass elsewhere on the spine.
+        let branch = self.follow(&anchors, guide);
         self.goals = goals;
-        if !valid(&branch.wires, &self.goals) {
-            return Err(RouteError::InvalidGuide {
-                off_grid: false,
-                reason: "Branch would contact the spine before the requested tap.",
-                point: Some(at),
-                waypoint: None,
-            });
-        }
-        Ok(branch.wires)
+        branch.map(|plan| plan.wires)
     }
 
     fn tap(

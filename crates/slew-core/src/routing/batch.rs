@@ -174,6 +174,7 @@ impl BatchConfig {
             endpoints,
             job.request.guide.as_ref(),
             job.request.style,
+            !job.request.constraints.taps.is_empty(),
         )?;
         let mut layout = Layout::new(c, &topology);
         let (crossing, turn) = match self.preset {
@@ -450,6 +451,7 @@ pub fn route_batch_ordered(
             &request.endpoints,
             request.guide.as_ref(),
             request.style,
+            !request.constraints.taps.is_empty(),
         )
         .map_err(|e| e.in_net(i))?;
         let original: BTreeSet<_> = terminals.iter().map(|t| t.net).collect();

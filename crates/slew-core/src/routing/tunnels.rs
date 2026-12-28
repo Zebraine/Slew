@@ -75,7 +75,7 @@ impl Layout<'_> {
             let mut endpoints = vec![(anchor.expect("two or more stubs"), 0)];
             endpoints.extend(terminals.iter().map(|t| (t.component.id, t.index)));
             let nets = c.connectivity();
-            let (remaining, _) = resolve(&nets, &endpoints, None, None)?;
+            let (remaining, _) = resolve(&nets, &endpoints, None, None, false)?;
             let mut layout = Layout::new(&c, &nets);
             layout.costs = self.costs;
             layout.attempts.get_mut().pass = self.attempts.borrow().pass;

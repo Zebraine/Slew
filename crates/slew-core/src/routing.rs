@@ -51,6 +51,7 @@ pub struct Blocker {
 pub struct SearchFailure {
     pub reason: &'static str,
     pub blocker_count: usize,
+    pub contact_proof: Vec<Point>,
     pub window: (Point, Point),
     pub pops_used: usize,
     pub pop_limit: usize,
@@ -146,7 +147,13 @@ pub fn route_fixed(
         return Err(RouteError::InvalidEndpoint);
     }
     let nets = circuit.connectivity();
-    let (terminals, _) = resolve(&nets, endpoints, guide, Some(RouteStyle::Wire))?;
+    let (terminals, _) = resolve(
+        &nets,
+        endpoints,
+        guide,
+        Some(RouteStyle::Wire),
+        !constraints.taps.is_empty(),
+    )?;
     Layout::new(circuit, &nets).constrained(&terminals, guide, constraints)
 }
 
@@ -163,7 +170,7 @@ pub fn route_with_guide(
         return Err(RouteError::InvalidEndpoint);
     }
     let nets = circuit.connectivity();
-    let (terminals, bits) = resolve(&nets, endpoints, guide, Some(style))?;
+    let (terminals, bits) = resolve(&nets, endpoints, guide, Some(style), false)?;
     if guide.is_some() && tunnel_name.is_some() {
         return Err(RouteError::InvalidGuide {
             off_grid: false,
@@ -198,6 +205,7 @@ fn resolve<'a>(
     endpoints: &[(Id, usize)],
     guide: Option<&RouteGuide>,
     style: Option<RouteStyle>,
+    pinned: bool,
 ) -> Result<(Vec<&'a Terminal<'a>>, u8), RouteError> {
     let mut terminals = Vec::new();
     let mut widths = Vec::new();
@@ -210,11 +218,12 @@ fn resolve<'a>(
             .find(|t| t.component.id == id && t.index == index)
             .ok_or(RouteError::InvalidEndpoint)?;
         widths.push(t.component.port_width(index));
-        let include = match guide {
-            Some(g) if g.trunk.is_some() => locations.insert(t.point),
-            Some(g) if !g.waypoints.is_empty() => true,
-            _ => seen.insert(t.net),
-        };
+        let include = pinned
+            || match guide {
+                Some(g) if g.trunk.is_some() => locations.insert(t.point),
+                Some(g) if !g.waypoints.is_empty() => true,
+                _ => seen.insert(t.net),
+            };
         if include {
             terminals.push(t);
         }
@@ -363,7 +372,9 @@ impl<'a> Layout<'a> {
                 (false, true) => b,
                 _ => return true,
             };
-            !self.owns_port(i, port)
+            let delta = if port == a { b - a } else { a - b };
+            let next = port + Point::new(delta.x.signum() * GRID, delta.y.signum() * GRID);
+            !self.owns_port(i, port) || body.inside(next)
         })
     }
 }

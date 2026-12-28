@@ -324,8 +324,10 @@ impl Leg<'_> {
         };
         while p != end {
             let next = p + step;
-            self.step(p, next, axis)
-                .map_err(|at| self.blocker(p, next, at, false))?;
+            self.step(p, next, axis).map_err(|at| Blocker {
+                segment: (start, end),
+                ..self.blocker(p, next, at, false)
+            })?;
             p = next;
         }
         if !self.can_stop(end) {
@@ -375,6 +377,7 @@ impl Leg<'_> {
             pops_used: 0,
             pop_limit: limit,
             blocker_count: 0,
+            contact_proof: Vec::new(),
             blockers: Vec::new(),
             start: None,
             destination: None,

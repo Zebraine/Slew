@@ -149,6 +149,7 @@ impl search::Leg<'_> {
                     &b.avoid,
                 )
                 .map_err(|mut f| {
+                    f.contact_proof = path.clone();
                     f.start = Some(b.start);
                     f.destination = Some(b.at);
                     RouteError::SearchFailed(f).at_tap(*index, *port, *at)
@@ -220,15 +221,17 @@ impl search::Leg<'_> {
         }
         // Lexicographic order visits contacts monotonically along either axis.
         // Keep only the previous point on each wire, never expand grid cells.
+        let spine_wires: Vec<_> = segments
+            .iter()
+            .map(|&(a, b)| Wire { id: 0, a, b })
+            .collect();
+        let spine_index = WireIndex::new(&spine_wires);
         let mut previous = vec![None; wires.len()];
         for point in contacts {
+            spine_index.visit(point, |_, _| {
+                spine.insert(point);
+            });
             index.visit(point, |i, _| {
-                if segments
-                    .iter()
-                    .any(|&(a, b)| Rect::new(a, b).contains(point))
-                {
-                    spine.insert(point);
-                }
                 if let Some(prior) = previous[i].replace(point) {
                     join(prior, point);
                 }
