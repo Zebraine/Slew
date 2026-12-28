@@ -925,3 +925,141 @@ with sdk.managed() as ctx:
     assert_eq!(forced["data"]["ticks"], 6, "{forced}");
     assert_eq!(fs::read(fixture.0.join("counter.png")).unwrap(), original);
 }
+
+#[test]
+fn explicit_intent_and_typed_edits_round_trip_through_managed_sdk() {
+    let fixture = Fixture::new();
+    for (name, file) in [
+        ("input.wasm", "plugins/input/input.wasm"),
+        ("counter.lrs", "examples/cli/counter.lrs"),
+    ] {
+        fs::copy(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(file),
+            fixture.0.join(name),
+        )
+        .unwrap();
+    }
+    fs::write(fixture.0.join("intent.py"),r#"
+import typing
+import slew as s
+
+for intent in ("legacy","strict"):
+    policy=s.AuthoringPolicy(s.RoutingPolicy(intent=intent,tunnel_policy="auto"))
+    low=s.PatchBuilder(policy=policy)
+    high=s.PatchBuilder(policy=policy)
+    sheet=s.CircuitBuilder(high,1)
+    a,b=sheet.component(1),sheet.component(2)
+    ep=[{"id":1,"port":0},{"id":2,"port":0}]
+    policy.routing.tunnel_policy="never"
+    low.connect_net(ep,style="auto").route_nets(1,[{"endpoints":ep}]).extract_subcircuit("Part",[{"id":1}],alias="part").auto_partition(1)
+    sheet.connect_net([a[0],b[0]])
+    sheet.route_nets([[a[0],b[0]]])
+    sheet.extract("Part",[a],alias="part")
+    sheet.partition()
+    assert low.ops==high.ops,(low.ops,high.ops)
+    first,batch,cut,auto=low.ops
+    if intent=="strict":
+        assert first["policy"]==batch["policy"]==cut["policy"]==auto["policy"]["routing"]
+        assert first["policy"]["tunnel_policy"]=="auto"
+        sheet.connect(a[0],b[0],intent="legacy",fallback="error")
+        assert high.ops[-1]["fallback"]=="error"
+        sheet.route_nets([[a[0],b[0]]],policy=s.RoutingPolicy(intent="strict"))
+        assert high.ops[-1]["policy"]["tunnel_policy"]=="never"
+    else:
+        assert first["fallback"]==cut["fallback"]=="tunnel"
+        assert batch["policy"]["tunnel_policy"]==auto["policy"]["routing"]["tunnel_policy"]=="never"
+
+assert typing.get_args(typing.get_type_hints(s.CircuitBuilder.add_polyline)["corner"])==("hv","vh")
+assert all(len(cls.__required_keys__)==1 for cls in typing.get_args(s.TestStep))
+assert "ticks" in s.RunStep.__required_keys__
+assert all("op" in cls.__required_keys__ for cls in typing.get_args(s.PatchChange))
+assert "fill" not in s.MemoryAssertStep.__annotations__
+assert "output_probes" in s.ComparedCircuit.__annotations__
+assert "address" in s.TestFailure.__annotations__
+assert s.step.set_input(1,0)=={"set_input":{"target":1,"value":0}}
+assert s.step.assert_memory("Data",[1])=={"assert_memory":{"target":"Data","words":[1]}}
+assert s.step.memory_write("Data",fill=2,count=2)=={"memory_write":{"target":"Data","fill":2,"count":2}}
+
+with s.managed() as ctx,ctx.client.create("edits.lrs") as project:
+    catalog=ctx.client.plugin_catalog("input.wasm")
+    tool=next(t for t in catalog["tools"] if t["id"]=="keyboard")
+    props=s.tool_properties(tool,{"capacity":5,"trigger":"falling"})
+    assert props=={"capacity":"5","trigger":"falling"}
+    flag={"id":"f","properties":{"flag":{"type":"boolean"}},"property_schema":{"flag":{"enum":["false","true"]}}}
+    assert s.tool_properties(flag,{"flag":False})=={"flag":"false"}
+    for bad in ({"capacity":True},{"capacity":"5"},{"capacity":65},{"trigger":"absent"},{"absent":"x"}):
+        try:
+            s.tool_properties(tool,bad)
+        except (TypeError,ValueError):
+            pass
+        else:
+            raise AssertionError(bad)
+    geom=ctx.client.component_geometry("Pin",facing="north")
+    assert s.facing_key(geom["facing"])==geom["facing_key"]=="north"
+    with project.edit(policy=s.RoutingPolicy(intent="strict")) as batch:
+        sheet=batch.circuit(1)
+        first=sheet.add("Pin",(0,0),label="A")
+        sheet.move(first,(10,0))
+        sheet.update(first,{"label":"Input","facing":"east"})
+        out=sheet.add("Pin",(400,0),output=True,facing="west")
+        sheet.connect(first["io"],out[0],style="tunnel",name="Bus")
+        line=sheet.add_polyline([(0,400),(100,500),(100,500),(200,500)])
+        child=batch.add_circuit("Old")
+        child.rename("New")
+        child.set_main()
+        sheet.set_main()
+        child.reset_appearance()
+        child.delete_definition()
+        plugin=sheet.add_plugin({"plugin":catalog["id"],"version":catalog["version"],"path":"input.wasm"},
+            "keyboard",(700,100),props=props,facing="west",font={"size":16},color=[1,2,3,255])
+        sheet.update_plugin(plugin,props={"capacity":"7"},facing="south",font={"bold":True},color=[9,8,7,255])
+    assert batch.change(first)["id"]==1
+    assert [c["op"] for c in batch.changes_for(first)]==["add_component","move_component","update_component","connect_ports"]
+    assert [c["op"] for c in batch.changes_for(line)]==["add_wire"]*3
+    assert batch.change(child)["name"]=="Old"
+    assert batch.change(plugin)["facing_key"]=="west"
+    snap=project.snapshot()["circuits"][0]
+    keyboard=next(c for c in snap["components"] if c["id"]==batch.change(plugin)["id"])
+    assert keyboard["facing_key"]==s.facing_key(keyboard["facing"])=="south"
+    assert keyboard["font"]["bold"] and keyboard["color"]==[9,8,7,255]
+    assert keyboard["plugin"]["properties"]["capacity"]=="7"
+    endpoint=project.netlist()["circuits"][0]["nets"][0]["endpoints"][0]
+    with project.edit() as edit:
+        sheet=edit.circuit_by_agent_id(snap["agent_id"])
+        assert sheet.endpoint(endpoint).port==endpoint["routing_port"]
+        wire=sheet.wire(id=batch.changes_for(line)[0]["wire_ids"][0])
+        sheet.remove_wire(wire)
+        sheet.remove(sheet.by_agent_id(keyboard["agent_id"]))
+    assert edit.changes_for(wire)[0]["op"]=="remove_wire"
+    assert project.check(detail="ports")["ok"]
+    try:
+        with project.edit() as edit:
+            sheet=edit.circuit(1)
+            sheet.route_nets([[sheet.component(1)[0],sheet.component(2)["absent"]]])
+    except s.CliError as error:
+        assert error.route_details()["endpoint_index"]==1
+        assert edit.operation_for(error)["op"]=="route_nets"
+    else:
+        raise AssertionError("expected invalid port")
+    with project.edit(policy=s.RoutingPolicy(intent="strict")) as edit:
+        sheet=edit.circuit(1)
+        gate=sheet.add("NOT Gate",(400,500))
+        child=sheet.extract("Gate",[gate])
+    assert edit.change(child)["new_circuit_id"]>1
+
+with s.managed() as ctx,ctx.client.open("counter.lrs") as project:
+    sim=project.simulation
+    sim.open()
+    target={"id":3,"port":"in"}
+    assert len(sim.run(4,watch=[target],trace_window=2)["trace"])==2
+    deadline=s.step.run(2,until={"target":target,"op":"has_e"},require_match=True)
+    test=sim.test([deadline],watch=[target],trace_window=1)
+    assert not test["passed"] and len(test["failure"]["recent_trace"])==1
+    result=sim.batch([{"steps":[s.step.assert_signal(target,"is_known")]},{"steps":[deadline]}],results="failures")
+    assert [case["index"] for case in result["cases"]]==[1]
+"#).unwrap();
+    let reply = fixture.run(&["run", "intent.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}

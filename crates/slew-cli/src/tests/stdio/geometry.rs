@@ -258,7 +258,7 @@ fn geometry_reads_current_default_and_custom_subcircuit_interfaces() {
         definition["appearance"],
         json!({
             "custom":false, "bounds":default["bounds"], "size":[30,30],
-            "anchor":[0,0], "facing":"East", "shape_count":0,
+            "anchor":[0,0], "facing":"East", "facing_key":"east", "shape_count":0,
             "ports":[
                 {"pin":1,"label":"A","bits":1,"output":false,"offset":[-30,0],"position":[0,15],"side":"west"},
                 {"pin":2,"label":"Q","bits":1,"output":true,"offset":[0,0],"position":[30,15],"side":"east"}
