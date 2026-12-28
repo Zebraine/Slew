@@ -553,6 +553,12 @@ fn run_stops_at_the_first_unsettled_edge_and_preserves_the_limit() {
             json!({"ticks":12,"until":{"target":2,"op":"rising"}}),
         )
         .unwrap();
+    assert_eq!(run["fault"]["reason"], "propagation_limit");
+    assert_eq!(run["fault"]["path"], json!([]));
+    let fault = s
+        .call("simulation_step", json!({"report":true}))
+        .unwrap_err();
+    assert_eq!(fault.details["fault"], run["fault"]);
     assert_eq!(run["stop_reason"], "propagation_limit");
     assert_eq!(run["ticks_advanced"], 1);
     assert_eq!(run["limited"], true);
@@ -865,4 +871,71 @@ fn cycle_witnesses_separate_groups_and_report_coverage() {
         }
         assert_eq!(r["coverage_gaps"][0]["kind"], "width_mismatch");
     }
+}
+
+#[test]
+fn subtree_issues_keep_watches_and_select_child_state_without_advancing() {
+    let mut p = Project::default();
+    let id = p.add("Child".into()).unwrap();
+    let child = &mut p.circuit_mut(id).unwrap().circuit;
+    let mut bus = component(Kind::Constant, 0, 0);
+    bus.bits = 4;
+    child.add_component(bus);
+    child.add_component(component(Kind::Led, 0, 0));
+    let mut unit = p.instance(id, Point::new(300, 0)).unwrap();
+    unit.label = "U".into();
+    let root = &mut p.main_circuit_mut().circuit;
+    let instance = root.add_component(unit);
+    let led = root.add_component(component(Kind::Led, 100, 0));
+    let clk = root.add_component(component(Kind::Clock, 200, 0));
+    let mut s = session(&native(p));
+    let obs = json!({"issues":["width_mismatch","x","e"],"scope":"subtree","limit":100});
+    let state = s
+        .call(
+            "simulation_state",
+            json!({"watch":[clk,led,clk],"observe":obs}),
+        )
+        .unwrap();
+    assert_eq!(state["watch"][0], state["watch"][2]);
+    assert_eq!(state["watch"][1]["id"], led);
+    let issues = state["issues"].as_array().unwrap();
+    assert!(
+        issues
+            .iter()
+            .any(|v| v["issue"] == "x" && v["path"] == json!([]))
+    );
+    assert_eq!(
+        issues
+            .iter()
+            .filter(|v| v["path"] == json!([instance]) && v["issue"] == "width_mismatch")
+            .count(),
+        2
+    );
+    assert!(
+        !issues
+            .iter()
+            .any(|v| v["issue"] == "x" && v["path"] == json!([instance]))
+    );
+    for (offset, entry) in issues.iter().enumerate() {
+        let mut page = obs.clone();
+        page["offset"] = offset.into();
+        page["limit"] = 1.into();
+        let result = s.call("simulation_state", json!({"observe":page})).unwrap();
+        assert_eq!(result["issues"], json!([entry]));
+        assert_eq!(
+            result["observation"]["truncated"],
+            offset + 1 < issues.len()
+        );
+    }
+    for op in ["simulation_step", "simulation_settle"] {
+        let r = s.call(op, json!({"observe":obs,"report":true})).unwrap();
+        assert_eq!(r["report"]["batches"], 0);
+        assert_eq!(r["state"]["ticks"], 0);
+        assert_eq!(r["issues"], state["issues"]);
+    }
+    let run=s.call("simulation_run",json!({"path":["U"],"ticks":1,"include_state":true,"state_scope":"selected","observe":obs})).unwrap();
+    assert_eq!(run["state"]["circuit"]["name"], "Child");
+    assert_eq!(run["state"]["components"].as_array().unwrap().len(), 2);
+    assert_eq!(run["issues"][0]["path"], json!([instance]));
+    assert!(run["report"]["batches"].as_u64().unwrap() > 0);
 }

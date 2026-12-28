@@ -6,6 +6,7 @@ pub(crate) use checkpoint::Saved;
 pub(crate) mod condition;
 pub(crate) mod control;
 pub(crate) mod memory;
+pub(crate) mod observe;
 pub(crate) mod run;
 pub(crate) mod target;
 pub(crate) mod testbench;
@@ -70,6 +71,7 @@ pub(crate) struct Runtime {
     template: Arc<Template>,
     lease: MemoryLease,
     failure: Option<String>,
+    progress: observe::Progress,
     step_origin: u64,
 }
 
@@ -138,6 +140,7 @@ impl Runtime {
             template,
             lease,
             failure: None,
+            progress: Default::default(),
             step_origin: 0,
         };
         runtime.initialize();
@@ -156,6 +159,7 @@ impl Runtime {
         let bytes = self.lease.bytes();
         let failure = self.failure.clone();
         let origin = self.step_origin;
+        let progress = self.progress.clone();
         let result = command(self);
         if result.as_ref().is_err_and(|e| e.code == "memory_limit")
             && let Some(before) = before
@@ -164,6 +168,7 @@ impl Runtime {
                 .rollback(&mut self.sim)
                 .map_err(|e| crate::Error::new("invalid_state", e))?;
             self.failure = failure;
+            self.progress = progress;
             self.step_origin = origin;
             self.lease.resize(bytes)?;
         }
@@ -184,6 +189,7 @@ impl Runtime {
     }
 
     fn initialize(&mut self) {
+        self.progress = Default::default();
         self.failure = self.sim.error().map(str::to_owned);
         self.check_execution();
         if self.failure.is_some() {
@@ -193,12 +199,13 @@ impl Runtime {
     }
 
     fn propagate(&mut self) {
-        let outcome = self.sim.settle().map(|_| ());
+        let outcome = self.sim.settle().map(|r| self.progress.include(r));
         self.finish_propagation(outcome);
     }
 
     fn finish_propagation(&mut self, outcome: std::result::Result<(), slew_sim::stable::Error>) {
         if let Err(e) = outcome {
+            self.progress.fault = Some(e.clone());
             self.failure = Some(e.to_string());
         }
         self.check_execution();
@@ -231,17 +238,25 @@ impl Runtime {
         session: &str,
         path: Option<&[Value]>,
         watch: Option<&[Value]>,
+        observe: Option<&observe::Observation>,
     ) -> Result<Value> {
-        if path.is_none() && watch.is_none() {
+        if path.is_none() && watch.is_none() && observe.is_none() {
             return Ok(self.state(project, session));
         }
         let scope = Scope::resolve(project, &self.sim, path.unwrap_or_default())?;
-        if let Some(references) = watch {
+        let mut state = if let Some(references) = watch {
             let ports = resolve_watch(project, &self.sim, &scope, references)?;
-            return Ok(self.compact(project, session, &scope, Some(&ports)));
+            self.compact(project, session, &scope, Some(&ports))
+        } else {
+            let mut state = self.full_state(project, session, &scope);
+            scope.describe(&mut state);
+            state
+        };
+        if let Some(obs) = observe {
+            obs.validate()?;
+            obs.attach(self, project, &scope, &mut state);
+            self.attach_progress(&mut state);
         }
-        let mut state = self.full_state(project, session, &scope);
-        scope.describe(&mut state);
         Ok(state)
     }
 
@@ -330,8 +345,12 @@ impl Runtime {
             }
         }
         let diagnostics = self.diagnostics(&scope.path);
-        json!({"session_id":session,"main":project.main,"root":self.root_info(project),"enabled":sim.enabled(),"limited":sim.limited(),"steps":sim.steps() - self.step_origin,"ticks":sim.ticks(),
-        "pending_count":sim.pending_count(),"error":self.failure,"components":components,"wires":wires,"pins":pins,"probes":probes,"inputs":inputs,"diagnostics":diagnostics,"plugins":self.template.plugins})
+        let mut data = json!({"session_id":session,"main":project.main,"root":self.root_info(project),"enabled":sim.enabled(),"limited":sim.limited(),"steps":sim.steps() - self.step_origin,"ticks":sim.ticks(),
+        "pending_count":sim.pending_count(),"error":self.failure,"components":components,"wires":wires,"pins":pins,"probes":probes,"inputs":inputs,"diagnostics":diagnostics,"plugins":self.template.plugins});
+        if self.failure.is_some() {
+            self.attach_progress(&mut data);
+        }
+        data
     }
 
     fn diagnostics(&self, path: &[slew_core::Id]) -> Vec<Value> {

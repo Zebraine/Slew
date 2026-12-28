@@ -436,6 +436,9 @@ fn sim() -> Command {
                 .value_parser(value_parser!(u64)),
         )
         .arg(option("trace-window","N","Keep the last N watched samples").value_parser(value_parser!(u64)))
+        .arg(option("state-scope","SCOPE","Full state scope").value_parser(["root","selected"]))
+        .arg(option("observe","JSON","Filter scoped signal issues"))
+        .arg(option("path","JSON","Instance path for watches and observations"))
         .arg(flag("include-state", "Return the full final state"))
         .arg(option(
             "vcd",

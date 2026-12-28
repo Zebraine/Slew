@@ -11,6 +11,7 @@ pub(crate) struct Saved {
     runtime_bytes: usize,
     failure: Option<String>,
     step_origin: u64,
+    progress: observe::Progress,
 }
 
 impl Saved {
@@ -36,6 +37,7 @@ impl Saved {
             lease,
             failure: self.failure,
             step_origin: self.step_origin,
+            progress: self.progress.clone(),
         })
     }
 }
@@ -59,6 +61,7 @@ impl Runtime {
             runtime_bytes: self.sim.estimated_bytes().max(self.lease.bytes()),
             failure: self.failure.clone(),
             step_origin: self.step_origin,
+            progress: self.progress.clone(),
         })
     }
 
@@ -70,6 +73,7 @@ impl Runtime {
         self.template = saved.template.clone();
         self.failure.clone_from(&saved.failure);
         self.step_origin = saved.step_origin;
+        self.progress.clone_from(&saved.progress);
         Ok(())
     }
 

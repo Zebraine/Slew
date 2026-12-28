@@ -187,6 +187,8 @@ pub enum Request {
         checkpoint: Option<String>,
     },
     SimulationState {
+        #[serde(default, deserialize_with = "supplied")]
+        observe: Option<simulation::observe::Observation>,
         session: String,
         #[serde(default, deserialize_with = "supplied")]
         path: Option<Vec<Value>>,
@@ -222,9 +224,13 @@ pub enum Request {
         unknown: Option<bool>,
     },
     SimulationSettle {
+        #[serde(flatten)]
+        options: simulation::observe::Options,
         session: String,
     },
     SimulationStep {
+        #[serde(flatten)]
+        options: simulation::observe::Options,
         session: String,
     },
     SimulationTick {
@@ -340,8 +346,8 @@ impl Request {
             | Self::SimulationMemoryWrite(MemoryWrite { session, .. })
             | Self::SimulationPluginAction { session, .. }
             | Self::SimulationSetInput { session, .. }
-            | Self::SimulationSettle { session }
-            | Self::SimulationStep { session }
+            | Self::SimulationSettle { session, .. }
+            | Self::SimulationStep { session, .. }
             | Self::SimulationTick { session }
             | Self::SimulationReset { session }
             | Self::SimulationSetEnabled { session, .. } => Some(session),
@@ -485,6 +491,15 @@ impl Service {
     fn control(&mut self, session: &str, action: Action) -> Result<Value> {
         let (project, runtime) = self.runtime(session)?;
         runtime.admitted(|rt| rt.control(project, session, action))
+    }
+    fn progress(
+        &mut self,
+        session: &str,
+        action: Action,
+        options: simulation::observe::Options,
+    ) -> Result<Value> {
+        let (project, runtime) = self.runtime(session)?;
+        runtime.admitted(|rt| rt.progress(project, session, action, options))
     }
     pub fn call(&mut self, request: Request) -> Result<Value> {
         match request {
@@ -692,20 +707,31 @@ impl Service {
                 };
                 self.control(&session, Action::SetInput(target, input))
             }
-            Request::SimulationSettle { session } => self.control(&session, Action::Settle),
-            Request::SimulationStep { session } => self.control(&session, Action::Step),
+            Request::SimulationSettle { session, options } => {
+                self.progress(&session, Action::Settle, options)
+            }
+            Request::SimulationStep { session, options } => {
+                self.progress(&session, Action::Step, options)
+            }
             Request::SimulationTick { session } => self.control(&session, Action::Tick),
             Request::SimulationReset { session } => self.control(&session, Action::Reset),
             Request::SimulationSetEnabled { session, enabled } => {
                 self.control(&session, Action::SetEnabled(enabled))
             }
             Request::SimulationState {
+                observe,
                 session,
                 path,
                 watch,
             } => {
                 let (project, runtime) = self.runtime(&session)?;
-                runtime.observe(project, &session, path.as_deref(), watch.as_deref())
+                runtime.observe(
+                    project,
+                    &session,
+                    path.as_deref(),
+                    watch.as_deref(),
+                    observe.as_ref(),
+                )
             }
             Request::SimulationTruthTable(request) => {
                 let doc = self

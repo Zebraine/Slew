@@ -239,10 +239,13 @@ fn sim(service: &mut Service, args: &ArgMatches) -> Result<Value> {
                 session,
                 circuit: circuit(args, "circuit"),
             })?;
+            if let Some(scope) = args.get_one::<String>("state-scope") {
+                fields["state_scope"] = json!(scope);
+            }
             fields["include_state"] = args.get_flag("include-state").into();
             (
                 "simulation_run",
-                &["watch", "until", "vcd"],
+                &["watch", "until", "vcd", "observe", "path"],
                 &["ticks", "sample-every", "trace-window"],
             )
         }

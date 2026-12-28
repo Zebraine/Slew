@@ -188,6 +188,7 @@ fn snapshots_and_settled_signals_share_ids_and_never_write_the_source() {
     let mut s = Service::default();
     let session = open(&mut s, &path);
     let state = || Request::SimulationState {
+        observe: None,
         path: None,
         watch: None,
         session: session.clone(),
@@ -284,6 +285,7 @@ fn course_modules_are_loaded_only_from_recorded_and_matching_paths() {
         assert_eq!(initial["plugins"][0]["status"], expected);
         let data = service
             .call(Request::SimulationState {
+                observe: None,
                 path: None,
                 watch: None,
                 session,

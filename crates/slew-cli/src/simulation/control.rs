@@ -51,7 +51,9 @@ fn keyboard_argument(argument: &str, binding: &Keyboard) -> Result<String> {
 impl Runtime {
     pub(super) fn require_ready(&self) -> Result<()> {
         if let Some(reason) = &self.failure {
-            return Err(Error::new("invalid_state", reason));
+            let mut e = Error::new("invalid_state", reason);
+            self.attach_progress(&mut e.details);
+            return Err(e);
         }
         Ok(())
     }
@@ -60,7 +62,7 @@ impl Runtime {
         if self.sim.is_settled() {
             return false;
         }
-        let outcome = self.sim.step_batch().map(|_| ());
+        let outcome = self.sim.step_batch().map(|r| self.progress.include(r));
         self.finish_propagation(outcome);
         true
     }
@@ -88,7 +90,7 @@ impl Runtime {
     pub(super) fn advance_tick(&mut self) -> std::result::Result<(), slew_sim::stable::Error> {
         self.sim.tick();
         if self.sim.pending_count() != 0 {
-            self.sim.settle()?;
+            self.progress.include(self.sim.settle()?);
         }
         Ok(())
     }
@@ -285,6 +287,7 @@ impl Runtime {
                     self.sim.set_enabled(enabled);
                     if enabled {
                         self.failure = None;
+                        self.progress = Default::default();
                     }
                 }
                 let propagated = enabled && self.settle_pending();

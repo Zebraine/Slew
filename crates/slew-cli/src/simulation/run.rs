@@ -34,7 +34,19 @@ pub struct Run {
     #[serde(default)]
     include_state: bool,
     #[serde(default, deserialize_with = "supplied")]
+    observe: Option<super::observe::Observation>,
+    #[serde(default)]
+    state_scope: StateScope,
+    #[serde(default, deserialize_with = "supplied")]
     pub(crate) vcd: Option<Vcd>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StateScope {
+    #[default]
+    Root,
+    Selected,
 }
 
 struct Record {
@@ -123,6 +135,9 @@ impl Runtime {
             ));
         }
         let scope = Scope::resolve(project, &self.sim, &request.path)?;
+        if let Some(obs) = &request.observe {
+            obs.validate()?;
+        }
         let watch = resolve_watch(
             project,
             &self.sim,
@@ -166,6 +181,7 @@ impl Runtime {
             wave.check_capacity(ticks)?;
         }
         recent.record(&watch, &self.sim, None, 0);
+        self.progress = Default::default();
         let (advanced, matched) = self
             .run_ticks(ticks, condition.as_mut(), |sim, advanced| {
                 recent.record(&watch, sim, None, advanced);
@@ -191,6 +207,10 @@ impl Runtime {
             let mut error = Error::new("plugin_error", reason);
             error.details = json!({"ticks": self.sim.ticks(), "ticks_advanced":advanced,
                 "state":self.state(project,&request.session),"recent_trace":recent.project()});
+            self.attach_progress(&mut error.details);
+            if let Some(obs) = &request.observe {
+                obs.attach(self, project, &scope, &mut error.details);
+            }
             return Err(error);
         }
         let mut data = self.compact(
@@ -226,8 +246,19 @@ impl Runtime {
             data["trace"] = trace.project();
         }
         if request.include_state {
-            data["state"] = self.state(project, &request.session);
+            data["state"] = match request.state_scope {
+                StateScope::Root => self.state(project, &request.session),
+                StateScope::Selected => {
+                    let mut state = self.full_state(project, &request.session, &scope);
+                    scope.describe(&mut state);
+                    state
+                }
+            };
         }
+        if let Some(obs) = request.observe {
+            obs.attach(self, project, &scope, &mut data);
+        }
+        self.attach_progress(&mut data);
         if let Some(wave) = wave {
             data["vcd"] = wave.finish()?;
         }
