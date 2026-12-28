@@ -1462,7 +1462,7 @@ ObjectKind: TypeAlias = Literal["component", "wire", "circuit"]
 
 
 class IdentityObject(TypedDict):
-    """Fields for identity object."""
+    """A generation scoped by the owner and its persistent identity."""
 
     kind: ObjectKind
     circuit: int
@@ -1476,7 +1476,7 @@ class IdentityObject(TypedDict):
 
 
 class IdentityUse(TypedDict):
-    """Fields for identity use."""
+    """A resolved input or an effect of an operation on a generation."""
 
     op_index: int
     object: int
@@ -1496,7 +1496,7 @@ LineageEdge = TypedDict(
 
 
 class WireCut(TypedDict):
-    """Fields for wire cut."""
+    """Source segment, witness and geometry writer for an interior cut."""
 
     step: int
     wire: int
@@ -1507,7 +1507,7 @@ class WireCut(TypedDict):
 
 
 class IdentityJournal(TypedDict):
-    """Fields for identity journal."""
+    """Object indices are valid only inside this transaction."""
 
     objects: list[IdentityObject]
     operations: list[IdentityUse]
@@ -1540,7 +1540,7 @@ class MoveDestination(TypedDict):
 
 
 class DeltaCoverage(TypedDict):
-    """Fields for delta coverage."""
+    """Check complete before interpreting an absent document delta."""
 
     total: int
     returned: int
@@ -1549,12 +1549,88 @@ class DeltaCoverage(TypedDict):
     max_bytes: int
 
 
+class ShapePaint(TypedDict):
+    """Document colors and stroke width. A missing color disables that layer."""
+
+    stroke: list[int] | None
+    fill: list[int] | None
+    width: int
+
+
+class ShapeCorners(TypedDict):
+    """Opposite corners of the local drawing bounds."""
+
+    a: PointDict
+    b: PointDict
+
+
+class RectangleSource(ShapeCorners):
+    """A zero corner radius describes a square corner."""
+
+    radius: int
+
+
+class PolySource(TypedDict):
+    """Polyline or closed polygon vertices in drawing order."""
+
+    points: list[PointDict]
+    closed: bool
+
+
+class CurveSource(ShapeCorners):
+    """Quadratic curve endpoints and control point."""
+
+    control: PointDict
+
+
+class TextSource(TypedDict):
+    """Editable label with its local anchor and font."""
+
+    at: PointDict
+    text: str
+    font: FontFields
+    anchor: Literal["start", "middle", "end"]
+
+
+class _Rectangle(TypedDict):
+    """Rectangular geometry."""
+
+    rect: RectangleSource
+
+
+class _Ellipse(TypedDict):
+    """Ellipse bounds."""
+
+    ellipse: ShapeCorners
+
+
+class _Polyline(TypedDict):
+    """Open or closed path."""
+
+    poly: PolySource
+
+
+class _Curve(TypedDict):
+    """Curved path."""
+
+    curve: CurveSource
+
+
+class _Text(TypedDict):
+    """Text geometry."""
+
+    text: TextSource
+
+
+ShapeGeometry: TypeAlias = _Rectangle | _Ellipse | _Polyline | _Curve | _Text
+
+
 class ShapeSource(TypedDict):
-    """Fields for shape source."""
+    """One shape in a symbol's drawing order."""
 
     id: int
-    geometry: JsonObject
-    paint: JsonObject
+    geometry: ShapeGeometry
+    paint: ShapePaint
 
 
 class SymbolSource(TypedDict):
@@ -2582,6 +2658,12 @@ class RouteFailure(TypedDict, total=False):
     search: RouteSearch
 
 
+class SegmentWitness(_WireEnds):
+    """A measured segment in the candidate, which may have no committed ID."""
+
+    id: int
+
+
 class ErrorDetails(RouteFailure, total=False):
     """Typed failure context. Evidence varies with the validator and tool."""
 
@@ -2589,7 +2671,11 @@ class ErrorDetails(RouteFailure, total=False):
     nearest: list[int]
     axis: Literal["x", "y"]
     missing_pins: list[int]
-    segments: list[WireSnapshot]
+    segments: list[SegmentWitness]
+    definition: int
+    limit_bytes: int
+    used_bytes: int
+    requested_bytes: int
     net_id: int
     address: int
     word_index: int
@@ -4556,8 +4642,10 @@ def _target_fields(target: Target | Owner) -> Target:
         if len(target) != 1 or not set(target) <= {"id", "agent_id", "alias"}:
             raise ValueError("Supply one id, agent_id or alias.")
         key, value = next(iter(target.items()))
-        if type(value) is not int if key == "id" else not isinstance(value, str):
-            raise TypeError("Expected an integer id or a string alias or agent_id.")
+        if key == "id" and type(value) is not int:
+            raise TypeError("Expected an integer id.")
+        if key != "id" and not isinstance(value, str):
+            raise TypeError("Expected a string alias or agent_id.")
         return target
     return _selector(target)
 
@@ -6612,7 +6700,7 @@ class Simulation:
         """Bind to a project without opening a runtime. Also available as project.simulation."""
         self.project = project
 
-    def _call(self, operation: str, **arguments: Any) -> Mapping[str, Any]:
+    def _call(self, operation: str, **arguments: object) -> Mapping[str, object]:
         return self.project.call("simulation_" + operation, **_supplied(**arguments))
 
     def open(self, circuit: Selector | None = None) -> SimOpenResult:

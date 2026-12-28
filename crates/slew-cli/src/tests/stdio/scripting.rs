@@ -1821,6 +1821,14 @@ if "diff" in result:
     for delta in result["diff"]["fields"]:
         if delta["field"]=="rom_range":
             address:int=delta["start"]
+        if delta["field"]=="artwork":
+            art=delta["after"]
+            if art is not None:
+                for shape in art["shapes"]:
+                    width:int=shape["paint"]["width"]
+                    geo=shape["geometry"]
+                    if "text" in geo:
+                        title:str=geo["text"]["text"]
 "#;
     let negative = r#"import slew as s
 p=s.PatchBuilder()
