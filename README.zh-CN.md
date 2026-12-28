@@ -30,11 +30,11 @@ Slew 是用 Rust 独立实现的数字逻辑电路编辑器与仿真器，采用
 
 ## 界面预览
 
-下图展示的是早期版本 `v0.7.4` 的浅色与深色工作台。
+下图展示 Rune 桌面工作台的 Gruvbox 浅色与 Nord 深色主题：
 
 <p align="center">
-  <img src="assets/workbench-light.png" alt="Slew 浅色工作台编辑流水线 CPU" width="49%">
-  <img src="assets/workbench-dark.png" alt="Slew 深色工作台显示实时信号颜色" width="49%">
+  <img src="assets/workbench-light.png" alt="Slew 浅色工作台（Gruvbox）编辑流水线 CPU" width="49%">
+  <img src="assets/workbench-dark.png" alt="Slew 深色工作台（Nord）显示实时信号颜色" width="49%">
 </p>
 
 ## 快速开始

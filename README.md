@@ -30,11 +30,11 @@ Design hierarchical circuits, inspect live four-state signals and advance the cl
 
 ## Showcase
 
-The light and dark views below show the earlier `v0.7.4` workbench.
+The Rune desktop workbench in Gruvbox Light and Nord Dark themes:
 
 <p align="center">
-  <img src="assets/workbench-light.png" alt="Slew light workbench editing a pipelined CPU" width="49%">
-  <img src="assets/workbench-dark.png" alt="Slew dark workbench showing live signal colors" width="49%">
+  <img src="assets/workbench-light.png" alt="Slew Rune workbench in Gruvbox Light editing a pipelined CPU" width="49%">
+  <img src="assets/workbench-dark.png" alt="Slew Rune workbench in Nord Dark showing live signal colors" width="49%">
 </p>
 
 ## Quick Start
