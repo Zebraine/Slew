@@ -55,6 +55,10 @@ pub(crate) const CODES: &[(&str, &str)] = &[
         "A property name or value is invalid for this component.",
     ),
     (
+        "invalid_route",
+        "Check the guide coordinates, corridor order, endpoint count and style.",
+    ),
+    (
         "invalid_settings",
         "The preference data or patch is invalid.",
     ),

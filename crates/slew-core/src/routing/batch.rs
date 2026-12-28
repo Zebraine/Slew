@@ -51,6 +51,20 @@ pub struct NetRequest {
     pub endpoints: Vec<(Id, usize)>,
     pub name: Option<String>,
     pub style: Option<RouteStyle>,
+    pub guide: Option<RouteGuide>,
+}
+
+impl NetRequest {
+    fn error(&self, index: usize, error: RouteError) -> RouteError {
+        if self.guide.is_some() {
+            RouteError::InNet {
+                index,
+                error: Box::new(error),
+            }
+        } else {
+            error
+        }
+    }
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -117,7 +131,12 @@ impl BatchConfig {
         } else {
             endpoints
         };
-        let (terminals, bits) = resolve(&topology, endpoints)?;
+        let (terminals, bits) = resolve(
+            &topology,
+            endpoints,
+            job.request.guide.as_ref(),
+            job.request.style,
+        )?;
         if terminals.len() == 1 {
             return Ok(Route::default());
         }
@@ -133,6 +152,9 @@ impl BatchConfig {
             history: (pass > 0).then_some(history),
             pops: if pass == 0 { search::MAX_POPS } else { 12_000 },
         };
+        if let Some(guide) = &job.request.guide {
+            return layout.guided(&terminals, guide);
+        }
         let policy = self.tunnel_policy;
         let wire_only = self.preset == RoutePreset::ZeroTunnel
             || policy == TunnelMode::Never
@@ -291,7 +313,7 @@ fn apply(c: &mut Circuit, owners: &mut Vec<Option<usize>>, index: usize, route: 
     owners.resize(c.wires.len(), Some(index));
 }
 
-/// Plan without mutating the caller's circuit. Route short local nets first.
+/// Plan without mutating the caller's circuit. Pin guides before short local nets.
 /// Later passes retry a bounded set of conflicts and their dependent taps.
 pub fn route_batch(
     circuit: &Circuit,
@@ -305,7 +327,13 @@ pub fn route_batch(
         if !(2..=64).contains(&request.endpoints.len()) {
             return Err(RouteError::InvalidEndpoint);
         }
-        let (terminals, _) = resolve(&topology, &request.endpoints)?;
+        let (terminals, _) = resolve(
+            &topology,
+            &request.endpoints,
+            request.guide.as_ref(),
+            request.style,
+        )
+        .map_err(|e| request.error(i, e))?;
         let original: BTreeSet<_> = terminals.iter().map(|t| t.net).collect();
         for &net in &original {
             adjacent.entry(net).or_default().push(i);
@@ -326,7 +354,13 @@ pub fn route_batch(
         });
     }
     let mut order: Vec<_> = (0..jobs.len()).collect();
-    order.sort_by_key(|&i| (jobs[i].span, jobs[i].fanout, i));
+    order.sort_by_key(|&i| {
+        if jobs[i].request.guide.is_some() {
+            (false, 0, 0, i)
+        } else {
+            (true, jobs[i].span, jobs[i].fanout, i)
+        }
+    });
     let mut best: Option<Candidate> = None;
     let mut history = BTreeMap::new();
     let mut stale = 0;
@@ -362,7 +396,8 @@ pub fn route_batch(
                     if order.len() >= 64 {
                         break;
                     }
-                    if !order.contains(&j)
+                    if jobs[j].request.guide.is_none()
+                        && !order.contains(&j)
                         && net.route.wires.iter().any(|&(a, b)| {
                             points.iter().any(|&p| Rect::new(a, b).distance(p) <= 100)
                         })
@@ -390,6 +425,9 @@ pub fn route_batch(
                 }
                 cursor += 1;
             }
+            // Follow dependencies through pinned links, but never rip them up.
+            order.retain(|&i| jobs[i].request.guide.is_none());
+            selected.retain(|&i| jobs[i].request.guide.is_none());
             for (i, net) in old.plan.nets.iter().enumerate() {
                 if selected.contains(&i) {
                     continue;
@@ -434,10 +472,11 @@ pub fn route_batch(
                         continue 'passes;
                     }
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(job.request.error(i, error)),
             }
         }
         candidate.assess(&c, &owners, &mut history);
+        candidate.retry.retain(|&i| jobs[i].request.guide.is_none());
         if best.as_ref().is_none_or(|b| candidate.score() < b.score()) {
             best = Some(candidate);
             stale = 0;

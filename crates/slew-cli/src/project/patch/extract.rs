@@ -321,7 +321,7 @@ fn add_requests(
         requests.push(slew_core::routing::NetRequest {
             endpoints,
             name: name.clone(),
-            style: None,
+            ..Default::default()
         });
     }
 }

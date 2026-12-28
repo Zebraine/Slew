@@ -1,6 +1,7 @@
 //! Bounded Manhattan wiring. Plans borrow no circuit state and allocate no document IDs.
 //! Apply a successful plan with Circuit::add_wire and Circuit::add_component.
 mod batch;
+mod guide;
 mod metrics;
 mod search;
 mod simplify;
@@ -8,6 +9,7 @@ mod tunnels;
 pub use batch::{
     BatchConfig, BatchRoute, NetRequest, NetRoute, RoutePreset, TunnelMode, route_batch,
 };
+pub use guide::{RouteCorner, RouteGuide, RouteMode, RouteWaypoint};
 pub use metrics::{CircuitMetrics, NetMetrics};
 
 #[cfg(test)]
@@ -27,8 +29,22 @@ pub enum RouteStyle {
 pub enum RouteError {
     InvalidEndpoint,
     InvalidTunnelName,
+    InvalidGuide {
+        reason: &'static str,
+        waypoint: Option<usize>,
+        point: Option<Point>,
+    },
     WidthMismatch(Vec<Option<u8>>),
     Blocked,
+    BlockedAt {
+        point: Point,
+        waypoint: Option<usize>,
+    },
+    /// Index in the original request list for a failed guided net.
+    InNet {
+        index: usize,
+        error: Box<RouteError>,
+    },
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -45,13 +61,28 @@ pub fn route(
     style: RouteStyle,
     tunnel_name: Option<&str>,
 ) -> Result<Route, RouteError> {
+    route_with_guide(circuit, endpoints, style, tunnel_name, None)
+}
+
+/// A guide requests wires between the exact ports, even under a tunnel fallback
+/// policy. Explicit waypoints can add a path to an already connected pair.
+pub fn route_with_guide(
+    circuit: &Circuit,
+    endpoints: &[(Id, usize)],
+    style: RouteStyle,
+    tunnel_name: Option<&str>,
+    guide: Option<&RouteGuide>,
+) -> Result<Route, RouteError> {
     if !(2..=64).contains(&endpoints.len()) {
         return Err(RouteError::InvalidEndpoint);
     }
     let nets = circuit.connectivity();
-    let (terminals, bits) = resolve(&nets, endpoints)?;
+    let (terminals, bits) = resolve(&nets, endpoints, guide, Some(style))?;
     if let Some(name) = tunnel_name
-        && (style == RouteStyle::Wire || name.trim().is_empty() || name.chars().count() > 64)
+        && (guide.is_some()
+            || style == RouteStyle::Wire
+            || name.trim().is_empty()
+            || name.chars().count() > 64)
     {
         return Err(RouteError::InvalidTunnelName);
     }
@@ -59,6 +90,9 @@ pub fn route(
         return Ok(Route::default());
     }
     let layout = Layout::new(circuit, &nets);
+    if let Some(guide) = guide {
+        return layout.guided(&terminals, guide);
+    }
     if style != RouteStyle::Tunnel {
         match layout.tree(&terminals) {
             Err(RouteError::Blocked) if style == RouteStyle::WireOrTunnel => {}
@@ -71,6 +105,8 @@ pub fn route(
 fn resolve<'a>(
     nets: &'a Connectivity<'a>,
     endpoints: &[(Id, usize)],
+    guide: Option<&RouteGuide>,
+    style: Option<RouteStyle>,
 ) -> Result<(Vec<&'a Terminal<'a>>, u8), RouteError> {
     let mut terminals = Vec::new();
     let mut widths = Vec::new();
@@ -82,13 +118,16 @@ fn resolve<'a>(
             .find(|t| t.component.id == id && t.index == index)
             .ok_or(RouteError::InvalidEndpoint)?;
         widths.push(t.component.port_width(index));
-        if seen.insert(t.net) {
+        if seen.insert(t.net) || guide.is_some_and(|g| !g.waypoints.is_empty()) {
             terminals.push(t);
         }
     }
     let bits = widths.iter().flatten().copied().next().unwrap_or(1);
     if widths.iter().flatten().any(|&width| width != bits) {
         return Err(RouteError::WidthMismatch(widths));
+    }
+    if let Some(guide) = guide {
+        guide.validate(endpoints.len(), style)?;
     }
     Ok((terminals, bits))
 }

@@ -1,6 +1,8 @@
 use super::*;
 use crate::Wire;
 
+mod guided;
+
 fn pin(circuit: &mut Circuit, x: i32, y: i32, facing: Facing) -> (Id, usize) {
     let mut component = Component::new(Kind::Pin, Point::new(x, y));
     component.facing = facing;
@@ -314,7 +316,7 @@ fn request(endpoints: Vec<(Id, usize)>) -> NetRequest {
     NetRequest {
         endpoints,
         name: Some("enable".into()),
-        style: None,
+        ..Default::default()
     }
 }
 

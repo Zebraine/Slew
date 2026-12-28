@@ -230,31 +230,59 @@ pub(super) fn route(
 }
 
 fn route_error(error: RouteError, owner: Id, ports: &[(Id, usize)]) -> Error {
-    match error {
+    let mut e = match error {
         RouteError::WidthMismatch(widths) => {
             let mut e = Error::new(
                 "width_mismatch",
                 "The selected ports have incompatible bit widths.",
             );
             e.details["widths"] = json!(widths);
-            e
+            return e;
         }
-        RouteError::InvalidEndpoint => invalid("Invalid routing endpoint."),
+        RouteError::InvalidEndpoint => return invalid("Invalid routing endpoint."),
         RouteError::InvalidTunnelName => {
-            invalid("Use a fresh, nonblank tunnel label of at most 64 characters.")
+            return invalid("Use a fresh, nonblank tunnel label of at most 64 characters.");
         }
-        RouteError::Blocked => {
-            let mut e = Error::new(
-                "route_blocked",
-                "No clear route within the grid search limits.",
-            );
-            e.details["circuit"] = owner.into();
-            if !ports.is_empty() {
-                e.details["ports"] = json!(ports);
+        RouteError::InvalidGuide {
+            reason,
+            waypoint,
+            point: conflict,
+        } => {
+            let mut e = Error::new("invalid_route", reason);
+            if let Some(i) = waypoint {
+                e.details["waypoint_index"] = i.into();
+            }
+            if let Some(p) = conflict {
+                e.details["conflict_point"] = json!(point(p));
             }
             e
         }
+        RouteError::BlockedAt { point: p, waypoint } => {
+            let mut e = Error::new(
+                "route_blocked",
+                "The requested wire path is blocked or exceeds the search limits.",
+            );
+            e.details["conflict_point"] = json!(point(p));
+            if let Some(i) = waypoint {
+                e.details["waypoint_index"] = i.into();
+            }
+            e
+        }
+        RouteError::Blocked => Error::new(
+            "route_blocked",
+            "No clear route within the grid search limits.",
+        ),
+        RouteError::InNet { index, error } => {
+            let mut e = route_error(*error, owner, ports);
+            e.details["net_index"] = index.into();
+            return e;
+        }
+    };
+    e.details["circuit"] = owner.into();
+    if !ports.is_empty() {
+        e.details["ports"] = json!(ports);
     }
+    e
 }
 
 fn apply_plan(
@@ -348,6 +376,7 @@ impl Batch {
                     endpoints,
                     style,
                     name: net.name.clone(),
+                    guide: None,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -369,8 +398,14 @@ pub(super) fn batch(
     ids: &mut BatchIds,
     change: &mut super::Change,
 ) -> Result<(Value, Value)> {
-    let plan = routing::route_batch(circuit(project, owner)?, requests, &policy.into())
-        .map_err(|e| route_error(e, owner, &[]))?;
+    let plan =
+        routing::route_batch(circuit(project, owner)?, requests, &policy.into()).map_err(|e| {
+            let ports = match &e {
+                RouteError::InNet { index, .. } => requests[*index].endpoints.as_slice(),
+                _ => &[],
+            };
+            route_error(e, owner, ports)
+        })?;
     let mut outcomes = Vec::new();
     let (mut wired, mut tunneled, mut already) = (0, 0, 0);
     let (mut wires, mut tunnels) = (0, 0);

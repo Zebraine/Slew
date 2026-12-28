@@ -65,7 +65,7 @@ impl Layout<'_> {
             let mut endpoints = vec![(anchor.expect("two or more stubs"), 0)];
             endpoints.extend(terminals.iter().map(|t| (t.component.id, t.index)));
             let nets = c.connectivity();
-            let (remaining, _) = resolve(&nets, &endpoints)?;
+            let (remaining, _) = resolve(&nets, &endpoints, None, None)?;
             let mut layout = Layout::new(&c, &nets);
             layout.costs = self.costs;
             plan.wires.extend(layout.tree(&remaining)?.wires);

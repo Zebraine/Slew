@@ -143,17 +143,8 @@ impl Layout<'_> {
                 connected: &connected,
                 goals,
             };
-            let mut budget = self.costs.pops;
-            let mut path = [120, 240]
-                .into_iter()
-                .find_map(|padding| {
-                    let delta = Point::new(padding, padding);
-                    leg.search(
-                        &starts,
-                        Rect::new(window.min - delta, window.max + delta),
-                        &mut budget,
-                    )
-                })
+            let mut path = leg
+                .path(&starts, window, RouteCorner::Auto)
                 .ok_or(RouteError::Blocked)?;
             self.simplify(&mut path, &plan.wires);
             plan.wires.extend(path);
@@ -163,13 +154,13 @@ impl Layout<'_> {
     }
 }
 
-struct Leg<'a> {
-    layout: &'a Layout<'a>,
-    source: usize,
-    connected: &'a BTreeSet<usize>,
+pub(super) struct Leg<'a> {
+    pub layout: &'a Layout<'a>,
+    pub source: usize,
+    pub connected: &'a BTreeSet<usize>,
     // Degenerate rectangles represent both single terminals and full wire
     // interiors, without rasterizing long wires or inserting phantom junctions.
-    goals: Vec<Rect>,
+    pub goals: Vec<Rect>,
 }
 
 impl Leg<'_> {
@@ -200,6 +191,66 @@ impl Leg<'_> {
         cost
     }
 
+    pub(super) fn can_stop(&self, p: Point) -> bool {
+        // Either axis reports a nonzero cost or a prohibition on any foreign wire.
+        self.cost(p, Dir::Horizontal) == Some(0)
+    }
+
+    /// Shared by direct segments and A*. Also check unsnapped contacts between
+    /// grid points, where no turn or attachment is possible.
+    fn step(&self, p: Point, q: Point, axis: Dir) -> Result<u64, Point> {
+        let mut penalty = 0;
+        if self.layout.off_grid {
+            let delta = q - p;
+            for i in 1..GRID {
+                let at = p + Point::new(delta.x.signum() * i, delta.y.signum() * i);
+                penalty += self.cost(at, axis).ok_or(at)?;
+            }
+        }
+        penalty += self.cost(q, axis).ok_or(q)?;
+        if !self.layout.clears_bodies(p, q) {
+            return Err(q);
+        }
+        Ok(penalty)
+    }
+
+    pub(super) fn check_segment(&self, mut p: Point, end: Point) -> Result<(), Point> {
+        let delta = end - p;
+        let step = Point::new(delta.x.signum() * GRID, delta.y.signum() * GRID);
+        let axis = if step.y == 0 {
+            Dir::Horizontal
+        } else {
+            Dir::Vertical
+        };
+        while p != end {
+            let next = p + step;
+            self.step(p, next, axis)?;
+            p = next;
+        }
+        if !self.can_stop(end) {
+            return Err(end);
+        }
+        Ok(())
+    }
+
+    pub(super) fn path(
+        &self,
+        starts: &BTreeSet<Point>,
+        window: Rect,
+        corner: RouteCorner,
+    ) -> Option<Vec<(Point, Point)>> {
+        let mut budget = self.layout.costs.pops;
+        [120, 240].into_iter().find_map(|padding| {
+            let delta = Point::new(padding, padding);
+            self.search(
+                starts,
+                Rect::new(window.min - delta, window.max + delta),
+                &mut budget,
+                corner,
+            )
+        })
+    }
+
     fn distance(&self, p: Point) -> u64 {
         self.goals
             .iter()
@@ -213,6 +264,7 @@ impl Leg<'_> {
         starts: &BTreeSet<Point>,
         window: Rect,
         budget: &mut usize,
+        corner: RouteCorner,
     ) -> Option<Vec<(Point, Point)>> {
         // On long legs a broad front of nearly equal-cost paths can
         // exhaust the pop budget before reaching even a simple obstacle.
@@ -235,8 +287,12 @@ impl Leg<'_> {
             for dir in [Dir::Horizontal, Dir::Vertical] {
                 if self.cost(start, dir) == Some(0) {
                     let state = (start, dir);
-                    queue.push(Reverse((estimate(distance), distance, state)));
-                    best.insert(state, (0, None));
+                    let bias = u64::from(matches!(
+                        (corner, dir),
+                        (RouteCorner::Hv, Dir::Vertical) | (RouteCorner::Vh, Dir::Horizontal)
+                    ));
+                    queue.push(Reverse((estimate(distance) + bias, distance, state)));
+                    best.insert(state, (bias, None));
                 }
             }
         }
@@ -261,21 +317,9 @@ impl Leg<'_> {
                 if (crossing && axis != dir) || !window.contains(q) || !routable(q) {
                     continue;
                 }
-                let Some(mut penalty) = self.cost(q, axis) else {
+                let Ok(mut penalty) = self.step(p, q, axis) else {
                     continue;
                 };
-                if !self.layout.clears_bodies(p, q) {
-                    continue;
-                }
-                if self.layout.off_grid {
-                    let Some(extra) = (1..GRID).try_fold(0, |sum, i| {
-                        let at = p + Point::new(delta.x * i, delta.y * i);
-                        self.cost(at, axis).map(|v| sum + v)
-                    }) else {
-                        continue;
-                    };
-                    penalty += extra;
-                }
                 // A turn beside a foreign pin can seal its only exit.
                 // A straight crossing here leaves the exit usable.
                 if axis != dir
