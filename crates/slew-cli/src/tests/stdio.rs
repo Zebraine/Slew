@@ -13,6 +13,8 @@ mod batch;
 mod checkpoint;
 #[path = "stdio/combinational.rs"]
 mod combinational;
+#[path = "stdio/geometry.rs"]
+mod geometry;
 #[path = "stdio/identity.rs"]
 mod identity;
 #[path = "support/memory_project.rs"]
@@ -111,6 +113,7 @@ fn progressive_help_covers_every_command() {
         "inspect",
         "inspect file",
         "inspect catalog",
+        "inspect geometry",
         "inspect netlist",
         "inspect check",
         "inspect metrics",
@@ -270,6 +273,8 @@ fn wasm_catalog_inspect_and_serve_return_matching_metadata_inside_root() {
     assert_eq!(plugin["id"], "org.slew.input");
     let tool = &plugin["tools"][0];
     assert_eq!(tool["id"], "keyboard");
+    assert_eq!(tool["bounds"], json!([[0, -20], [200, 100]]));
+    assert_eq!(tool["size"], json!([200, 120]));
     assert_eq!(tool["properties"]["capacity"]["maximum"], 64);
     assert_eq!(tool["property_schema"]["capacity"]["type"], "string");
     assert!(!tool["ports"].as_array().unwrap().is_empty());

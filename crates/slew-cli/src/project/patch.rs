@@ -274,6 +274,7 @@ impl ProjectOp {
                     return Err(invalid("Conflicting component positions in add_component."));
                 }
                 slew_file::validate_component(&c, project).map_err(invalid)?;
+                super::geometry::placed(&c, change);
                 pin_edit = c.kind == Kind::Pin;
                 let circuit = circuit(project, cid)?;
                 let id = circuit.add_component(c);
@@ -285,6 +286,7 @@ impl ProjectOp {
                 change["circuit"] = cid.into();
                 let c = add.build(project, manifests, root)?;
                 slew_file::validate_component(&c, project).map_err(invalid)?;
+                super::geometry::placed(&c, change);
                 let circuit = circuit(project, cid)?;
                 let id = circuit.add_component(c);
                 ids.add_item(circuit, AgentIdKind::Component, id, change);

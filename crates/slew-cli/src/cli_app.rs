@@ -229,6 +229,7 @@ fn inspect() -> Command {
         "Read project data or component schemas without opening a persistent session.",
         "Examples\n  \
         slew-cli inspect check examples/cli/counter.lrs\n  \
+        slew-cli inspect geometry --kind Pin --facing west\n  \
         slew-cli inspect catalog --wasm plugins/course/course.wasm",
     ))
     .subcommand(
@@ -280,6 +281,26 @@ fn inspect() -> Command {
             option("wasm", "PLUGIN.wasm", "Inspect this module")
                 .value_parser(value_parser!(PathBuf)),
         ),
+    )
+    .subcommand(
+        command(
+            "geometry",
+            "Measure a component before placement",
+            "Return bounds and port offsets relative to the anchor at [0, 0]. Choose a built-in, a Wasm tool or a circuit definition.",
+            "Examples\n  \
+            slew-cli inspect geometry --kind 'AND Gate' --props '{\"inputs\":5,\"size\":\"Wide\"}'\n  \
+            slew-cli inspect geometry --wasm plugins/input/input.wasm --tool keyboard\n  \
+            slew-cli inspect geometry --project examples/cli/counter.lrs --circuit Counter --facing north",
+        )
+        .group(ArgGroup::new("component").args(["kind", "wasm", "project"]).required(true))
+        .arg(option("kind", "NAME", "Built-in name or alias from inspect catalog"))
+        .arg(option("props", "JSON", "Property overrides as a JSON object").conflicts_with("project"))
+        .arg(option("wasm", "PLUGIN.wasm", "Plugin module").requires("tool"))
+        .arg(option("tool", "ID", "Tool ID from the plugin catalog").requires("wasm"))
+        .arg(option("facing", "SIDE", "Orientation").value_parser(["east", "south", "west", "north"]))
+        .arg(option("project", "FILE", "Project containing the subcircuit")
+            .value_parser(value_parser!(PathBuf)).requires("circuit"))
+        .arg(circuit("circuit").requires("project")),
     )
 }
 

@@ -4,6 +4,7 @@ mod cache;
 pub(crate) mod catalog;
 mod checkpoint;
 mod edit;
+pub(crate) mod geometry;
 mod ids;
 mod inspection;
 mod instances;
@@ -175,19 +176,7 @@ fn component(c: &Component) -> Result<Value> {
             data["color"] = json!([c.color[0], c.color[1], c.color[2], c.color_alpha]);
         }
     }
-    let (min, max) = c.grid_bounds();
-    data["bounds"] = json!([point(min), point(max)]);
-    let ports: Vec<_> = c
-        .ports()
-        .into_iter()
-        .enumerate()
-        .map(|(index, position)| {
-            json!({
-                "index": index, "name": c.port_name(index), "position": point(position), "bits": c.port_width(index)
-            })
-        })
-        .collect();
-    data["ports"] = ports.into();
+    geometry::placed(c, &mut data);
     properties::describe(c, &mut data);
     if c.kind == Kind::Rom {
         data["contents"] = memory::snapshot(c)?;
@@ -243,7 +232,7 @@ mod tests {
         assert_eq!(p["pull"], "down");
         assert_eq!(
             p["ports"][0],
-            json!({"index":0,"name":"io","bits":8,"position":[30,70]})
+            json!({"index":0,"name":"io","bits":8,"position":[30,70],"role":"output","side":"east"})
         );
         let mut gate = Component::new(Kind::Gate(Gate::Xor), Point::ZERO);
         gate.gate_options.negated = 2;

@@ -3,7 +3,8 @@ use super::Session;
 use crate::{Result, plugins};
 use serde_json::{Value, json};
 use slew_core::{
-    AgentIdKind, Arithmetic, Bit, CircuitDefinition, Component, Id, Kind, PinPull, Plexer, Project,
+    AgentIdKind, Arithmetic, Bit, CircuitDefinition, Component, Id, Kind, PinPull, Plexer,
+    PortRole, Project,
 };
 use slew_sim::{LogicalNet, ProjectSimulator, Topology, combinational::BoundaryReason};
 use std::collections::{BTreeMap, BTreeSet};
@@ -177,18 +178,6 @@ fn port_name(c: &Component, i: usize) -> String {
     .into()
 }
 
-fn role(c: &Component, i: usize) -> &'static str {
-    if matches!(c.kind, Kind::Tunnel | Kind::Splitter)
-        || (c.kind == Kind::Ram && i == 0 && !c.memory_logic().unwrap().separate())
-    {
-        "bidirectional"
-    } else if c.drives_port(i) || c.kind == Kind::PullResistor {
-        "output"
-    } else {
-        "input"
-    }
-}
-
 type Components<'a> = BTreeMap<Id, &'a Component>;
 
 fn widths(net: &LogicalNet<'_>, components: &Components<'_>) -> BTreeSet<u8> {
@@ -229,8 +218,12 @@ fn netlist(project: &Project, def: &CircuitDefinition) -> Value {
                 tunnels.insert(&c.label);
             }
             split |= c.kind == Kind::Splitter;
-            endpoints.push(json!({"component_id":id,"agent_id":agent(id),"kind":c.kind.name(),"label":c.label,
-                "port_index":i,"port_name":port_name(c,i),"role":role(c,i),"bits":c.port_width(i).map(usize::from).unwrap_or(net.bit_ids.len())}));
+            endpoints.push(
+                json!({"component_id":id,"agent_id":agent(id),"kind":c.kind.name(),"label":c.label,
+                "port_index":i,"port_name":port_name(c,i),"routing_port":c.port_name(i),
+                "role":c.port_role(i),"side":c.port_side(i),
+                "bits":c.port_width(i).map(usize::from).unwrap_or(net.bit_ids.len())}),
+            );
         }
         let mut data = json!({"net_id":id,"tunnels":tunnels,"endpoints":endpoints});
         if net.mismatch {
@@ -373,7 +366,7 @@ fn check_nets(def: &CircuitDefinition, diagnostics: &mut Vec<Value>) {
         if !floating.is_empty() {
             for &(cid, i) in net.ports {
                 let c = components[&cid];
-                if role(c, i) == "input" && c.kind != Kind::Probe {
+                if c.port_role(i) == Some(PortRole::Input) && c.kind != Kind::Probe {
                     let mut d = finding(
                         def,
                         "warning",

@@ -1,0 +1,142 @@
+//! Measure the same document components used by placement, without editing a project.
+use super::{catalog, edit, instances, point};
+use crate::{Error, Result, Service, plugins, unknown_session};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use slew_core::{Component, Facing, Kind, Point, Project, plugin::api};
+use std::path::PathBuf;
+
+#[derive(Debug, Deserialize)]
+#[serde(
+    untagged,
+    deny_unknown_fields,
+    expecting = "a built-in kind, wasm and tool, or session and circuit"
+)]
+pub enum GeometryRequest {
+    Builtin {
+        kind: String,
+        #[serde(default)]
+        properties: Map<String, Value>,
+        #[serde(default, deserialize_with = "crate::supplied")]
+        facing: Option<Facing>,
+    },
+    Plugin {
+        wasm: PathBuf,
+        tool: String,
+        #[serde(default)]
+        properties: api::Properties,
+        #[serde(default, deserialize_with = "crate::supplied")]
+        facing: Option<Facing>,
+    },
+    Subcircuit {
+        session: String,
+        circuit: Value,
+        #[serde(default, deserialize_with = "crate::supplied")]
+        facing: Option<Facing>,
+    },
+}
+
+impl GeometryRequest {
+    pub(crate) fn session(&self) -> Option<&str> {
+        match self {
+            Self::Subcircuit { session, .. } => Some(session),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn measure(self, service: &Service) -> Result<Value> {
+        let c = match self {
+            Self::Builtin {
+                kind,
+                mut properties,
+                facing,
+            } => {
+                let entry = catalog::placement(&kind)?;
+                if entry.requires_circuit_id() {
+                    return Err(Error::invalid(
+                        "Use session and circuit to measure a subcircuit.",
+                    ));
+                }
+                if let Some(facing) = facing
+                    && properties.insert("facing".into(), json!(facing)).is_some()
+                {
+                    return Err(Error::invalid("Specify facing only once."));
+                }
+                let mut c = Component::new(entry.kind, Point::ZERO);
+                edit::apply(&mut c, &properties)?;
+                if c.position != Point::ZERO {
+                    return Err(Error::invalid(
+                        "Geometry is relative to the anchor at [0, 0].",
+                    ));
+                }
+                slew_file::validate_component(&c, &Project::default())
+                    .map_err(|e| Error::new("invalid_edit", e))?;
+                c
+            }
+            Self::Plugin {
+                wasm,
+                tool,
+                properties,
+                facing,
+            } => {
+                let path = service.resolve_path(&wasm)?;
+                let library = plugins::library(&path, service.wasm_cache.as_deref())?;
+                let mut c = instances::measure_tool(&library, &tool, properties)?;
+                if let Some(facing) = facing {
+                    c.facing = facing;
+                }
+                c
+            }
+            Self::Subcircuit {
+                session,
+                circuit,
+                facing,
+            } => {
+                let doc = service.sessions.get(&session).ok_or_else(unknown_session)?;
+                let id = doc.circuit_id(&circuit)?;
+                let mut c = doc
+                    .project
+                    .instance(id, Point::ZERO)
+                    .expect("resolved circuit");
+                if let Some(facing) = facing {
+                    c.facing = facing;
+                }
+                c
+            }
+        };
+        let (min, max) = c.grid_bounds();
+        let mut data = json!({
+            "kind": c.kind.name(), "facing": c.facing.name(),
+            "bounds": [point(min), point(max)], "size": point(max - min),
+            "anchor_offset": point(Point::ZERO - min), "ports": ports(&c, "offset")
+        });
+        if let Some(plugin) = &c.plugin {
+            data["plugin"] = json!({"id":plugin.plugin,"version":plugin.version,
+                "tool":plugin.tool.id,"name":plugin.tool.name});
+        }
+        if let Kind::Subcircuit(id) = c.kind {
+            data["circuit_id"] = id.into();
+            data["circuit_name"] = c.interface.name.into();
+        }
+        Ok(data)
+    }
+}
+
+pub(super) fn placed(c: &Component, data: &mut Value) {
+    let (min, max) = c.grid_bounds();
+    data["bounds"] = json!([point(min), point(max)]);
+    data["ports"] = ports(c, "position");
+}
+
+fn ports(c: &Component, coordinate: &str) -> Value {
+    c.ports()
+        .into_iter()
+        .enumerate()
+        .map(|(index, p)| {
+            json!({
+                "index": index, "name": c.port_name(index), (coordinate): point(p),
+                "bits": c.port_width(index), "role": c.port_role(index), "side": c.port_side(index)
+            })
+        })
+        .collect()
+}

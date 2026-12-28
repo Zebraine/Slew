@@ -66,7 +66,9 @@ pub(crate) fn resolve<'a>(
 }
 
 pub(crate) fn tool_info(tool: &api::Tool, interaction: &api::interaction::Interaction) -> Value {
-    let mut info = json!({"id":tool.id,"name":tool.name,"ports":tool.ports,"actions":tool.actions});
+    let [[x0, y0], [x1, y1]] = tool.bounds;
+    let mut info = json!({"id":tool.id,"name":tool.name,"ports":tool.ports,"actions":tool.actions,
+        "bounds":tool.bounds,"size":[x1-x0,y1-y0]});
     if let Some(binding) = interaction.keyboards.iter().find(|b| b.tool == tool.id) {
         info["keyboard"] = json!({"action":binding.action,"keys":binding.keys});
         if binding.text {
@@ -107,9 +109,14 @@ fn tool_metadata(tool: &api::Tool, interaction: &api::interaction::Interaction) 
     metadata["property_schema"] = wire_schema(tool);
     metadata
 }
-pub(crate) fn catalog(path: &Path, cache: Option<&Path>) -> Result<Value> {
+
+pub(crate) fn library(path: &Path, cache: Option<&Path>) -> Result<api::presentation::Library> {
     let bytes = io::read_limited(path, MAX_MODULE)?;
-    let library = load(&bytes, cache).map_err(unavailable)?.library();
+    Ok(load(&bytes, cache).map_err(unavailable)?.library())
+}
+
+pub(crate) fn catalog(path: &Path, cache: Option<&Path>) -> Result<Value> {
+    let library = library(path, cache)?;
     let manifest = &library.manifest;
     Ok(
         json!({"id":manifest.id,"version":manifest.version,"name":manifest.name,

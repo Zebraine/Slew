@@ -97,7 +97,9 @@ pub enum Request {
         expected_sha256: Option<String>,
         ops: Vec<Operation>,
     },
+    #[serde(alias = "component_catalog")]
     ProjectCatalog {},
+    ComponentGeometry(project::geometry::GeometryRequest),
     PluginCatalog {
         path: PathBuf,
     },
@@ -301,6 +303,7 @@ impl<T: serde::de::DeserializeOwned> Patch<T> {
 impl Request {
     fn session(&self) -> Option<&str> {
         match self {
+            Self::ComponentGeometry(request) => request.session(),
             Self::SimulationTruthTable(request) => Some(&request.session),
             Self::CircuitEquivalence(request) => Some(&request.session),
             Self::SimulationBatch(batch) => Some(&batch.session),
@@ -472,6 +475,7 @@ impl Service {
     }
     pub fn call(&mut self, request: Request) -> Result<Value> {
         match request {
+            Request::ComponentGeometry(request) => request.measure(self),
             Request::PluginCatalog { path } => {
                 plugins::catalog(&self.resolve_path(&path)?, self.wasm_cache.as_deref())
             }

@@ -56,6 +56,24 @@ fn inspect(service: &mut Service, args: &ArgMatches) -> Result<Value> {
             Some(path) => Request::PluginCatalog { path: path.clone() },
             None => Request::ProjectCatalog {},
         }),
+        "geometry" => {
+            let mut fields = json!({});
+            for key in ["kind", "wasm", "tool", "facing"] {
+                if let Some(value) = args.get_one::<String>(key) {
+                    fields[key] = value.as_str().into();
+                }
+            }
+            if let Some(props) = args.get_one::<String>("props") {
+                fields["properties"] = io::parse_json(props.as_bytes()).map_err(Error::invalid)?;
+            }
+            if let Some(project) = args.get_one::<PathBuf>("project") {
+                fields["session"] = open(service, project.clone())?.into();
+                fields["circuit"] = json!(circuit(args, "circuit"));
+            }
+            service.call(Request::from_json(
+                json!({"tool":"component_geometry","arguments":fields}),
+            )?)
+        }
         _ => {
             let session = open(service, path(args, "FILE"))?;
             let circuit = circuit(args, "circuit");

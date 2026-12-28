@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use slew_core::plugin::api::presentation::Library;
 use slew_core::{
-    Component, Project,
+    Component, Point, Project,
     plugin::{PluginSource, api},
 };
 use std::{collections::BTreeMap, path::Path};
@@ -228,7 +228,25 @@ impl NewPlugin {
             recorded(project, id, version).ok_or_else(plugins::no_source)?
         };
         let library = manifests.library(project, source)?;
-        let tool = tool(library, &self.tool)?;
+        self.fields.instantiate(library, &self.tool, at)
+    }
+}
+
+pub(super) fn measure_tool(
+    library: &Library,
+    id: &str,
+    properties: api::Properties,
+) -> Result<Component> {
+    InstanceFields {
+        properties,
+        document: Map::new(),
+    }
+    .instantiate(library, id, Point::ZERO)
+}
+
+impl InstanceFields {
+    fn instantiate(&self, library: &Library, id: &str, at: Point) -> Result<Component> {
+        let tool = tool(library, id)?;
         let definition = api::Component {
             plugin: library.manifest.id.clone(),
             version: library.manifest.version.clone(),
@@ -240,7 +258,7 @@ impl NewPlugin {
             tool: tool.clone(),
         };
         let mut c = Component::from_plugin(definition, at);
-        self.fields.apply(&mut c)?;
+        self.apply(&mut c)?;
         Ok(c)
     }
 }

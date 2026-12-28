@@ -95,13 +95,16 @@ pub fn run(
                 };
                 let (seq, request) = queue.remove(i).unwrap();
                 let tx = events.clone();
-                if matches!(
-                    request,
-                    Request::SettingsCatalog {}
-                        | Request::SettingsGet { .. }
-                        | Request::ProjectCatalog {}
-                        | Request::PluginCatalog { .. }
-                ) {
+                if request.session().is_none()
+                    && matches!(
+                        request,
+                        Request::SettingsCatalog {}
+                            | Request::SettingsGet { .. }
+                            | Request::ProjectCatalog {}
+                            | Request::ComponentGeometry(_)
+                            | Request::PluginCatalog { .. }
+                    )
+                {
                     let mut worker = service.peer();
                     scope.spawn(move || {
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
