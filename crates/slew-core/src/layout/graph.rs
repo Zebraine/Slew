@@ -1,9 +1,38 @@
 //! Layer the condensation graph, then alternate left and right barycenter sweeps.
-use super::{Circuit, Component, Id, Kind, LayoutConfig, Parts, Port};
+use super::{
+    Circuit, Component, ConnectivitySource, Id, Kind, LayoutError, Parts, Port, Result, Rules,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Edges = BTreeMap<Id, BTreeSet<Id>>;
-type Order = (Vec<Vec<Id>>, BTreeMap<Id, Port>);
+pub(super) struct Order {
+    pub columns: Vec<Vec<Id>>,
+    pub ties: BTreeMap<Id, Port>,
+    forward: Edges,
+    level: BTreeMap<Id, usize>,
+}
+
+impl Order {
+    /// Edges whose forward, backward or same-level relationship has changed.
+    pub fn displaced(&self, columns: &[Vec<Id>]) -> Vec<(Id, Id)> {
+        let assigned: BTreeMap<_, _> = columns
+            .iter()
+            .enumerate()
+            .flat_map(|(i, ids)| ids.iter().map(move |&id| (id, i)))
+            .collect();
+        let mut edges = Vec::new();
+        for (&from, targets) in &self.forward {
+            for &to in targets {
+                if let (Some(a), Some(b)) = (assigned.get(&from), assigned.get(&to))
+                    && a.cmp(b) != self.level[&from].cmp(&self.level[&to])
+                {
+                    edges.push((from, to));
+                }
+            }
+        }
+        edges
+    }
+}
 
 fn input(p: &Component) -> bool {
     matches!(
@@ -61,24 +90,31 @@ fn levels(parts: &Parts, forward: &Edges, backward: &Edges) -> BTreeMap<Id, usiz
 pub(super) fn order(
     c: &Circuit,
     parts: &Parts,
-    config: &LayoutConfig,
-    nets: &[Vec<Port>],
-) -> Result<Order, &'static str> {
+    rules: &Rules,
+    source: ConnectivitySource,
+    nets: Option<&[Vec<Port>]>,
+) -> Result<Order> {
     let inferred;
-    let nets = if nets.is_empty() {
-        let graph = c.connectivity();
-        let mut groups = vec![vec![]; graph.net_count];
-        for t in graph.terminals {
-            groups[t.net].push((t.component.id, t.index));
+    let nets = match source {
+        ConnectivitySource::Explicit => nets.expect("validated explicit nets"),
+        ConnectivitySource::None => &[],
+        ConnectivitySource::Physical | ConnectivitySource::ContactsOnly => {
+            let graph = if source == ConnectivitySource::Physical {
+                c.connectivity()
+            } else {
+                c.connectivity_with(&[])
+            };
+            let mut groups = vec![vec![]; graph.net_count];
+            for t in graph.terminals {
+                groups[t.net].push((t.component.id, t.index));
+            }
+            inferred = groups;
+            &inferred[..]
         }
-        inferred = groups;
-        &inferred[..]
-    } else {
-        nets
     };
     let mut forward: Edges = parts
         .values()
-        .filter(|p| p.kind != Kind::Text)
+        .filter(|p| !rules.0[&p.id].keep && !rules.0[&p.id].header)
         .map(|p| (p.id, BTreeSet::new()))
         .collect();
     let mut backward = forward.clone();
@@ -88,12 +124,22 @@ pub(super) fn order(
         .values()
         .map(|p| (p.id, p.local_ports().len()))
         .collect();
-    for group in nets {
+    for (i, group) in nets.iter().enumerate() {
+        if source == ConnectivitySource::Explicit && !(2..=64).contains(&group.len()) {
+            return Err(LayoutError::new(
+                format!("nets[{i}]"),
+                "Layout nets require 2 to 64 endpoints.",
+            ));
+        }
         let mut drivers = Vec::new();
         let mut sinks = Vec::new();
-        for &(id, index) in group {
+        for (j, &(id, index)) in group.iter().enumerate() {
             if !counts.get(&id).is_some_and(|&n| index < n) || !used.insert((id, index)) {
-                return Err("Invalid or repeated layout endpoint.");
+                return Err(rules.error(
+                    format!("nets[{i}][{j}]"),
+                    "Invalid or repeated layout endpoint.",
+                    &[id],
+                ));
             }
             if parts[&id].drives_port(index) {
                 drivers.push(id);
@@ -106,14 +152,13 @@ pub(super) fn order(
         let Some(&first) = drivers.first() else {
             continue;
         };
-        if config.place_single_fanout_constants
-            && group.len() == 2
+        if group.len() == 2
             && sinks.len() == 1
             && matches!(
                 parts[&first].kind,
                 Kind::Constant | Kind::Ground | Kind::Power
             )
-            && !config.keep_pinned.contains(&first)
+            && !rules.0[&first].pinned
         {
             ties.insert(first, sinks[0]);
         }
@@ -185,5 +230,10 @@ pub(super) fn order(
             }
         }
     }
-    Ok((columns, ties))
+    Ok(Order {
+        columns,
+        ties,
+        forward,
+        level,
+    })
 }
