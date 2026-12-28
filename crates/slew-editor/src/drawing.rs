@@ -280,22 +280,41 @@ pub fn component(
         p,
         canvas,
         (c, &c.ports(), None),
-        selected,
-        ghost,
+        ComponentStyle::Canvas { selected, ghost },
         simulation,
         contrast,
     );
+}
+
+/// Draw a catalogue miniature with small, screen-space port markers.
+pub fn component_icon(p: &Painter, canvas: &Viewport, c: &Component) {
+    component_with_ports(
+        p,
+        canvas,
+        (c, &c.ports(), None),
+        ComponentStyle::Icon,
+        None,
+        None,
+    );
+}
+
+enum ComponentStyle {
+    Canvas { selected: bool, ghost: bool },
+    Icon,
 }
 
 fn component_with_ports(
     p: &Painter,
     canvas: &Viewport,
     (c, ports, index): (&Component, &[Point], Option<usize>),
-    selected: bool,
-    ghost: bool,
+    style: ComponentStyle,
     simulation: Option<&SimulationView>,
     contrast: Option<ArtworkContrast>,
 ) {
+    let (selected, ghost, port_radius) = match style {
+        ComponentStyle::Canvas { selected, ghost } => (selected, ghost, 2.6),
+        ComponentStyle::Icon => (false, false, 1.0),
+    };
     let contrast = contrast.filter(|_| !selected && !ghost);
     let paint = p.palette;
     let accent = p.accent.base;
@@ -339,7 +358,7 @@ fn component_with_ports(
         let signal = simulation.and_then(|s| s.ports.style(&(c.id, index)));
         p.connection(
             canvas.screen(port),
-            2.6,
+            port_radius,
             if ghost {
                 color
             } else {

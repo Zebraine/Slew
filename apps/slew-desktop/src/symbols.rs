@@ -61,7 +61,6 @@ impl Symbol {
     fn size(self) -> Vec2F {
         match self {
             Self::Circuit(_) => SIZE,
-            Self::Plugin(..) => Vec2F::splat(24.),
             _ => Vec2F::splat(20.),
         }
     }
@@ -202,7 +201,7 @@ impl Symbols {
                 };
                 let component =
                     slew_core::Component::from_plugin(plugin, slew_core::Point::new(0, 0));
-                drawing::component(&p, &view, &component, false, false, None, None);
+                drawing::component_icon(&p, &view, &component);
             }
             Symbol::Mark(mark) => mark.paint(sink, ink),
         }

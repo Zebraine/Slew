@@ -278,6 +278,44 @@ fn display() -> Component {
 }
 
 #[test]
+fn plugin_icon_keeps_visible_body_and_smaller_port_dots() {
+    let mut c = display();
+    c.plugin.as_mut().unwrap().tool.ports.push(api::Port {
+        id: "in".into(),
+        label: "Input".into(),
+        at: [0, 10],
+        width: 1,
+        output: false,
+    });
+    let canvas = Viewport {
+        rect: RectF::from_min_size(PointF::ZERO, Vec2F::splat(20.)),
+        camera: crate::Camera {
+            offset: vec2(-22., -26.),
+            zoom: 0.4,
+        },
+    };
+    let sink = RecordingCanvasSink::default();
+    let p = painter(&sink);
+    for (icon, expected) in [(true, 1.), (false, 2.6)] {
+        if icon {
+            component_icon(&p, &canvas, &c);
+        } else {
+            component(&p, &canvas, &c, false, false, None, None);
+        }
+        let ops = sink.take();
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, DrawOp::Rect { rect, fill, .. }
+            if canvas.rect.contains_rect(*rect) && rect.width() >= 15. && fill.a > 0))
+        );
+        assert!(
+            matches!(ops.last(), Some(DrawOp::Circle { center, radius, fill, .. })
+            if *center == PointF::new(18., 10.) && *radius == expected && fill.a > 0)
+        );
+    }
+}
+
+#[test]
 fn plugin_static_vectors_then_dynamic_then_raster_then_focus_preserve_arc_and_tint() {
     let c = display();
     let mut view = SimulationView::default();

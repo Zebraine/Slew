@@ -267,8 +267,10 @@ impl CircuitCache {
                 p,
                 canvas,
                 (c, &self.ports[index], Some(index)),
-                selected,
-                false,
+                super::ComponentStyle::Canvas {
+                    selected,
+                    ghost: false,
+                },
                 Some(simulation),
                 contrast,
             )
