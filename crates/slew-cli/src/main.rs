@@ -83,8 +83,19 @@ fn inspect(service: &mut Service, args: &ArgMatches) -> Result<Value> {
                     circuit,
                     detail: args.get_one::<String>("detail").cloned(),
                 },
-                "metrics" => Request::ProjectMetrics { session, circuit },
-                "netlist" => Request::ProjectNetlist { session, circuit },
+                "metrics" => Request::ProjectMetrics {
+                    session,
+                    circuit,
+                    labels: args.get_one::<String>("labels").cloned(),
+                    nets: args.get_one::<String>("nets").cloned(),
+                    sort: args.get_one::<String>("sort").cloned(),
+                },
+                "netlist" => Request::ProjectNetlist {
+                    session,
+                    circuit,
+                    include_wires: args.get_flag("include-wires"),
+                    include_bits: args.get_flag("include-bits"),
+                },
                 _ => unreachable!(),
             })
         }

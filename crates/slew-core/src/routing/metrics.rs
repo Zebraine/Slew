@@ -117,6 +117,11 @@ pub(super) fn crossings(
 
 impl Circuit {
     pub fn metrics(&self) -> CircuitMetrics {
+        self.ranked_metrics(false, false)
+    }
+
+    /// Include even isolated contacts when requesting the complete net ranking.
+    pub fn ranked_metrics(&self, all: bool, by_wire_length: bool) -> CircuitMetrics {
         let topology = self.connectivity();
         let layout = Layout::new(self, &topology);
         let mut nets: Vec<_> = (0..topology.net_count)
@@ -178,9 +183,20 @@ impl Circuit {
             result.max_net_span = result.max_net_span.max(net.span);
             result.multi_endpoint_nets += usize::from(net.fanout >= 2);
         }
-        nets.retain(|n| n.span > 0 || n.fanout >= 2);
-        nets.sort_by_key(|n| (Reverse(n.span), Reverse(n.wire_length), n.id));
-        nets.truncate(10);
+        if !all {
+            nets.retain(|n| n.span > 0 || n.fanout >= 2);
+        }
+        nets.sort_by_key(|n| {
+            let (primary, secondary) = if by_wire_length {
+                (n.wire_length, n.span)
+            } else {
+                (n.span, n.wire_length)
+            };
+            (Reverse(primary), Reverse(secondary), n.id)
+        });
+        if !all {
+            nets.truncate(10);
+        }
         result.top_longest_nets = nets;
         result.bounds = sheet.map(|r| [[r.min.x, r.min.y], [r.max.x, r.max.y]]);
         result

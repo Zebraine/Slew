@@ -9,12 +9,33 @@ use slew_core::{
 use slew_sim::{LogicalNet, ProjectSimulator, Topology, combinational::BoundaryReason};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod labels;
+
+pub(crate) struct Inspection<'a> {
+    project: &'a Project,
+    session: &'a Session,
+}
+
 impl Session {
+    pub fn inspecting(&self) -> Inspection<'_> {
+        self.inspect_project(&self.project)
+    }
+    pub(super) fn inspect_project<'a>(&'a self, project: &'a Project) -> Inspection<'a> {
+        Inspection {
+            project,
+            session: self,
+        }
+    }
+}
+
+impl Inspection<'_> {
     fn definitions(
         &self,
         circuit: Option<&Value>,
     ) -> Result<impl Iterator<Item = &CircuitDefinition>> {
-        let id = circuit.map(|v| self.circuit_id(v)).transpose()?;
+        let id = circuit
+            .map(|v| super::circuit_id(self.project, v))
+            .transpose()?;
         Ok(self
             .project
             .circuits
@@ -22,19 +43,44 @@ impl Session {
             .filter(move |d| id.is_none_or(|id| id == d.id)))
     }
 
-    pub fn netlist(&self, circuit: Option<&Value>) -> Result<Value> {
+    pub fn netlist(
+        &self,
+        circuit: Option<&Value>,
+        include_wires: bool,
+        include_bits: bool,
+    ) -> Result<Value> {
         let circuits: Vec<_> = self
             .definitions(circuit)?
-            .map(|def| netlist(&self.project, def))
+            .map(|def| netlist(self.project, def, include_wires, include_bits))
             .collect();
         Ok(json!({"circuits":circuits}))
     }
 
-    pub fn metrics(&self, circuit: Option<&Value>) -> Result<Value> {
+    pub fn metrics(
+        &self,
+        circuit: Option<&Value>,
+        labels: Option<&str>,
+        nets: Option<&str>,
+        sort: Option<&str>,
+    ) -> Result<Value> {
+        if !matches!(labels, None | Some("estimated"))
+            || !matches!(nets, None | Some("top10" | "all"))
+            || !matches!(sort, None | Some("span" | "wire_length"))
+        {
+            return Err(crate::Error::invalid(
+                "Use labels=estimated, nets=top10 or all, sort=span or wire_length.",
+            ));
+        }
         let mut circuits = Vec::new();
         let mut totals = BTreeMap::<&str, u64>::new();
         for def in self.definitions(circuit)? {
-            let mut item = json!(def.circuit.metrics());
+            let mut item = labels::metrics(
+                &def.circuit,
+                labels.is_some(),
+                nets.is_some() || sort.is_some(),
+                nets == Some("all"),
+                sort == Some("wire_length"),
+            );
             item["id"] = def.id.into();
             item["agent_id"] = json!(
                 def.circuit
@@ -76,13 +122,12 @@ impl Session {
     }
 
     pub fn check(&self, circuit: Option<&Value>, detail: Option<&str>) -> Result<Value> {
-        if detail.is_some_and(|d| d != "ports") {
-            return Err(crate::Error::invalid(
-                "Use detail=ports for electrical witnesses.",
-            ));
+        if !matches!(detail, None | Some("ports" | "cycles" | "all")) {
+            return Err(crate::Error::invalid("Use detail=ports, cycles or all."));
         }
         let definitions = self.definitions(circuit)?;
         let mut diagnostics = Vec::new();
+        let mut cycles = matches!(detail, Some("cycles" | "all")).then(Cycles::default);
         if let Err(message) = self.project.validate() {
             let invalid = self.project.circuits.iter().find_map(|def| {
                 def.circuit.components.iter().find(|c|
@@ -97,13 +142,13 @@ impl Session {
             return Ok(report(diagnostics));
         }
         let (_, dependencies) = plugins::load_dependencies(
-            &self.project,
-            self.path.parent().expect("absolute project file"),
-            self.wasm_cache.as_deref(),
+            self.project,
+            self.session.path.parent().expect("absolute project file"),
+            self.session.wasm_cache.as_deref(),
         );
         let mut reported = BTreeSet::new();
         for def in definitions {
-            if let Err(message) = ProjectSimulator::check_hierarchy(&self.project, def.id) {
+            if let Err(message) = ProjectSimulator::check_hierarchy(self.project, def.id) {
                 diagnostics.push(finding(def, "error", "hierarchy_limit", &[], &message));
             }
             for (index, dep) in dependencies
@@ -127,7 +172,12 @@ impl Session {
                     reported.insert(index);
                 }
             }
-            check_nets(def, &mut diagnostics, detail.is_some());
+            check_nets(
+                def,
+                &mut diagnostics,
+                matches!(detail, Some("ports" | "all")),
+                cycles.as_mut(),
+            );
         }
         // Sources remain recorded after deleting the last instance.
         if circuit.is_none() {
@@ -137,7 +187,14 @@ impl Session {
                 }
             }
         }
-        Ok(report(diagnostics))
+        let mut result = report(diagnostics);
+        if let Some(cycles) = cycles {
+            result["cycles"] = cycles.paths.into();
+            result["boundaries"] = cycles.boundaries.into();
+            result["coverage_gaps"] = cycles.gaps.into();
+            result["analysis"] = "conservative_local_dependencies".into();
+        }
+        Ok(result)
     }
 }
 
@@ -206,7 +263,12 @@ fn widths(net: &LogicalNet<'_>, components: &Components<'_>) -> BTreeSet<u8> {
         .collect()
 }
 
-fn netlist(project: &Project, def: &CircuitDefinition) -> Value {
+fn netlist(
+    project: &Project,
+    def: &CircuitDefinition,
+    include_wires: bool,
+    include_bits: bool,
+) -> Value {
     let ids = &def.circuit.agent_ids;
     let agent = |id| AgentIdKind::Component.encode(ids.items[&id]);
     let mut interface = vec![];
@@ -223,8 +285,17 @@ fn netlist(project: &Project, def: &CircuitDefinition) -> Value {
         }
     }
     let mut nets = vec![];
-    for (id, net) in Topology::new(&def.circuit).nets().enumerate() {
-        if net.ports.is_empty() {
+    let topology = Topology::new(&def.circuit);
+    let mut aliases = BTreeMap::<usize, Vec<Value>>::new();
+    let wires: BTreeMap<_, _> = def
+        .circuit
+        .wires
+        .iter()
+        .filter(|_| include_wires)
+        .map(|w| (w.id, w))
+        .collect();
+    for (id, net) in topology.nets().enumerate() {
+        if !include_wires && net.ports.is_empty() {
             continue;
         }
         let mut tunnels = BTreeSet::new();
@@ -252,10 +323,38 @@ fn netlist(project: &Project, def: &CircuitDefinition) -> Value {
                 data["bit_ids"] = json!(net.bit_ids);
             }
         }
+        if include_wires {
+            data["wires"] = net
+                .wires
+                .iter()
+                .map(|w| super::wire_summary(wires[w], ids))
+                .collect();
+        }
+        if include_bits && !net.mismatch {
+            data["bit_ids"] = json!(net.bit_ids);
+            for (bit, &alias) in net.bit_ids.iter().enumerate() {
+                aliases
+                    .entry(alias)
+                    .or_default()
+                    .push(json!({"net_id":id,"bit":bit}));
+            }
+        }
         nets.push(data);
     }
-    json!({"id":def.id,"agent_id":ids.circuit.map(|id|AgentIdKind::Circuit.encode(id)),"name":def.name,"is_main":def.id==project.main,
-            "interface":interface,"clocks":clocks,"subcircuits":children,"nets":nets})
+    let mut result = json!({"id":def.id,"agent_id":ids.circuit.map(|id|AgentIdKind::Circuit.encode(id)),"name":def.name,"is_main":def.id==project.main,
+            "interface":interface,"clocks":clocks,"subcircuits":children,"nets":nets});
+    if include_wires || include_bits {
+        result["scope"] =
+            json!({"circuit_id":def.id,"ids":"definition_local","bit_order":"lsb_first"});
+    }
+    if include_bits {
+        result["aliases"] = aliases
+            .into_iter()
+            .filter(|(_, members)| members.len() > 1)
+            .map(|(bit_id, members)| json!({"bit_id":bit_id,"members":members}))
+            .collect();
+    }
+    result
 }
 
 fn finding(
@@ -391,7 +490,12 @@ impl Risk {
     }
 }
 
-fn check_nets(def: &CircuitDefinition, diagnostics: &mut Vec<Value>, detailed: bool) {
+fn check_nets(
+    def: &CircuitDefinition,
+    diagnostics: &mut Vec<Value>,
+    detailed: bool,
+    cycles: Option<&mut Cycles>,
+) {
     let topology = Topology::new(&def.circuit);
     let components: Components = def.circuit.components.iter().map(|c| (c.id, c)).collect();
     // Collect resistor identities before deduplicating aliases. Pull::Error by
@@ -590,8 +694,12 @@ fn check_nets(def: &CircuitDefinition, diagnostics: &mut Vec<Value>, detailed: b
             }
         }
     }
-    let feedback: Vec<_> = topology
-        .combinational_analysis()
+    let analysis = if let Some(out) = cycles {
+        out.collect(def, &topology)
+    } else {
+        topology.combinational_analysis()
+    };
+    let feedback: Vec<_> = analysis
         .boundaries
         .into_iter()
         .filter(|b| b.reason == BoundaryReason::Feedback)
@@ -605,5 +713,57 @@ fn check_nets(def: &CircuitDefinition, diagnostics: &mut Vec<Value>, detailed: b
             &feedback,
             "Possible combinational feedback within this circuit.",
         ));
+    }
+}
+
+#[derive(Default)]
+struct Cycles {
+    paths: Vec<Value>,
+    boundaries: Vec<Value>,
+    gaps: Vec<Value>,
+}
+
+impl Cycles {
+    fn collect(
+        &mut self,
+        def: &CircuitDefinition,
+        topology: &Topology<'_>,
+    ) -> slew_sim::combinational::Analysis {
+        use slew_sim::combinational::{BoundaryReason::*, Source};
+        let (analysis, groups) = topology.feedback_analysis();
+        let mut nets = BTreeMap::new();
+        for (id, net) in topology.nets().enumerate() {
+            for &port in net.ports {
+                nets.insert(port, id);
+            }
+        }
+        let contact = |s: Source| json!({"component":s.port.0,"port":s.port.1,"bit":s.bit,"net_id":nets[&s.port]});
+        for group in groups {
+            let path: Vec<_> = group
+                .path
+                .into_iter()
+                .map(|(src, dst)| json!({"from":contact(src),"to":contact(dst)}))
+                .collect();
+            self.paths.push(json!({"circuit_id":def.id,"components":group.components,"path":path,"structural":true}));
+        }
+        for b in &analysis.boundaries {
+            let kind = match b.reason {
+                Feedback => continue,
+                ExternalInput => "external_input",
+                State => "state",
+                Interaction => "interaction",
+                Hierarchy => "subcircuit",
+                Plugin => "plugin",
+                UnsupportedComponent => "unsupported_component",
+                WidthMismatch => "width_mismatch",
+            };
+            let record = json!({"circuit_id":def.id,"component":b.component,"port":b.port,"kind":kind,"net_id":b.port.map(|p|nets[&(b.component,p)])});
+            if matches!(b.reason, WidthMismatch | UnsupportedComponent) {
+                self.gaps.push(record);
+            } else {
+                self.boundaries.push(record);
+            }
+        }
+        analysis
     }
 }

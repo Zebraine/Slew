@@ -159,6 +159,7 @@ pub struct Topology<'a> {
 /// denote electrical aliases through splitters, in least-significant-bit order.
 pub struct LogicalNet<'a> {
     pub ports: &'a [(Id, usize)],
+    pub wires: &'a [Id],
     pub bit_ids: &'a [usize],
     pub mismatch: bool,
     network: &'a Network,
@@ -190,10 +191,23 @@ impl<'a> Topology<'a> {
     pub fn nets(&self) -> impl Iterator<Item = LogicalNet<'_>> {
         self.network.nets.iter().map(|net| LogicalNet {
             ports: &net.ports,
+            wires: &net.wires,
             bit_ids: &net.bits,
             mismatch: net.mismatch,
             network: &self.network,
         })
+    }
+    /// Retain a structural witness for each local feedback group on request.
+    pub fn feedback_analysis(
+        &self,
+    ) -> (
+        crate::combinational::Analysis,
+        Vec<crate::combinational::Cycle>,
+    ) {
+        let mut cycles = Vec::new();
+        let analysis =
+            crate::combinational::Analysis::inspect(self.circuit, &self.network, Some(&mut cycles));
+        (analysis, cycles)
     }
     pub fn combinational_analysis(&self) -> crate::combinational::Analysis {
         crate::combinational::Analysis::compile(self.circuit, &self.network)

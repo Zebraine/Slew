@@ -4,6 +4,13 @@ use std::collections::BTreeSet;
 /// Returns feedback members and weakly connected regions in topological order.
 /// Vertices are ordered by stable component IDs, not insertion/geometry order.
 pub(crate) fn partition(edges: &[Vec<usize>]) -> (Vec<usize>, Vec<Vec<usize>>) {
+    partition_with(edges, |_| {})
+}
+
+pub(super) fn partition_with(
+    edges: &[Vec<usize>],
+    mut visit: impl FnMut(&[usize]),
+) -> (Vec<usize>, Vec<Vec<usize>>) {
     let mut reverse = vec![vec![]; edges.len()];
     for (from, targets) in edges.iter().enumerate() {
         for &to in targets {
@@ -46,6 +53,7 @@ pub(crate) fn partition(edges: &[Vec<usize>]) -> (Vec<usize>, Vec<Vec<usize>>) {
             }
         }
         if members.len() > 1 || edges[seed].contains(&seed) {
+            visit(&members);
             for node in members {
                 cyclic[node] = true;
             }

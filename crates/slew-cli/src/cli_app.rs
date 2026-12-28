@@ -251,15 +251,24 @@ fn inspect() -> Command {
             "Example\n  slew-cli inspect check examples/cli/register-file.lrs",
         )
         .arg(
-            option("detail", "DETAIL", "Include per-bit electrical witnesses")
-                .value_parser(["ports"]),
+            option(
+                "detail",
+                "DETAIL",
+                "Include electrical witnesses, structural cycles or both",
+            )
+            .value_parser(["ports", "cycles", "all"]),
         ),
         command(
             "netlist",
             "Trace logical nets, ports and hierarchy",
             "List logical connections, splitter bit aliases, clocks and circuit hierarchy.",
             "Example\n  slew-cli inspect netlist examples/cli/adder.lrs",
-        ),
+        )
+        .arg(flag("include-bits", "List splitter bit aliases"))
+        .arg(flag(
+            "include-wires",
+            "Include wire membership and portless nets",
+        )),
         command(
             "metrics",
             "Measure wiring and inspect component layout",
@@ -267,6 +276,15 @@ fn inspect() -> Command {
             Locate overlaps, wire collisions, dangling ends, open ports and crossings.\n\
             Omit --circuit to measure all circuit definitions.",
             "Example\n  slew-cli inspect metrics examples/cli/counter.lrs --circuit Counter",
+        )
+        .arg(
+            option("labels", "MODE", "Inspect estimated label collisions")
+                .value_parser(["estimated"]),
+        )
+        .arg(option("nets", "COUNT", "Select ranked nets").value_parser(["top10", "all"]))
+        .arg(
+            option("sort", "KEY", "Rank by span (default) or wire length")
+                .value_parser(["span", "wire_length"]),
         ),
     ] {
         cmd = cmd.subcommand(

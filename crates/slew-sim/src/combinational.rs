@@ -89,6 +89,53 @@ pub struct Analysis {
     pub boundaries: Vec<Boundary>,
 }
 
+/// One representative dependency per hop in a closed component walk.
+#[derive(Debug)]
+pub struct Cycle {
+    pub components: Vec<Id>,
+    pub path: Vec<(Source, Source)>,
+}
+
+impl Cycle {
+    fn witness(members: &[usize], nodes: &[Node], edges: &[Vec<usize>]) -> Self {
+        let group: BTreeSet<_> = members.iter().copied().collect();
+        let mut at = *group.first().unwrap();
+        let mut visited = BTreeMap::new();
+        let mut path = Vec::new();
+        // Every member has an internal successor. The first repeat closes a cycle.
+        loop {
+            if let Some(start) = visited.insert(at, path.len()) {
+                return Self {
+                    components: group.iter().map(|&i| nodes[i].component).collect(),
+                    path: path.split_off(start),
+                };
+            }
+            let next = *edges[at].iter().find(|i| group.contains(i)).unwrap();
+            let edge = nodes[next]
+                .inputs
+                .iter()
+                .find_map(|input| {
+                    input.bits.iter().enumerate().find_map(|(bit, value)| {
+                        let source = value
+                            .sources
+                            .iter()
+                            .find(|s| s.port.0 == nodes[at].component)?;
+                        Some((
+                            *source,
+                            Source {
+                                port: input.port,
+                                bit: bit as u8,
+                            },
+                        ))
+                    })
+                })
+                .expect("edge from input sources");
+            path.push(edge);
+            at = next;
+        }
+    }
+}
+
 impl Simulator {
     /// Inspect this instance's current circuit without changing it or running it.
     /// Reuses its compiled topology; no analysis work is added to tick/frame paths.
@@ -105,6 +152,14 @@ impl Analysis {
     }
 
     pub(crate) fn compile(circuit: &Circuit, network: &Network) -> Self {
+        Self::inspect(circuit, network, None)
+    }
+
+    pub(crate) fn inspect(
+        circuit: &Circuit,
+        network: &Network,
+        cycles: Option<&mut Vec<Cycle>>,
+    ) -> Self {
         let mut analysis = Self::default();
         let mut nodes = BTreeMap::new();
         let mut readers: BTreeMap<Source, BTreeSet<Id>> = BTreeMap::new();
@@ -157,7 +212,13 @@ impl Analysis {
             edges.sort_unstable();
             edges.dedup();
         }
-        let (feedback, regions) = graph::partition(&edges);
+        let (feedback, regions) = if let Some(cycles) = cycles {
+            graph::partition_with(&edges, |members| {
+                cycles.push(Cycle::witness(members, &nodes, &edges))
+            })
+        } else {
+            graph::partition(&edges)
+        };
         for index in feedback {
             analysis.boundaries.push(Boundary {
                 component: nodes[index].component,

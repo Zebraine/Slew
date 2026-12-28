@@ -7,7 +7,7 @@ mod checkpoint;
 mod edit;
 pub(crate) mod geometry;
 mod ids;
-mod inspection;
+pub(crate) mod inspection;
 mod instances;
 mod memory;
 pub(crate) mod patch;
@@ -40,29 +40,34 @@ pub(crate) struct Session {
 
 impl Session {
     pub fn circuit_id(&self, selector: &Value) -> Result<slew_core::Id> {
-        let tag = selector
-            .as_str()
-            .and_then(|s| AgentIdKind::Circuit.decode(s));
-        let mut matches = self.project.circuits.iter().filter(|def| {
-            selector.as_u64() == Some(def.id)
-                || selector.as_str() == Some(def.name.as_str())
-                || (tag.is_some() && tag == def.circuit.agent_ids.circuit)
-        });
-        let def = matches.next().ok_or_else(|| {
-            Error::new(
-                "invalid_circuit",
-                "Expected a circuit ID, circuit agent_id or exact circuit name.",
-            )
-        })?;
-        if matches.next().is_some() {
-            return Err(Error::new(
-                "ambiguous_target",
-                "Ambiguous circuit. Use a numeric ID.",
-            ));
-        }
-        Ok(def.id)
+        circuit_id(&self.project, selector)
     }
+}
+fn circuit_id(project: &Project, selector: &Value) -> Result<slew_core::Id> {
+    let tag = selector
+        .as_str()
+        .and_then(|s| AgentIdKind::Circuit.decode(s));
+    let mut matches = project.circuits.iter().filter(|def| {
+        selector.as_u64() == Some(def.id)
+            || selector.as_str() == Some(def.name.as_str())
+            || (tag.is_some() && tag == def.circuit.agent_ids.circuit)
+    });
+    let def = matches.next().ok_or_else(|| {
+        Error::new(
+            "invalid_circuit",
+            "Expected a circuit ID, circuit agent_id or exact circuit name.",
+        )
+    })?;
+    if matches.next().is_some() {
+        return Err(Error::new(
+            "ambiguous_target",
+            "Ambiguous circuit. Use a numeric ID.",
+        ));
+    }
+    Ok(def.id)
+}
 
+impl Session {
     fn check_editable(&self, expected: Option<&str>) -> Result<()> {
         if self.partial {
             let mut e = Error::new(

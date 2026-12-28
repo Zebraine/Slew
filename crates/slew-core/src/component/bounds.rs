@@ -1,7 +1,96 @@
 //! Document-space geometry for layout, picking and drawing.
 use crate::{Component, Facing, HorizontalAlign, Kind, Point, Radix, VerticalAlign};
 
+/// Separately positioned document text for optional layout diagnostics.
+#[derive(Clone, Debug)]
+pub struct LabelEstimate {
+    pub kind: &'static str,
+    pub text: String,
+    pub bounds: (Point, Point),
+}
+
 impl Component {
+    /// Deterministic world-space estimates, independent of fonts and UI language.
+    pub fn estimated_labels(&self) -> Vec<LabelEstimate> {
+        let (min, max) = self.grid_bounds();
+        let center = (f64::from(min.x) + f64::from(max.x)) / 2.;
+        let mut labels = Vec::new();
+        let mut add =
+            |kind, text: String, bounds| labels.push(LabelEstimate { kind, text, bounds });
+        let centered = |text: &str, size: u16, x: f64, y: f64| {
+            let width = (text
+                .lines()
+                .map(|line| line.chars().count())
+                .max()
+                .unwrap_or(0) as f64
+                * f64::from(size)
+                * 0.62)
+                .max(24.);
+            let height = f64::from(size) * 1.35 * text.lines().count().max(1) as f64;
+            (
+                Point::new(
+                    (x - width / 2.).floor() as i32,
+                    (y - height / 2.).floor() as i32,
+                ),
+                Point::new(
+                    (x + width / 2.).ceil() as i32,
+                    (y + height / 2.).ceil() as i32,
+                ),
+            )
+        };
+        if self.kind == Kind::PlaRom {
+            let (text, size) = if self.label.is_empty() {
+                ("PLA ROM", 10)
+            } else {
+                (self.label.as_str(), u16::from(self.font.size))
+            };
+            add(
+                "pla_internal",
+                text.into(),
+                centered(
+                    text,
+                    size,
+                    f64::from(self.position.x) + 30.,
+                    f64::from(self.position.y) - 9.,
+                ),
+            );
+        } else if !self.label.trim().is_empty() {
+            if let Some(bounds) = self.label_bounds_for((min, max)) {
+                add("label", self.label.clone(), bounds);
+            } else if self.kind == Kind::Text {
+                add("text", self.label.clone(), (min, max));
+            } else if matches!(self.kind, Kind::Button | Kind::Tunnel) {
+                add(
+                    "internal",
+                    self.label.clone(),
+                    centered(
+                        &self.label,
+                        u16::from(self.font.size),
+                        center,
+                        (f64::from(min.y) + f64::from(max.y)) / 2.,
+                    ),
+                );
+            }
+        }
+        if self.bits > 1
+            && !self.kind.is_io()
+            && !matches!(
+                self.kind,
+                Kind::Text
+                    | Kind::Probe
+                    | Kind::PullResistor
+                    | Kind::Splitter
+                    | Kind::BitExtender
+                    | Kind::Subcircuit(_)
+            )
+        {
+            let text = format!("{} bit", self.bits);
+            let bounds = centered(&text, 10, center, f64::from(max.y) + 6. + 6.75);
+            add("width_caption", text, bounds);
+        }
+        labels
+    }
+
     /// Inclusive world bounds of the component body and terminals, excluding external labels.
     pub fn grid_bounds(&self) -> (Point, Point) {
         self.bounds_with_ports(&self.local_ports())

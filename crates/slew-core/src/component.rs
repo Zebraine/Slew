@@ -1,5 +1,6 @@
 //! Persistent component attributes and defaults. No instance runtime state.
 mod bounds;
+pub use bounds::LabelEstimate;
 mod connections;
 mod names;
 mod ports;

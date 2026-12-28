@@ -115,11 +115,18 @@ pub enum Request {
     },
     ProjectRender(render::Render),
     ProjectNetlist {
+        #[serde(default)]
+        include_wires: bool,
+        #[serde(default)]
+        include_bits: bool,
         session: String,
         #[serde(default, deserialize_with = "supplied")]
         circuit: Option<Value>,
     },
     ProjectMetrics {
+        labels: Option<String>,
+        nets: Option<String>,
+        sort: Option<String>,
         session: String,
         #[serde(default, deserialize_with = "supplied")]
         circuit: Option<Value>,
@@ -558,16 +565,34 @@ impl Service {
                 Ok(json!({"session_id":session,"closed":true}))
             }
             Request::ProjectRender(request) => request.execute(self),
-            Request::ProjectNetlist { session, circuit } => self
+            Request::ProjectNetlist {
+                session,
+                circuit,
+                include_wires,
+                include_bits,
+            } => self
                 .sessions
                 .get(&session)
                 .ok_or_else(unknown_session)?
-                .netlist(circuit.as_ref()),
-            Request::ProjectMetrics { session, circuit } => self
+                .inspecting()
+                .netlist(circuit.as_ref(), include_wires, include_bits),
+            Request::ProjectMetrics {
+                session,
+                circuit,
+                labels,
+                nets,
+                sort,
+            } => self
                 .sessions
                 .get(&session)
                 .ok_or_else(unknown_session)?
-                .metrics(circuit.as_ref()),
+                .inspecting()
+                .metrics(
+                    circuit.as_ref(),
+                    labels.as_deref(),
+                    nets.as_deref(),
+                    sort.as_deref(),
+                ),
             Request::ProjectCheck {
                 session,
                 circuit,
@@ -576,6 +601,7 @@ impl Service {
                 .sessions
                 .get(&session)
                 .ok_or_else(unknown_session)?
+                .inspecting()
                 .check(circuit.as_ref(), detail.as_deref()),
             Request::ProjectSnapshot { session } => self
                 .sessions

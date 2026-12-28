@@ -821,3 +821,48 @@ fn required_deadlines_trace_windows_and_filtered_results_preserve_case_identity(
     assert_eq!(result["trace"][0]["tick"], 4);
     assert_eq!(result["trace"][1]["relative_tick"], 5);
 }
+
+#[test]
+fn cycle_witnesses_separate_groups_and_report_coverage() {
+    let mut p = Project::default();
+    let child = p.add("Child".into()).unwrap();
+    let instance = p.instance(child, slew_core::Point::new(500, 0)).unwrap();
+    let c = &mut p.main_circuit_mut().circuit;
+    c.add_component(instance);
+    c.add_component(component(Kind::Register, 700, 0));
+    let mut wide = component(Kind::Pin, 800, 0);
+    wide.bits = 4;
+    c.add_component(wide);
+    c.add_component(component(Kind::Gate(Gate::Not), 800, 0));
+    for y in [0, 100] {
+        let gate = component(Kind::Gate(Gate::Not), 0, y);
+        let ports = gate.ports();
+        c.add_component(gate);
+        c.add_wire(ports[0], ports[1]);
+    }
+    let mut s = open_project(&native(p));
+    for detail in ["cycles", "all"] {
+        let r = s.call("project_check", json!({"detail":detail})).unwrap();
+        let cycles = r["cycles"].as_array().unwrap();
+        assert_eq!(cycles.len(), 2);
+        assert_ne!(cycles[0]["components"], cycles[1]["components"]);
+        for cycle in cycles {
+            let path = cycle["path"].as_array().unwrap();
+            assert_eq!(
+                path[0]["from"]["component"],
+                path.last().unwrap()["to"]["component"]
+            );
+            assert!(path[0]["from"]["net_id"].is_number());
+        }
+        for kind in ["state", "subcircuit"] {
+            assert!(
+                r["boundaries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|b| b["kind"] == kind)
+            );
+        }
+        assert_eq!(r["coverage_gaps"][0]["kind"], "width_mismatch");
+    }
+}
