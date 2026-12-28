@@ -222,9 +222,9 @@ impl Engine {
             .poll(Instant::now(), &mut self.sim, display, &mut propagate);
         self.total_ticks += self.sim.ticks().saturating_sub(before.0);
         let started = Instant::now();
-        // A zero delay yields directly to commands and presentation. Do not add
-        // another propagation budget to an already exhausted clock slice.
-        if delay != Some(Duration::ZERO) {
+        // Unlimited already spent its propagation budget. Manual and paced
+        // work still needs a turn, even when the next paced tick is overdue.
+        if delay.is_none() || !self.clocks.rate().is_unlimited() {
             for _ in 0..4096 {
                 if !self.sim.enabled() || self.sim.pending_count() == 0 || !propagate(&mut self.sim)
                 {
@@ -346,11 +346,13 @@ fn forward_audio(sim: &mut ProjectSimulator, sink: &mut dyn AudioSink) {
     }
 }
 
-pub(super) fn run(shared: Arc<Shared>, wake: impl Fn(), audio: Box<dyn AudioSink>) {
+pub(super) fn run(shared: Arc<Shared>, wake: impl Fn(), audio: Box<dyn AudioSink>, rate: TickHz) {
     let mut engine = Engine {
         audio,
         ..Default::default()
     };
+    // Configure can publish before the first foreground action reaches the inbox.
+    engine.clocks.action(&SimulationAction::SetTickRate(rate));
     let mut next_display = Instant::now();
     loop {
         let commands = {

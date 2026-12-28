@@ -153,7 +153,10 @@ fn snapshot_revision_tracks_deliveries_without_resetting_live_counter() {
     )
     .unwrap();
     let mut model = WorkspaceState::default();
-    let preferences = Preferences::at(Some(dir.path("preferences.json")), &mut model);
+    let config = dir.path("preferences.json");
+    fs::write(&config, br#"{"version":21,"simulation":{"tick_hz":0}}"#).unwrap();
+    let preferences = Preferences::at(Some(config), &mut model);
+    assert!(model.settings.tick_hz.is_unlimited());
     let mut session = DesktopSession::start(&mut model, preferences, Some(path), || {}).unwrap();
     wait_until(|| session.load_ready());
     let layout = Layout::default();
@@ -178,6 +181,7 @@ fn snapshot_revision_tracks_deliveries_without_resetting_live_counter() {
             assert_eq!(refresh.snapshot_revision, revision);
             assert_eq!(session.snapshot_revision(), revision);
             let view = &model.editor.simulation.view;
+            assert!(view.tick_hz.is_unlimited());
             refresh.snapshot_applied
                 && !view.awaiting_snapshot
                 && view.pending == 0

@@ -13,6 +13,10 @@ pub struct Clocks {
     deadline: Option<Instant>,
 }
 impl Clocks {
+    pub fn rate(&self) -> TickHz {
+        self.hz
+    }
+
     pub fn action(&mut self, action: &SimulationAction) {
         match action {
             SimulationAction::ToggleTicks => {

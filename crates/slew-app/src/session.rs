@@ -106,7 +106,7 @@ impl DesktopSession {
     ) -> std::io::Result<Self> {
         let window = preferences.initial_window(model);
         let callback: Arc<dyn Fn() + Send + Sync> = Arc::new(callback);
-        let mut simulator = Worker::with_audio(wake(&callback), audio);
+        let mut simulator = Worker::with_audio(wake(&callback), audio, model.settings.tick_hz);
         let mut files = Files::for_desktop(preferences.recovery_directory(), model);
         files.enable_loading(wake(&callback))?;
         with_language(model.language(), || {

@@ -7,7 +7,7 @@ mod tests;
 use super::Host;
 use crate::workspace::{Workspace, WorkspaceExt};
 use slew_core::{Id, MemoryContents, Project};
-use slew_editor::{Language, SimulationAction, SimulationView};
+use slew_editor::{Language, SimulationAction, SimulationView, TickHz};
 use slew_plugin::Registry;
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -114,17 +114,18 @@ pub(crate) struct Worker {
 impl Worker {
     #[cfg(test)]
     pub fn new(wake: impl Fn() + Send + 'static) -> Self {
-        Self::with_audio(wake, crate::audio::Silent)
+        Self::with_audio(wake, crate::audio::Silent, TickHz::default())
     }
     pub fn with_audio(
         wake: impl Fn() + Send + 'static,
         audio: impl crate::AudioSink + Send + 'static,
+        rate: TickHz,
     ) -> Self {
         let shared = Arc::new(Shared::default());
         let service = Arc::clone(&shared);
         let thread = thread::Builder::new()
             .name("slew-simulation".into())
-            .spawn(move || engine::run(service, wake, Box::new(audio)))
+            .spawn(move || engine::run(service, wake, Box::new(audio), rate))
             .expect("start simulation worker");
         Self {
             shared,

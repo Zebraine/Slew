@@ -1,6 +1,5 @@
 use super::*;
 use slew_core::{Component, Kind, Point};
-use slew_editor::TickHz;
 use std::time::Instant;
 
 fn workspace() -> (Workspace, Id, Id) {
