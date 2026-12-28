@@ -1,7 +1,7 @@
 //! Plan disjoint groups against one snapshot. Each cut then uses the same
 //! interface construction, symbol layout and topology checks as manual edits.
 use super::*;
-use crate::policy::{AuthoringPolicy, RoutingPreset, TunnelPolicy};
+use crate::policy::AuthoringPolicy;
 use crate::project::patch::appearance::Layout;
 use std::cmp::Reverse;
 
@@ -18,6 +18,12 @@ pub struct AutoPartition {
     groups: Option<Vec<Group>>,
     #[serde(default)]
     policy: AuthoringPolicy,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    intent: Option<crate::policy::Intent>,
     #[serde(
         default,
         deserialize_with = "crate::supplied",
@@ -147,15 +153,6 @@ impl AutoPartition {
             .max_external_ports
             .or(automatic.then_some(AUTO_PORTS));
         let routing = &self.policy.routing;
-        let fallback = if routing.preset != RoutingPreset::ZeroTunnel
-            && matches!(
-                routing.tunnel_policy,
-                TunnelPolicy::Auto | TunnelPolicy::Congested
-            ) {
-            RouteFallback::Tunnel
-        } else {
-            RouteFallback::Error
-        };
         let mut extracted = Vec::new();
         for group in groups {
             let spec = Spec {
@@ -165,7 +162,9 @@ impl AutoPartition {
                 alias: group.alias,
                 instance_alias: group.instance_alias,
                 position: group.position,
-                fallback,
+                fallback: None,
+                intent: self.intent,
+                policy: None,
             };
             let mut step = Change {
                 value: json!({}),

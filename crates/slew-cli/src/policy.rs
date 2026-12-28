@@ -18,9 +18,32 @@ impl From<&RoutingPolicy> for slew_core::routing::BatchConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Intent {
+    #[default]
+    Legacy,
+    Strict,
+}
+
+impl RoutingPolicy {
+    pub(crate) fn strict(&self, intent: Option<Intent>) -> bool {
+        intent.unwrap_or(self.intent) == Intent::Strict
+    }
+
+    pub(crate) fn allows_fallback(&self) -> bool {
+        self.preset != RoutingPreset::ZeroTunnel
+            && matches!(
+                self.tunnel_policy,
+                TunnelPolicy::Congested | TunnelPolicy::Auto
+            )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RoutingPolicy {
+    pub intent: Intent,
     pub tunnel_policy: TunnelPolicy,
     pub preset: RoutingPreset,
     #[serde(deserialize_with = "max_wire_span")]
@@ -36,6 +59,7 @@ pub struct RoutingPolicy {
 impl Default for RoutingPolicy {
     fn default() -> Self {
         Self {
+            intent: Intent::Legacy,
             tunnel_policy: TunnelPolicy::default(),
             preset: RoutingPreset::default(),
             max_wire_span: None,

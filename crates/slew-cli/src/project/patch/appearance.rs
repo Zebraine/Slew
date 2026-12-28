@@ -19,6 +19,7 @@ pub enum Target {
     CircuitAlias(String),
     Id(Id),
     AgentId(String),
+    OwnerAgentId(String),
     Alias(String),
 }
 
@@ -33,7 +34,7 @@ impl Target {
         let target = match self {
             Self::Id(id) | Self::Circuit(id) => Reference::Id(*id),
             Self::Alias(name) | Self::CircuitAlias(name) => Reference::Alias(name.clone()),
-            Self::AgentId(id) => Reference::AgentId(id.clone()),
+            Self::AgentId(id) | Self::OwnerAgentId(id) => Reference::AgentId(id.clone()),
         };
         let (_, id) = target.resolve_in(project, AgentIdKind::Circuit, None, aliases)?;
         let appearance = layout.map(|l| l.build(project, id, aliases)).transpose()?;

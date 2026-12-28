@@ -41,11 +41,33 @@ pub struct Layout {
         skip_serializing_if = "Option::is_none"
     )]
     place_single_fanout_constants: Option<bool>,
-    #[serde(default)]
-    clear_wires: bool,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    clear_wires: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    wire_action: Option<WireAction>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum WireAction {
+    Reject,
+    KeepCoordinates,
+    Clear,
 }
 
 impl Layout {
+    pub(super) fn keeps_coordinates(&self) -> bool {
+        matches!(self.wire_action, Some(WireAction::KeepCoordinates))
+    }
+
     pub(super) fn apply(
         &self,
         project: &mut Project,
@@ -53,6 +75,26 @@ impl Layout {
         change: &mut Value,
     ) -> Result<()> {
         let owner = self.scope.required(project, aliases)?;
+        let before = circuit(project, owner)?.wires.len();
+        let clear = match (self.wire_action, self.clear_wires) {
+            (Some(_), Some(_)) => {
+                return Err(super::field_error(
+                    "clear_wires",
+                    "Supply wire_action or clear_wires, never both.",
+                ));
+            }
+            (Some(WireAction::Reject), _) if before > 0 => {
+                let mut error = super::field_error(
+                    "wire_action",
+                    "Layout rejected because the circuit already has wires.",
+                );
+                error.details["circuit"] = owner.into();
+                error.details["wire_count"] = before.into();
+                return Err(error);
+            }
+            (Some(WireAction::Clear), _) => true,
+            (_, legacy) => legacy.unwrap_or(false),
+        };
         let defaults = LayoutConfig::default();
         let mut config = LayoutConfig {
             origin: self
@@ -65,7 +107,7 @@ impl Layout {
             place_single_fanout_constants: self
                 .place_single_fanout_constants
                 .unwrap_or(defaults.place_single_fanout_constants),
-            clear_wires: self.clear_wires,
+            clear_wires: clear,
             ..defaults
         };
         for target in &self.pinned {
@@ -88,7 +130,13 @@ impl Layout {
             })
             .collect::<Result<Vec<_>>>()?;
         let c = circuit(project, owner)?;
-        let before = c.wires.len();
+        if matches!(self.wire_action, Some(WireAction::Clear)) {
+            for wire in c.wires.drain(..) {
+                c.agent_ids.items.remove(&wire.id);
+            }
+        } else if self.wire_action.is_none() {
+            change["clear_wires"] = clear.into();
+        }
         let moved = layout_circuit(c, &config, &nets).map_err(invalid)?;
         change["circuit"] = owner.into();
         change["moved_components"] = json!(moved);

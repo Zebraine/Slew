@@ -167,13 +167,31 @@ impl InstanceFields {
         instance
             .tool
             .validate_properties(&instance.properties)
-            .map_err(|e| Error::new("invalid_property", e))?;
+            .map_err(|e| {
+                let mut error = Error::new("invalid_property", e);
+                let tool = &instance.tool;
+                if let Some((key, value)) = instance.properties.iter().find(|(key, value)| {
+                    !tool
+                        .properties
+                        .iter()
+                        .any(|p| p.id == **key && p.accepts(value))
+                }) {
+                    error.details = json!({"tool":tool.id, "property":key, "received":value,
+                        "expected":plugins::wire_schema(tool)[key],
+                        "field_path":format!("properties.{key}")});
+                }
+                error
+            })?;
         for (key, value) in &self.document {
             let (_, rule) = DOCUMENT_FIELDS
                 .iter()
                 .find(|(k, _)| k == key)
                 .ok_or_else(|| Error::invalid(format!("Unknown plugin edit field: {key}")))?;
-            rule.validate(key, value)?;
+            rule.validate(key, value).map_err(|mut error| {
+                error.details = json!({"tool":component.plugin.as_ref().unwrap().tool.id, "property":key,
+                    "expected":patch::ProjectOp::plugin_document_schema()[key], "received":value, "field_path":key});
+                error
+            })?;
             edit::apply_document_field(component, key, value)?;
         }
         Ok(())

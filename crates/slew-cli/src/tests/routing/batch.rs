@@ -207,3 +207,91 @@ fn layout_resolves_aliases_and_rolls_back_on_invalid_endpoints_or_geometry() {
     assert_eq!(child["components"][0]["position"], json!([0, 0]));
     assert_eq!(child["wires"], json!([]));
 }
+
+#[test]
+fn explicit_layout_wire_actions_are_atomic() {
+    let mut b = Board::new();
+    b.patch(
+        json!([
+            {"op":"add_component","kind":"Pin","position":[0,0],"circuit":1},
+            {"op":"add_component","kind":"Pin","position":[200,0],"circuit":1},
+            {"op":"add_wire","from":[0,0],"to":[200,0],"circuit":1}
+        ]),
+        false,
+    )
+    .unwrap();
+    let before = b.snapshot();
+    let layout = json!({"op":"layout_circuit","owner_agent_id":before["circuits"][0]["agent_id"],"wire_action":"reject"});
+    let error = b.patch(json!([layout]), false).unwrap_err();
+    assert_eq!(error.details["wire_count"], 1);
+    assert_eq!(error.details["field_path"], "wire_action");
+    let mut op = layout;
+    op["wire_action"] = "keep_coordinates".into();
+    op["clear_wires"] = false.into();
+    let error = b.patch(json!([op]), false).unwrap_err();
+    assert_eq!(error.details["field_path"], "clear_wires");
+    assert_eq!(b.snapshot(), before);
+    op.as_object_mut().unwrap().remove("clear_wires");
+    b.patch(json!([op]), false).unwrap();
+    let after = b.snapshot();
+    assert_ne!(
+        after["circuits"][0]["components"],
+        before["circuits"][0]["components"]
+    );
+    assert_eq!(
+        after["circuits"][0]["wires"],
+        before["circuits"][0]["wires"]
+    );
+    op["wire_action"] = "clear".into();
+    assert_eq!(
+        b.patch(json!([op]), false).unwrap()["changes"][0]["cleared_wires"],
+        1
+    );
+    assert_eq!(b.snapshot()["circuits"][0]["wires"], json!([]));
+}
+
+#[test]
+fn strict_routing_rejects_conflicts_and_ignores_empty_auto_guides() {
+    let mut b = Board::new();
+    let ops = chain(1, json!({"intent":"strict"}));
+    b.patch(json!(&ops[..4]), false).unwrap();
+    let endpoints = json!([{"id":1,"port":0},{"id":2,"port":0}]);
+    let mut op = json!({"op":"connect_net","circuit":1,"endpoints":endpoints,"intent":"strict","style":"tunnel","name":"Bus"});
+    assert_eq!(
+        b.patch(json!([op]), true).unwrap()["changes"][0]["tunnels"][0]["label"],
+        "Bus"
+    );
+    for (field, v) in [
+        ("trunk", json!({"x":60})),
+        ("waypoints", json!([[20, 10]])),
+        ("corner", json!("hv")),
+        ("route_mode", json!("direct")),
+    ] {
+        let mut bad = op.clone();
+        bad[field] = v;
+        assert_eq!(
+            b.patch(json!([bad]), true).unwrap_err().details["field_path"],
+            field
+        );
+    }
+    op["style"] = "wire".into();
+    assert_eq!(
+        b.patch(json!([op]), true).unwrap_err().details["field_path"],
+        "tunnel_name"
+    );
+    op["fallback"] = "tunnel".into();
+    assert_eq!(
+        b.patch(json!([op]), true).unwrap_err().details["field_path"],
+        "fallback"
+    );
+    let mut batch = json!({"op":"route_nets","circuit":1,"policy":{"intent":"strict"},"nets":[{"endpoints":[{"id":1,"port":0},{"id":2,"port":0},{"id":3,"port":0}],"corner":"auto","waypoints":[]}]});
+    assert_eq!(
+        b.patch(json!([batch]), true).unwrap()["changes"][0]["nets"][0]["mode"],
+        "wire"
+    );
+    batch["nets"][0]["style"] = "tunnel".into();
+    assert_eq!(
+        b.patch(json!([batch]), true).unwrap_err().details["field_path"],
+        "policy.tunnel_policy"
+    );
+}

@@ -205,7 +205,7 @@ struct Target {
     #[serde(default, deserialize_with = "supplied")]
     path: Option<Vec<Value>>,
     #[serde(default, deserialize_with = "supplied")]
-    port: Option<usize>,
+    port: Option<crate::project::patch::connect::Port>,
 }
 
 pub(super) fn component_target(item: &Value) -> Result<(Identity, Vec<Value>)> {
@@ -264,11 +264,22 @@ impl<'p> Port<'p> {
             None => default.clone(),
         };
         let component = scope.component(&target.identity)?;
-        let port = target.port.unwrap_or_else(|| {
-            (0..component.local_ports().len())
+        let port = match target.port {
+            Some(crate::project::patch::connect::Port::Index(index)) => {
+                usize::try_from(index).map_err(Error::invalid)?
+            }
+            Some(name) => {
+                name.resolve(component)
+                    .map_err(|mut e| {
+                        e.code = "invalid_target";
+                        e
+                    })?
+                    .1
+            }
+            None => (0..component.local_ports().len())
                 .find(|&i| component.drives_port(i))
-                .unwrap_or(0)
-        });
+                .unwrap_or(0),
+        };
         if sim
             .view(&scope.path)
             .and_then(|v| v.port_value(component.id, port))

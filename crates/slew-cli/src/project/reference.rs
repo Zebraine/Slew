@@ -159,10 +159,24 @@ pub struct Scope {
         skip_serializing_if = "Option::is_none"
     )]
     circuit_alias: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    owner_agent_id: Option<String>,
 }
 
 impl Scope {
     pub(super) fn resolve(&self, project: &Project, aliases: &Aliases) -> Result<Option<Id>> {
+        if let Some(tag) = &self.owner_agent_id {
+            if self.circuit.is_some() || self.circuit_alias.is_some() {
+                return Err(Error::invalid(
+                    "Supply only one of circuit, circuit_alias and owner_agent_id.",
+                ));
+            }
+            return by_agent_id(project, AgentIdKind::Circuit, tag).map(|(_, id)| Some(id));
+        }
         match (self.circuit, self.circuit_alias.as_deref()) {
             (None, Some(name)) => aliases.circuit(project, name).map(Some),
             (id, None) => Ok(id),
@@ -174,7 +188,7 @@ impl Scope {
 
     pub(super) fn required(&self, project: &Project, aliases: &Aliases) -> Result<Id> {
         self.resolve(project, aliases)?
-            .ok_or_else(|| Error::invalid("Supply circuit or circuit_alias."))
+            .ok_or_else(|| Error::invalid("Supply circuit, circuit_alias or owner_agent_id."))
     }
 }
 

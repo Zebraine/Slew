@@ -369,7 +369,7 @@ fn snapshot_keeps_rotated_artwork_coordinates_and_the_circuit_label() {
         definition["appearance"],
         json!({
             "custom":true, "bounds":definition["interface_bounds"], "size":definition["interface_size"],
-            "anchor":[60,80], "facing":"South", "shape_count":1,
+            "anchor":[60,80], "facing":"South", "facing_key":"south", "shape_count":1,
             "ports":[{"pin":pin,"label":"D","bits":8,"output":false,"offset":[10,40],"position":[20,90],"side":"west"}]
         })
     );

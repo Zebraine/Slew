@@ -175,7 +175,7 @@ fn interface_port(port: &InterfacePort) -> Value {
     json!({"pin":port.pin, "label":port.label, "bits":port.bits, "output":port.output, "offset":point(port.offset)})
 }
 fn component(c: &Component) -> Result<Value> {
-    let mut data = json!({"id":c.id,"kind":c.kind.name(),"position":point(c.position),"facing":c.facing.name(),"bits":c.bits});
+    let mut data = json!({"id":c.id,"kind":c.kind.name(),"position":point(c.position),"facing":c.facing.name(),"facing_key":c.facing,"bits":c.bits});
     if !c.kind.is_terminal() {
         data["font"] = json!(c.font);
         if c.kind != Kind::Joystick {

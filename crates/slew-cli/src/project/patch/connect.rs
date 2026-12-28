@@ -1,6 +1,11 @@
 //! Semantic port addressing and application of a complete core wiring plan.
+use super::field_error;
 use super::{Aliases, BatchIds, Reference, Scope, circuit, invalid};
-use crate::{Error, Result, project::point};
+use crate::{
+    Error, Result,
+    policy::{Intent, RoutingPolicy, RoutingPreset, TunnelPolicy},
+    project::point,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use slew_core::{
@@ -29,7 +34,7 @@ pub(super) enum Target {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(untagged)]
-enum Port {
+pub(crate) enum Port {
     Index(u64),
     Name(String),
 }
@@ -90,7 +95,7 @@ impl Target {
 }
 
 impl Port {
-    fn resolve(&self, c: &Component) -> Result<(Id, usize)> {
+    pub(crate) fn resolve(&self, c: &Component) -> Result<(Id, usize)> {
         let count = c.ports().len();
         if let Self::Index(index) = self
             && *index < count as u64
@@ -139,6 +144,7 @@ pub enum RouteFallback {
 enum Style {
     #[default]
     Auto,
+    Wire,
     Tunnel,
 }
 
@@ -182,13 +188,31 @@ pub struct GuideOptions {
 }
 
 impl GuideOptions {
-    fn resolve(&self, owner: Id, ports: &[(Id, usize)]) -> Result<Option<RouteGuide>> {
-        let inputs = self.waypoints.as_deref().unwrap_or_default();
-        if inputs.is_empty()
-            && self.trunk.is_none()
-            && self.route_mode.is_none()
-            && self.corner.is_none()
+    fn constraint(&self, strict: bool) -> Option<&'static str> {
+        if self.waypoints.as_ref().is_some_and(|w| !w.is_empty()) {
+            Some("waypoints")
+        } else if self.trunk.is_some() {
+            Some("trunk")
+        } else if self.route_mode.is_some() {
+            Some("route_mode")
+        } else if self
+            .corner
+            .is_some_and(|c| !strict || c != RouteCorner::Auto)
         {
+            Some("corner")
+        } else {
+            None
+        }
+    }
+
+    fn resolve(
+        &self,
+        owner: Id,
+        ports: &[(Id, usize)],
+        strict: bool,
+    ) -> Result<Option<RouteGuide>> {
+        let inputs = self.waypoints.as_deref().unwrap_or_default();
+        if self.constraint(strict).is_none() {
             return Ok(None);
         }
         let trunk = match &self.trunk {
@@ -234,8 +258,24 @@ impl GuideOptions {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Options {
-    #[serde(default)]
-    fallback: RouteFallback,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    intent: Option<Intent>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    policy: Option<RoutingPolicy>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    fallback: Option<RouteFallback>,
     #[serde(default)]
     style: Style,
     #[serde(
@@ -243,6 +283,7 @@ pub struct Options {
         deserialize_with = "crate::supplied",
         skip_serializing_if = "Option::is_none"
     )]
+    #[serde(alias = "name")]
     tunnel_name: Option<String>,
 }
 
@@ -260,21 +301,68 @@ impl Options {
         if !(2..=64).contains(&endpoints.len()) {
             return Err(invalid("connect_net requires 2 to 64 endpoints."));
         }
-        if self.tunnel_name.is_some()
-            && self.fallback != RouteFallback::Tunnel
+        let default_policy = RoutingPolicy::default();
+        let policy = self.policy.as_ref().unwrap_or(&default_policy);
+        let strict = policy.strict(self.intent);
+        let constraint = guide.constraint(strict);
+        let wire = self.style == Style::Wire || constraint.is_some();
+        let fallback = self.fallback.unwrap_or_else(|| {
+            if !wire && policy.allows_fallback() {
+                RouteFallback::Tunnel
+            } else {
+                RouteFallback::Error
+            }
+        });
+        if strict {
+            if self.style == Style::Tunnel
+                && let Some(field) = constraint
+            {
+                return Err(field_error(field, "A tunnel cannot have a wire guide."));
+            }
+            if wire && fallback == RouteFallback::Tunnel {
+                return Err(field_error(
+                    "fallback",
+                    "Wire routes and guides cannot fall back to tunnels.",
+                ));
+            }
+            if (self.style == Style::Tunnel || fallback == RouteFallback::Tunnel)
+                && policy.preset == RoutingPreset::ZeroTunnel
+            {
+                return Err(field_error(
+                    "policy.preset",
+                    "The zero_tunnel preset forbids tunnels.",
+                ));
+            }
+            if self.tunnel_name.is_some()
+                && self.style != Style::Tunnel
+                && (wire || fallback != RouteFallback::Tunnel)
+            {
+                return Err(field_error(
+                    "tunnel_name",
+                    "Supply a name only for an explicit or permitted tunnel.",
+                ));
+            }
+        } else if self.tunnel_name.is_some()
+            && fallback != RouteFallback::Tunnel
             && guide.trunk.is_none()
         {
             return Err(invalid("tunnel_name requires fallback \"tunnel\"."));
         }
         let ports = endpoints
-            .map(|e| e.resolve(project, owner, aliases))
+            .enumerate()
+            .map(|(index, e)| {
+                e.resolve(project, owner, aliases)
+                    .map_err(|error| endpoint_error(error, index, owner))
+            })
             .collect::<Result<Vec<_>>>()?;
         let style = if self.style == Style::Tunnel {
             RouteStyle::Tunnel
+        } else if self.style == Style::Wire {
+            RouteStyle::Wire
         } else {
-            self.fallback.style()
+            fallback.style()
         };
-        let guide = guide.resolve(owner, &ports)?;
+        let guide = guide.resolve(owner, &ports, strict)?;
         route(
             project,
             owner,
@@ -285,6 +373,18 @@ impl Options {
             ids,
         )
     }
+}
+
+fn endpoint_error(mut error: Error, index: usize, owner: Id) -> Error {
+    error.details["endpoint_index"] = index.into();
+    error.details["circuit"] = owner.into();
+    let suffix = if error.details.get("available_ports").is_some() {
+        ".port"
+    } else {
+        ""
+    };
+    error.details["field_path"] = format!("endpoints[{index}]{suffix}").into();
+    error
 }
 
 impl RouteFallback {
@@ -436,6 +536,12 @@ pub struct Batch {
     #[serde(flatten)]
     scope: Scope,
     nets: Vec<Net>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    intent: Option<Intent>,
     #[serde(default)]
     policy: crate::policy::RoutingPolicy,
 }
@@ -482,15 +588,49 @@ impl Batch {
             .iter()
             .enumerate()
             .map(|(index, net)| {
+                let strict = self.policy.strict(self.intent);
+                let in_net = |mut error: Error| {
+                    error.details["net_index"] = index.into();
+                    if let Some(path) = error.details["field_path"].as_str()
+                        && !path.starts_with("policy.")
+                    {
+                        error.details["field_path"] = format!("nets[{index}].{path}").into();
+                    }
+                    error
+                };
+                if strict && matches!(net.style, NetStyle::Tunnel) {
+                    if let Some(field) = net.guide.constraint(strict) {
+                        return Err(in_net(field_error(
+                            field,
+                            "A tunnel cannot have a wire guide.",
+                        )));
+                    }
+                    if self.policy.preset == RoutingPreset::ZeroTunnel {
+                        return Err(in_net(field_error(
+                            "policy.preset",
+                            "The zero_tunnel preset forbids tunnels.",
+                        )));
+                    }
+                    if self.policy.tunnel_policy == TunnelPolicy::Never {
+                        return Err(in_net(field_error(
+                            "policy.tunnel_policy",
+                            "The never policy forbids batch tunnels.",
+                        )));
+                    }
+                }
                 let endpoints = net
                     .endpoints
                     .iter()
-                    .map(|p| p.resolve(project, owner, aliases))
+                    .enumerate()
+                    .map(|(i, p)| {
+                        p.resolve(project, owner, aliases)
+                            .map_err(|e| in_net(endpoint_error(e, i, owner)))
+                    })
                     .collect::<Result<Vec<_>>>()?;
-                let guide = net.guide.resolve(owner, &endpoints).map_err(|mut error| {
-                    error.details["net_index"] = index.into();
-                    error
-                })?;
+                let guide = net
+                    .guide
+                    .resolve(owner, &endpoints, strict)
+                    .map_err(in_net)?;
                 let style = match net.style {
                     NetStyle::Auto => None,
                     NetStyle::Wire => Some(RouteStyle::Wire),

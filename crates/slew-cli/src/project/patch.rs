@@ -1,6 +1,6 @@
 //! A batch operates on one disposable clone. Existing core edit policies own all ID allocation and routing.
 mod appearance;
-mod connect;
+pub(crate) mod connect;
 mod extract;
 mod layout;
 use super::{
@@ -146,7 +146,16 @@ pub enum ProjectOp {
 fn invalid(message: impl ToString) -> Error {
     Error::new("invalid_edit", message)
 }
+fn field_error(path: &str, message: &str) -> Error {
+    let mut e = invalid(message);
+    e.details["field_path"] = path.into();
+    e
+}
 pub(crate) fn indexed(mut error: Error, index: usize) -> Error {
+    if error.details.get("phase").is_none() {
+        error.details["phase"] = "decode".into();
+    }
+    error.details["attribution"] = "exact".into();
     error.details["op_index"] = index.into();
     error
 }
@@ -159,6 +168,12 @@ pub(super) fn point([x, y]: [i32; 2]) -> Result<Point> {
         return Err(invalid("Coordinate outside the supported circuit bounds."));
     }
     Ok(Point::new(x, y))
+}
+fn applying(mut error: Error, index: usize) -> Error {
+    if error.details.get("phase").is_none() {
+        error.details["phase"] = "apply".into();
+    }
+    indexed(error, index)
 }
 fn new_component(
     project: &Project,
@@ -221,6 +236,10 @@ struct Change {
 }
 
 impl ProjectOp {
+    fn preserves_wires(&self) -> bool {
+        self.is_appearance() || matches!(self,Self::LayoutCircuit(l) if l.keeps_coordinates())
+    }
+
     fn is_appearance(&self) -> bool {
         matches!(self, Self::SetAppearance(_) | Self::ResetAppearance { .. })
     }
@@ -307,6 +326,7 @@ impl ProjectOp {
                     .component(id)
                     .expect("resolved component");
                 let c = update.build(old, project, manifests)?;
+                change["facing_key"] = json!(c.facing);
                 slew_file::validate_component(&c, project).map_err(invalid)?;
                 circuit(project, cid)?.replace_component(c);
                 change["circuit"] = cid.into();
@@ -336,6 +356,7 @@ impl ProjectOp {
                         let mut c = old.clone();
                         apply_properties(&mut c, properties, change)?;
                         slew_file::validate_component(&c, project).map_err(invalid)?;
+                        change["facing_key"] = json!(c.facing);
                         let delta = c.position - old.position;
                         let circuit = circuit(project, cid)?;
                         if delta != Point::ZERO {
@@ -503,7 +524,7 @@ fn preview(
                 &mut aliases,
                 &mut changes,
             )
-            .map_err(|e| indexed(e, index))?;
+            .map_err(|e| applying(e, index))?;
         changes.push(change);
         if let Some(plan) = plan {
             pending = Some((index, plan));
@@ -515,7 +536,7 @@ fn preview(
         {
             plan.finish(candidate, &mut aliases, &mut ids, &mut changes[i], None)
                 .and_then(|_| check_limits(candidate))
-                .map_err(|e| indexed(e, i))?;
+                .map_err(|e| applying(e, i))?;
         }
     }
     for def in &mut candidate.circuits {
@@ -524,11 +545,11 @@ fn preview(
         let unchanged = original.circuit(def.id).is_some_and(|old| {
             old.circuit == def.circuit
                 || (old.circuit.wires == def.circuit.wires
-                    && ops.iter().any(ProjectOp::is_appearance)
+                    && ops.iter().any(ProjectOp::preserves_wires)
                     && !ops
                         .iter()
                         .zip(&changes)
-                        .any(|(op, c)| !op.is_appearance() && c.value["circuit"] == def.id))
+                        .any(|(op, c)| !op.preserves_wires() && c.value["circuit"] == def.id))
         });
         if !unchanged {
             remap(
@@ -606,13 +627,13 @@ impl Session {
                     let mid = good + (bad - good) / 2;
                     match preview(self, id, &ops[..mid], root) {
                         Ok(_) => good = mid,
-                        Err(e) => {
-                            bad = mid;
-                            failure = e;
-                        }
+                        Err(_) => bad = mid,
                     }
                 }
-                return Err(indexed(failure, bad - 1));
+                failure.details["phase"] = "normalize".into();
+                failure.details["op_index"] = (bad - 1).into();
+                failure.details["attribution"] = "prefix_candidate".into();
+                return Err(failure);
             }
             Err(e) => return Err(e),
         };

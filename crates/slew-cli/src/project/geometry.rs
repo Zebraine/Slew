@@ -106,7 +106,7 @@ impl GeometryRequest {
         };
         let (min, max) = c.grid_bounds();
         let mut data = json!({
-            "kind": c.kind.name(), "facing": c.facing.name(),
+            "kind": c.kind.name(), "facing": c.facing.name(), "facing_key": c.facing,
             "bounds": [point(min), point(max)], "size": point(max - min),
             "anchor_offset": point(Point::ZERO - min), "ports": ports(&c, "offset")
         });
@@ -126,6 +126,7 @@ impl GeometryRequest {
 
 pub(super) fn placed(c: &Component, data: &mut Value) {
     let (min, max) = c.grid_bounds();
+    data["facing_key"] = json!(c.facing);
     data["bounds"] = json!([point(min), point(max)]);
     write_visual_bounds(c, data);
     data["ports"] = ports(c, "position");

@@ -137,6 +137,12 @@ fn plugin_failures_rollback_and_missing_module_does_not_advertise_schema() {
             .patch(json!([{"op":"add_circuit","name":"discard"},bad]), false)
             .unwrap_err();
         assert_eq!(err.code, code, "{bad}");
+        if bad["properties"]["capacity"] == "65" {
+            assert_eq!(err.details["property"], "capacity");
+            assert_eq!(err.details["tool"], "keyboard");
+            assert_eq!(err.details["received"], "65");
+            assert_eq!(err.details["expected"]["x-maximum"], 64);
+        }
         assert_eq!(err.details["op_index"], 1, "{err:?}");
         assert_eq!(f.snapshot(), before);
     }

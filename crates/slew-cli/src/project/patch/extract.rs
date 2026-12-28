@@ -41,8 +41,24 @@ pub struct Spec {
         skip_serializing_if = "Option::is_none"
     )]
     position: Option<[i32; 2]>,
-    #[serde(default)]
-    fallback: RouteFallback,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    intent: Option<crate::policy::Intent>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    policy: Option<crate::policy::RoutingPolicy>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    fallback: Option<RouteFallback>,
 }
 
 pub(super) struct Reconnect {
@@ -52,6 +68,7 @@ pub(super) struct Reconnect {
     position: Option<Point>,
     center: Point,
     fallback: RouteFallback,
+    policy: Option<crate::policy::RoutingPolicy>,
     parent: Partition,
     links: Vec<(Id, Vec<Port>)>,
 }
@@ -107,6 +124,18 @@ impl Spec {
         policy: Option<&crate::policy::RoutingPolicy>,
     ) -> Result<Reconnect> {
         let owner = self.scope.required(project, aliases)?;
+        let manual = self.policy.as_ref().filter(|p| p.strict(self.intent));
+        if self.fallback == Some(RouteFallback::Tunnel)
+            && manual.is_some_and(|p| p.preset == crate::policy::RoutingPreset::ZeroTunnel)
+        {
+            return Err(super::field_error(
+                "policy.preset",
+                "The zero_tunnel preset forbids tunnel fallback.",
+            ));
+        }
+        // An explicit single-operation fallback selects the original per-leg router.
+        let policy = policy.or(manual.filter(|_| self.fallback.is_none()));
+        let fallback = self.fallback.unwrap_or_default();
         let change = &mut result.value;
         let position = self.position.map(point).transpose()?;
         if position.is_some_and(|p| p.x % 10 != 0 || p.y % 10 != 0) {
@@ -220,7 +249,7 @@ impl Spec {
             if policy.is_some() {
                 add_requests(&mut requests, (id, 0), &ports, None);
             } else {
-                route(project, child, (id, 0), &ports, self.fallback, ids, result)?;
+                route(project, child, (id, 0), &ports, fallback, ids, result)?;
             }
         }
         if let Some(policy) = policy {
@@ -234,7 +263,8 @@ impl Spec {
             instance_alias: self.instance_alias.clone(),
             position,
             center,
-            fallback: self.fallback,
+            fallback,
+            policy: policy.cloned(),
             parent: cut.parent,
             links,
         })
@@ -250,6 +280,7 @@ impl Reconnect {
         change: &mut Change,
         policy: Option<&crate::policy::RoutingPolicy>,
     ) -> Result<()> {
+        let policy = policy.or(self.policy.as_ref());
         let mut instance = project
             .instance(self.child, Point::ZERO)
             .expect("new definition");
