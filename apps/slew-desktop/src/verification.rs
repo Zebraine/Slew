@@ -132,6 +132,21 @@ fn paired_target(device: &rune_gpu::Device, width: u32, height: u32) -> Offscree
     off
 }
 
+#[derive(Debug, Default)]
+struct Differences {
+    count: usize,
+    // Inclusive bounds in target pixels.
+    bounds: Option<[u32; 4]>,
+}
+
+impl Differences {
+    fn add(&mut self, x: u32, y: u32) {
+        self.count += 1;
+        let [l, t, r, b] = self.bounds.unwrap_or([x, y, x, y]);
+        self.bounds = Some([l.min(x), t.min(y), r.max(x), b.max(y)]);
+    }
+}
+
 struct TestWindow {
     rt: Runtime<State>,
     canvas: CanvasPass,
@@ -141,6 +156,81 @@ struct TestWindow {
     off: Offscreen,
 }
 impl TestWindow {
+    fn reset_comparison(&mut self) {
+        self.canvas = CanvasPass::default();
+        self.off = paired_target(&self.gpu.device, self.off.width, self.off.height);
+    }
+
+    fn evidence(&self) -> String {
+        let s = &self.rt.state;
+        let view = &s.m.editor.simulation.view;
+        let footer: Vec<_> = self
+            .rt
+            .elements()
+            .into_iter()
+            .filter(|n| n.path.contains("/footer") && (n.key.is_some() || n.text.is_some()))
+            .map(|n| (n.path, n.rect, n.text.or(n.label)))
+            .collect();
+        format!(
+            "frame={} context={:?} document={} language={:?} revision={} ticks={} pending={} awaiting={} enabled={} automatic={} model={} viewport={:?} pointer={:?} hover={:?} footer={footer:?}\nprimary={}\nreference={}",
+            s.frames,
+            s.m.editor.session.context,
+            s.m.document_revision(),
+            s.m.language(),
+            s.revision,
+            view.ticks,
+            view.pending,
+            view.awaiting_snapshot,
+            view.enabled,
+            view.automatic_ticks,
+            s.m.version,
+            s.view,
+            s.pointer.at,
+            s.hover.tooltip,
+            self.canvas.evidence(),
+            self.reference_pass
+                .as_ref()
+                .map_or_else(|| "same target".into(), |p| p.canvas.evidence()),
+        )
+    }
+
+    fn compare_pixels(&self, case: &str, fast: &image::RgbaImage, full: &image::RgbaImage) {
+        if fast != full {
+            assert_eq!(fast.dimensions(), full.dimensions());
+            let scale = fast.height() as f32 / self.rt.viewport().1;
+            let [left, top, w, h] = self.canvas.trace.target.map(|t| t.slot).unwrap_or_else(|| {
+                // Partial chrome damage can skip the effect hook entirely.
+                self.rt
+                    .presented("canvas")
+                    .unwrap()
+                    .0
+                    .map(|v| (v * scale).round() as u32)
+            });
+            let footer_top = self.rt.presented("footer").unwrap().0[1] * scale;
+            let mut canvas = Differences::default();
+            let mut footer = Differences::default();
+            let mut chrome = Differences::default();
+            let mut first = None;
+            for (x, y, p) in fast.enumerate_pixels() {
+                let q = full.get_pixel(x, y);
+                if p != q {
+                    first.get_or_insert((x, y, p, q));
+                    if (left..left + w).contains(&x) && (top..top + h).contains(&y) {
+                        canvas.add(x, y);
+                    } else if y >= footer_top.round() as u32 {
+                        footer.add(x, y);
+                    } else {
+                        chrome.add(x, y);
+                    }
+                }
+            }
+            panic!(
+                "{case}: first={first:?} canvas={canvas:?} footer={footer:?} other_chrome={chrome:?}\n{}",
+                self.evidence()
+            );
+        }
+    }
+
     fn new(index: usize) -> Self {
         Self::open(example(index))
     }

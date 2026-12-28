@@ -151,7 +151,7 @@ impl TestWindow {
         let changed = self.pixels();
         // Replay the same layout and animation time without polling again.
         self.draw(None, (self.off.width, self.off.height));
-        assert!(self.pixels() == changed);
+        self.compare_pixels("changed effect", &changed, &self.pixels());
     }
 
     pub(super) fn pixels(&self) -> RgbaImage {
@@ -526,7 +526,7 @@ fn fractional_backing_and_input() {
 fn full_redraw_reuses_only_the_same_prepared_canvas() {
     let mut w = TestWindow::new(0);
     w.ui.set_retained_damage_policy(rune_render_core::damaged::RetainedDamagePolicy::Disabled);
-    w.canvas = CanvasPass::default();
+    w.reset_comparison();
     w.frame(None);
     let before = w.pixels();
     let size = (w.off.width, w.off.height);
@@ -534,7 +534,7 @@ fn full_redraw_reuses_only_the_same_prepared_canvas() {
     w.draw(None, size);
     assert_eq!(w.canvas.slots, 1);
     assert_eq!(w.canvas.work, [1; 3]);
-    assert!(w.pixels() == before);
+    w.compare_pixels("reuse", &before, &w.pixels());
     w.frame(None);
     assert_eq!(w.canvas.work, [1; 3]);
 
@@ -612,7 +612,7 @@ fn full_redraw_reuses_only_the_same_prepared_canvas() {
 fn compositor_damage_tracks_effects() {
     let mut w = TestWindow::new(0);
     // Start with an already loaded project, as on a warm native launch.
-    w.canvas = CanvasPass::default();
+    w.reset_comparison();
     w.frame(None);
     let stats = w.canvas.gpu.as_ref().unwrap().2.cache_stats();
     assert_eq!(stats.generation, w.rt.state.generation);
@@ -623,17 +623,17 @@ fn compositor_damage_tracks_effects() {
     }
     assert_eq!(w.damage(chrome), Ok(rune::render::KeptDraw::Partial));
     assert_eq!(w.canvas.slots, 0);
-    assert!(w.pixels() == before);
+    w.compare_pixels("chrome damage", &before, &w.pixels());
     let canvas = &[[379, 116, 170, 150], [660, 340, 80, 110]];
     assert_eq!(w.damage(canvas), Ok(rune::render::KeptDraw::Partial));
     assert_eq!(w.canvas.slots, 1);
-    assert!(w.pixels() == before);
+    w.compare_pixels("canvas damage", &before, &w.pixels());
     w.rt.state.view.camera.pan(Vec2F::new(37., 19.));
     assert!(w.damage(chrome).is_err());
     let moved = w.pixels();
     assert!(moved != before);
     w.frame(None);
-    assert!(w.pixels() == moved);
+    w.compare_pixels("pan damage", &moved, &w.pixels());
     // A tick can change only the simulator's snapshot without touching
     // document generation, layout or the effect slot itself.
     let revision = w.rt.state.revision;
@@ -656,7 +656,8 @@ fn compositor_damage_tracks_effects() {
     }
     let tick = w.pixels();
     w.frame(None);
-    assert!(tick == w.pixels() && tick != moved);
+    w.compare_pixels("tick damage", &tick, &w.pixels());
+    assert!(tick != moved);
     let (x, y) = w.rt.find("columnSplitter").unwrap();
     w.rt.pointer_move(x, y);
     w.rt.pointer_down(x, y);
@@ -671,7 +672,7 @@ fn compositor_damage_tracks_effects() {
     assert_eq!(w.canvas.slots, 3);
     let preview = w.pixels();
     w.draw(None, (w.off.width, w.off.height));
-    assert!(w.pixels() == preview);
+    w.compare_pixels("preview damage", &preview, &w.pixels());
     w.rt.key(KeyEvent {
         key: Key::Escape,
         mods: Mods::NONE,
