@@ -60,6 +60,40 @@ Each port has an `index`, routing `name`, `bits` (null for inferred width), outw
 
 `sim truth-table` and `sim equiv` use `bitslice64` to check up to 64 input combinations at a time. These checks require acyclic, width-matched combinational logic. Inspect `proof` in an equivalence result to distinguish exhaustive comparison from sampling. Truth-table `limit` caps binary expansion. Explicit `vectors` bypass it and have an independent cap of 4096. Equivalence checks every binary assignment through 16 free bits. Beyond that, `samples` caps random vectors at 262144. Deterministic vectors and optional four-state corners can increase `evaluated_vectors`. If output Probes supply the comparison columns, each circuit descriptor includes `output_probes`.
 
+### Scope observations and read Stable progress
+
+`simulation_state`, `simulation_run`, `simulation_step` and `simulation_settle` accept an instance `path` (up to 32 IDs, persistent IDs or names, relative to the simulation root) and an optional `observe` object. For example, after opening a simulation with an instance named U, these requests read the current subtree, then execute a single pending batch.
+
+```jsonl
+{"tool":"simulation_state","arguments":{"session":"SESSION","path":["U"],"observe":{"issues":["x","e","width_mismatch"],"scope":"subtree","limit":100}}}
+{"tool":"simulation_step","arguments":{"session":"SESSION","path":["U"],"observe":{"issues":["e"]},"report":true}}
+```
+
+- Supply a nonempty subset of `x`, `e`, `width_mismatch`. Scope defaults to `circuit` for just the selected instance. `subtree` includes descendants. Observation reads the current values without settling or ticking. A pending snapshot can change on the next batch.
+- Each `issues[]` record identifies the `issue`, numeric instance `path`, definition `circuit`, local `net`, `component`, `port`, `driver` (nullable), `resolved` signal, LSB-based `bit_indices`, `tick`, `step` and `pending`. Width conflicts are classified separately even when they produce X. A watch list retains its order, duplicates and unchanged values.
+- `observation` returns `limit` (1–4096, default 100), `offset` (default 0), `truncated` and a nullable `next_offset`. To continue, use that offset in `simulation_state` with the same scope and filter before changing the state.
+- Use `report:true` on step or settle for Stable counters even without a filter. Runs and filtered reads also include `report`. It records `batches`, `evaluations` of compiled instructions, instance and node counts, state samples, plugin and memory work, `pending_count`, `pending`, `settled` and `limited`. A read returns retained counters. A step or settle with no work reports zero batches. On failure, look for `fault` with `reason`, `path`, nullable `component` and `message` alongside the legacy error string or under `error.details`. A successful report has `fault:null`.
+- For `simulation_run`, `include_state:true` returns the root by default. Set `state_scope:"selected"` to return the instance at `path`. The shell equivalents are `sim run --path '["U"]' --observe '{"issues":["e"]}' --include-state --state-scope selected`. Observation applies to the run's final state.
+
+### Filter rows and compare interfaces
+
+`simulation_truth_table` takes `rows:"all"` (default) or `"abnormal"` and an `issues` array (default `["x","e"]`). An abnormal row has a matching bit in any output. All requested vectors still count toward `evaluated_vectors`. Use `sim truth-table FILE.lrs --rows abnormal --issues '["e"]'` to see only rows with E.
+
+`circuit_equivalence` accepts `match` and `max_counterexamples` (1–256, default 1). Matching applies separately to inputs and outputs. All pairs must agree in width.
+
+| Mode | Pairing rule |
+| --- | --- |
+| `auto` (default) | Match unique labels, falling back to ascending numeric ID order for a direction with any blank label. |
+| `labels` | Require unique, nonblank labels with exact matches. |
+| `order` | Use ascending numeric ID order regardless of labels. |
+| `explicit` | Supply a complete one-to-one `pin_map` from A to B, by unique label or decimal component ID. Use a flat object or separate `inputs` and `outputs` objects. |
+
+```sh
+slew-cli sim equiv a.lrs b.lrs --match explicit --pin-map '{"inputs":{"A":"D"},"outputs":{"Y":"Q"}}' --max-counterexamples 4 --seed 9
+```
+
+Both outcomes report `pairings.inputs` and `pairings.outputs` with `a`, `b`, `id_a`, `id_b` and `bits`, plus the effective `seed` (default 1). Compare `planned_vectors` with `vector_counts` for planned and examined `binary`, `corners` and `samples`. Comparison stops when the counterexample limit is met. `counterexamples[]` includes a zero-based `vector_index`, replay `inputs` in A's naming, `outputs_a`, `outputs_b`, `differing_outputs` and `differences[]` with paired names and differing `bit_indices`. The original `counterexample` still gives the first mismatch. Equal X or E bits compare equal. On `not_combinational`, inspect `error.details` for the offending `circuit`, instance `path`, `reason` and available `component` and `kind`.
+
 ## Desktop tick preferences
 
 `slew-cli config catalog` lists `simulation.tick_hz` as an integer from 0 to 32,768 (default 4). A positive value sets the [desktop automatic clock](desktop.md#controls-and-shortcuts) in Hz. Use `0` for **Unlimited**. The CLI’s `--ticks` option still specifies a count.
@@ -167,13 +201,54 @@ The default server is sequential. With `serve --jobs N` (1–64), independent se
 
 For a new native project, use `project_create` with a `path` ending in `.lrs` and optional `main` and `id_seed`. The parent directory must exist. For reproducible document IDs, keep the seed, main name, edit order and plugin definitions fixed. The initial definition has numeric ID 1. Snapshot numeric IDs are session-local. Use `agent_id` for persistent references.
 
-Submit edits as `project_patch` with `session`, `ops` and `dry_run`. An operation can bind a temporary alias for later operations in the same patch. Errors discard the whole patch. A committed change invalidates the interactive simulation and checkpoints. Use `project_check`, `project_netlist` and `project_metrics` on unsaved edits. The [SDK guide](python-sdk.md) shows how to compose one patch across multiple sheets.
+Submit edits as `project_patch` with `session`, `ops` and optional `dry_run`. An operation can bind a temporary alias for later operations in the same patch. Errors discard the whole patch. A committed change invalidates the interactive simulation and checkpoints. Use `project_check`, `project_netlist` and `project_metrics` on unsaved edits. The [SDK guide](python-sdk.md) shows how to compose one patch across multiple sheets.
 
 `project_render` uses the in-memory native document. It accepts the [Python render options](python-sdk.md#render-a-png) as named JSON fields, including `zoom` as a factor, `viewport` as `[x,y,width,height]` and `instance_path` as an array. An open simulation is included by default. Rendering does not advance the clock.
 
 Call `project_save` explicitly before closing. First publication requires a new destination unless you supply its existing `expected_sha256`. Later saves check the previous disk revision and keep a `.bak` by default. A persistent `.lock` sidecar coordinates writers. `project_convert` writes a separate copy and keeps the current binding. Partial imports are read-only. Use native `.lrs` for new work.
 
 Use one of `circuit`, `circuit_alias` and `owner_agent_id` for a scoped patch owner. The last selects a persistent definition directly. Component and wire targets use `id`, `agent_id` or supported aliases. Labels work only where named endpoint selectors are supported. Definition management takes a definition target. For `add_plugin` and `update_plugin`, keep `label`, `facing`, `font` and opaque RGBA `color` outside the string-valued `properties` object. Check `plugin_catalog.tools[].property_schema`. A rejected property can include `tool`, `property`, `expected` and `received`. The host validates the merged tool configuration. Snapshot `saved` indicates a disk baseline. `expected_sha256` guards that baseline and cannot detect intervening unsaved edits.
+
+### Preview and guard an edit
+
+`project_snapshot` and `project_patch` report a session-local `revision` and `dirty`. A new project starts dirty, an opened file starts clean and saving clears the flag. Committed edits, retired IDs and changes to the save baseline advance the revision. An unchanged request leaves it alone. A new session starts at zero. This number stays out of the file.
+
+```jsonl
+{"tool":"project_snapshot","arguments":{"session":"SESSION","circuit":1,"fields":["components","wires"]}}
+{"tool":"project_patch","arguments":{"session":"SESSION","dry_run":true,"expected_revision":0,"inspect":["diff","check","metrics","netlist"],"ops":[{"op":"add_component","circuit":1,"kind":"Pin","position":[40,80]}]}}
+```
+
+- Select a snapshot `circuit` by ID, persistent ID or exact name. `fields` limits the sheet data to `components`, `wires`, `label`, `interface_ports`, `interface_bounds`, `interface_size`, `custom_appearance` or `appearance`. Include `plugin_sources` for that project-level list. Sheet `id`, `agent_id`, `name`, `main` and project metadata remain available. Omit both filters for the full snapshot.
+- Use the snapshot's revision as `expected_revision` for both preview and submission. A stale guard returns `conflict` with `expected_revision` and `actual_revision` before applying any operation. You can also supply the disk guard `expected_sha256`.
+- `dry_run:true` executes the whole patch, including normalization and validation, on a disposable copy. `base_revision` identifies the starting state. `revision` and `dirty` describe the projected result. The live document, revision and simulation stay unchanged. To apply a reviewed edit, resubmit the same operations with the **base** revision and omit `dry_run` (default false).
+- `inspect` selects top-level `check`, `metrics`, `netlist` and `diff` from that same normalized document. Every dry run includes `diff`. Each changed sheet in `diff.circuits` has a `circuit` ID, names `before` and `after`, and `components` and `wires` with `id` and nullable before/after geometry. `component_ids` maps source IDs to surviving `[circuit,id]` pairs or null. `wire_ids` maps each source segment to its surviving IDs, possibly empty or shared after merging. `parent_contacts` compares instance Pins, positions, widths, attached wires and coincident peers around interface changes.
+- A diff includes `final` sheets with placed geometry, alias bindings and `moved` identities. Request just `"final"` in `inspect` to get these without a full diff. Per-operation `changes` still describe each operation at execution time.
+
+### Resolve coordinates in patch order
+
+Use a literal `[x,y]` or an object with both `x` and `y` for placement, moves, raw wire endpoints, waypoint points and trunk vertices. Each object axis is an integer or an expression. A single-axis corridor accepts an expression in place of its integer.
+
+```jsonl
+{"op":"add_component","circuit":1,"kind":"NOT Gate","alias":"src","position":[100,100]}
+{"op":"add_component","circuit":1,"kind":"NOT Gate","alias":"next","position":{"x":{"of":{"alias":"src"},"feature":"visual.right","delta":40,"self":"bounds.left","snap":"ceil"},"y":{"of":{"alias":"src"},"port":"out","self_port":"in0"}}}
+{"op":"connect_ports","circuit":1,"from":{"alias":"src","port":"out"},"to":{"alias":"next","port":"in0"},"waypoints":[{"x":{"of":{"alias":"src"},"feature":"visual.right","delta":20,"snap":"ceil"}}]}
+```
+
+`of` selects one component by `id`, `agent_id`, earlier `alias` or unique `label` on the same sheet. Choose exactly one `port` (index or routing name) or `feature`. Use `anchor`, or a `bounds.` or `visual.` feature with `left`, `right`, `center_x` for x and `top`, `bottom`, `center_y` for y. On component placement or movement, specify `self` with a feature or `self_port` with a port to attach that part of the rotated symbol. The default attachment is its anchor.
+
+The host computes the target coordinate plus signed `delta` (default 0) minus the rotated attachment offset. Only `snap:"floor"`, `"ceil"` or `"nearest"` rounds the result to the 10-unit grid. Nearest ties go toward positive infinity. Omission, null or `"none"` requires exact alignment. Each expression adds an `alignment` record with `field`, `axis`, resulting `anchor`, `target` including delta, `achieved` and `rounding_delta`. Unresolved or ambiguous references fail. Off-grid and out-of-range errors include the axis and nearest legal values within ±1,000,000.
+
+### Program document data
+
+```jsonl
+{"op":"write_rom","circuit":1,"target":{"id":5},"address":4,"mode":"overlay","words":[3,"0xf"]}
+{"op":"edit_pla","circuit":1,"target":{"id":6},"cells":[{"plane":"and","row":0,"column":1,"value":"inverted"},{"plane":"or","row":0,"column":0,"value":true}]}
+{"op":"set_circuit_label","circuit":1,"text":"Decoder","up":"north","font":{"size":14},"color":[20,35,50]}
+```
+
+- `write_rom` takes a starting address and exactly one of `words` (1–4096 unsigned values fitting the width) or `hex_path` (a `v2.0 raw` file under the host path policy, up to 8 MiB). Choose `overlay` to keep unspecified words or `replace` to clear the image first. Explicit zero runs overwrite data. The change reports `count`. Check failures for `word_index` from zero, `address`, `capacity`, `data_bits`, `max_word` and applicable limits. ROM snapshots retain the existing change-point format and 65,536-boundary budget. Live memory writes remain RAM-only.
+- `edit_pla` changes only the supplied cells. Rows index terms from zero. Columns index inputs for `and` (`disconnected`, `direct`, `inverted`) or outputs for `or` (boolean). Errors include `cell_index`, plane, row, column, dimensions and `max_dimension`. Complete term-major planes still use `update_component`.
+- Both data operations use the same component selectors as `of`. `set_circuit_label` edits the definition's label. Omitted text, direction, font properties and RGB color are preserved.
 
 ### Select layout and routing intent
 
@@ -216,6 +291,13 @@ with project.edit() as batch:
 
 ### Inspect electrical evidence
 
+Use `inspect netlist FILE.lrs --include-wires --include-bits` or set `include_wires:true` and `include_bits:true` independently on `project_netlist`. The sheet's `scope` gives the circuit ID, definition-local IDs and LSB-first ordering. Join net and wire IDs only within the same definition and revision.
+
+- With wires, each physical `nets[]` entry lists its `net_id`, `endpoints`, tunnel names and `wires` with `id`, `agent_id`, `from` and `to`. A wire-only net has no endpoints.
+- With bits, `bit_ids[i]` maps local bit i to a logical bit ID. The sheet's `aliases[]` groups shared IDs by `bit_id` with `members` containing `net_id` and `bit` across splitter branches. Mismatched nets list `widths` instead of a bit map.
+
+Use `inspect check FILE.lrs --detail cycles` or `project_check` with `detail:"cycles"` for one entry per cyclic strongly connected component. Choose `all` to include port evidence too. Each `cycles[]` entry has `circuit_id`, member `components` and one ordered closed `path`. Edge endpoints `from` and `to` identify component, port, bit and net ID. `boundaries` marks local graph limits such as subcircuits, plugins and state elements. `coverage_gaps` records excluded nodes such as width mismatches. This conservative structural analysis cannot establish runtime oscillation.
+
 Run `slew-cli inspect check FILE.lrs --detail ports` or pass `detail:"ports"` to `project_check`. Net findings add `endpoints` with circuit and component IDs, persistent IDs where available, labels, display and routing names, port indices, positions and declared widths. `widths` lists declared widths and `bit_indices` identifies affected local bits. Each `aliases` entry gives a logical bit ID, driver component/port/source-bit triples, `can_release`, weak pulls and sinks across splitter branches. A width mismatch has no reliable bit mapping. Compact findings retain legacy `bits` (widths on mismatch, local bit positions on floating inputs).
 
 Floating parity modes `0/floating` and `floating/1` can release their output. An unpulled one now warns with `unpulled_tri_state`. Two such drivers can contend conditionally and no longer trigger a continuous `multiple_drivers` error, which may change `data.ok`. Plugin release behavior is unknown (null). `conditional_contention`, `opposing_pulls` and `implicit_input_default` are advisory. Opposing weak pulls yield E without an active drive. An undriven adder carry defaults to zero. Checks never insert pulls or change simulation.
@@ -233,6 +315,13 @@ Floating parity modes `0/floating` and `floating/1` can release their output. An
 | `crossing_points` | `point` and the two segment IDs in `wires` at an orthogonal crossing of different nets. Its count equals `wire_crossings`. |
 
 The first two checks use body and port bounds, excluding Text and external labels. Wire interiors count as contacts for ends and ports. `totals` sums the first four lists by name and keeps `wire_crossings` for the fifth. After fixing overlaps and dangling ends, use crossing coordinates to choose a clear corridor for `waypoints` or a shared `trunk`.
+
+For more detail, run `inspect metrics FILE.lrs --labels estimated --nets all --sort wire_length` or pass the equivalent `labels`, `nets` and `sort` strings to `project_metrics`. Options are independent.
+
+- `nets` defaults to `top10`. Choose `all` to add the complete sheet-level `nets` list, including isolated nets. `sort` defaults to `span`. Choosing `wire_length` ranks by length, then span, then ID. The existing `top_longest_nets` remains bounded at ten.
+- With any detailed option, crossings include sorted `wire_ids` alongside `wires`, plus `legs` with `net_id` and `wire_id`. Each full net's `crossing_indices` points into that sheet's `layout.crossing_points`.
+- With `labels:"estimated"`, `layout.labels` gives `source`, world coordinate `space`, excluded decorations and estimated `items`. Each owner has a component `id`, `kind`, `object_kind`, label text and bounds. These estimates distinguish internal PLA lettering from external labels and model multi-bit width captions separately. They use deterministic geometry independent of installed fonts.
+- `layout.label_overlaps` pairs owners `a` and `b` with their intersection `bounds`. `layout.wire_label_collisions` gives the `wire_id`, `net_id`, label `owner` and clipped `from` and `to` points. Both lists include the estimate source and space. Neither changes electrical severity or existing totals.
 
 ### Guide a wire
 

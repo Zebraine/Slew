@@ -132,6 +132,46 @@ with managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="logic
 - Explicit aliases share a batch namespace and expire on exit. The host resolves references after preceding edits. Reuse the same `ComponentRef` only on its owning sheet and patch. For low-level operations, use `batch.patch` or submit a standalone `PatchBuilder` with `project.patch`.
 - A clean exit sends one atomic `project_patch` and stores the reply in `batch.result`. A Python exception skips submission. A rejected operation rolls back the whole batch. Applied edits invalidate the current runtime. Saving remains explicit.
 
+### Preview final geometry and align by port
+
+On a fresh project, align a rotated input with a port of a child created in the same batch. Use the snapshot revision for both the preview and any later commit.
+
+```python
+from slew import align, align_port, place
+
+base = project.snapshot(circuit=1, fields=["components", "wires"])
+with project.edit(dry_run=True, expected_revision=base["revision"],
+                  inspect=("diff", "check", "metrics", "netlist")) as preview:
+    child = preview.add_circuit("Unit")
+    child.add("Pin", (0, 0), label="A")
+    child.add("Pin", (0, 0), label="Y", output=True)
+    sheet = preview.circuit(1)
+    unit = sheet.add_subcircuit(child, (200, 100), facing="south")
+    gate = sheet.add("NOT Gate", place(
+        x=align_port("in0", unit["Y"].x),
+        y=align("bounds.top", unit.visual.bottom + 41, snap="ceil"),
+    ), facing="south")
+
+assert preview.result is not None
+print(preview.final(gate), preview.result["check"]["summary"])
+print(preview.result["diff"]["circuits"])
+```
+
+`place(x=..., y=...)` also works with `sheet.move`, plugin placement, raw wire endpoints, waypoint points and trunk vertices. Choose each axis independently. For a component `src`, use `src.x` or `src.y` for its anchor, `src["out"].y` for a routing port, and expressions such as `src.bounds.left - 40` or `src.visual.right + 20`. Both boxes offer `left`, `right`, `top`, `bottom`, `center_x` and `center_y`. Targets must already exist on this sheet when the operation executes.
+
+`align` attaches the specified feature of the rotated part. `align_port` attaches its named or numbered port. Without either helper the coordinate places the anchor. Only explicit `snap="ceil"`, `"floor"` or `"nearest"` rounds the anchor to the 10-unit grid after subtracting the rotated offset. Use `batch.change(ref)["alignment"]` for the requested target, achieved position and rounding delta. Invalid grid values report the axis and nearest legal coordinates in `CliError.details`.
+
+After the block exits, `batch.final(ref)` returns `status="present"` with the resulting position, facing, ports, bounds and visual bounds even after layout or a move. Extraction returns `"moved"` with the destination circuit and ID. Deletion returns `"removed"`. This lookup uses the normalized candidate that produced all requested inspections. The [diff schema](cli.md#preview-and-guard-an-edit) includes surviving wire IDs and changes to parent contacts.
+
+To commit the reviewed operations, reuse the builder. A stale revision raises `CliError` with `expected_revision` and `actual_revision`. Read a fresh snapshot and review the changes before deciding whether to resubmit.
+
+```python
+committed = project.patch(preview.patch, expected_revision=base["revision"], inspect=("diff",))
+print(committed["base_revision"], committed["revision"], committed["dirty"])
+```
+
+A dry run reports the prospective revision and dirty flag. The session keeps its original revision until a mutation commits. Saving clears `dirty` and can advance the revision. The optional `expected_sha256` checks the separate disk baseline. Omitting `circuit` and `fields` gives the full snapshot. Filtering preserves session metadata and sheet identities.
+
 ### Edit an existing definition
 
 Use `batch.circuit_by_agent_id(id)` for a persistent definition, `sheet.by_agent_id(id)` for a component and `sheet.wire(id=...)` or `sheet.wire(agent_id=...)` for an existing wire. `sheet.endpoint(net_endpoint)` converts a netlist record to a `PortRef` with the exact `routing_port`. It uses the endpoint’s persistent component ID. Ordinary strings remain aliases. Labels are available only on operations that accept them.
@@ -165,6 +205,27 @@ print(batch.changes_for(handle))
 For example, `batch.patch.move_component((200, 60), circuit=1, id=3)` uses the same host rerouting as `sheet.move`. Apply related properties in one `update`. Extraction returns the new child editor and accepts `alias`, `instance_alias` and `position`. An immediately following appearance edit can set the child geometry before parent reconnection. Resetting appearance preserves existing parent wire coordinates. The host rejects deletion of a referenced definition.
 
 For Wasm values, select a tool explicitly from `client.plugin_catalog(path)["tools"]` and call `tool_properties(tool, {"capacity": 8})` for a tool declaring that integer. The helper checks exact booleans, integer ranges and choice strings against the catalog and returns only the supplied properties as strings. Booleans cannot stand in for integers. Pass that result as `props` or use raw strings directly. The host validates the merged values. Look for `property`, `expected`, `received` and `tool` in validation errors.
+
+### Edit ROM, PLA and circuit labels
+
+Use document operations in an edit batch. This example creates a small ROM and PLA, then changes just one word and one output cell.
+
+```python
+with project.edit() as batch:
+    sheet = batch.circuit(1)
+    rom = sheet.add("ROM", (600, 300), props={"address_bits": 3, "bits": 4})
+    sheet.write_rom(rom, address=0, mode="replace", words=[2, 2, 2])
+    sheet.write_rom(rom, address=1, mode="overlay", words=[5])
+    pla = sheet.add("PLA ROM", (600, 500))
+    sheet.program_pla(pla, inputs=2, terms=1, outputs=1,
+                      input_plane=[["inverted", "direct"]], output_plane=[[False]])
+    sheet.edit_pla(pla, cells=[{"plane": "or", "row": 0, "column": 0, "value": True}])
+    sheet.set_label(text="Decoder", up="north", font={"size": 14}, color=[20, 35, 50])
+```
+
+The first three words are now 2, 5, 2. `replace` clears all unspecified addresses. `overlay` preserves them. Pass `hex_path="image.hex"` instead of `words` to load explicit runs from a host-side `v2.0 raw` file at the supplied address. Word literals can be unsigned integers, hexadecimal strings starting with `0x` or binary strings. A failed write reports the zero-based `word_index`, width and capacity when applicable. `sim.memory_write` operates only on live RAM.
+
+`program_pla` sends one `update_component` with dimensions and both complete term-major planes. For sparse edits, use zero-based term rows and input or output columns. Plane `"and"` accepts `"disconnected"`, `"direct"` and `"inverted"`. Plane `"or"` accepts booleans. Errors identify the cell, plane and shape. `set_label` changes only supplied fields, including individual font properties. All four helpers are also chainable on `PatchBuilder`, with an optional `circuit=` owner. See [document operations](cli.md#program-document-data) for host limits.
 
 ## Add a Pin to an existing symbol
 
@@ -226,6 +287,7 @@ sheet.route_nets([
 ])
 ```
 
+- For a relative corridor use `via_x(src.visual.right + 20, snap="ceil")` or `via_y(src.bounds.bottom + 40, snap="ceil")`. Use `place(x=src["out"].x + 40, y=dst["in0"].y)` for a waypoint or trunk point. Each expression resolves when that routing operation executes.
 - Use the 10-unit grid within ±1,000,000 for all guides. With `trunk=via_x(100)` or `trunk=via_y(40)`, the spine spans the outermost tap junctions. For a fixed path, use `trunk=[(100, 40), (100, 160), (260, 160)]`. Supply 2–32 points with at least two distinct locations. The router keeps both ends and targets the nearest point on the spine for each tap.
 - Use up to 32 waypoints on a two-port net. A point fixes a location. `via_x(80)` moves horizontally to x = 80, then vertically toward the next anchor. `via_y(40)` works symmetrically. Together they meet at (80, 40). Separate parallel corridors with a point or a perpendicular corridor.
 - With `route_mode="guided"` (default), A* visits every resolved point in order and can detour around obstacles. `corner="auto"` leaves the initial direction open. `"hv"` or `"vh"` gives a small preference to a horizontal or vertical start on each leg.
@@ -314,6 +376,65 @@ Use `sim.open()` for the main circuit or `sim.open(circuit)` to select a root by
 Use `state(watch=["Y"])` for an ordered watch list. A watch selector can include an instance `path` and a numeric `port` or routing name such as `"cin"`. Exact names win, followed by a unique case-insensitive match. Full state reports `error` and compact state reports `failure`. Four-state signals expose `bits`, `binary` and `number`. An X or E bit makes `number` equal to `None`. To stop early, pass `until={"target": 3, "op": "eq", "value": 3}` to `run` and inspect `stop_reason`. A run can write a new waveform with `vcd={"output": "wave.vcd"}` and watched signals.
 
 Checkpoints retain settled instance state in memory. A fork owns an independent project session. `test` and `batch` use isolated runtimes. Check `passed` for assertion failures. Truth tables and equivalence use `bitslice64` on acyclic, width-matched combinational definitions. Equivalence exhausts binary assignments through 16 free bits, then uses deterministic sampling for wider designs. Inspect `proof` before interpreting a match. `samples` caps random samples and additional deterministic vectors can increase the total. Explicit truth-table vectors bypass `limit` and have their own 4096-row cap. Probe-based equivalence exposes `output_probes` on both circuit records.
+
+### Join nets, crossings and feedback
+
+```python
+sheet = project.netlist(1, include_wires=True, include_bits=True)["circuits"][0]
+by_id = {net["net_id"]: net for net in sheet["nets"]}
+metrics = project.metrics(1, labels="estimated", nets="all", sort="wire_length")["circuits"][0]
+layout = metrics["layout"]
+for crossing in layout["crossing_points"]:
+    for leg in crossing["legs"]:
+        net = by_id[leg["net_id"]]
+        print(crossing["point"], leg["wire_id"], net["endpoints"])
+for cycle in project.check(1, detail="all")["cycles"]:
+    print(cycle["components"], cycle["path"])
+```
+
+Use one sheet and revision for these joins. `include_wires` returns normalized wire IDs and endpoints per physical net, including nets without ports. `include_bits` adds LSB-first `bit_ids` for width-consistent nets. Look up shared logical bits in the sheet's `aliases` to navigate splitter branches. `detail="cycles"` reports cyclic groups and one closed path of port, bit and net edges per group. `"all"` adds port evidence too. Inspect `boundaries` for child, plugin and state elements and `coverage_gaps` for excluded nodes. A possible structural cycle alone cannot establish oscillation.
+
+The default ranking is `nets="top10", sort="span"`. With `nets="all"`, each net lists `crossing_indices` into the sheet's crossing points. `labels="estimated"` adds world-space `layout["labels"]["items"]` including internal PLA labels and separate width captions. Inspect `label_overlaps` for owner pairs and intersection boxes and `wire_label_collisions` for owner, net, wire and clipped segment. The [estimate metadata](cli.md#inspect-layout) identifies excluded decorations.
+
+### Observe selected instances
+
+For an open simulation with an instance named U, read the current subtree and page through its anomalous ports. Keep the state unchanged while paging.
+
+```python
+obs = {"issues": ["x", "e", "width_mismatch"], "scope": "subtree", "limit": 100}
+while True:
+    state = sim.state(path=["U"], observe=obs)
+    for issue in state["issues"]:
+        print(issue["path"], issue["net"], issue["driver"], issue["resolved"], issue["bit_indices"])
+    offset = state["observation"]["next_offset"]
+    if offset is None:
+        break
+    obs["offset"] = offset
+```
+
+Scope defaults to `"circuit"`. Width mismatches are separate from ordinary X values. Each issue also gives its component, port, tick, step and pending status. Watches retain their order and repeated values. Observation never advances simulation.
+
+Use `sim.step(observe=obs, report=True)` for one pending batch or `sim.settle(observe=obs, report=True)` to finish pending work. Both accept `path`. Reset the page offset after changing state. Read `report` for Stable batches, evaluations and pending work. A `fault` gives a reason, instance path and component when available. Check `CliError.details` for a rejected call. In a clocked project, `sim.run(1, path=["U"], observe=obs, include_state=True, state_scope="selected")` returns the selected child in `state`. The default `state_scope="root"` retains root state. See [observation fields](cli.md#scope-observations-and-read-stable-progress).
+
+### Filter truth rows and replay mismatches
+
+For the Top and Buffer definitions above, specify the pairing directly.
+
+```python
+table = sim.truth_table("Buffer", rows="abnormal", issues=("x", "e"))
+print(table["evaluated_vectors"], table["rows"])
+proof = sim.equivalence("Top", "Buffer", match="explicit",
+                        pin_map={"inputs": {"A": "A"}, "outputs": {"B": "B"}},
+                        seed=9, max_counterexamples=4)
+print(proof["pairings"], proof["seed"], proof["vector_counts"])
+for example in proof["counterexamples"]:
+    print(example["vector_index"], example["differences"])
+    print(sim.truth_table("Top", vectors=[example["inputs"]])["rows"])
+```
+
+`rows="all"` is the default. Filtering on any matching output bit keeps the original coverage. For equivalence, `match="auto"` uses labels unless a direction contains blank labels, then uses ID order for that direction. Force `"labels"` for unique, nonblank exact labels or `"order"` for ID order. `"explicit"` requires a complete A-to-B mapping of equal-width pins by unique labels or decimal IDs. You may use a flat map when inputs and outputs have distinct keys.
+
+Inspect `planned_vectors` and `vector_counts` for binary, corner and sample counts even on mismatch. `max_counterexamples` defaults to one and accepts 1–256. The first mismatch remains in `counterexample`. Each example's `differences` lists both output names and LSB-based differing bits. Compilation refusal includes the affected path and available component evidence in `CliError.details`. See [comparison results](cli.md#filter-rows-and-compare-interfaces).
 
 ### Require a deadline
 
