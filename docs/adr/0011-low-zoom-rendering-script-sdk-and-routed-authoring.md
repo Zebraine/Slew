@@ -4,6 +4,8 @@
 
 Accepted, implemented
 
+[ADR 0021](0021-cli-protocol-v2-and-explicit-sdk.md) updates the CLI and SDK contracts. Earlier protocol examples are historical.
+
 ## Context
 
 The tunnel-free rebuild of `examples/agent/pipeline-interrupt/pipeline-interrupt.lrs` (649 non-tunnel components and 3,200 normalized wire segments on the main sheet) exposed four coupled bottlenecks across the desktop renderer and headless authoring stack:

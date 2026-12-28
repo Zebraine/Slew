@@ -4,6 +4,8 @@
 
 Accepted, implemented
 
+[ADR 0021](0021-cli-protocol-v2-and-explicit-sdk.md) updates the CLI and SDK contracts. Earlier protocol examples are historical.
+
 ## Context
 
 The headless crate (`logisim-agent`) accumulated 34 tools, 20 patch operations, a 1,602-line MCP JSON-RPC transport, a 598-line hand-rolled CLI parser dumping full JSON schemas on `--help`, embedded Markdown documentation generation, and 11 circuit-level policy flags on `script run`. In practice:

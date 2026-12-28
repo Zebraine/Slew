@@ -4,6 +4,8 @@
 
 Accepted, implemented for Phases 5A through 5C of the [Agent roadmap](0007-headless-agent-v070-platform.md).
 
+[ADR 0021](0021-cli-protocol-v2-and-explicit-sdk.md) updates the CLI and SDK contracts. Earlier protocol examples are historical.
+
 ## Context
 
 Building LumenSoC required a temporary project, several rounds of ID discovery and a second pass through the migration codec to stabilize document IDs. Scripts could read port positions but had no shared component bounds. Importing editor geometry into the Agent would introduce a dependency across two independent clients of core.

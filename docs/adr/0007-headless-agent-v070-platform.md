@@ -4,6 +4,8 @@
 
 Accepted, implemented. Phases 1–6 are complete. Phases 1–4 are implemented for `v0.7.0`. The `v0.7.x` work adds [native authoring](0008-agent-native-authoring.md), headless plugin execution, [Stable hierarchy scheduling](0009-stable-hierarchy-scheduling.md) and [combinational verification](../cli.md#simulation-and-combinational-checks).
 
+[ADR 0021](0021-cli-protocol-v2-and-explicit-sdk.md) updates the CLI and SDK contracts. Earlier protocol examples are historical.
+
 ## Context
 
 `logisim-agent` originally provided 20 JSON CLI and MCP operations with per-session thread isolation in MCP (up to 64 sessions) and a shared process-level `ModuleMemoryCache` for Wasmtime ABI 4 modules. Four structural limits restrict both LLM agent workflows and headless simulation throughput:
