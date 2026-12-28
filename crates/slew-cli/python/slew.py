@@ -38,14 +38,15 @@ ColorScheme: TypeAlias = Literal[
     "default", "ayu", "gruvbox", "nord", "catppuccin", "solarized"
 ]
 Language: TypeAlias = Literal["en", "zh-CN"]
-TunnelPolicy: TypeAlias = Literal["never", "global_only", "congested", "auto"]
+TunnelPolicy: TypeAlias = Literal[
+    "never", "explicit", "blocked", "global_only", "congested", "auto"
+]
 RoutingPreset: TypeAlias = Literal["compact", "balanced", "low_crossing", "zero_tunnel"]
-Intent: TypeAlias = Literal["legacy", "strict"]
+TapSearch: TypeAlias = Literal["reject", "bounded"]
 WireAction: TypeAlias = Literal["reject", "keep_coordinates", "clear"]
 LayoutConnectivity: TypeAlias = Literal["physical", "explicit", "none", "contacts_only"]
 LayoutText: TypeAlias = Literal["keep", "header", "flow"]
 FanoutMode: TypeAlias = Literal["flow", "nearby", "nearby_or_flow"]
-RouteFallback: TypeAlias = Literal["error", "tunnel"]
 RouteStyle: TypeAlias = Literal["auto", "wire", "tunnel"]
 RouteMode: TypeAlias = Literal["guided", "direct"]
 RouteCorner: TypeAlias = Literal["auto", "hv", "vh"]
@@ -915,18 +916,51 @@ class HardLimits(TypedDict, total=False):
     max_fanout_direct: int
 
 
-class RouteExplanation(TypedDict):
+class RouteAttempt(TypedDict, total=False):
+    """A sampled elbow, search window, rejected tap, stub or placement."""
+
+    kind: str
+    pass_index: int
+    reversed: bool
+    bounds: list[list[int]]
+    position: list[int]
+    pops_used: int
+    rejected: str | None
+
+
+class AttemptEvidence(TypedDict, total=False):
+    """Bounded samples with aggregate counters."""
+
+    candidate_count: int
+    blocker_count: int
+    blockers: list[RouteBlocker]
+    contact_count: int
+    attempts: list[RouteAttempt]
+    windows: list[RouteAttempt]
+    pops_used: int
+    rejected_alternatives: list[RouteAttempt]
+    contact_proof: list[list[int]]
+    truncated: bool
+
+
+class RouteExplanation(AttemptEvidence):
     """Selected search decisions and final net measurements."""
 
     request_index: int
     trial_index: int
     pass_index: int
+    tap_search: TapSearch
     allow_reverse: bool
     name_mode: Literal["automatic", "exact"]
     tunnel_label: str | None
     root: Endpoint
     taps: list[TapRequest]
     guide: Guide | None
+    policy: RoutingOptions
+    order: Literal["request", "optimized"]
+    endpoint_order: list[list[int]]
+    junctions: list[list[int]]
+    spine: list[list[list[int]]]
     costs: RoutingCosts
     reversed: bool
     tunnel_trigger: str | None
@@ -948,6 +982,9 @@ class RouteOutcome(_Evidence):
 
     name: str | None
     mode: Literal["wire", "tunnel", "already_connected"]
+    trial_index: int
+    pass_index: int
+    tunnel_trigger: str | None
     wires_added: int
     tunnels_added: int
     crossings: int
@@ -965,9 +1002,24 @@ class MovedComponent(TypedDict):
     position: list[int]
 
 
+class BankResult(TypedDict):
+    """Routing results in boundary request order for one side of a cut."""
+
+    nets: list[RouteOutcome]
+    summary: RouteSummary
+
+
+class BoundaryRouting(TypedDict):
+    """Generated child and parent routes for an extracted subcircuit."""
+
+    inside: BankResult
+    outside: BankResult
+
+
 class ExtractedGroup(TypedDict):
     """Child definition, generated interface size and replacement instance."""
 
+    routing: BoundaryRouting
     circuit_id: int
     name: str
     component_count: int
@@ -1216,12 +1268,32 @@ class RemoveChange(_OwnedChange):
 class AddWireChange(_WireEnds, _PlacementOptions):
     """Normalized surviving wire segments."""
 
-    op: Literal["add_wire"]
+    op: Literal["add_wire", "add_raw_wire"]
+    collision_checks: bool
     circuit: int
     id: int
     agent_id: str
     wire_ids: list[int]
     wire_agent_ids: list[str]
+
+
+class InsertedSegment(_WireEnds):
+    """Identity and coordinates at insertion before normalization."""
+
+    circuit: int
+    id: int
+    agent_id: str
+
+
+class AddPolylineChange(_PlacementOptions):
+    """One atomic operation with insertion and survivor identities."""
+
+    op: Literal["add_polyline", "add_raw_polyline"]
+    circuit: int
+    segments: list[InsertedSegment]
+    wire_ids: list[int]
+    wire_agent_ids: list[str]
+    collision_checks: bool
 
 
 class _AppearanceFields(TypedDict, total=False):
@@ -1359,15 +1431,13 @@ class _Wiring(_OwnedChange):
 class _SinglePolicy(TypedDict, total=False):
     """Per-call routing choices."""
 
-    fallback: RouteFallback
-    intent: Intent
     policy: RoutingOptions
 
 
 class _GuideFields(TypedDict, total=False):
     """Optional routing guide."""
 
-    tunnel_name: str
+    name: str
     waypoints: list[list[int] | dict[Literal["x", "y"], int]]
     trunk: list[list[int]] | dict[Literal["x", "y"], int]
     route_mode: RouteMode
@@ -1379,12 +1449,6 @@ class _Connection(_Evidence, _Wiring, _SinglePolicy, _GuideFields):
 
     mode: Literal["wire", "tunnel", "already_connected"]
     style: RouteStyle
-
-
-class ConnectPortsChange(_Connection, _ConnectedPorts):
-    """Resolved two-port operation."""
-
-    op: Literal["connect_ports"]
 
 
 class TapSelection(TypedDict):
@@ -1399,10 +1463,17 @@ class _NetFields(TypedDict, total=False):
 
     root: Endpoint
     taps: list[TapSelection]
+    tap_search: TapSearch
     allow_reverse: bool
     name_mode: Literal["automatic", "exact"]
     hard_limits: HardLimits
     explain: bool
+
+
+class ConnectPortsChange(_Connection, _ConnectedPorts, _NetFields):
+    """Resolved two-port operation."""
+
+    op: Literal["connect_ports"]
 
 
 class ConnectNetChange(_Connection, _NetFields):
@@ -1432,6 +1503,7 @@ class RouteNetsChange(_Wiring, _Order):
 class ExtractChange(_Wiring, _SinglePolicy, _ExtractionFields):
     """Definition, placement and moved component mapping."""
 
+    routing: BoundaryRouting
     op: Literal["extract_subcircuit"]
     name: str
     position: list[int]
@@ -1520,6 +1592,7 @@ PatchChange: TypeAlias = (
     | UpdateComponentChange
     | MoveChange
     | RemoveChange
+    | AddPolylineChange
     | AddWireChange
     | AppearanceChange
     | LayoutChange
@@ -1964,7 +2037,9 @@ class PlannedPlacement(TypedDict):
     row: int | None
     inferred_column: int | None
     inferred_row: int | None
-    reason: Literal["pinned", "keep", "header", "explicit", "flow", "nearby", "fallback"]
+    reason: Literal[
+        "pinned", "keep", "header", "explicit", "flow", "nearby", "fallback"
+    ]
     bounds: list[list[int]]
     pinned: bool
     keep_facing: bool
@@ -2723,6 +2798,7 @@ class RouteBlocker(TypedDict, total=False):
     bounds: list[list[int]] | None
     segment: list[list[int]]
     point: list[int]
+    position: list[int]
 
 
 class RouteSearch(TypedDict):
@@ -2733,7 +2809,22 @@ class RouteSearch(TypedDict):
     pop_limit: int
 
 
-class RouteFailure(TypedDict, total=False):
+class PlacementFailure(AttemptEvidence, total=False):
+    """Placement candidate evidence returned by placement_blocked."""
+
+    field_path: str
+    op_index: int
+    phase: str
+    reason: str
+    group_index: int
+    circuit: int
+    side: str
+    position: list[int]
+    bounds: list[list[int]]
+    radius: int
+
+
+class RouteFailure(AttemptEvidence, total=False):
     """Available evidence depends on the routing phase and failure kind."""
 
     phase: str
@@ -2742,7 +2833,12 @@ class RouteFailure(TypedDict, total=False):
     op_indices: list[int]
     constraint_op_index: int
     subjects: list[IdentityObject]
-    truncated: bool
+    boundary_index: int
+    group_index: int
+    side: str
+    segment_index: int
+    spine_index: int
+    segment: list[list[int]]
     actual: int | str | None
     limit: int
     expected: JsonValue
@@ -2764,7 +2860,6 @@ class RouteFailure(TypedDict, total=False):
     leg: dict[str, list[int] | None]
     blocked_nets: list[int]
     reason: str
-    blockers: list[RouteBlocker]
     search: RouteSearch
 
 
@@ -2783,7 +2878,7 @@ class ErrorDetails(RouteFailure, total=False):
     missing_pins: list[int]
     wire_count: int
     axes: list[Literal["x", "y"]]
-    bounds: list[list[list[int]]]
+    bounds: list[list[int]] | list[list[list[int]]]
     selector_paths: list[str]
     layout_search: LayoutSearch
     component_ids: list[int]
@@ -2814,6 +2909,14 @@ class CliError(Exception):
         self.message = message
         self.details = details or {}
 
+    def placement_details(self) -> PlacementFailure | None:
+        """Return evidence for a failed instance placement."""
+        return (
+            cast(PlacementFailure, self.details)
+            if self.code == "placement_blocked"
+            else None
+        )
+
     def route_details(self) -> RouteFailure | None:
         """Return available routing evidence without interpreting message text."""
         if (
@@ -2827,9 +2930,8 @@ class CliError(Exception):
 
 
 class _RoutingLimits(TypedDict, total=False):
-    """Only supplied thresholds and non-default intent travel on the wire."""
+    """Soft routing thresholds require a policy that uses them."""
 
-    intent: Intent
     max_wire_span: int
     max_crossings: int
     max_fanout_direct: int
@@ -2839,6 +2941,7 @@ class RoutingOptions(_RoutingLimits, total=False):
     """Serialized routing options."""
 
     tunnel_policy: TunnelPolicy
+    zero_tunnel: bool
     preset: RoutingPreset
     congestion_passes: int
 
@@ -2865,7 +2968,7 @@ class AuthoringOptions(TypedDict, total=False):
 
 @dataclass
 class RoutingPolicy:
-    """Batch routing defaults. Never tunnels unless enabled by tunnel_policy.
+    """Routing defaults for connections, batches and extraction. Never tunnels unless enabled by tunnel_policy.
 
     Span 100–100000, crossings 0–500, direct fanout 2–64, passes 1–16.
     RoutingPolicy(tunnel_policy="auto", max_wire_span=800) allows long nets
@@ -2877,7 +2980,7 @@ class RoutingPolicy:
     max_crossings: int | None = None
     max_fanout_direct: int | None = None
     congestion_passes: int = 4
-    intent: Intent = "legacy"
+    zero_tunnel: bool = False
 
     def to_dict(self) -> RoutingOptions:
         """Serialize policy fields and omit unset thresholds."""
@@ -2892,8 +2995,8 @@ class RoutingPolicy:
             result["max_crossings"] = self.max_crossings
         if self.max_fanout_direct is not None:
             result["max_fanout_direct"] = self.max_fanout_direct
-        if self.intent != "legacy":
-            result["intent"] = self.intent
+        if self.zero_tunnel:
+            result["zero_tunnel"] = True
         return result
 
     @classmethod
@@ -3828,12 +3931,35 @@ class TapRequest(TypedDict):
     at: PatchPoint
 
 
+class WireContact(TypedDict):
+    """A selected existing wire and its permitted join point."""
+
+    wire: Target
+    at: PatchPoint
+
+
+ContactRequest: TypeAlias = TapRequest | WireContact
+
+
+class _Contacts(TypedDict, total=False):
+    """Authorizations for contacts on a checked path."""
+
+    contacts: Sequence[ContactRequest]
+
+
+class _Elbow(TypedDict, total=False):
+    """Required for diagonal point pairs."""
+
+    corner: Literal["hv", "vh"]
+
+
 class _NetControls(TypedDict, total=False):
     """Fields for net controls."""
 
     root: Endpoint
     taps: Sequence[TapRequest]
     name_mode: Literal["automatic", "exact"]
+    tap_search: TapSearch
     allow_reverse: bool
     hard_limits: HardLimits
 
@@ -3856,7 +3982,7 @@ class _RouteOptions(Guide, _SinglePolicy, total=False):
 
     style: RouteStyle
     explain: bool
-    tunnel_name: str
+    name: str
 
 
 class _LayoutInput(TypedDict, total=False):
@@ -3940,17 +4066,22 @@ class _RouteBatch(TypedDict, total=False):
     """Fields for route batch."""
 
     order: Literal["request", "optimized"]
-    intent: Intent
     policy: RoutingOptions
     explain: bool
 
 
-class _PartitionInput(TypedDict, total=False):
+class _BankOptions(TypedDict, total=False):
+    """Routing order and reversal permission for generated boundary nets."""
+
+    order: Literal["request", "optimized"]
+    allow_reverse: bool
+
+
+class _PartitionInput(_BankOptions, total=False):
     """Fields for partition input."""
 
     groups: Sequence[GroupRequest]
     name_prefix: str
-    intent: Intent
     policy: AuthoringOptions
 
 
@@ -4159,7 +4290,7 @@ RemoveComponentOp: TypeAlias = (
 )
 
 
-class _AddWire(_Segment):
+class _AddWire(_Segment, _Contacts):
     """Fields for add wire."""
 
     op: Literal["add_wire"]
@@ -4178,6 +4309,79 @@ class _AddWirePersistentOwner(_AddWire, _PersistentOwner):
 
 
 AddWireOp: TypeAlias = _AddWireLocalOwner | _AddWireAliasOwner | _AddWirePersistentOwner
+
+
+class _AddRawWire(_Segment):
+    """Fields for add_raw_wire."""
+
+    op: Literal["add_raw_wire"]
+
+
+class _AddRawWireLocalOwner(_AddRawWire, _LocalOwner):
+    """AddRawWire with LocalOwner scope."""
+
+
+class _AddRawWireAliasOwner(_AddRawWire, _AliasOwner):
+    """AddRawWire with AliasOwner scope."""
+
+
+class _AddRawWirePersistentOwner(_AddRawWire, _PersistentOwner):
+    """AddRawWire with PersistentOwner scope."""
+
+
+AddRawWireOp: TypeAlias = (
+    _AddRawWireLocalOwner | _AddRawWireAliasOwner | _AddRawWirePersistentOwner
+)
+
+
+class _AddPolyline(_Contacts, _Elbow):
+    """Fields for add_polyline."""
+
+    op: Literal["add_polyline"]
+    points: Sequence[PatchPoint]
+
+
+class _AddPolylineLocalOwner(_AddPolyline, _LocalOwner):
+    """AddPolyline with LocalOwner scope."""
+
+
+class _AddPolylineAliasOwner(_AddPolyline, _AliasOwner):
+    """AddPolyline with AliasOwner scope."""
+
+
+class _AddPolylinePersistentOwner(_AddPolyline, _PersistentOwner):
+    """AddPolyline with PersistentOwner scope."""
+
+
+AddPolylineOp: TypeAlias = (
+    _AddPolylineLocalOwner | _AddPolylineAliasOwner | _AddPolylinePersistentOwner
+)
+
+
+class _AddRawPolyline(_Elbow):
+    """Fields for add_raw_polyline."""
+
+    op: Literal["add_raw_polyline"]
+    points: Sequence[PatchPoint]
+
+
+class _AddRawPolylineLocalOwner(_AddRawPolyline, _LocalOwner):
+    """AddRawPolyline with LocalOwner scope."""
+
+
+class _AddRawPolylineAliasOwner(_AddRawPolyline, _AliasOwner):
+    """AddRawPolyline with AliasOwner scope."""
+
+
+class _AddRawPolylinePersistentOwner(_AddRawPolyline, _PersistentOwner):
+    """AddRawPolyline with PersistentOwner scope."""
+
+
+AddRawPolylineOp: TypeAlias = (
+    _AddRawPolylineLocalOwner
+    | _AddRawPolylineAliasOwner
+    | _AddRawPolylinePersistentOwner
+)
 
 
 class _RemoveWire(_OptionalOwner):
@@ -4201,7 +4405,7 @@ class _RemoveWireByAgentId(_RemoveWire, ByAgentId):
 RemoveWireOp: TypeAlias = _RemoveWireById | _RemoveWireByAlias | _RemoveWireByAgentId
 
 
-class _ConnectPorts(_ConnectedPorts, _RouteOptions):
+class _ConnectPorts(_ConnectedPorts, _RouteOptions, _NetControls):
     """Fields for connect ports."""
 
     op: Literal["connect_ports"]
@@ -4519,7 +4723,7 @@ UpdateAppearanceOp: TypeAlias = (
 )
 
 
-class _ExtractSubcircuit(GroupRequest, _SinglePolicy):
+class _ExtractSubcircuit(GroupRequest, _SinglePolicy, _BankOptions):
     """Fields for extract subcircuit."""
 
     op: Literal["extract_subcircuit"]
@@ -4660,6 +4864,9 @@ PatchOp: TypeAlias = (
     | MoveComponentOp
     | UpdateComponentOp
     | RemoveComponentOp
+    | AddPolylineOp
+    | AddRawPolylineOp
+    | AddRawWireOp
     | AddWireOp
     | RemoveWireOp
     | ConnectPortsOp
@@ -4773,21 +4980,13 @@ def _target_fields(target: Target | Owner) -> Target:
     return _selector(target)
 
 
-def _tunnel_name(name: str | None, tunnel_name: str | None) -> str | None:
-    if name is not None and tunnel_name is not None:
-        raise ValueError("Supply name or tunnel_name, not both.")
-    return name if name is not None else tunnel_name
-
-
 class PatchBuilder:
     """Build a single atomic batch. A string owner is a batch-local alias.
 
     Use endpoint dictionaries such as {"alias": "a", "port": "io"}.
-    Pass an AuthoringPolicy with congested or auto routing to allow
-    tunnel fallback on automatic routes. Guided paths always require wires.
+    The bound policy is snapshotted at construction. A per-call policy replaces
+    it in full. Omitted fields use host defaults, including tunnel_policy never.
     """
-
-    fallback: RouteFallback
 
     def __init__(
         self,
@@ -4802,16 +5001,9 @@ class PatchBuilder:
         self._aliases: set[str] = set()
         if isinstance(policy, RoutingPolicy):
             policy = AuthoringPolicy(policy)
-        self._policy = (
-            deepcopy(policy) if policy and policy.routing.intent == "strict" else policy
-        )
-        self.fallback = "error"
-        if (
-            policy
-            and policy.routing.preset != "zero_tunnel"
-            and policy.routing.tunnel_policy in ("congested", "auto")
-        ):
-            self.fallback = "tunnel"
+        # Snapshot the entire binding once. Every emitted operation is then
+        # recursively frozen by _encode, including any replacement mapping.
+        self._policy = deepcopy(policy)
 
     def _alias(self) -> str:
         index = len(self._ops)
@@ -4899,37 +5091,12 @@ class PatchBuilder:
         return item
 
     def _routing(self, op: str, fields: dict[str, object]) -> None:
-        bound = self._policy or AuthoringPolicy()
-        provided = cast(dict[str, object] | None, fields.get("policy"))
-        auto = op == "auto_partition"
-        routing = cast(
-            dict[str, object],
-            (
-                (provided.get("routing", {}) if auto else provided)
-                if provided is not None
-                else bound.routing.to_dict()
-            ),
-        )
-        intent = fields.get("intent") or routing.get("intent", "legacy")
-        if intent == "strict" or (
-            fields.get("intent") == "legacy" and routing.get("intent") == "strict"
-        ):
-            effective = {**routing, "intent": intent}
-            fields["intent"] = intent
+        if fields.get("policy") is None and self._policy is not None:
             fields["policy"] = (
-                {**(provided or bound.to_dict()), "routing": effective}
-                if auto
-                else effective
+                self._policy.to_dict()
+                if op == "auto_partition"
+                else self._policy.routing.to_dict()
             )
-        if (
-            intent == "legacy"
-            and op in ("connect_ports", "connect_net", "extract_subcircuit")
-            and fields.get("fallback") is None
-        ):
-            fixed = op == "connect_net" and (
-                fields.get("root") is not None or fields.get("taps")
-            )
-            fields["fallback"] = "error" if fixed else self.fallback
 
     def _add(
         self, op: str, owner: Owner | None = None, **fields: object
@@ -5084,15 +5251,18 @@ class PatchBuilder:
         target: Endpoint,
         *,
         owner: Owner | None = None,
-        fallback: RouteFallback | None = None,
-        intent: Intent | None = None,
         style: RouteStyle | None = None,
         name: str | None = None,
-        tunnel_name: str | None = None,
-        policy: RoutingPolicy | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
         waypoints: Sequence[Waypoint] | None = None,
         trunk: Trunk | None = None,
         route_mode: RouteMode | None = None,
+        root: Endpoint | None = None,
+        taps: Sequence[TapRequest] | None = None,
+        tap_search: TapSearch | None = None,
+        allow_reverse: bool | None = None,
+        name_mode: Literal["automatic", "exact"] | None = None,
+        hard_limits: HardLimits | None = None,
         corner: RouteCorner | None = None,
         explain: bool | None = None,
     ) -> PatchBuilder:
@@ -5101,11 +5271,15 @@ class PatchBuilder:
             "connect_ports",
             owner,
             **{"from": source, "to": target},
-            fallback=fallback,
-            intent=intent,
+            root=root,
+            taps=taps,
+            tap_search=tap_search,
+            allow_reverse=allow_reverse,
+            name_mode=name_mode,
+            hard_limits=hard_limits,
             style=style,
-            policy=policy.to_dict() if policy else None,
-            tunnel_name=_tunnel_name(name, tunnel_name),
+            policy=policy.to_dict() if isinstance(policy, RoutingPolicy) else policy,
+            name=name,
             **_guide_fields(waypoints, trunk, route_mode, corner),
             explain=explain,
         )
@@ -5115,17 +5289,15 @@ class PatchBuilder:
         endpoints: Sequence[Endpoint],
         *,
         owner: Owner | None = None,
-        fallback: RouteFallback | None = None,
-        intent: Intent | None = None,
         style: RouteStyle | None = None,
         name: str | None = None,
-        tunnel_name: str | None = None,
-        policy: RoutingPolicy | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
         waypoints: Sequence[Waypoint] | None = None,
         trunk: Trunk | None = None,
         route_mode: RouteMode | None = None,
         root: Endpoint | None = None,
         taps: Sequence[TapRequest] | None = None,
+        tap_search: TapSearch | None = None,
         allow_reverse: bool | None = None,
         name_mode: Literal["automatic", "exact"] | None = None,
         hard_limits: HardLimits | None = None,
@@ -5138,16 +5310,15 @@ class PatchBuilder:
             owner,
             root=root,
             taps=taps,
+            tap_search=tap_search,
             allow_reverse=allow_reverse,
             name_mode=name_mode,
             hard_limits=hard_limits,
             explain=explain,
             endpoints=endpoints,
-            fallback=fallback,
-            intent=intent,
             style=style,
-            policy=policy.to_dict() if policy else None,
-            tunnel_name=_tunnel_name(name, tunnel_name),
+            policy=policy.to_dict() if isinstance(policy, RoutingPolicy) else policy,
+            name=name,
             **_guide_fields(waypoints, trunk, route_mode, corner),
         )
 
@@ -5198,18 +5369,14 @@ class PatchBuilder:
         *,
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
-        intent: Intent | None = None,
     ) -> PatchBuilder:
         """Route a batch using the bound routing policy unless overridden."""
-        if policy is None and self._policy is not None:
-            policy = self._policy.routing
         return self._add(
             "route_nets",
             owner,
             order=order,
             explain=explain,
             nets=nets,
-            intent=intent,
             policy=policy.to_dict() if isinstance(policy, RoutingPolicy) else policy,
         )
 
@@ -5220,18 +5387,18 @@ class PatchBuilder:
         policy: AuthoringPolicy | AuthoringOptions | None = None,
         name_prefix: str | None = None,
         *,
-        intent: Intent | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        allow_reverse: bool | None = None,
     ) -> PatchBuilder:
         """Extract explicit groups or infer connected groups under the policy."""
-        if policy is None:
-            policy = self._policy
         return self._add(
             "auto_partition",
             owner,
             groups=groups,
-            intent=intent,
             policy=policy.to_dict() if isinstance(policy, AuthoringPolicy) else policy,
             name_prefix=name_prefix,
+            order=order,
+            allow_reverse=allow_reverse,
         )
 
     def extract_subcircuit(
@@ -5242,12 +5409,12 @@ class PatchBuilder:
         alias: str | None = None,
         instance_alias: str | None = None,
         owner: Owner | None = None,
-        fallback: RouteFallback | None = None,
-        intent: Intent | None = None,
-        policy: RoutingPolicy | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
         boundaries: Sequence[BoundarySelection] | None = None,
         appearance: SymbolLayout | None = None,
         position: Point | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        allow_reverse: bool | None = None,
     ) -> PatchBuilder:
         """Move selected components to a child and reconnect the replacement instance."""
         return self._add(
@@ -5260,9 +5427,9 @@ class PatchBuilder:
             boundaries=boundaries,
             appearance=appearance,
             position=position,
-            fallback=fallback,
-            intent=intent,
-            policy=policy.to_dict() if policy else None,
+            policy=policy.to_dict() if isinstance(policy, RoutingPolicy) else policy,
+            order=order,
+            allow_reverse=allow_reverse,
         )
 
     def _part(
@@ -5465,10 +5632,54 @@ class PatchBuilder:
         return self._add("remove_component", owner, **_target_fields(target))
 
     def add_wire(
+        self,
+        start: Position,
+        end: Position,
+        owner: Owner | None = None,
+        *,
+        contacts: Sequence[ContactRequest] | None = None,
+    ) -> PatchBuilder:
+        """Add a checked orthogonal segment with explicit joins."""
+        return self._add(
+            "add_wire", owner, contacts=contacts, **{"from": start, "to": end}
+        )
+
+    def add_raw_wire(
         self, start: Position, end: Position, owner: Owner | None = None
     ) -> PatchBuilder:
-        """Add an orthogonal segment. The final patch normalizes touching segments."""
-        return self._add("add_wire", owner, **{"from": start, "to": end})
+        """Add an orthogonal segment without collision checks."""
+        return self._add("add_raw_wire", owner, **{"from": start, "to": end})
+
+    def add_polyline(
+        self,
+        points: Sequence[Position],
+        *,
+        owner: Owner | None = None,
+        corner: Literal["hv", "vh"] | None = None,
+        contacts: Sequence[ContactRequest] | None = None,
+    ) -> PatchBuilder:
+        """Add an atomic checked path. Specify an elbow for diagonal pairs."""
+        if not 2 <= len(points) <= 257 or corner not in (None, "hv", "vh"):
+            raise ValueError(
+                "Expected 2 to 257 points and an optional hv or vh corner."
+            )
+        return self._add(
+            "add_polyline", owner, points=points, corner=corner, contacts=contacts
+        )
+
+    def add_raw_polyline(
+        self,
+        points: Sequence[Position],
+        *,
+        owner: Owner | None = None,
+        corner: Literal["hv", "vh"] | None = None,
+    ) -> PatchBuilder:
+        """Add an atomic raw path. Specify an elbow for diagonal pairs."""
+        if not 2 <= len(points) <= 257 or corner not in (None, "hv", "vh"):
+            raise ValueError(
+                "Expected 2 to 257 points and an optional hv or vh corner."
+            )
+        return self._add("add_raw_polyline", owner, points=points, corner=corner)
 
     def remove_wire(
         self, *, owner: Owner | None = None, target: Target | Owner
@@ -5589,6 +5800,7 @@ class NetSpec:
     trunk: Trunk | None = None
     root: PortRef | None = None
     taps: Sequence[Tap] | None = None
+    tap_search: TapSearch | None = None
     allow_reverse: bool | None = None
     name_mode: Literal["automatic", "exact"] | None = None
     hard_limits: HardLimits | None = None
@@ -5647,8 +5859,16 @@ class WireRef:
 
 
 @dataclass(frozen=True)
+class WireTap:
+    """Allow one checked join to an existing wire on this sheet."""
+
+    wire: WireRef
+    at: Position
+
+
+@dataclass(frozen=True)
 class PolylineHandle:
-    """Half-open range of raw wire operations in one patch."""
+    """Half-open range of one atomic edit or several raw wire edits."""
 
     circuit: CircuitBuilder
     start: int
@@ -6223,9 +6443,9 @@ class CircuitBuilder:
         boundaries: Sequence[Boundary | BoundarySelection] | None = None,
         appearance: SymbolLayout | None = None,
         position: Point | None = None,
-        fallback: RouteFallback | None = None,
-        intent: Intent | None = None,
-        policy: RoutingPolicy | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        allow_reverse: bool | None = None,
     ) -> CircuitBuilder:
         """Extract the selection and return its new definition for subsequent edits."""
         if alias is None:
@@ -6239,9 +6459,9 @@ class CircuitBuilder:
             boundaries=self._boundaries(boundaries),
             appearance=appearance,
             position=position,
-            fallback=fallback,
-            intent=intent,
             policy=policy,
+            order=order,
+            allow_reverse=allow_reverse,
         )
         return CircuitBuilder(self._patch, alias)
 
@@ -6257,28 +6477,90 @@ class CircuitBuilder:
         """Select this definition as main."""
         self._patch.set_main_circuit(self.selector)
 
-    def add_wire(self, start: Position, end: Position) -> None:
-        """Add one raw orthogonal segment without routing or obstacle checks."""
-        self._patch.add_wire(start, end, owner=self.selector)
+    def _contacts(
+        self, contacts: Sequence[Tap | WireTap | ContactRequest] | None
+    ) -> list[ContactRequest] | None:
+        if contacts is None:
+            return None
+        return [
+            cast(
+                ContactRequest,
+                self._patch._encode(
+                    self.selector,
+                    {"wire": c.wire, "at": c.at}
+                    if isinstance(c, WireTap)
+                    else {"endpoint": c.endpoint, "at": c.at}
+                    if isinstance(c, Tap)
+                    else c,
+                ),
+            )
+            for c in contacts
+        ]
+
+    def add_wire(
+        self,
+        start: Position,
+        end: Position,
+        *,
+        contacts: Sequence[Tap | WireTap | ContactRequest] | None = None,
+    ) -> None:
+        """Add one checked wire and authorize only the given contacts."""
+        self._patch.add_wire(
+            start, end, owner=self.selector, contacts=self._contacts(contacts)
+        )
+
+    def add_raw_wire(self, start: Position, end: Position) -> None:
+        """Add one raw wire without collision checks."""
+        self._patch.add_raw_wire(start, end, owner=self.selector)
 
     def add_polyline(
-        self, points: Sequence[Point], *, corner: Literal["hv", "vh"] = "hv"
+        self,
+        points: Sequence[Position],
+        *,
+        corner: Literal["hv", "vh"] | None = None,
+        contacts: Sequence[Tap | WireTap | ContactRequest] | None = None,
     ) -> PolylineHandle:
-        """Join at least two points with raw wires. Use hv or vh for elbows. Skip repeats."""
-        if len(points) < 2:
-            raise ValueError("A polyline requires at least two points.")
-        if corner not in ("hv", "vh"):
-            raise ValueError("A polyline corner must be 'hv' or 'vh'.")
+        """Add one checked polyline with explicit elbows and contacts."""
         start = len(self._patch.ops)
-        for (x, y), (u, v) in pairwise(points):
-            if (x, y) == (u, v):
-                continue
-            if x == u or y == v:
-                self.add_wire((x, y), (u, v))
-            else:
-                elbow = (u, y) if corner == "hv" else (x, v)
-                self.add_wire((x, y), elbow)
-                self.add_wire(elbow, (u, v))
+        self._patch.add_polyline(
+            points,
+            owner=self.selector,
+            corner=corner,
+            contacts=self._contacts(contacts),
+        )
+        return PolylineHandle(self, start, start + 1)
+
+    def add_raw_polyline(
+        self,
+        points: Sequence[Point],
+        *,
+        corner: Literal["hv", "vh"] | None = None,
+        split: bool = False,
+    ) -> PolylineHandle:
+        """Bypass collisions. Set split to emit a range of individual raw wire operations."""
+        start = len(self._patch.ops)
+        if not split:
+            self._patch.add_raw_polyline(points, owner=self.selector, corner=corner)
+        else:
+            if not 2 <= len(points) <= 257 or corner not in (None, "hv", "vh"):
+                raise ValueError(
+                    "Expected 2 to 257 points and an optional hv or vh corner."
+                )
+            segments: list[tuple[Point, Point]] = []
+            for (x, y), (u, v) in pairwise(points):
+                if (x, y) == (u, v):
+                    raise ValueError("Repeated point.")
+                if x == u or y == v:
+                    segments.append(((x, y), (u, v)))
+                else:
+                    if not corner:
+                        raise ValueError("Diagonal pairs require a corner.")
+                    elbow = (u, y) if corner == "hv" else (x, v)
+                    segments.extend([((x, y), elbow), (elbow, (u, v))])
+            if len(segments) > 256:
+                raise ValueError("Too many segments.")
+            for a, b in segments:
+                self.add_raw_wire(a, b)
         return PolylineHandle(self, start, len(self._patch.ops))
 
     def connect(
@@ -6286,15 +6568,19 @@ class CircuitBuilder:
         src: PortRef,
         dst: PortRef,
         *,
-        fallback: RouteFallback | None = None,
         style: RouteStyle = "auto",
         name: str | None = None,
-        intent: Intent | None = None,
-        policy: RoutingPolicy | None = None,
-        tunnel_name: str | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
         waypoints: Sequence[Waypoint] | None = None,
         trunk: Trunk | None = None,
         route_mode: RouteMode | None = None,
+        root: PortRef | None = None,
+        taps: Sequence[Tap] | None = None,
+        tap_search: TapSearch | None = None,
+        allow_reverse: bool | None = None,
+        name_mode: Literal["automatic", "exact"] | None = None,
+        hard_limits: HardLimits | None = None,
+        explain: bool | None = None,
         corner: RouteCorner | None = None,
     ) -> None:
         """Connect two ports through up to 32 waypoints or along a shared trunk.
@@ -6306,12 +6592,16 @@ class CircuitBuilder:
             self._endpoint(src),
             self._endpoint(dst),
             owner=self.selector,
-            fallback=fallback,
+            root=self._endpoint(root) if root else None,
+            taps=self._taps(taps),
+            tap_search=tap_search,
+            allow_reverse=allow_reverse,
+            name_mode=name_mode,
+            hard_limits=hard_limits,
+            explain=explain,
             style=style,
             name=name,
-            intent=intent,
             policy=policy,
-            tunnel_name=tunnel_name,
             waypoints=waypoints,
             trunk=trunk,
             route_mode=route_mode,
@@ -6322,17 +6612,15 @@ class CircuitBuilder:
         self,
         endpoints: Sequence[PortRef],
         *,
-        fallback: RouteFallback | None = None,
         style: RouteStyle = "auto",
         name: str | None = None,
-        intent: Intent | None = None,
-        policy: RoutingPolicy | None = None,
-        tunnel_name: str | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
         waypoints: Sequence[Waypoint] | None = None,
         trunk: Trunk | None = None,
         route_mode: RouteMode | None = None,
         root: PortRef | None = None,
         taps: Sequence[Tap] | None = None,
+        tap_search: TapSearch | None = None,
         allow_reverse: bool | None = None,
         name_mode: Literal["automatic", "exact"] | None = None,
         hard_limits: HardLimits | None = None,
@@ -6344,17 +6632,15 @@ class CircuitBuilder:
             self._endpoints(endpoints),
             root=self._endpoint(root) if root else None,
             taps=self._taps(taps),
+            tap_search=tap_search,
             allow_reverse=allow_reverse,
             name_mode=name_mode,
             hard_limits=hard_limits,
             explain=explain,
             owner=self.selector,
-            fallback=fallback,
             style=style,
             name=name,
-            intent=intent,
             policy=policy,
-            tunnel_name=tunnel_name,
             waypoints=waypoints,
             trunk=trunk,
             route_mode=route_mode,
@@ -6451,7 +6737,10 @@ class CircuitBuilder:
         partial: list[PartialColumn] | None = None
         if partial_columns is not None:
             partial = [
-                {"index": col["index"], "members": [self._target(c) for c in col["members"]]}
+                {
+                    "index": col["index"],
+                    "members": [self._target(c) for c in col["members"]],
+                }
                 for col in partial_columns
             ]
         self._patch.layout_circuit(
@@ -6464,11 +6753,15 @@ class CircuitBuilder:
             partial_columns=partial,
             lock_x=targets(config.lock_x if lock_x is None else lock_x),
             lock_y=targets(config.lock_y if lock_y is None else lock_y),
-            keep_facing=targets(config.keep_facing if keep_facing is None else keep_facing),
+            keep_facing=targets(
+                config.keep_facing if keep_facing is None else keep_facing
+            ),
             wire_action=config.wire_action if wire_action is None else wire_action,
             connectivity=config.connectivity if connectivity is None else connectivity,
             text=config.text if text is None else text,
-            single_fanout=config.single_fanout if single_fanout is None else single_fanout,
+            single_fanout=config.single_fanout
+            if single_fanout is None
+            else single_fanout,
             origin=config.origin,
             column_gap=config.column_gap,
             row_gap=config.row_gap,
@@ -6490,11 +6783,10 @@ class CircuitBuilder:
     def route_nets(
         self,
         nets: Sequence[Net],
-        policy: RoutingPolicy | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
         *,
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
-        intent: Intent | None = None,
     ) -> None:
         """Route endpoint lists or NetSpecs together. A supplied policy overrides the batch default."""
         requests: list[NetRequest] = []
@@ -6507,6 +6799,7 @@ class CircuitBuilder:
                         style=net.style,
                         root=self._endpoint(net.root) if net.root else None,
                         taps=self._taps(net.taps),
+                        tap_search=net.tap_search,
                         allow_reverse=net.allow_reverse,
                         name_mode=net.name_mode,
                         hard_limits=net.hard_limits,
@@ -6517,16 +6810,17 @@ class CircuitBuilder:
                 )
             requests.append(cast(NetRequest, request))
         self._patch.route_nets(
-            self.selector, requests, policy, intent=intent, order=order, explain=explain
+            self.selector, requests, policy, order=order, explain=explain
         )
 
     def partition(
         self,
         groups: Sequence[PartitionGroup] | None = None,
-        policy: AuthoringPolicy | None = None,
+        policy: AuthoringPolicy | AuthoringOptions | None = None,
         name_prefix: str | None = None,
         *,
-        intent: Intent | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        allow_reverse: bool | None = None,
     ) -> None:
         """Extract explicit groups or infer connected clusters under the selected policy.
 
@@ -6553,7 +6847,8 @@ class CircuitBuilder:
             cast(list[GroupRequest] | None, selections),
             policy,
             name_prefix,
-            intent=intent,
+            order=order,
+            allow_reverse=allow_reverse,
         )
 
 

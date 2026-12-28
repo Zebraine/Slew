@@ -92,7 +92,7 @@ class Sheet:
     def wire(self, *points: sdk.Point) -> None:
         for a, b in itertools.pairwise(points):
             if a != b:
-                self.routes.add_wire(a, b)
+                self.routes.add_raw_wire(a, b)
 
     def tap(self, x: int, y: int, side: str, net: Net, bits: int, length: int = 20) -> None:
         dx, dy, facing = {

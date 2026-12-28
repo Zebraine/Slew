@@ -304,7 +304,7 @@ with managed() as ctx, ctx.client.create("guides.lrs", main="Top") as project:
         ref = batch.add_circuit("Reference")
         for row in range(7):
             pins(ref, row)
-            ref.add_polyline([(0, row * 200), (300, row * 200 + 80)])
+            ref.add_raw_polyline([(0, row * 200), (300, row * 200 + 80)],corner="hv",split=True)
         assert batch.patch.ops[-2]["to"] == (300, 1200)
         ports = [pins(top, row) for row in range(7)]
         stops: list[Waypoint] = [via_x(80), via_y(40), (200, 60)]
@@ -314,7 +314,7 @@ with managed() as ctx, ctx.client.create("guides.lrs", main="Top") as project:
         top.connect(*ports[1], waypoints=[[120, 240]], route_mode="direct", corner="vh")
         top.route_nets([
             NetSpec(ports[3]),
-            NetSpec(ports[2], name="fixed", waypoints=[via_x(100)], route_mode="direct", corner="hv"),
+            NetSpec(ports[2], waypoints=[via_x(100)], route_mode="direct", corner="hv"),
         ], RoutingPolicy(tunnel_policy="auto", max_wire_span=200))
         index = len(batch.patch.ops) - 1
         auto, fixed = batch.patch.ops[index]["nets"]
@@ -331,8 +331,8 @@ with managed() as ctx, ctx.client.create("guides.lrs", main="Top") as project:
             else:
                 raise AssertionError("Invalid polyline accepted")
         assert len(batch.patch.ops) == count
-        top.add_wire((0, 800), (50, 800))
-        top.add_polyline([(50, 800), [50, 800], (180, 850), (300, 880)], corner="vh")
+        top.add_raw_wire((0, 800), (50, 800))
+        top.add_raw_polyline([(50, 800), (180, 850), (300, 880)], corner="vh",split=True)
         assert len(batch.patch.ops) == count + 5
         assert batch.patch.ops[count + 1]["to"] == (50, 850)
         batch.patch.connect_ports({"label":"A5", "port":0}, {"label":"Y5", "port":0},
@@ -342,7 +342,7 @@ with managed() as ctx, ctx.client.create("guides.lrs", main="Top") as project:
 
     changes = batch.result["changes"]
     assert changes[index - 1]["wires"][0]["to"] == [0, 240]
-    assert changes[index]["nets"][1]["name"] == "fixed"
+    assert changes[index]["nets"][1]["name"] is None
     assert changes[index]["nets"][1]["mode"] == "wire"
     assert changes[index]["nets"][0]["mode"] == "tunnel"
     assert project.check()["ok"]
@@ -401,7 +401,7 @@ with managed() as ctx, ctx.client.create("trunks.lrs", main="Top") as project:
         top.connect_net(c, trunk=spine, corner="vh")
         assert batch.patch.ops[-1]["trunk"] == tuple(map(tuple,spine))
         top.route_nets([
-            outputs[1], NetSpec(b, name="fixed", trunk=via_x(100), route_mode="direct"),
+            outputs[1], NetSpec(b, trunk=via_x(100), route_mode="direct"),
             *outputs[2:],
         ], RoutingPolicy(tunnel_policy="auto", max_wire_span=100))
         auto, fixed, *_ = batch.patch.ops[-1]["nets"]
@@ -459,8 +459,8 @@ with sdk.managed() as ctx:
                  .add_component("Pin", (200, 0), alias="b",
                                 properties={"label":"B","output":True,"facing":"west"})
                  .connect_ports({"alias":"a","port":"io"}, {"alias":"b","port":"io"}))
-        assert patch.ops[-1]["fallback"] == "tunnel"
-        assert set(patch.ops[-1]) == {"op", "circuit", "from", "to", "fallback"}
+        assert patch.ops[-1]["policy"]["tunnel_policy"] == "auto"
+        assert set(patch.ops[-1]) == {"op", "circuit", "from", "to", "policy"}
         assert project.patch(patch, dry_run=True)["changes"] == project.patch(patch)["changes"]
         assert project.check()["summary"]["errors"] == 0
         assert project.save()["saved"]
@@ -637,7 +637,7 @@ with sdk.managed() as ctx, ctx.client.create("batch.lrs") as project:
         .route_nets(1, [
             {"endpoints":[{"alias":"a","port":0},{"alias":"first","port":"in0"}]},
             {"endpoints":[{"alias":"first","port":0},{"alias":"last","port":"in0"}]},
-            {"endpoints":[{"alias":"last","port":0},{"alias":"b","port":0}], "name":"done"},
+            {"endpoints":[{"alias":"last","port":0},{"alias":"b","port":0}], "name":"done","name_mode":"automatic"},
         ])
         .auto_partition(1))
     changes = project.patch(patch)["changes"]
@@ -848,7 +848,7 @@ with sdk.managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="l
         last = child.add("NOT Gate", (400, 0))
         b = child.add("Pin", (700, 80), label="B", output=True, facing="west")
         nets = [
-            sdk.NetSpec([a["io"], first["in0"]], name="start", style="wire"),
+            sdk.NetSpec([a["io"], first["in0"]], style="wire"),
             [first["out"], last["in0"]],
             [last[0], b[0]],
         ]
@@ -953,7 +953,7 @@ with sdk.managed() as ctx:
 }
 
 #[test]
-fn explicit_intent_and_typed_edits_round_trip_through_managed_sdk() {
+fn w3_policy_and_typed_edits_round_trip_through_managed_sdk() {
     let fixture = Fixture::new();
     for (name, file) in [
         ("input.wasm", "plugins/input/input.wasm"),
@@ -967,12 +967,12 @@ fn explicit_intent_and_typed_edits_round_trip_through_managed_sdk() {
         )
         .unwrap();
     }
-    fs::write(fixture.0.join("intent.py"),r#"
+    fs::write(fixture.0.join("policy.py"),r#"
 import typing
 import slew as s
 
-for intent in ("legacy","strict"):
-    policy=s.AuthoringPolicy(s.RoutingPolicy(intent=intent,tunnel_policy="auto"))
+for mode in ("blocked","auto"):
+    policy=s.AuthoringPolicy(s.RoutingPolicy(tunnel_policy=mode))
     low=s.PatchBuilder(policy=policy)
     high=s.PatchBuilder(policy=policy)
     sheet=s.CircuitBuilder(high,1)
@@ -986,21 +986,18 @@ for intent in ("legacy","strict"):
     sheet.partition()
     assert low.ops==high.ops,(low.ops,high.ops)
     first,batch,cut,auto=low.ops
-    if intent=="strict":
-        assert first["policy"]==batch["policy"]==cut["policy"]==auto["policy"]["routing"]
-        assert first["policy"]["tunnel_policy"]=="auto"
-        sheet.connect(a[0],b[0],intent="legacy",fallback="error")
-        assert high.ops[-1]["fallback"]=="error"
-        assert high.ops[-1]["intent"]==high.ops[-1]["policy"]["intent"]=="legacy"
-        sheet.partition(intent="legacy")
-        assert high.ops[-1]["policy"]["routing"]["intent"]=="legacy"
-        sheet.route_nets([[a[0],b[0]]],policy=s.RoutingPolicy(intent="strict"))
-        assert high.ops[-1]["policy"]["tunnel_policy"]=="never"
-    else:
-        assert first["fallback"]==cut["fallback"]=="tunnel"
-        assert batch["policy"]["tunnel_policy"]==auto["policy"]["routing"]["tunnel_policy"]=="never"
+    assert first["policy"]==batch["policy"]==cut["policy"]==auto["policy"]["routing"]
+    assert first["policy"]["tunnel_policy"]==mode
+    replacement={"preset":"compact"}
+    sheet.connect(a[0],b[0],policy=replacement)
+    sheet.partition(policy={"routing":replacement})
+    sheet.route_nets([[a[0],b[0]]],policy=replacement)
+    replacement["tunnel_policy"]="never"
+    assert high.ops[-3]["policy"]==high.ops[-2]["policy"]["routing"]==high.ops[-1]["policy"]=={"preset":"compact"}
+    assert not hasattr(high,"fallback")
+    sheet.connect(a[0],b[0])
+    assert high.ops[-1]["policy"]["tunnel_policy"]==mode
 
-assert typing.get_args(typing.get_type_hints(s.CircuitBuilder.add_polyline)["corner"])==("hv","vh")
 assert all(len(cls.__required_keys__)==1 for cls in typing.get_args(s.TestStep))
 assert "ticks" in s.RunStep.__required_keys__
 assert all("op" in cls.__required_keys__ for cls in typing.get_args(s.PatchChange))
@@ -1027,14 +1024,14 @@ with s.managed() as ctx,ctx.client.create("edits.lrs") as project:
             raise AssertionError(bad)
     geom=ctx.client.component_geometry("Pin",facing="north")
     assert geom["facing"]=="north" and "facing_key" not in geom
-    with project.edit(policy=s.RoutingPolicy(intent="strict")) as batch:
+    with project.edit(policy=s.RoutingPolicy(tunnel_policy="explicit")) as batch:
         sheet=batch.circuit(1)
         first=sheet.add("Pin",(0,0),label="A")
         sheet.move(first,(10,0))
         sheet.update(first,{"label":"Input","facing":"east"})
         out=sheet.add("Pin",(400,0),output=True,facing="west")
         sheet.connect(first["io"],out[0],style="tunnel",name="Bus")
-        line=sheet.add_polyline([(0,400),(100,500),(100,500),(200,500)])
+        line=sheet.add_polyline([(0,400),(100,500),(200,500)],corner="hv")
         child=batch.add_circuit("Old")
         child.rename("New")
         child.set_main()
@@ -1046,7 +1043,7 @@ with s.managed() as ctx,ctx.client.create("edits.lrs") as project:
         sheet.update_plugin(plugin,props={"capacity":"7"},facing="south",font={"bold":True},color=[9,8,7,255])
     assert batch.change(first)["id"]==1
     assert [c["op"] for c in batch.changes_for(first)]==["add_component","move_component","update_component","connect_ports"]
-    assert [c["op"] for c in batch.changes_for(line)]==["add_wire"]*3
+    assert [c["op"] for c in batch.changes_for(line)]==["add_polyline"]
     assert batch.change(child)["name"]=="Old"
     assert batch.change(plugin)["facing"]=="west"
     snap=project.snapshot()["circuits"][0]
@@ -1072,7 +1069,7 @@ with s.managed() as ctx,ctx.client.create("edits.lrs") as project:
         assert edit.operation_for(error)["op"]=="route_nets"
     else:
         raise AssertionError("expected invalid port")
-    with project.edit(policy=s.RoutingPolicy(intent="strict")) as edit:
+    with project.edit(policy=s.RoutingPolicy(tunnel_policy="explicit")) as edit:
         sheet=edit.circuit(1)
         gate=sheet.add("NOT Gate",(400,500))
         child=sheet.extract("Gate",[gate])
@@ -1104,7 +1101,7 @@ with s.managed() as ctx,ctx.client.open("counter.lrs") as project:
     result=sim.batch([{"steps":[s.step.assert_signal(target,"is_known")]},{"steps":[deadline]}],results="failures")
     assert [case["index"] for case in result["cases"]]==[1]
 "#).unwrap();
-    let reply = fixture.run(&["run", "intent.py"]);
+    let reply = fixture.run(&["run", "policy.py"]);
     assert_eq!(reply["ok"], true, "{reply}");
 }
 
@@ -1304,7 +1301,7 @@ with s.managed() as ctx,ctx.client.create("routes.lrs") as p:
         d=sheet.add("Pin",(500,40),facing="west",output=True)
         sheet.route_nets([s.NetSpec([a[0],b[0],src[0]],root=src[0],
             taps=[s.Tap(b[0],s.place(x=b.x,y=src.y))],allow_reverse=False,
-            name_mode="exact",hard_limits={"max_crossings":0}),
+            tap_search="reject",hard_limits={"max_crossings":0}),
             s.NetSpec([c[0],d[0]],waypoints=[(400,40)])],order="request",explain=True)
     result=batch.result["changes"][-1]
     assert result["routing_order"]==[0,1]
@@ -1410,8 +1407,8 @@ def first_contacts(wires, terminal):
 with s.managed() as ctx, ctx.client.create("pinned.lrs") as p:
     before = p.snapshot()
     for batch in (False, True):
-        for a,b,mode,valid in [(60,180,"direct",True), (110,120,"guided",True),
-                               (140,100,"guided",False), (160,80,"direct",False)]:
+        for a,b,mode,valid,search in [(60,180,"direct",True,"reject"),(110,120,"guided",True,"reject"),
+                               (140,100,"guided",False,"reject"),(160,80,"direct",False,"reject"),(140,100,"guided",True,"bounded")]:
             try:
                 with p.edit(dry_run=valid) as edit:
                     sh = edit.circuit(1)
@@ -1419,7 +1416,7 @@ with s.managed() as ctx, ctx.client.create("pinned.lrs") as p:
                     x = sh.add("Pin",(240,80),output=True,facing="west")
                     y = sh.add("Pin",(240,160),output=True,facing="west")
                     ports = [x[0],y[0],src[0]]
-                    choices = dict(root=src[0],trunk=[(100,0),(100,200)],route_mode=mode,
+                    choices = dict(root=src[0],tap_search=search,trunk=[(100,0),(100,200)],route_mode=mode,
                                    taps=[s.Tap(x[0],(100,a)),s.Tap(y[0],(100,b))])
                     if batch:
                         sh.route_nets([s.NetSpec(ports,**choices)],order="request",explain=True)
@@ -1715,7 +1712,7 @@ with s.managed() as ctx, ctx.client.create("journal.lrs",id_seed="w1") as p:
         sheet=split.circuit(1)
         line=sheet.add_polyline([(0,200),(400,200)])
         cut=sheet.add("Pin",(200,200))
-    wire=sheet.wire(id=split.changes_for(line)[0]["id"])
+    wire=sheet.wire(id=split.changes_for(line)[0]["segments"][0]["id"])
     assert split.final(wire)["status"]=="split" and len(split.final(wire)["survivors"])==2
     assert split.result["identity"]["cuts"][0]["reason"]=="terminal"
     with p.edit(dry_run=True) as merged:
@@ -1725,7 +1722,7 @@ with s.managed() as ctx, ctx.client.create("journal.lrs",id_seed="w1") as p:
         g=sheet.add("NOT Gate",(600,500))
         sheet.extract("Unrelated",[g])
         sheet.remove(cut)
-    inserted=merged.changes_for(line)[0]
+    inserted=merged.changes_for(line)[0]["segments"][0]
     wire=sheet.wire(agent_id=inserted["agent_id"])
     assert merged.final(wire)["status"]=="merged", merged.result["identity"]
     assert len(merged.final(wire)["survivors"])==1
@@ -1739,7 +1736,7 @@ with s.managed() as ctx, ctx.client.create("journal.lrs",id_seed="w1") as p:
         sheet.add_wire((200,400),(400,400))
     with p.edit(dry_run=True) as extension:
         sheet=extension.circuit(1)
-        sheet.add_wire((0,400),(200,400))
+        sheet.add_raw_wire((0,400),(200,400))
     inserted=extension.result["changes"][0]
     assert inserted["agent_id"]!=inserted["wire_agent_ids"][0]
     assert extension.final(sheet.wire(id=inserted["id"]))["status"]=="ambiguous"
@@ -1802,6 +1799,11 @@ assert tags(s.PlanOp)=={"layout_circuit","auto_partition","extract_subcircuit","
 import json
 from typing import cast
 p=s.PatchBuilder(owner=s.AgentId("k-example"))
+checked:s.PatchOp={"op":"add_polyline","circuit":1,"points":[(0,0),(20,10)],"corner":"hv","contacts":[{"wire":{"id":1},"at":(0,0)}]}
+p.add_wire((0,0),(10,0),contacts=[{"endpoint":{"id":1,"port":0},"at":(0,0)}])
+p.add_raw_polyline([(0,0),(10,0)])
+p.connect_net([],tap_search="bounded",policy={"tunnel_policy":"blocked"})
+failure:s.PlacementFailure|None=s.CliError("placement_blocked","").placement_details()
 p.move_component((10,20),target={"id":1},owner="cell")
 p.add_component("Subcircuit",(0,0),child=1)
 p.write_rom(1,address=0,mode="overlay",words=(1,"0x2"))
@@ -1844,6 +1846,11 @@ if "diff" in result:
 "#;
     let negative = r#"import slew as s
 p=s.PatchBuilder()
+p.add_polyline([(0,0)],corner="auto")
+p.add_raw_wire((0,0),(10,0),contacts=[])
+p.connect_net([],intent="legacy")
+p.connect_net([],fallback="tunnel")
+p.connect_net([],tap_search="unbounded")
 p.remove_component(target={"alias":"a","id":1})
 p.update_component({"bits":"one"},target=1)
 p.edit_pla(1,cells=[{"plane":"and","column":0,"row":0,"value":True}])
@@ -1964,4 +1971,61 @@ with s.managed() as ctx, ctx.client.create("placement.lrs",id_seed="w2") as p:
     .unwrap();
     let reply = fixture.run(&["run", "layout.py"]);
     assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
+fn w3_checked_edits_and_direct_protocol_match_both_builder_layers() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("strict.py"),r#"
+import slew as s
+with s.managed() as ctx, ctx.client.create("strict.lrs",id_seed="w3") as p:
+    with p.edit() as edit:
+        c=edit.circuit(1)
+        c.add("Pin",(0,0))
+        c.add("Pin",(200,0),output=True,facing="west")
+    before=p.snapshot()
+    a,b={"id":1,"port":0},{"id":2,"port":0}
+    policy={"tunnel_policy":"explicit","preset":"balanced","congestion_passes":4}
+    raw={"op":"connect_ports","circuit":1,"from":a,"to":b,"policy":policy,"style":"tunnel","name":"Bus","explain":True}
+    low=s.PatchBuilder().connect_ports(a,b,policy=policy,style="tunnel",name="Bus",explain=True)
+    high=s.PatchBuilder(policy=s.RoutingPolicy(tunnel_policy="explicit"))
+    c=s.CircuitBuilder(high,1)
+    c.connect(c.component(1)[0],c.component(2)[0],style="tunnel",name="Bus",explain=True)
+    assert (raw,)==low.ops==high.ops
+    assert p.patch([raw],dry_run=True)["changes"]==p.patch(low,dry_run=True)["changes"]==p.patch(high,dry_run=True)["changes"]
+    with p.edit(dry_run=True) as edit:
+        c=edit.circuit(1)
+        c.add_raw_wire((100,-100),(100,100))
+        line=c.add_polyline([(0,0),(200,0)],contacts=[s.Tap(c.component(1)[0],(0,0)),
+             s.WireTap(c.wire(id=3),(100,0)),s.Tap(c.component(2)[0],(200,0))])
+        one=c.add_raw_polyline([(0,200),(100,300)],corner="hv")
+        many=c.add_raw_polyline([(0,400),(100,500)],corner="vh",split=True)
+    change,=edit.changes_for(line)
+    assert change["op"]=="add_polyline" and len(change["wire_ids"])==2
+    assert [op["op"] for op in edit.changes_for(one)]==["add_raw_polyline"]
+    assert [op["op"] for op in edit.changes_for(many)]==["add_raw_wire"]*2
+    try:
+        with p.edit() as edit:
+            c=edit.circuit(1)
+            c.add_wire((0,0),(200,0))
+    except s.CliError as e:
+        d=e.route_details()
+        assert d["field_path"]=="from" and d["reason"]=="foreign_contact"
+    else:
+        raise AssertionError("unauthorized join")
+    try:
+        with p.edit() as edit:
+            c=edit.circuit(1)
+            g=c.add("NOT Gate",(300,200))
+            c.extract("Box",[g],position=(0,0))
+    except s.CliError as e:
+        d=e.placement_details()
+        assert e.code=="placement_blocked" and d["candidate_count"]==1 and d["windows"]==[]
+        assert e.route_details() is None
+    else:
+        raise AssertionError("occupied placement")
+    assert p.snapshot()==before
+"#).unwrap();
+    let result = fixture.run(&["run", "strict.py"]);
+    assert_eq!(result["ok"], true, "{result}");
 }

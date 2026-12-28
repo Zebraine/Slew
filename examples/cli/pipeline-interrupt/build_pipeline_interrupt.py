@@ -531,7 +531,9 @@ class Sheet:
             requests = [
                 sdk.NetSpec(
                     [circuit.component(self.ids[k])[port] for k, port in group],
-                    name=self.names.get(group[0]),
+                    name=self.names.get(group[0]) if policy.routing.tunnel_policy == "auto" else None,
+                    name_mode="automatic",
+                    allow_reverse=True,
                 )
                 for group in self.groups
                 if len(group) > 1
@@ -548,7 +550,7 @@ class Sheet:
                         single_fanout="nearby_or_flow",
                     ),
                 )
-            circuit.route_nets(requests)
+            circuit.route_nets(requests, order="optimized")
 
 
 def indexed(project: sdk.Project) -> dict[str, sdk.CircuitSnapshot]:
@@ -581,7 +583,9 @@ def partition(project: sdk.Project, main: Sheet, policy: sdk.AuthoringPolicy) ->
             [
                 sdk.PartitionGroup("Core", core, position=(1800, 1250)),
                 sdk.PartitionGroup("Counters", counters, position=(3450, 1250)),
-            ]
+            ],
+            order="optimized",
+            allow_reverse=True,
         )
     cpu, stats = extracted(batch)
     moved = {
@@ -594,7 +598,11 @@ def partition(project: sdk.Project, main: Sheet, policy: sdk.AuthoringPolicy) ->
     with project.edit(policy=fixed) as batch:
         processor = batch.circuit(cpu["circuit_id"])
         block = [processor.component(i) for i in sorted(irq_ids)]
-        processor.partition([sdk.PartitionGroup("Interrupt", block, position=(4200, 3300))])
+        processor.partition(
+            [sdk.PartitionGroup("Interrupt", block, position=(4200, 3300))],
+            order="optimized",
+            allow_reverse=True,
+        )
     (nested,) = extracted(batch)
     for part in nested["moved_components"]:
         moved[irq_ids[part["source_id"]]] = ([cpu["name"], nested["name"]], part)
@@ -702,7 +710,9 @@ def arrange_dashboard(
             pin_labels=True,
         )
     dashboard.route_nets(
-        [sdk.NetSpec([dashboard.component(k)[i] for k, i in group]) for group in signals if len(group) > 1]
+        [sdk.NetSpec([dashboard.component(k)[i] for k, i in group], allow_reverse=True)
+         for group in signals if len(group) > 1],
+        order="optimized",
     )
     print("Routing dashboard", flush=True)
     project.patch(patch)
