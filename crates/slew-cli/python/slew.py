@@ -205,6 +205,9 @@ class ComponentGeometry(_GeometrySource):
     kind: BuiltinKind | str
     facing: SnapshotFacing
     bounds: list[list[int]]
+    label_bounds: list[list[int]] | None
+    visual_bounds: list[list[int]]
+    visual_size: list[int]
     size: list[int]
     anchor_offset: list[int]
     ports: list[ComponentGeometryPort]
@@ -377,6 +380,8 @@ class ComponentSnapshot(_ComponentFields):
     kind: BuiltinKind | str
     position: list[int]
     bounds: list[list[int]]
+    label_bounds: list[list[int]] | None
+    visual_bounds: list[list[int]]
     facing: SnapshotFacing
     bits: int
     ports: list[PortSnapshot]
@@ -796,6 +801,8 @@ class PatchChange(_Operation, _Connections, total=False):
     ports: list[PortSnapshot] | list[PortPlacement]
     interface_ports: list[InterfacePort]
     bounds: list[list[int]]
+    label_bounds: list[list[int]] | None
+    visual_bounds: list[list[int]]
     moved_components: int | list[MovedComponent]
     cleared_wires: int
     nets: list[RouteOutcome] | list[list[Endpoint]]

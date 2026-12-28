@@ -1,6 +1,62 @@
 use crate::{plugin::api, *};
 use std::collections::BTreeSet;
 
+#[test]
+fn external_label_bounds_follow_world_sides_and_extend_visual_bounds() {
+    let p = Point::new;
+    let mut pin = Component::new(Kind::Pin, p(10, -20));
+    assert_eq!(pin.label_bounds(), None);
+    assert_eq!(pin.visual_bounds(), pin.grid_bounds());
+    pin.label = "A".into();
+    let (min, max) = pin.grid_bounds();
+    for (side, a, b) in [
+        (Facing::North, p(-18, -63), p(6, -44)),
+        (Facing::South, p(-18, 4), p(6, 23)),
+        (Facing::West, p(-54, -30), p(-30, -10)),
+        (Facing::East, p(18, -30), p(42, -10)),
+    ] {
+        pin.label_facing = side;
+        assert_eq!(pin.label_bounds(), Some((a, b)));
+        assert_eq!(
+            pin.visual_bounds(),
+            (
+                p(min.x.min(a.x), min.y.min(a.y)),
+                p(max.x.max(b.x), max.y.max(b.y))
+            )
+        );
+    }
+    pin.facing = Facing::South;
+    pin.label = "DATA\nB".into();
+    assert_eq!(pin.label_bounds(), Some((p(34, -55), p(69, -17))));
+}
+
+#[test]
+fn inline_and_blank_labels_use_body_bounds_and_other_labels_default_north() {
+    for kind in [Kind::Text, Kind::Tunnel, Kind::Joystick, Kind::Button] {
+        let mut c = Component::new(kind, Point::ZERO);
+        c.label = "Label".into();
+        if kind == Kind::Button {
+            assert!(c.label_bounds().is_some());
+            c.label_center = true;
+        }
+        assert_eq!(c.label_bounds(), None);
+        assert_eq!(c.visual_bounds(), c.grid_bounds());
+    }
+    for kind in [
+        Kind::Gate(Gate::Not),
+        Kind::Splitter,
+        Kind::PlaRom,
+        Kind::Plugin,
+    ] {
+        let mut c = Component::new(kind, Point::ZERO);
+        c.label = "  \n".into();
+        assert_eq!(c.label_bounds(), None);
+        c.label = "Label".into();
+        c.label_facing = Facing::South;
+        assert_eq!(c.label_bounds().unwrap().1.y, c.grid_bounds().0.y - 8);
+    }
+}
+
 fn check(mut c: Component) {
     for facing in Facing::ALL {
         c.facing = facing;

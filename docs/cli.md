@@ -52,6 +52,8 @@ Specify `facing` once, either as a top-level direction (`east`, `south`, `west`,
 
 Each port has an `index`, routing `name`, `bits` (null for inferred width), outward `side` and electrical `role` (`input`, `output` or `bidirectional`). A circuit input Pin drives its local net, so its role is `output`. In `project_snapshot` and the `add_component` and `add_plugin` changes of `project_patch`, bounds are absolute and ports use absolute `position` in place of `offset`. A dry run returns the same placement data without applying edits. In `project_netlist`, use `routing_port` for connections and `side` for routing. The original `port_name` remains available for display.
 
+`bounds` encloses the body and ports. `label_bounds` estimates an external label with an eight-unit gap, or is `null` for blank labels, Text, Tunnel, Joystick and centered Buttons. `visual_bounds` is the inclusive union of both boxes. `component_geometry` also returns `visual_size` as maximum minus minimum. These estimates use document font size and line lengths. They reserve space above PLA ROM even though the desktop draws its label inside.
+
 ## Simulation and combinational checks
 
 `sim run`, `sim test`, live rendering and server sessions use the same Stable simulation as the desktop. Each tick settles the circuit before the next edge. Width errors are reported per net. Feedback that fails to converge stops simulation at the propagation limit.

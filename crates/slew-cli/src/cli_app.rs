@@ -286,7 +286,7 @@ fn inspect() -> Command {
         command(
             "geometry",
             "Measure a component before placement",
-            "Return bounds and port offsets relative to the anchor at [0, 0]. Choose a built-in, a Wasm tool or a circuit definition.",
+            "Return body, label and visual bounds and port offsets relative to the anchor at [0, 0]. Choose a built-in, a Wasm tool or a circuit definition.",
             "Examples\n  \
             slew-cli inspect geometry --kind 'AND Gate' --props '{\"inputs\":5,\"size\":\"Wide\"}'\n  \
             slew-cli inspect geometry --wasm plugins/input/input.wasm --tool keyboard\n  \

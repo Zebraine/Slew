@@ -71,6 +71,8 @@ For a Wasm tool, use `client.component_geometry(wasm=path, tool="keyboard", prop
 
 `PortSnapshot` uses absolute `position` and includes `index`, `name`, `bits`, `role` and `side`. Both `add_component` and `add_plugin` return these ports and absolute `bounds` in each `PatchChange`, including previews with `dry_run=True`. For `set_appearance`, `ports` still echoes the requested Pin placements. Netlist endpoints keep `port_name` for display and provide `routing_port` and `side` for routing.
 
+Use `visual_bounds` and `visual_size` from `component_geometry()` to reserve space for a label. Subtract the minimum visual corner from the desired top left to get the anchor. The box combines body and ports (`bounds`) with the estimated `label_bounds`, which is `None` without an external label. Snapshots and addition changes return all three boxes in absolute coordinates. Label estimates are independent of installed fonts.
+
 ## Author several sheets in one patch
 
 Save this as `build.py` and run `slew-cli run build.py` from a directory with no `logic.lrs`. The child uses a custom symbol. The parent connects to it through Pin labels.

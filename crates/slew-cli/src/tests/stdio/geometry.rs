@@ -16,6 +16,9 @@ fn builtin_geometry_uses_the_placement_catalog_and_dynamic_layouts() {
     for (bits, width) in [(1, 32), (8, 40)] {
         let pin = cli.data(MEASURE, json!({"kind":"Pin","properties":{"bits":bits}}));
         assert_eq!(pin["bounds"], json!([[-width, -16], [0, 16]]));
+        assert_eq!(pin.get("label_bounds"), Some(&Value::Null));
+        assert_eq!(pin["visual_bounds"], pin["bounds"]);
+        assert_eq!(pin["visual_size"], pin["size"]);
         assert_eq!(pin["size"], json!([width, 32]));
         assert_eq!(pin["anchor_offset"], json!([width, 16]));
         assert_eq!(
@@ -24,6 +27,13 @@ fn builtin_geometry_uses_the_placement_catalog_and_dynamic_layouts() {
             "role":"output","side":"east","bits":bits}])
         );
     }
+    let pin = cli.data(
+        MEASURE,
+        json!({"kind":"Pin","properties":{"label":"Q","label_facing":"east"}}),
+    );
+    assert_eq!(pin["label_bounds"], json!([[8, -10], [32, 10]]));
+    assert_eq!(pin["visual_bounds"], json!([[-32, -16], [32, 16]]));
+    assert_eq!(pin["visual_size"], json!([64, 32]));
     let narrow = cli.data(
         MEASURE,
         json!({"kind":"and gate","properties":{"inputs":2,"size":"Narrow"}}),
@@ -123,9 +133,15 @@ fn assert_placed(geometry: &Value, change: &Value, component: &Value) {
     let world = |p: &Value| {
         json!([0,1].map(|i: usize| component["position"][i].as_i64().unwrap()+p[i].as_i64().unwrap()))
     };
-    let bounds = [0, 1].map(|i: usize| world(&geometry["bounds"][i]));
-    assert_eq!(change["bounds"], json!(bounds));
-    assert_eq!(component["bounds"], change["bounds"]);
+    for key in ["bounds", "label_bounds", "visual_bounds"] {
+        let bounds = geometry
+            .get(key)
+            .unwrap()
+            .as_array()
+            .map(|corners| [world(&corners[0]), world(&corners[1])]);
+        assert_eq!(change.get(key), Some(&json!(bounds)));
+        assert_eq!(component.get(key), change.get(key));
+    }
     let mut ports = geometry["ports"].clone();
     for port in ports.as_array_mut().unwrap() {
         let offset = port.as_object_mut().unwrap().remove("offset").unwrap();
@@ -177,13 +193,17 @@ fn rotated_plugin_and_builtin_measurements_match_preview_placement_and_netlist()
     assert_eq!(keys["anchor_offset"], json!([200, 100]));
     assert_eq!(keys["ports"][0]["side"], "east");
     assert_eq!(keys["ports"][3]["side"], "west");
-    let gate = cli.data(MEASURE, json!({"kind":"AND Gate","facing":"north"}));
+    let gate = cli.data(
+        MEASURE,
+        json!({"kind":"AND Gate","facing":"north","properties":{"label":"Logic"}}),
+    );
+    assert!(gate["label_bounds"].is_array());
     let session = cli.data("project_create", json!({"path":"geometry.lrs"}))["session_id"].clone();
     let snapshot = json!({"session":session});
     let before = cli.data("project_snapshot", snapshot.clone());
     let patch = |dry| {
         json!({"session":session,"dry_run":dry,"ops":[
-            {"op":"add_component","circuit":1,"kind":"AND Gate","position":[40,90],"properties":{"facing":"north"}},
+            {"op":"add_component","circuit":1,"kind":"AND Gate","position":[40,90],"properties":{"facing":"north","label":"Logic"}},
             {"op":"add_plugin","circuit":1,"tool":"keyboard","position":[500,100],"properties":{"capacity":"8"},
              "facing":"west","source":{"plugin":"org.slew.input","version":"1.0.0","path":input}}
         ]})

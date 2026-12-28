@@ -114,6 +114,12 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
             source = {"plugin": "org.slew.input", "version": "1.0.0", "path": "input.wasm"}
             batch.circuit(1).add_plugin(source, "keyboard", (100, 100), label="Keys", props={"capacity": "8"})
         keyboard = project.snapshot()["circuits"][0]["components"][0]
+        assert batch.result is not None
+        added = batch.result["changes"][0]
+        assert added["label_bounds"] == keyboard["label_bounds"]
+        assert added["visual_bounds"] == keyboard["visual_bounds"]
+        assert keyboard["visual_bounds"][0][1] == keyboard["label_bounds"][0][1]
+        assert keyboard["label_bounds"][1][1] == keyboard["bounds"][0][1] - 8
         assert keyboard["facing"] in typing.get_args(sdk.SnapshotFacing)
         assert keyboard["label"] == "Keys" and keyboard["plugin"]["properties"]["capacity"] == "8"
         project.save()

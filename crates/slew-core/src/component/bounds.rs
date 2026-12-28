@@ -1,10 +1,63 @@
 //! Document-space geometry for layout, picking and drawing.
-use crate::{Component, HorizontalAlign, Kind, Point, Radix, VerticalAlign};
+use crate::{Component, Facing, HorizontalAlign, Kind, Point, Radix, VerticalAlign};
 
 impl Component {
     /// Inclusive world bounds of the component body and terminals, excluding external labels.
     pub fn grid_bounds(&self) -> (Point, Point) {
         self.bounds_with_ports(&self.local_ports())
+    }
+
+    /// Estimated inclusive world bounds of an external label, independent of installed fonts.
+    pub fn label_bounds(&self) -> Option<(Point, Point)> {
+        self.label_bounds_for(self.grid_bounds())
+    }
+
+    /// Inclusive body and terminal bounds extended to contain the estimated label.
+    pub fn visual_bounds(&self) -> (Point, Point) {
+        let (min, max) = self.grid_bounds();
+        let Some((a, b)) = self.label_bounds_for((min, max)) else {
+            return (min, max);
+        };
+        (
+            Point::new(min.x.min(a.x), min.y.min(a.y)),
+            Point::new(max.x.max(b.x), max.y.max(b.y)),
+        )
+    }
+
+    fn label_bounds_for(&self, (min, max): (Point, Point)) -> Option<(Point, Point)> {
+        if self.label.trim().is_empty() {
+            return None;
+        }
+        let side = match self.kind {
+            Kind::Text | Kind::Tunnel | Kind::Joystick => return None,
+            Kind::Button if self.label_center => return None,
+            Kind::Pin
+            | Kind::Probe
+            | Kind::Subcircuit(_)
+            | Kind::Clock
+            | Kind::Button
+            | Kind::Switch
+            | Kind::DipSwitch
+            | Kind::Slider
+            | Kind::Led
+            | Kind::RgbLed => self.label_facing,
+            _ => Facing::North,
+        };
+        // Keep half-unit centers and fractional text extents until rounding outward.
+        let width = f64::from(self.text_width());
+        let height = f64::from(self.text_height());
+        let left = (f64::from(min.x) + f64::from(max.x) - width) / 2.0;
+        let top = (f64::from(min.y) + f64::from(max.y) - height) / 2.0;
+        let (x, y) = match side {
+            Facing::North => (left, f64::from(min.y) - 8.0 - height),
+            Facing::South => (left, f64::from(max.y) + 8.0),
+            Facing::East => (f64::from(max.x) + 8.0, top),
+            Facing::West => (f64::from(min.x) - 8.0 - width, top),
+        };
+        Some((
+            Point::new(x.floor() as i32, y.floor() as i32),
+            Point::new((x + width).ceil() as i32, (y + height).ceil() as i32),
+        ))
     }
 
     pub(super) fn bounds_with_ports(&self, ports: &[Point]) -> (Point, Point) {

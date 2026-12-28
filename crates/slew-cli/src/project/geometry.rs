@@ -110,6 +110,8 @@ impl GeometryRequest {
             "bounds": [point(min), point(max)], "size": point(max - min),
             "anchor_offset": point(Point::ZERO - min), "ports": ports(&c, "offset")
         });
+        let visual_size = write_visual_bounds(&c, &mut data);
+        data["visual_size"] = json!(point(visual_size));
         if let Some(plugin) = &c.plugin {
             data["plugin"] = json!({"id":plugin.plugin,"version":plugin.version,
                 "tool":plugin.tool.id,"name":plugin.tool.name});
@@ -125,7 +127,15 @@ impl GeometryRequest {
 pub(super) fn placed(c: &Component, data: &mut Value) {
     let (min, max) = c.grid_bounds();
     data["bounds"] = json!([point(min), point(max)]);
+    write_visual_bounds(c, data);
     data["ports"] = ports(c, "position");
+}
+
+fn write_visual_bounds(c: &Component, data: &mut Value) -> Point {
+    let (min, max) = c.visual_bounds();
+    data["label_bounds"] = json!(c.label_bounds().map(|(a, b)| [point(a), point(b)]));
+    data["visual_bounds"] = json!([point(min), point(max)]);
+    max - min
 }
 
 fn ports(c: &Component, coordinate: &str) -> Value {
