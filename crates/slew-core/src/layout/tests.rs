@@ -392,3 +392,47 @@ fn w2_nearby_rotation_offsets_locks_and_fallback() {
         check(&c);
     }
 }
+
+#[test]
+fn w2_locked_fallback_reserves_a_row_before_the_origin() {
+    let mut c = Circuit::default();
+    let source = c.add_component(Component::new(Kind::Constant, Point::new(0, -200)));
+    let target = c.add_component(Component::new(Kind::Gate(Gate::Not), Point::new(300, 100)));
+    let cfg = LayoutConfig {
+        lock_y: vec![source],
+        pinned: vec![target],
+        single_fanout: SingleFanout {
+            mode: FanoutMode::NearbyOrFlow,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let r = layout_with_report(&mut c, &cfg, Some(&[vec![(source, 0), (target, 1)]])).unwrap();
+    assert_eq!(r.placements[&source].position.y, -200);
+    assert_eq!(r.placements[&source].fallback_reason, Some("lock_y"));
+    assert_eq!(r.columns[1], [source]);
+    check(&c);
+}
+
+#[test]
+fn w2_header_reserves_vertical_space_and_respects_a_later_x_lock() {
+    let mut c = Circuit::default();
+    let left = add(&mut c, Kind::Text);
+    let right = add(&mut c, Kind::Text);
+    let body = add(&mut c, Kind::Pin);
+    let mut cfg = LayoutConfig {
+        lock_x: vec![right],
+        text: TextPolicy::Header,
+        ..Default::default()
+    };
+    cfg.lock_y.push(body);
+    let before = c.clone();
+    let error = layout_with_report(&mut c, &cfg, None).unwrap_err();
+    assert_eq!(error.field_path, "lock_y[0]");
+    assert_eq!(c, before);
+    cfg.lock_y.clear();
+    let r = layout_with_report(&mut c, &cfg, None).unwrap();
+    assert_eq!(r.placements[&right].position.x, 0);
+    assert!(r.placements[&left].bounds.1.x < r.placements[&right].bounds.0.x);
+    check(&c);
+}

@@ -20,7 +20,7 @@ fn earlier(a: Limit, b: Limit) -> Limit {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Trial {
     obstacle: Option<Id>,
     fallback: Option<&'static str>,
@@ -333,7 +333,12 @@ impl<'a> Solver<'a> {
         }
     }
 
-    fn nearby(&mut self, id: Id, target: Port) -> Result<Option<Trial>> {
+    fn nearby(
+        &mut self,
+        id: Id,
+        target: Port,
+        header_bottom: Option<i32>,
+    ) -> Result<Option<Trial>> {
         let source = self.parts[&id];
         let r = &self.rules.0[&id];
         let policy = &self.cfg.single_fanout;
@@ -367,7 +372,6 @@ impl<'a> Solver<'a> {
             part.position = anchor + direction.transform(Point::new(-policy.distance, offset));
             let bounds = part.grid_bounds();
             let pos = part.position;
-            trial.obstacle = None;
             axis = "both";
             if r.x.is_some() && pos.x != source.position.x {
                 axis = "x";
@@ -379,6 +383,8 @@ impl<'a> Solver<'a> {
                 trial.fallback = Some("off_grid");
             } else if !supported(pos) || !supported(bounds.0) || !supported(bounds.1) {
                 trial.fallback = Some("coordinate_limit");
+            } else if header_bottom.is_some_and(|bottom| bounds.0.y < bottom) {
+                trial.fallback = Some("header");
             } else if let Some((other, _)) = self.collision(id, bounds)? {
                 trial.obstacle = Some(other);
                 trial.fallback = Some("collision");
@@ -390,6 +396,9 @@ impl<'a> Solver<'a> {
             }
         }
         if policy.mode == FanoutMode::Nearby {
+            if trial.fallback != Some("collision") {
+                trial.obstacle = None;
+            }
             let path = if axis == "both" {
                 "single_fanout"
             } else {
@@ -437,31 +446,31 @@ impl<'a> Solver<'a> {
                 Trial::default(),
             )?;
         }
+        let headers: Vec<_> = self
+            .rules
+            .0
+            .iter()
+            .filter_map(|(&id, r)| r.header.then_some(vec![id]))
+            .collect();
+        let (first, limits) = self.bands(&headers, 0);
+        let mut x = first.map_or(cfg.origin.x, |(n, _)| cfg.origin.x.min(floor(n)));
         let mut top = cfg.origin.y;
-        let mut x = cfg.origin.x;
-        let mut header = false;
-        for (&id, r) in &self.rules.0 {
-            if !r.header {
-                continue;
-            }
-            let p = self.parts[&id];
-            let start = Point::new(
-                if !header && r.x.is_some() {
-                    x.min(p.grid_bounds().0.x)
-                } else {
-                    x
-                },
-                if r.y.is_some() {
-                    cfg.origin.y.min(p.grid_bounds().0.y)
-                } else {
-                    cfg.origin.y
-                },
-            );
-            let end = self.place(id, start, None, None, "header", Trial::default())?;
+        for (i, col) in headers.iter().enumerate() {
+            let id = col[0];
+            let (row, _) = self.rows(col);
+            let y = row.map_or(cfg.origin.y, |(n, _)| cfg.origin.y.min(floor(n)));
+            let end = self.place(
+                id,
+                Point::new(x, y),
+                limits[i],
+                None,
+                "header",
+                Trial::default(),
+            )?;
             x = ceil(end.x + cfg.column_gap);
             top = top.max(ceil(end.y + cfg.row_gap));
-            header = true;
         }
+        let header = (!headers.is_empty()).then_some(top);
         let mut nearby = BTreeMap::new();
         let mut lane = 0;
         if cfg.single_fanout.mode != FanoutMode::Flow {
@@ -478,19 +487,75 @@ impl<'a> Solver<'a> {
                     continue;
                 }
                 let (a, b) = local(self.parts[&id]);
-                lane = lane.max(ceil(b.x - a.x) + GRID);
+                if cfg.single_fanout.mode == FanoutMode::NearbyOrFlow {
+                    lane = lane.max(ceil(b.x - a.x) + GRID);
+                }
                 nearby.insert(id, target);
             }
-            for col in columns.iter_mut() {
+        }
+        // Locked fallback sources must participate in the row and band
+        // reservations. Each retry returns at least one to normal flow.
+        // The collision budget covers the entire solve, including retries.
+        let mut forced = BTreeMap::new();
+        loop {
+            let mut active = columns.to_vec();
+            for col in &mut active {
                 col.retain(|id| !nearby.contains_key(id))
             }
+            let mut fallback = self.flow(&active, header, lane, &forced, ties)?;
+            let mut remaining = Vec::new();
+            let mut retry = false;
+            for (&id, &target) in &nearby {
+                if let Some(trial) = self.nearby(id, target, header)? {
+                    let r = &self.rules.0[&id];
+                    if r.x.is_some() || r.y.is_some() {
+                        forced.insert(id, trial);
+                        retry = true;
+                    } else {
+                        remaining.push((id, trial))
+                    }
+                }
+            }
+            if retry {
+                nearby.retain(|id, _| !forced.contains_key(id));
+                self.placements.retain(|id, _| {
+                    let rule = &self.rules.0[id];
+                    rule.pinned || rule.keep || rule.header
+                });
+                continue;
+            }
+            let next_band = active
+                .iter()
+                .skip(2)
+                .flatten()
+                .map(|&id| (self.placements[&id].bounds.0.x, id))
+                .min();
+            for (id, trial) in remaining {
+                let end = self.place(id, fallback, next_band, None, "fallback", trial)?;
+                fallback.y = ceil(end.y + cfg.row_gap);
+                active[1].push(id);
+            }
+            columns.swap_with_slice(&mut active);
+            return Ok(());
         }
+    }
+
+    fn flow(
+        &mut self,
+        columns: &[Vec<Id>],
+        header: Option<i32>,
+        lane: i32,
+        forced: &BTreeMap<Id, Trial>,
+        ties: &BTreeMap<Id, Port>,
+    ) -> Result<Point> {
+        let cfg = self.cfg;
+        let top = header.unwrap_or(cfg.origin.y);
         let (first, limits) = self.bands(columns, lane);
-        x = first.map_or(cfg.origin.x, |(n, _)| cfg.origin.x.min(floor(n)));
+        let mut x = first.map_or(cfg.origin.x, |(n, _)| cfg.origin.x.min(floor(n)));
         let mut fallback = cfg.origin;
         for (level, col) in columns.iter().enumerate() {
             let (first_row, rows) = self.rows(col);
-            let mut y = if header {
+            let mut y = if header.is_some() {
                 top
             } else {
                 first_row.map_or(top, |(n, _)| top.min(floor(n)))
@@ -498,8 +563,14 @@ impl<'a> Solver<'a> {
             let mut right = x;
             for (i, &id) in col.iter().enumerate() {
                 let explicit = self.rules.0[&id].column.is_some();
-                let reason = if explicit { "explicit" } else { "flow" };
-                let mut trial = Trial::default();
+                let reason = if explicit {
+                    "explicit"
+                } else if forced.contains_key(&id) {
+                    "fallback"
+                } else {
+                    "flow"
+                };
+                let mut trial = forced.get(&id).copied().unwrap_or_default();
                 if explicit
                     && cfg.single_fanout.mode == FanoutMode::NearbyOrFlow
                     && ties.contains_key(&id)
@@ -520,17 +591,6 @@ impl<'a> Solver<'a> {
                 x = ceil(right + cfg.column_gap);
             }
         }
-        let mut remaining = Vec::new();
-        for (id, target) in nearby {
-            if let Some(trial) = self.nearby(id, target)? {
-                remaining.push((id, trial))
-            }
-        }
-        for (id, trial) in remaining {
-            let end = self.place(id, fallback, limits[1], None, "fallback", trial)?;
-            fallback.y = ceil(end.y + cfg.row_gap);
-            columns[1].push(id);
-        }
-        Ok(())
+        Ok(fallback)
     }
 }

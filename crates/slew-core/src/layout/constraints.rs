@@ -19,13 +19,14 @@ impl Rule {
         if self.pinned {
             return &self.paths[0];
         }
-        if self.keep || self.header {
-            return "text";
-        }
         (if axis == "x" { &self.x } else { &self.y })
             .as_deref()
             .or(self.column.as_deref())
-            .unwrap_or("origin")
+            .unwrap_or(if self.keep || self.header {
+                "text"
+            } else {
+                "origin"
+            })
     }
 }
 
