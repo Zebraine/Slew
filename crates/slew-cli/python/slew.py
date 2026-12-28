@@ -14,7 +14,7 @@ import subprocess
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from heapq import heapify, heappop, heappush
 from io import BufferedRWPair
 from itertools import pairwise
@@ -42,6 +42,9 @@ TunnelPolicy: TypeAlias = Literal["never", "global_only", "congested", "auto"]
 RoutingPreset: TypeAlias = Literal["compact", "balanced", "low_crossing", "zero_tunnel"]
 Intent: TypeAlias = Literal["legacy", "strict"]
 WireAction: TypeAlias = Literal["reject", "keep_coordinates", "clear"]
+LayoutConnectivity: TypeAlias = Literal["physical", "explicit", "none", "contacts_only"]
+LayoutText: TypeAlias = Literal["keep", "header", "flow"]
+FanoutMode: TypeAlias = Literal["flow", "nearby", "nearby_or_flow"]
 RouteFallback: TypeAlias = Literal["error", "tunnel"]
 RouteStyle: TypeAlias = Literal["auto", "wire", "tunnel"]
 RouteMode: TypeAlias = Literal["guided", "direct"]
@@ -1246,28 +1249,103 @@ class AppearanceChange(_OwnedChange, _AppearanceFields):
     interface_ports: list[InterfacePort]
 
 
-class _LayoutFields(TypedDict, total=False):
-    """Placement options supplied by the caller."""
+class PartialColumn(TypedDict):
+    """An ordered prefix of component selectors at one logical level."""
 
-    columns: list[list[ItemSelector]]
-    keep_facing: list[ItemSelector]
-    origin: list[int]
-    column_gap: int
-    row_gap: int
-    place_single_fanout_constants: bool
-    clear_wires: bool
-    wire_action: WireAction
+    index: int
+    members: Sequence[Target]
+
+
+class LayoutColumn(TypedDict):
+    """CircuitBuilder version of PartialColumn using local component handles."""
+
+    index: int
+    members: Sequence[ComponentRef]
+
+
+class _FanoutOptions(TypedDict, total=False):
+    """Perpendicular offsets are tried in request order, in world units."""
+
+    distance: int
+    offsets: Sequence[int]
+    rotate: bool
+
+
+class SingleFanout(_FanoutOptions):
+    """Single-consumer Constant, Power and Ground placement policy."""
+
+    mode: FanoutMode
+
+
+class EffectiveFanout(TypedDict):
+    """Resolved source policy including defaults."""
+
+    mode: FanoutMode
+    distance: int
+    offsets: list[int]
+    rotate: bool
+
+
+class LayoutSearch(TypedDict):
+    """Performed obstacle probes and limits of the placement pass."""
+
+    probes: int
+    probe_limit: int
+    coordinate_limit: int
+    max_level: int
+    max_offsets: int
+
+
+class LayoutTieBreak(TypedDict):
+    """Deterministic ordering of graph sweeps and source trials."""
+
+    sweeps: int
+    order: list[str]
+    nearby_order: str
+
+
+class LayoutContact(TypedDict):
+    """Terminal pairs [component, port] at a fixed point before and after layout."""
+
+    position: list[int]
+    wires: list[int]
+    before: list[list[int]]
+    after: list[list[int]]
+
+
+class _LayoutFields(TypedDict, total=False):
+    """Explicit constraints and fixed-wire diagnostics when applicable."""
+
+    nets: list[list[Endpoint]]
+    columns: list[list[Target]]
+    partial_columns: list[PartialColumn]
+    wire_warning: str
+    contact_changes: list[LayoutContact]
 
 
 class LayoutChange(_OwnedChange, _LayoutFields):
-    """Logical order, chosen placements and edit counts."""
+    """Effective constraints, chosen placements and edit counts."""
 
     op: Literal["layout_circuit"]
-    nets: list[list[Endpoint]]
-    pinned: list[ItemSelector]
-    ordered_columns: list[list[int]]
-    placements: list[PlannedPlacement]
     moved_components: int
+    wire_action: WireAction
+    connectivity: LayoutConnectivity
+    pinned: list[Target]
+    lock_x: list[Target]
+    lock_y: list[Target]
+    keep_facing: list[Target]
+    origin: list[int]
+    column_gap: int
+    row_gap: int
+    text: LayoutText
+    single_fanout: EffectiveFanout
+    ordered_columns: list[list[int]]
+    inferred_columns: list[list[int]]
+    empty_levels: list[int]
+    displaced_edges: list[list[int]]
+    tie_break: LayoutTieBreak
+    layout_search: LayoutSearch
+    placements: list[PlannedPlacement]
     cleared_wires: int
 
 
@@ -1884,9 +1962,19 @@ class PlannedPlacement(TypedDict):
     rotated: bool
     column: int | None
     row: int | None
-    reason: str
+    inferred_column: int | None
+    inferred_row: int | None
+    reason: Literal["pinned", "keep", "header", "explicit", "flow", "nearby", "fallback"]
+    bounds: list[list[int]]
     pinned: bool
     keep_facing: bool
+    lock_x: bool
+    lock_y: bool
+    selector_paths: list[str]
+    obstacle: int | None
+    fallback_reason: str | None
+    nearby_target: list[int] | None
+    nearby_offset: int | None
 
 
 class PlannedBoundary(TypedDict):
@@ -1925,8 +2013,30 @@ class Proposal(TypedDict, total=False):
     instance_id: int
     instance_agent_id: str
     boundary_pins: list[BoundaryPin]
+    wire_action: WireAction
+    connectivity: LayoutConnectivity
+    pinned: list[Target]
+    lock_x: list[Target]
+    lock_y: list[Target]
+    keep_facing: list[Target]
+    origin: list[int]
+    column_gap: int
+    row_gap: int
+    text: LayoutText
+    single_fanout: EffectiveFanout
     ordered_columns: list[list[int]]
+    inferred_columns: list[list[int]]
+    empty_levels: list[int]
+    displaced_edges: list[list[int]]
+    tie_break: LayoutTieBreak
+    layout_search: LayoutSearch
     placements: list[PlannedPlacement]
+    cleared_wires: int
+    nets: list[list[Endpoint]]
+    columns: list[list[Target]]
+    partial_columns: list[PartialColumn]
+    wire_warning: str
+    contact_changes: list[LayoutContact]
     candidate_ids: list[int]
     exclusions: list[Exclusion]
     boundaries: list[PlannedBoundary]
@@ -2671,6 +2781,12 @@ class ErrorDetails(RouteFailure, total=False):
     nearest: list[int]
     axis: Literal["x", "y"]
     missing_pins: list[int]
+    wire_count: int
+    axes: list[Literal["x", "y"]]
+    bounds: list[list[list[int]]]
+    selector_paths: list[str]
+    layout_search: LayoutSearch
+    component_ids: list[int]
     segments: list[SegmentWitness]
     definition: int
     limit_bytes: int
@@ -3753,8 +3869,12 @@ class _LayoutInput(TypedDict, total=False):
     origin: Point
     column_gap: int
     row_gap: int
-    place_single_fanout_constants: bool
-    clear_wires: bool
+    partial_columns: Sequence[PartialColumn]
+    lock_x: Sequence[Target]
+    lock_y: Sequence[Target]
+    connectivity: LayoutConnectivity
+    text: LayoutText
+    single_fanout: FanoutMode | SingleFanout
     wire_action: WireAction
 
 
@@ -4602,6 +4722,9 @@ _INTEGER_FIELDS: frozenset[str] = frozenset(
         "contents",
         "column_gap",
         "row_gap",
+        "index",
+        "distance",
+        "offsets",
         "max_wire_length",
         "max_wire_span",
         "max_crossings",
@@ -5039,8 +5162,12 @@ class PatchBuilder:
         origin: Point | None = None,
         column_gap: int | None = None,
         row_gap: int | None = None,
-        place_single_fanout_constants: bool | None = None,
-        clear_wires: bool | None = None,
+        partial_columns: Sequence[PartialColumn] | None = None,
+        lock_x: Sequence[Target] | None = None,
+        lock_y: Sequence[Target] | None = None,
+        connectivity: LayoutConnectivity | None = None,
+        text: LayoutText | None = None,
+        single_fanout: FanoutMode | SingleFanout | None = None,
         wire_action: WireAction | None = None,
     ) -> PatchBuilder:
         """Place components using explicit endpoint lists or current connectivity."""
@@ -5054,8 +5181,12 @@ class PatchBuilder:
             origin=origin,
             column_gap=column_gap,
             row_gap=row_gap,
-            place_single_fanout_constants=place_single_fanout_constants,
-            clear_wires=clear_wires,
+            partial_columns=partial_columns,
+            lock_x=lock_x,
+            lock_y=lock_y,
+            connectivity=connectivity,
+            text=text,
+            single_fanout=single_fanout,
             wire_action=wire_action,
         )
 
@@ -5350,15 +5481,23 @@ class PatchBuilder:
 class LayoutConfig:
     """Place logic on a 10-unit grid. Both gaps accept multiples of 10 from 20 to 1000.
 
-    Use wire_action="reject" to protect wired sheets. Omission keeps legacy wire coordinates.
+    Wired sheets are protected by default. Omit nets for physical connectivity
+    or supply an empty sequence for zero edges. Selectors belong to one builder.
     """
 
     origin: Point = (40, 40)
     column_gap: int = 100
     row_gap: int = 60
-    place_single_fanout_constants: bool = True
-    clear_wires: bool | None = None
-    wire_action: WireAction | None = None
+    wire_action: WireAction = "reject"
+    connectivity: LayoutConnectivity | None = None
+    text: LayoutText = "keep"
+    single_fanout: FanoutMode | SingleFanout = "flow"
+    pinned: Sequence[ComponentRef] | None = None
+    columns: Sequence[Sequence[ComponentRef]] | None = None
+    partial_columns: Sequence[LayoutColumn] | None = None
+    lock_x: Sequence[ComponentRef] | None = None
+    lock_y: Sequence[ComponentRef] | None = None
+    keep_facing: Sequence[ComponentRef] | None = None
 
 
 @dataclass(frozen=True)
@@ -6291,20 +6430,48 @@ class CircuitBuilder:
         config: LayoutConfig = LayoutConfig(),
         *,
         columns: Sequence[Sequence[ComponentRef]] | None = None,
+        partial_columns: Sequence[LayoutColumn] | None = None,
+        lock_x: Sequence[ComponentRef] | None = None,
+        lock_y: Sequence[ComponentRef] | None = None,
         keep_facing: Sequence[ComponentRef] | None = None,
+        wire_action: WireAction | None = None,
+        connectivity: LayoutConnectivity | None = None,
+        text: LayoutText | None = None,
+        single_fanout: FanoutMode | SingleFanout | None = None,
     ) -> None:
-        """Place components from logical nets or current connectivity. Pinned bodies keep their positions."""
+        """Place this sheet. Explicit arguments override matching config fields."""
+
+        def targets(refs: Sequence[ComponentRef] | None) -> list[Target] | None:
+            return None if refs is None else [self._target(c) for c in refs]
+
+        if columns is None:
+            columns = config.columns
+        if partial_columns is None:
+            partial_columns = config.partial_columns
+        partial: list[PartialColumn] | None = None
+        if partial_columns is not None:
+            partial = [
+                {"index": col["index"], "members": [self._target(c) for c in col["members"]]}
+                for col in partial_columns
+            ]
         self._patch.layout_circuit(
             self.selector,
             None if nets is None else [self._endpoints(net) for net in nets],
-            pinned=None if pinned is None else [self._target(c) for c in pinned],
+            pinned=targets(config.pinned if pinned is None else pinned),
             columns=None
             if columns is None
             else [[self._target(c) for c in col] for col in columns],
-            keep_facing=None
-            if keep_facing is None
-            else [self._target(c) for c in keep_facing],
-            **asdict(config),
+            partial_columns=partial,
+            lock_x=targets(config.lock_x if lock_x is None else lock_x),
+            lock_y=targets(config.lock_y if lock_y is None else lock_y),
+            keep_facing=targets(config.keep_facing if keep_facing is None else keep_facing),
+            wire_action=config.wire_action if wire_action is None else wire_action,
+            connectivity=config.connectivity if connectivity is None else connectivity,
+            text=config.text if text is None else text,
+            single_fanout=config.single_fanout if single_fanout is None else single_fanout,
+            origin=config.origin,
+            column_gap=config.column_gap,
+            row_gap=config.row_gap,
         )
 
     def _taps(self, taps: Sequence[Tap] | None) -> list[TapRequest] | None:

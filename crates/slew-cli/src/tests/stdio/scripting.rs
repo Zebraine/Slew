@@ -1470,7 +1470,8 @@ def verify(change: s.PatchChange) -> None:
         assert "groups" in change and "boundaries" in change["groups"][0]
 
 assert {"ordered_columns","placements"} <= s.LayoutChange.__required_keys__
-assert {"columns","keep_facing"} <= s.LayoutChange.__optional_keys__
+assert {"columns","partial_columns","nets"} <= s.LayoutChange.__optional_keys__
+assert {"keep_facing","lock_x","lock_y","connectivity","single_fanout"} <= s.LayoutChange.__required_keys__
 assert "slots" in s.ExtractChange.__required_keys__
 assert {"generated_components","boundary_pins","slots"} <= s.ExtractedGroup.__required_keys__
 with s.managed() as ctx, ctx.client.create("selectors.lrs") as p:
@@ -1809,7 +1810,13 @@ p.edit_pla(2,cells=({"plane":"and","column":0,"row":0,"value":"direct"},{"plane"
 p.route_nets(1,[{"endpoints":[{"id":1,"port":0},{"label":"Output","port":"in"}]}],policy={"preset":"balanced"})
 p.update_appearance(1,bindings=[{"pin":{"alias":"in"},"position":(0,10)}])
 op:s.PatchOp={"op":"write_rom","circuit":1,"target":{"id":1},"words":[1],"mode":"replace","address":0}
-plan:s.PlanOp={"op":"layout_circuit","owner_agent_id":"k-example","pinned":[{"alias":"in"}]}
+plan:s.PlanOp={"op":"layout_circuit","owner_agent_id":"k-example","pinned":[{"alias":"in"}],
+    "partial_columns":[{"index":3,"members":[{"id":2}]}],"lock_x":[{"id":2}],"text":"flow",
+    "single_fanout":{"mode":"nearby_or_flow","offsets":[0,-10],"rotate":False},"connectivity":"none"}
+p.layout_circuit(1, [], lock_y=[{"id":2}], single_fanout="flow", wire_action="clear")
+sheet=s.CircuitBuilder(p,1)
+component=sheet.component(1)
+sheet.layout(config=s.LayoutConfig(lock_x=[component],text="header"),partial_columns=[{"index":1,"members":[component]}])
 snapshot:tuple[s.PatchOp,...]=p.ops
 result=cast(s.PatchResult,json.loads('{"identity":{"objects":[]},"changes":[]}'))
 for obj in result["identity"]["objects"]:
@@ -1817,6 +1824,11 @@ for obj in result["identity"]["objects"]:
 for change in result["changes"]:
     if change["op"]=="edit_pla":
         cells:list[s.PlaCell]=change["cells"]
+    if change["op"]=="layout_circuit":
+        distance:int=change["single_fanout"]["distance"]
+        col:int|None=change["placements"][0]["inferred_column"]
+        if "contact_changes" in change:
+            wires:list[int]=change["contact_changes"][0]["wires"]
 if "diff" in result:
     for delta in result["diff"]["fields"]:
         if delta["field"]=="rom_range":
@@ -1843,6 +1855,13 @@ p.connect_ports({"port":0},{"id":2,"port":0})
 p.add_plugin("tool",(0,0),properties={"bad":3})
 p.update_appearance(1,bindings=[{"pin":{"id":1},"side":"east"}])
 p.move_component((0,0),id=1)
+p.layout_circuit(1, lock_x=[1])
+p.layout_circuit(1, single_fanout={"rotate":True})
+p.layout_circuit(1, single_fanout={"mode":"nearby","distance":"20"})
+s.LayoutConfig(text="top")
+s.LayoutConfig(connectivity="auto")
+bad:s.PlanOp={"op":"layout_circuit","circuit":1,"partial_columns":[{"index":3,"members":[1]}]}
+bad2:s.PatchOp={"op":"layout_circuit","circuit":1,"wire_action":"keep"}
 plan:s.PlanOp={"op":"remove_circuit","id":1}
 op:s.PatchOp={"op":"typo","circuit":1}
 rom:s.PatchOp={"op":"write_rom","circuit":1,"target":{"id":1},"mode":"overlay","address":0,"words":[2],"hex_path":"a"}
@@ -1885,4 +1904,64 @@ rom:s.PatchOp={"op":"write_rom","circuit":1,"target":{"id":1},"mode":"overlay","
         rejected.insert(d["range"]["start"]["line"].as_u64().unwrap() as usize);
     }
     assert_eq!(rejected, (2..negative.lines().count()).collect());
+}
+
+#[test]
+fn w2_layout_builders_snapshot_options_and_replay_the_actual_solution() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("layout.py"),
+        r#"
+import slew as s
+with s.managed() as ctx, ctx.client.create("placement.lrs",id_seed="w2") as p:
+    before=p.snapshot()
+    patch=s.PatchBuilder()
+    sheet=s.CircuitBuilder(patch,1)
+    note=sheet.add("Text",(100,500),props={"text":"title"})
+    source=sheet.add("Constant",(0,0),facing="north")
+    gate=sheet.add("NOT Gate",(300,300))
+    output=sheet.add("LED",(900,350))
+    offsets=[40,0]
+    config=s.LayoutConfig(single_fanout={"mode":"nearby","distance":100,"offsets":offsets},
+        lock_x=[gate],partial_columns=[{"index":4,"members":[gate]}])
+    sheet.layout([s.NetSpec([source[0],gate[1]]),[gate[0],output[0]]],
+        config=config,keep_facing=[source],lock_y=[output])
+    offsets.clear()
+    op=patch.pop_plan()
+    assert op["single_fanout"]["offsets"]==(40,0)
+    proposal=p.plan(op,after=patch)["proposal"]
+    assert p.snapshot()==before
+    assert proposal["wire_action"]=="reject" and proposal["connectivity"]=="explicit"
+    assert proposal["ordered_columns"]==[[],[],[],[4],[3]]
+    assert proposal["empty_levels"]==[0,1,2] and proposal["displaced_edges"]==[[3,4]]
+    assert proposal["tie_break"]["order"]==["barycenter","component_id"]
+    t,c,g,y=proposal["placements"]
+    assert t["reason"]=="keep" and t["position"]==[100,500] and t["column"] is None
+    assert c["reason"]=="nearby" and c["nearby_offset"]==40 and c["nearby_target"]==[3,1]
+    assert c["column"] is None and c["row"] is None and c["inferred_column"]==1
+    assert c["keep_facing"] and c["facing"]=="north" and not c["rotated"]
+    assert g["position"][0]==300 and y["position"][1]==350
+    assert g["column"]==4 and g["inferred_column"]==2
+    ops=patch.ops+(op,)
+    preview=p.patch(ops,dry_run=True)
+    assert p.snapshot()==before
+    replay=p.patch(ops)
+    assert preview["changes"]==replay["changes"] and proposal==replay["changes"][-1]
+    simple=s.PatchBuilder()
+    simple.layout_circuit(1,[],text="flow",partial_columns=[{"index":0,"members":[{"id":1}]}])
+    other=p.plan(simple.pop_plan())["proposal"]
+    assert other["connectivity"]=="explicit" and other["placements"][0]["column"]==0
+    for bad in ({"partial_columns":[{"index":True,"members":[{"id":1}]}]},
+                {"single_fanout":{"mode":"nearby","offsets":[False]}}):
+        try: simple.layout_circuit(1,**bad)
+        except TypeError: pass
+        else: raise AssertionError(bad)
+    try: s.CircuitBuilder(simple,1).layout(config=config)
+    except ValueError: pass
+    else: raise AssertionError("accepted handles from another patch")
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "layout.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
 }

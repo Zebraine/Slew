@@ -538,7 +538,16 @@ class Sheet:
             ]
             print(f"Routing {self.name} ({len(requests)} nets)", flush=True)
             if self.name != MAIN:
-                circuit.layout(requests, config=sdk.LayoutConfig(column_gap=180, row_gap=80))
+                circuit.layout(
+                    requests,
+                    config=sdk.LayoutConfig(
+                        column_gap=180,
+                        row_gap=80,
+                        connectivity="explicit",
+                        text="header",
+                        single_fanout="nearby_or_flow",
+                    ),
+                )
             circuit.route_nets(requests)
 
 
@@ -610,7 +619,8 @@ def arrange_dashboard(
     patch = sdk.PatchBuilder(main.id, policy=policy)
     dashboard = sdk.CircuitBuilder(patch, main.id)
     dashboard.layout(
-        pinned=[dashboard.component(i) for i in parts], config=sdk.LayoutConfig(clear_wires=True)
+        pinned=[dashboard.component(i) for i in parts],
+        config=sdk.LayoutConfig(wire_action="clear", connectivity="physical"),
     )
     # Keep the dashboard's controls and readouts. Redistribute them around
     # the two boxes so each stage's PC and instruction have short local runs.
