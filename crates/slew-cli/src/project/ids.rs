@@ -79,6 +79,8 @@ pub(super) struct BatchIds<'a> {
     seed: &'a str,
     issued: &'a Issued,
     pub(super) fresh: HashSet<u128>,
+    pub(super) wires: BTreeMap<Id, BTreeMap<Id, BTreeSet<Id>>>,
+    pub(super) moved: BTreeMap<(Id, Id), (Id, Id)>,
 }
 
 impl<'a> BatchIds<'a> {
@@ -87,6 +89,8 @@ impl<'a> BatchIds<'a> {
             seed,
             issued,
             fresh: HashSet::new(),
+            wires: Default::default(),
+            moved: Default::default(),
         }
     }
 
@@ -134,6 +138,16 @@ impl<'a> BatchIds<'a> {
             }
         }
         let mapped = circuit.normalize_wires();
+        let history = self.wires.entry(owner).or_default();
+        for survivors in history.values_mut() {
+            *survivors = survivors
+                .iter()
+                .flat_map(|id| mapped.get(id).into_iter().flatten().copied())
+                .collect();
+        }
+        for (&id, next) in &mapped {
+            history.entry(id).or_insert_with(|| next.clone());
+        }
         for wire in &circuit.wires {
             circuit.agent_ids.items.entry(wire.id).or_insert_with(|| {
                 provisional.get(&wire.id).copied().unwrap_or_else(|| {

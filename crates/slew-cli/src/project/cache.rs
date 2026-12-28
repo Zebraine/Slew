@@ -210,6 +210,8 @@ impl Session {
         let encoded = super::saveable(&project, &path)?.len();
         Ok(Self {
             path,
+            revision: 0,
+            dirty: true,
             sha256: None,
             id_seed,
             wasm_cache,
@@ -230,6 +232,8 @@ impl Session {
         let source = cache.source(&path, &bytes, &sha256)?;
         Ok(Self {
             path,
+            revision: 0,
+            dirty: false,
             sha256: Some(sha256),
             id_seed: None,
             wasm_cache,

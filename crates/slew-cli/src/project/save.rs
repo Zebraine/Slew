@@ -62,6 +62,7 @@ impl Session {
             validate_hash(hash)?;
         }
         let bytes = super::saveable(&self.project, &self.path)?;
+        let next = self.next_revision()?;
         let _guard = lock_target(&self.path).map_err(write_error)?;
         let original = self
             .sha256
@@ -76,7 +77,12 @@ impl Session {
         };
         // None requires absence at publication, even if another session created the target.
         replace_checked(&self.path, &bytes, original.as_deref(), None).map_err(write_error)?;
-        self.sha256 = Some(digest::sha256(&bytes));
+        let hash = digest::sha256(&bytes);
+        if self.dirty || self.sha256.as_ref() != Some(&hash) {
+            self.revision = next;
+        }
+        self.dirty = false;
+        self.sha256 = Some(hash);
         Ok(
             json!({"session_id":id,"saved":true,"path":self.path,"source_sha256":self.sha256,"backup_path":backup_path}),
         )

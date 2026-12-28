@@ -140,11 +140,15 @@ pub enum Request {
     },
     ProjectSnapshot {
         session: String,
+        #[serde(default, deserialize_with = "supplied")]
+        circuit: Option<Value>,
+        #[serde(default, deserialize_with = "supplied")]
+        fields: Option<Vec<String>>,
     },
     ProjectPatch {
         session: String,
-        dry_run: bool,
-        expected_sha256: Option<String>,
+        #[serde(flatten)]
+        options: project::patch::Options,
         ops: Vec<ProjectOp>,
     },
     ProjectSave {
@@ -320,7 +324,7 @@ impl Request {
             Self::ProjectNetlist { session, .. }
             | Self::ProjectMetrics { session, .. }
             | Self::ProjectCheck { session, .. }
-            | Self::ProjectSnapshot { session }
+            | Self::ProjectSnapshot { session, .. }
             | Self::ProjectPatch { session, .. }
             | Self::ProjectConvert { session, .. }
             | Self::ProjectSave { session, .. }
@@ -509,20 +513,13 @@ impl Service {
             }
             Request::ProjectPatch {
                 session,
-                dry_run,
-                expected_sha256,
+                options,
                 ops,
             } => self
                 .sessions
                 .get_mut(&session)
                 .ok_or_else(unknown_session)?
-                .patch(
-                    &session,
-                    expected_sha256.as_deref(),
-                    dry_run,
-                    &ops,
-                    self.root.as_ref(),
-                ),
+                .patch(&session, options, &ops, self.root.as_ref()),
             Request::ProjectConvert {
                 session,
                 output,
@@ -603,11 +600,15 @@ impl Service {
                 .ok_or_else(unknown_session)?
                 .inspecting()
                 .check(circuit.as_ref(), detail.as_deref()),
-            Request::ProjectSnapshot { session } => self
+            Request::ProjectSnapshot {
+                session,
+                circuit,
+                fields,
+            } => self
                 .sessions
                 .get(&session)
                 .ok_or_else(unknown_session)?
-                .snapshot(&session),
+                .snapshot(&session, circuit.as_ref(), fields.as_deref()),
             Request::SimulationOpen { session, circuit } => {
                 let doc = self
                     .sessions

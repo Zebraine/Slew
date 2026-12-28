@@ -1,6 +1,8 @@
 //! A batch operates on one disposable clone. Existing core edit policies own all ID allocation and routing.
 mod appearance;
+mod axes;
 pub(crate) mod connect;
+mod diff;
 mod extract;
 mod layout;
 use super::{
@@ -47,7 +49,7 @@ pub enum ProjectOp {
             skip_serializing_if = "Option::is_none"
         )]
         circuit_target_alias: Option<String>,
-        position: [i32; 2],
+        position: Value,
         #[serde(default)]
         properties: Map<String, Value>,
     },
@@ -58,7 +60,7 @@ pub enum ProjectOp {
         scope: Scope,
         #[serde(flatten)]
         target: Reference,
-        position: [i32; 2],
+        position: Value,
     },
     UpdateComponent {
         #[serde(flatten)]
@@ -76,8 +78,8 @@ pub enum ProjectOp {
     AddWire {
         #[serde(flatten)]
         scope: Scope,
-        from: [i32; 2],
-        to: [i32; 2],
+        from: Value,
+        to: Value,
     },
     ConnectPorts {
         #[serde(flatten)]
@@ -285,13 +287,18 @@ impl ProjectOp {
                 } else {
                     *circuit_id
                 };
-                let at = point(*position)?;
+                let at = Point::ZERO;
                 let mut c =
                     new_component(project, cid, name, target, circuit_agent_id.as_deref(), at)?;
                 apply_properties(&mut c, properties, change)?;
-                if c.position != at {
+                let mut axes = axes::Axes::new(project, cid, aliases);
+                let resolved = axes.point(position, Some(&c), "position")?;
+                if properties.contains_key("position") && c.position != resolved {
                     return Err(invalid("Conflicting component positions in add_component."));
                 }
+                c.position = resolved;
+                change["position"] = json!(super::point(resolved));
+                axes.record(change);
                 slew_file::validate_component(&c, project).map_err(invalid)?;
                 super::geometry::placed(&c, change);
                 let facing = c.facing;
@@ -306,7 +313,11 @@ impl ProjectOp {
             AddPlugin(add) => {
                 let cid = add.scope.required(project, aliases)?;
                 change["circuit"] = cid.into();
-                let c = add.build(project, manifests, root)?;
+                let mut c = add.build(project, manifests, root)?;
+                let mut axes = axes::Axes::new(project, cid, aliases);
+                c.position = axes.point(&add.position, Some(&c), "position")?;
+                change["position"] = json!(super::point(c.position));
+                axes.record(change);
                 slew_file::validate_component(&c, project).map_err(invalid)?;
                 super::geometry::placed(&c, change);
                 let facing = c.facing;
@@ -355,7 +366,11 @@ impl ProjectOp {
                 pin_edit = old.kind == Kind::Pin;
                 match self {
                     MoveComponent { position, .. } => {
-                        let delta = point(*position)? - old.position;
+                        let mut axes = axes::Axes::new(project, cid, aliases);
+                        let at = axes.point(position, Some(old), "position")?;
+                        axes.record(change);
+                        change["position"] = json!(super::point(at));
+                        let delta = at - old.position;
                         circuit(project, cid)?.move_selection(&BTreeSet::from([id]), delta);
                     }
                     UpdateComponent { properties, .. } => {
@@ -377,9 +392,15 @@ impl ProjectOp {
             AddWire { scope, from, to } => {
                 let cid = scope.required(project, aliases)?;
                 change["circuit"] = cid.into();
+                let mut axes = axes::Axes::new(project, cid, aliases);
+                let a = axes.point(from, None, "from")?;
+                let b = axes.point(to, None, "to")?;
+                axes.record(change);
+                change["from"] = json!(super::point(a));
+                change["to"] = json!(super::point(b));
                 let circuit = circuit(project, cid)?;
                 let id = circuit
-                    .add_wire(point(*from)?, point(*to)?)
+                    .add_wire(a, b)
                     .ok_or_else(|| invalid("A wire requires distinct orthogonal endpoints."))?;
                 ids.add_item(circuit, AgentIdKind::Wire, id, change);
                 // The owner itself may be removed before final normalization.
@@ -512,6 +533,7 @@ fn remap(owner: Id, changes: &mut [Change], mapped: &BTreeMap<Id, BTreeSet<Id>>)
 }
 
 struct Preview {
+    projection: Value,
     encoded: usize,
     project: std::sync::Arc<Project>,
     changes: Vec<Value>,
@@ -525,6 +547,7 @@ fn preview(
     session_id: &str,
     ops: &[ProjectOp],
     root: Option<&Root>,
+    options: &Options,
 ) -> Result<Preview> {
     let original = &session.project;
     let mut edited = original.clone();
@@ -623,24 +646,56 @@ fn preview(
         }
     }
     let encoded = super::saveable(candidate, &session.path)?.len();
+    let projection = diff::project(session, candidate, &aliases, &ids, options)?;
     Ok(Preview {
+        projection,
         encoded,
         project: edited,
         changes: changes.into_iter().map(|c| c.value).collect(),
         allocated: ids.fresh,
     })
 }
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Options {
+    #[serde(default)]
+    dry_run: bool,
+    expected_sha256: Option<String>,
+    #[serde(default, deserialize_with = "crate::supplied")]
+    expected_revision: Option<u64>,
+    #[serde(default)]
+    inspect: Vec<String>,
+}
+
 impl Session {
     pub fn patch(
         &mut self,
         id: &str,
-        expected: Option<&str>,
-        dry_run: bool,
+        options: Options,
         ops: &[ProjectOp],
         root: Option<&Root>,
     ) -> Result<Value> {
-        self.check_editable(expected)?;
-        let previewed = match preview(self, id, ops, root) {
+        let dry_run = options.dry_run;
+        if let Some(expected) = options.expected_revision
+            && expected != self.revision
+        {
+            let mut error = Error::new(
+                "conflict",
+                "Expected revision differs from the live session.",
+            );
+            error.details = json!({"expected_revision":expected,"actual_revision":self.revision});
+            return Err(error);
+        }
+        if options.inspect.iter().any(|k| {
+            !matches!(
+                k.as_str(),
+                "diff" | "final" | "check" | "netlist" | "metrics"
+            )
+        }) {
+            return Err(Error::invalid("Unknown patch inspection."));
+        }
+        self.check_editable(options.expected_sha256.as_deref())?;
+        let previewed = match preview(self, id, ops, root, &options) {
             Ok(result) => result,
             Err(mut failure) if !ops.is_empty() && failure.details.get("op_index").is_none() => {
                 // Aggregate codec or topology limits can surface only after normalization.
@@ -648,7 +703,7 @@ impl Session {
                 let (mut good, mut bad) = (0, ops.len());
                 while bad - good > 1 {
                     let mid = good + (bad - good) / 2;
-                    match preview(self, id, &ops[..mid], root) {
+                    match preview(self, id, &ops[..mid], root, &Options::default()) {
                         Ok(_) => good = mid,
                         Err(_) => bad = mid,
                     }
@@ -661,6 +716,13 @@ impl Session {
             Err(e) => return Err(e),
         };
         let changed = previewed.project != self.project;
+        let base_revision = self.revision;
+        let revision = if changed || !previewed.allocated.is_empty() {
+            self.next_revision()?
+        } else {
+            self.revision
+        };
+        let dirty = self.dirty || changed;
         if !dry_run {
             if changed {
                 self.source = super::cache::source_lease(
@@ -673,9 +735,18 @@ impl Session {
                 self.simulation = None;
             }
             self.issued.commit(previewed.allocated);
+            self.revision = revision;
+            self.dirty = dirty;
         }
-        Ok(
-            json!({"session_id":id,"source_sha256":self.sha256,"dry_run":dry_run,"changed":changed,"changes":previewed.changes}),
-        )
+        let mut reply = previewed.projection;
+        reply["session_id"] = id.into();
+        reply["source_sha256"] = json!(self.sha256);
+        reply["dry_run"] = dry_run.into();
+        reply["changed"] = changed.into();
+        reply["base_revision"] = base_revision.into();
+        reply["revision"] = revision.into();
+        reply["dirty"] = dirty.into();
+        reply["changes"] = previewed.changes.into();
+        Ok(reply)
     }
 }

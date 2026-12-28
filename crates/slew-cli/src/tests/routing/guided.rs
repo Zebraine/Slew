@@ -111,7 +111,7 @@ fn guide_errors_identify_the_failing_net_and_roll_back_the_patch() {
     let b = json!({"alias":"b","port":0});
     for (fields, code, waypoint, conflict) in [
         (
-            json!({"waypoints":[[30,30],{"x":40,"y":60}]}),
+            json!({"waypoints":[[30,30],{"x":40,"y":60,"z":0}]}),
             "invalid_arguments",
             json!(1),
             Value::Null,
@@ -206,7 +206,7 @@ fn connect_net_accepts_two_terminals_and_rejects_ambiguous_or_malformed_guides()
         json!({"corner":null}),
         json!({"waypoints":null}),
         json!({"waypoints":[[40]]}),
-        json!({"waypoints":[{"x":30,"y":20}]}),
+        json!({"waypoints":[{"x":30,"y":20,"z":0}]}),
         json!({"waypoints":[{"via_x":20}]}),
     ] {
         let mut bad = ops.clone();

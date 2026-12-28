@@ -193,6 +193,7 @@ impl Spec {
             let mut item =
                 json!({"circuit":child,"source_id":old,"position":coords(part.position)});
             mapping.insert(old, add(project, child, part, ids, &mut item)?);
+            ids.moved.insert((owner, old), (child, mapping[&old]));
             moved.push(item);
         }
         change["moved_components"] = moved.into();

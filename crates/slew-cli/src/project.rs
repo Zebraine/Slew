@@ -30,6 +30,8 @@ pub(crate) struct Session {
     checkpoints: checkpoint::Checkpoints,
     pub path: PathBuf,
     pub wasm_cache: Option<PathBuf>,
+    revision: u64,
+    dirty: bool,
     sha256: Option<String>,
     id_seed: Option<String>,
     warnings: Vec<String>,
@@ -102,17 +104,56 @@ impl Session {
         }
         summary
     }
-    pub fn snapshot(&self, id: &str) -> Result<Value> {
+    fn next_revision(&self) -> Result<u64> {
+        self.revision
+            .checked_add(1)
+            .ok_or_else(|| Error::new("conflict", "Session revision exhausted."))
+    }
+    pub fn snapshot(
+        &self,
+        id: &str,
+        selector: Option<&Value>,
+        fields: Option<&[String]>,
+    ) -> Result<Value> {
+        let selected = selector.map(|v| self.circuit_id(v)).transpose()?;
+        let identity = ["id", "agent_id", "name", "main"];
+        let allowed = [
+            "label",
+            "custom_appearance",
+            "components",
+            "wires",
+            "interface_ports",
+            "interface_bounds",
+            "interface_size",
+            "appearance",
+            "plugin_sources",
+        ];
+        if let Some(field) = fields
+            .into_iter()
+            .flatten()
+            .find(|key| !identity.contains(&key.as_str()) && !allowed.contains(&key.as_str()))
+        {
+            return Err(Error::invalid(format!("Unknown snapshot field {field}.")));
+        }
+        let wants = |field: &str| fields.is_none_or(|keys| keys.iter().any(|k| k == field));
         let mut result = self.summary(id);
+        result["revision"] = self.revision.into();
+        result["dirty"] = self.dirty.into();
         result["saved"] = self.sha256.is_some().into();
         let mut circuits = Vec::with_capacity(self.project.circuits.len());
         let mut manifests = instances::Manifests::new(&self.path, self.wasm_cache.as_deref());
-        for def in &self.project.circuits {
+        for def in self
+            .project
+            .circuits
+            .iter()
+            .filter(|d| selected.is_none_or(|s| s == d.id))
+        {
             let ids = &def.circuit.agent_ids;
             let components: Vec<_> = def
                 .circuit
                 .components
                 .iter()
+                .filter(|_| wants("components"))
                 .map(|c| {
                     let mut data = component(c)?;
                     data["agent_id"] = AgentIdKind::Component.encode(ids.items[&c.id]).into();
@@ -126,6 +167,7 @@ impl Session {
                 .circuit
                 .wires
                 .iter()
+                .filter(|_| wants("wires"))
                 .map(|wire| wire_summary(wire, ids))
                 .collect();
             let interface = def.interface();
@@ -137,10 +179,16 @@ impl Session {
                 "components": components, "wires": wires, "interface_ports": interface_ports(&interface)
             });
             appearance::describe(&interface, &mut circuit);
+            circuit
+                .as_object_mut()
+                .unwrap()
+                .retain(|key, _| identity.contains(&key.as_str()) || wants(key));
             circuits.push(circuit);
         }
         result["circuits"] = circuits.into();
-        result["plugin_sources"] = json!(self.project.plugin_sources);
+        if wants("plugin_sources") {
+            result["plugin_sources"] = json!(self.project.plugin_sources);
+        }
         Ok(result)
     }
 }

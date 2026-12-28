@@ -187,6 +187,50 @@ pub struct GuideOptions {
 }
 
 impl GuideOptions {
+    fn resolved(
+        &self,
+        axes: &mut super::axes::Axes<'_>,
+        owner: Id,
+        ports: &[(Id, usize)],
+        strict: bool,
+    ) -> Result<Option<RouteGuide>> {
+        if !matches!(self.trunk, Some(GuideInput::Invalid(_)))
+            && !self
+                .waypoints
+                .iter()
+                .flatten()
+                .any(|p| matches!(p, GuideInput::Invalid(_)))
+        {
+            return self.resolve(owner, ports, strict);
+        }
+        // Preserve the existing router's validation, field paths and error attribution.
+        let mut data = json!(self);
+        let mut resolve = |v: &mut Value, field: &str, index: Option<usize>| {
+            axes.guide(v, field).map_err(|mut error| {
+                error.details["phase"] = "route".into();
+                error.details["ports"] = json!(ports);
+                if let Some(i) = index {
+                    error.details["waypoint_index"] = i.into();
+                }
+                error
+            })
+        };
+        for key in ["waypoints", "trunk"] {
+            if let Some(points) = data.get_mut(key).and_then(Value::as_array_mut) {
+                for (i, p) in points.iter_mut().enumerate() {
+                    if key != "trunk" || p.get("x").is_some() && p.get("y").is_some() {
+                        resolve(p, &format!("{key}[{i}]"), Some(i))?;
+                    }
+                }
+            } else if let Some(v) = data.get_mut(key) {
+                resolve(v, key, None)?;
+            }
+        }
+        Self::deserialize(data)
+            .map_err(Error::invalid)?
+            .resolve(owner, ports, strict)
+    }
+
     fn constraint(&self, strict: bool) -> Option<&'static str> {
         if self.waypoints.as_ref().is_some_and(|w| !w.is_empty()) {
             Some("waypoints")
@@ -374,8 +418,10 @@ impl Options {
         } else {
             fallback.style()
         };
-        let guide = guide.resolve(owner, &ports, strict)?;
-        route(
+        let mut axes = super::axes::Axes::new(project, owner, aliases);
+        let guide = guide.resolved(&mut axes, owner, &ports, strict)?;
+        let alignment = axes.reports;
+        let mut routed = route(
             project,
             owner,
             &ports,
@@ -383,7 +429,9 @@ impl Options {
             self.tunnel_name.as_deref(),
             guide.as_ref(),
             ids,
-        )
+        )?;
+        routed.alignment = alignment;
+        Ok(routed)
     }
 }
 
@@ -411,12 +459,16 @@ impl RouteFallback {
 
 pub(super) struct Routed {
     owner: Id,
+    alignment: Vec<Value>,
     pub wires: Vec<Id>,
     pub tunnels: Vec<Value>,
 }
 
 impl Routed {
     pub(super) fn record(self, change: &mut super::Change) {
+        if !self.alignment.is_empty() {
+            change.value["alignment"] = self.alignment.into();
+        }
         change.value["circuit"] = self.owner.into();
         change.value["mode"] = if !self.tunnels.is_empty() {
             "tunnel"
@@ -488,6 +540,26 @@ fn route_error(
             }
             if off_grid {
                 e.details["reason"] = "off_grid".into();
+                let corridor = guide.and_then(|g| match &g.trunk {
+                    Some(RouteTrunk::X(x)) => Some(("x", *x)),
+                    Some(RouteTrunk::Y(y)) => Some(("y", *y)),
+                    _ => match g.waypoints.get(waypoint?)? {
+                        RouteWaypoint::X(x) => Some(("x", *x)),
+                        RouteWaypoint::Y(y) => Some(("y", *y)),
+                        _ => None,
+                    },
+                });
+                if let Some((axis, value)) = corridor.or_else(|| {
+                    conflict.map(|p| {
+                        if p.x % 10 != 0 {
+                            ("x", p.x)
+                        } else {
+                            ("y", p.y)
+                        }
+                    })
+                }) {
+                    super::axes::limits(&mut e, axis, i64::from(value) * 2);
+                }
                 let field = if guide.is_some_and(|g| g.trunk.is_some()) {
                     "trunk"
                 } else {
@@ -601,6 +673,7 @@ fn apply_plan(
         })
         .collect();
     Ok(Routed {
+        alignment: vec![],
         owner,
         wires,
         tunnels,
@@ -705,10 +778,14 @@ impl Batch {
                             .map_err(|e| in_net(endpoint_error(e, i, owner)))
                     })
                     .collect::<Result<Vec<_>>>()?;
+                let mut axes = super::axes::Axes::new(project, owner, aliases);
                 let guide = net
                     .guide
-                    .resolve(owner, &endpoints, strict)
+                    .resolved(&mut axes, owner, &endpoints, strict)
                     .map_err(in_net)?;
+                if !axes.reports.is_empty() {
+                    change.value["alignment"][index.to_string()] = axes.reports.into();
+                }
                 let style = match net.style {
                     NetStyle::Auto => None,
                     NetStyle::Wire => Some(RouteStyle::Wire),

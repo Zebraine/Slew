@@ -114,7 +114,7 @@ pub struct NewPlugin {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) alias: Option<String>,
-    position: [i32; 2],
+    pub(super) position: Value,
     tool: String,
     #[serde(
         default,
@@ -215,7 +215,7 @@ impl NewPlugin {
         manifests: &mut Manifests,
         root: Option<&Root>,
     ) -> Result<Component> {
-        let at = patch::point(self.position)?;
+        let at = Point::ZERO;
         let source = if let Some(input) = &self.source {
             input.validate().map_err(Error::invalid)?;
             if self.plugin.as_ref().is_some_and(|id| id != &input.plugin)

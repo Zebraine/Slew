@@ -203,6 +203,12 @@ struct Binding {
 pub(super) struct Aliases(std::collections::HashMap<String, Binding>);
 
 impl Aliases {
+    pub(super) fn bindings(&self) -> std::collections::BTreeMap<&str, (Id, Id)> {
+        self.0
+            .iter()
+            .map(|(k, v)| (k.as_str(), (v.owner, v.id)))
+            .collect()
+    }
     pub(super) fn bind(
         &mut self,
         name: Option<&str>,

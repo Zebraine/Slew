@@ -193,6 +193,8 @@ fn snapshots_and_settled_signals_share_ids_and_never_write_the_source() {
         session: session.clone(),
     };
     let snap = || Request::ProjectSnapshot {
+        circuit: None,
+        fields: None,
         session: session.clone(),
     };
     assert_eq!(s.call(state()).unwrap_err().code, "simulation_not_open");
@@ -327,6 +329,8 @@ fn parse_problems_are_reported_and_sessions_are_process_local() {
     let session = open(&mut s, &path);
     assert_eq!(
         s.call(Request::ProjectSnapshot {
+            circuit: None,
+            fields: None,
             session: session.clone()
         })
         .unwrap()["partial"],
@@ -334,7 +338,11 @@ fn parse_problems_are_reported_and_sessions_are_process_local() {
     );
     assert_eq!(
         Service::default()
-            .call(Request::ProjectSnapshot { session })
+            .call(Request::ProjectSnapshot {
+                circuit: None,
+                fields: None,
+                session
+            })
             .unwrap_err()
             .code,
         "unknown_session"
