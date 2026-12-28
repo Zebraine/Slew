@@ -9,7 +9,8 @@ fn normalized_wire_joins_aliases_and_estimated_labels() {
         {"op":"add_component","circuit":1,"kind":"PLA ROM","position":[10,0],"properties":{"label":"Other"}},
         {"op":"add_wire","circuit":1,"from":[-20,-10],"to":[20,-10]},
         {"op":"add_wire","circuit":1,"from":[20,-10],"to":[90,-10]},
-        {"op":"add_wire","circuit":1,"from":[30,-60],"to":[30,20]}
+        {"op":"add_wire","circuit":1,"from":[30,-60],"to":[30,20]},
+        {"op":"add_component","circuit":1,"kind":"NOT Gate","position":[500,0],"properties":{"bits":4,"label":"Flip"}}
     ]),false).unwrap();
     let n = b
         .call(
@@ -38,6 +39,18 @@ fn normalized_wire_joins_aliases_and_estimated_labels() {
             .as_array()
             .unwrap()
             .is_empty()
+    );
+    let items = layout["labels"]["items"].as_array().unwrap();
+    let name = items.iter().find(|v| v["label"] == "Flip").unwrap();
+    let caption = items
+        .iter()
+        .find(|v| v["id"] == name["id"] && v["object_kind"] == "width_caption")
+        .unwrap();
+    assert_eq!(caption["label"], "4 bit");
+    assert_ne!(name["bounds"], caption["bounds"]);
+    assert_eq!(
+        layout["crossing_points"][0]["wires"],
+        layout["crossing_points"][0]["wire_ids"]
     );
     let legs = layout["crossing_points"][0]["legs"].as_array().unwrap();
     assert_eq!(legs.len(), 2);

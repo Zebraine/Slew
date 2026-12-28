@@ -20,6 +20,7 @@ pub(super) fn metrics(c: &Circuit, labels: bool, ranked: bool, all: bool, length
     let layout = &mut result["layout"];
     let mut crossings = BTreeMap::<usize, Vec<usize>>::new();
     for (index, crossing) in metrics.layout.crossing_points.iter().enumerate() {
+        layout["crossing_points"][index]["wire_ids"] = json!(crossing.wires);
         layout["crossing_points"][index]["legs"] = crossing
             .wires
             .into_iter()
@@ -65,6 +66,10 @@ pub(super) fn metrics(c: &Circuit, labels: bool, ranked: bool, all: bool, length
             }
         }
         layout["labels"] = json!({"source":"core_estimate","space":"world","excluded":["interface_artwork","interface_text","runtime_values","pin_markings","pla_dimensions"]});
+        layout["labels"]["items"] = items
+            .into_iter()
+            .map(|(c, label)| owner(c, &label))
+            .collect();
         layout["label_overlaps"] = overlaps.into();
         layout["wire_label_collisions"] = collisions.into();
     }

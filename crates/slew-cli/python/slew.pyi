@@ -712,6 +712,7 @@ class UnconnectedPort(TypedDict):
 class _CrossingPointDetails(TypedDict, total=False):
     """Optional net and wire pairs in segment order."""
 
+    wire_ids: list[int]
     legs: list[Data]
 
 class CrossingPoint(_CrossingPointDetails):
