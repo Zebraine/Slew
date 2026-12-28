@@ -2448,16 +2448,19 @@ class PatchBuilder:
             else bound.routing.to_dict()
         )
         intent = fields.get("intent") or routing.get("intent", "legacy")
-        if intent == "strict":
-            effective = {**routing, "intent": "strict"}
-            fields["intent"] = "strict"
+        if intent == "strict" or (
+            fields.get("intent") == "legacy" and routing.get("intent") == "strict"
+        ):
+            effective = {**routing, "intent": intent}
+            fields["intent"] = intent
             fields["policy"] = (
                 {**(provided or bound.to_dict()), "routing": effective}
                 if auto
                 else effective
             )
-        elif (
-            op in ("connect_ports", "connect_net", "extract_subcircuit")
+        if (
+            intent == "legacy"
+            and op in ("connect_ports", "connect_net", "extract_subcircuit")
             and fields.get("fallback") is None
         ):
             fields["fallback"] = self.fallback
@@ -2493,6 +2496,12 @@ class PatchBuilder:
             "update_plugin",
         ):
             component(fields, created=op.startswith("add_"))
+        if op == "add_component" and fields.get("kind") == "Subcircuit":
+            child = fields.get("circuit_id", fields.get("circuit_target_alias"))
+            if "circuit_agent_id" in fields:
+                child = AgentId(fields["circuit_agent_id"])
+            if child is not None:
+                link((child, "circuit", child))
         if op == "remove_wire":
             component(fields, "wire")
         if op == "connect_ports":
@@ -2501,11 +2510,11 @@ class PatchBuilder:
         for target in [*(fields.get("endpoints") or ()), *(fields.get("pinned") or ())]:
             component(target)
         for net in fields.get("nets") or ():
-            for target in net["endpoints"] if isinstance(net, dict) else net:
+            for target in net.get("endpoints", ()) if isinstance(net, dict) else net:
                 component(target)
         if op == "set_appearance":
             for placement in fields.get("ports") or ():
-                component(placement["pin"])
+                component(placement.get("pin", {}))
         if op in ("add_circuit", "extract_subcircuit", "auto_partition"):
             for group in fields.get("groups") or [fields]:
                 for target in group.get("components", ()):

@@ -965,6 +965,9 @@ for intent in ("legacy","strict"):
         assert first["policy"]["tunnel_policy"]=="auto"
         sheet.connect(a[0],b[0],intent="legacy",fallback="error")
         assert high.ops[-1]["fallback"]=="error"
+        assert high.ops[-1]["intent"]==high.ops[-1]["policy"]["intent"]=="legacy"
+        sheet.partition(intent="legacy")
+        assert high.ops[-1]["policy"]["routing"]["intent"]=="legacy"
         sheet.route_nets([[a[0],b[0]]],policy=s.RoutingPolicy(intent="strict"))
         assert high.ops[-1]["policy"]["tunnel_policy"]=="never"
     else:
@@ -1047,7 +1050,9 @@ with s.managed() as ctx,ctx.client.create("edits.lrs") as project:
         sheet=edit.circuit(1)
         gate=sheet.add("NOT Gate",(400,500))
         child=sheet.extract("Gate",[gate])
+        sheet.add_subcircuit(child,(900,500))
     assert edit.change(child)["new_circuit_id"]>1
+    assert [c["op"] for c in edit.changes_for(child)]==["extract_subcircuit","add_component"]
 
 with s.managed() as ctx,ctx.client.open("counter.lrs") as project:
     sim=project.simulation
