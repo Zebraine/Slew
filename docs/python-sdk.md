@@ -4,6 +4,8 @@
 
 Use Python 3.10 or newer. The SDK uses only the standard library. Each client makes synchronous calls to one headless host. Keep project contexts inside the client context so sessions close before the connection.
 
+Use the matching Protocol 2 binary and SDK. The client asserts `serve --protocol 2` when spawning a process, sends integer `"protocol":2` on every service request and validates the reply envelope before reading data. Managed connections authenticate first and check the same version on the authentication reply. Mismatches raise `CliError` without retrying. External `slew-cli sim test` documents also require `"protocol":2` at the top level. The SDK supplies the marker for service calls.
+
 ## Start with a working circuit
 
 ```sh
@@ -68,7 +70,7 @@ with managed() as ctx, ctx.client.create("layout.lrs") as project:
     print(gate["size"], placed["bounds"], placed["ports"])
 ```
 
-Use the lowercase `facing_key` from geometry, snapshots, symbol descriptions and placement changes directly in a new request. For a display value such as `"South"`, call `slew.facing_key("South")`. Geometry in a change describes the placement at that operation. Later edits can move the component.
+Use `facing` directly from geometry, snapshots, symbol descriptions and placement changes. The `Facing` type covers `"east"`, `"south"`, `"west"` and `"north"`. This spelling also applies to label directions, circuit label `up`, port sides, layout and catalog enums. Buttons also accept `"center"` for the label. Leave labels and plugin property values unchanged. Geometry in a change describes the placement at that operation. Later edits can move the component.
 
 For a Wasm tool, use `client.component_geometry(wasm=path, tool="keyboard", properties={"capacity": "8"})` with string values. For a child, use `project.component_geometry(circuit="Buffer", facing="west")`. The result's `size` is maximum minus minimum. Add a port's `offset` to the anchor to locate it, then use its outward `side` to choose a guide. Its `role` describes how it connects to the local net.
 
@@ -126,7 +128,7 @@ with managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="logic
     print(project.save()["source_sha256"])
 ```
 
-- `batch.circuit(1)` selects the initial definition. Strings in this builder refer to earlier patch aliases such as `"buf"`. Each `CircuitBuilder` appends to the same ordered patch. Pass `dry_run=True` to `project.edit` to preview, or `expected_sha256` to check the disk baseline. Unsaved edits leave this hash unchanged. Snapshot `saved` means a baseline exists.
+- `batch.circuit(1)` selects the initial definition. Strings in this builder refer to earlier patch aliases such as `"buf"`. Each `CircuitBuilder` appends to the same ordered patch. Pass `dry_run=True` to `project.edit` to preview. Session metadata includes `revision`, `dirty` and `has_baseline`. Only a project with a baseline has `source_sha256`. Unsaved edits leave this hash unchanged.
 - `add` returns a `ComponentRef`. Explicit `label`, `bits`, `facing`, `output` and `value` override keys in `props`. Use `circuit.component(3)` for an existing local ID. Indexing returns a `PortRef` without a host call. Use zero-based indices or names from `project.snapshot()`. A Pin uses `io`, a gate uses `out` and `in0`, and subcircuits expose unique Pin labels.
 - `add_plugin` accepts a source mapping with `plugin`, `version` and project-relative `path`, or a recorded plugin ID and `version=`. Inspect the module with `slew-cli inspect catalog --wasm FILE`. Keep the document fields `label`, `facing`, `font` and opaque RGBA `color` separate from string properties. Both `sheet.add_plugin` and `sheet.update_plugin` support these fields.
 - Explicit aliases share a batch namespace and expire on exit. The host resolves references after preceding edits. Reuse the same `ComponentRef` only on its owning sheet and patch. For low-level operations, use `batch.patch` or submit a standalone `PatchBuilder` with `project.patch`.
@@ -140,7 +142,7 @@ On a fresh project, align a rotated input with a port of a child created in the 
 from slew import align, align_port, place
 
 base = project.snapshot(circuit=1, fields=["components", "wires"])
-with project.edit(dry_run=True, expected_revision=base["revision"],
+with project.edit(dry_run=True, guard={"revision": base["revision"]},
                   inspect=("diff", "check", "metrics", "netlist")) as preview:
     child = preview.add_circuit("Unit")
     child.add("Pin", (0, 0), label="A")
@@ -163,14 +165,33 @@ print(preview.result["diff"]["circuits"])
 
 After the block exits, `batch.final(ref)` returns `status="present"` with the resulting position, facing, ports, bounds and visual bounds even after layout or a move. Extraction returns `"moved"` with the destination circuit and ID. Deletion returns `"removed"`. This lookup uses the normalized candidate that produced all requested inspections. The [diff schema](cli.md#preview-and-guard-an-edit) includes surviving wire IDs and changes to parent contacts.
 
-To commit the reviewed operations, reuse the builder. A stale revision raises `CliError` with `expected_revision` and `actual_revision`. Read a fresh snapshot and review the changes before deciding whether to resubmit.
+To commit the reviewed operations, reuse the builder. A stale revision raises `CliError` with `details["field"] == "revision"` and `expected` and `actual` values. Read a fresh snapshot and review the changes before deciding whether to resubmit.
 
 ```python
-committed = project.patch(preview.patch, expected_revision=base["revision"], inspect=("diff",))
+committed = project.patch(preview.patch, guard={"revision": base["revision"]}, inspect=("diff",))
 print(committed["base_revision"], committed["revision"], committed["dirty"])
 ```
 
-A dry run reports the prospective revision and dirty flag. The session keeps its original revision until a mutation commits. Saving clears `dirty` and can advance the revision. The optional `expected_sha256` checks the separate disk baseline. Omitting `circuit` and `fields` gives the full snapshot. Filtering preserves session metadata and sheet identities.
+A dry run reports `projected_revision` and `projected_dirty` alongside the live `revision` and `dirty`. Check both `session_id` and `base_revision` before replay. A fork has a different session ID even when revisions match. Saving clears `dirty` and can advance the revision. Omitting `circuit` and `fields` gives the full snapshot. Filtering preserves session metadata and sheet identities.
+
+### Guard a publication
+
+Pass a `Guard` mapping to `plan`, `edit`, `patch`, `save` or `convert`. All supplied checks must pass. The optional `revision` protects unsaved changes and retired IDs. `source_sha256` checks the cached source baseline. Planning and editing do not reread disk or protect external ROM and plugin inputs. Saving checks the source under lock.
+
+```python
+from slew import Guard
+
+snapshot = project.snapshot()
+guard: Guard = {"revision": snapshot["revision"]}
+if "source_sha256" in snapshot:
+    guard["source_sha256"] = snapshot["source_sha256"]
+saved = project.save(guard=guard)
+copy = project.convert("copy.lrs", guard={"revision": saved["revision"]})
+```
+
+An unbound project's first save or a conversion requires a new destination by default. To authorize replacing known bytes, include their digest as `destination_sha256` in that call's guard. The host rejects this field on a bound save, patch or plan. Conversion keeps the original session binding.
+
+For reproducible generators, keep `id_seed` and the order of edits stable. If a generator previously copied display-cased direction properties from snapshots, pass `seed_direction_case="display"` to `client.create`. Only the private ID input changes. Send lowercase directions in either case.
 
 ### Review chosen placements and cuts
 
@@ -216,13 +237,14 @@ ops = [*prefix, *edits.ops]
 plan = project.plan(ops[-1], after=ops[:-1])
 cut = plan["proposal"]
 print(cut["boundaries"], cut["moved_components"], cut["budget"])
+assert project.session_id == plan["session_id"]
 revision = plan["base_revision"]
-preview = project.patch(ops, dry_run=True, expected_revision=revision)
+preview = project.patch(ops, dry_run=True, guard={"revision": revision})
 assert preview["changes"][-1]["slots"] == cut["slots"]
-committed = project.patch(ops, expected_revision=revision)
+committed = project.patch(ops, guard={"revision": revision})
 ```
 
-A cut proposal shows `candidate_ids`, exclusions and reasons, original ports, drivers and exact splitter bit mappings, directions, widths, generated labels, child positions, instance position and symbol slots. Review the number selected separately from generated Pins in `budget`. Routing both sides happens during preview and application. A legal proposal can still fail with `route_blocked`. In that case change the constraints and review again. Never submit an entire proposal as an operation. Copy only approved input fields. A stale `expected_revision` raises `CliError` with code `conflict`.
+A cut proposal shows `candidate_ids`, exclusions and reasons, original ports, drivers and exact splitter bit mappings, directions, widths, generated labels, child positions, instance position and symbol slots. Review the number selected separately from generated Pins in `budget`. Routing both sides happens during preview and application. A legal proposal can still fail with `route_blocked`. In that case change the constraints and review again. Never submit an entire proposal as an operation. Copy only approved input fields. A stale `guard["revision"]` raises `CliError` with code `conflict`.
 
 For `sheet.partition` read `proposal["extracted"]` and translate the candidate IDs to `sheet.component(i)`. Use disjoint `PartitionGroup(name, refs, boundaries=..., position=..., appearance=...)` for replay. Each group uses the same boundary options as `extract`. Plans review all groups on the original sheet. Constrain instance positions if they matter and use the guarded preview to check sequential placement and identities.
 
@@ -646,4 +668,6 @@ except CliError as error:
 
 Use `batch.operation_for(error)` for a locally indexed operation and `error.route_details()` for routing evidence. Either can return `None`. `attribution="exact"` identifies a direct failure. `"prefix_candidate"` is an inferred index for the original aggregate error after normalization. Depending on phase, inspect `field_path`, `net_index` in request order, `endpoint_index`, `ports`, `blocked_nets`, `leg`, `reason`, sampled `blockers` and search window and pop counts in `search`. A leg destination alone gives no evidence of a collision. Neither helper changes the patch or retries it.
 
-Use `client.call(tool, **arguments)` or `project.call(tool, **arguments)` for raw protocol access. The latter supplies the session ID. See [replies and failures](cli.md#replies-and-failures) and the [stub](https://github.com/Zebraine/slew/blob/main/crates/slew-cli/python/slew.pyi) for exact return fields.
+Pass the tool name positionally to `client.call(tool, /, **arguments)` or `project.call(tool, /, **arguments)`. The latter supplies the session ID. For example, `client.call("component_geometry", wasm=path, tool="keyboard")` passes a plugin selector named `tool`. Use `client.component_catalog()` for built-ins.
+
+Supply named mappings for operations, selectors, prefixes and policies. Omit unset fields in raw requests. Typed methods omit unset optional arguments, including routing and partition thresholds. Raw `None` sends JSON null, rejected except for explicitly nullable fields such as unassigned Splitter bits. See [replies and failures](cli.md#replies-and-failures) and the [stub](https://github.com/Zebraine/slew/blob/main/crates/slew-cli/python/slew.pyi) for exact return fields.

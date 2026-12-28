@@ -40,7 +40,7 @@ slew-cli inspect geometry --wasm plugins/input/input.wasm --tool keyboard --prop
 slew-cli inspect geometry --project examples/cli/counter.lrs --circuit Counter
 ```
 
-In `serve`, use `component_catalog` (also available as `project_catalog`) or `plugin_catalog` with `path`. The read-only `component_geometry` request takes exactly one of these argument sets.
+In `serve`, use `component_catalog` or `plugin_catalog` with `path`. The read-only `component_geometry` request takes exactly one of these argument sets.
 
 | Arguments | What gets measured |
 | --- | --- |
@@ -48,9 +48,9 @@ In `serve`, use `component_catalog` (also available as `project_catalog`) or `pl
 | `wasm`, `tool` | Module under the host path policy and a tool ID, with optional string-valued `properties` |
 | `session`, `circuit` | Current default or custom symbol selected by numeric ID, persistent `agent_id` or exact name |
 
-Specify `facing` once, either as a top-level direction (`east`, `south`, `west`, `north`) or in a rotatable built-in's properties. The result reports `kind`, display `facing` (such as `South`), lowercase `facing_key` (such as `south`), inclusive `bounds` relative to the anchor at `[0,0]`, `size` (maximum minus minimum), `anchor_offset` and `ports`. Add `anchor_offset` to the desired top left to obtain the placement position. Add each port's `offset` to that position to get its world coordinates. Tool results include `plugin` identity. Symbols include `circuit_id` and `circuit_name`.
+Specify `facing` once, either as a top-level direction (`east`, `south`, `west`, `north`) or in a rotatable built-in's properties. The result reports `kind`, lowercase `facing`, inclusive `bounds` relative to the anchor at `[0,0]`, `size` (maximum minus minimum), `anchor_offset` and `ports`. Add `anchor_offset` to the desired top left to obtain the placement position. Add each port's `offset` to that position to get its world coordinates. Tool results include `plugin` identity. Symbols include `circuit_id` and `circuit_name`.
 
-Each port has an `index`, routing `name`, `bits` (null for inferred width), outward `side` and electrical `role` (`input`, `output` or `bidirectional`). A circuit input Pin drives its local net, so its role is `output`. For placed components in `project_snapshot` and the `add_component` and `add_plugin` changes of `project_patch`, bounds are absolute and ports use absolute `position` in place of `offset`. Snapshots and placement changes also expose `facing_key`. Geometry in a change describes that operation, even when a later move or layout changes the same component. A dry run returns the same placement data without applying edits. In `project_netlist`, use `routing_port` for connections and `side` for routing. The original `port_name` remains available for display.
+Each port has an `index`, routing `name`, `bits` (null for inferred width), outward `side` and electrical `role` (`input`, `output` or `bidirectional`). A circuit input Pin drives its local net, so its role is `output`. For placed components in `project_snapshot` and the `add_component` and `add_plugin` changes of `project_patch`, bounds are absolute and ports use absolute `position` in place of `offset`. Use lowercase `facing` directly in later requests. Geometry in a change describes that operation, even when a later move or layout changes the same component. A dry run returns the same placement data without applying edits. In `project_netlist`, use `routing_port` for connections and `side` for routing. The original `port_name` remains available for display.
 
 `bounds` encloses the body and ports. `label_bounds` estimates an external label with an eight-unit gap, or is `null` for blank labels, Text, Tunnel, Joystick and centered Buttons. `visual_bounds` is the inclusive union of both boxes. `component_geometry` also returns `visual_size` as maximum minus minimum. These estimates use document font size and line lengths. They reserve space above PLA ROM even though the desktop draws its label inside.
 
@@ -65,8 +65,8 @@ Each port has an `index`, routing `name`, `bits` (null for inferred width), outw
 `simulation_state`, `simulation_run`, `simulation_step` and `simulation_settle` accept an instance `path` (up to 32 IDs, persistent IDs or names, relative to the simulation root) and an optional `observe` object. For example, after opening a simulation with an instance named U, these requests read the current subtree, then execute a single pending batch.
 
 ```jsonl
-{"tool":"simulation_state","arguments":{"session":"SESSION","path":["U"],"observe":{"issues":["x","e","width_mismatch"],"scope":"subtree","limit":100}}}
-{"tool":"simulation_step","arguments":{"session":"SESSION","path":["U"],"observe":{"issues":["e"]},"report":true}}
+{"protocol":2,"tool":"simulation_state","arguments":{"session":"SESSION","path":["U"],"observe":{"issues":["x","e","width_mismatch"],"scope":"subtree","limit":100}}}
+{"protocol":2,"tool":"simulation_step","arguments":{"session":"SESSION","path":["U"],"observe":{"issues":["e"]},"report":true}}
 ```
 
 - Supply a nonempty subset of `x`, `e`, `width_mismatch`. Scope defaults to `circuit` for just the selected instance. `subtree` includes descendants. Observation reads the current values without settling or ticking. A pending snapshot can change on the next batch.
@@ -128,17 +128,18 @@ On Linux, `--wasm-cache DIR` enables cross-process reuse of compiled Wasm module
 
 ## Replies and failures
 
-Most commands return one protocol 1 envelope. Help and `python sdk` or `python stubs` without `--output` print plain text. File exports report `data.path` and `data.sha256`. Workspace creation reports `data.files` with those fields for each file. A successful `run` includes `data.stdout`, `data.stderr`, truncation flags and `data.exit_code`.
+Every service reply and shell JSON result carries integer `protocol:2`, including decode and transport errors. The private packaging probe has a separate format. Help and `python sdk` or `python stubs` without `--output` print plain text. File exports report `data.path` and `data.sha256`. Workspace creation reports `data.files` with those fields for each file. A successful `run` includes `data.stdout`, `data.stderr`, truncation flags and `data.exit_code`.
 
 ```jsonl
-{"protocol":1,"ok":true,"data":{"session_id":"s1","closed":true}}
-{"protocol":1,"ok":false,"error":{"code":"unknown_session","message":"Project session is not open in this process.","details":{}}}
+{"protocol":2,"ok":true,"data":{"session_id":"s1","closed":true}}
+{"protocol":2,"ok":false,"error":{"code":"unknown_session","message":"Project session is not open in this process.","details":{}}}
 ```
 
-Check the outer `ok` first. Then inspect `data.ok` for electrical checks, `data.passed` for tests and `data.equivalent` for equivalence. A completed `sim test` with a failing assertion still returns `ok:true` and exits nonzero.
+Verify that `protocol` is the integer 2 and `ok` is a boolean before accessing `data` or `error`. Never automatically retry a request after a version mismatch. Then inspect `data.ok` for electrical checks, `data.passed` for tests and `data.equivalent` for equivalence. A completed `sim test` with a failing assertion still returns `ok:true` and exits nonzero.
 
 | Common error codes | What to check |
 | --- | --- |
+| `unsupported_protocol` | Missing or mismatched request version. `details.expected` is 2 and `details.received` contains the submitted value or null if missing. |
 | `invalid_json`, `invalid_arguments` | JSON syntax, duplicated keys, unsupported fields or out-of-range policy values |
 | `invalid_edit`, `invalid_property`, `invalid_route`, `route_blocked`, `width_mismatch` | When available, zero-based `error.details.op_index`, catalog schemas, guide coordinates, terminal widths and placement |
 | `invalid_settings` | Configuration version, value ranges and unknown fields in the [preferences file](desktop.md#frame-pacing-themes-and-preferences) |
@@ -151,10 +152,11 @@ Branch on stable [error codes](https://github.com/Zebraine/slew/blob/main/crates
 
 ## Declarative tests
 
-Save the following as `counter-test.json` and run `slew-cli sim test counter-test.json`. Paths inside specs start at the host root or working directory. An isolated test leaves interactive state untouched.
+Save the following as `counter-test.json` and run `slew-cli sim test counter-test.json`. The shell consumes the required top-level `"protocol":2` before decoding the test or batch. Individual cases inherit that version. Paths inside specs start at the host root or working directory. An isolated test leaves interactive state untouched.
 
 ```json
 {
+  "protocol": 2,
   "path": "examples/cli/counter.lrs",
   "watch": [3],
   "steps": [
@@ -182,16 +184,24 @@ The initial settled boundary counts. With `until`, zero ticks checks only that b
 
 ## Stateful JSON protocol
 
-Start `slew-cli serve`. Send one JSON object per line on stdin and read one envelope per line from stdout. Wait for `data.session_id` from the first request, then replace `SESSION` on subsequent lines in the same process.
+Upgrade the executable, generators and SDK together. Protocol 2 replaces Protocol 1 directly. Pin the previous binary and its SDK for unmigrated clients. The component catalog schema and native `.lrs` format remain at 1. Wasmtime uses ABI 5. Desktop preferences retain their own versions, and `config patch` still accepts `expected_sha256`.
+
+Start `slew-cli serve` or assert the version at launch with `slew-cli serve --protocol 2`. Send one JSON object per line on stdin and read one envelope per line from stdout. Wait for `data.session_id` from the first request, then replace `SESSION` on subsequent lines in the same process.
 
 ```jsonl
-{"tool":"project_open","arguments":{"path":"examples/cli/counter.lrs"}}
-{"tool":"project_snapshot","arguments":{"session":"SESSION"}}
-{"tool":"simulation_open","arguments":{"session":"SESSION"}}
-{"tool":"simulation_run","arguments":{"session":"SESSION","ticks":6,"watch":[3]}}
-{"tool":"project_render","arguments":{"session":"SESSION","output":"frame.png","width":800,"show_grid":false}}
-{"tool":"project_close","arguments":{"session":"SESSION"}}
+{"protocol":2,"tool":"project_open","arguments":{"path":"examples/cli/counter.lrs"}}
+{"protocol":2,"tool":"project_snapshot","arguments":{"session":"SESSION"}}
+{"protocol":2,"tool":"simulation_open","arguments":{"session":"SESSION"}}
+{"protocol":2,"tool":"simulation_run","arguments":{"session":"SESSION","ticks":6,"watch":[3]}}
+{"protocol":2,"tool":"project_render","arguments":{"session":"SESSION","output":"frame.png","width":800,"show_grid":false}}
+{"protocol":2,"tool":"project_close","arguments":{"session":"SESSION"}}
 ```
+
+Every line must contain exactly `protocol` (integer 2), `tool` (string) and `arguments` (object). This includes empty arguments, parallel workers and every call after loopback authentication. The managed bridge first requires exactly `{"auth":"TOKEN"}` and returns a versioned success envelope with empty data. Reject an unexpected reply before sending any calls.
+
+Use named fields for operations, prefixes, selectors, policies and cases. Keep arrays for lists and coordinate pairs. Duplicate keys are errors at any depth. Omit unset arguments and thresholds to use defaults. Explicit null is invalid except for defined nullable values such as an unassigned Splitter mapping entry or the default font size preference. JSON replies may report null for unavailable data.
+
+Call `component_catalog` for built-ins. The old name `project_catalog` is rejected. Use `east`, `south`, `west` and `north` for directions throughout the protocol, including component and symbol `facing`, `label_facing`, circuit label `up`, port `side` and layout `previous_facing`. Button label placement also allows `center`. User labels and plugin property strings retain their exact spelling.
 
 A signal target accepts numeric `port` or a routing name from `project_netlist`, such as `cin`. Resolution prefers exact spelling, then a unique case-insensitive match. Omission retains the first driven port or port zero. Full state uses `error` and compact state uses `failure`.
 
@@ -199,23 +209,23 @@ If you disable automatic propagation with `simulation_set_enabled`, use `simulat
 
 The default server is sequential. With `serve --jobs N` (1–64), independent sessions can run concurrently. Commands in a session and all replies retain input order. EOF drains pending work. Close unused projects and forks to stay within 64 open sessions.
 
-For a new native project, use `project_create` with a `path` ending in `.lrs` and optional `main` and `id_seed`. The parent directory must exist. For reproducible document IDs, keep the seed, main name, edit order and plugin definitions fixed. The initial definition has numeric ID 1. Snapshot numeric IDs are session-local. Use `agent_id` for persistent references.
+For a new native project, use `project_create` with a `path` ending in `.lrs` and optional `main` and `id_seed`. The parent directory must exist. For reproducible document IDs, keep the seed, main name, edit order and plugin definitions fixed. Seeded generators that previously copied display-cased direction properties from snapshots can request `seed_direction_case:"display"` on creation. This changes only the private identity input for built-in additions. The default is `"lowercase"` and both modes require lowercase directions on the wire. The initial definition has numeric ID 1. Snapshot numeric IDs are session-local. Use `agent_id` for persistent references.
 
 Submit edits as `project_patch` with `session`, `ops` and optional `dry_run`. An operation can bind a temporary alias for later operations in the same patch. Errors discard the whole patch. A committed change invalidates the interactive simulation and checkpoints. Use `project_check`, `project_netlist` and `project_metrics` on unsaved edits. The [SDK guide](python-sdk.md) shows how to compose one patch across multiple sheets.
 
 `project_render` uses the in-memory native document. It accepts the [Python render options](python-sdk.md#render-a-png) as named JSON fields, including `zoom` as a factor, `viewport` as `[x,y,width,height]` and `instance_path` as an array. An open simulation is included by default. Rendering does not advance the clock.
 
-Call `project_save` explicitly before closing. First publication requires a new destination unless you supply its existing `expected_sha256`. Later saves check the previous disk revision and keep a `.bak` by default. A persistent `.lock` sidecar coordinates writers. `project_convert` writes a separate copy and keeps the current binding. Partial imports are read-only. Use native `.lrs` for new work.
+Call `project_save` explicitly before closing. First publication requires absence unless you supply `guard.destination_sha256`. Later saves reread the original under lock and keep a `.bak` by default. A persistent `.lock` sidecar coordinates writers. `project_convert` writes a separate copy and keeps the current binding. Partial imports are read-only. Use native `.lrs` for new work.
 
-Use one of `circuit`, `circuit_alias` and `owner_agent_id` for a scoped patch owner. The last selects a persistent definition directly. Component and wire targets use `id`, `agent_id` or supported aliases. Labels work only where named endpoint selectors are supported. Definition management takes a definition target. For `add_plugin` and `update_plugin`, keep `label`, `facing`, `font` and opaque RGBA `color` outside the string-valued `properties` object. Check `plugin_catalog.tools[].property_schema`. A rejected property can include `tool`, `property`, `expected` and `received`. The host validates the merged tool configuration. Snapshot `saved` indicates a disk baseline. `expected_sha256` guards that baseline and cannot detect intervening unsaved edits.
+Use one of `circuit`, `circuit_alias` and `owner_agent_id` for a scoped patch owner. The last selects a persistent definition directly. Component and wire targets use `id`, `agent_id` or supported aliases. Labels work only where named endpoint selectors are supported. Definition management takes a definition target. For `add_plugin` and `update_plugin`, keep `label`, `facing`, `font` and opaque RGBA `color` outside the string-valued `properties` object. Check `plugin_catalog.tools[].property_schema`. A rejected property can include `tool`, `property`, `expected` and `received`. The host validates the merged tool configuration.
 
 ### Explain committed signal bits
 
 Use an open simulation. Supply a watch target, with its instance path either in the target or separately. Select 1–32 distinct LSB-based indices within its width, in the desired order. Omit `bits` for every bit. The path limit is 32 instances. `max_depth` counts edges from each root (0–32, default 12) and `max_nodes` budgets the whole graph (1–512, default 128). Bad limits or bits return `invalid_arguments`. Missing or ambiguous signals use the existing target and path errors.
 
 ```jsonl
-{"tool":"simulation_explain","arguments":{"session":"SESSION","target":"Bus","path":["U1"],"bits":[3],"max_depth":12,"max_nodes":128}}
-{"tool":"simulation_test","arguments":{"session":"SESSION","watch":["U1/Hi"],"explain_on_failure":true,"steps":[{"assert":{"target":"U1/Hi","op":"eq","value":1}}]}}
+{"protocol":2,"tool":"simulation_explain","arguments":{"session":"SESSION","target":"Bus","path":["U1"],"bits":[3],"max_depth":12,"max_nodes":128}}
+{"protocol":2,"tool":"simulation_test","arguments":{"session":"SESSION","watch":["U1/Hi"],"explain_on_failure":true,"steps":[{"assert":{"target":"U1/Hi","op":"eq","value":1}}]}}
 ```
 
 - `resolved_target` and `bits` identify the request. `tick`, `step`, `pending_count`, `pending` and `settled` describe the committed view. Reading it never propagates, samples, executes plugin code, consumes a batch or advances time. When work is pending, a drive can reflect a different update than a neighboring contact.
@@ -226,16 +236,26 @@ Use an open simulation. Supply a watch target, with its instance path either in 
 
 ### Preview and guard an edit
 
-`project_snapshot` and `project_patch` report a session-local `revision` and `dirty`. A new project starts dirty, an opened file starts clean and saving clears the flag. Committed edits, retired IDs and changes to the save baseline advance the revision. An unchanged request leaves it alone. A new session starts at zero. This number stays out of the file.
+Create, open, snapshot, plan, patch, save, conversion and fork report `session_id`, session-local `revision`, `dirty` and `has_baseline`. A baseline also includes `source_sha256`. A new project starts dirty, an opened file starts clean and saving clears the flag. Committed edits, retired IDs and changes to the save baseline advance the revision. An unchanged request leaves it alone. A new session starts at zero. This number stays out of the file. A fork copies the revision into a distinct session. Restoring a simulation checkpoint leaves the document revision alone.
+
+The optional `guard` object on `project_plan`, `project_patch`, `project_save` and `project_convert` replaces the old top-level project preconditions `expected_revision` and `expected_sha256`. Every supplied check must pass before a mutation. A failed comparison returns `conflict` with `details.field`, `details.expected` and `details.actual`.
+
+| Guard field | Meaning |
+| --- | --- |
+| `revision` | Unsigned 64-bit live session revision. Includes unsaved edits and allocation history. |
+| `source_sha256` | Cached source baseline, 64 hexadecimal digits. Fails if no baseline exists. Plan and patch do not reread disk. |
+| `destination_sha256` | Existing destination digest for first save or explicit conversion overwrite. Rejected on plan, patch and bound save. Omission requires a new target. |
+
+A bound save locks the destination and checks its actual bytes against the source baseline before replacing it. Conversion rereads a bound source, verifies the destination under the writer lock and leaves the source binding and revision intact. Its `sha256` identifies the copy. The shell flag `convert --expected-output-sha256` supplies the destination check. Neither a session revision nor its baseline protects external ROM images or plugin files.
 
 ```jsonl
-{"tool":"project_snapshot","arguments":{"session":"SESSION","circuit":1,"fields":["components","wires"]}}
-{"tool":"project_patch","arguments":{"session":"SESSION","dry_run":true,"expected_revision":0,"inspect":["diff","check","metrics","netlist"],"ops":[{"op":"add_component","circuit":1,"kind":"Pin","position":[40,80]}]}}
+{"protocol":2,"tool":"project_snapshot","arguments":{"session":"SESSION","circuit":1,"fields":["components","wires"]}}
+{"protocol":2,"tool":"project_patch","arguments":{"session":"SESSION","dry_run":true,"guard":{"revision":0},"inspect":["diff","check","metrics","netlist"],"ops":[{"op":"add_component","circuit":1,"kind":"Pin","position":[40,80]}]}}
 ```
 
 - Select a snapshot `circuit` by ID, persistent ID or exact name. `fields` limits the sheet data to `components`, `wires`, `label`, `interface_ports`, `interface_bounds`, `interface_size`, `custom_appearance` or `appearance`. Include `plugin_sources` for that project-level list. Sheet `id`, `agent_id`, `name`, `main` and project metadata remain available. Omit both filters for the full snapshot.
-- Use the snapshot's revision as `expected_revision` for both preview and submission. A stale guard returns `conflict` with `expected_revision` and `actual_revision` before applying any operation. You can also supply the disk guard `expected_sha256`.
-- `dry_run:true` executes the whole patch, including normalization and validation, on a disposable copy. `base_revision` identifies the starting state. `revision` and `dirty` describe the projected result. The live document, revision and simulation stay unchanged. To apply a reviewed edit, resubmit the same operations with the **base** revision and omit `dry_run` (default false).
+- Use the snapshot's revision as `guard.revision` for both preview and submission. Require the same `session_id` when replaying a preview or plan. Equal revisions in different sessions do not identify the same work.
+- `dry_run:true` executes the whole patch, including normalization and validation, on a disposable copy. `base_revision` identifies the starting state. `projected_revision` and `projected_dirty` describe the candidate. `revision` and `dirty` always describe live state. The live document, revision and simulation stay unchanged. To apply a reviewed edit, resubmit the same operations with the **base** revision and omit `dry_run` (default false).
 - `inspect` selects top-level `check`, `metrics`, `netlist` and `diff` from that same normalized document. Every dry run includes `diff`. Each changed sheet in `diff.circuits` has a `circuit` ID, names `before` and `after`, and `components` and `wires` with `id` and nullable before/after geometry. `component_ids` maps source IDs to surviving `[circuit,id]` pairs or null. `wire_ids` maps each source segment to its surviving IDs, possibly empty or shared after merging. `parent_contacts` compares instance Pins, positions, widths, attached wires and coincident peers around interface changes.
 - A diff includes `final` sheets with placed geometry, alias bindings and `moved` identities. Request just `"final"` in `inspect` to get these without a full diff. Per-operation `changes` still describe each operation at execution time.
 
@@ -244,15 +264,17 @@ Use an open simulation. Supply a watch target, with its instance path either in 
 `project_plan` takes one `op` and an optional `prefix_ops` array (default empty). Use native editable sessions. The prefix runs in patch order on a disposable copy. Its aliases, numeric IDs, persistent identities, scoped ports and geometry are available to the proposed operation. The reply contains `session_id`, live `dirty`, `base_revision` and `proposal`. A successful or rejected request leaves the document, issued IDs, disk baseline, revision, active simulation and checkpoints intact.
 
 ```jsonl
-{"tool":"project_plan","arguments":{"session":"SESSION","prefix_ops":[{"op":"add_component","circuit":1,"kind":"Pin","alias":"a","position":[0,100]},{"op":"add_component","circuit":1,"kind":"NOT Gate","alias":"g","position":[200,100]}],"op":{"op":"layout_circuit","circuit":1,"pinned":[{"alias":"a"}],"columns":[[{"alias":"g"}]],"keep_facing":[{"alias":"g"}]}}}
+{"protocol":2,"tool":"project_plan","arguments":{"session":"SESSION","prefix_ops":[{"op":"add_component","circuit":1,"kind":"Pin","alias":"a","position":[0,100]},{"op":"add_component","circuit":1,"kind":"NOT Gate","alias":"g","position":[200,100]}],"op":{"op":"layout_circuit","circuit":1,"pinned":[{"alias":"a"}],"columns":[[{"alias":"g"}]],"keep_facing":[{"alias":"g"}]}}}
 ```
 
-Choose `layout_circuit`, `extract_subcircuit`, `auto_partition`, `set_appearance`, `update_appearance` or `reset_appearance`. To approve, assemble the prefix and chosen edits into ordinary `project_patch.ops`. Preview with `dry_run:true`, then submit with `expected_revision` equal to the proposal's `base_revision` both times. A stale guard returns `conflict`. There is no stored plan handle or implicit approval.
+Choose `layout_circuit`, `extract_subcircuit`, `auto_partition`, `set_appearance`, `update_appearance` or `reset_appearance`. To approve, assemble the prefix and chosen edits into ordinary `project_patch.ops`. Preview with `dry_run:true`, then submit with `guard.revision` equal to the proposal's `base_revision` both times. A stale guard returns `conflict`. There is no stored plan handle or implicit approval.
 
 - Layout reports logical `ordered_columns` from left to right with rows from top to bottom. `placements` includes each ID, previous and chosen position and facing, `rotated`, zero-based `column` and `row` (null outside the ordering), `pinned`, `keep_facing` and `reason`. Automatic layout can place Text separately and tuck a single-fanout source near its consumer. Use the reported coordinates for selective `move_component` edits and apply desired facing changes with `update_component`. Moving a wired component can reroute it. For exact column order, pass nonempty `columns` covering every unpinned component exactly once, including Text. `keep_facing` prevents automatic source rotation. Repeated or out-of-scope selectors and pinned members in explicit columns fail. Existing `wire_action` rules still apply.
 - Extraction reports `candidate_ids`, `exclusions` with reasons, `moved_components` with translated child positions, `boundaries`, `slots`, instance `position` and `budget`. Each boundary includes a replayable original `endpoint`, all `inside` and `outside` contacts, driver records with source and destination bits and splitter contributions, width `bits`, direction `output` relative to the child, and generated Pin ID, label, `pin_at` and `symbol_at`. Pull records identify weak contributions. Driver evidence is limited to 32,768 source-bit records per cut. `budget` separates selected components from generated Pins, external ports and internal wires. It excludes future routing additions.
 - Partition proposals place the same data in `extracted` with per-group component and port limits and one shared `exclusions` list. Automatic groups use 128 components and 32 external ports by default. Use explicit disjoint `groups` to approve chosen members. The groups are reviewed against one pre-routing sheet. Automatic placement, instance IDs and routed counts can change during sequential application. Specify `position` to constrain it and inspect the guarded dry run for the final identities.
 - Planning validates the cut and guide syntax before either bank is routed. A plan can succeed while a later dry run returns `route_blocked`. Opposing drivers, incompatible widths, invalid selectors and duplicate or conflicting bindings reject the edit. Review `op_index`, `field_path` and available selector, net and endpoint evidence. No alternate direction or snapped location is substituted.
+
+The following examples beginning with `{"op":...}` are individual edits. Place them in the `arguments.ops` array of `project_patch` and send the complete Protocol 2 envelope.
 
 In either `extract_subcircuit` or an explicit partition group, choose each cut net at most once by any original endpoint. The first example assumes a NOT Gate between Pins `a` and `y`. The second changes one binding on an existing custom symbol.
 
@@ -277,7 +299,7 @@ Use a literal `[x,y]` or an object with both `x` and `y` for placement, moves, r
 
 `of` selects one component by `id`, `agent_id`, earlier `alias` or unique `label` on the same sheet. Choose exactly one `port` (index or routing name) or `feature`. Use `anchor`, or a `bounds.` or `visual.` feature with `left`, `right`, `center_x` for x and `top`, `bottom`, `center_y` for y. On component placement or movement, specify `self` with a feature or `self_port` with a port to attach that part of the rotated symbol. The default attachment is its anchor.
 
-The host computes the target coordinate plus signed `delta` (default 0) minus the rotated attachment offset. Only `snap:"floor"`, `"ceil"` or `"nearest"` rounds the result to the 10-unit grid. Nearest ties go toward positive infinity. Omission, null or `"none"` requires exact alignment. Each expression adds an `alignment` record with `field`, `axis`, resulting `anchor`, `target` including delta, `achieved` and `rounding_delta`. Unresolved or ambiguous references fail. Off-grid and out-of-range errors include the axis and nearest legal values within ±1,000,000.
+The host computes the target coordinate plus signed `delta` (default 0) minus the rotated attachment offset. Only `snap:"floor"`, `"ceil"` or `"nearest"` rounds the result to the 10-unit grid. Nearest ties go toward positive infinity. Omission or `"none"` requires exact alignment. Each expression adds an `alignment` record with `field`, `axis`, resulting `anchor`, `target` including delta, `achieved` and `rounding_delta`. Unresolved or ambiguous references fail. Off-grid and out-of-range errors include the axis and nearest legal values within ±1,000,000.
 
 ### Program document data
 
