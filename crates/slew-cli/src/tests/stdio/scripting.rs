@@ -1054,6 +1054,18 @@ with s.managed() as ctx,ctx.client.create("edits.lrs") as project:
     assert edit.final(gate)["status"]=="moved" and edit.final(gate)["circuit"]==edit.change(child)["new_circuit_id"]
     assert edit.change(child)["new_circuit_id"]>1
     assert [c["op"] for c in edit.changes_for(child)]==["extract_subcircuit","add_component"]
+    with project.edit(dry_run=True) as edit:
+        sheet=edit.circuit(1)
+        gate=sheet.add("NOT Gate",(1600,500))
+        child=sheet.extract("Outer",[gate])
+        grandchild=child.extract("Inner",[child.component(1)])
+    assert edit.final(gate)["circuit"]==edit.change(grandchild)["new_circuit_id"]
+    with project.edit(dry_run=True) as edit:
+        sheet=edit.circuit(1)
+        gate=sheet.add("NOT Gate",(1600,500))
+        child=sheet.extract("Outer",[gate])
+        child.remove(child.component(1))
+    assert edit.final(gate)=={"status":"removed"}
 
 with s.managed() as ctx,ctx.client.open("counter.lrs") as project:
     sim=project.simulation

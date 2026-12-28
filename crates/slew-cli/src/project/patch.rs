@@ -657,6 +657,22 @@ fn preview(
         }
     }
     let encoded = super::saveable(candidate, &session.path)?.len();
+    // Extraction always creates a fresh child. Follow the resulting acyclic
+    // chain to its final owner, omitting targets removed later in the batch.
+    let moves = std::mem::take(&mut ids.moved);
+    for (&source, &first) in &moves {
+        let mut target = first;
+        while let Some(&next) = moves.get(&target) {
+            target = next;
+        }
+        if candidate
+            .circuit(target.0)
+            .and_then(|d| d.circuit.component(target.1))
+            .is_some()
+        {
+            ids.moved.insert(source, target);
+        }
+    }
     let projection = diff::project(session, candidate, &aliases, &ids, options)?;
     Ok(Preview {
         projection,
