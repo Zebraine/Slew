@@ -172,6 +172,64 @@ print(committed["base_revision"], committed["revision"], committed["dirty"])
 
 A dry run reports the prospective revision and dirty flag. The session keeps its original revision until a mutation commits. Saving clears `dirty` and can advance the revision. The optional `expected_sha256` checks the separate disk baseline. Omitting `circuit` and `fields` gives the full snapshot. Filtering preserves session metadata and sheet identities.
 
+### Review chosen placements and cuts
+
+On a fresh native project, build a prefix containing aliased components. A plan takes an operation mapping and a `PatchBuilder` (including `batch.patch`) or a list of preceding operations. No call to `plan` commits a change, reserves IDs, touches disk or invalidates a simulation or checkpoint.
+
+```python
+from slew import Boundary, CircuitBuilder, PatchBuilder
+
+patch = PatchBuilder()
+sheet = CircuitBuilder(patch, 1)
+a = sheet.add("Pin", (0, 100), label="A", alias="src")
+gate = sheet.add("NOT Gate", (200, 100), alias="inv")
+y = sheet.add("Pin", (400, 100), label="Y", alias="out", output=True, facing="west")
+
+sheet.layout(columns=[[gate], [y]], pinned=[a], keep_facing=[gate])
+layout = project.plan(patch.ops[-1], after=patch.ops[:-1])
+print(layout["proposal"]["ordered_columns"], layout["proposal"]["placements"])
+```
+
+Explicit columns cover every unpinned component once. The inner lists determine row order. Automatic layout uses logical nets or existing connectivity, with separate Text placement and optional single-use constant rotation. Read `reason`, `previous_facing`, `facing` and `rotated` alongside the final `position`. To accept selected placements, build a patch from the original prefix plus `sheet.move(ref, placement["position"])` for the chosen components and `sheet.update(ref, {"facing": placement["facing"]})` for desired rotations. Preview wire changes because moving a wired component can reroute it. For whole-sheet replay use the [layout wire policy](#tune-a-circuit).
+
+Here we keep the original coordinates, route the three components and propose moving the gate to a child. Start the cut with a new builder for the unchanged layout prefix. The original aliases resolve when the host executes the combined patch.
+
+```python
+prefix = patch.ops[:-1]
+edits = PatchBuilder()
+parent = CircuitBuilder(edits, 1)
+src, inv, out = (parent.component(i) for i in ("src", "inv", "out"))
+parent.connect(src[0], inv["in0"])
+parent.connect(inv["out"], out[0])
+parent.extract(
+    "Cell", [inv], position=(140, 80),
+    appearance={"width": 100, "height": 60, "title": "U"},
+    boundaries=[
+        Boundary(src[0], "D", pin_at=(100, 100), symbol_at=(0, 20),
+                 bits=1, output=False,
+                 inside_guide={"waypoints": [{"x": 150}]},
+                 outside_guide={"waypoints": [{"x": 60}]}),
+        Boundary(out[0], "Q", symbol_at=(100, 20)),
+    ],
+)
+ops = [*prefix, *edits.ops]
+plan = project.plan(ops[-1], after=ops[:-1])
+cut = plan["proposal"]
+print(cut["boundaries"], cut["moved_components"], cut["budget"])
+revision = plan["base_revision"]
+preview = project.patch(ops, dry_run=True, expected_revision=revision)
+assert preview["changes"][-1]["slots"] == cut["slots"]
+committed = project.patch(ops, expected_revision=revision)
+```
+
+A cut proposal shows `candidate_ids`, exclusions and reasons, original ports, drivers and exact splitter bit mappings, directions, widths, generated labels, child positions, instance position and symbol slots. Review the number selected separately from generated Pins in `budget`. Routing both sides happens during preview and application. A legal proposal can still fail with `route_blocked`. In that case change the constraints and review again. Never submit an entire proposal as an operation. Copy only approved input fields. A stale `expected_revision` raises `CliError` with code `conflict`.
+
+For `sheet.partition` read `proposal["extracted"]` and translate the candidate IDs to `sheet.component(i)`. Use disjoint `PartitionGroup(name, refs, boundaries=..., position=..., appearance=...)` for replay. Each group uses the same boundary options as `extract`. Plans review all groups on the original sheet. Constrain instance positions if they matter and use the guarded preview to check sequential placement and identities.
+
+- Choose one `Boundary` per constrained net using an original port. The plan's `endpoint` is a suitable selector for the mapping form. Optional `bits` and `output` must match the child Pin. Ambiguous selectors, duplicate bindings, conflicting drivers across the cut and incompatible widths reject the patch.
+- `pin_at` uses child coordinates. `position` places the parent instance. Both use the 10-unit grid within ±1,000,000. `symbol_at` uses drawing coordinates on the box edge. Default symbols can have off-grid drawing positions. Leave these implicit or choose a custom package and explicit legal slots.
+- Supply literal guide mappings starting at the generated Pin in the child or the instance contact in the parent. Use a trunk for more than one other contact, up to 63 per side. A guide requires wires. Omitting the guides keeps the existing fallback rules. The [protocol guide](cli.md#review-a-proposal-before-routing) lists the proposal fields and budgets.
+
 ### Edit an existing definition
 
 Use `batch.circuit_by_agent_id(id)` for a persistent definition, `sheet.by_agent_id(id)` for a component and `sheet.wire(id=...)` or `sheet.wire(agent_id=...)` for an existing wire. `sheet.endpoint(net_endpoint)` converts a netlist record to a `PortRef` with the exact `routing_port`. It uses the endpoint’s persistent component ID. Ordinary strings remain aliases. Labels are available only on operations that accept them.
@@ -259,6 +317,24 @@ with managed() as ctx, ctx.client.open("logic.lrs") as project:
 
 Read the snapshot before starting the edit. Rebuild references with `child.component` in the new batch. An empty title produces no text shape, so pass `""` when the title is absent. With no named Pins, the drawing cannot reveal the `pin_labels` setting. Default positions can fall between grid points. Hand-drawn symbols can have different origins and artwork that `set_appearance` would replace.
 
+### Move bindings without redrawing a symbol
+
+Use `update_appearance` on existing custom art. This example continues the reviewed Cell extraction. It moves D and keeps the artwork and Q binding intact.
+
+```python
+from slew import AppearancePort
+
+update = PatchBuilder()
+cell = CircuitBuilder(update, cut["new_circuit_id"])
+pin = cell.component(cut["boundaries"][0]["pin"])
+cell.update_appearance(bindings=[AppearancePort(pin, position=(0, 40))],
+                       preserve_artwork=True)
+review = project.plan(update.ops[0])
+print(review["proposal"]["slots"], review["proposal"]["parent_contacts"])
+```
+
+Only exact drawing positions are accepted. Supply at least one binding, the default `preserve_artwork=True` and distinct final grid positions within ±1,000,000. Omitted Pins retain their positions. The shapes, anchor and symbol facing stay intact. Parent wire coordinates stay fixed and contacts may change. To replace a package, use `set_appearance(..., require_all_pins=True)` for explicit completeness. Missing bindings raise `CliError` with `details["missing_pins"]`. Omitting the option leaves automatic slot assignment enabled.
+
 ## Guide a wire
 
 Inside a `project.edit()` block, use `waypoints` to steer a two-port wire or `trunk` to share a spine across 2–64 endpoints. Both work with `connect`, `connect_net`, `NetSpec`, `PatchBuilder.connect_ports` and `PatchBuilder.connect_net`.
@@ -292,10 +368,45 @@ sheet.route_nets([
 - Use up to 32 waypoints on a two-port net. A point fixes a location. `via_x(80)` moves horizontally to x = 80, then vertically toward the next anchor. `via_y(40)` works symmetrically. Together they meet at (80, 40). Separate parallel corridors with a point or a perpendicular corridor.
 - With `route_mode="guided"` (default), A* visits every resolved point in order and can detour around obstacles. `corner="auto"` leaves the initial direction open. `"hv"` or `"vh"` gives a small preference to a horizontal or vertical start on each leg.
 - With `route_mode="direct"`, each leg runs straight or takes one elbow. `"hv"` and `"vh"` enforce that order. `"auto"` tries horizontal first and falls back to vertical first. A turn or waypoint cannot land on a foreign wire. A straight segment can cross its interior perpendicularly.
-- Guided taps and corridor segments can detour around obstacles. Direct mode requires clear taps and a clear spine. Use only one guide per net and omit `style="tunnel"` and `tunnel_name`. Batch routing pins guides before automatic nets and returns outcomes in request order.
+- Guided taps and corridor segments can detour around obstacles. Direct mode requires clear taps and a clear spine. Use only one guide per net and omit `style="tunnel"` and `tunnel_name`. Optimized batches pin guides before automatic nets. Both ordering modes return outcomes in request order.
 - A blocked guide raises `CliError` even if the policy allows tunnels. Check `error.details` for the zero-based `waypoint_index` (also used for polyline points) and `conflict_point` when available. Explicit waypoints or trunks can add a second path between connected ports. Exact existing segments are reused.
 
 For raw geometry use `sheet.add_wire((0, 400), (80, 400))` or `sheet.add_polyline([(80, 400), (140, 440), (200, 440)], corner="hv")`. A polyline needs at least two points, skips repeated neighbors and accepts `"hv"` (default) or `"vh"`. Both helpers bypass the router’s obstacle and contact checks. The patch normalizes touching wires.
+
+### Require exact junctions and final limits
+
+On a fresh sheet, attach a branch at (100, 40) before routing a second, guided net. The tap uses relative axes and the source is the last endpoint in the list.
+
+```python
+from slew import HardLimits, NetSpec, Tap, place
+
+limits: HardLimits = {"max_crossings": 0}
+with project.edit() as batch:
+    sheet = batch.circuit(1)
+    src = sheet.add("Pin", (0, 40))
+    a = sheet.add("Pin", (200, 40), facing="west", output=True)
+    b = sheet.add("Pin", (100, 160), facing="north", output=True)
+    c = sheet.add("Pin", (300, 40))
+    d = sheet.add("Pin", (500, 40), facing="west", output=True)
+    sheet.route_nets([
+        NetSpec([a[0], b[0], src[0]], root=src[0],
+                taps=[Tap(b[0], at=place(x=b.x, y=src.y))],
+                allow_reverse=False, name_mode="exact", hard_limits=limits),
+        NetSpec([c[0], d[0]], waypoints=[(400, 40)]),
+    ], order="request", explain=True)
+
+assert batch.result is not None
+change = batch.result["changes"][-1]
+assert change["routing_order"] == [0, 1]
+evidence = change["nets"][0]["explanation"]
+print(evidence["root"], evidence["wire_ids"], evidence["measured"])
+```
+
+`order="optimized"` is the default. `"request"` preserves request order for guided and automatic routes on every pass. In both modes results stay in request order. With `explain=True` inspect `request_index`, `pass_index`, `trial_index`, effective costs, guide, root, taps, reversal, chosen mode, tunnel trigger and label. Join the final `measured.id` and surviving `wire_ids` with `project.netlist(1, include_wires=True)`. When a later edit splits or removes an unconstrained route, `measured` is `None`. `sheet.connect_net` accepts the same per-net controls and `explain`, with the explanation directly on its change.
+
+- A fixed root or tap requires wires. Choose each endpoint exactly once and tap each non-root branch at most once. Supply exact points on a trunk, or omit the guide to build a spine through the taps in order. Waypoints and taps cannot be combined. The host rejects blocked constraints. `allow_reverse=False` also disables reversed retries on an automatic tree without a fixed root.
+- `name_mode="automatic"` preserves batch suffixing. `"exact"` requires a fresh name if a tunnel is used, up to 64 characters without surrounding whitespace or controls. A wire-only request needs no tunnel name.
+- Each optional `HardLimits` field is an unsigned 32-bit integer. `max_crossings` counts foreign crossings, `max_wire_span` bounds box width plus height, `max_wire_length` limits summed lengths and `max_fanout_direct` counts non-tunnel terminals including drivers. Caps cover the whole physical net in the final normalized patch. A later route can cause an earlier request to fail atomically. Check `CliError.details` for `op_index`, `net_index`, `field_path`, `actual`, `limit`, crossing and segment witnesses. The [protocol contract](cli.md#constrain-and-explain-a-route) describes route evidence and validation.
 
 ## Tune a circuit
 
@@ -415,6 +526,49 @@ while True:
 Scope defaults to `"circuit"`. Width mismatches are separate from ordinary X values. Each issue also gives its component, port, tick, step and pending status. Watches retain their order and repeated values. Observation never advances simulation.
 
 Use `sim.step(observe=obs, report=True)` for one pending batch or `sim.settle(observe=obs, report=True)` to finish pending work. Both accept `path`. Reset the page offset after changing state. Read `report` for Stable batches, evaluations and pending work. A `fault` gives a reason, instance path and component when available. Check `CliError.details` for a rejected call. In a clocked project, `sim.run(1, path=["U"], observe=obs, include_state=True, state_scope="selected")` returns the selected child in `state`. The default `state_scope="root"` retains root state. See [observation fields](cli.md#scope-observations-and-read-stable-progress).
+
+### Follow one committed bit through an instance
+
+On a fresh project, wire the high bit of a four-bit input through a splitter in a child definition. Explain the child output and check that the observed parent source is bit 3.
+
+```python
+from slew import step
+
+with project.edit() as batch:
+    main = batch.circuit(1)
+    child = batch.add_circuit("Split")
+    bus = child.add("Pin", (0, 0), bits=4, label="Bus")
+    split = child.add("Splitter", (150, 0),
+                      props={"input_bits": 4, "fanout": 2, "mapping": [0, 0, 0, 1]})
+    hi = child.add("Pin", (320, 0), label="Hi", facing="west", output=True)
+    child.connect(bus[0], split[0])
+    child.connect(split[2], hi[0])
+    a = main.add("Pin", (0, 200), bits=4, label="A")
+    u = main.add_subcircuit(child, (240, 200), label="U1")
+    main.connect(a[0], u["Bus"])
+
+sim = project.simulation
+sim.open()
+sim.set_input(8, label="A")
+graph = sim.explain("Hi", bits=[0], path=["U1"], max_depth=12, max_nodes=128)
+assert any(n["path"] == [] and n["bit"] == 3 and n["drive"] == "1"
+           for n in graph["nodes"])
+print(graph["tick"], graph["step"], graph["pending_count"], graph["truncation"])
+
+steps = [step.assert_signal("U1/Hi", "eq", 1)]
+test = sim.test(steps, watch=["U1/Hi"], explain_on_failure=True)
+assert not test["passed"]
+print(test["failure"]["explanation"]["nodes"][0]["resolved"])
+cases = sim.batch([{"steps": steps}], explain_on_failure={
+    "target": "U1/Hi", "bits": [0], "max_nodes": 32,
+})
+```
+
+The isolated test starts from reset and sees zero. Its explanation and trace come from that case before disposal. The interactive input stays at eight. `sim.test` and `sim.batch` default to no explanation. Cases can override the batch setting. True selects the failed signal and differing bits, an unmet deadline leaf or a single watch target. Pass an `ExplanationOptions` mapping to set the signal or traversal budget. Check `failure.explanation`, or `error.details.explanation` on runtime errors. Missing targets can produce `explanation_stop` or `explanation_error` without replacing the original failure.
+
+Use ordinary watch targets. Supply a path once, as in `"U1/Hi"` or `path=["U1"]`. Select distinct LSB-based indices within the signal width (1–32 entries), or omit `bits` to inspect every bit. Depth accepts 0–32 and defaults to 12. The graph accepts 1–512 nodes and defaults to 128. Invalid targets, indices and budgets raise `CliError`. Follow `roots` and `edges` upstream by node ID. Node identity includes the numeric instance path, circuit, local net, component, port, bit and role. A canonical `bit_id` joins splitter aliases within a view. Read `resolved` separately from `drive` and `pull`.
+
+`finding` distinguishes conflicting drives, floating inputs, width mismatches and plugin faults. A `possible_input` edge describes a structural dependency and cannot establish a unique cause. Storage and opaque plugins stop traversal. `cycle` identifies an ancestor and `shared` a previously completed node. Inspect `truncated` and `truncation` for omitted witnesses. Explanations read the committed view even with pending work. They never settle, execute a guest or advance a clock. See the [graph contract](cli.md#explain-committed-signal-bits) for field meanings and work limits.
 
 ### Filter truth rows and replay mismatches
 
