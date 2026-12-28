@@ -137,6 +137,7 @@ pub enum ProjectOp {
     AutoPartition(extract::AutoPartition),
     ExtractSubcircuit(extract::Spec),
     SetAppearance(appearance::Layout),
+    UpdateAppearance(appearance::Update),
     ResetAppearance {
         #[serde(flatten)]
         target: appearance::Target,
@@ -236,6 +237,7 @@ fn apply_properties(
 }
 
 struct Change {
+    planning: bool,
     value: Value,
     // Final wire IDs and coordinates are only known after batch normalization.
     routed: BTreeMap<Id, Vec<Id>>,
@@ -251,11 +253,16 @@ impl ProjectOp {
     }
 
     fn is_appearance(&self) -> bool {
-        matches!(self, Self::SetAppearance(_) | Self::ResetAppearance { .. })
+        matches!(
+            self,
+            Self::SetAppearance(_) | Self::UpdateAppearance(_) | Self::ResetAppearance { .. }
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply(
         &self,
+        planning: bool,
         project: &mut Project,
         manifests: &mut Manifests,
         root: Option<&Root>,
@@ -267,6 +274,7 @@ impl ProjectOp {
 
         let mut reconnect = None;
         let mut result = Change {
+            planning,
             value: serde_json::to_value(self).expect("JSON edit"),
             routed: BTreeMap::new(),
         };
@@ -481,6 +489,7 @@ impl ProjectOp {
             SetAppearance(layout) => layout
                 .target
                 .apply(project, aliases, Some(layout), change)?,
+            UpdateAppearance(update) => update.apply(project, aliases, change)?,
             ResetAppearance { target } => target.apply(project, aliases, None, change)?,
             RenameCircuit {
                 target, circuit, ..
@@ -574,6 +583,7 @@ fn preview(
     for (index, op) in ops.iter().enumerate() {
         let (change, plan) = op
             .apply(
+                options.planning && index + 1 == ops.len(),
                 candidate,
                 &mut manifests,
                 root,
@@ -685,6 +695,8 @@ fn preview(
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Options {
+    #[serde(skip)]
+    planning: bool,
     #[serde(default)]
     dry_run: bool,
     expected_sha256: Option<String>,
@@ -695,6 +707,40 @@ pub struct Options {
 }
 
 impl Session {
+    pub fn plan(&self, id: &str, ops: &[ProjectOp], root: Option<&Root>) -> Result<Value> {
+        self.check_editable(None)?;
+        if !matches!(
+            ops.last(),
+            Some(
+                ProjectOp::LayoutCircuit(_)
+                    | ProjectOp::AutoPartition(_)
+                    | ProjectOp::ExtractSubcircuit(_)
+            )
+        ) && !ops.last().is_some_and(ProjectOp::is_appearance)
+        {
+            return Err(applying(
+                field_error(
+                    "op",
+                    "Plan a layout, extraction, partition or appearance operation.",
+                ),
+                ops.len().saturating_sub(1),
+            ));
+        }
+        let mut planned = preview(
+            self,
+            id,
+            ops,
+            root,
+            &Options {
+                planning: true,
+                ..Default::default()
+            },
+        )?;
+        Ok(
+            json!({"session_id":id,"base_revision":self.revision,"dirty":self.dirty,"proposal":planned.changes.pop()}),
+        )
+    }
+
     pub fn patch(
         &mut self,
         id: &str,

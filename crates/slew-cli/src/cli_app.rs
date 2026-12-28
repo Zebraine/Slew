@@ -164,6 +164,7 @@ pub fn app() -> Command {
             "Serve stateful JSON requests over stdin and stdout",
             "Send one JSON object per line. Replies follow input order. Keep the process open\n\
             and pass the session_id from project_open as session in subsequent requests.\n\
+            Use project_plan to review layout, cuts and symbols before guarded replay.\n\
             In project_patch, use waypoints for two ports or a trunk for 2 to 64 ports.\n\
             Choose route_mode (guided or direct) and corner (auto, hv or vh).\n\
             Close stdin to drain outstanding requests and end all sessions.",

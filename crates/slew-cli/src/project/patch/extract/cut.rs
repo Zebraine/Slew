@@ -15,6 +15,7 @@ pub(super) struct Boundary {
     pub output: bool,
     pub label: String,
     pub y: i32,
+    pub drivers: Vec<serde_json::Value>,
 }
 
 pub(super) struct Cut {
@@ -30,6 +31,7 @@ struct Net {
     inside: Vec<Port>,
     outside: Vec<Port>,
     drivers: [bool; 2],
+    evidence: Vec<serde_json::Value>,
     splitters: [bool; 2],
     pull: bool,
     widths: BTreeSet<u8>,
@@ -43,7 +45,7 @@ impl Net {
     }
 }
 
-pub(super) fn partition(c: &Circuit, selected: &BTreeSet<Id>) -> Result<Cut> {
+pub(super) fn partition(c: &Circuit, selected: &BTreeSet<Id>, planning: bool) -> Result<Cut> {
     let topology = c.connectivity();
     let mut nets = Vec::new();
     nets.resize_with(topology.net_count, Net::default);
@@ -74,6 +76,10 @@ pub(super) fn partition(c: &Circuit, selected: &BTreeSet<Id>) -> Result<Cut> {
         net.pull |= part.kind == Kind::PullResistor;
         if part.drives_port(t.index) || part.kind == Kind::PullResistor {
             net.drivers[usize::from(inside)] = true;
+            if planning && part.kind == Kind::PullResistor {
+                net.evidence
+                    .push(json!({"id":part.id,"port":t.index,"inside":inside,"pull":true}));
+            }
         }
         if matches!(part.kind, Kind::Pin | Kind::Tunnel) && !part.label.trim().is_empty() {
             net.names.insert(part.label.trim().to_owned());
@@ -92,7 +98,8 @@ pub(super) fn partition(c: &Circuit, selected: &BTreeSet<Id>) -> Result<Cut> {
 
     // Splitter branches can carry a driver from another bus. The simulator
     // compiles bit aliases over the same core connectivity partition.
-    if c.components.iter().any(|p| p.kind == Kind::Splitter) {
+    let mut remaining = 32768usize;
+    if planning || c.components.iter().any(|p| p.kind == Kind::Splitter) {
         for logical in slew_sim::Topology::new(c).nets() {
             let Some(first) = logical.ports.first() else {
                 continue;
@@ -100,7 +107,25 @@ pub(super) fn partition(c: &Circuit, selected: &BTreeSet<Id>) -> Result<Cut> {
             let number = |p: &Port| *parent.get(p).unwrap_or_else(|| &child[p]);
             let index = number(first);
             let net = &mut nets[index];
-            if !net.boundary() || !net.splitters.contains(&true) {
+            if !net.boundary() {
+                continue;
+            }
+            if planning {
+                for bit in 0..logical.bit_ids.len() {
+                    for (id, port, source_bit) in logical.drivers(bit) {
+                        remaining = remaining
+                            .checked_sub(1)
+                            .ok_or_else(|| invalid("Cut plan exceeds 32768 driver records."))?;
+                        net.evidence.push(json!({"id":id,"port":port,"bit":bit,"source_bit":source_bit,
+                            "inside":selected.contains(&id),"via_splitter":number(&(id,port))!=index}));
+                    }
+                    if !net.pull && logical.pull(bit) != slew_core::Bit::Unknown {
+                        net.evidence
+                            .push(json!({"bit":bit,"pull":true,"via_splitter":true}));
+                    }
+                }
+            }
+            if !net.splitters.contains(&true) {
                 continue;
             }
             // An indirect drive enters this net through a splitter, even when
@@ -148,6 +173,7 @@ pub(super) fn partition(c: &Circuit, selected: &BTreeSet<Id>) -> Result<Cut> {
         }
         boundaries.push(Boundary {
             net: index,
+            drivers: net.evidence,
             inside: net.inside,
             outside: net.outside,
             bits: net.widths.first().copied().unwrap_or(1),

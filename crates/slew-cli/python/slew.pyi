@@ -975,7 +975,9 @@ class _AppearanceFields(TypedDict, total=False):
 class AppearanceChange(_OwnedChange, _AppearanceFields):
     """Updated or restored interface."""
 
-    op: Literal["set_appearance", "reset_appearance"]
+    op: Literal["set_appearance", "reset_appearance", "update_appearance"]
+    slots: list[AppearancePortSnapshot]
+    parent_contacts: list[Data]
     bounds: list[list[int]]
     interface_ports: list[InterfacePort]
 
@@ -1174,6 +1176,54 @@ class _Inspections(TypedDict, total=False):
     final: list[Data]
     moved: list[Data]
     aliases: dict[str, list[int]]
+
+class PlannedPlacement(TypedDict):
+    """Selected anchor and facing, with the placement decision."""
+
+    id: int
+    position: list[int]
+    facing: Facing
+    reason: str
+    pinned: bool
+    keep_facing: bool
+
+class PlannedBoundary(TypedDict):
+    """Directional cut and original endpoint witnesses."""
+
+    endpoint: Endpoint
+    inside: list[Endpoint]
+    outside: list[Endpoint]
+    drivers: list[Data]
+    bits: int
+    output: bool
+    label: str
+    pin_at: list[int]
+    symbol_at: list[int]
+
+class Proposal(TypedDict, total=False):
+    """Operation-specific decisions on a disposable candidate."""
+
+    circuit: int
+    op: str
+    ordered_columns: list[list[int]]
+    placements: list[PlannedPlacement]
+    candidate_ids: list[int]
+    exclusions: list[Data]
+    boundaries: list[PlannedBoundary]
+    position: list[int]
+    slots: list[AppearancePortSnapshot]
+    parent_contacts: list[Data]
+    budget: Data
+    extracted: list[Proposal]
+    moved_components: int | list[MovedComponent]
+
+class PlanResult(TypedDict):
+    """Read-only proposal with a revision for explicit replay."""
+
+    session_id: str
+    base_revision: int
+    dirty: bool
+    proposal: Proposal
 
 class PatchResult(_Inspections):
     """One change per operation. A dry run reports the same plan without applying it."""
@@ -2010,6 +2060,11 @@ class Project(AbstractContextManager[Project]):
         Exceptions discard pending operations. dry_run previews without changing the session.
         """
 
+    def plan(
+        self, op: Data, *, after: PatchBuilder | Sequence[Data] = ()
+    ) -> PlanResult:
+        """Review an operation after a disposable prefix. Replay explicitly with expected_revision."""
+
     def patch(
         self,
         ops: PatchBuilder | Sequence[Data],
@@ -2190,6 +2245,15 @@ class PatchBuilder:
     ) -> PatchBuilder:
         """Set a grid-aligned symbol using width, height, title, colors and Pin placements."""
 
+    def update_appearance(
+        self,
+        circuit: Owner | None = None,
+        *,
+        bindings: Sequence[Data],
+        preserve_artwork: bool = True,
+    ) -> PatchBuilder:
+        """Move exact drawing bindings on an existing custom symbol."""
+
     def reset_appearance(self, circuit: Owner | None = None) -> PatchBuilder:
         """Restore the default symbol while preserving parent wire coordinates."""
 
@@ -2237,6 +2301,8 @@ class PatchBuilder:
         circuit: Owner,
         nets: Sequence[Sequence[Data]] | None = None,
         *,
+        columns: Sequence[Sequence[Data]] | None = None,
+        keep_facing: Sequence[Data] | None = None,
         pinned: Sequence[Data] | None = None,
         origin: Point | None = None,
         column_gap: int | None = None,
@@ -2279,6 +2345,8 @@ class PatchBuilder:
         fallback: RouteFallback | None = None,
         intent: Intent | None = None,
         policy: RoutingPolicy | None = None,
+        boundaries: Sequence[Data] | None = None,
+        appearance: Data | None = None,
         position: Point | None = None,
     ) -> PatchBuilder:
         """Move selected components to a child and reconnect the replacement instance."""
@@ -2476,6 +2544,19 @@ class NetSpec:
 Net: TypeAlias = NetSpec | Sequence[PortRef]
 
 @dataclass(frozen=True)
+class Boundary:
+    """Select one cut net by endpoint and optionally constrain either side."""
+
+    endpoint: PortRef
+    label: str | None = None
+    pin_at: Point | None = None
+    symbol_at: Point | None = None
+    inside_guide: Data | None = None
+    outside_guide: Data | None = None
+    bits: int | None = None
+    output: bool | None = None
+
+@dataclass(frozen=True)
 class PartitionGroup:
     """Extract disjoint components into a child. Aliases bind the definition and instance."""
 
@@ -2484,6 +2565,8 @@ class PartitionGroup:
     alias: str | None = None
     instance_alias: str | None = None
     position: Point | None = None
+    boundaries: Sequence[Boundary | Data] | None = None
+    appearance: Data | None = None
 
 class _Source(TypedDict):
     """Wasm manifest identity and module path relative to the project."""
@@ -2701,6 +2784,8 @@ class CircuitBuilder:
         *,
         alias: str | None = None,
         instance_alias: str | None = None,
+        boundaries: Sequence[Boundary | Data] | None = None,
+        appearance: Data | None = None,
         position: Point | None = None,
         fallback: RouteFallback | None = None,
         intent: Intent | None = None,
@@ -2764,6 +2849,11 @@ class CircuitBuilder:
     ) -> None:
         """Connect 2–64 terminals along an optional trunk. Waypoints require two terminals."""
 
+    def update_appearance(
+        self, *, bindings: Sequence[AppearancePort], preserve_artwork: bool = True
+    ) -> None:
+        """Update exact positions in drawing coordinates without replacing artwork."""
+
     def set_appearance(
         self,
         *,
@@ -2773,6 +2863,7 @@ class CircuitBuilder:
         fill: RGB | None = None,
         stroke: RGB | None = None,
         pin_labels: bool | None = None,
+        require_all_pins: bool | None = None,
         ports: Sequence[AppearancePort] = (),
     ) -> None:
         """Draw a custom symbol before parent routing. Dimensions are multiples of 10 from 20 to 2000.
@@ -2786,6 +2877,9 @@ class CircuitBuilder:
         nets: Sequence[Net] | None = None,
         pinned: Sequence[ComponentRef] | None = None,
         config: LayoutConfig = LayoutConfig(),
+        *,
+        columns: Sequence[Sequence[ComponentRef]] | None = None,
+        keep_facing: Sequence[ComponentRef] | None = None,
     ) -> None:
         """Place components from logical nets or current connectivity. Pinned bodies keep their positions."""
 

@@ -14,7 +14,7 @@ use slew_core::{
     },
 };
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Endpoint {
     #[serde(flatten)]
@@ -22,7 +22,7 @@ pub struct Endpoint {
     port: Port,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Target {
     Id(Id),
@@ -31,7 +31,7 @@ pub(super) enum Target {
     Label(String),
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged)]
 pub(crate) enum Port {
     Index(u64),
@@ -507,7 +507,7 @@ fn blocker(b: &routing::Blocker) -> Value {
     "segment":[point(b.segment.0),point(b.segment.1)]})
 }
 
-fn route_error(
+pub(super) fn route_error(
     error: RouteError,
     owner: Id,
     ports: &[(Id, usize)],

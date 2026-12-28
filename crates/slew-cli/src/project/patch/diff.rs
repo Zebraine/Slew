@@ -9,7 +9,7 @@ fn placed(def: &CircuitDefinition, c: &Component) -> Value {
     value
 }
 
-fn contacts(def: &CircuitDefinition, c: &Component) -> Value {
+pub(super) fn contacts(def: &CircuitDefinition, c: &Component) -> Value {
     let ports = c.ports();
     c.interface.ports.iter().zip(ports).map(|(pin,p)|{
         let wires:Vec<_>=def.circuit.wires.iter().filter(|w|w.contains(p)).map(|w|w.id).collect();

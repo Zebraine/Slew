@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use slew_core::{
     AgentIdKind, Project,
-    layout::{LayoutConfig, layout_circuit},
+    layout::{LayoutConfig, layout_with_report},
 };
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -17,6 +17,18 @@ pub struct Layout {
     nets: Vec<Vec<Endpoint>>,
     #[serde(default)]
     pinned: Vec<Reference>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    columns: Option<Vec<Vec<Reference>>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    keep_facing: Option<Vec<Reference>>,
     #[serde(
         default,
         deserialize_with = "crate::supplied",
@@ -117,6 +129,32 @@ impl Layout {
                 return Err(invalid("Duplicate pinned component."));
             }
         }
+        let resolve = |target: &Reference, field: &str| {
+            target
+                .resolve_in(project, AgentIdKind::Component, Some(owner), aliases)
+                .map(|(_, id)| id)
+                .map_err(|mut e| {
+                    e.details["field_path"] = field.into();
+                    e.details["selector"] = json!(target);
+                    e
+                })
+        };
+        for target in self.keep_facing.iter().flatten() {
+            if !config.keep_facing.insert(resolve(target, "keep_facing")?) {
+                return Err(super::field_error(
+                    "keep_facing",
+                    "Repeated facing constraint.",
+                ));
+            }
+        }
+        if let Some(columns) = &self.columns {
+            config.columns = Some(
+                columns
+                    .iter()
+                    .map(|col| col.iter().map(|t| resolve(t, "columns")).collect())
+                    .collect::<Result<_>>()?,
+            );
+        }
         let nets = self
             .nets
             .iter()
@@ -137,7 +175,23 @@ impl Layout {
         } else if self.wire_action.is_none() {
             change["clear_wires"] = clear.into();
         }
-        let moved = layout_circuit(c, &config, &nets).map_err(invalid)?;
+        let report = layout_with_report(c, &config, &nets).map_err(|s| {
+            super::field_error(
+                if self.columns.is_some() {
+                    "columns"
+                } else {
+                    "layout"
+                },
+                s,
+            )
+        })?;
+        let moved = report.moved;
+        change["ordered_columns"] = json!(report.columns);
+        change["placements"]=c.components.iter().map(|part|{
+            json!({"id":part.id,"position":super::super::point(part.position),"facing":part.facing,
+            "reason":report.reasons[&part.id],"pinned":config.keep_pinned.contains(&part.id),
+            "keep_facing":config.keep_facing.contains(&part.id)||config.keep_pinned.contains(&part.id)})
+        }).collect();
         change["circuit"] = owner.into();
         change["moved_components"] = json!(moved);
         change["cleared_wires"] = json!(before - c.wires.len());

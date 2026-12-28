@@ -122,6 +122,13 @@ struct Anchor {
 }
 
 impl RouteGuide {
+    /// Check the guide without searching for a route or inspecting obstacles.
+    pub fn check(&self, count: usize) -> Result<(), RouteError> {
+        self.validate(count, None)?;
+        self.anchors(Point::ZERO, Point::ZERO)?;
+        Ok(())
+    }
+
     pub(super) fn validate(
         &self,
         count: usize,

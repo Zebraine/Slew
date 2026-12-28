@@ -14,6 +14,8 @@ pub struct LayoutConfig {
     pub row_gap: i32,
     pub place_single_fanout_constants: bool,
     pub keep_pinned: BTreeSet<Id>,
+    pub columns: Option<Vec<Vec<Id>>>,
+    pub keep_facing: BTreeSet<Id>,
     pub clear_wires: bool,
 }
 
@@ -25,6 +27,8 @@ impl Default for LayoutConfig {
             row_gap: 60,
             place_single_fanout_constants: true,
             keep_pinned: BTreeSet::new(),
+            keep_facing: BTreeSet::new(),
+            columns: None,
             clear_wires: false,
         }
     }
@@ -146,6 +150,21 @@ pub fn layout_circuit(
     config: &LayoutConfig,
     nets: &[Vec<Port>],
 ) -> Result<usize, &'static str> {
+    Ok(layout_with_report(circuit, config, nets)?.moved)
+}
+
+/// Logical ordering and placement decisions from the actual placement pass.
+pub struct LayoutReport {
+    pub moved: usize,
+    pub columns: Vec<Vec<Id>>,
+    pub reasons: BTreeMap<Id, &'static str>,
+}
+
+pub fn layout_with_report(
+    circuit: &mut Circuit,
+    config: &LayoutConfig,
+    nets: &[Vec<Port>],
+) -> Result<LayoutReport, &'static str> {
     let origin = config.origin;
     if !supported(origin)
         || origin.x % GRID != 0
@@ -175,13 +194,40 @@ pub fn layout_circuit(
     // Sorting by top edge makes a single scan sufficient when skipping obstacles.
     plan.occupied.sort_by_key(|(a, _)| a.y);
     let pinned = plan.occupied.len();
-    let (columns, ties) = graph::order(circuit, &parts, config, nets)?;
+    let (mut columns, mut ties) = graph::order(circuit, &parts, config, nets)?;
+    if !config.keep_facing.iter().all(|id| parts.contains_key(id)) {
+        return Err("Unknown keep_facing component.");
+    }
+    let mut reasons = BTreeMap::new();
+    for &id in &config.keep_pinned {
+        reasons.insert(id, "pinned");
+    }
+    if let Some(explicit) = &config.columns {
+        let mut seen = config.keep_pinned.clone();
+        for column in explicit {
+            if column.is_empty() {
+                return Err("Empty layout column.");
+            }
+            for &id in column {
+                if !parts.contains_key(&id) || !seen.insert(id) {
+                    return Err("Columns require distinct, unpinned components.");
+                }
+            }
+        }
+        if seen.len() != parts.len() {
+            return Err("Include every unpinned component in columns.");
+        }
+        columns.clone_from(explicit);
+        ties.clear();
+    } else {
+        ties.retain(|id, _| !config.keep_facing.contains(id));
+    }
     let mut top = origin.y;
     let mut x = origin.x;
-    for part in parts
-        .values()
-        .filter(|p| p.kind == Kind::Text && !config.keep_pinned.contains(&p.id))
-    {
+    for part in parts.values().filter(|p| {
+        config.columns.is_none() && p.kind == Kind::Text && !config.keep_pinned.contains(&p.id)
+    }) {
+        reasons.insert(part.id, "text");
         let end = plan.column(part, Point::new(x, origin.y), config.row_gap, pinned)?;
         x = ceil(end.x + config.column_gap);
         top = top.max(ceil(end.y + config.row_gap));
@@ -189,13 +235,21 @@ pub fn layout_circuit(
     x = origin.x;
     // Reserve a column for constants that don't fit near their consumer.
     let mut fallback = Point::new(x, top);
-    for (level, column) in columns.into_iter().enumerate() {
+    for (level, column) in columns.iter().enumerate() {
         let mut right = x;
         let mut y = top;
-        for id in column {
+        for &id in column {
             if config.keep_pinned.contains(&id) || ties.contains_key(&id) {
                 continue;
             }
+            reasons.insert(
+                id,
+                if config.columns.is_some() {
+                    "explicit"
+                } else {
+                    "flow"
+                },
+            );
             let end = plan.column(parts[&id], Point::new(x, y), config.row_gap, pinned)?;
             right = right.max(end.x);
             y = ceil(end.y + config.row_gap);
@@ -214,12 +268,14 @@ pub fn layout_circuit(
     let remaining: Vec<_> = ties
         .into_iter()
         .filter_map(|(id, (target, index))| {
+            reasons.insert(id, "single_fanout");
             (!plan.tuck(parts[&id], parts[&target], index)).then_some(id)
         })
         .collect();
     plan.occupied.sort_by_key(|(a, _)| a.y);
     let obstacles = plan.occupied.len();
     for id in remaining {
+        reasons.insert(id, "fallback");
         let end = plan.column(parts[&id], fallback, config.row_gap, obstacles)?;
         fallback.y = ceil(end.y + config.row_gap);
     }
@@ -234,5 +290,9 @@ pub fn layout_circuit(
         circuit.wires.clear();
         circuit.retain_agent_ids();
     }
-    Ok(moved)
+    Ok(LayoutReport {
+        moved,
+        columns,
+        reasons,
+    })
 }

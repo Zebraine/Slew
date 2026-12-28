@@ -145,6 +145,12 @@ pub enum Request {
         #[serde(default, deserialize_with = "supplied")]
         fields: Option<Vec<String>>,
     },
+    ProjectPlan {
+        session: String,
+        #[serde(default)]
+        prefix_ops: Vec<ProjectOp>,
+        op: Box<ProjectOp>,
+    },
     ProjectPatch {
         session: String,
         #[serde(flatten)]
@@ -331,6 +337,7 @@ impl Request {
             | Self::ProjectMetrics { session, .. }
             | Self::ProjectCheck { session, .. }
             | Self::ProjectSnapshot { session, .. }
+            | Self::ProjectPlan { session, .. }
             | Self::ProjectPatch { session, .. }
             | Self::ProjectConvert { session, .. }
             | Self::ProjectSave { session, .. }
@@ -362,6 +369,16 @@ impl Request {
     }
 
     pub fn from_json(value: Value) -> Result<Self> {
+        if value["tool"] == "project_plan" {
+            let mut ops = value["arguments"]["prefix_ops"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            ops.push(value["arguments"]["op"].clone());
+            let args = json!({"ops":ops});
+            check_arguments(&args)?;
+            return Self::deserialize(&value).map_err(|e| decode_error::<ProjectOp>(&args, e));
+        }
         check_arguments(&value["arguments"])?;
         Self::deserialize(&value).map_err(|e| {
             if value["tool"] == "project_patch" {
@@ -525,6 +542,17 @@ impl Service {
             Request::ProjectOpen { .. } | Request::ProjectCreate { .. } => {
                 let id = new_session_id(&self.sessions)?;
                 self.open_session(id, request)
+            }
+            Request::ProjectPlan {
+                session,
+                mut prefix_ops,
+                op,
+            } => {
+                prefix_ops.push(*op);
+                self.sessions
+                    .get(&session)
+                    .ok_or_else(unknown_session)?
+                    .plan(&session, &prefix_ops, self.root.as_ref())
             }
             Request::ProjectPatch {
                 session,

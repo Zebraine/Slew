@@ -1167,3 +1167,85 @@ with s.managed() as ctx,ctx.client.create("review.lrs") as p:
     let reply = fixture.run(&["run", "review.py"]);
     assert_eq!(reply["ok"], true, "{reply}");
 }
+
+#[test]
+fn authoring_proposals() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("authoring_proposals.py"),
+        r#"
+import slew as s
+with s.managed() as ctx,ctx.client.create("plans.lrs",id_seed="review") as p:
+    p.save()
+    before=p.snapshot()
+    sim=p.simulation
+    sim.open()
+    cp=sim.checkpoint()
+    state=sim.state()
+    prefix=s.PatchBuilder()
+    sheet=s.CircuitBuilder(prefix,1)
+    a=sheet.add("Pin",(0,100),label="A")
+    gate=sheet.add("NOT Gate",(200,100))
+    y=sheet.add("Pin",(400,100),label="Y",output=True,facing="west")
+    sheet.layout(columns=[[gate],[y]],pinned=[a],keep_facing=[gate])
+    op=prefix.ops.pop()
+    layout=p.plan(op,after=prefix)
+    assert layout==p.plan(op,after=prefix)
+    assert layout["proposal"]["ordered_columns"]==[[2],[3]]
+    assert layout["proposal"]["placements"][0]["pinned"]
+    sheet.connect(a[0],gate["in0"])
+    sheet.connect(gate["out"],y[0])
+    guide={"waypoints":[{"x":150}]}
+    sheet.extract("Cell",[gate],position=(140,80),appearance={"width":100,"height":60,"title":"U"},
+        boundaries=[s.Boundary(a[0],"D",(100,100),(0,20),guide,{"waypoints":[{"x":60}]}),
+                    s.Boundary(y[0],"Q",symbol_at=(100,20))])
+    cut=prefix.ops.pop()
+    plan=p.plan(cut,after=prefix)
+    assert plan==p.plan(cut,after=prefix)
+    data=plan["proposal"]
+    assert data["candidate_ids"]==[2] and data["position"]==[140,80]
+    assert data["boundaries"][0]["drivers"][0]["id"]==1
+    assert data["boundaries"][1]["output"] and data["budget"]["generated_pins"]==2
+    for bad in [dict(cut,boundaries=[cut["boundaries"][0]]*2),
+                dict(cut,boundaries=[dict(cut["boundaries"][0],bits=2)])]:
+        try:p.patch(prefix.ops+[bad])
+        except s.CliError as e:assert "boundaries" in e.details["field_path"]
+        else:assert False
+    assert p.snapshot()==before and sim.state()==state
+    sim.restore(cp["checkpoint_id"])
+    prefix.ops.append(cut)
+    dry=p.patch(prefix,dry_run=True,expected_revision=plan["base_revision"])
+    actual=p.patch(prefix,expected_revision=plan["base_revision"])
+    assert dry["changes"]==actual["changes"]
+    assert actual["changes"][-1]["slots"]==data["slots"]
+    snapshot=p.snapshot()
+    child=snapshot["circuits"][1]
+    assert child["appearance"]["title"]=="U"
+    assert p.check()["ok"]
+    p.save()
+    with ctx.client.open("plans.lrs") as reopened:
+        durable=reopened.snapshot()["circuits"]
+        assert durable[1]==child
+        for key in ("components","wires"):
+            assert [(v["agent_id"],v.get("position"),v.get("from"),v.get("to")) for v in durable[0][key]]==[(v["agent_id"],v.get("position"),v.get("from"),v.get("to")) for v in snapshot["circuits"][0][key]]
+        assert reopened.check()["ok"]
+    update=s.PatchBuilder()
+    cell=s.CircuitBuilder(update,2)
+    cell.update_appearance(bindings=[s.AppearancePort(cell.component(2),position=(0,40))])
+    assert p.plan(update.ops[0])["proposal"]["parent_contacts"]
+    p.patch(update)
+    now=p.snapshot()
+    assert now["circuits"][0]["wires"]==snapshot["circuits"][0]["wires"]
+    art=now["circuits"][1]["appearance"]
+    assert art["shape_count"]==child["appearance"]["shape_count"]
+    assert art["ports"][1]==child["appearance"]["ports"][1]
+    try:p.patch([{"op":"set_appearance","circuit":2,"require_all_pins":True}])
+    except s.CliError as e:assert len(e.details["missing_pins"])==2
+    else:assert False
+    assert p.snapshot()==now
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "authoring_proposals.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}

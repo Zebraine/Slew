@@ -36,6 +36,18 @@ pub struct AutoPartition {
 #[serde(deny_unknown_fields)]
 struct Group {
     name: String,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    boundaries: Option<Vec<Choice>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    appearance: Option<serde_json::Map<String, Value>>,
     components: Vec<Reference>,
     #[serde(
         default,
@@ -91,6 +103,8 @@ impl AutoPartition {
                     components,
                     alias: group.alias.clone(),
                     instance_alias: group.instance_alias.clone(),
+                    boundaries: group.boundaries.clone(),
+                    appearance: group.appearance.clone(),
                     position: group.position,
                 });
             }
@@ -124,6 +138,8 @@ impl AutoPartition {
                     components: ids.into_iter().map(Reference::Id).collect(),
                     alias: None,
                     instance_alias: None,
+                    boundaries: None,
+                    appearance: None,
                     position: None,
                 });
             }
@@ -157,19 +173,30 @@ impl AutoPartition {
             .or(automatic.then_some(AUTO_PORTS));
         let routing = &self.policy.routing;
         let mut extracted = Vec::new();
+        // Every proposed partition is cut from the same pre-routing topology.
+        let original = result
+            .planning
+            .then(|| project.circuit(owner).unwrap().circuit.clone());
+        let mut chosen = BTreeSet::new();
         for group in groups {
+            if let Some(source) = &original {
+                circuit(project, owner)?.clone_from(source);
+            }
             let spec = Spec {
                 scope: self.scope.clone(),
                 components: group.components,
                 name: group.name,
                 alias: group.alias,
                 instance_alias: group.instance_alias,
+                boundaries: group.boundaries,
+                appearance: group.appearance,
                 position: group.position,
                 fallback: None,
                 intent: self.intent,
                 policy: None,
             };
             let mut step = Change {
+                planning: result.planning,
                 value: json!({}),
                 routed: BTreeMap::new(),
             };
@@ -185,14 +212,38 @@ impl AutoPartition {
                     spec.name
                 )));
             }
-            let layout = Layout::labeled(child);
-            layout
-                .target
-                .apply(project, aliases, Some(&layout), &mut json!({}))?;
+            if circuit(project, child)?.appearance.is_none() {
+                let layout = Layout::labeled(child);
+                layout
+                    .target
+                    .apply(project, aliases, Some(&layout), &mut json!({}))?;
+            }
             plan.finish(project, aliases, ids, &mut step, Some(routing))?;
+            if result.planning {
+                chosen.extend(
+                    step.value["candidate_ids"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(Value::as_u64),
+                );
+                step.value["budget"]["component_limit"] = json!(component_limit);
+                step.value["budget"]["port_limit"] = json!(port_limit);
+                step.value["name"] = spec.name.into();
+                step.value.as_object_mut().unwrap().remove("exclusions");
+                extracted.push(step.value);
+                continue;
+            }
             extracted.push(json!({"circuit_id":child,"name":spec.name,"component_count":spec.components.len(),"port_count":ports,
-                "moved_components":step.value["moved_components"].take(),
+                "boundary_pins":step.value["boundary_pins"],"slots":step.value["slots"],"generated_components":count-spec.components.len(),"moved_components":step.value["moved_components"].take(),
                 "instance_id":step.value["instance_id"],"position":step.value["position"]}));
+        }
+        if let Some(source) = original {
+            result.value["exclusions"]=source.components.iter().filter(|p|!chosen.contains(&u64::from(p.id))).map(|p|
+                json!({"id":p.id,"reason":if !automatic {"not_selected"} else if internal(p.kind) {"no_fitting_cluster"} else {"ineligible"},"kind":p.kind.name()})).collect();
+            result.value["circuit"] = owner.into();
+            result.value["extracted"] = extracted.into();
+            return Ok(());
         }
         let parent = circuit(project, owner)?;
         super::super::remap(owner, previous, &ids.normalize_wires(owner, parent));

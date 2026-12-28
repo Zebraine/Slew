@@ -1113,7 +1113,9 @@ class _AppearanceFields(TypedDict, total=False):
 class AppearanceChange(_OwnedChange, _AppearanceFields):
     """Updated or restored interface."""
 
-    op: Literal["set_appearance", "reset_appearance"]
+    op: Literal["set_appearance", "reset_appearance", "update_appearance"]
+    slots: list[AppearancePortSnapshot]
+    parent_contacts: list[Data]
     bounds: list[list[int]]
     interface_ports: list[InterfacePort]
 
@@ -1335,6 +1337,58 @@ class _Inspections(TypedDict, total=False):
     final: list[Data]
     moved: list[Data]
     aliases: dict[str, list[int]]
+
+
+class PlannedPlacement(TypedDict):
+    """Selected anchor and facing, with the placement decision."""
+
+    id: int
+    position: list[int]
+    facing: Facing
+    reason: str
+    pinned: bool
+    keep_facing: bool
+
+
+class PlannedBoundary(TypedDict):
+    """Directional cut and original endpoint witnesses."""
+
+    endpoint: Endpoint
+    inside: list[Endpoint]
+    outside: list[Endpoint]
+    drivers: list[Data]
+    bits: int
+    output: bool
+    label: str
+    pin_at: list[int]
+    symbol_at: list[int]
+
+
+class Proposal(TypedDict, total=False):
+    """Operation-specific decisions on a disposable candidate."""
+
+    circuit: int
+    op: str
+    ordered_columns: list[list[int]]
+    placements: list[PlannedPlacement]
+    candidate_ids: list[int]
+    exclusions: list[Data]
+    boundaries: list[PlannedBoundary]
+    position: list[int]
+    slots: list[AppearancePortSnapshot]
+    parent_contacts: list[Data]
+    budget: Data
+    extracted: list[Proposal]
+    moved_components: int | list[MovedComponent]
+
+
+class PlanResult(TypedDict):
+    """Read-only proposal with a revision for explicit replay."""
+
+    session_id: str
+    base_revision: int
+    dirty: bool
+    proposal: Proposal
 
 
 class PatchResult(_Inspections):
@@ -2470,6 +2524,19 @@ class Project(AbstractContextManager["Project"]):
             inspect=inspect,
         )
 
+    def plan(
+        self, op: Data, *, after: PatchBuilder | Sequence[Data] = ()
+    ) -> PlanResult:
+        """Review an operation after a disposable prefix. Replay explicitly with expected_revision."""
+        return cast(
+            PlanResult,
+            self.call(
+                "project_plan",
+                prefix_ops=after.ops if isinstance(after, PatchBuilder) else after,
+                op=op,
+            ),
+        )
+
     def patch(
         self,
         ops: PatchBuilder | Sequence[Data],
@@ -2840,8 +2907,8 @@ class PatchBuilder:
         for net in fields.get("nets") or ():
             for target in net.get("endpoints", ()) if isinstance(net, dict) else net:
                 component(target)
-        if op == "set_appearance":
-            for placement in fields.get("ports") or ():
+        if op in ("set_appearance", "update_appearance"):
+            for placement in fields.get("ports") or fields.get("bindings") or ():
                 component(placement.get("pin", {}))
         if op in ("add_circuit", "extract_subcircuit", "auto_partition"):
             for group in fields.get("groups") or [fields]:
@@ -2871,7 +2938,16 @@ class PatchBuilder:
             "auto_partition",
         ):
             self._routing(op, fields)
-        for key in ("position", "from", "to", "trunk", "waypoints", "nets"):
+        for key in (
+            "position",
+            "from",
+            "to",
+            "trunk",
+            "waypoints",
+            "nets",
+            "boundaries",
+            "groups",
+        ):
             if key in fields:
                 fields[key] = self._encode(owner, fields[key])
         self._index(owner, op, fields)
@@ -2941,6 +3017,21 @@ class PatchBuilder:
     ) -> PatchBuilder:
         """Set a grid-aligned symbol using width, height, title, colors and Pin placements."""
         return self._add("set_appearance", circuit, **layout)
+
+    def update_appearance(
+        self,
+        circuit: Owner | None = None,
+        *,
+        bindings: Sequence[Data],
+        preserve_artwork: bool = True,
+    ) -> PatchBuilder:
+        """Move exact drawing bindings on an existing custom symbol."""
+        return self._add(
+            "update_appearance",
+            circuit,
+            bindings=bindings,
+            preserve_artwork=preserve_artwork,
+        )
 
     def reset_appearance(self, circuit: Owner | None = None) -> PatchBuilder:
         """Restore the default symbol while preserving parent wire coordinates."""
@@ -3014,6 +3105,8 @@ class PatchBuilder:
         circuit: Owner,
         nets: Sequence[Sequence[Data]] | None = None,
         *,
+        columns: Sequence[Sequence[Data]] | None = None,
+        keep_facing: Sequence[Data] | None = None,
         pinned: Sequence[Data] | None = None,
         origin: Point | None = None,
         column_gap: int | None = None,
@@ -3027,6 +3120,8 @@ class PatchBuilder:
             "layout_circuit",
             circuit,
             nets=nets,
+            columns=columns,
+            keep_facing=keep_facing,
             pinned=pinned,
             origin=origin,
             column_gap=column_gap,
@@ -3087,6 +3182,8 @@ class PatchBuilder:
         fallback: RouteFallback | None = None,
         intent: Intent | None = None,
         policy: RoutingPolicy | None = None,
+        boundaries: Sequence[Data] | None = None,
+        appearance: Data | None = None,
         position: Point | None = None,
     ) -> PatchBuilder:
         """Move selected components to a child and reconnect the replacement instance."""
@@ -3097,6 +3194,8 @@ class PatchBuilder:
             components=components,
             alias=alias,
             instance_alias=instance_alias,
+            boundaries=boundaries,
+            appearance=appearance,
             position=position,
             fallback=fallback,
             intent=intent,
@@ -3366,6 +3465,20 @@ Net: TypeAlias = NetSpec | Sequence[PortRef]
 
 
 @dataclass(frozen=True)
+class Boundary:
+    """Select one cut net by endpoint and optionally constrain either side."""
+
+    endpoint: PortRef
+    label: str | None = None
+    pin_at: Point | None = None
+    symbol_at: Point | None = None
+    inside_guide: Data | None = None
+    outside_guide: Data | None = None
+    bits: int | None = None
+    output: bool | None = None
+
+
+@dataclass(frozen=True)
 class PartitionGroup:
     """Extract disjoint components into a child. Aliases bind the definition and instance."""
 
@@ -3374,6 +3487,8 @@ class PartitionGroup:
     alias: str | None = None
     instance_alias: str | None = None
     position: Point | None = None
+    boundaries: Sequence[Boundary | Data] | None = None
+    appearance: Data | None = None
 
 
 class _Source(TypedDict):
@@ -3797,6 +3912,33 @@ class CircuitBuilder:
         """Restore the default symbol without moving parent wires."""
         self._patch.reset_appearance(self.selector)
 
+    def _boundaries(
+        self, choices: Sequence[Boundary | Data] | None
+    ) -> list[Data] | None:
+        if choices is None:
+            return None
+        result: list[Data] = []
+        for b in choices:
+            if isinstance(b, Boundary):
+                result.append(
+                    _supplied(
+                        endpoint=self._endpoint(b.endpoint),
+                        label=b.label,
+                        pin_at=b.pin_at,
+                        symbol_at=b.symbol_at,
+                        inside_guide=b.inside_guide,
+                        outside_guide=b.outside_guide,
+                        bits=b.bits,
+                        output=b.output,
+                    )
+                )
+            else:
+                item = b.copy()
+                if isinstance(item.get("endpoint"), PortRef):
+                    item["endpoint"] = self._endpoint(item["endpoint"])
+                result.append(item)
+        return result
+
     def extract(
         self,
         name: str,
@@ -3804,6 +3946,8 @@ class CircuitBuilder:
         *,
         alias: str | None = None,
         instance_alias: str | None = None,
+        boundaries: Sequence[Boundary | Data] | None = None,
+        appearance: Data | None = None,
         position: Point | None = None,
         fallback: RouteFallback | None = None,
         intent: Intent | None = None,
@@ -3818,6 +3962,8 @@ class CircuitBuilder:
             circuit=self.selector,
             alias=alias,
             instance_alias=instance_alias,
+            boundaries=self._boundaries(boundaries),
+            appearance=appearance,
             position=position,
             fallback=fallback,
             intent=intent,
@@ -3929,6 +4075,24 @@ class CircuitBuilder:
             corner=corner,
         )
 
+    def update_appearance(
+        self, *, bindings: Sequence[AppearancePort], preserve_artwork: bool = True
+    ) -> None:
+        """Update exact positions in drawing coordinates without replacing artwork."""
+        self._patch.update_appearance(
+            self.selector,
+            bindings=[
+                _supplied(
+                    pin=self._target(b.pin),
+                    position=b.position,
+                    side=b.side,
+                    offset=b.offset,
+                )
+                for b in bindings
+            ],
+            preserve_artwork=preserve_artwork,
+        )
+
     def set_appearance(
         self,
         *,
@@ -3938,6 +4102,7 @@ class CircuitBuilder:
         fill: RGB | None = None,
         stroke: RGB | None = None,
         pin_labels: bool | None = None,
+        require_all_pins: bool | None = None,
         ports: Sequence[AppearancePort] = (),
     ) -> None:
         """Draw a custom symbol before parent routing. Dimensions are multiples of 10 from 20 to 2000.
@@ -3962,6 +4127,7 @@ class CircuitBuilder:
             fill=fill,
             stroke=stroke,
             pin_labels=pin_labels,
+            require_all_pins=require_all_pins,
             ports=placements,
         )
 
@@ -3970,12 +4136,21 @@ class CircuitBuilder:
         nets: Sequence[Net] | None = None,
         pinned: Sequence[ComponentRef] | None = None,
         config: LayoutConfig = LayoutConfig(),
+        *,
+        columns: Sequence[Sequence[ComponentRef]] | None = None,
+        keep_facing: Sequence[ComponentRef] | None = None,
     ) -> None:
         """Place components from logical nets or current connectivity. Pinned bodies keep their positions."""
         self._patch.layout_circuit(
             self.selector,
             None if nets is None else [self._endpoints(net) for net in nets],
             pinned=None if pinned is None else [self._target(c) for c in pinned],
+            columns=None
+            if columns is None
+            else [[self._target(c) for c in col] for col in columns],
+            keep_facing=None
+            if keep_facing is None
+            else [self._target(c) for c in keep_facing],
             **asdict(config),
         )
 
@@ -4019,6 +4194,8 @@ class CircuitBuilder:
                     components=[self._target(c) for c in g.components],
                     alias=g.alias,
                     instance_alias=g.instance_alias,
+                    boundaries=self._boundaries(g.boundaries),
+                    appearance=g.appearance,
                     position=g.position,
                 )
                 for g in groups

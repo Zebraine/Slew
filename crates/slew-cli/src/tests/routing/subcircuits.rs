@@ -366,3 +366,40 @@ fn blocked_parent_route_can_use_tunnels_without_leaking_the_failed_cut() {
         assert_eq!(tunnel["bits"], 8);
     }
 }
+
+#[test]
+fn cut_is_reviewable_before_blocked_guides_and_partition_replays_explicit_slots() {
+    let mut b = Board::new();
+    let prefix = json!([
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[0,0],"alias":"src"},
+        {"op":"add_component","circuit":1,"kind":"NOT Gate","position":[200,0],"alias":"gate"},
+        {"op":"connect_ports","circuit":1,"from":{"alias":"src","port":0},"to":{"alias":"gate","port":"in0"}}
+    ]);
+    let initial = b.snapshot();
+    let mut group = json!({"name":"Sub","components":[{"alias":"gate"}],"position":[120,-20],
+        "appearance":{"width":80,"height":80},"boundaries":[{"endpoint":{"alias":"src","port":0},
+        "label":"I","symbol_at":[0,20],"outside_guide":{"waypoints":[[160,10]]}}]});
+    let partition = |g: &serde_json::Value| json!({"op":"auto_partition","circuit":1,"groups":[g]});
+    let preview = b
+        .call(
+            "project_plan",
+            json!({"prefix_ops":prefix,"op":partition(&group)}),
+        )
+        .unwrap();
+    let proposal = &preview["proposal"]["extracted"][0];
+    assert_eq!(proposal["budget"]["components"], 2);
+    assert_eq!(proposal["boundaries"][0]["symbol_at"], json!([0, 20]));
+    let submit = |g: &serde_json::Value| {
+        let mut ops = prefix.clone();
+        ops.as_array_mut().unwrap().push(partition(g));
+        ops
+    };
+    let err = b.patch(submit(&group), false).unwrap_err();
+    assert_eq!(err.code, "route_blocked");
+    assert_eq!(b.snapshot(), initial);
+    group["boundaries"][0]["outside_guide"] = json!({"waypoints":[[50,0]]});
+    let replay = b.patch(submit(&group), false).unwrap();
+    let actual = &replay["changes"][3]["extracted"][0];
+    assert_eq!(actual["slots"], proposal["slots"]);
+    assert_eq!(actual["generated_components"], 1);
+}

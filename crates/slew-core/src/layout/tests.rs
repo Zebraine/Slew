@@ -124,3 +124,31 @@ fn infer_before_clearing_and_reject_invalid_layout_atomically() {
     assert!(c.component(start).unwrap().position.x < c.component(end).unwrap().position.x);
     check(&c);
 }
+
+#[test]
+fn explicit_rows_and_facing_are_constraints() {
+    let mut c = Circuit::default();
+    let a = add(&mut c, Kind::Constant);
+    let b = add(&mut c, Kind::Text);
+    let d = add(&mut c, Kind::Gate(Gate::Not));
+    let mut cfg = LayoutConfig {
+        columns: Some(vec![vec![b, a], vec![d]]),
+        keep_facing: BTreeSet::from([a]),
+        ..Default::default()
+    };
+    let old = c.component(a).unwrap().facing;
+    let report = layout_with_report(&mut c, &cfg, &[vec![(a, 0), (d, 1)]]).unwrap();
+    assert_eq!(report.columns[0], [b, a]);
+    assert!(c.component(b).unwrap().position.y < c.component(a).unwrap().position.y);
+    assert_eq!(c.component(a).unwrap().facing, old);
+    let before = c.clone();
+    for cols in [
+        vec![vec![b, a]],
+        vec![vec![a, a, d]],
+        vec![vec![], vec![a, b, d]],
+    ] {
+        cfg.columns = Some(cols);
+        assert!(layout_circuit(&mut c, &cfg, &[]).is_err());
+        assert_eq!(c, before);
+    }
+}
