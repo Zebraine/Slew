@@ -20,6 +20,25 @@ impl PortRole {
             Self::Bidirectional => "bidirectional",
         }
     }
+
+    /// Nearest outward edge in the given coordinate frame. Prefer the facing
+    /// axis at corners, then the clockwise edge. Inputs break ties to the rear.
+    pub fn nearest_side(self, p: Point, (min, max): (Point, Point), front: Facing) -> Facing {
+        let rear = front.next().next();
+        let mut order = [front, rear, front.next(), rear.next()];
+        if self == Self::Input {
+            order.swap(0, 1);
+        }
+        order
+            .into_iter()
+            .min_by_key(|side| match side {
+                Facing::East => max.x.abs_diff(p.x),
+                Facing::West => p.x.abs_diff(min.x),
+                Facing::South => max.y.abs_diff(p.y),
+                Facing::North => p.y.abs_diff(min.y),
+            })
+            .expect("four sides")
+    }
 }
 
 impl Component {
@@ -40,24 +59,14 @@ impl Component {
         }
     }
 
-    /// Nearest outward edge in world space. Prefer the facing axis at corners,
-    /// then the clockwise edge. If front and rear tie, inputs prefer the rear.
+    /// Nearest outward edge in world space, using [`PortRole::nearest_side`].
     pub fn port_side(&self, index: usize) -> Option<Facing> {
         let ports = self.local_ports();
         let p = self.position + self.facing.transform(*ports.get(index)?);
-        let (min, max) = self.bounds_with_ports(&ports);
-        let front = self.facing;
-        let rear = front.next().next();
-        let mut order = [front, rear, front.next(), rear.next()];
-        if self.terminal_role(index) == PortRole::Input {
-            order.swap(0, 1);
-        }
-        order.into_iter().min_by_key(|side| match side {
-            Facing::East => max.x.abs_diff(p.x),
-            Facing::West => p.x.abs_diff(min.x),
-            Facing::South => max.y.abs_diff(p.y),
-            Facing::North => p.y.abs_diff(min.y),
-        })
+        Some(
+            self.terminal_role(index)
+                .nearest_side(p, self.bounds_with_ports(&ports), self.facing),
+        )
     }
 
     pub fn input_count(&self) -> u8 {

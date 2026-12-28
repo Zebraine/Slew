@@ -2,7 +2,7 @@
 use super::{Aliases, Reference, circuit, connect, invalid};
 use crate::{
     Result,
-    project::{interface_ports, point},
+    project::{appearance::text_baseline, interface_ports, point},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -361,7 +361,7 @@ fn text(
     };
     let at = Point::new(
         at.x.clamp(left, size.x - width + left),
-        (at.y + pixels / 2 - 1).clamp(pixels, size.y - 3),
+        text_baseline(at.y, pixels, size.y),
     );
     let font = ArtworkFont {
         size: pixels as u8,

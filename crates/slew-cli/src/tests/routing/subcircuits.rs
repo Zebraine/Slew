@@ -1,6 +1,56 @@
 use super::{Board, Request, json};
 
 #[test]
+fn appearance_snapshot_round_trips_package_style_and_all_four_sides() {
+    let mut board = Board::new();
+    board.patch(json!([
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[0,0],"properties":{"label":"A"}},
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[0,60],"properties":{"label":"B"}},
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[0,120],"properties":{"label":"S"}},
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[100,0],"properties":{"label":"Y","output":true}},
+        {"op":"set_appearance","circuit":1,"width":140,"height":80,"title":"Select","fill":[1,2,3],"stroke":[5,6,7],
+            "ports":[{"pin":{"label":"Y"},"side":"east","offset":40},{"pin":{"label":"B"},"position":[60,0]},
+                     {"pin":{"label":"S"},"side":"south","offset":100},{"pin":{"label":"A"},"side":"west"}]}
+    ]),false).unwrap();
+    let before = board.snapshot();
+    let circuit = &before["circuits"][0];
+    let symbol = &circuit["appearance"];
+    assert_eq!(
+        symbol,
+        &json!({
+            "custom":true, "bounds":[[0,0],[140,80]], "size":[140,80],
+            "anchor":[0,0], "facing":"East", "shape_count":6,
+            "width":140, "height":80, "title":"Select", "fill":[1,2,3], "stroke":[5,6,7], "pin_labels":true,
+            "ports":[
+                {"pin":1,"label":"A","bits":1,"output":false,"offset":[0,10],"position":[0,10],"side":"west"},
+                {"pin":2,"label":"B","bits":1,"output":false,"offset":[60,0],"position":[60,0],"side":"north"},
+                {"pin":3,"label":"S","bits":1,"output":false,"offset":[100,80],"position":[100,80],"side":"south"},
+                {"pin":4,"label":"Y","bits":1,"output":true,"offset":[140,40],"position":[140,40],"side":"east"}
+            ]
+        })
+    );
+    assert_eq!(symbol["bounds"], circuit["interface_bounds"]);
+    assert_eq!(symbol["size"], circuit["interface_size"]);
+    let ports: Vec<_> = symbol["ports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| json!({"pin":{"id":p["pin"]}, "position":p["position"]}))
+        .collect();
+    board
+        .patch(
+            json!([{
+                "op":"set_appearance","circuit":1,"ports":ports,
+                "width":symbol["width"],"height":symbol["height"],"title":symbol["title"],
+                "fill":symbol["fill"],"stroke":symbol["stroke"],"pin_labels":symbol["pin_labels"]
+            }]),
+            false,
+        )
+        .unwrap();
+    assert_eq!(board.snapshot(), before);
+}
+
+#[test]
 fn symbol_layout_binds_pins_and_keeps_parent_wires_across_save_and_reset() {
     let mut board = Board::new();
     let ops = json!([
@@ -42,6 +92,7 @@ fn symbol_layout_binds_pins_and_keeps_parent_wires_across_save_and_reset() {
     board.session = reopened["session_id"].clone();
     let before = board.snapshot();
     assert_eq!(before["circuits"][1]["interface_ports"], *ports);
+    assert_eq!(before["circuits"][1]["appearance"], cell["appearance"]);
     let cid = &before["circuits"][1]["id"];
     let wires = &before["circuits"][0]["wires"];
     for bad in [
@@ -61,7 +112,11 @@ fn symbol_layout_binds_pins_and_keeps_parent_wires_across_save_and_reset() {
         restyled["changes"][0]["interface_ports"][1]["offset"],
         json!([10, 0])
     );
-    assert_eq!(board.snapshot()["circuits"][0]["wires"], *wires);
+    let snapshot = board.snapshot();
+    let appearance = &snapshot["circuits"][1]["appearance"];
+    assert_eq!(appearance["pin_labels"], false);
+    assert!(appearance.get("title").is_none());
+    assert_eq!(snapshot["circuits"][0]["wires"], *wires);
     let reset = board
         .patch(json!([{"op":"reset_appearance","id":cid}]), false)
         .unwrap();

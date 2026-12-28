@@ -1,4 +1,5 @@
 //! Project sessions and projections of their circuit-scoped item identities.
+mod appearance;
 mod builtins;
 mod cache;
 pub(crate) mod catalog;
@@ -19,7 +20,7 @@ use crate::{Error, Result, digest, io};
 pub(crate) use cache::{Cache, Compilation};
 pub(crate) use checkpoint::ForkSeed;
 use serde_json::{Value, json};
-use slew_core::{AgentIdKind, Component, Interface, Kind, Point, Project};
+use slew_core::{AgentIdKind, Component, Interface, InterfacePort, Kind, Point, Project};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -122,11 +123,16 @@ impl Session {
                 .iter()
                 .map(|wire| wire_summary(wire, ids))
                 .collect();
-            circuits.push(json!({
+            let interface = def.interface();
+            let label = &def.circuit.label;
+            let mut circuit = json!({
                 "id": def.id, "agent_id":AgentIdKind::Circuit.encode(ids.circuit.expect("assigned by the session")), "name": def.name, "main": def.id == self.project.main,
+                "label": {"text": label.text, "up": label.up.name(), "font": label.font, "color": label.color},
                 "custom_appearance":def.circuit.appearance.is_some(),
-                "components": components, "wires": wires, "interface_ports": interface_ports(&def.interface())
-            }));
+                "components": components, "wires": wires, "interface_ports": interface_ports(&interface)
+            });
+            appearance::describe(&interface, &mut circuit);
+            circuits.push(circuit);
         }
         result["circuits"] = circuits.into();
         result["plugin_sources"] = json!(self.project.plugin_sources);
@@ -163,9 +169,10 @@ fn point(p: Point) -> [i32; 2] {
     [p.x, p.y]
 }
 fn interface_ports(interface: &Interface) -> Value {
-    interface.ports.iter().map(|port| {
-        json!({"pin":port.pin, "label":port.label, "bits":port.bits, "output":port.output, "offset":point(port.offset)})
-    }).collect()
+    interface.ports.iter().map(interface_port).collect()
+}
+fn interface_port(port: &InterfacePort) -> Value {
+    json!({"pin":port.pin, "label":port.label, "bits":port.bits, "output":port.output, "offset":point(port.offset)})
 }
 fn component(c: &Component) -> Result<Value> {
     let mut data = json!({"id":c.id,"kind":c.kind.name(),"position":point(c.position),"facing":c.facing.name(),"bits":c.bits});

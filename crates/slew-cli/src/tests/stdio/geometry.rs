@@ -249,6 +249,22 @@ fn geometry_reads_current_default_and_custom_subcircuit_interfaces() {
     assert_eq!(default["ports"][0]["side"], "west");
     assert_eq!(default["ports"][0]["role"], "input");
     assert_eq!(default["ports"][1]["role"], "output");
+    let snapshot = cli.data("project_snapshot", json!({"session":session}));
+    let definition = &snapshot["circuits"][1];
+    assert_eq!(definition["interface_bounds"], json!([[-30, -15], [0, 15]]));
+    assert_eq!(definition["interface_size"], default["size"]);
+    assert_eq!(definition["custom_appearance"], false);
+    assert_eq!(
+        definition["appearance"],
+        json!({
+            "custom":false, "bounds":default["bounds"], "size":[30,30],
+            "anchor":[0,0], "facing":"East", "shape_count":0,
+            "ports":[
+                {"pin":1,"label":"A","bits":1,"output":false,"offset":[-30,0],"position":[0,15],"side":"west"},
+                {"pin":2,"label":"Q","bits":1,"output":true,"offset":[0,0],"position":[30,15],"side":"east"}
+            ]
+        })
+    );
     cli.data(
         "project_patch",
         patch(json!([
@@ -299,4 +315,62 @@ fn geometry_reads_current_default_and_custom_subcircuit_interfaces() {
     ]);
     assert_eq!(result["circuit_name"], "Counter");
     assert_eq!(result["facing"], "West");
+}
+
+#[test]
+fn snapshot_keeps_rotated_artwork_coordinates_and_the_circuit_label() {
+    use slew_core::{Appearance, Component, Facing, Geometry, Kind, Paint, Point, Project};
+    let mut project = Project::default();
+    let circuit = &mut project.main_circuit_mut().circuit;
+    circuit.label.text = "Bus".into();
+    circuit.label.up = Facing::North;
+    circuit.label.color = [7, 8, 9];
+    circuit.label.font.italic = true;
+    let mut input = Component::new(Kind::Pin, Point::ZERO);
+    input.label = "D".into();
+    input.bits = 8;
+    let pin = circuit.add_component(input);
+    let mut art = Appearance {
+        anchor: Point::new(60, 80),
+        facing: Facing::South,
+        ports: [(pin, Point::new(20, 90))].into(),
+        shapes: vec![],
+    };
+    art.add(
+        Geometry::Ellipse {
+            a: Point::new(20, 60),
+            b: Point::new(120, 120),
+        },
+        Paint::default(),
+    )
+    .unwrap();
+    circuit.appearance = Some(art);
+    let path = std::env::temp_dir().join(format!("symbol-{:016x}.lrs", getrandom::u64().unwrap()));
+    std::fs::write(&path, super::memory_project::native(project)).unwrap();
+    let mut cli = Client::start(&["serve"]);
+    let opened = cli.data("project_open", json!({"path":path}));
+    let snapshot = cli.data("project_snapshot", json!({"session":opened["session_id"]}));
+    cli.finish();
+    std::fs::remove_file(path).unwrap();
+    let definition = &snapshot["circuits"][0];
+    assert_eq!(
+        definition["label"],
+        json!({
+            "text":"Bus", "up":"North", "color":[7,8,9],
+            "font":{"family":"Dialog","size":12,"bold":false,"italic":true}
+        })
+    );
+    assert_eq!(
+        definition["interface_bounds"],
+        json!([[-20, -60], [40, 40]])
+    );
+    assert_eq!(definition["interface_size"], json!([60, 100]));
+    assert_eq!(
+        definition["appearance"],
+        json!({
+            "custom":true, "bounds":definition["interface_bounds"], "size":definition["interface_size"],
+            "anchor":[60,80], "facing":"South", "shape_count":1,
+            "ports":[{"pin":pin,"label":"D","bits":8,"output":false,"offset":[10,40],"position":[20,90],"side":"west"}]
+        })
+    );
 }
