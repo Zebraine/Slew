@@ -24,7 +24,8 @@ Slew 是用 Rust 独立实现的数字逻辑电路编辑器与仿真器，采用
 
 - **层次化原理图编辑**：内置门电路、导线、算术、复用译码、时序、存储与 I/O 元件，支持自定义子电路符号以及真值表/表达式综合
 - **桌面端与命令行共用稳定态仿真引擎**，支持四态信号实时着色、有界反馈迭代、无环组合子电路内联、64 路位切片组合等价性验证与多核并行批量仿真
-- **可脚本化 CLI 与强类型 Python SDK**：八组 `slew-cli` 命令，支持将电路图、子电路符号与实时仿真帧无界面导出为 PNG，提供面向 LSP 的 `.pyi` 类型导出（`python init`）、确定性分层布局、拥塞感知布线与原子子电路拆分
+- **统一管理电路库与 Wasm 插件**，可复用只读电路快照、预览更新影响，并用[便携包 `.lrsb`](docs/formats.md#portable-bundles) 一并分享工程及其依赖
+- **可脚本化 CLI 与强类型 Python SDK** 提供十组 `slew-cli` 命令，支持将电路图、子电路符号与实时仿真帧无界面导出为 PNG，提供面向 LSP 的 `.pyi` 类型导出（`python init`）、确定性分层布局、拥塞感知布线与原子子电路拆分
 - **Wasmtime ABI 5 插件体系**在沙箱中运行 WebAssembly 外设（含 ANSI 终端、像素帧缓冲、键盘、实时时钟与桌面 PCM 蜂鸣器），无需 WASI 或宿主导入
 - **Rune 桌面工作台**采用 GPU 加速渲染，支持 60/120 Hz/VSync 帧率控制、[性能浮层](docs/desktop.md#performance-overlay)、6 套浅/深色配色与自定义颜色、中英双语、PNG 导出预览及崩溃恢复
 
@@ -56,7 +57,7 @@ slew-cli run examples/cli/pipeline-interrupt/build_pipeline_interrupt.py -- --ve
 slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 ```
 
-执行 `slew-cli --help`（或在任意子命令后加 `--help`）可逐层查看 `run`、`python`、`inspect`、`sim`、`render`、`convert`、`serve` 与 `config` 的用法与示例。
+执行 `slew-cli --help`（或在任意子命令后加 `--help`）可逐层查看 `run`、`python`、`library`、`bundle`、`inspect`、`sim`、`render`、`convert`、`serve` 与 `config` 的用法与示例。
 
 ### 精选示例
 
@@ -74,10 +75,10 @@ slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 | 文档 | 内容 |
 | --- | --- |
 | [桌面工作台指南](docs/desktop.md) | 入门操作、快捷键、稳定态仿真、帧率控制、配色主题、偏好设置与 PNG 导出 |
-| [无界面 CLI 指南](docs/cli.md) | 八组命令、宿主参数、Wasmtime 缓存、声明式测试与长连接 JSON 协议 |
+| [无界面 CLI 指南](docs/cli.md) | 十组命令、宿主参数、Wasmtime 缓存、声明式测试与长连接 JSON 协议 |
 | [Python SDK 指南](docs/python-sdk.md) | 强类型电路建模（`slew`）、LSP `.pyi` 配置与脚本内布局/布线/分区策略 |
 | [Wasm 插件指南](docs/plugins.md) | ABI 5 加载与依赖解析、内存与 fuel 限制、Lumen I/O 外设与模块缓存 |
-| [工程格式说明](docs/formats.md) | 原生 `.lrs` v1 二进制 CBOR 契约、冻结的旧版 `.circ` 兼容范围与转换命令 |
+| [工程格式说明](docs/formats.md) | 原生 `.lrs` v1/v2 CBOR 格式、`.lrsb` 便携包、`.circ` XML 支持与转换命令 |
 | [路线图](docs/roadmap.md) 与 [架构决策](https://github.com/Zebraine/slew/blob/main/docs/adr/README.md) | 已完成的里程碑、后续计划与完整 ADR 记录 |
 
 ## 从源码构建

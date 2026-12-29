@@ -8,16 +8,16 @@ Slew’s Rune desktop workbench and scriptable headless CLI share the same Rust 
 
 | Document | Covers |
 | --- | --- |
-| [Desktop workbench](desktop.md) | First circuit, keyboard shortcuts, Stable simulation, frame pacing, [Performance Overlay](desktop.md#performance-overlay), themes, preferences and PNG export. |
+| [Desktop workbench](desktop.md) | First circuit, keyboard shortcuts, [libraries](desktop.md#libraries), Stable simulation, frame pacing, [Performance Overlay](desktop.md#performance-overlay), themes, preferences and PNG export. |
 | [Headless CLI](cli.md) | Command groups, host options, Wasmtime cache, declarative tests and the stateful JSON protocol. |
 | [Python SDK](python-sdk.md) | Typed authoring with `slew`, LSP `.pyi` setup, script-owned routing/layout/partition policies and simulation verification. |
 | [Wasm plugins](plugins.md) | ABI 5 loading and Stable contracts, dependency resolution, resource/fuel limits, Lumen I/O peripherals and Wasmtime module caching. |
-| [Project formats](formats.md) | Native `.lrs` v1 binary CBOR contract, frozen legacy `.circ` XML support, saving, recovery and conversion. |
+| [Project formats](formats.md) | Native `.lrs` v1/v2 CBOR, [portable `.lrsb` bundles](formats.md#portable-bundles), `.circ` XML support, saving, recovery and conversion. |
 | [Roadmap](roadmap.md) | Completed milestones and upcoming work for Slew. |
 
 ## Architecture & Development
 
-- [Architecture decision records](https://github.com/Zebraine/slew/blob/main/docs/adr/README.md) — design history through the Rune desktop cutover (ADR 0019).
+- [Architecture decision records](https://github.com/Zebraine/slew/blob/main/docs/adr/README.md) — design history through unified libraries and portable bundles (ADR 0022).
 - [Examples showcase](../examples/cli/README.md) — [Interrupt pipeline](../examples/cli/pipeline-interrupt/README.md), [LumenOS 1.0](../examples/cli/lumenOS/README.md), course CPUs and G16 games.
 - [Contributing](https://github.com/Zebraine/slew/blob/main/CONTRIBUTING.md) — toolchain checks, native Linux probes, plugin checkers, benchmarks and release packaging.
 - [Project rules](https://github.com/Zebraine/slew/blob/main/AGENTS.md) — architectural boundaries and collaboration constraints.

@@ -24,7 +24,8 @@ Design hierarchical circuits, inspect live four-state signals and advance the cl
 
 - **Hierarchical schematic editor:** gates, wiring, arithmetic, plexers, sequential logic, memory, I/O, custom subcircuit symbols and truth-table/expression synthesis
 - **Stable simulation across desktop and CLI** includes four-state evaluation, bounded feedback, live signal coloring, acyclic subcircuit inlining, 64-way bit-sliced combinational equivalence and parallel headless batches
-- **Scriptable CLI & typed Python SDK:** eight `slew-cli` command groups, headless PNG export of circuits, symbols and live simulation frames, LSP-ready `.pyi` stubs (`python init`), deterministic layered layout, congestion-aware routing and atomic subcircuit partitioning
+- **Unified circuit and Wasm libraries** let you reuse read-only circuit snapshots, review updates and share projects with their dependencies in [portable `.lrsb` bundles](docs/formats.md#portable-bundles)
+- **Scriptable CLI & typed Python SDK** with ten `slew-cli` command groups, headless PNG export of circuits, symbols and live simulation frames, LSP-ready `.pyi` stubs (`python init`), deterministic layered layout, congestion-aware routing and atomic subcircuit partitioning
 - **Wasmtime ABI 5 plugins** run sandboxed WebAssembly peripherals (including ANSI TTY, pixel framebuffer, keyboard, RTC clock and live desktop PCM buzzer) with zero WASI or host imports
 - **Rune desktop** with GPU-accelerated rendering, 60/120 Hz/VSync frame pacing, a [Performance Overlay](docs/desktop.md#performance-overlay), six light/dark themes with custom colors, bilingual UI, interactive PNG export and crash recovery
 
@@ -56,7 +57,7 @@ slew-cli run examples/cli/pipeline-interrupt/build_pipeline_interrupt.py -- --ve
 slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 ```
 
-Run `slew-cli --help` (or `<command> --help`) to explore `run`, `python`, `inspect`, `sim`, `render`, `convert`, `serve` and `config`.
+Run `slew-cli --help` (or `<command> --help`) to explore `run`, `python`, `library`, `bundle`, `inspect`, `sim`, `render`, `convert`, `serve` and `config`.
 
 ### Featured Examples
 
@@ -75,7 +76,7 @@ Run `slew-cli --help` (or `<command> --help`) to explore `run`, `python`, `inspe
 | [Headless CLI](docs/cli.md) | Command groups, host options, Wasmtime cache, declarative tests and stateful JSON protocol |
 | [Python SDK](docs/python-sdk.md) | Typed authoring (`slew`), LSP `.pyi` setup, script-owned routing/layout/partition policies |
 | [Wasm plugins](docs/plugins.md) | ABI 5 loading, dependency resolution, fuel/memory limits, Lumen I/O and module caching |
-| [Project formats](docs/formats.md) | Native `.lrs` v1 binary CBOR contract, frozen legacy `.circ` XML support and conversion |
+| [Project formats](docs/formats.md) | Native `.lrs` v1/v2 CBOR, portable `.lrsb` bundles, `.circ` XML support and conversion |
 | [Roadmap](docs/roadmap.md) & [ADRs](https://github.com/Zebraine/slew/blob/main/docs/adr/README.md) | Completed milestones, upcoming work and architecture decision records |
 
 ## Build from Source

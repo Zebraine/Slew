@@ -16,7 +16,7 @@ The architecture decision records in the source repository describe the design c
 - **`v0.7.3` — Low-zoom rendering, CLI reorganization & Python SDK** ([ADRs 0011 and 0012](https://github.com/Zebraine/slew/blob/main/docs/adr/README.md))
   - Optimized low-zoom rendering of dense schematics in the editor and desktop.
   - Added deterministic layered layout (`layout_circuit`), congestion-aware batch routing (`route_nets`) with hybrid tunnel policies, schematic metrics and atomic hierarchical partitioning (`auto_partition`).
-  - Reorganized headless tooling into a seven-group `clap` CLI (`slew-cli`), removed MCP and embedded documentation generation, moved circuit policies into the strongly-typed `slew` Python SDK with LSP-ready `.pyi` exports, and added the zero-tunnel hierarchical [interrupt pipeline](../examples/cli/pipeline-interrupt/README.md) showcase.
+  - Reorganized headless tooling into a `clap` CLI (`slew-cli`), removed MCP and embedded documentation generation, moved circuit policies into the strongly-typed `slew` Python SDK with LSP-ready `.pyi` exports, and added the zero-tunnel hierarchical [interrupt pipeline](../examples/cli/pipeline-interrupt/README.md) showcase.
 - **Slew branding and codebase rename**
   - Introduced the [Slew logo](../assets/logo.svg), bilingual READMEs and [user guides](README.md).
   - Renamed workspace crates, the desktop (`slew` or `Slew.app`), the CLI (`slew-cli`), the Python module (`slew`) and release archives (`slew-v<version>-<target>`).
@@ -40,6 +40,7 @@ The architecture decision records in the source repository describe the design c
   - Made Rune the sole `slew` host in the root workspace. Retired GPUI and the standalone wgpu backend. Rune replays shared canvas batches through `rune-gpu`.
   - Moved CPAL playback into the desktop so the shared runtime stays independent of audio libraries.
   - Verified offscreen rendering on software Vulkan and reproduced the Linux release archive byte for byte.
+- **Unified Libraries and Portable Bundles** ([ADR 0022](https://github.com/Zebraine/slew/blob/main/docs/adr/0022-unified-libraries-and-portable-bundles.md)) — Unified circuit and Wasm discovery, added read-only snapshots with update previews and enabled [portable `.lrsb` transfers](formats.md#portable-bundles) across the desktop, CLI and Python SDK.
 
 ## Active & upcoming
 
