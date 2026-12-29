@@ -72,9 +72,28 @@ impl Component {
                 );
             }
         }
-        if self.bits > 1
-            && !self.kind.is_io()
-            && !matches!(
+        if let Some((side, x, y)) = self.width_caption() {
+            let text = format!("{} bit", self.bits);
+            let half_width = text.len() as f64 * 3.1;
+            let (cx, cy) = match side {
+                Facing::South => (x, y + 6.75),
+                Facing::North => (x, y - 6.75),
+                Facing::West => (x - half_width, y),
+                Facing::East => (x + half_width, y),
+            };
+            let bounds = centered(&text, 10, cx, cy);
+            add("width_caption", text, bounds);
+        }
+        labels
+    }
+
+    /// Outward side and world anchor. Align the inward edge of the caption
+    /// to this point, independently of zoom, locale and installed fonts.
+    pub fn width_caption(&self) -> Option<(Facing, f64, f64)> {
+        use Facing::*;
+        if self.bits <= 1
+            || self.kind.is_io()
+            || matches!(
                 self.kind,
                 Kind::Text
                     | Kind::Probe
@@ -84,11 +103,65 @@ impl Component {
                     | Kind::Subcircuit(_)
             )
         {
-            let text = format!("{} bit", self.bits);
-            let bounds = centered(&text, 10, center, f64::from(max.y) + 6. + 6.75);
-            add("width_caption", text, bounds);
+            return None;
         }
-        labels
+        let ports = self.local_ports();
+        let (min, max) = self.bounds_with_ports(&ports);
+        let x = (f64::from(min.x) + f64::from(max.x)) * 0.5;
+        let y = (f64::from(min.y) + f64::from(max.y)) * 0.5;
+        let mut north = Vec::new();
+        let (mut south, mut west, mut east) = (false, false, false);
+        for (i, port) in ports.into_iter().enumerate() {
+            let p = self.position + self.facing.transform(port);
+            // Sloped bodies can have inset select ports, e.g. a four-way mux.
+            let side = self
+                .terminal_role(i)
+                .nearest_side(p, (min, max), self.facing);
+            south |= p.y == max.y || side == South;
+            west |= p.x == min.x || side == West;
+            east |= p.x == max.x || side == East;
+            if p.y == min.y || side == North {
+                north.push(f64::from(p.x));
+            }
+        }
+        if !south {
+            return Some((South, x, f64::from(max.y) + 6.));
+        }
+        let label = self
+            .external_label_side()
+            .filter(|_| self.kind != Kind::PlaRom);
+        let top = f64::from(min.y) - 6.;
+        if north.is_empty() && label != Some(North) {
+            return Some((North, x, top));
+        }
+        if !west && label != Some(West) {
+            return Some((West, f64::from(min.x) - 6., y));
+        }
+        if !east && label != Some(East) {
+            return Some((East, f64::from(max.x) + 6., y));
+        }
+        let top = if label == Some(North) {
+            top - 8. - f64::from(self.text_height())
+        } else {
+            // Reserve one routing track for bends at the north terminals.
+            top - f64::from(crate::GRID)
+        };
+        // Registers and arithmetic parts can have terminals on all four
+        // edges. Find the closest clear center above them, including a gap
+        // beyond the estimated half-width of a "32 bit" caption.
+        north.sort_by(f64::total_cmp);
+        let (mut left, mut right) = (x, x);
+        for &column in &north {
+            if (right - column).abs() < 24. {
+                right = column + 24.;
+            }
+        }
+        for &column in north.iter().rev() {
+            if (left - column).abs() < 24. {
+                left = column - 24.;
+            }
+        }
+        Some((North, if x - left < right - x { left } else { right }, top))
     }
 
     /// Inclusive world bounds of the component body and terminals, excluding external labels.
@@ -113,11 +186,11 @@ impl Component {
         )
     }
 
-    fn label_bounds_for(&self, (min, max): (Point, Point)) -> Option<(Point, Point)> {
+    fn external_label_side(&self) -> Option<Facing> {
         if self.label.trim().is_empty() {
             return None;
         }
-        let side = match self.kind {
+        Some(match self.kind {
             Kind::Text | Kind::Tunnel | Kind::Joystick => return None,
             Kind::Button if self.label_center => return None,
             Kind::Pin
@@ -131,7 +204,11 @@ impl Component {
             | Kind::Led
             | Kind::RgbLed => self.label_facing,
             _ => Facing::North,
-        };
+        })
+    }
+
+    fn label_bounds_for(&self, (min, max): (Point, Point)) -> Option<(Point, Point)> {
+        let side = self.external_label_side()?;
         // Keep half-unit centers and fractional text extents until rounding outward.
         let width = f64::from(self.text_width());
         let height = f64::from(self.text_height());

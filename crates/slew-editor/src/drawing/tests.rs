@@ -857,3 +857,26 @@ fn b3_ram_window_starts_exactly_at_requested_word_and_stops_at_capacity() {
     assert_eq!(words(&view), ["AD", "AE", "AF"]);
     assert_eq!(view.ports.get(&(ram.id, 1)).unwrap().binary, "1101");
 }
+
+#[test]
+fn width_caption_anchors_follow_world_orientation_and_zoom() {
+    let mut c = Component::new(Kind::Register, Point::new(200, 120));
+    c.bits = 32;
+    for facing in Facing::ALL {
+        c.facing = facing;
+        let (_, x, y) = c.width_caption().unwrap();
+        for zoom in [0.5, 1., 2.] {
+            let mut frame = viewport();
+            frame.camera.zoom = zoom;
+            component_labels(&c, &frame, Rgba8::WHITE, None, |kind, op| {
+                assert_eq!(kind, "width_caption");
+                assert_eq!(op.align, Align::CenterBottom);
+                assert_eq!(op.anchor, frame.screen_vec(vec2(x as f32, y as f32)));
+                assert_eq!(op.font, Font::proportional(10. * zoom));
+            });
+        }
+    }
+    let mut gate = Component::new(Kind::Gate(Gate::Not), Point::ZERO);
+    gate.bits = 8;
+    assert_eq!(gate.width_caption(), Some((Facing::South, -10., 16.)));
+}

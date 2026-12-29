@@ -908,24 +908,17 @@ fn component_labels(
         };
         emit(kind, text.op(canvas.screen_vec(anchor), align));
     }
-    if c.bits > 1
-        && !c.kind.is_io()
-        && !matches!(
-            c.kind,
-            Kind::Text
-                | Kind::Probe
-                | Kind::PullResistor
-                | Kind::Splitter
-                | Kind::BitExtender
-                | Kind::Subcircuit(_)
-        )
-    {
-        let r = bounds(c);
+    if let Some((side, x, y)) = c.width_caption() {
         emit(
             "width_caption",
             TextOp::new(
-                canvas.screen_vec(vec2(r.center().x, r.bottom() + 6.0)),
-                Align::CenterTop,
+                canvas.screen_vec(vec2(x as f32, y as f32)),
+                match side {
+                    Facing::South => Align::CenterTop,
+                    Facing::North => Align::CenterBottom,
+                    Facing::West => Align::RightCenter,
+                    Facing::East => Align::LeftCenter,
+                },
                 tf!("{} bit", c.bits),
                 Font::proportional(10.0 * canvas.camera.zoom),
                 color,

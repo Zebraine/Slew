@@ -47,7 +47,7 @@ impl Component {
         Some(self.terminal_role(index))
     }
 
-    fn terminal_role(&self, index: usize) -> PortRole {
+    pub(super) fn terminal_role(&self, index: usize) -> PortRole {
         match self.kind {
             Kind::Tunnel | Kind::Splitter => PortRole::Bidirectional,
             Kind::Ram if index == 0 && self.memory.interface != MemoryInterface::Separate => {
