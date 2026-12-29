@@ -68,6 +68,20 @@ fn circuit_precedence_offline_and_relative_module_base() {
         lib.source.content_sha256,
         sha256(&fs::read(&files[4]).unwrap())
     );
+    let origins = [
+        Origin::Project,
+        Origin::UserStore,
+        Origin::ConfiguredDirectory,
+        Origin::Bundled,
+        Origin::SavedFallback,
+    ];
+    let discoveries = discover_library_files(&paths);
+    assert_eq!(discoveries.len(), 4);
+    for (i, file) in discoveries.iter().enumerate() {
+        assert_eq!(file.path, files[i]);
+        assert_eq!(file.authority.origin, origins[i]);
+        assert_eq!(file.authority.root, dirs[i]);
+    }
     use LibraryTier::*;
     for (i, tier) in [Project, Global, Global, Bundled, Fallback]
         .into_iter()
@@ -75,6 +89,8 @@ fn circuit_precedence_offline_and_relative_module_base() {
     {
         let resolved = resolve_circuit_library(&lib.source, &paths).unwrap();
         assert_eq!(resolved.tier, tier);
+        assert_eq!(resolved.authority.origin, origins[i]);
+        assert_eq!(resolved.authority.root, dirs[i]);
         assert_eq!(resolved.path, files[i]);
         assert_eq!(
             resolved.project.main_circuit().circuit.agent_ids.circuit,
@@ -110,7 +126,30 @@ fn discovery_limits_depth_count_and_links() {
         extra_dirs: vec![root.join("absent"), root.join("no.circ")],
         ..Default::default()
     };
-    assert_eq!(discover_library_files(&paths).len(), 2);
+    let discovery = discover(&paths);
+    assert_eq!(discovery.files.len(), 2);
+    assert_eq!(discovery.error.unwrap().0, root.join("no.circ"));
+    #[cfg(unix)]
+    {
+        let link = tmp.0.join("store-link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert!(
+            discover_library_files(&LibrarySearchPaths {
+                user_dir: Some(link),
+                ..Default::default()
+            })
+            .is_empty()
+        );
+    }
+    let mut roots = vec![PathBuf::new(); MAX_ROOTS];
+    roots.push(root.clone());
+    assert!(
+        discover_library_files(&LibrarySearchPaths {
+            extra_dirs: roots,
+            ..Default::default()
+        })
+        .is_empty()
+    );
     for i in 0..MAX_LIBRARY_FILES {
         fs::write(root.join(format!("{i}.lrs")), []).unwrap();
     }

@@ -5,7 +5,9 @@ use slew_core::{
     plugin::{PluginSource, api},
 };
 use slew_editor::i18n::{current_language, tr, with_language};
-use slew_file::libraries::{LibraryFile, LibrarySearchPaths, LibraryTier, WasmIndex, WasmSearch};
+use slew_file::libraries::{
+    Authority, LibraryFile, LibrarySearchPaths, LibraryTier, WasmIndex, WasmSearch,
+};
 use slew_plugin::{Plugin, Registry, store::resolve_candidates};
 #[cfg(test)]
 mod tests;
@@ -44,7 +46,9 @@ pub(crate) struct Row {
     pub loaded: Option<Plugin>,
     pub found: Option<PathBuf>,
     pub from_directory: bool,
-    components: Vec<api::Component>,
+    pub authority: Option<Authority>,
+    pub digest: Option<String>,
+    pub components: Vec<api::Component>,
 }
 pub(crate) struct Resolution {
     loader: PluginLoader,
@@ -150,6 +154,8 @@ impl Resolution {
                     loaded: None,
                     found: None,
                     from_directory: false,
+                    authority: None,
+                    digest: None,
                     components: vec![],
                 },
             );
@@ -174,6 +180,8 @@ impl Resolution {
                     loaded: None,
                     found: None,
                     from_directory: false,
+                    authority: None,
+                    digest: None,
                     components: vec![],
                 })
                 .components
@@ -206,7 +214,8 @@ impl Resolution {
         resolve_rows(rows, &self.base, &self.paths, cancel, |path| {
             let bytes = crate::storage::read_file(path, tr("Choose a regular .wasm file."))?;
             cancel.check()?;
-            self.loader.load(&bytes).map_err(|e| tr(&e).to_owned())
+            let plugin = self.loader.load(&bytes).map_err(|e| tr(&e).to_owned())?;
+            Ok((plugin, slew_file::libraries::sha256(&bytes)))
         });
     }
     pub fn registry(&self) -> Registry {
@@ -253,18 +262,26 @@ impl Row {
     fn resolve(
         &mut self,
         candidates: &[LibraryFile],
+        index: &WasmIndex,
         cancel: &Cancellation,
-        probe: impl Fn(&Path) -> Result<Plugin, String>,
+        probe: impl Fn(&Path) -> Result<(Plugin, String), String>,
     ) {
         self.loaded = None;
         self.mismatch = false;
         self.found = None;
+        self.authority = None;
+        self.digest = None;
+        let mut digest = None;
         self.from_directory = false;
         match resolve_candidates(&self.source, candidates, self.components.iter(), |path| {
             cancel.check()?;
-            probe(path)
+            let (plugin, sha) = probe(path)?;
+            digest = Some(sha);
+            Ok(plugin)
         }) {
             Ok(hit) => {
+                self.authority = index.authority(&hit.path, hit.tier);
+                self.digest = digest;
                 self.from_directory = hit.tier == LibraryTier::LegacyDirectory;
                 self.found = Some(hit.path.canonicalize().unwrap_or(hit.path));
                 self.loaded = Some(hit.plugin);
@@ -283,7 +300,7 @@ fn resolve_rows(
     base: &Path,
     search: &LibrarySearchPaths,
     cancel: &Cancellation,
-    probe: impl Fn(&Path) -> Result<Plugin, String> + Sync,
+    probe: impl Fn(&Path) -> Result<(Plugin, String), String> + Sync,
 ) {
     if rows.is_empty() {
         return;
@@ -312,7 +329,7 @@ fn resolve_rows(
                 if cancel.is_cancelled() {
                     break;
                 }
-                row.resolve(candidates, cancel, |path| {
+                row.resolve(candidates, &index, cancel, |path| {
                     let probe = || probe(path);
                     match &paths[path] {
                         Some(cell) => cell.get_or_init(probe).clone(),

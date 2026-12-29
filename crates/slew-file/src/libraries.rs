@@ -29,6 +29,43 @@ pub struct LibrarySearchPaths {
     pub legacy_fallback_dir: Option<PathBuf>,
 }
 
+/// The directory that supplied a candidate, independent of the public CLI
+/// resolution tier. Discovery alone never grants permission to modify a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Origin {
+    Project,
+    UserStore,
+    ConfiguredDirectory,
+    Bundled,
+    SavedFallback,
+    LegacyFallback,
+}
+
+impl Origin {
+    fn tier(self) -> LibraryTier {
+        match self {
+            Self::Project => LibraryTier::Project,
+            Self::UserStore | Self::ConfiguredDirectory => LibraryTier::Global,
+            Self::Bundled => LibraryTier::Bundled,
+            Self::SavedFallback => LibraryTier::Fallback,
+            Self::LegacyFallback => LibraryTier::LegacyDirectory,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Authority {
+    pub origin: Origin,
+    pub root: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+pub struct DiscoveredLibrary {
+    pub authority: Authority,
+    pub path: PathBuf,
+    pub tier: LibraryTier,
+}
+
 impl LibrarySearchPaths {
     /// Only package neighbours qualify. Never walk up into a source checkout.
     pub fn bundled() -> Self {
@@ -41,16 +78,16 @@ impl LibrarySearchPaths {
         paths
     }
 
-    fn stores(&self) -> impl Iterator<Item = (&PathBuf, LibraryTier)> {
+    fn stores(&self) -> impl Iterator<Item = (&PathBuf, Origin)> {
         self.user_dir
             .iter()
-            .chain(&self.extra_dirs)
-            .map(|dir| (dir, LibraryTier::Global))
+            .map(|dir| (dir, Origin::UserStore))
             .chain(
-                self.bundled_dirs
+                self.extra_dirs
                     .iter()
-                    .map(|dir| (dir, LibraryTier::Bundled)),
+                    .map(|dir| (dir, Origin::ConfiguredDirectory)),
             )
+            .chain(self.bundled_dirs.iter().map(|dir| (dir, Origin::Bundled)))
     }
 
     /// Reuse one bounded directory walk for all dependencies of a document.
@@ -58,7 +95,7 @@ impl LibrarySearchPaths {
         WasmIndex {
             base: self.project_dir.clone(),
             fallback: self.legacy_fallback_dir.clone(),
-            files: scan(self.stores(), |path| extension(path, "wasm")),
+            files: scan(self.stores(), |path| extension(path, "wasm")).files,
         }
     }
 }
@@ -68,24 +105,42 @@ fn extension(path: &Path, ext: &str) -> bool {
         .is_some_and(|x| x.eq_ignore_ascii_case(ext))
 }
 
+/// Keep usable results when one root is unreadable. Missing optional stores
+/// (including a not-yet-created user store) are an ordinary empty result.
+#[derive(Default)]
+pub struct Discovery {
+    pub files: Vec<DiscoveredLibrary>,
+    pub error: Option<(PathBuf, std::io::Error)>,
+}
+
 fn scan<'a>(
-    roots: impl Iterator<Item = (&'a PathBuf, LibraryTier)>,
+    roots: impl Iterator<Item = (&'a PathBuf, Origin)>,
     accept: impl Fn(&Path) -> bool,
-) -> Vec<LibraryFile> {
-    let mut files = Vec::new();
+) -> Discovery {
+    let mut result = Discovery::default();
+    let files = &mut result.files;
     let mut seen = BTreeSet::new();
     let mut remaining = MAX_ENTRIES;
-    for (root, tier) in roots.take(MAX_ROOTS) {
-        if root.as_os_str().is_empty() || !seen.insert(root) {
+    for (root, origin) in roots.take(MAX_ROOTS) {
+        if root.as_os_str().is_empty()
+            || !seen.insert(root)
+            || root.symlink_metadata().is_ok_and(|m| m.is_symlink())
+        {
             continue;
         }
         let mut dirs = vec![(root.clone(), 0)];
         while let Some((dir, depth)) = dirs.pop() {
             if remaining == 0 || files.len() == MAX_LIBRARY_FILES {
-                return files;
+                return result;
             }
-            let Ok(entries) = fs::read_dir(dir) else {
-                continue;
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        result.error.get_or_insert((dir, error));
+                    }
+                    continue;
+                }
             };
             let mut entries: Vec<_> = entries
                 .take(remaining)
@@ -102,32 +157,40 @@ fn scan<'a>(
                 if kind.is_dir() && depth < 2 {
                     children.push((entry.path(), depth + 1));
                 } else if kind.is_file() && accept(&entry.path()) {
-                    files.push(LibraryFile {
+                    files.push(DiscoveredLibrary {
                         path: entry.path(),
-                        tier,
+                        authority: Authority {
+                            origin,
+                            root: root.clone(),
+                        },
+                        tier: origin.tier(),
                     });
                     if files.len() == MAX_LIBRARY_FILES {
-                        return files;
+                        return result;
                     }
                 }
             }
             dirs.extend(children.into_iter().rev());
         }
     }
-    files
+    result
 }
 
-pub fn discover_library_files(paths: &LibrarySearchPaths) -> Vec<LibraryFile> {
+pub fn discover_library_files(paths: &LibrarySearchPaths) -> Vec<DiscoveredLibrary> {
+    discover(paths).files
+}
+
+pub fn discover(paths: &LibrarySearchPaths) -> Discovery {
     let roots = paths
         .project_dir
         .iter()
-        .map(|dir| (dir, LibraryTier::Project))
+        .map(|dir| (dir, Origin::Project))
         .chain(paths.stores())
         .chain(
             paths
                 .legacy_fallback_dir
                 .iter()
-                .map(|dir| (dir, LibraryTier::LegacyDirectory)),
+                .map(|dir| (dir, Origin::LegacyFallback)),
         );
     scan(roots, |p| extension(p, "lrs") || extension(p, "wasm"))
 }
@@ -135,7 +198,32 @@ pub fn discover_library_files(paths: &LibrarySearchPaths) -> Vec<LibraryFile> {
 pub struct WasmIndex {
     base: Option<PathBuf>,
     fallback: Option<PathBuf>,
-    files: Vec<LibraryFile>,
+    files: Vec<DiscoveredLibrary>,
+}
+
+impl WasmIndex {
+    /// Look up the original candidate before canonicalizing the winning path.
+    pub fn authority(&self, path: &Path, tier: LibraryTier) -> Option<Authority> {
+        let (origin, root) = match tier {
+            LibraryTier::Global | LibraryTier::Bundled => {
+                return self
+                    .files
+                    .iter()
+                    .find(|f| f.tier == tier && f.path == path)
+                    .map(|f| f.authority.clone());
+            }
+            LibraryTier::Project => (
+                Origin::Project,
+                self.base.as_deref().or_else(|| path.parent())?,
+            ),
+            LibraryTier::Fallback => (Origin::SavedFallback, path.parent()?),
+            LibraryTier::LegacyDirectory => (Origin::LegacyFallback, self.fallback.as_deref()?),
+        };
+        Some(Authority {
+            origin,
+            root: root.to_owned(),
+        })
+    }
 }
 
 impl WasmSearch for LibrarySearchPaths {
@@ -307,6 +395,7 @@ pub fn inspect_circuit_library(path: &Path) -> Result<CircuitLibrary> {
 
 #[derive(Debug)]
 pub struct ResolvedCircuitLibrary {
+    pub authority: Authority,
     pub path: PathBuf,
     pub tier: LibraryTier,
     pub sha256: String,
@@ -329,12 +418,13 @@ pub(crate) fn resolve_circuit_file(
     paths: &LibrarySearchPaths,
 ) -> std::result::Result<(ResolvedCircuitLibrary, Vec<u8>), Offline> {
     source.validate().map_err(|_| Offline)?;
-    let probe = |path: PathBuf, tier| {
+    let probe = |path: PathBuf, authority: Authority| {
         let (project, bytes) = load(&path).ok()?;
         Some((
             ResolvedCircuitLibrary {
                 path,
-                tier,
+                tier: authority.origin.tier(),
+                authority,
                 sha256: sha256(&bytes),
                 project,
             },
@@ -343,23 +433,38 @@ pub(crate) fn resolve_circuit_file(
     };
     if let Some(base) = &paths.project_dir
         && !source.path.is_empty()
-        && let Some(found) = probe(base.join(&source.path), LibraryTier::Project)
+        && let Some(found) = probe(
+            base.join(&source.path),
+            Authority {
+                origin: Origin::Project,
+                root: base.clone(),
+            },
+        )
     {
         return Ok(found);
     }
     let filename = Path::new(&source.path)
         .file_name()
         .or_else(|| Path::new(&source.fallback).file_name());
-    for file in scan(paths.stores(), |p| extension(p, "lrs")) {
+    for file in scan(paths.stores(), |p| extension(p, "lrs")).files {
         if (file.path.file_name() == filename
             || stem(&file.path).is_some_and(|s| slug(s) == source.id))
-            && let Some(found) = probe(file.path, file.tier)
+            && let Some(found) = probe(file.path, file.authority)
         {
             return Ok(found);
         }
     }
     if Path::new(&source.fallback).is_absolute()
-        && let Some(found) = probe(PathBuf::from(&source.fallback), LibraryTier::Fallback)
+        && let Some(found) = probe(
+            PathBuf::from(&source.fallback),
+            Authority {
+                origin: Origin::SavedFallback,
+                root: Path::new(&source.fallback)
+                    .parent()
+                    .ok_or(Offline)?
+                    .to_owned(),
+            },
+        )
     {
         return Ok(found);
     }

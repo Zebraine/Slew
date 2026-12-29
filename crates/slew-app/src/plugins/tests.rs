@@ -401,7 +401,7 @@ fn separate_paths_overlap_and_a_shared_fallback_is_probed_once_per_pass() {
             |path| {
                 if path == temp.path("shared.wasm") {
                     fallbacks.fetch_add(1, Ordering::SeqCst);
-                    Plugin::load(&wasm)
+                    Plugin::load(&wasm).map(|plugin| (plugin, slew_file::libraries::sha256(&wasm)))
                 } else {
                     started.fetch_add(1, Ordering::SeqCst);
                     crate::background::support::wait_until(|| started.load(Ordering::SeqCst) == 2);
@@ -484,6 +484,19 @@ fn native_store_validates_abi_and_resolves_by_identity_in_tier_order() {
             &Cancellation::default(),
         );
         assert_eq!(res.rows[0].found, Some(files[i].canonicalize().unwrap()));
+        use slew_file::libraries::Origin;
+        assert_eq!(
+            res.rows[0].authority.as_ref().unwrap().origin,
+            [
+                Origin::Project,
+                Origin::UserStore,
+                Origin::ConfiguredDirectory,
+                Origin::Bundled,
+                Origin::SavedFallback,
+                Origin::LegacyFallback
+            ][i]
+        );
+        assert_eq!(res.rows[0].digest.as_deref(), Some(sha.as_str()));
         assert_eq!(output(&res, &p), 1);
         fs::remove_file(&files[i]).unwrap();
     }
