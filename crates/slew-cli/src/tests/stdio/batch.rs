@@ -326,3 +326,44 @@ fn serial_and_parallel_servers_share_one_budget_across_session_workers() {
         client.finish();
     }
 }
+
+#[test]
+fn c1_capture_modes_match_wasm_output_contention_and_clearance() {
+    let mut project = register_file();
+    let root = &mut project.main_circuit_mut().circuit;
+    let mut low = Component::new(Kind::Ground, root.component(1).unwrap().ports()[0]);
+    low.bits = 32;
+    root.add_component(low);
+    let files = Files::new(native(project));
+    let mut client = Client::start(&["--root", files.root(), "serve"]);
+    let session = client.data("project_open", json!({"path":"test.lrs"}))["session_id"].clone();
+    let write =
+        |argument| json!({"plugin_action":{"target":1,"action":"write","argument":argument}});
+    let case = |mode| {
+        json!({"capture":{"abnormal_changes":true,"mode":mode,"window":1},
+        "steps":[write("1 1"),write("1 2"),write("1 0")]})
+    };
+    let result = client.data(
+        "simulation_batch",
+        json!({"session":session,"cases":[case("incremental"),case("full_scan")]}),
+    );
+    client.finish();
+    let evidence = |index: usize| {
+        let capture = &result["cases"][index]["capture"];
+        let mut entries = capture["abnormal_changes"].as_array().unwrap().clone();
+        for entry in &mut entries {
+            entry.as_object_mut().unwrap().remove("generation");
+        }
+        let output: Vec<_> = entries
+            .iter()
+            .filter(|e| e["component"] == 1 && e["port"] == 0 && !e["before"].is_null())
+            .collect();
+        assert_eq!(output.len(), 3);
+        assert_eq!(output[0]["kind"], "entered");
+        assert_eq!(output[1]["kind"], "changed");
+        assert_eq!(output[2]["kind"], "cleared");
+        assert_eq!(output[2]["after"], "0".repeat(32));
+        entries
+    };
+    assert_eq!(evidence(0), evidence(1));
+}

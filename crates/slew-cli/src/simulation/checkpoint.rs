@@ -37,7 +37,7 @@ impl Saved {
         lease.resize(self.runtime_bytes.max(
             sim.estimated_bytes() + self.capture.as_ref().map_or(0, |r| r.estimated_bytes()),
         ))?;
-        Ok(Runtime {
+        let mut runtime = Runtime {
             sim,
             capture: self.capture,
             template: self.template,
@@ -45,7 +45,10 @@ impl Saved {
             generation: self.generation,
             step_origin: self.step_origin,
             progress: self.progress,
-        })
+        };
+        runtime.rebind_capture();
+        runtime.reserve_growth()?;
+        Ok(runtime)
     }
 }
 
@@ -82,6 +85,7 @@ impl Runtime {
             .map_err(|e| Error::new("invalid_state", e))?;
         self.template = saved.template.clone();
         self.capture.clone_from(&saved.capture);
+        self.rebind_capture();
         self.changed();
         self.step_origin = saved.step_origin;
         self.progress.clone_from(&saved.progress);

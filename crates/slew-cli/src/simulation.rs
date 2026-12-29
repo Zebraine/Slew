@@ -187,6 +187,7 @@ impl Runtime {
                 .rollback(&mut self.sim)
                 .map_err(|e| crate::Error::new("invalid_state", e))?;
             self.capture = capture;
+            self.rebind_capture();
             self.generation = generation;
             self.progress = progress;
             self.step_origin = origin;

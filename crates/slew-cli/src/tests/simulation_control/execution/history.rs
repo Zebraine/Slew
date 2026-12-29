@@ -137,7 +137,9 @@ fn w9_capture_options_are_strict_and_rejections_are_atomic() {
         json!([]),
         json!({"watch":[]}),
         json!({"watch":[1],"window":0}),
-        json!({"watch":[1],"window":257}),
+        json!({"watch":[1],"window":1025}),
+        json!({"abnormal_changes":true,"mode":"slow"}),
+        json!({"abnormal_changes":true,"mode":null}),
         json!({"watch":[1],"scope":"all"}),
         json!({"watch":[1],"extra":true}),
         json!({"watch":[1],"path":null}),
@@ -536,7 +538,7 @@ fn w9_memory_limit_rolls_back_history_and_stable_progress() {
 }
 
 #[test]
-fn w9_total_change_limit_evicts_whole_boundaries() {
+fn c1_total_change_limit_is_independent_of_retained_boundaries() {
     // Twenty contacts enter contention on odd ticks and clear on even ones.
     let mut project = Project::default();
     let root = &mut project.main_circuit_mut().circuit;
@@ -558,10 +560,18 @@ fn w9_total_change_limit_evicts_whole_boundaries() {
         .unwrap();
     let capture = &run["capture"];
     assert_eq!(capture["truncated"], true);
-    assert_eq!(capture["retained_boundaries"], 204);
+    assert_eq!(capture["retained_boundaries"], 211);
+    assert_eq!(capture["mode"], "incremental");
+    assert_eq!(capture["total_ports"], 20);
+    assert_eq!(capture["scanned_ports"], 20);
+    assert_eq!(capture["scope_instances"], 1);
+    assert_eq!(capture["scan_truncated"], false);
+    assert_eq!(capture["window_evicted"], false);
+    assert_eq!(capture["total_abnormal_changes"], 4200);
+    assert_eq!(capture["changes_dropped"], 3944);
     let changes = capture["abnormal_changes"].as_array().unwrap();
-    assert_eq!(changes.len(), 4080);
-    assert_eq!(changes.first().unwrap()["tick"], 7);
+    assert_eq!(changes.len(), 256);
+    assert_eq!(changes.first().unwrap()["tick"], 198);
     assert_eq!(changes.last().unwrap()["tick"], 210);
     let graph = sim
         .call("simulation_explain", json!({"target":1,"history":"recent"}))
@@ -571,7 +581,7 @@ fn w9_total_change_limit_evicts_whole_boundaries() {
             .as_array()
             .unwrap()
             .len(),
-        204
+        210
     );
 }
 

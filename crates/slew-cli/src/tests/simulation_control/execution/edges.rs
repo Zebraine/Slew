@@ -422,13 +422,14 @@ fn a6_faulting_boundaries_are_reported_in_live_and_isolated_errors() {
 }
 
 #[test]
-fn a6_invalid_options_are_atomic_and_omission_keeps_the_original_shape() {
+fn a6_invalid_options_are_atomic_and_edge_fields_are_opt_in() {
     let mut sim = session(COUNTER);
     let initial = sim
         .call("simulation_open", json!({"capture":{"watch":[1]}}))
         .unwrap();
     let plain = &initial["capture"];
-    assert_eq!(plain.as_object().unwrap().len(), 8);
+    assert_eq!(plain["mode"], "incremental");
+    assert_eq!(plain["total_ports"], 0);
     assert!(plain.get("edge_summary").is_none());
     let disabled = sim
         .call(
@@ -490,7 +491,7 @@ fn a6_invalid_options_are_atomic_and_omission_keeps_the_original_shape() {
     let run = sim.call("simulation_run", json!({"ticks":1})).unwrap();
     for result in [&test, &batch["cases"][0], &run, &sim.state()] {
         assert!(result["capture"].get("edge_summary").is_none());
-        assert_eq!(result["capture"].as_object().unwrap().len(), 8);
+        assert_eq!(result["capture"]["total_abnormal_changes"], 0);
     }
 }
 

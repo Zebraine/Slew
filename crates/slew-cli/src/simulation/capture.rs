@@ -12,10 +12,11 @@ use std::{
     sync::Arc,
 };
 
+mod anomalies;
 mod edges;
 
 const MAX_CHANGES: usize = 4096;
-const MAX_PORTS: usize = 4096;
+const MAX_PORTS: usize = 16384;
 const SCAN_WORK: usize = 16384;
 
 // Only capture watches accept aliases. Strip them before passing the remaining
@@ -57,6 +58,8 @@ pub struct Config {
     watch: Watches,
     #[serde(default)]
     abnormal_changes: bool,
+    #[serde(default)]
+    mode: anomalies::Mode,
     #[serde(default, deserialize_with = "supplied")]
     path: Option<Vec<Value>>,
     #[serde(default)]
@@ -96,11 +99,11 @@ impl Config {
                 "Capture needs watch targets or abnormal_changes:true.",
             ));
         }
-        if !(1..=256).contains(&self.window.unwrap_or(16))
+        if !(1..=1024).contains(&self.window.unwrap_or(16))
             || !(1..=MAX_CHANGES).contains(&self.max_changes.unwrap_or(256))
         {
             return Err(Error::invalid(
-                "Use capture.window 1..256 and max_changes 1..4096.",
+                "Use capture.window 1..1024 and max_changes 1..4096.",
             ));
         }
         super::target::validate_watch(&self.watch.targets)
@@ -129,74 +132,11 @@ impl Terminal {
     }
 }
 
-// Limit even visits to empty instances, nets and components while preparing
-// the scan. Keep a stable prefix: an omitted terminal must never look cleared.
-struct Scan {
-    remaining: usize,
-    ports: Vec<Terminal>,
-}
-
-impl Scan {
-    fn visit(
-        &mut self,
-        project: &Project,
-        sim: &ProjectSimulator,
-        path: &mut Vec<Id>,
-        def: &slew_core::CircuitDefinition,
-        subtree: bool,
-    ) -> bool {
-        let Some(view) = sim.view(path) else {
-            return false;
-        };
-        for net in view.signal_nets() {
-            if self.remaining == 0 {
-                return false;
-            }
-            self.remaining -= 1;
-            for &(component, port) in net.ports {
-                if self.ports.len() == MAX_PORTS {
-                    return false;
-                }
-                self.ports.push(Terminal {
-                    path: path.as_slice().into(),
-                    circuit: def.id,
-                    component,
-                    port,
-                    mismatch: net.width_mismatch,
-                });
-            }
-        }
-        if subtree {
-            for part in &def.circuit.components {
-                if self.remaining == 0 {
-                    return false;
-                }
-                self.remaining -= 1;
-                if let Kind::Subcircuit(id) = part.kind {
-                    let Some(child) = project.circuit(id) else {
-                        return false;
-                    };
-                    if path.len() == super::target::MAX_DEPTH {
-                        return false;
-                    }
-                    path.push(part.id);
-                    if !self.visit(project, sim, path, child, true) {
-                        return false;
-                    }
-                    path.pop();
-                }
-            }
-        }
-        true
-    }
-}
-
 struct Plan {
     window: usize,
     max_changes: usize,
     watch: Box<[Terminal]>,
-    scan: Box<[Terminal]>,
-    incomplete: bool,
+    scan: anomalies::Scan,
     bytes: usize,
 }
 
@@ -229,27 +169,15 @@ impl Plan {
                 mismatch: false,
             })
             .collect();
-        let mut scan = Scan {
-            remaining: SCAN_WORK,
-            ports: Vec::new(),
-        };
-        let incomplete = config.abnormal_changes
-            && !scan.visit(
-                project,
-                sim,
-                &mut scope.path,
-                scope.def,
-                matches!(config.scope, Extent::Subtree),
-            );
-        let scan = scan.ports.into_boxed_slice();
+        let scan = anomalies::Scan::compile(project, sim, &mut scope, &config);
         // Charge immutable edge names once, outside the per-boundary loop.
         let bytes = size_of::<Self>()
             + options.as_ref().map_or(0, |o| {
                 size_of_val(&*o.names) + o.names.iter().map(|s| s.len()).sum::<usize>()
             })
+            + scan.bytes()
             + watch
                 .iter()
-                .chain(&scan)
                 .map(|t| size_of::<Terminal>() + size_of_val(&*t.path))
                 .sum::<usize>();
         Ok((
@@ -258,7 +186,6 @@ impl Plan {
                 max_changes: config.max_changes.unwrap_or(256),
                 watch,
                 scan,
-                incomplete,
                 bytes,
             },
             options,
@@ -303,72 +230,6 @@ impl Stamp {
 struct Frame {
     stamp: Stamp,
     values: Box<[Signal]>,
-    changes: Box<[Change]>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-struct Issues {
-    x: u32,
-    e: u32,
-    mismatch: bool,
-}
-
-impl Issues {
-    fn of(v: Signal, mismatch: bool) -> Self {
-        let mut issues = Self {
-            mismatch,
-            ..Self::default()
-        };
-        if !mismatch {
-            for bit in 0..v.width() {
-                match v.bit(bit) {
-                    Bit::Unknown => issues.x |= 1 << bit,
-                    Bit::Error => issues.e |= 1 << bit,
-                    _ => (),
-                }
-            }
-        }
-        issues
-    }
-    fn names(self) -> impl Iterator<Item = &'static str> {
-        [
-            (self.mismatch, "width_mismatch"),
-            (self.e != 0, "e"),
-            (self.x != 0, "x"),
-        ]
-        .into_iter()
-        .filter_map(|(present, name)| present.then_some(name))
-    }
-}
-
-#[derive(Clone)]
-struct Change {
-    index: usize,
-    before: Option<Signal>,
-    after: Signal,
-}
-
-impl Change {
-    fn project(&self, terminal: &Terminal, stamp: Stamp, kind_field: &str) -> Value {
-        let before = self
-            .before
-            .map(|v| Issues::of(v, terminal.mismatch))
-            .unwrap_or_default();
-        let after = Issues::of(self.after, terminal.mismatch);
-        let kind = if before == Issues::default() {
-            "entered"
-        } else if after == Issues::default() {
-            "cleared"
-        } else {
-            "changed"
-        };
-        let mut data = transition(terminal, stamp, self.before, self.after);
-        data[kind_field] = kind.into();
-        data["issue"] = json!(after.names().chain(before.names()).next());
-        data["issues_before"] = before.names().map(Value::from).collect();
-        data["issues_after"] = after.names().map(Value::from).collect();
-        data
-    }
 }
 
 fn transition(t: &Terminal, stamp: Stamp, before: Option<Signal>, after: Signal) -> Value {
@@ -398,30 +259,27 @@ fn watched_transition(t: &Terminal, stamp: Stamp, before: Signal, after: Signal)
 #[derive(Clone)]
 pub(super) struct Recorder {
     plan: Arc<Plan>,
-    previous: Box<[Option<Signal>]>,
+    log: anomalies::Log,
     // Preserve the before values of transitions at the oldest retained boundary.
     preceding: Box<[Signal]>,
     frames: VecDeque<Frame>,
-    // MAX_CHANGES fits in u16. Keep the recorder's footprint unchanged
-    // when no edge storage is requested.
-    changes: u16,
-    truncated: bool,
+    window_evicted: bool,
     edges: Option<Box<edges::Recorder>>,
 }
 
 impl Recorder {
     fn new(
         plan: Arc<Plan>,
-        sim: &ProjectSimulator,
+        sim: &mut ProjectSimulator,
         stamp: Stamp,
         options: Option<edges::Options>,
     ) -> Self {
+        plan.scan.bind(sim);
         let mut recorder = Self {
-            previous: vec![None; plan.scan.len()].into_boxed_slice(),
+            log: anomalies::Log::new(&plan.scan),
             preceding: Box::default(),
             frames: VecDeque::new(),
-            changes: 0,
-            truncated: plan.incomplete,
+            window_evicted: false,
             edges: None,
             plan,
         };
@@ -443,53 +301,26 @@ impl Recorder {
     fn frame_bytes(&self) -> usize {
         size_of::<Self>()
             + self.plan.bytes
-            + size_of_val(&*self.previous)
+            + self.log.bytes()
             + size_of_val(&*self.preceding)
             + self.frames.capacity() * size_of::<Frame>()
             + self.frames.len() * self.plan.watch.len() * size_of::<Signal>()
-            + usize::from(self.changes) * size_of::<Change>()
     }
 
-    fn push(&mut self, sim: &ProjectSimulator, stamp: Stamp) {
-        let mut changes = Vec::new();
-        for (index, t) in self.plan.scan.iter().enumerate() {
-            // Width mismatches are fixed for the lifetime of the compiled plan.
-            if t.mismatch && self.previous[index].is_some() {
-                continue;
-            }
-            let after = t.read(sim);
-            let before = self.previous[index].replace(after);
-            if before == Some(after) {
-                continue;
-            }
-            let old = before
-                .map(|v| Issues::of(v, t.mismatch))
-                .unwrap_or_default();
-            if old != Issues::of(after, t.mismatch) {
-                if changes.len() < self.plan.max_changes {
-                    changes.push(Change {
-                        index,
-                        before,
-                        after,
-                    });
-                } else {
-                    self.truncated = true;
-                }
-            }
+    fn truncated(&self) -> bool {
+        self.plan.scan.truncated || self.window_evicted || self.log.dropped() != 0
+    }
+
+    fn push(&mut self, sim: &mut ProjectSimulator, stamp: Stamp) {
+        self.log
+            .push(&self.plan, sim, stamp, self.frames.is_empty());
+        if self.frames.len() == self.plan.window {
+            self.preceding = self.frames.pop_front().unwrap().values;
+            self.window_evicted = true;
         }
-        while self.frames.len() >= self.plan.window
-            || usize::from(self.changes) + changes.len() > MAX_CHANGES
-        {
-            let removed = self.frames.pop_front().unwrap();
-            self.preceding = removed.values;
-            self.changes -= removed.changes.len() as u16;
-            self.truncated = true;
-        }
-        self.changes += changes.len() as u16;
         self.frames.push_back(Frame {
             stamp,
             values: self.plan.watch.iter().map(|t| t.read(sim)).collect(),
-            changes: changes.into_boxed_slice(),
         });
     }
 
@@ -503,19 +334,19 @@ impl Recorder {
                 data
             })
             .collect();
+        let scan = &self.plan.scan;
         let changes: Vec<_> = self
-            .frames
+            .log
+            .changes
             .iter()
-            .flat_map(|frame| {
-                frame
-                    .changes
-                    .iter()
-                    .map(|c| c.project(&self.plan.scan[c.index], frame.stamp, "kind"))
-            })
+            .map(|c| c.project(&c.terminal(scan), "kind"))
             .collect();
         let mut summary = json!({"window":self.plan.window, "retained_boundaries":self.frames.len(),
-            "truncated":self.truncated, "watch":self.plan.watch,
-            "scanned_ports":self.plan.scan.len(), "max_changes":self.plan.max_changes});
+            "truncated":self.truncated(), "watch":self.plan.watch,
+            "mode":scan.mode, "scope_instances":scan.scope_instances,
+            "total_ports":scan.total_ports, "scanned_ports":scan.ports, "scan_truncated":scan.truncated,
+            "window_evicted":self.window_evicted, "changes_dropped":self.log.dropped(),
+            "total_abnormal_changes":self.log.total,"max_changes":self.plan.max_changes});
         summary["boundaries"] = boundaries.into();
         summary["abnormal_changes"] = changes.into();
         if let Some(edges) = &self.edges {
@@ -538,19 +369,18 @@ impl Runtime {
             config,
             run_path.unwrap_or_default(),
         )?;
-        let recorder = Recorder::new(
-            Arc::new(plan),
-            &self.sim,
-            self.stamp(run_path.map(|_| 0)),
-            options,
-        );
+        let stamp = self.stamp(run_path.map(|_| 0));
+        let recorder = Recorder::new(Arc::new(plan), &mut self.sim, stamp, options);
         let bytes = self.sim.estimated_bytes() + recorder.estimated_bytes();
         // A live run can still roll back to the previous configuration.
-        self.lease.resize(if run_path.is_some() {
+        if let Err(error) = self.lease.resize(if run_path.is_some() {
             bytes.max(self.lease.bytes())
         } else {
             bytes
-        })?;
+        }) {
+            self.rebind_capture();
+            return Err(error);
+        }
         self.capture = Some(Arc::new(recorder));
         Ok(())
     }
@@ -561,13 +391,22 @@ impl Runtime {
 
     pub(super) fn reset_capture(&mut self) {
         if let Some(capture) = &self.capture {
+            let stamp = self.stamp(None);
             let recorder = Recorder::new(
                 capture.plan.clone(),
-                &self.sim,
-                self.stamp(None),
+                &mut self.sim,
+                stamp,
                 capture.edges.as_ref().map(|e| e.options.clone()),
             );
             self.capture = Some(Arc::new(recorder));
+        }
+    }
+
+    pub(super) fn rebind_capture(&mut self) {
+        if let Some(capture) = &self.capture {
+            capture.plan.scan.bind(&mut self.sim);
+        } else {
+            self.sim.track_signal_changes(&[]).expect("empty selection");
         }
     }
 
@@ -590,7 +429,7 @@ impl Runtime {
         };
         let stamp = Stamp::new(&self.sim, self.generation, self.step_origin, relative_tick);
         let recorder = Arc::make_mut(capture);
-        recorder.push(&self.sim, stamp);
+        recorder.push(&mut self.sim, stamp);
         let bytes = recorder.frame_bytes();
         if EDGES && let Some(edges) = &mut recorder.edges {
             edges.push(stamp, &recorder.frames.back().unwrap().values);
@@ -633,7 +472,7 @@ impl Runtime {
         );
         let mut direct = vec![];
         let mut related = vec![];
-        let mut truncated = recorder.truncated
+        let mut truncated = recorder.truncated()
             || recorder
                 .edges
                 .as_ref()
@@ -655,50 +494,56 @@ impl Runtime {
             entry["node_ids"] = json!(ids);
             destination.push(entry);
         };
-        // Work newest first to keep recent evidence if projection reaches its cap.
-        for (i, frame) in recorder.frames.iter().enumerate().rev() {
+        // Frames are a contiguous suffix, with before values even at the
+        // oldest frame. Only earlier edges can add watch evidence. Merge
+        // the independent anomaly stream newest first, preferring its richer
+        // transition when a watched terminal appears at the same boundary.
+        let scan = &recorder.plan.scan;
+        let mut changes = recorder.log.changes.iter().rev().peekable();
+        let oldest = recorder.frames[0].stamp.key();
+        let mut frames = recorder.frames.iter().enumerate().rev().peekable();
+        let mut edges = recorder
+            .edges
+            .iter()
+            .flat_map(|e| e.events.iter())
+            .rev()
+            .skip_while(|e| e.stamp.key() >= oldest)
+            .peekable();
+        loop {
+            let next = frames
+                .peek()
+                .map(|(_, f)| f.stamp)
+                .or_else(|| edges.peek().map(|e| e.stamp))
+                .into_iter()
+                .chain(changes.peek().map(|c| c.stamp))
+                .max_by_key(|s| s.key());
+            let Some(stamp) = next else { break };
             let mut seen = BTreeSet::new();
-            for change in frame.changes.iter().rev() {
-                let t = &recorder.plan.scan[change.index];
-                seen.insert(t.key());
-                add(t, &|| change.project(t, frame.stamp, "change_kind"));
+            while let Some(change) = changes.next_if(|c| c.stamp.key() == stamp.key()) {
+                seen.insert(change.key(scan));
+                let terminal = change.terminal(scan);
+                add(&terminal, &|| change.project(&terminal, "change_kind"));
             }
-            let previous = if i == 0 {
-                &recorder.preceding
-            } else {
-                &recorder.frames[i - 1].values
-            };
-            for ((t, &before), &after) in recorder
-                .plan
-                .watch
-                .iter()
-                .zip(previous.iter())
-                .zip(frame.values.iter())
-                .rev()
-            {
+            let mut watch = |index: usize, before: Signal, after: Signal| {
+                let t = &recorder.plan.watch[index];
                 if before != after && seen.insert(t.key()) {
-                    add(t, &|| watched_transition(t, frame.stamp, before, after));
+                    add(t, &|| watched_transition(t, stamp, before, after));
                 }
-            }
-        }
-        if let Some(edges) = &recorder.edges {
-            // Frames are a contiguous suffix, including the before values
-            // for the oldest stamp. Only earlier events can add evidence.
-            let oldest = recorder.frames[0].stamp.key();
-            for event in edges
-                .events
-                .iter()
-                .rev()
-                .skip_while(|e| e.stamp.key() >= oldest)
-            {
-                let mut seen = BTreeSet::new();
+            };
+            if let Some((i, frame)) = frames.next_if(|(_, f)| f.stamp.key() == stamp.key()) {
+                let previous = if i == 0 {
+                    &recorder.preceding
+                } else {
+                    &recorder.frames[i - 1].values
+                };
+                for (index, (&before, &after)) in
+                    previous.iter().zip(frame.values.iter()).enumerate().rev()
+                {
+                    watch(index, before, after);
+                }
+            } else if let Some(event) = edges.next_if(|e| e.stamp.key() == stamp.key()) {
                 for edge in event.changes.iter().rev() {
-                    let t = &recorder.plan.watch[edge.signal];
-                    if seen.insert(t.key()) {
-                        add(t, &|| {
-                            watched_transition(t, event.stamp, edge.before, edge.after)
-                        });
-                    }
+                    watch(edge.signal, edge.before, edge.after);
                 }
             }
         }

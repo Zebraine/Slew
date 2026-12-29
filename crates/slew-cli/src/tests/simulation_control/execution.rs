@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use slew_core::{Component, Gate, Kind, Point, Project};
 use std::{fs, path::Path};
 
+mod anomalies;
 mod edges;
 mod electrical;
 mod history;
