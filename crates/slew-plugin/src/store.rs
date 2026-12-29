@@ -31,6 +31,33 @@ pub fn validate_wasm(bytes: &[u8]) -> Result<(), String> {
     Plugin::load(bytes).map(drop)
 }
 
+/// Check the ABI, identity and all saved instances of this dependency before
+/// accepting bytes from a portable bundle.
+pub fn validate_bundled_wasm<'a>(
+    tools: impl IntoIterator<Item = &'a Component>,
+    id: &str,
+    version: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    Plugin::load_dependency(bytes, id, version, tools).map(drop)
+}
+
+/// Export the exact bytes admitted by the normal resolver. Reopening the
+/// winning path would let a concurrent replacement bypass validation.
+pub fn resolve_bundled_wasm(
+    source: &impl WasmSource,
+    candidates: &[LibraryFile],
+    tools: &[&Component],
+) -> Result<(PathBuf, Vec<u8>), String> {
+    let mut bytes = Vec::new();
+    let hit = resolve_candidates(source, candidates, tools.iter().copied(), |path| {
+        bytes = read_module(path)?;
+        Plugin::load(&bytes)
+    })
+    .map_err(|error| error.to_string())?;
+    Ok((hit.path, bytes))
+}
+
 pub fn inspect_wasm_library(
     path: &Path,
 ) -> Result<(Manifest, String, Option<CatalogMeta>), String> {

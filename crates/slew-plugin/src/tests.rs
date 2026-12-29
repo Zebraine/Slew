@@ -40,6 +40,22 @@ fn manifest() -> Manifest {
     }
 }
 #[test]
+fn bundle_checks_every_instance_and_requires_matching_abi_and_identity() {
+    use store::validate_bundled_wasm;
+    let m = manifest();
+    let saved = m.components();
+    let bytes = wasm(&Response::Manifest(m.clone()), ABI_VERSION, "");
+    validate_bundled_wasm(&saved, &m.id, &m.version, &bytes).unwrap();
+    let mut changed = saved[0].clone();
+    changed.tool.name.push('!');
+    assert!(validate_bundled_wasm([&saved[0], &changed], &m.id, &m.version, &bytes).is_err());
+    assert!(validate_bundled_wasm([], "other", &m.version, &bytes).is_err());
+    assert!(validate_bundled_wasm([], &m.id, "other", &bytes).is_err());
+    let bad = wasm(&Response::Manifest(m.clone()), 4, "");
+    assert!(validate_bundled_wasm([], &m.id, &m.version, &bad).is_err());
+}
+
+#[test]
 fn requires_exactly_one_matching_abi_entry_before_start() {
     let m = Response::Manifest(manifest());
     for name in [
