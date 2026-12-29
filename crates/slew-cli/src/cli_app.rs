@@ -60,7 +60,8 @@ pub fn app() -> Command {
         "slew-cli",
         "Build, inspect, simulate and render Slew projects",
         "Build, inspect, simulate and render Slew projects without a desktop.\n\
-        Commands return JSON. Use <command> --help for options and examples.",
+        Commands return Protocol 2 JSON. SDK and stub exports print source unless given --output.\n\
+        Use <command> --help for options and examples.",
         "Examples\n  \
         slew-cli inspect metrics examples/cli/counter.lrs\n  \
         slew-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'\n  \
@@ -151,7 +152,7 @@ pub fn app() -> Command {
         .arg(option(
             "expected-output-sha256",
             "HEX",
-            "Replace an existing destination only at this revision",
+            "Replace an existing destination only if its SHA-256 matches",
         ))
         .arg(flag(
             "no-backup",
@@ -162,9 +163,10 @@ pub fn app() -> Command {
         command(
             "serve",
             "Serve stateful JSON requests over stdin and stdout",
-            "Send protocol 2, tool and named arguments on every JSON line. Replies follow input order. Keep the process open\n\
+            "Send integer protocol 2, tool and named arguments on every JSON line. Replies follow input order. Keep the process open\n\
             and pass the session_id from project_open as session in subsequent requests.\n\
-            Use component_catalog for lowercase directions and guard.revision for project_plan and project_patch.\n\
+            Use component_catalog for built-ins and lowercase directions for facing.\n\
+            Guard edits with guard.revision and first publication with guard.destination_sha256.\n\
             In project_patch, use waypoints for two ports or a trunk for 2 to 64 ports.\n\
             route_nets supports request order, exact taps, hard_limits and explain.\n\
             Choose route_mode (guided or direct) and corner (auto, hv or vh).\n\
@@ -192,7 +194,7 @@ fn python() -> Command {
         "python",
         "Set up a Python workspace or export the SDK and stubs",
         "Create a starter and editor configuration or export individual files without launching Python.",
-        "Examples\n  slew-cli python init demo\n  slew-cli python stubs --output demo/typings",
+        "Examples\n  slew-cli python init demo\n  slew-cli python stubs --output demo/typings --force",
     ))
     .subcommand(
         command(
@@ -254,7 +256,7 @@ fn inspect() -> Command {
             Read data.ok and the diagnostics to identify circuit errors.",
             "Example\n  slew-cli inspect check examples/cli/register-file.lrs --scope hierarchy --detail all",
         )
-        .arg(option("scope", "SCOPE", "Check definitions separately or follow instances from --circuit (default main)")
+        .arg(option("scope", "SCOPE", "Check definitions separately or follow instances from --circuit (hierarchy defaults to main)")
             .value_parser(["definition", "hierarchy"]).default_value("definition"))
         .arg(
             option(

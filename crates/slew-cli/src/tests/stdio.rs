@@ -11,6 +11,8 @@ const BIN: &str = env!("CARGO_BIN_EXE_slew-cli");
 mod batch;
 #[path = "stdio/checkpoint.rs"]
 mod checkpoint;
+#[path = "../cli_app.rs"]
+mod cli_app;
 #[path = "stdio/combinational.rs"]
 mod combinational;
 #[path = "stdio/geometry.rs"]
@@ -109,7 +111,50 @@ fn command(args: &[&str]) -> Value {
 
 #[test]
 fn progressive_help_covers_every_command() {
-    for group in [
+    fn check(command: &clap::Command, path: &str, canonical: &str, seen: &mut Vec<String>) {
+        let output = Command::new(BIN)
+            .args(path.split_whitespace())
+            .arg("--help")
+            .output()
+            .unwrap();
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{path}: {help}"
+        );
+        assert!(
+            help.lines().any(|line| line
+                .strip_prefix(&format!("Usage: {canonical}"))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')))
+                && help.contains("Example"),
+            "{path}: {help}"
+        );
+        for retired in [
+            "--match auto",
+            "--limit",
+            "clear_wires",
+            "facing_key",
+            "--intent",
+        ] {
+            assert!(!help.contains(retired), "{path}: {help}");
+        }
+        seen.push(path.to_owned());
+        for child in command.get_subcommands() {
+            let canonical = format!("{canonical} {}", child.get_name());
+            for name in std::iter::once(child.get_name()).chain(child.get_all_aliases()) {
+                check(
+                    child,
+                    format!("{path} {name}").trim_start(),
+                    &canonical,
+                    seen,
+                );
+            }
+        }
+    }
+
+    let mut seen = Vec::new();
+    check(&cli_app::app(), "", "slew-cli", &mut seen);
+    let mut expected = [
         "",
         "run",
         "python",
@@ -136,22 +181,10 @@ fn progressive_help_covers_every_command() {
         "config catalog",
         "config get",
         "config patch",
-    ] {
-        let output = Command::new(BIN)
-            .args(group.split_whitespace())
-            .arg("--help")
-            .output()
-            .unwrap();
-        let help = String::from_utf8(output.stdout).unwrap();
-        assert!(
-            output.status.success() && output.stderr.is_empty(),
-            "{group}: {help}"
-        );
-        assert!(
-            help.contains(&format!("Usage: slew-cli {group}")) && help.contains("Example"),
-            "{help}"
-        );
-    }
+    ];
+    seen.sort();
+    expected.sort();
+    assert_eq!(seen, expected);
 }
 
 #[test]

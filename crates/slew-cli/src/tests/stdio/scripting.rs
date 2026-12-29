@@ -34,24 +34,57 @@ fn raw(args: &[&str]) -> String {
     String::from_utf8(result.stdout).unwrap()
 }
 
+// Ask the actual Serde decoder for its wire names, including renames and aliases.
+fn wire_names<T: serde::de::DeserializeOwned>(tag: Option<&str>) -> &'static [&'static str] {
+    use serde::de::value::{MapDeserializer, StrDeserializer};
+    #[derive(Debug)]
+    struct Variants(&'static [&'static str]);
+    impl std::fmt::Display for Variants {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{:?}", self.0)
+        }
+    }
+    impl std::error::Error for Variants {}
+    impl serde::de::Error for Variants {
+        fn custom<M: std::fmt::Display>(message: M) -> Self {
+            panic!("expected an unknown variant, got {message}")
+        }
+        fn unknown_variant(_: &str, expected: &'static [&'static str]) -> Self {
+            Self(expected)
+        }
+    }
+    let result = match tag {
+        Some(key) => T::deserialize(MapDeserializer::new(std::iter::once((key, "")))),
+        None => T::deserialize(StrDeserializer::new("")),
+    };
+    match result {
+        Err(Variants(names)) => names,
+        Ok(_) => panic!("unexpectedly accepted an empty variant"),
+    }
+}
+
 #[test]
 fn bundled_sdk_and_stubs_match_and_run_standalone() {
     let fixture = Fixture::new();
     let sdk = ["python", "sdk", "--output", "slew.py"];
     let exported = fixture.run(&sdk);
     assert_eq!(exported["ok"], true, "{exported}");
+    let source = raw(&["python", "sdk"]);
+    assert_eq!(source, include_str!("../../../python/slew.py"));
     assert_eq!(
         fs::read_to_string(fixture.0.join("slew.py")).unwrap(),
-        raw(&["python", "sdk"])
+        source
     );
     assert_eq!(fixture.run(&sdk)["error"]["code"], "conflict");
     assert_eq!(
         fixture.run(&["python", "stubs", "--output", "slew.pyi"])["ok"],
         true
     );
+    let stubs = raw(&["python", "stubs"]);
+    assert_eq!(stubs, include_str!("../../../python/slew.pyi"));
     assert_eq!(
         fs::read_to_string(fixture.0.join("slew.pyi")).unwrap(),
-        raw(&["python", "stubs"])
+        stubs
     );
     fs::copy(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/input/input.wasm"),
@@ -63,56 +96,138 @@ fn bundled_sdk_and_stubs_match_and_run_standalone() {
         .arg("-c")
         .arg(
             r#"
-import ast, hashlib, sys, typing
+import ast, copy, hashlib, json, sys, typing
 from pathlib import Path
 import slew as sdk
 
 source = Path("slew.py").read_bytes()
 assert hashlib.sha256(source).hexdigest() == sys.argv[2]
-def signatures(src):
+
+def positional(fn):
+    args = copy.copy(fn.args)
+    args.kwonlyargs, args.kw_defaults = [], []
+    return ast.dump(args)
+
+def implementation(key, variants, impl):
+    # Stubs omit the implementation. Verify its combined signature too, including
+    # keyword-only alternatives (ROM sources) and literal-dependent return types.
+    def keywords(fn):
+        return {arg.arg: (arg.annotation, default)
+                for arg, default in zip(fn.args.kwonlyargs, fn.args.kw_defaults)}
+    def union(node):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            return union(node.left) | union(node.right)
+        return {ast.unparse(node)}
+    actual = keywords(impl)
+    choices = [keywords(fn) for fn in variants]
+    assert set(actual) == set().union(*choices), key
+    assert union(impl.returns) == set().union(*(union(fn.returns) for fn in variants)), key
+    for fn in variants:
+        assert type(fn) is type(impl), key
+        assert positional(fn) == positional(impl), key
+    for name, (annotation, default) in actual.items():
+        types, defaults = set(), set()
+        for choice in choices:
+            if name not in choice:
+                types.add("None")
+                defaults.add("None")
+                continue
+            value, option = choice[name]
+            types.update(union(value))
+            if option is not None:
+                defaults.add(ast.unparse(option))
+        if "bool" in types:
+            types -= {"Literal[True]", "Literal[False]"}
+        assert union(annotation) == types, (key, name, types)
+        assert defaults == ({ast.unparse(default)} if default is not None else set()), (key, name)
+
+class RecursiveAlias(ast.NodeTransformer):
+    def visit_Constant(self, node):
+        if node.value == "JsonValue":
+            return ast.Name(id="JsonValue", ctx=ast.Load())
+        return node
+
+def signatures(tree, *, stub):
     result = {}
     def visit(nodes, prefix):
+        overloads = {}
         for node in nodes:
             if isinstance(node, ast.AnnAssign):
-                if node.target.id.startswith("_"):
+                name = node.target.id
+                if name.startswith("_"):
                     continue
-                # Stub ellipses stand for the two dataclass default factories.
+                # Stubs use ... for the two factory defaults. Check their actual factories.
                 if isinstance(node.value, ast.Call) and ast.unparse(node.value.func) == "field":
+                    assert ast.unparse(node.value) == f"field(default_factory={ast.unparse(node.annotation)})"
                     node.value = ast.Constant(Ellipsis)
-                if node.target.id == "JsonValue":
-                    result[prefix+node.target.id] = ast.unparse(node).replace("'", "")
-                else:
-                    result[prefix + node.target.id] = ast.dump(node)
-            elif isinstance(node, ast.Assign):  # Functional TypedDict for keyword keys.
-                result[prefix + ast.unparse(node.targets[0])] = ast.dump(node)
-            elif isinstance(node, (ast.ClassDef, ast.FunctionDef)):
-                if node.name.startswith("_") and not node.name.startswith("__") and not isinstance(node, ast.ClassDef):
+                if name == "JsonValue":
+                    node.value = RecursiveAlias().visit(node.value)
+            elif isinstance(node, ast.Assign):
+                # Includes functional TypedDicts with Python keywords as fields.
+                name = ast.unparse(node.targets[0])
+            elif isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                name = node.name
+                key = prefix + name
+                if not isinstance(node, ast.ClassDef) and name.startswith("_") and not name.startswith("__"):
                     continue
-                key = prefix + node.name
                 assert ast.get_docstring(node), key
-                decorators = tuple(map(ast.dump, node.decorator_list))
                 if isinstance(node, ast.ClassDef):
-                    # Stub bases can omit quotes around forward references.
-                    bases = tuple(ast.unparse(base).replace("'", "") for base in node.bases)
-                    fields = tuple(item.target.id for item in node.body
-                                   if isinstance(item, ast.AnnAssign) and not item.target.id.startswith("_"))
-                    result[key] = decorators, bases, tuple(map(ast.dump, node.keywords)), fields
+                    # Include private TypedDict bases, total=, field order and decorators.
+                    for base in node.bases:
+                        if isinstance(base, ast.Subscript) and isinstance(base.slice, ast.Constant):
+                            assert base.slice.value == name
+                            base.slice = ast.Name(id=name, ctx=ast.Load())
                     visit(node.body, key + ".")
+                    node.body = [n for n in node.body if isinstance(n, (ast.Assign, ast.AnnAssign))
+                                 and not (isinstance(n, ast.AnnAssign) and n.target.id.startswith("_"))]
                 else:
-                    signature = decorators, ast.dump(node.args), ast.dump(node.returns)
-                    if any(ast.unparse(d)=="overload" for d in node.decorator_list):
-                        result.setdefault(key, []).append(signature)
-                    elif not isinstance(result.get(key), list):
-                        result[key] = signature
-    visit(ast.parse(src).body, "")
+                    assert node.returns is not None, key
+                    node.body = []
+                    if any(ast.unparse(d) == "overload" for d in node.decorator_list):
+                        overloads.setdefault(key, []).append(node)
+                        result.setdefault(key, []).append(ast.dump(node))
+                        continue
+                    if key in overloads:
+                        assert not stub, key
+                        implementation(key, overloads.pop(key), node)
+                        continue
+            else:
+                continue
+            key = prefix + name
+            assert key not in result, key
+            result[key] = ast.dump(node)
+        assert stub or not overloads, list(overloads)
+    visit(tree.body, "")
     return result
 
-stubs = signatures(Path("slew.pyi").read_bytes())
-runtime = signatures(source)
+tree = ast.parse(source)
+tools = set()
+for call in ast.walk(tree):
+    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+        continue
+    if call.func.attr in ("call", "_call") and isinstance(call.args[0], ast.Constant):
+        tools.add(("simulation_" if call.func.attr == "_call" else "") + call.args[0].value)
+
+stubs = signatures(ast.parse(Path("slew.pyi").read_bytes()), stub=True)
+runtime = signatures(tree, stub=False)
 assert runtime.keys() == stubs.keys(), runtime.keys() ^ stubs.keys()
 for name, signature in runtime.items():
     assert signature == stubs[name], (name, signature, stubs[name])
 with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", memory_limit_mib=256) as client:
+    # Preferences are available through raw calls, independently of project guards.
+    def settings(tool, **args):
+        tools.add(tool)
+        return client.call(tool, **args)
+    config = Path("settings.json")
+    version = settings("settings_catalog")["version"]
+    config.write_text(json.dumps({"version": version}))
+    saved = settings("settings_get", config=config)
+    preview = settings("settings_patch", config=config, dry_run=True,
+                       expected_sha256=saved["source_sha256"],
+                       ops=[{"key": "simulation.tick_hz", "value": 0}])
+    assert preview["settings"]["simulation"]["tick_hz"] == 0
+    assert settings("settings_get", config=config) == saved
+    assert set(sys.argv[3:]) == tools, set(sys.argv[3:]) ^ tools
     names = {kind["name"] for kind in client.call("component_catalog")["kinds"]}
     assert set(typing.get_args(sdk.BuiltinKind)) == names
     raw = client.call("component_geometry", wasm="input.wasm", tool="keyboard")
@@ -166,9 +281,14 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
         )
         .arg(BIN)
         .arg(exported["data"]["sha256"].as_str().unwrap())
+        .args(wire_names::<slew_cli::Request>(None))
         .output()
         .unwrap();
-    assert!(result.status.success(), "{result:?}");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
 }
 
 #[test]
@@ -2008,29 +2128,68 @@ fn w1_patch_and_plan_types_cover_rust_and_reject_invalid_usage() {
         let result = fixture.run(&["python", command, "--output", path]);
         assert_eq!(result["ok"], true, "{result}");
     }
-    let variants = include_str!("../../project/patch.rs")
-        .split_once("pub enum ProjectOp {")
-        .unwrap()
-        .1
-        .split_once("\n}")
-        .unwrap()
-        .0
-        .lines()
-        .filter_map(|l| l.strip_prefix("    "))
-        .filter(|l| l.starts_with(char::is_uppercase))
-        .map(|l| l.split([' ', '(']).next().unwrap())
-        .collect::<Vec<_>>();
-    let check=Command::new(if cfg!(windows) {"python"} else {"python3"})
-        .current_dir(&fixture.0).args(["-c",r#"
-import re,sys,typing
+    let check = Command::new(if cfg!(windows) { "python" } else { "python3" })
+        .current_dir(&fixture.0)
+        .args(["-c", r#"
+import sys, typing
 import slew as s
+
 def tags(union):
     return {tag for op in typing.get_args(union) for tag in typing.get_args(typing.get_type_hints(op)["op"])}
-rust={re.sub(r"(?<!^)([A-Z])",r"_\1",v).lower() for v in sys.argv[1:]}
-assert tags(s.PatchOp)==rust,(tags(s.PatchOp)^rust)
-assert tags(s.PatchChange)==rust,(tags(s.PatchChange)^rust)
-assert tags(s.PlanOp)=={"layout_circuit","auto_partition","extract_subcircuit","set_appearance","reset_appearance","update_appearance"}
-"#]).args(variants).output().unwrap();
+
+rust = set(sys.argv[2:])
+assert tags(s.PatchOp) == rust, tags(s.PatchOp) ^ rust
+assert tags(s.PatchChange) == rust, tags(s.PatchChange) ^ rust
+
+# Submit one builder-produced example of every variant to the real plan gate.
+# Each is an independent request against the same unchanged inverter.
+ports = [{"id":1, "port":0}, {"id":2, "port":1}]
+points = [(0, 300), (100, 300)]
+ops = (s.PatchBuilder().add_circuit("Child").rename_circuit("Other").remove_circuit()
+       .set_label("Board").set_main_circuit().add_component("Pin", (0, 300))
+       .move_component((0, 300), target=1).update_component({"label":"IN"}, target=1)
+       .remove_component(target=1).add_plugin("keys", (0, 0), plugin="input", version="1")
+       .update_plugin({"capacity":"8"}, target=1).write_rom(1, address=0, mode="overlay", words=[1])
+       .edit_pla(1, cells=[{"plane":"or","column":0,"row":0,"value":True}])
+       .add_wire(*points).add_raw_wire(*points).add_polyline(points).add_raw_polyline(points)
+       .remove_wire(target=1).connect_ports(*ports).connect_net(ports)
+       .route_nets(1, [{"endpoints":ports}]).layout_circuit(1, wire_action="clear")
+       .set_appearance().update_appearance(materialize_default=True, bindings=[
+           {"pin":{"id":1}, "position":[100,110]}, {"pin":{"id":3}, "position":[160,110]}
+       ]).reset_appearance()
+       .extract_subcircuit("Child", [{"id":2}], appearance={"kind":"default"})
+       .auto_partition(1, groups=[{"name":"Child","components":[{"id":2}],"appearance":{}}]).ops)
+assert {op["op"] for op in ops} == rust
+plans = set()
+with s.Client(sys.argv[1], root=".") as client, client.create("plan.lrs") as project:
+    with project.edit() as batch:
+        sheet = batch.circuit(1)
+        a = sheet.add("Pin", (0, 0), label="A")
+        gate = sheet.add("NOT Gate", (200, 0))
+        y = sheet.add("Pin", (400, 0), output=True, facing="west", label="Y")
+        sheet.connect(a[0], gate[1])
+        sheet.connect(gate[0], y[0])
+    before = project.snapshot()
+    for op in ops:
+        builder = s.PatchBuilder().append(op)
+        try:
+            plan = project.call("project_plan", op=op)
+        except s.CliError as error:
+            assert error.code == "invalid_edit" and error.details["field_path"] == "op", (op, error, error.details)
+            try:
+                builder.pop_plan()
+            except ValueError:
+                continue
+            raise AssertionError(op)
+        assert plan["proposal"]["op"] == builder.pop_plan()["op"] == op["op"]
+        plans.add(op["op"])
+    assert project.snapshot() == before
+assert tags(s.PlanOp) == plans, tags(s.PlanOp) ^ plans
+"#])
+        .arg(BIN)
+        .args(wire_names::<slew_cli::ProjectOp>(Some("op")))
+        .output()
+        .unwrap();
     assert!(
         check.status.success(),
         "{}",
@@ -2039,6 +2198,17 @@ assert tags(s.PlanOp)=={"layout_circuit","auto_partition","extract_subcircuit","
     let positive = r#"import slew as s
 import json
 from typing import cast
+def typed_evidence(tool:s.PluginToolMetadata, net:s.CircuitNetlist, error:s.TestFailure)->None:
+    if "keyboard" in tool:
+        keys:list[str]=tool["keyboard"]["keys"]
+    prop=tool["properties"]["capacity"]
+    if prop["type"]=="integer":
+        limit:int=prop["maximum"]
+    if "aliases" in net:
+        member:s.NetBit=net["aliases"][0]["members"][0]
+    if "explanation_error" in error:
+        reason:s.ErrorInfo=error["explanation_error"]
+    assertion:s.TestStep=error["assertion"]
 p=s.PatchBuilder(owner=s.AgentId("k-example"))
 checked:s.PatchOp={"op":"add_polyline","circuit":1,"points":[(0,0),(20,10)],"corner":"hv","contacts":[{"wire":{"id":1},"at":(0,0)}]}
 p.add_wire((0,0),(10,0),contacts=[{"endpoint":{"id":1,"port":0},"at":(0,0)}])
@@ -2205,6 +2375,10 @@ if "diff" in result:
 "#;
     let negative = r#"import slew as s
 p=s.PatchBuilder()
+def bad_plugin(t:s.PluginToolInfo)->None: print(t["properties"])
+def bad_scope(scope:s.NetlistScope)->int: return scope["ids"]
+def bad_alias(a:s.BitAlias)->str: return a["members"][0]["net_id"]
+def bad_error(e:s.ErrorInfo)->int: return e["code"]
 def auto_match(sim:s.Simulation)->None: sim.equivalence("A","B",match="auto")
 def bad_strategy(sim:s.Simulation)->None: sim.equivalence("A","B",strategy="exhaustive")
 def sampled_table(sim:s.Simulation)->None: sim.truth_table(strategy="sampled")
