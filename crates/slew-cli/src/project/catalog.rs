@@ -106,7 +106,7 @@ pub(crate) fn catalog(kind: Option<&str>, compact: bool) -> Result<Value> {
             if entry.kind == Kind::Plugin {
                 descriptor["requires_plugin_source"] = true.into();
                 descriptor["description"] =
-                    "Use plugin_catalog for tool properties and add_plugin to create an instance."
+                    "Use component_catalog with wasm or plugin_catalog for tool properties, register protocols and action constraints. Use add_plugin to create an instance."
                         .into();
             }
             Ok(descriptor)

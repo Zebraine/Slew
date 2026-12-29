@@ -1,10 +1,30 @@
 //! Binary operating notes for the built-ins. Port order and widths always
 //! come from the same component model as component_geometry.
 use serde_json::{Value, json};
-use slew_core::{Component, FlipFlop, Kind, Latch, LatchEnable, MemoryInterface, Plexer};
+use slew_core::{
+    Arithmetic, Component, FlipFlop, Kind, Latch, LatchEnable, MemoryInterface, Plexer,
+};
 
 pub(super) fn summary(kind: Kind) -> Option<&'static str> {
     Some(match kind {
+        Kind::Arithmetic(Arithmetic::Adder) => {
+            "Unsigned a + b + cin. out holds the low word and cout the one-bit carry_out. Unknown carry_in (cin) defaults to zero."
+        }
+        Kind::Arithmetic(Arithmetic::Subtractor) => {
+            "Unsigned a - b - bin. out wraps to the word width and bout signals a borrow. Unknown bin defaults to zero."
+        }
+        Kind::Arithmetic(Arithmetic::Multiplier) => {
+            "Unsigned a × b + cin. The full-width carry_in (cin) is added to the low end. out is the low half and high is the full-width carry_out (upper half). An entirely unknown cin defaults to zero."
+        }
+        Kind::Arithmetic(Arithmetic::Divider) => {
+            "Concatenate upper (high dividend word) and a (low word), then divide by unsigned b. An entirely unknown upper defaults to zero. The dividend is unsigned below width 32. At width 32 the combined dividend is signed 64-bit. out holds the low quotient word and rem the nonnegative Euclidean remainder. Division by zero treats b as 1, returning a and remainder 0."
+        }
+        Kind::Arithmetic(Arithmetic::Comparator) => {
+            "Compare a and b as signed two’s-complement words by default or unsigned with signed=false. eq, gt and lt indicate equal, greater and less respectively."
+        }
+        Kind::Arithmetic(Arithmetic::Shifter) => {
+            "Shift a by the unsigned shift input. Logical shifts fill with zeros. Arithmetic right copies the sign bit. Rotations wrap modulo the word width. An unknown or erroneous distance produces E."
+        }
         Kind::Ram => {
             "Read data asynchronously at addr while selected. sel is active-low by default, active-high with select_high=true. With interface=separate, simple=true exposes only data, addr, in, clk and stores on every rising edge (no store enable). simple=false adds sel, str (1 stores, 0 holds) and asynchronous clr (1 clears all words). Combined data modes use ld=1 to read, ld=0 to release and write on a rising edge (shared_sync) or immediately (shared_async)."
         }

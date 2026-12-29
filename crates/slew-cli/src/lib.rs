@@ -167,6 +167,8 @@ pub enum Request {
     },
     ComponentCatalog {
         #[serde(default, deserialize_with = "supplied")]
+        wasm: Option<PathBuf>,
+        #[serde(default, deserialize_with = "supplied")]
         kind: Option<String>,
         #[serde(default)]
         compact: bool,
@@ -560,8 +562,19 @@ impl Service {
             Request::PluginCatalog { path } => {
                 plugins::catalog(&self.resolve_path(&path)?, self.wasm_cache.as_deref())
             }
-            Request::ComponentCatalog { kind, compact } => {
-                project::catalog::catalog(kind.as_deref(), compact)
+            Request::ComponentCatalog {
+                kind,
+                compact,
+                wasm,
+            } => {
+                if let Some(path) = wasm {
+                    if kind.is_some() || compact {
+                        return Err(Error::invalid("Use wasm without kind or compact."));
+                    }
+                    plugins::catalog(&self.resolve_path(&path)?, self.wasm_cache.as_deref())
+                } else {
+                    project::catalog::catalog(kind.as_deref(), compact)
+                }
             }
             Request::SettingsCatalog {} => Ok(settings::catalog()),
             Request::SettingsGet { config } => settings::get(&self.resolve_path(&config)?),

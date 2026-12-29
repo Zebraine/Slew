@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 fn catalog_names_are_unique_and_all_statically_addable_kinds_can_be_placed_by_name_or_alias() {
     let catalog = Service::default()
         .call(Request::ComponentCatalog {
+            wasm: None,
             kind: None,
             compact: false,
         })
@@ -143,6 +144,7 @@ fn assert_schema_value(spec: &Value, v: &Value) {
 fn catalog_trigger_vocabularies_match_patches_and_the_file_codec() {
     let catalog = Service::default()
         .call(Request::ComponentCatalog {
+            wasm: None,
             kind: None,
             compact: false,
         })
@@ -181,6 +183,7 @@ fn catalog_trigger_vocabularies_match_patches_and_the_file_codec() {
 fn schema_exposes_codec_limits_and_validates_partial_font_rgba_and_splitter_mapping() {
     let catalog = Service::default()
         .call(Request::ComponentCatalog {
+            wasm: None,
             kind: None,
             compact: false,
         })
@@ -262,6 +265,7 @@ fn schema_exposes_codec_limits_and_validates_partial_font_rgba_and_splitter_mapp
 fn memory_programming_and_terminal_schemas_describe_only_persistent_fields() {
     let catalog = Service::default()
         .call(Request::ComponentCatalog {
+            wasm: None,
             kind: None,
             compact: false,
         })
@@ -303,5 +307,27 @@ fn memory_programming_and_terminal_schemas_describe_only_persistent_fields() {
             json!(["rising", "falling"])
         );
         assert!(fields(term).get("font").is_none());
+    }
+}
+
+#[test]
+fn arithmetic_descriptions_use_the_actual_auxiliary_ports() {
+    for (kind, terms) in [
+        ("Multiplier", ["cin", "high", "Unsigned"]),
+        ("Divider", ["upper", "rem", "zero"]),
+        ("Adder", ["cin", "cout", "Unsigned"]),
+        ("Subtractor", ["bin", "bout", "borrow"]),
+        ("Comparator", ["signed", "gt", "lt"]),
+        ("Shifter", ["shift", "sign", "wrap"]),
+    ] {
+        let result = Service::default()
+            .call(Request::ComponentCatalog {
+                kind: Some(kind.into()),
+                compact: true,
+                wasm: None,
+            })
+            .unwrap();
+        let behavior = result["kinds"][0]["behavior"].as_str().unwrap();
+        assert!(terms.iter().all(|s| behavior.contains(s)), "{behavior}");
     }
 }

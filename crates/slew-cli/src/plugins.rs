@@ -100,7 +100,11 @@ pub(crate) fn wire_schema(tool: &api::Tool) -> Value {
     }).collect())
 }
 
-fn tool_metadata(tool: &api::Tool, interaction: &api::interaction::Interaction) -> Value {
+fn tool_metadata(
+    tool: &api::Tool,
+    interaction: &api::interaction::Interaction,
+    catalog: Option<&api::catalog_meta::CatalogMeta>,
+) -> Value {
     let mut metadata = tool_info(tool, interaction);
     let mut properties = Map::new();
     for p in &tool.properties {
@@ -115,6 +119,22 @@ fn tool_metadata(tool: &api::Tool, interaction: &api::interaction::Interaction) 
         descriptor["default"] = json!(p.default);
         properties.insert(p.id.clone(), descriptor);
     }
+    if let Some(notes) = catalog.and_then(|c| c.tool(&tool.id)) {
+        metadata["summary"] = json!(notes.summary);
+        metadata["reset_behavior"] = json!(notes.reset_behavior);
+        metadata["address_unit"] = json!(notes.address_unit);
+        metadata["registers"] = json!(notes.registers);
+        // Preserve manifest order, labels and argument descriptors, including
+        // actions for which the optional catalog supplies no documentation.
+        for item in metadata["actions"].as_array_mut().unwrap() {
+            if let Some(action) = notes.actions.iter().find(|a| item["id"] == a.action_id) {
+                item["action_id"] = json!(action.action_id);
+                item["description"] = json!(action.description);
+                item["validator"] = json!(action.validator);
+                item["example"] = json!(action.example);
+            }
+        }
+    }
     metadata["properties"] = properties.into();
     metadata["property_schema"] = wire_schema(tool);
     metadata
@@ -126,11 +146,13 @@ pub(crate) fn library(path: &Path, cache: Option<&Path>) -> Result<api::presenta
 }
 
 pub(crate) fn catalog(path: &Path, cache: Option<&Path>) -> Result<Value> {
-    let library = library(path, cache)?;
+    let bytes = io::read_limited(path, MAX_MODULE)?;
+    let plugin = load(&bytes, cache).map_err(unavailable)?;
+    let library = plugin.library();
     let manifest = &library.manifest;
     Ok(
         json!({"id":manifest.id,"version":manifest.version,"name":manifest.name,
-        "tools":manifest.tools.iter().map(|tool| tool_metadata(tool, &library.interaction)).collect::<Vec<_>>()}),
+        "tools":manifest.tools.iter().map(|tool| tool_metadata(tool, &library.interaction,plugin.catalog_meta())).collect::<Vec<_>>()}),
     )
 }
 
