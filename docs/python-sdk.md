@@ -906,10 +906,16 @@ Checkpoints retain settled instance state in memory. A fork owns an independent 
 
 ### Join nets, crossings and feedback
 
+Use `net_id(entry)` for both `NetInfo` records with `net_id` and `LongestNetMetric` records with `id`. Join the same definition at one unchanged revision. Request wires to keep nets with no endpoints.
+
 ```python
+from slew import net_id
+
 sheet = project.netlist(1, include_wires=True, include_bits=True)["circuits"][0]
-by_id = {net["net_id"]: net for net in sheet["nets"]}
+by_id = {net_id(net): net for net in sheet["nets"]}
 metrics = project.metrics(1, labels="estimated", nets="all", sort="wire_length")["circuits"][0]
+for ranked in metrics["nets"]:
+    print(ranked["wire_length"], by_id[net_id(ranked)]["endpoints"])
 layout = metrics["layout"]
 for crossing in layout["crossing_points"]:
     for leg in crossing["legs"]:
@@ -1056,12 +1062,14 @@ if "capture" in run and "edge_summary" in run["capture"]:
     for event in edges["events"]:
         for change in event["changes"]:
             signal = edges["signals"][change["signal"]]
-            print(event["tick"], signal["label"], change["before"], change["after"])
+            print(event["tick"], signal["display_name"], change["before"], change["after"])
     print(edges["total_edges"], edges["dropped_edges"])  # 3 1
 graph = sim.explain(3, history="recent")
 if "history" in graph:
     print(graph["history"]["target_transitions"][-1]["tick"])  # 5
 ```
+
+Each signal has a `display_name` even when you omit the table. The table uses that same name. Single-port labels such as `Clock` stay short. Multi-port components and shared labels use names like `Data.addr` and `Data.in` when unique. An unsafe or ambiguous name uses the watch index, such as `#2`. To override one name, use a `CaptureWatch` such as `{"id": 2, "port": "q", "alias": "counter:q"}` in `capture["watch"]` with `edge_summary=True`. Use a unique token of 1–32 alphanumeric characters or `_-.:`. Ordinary watch selectors reject aliases.
 
 `EdgeSignalSummary` gives binary `initial` and `final` values and a `transitions` count since capture started or last reset. `boundaries_observed` includes the baseline and quiet ticks. Each `EdgeEvent` groups the `SignalEdge` entries for one changing boundary. `max_edges` bounds their combined count (1–4096, default 512). The recorder evicts whole events and clips an oversized event in watch order. Check `truncated` and `dropped_edges` before relying on a complete sequence.
 
@@ -1098,7 +1106,11 @@ print(graph["tick"], graph["step"], graph["pending_count"], graph["truncation"])
 steps = [step.assert_signal("U1/Hi", "eq", 1)]
 test = sim.test(steps, watch=["U1/Hi"], explain_on_failure=True)
 assert not test["passed"]
-print(test["failure"]["explanation"]["nodes"][0]["resolved"])
+failure = test["failure"]
+if failure and "explanation" in failure:
+    explanation = failure["explanation"]
+    if "nodes" in explanation:
+        print(explanation["nodes"][0]["resolved"])
 cases = sim.batch([{"steps": steps}], explain_on_failure={
     "target": "U1/Hi", "bits": [0], "max_nodes": 32,
 })
@@ -1109,6 +1121,25 @@ The isolated test starts from reset and sees zero. Its explanation and trace com
 Use ordinary watch targets. Supply a path once, as in `"U1/Hi"` or `path=["U1"]`. Select distinct LSB-based indices within the signal width (1–32 entries), or omit `bits` to inspect every bit. Depth accepts 0–32 and defaults to 12. The graph accepts 1–512 nodes and defaults to 128. Invalid targets, indices and budgets raise `CliError`. Follow `roots` and `edges` upstream by node ID. Node identity includes the numeric instance path, circuit, local net, component, port, bit and role. A canonical `bit_id` joins splitter aliases within a view. Read `resolved` separately from `drive` and `pull`.
 
 `finding` distinguishes conflicting drives, floating inputs, width mismatches and plugin faults. A `possible_input` edge describes a structural dependency and cannot establish a unique cause. The typed `stop` field distinguishes `"rom"` for ROM or PLA ROM lookup, `"storage"` for mutable state including RAM and Random, and `"opaque_plugin"` for plugins. A node's `fault` is diagnostic text separate from the execution result's `RuntimeFault`. `cycle` identifies an ancestor and `shared` a previously completed node. Inspect `truncated` and `truncation` for omitted witnesses. Explanations read the committed view even with pending work. They never settle, execute a guest or advance a clock. See the [graph contract](cli.md#explain-committed-signal-bits) for field meanings and work limits.
+
+#### Read a compact explanation
+
+Pass `detail="summary"` to get a `SignalExplanationSummary`. The same option works in `explain_on_failure={"detail": "summary"}`. The default `"full"` returns a `SignalExplanation`. Both use identical traversal budgets. Recent history stays intact, so large transition lists can still dominate the reply.
+
+```python
+short = sim.explain("U1/Hi", bits=[0], detail="summary", history="recent")
+print(short["node_count"], short["edge_count"], short["truncation"])
+for boundary in short["boundaries"]:
+    values = dict(zip(boundary["bits"], boundary["resolved_values"]))
+    print(boundary["path"], boundary["component"], boundary["port"], boundary["stop"], values)
+for finding in short["findings"]:
+    print(finding["component"], finding["bit"], finding["finding"], finding.get("fault"))
+if "suggested_budget" in short:
+    limits = short["suggested_budget"]
+    print(limits["max_depth"], limits["max_nodes"])
+```
+
+Each boundary groups stop nodes on one instance terminal by reason, including storage, ROM, plugin and budget stops. The suggested limits appear only on truncation and cap at depth 32 and 512 nodes. Use full detail at the same state and limits to inspect the nodes referenced by recent history.
 
 ### Filter truth rows and replay mismatches
 
@@ -1183,6 +1214,22 @@ with managed() as ctx, ctx.client.open("examples/cli/counter.lrs") as project:
 - `width` and `height` are pixel dimensions. Automatic framing includes `padding=40.0` world units. Set `zoom=1.5` for 150% or crop with `viewport=(x, y, width, height)` in zoomed logical points. A crop defaults to 1× zoom and ignores padding. Explicit pixel dimensions override the crop size. `scale` ranges from 0.25 to 8.0.
 - Choose `theme="light"` or `"dark"`, any of the six color schemes, and `language="en"` or `"zh-CN"`. Set `force=True` to replace an existing PNG. [CLI rendering](cli.md#render-a-png) describes image limits.
 
+### Show RAM independently of the live address
+
+For a live simulation with a RAM labeled `Data`, use the persistent component ID from a memory read. This example shows words 0–7 even if the CPU halted with address 13 on the port.
+
+```python
+from slew import MemoryView, Reference
+
+ram = project.simulation.memory_read(0, 8, label="Data")
+target: Reference = {"agent_id": ram["agent_id"]}
+window: MemoryView = {"target": target, "address": 0}
+project.render("ram.png", include_simulation=True, memory_views=[window],
+               focus={"components": [target]}, zoom=3)
+```
+
+Supply one entry per selected RAM, with an in-range address and either an `id` or an `agent_id`. The window starts exactly there and ends after eight words or at capacity. For a child RAM, use matching `path` on the read and `instance_path` on the render. The next render follows the live address again. A static view or symbol cannot use `memory_views`.
+
 ### Crop and annotate a circuit
 
 Pass a `RenderFocus` to fit the union of `components`, `endpoints`, a world `region` and any requested diagnostic markers. Padding applies before zoom. Omit `viewport` when using focus. A `RenderOverlays` object can also annotate a full sheet or explicit viewport. Both options require `appearance=False`.
@@ -1202,10 +1249,15 @@ with managed() as ctx, ctx.client.open("examples/cli/counter.lrs") as project:
     print(crop["world_viewport"])
     if "overlay_counts" in crop:
         print(crop["overlay_counts"]["highlight_nets"])
+    if "visible_overlay_counts" in crop:
+        print(crop["visible_overlay_counts"]["highlight_nets"])
+        print(crop.get("omitted_overlays"), crop.get("clipped_captions"))
     project.render("plain.png", focus={"region": crop["world_viewport"]}, padding=0)
 ```
 
 Use `{"id": n}` or `{"agent_id": tag}` for a component in the selected definition. Add a port index or routing name to select the whole logical net through named tunnels. A `HighlightBox` accepts the same ordered corners as a keepout or the non-null `bounds` of a `RouteBlocker`.
+
+With overlays, `overlay_counts` describes all generated markers and `visible_overlay_counts` counts those whose stroked bounds intersect the final crop. `omitted_overlays` counts wholly excluded markers. Check `clipped_captions` separately for badges partly or wholly outside the frame.
 
 For a diagnostic crop, use `focus={"diagnostics": True}` with `overlays={"layout": ["label_overlaps", "wire_label_collisions"], "labels": "measured", "electrical": True}`. The label mode defaults to `"estimated"` and only applies to label diagnostics. Electrical findings use definition-local checks. If the sheet might be clean, omit diagnostic focus and inspect `overlay_counts["total"]` first. A diagnostic crop with zero markers raises `CliError`. See the [overlay fields and counts](cli.md#focus-on-a-net-or-diagnostic) for all eight `LayoutOverlayKind` values and the per-shape counting rules.
 

@@ -169,11 +169,15 @@ The first line of `capture.edge_summary.table` gives the baseline. Later lines s
 # truncated: dropped 1 earlier edges
 ```
 
-The baseline at `initial_stamp` counts as the first of seven `boundaries_observed`. Each `signals` entry gives its zero-based `index`, resolved terminal, `label`, `port_name`, `bits`, binary `initial` and `final`, and cumulative `transitions`. The example counts all three changes even though tick one has left both buffers.
+The baseline at `initial_stamp` counts as the first of seven `boundaries_observed`. Each `signals` entry gives its zero-based `index`, resolved terminal, `label`, `port_name`, `display_name`, `bits`, binary `initial` and `final`, and cumulative `transitions`. The example counts all three changes even though tick one has left both buffers.
 
 Each chronological `events` entry carries the same time and status fields as a frame and a list of `changes`. Each change gives a `signal` index into `signals` and four-state binary `before` and `after` values. Quiet boundaries consume no edge slots. Repeated watches have separate indices. To stay within `max_edges`, the recorder drops whole oldest events. If a single event is too large, it keeps the first changes in watch order. `retained_edges + dropped_edges == total_edges`. The summary's `truncated` flag indicates dropped transitions independently of frame eviction.
 
-The optional table uses absolute ticks, single bits, hexadecimal for known buses and binary for values containing X or E. Short unique labels identify signals. Other names use `#` followed by the watch index. Omit `include_table` to leave out the text. Reset starts fresh counts and values. Checkpoints, restores and forks preserve both buffers. On runtime faults or `deadline_expired`, inspect `error.details.capture.edge_summary`.
+The optional table uses absolute ticks, single bits, hexadecimal for known buses and binary for values containing X or E. The table and `signals[].display_name` use the same name. A unique single-port label stays short, such as `Clock` or `PC`. A multi-port component or shared label uses a unique `label.port_name`, such as `Decode.MemWrite`, `Data.addr` or `Data.in`. Missing, unsafe or ambiguous names fall back to `#` followed by the watch index.
+
+With `edge_summary:true`, an object in `capture.watch` can override its name, for example `{"label":"Data","port":"in","alias":"store:byte"}`. Aliases and the individual parts of automatic names accept 1–32 characters drawn from letters, digits and `_-.:`. Aliases must be unique across the watch list, including automatic names. Omit unused aliases. Ordinary watches and other signal selectors reject `alias`.
+
+Omit `include_table` to leave out the text. Reset starts fresh counts and values. Checkpoints, restores and forks preserve both buffers. On runtime faults or `deadline_expired`, inspect `error.details.capture.edge_summary`.
 
 ### Run to a deadline
 
@@ -251,6 +255,16 @@ The default is a static view of the main circuit. Select a definition by name or
 
 The camera fits the content with `--padding 40` world units on each side. Specify `--width` or `--height` in pixels to derive the other dimension, or set both to center the circuit in a fixed box. `--zoom 150` fixes magnification at 150% and can crop a fixed box. `--scale` sets pixels per logical point (0.25–8, default 1). The limit is 32,768 pixels per side and 33,554,432 pixels total. Use `--no-grid`, `--theme`, `--scheme` and `--language` to customize the view. Document text uses system fonts.
 
+### Select a RAM window
+
+Use `--memory-views` with `--simulate` or `--ticks` to show up to eight consecutive words on a RAM body. For a RAM with component ID 7, use `--memory-views '[{"target":{"id":7},"address":0}]'` to show words 0–7. The left column shows the first four words and the right column shows the next four. The window starts at the exact requested address and stops at capacity. The active address is highlighted only if known and visible.
+
+For an already running or halted session, supply `memory_views` on `project_render`. It requires a live circuit view with simulation included. Select a child with `instance_path`. Each entry in the nonempty list names one distinct RAM in that definition by `id` or `agent_id`. Its unsigned `address` must be below capacity. The window applies only to this PNG. Ports, memory, clocks and the next render stay unchanged. Omit the option for the usual four-word page following the address port.
+
+```jsonl
+{"protocol":2,"tool":"project_render","arguments":{"session":"SESSION","output":"ram.png","include_simulation":true,"memory_views":[{"target":{"id":7},"address":0}],"focus":{"components":[{"id":7}]},"zoom":3}}
+```
+
 ### Focus on a net or diagnostic
 
 Use `--focus` to crop in world coordinates and `--overlays` to annotate the PNG. Each takes a JSON object. The same objects work as `focus` and `overlays` in `project_render`. Both require a circuit view. Omit unused fields, supply nonempty lists and use at least one source per object.
@@ -283,6 +297,8 @@ Focus combines the following sources before applying padding, zoom and pixel dim
 | `highlight_boxes` | Violet keepout boxes such as `[{"bounds":[[30,40],[90,80]],"label":"bus"}]`. Use ordered world corners and an optional single-line label of up to 64 characters. |
 
 Every response includes `world_viewport`, the two world corners of the final PNG after pixel rounding. When you request overlays, `overlay_counts` lists the eight layout kinds, `electrical_errors`, `electrical_warnings`, `highlight_components`, `highlight_nets`, `highlight_boxes` and their `total`. Counts refer to generated shapes before clipping. A single electrical finding can mark several components. Zero counts are valid unless you request diagnostic focus.
+
+With overlays, `visible_overlay_counts` gives the same breakdown for shapes whose bounds, including strokes, intersect the final viewport. Partially visible shapes count. `omitted_overlays` is the difference between the two totals. `clipped_captions` separately counts measured badge boxes partly or wholly outside the viewport. A clipped caption can belong to a visible marker. Increase padding or include diagnostics in focus to keep badges in frame.
 
 ## Host options
 
@@ -387,7 +403,7 @@ Submit edits as `project_patch` with `session`, `ops` and optional `dry_run`. An
 
 `project_render` uses the in-memory native document. It accepts the [Python render options](python-sdk.md#render-a-png) as named JSON fields, including `zoom` as a factor, `viewport` as `[x,y,width,height]` and `instance_path` as an array. [Focus and overlay](#focus-on-a-net-or-diagnostic) selectors use the definition at that path. An open simulation is included by default. Rendering does not advance the clock.
 
-Call `project_save` explicitly before closing. First publication requires absence unless you supply `guard.destination_sha256`. Later saves reread the original under lock and keep a `.bak` by default. A persistent `.lock` sidecar coordinates writers. `project_convert` writes a separate copy and keeps the current binding. Partial imports are read-only. Use native `.lrs` for new work.
+Call `project_save` explicitly before closing. First publication requires absence unless you supply `guard.destination_sha256`. Later saves reread the original under lock and keep a `.bak` by default. A persistent `.lock` sidecar coordinates writers. PNG and Python exports use the same lock even for a new file. An empty sidecar can remain after the writer unlocks it. On Unix, deleting it while another writer has it open can let two writers lock different inodes for the same destination. Leave it in place. `project_convert` writes a separate copy and keeps the current binding. Partial imports are read-only. Use native `.lrs` for new work.
 
 Use one of `circuit`, `circuit_alias` and `owner_agent_id` for a scoped patch owner. The last selects a persistent definition directly. Component and wire targets use `id`, `agent_id` or supported aliases. Labels work only where named endpoint selectors are supported. Definition management takes a definition target. For `add_plugin` and `update_plugin`, keep `label`, `facing`, `font` and opaque RGBA `color` outside the string-valued `properties` object. Check `plugin_catalog.tools[].property_schema`. A rejected property can include `tool`, `property`, `expected` and `received`. The host validates the merged tool configuration.
 
@@ -399,6 +415,17 @@ Use an open simulation. Supply a watch target, with its instance path either in 
 {"protocol":2,"tool":"simulation_explain","arguments":{"session":"SESSION","target":"Bus","path":["U1"],"bits":[3],"max_depth":12,"max_nodes":128}}
 {"protocol":2,"tool":"simulation_test","arguments":{"session":"SESSION","watch":["U1/Hi"],"explain_on_failure":true,"steps":[{"assert":{"target":"U1/Hi","op":"eq","value":1}}]}}
 ```
+
+The default `detail:"full"` returns the graph described below. For compact evidence, use `detail:"summary"` on `simulation_explain` or inside `explain_on_failure`. Both modes run the same bounded traversal. The summary keeps the target, bits, runtime status, budgets, truncation fields and requested history. It replaces `roots`, `nodes` and `edges` with these fields.
+
+| Summary field | Meaning |
+| --- | --- |
+| `node_count`, `edge_count` | Sizes of the graph reached within the requested budgets. |
+| `boundaries` | Stops grouped by `path`, `circuit`, `component`, `kind`, `port` and `stop`. Each group pairs ascending `bits` with `resolved_values` and includes `fault` when available. Budget stops are included. |
+| `findings` | Distinct electrical and plugin findings with `path`, `circuit`, `component`, `port`, `bit`, `finding` and optional `fault`. |
+| `suggested_budget` | Only on truncation. Doubles both limits, starting zero depth at one and capping `max_depth` at 32 and `max_nodes` at 512. A capped traversal can still be incomplete. |
+
+Use full detail with the same budgets and committed state to look up history's `node_ids` or inspect individual edges.
 
 - `resolved_target` and `bits` identify the request. `tick`, `step`, `pending_count`, `pending` and `settled` describe the committed view. Reading it never propagates, samples, executes plugin code, consumes a batch or advances time. When work is pending, a drive can reflect a different update than a neighboring contact.
 - `roots` and edge endpoints index `nodes`. Each node carries the numeric instance `path`, `circuit`, `component`, `kind`, `port`, local `net_id`, terminal `bit`, canonical `bit_id` when known, `inlined`, `role` and observed `resolved`, `drive` and `pull`. Use the path to distinguish repeated instances. Values are `0`, `1`, `X` or `E`. A null drive or pull is unavailable or inapplicable. A resolved node's `pull:"X"` means no effective weak drive.
@@ -845,7 +872,7 @@ slew-cli inspect metrics board.lrs --circuit Main --net-limit 25 --labels measur
 
 Read the sheet's `nets_total` before pagination. Use its opaque `next_cursor` as the next request's `net_cursor` until the field is absent. A continuation requires a single `circuit`, the same revision and ranking, and matching `nets`, `sort` and `labels`. You may change the page size. Omitting it on continuation gives a limit of 4096. An initial request without a limit returns the whole selection. Malformed, stale and mismatched tokens fail with `invalid_arguments`. Count each sheet's diagnostics only once. Totals cover the selected definitions, so continuing one sheet from a multi-sheet query narrows the totals to that sheet.
 
-IDs refer to one sheet and revision. Match persistent identities across reloads. Each ranked net's `crossing_indices` indexes the full `layout.crossing_points` list. Each point gives sorted `wire_ids` (also in `wires`) and matching `legs` with `net_id` and `wire_id`, even if a leg belongs to a different page.
+IDs refer to one sheet and revision. Join `project_metrics` entries by `nets[].id` to `project_netlist` entries by `nets[].net_id`. Use `include_wires:true` to include wire-only nets. The [Python join example](python-sdk.md#join-nets-crossings-and-feedback) uses `net_id(entry)` for both shapes. Match persistent identities across reloads. Each ranked net's `crossing_indices` indexes the full `layout.crossing_points` list. Each point gives sorted `wire_ids` (also in `wires`) and matching `legs` with `net_id` and `wire_id`, even if a leg belongs to a different page.
 
 | List | What to inspect |
 | --- | --- |
