@@ -142,12 +142,16 @@ pub(super) fn placed(c: &Component, data: &mut Value) {
     data["ports"] = ports(c, "position");
 }
 
+pub(super) fn visual_bounds(body: (Point, Point), label: Option<(Point, Point)>) -> (Point, Point) {
+    label.map_or(body, |bounds| labels::union(body, bounds))
+}
+
 fn write_visual_bounds(
     body: (Point, Point),
     label: Option<(Point, Point)>,
     data: &mut Value,
 ) -> Point {
-    let (min, max) = label.map_or(body, |bounds| labels::union(body, bounds));
+    let (min, max) = visual_bounds(body, label);
     data["label_bounds"] = json!(label.map(|(a, b)| [point(a), point(b)]));
     data["visual_bounds"] = json!([point(min), point(max)]);
     max - min

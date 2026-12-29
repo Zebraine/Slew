@@ -144,13 +144,15 @@ impl Session {
             {
                 matched_components += 1;
                 if show_components {
-                    let mut data = if summary {
-                        component_summary(c)
-                    } else {
-                        component(c)?
+                    let mut data = match query.detail {
+                        scope::SnapshotDetail::Summary => component_summary(c, false),
+                        scope::SnapshotDetail::Topology => component_summary(c, true),
+                        scope::SnapshotDetail::Full => component(c)?,
                     };
                     data["agent_id"] = AgentIdKind::Component.encode(ids.items[&c.id]).into();
-                    if !summary && let Some(plugin) = &c.plugin {
+                    if query.detail == scope::SnapshotDetail::Full
+                        && let Some(plugin) = &c.plugin
+                    {
                         manifests.describe(&self.project, plugin, &mut data);
                     }
                     components.push(data);
@@ -241,10 +243,15 @@ fn component_identity(c: &Component) -> Value {
     data
 }
 
-fn component_summary(c: &Component) -> Value {
+fn component_summary(c: &Component, topology: bool) -> Value {
     let mut data = component_identity(c);
     let (min, max) = c.grid_bounds();
     data["bounds"] = json!([point(min), point(max)]);
+    if topology {
+        let (a, b) = geometry::visual_bounds((min, max), c.label_bounds());
+        data["visual_bounds"] = json!([point(a), point(b)]);
+        data["ports"] = geometry::ports(c, "position");
+    }
     if let Kind::Subcircuit(id) = c.kind {
         data["circuit_id"] = id.into();
     }

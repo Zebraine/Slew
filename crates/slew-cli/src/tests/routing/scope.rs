@@ -32,6 +32,34 @@ fn compact_projection_matches_full_geometry_and_preserves_defaults() {
     let encoded = serde_json::to_vec(&full).unwrap();
     assert_eq!(encoded, serde_json::to_vec(&explicit).unwrap());
     assert!(full["circuits"][0].get("total_components").is_none());
+    let topology = b
+        .call("project_snapshot", json!({"detail":"topology"}))
+        .unwrap();
+    assert!(serde_json::to_vec(&topology).unwrap().len() * 2 < encoded.len());
+    for (i, c) in topology["circuits"][0]["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let mut expected = full["circuits"][0]["components"][i].clone();
+        expected.as_object_mut().unwrap().retain(|k, _| {
+            matches!(
+                k.as_str(),
+                "id" | "agent_id"
+                    | "kind"
+                    | "position"
+                    | "bounds"
+                    | "bits"
+                    | "facing"
+                    | "label"
+                    | "circuit_id"
+                    | "visual_bounds"
+                    | "ports"
+            )
+        });
+        assert_eq!(c, &expected);
+    }
     let summary = b
         .call("project_snapshot", json!({"detail":"summary"}))
         .unwrap();
@@ -272,4 +300,46 @@ fn inspection_queries_reject_invalid_shapes_ranges_and_scope() {
         .code,
         "invalid_edit"
     );
+}
+
+#[test]
+fn signal_kind_narrows_duplicate_labels_without_weakening_ambiguity() {
+    let mut b = Board::new();
+    b.patch(json!([
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[100,0],"properties":{"label":"PC","output":true}},
+        {"op":"add_component","circuit":1,"kind":"Tunnel","position":[0,0],"properties":{"label":"PC"}},
+        {"op":"add_component","circuit":1,"kind":"Tunnel","position":[200,0],"properties":{"label":"PC"}}
+    ]),false).unwrap();
+    b.call("simulation_open", json!({})).unwrap();
+    for target in [
+        json!("PC"),
+        json!({"label":"PC"}),
+        json!({"label":"PC","kind":"Tunnel"}),
+    ] {
+        assert_eq!(
+            b.call("simulation_state", json!({"watch":[target]}))
+                .unwrap_err()
+                .code,
+            "ambiguous_target"
+        );
+    }
+    let state = b
+        .call(
+            "simulation_state",
+            json!({"watch":[{"label":"PC","kind":"Pin"}]}),
+        )
+        .unwrap();
+    assert_eq!(state["watch"][0]["kind"], "Pin");
+    assert_eq!(state["watch"][0]["id"], 1);
+    for (kind, code) in [("Missing", "invalid_arguments"), ("ROM", "invalid_target")] {
+        assert_eq!(
+            b.call(
+                "simulation_state",
+                json!({"watch":[{"label":"PC","kind":kind}]})
+            )
+            .unwrap_err()
+            .code,
+            code
+        );
+    }
 }

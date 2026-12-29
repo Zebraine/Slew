@@ -10,8 +10,17 @@ pub(crate) const MAX_WATCH: usize = 256;
 pub(crate) const MAX_DEPTH: usize = 32;
 
 #[derive(Debug, Deserialize, serde::Serialize)]
-#[serde(try_from = "Fields", rename_all = "snake_case")]
-pub enum Identity {
+#[serde(try_from = "Fields")]
+pub struct Identity {
+    #[serde(flatten)]
+    key: Key,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Key {
     Id(Id),
     AgentId(String),
     Label(String),
@@ -25,42 +34,57 @@ struct Fields {
     agent_id: Option<String>,
     #[serde(default, deserialize_with = "supplied")]
     label: Option<String>,
+    #[serde(default, deserialize_with = "supplied")]
+    kind: Option<String>,
 }
 
 impl TryFrom<Fields> for Identity {
-    type Error = &'static str;
+    type Error = String;
 
     fn try_from(fields: Fields) -> std::result::Result<Self, Self::Error> {
-        match (fields.id, fields.agent_id, fields.label) {
-            (Some(id), None, None) => Ok(Self::Id(id)),
-            (None, Some(text), None) => Ok(Self::AgentId(text)),
-            (None, None, Some(label)) => Ok(Self::Label(label.trim().into())),
-            _ => Err("Supply exactly one of id, agent_id or label."),
-        }
+        let key = match (fields.id, fields.agent_id, fields.label) {
+            (Some(id), None, None) => Key::Id(id),
+            (None, Some(text), None) => Key::AgentId(text),
+            (None, None, Some(label)) => Key::Label(label.trim().into()),
+            _ => return Err("Supply exactly one of id, agent_id or label.".into()),
+        };
+        let kind = fields
+            .kind
+            .map(|name| {
+                crate::project::catalog::kind_name(&name)
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("Unknown component kind {name}."))
+            })
+            .transpose()?;
+        Ok(Self { key, kind })
     }
 }
 
 impl Identity {
     fn named(name: &str) -> Self {
         let name = name.trim();
-        if AgentIdKind::Component.decode(name).is_some() {
-            Self::AgentId(name.into())
+        let key = if AgentIdKind::Component.decode(name).is_some() {
+            Key::AgentId(name.into())
         } else {
-            Self::Label(name.into())
-        }
+            Key::Label(name.into())
+        };
+        Self { key, kind: None }
     }
 
     fn short(item: &Value, code: &'static str) -> Result<Self> {
         item.as_u64()
-            .map(Self::Id)
+            .map(|id| Self {
+                key: Key::Id(id),
+                kind: None,
+            })
             .or_else(|| item.as_str().map(Self::named))
             .ok_or_else(|| Error::new(code, "Expected a numeric ID, component agent_id or label."))
     }
 
     pub(super) fn input_id(&self, def: &CircuitDefinition) -> Result<Id> {
         // Retain the control's invalid_input error for an unknown numeric ID.
-        match self {
-            Self::Id(id) => Ok(*id),
+        match &self.key {
+            Key::Id(id) if self.kind.is_none() => Ok(*id),
             _ => Ok(self.resolve(def, false)?.id),
         }
     }
@@ -71,13 +95,13 @@ impl Identity {
         } else {
             "invalid_target"
         };
-        let tag = match self {
-            Self::AgentId(text) => Some(
+        let tag = match &self.key {
+            Key::AgentId(text) => Some(
                 AgentIdKind::Component
                     .decode(text)
                     .ok_or_else(|| Error::new(code, "Invalid component agent_id."))?,
             ),
-            Self::Label(label) if label.is_empty() => {
+            Key::Label(label) if label.is_empty() => {
                 return Err(Error::new(
                     code,
                     "An empty label cannot identify a component.",
@@ -86,13 +110,18 @@ impl Identity {
             _ => None,
         };
         let mut matches = def.circuit.components.iter().filter(|c| {
-            if instance && !matches!(c.kind, Kind::Subcircuit(_)) {
+            if (instance && !matches!(c.kind, Kind::Subcircuit(_)))
+                || self
+                    .kind
+                    .as_deref()
+                    .is_some_and(|kind| c.kind.name() != kind)
+            {
                 return false;
             }
-            match self {
-                Self::Id(id) => *id == c.id,
-                Self::AgentId(_) => def.circuit.agent_ids.items.get(&c.id) == tag.as_ref(),
-                Self::Label(name) => {
+            match &self.key {
+                Key::Id(id) => *id == c.id,
+                Key::AgentId(_) => def.circuit.agent_ids.items.get(&c.id) == tag.as_ref(),
+                Key::Label(name) => {
                     c.label.trim() == name || (instance && c.interface.name.trim() == name)
                 }
             }

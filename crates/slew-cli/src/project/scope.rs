@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 pub enum SnapshotDetail {
     #[default]
     Full,
+    Topology,
     Summary,
 }
 
