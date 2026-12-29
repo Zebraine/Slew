@@ -42,6 +42,338 @@ impl TestWindow {
         );
     }
 }
+
+fn check_row_hits(w: &TestWindow, key: &str) {
+    let [x, y, width, height] = w.rt.presented(key).unwrap().0;
+    for edge in [x + 3., x + width - 3.] {
+        let hit =
+            w.rt.element_at_with(edge, y + height / 2., rune::Pick::new().interactive(true))
+                .unwrap();
+        assert_eq!(hit.key(), Some(key));
+    }
+}
+
+#[test]
+fn settings_shell_keeps_close_and_search_in_the_fixed_header() {
+    let mut w = TestWindow::new(0);
+    for language in Language::ALL {
+        w.act(A::Dialog(D::Settings));
+        for (viewport, ui_scale, density, theme) in [
+            (
+                (1280., 800.),
+                UiScale::P100,
+                Density::Comfortable,
+                ThemeMode::Light,
+            ),
+            (
+                (1600., 1000.),
+                UiScale::P80,
+                Density::Compact,
+                ThemeMode::Dark,
+            ),
+            (
+                (720., 480.),
+                UiScale::P150,
+                Density::Comfortable,
+                ThemeMode::Dark,
+            ),
+        ] {
+            w.rt.update(|s, _| {
+                s.m.apply_settings(slew_editor::Settings {
+                    language,
+                    ui_scale,
+                    density,
+                    theme,
+                    reduce_motion: true,
+                    ..Default::default()
+                });
+            });
+            w.rt.set_viewport(viewport, 1.);
+            w.frame(None);
+            let nodes = w.rt.elements();
+            let node = |key: &str| {
+                nodes
+                    .iter()
+                    .find(|n| n.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("missing {key}"))
+            };
+            let dialog = node("dialog");
+            assert_eq!(dialog.role, "dialog");
+            assert_eq!(
+                dialog.label.as_deref(),
+                Some(language.translate("Settings"))
+            );
+            let [x, y, width, height] = dialog.rect;
+            assert!(x >= 16. && y >= 20.);
+            assert_eq!([2. * x + width, 2. * y + height], [viewport.0, viewport.1]);
+            let [left, top, inner, header] = node("settingsHeader").rect;
+            let close = node("dismiss");
+            let [cx, cy, cw, ch] = close.rect;
+            assert_eq!(close.label.as_deref(), Some(language.translate("Close")));
+            assert_eq!(close.help, close.label);
+            assert!(close.focusable && !close.disabled && !close.inert);
+            assert!(nodes.iter().any(|n| n.path.ends_with("/dismiss/caption") && n.text.as_deref() == Some("×")));
+            assert_eq!(close.visible, close.rect);
+            assert!(cw == ch && cw >= ui::chrome(&w.rt.state).row.max(32.));
+            assert!(cy >= top && cy + ch <= top + header && top > y);
+            assert_eq!(cx + cw, left + inner);
+            let [sx, sy, sw, sh] = node("search").rect;
+            assert!(sw == 212. && sx + sw < cx && sy >= top && sy + sh <= top + header);
+            let rules: Vec<_> = nodes
+                .iter()
+                .filter(|n| {
+                    n.path.starts_with(&format!("{}/", dialog.path))
+                        && n.rect[3] == 1.
+                        && n.rect[2] >= inner - 1.
+                })
+                .collect();
+            assert_eq!(rules.len(), 1);
+            assert_eq!(rules[0].key.as_deref(), Some("headerRule"));
+            assert_eq!(rules[0].fill, ui::chrome(&w.rt.state).separator);
+            let [rx, ry, rw, _] = rules[0].rect;
+            assert_eq!([rx, rw], [left, inner]);
+            let body = node("settingsBody");
+            assert!(top + header < ry && ry + 1. < body.rect[1]);
+            assert!(body.rect[3] > 0. && body.rect[1] + body.rect[3] < y + height);
+            assert!(!body.scroll_axes[1]);
+            assert!(node("categories").scroll_axes[1] && node("settingsList").scroll_axes[1]);
+            assert!(!nodes.iter().any(|n| n.path.starts_with(&dialog.path) && n.key.as_deref() == Some("footer")));
+            check_row_hits(&w, "category0");
+            let [rail_x, _, rail_width, _] = node("categories").rect;
+            for i in 0..slew_editor::settings::registry::Category::ALL.len() {
+                let item = node(&format!("category{i}"));
+                assert!(item.focusable && !item.inert);
+                assert_eq!([item.rect[0], item.rect[2]], [rail_x, rail_width]);
+            }
+        }
+        w.chord('f');
+        assert!(w.rt.state.edit == Some(Edit::Search));
+        w.key(Key::Text("Clear recent".into()), Mods::NONE);
+        assert!(w.rt.presented("clearRecent").is_some());
+        w.click("dismiss");
+        assert!(!w.rt.state.blocked());
+    }
+    w.close();
+}
+
+// Use a scaled UI so the two windows produce different card widths under the
+// Standard cap. Compare the actual interactive box, including its padding.
+fn compact_actions(w: &mut TestWindow, card: &str, keys: &[&str]) {
+    let measure = |w: &mut TestWindow, viewport| {
+        w.rt.set_viewport(viewport, 1.);
+        w.frame(None);
+        let t = ui::chrome(&w.rt.state);
+        let nodes = w.rt.elements();
+        let parent = nodes
+            .iter()
+            .find(|n| n.path.ends_with(&format!("/settingsList/{card}")))
+            .unwrap_or_else(|| panic!("missing {card}"));
+        let [left, _, card_width, _] = parent.rect;
+        let prefix = format!("{}/", parent.path);
+        let widths: Vec<_> = keys
+            .iter()
+            .map(|&key| {
+                let (index, button) = nodes
+                    .iter()
+                    .enumerate()
+                    .find(|(_, n)| n.path.starts_with(&prefix) && n.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("missing {card}/{key}"));
+                let caption = nodes
+                    .iter()
+                    .find(|n| n.parent == Some(index) && n.key.as_deref() == Some("caption"))
+                    .unwrap();
+                let text = caption.text.as_deref().unwrap();
+                let expected =
+                    rune::text::measure(text, &[], t.font(rune::tok::type_::LABEL), None).0
+                        + 4. * t.gap;
+                let [x, _, width, _] = button.rect;
+                assert!(button.focusable || button.disabled, "{card}/{key}");
+                assert!(
+                    (width - expected).abs() < 2.,
+                    "{card}/{key}: {width} vs {expected}"
+                );
+                assert!(
+                    x >= left && x + width <= left + card_width + 0.5 && width < 0.65 * card_width,
+                    "{card}/{key}: {:?} in {:?}",
+                    button.rect,
+                    parent.rect
+                );
+                if matches!(key, "increment" | "decrement") || key.starts_with("default") {
+                    assert_ne!(button.label, caption.text);
+                }
+                width
+            })
+            .collect();
+        (card_width, widths)
+    };
+    let (narrow, first) = measure(w, (1000., 760.));
+    let (wide, second) = measure(w, (1440., 900.));
+    assert!(wide > narrow + 100., "{card} {narrow} -> {wide}");
+    assert_eq!(first, second, "{card}");
+}
+
+#[test]
+fn settings_card_actions_keep_intrinsic_hits_in_categories_and_search() {
+    use slew_app::dialogs::settings::Confirm;
+    use slew_editor::settings::registry::Category;
+    let profile = Profile::new("action-bounds");
+    let mut w = profile.window();
+    w.click("settings");
+    let path = format!("/projects/{}/example.lrs", "directory/".repeat(14));
+    w.rt.update(|s, _| {
+        s.m.settings.ui_scale = UiScale::P150;
+        s.m.settings.reduce_motion = true;
+        s.m.host.libraries.directories = vec![path.clone()];
+        s.m.host.config_error = Some("Cannot read the configuration file.".into());
+        s.panels.settings.layout = Some(Default::default());
+    });
+    let show = |w: &mut TestWindow, category, query: &str| {
+        w.rt.update(|s, _| {
+            s.panels.settings.set_category(category);
+            s.panels.settings.search(query);
+        });
+    };
+    let disabled = |w: &TestWindow, key: &str| {
+        w.rt.elements()
+            .iter()
+            .find(|n| n.key.as_deref() == Some(key))
+            .unwrap()
+            .disabled
+    };
+    show(&mut w, Category::Workspace, "");
+    compact_actions(&mut w, "recent", &["clearRecent"]);
+    assert!(disabled(&w, "clearRecent"));
+    show(&mut w, Category::Files, "");
+    compact_actions(&mut w, "recovery", &["clearRecovery"]);
+    assert!(disabled(&w, "clearRecovery"));
+    autosave(&mut w);
+    w.rt.update(|s, _| s.m.recent = vec![path.clone()]);
+    for language in Language::ALL {
+        w.rt.update(|s, _| s.m.settings.language = language);
+        let query = |text| match language {
+            Language::English => "",
+            Language::SimplifiedChinese => language.translate(text),
+        };
+        show(&mut w, Category::Advanced, query("Workspace layout"));
+        compact_actions(&mut w, "workspaceLayout", &["resetLayout", "undoLayout"]);
+        w.rt.set_viewport((720., 480.), 1.);
+        w.reveal("settingsList", "workspaceLayout");
+        let [x, y, width, height] = w.rt.presented("workspaceLayout").unwrap().0;
+        for key in ["resetLayout", "undoLayout"] {
+            let [left, top, button_w, button_h] = w.rt.presented(key).unwrap().0;
+            assert!(x < left && left + button_w < x + width);
+            assert!(y < top && top + button_h < y + height);
+            check_row_hits(&w, key);
+        }
+        compact_actions(&mut w, "configError", &["retry"]);
+        show(&mut w, Category::Advanced, query("Configuration"));
+        compact_actions(
+            &mut w,
+            "configuration",
+            &[
+                "copy",
+                "importSettings",
+                "exportSettings",
+                "restoreSettings",
+            ],
+        );
+        show(
+            &mut w,
+            Category::Advanced,
+            query("Plugin fallback directory"),
+        );
+        compact_actions(
+            &mut w,
+            "pluginFallback",
+            &["chooseFallback", "clearFallback"],
+        );
+        assert!(disabled(&w, "clearFallback"));
+        show(&mut w, Category::Libraries, query("Add Directory…"));
+        compact_actions(&mut w, "libraryPaths", &["copy", "remove", "addLibraryDir"]);
+        show(&mut w, Category::Workspace, query("Clear recent"));
+        compact_actions(&mut w, "recent", &["clearRecent"]);
+        assert!(!disabled(&w, "clearRecent"));
+        let nodes = w.rt.elements();
+        let entry = nodes
+            .iter()
+            .find(|n| n.key.as_deref() == Some("recent0"))
+            .unwrap();
+        let card = &nodes[entry.parent.unwrap()];
+        assert_eq!(entry.help.as_ref(), Some(&path));
+        assert!(entry.focusable && !entry.inert && !entry.disabled);
+        assert_eq!(entry.rect[2], card.rect[2] - card.inset[0] - card.inset[2]);
+        w.reveal("settingsList", "recent0");
+        check_row_hits(&w, "recent0");
+        for (category, card, key, label, confirm) in [
+            (
+                Category::Shortcuts,
+                "shortcutActions",
+                "restoreBindings",
+                "Reset all shortcuts",
+                Confirm::Shortcuts,
+            ),
+            (
+                Category::Advanced,
+                "configuration",
+                "restoreSettings",
+                "Reset all settings",
+                Confirm::Defaults,
+            ),
+            (
+                Category::Files,
+                "recovery",
+                "clearRecovery",
+                "Clear recovery",
+                Confirm::Recovery,
+            ),
+        ] {
+            show(&mut w, category, query(label));
+            compact_actions(&mut w, card, &[key]);
+            assert!(!disabled(&w, key), "{key}");
+            w.pref(key);
+            assert!(w.rt.state.panels.settings.confirm == Some(confirm));
+            compact_actions(&mut w, card, &["keepSettings", "confirmSettings"]);
+            assert!(
+                w.rt.elements()
+                    .iter()
+                    .any(|n| n.key.as_deref() == Some("confirmSettings")
+                        && n.label.as_deref() == Some(language.translate(label)))
+            );
+            w.key(Key::Escape, Mods::NONE);
+            assert!(w.rt.state.panels.settings.confirm.is_none());
+            assert_eq!(w.rt.state.panels.settings.query, query(label));
+        }
+    }
+    w.rt.update(|s, _| s.m.settings.language = Language::English);
+    show(&mut w, Category::Simulation, "");
+    compact_actions(
+        &mut w,
+        "simulation.tick_hz",
+        &["decrement", "increment", "preset1"],
+    );
+    show(&mut w, Category::Appearance, "");
+    compact_actions(
+        &mut w,
+        "appearance.custom_colors",
+        &["resetColors", "reset-accent"],
+    );
+    let index = slew_editor::settings::registry::REGISTRY
+        .iter()
+        .position(|e| e.key == "appearance.ui_scale")
+        .unwrap();
+    compact_actions(&mut w, "appearance.ui_scale", &[&format!("default{index}")]);
+    let [_, _, palette, _] = w.rt.presented("paletteRow0").unwrap().0;
+    for scheme in ColorScheme::ALL {
+        let [_, _, tile, _] =
+            w.rt.presented(&format!("scheme{}", scheme.name()))
+                .unwrap()
+                .0;
+        assert!(tile <= palette / 3. + 1.);
+    }
+    w.click("dismiss");
+    w.close();
+}
+
 #[test]
 fn settings_checkboxes_stay_square_and_toggle_from_labels() {
     use slew_editor::settings::registry::REGISTRY;
@@ -193,6 +525,10 @@ fn settings_colors_and_metrics() {
 #[test]
 fn shortcut_conflicts() {
     let mut w = TestWindow::new(0);
+    w.rt.update(|s, _| {
+        s.m.settings.ui_scale = UiScale::P150;
+        s.m.settings.reduce_motion = true;
+    });
     w.click("settings");
     w.click("category4");
     w.visible_in("settingsList", "restoreBindings");
@@ -205,6 +541,11 @@ fn shortcut_conflicts() {
         assert!(w.rt.presented("conflict").is_some());
     };
     conflict(&mut w);
+    compact_actions(
+        &mut w,
+        "bind-file.save",
+        &["cancelCapture", "swap", "reassign", "jump"],
+    );
     w.click("cancelCapture");
     assert_eq!(w.rt.state.m.settings.shortcuts, default);
     conflict(&mut w);
@@ -216,6 +557,11 @@ fn shortcut_conflicts() {
     assert_eq!(
         w.rt.state.m.settings.shortcuts,
         default.swapped(C::Save, C::New).unwrap()
+    );
+    compact_actions(
+        &mut w,
+        "bind-file.save",
+        &["record-file.save", "restore-file.save"],
     );
     w.pref("restore-file.save");
     w.click("swap");
@@ -260,7 +606,8 @@ fn settings_actions_are_searchable_in_their_own_cards() {
         assert!(
             w.rt.elements()
                 .iter()
-                .any(|n| n.path.ends_with(&format!("/settingsList/{card}/{action}")))
+                .any(|n| n.path.contains(&format!("/settingsList/{card}/"))
+                    && n.key.as_deref() == Some(action))
         );
     }
     w.click("restoreBindings");

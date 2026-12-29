@@ -22,6 +22,7 @@ use slew_editor::{
     settings::registry::{Category, Control as Setting, REGISTRY},
 };
 
+mod dialog;
 pub mod hints;
 use hints::{Hint, tooltip};
 mod menu;
@@ -1016,7 +1017,8 @@ fn overlay(s: &State, t: Theme, w: f32, h: f32, reduced: bool) -> El {
             && s.shell.modal.is_none()
             && s.panels.page == Some(Dialog::Settings)
         {
-            root = root.child(preferences::settings_modal(s, t, w, h));
+            let viewport = [w, h];
+            root = dialog::shell(root, t, viewport, preferences::spec(s, t, viewport));
         } else {
             root = root.child(panels::dialog(s, t, w, h));
         }

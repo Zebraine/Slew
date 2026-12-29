@@ -1,16 +1,33 @@
 #![forbid(unsafe_code)]
-use super::*;
+use super::{
+    dialog::{
+        self, Body, DialogSpec, DismissIntent, SizeClass, Tone, action_row, list_choice,
+        tile_choice,
+    },
+    *,
+};
 use slew_app::dialogs::{Event, Input, settings::Confirm};
 use slew_editor::{
     Settings,
     shortcuts::{Command, Conflict},
+    tf,
     theme::ColorSlot,
 };
 
-fn schemes(t: Theme, i: usize, current: Settings) -> El {
+fn schemes(t: Theme, i: usize, current: Settings, width: f32) -> El {
+    const GAP: f32 = 6.;
+    const SWATCH_WIDTH: f32 = 14.;
+    const SWATCH_GAP: f32 = 3.;
+    let swatches = 4. * SWATCH_WIDTH + 3. * SWATCH_GAP;
+    let widest = slew_editor::ColorScheme::ALL
+        .into_iter()
+        .map(|scheme| rune::text::measure(tr(scheme.name()), &[], t.font(type_::LABEL), None).0)
+        .fold(swatches, f32::max);
+    let tile = widest.ceil() + 4. * t.gap;
+    let columns = (((width + GAP) / (tile + GAP)) as usize).clamp(1, 3);
     let mut choices = col().gap(5.);
-    for (r, chunk) in slew_editor::ColorScheme::ALL.chunks(3).enumerate() {
-        let mut line = row().key(format!("paletteRow{r}")).gap(6.);
+    for (r, chunk) in slew_editor::ColorScheme::ALL.chunks(columns).enumerate() {
+        let mut line = row().key(format!("paletteRow{r}")).gap(GAP);
         for &color_scheme in chunk {
             let next = Settings {
                 color_scheme,
@@ -20,7 +37,7 @@ fn schemes(t: Theme, i: usize, current: Settings) -> El {
                 custom_colors: Default::default(),
                 ..next.clone()
             });
-            let mut dots = row().key("swatches").gap(3.);
+            let mut dots = row().key("swatches").gap(SWATCH_GAP);
             for slot in [
                 ColorSlot::Panel,
                 ColorSlot::Text,
@@ -30,17 +47,15 @@ fn schemes(t: Theme, i: usize, current: Settings) -> El {
                 dots = dots.child(
                     panels::swatch(&preview.color(slot).channels())
                         .key(slot.key())
-                        .size(14., 12.),
+                        .size(SWATCH_WIDTH, 12.),
                 );
             }
             let name = tr(color_scheme.name());
             let on = current.color_scheme == color_scheme;
             line = line.child(
-                control(t, name, on)
+                tile_choice(t, name, on, columns)
                     .key(format!("scheme{}", color_scheme.name()))
-                    .grow(1.)
                     .h(t.row + 19.)
-                    .min_w(0.)
                     .child(
                         col()
                             .center()
@@ -63,7 +78,12 @@ fn custom_colors(s: &State, t: Theme) -> El {
             .key("activeColors")
             .center_y()
             .justify_between()
-            .child(label(t, settings::colors::mode_name(settings.theme)).color(t.accent_text))
+            .child(
+                label(t, settings::colors::mode_name(settings.theme))
+                    .color(t.accent_text)
+                    .shrink()
+                    .wrap(),
+            )
             .child(
                 button(t, tr("Reset custom colors"), false)
                     .key("resetColors")
@@ -74,6 +94,7 @@ fn custom_colors(s: &State, t: Theme) -> El {
         controls = controls.child(section(t, tr(group)).key(format!("group{i}")));
         for &slot in slots {
             let rgb = theme.color(slot).channels();
+            let name = tr(slew_editor::theme::slot_label(slot));
             let open = s.panels.settings.picker == Some(slot);
             let mut slot_view = col().key(slot.key()).gap(4.).child(
                 row()
@@ -81,14 +102,15 @@ fn custom_colors(s: &State, t: Theme) -> El {
                     .center_y()
                     .gap(t.gap)
                     .child(
-                        label(t, tr(slew_editor::theme::slot_label(slot)))
+                        label(t, name)
                             .grow(1.)
                             .min_w(0.)
                             .shrink()
-                            .truncate(),
+                            .truncate()
+                            .help(name),
                     )
                     .child(
-                        control(t, tr("Color"), open)
+                        control(t, &tf!("Choose color for {}", name), open)
                             .key(format!("pick-{}", slot.key()))
                             .child(panels::swatch(&rgb))
                             .on_press(move |s: &mut State| s.setting(Op::Picker(slot))),
@@ -104,6 +126,7 @@ fn custom_colors(s: &State, t: Theme) -> El {
                     .child(
                         button(t, tr("Reset"), false)
                             .key(format!("reset-{}", slot.key()))
+                            .label(tf!("Reset {} to default", name))
                             .on_press(move |s: &mut State| s.setting(Op::ResetColors(Some(slot)))),
                     ),
             );
@@ -147,13 +170,7 @@ fn custom_colors(s: &State, t: Theme) -> El {
     controls
 }
 fn action_card(t: Theme, key: &str, title: &str) -> El {
-    col()
-        .key(key.to_owned())
-        .gap(6.)
-        .padding(12.)
-        .fill(t.bg)
-        .radius(8.)
-        .child(section(t, tr(title)).key("heading"))
+    dialog::card(t, key, col()).child(section(t, tr(title)).key("heading"))
 }
 
 fn confirm_action(s: &State, t: Theme, action: Confirm) -> El {
@@ -176,32 +193,50 @@ fn confirm_action(s: &State, t: Theme, action: Confirm) -> El {
     };
     let disabled = action == Confirm::Recovery && !s.m.host.recovery.can_clear();
     if s.panels.settings.confirm != Some(action) {
-        return button(t, tr(name), false)
-            .key(key)
-            .unavailable(t, disabled)
-            .on_press(move |s: &mut State| s.setting(Op::Confirm(Some(action))));
+        return action_row(
+            t,
+            [button(t, tr(name), false)
+                .key(key)
+                .unavailable(t, disabled)
+                .on_press(move |s: &mut State| s.setting(Op::Confirm(Some(action))))],
+        )
+        .key("trigger");
     }
+    let answer = |id: &str, label: &str, op, enabled, tone| {
+        dialog::Control {
+            id: id.into(),
+            label: tr(label).into(),
+            action: Action::Panel(Event::Settings(op)),
+            enabled,
+            tone,
+        }
+        .render(t)
+    };
     col()
         .key("confirmation")
         .gap(t.gap)
         .child(label(t, tr(question)).key("question").wrap())
         .child(
-            row()
-                .key("answers")
-                .gap(t.gap)
-                .child(
-                    button(t, tr("Cancel"), false)
-                        .key("keepSettings")
-                        .grow(1.)
-                        .on_press(|s: &mut State| s.setting(Op::Confirm(None))),
-                )
-                .child(
-                    button(t, tr("Confirm"), true)
-                        .key("confirmSettings")
-                        .grow(1.)
-                        .unavailable(t, disabled)
-                        .on_press(move |s: &mut State| s.setting(Op::Apply(action))),
-                ),
+            action_row(
+                t,
+                [
+                    answer(
+                        "keepSettings",
+                        "Cancel",
+                        Op::Confirm(None),
+                        true,
+                        Tone::Secondary,
+                    ),
+                    answer(
+                        "confirmSettings",
+                        name,
+                        Op::Apply(action),
+                        !disabled,
+                        Tone::Primary,
+                    ),
+                ],
+            )
+            .key("answers"),
         )
 }
 
@@ -228,20 +263,24 @@ fn recovery(s: &State, t: Theme) -> El {
     }
     box_.child(confirm_action(s, t, Confirm::Recovery))
 }
-pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
-    let (width, height) = (
-        (w - 32.).min(810. * t.scale.max(1.)),
-        (h - 40.).min(660. * t.scale.max(1.)),
-    );
+pub(super) fn spec(s: &State, t: Theme, viewport: [f32; 2]) -> DialogSpec {
+    let size = SizeClass::Standard;
+    let layout = size.layout(t, viewport);
+    let rail = (186. * t.scale).min(layout.inner_width * 0.32);
+    const PANE_GAP: f32 = 9.;
+    let pane = layout.inner_width - rail - 2. * PANE_GAP - 1.;
+    let card_width = (pane - 2. * dialog::CARD_PADDING).max(0.);
     let page = &s.panels.settings;
     let mut categories = col()
         .gap(4.)
-        .w(186. * t.scale)
+        .w(rail)
+        .min_w(0.)
         .h_full()
         .scroll(ScrollSpec::default());
     for (i, c) in Category::ALL.into_iter().enumerate() {
         categories = categories.child(
-            button(t, c.label(), page.category == c && page.query.is_empty())
+            list_choice(t, c.label(), page.category == c && page.query.is_empty())
+                .help(c.label())
                 .key(format!("category{i}"))
                 .on_press(move |s: &mut State| s.setting(Op::Category(c))),
         );
@@ -340,7 +379,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                     .key(format!("toggle{i}"))
                     .on_press(move |s: &mut State| s.setting(Op::Set(i, Box::new(next.clone()))));
             }
-            Setting::ColorScheme => controls = schemes(t, i, current.clone()),
+            Setting::ColorScheme => controls = schemes(t, i, current.clone(), card_width),
             Setting::Accent => {
                 for (n, accent) in slew_editor::Accent::ALL.into_iter().enumerate() {
                     choice(
@@ -480,6 +519,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                         .child(
                             button(t, "−", false)
                                 .key("decrement")
+                                .label(tf!("Decrease {}", tr(e.label)))
                                 .on_press(move |s: &mut State| s.setting(Op::Step(i, -1))),
                         )
                         .child(panels::field(
@@ -493,6 +533,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                         .child(
                             button(t, "+", false)
                                 .key("increment")
+                                .label(tf!("Increase {}", tr(e.label)))
                                 .on_press(move |s: &mut State| s.setting(Op::Step(i, 1))),
                         )
                 }
@@ -510,7 +551,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                     );
                 }
             }
-            Setting::Scale if width < 720. * t.scale => {
+            Setting::Scale if layout.width < 720. * t.scale => {
                 let choices = slew_editor::UiScale::ALL
                     .into_iter()
                     .map(|ui_scale| {
@@ -708,6 +749,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
         let reset = e.changed(&current, &Settings::default()).then(|| {
             button(t, "↺", false)
                 .key(format!("default{i}"))
+                .label(tf!("Reset {} to default", tr(e.label)))
                 .help(tr("Reset to default"))
                 .on_press(move |s: &mut State| {
                     if matches!(REGISTRY[i].control, Setting::CustomColors) {
@@ -754,7 +796,7 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
                 .child(help)
                 .child(controls)
         };
-        cards.push(card.key(e.key).gap(7.).padding(13.).radius(8.).fill(t.bg));
+        cards.push(dialog::card(t, e.key, card));
     }
     host_cards(s, t, &mut cards, &query);
     if settings::recovery_visible(page.category, &query) {
@@ -769,62 +811,41 @@ pub(super) fn settings_modal(s: &State, t: Theme, w: f32, h: f32) -> El {
     if let Some(error) = &s.m.host.config_error {
         cards.insert(
             0,
-            col()
-                .key("configError")
-                .gap(6.)
-                .child(section(t, tr("Settings need attention.")).key("title"))
+            action_card(t, "configError", "Settings need attention.")
                 .child(label(t, tr(error)).key("error").wrap())
                 .child(
-                    button(t, tr("Retry"), false)
-                        .key("retry")
-                        .on_press(|s: &mut State| {
-                            s.setting(Op::Host(slew_app::dialogs::PreferenceRequest::Retry))
-                        }),
+                    action_row(
+                        t,
+                        [button(t, tr("Retry"), false)
+                            .key("retry")
+                            .on_press(|s: &mut State| {
+                                s.setting(Op::Host(slew_app::dialogs::PreferenceRequest::Retry))
+                            })],
+                    )
+                    .key("actions"),
                 ),
         );
     }
-    let content = content.children(cards);
     let search = panels::field(s, t, Edit::Search, &page.query, "search", 212.);
-    let header = row()
-        .key("settingsHeader")
-        .center_y()
-        .gap(10.)
-        .child(
-            text(tr("Settings"))
-                .font(t.font(type_::TITLE))
-                .color(t.text),
-        )
-        .child(el().grow(1.))
-        .child(search)
-        .child(
-            button(t, "×", false)
-                .key("dismiss")
-                .label(tr("Close"))
-                .on_press(State::dismiss),
-        );
-    col()
-        .key("dialog")
-        .absolute((w - width) * 0.5, (h - height) * 0.5)
-        .size(width, height)
-        .fill(t.card)
-        .radius(13.)
-        .border(1., t.card_border)
-        .shadow(10., 28., t.shadow)
-        .padding(20.)
-        .hit()
-        .on_press(|_: &mut State| {})
-        .gap(16.)
-        .child(header)
-        .child(
+    DialogSpec {
+        key: "settings",
+        size,
+        title: tr("Settings").into(),
+        dismiss: DismissIntent {
+            on_press: State::dismiss,
+            help: tr("Close").into(),
+        },
+        header_tools: Some((212., search)),
+        body: Body::Panes(
             row()
-                .gap(9.)
-                .grow(1.)
-                .min_h(0.)
+                .gap(PANE_GAP)
                 .key("settingsBody")
                 .child(categories.key("categories"))
                 .child(el().key("categoryRule").w(1.).h_full().fill(t.separator))
-                .child(content.key("settingsList")),
-        )
+                .child(content.children(cards).key("settingsList")),
+        ),
+        footer: None,
+    }
 }
 
 fn shortcuts(s: &State, t: Theme, cards: &mut Vec<El>, query: &str) {
@@ -892,7 +913,7 @@ fn shortcuts(s: &State, t: Theme, cards: &mut Vec<El>, query: &str) {
         if let Some((c, error)) = b.error
             && cmd == c
         {
-            let mut actions = row().key("actions").gap(6.);
+            let mut actions = Vec::new();
             let message = match error {
                 Conflict::Fixed => tr(if b.unsupported.is_some() {
                     "Unsupported key combination."
@@ -904,22 +925,21 @@ fn shortcuts(s: &State, t: Theme, cards: &mut Vec<El>, query: &str) {
                     if s.shell.reassign.is_none()
                         && let Some(attempt) = b.attempted
                     {
-                        actions = actions
-                            .child(
-                                button(t, tr("Swap"), false)
-                                    .key("swap")
-                                    .unavailable(t, keys.swapped(cmd, other).is_err())
-                                    .on_press(move |s: &mut State| s.setting(Op::Swap(cmd, other))),
-                            )
-                            .child(button(t, tr("Replace"), false).key("reassign").on_press(
-                                move |s: &mut State| {
-                                    s.setting(Op::Jump(other));
-                                    s.setting(Op::Capture(other));
-                                    s.shell.reassign = Some((cmd, attempt));
-                                },
-                            ));
+                        actions.push(
+                            button(t, tr("Swap"), false)
+                                .key("swap")
+                                .unavailable(t, keys.swapped(cmd, other).is_err())
+                                .on_press(move |s: &mut State| s.setting(Op::Swap(cmd, other))),
+                        );
+                        actions.push(button(t, tr("Replace"), false).key("reassign").on_press(
+                            move |s: &mut State| {
+                                s.setting(Op::Jump(other));
+                                s.setting(Op::Capture(other));
+                                s.shell.reassign = Some((cmd, attempt));
+                            },
+                        ));
                     }
-                    actions = actions.child(
+                    actions.push(
                         button(t, tr("Jump to conflict"), false)
                             .key("jump")
                             .on_press(move |s: &mut State| s.setting(Op::Jump(other))),
@@ -928,7 +948,7 @@ fn shortcuts(s: &State, t: Theme, cards: &mut Vec<El>, query: &str) {
                 }
             };
             if !capture {
-                actions = actions.child(
+                actions.push(
                     button(t, tr("Cancel"), false)
                         .key("cancelCapture")
                         .on_press(|s: &mut State| s.setting(Op::CancelCapture)),
@@ -944,7 +964,7 @@ fn shortcuts(s: &State, t: Theme, cards: &mut Vec<El>, query: &str) {
                         .key("conflict")
                         .wrap(),
                 )
-                .child(actions);
+                .child(action_row(t, actions).key("actions"));
         }
         cards.push(card);
     }
@@ -1019,11 +1039,19 @@ fn host_cards(s: &State, t: Theme, cards: &mut Vec<El>, q: &str) {
                     )),
             );
         }
-        cards.push(card.child(file(
-            "addLibraryDir",
-            tr("Add Directory…"),
-            FileAction::AddLibraryDirectory,
-        )));
+        cards.push(
+            card.child(
+                action_row(
+                    t,
+                    [file(
+                        "addLibraryDir",
+                        tr("Add Directory…"),
+                        FileAction::AddLibraryDirectory,
+                    )],
+                )
+                .key("actions"),
+            ),
+        );
     }
     if show(Category::Shortcuts, &["Shortcuts", "Reset all shortcuts"]) {
         cards.push(
@@ -1042,19 +1070,18 @@ fn host_cards(s: &State, t: Theme, cards: &mut Vec<El>, q: &str) {
             "Undo layout reset",
         ],
     ) {
-        let mut card = action_card(t, "workspaceLayout", "Workspace layout").child(
-            button(t, tr("Reset workspace layout"), false)
-                .key("resetLayout")
-                .on_press(|s: &mut State| s.setting(Op::Host(Request::ResetLayout))),
+        let reset = button(t, tr("Reset workspace layout"), false)
+            .key("resetLayout")
+            .on_press(|s: &mut State| s.setting(Op::Host(Request::ResetLayout)));
+        let undo = page.layout.map(|_| {
+            button(t, tr("Undo layout reset"), false)
+                .key("undoLayout")
+                .on_press(|s: &mut State| s.setting(Op::UndoLayout))
+        });
+        cards.push(
+            action_card(t, "workspaceLayout", "Workspace layout")
+                .child(action_row(t, std::iter::once(reset).chain(undo)).key("actions")),
         );
-        if page.layout.is_some() {
-            card = card.child(
-                button(t, tr("Undo layout reset"), false)
-                    .key("undoLayout")
-                    .on_press(|s: &mut State| s.setting(Op::UndoLayout)),
-            );
-        }
-        cards.push(card);
     }
     if show(
         Category::Advanced,
@@ -1076,7 +1103,7 @@ fn host_cards(s: &State, t: Theme, cards: &mut Vec<El>, q: &str) {
                     .wrap(),
             );
         }
-        for (name, key, op) in [
+        let transfers = [
             (
                 "Import settings…",
                 "importSettings",
@@ -1087,10 +1114,12 @@ fn host_cards(s: &State, t: Theme, cards: &mut Vec<El>, q: &str) {
                 "exportSettings",
                 SettingsFileAction::Export,
             ),
-        ] {
-            card = card.child(file(key, tr(name), FileAction::Settings(op)));
-        }
-        cards.push(card.child(confirm_action(s, t, Confirm::Defaults)));
+        ]
+        .map(|(name, key, op)| file(key, tr(name), FileAction::Settings(op)));
+        cards.push(
+            card.child(action_row(t, transfers).key("transfers"))
+                .child(confirm_action(s, t, Confirm::Defaults)),
+        );
     }
     if show(
         Category::Advanced,
@@ -1100,10 +1129,7 @@ fn host_cards(s: &State, t: Theme, cards: &mut Vec<El>, q: &str) {
             "Clear fallback directory",
         ],
     ) {
-        let mut card = col()
-            .key("pluginFallback")
-            .gap(6.)
-            .child(section(t, tr("Plugin fallback directory")).key("title"));
+        let mut card = action_card(t, "pluginFallback", "Plugin fallback directory");
         if let Some(path) = &host.fallback_directory {
             card = card.child(copy(&path.to_string_lossy()));
         } else {
@@ -1111,30 +1137,28 @@ fn host_cards(s: &State, t: Theme, cards: &mut Vec<El>, q: &str) {
         }
         cards.push(
             card.child(
-                row()
-                    .key("actions")
-                    .gap(5.)
-                    .child(file(
-                        "chooseFallback",
-                        tr("Choose…"),
-                        FileAction::ChoosePluginFallback,
-                    ))
-                    .child(
+                action_row(
+                    t,
+                    [
+                        file(
+                            "chooseFallback",
+                            tr("Choose…"),
+                            FileAction::ChoosePluginFallback,
+                        ),
                         button(t, tr("Clear fallback directory"), false)
                             .key("clearFallback")
                             .unavailable(t, host.fallback_directory.is_none())
                             .on_press(|s: &mut State| {
                                 s.setting(Op::Host(Request::ClearPluginFallback))
                             }),
-                    ),
+                    ],
+                )
+                .key("actions"),
             ),
         );
     }
     if show(Category::Workspace, &["Recent Projects", "Clear recent"]) {
-        let mut card = col()
-            .key("recent")
-            .gap(6.)
-            .child(section(t, tr("Recent Projects")).key("title"));
+        let mut card = action_card(t, "recent", "Recent Projects");
         if s.m.recent.is_empty() {
             card = card.child(label(t, tr("No recent projects")).key("empty"));
         }
@@ -1145,18 +1169,28 @@ fn host_cards(s: &State, t: Theme, cards: &mut Vec<El>, q: &str) {
                 .enumerate()
         {
             card = card.child(
-                file(
-                    &format!("recent{i}"),
-                    &settings::middle(path, 60),
-                    FileAction::OpenRecent(i),
-                )
-                .help(path),
+                list_choice(t, &settings::middle(path, 60), false)
+                    .key(format!("recent{i}"))
+                    .label(path)
+                    .help(path)
+                    .on_press(move |s: &mut State| {
+                        s.act(
+                            Action::Panel(Event::File(FileAction::OpenRecent(i))),
+                            [0.; 2],
+                        )
+                    }),
             );
         }
         cards.push(
             card.child(
-                file("clearRecent", tr("Clear recent"), FileAction::ClearRecent)
-                    .unavailable(t, s.m.recent.is_empty()),
+                action_row(
+                    t,
+                    [
+                        file("clearRecent", tr("Clear recent"), FileAction::ClearRecent)
+                            .unavailable(t, s.m.recent.is_empty()),
+                    ],
+                )
+                .key("actions"),
             ),
         );
     }
