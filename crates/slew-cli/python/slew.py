@@ -796,7 +796,265 @@ class CircuitAppearanceSnapshot(SymbolGeometry, _ArtworkProjection):
     ports: list[AppearancePortSnapshot]
 
 
-class _CircuitSnapshot(TypedDict):
+LibraryKind: TypeAlias = Literal["circuit", "plugin"]
+LibraryTier: TypeAlias = Literal["project", "global", "bundled", "fallback", "legacy_directory"]
+CircuitVisibility: TypeAlias = Literal["public", "private"]
+BundleDependencyMode: TypeAlias = Literal["local", "global"]
+
+
+class CircuitLibrarySource(TypedDict):
+    """Saved source hints and the digest of the last imported revision."""
+
+    id: str
+    name: str
+    path: str
+    fallback: str
+    content_sha256: str
+
+
+class CircuitOrigin(TypedDict):
+    """Upstream identities for a read-only circuit and its local numeric Pin IDs."""
+
+    library_id: str
+    source_circuit_agent_id: str
+    interface_hash: str
+    pin_map: dict[str, str]
+    transitive: bool
+
+
+class _LibraryProjection(TypedDict, total=False):
+    """Present for native v2 projects or when the libraries field is requested."""
+
+    visibility: CircuitVisibility
+    library_origin: CircuitOrigin | None
+
+
+class CircuitExport(TypedDict):
+    """Public definition available for selection by name or persistent identity."""
+
+    agent_id: str
+    name: str
+    pin_count: int
+    interface_fingerprint: str
+    custom_appearance: bool
+
+
+class _LibraryFile(TypedDict):
+    """A library file in a search tier."""
+
+    path: str
+    tier: LibraryTier
+
+
+class CircuitLibraryEntry(_LibraryFile):
+    """Public circuit exports and the project's external dependencies."""
+
+    kind: Literal["circuit"]
+    id: str
+    name: str
+    content_sha256: str
+    circuits: list[CircuitExport]
+    plugin_sources: list[PluginSourceInfo]
+
+
+class PluginLibraryEntry(_LibraryFile):
+    """Validated ABI 5 identity and tool IDs."""
+
+    kind: Literal["plugin"]
+    id: str
+    name: str
+    version: str
+    sha256: str
+    tools: list[str]
+
+
+class LibraryDiscoveryError(_LibraryFile):
+    """A file skipped during discovery."""
+
+    error: str
+
+
+class LibraryCatalog(TypedDict):
+    """Discovered libraries in search order, including diagnostics for invalid files."""
+
+    libraries: list[CircuitLibraryEntry | PluginLibraryEntry]
+    errors: list[LibraryDiscoveryError]
+
+
+class ImportedCircuit(TypedDict):
+    """Local identity and upstream binding of a copied definition."""
+
+    id: int
+    agent_id: str
+    name: str
+    source_circuit_agent_id: str
+    transitive: bool
+    interface_fingerprint: str
+
+
+class LibraryPin(TypedDict):
+    """Pin signature and instance-relative contact point."""
+
+    source_pin_agent_id: str
+    label: str
+    bits: int
+    output: bool
+    offset: list[int]
+
+
+class LibraryPinChange(TypedDict):
+    """The same upstream Pin before and after a proposed update."""
+
+    old: LibraryPin
+    new: LibraryPin
+
+
+class LibraryParentContact(TypedDict):
+    """Effect of a Pin change at one parent instance."""
+
+    parent_circuit: int
+    instance: int
+    source_pin_agent_id: str
+    label: str
+    old_world: list[int] | None
+    new_world: list[int] | None
+    disconnects: bool
+    width_mismatch: bool
+
+
+class CircuitUpdate(TypedDict):
+    """Interface and contact changes for one imported definition."""
+
+    circuit: int
+    source_circuit_agent_id: str
+    removed_upstream: bool
+    retained_as_local: bool
+    added_pins: list[LibraryPin]
+    removed_pins: list[LibraryPin]
+    changed_pins: list[LibraryPinChange]
+    parent_contacts: list[LibraryParentContact]
+    interface_compatible: bool
+
+
+class LibraryUpdatePreview(TypedDict):
+    """Proposed changes compared with the saved snapshot."""
+
+    status: Literal["synced", "update_available"]
+    circuits: list[CircuitUpdate]
+    interface_compatible: bool
+
+
+class _LibraryResolution(TypedDict, total=False):
+    """Location on success or a reason when validation failed."""
+
+    path: str
+    tier: LibraryTier
+    error: str
+
+
+class _CircuitPreview(_LibraryResolution, total=False):
+    """Available when the upstream project resolves and validates."""
+
+    sha256: str
+    preview: LibraryUpdatePreview
+
+
+class CircuitLibraryStatus(_CircuitPreview):
+    """Resolution of a locked circuit source."""
+
+    kind: Literal["circuit"]
+    id: str
+    name: str
+    content_sha256: str
+    status: Literal["synced", "update_available", "source_offline", "mismatch"]
+
+
+class PluginLibraryStatus(_LibraryResolution):
+    """Resolution against the required ABI, identity and saved tools."""
+
+    kind: Literal["plugin"]
+    id: str
+    version: str
+    status: Literal["synced", "missing", "mismatch"]
+
+
+class LibraryUpdates(TypedDict):
+    """Resolution results for the requested session revision."""
+
+    session_id: str
+    revision: int
+    libraries: list[CircuitLibraryStatus | PluginLibraryStatus]
+
+
+class _BundleMember(TypedDict):
+    """Portable filename, digest and byte count."""
+
+    filename: str
+    sha256: str
+    bytes: int
+
+
+class BundledWasmSummary(_BundleMember):
+    """Validated external module."""
+
+    plugin: str
+    version: str
+
+
+class BundledLibrarySummary(_BundleMember):
+    """Optional hash-locked circuit source."""
+
+    id: str
+    name: str
+
+
+class BundleCircuits(TypedDict):
+    """Number of embedded definitions and the main circuit name."""
+
+    count: int
+    main: str
+
+
+class BundleSummary(TypedDict):
+    """Validated native project and dependency manifest."""
+
+    project_name: str
+    project_version: int
+    project_bytes: int
+    project_sha256: str
+    circuits: BundleCircuits
+    wasm_modules: list[BundledWasmSummary]
+    circuit_libraries: list[BundledLibrarySummary]
+
+
+class BundleExportResult(TypedDict):
+    """Published bundle and the summary of its contents."""
+
+    path: str
+    sha256: str
+    bytes: int
+    summary: BundleSummary
+
+
+class ImportedFile(TypedDict):
+    """Publication outcome for one dependency."""
+
+    path: str
+    sha256: str
+    status: Literal["written", "reused", "overwritten"]
+
+
+class BundleImportResult(TypedDict):
+    """Published project digest after rebasing dependency paths."""
+
+    project_path: str
+    project_sha256: str
+    mode: BundleDependencyMode
+    wasm_modules: list[ImportedFile]
+    circuit_libraries: list[ImportedFile]
+
+
+class _CircuitSnapshot(_LibraryProjection):
     """Definition, label and interface geometry available before instantiation."""
 
     id: int
@@ -924,6 +1182,7 @@ class _Inventory(TypedDict, total=False):
     """Present when dependencies are explicitly requested."""
 
     dependencies: list[PluginDependency]
+    circuit_libraries: list[CircuitLibrarySource]
 
 
 class _ProjectSnapshot(_Session, _Seed, _Inventory):
@@ -2606,6 +2865,13 @@ class PlaChange(_OwnedChange):
     cells: list[PlaCell]
 
 
+class VisibilityChange(_OwnedChange):
+    """Visibility applied to a local definition."""
+
+    op: Literal["set_circuit_visibility"]
+    visibility: CircuitVisibility
+
+
 class LabelChange(_OwnedChange):
     """Circuit whose interface label was edited."""
 
@@ -2615,6 +2881,7 @@ class LabelChange(_OwnedChange):
 PatchChange: TypeAlias = (
     RomChange
     | PlaChange
+    | VisibilityChange
     | LabelChange
     | AddComponentChange
     | AddPluginChange
@@ -2826,6 +3093,15 @@ class SymbolSource(TypedDict):
     shapes: list[ShapeSource]
 
 
+class VisibilityDelta(TypedDict):
+    """Publication setting before and after a patch."""
+
+    field: Literal["visibility"]
+    circuit: int
+    before: CircuitVisibility
+    after: CircuitVisibility
+
+
 class LabelDelta(TypedDict):
     """Fields for label delta."""
 
@@ -2897,6 +3173,7 @@ class PlaCellDelta(TypedDict):
 
 DocumentDelta: TypeAlias = (
     LabelDelta
+    | VisibilityDelta
     | BindingDelta
     | ArtworkDelta
     | PluginSourcesDelta
@@ -3288,6 +3565,40 @@ class _PreviewState(TypedDict, total=False):
 
     projected_revision: int
     projected_dirty: bool
+
+
+class _LibraryEdit(_Baseline, _PreviewState):
+    """Live session metadata with projected state for previews."""
+
+    dry_run: bool
+    changed: bool
+    base_revision: int
+
+
+class LibraryAddResult(_LibraryEdit):
+    """Imported snapshots, including helpers, and newly registered modules."""
+
+    kind: LibraryKind
+    library: CircuitLibrarySource | None
+    circuits: list[ImportedCircuit]
+    registered_plugins: list[PluginSourceInfo]
+
+
+class LibraryUpdateResult(_LibraryEdit):
+    """Upstream digest and the changes reviewed before publication."""
+
+    library_id: str
+    content_sha256: str
+    preview: LibraryUpdatePreview
+
+
+class LibraryDetachResult(_LibraryEdit):
+    """Detached definition, promoted helpers and the removed source, if any."""
+
+    id: int
+    name: str
+    promoted_helper_ids: list[int]
+    pruned_library_id: str | None
 
 
 class PatchResult(_Baseline, _CandidateInspections, _PreviewState):
@@ -4965,13 +5276,15 @@ class Client(AbstractContextManager["Client"]):
         binary: File = "slew-cli",
         *,
         root: File | None = None,
+        library_config: File | None = None,
         wasm_cache: File | None = None,
         memory_limit_mib: int | None = None,
     ) -> None:
-        """Spawn slew-cli serve. Root bounds host paths, wasm_cache selects a private absolute directory and memory_limit_mib accepts 1–16384."""
+        """Spawn slew-cli serve with optional path confinement, library preferences, private Wasm cache and memory budget in MiB."""
         command = [str(binary)]
         for flag, value in (
             ("--root", root),
+            ("--library-config", library_config),
             ("--wasm-cache", wasm_cache),
             ("--memory-limit-mib", memory_limit_mib),
         ):
@@ -5074,6 +5387,37 @@ class Client(AbstractContextManager["Client"]):
     def call(self, tool: str, /, **arguments: Any) -> Mapping[str, Any]:
         """Pass the tool name positionally and supply named protocol arguments."""
         return self._exchange({"protocol": 2, "tool": tool, "arguments": arguments})
+
+    def library_catalog(self, kind: LibraryKind | None = None) -> LibraryCatalog:
+        """Discover libraries across the configured and bundled search tiers."""
+        return cast(LibraryCatalog, self.call("library_catalog", **_supplied(kind=kind)))
+
+    def bundle_inspect(self, path: File) -> BundleSummary:
+        """Validate a portable project and all dependencies without installing files."""
+        return cast(BundleSummary, self.call("bundle_inspect", path=path))
+
+    def import_bundle(
+        self,
+        path: File,
+        destination_dir: File,
+        *,
+        mode: BundleDependencyMode = "local",
+        store_dir: File | None = None,
+        project_name: str | None = None,
+        force: bool = False,
+    ) -> BundleImportResult:
+        """Publish a validated project with adjacent or globally installed dependencies."""
+        return cast(
+            BundleImportResult,
+            self.call(
+                "bundle_import",
+                path=path,
+                destination_dir=destination_dir,
+                mode=mode,
+                force=force,
+                **_supplied(store_dir=store_dir, project_name=project_name),
+            ),
+        )
 
     @overload
     def component_catalog(
@@ -5381,6 +5725,92 @@ class Project(AbstractContextManager["Project"]):
                     label_contains=label_contains,
                     neighborhood=neighborhood,
                 ),
+            ),
+        )
+
+    def library_catalog(self, kind: LibraryKind | None = None) -> LibraryCatalog:
+        """Discover libraries starting in this project's directory."""
+        return cast(LibraryCatalog, self.call("library_catalog", **_supplied(kind=kind)))
+
+    def add_library(
+        self,
+        path: File,
+        *,
+        circuits: Sequence[str] | None = None,
+        dry_run: bool = False,
+        guard: Guard | None = None,
+    ) -> LibraryAddResult:
+        """Register Wasm or import public circuits by name or agent ID. Empty selects all."""
+        return cast(
+            LibraryAddResult,
+            self.call(
+                "project_library_add",
+                path=path,
+                dry_run=dry_run,
+                **_supplied(circuits=circuits, guard=guard),
+            ),
+        )
+
+    def check_library_updates(self, library_id: str | None = None) -> LibraryUpdates:
+        """Compare embedded definitions and saved plugin requirements with live sources."""
+        return cast(
+            LibraryUpdates,
+            self.call("project_library_check_updates", **_supplied(library_id=library_id)),
+        )
+
+    def update_library(
+        self,
+        library_id: str,
+        *,
+        allow_breaking: bool = False,
+        dry_run: bool = False,
+        guard: Guard | None = None,
+    ) -> LibraryUpdateResult:
+        """Pull a circuit library revision after reviewing changes to parent contacts."""
+        return cast(
+            LibraryUpdateResult,
+            self.call(
+                "project_library_update",
+                library_id=library_id,
+                allow_breaking=allow_breaking,
+                dry_run=dry_run,
+                **_supplied(guard=guard),
+            ),
+        )
+
+    def detach_library(
+        self,
+        circuit: Selector,
+        *,
+        dry_run: bool = False,
+        guard: Guard | None = None,
+    ) -> LibraryDetachResult:
+        """Make a snapshot editable and promote helpers used only by that circuit."""
+        return cast(
+            LibraryDetachResult,
+            self.call(
+                "project_library_detach",
+                circuit=circuit,
+                dry_run=dry_run,
+                **_supplied(guard=guard),
+            ),
+        )
+
+    def export_bundle(
+        self,
+        output: File,
+        *,
+        include_library_sources: bool = False,
+        force: bool = False,
+    ) -> BundleExportResult:
+        """Bundle the live document, including unsaved edits, without changing its binding."""
+        return cast(
+            BundleExportResult,
+            self.call(
+                "project_export_bundle",
+                output=output,
+                include_library_sources=include_library_sources,
+                force=force,
             ),
         )
 
@@ -6981,6 +7411,30 @@ SetMainCircuitOp: TypeAlias = (
 )
 
 
+class _SetCircuitVisibility(TypedDict):
+    """Visibility required for a publishing edit."""
+
+    op: Literal["set_circuit_visibility"]
+    visibility: CircuitVisibility
+
+
+class _VisibilityById(_SetCircuitVisibility, _LocalOwner):
+    """Select a definition by numeric circuit ID."""
+
+
+class _VisibilityByAlias(_SetCircuitVisibility, _AliasOwner):
+    """Select a definition by its batch alias."""
+
+
+class _VisibilityByAgentId(_SetCircuitVisibility, _PersistentOwner):
+    """Select a definition by its persistent agent ID."""
+
+
+SetCircuitVisibilityOp: TypeAlias = (
+    _VisibilityById | _VisibilityByAlias | _VisibilityByAgentId
+)
+
+
 class _SetCircuitLabel(_LabelInput):
     """Fields for set circuit label."""
 
@@ -7321,6 +7775,7 @@ PatchOp: TypeAlias = (
     | RenameCircuitOp
     | RemoveCircuitOp
     | SetMainCircuitOp
+    | SetCircuitVisibilityOp
     | SetCircuitLabelOp
     | EditPlaOp
     | WriteRomWordsOp
@@ -8427,6 +8882,12 @@ class PatchBuilder:
             target=cast(Target, self._part(ref, owner)),
         )
 
+    def set_circuit_visibility(
+        self, visibility: CircuitVisibility, owner: Owner | None = None
+    ) -> PatchBuilder:
+        """Control whether a definition is exported when used as a circuit library."""
+        return self._add("set_circuit_visibility", owner, visibility=visibility)
+
     def set_label(
         self,
         text: str | None = None,
@@ -9478,6 +9939,10 @@ class CircuitBuilder:
             output_plane=output_plane,
             owner=self.selector,
         )
+
+    def set_visibility(self, visibility: CircuitVisibility) -> None:
+        """Publish this definition or keep it private as a helper."""
+        self._patch.set_circuit_visibility(visibility, self.selector)
 
     def set_label(
         self,

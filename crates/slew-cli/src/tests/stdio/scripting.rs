@@ -326,7 +326,7 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
     assert preview["settings"]["simulation"]["tick_hz"] == 0
     assert settings("settings_get", config=config) == saved
     assert set(sys.argv[3:]) == tools, set(sys.argv[3:]) ^ tools
-    assert len(tools) == 41
+    assert len(tools) == 49
     names = {kind["name"] for kind in client.call("component_catalog")["kinds"]}
     assert set(typing.get_args(sdk.BuiltinKind)) == names
     raw = client.call("component_geometry", wasm="input.wasm", tool="keyboard")
@@ -1040,6 +1040,40 @@ fn python_api_index_matches_slew_stubs_and_stays_compact() {
             index.contains(&format!("`{symbol}`")) || index.contains(&format!("`{symbol}(")),
             "missing {symbol} in api-index"
         );
+    }
+
+    for (class, methods) in [
+        (
+            "Client",
+            &["library_catalog", "bundle_inspect", "import_bundle"][..],
+        ),
+        (
+            "Project",
+            &[
+                "library_catalog",
+                "add_library",
+                "check_library_updates",
+                "update_library",
+                "detach_library",
+                "export_bundle",
+            ],
+        ),
+        ("PatchBuilder", &["set_circuit_visibility"]),
+        ("CircuitBuilder", &["set_visibility"]),
+    ] {
+        let section = index
+            .split_once(&format!("### `{class}`"))
+            .unwrap()
+            .1
+            .split("### ")
+            .next()
+            .unwrap();
+        for method in methods {
+            assert!(
+                section.contains(&format!("`{method}(")),
+                "missing {class}.{method}"
+            );
+        }
     }
 
     // Verify every cited class line number in api-index resolves to that exact class in slew.pyi.
@@ -2461,7 +2495,7 @@ assert tags(s.PatchChange) == rust, tags(s.PatchChange) ^ rust
 ports = [{"id":1, "port":0}, {"id":2, "port":1}]
 points = [(0, 300), (100, 300)]
 ops = (s.PatchBuilder().add_circuit("Child").rename_circuit("Other").remove_circuit()
-       .set_label("Board").set_main_circuit().add_component("Pin", (0, 300))
+       .set_label("Board").set_circuit_visibility("private").set_main_circuit().add_component("Pin", (0, 300))
        .move_component((0, 300), target=1).update_component({"label":"IN"}, target=1)
        .remove_component(target=1).add_plugin("keys", (0, 0), plugin="input", version="1")
        .update_plugin({"capacity":"8"}, target=1).write_rom(1, address=0, mode="overlay", words=[1])
@@ -2584,6 +2618,25 @@ def byte_lanes(sim:s.Simulation, target:s.ByAgentId)->None:
     sim.plugin_action("input",s.keyboard_text("a"),id=1)
     actions:list[s.TestStep] = [s.step.plugin_action(1,"input",s.keyboard_special(key)),
                               s.step.plugin_action(1,"input",s.keyboard_ctrl(ctrl))]
+def libraries(client:s.Client,project:s.Project,sheet:s.CircuitBuilder)->None:
+    available:s.LibraryCatalog=client.library_catalog("circuit")
+    catalog:s.LibraryCatalog=project.library_catalog("plugin")
+    for entry in available["libraries"]:
+        if entry["kind"]=="circuit":
+            count:int=entry["circuits"][0]["pin_count"]
+    added:s.LibraryAddResult=project.add_library("cells.lrs",circuits=["CPU"],guard={"revision":0})
+    source:s.ImportedCircuit=added["circuits"][0]
+    changed:s.LibraryUpdates=project.check_library_updates("cells")
+    preview:s.LibraryUpdatePreview=project.update_library("cells",dry_run=True)["preview"]
+    contact:s.LibraryParentContact=preview["circuits"][0]["parent_contacts"][0]
+    detached:s.LibraryDetachResult=project.detach_library(source["agent_id"])
+    sheet.set_visibility("public")
+    patch:s.PatchOp={"op":"set_circuit_visibility","owner_agent_id":"tag","visibility":"private"}
+    project.patch(s.PatchBuilder().set_circuit_visibility("private",1))
+    bundle:s.BundleExportResult=project.export_bundle("chip.lrsb",include_library_sources=True)
+    report:s.BundleSummary=client.bundle_inspect(bundle["path"])
+    result:s.BundleImportResult=client.import_bundle(bundle["path"],"out",mode="global",store_dir="lib")
+    module:s.ImportedFile=result["wasm_modules"][0]
 def inventory(project:s.Project)->None:
     deps:list[s.PluginDependency] = project.dependencies()
     for dep in deps:
@@ -2920,6 +2973,13 @@ if "diff" in result:
 "#;
     let negative = r#"import slew as s
 p=s.PatchBuilder()
+p.set_circuit_visibility("internal")
+def bad_mode(c:s.Client)->None: c.import_bundle("a.lrsb",".",mode="external")
+def bad_kind(c:s.Client)->None: c.library_catalog("wasm")
+def bad_guard(p:s.Project)->None: p.update_library("cells",guard={"revision":"0"})
+def bad_selection(p:s.Project)->None: p.add_library("cells.lrs",circuits=[1])
+def bad_result(p:s.Project)->int: return p.export_bundle("a.lrsb")["path"]
+bad_visibility:s.PatchOp={"op":"set_circuit_visibility","visibility":"public"}
 s.color_rgb((0,0))
 s.color_rgba((1,2,3),alpha="ff")
 s.snap_coord("10")
