@@ -162,7 +162,15 @@ def implementation(key, variants, impl):
     assert union(impl.returns) == set().union(*(union(fn.returns) for fn in variants)), key
     for fn in variants:
         assert type(fn) is type(impl), key
-        if key.endswith(".route_nets"):
+        if key in {"Client.component_catalog", "Project.catalog"} and "wasm" in keywords(fn):
+            # Wasm catalogs exclude a built-in kind.
+            combined = copy.deepcopy(fn)
+            kind = combined.args.args[1]
+            assert kind.arg == "kind" and ast.unparse(kind.annotation) == "None"
+            assert union(impl.args.args[1].annotation) == {"str", "None"}
+            kind.annotation = impl.args.args[1].annotation
+            assert positional(combined) == positional(impl), key
+        elif key.endswith(".route_nets"):
             # The bundle-only overload makes the positional nets list optional.
             combined = copy.deepcopy(fn)
             index = next(i for i, arg in enumerate(fn.args.args) if arg.arg == "nets")
@@ -424,6 +432,7 @@ with managed() as ctx:
     assert kinds["NOT Gate"]["addable"] and "facing" in kinds["NOT Gate"]["properties"]
     wasm = Path("input.wasm")
     tool = client.plugin_catalog(wasm)["tools"][0]
+    assert client.component_catalog(wasm=wasm)["tools"][0] == tool
     keys = client.component_geometry(wasm=wasm, tool=tool["id"], properties={"capacity":"8"})
     assert keys["size"] == tool["size"] and keys["bounds"] == tool["bounds"]
     src = client.component_geometry("Pin")

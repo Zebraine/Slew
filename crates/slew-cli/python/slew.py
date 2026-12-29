@@ -335,7 +335,61 @@ class PluginToolPort(TypedDict):
     output: bool
 
 
-class PluginToolAction(TypedDict):
+class HexBytesValidator(TypedDict):
+    """Check complete hex byte pairs before calling a tool."""
+
+    type: Literal["hex_bytes"]
+    max_bytes: int
+    allow_whitespace: bool
+
+
+class NonEmptyValidator(TypedDict):
+    """Bound a nonblank argument by its UTF-8 length."""
+
+    type: Literal["non_empty"]
+    max_bytes: int
+
+
+class ChoiceValidator(TypedDict):
+    """Accept one declared argument string."""
+
+    type: Literal["choice"]
+    values: list[str]
+
+
+class IntegerRangeValidator(TypedDict):
+    """Accept a decimal integer between inclusive bounds."""
+
+    type: Literal["integer_range"]
+    min: int
+    max: int
+
+
+class KeyboardInputEventValidator(TypedDict):
+    """Require a JSON keyboard InputEvent."""
+
+    type: Literal["keyboard_input_event"]
+
+
+ActionValidator: TypeAlias = (
+    HexBytesValidator
+    | NonEmptyValidator
+    | ChoiceValidator
+    | IntegerRangeValidator
+    | KeyboardInputEventValidator
+)
+
+
+class _ActionMeta(TypedDict, total=False):
+    """Optional fields declared by the module catalog."""
+
+    action_id: str
+    description: str
+    validator: ActionValidator | None
+    example: str | None
+
+
+class PluginToolAction(_ActionMeta):
     """A tool action and its optional argument description."""
 
     id: str
@@ -424,7 +478,27 @@ class IntegerWireProperty(_WireProperty, _IntegerRange):
     maxLength: int
 
 
-class PluginToolMetadata(PluginToolInfo):
+class RegisterMeta(TypedDict):
+    """A tool register in its module-defined address units."""
+
+    offset: str
+    name: str
+    access: Literal["r", "w", "rw"]
+    description: str
+    side_effects: str | None
+    example: str | None
+
+
+class _ToolMeta(TypedDict, total=False):
+    """Optional operating notes from the loaded plugin."""
+
+    summary: str
+    reset_behavior: str | None
+    address_unit: str | None
+    registers: list[RegisterMeta]
+
+
+class PluginToolMetadata(PluginToolInfo, _ToolMeta):
     """Catalog entry with both semantic properties and their wire encodings."""
 
     properties: dict[str, BooleanProperty | IntegerProperty | ChoiceProperty]
@@ -1489,7 +1563,14 @@ class _RouteEnds(TypedDict):
     dangling_ends_added: int
 
 
-class RouteOutcome(_Evidence, _Lane, _RouteEnds):
+class _Recovery(TypedDict, total=False):
+    """Present for a net recovered by a bounded routing retry."""
+
+    recovered: Literal[True]
+    recovery_strategy: Literal["promote_blocked_net", "balanced_crossing_cost"]
+
+
+class RouteOutcome(_Evidence, _Lane, _RouteEnds, _Recovery):
     """Result for one requested net, in request order."""
 
     name: str | None
@@ -2387,6 +2468,10 @@ class SynthesizeCircuitChange(_SynthesisDetails):
     inputs: list[SynthesisPin]
     outputs: list[SynthesisOutput]
     counts: SynthesisCounts
+    estimated_crossings: int
+    estimated_wires: int
+    shared_terms: int
+    shared_inverters: int
 
 
 class AddCircuitChange(_PlacementOptions):
@@ -3008,6 +3093,10 @@ class Proposal(_Avoidance, _BundleFields, total=False):
     inputs: list[SynthesisPin]
     outputs: list[SynthesisOutput]
     counts: SynthesisCounts
+    estimated_crossings: int
+    estimated_wires: int
+    shared_terms: int
+    shared_inverters: int
     new_circuit_id: int
     new_circuit_agent_id: str
     instance_id: int
@@ -3760,6 +3849,7 @@ class _Observation(TypedDict, total=False):
 class _Projection(_Runtime, _Observation):
     """Runtime diagnostics and document main, which can differ from root."""
 
+    settled: bool
     path: list[InstanceInfo]
     circuit: ScopedCircuit
     main: int
@@ -3800,6 +3890,9 @@ class _Reason(TypedDict, total=False):
 class ControlResult(_Reason, _Outcome, _Report, _Observation):
     """Whether a stimulus changed the runtime, plus its full resulting state."""
 
+    enabled: bool
+    settled: bool
+    pending_count: int
     session_id: str
     action: str
     changed: bool
@@ -4435,6 +4528,25 @@ class StubSummary(_StubEscape):
     free_directions: list[Facing]
 
 
+class BlockingComponent(TypedDict):
+    """Rejected steps attributed to one component."""
+
+    component_id: int
+    kind: str
+    bounds: list[list[int]]
+    hits: int
+
+
+class BlockerSummary(TypedDict):
+    """Ranked evidence aggregated before raw blocker sampling."""
+
+    reason: str
+    top_components: list[BlockingComponent]
+    blocked_port_directions: list[Facing]
+    affected_neighbor_nets: list[int]
+    suggestion: str
+
+
 class RouteFailure(AttemptEvidence, _Lane, total=False):
     """Available evidence depends on the routing phase and failure kind."""
 
@@ -4473,6 +4585,7 @@ class RouteFailure(AttemptEvidence, _Lane, total=False):
     reason: str
     search: RouteSearch
     stub: StubSummary
+    blocker_summary: BlockerSummary
     dangling_ends: list[DanglingWireEnd]
     suggested_trunk: dict[Literal["x", "y"], int] | list[list[int]]
 
@@ -4496,6 +4609,10 @@ class ErrorDetails(
 ):
     """Typed failure context. Evidence varies with the validator and tool."""
 
+    enabled: bool
+    pending_count: int
+    settled: bool
+    recovery_hints: list[Literal["restore_checkpoint", "reset_then_settle_or_enable"]]
     strategy: EquivalenceStrategy
     match: PinMatchMode
     free_input_bits: int
@@ -4868,13 +4985,37 @@ class Client(AbstractContextManager["Client"]):
         """Pass the tool name positionally and supply named protocol arguments."""
         return self._exchange({"protocol": 2, "tool": tool, "arguments": arguments})
 
+    @overload
     def component_catalog(
         self, kind: str | None = None, *, compact: bool = False
     ) -> ComponentCatalogResult:
         """Read built-in properties and behavior, optionally for one name or alias."""
+
+    @overload
+    def component_catalog(
+        self, kind: None = None, *, wasm: File, compact: Literal[False] = False
+    ) -> PluginCatalogResult:
+        """Read tool protocols and validators from a Wasm module."""
+
+    def component_catalog(
+        self,
+        kind: str | None = None,
+        *,
+        compact: bool = False,
+        wasm: File | None = None,
+    ) -> ComponentCatalogResult | PluginCatalogResult:
+        """Read built-in descriptions or a Wasm catalog."""
+        if wasm is not None:
+            if kind is not None or compact:
+                raise ValueError("Use wasm without kind or compact.")
+            return cast(
+                PluginCatalogResult, self.call("component_catalog", wasm=str(wasm))
+            )
         return cast(
             ComponentCatalogResult,
-            self.call("component_catalog", **_supplied(kind=kind, compact=compact or None)),
+            self.call(
+                "component_catalog", **_supplied(kind=kind, compact=compact or None)
+            ),
         )
 
     catalog = component_catalog
@@ -5010,10 +5151,30 @@ class Project(AbstractContextManager["Project"]):
         """Invoke a raw session tool, injecting this session ID and returning envelope data."""
         return self.client.call(tool, session=self.session_id, **arguments)
 
+    @overload
     def catalog(
         self, kind: str | None = None, *, compact: bool = False
     ) -> ComponentCatalogResult:
-        """Read the built-in catalog without attaching a session to the request."""
+        """Read built-in properties and behavior, optionally for one name or alias."""
+
+    @overload
+    def catalog(
+        self, kind: None = None, *, wasm: File, compact: Literal[False] = False
+    ) -> PluginCatalogResult:
+        """Read tool protocols and validators from a Wasm module."""
+
+    def catalog(
+        self,
+        kind: str | None = None,
+        *,
+        compact: bool = False,
+        wasm: File | None = None,
+    ) -> ComponentCatalogResult | PluginCatalogResult:
+        """Read built-in descriptions or a Wasm catalog."""
+        if wasm is not None:
+            if kind is not None or compact:
+                raise ValueError("Use wasm without kind or compact.")
+            return self.client.catalog(wasm=wasm)
         return self.client.catalog(kind=kind, compact=compact)
 
     def component_geometry(

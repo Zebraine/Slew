@@ -74,6 +74,8 @@ ports = project.geometry("RAM", properties={
 assert any(port["name"] == "str" for port in ports)
 ```
 
+Call `client.component_catalog(wasm="plugins/lumen-io/lumen-io.wasm")` or `project.catalog(wasm=path)` to read a module's `tools`. When declared, each tool provides `summary`, `reset_behavior`, `address_unit` and `registers`. Read `access`, `side_effects` and `example` alongside each register offset. Look up an action by `id` in `actions` and check its optional `description`, `validator` and `example`. Older modules may supply only manifest fields.
+
 Each tool in `client.plugin_catalog(path)["tools"]` includes its unrotated manifest `bounds` and `size`. Use `component_geometry` on a client or project for the full rotated bounds, including ports. A project can also measure a circuit's current symbol by numeric ID, persistent ID or name after its edits have been applied.
 
 ```python
@@ -356,7 +358,7 @@ with managed() as ctx, ctx.client.create("synthesis.lrs", main="Reference") as p
 
 `SynthesizeCircuitOp` belongs to both `PatchOp` and `PlanOp`. Narrow `PatchChange` by `op` to read `SynthesizeCircuitChange`. The result lists `SynthesisPin` and `SynthesisOutput` entries in declaration order. Replacement keeps unique matching one-bit Pin identities and rejects changes that would break parent bindings.
 
-Both builders accept `style="compact"` for tighter placement. `SynthesisStyle` defaults to `"standard"`. Style leaves logic minimization, ordered interfaces and the 4,096-item budget unchanged.
+Both builders accept `style="compact"` to share negated inputs and common terms across outputs. `SynthesisStyle` defaults to `"standard"`. Style preserves ordered interfaces and the 4,096-item budget. Compare `estimated_crossings` and `estimated_wires` on the planning `proposal` and the applied change. These counts measure the generated layout. `shared_terms` and `shared_inverters` count distinct terms and input inverters that serve multiple consumers.
 
 Declare every output exactly once in either `table` or `expressions`. The first input is the most significant bit of each truth-table row. For two inputs, `"0110"` gives XOR in order 00, 01, 10, 11. The [synthesis rules](cli.md#synthesize-a-combinational-circuit) allow up to 12 table inputs or 32 expression inputs. Choose `form="sop"` or `"pos"` only for a table. The minimizer may choose either binary value for `"x"`, `"X"` or `"-"`. An exhaustive binary comparison includes these choices. For partially specified functions, use `project.simulation.truth_table` to check the required rows. Four-state X and E behavior can differ even for circuits with identical binary results.
 
@@ -878,6 +880,10 @@ Use `style="auto"` (default), `"wire"` or `"tunnel"`. For an explicit tunnel use
 
 Set `RoutingPolicy(forbid_dangling=True)` to reject newly open wire ends. The default is false. A connection, batch or reroute can override the policy with `forbid_dangling`. A value on an individual `NetSpec` or `NetOverride` takes priority. Route changes and batch outcomes report `new_dangling_ends` with each normalized `wire_id` and `point`, plus `dangling_ends_added`. The batch `RouteSummary` also counts additions. Clean results use an empty list and zero. Existing open points are exempt. On rejection, look for `reason == "dangling_wire_end"`, inspect `dangling_ends` and try the optional `suggested_trunk` in a dry run. An axis suggestion moves inside the port span and a polyline suggestion shortens the overrun ends.
 
+Batch routes reserve two grid steps outside pending dense ports. With optimized order the router may move a blocked net earlier, up to twice. A `low_crossing` budget failure can retry with balanced crossing cost. Inspect `outcome.get("recovered", False)` and `outcome.get("recovery_strategy")` for `"promote_blocked_net"` or `"balanced_crossing_cost"`.
+
+On blocked searches and stubs, `error.route_details()` includes a `blocker_summary` even if raw samples are truncated. Inspect its `reason`, `top_components` (up to eight by hit count), `blocked_port_directions`, `affected_neighbor_nets` (batch indices) and `suggestion`.
+
 Use `error.route_details()` for a typed `RouteFailure`. A `route_blocked` error can identify a specific obstacle or a search limit. `error.placement_details()` returns `PlacementFailure` for `placement_blocked`. An explicit instance position is checked once. Automatic search considers up to 1,201 distinct positions. Review `field_path`, `group_index`, `boundary_index`, `side`, `net_index`, `endpoint_index`, `leg` or `bounds` as available. Pair errors preserve `from` and `to`. Inspect `attempts`, `windows`, `pops_used`, `rejected_alternatives`, `blockers`, `candidate_count`, `blocker_count` and `truncated`. A search destination alone gives no evidence of a collision.
 
 On a tunnel failure, read the optional `stub` in `RouteFailure` first. Its `StubSummary` locates the `component`, `port` and `point`. Each entry in `directions` (`east`, `south`, `west`, `north`) is `"free"` or gives the blocker reason, point and available component or wire ID. `free_directions` covers the first grid step only. If the label needs more space, `min_clear_offset` and `clear_direction` can suggest a longer clear run.
@@ -1154,6 +1160,10 @@ else:
 The elapsed ticks remain committed on `deadline_expired`. The error retains the [final run evidence](cli.md#run-to-a-deadline). With `require_match=False`, expiration succeeds with `stop_reason="tick_limit"` and an expired `deadline`. Only a match adds `matched_condition`. A runtime fault or propagation limit takes precedence over expiration.
 
 #### Restart after HALT
+
+`sim.plugin_action("keys_hex", "41 0a", id=keyboard_id)` sends two bytes to the bundled external keyboard. A declared validator rejects malformed input with `CliError.code == "invalid_argument"` and `error.details["field_path"] == "argument"` before execution. The simulator keeps its previous state.
+
+After a runtime `plugin_error`, inspect `error.details` for `enabled`, `fault`, `pending_count`, `settled` and `recovery_hints`. The full state is omitted by default. Use `sim.restore(checkpoint_id)` or `result = sim.reset()`. Both reset and plugin action results expose those four status fields directly. Reset can leave a paused simulator disabled. Use `sim.settle()` for pending work or `sim.set_enabled(True)` to resume.
 
 Run [`phase.py` standalone](#run-the-standalone-recipes). The two-bit PC stops at 3 and asserts `Halted` on the third rising edge. The Clock keeps running. Driving the physical `Reset` Pin clears the PC while the Clock stays high. The next tick is a falling edge, so the restart takes six ticks. `sim.reset()` calls `simulation_reset` and restores the initial low phase, giving five ticks again.
 
