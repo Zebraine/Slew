@@ -122,11 +122,13 @@ fn layout_marker_counts_match_metrics_in_both_themes_and_label_modes() {
         {"op":"add_component","circuit":1,"kind":"PLA ROM","position":[10,0],"properties":{"label":"Other"}},
         {"op":"add_raw_wire","circuit":1,"from":[-20,-10],"to":[90,-10]},
         {"op":"add_raw_wire","circuit":1,"from":[30,-60],"to":[30,20]},
-        {"op":"add_component","circuit":1,"kind":"NOT Gate","position":[200,50]}
+        {"op":"add_component","circuit":1,"kind":"NOT Gate","position":[200,50]},
+        {"op":"add_raw_wire","circuit":1,"from":[-20,-30],"to":[90,-30]}
     ]),false).unwrap();
     let kinds = [
         "overlapping_components",
         "wire_body_collisions",
+        "boundary_hugging_wires",
         "dangling_wire_ends",
         "unconnected_ports",
         "crossing_points",

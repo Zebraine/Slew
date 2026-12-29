@@ -59,6 +59,7 @@ pub(super) struct Focus {
 enum Kind {
     OverlappingComponents,
     WireBodyCollisions,
+    BoundaryHuggingWires,
     DanglingWireEnds,
     UnconnectedPorts,
     CrossingPoints,
@@ -101,6 +102,7 @@ pub(super) struct Overlays {
 pub(super) struct Counts {
     overlapping_components: usize,
     wire_body_collisions: usize,
+    boundary_hugging_wires: usize,
     dangling_wire_ends: usize,
     unconnected_ports: usize,
     crossing_points: usize,
@@ -201,6 +203,19 @@ impl Overlays {
                         .wire_body_collisions
                         .into_iter()
                         .map(|w| collision(w.from, w.to)),
+                );
+            }
+            if wants(Kind::BoundaryHuggingWires) {
+                counts.boundary_hugging_wires = layout.boundary_hugging_wires.len();
+                out.extend(
+                    layout
+                        .boundary_hugging_wires
+                        .into_iter()
+                        .map(|w| Overlay::Segment {
+                            from: point(w.from),
+                            to: point(w.to),
+                            style: Style::Warning,
+                        }),
                 );
             }
             if wants(Kind::DanglingWireEnds) {

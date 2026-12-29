@@ -345,6 +345,7 @@ fn project_metrics_locate_layout_defects_without_changing_electrical_checks() {
         main["layout"],
         json!({
             "overlapping_components":[{"a":1,"b":2,"bounds":[[38,4],[50,16]]}],
+            "boundary_hugging_wires":[],
             "wire_body_collisions":[
                 {"wire_id":4,"component_id":1,"from":[0,10],"to":[100,10]},
                 {"wire_id":4,"component_id":2,"from":[0,10],"to":[100,10]}

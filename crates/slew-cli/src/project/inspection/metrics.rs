@@ -101,6 +101,7 @@ impl Inspection<'_> {
             for field in [
                 "overlapping_components",
                 "wire_body_collisions",
+                "boundary_hugging_wires",
                 "dangling_wire_ends",
                 "unconnected_ports",
             ] {
