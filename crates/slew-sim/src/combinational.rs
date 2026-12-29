@@ -10,6 +10,7 @@ pub use expression::bitslice::{
     check_equivalence, equivalence_mismatches,
 };
 pub(crate) mod graph;
+pub mod hierarchy;
 pub use expression::{CompileStats, CompiledCircuit, EvaluationError, EvaluationStats, Evaluator};
 #[cfg(test)]
 mod tests;

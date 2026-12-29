@@ -90,7 +90,7 @@ impl Default for ProjectSimulator {
         }
     }
 }
-fn visit_hierarchy(
+pub(crate) fn visit_hierarchy(
     project: &Project,
     root: Id,
     context: &mut slew_core::ValidationContext,
@@ -104,10 +104,10 @@ fn visit_hierarchy(
         if path.len() > 32 || instances > 1024 {
             if path.len() > 32 {
                 context.limit("hierarchy.depth", path.len(), 32);
-                context.path = path;
             } else {
                 context.limit("hierarchy.instances", instances, 1024);
             }
+            context.path = path;
             return Err("Hierarchy exceeds 32 levels or 1024 instances.".into());
         }
         let (index, definition) = project
@@ -115,11 +115,15 @@ fn visit_hierarchy(
             .iter()
             .enumerate()
             .find(|(_, d)| d.id == id)
-            .ok_or("Missing circuit")?;
+            .ok_or_else(|| {
+                context.path = path.clone();
+                "Missing circuit"
+            })?;
         let circuit = &definition.circuit;
         items += circuit.components.len() + circuit.wires.len();
         if items > slew_core::MAX_PROJECT_ITEMS {
             context.limit("hierarchy.items", items, slew_core::MAX_PROJECT_ITEMS);
+            context.path = path;
             return Err("Expanded hierarchy exceeds 65536 items.".into());
         }
         for component in &circuit.components {

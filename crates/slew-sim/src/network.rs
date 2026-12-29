@@ -152,7 +152,7 @@ impl Network {
 /// Static, read-only connectivity compiled with the simulator's electrical rules.
 pub struct Topology<'a> {
     circuit: &'a Circuit,
-    network: Network,
+    pub(crate) network: Network,
 }
 
 /// A bus joined by wires, touching ports and tunnels. Equal bit IDs across buses
@@ -190,6 +190,13 @@ impl<'a> Topology<'a> {
     }
     pub fn nets(&self) -> impl Iterator<Item = LogicalNet<'_>> {
         (0..self.network.nets.len()).map(|index| self.network.logical_net(index))
+    }
+    /// Look up a definition-local net referenced by an inspection witness.
+    pub fn net(&self, id: usize) -> Option<LogicalNet<'_>> {
+        self.network
+            .nets
+            .get(id)
+            .map(|_| self.network.logical_net(id))
     }
     /// Retain a structural witness for each local feedback group on request.
     pub fn feedback_analysis(
