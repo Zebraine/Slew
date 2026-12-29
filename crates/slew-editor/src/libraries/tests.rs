@@ -443,3 +443,216 @@ fn import_and_pull_reject_invalid_pin_ids_and_item_limits_before_commit() {
     assert_eq!(editor.session.project, before);
     assert!(!editor.can_undo());
 }
+
+#[test]
+fn remove_internal_closure_preserves_geometry_history_and_resets_removed_root() {
+    let mut editor = Editor::<()>::default();
+    let local = editor.session.project.main;
+    editor
+        .session
+        .circuit
+        .add_wire(Point::ZERO, Point::new(100, 0))
+        .unwrap();
+    editor.sync_project();
+    let id = editor
+        .import_circuit_library(source(), &upstream(), &[])
+        .unwrap()[0];
+    let before = editor.session.project.clone();
+    let checkpoint = editor.session.checkpoint();
+    let impact = inspect_remove_circuit_library(&before, "blocks").unwrap();
+    assert_eq!(
+        (impact.exports, impact.helpers, impact.usage.instances),
+        (1, 1, 0)
+    );
+    assert!(before.uses_v2_features());
+    editor.switch_circuit(id);
+    editor.session.context.appearance_mode = true;
+    editor.select_all();
+    let selection = editor.session.selection.clone();
+    assert!(!selection.is_empty());
+    editor.remove_circuit_library("blocks").unwrap();
+    let after = editor.session.project.clone();
+    let removed = editor.session.checkpoint();
+    assert_ne!(checkpoint, removed);
+    assert!(!after.uses_v2_features());
+    assert_eq!(after.circuits, [before.main_circuit().clone()]);
+    assert_eq!(after.plugin_sources, before.plugin_sources);
+    assert_eq!(editor.session.context.active, local);
+    assert_eq!(editor.session.context.root, local);
+    assert!(editor.session.context.path.is_empty());
+    assert!(!editor.session.context.appearance_mode);
+    assert!(editor.session.selection.is_empty());
+    editor.undo();
+    assert_eq!(editor.session.project, before);
+    assert_eq!(editor.session.checkpoint(), checkpoint);
+    assert_eq!(editor.session.selection, selection);
+    assert!(editor.session.context.appearance_mode);
+    editor.switch_circuit(local);
+    editor.set_tool(Tool::Place(Kind::Subcircuit(id)));
+    editor.redo();
+    assert_eq!(editor.tool, Tool::Select);
+    assert_ne!(editor.template.kind, Kind::Subcircuit(id));
+    assert_eq!(editor.session.project, after);
+    assert_eq!(editor.session.checkpoint(), removed);
+
+    editor.undo();
+    let instance = before.circuit(id).unwrap().circuit.components[0].id;
+    editor.enter_instance(instance);
+    assert_eq!(editor.session.context.path, [instance]);
+    editor.remove_circuit_library("blocks").unwrap();
+    assert_eq!(editor.session.context.root, local);
+    assert!(editor.session.context.path.is_empty());
+}
+
+#[test]
+fn removal_scans_detached_private_unreachable_and_foreign_parents() {
+    let mut editor = Editor::<()>::default();
+    let up = upstream();
+    let mut import = |name: &str| {
+        editor
+            .import_circuit_library(
+                CircuitLibrarySource {
+                    id: name.into(),
+                    name: name.into(),
+                    ..source()
+                },
+                &up,
+                &[],
+            )
+            .unwrap()[0]
+    };
+    let target = import("target");
+    let foreign = import("other");
+    let detached = import("detached");
+    editor.detach_library("detached").unwrap();
+    let p = &mut editor.session.project;
+    let private = p.add("private".into()).unwrap();
+    p.circuit_mut(private).unwrap().visibility = CircuitVisibility::Private;
+    let helper = p.named("target::leaf").unwrap().id;
+    for (parent, to) in [
+        (p.main, target),
+        (private, helper),
+        (foreign, target),
+        (detached, target),
+        (private, helper),
+    ] {
+        let instance = p.instance(to, Point::new(60, 60)).unwrap();
+        p.circuit_mut(parent)
+            .unwrap()
+            .circuit
+            .add_component(instance);
+    }
+    let impact = inspect_remove_circuit_library(p, "target").unwrap();
+    assert_eq!(impact.usage.instances, 5);
+    assert_eq!(impact.usage.parents.len(), 4);
+    let last = impact.usage.parents.last().unwrap();
+    assert_eq!((last.parent, last.name.as_str()), (private, "private"));
+    assert_eq!(
+        last.targets["target::leaf"],
+        p.circuit(private)
+            .unwrap()
+            .circuit
+            .ids()
+            .into_iter()
+            .collect::<Vec<_>>()
+    );
+    editor.session.reload();
+    let mut editor = Editor::<()>::new(editor.session.project, Default::default());
+    let before = editor.session.project.clone();
+    assert!(editor.remove_circuit_library("target").is_err());
+    assert!(editor.remove_circuit_library("absent").is_err());
+    assert_eq!(editor.session.project, before);
+    assert!(!editor.can_undo());
+    editor.session.project.main = target;
+    assert!(editor.remove_circuit_library("target").is_err());
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn orphan_removal_preserves_source_order_and_surviving_appearance() {
+    let mut project = Project::default();
+    for id in ["first", "empty", "last"] {
+        project.circuit_libraries.push(CircuitLibrarySource {
+            id: id.into(),
+            ..source()
+        });
+    }
+    let mut editor = Editor::<()>::new(project.clone(), Default::default());
+    editor.session.context.appearance_mode = true;
+    editor.remove_circuit_library("empty").unwrap();
+    assert!(editor.session.context.appearance_mode);
+    assert_eq!(
+        editor.session.project.circuit_libraries,
+        [
+            project.circuit_libraries[0].clone(),
+            project.circuit_libraries[2].clone()
+        ]
+    );
+    editor.undo();
+    assert_eq!(editor.session.project, project);
+    editor
+        .session
+        .project
+        .circuit_libraries
+        .push(project.circuit_libraries[1].clone());
+    assert!(editor.remove_circuit_library("empty").is_err());
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn plugin_removal_blocks_inferred_and_snapshot_uses_and_guards_paste() {
+    let mut editor = Editor::<()>::default();
+    let up = upstream();
+    editor.import_circuit_library(source(), &up, &[]).unwrap();
+    let plugin = up.named("leaf").unwrap().circuit.components[1]
+        .plugin
+        .clone()
+        .unwrap();
+    editor.set_plugin_tool(plugin.clone());
+    editor.place(Point::ZERO);
+    let project = editor.session.project.clone();
+    let impact = inspect_remove_plugin_source(&project, "blocks.logic", "1").unwrap();
+    assert!(impact.explicit);
+    assert_eq!(impact.usage.instances, 2);
+    assert_eq!(impact.usage.parents[1].name, "Blocks::leaf");
+    assert_eq!(impact.usage.parents[1].targets["Logic"].len(), 1);
+    assert!(editor.remove_plugin_source("blocks.logic", "1").is_err());
+    assert_eq!(editor.session.project, project);
+    let mut inferred = project;
+    inferred.plugin_sources.clear();
+    let impact = inspect_remove_plugin_source(&inferred, "blocks.logic", "1").unwrap();
+    assert!(!impact.explicit);
+    assert_eq!(impact.usage.instances, 2);
+    let mut inferred = Editor::<()>::new(inferred, Default::default());
+    assert!(inferred.remove_plugin_source("blocks.logic", "1").is_err());
+    assert!(!inferred.can_undo());
+
+    editor.cut();
+    editor.remove_circuit_library("blocks").unwrap();
+    let mut sibling = up.plugin_sources[0].clone();
+    sibling.version = "2".into();
+    editor.session.project.plugin_sources.push(sibling.clone());
+    let before = editor.session.project.clone();
+    let saved = editor.session.checkpoint();
+    assert!(editor.can_paste());
+    editor.set_plugin_tool(plugin.clone());
+    editor.remove_plugin_source("blocks.logic", "1").unwrap();
+    let removed = editor.session.checkpoint();
+    assert_ne!(saved, removed);
+    assert_eq!(editor.tool, Tool::Select);
+    assert!(editor.template.plugin.is_none());
+    assert!(!editor.can_paste());
+    editor.paste();
+    assert!(editor.project_error.take().is_some());
+    assert_eq!(editor.session.checkpoint(), removed);
+    assert_eq!(editor.session.project.plugin_sources, [sibling.clone()]);
+    editor.undo();
+    assert_eq!(editor.session.checkpoint(), saved);
+    assert_eq!(editor.session.project, before);
+    assert!(editor.can_paste());
+    editor.set_plugin_tool(plugin);
+    editor.redo();
+    assert_eq!(editor.tool, Tool::Select);
+    assert_eq!(editor.session.project.plugin_sources, [sibling]);
+    assert_eq!(editor.session.checkpoint(), removed);
+}

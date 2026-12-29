@@ -207,14 +207,42 @@ impl<O: ProjectObserver> Editor<O> {
     fn restore(&mut self, state: Snapshot) {
         self.observer.advance(&self.session.project, &state.project);
         self.session.restore(state);
-        if let Tool::Place(Kind::Subcircuit(id)) = self.tool
-            && !self
+        self.sync_project();
+        self.revalidate_placement();
+    }
+    fn revalidate_placement(&mut self) {
+        let valid = match self.template.kind {
+            Kind::Subcircuit(id) => self
                 .session
                 .project
-                .can_instantiate(self.session.context.active, id)
-        {
-            self.tool = Tool::Select;
+                .can_instantiate(self.session.context.active, id),
+            Kind::Plugin => self
+                .template
+                .plugin
+                .as_ref()
+                .is_some_and(|p| self.has_plugin(p)),
+            _ => true,
+        };
+        if !valid {
+            if matches!(self.tool, Tool::Place(_)) {
+                self.tool = Tool::Select;
+            }
+            self.template = self.fresh_template(Kind::Gate(Gate::And));
+            self.template_chosen = false;
         }
+    }
+    fn has_plugin(&self, plugin: &slew_core::plugin::api::Component) -> bool {
+        let project = &self.session.project;
+        project
+            .plugin_sources
+            .iter()
+            .any(|s| s.plugin == plugin.plugin && s.version == plugin.version)
+            || project
+                .circuits
+                .iter()
+                .flat_map(|d| &d.circuit.components)
+                .filter_map(|c| c.plugin.as_ref())
+                .any(|p| p.plugin == plugin.plugin && p.version == plugin.version)
     }
     /// Library snapshots are already validated. Normalizing wires here would
     /// change the source geometry and could split or merge parent wires.
@@ -230,10 +258,11 @@ impl<O: ProjectObserver> Editor<O> {
                 _ => None,
             }
         });
-        if project.circuit(context.active).is_none() {
+        let removed = project.circuit(context.active).is_none();
+        if removed {
             context.active = project.main;
         }
-        if resolved != Some(context.active) {
+        if removed || resolved != Some(context.active) {
             context.root = context.active;
             context.path.clear();
             context.appearance_mode = false;
@@ -246,11 +275,7 @@ impl<O: ProjectObserver> Editor<O> {
         self.observer.advance(&before.project, &project);
         self.session.replace_project(project);
         self.sync_project();
-        if let Tool::Place(Kind::Subcircuit(id)) = self.tool
-            && self.session.project.circuit(id).is_none()
-        {
-            self.tool = Tool::Select;
-        }
+        self.revalidate_placement();
         self.history.record(before, &self.session);
     }
 
@@ -341,10 +366,27 @@ impl<O: ProjectObserver> Editor<O> {
             && self
                 .clipboard
                 .as_ref()
-                .is_some_and(|c| self.allowed_components(c))
+                .is_some_and(|c| self.allowed_components(c).is_ok())
     }
-    fn allowed_components(&self, circuit: &Circuit) -> bool {
-        circuit.components.iter().all(|c| !matches!(c.kind,Kind::Subcircuit(id) if !self.session.project.can_instantiate(self.session.context.active,id)))
+    fn allowed_components(&self, circuit: &Circuit) -> Result<(), &'static str> {
+        let mut checked = BTreeSet::new();
+        for c in &circuit.components {
+            if let Kind::Subcircuit(id) = c.kind
+                && !self
+                    .session
+                    .project
+                    .can_instantiate(self.session.context.active, id)
+            {
+                return Err("Pasting would create a missing or recursive subcircuit.");
+            }
+            if let Some(p) = &c.plugin
+                && checked.insert((&p.plugin, &p.version))
+                && !self.has_plugin(p)
+            {
+                return Err("Add the plugin to this project before placing its components.");
+            }
+        }
+        Ok(())
     }
     pub fn can_rotate(&self) -> bool {
         if self.is_read_only() {
@@ -566,9 +608,8 @@ impl<O: ProjectObserver> Editor<O> {
         self.delete();
     }
     fn paste_circuit(&mut self, clip: Circuit, offset: Point) {
-        if !self.allowed_components(&clip) {
-            self.project_error =
-                Some("Pasting would create a missing or recursive subcircuit.".into());
+        if let Err(error) = self.allowed_components(&clip) {
+            self.project_error = Some(error.into());
             return;
         }
         self.cancel_gesture();
@@ -650,6 +691,14 @@ impl<O: ProjectObserver> Editor<O> {
     }
     pub fn place(&mut self, at: Point) {
         if !self.allow_edit() {
+            return;
+        }
+        if let Some(p) = &self.template.plugin
+            && !self.has_plugin(p)
+        {
+            self.project_error =
+                Some("Add the plugin to this project before placing its components.".into());
+            self.revalidate_placement();
             return;
         }
         if let Kind::Subcircuit(id) = self.template.kind

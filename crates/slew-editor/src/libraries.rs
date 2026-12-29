@@ -1,6 +1,8 @@
 //! Native snapshot transactions and legacy editable library groups.
+mod removal;
 mod update;
 use crate::{EditSession, Editor, editor::ProjectObserver};
+pub use removal::*;
 use slew_core::{
     AgentIdKind as Tag, CircuitDefinition, CircuitLibrarySource, CircuitOrigin, Id, Kind,
     LibraryImport, MAX_CIRCUIT_ITEMS, MAX_PROJECT_ITEMS, Project,
