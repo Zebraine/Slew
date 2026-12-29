@@ -495,14 +495,34 @@ class ProjectSnapshot(_Session, _Seed):
     circuits: list[CircuitSnapshot]
     plugin_sources: list[PluginSourceInfo]
 
+CheckScope: TypeAlias = Literal["definition", "hierarchy"]
+CheckDetail: TypeAlias = Literal["ports", "cycles", "all"]
+ReleaseCapability: TypeAlias = Literal["never", "possible", "unknown"]
+
+class PhysicalPull(TypedDict):
+    """A resistor on a net without a reliable bit mapping."""
+
+    component_id: int
+    port_index: int
+    value: Literal["zero", "one", "error"]
+
 class _Location(TypedDict, total=False):
     """Optional net, port and affected bits or conflicting widths."""
 
     net_id: int
     port: int
-    bits: list[int]
     bit_indices: list[int]
     widths: list[int]
+    skipped_checks: list[str]
+    pulls: list[PhysicalPull]
+    root_circuit_id: int
+    circuit_ids: list[int]
+    cross_sheet: bool
+    instance_paths: list[list[int]]
+    instance_path: list[int]
+    field: str
+    actual: int
+    limit: int
     endpoints: list[CheckEndpoint]
     aliases: list[BitWitness]
 
@@ -520,12 +540,12 @@ class CheckEndpoint(TypedDict):
     declared_width: int | None
 
 class DriverWitness(TypedDict):
-    """None denotes an opaque output without a release contract."""
+    """One output drive and its structural ability to release a bit."""
 
     component_id: int
     port_index: int
     source_bit: int
-    can_release: bool | None
+    release_capability: ReleaseCapability
 
 class BitContact(TypedDict):
     """A local endpoint and bit on the aliased line."""
@@ -564,17 +584,82 @@ class CheckSummary(TypedDict):
     errors: int
     warnings: int
 
-class _CycleEvidence(TypedDict, total=False):
-    """Definition-local structural witnesses and exclusions."""
+class CycleMember(TypedDict):
+    """Component identity qualified by its definition and instance path."""
 
-    analysis: str
-    cycles: list[JsonObject]
-    boundaries: list[JsonObject]
-    coverage_gaps: list[JsonObject]
+    instance_path: list[int]
+    circuit_id: int
+    component: int
+
+class CycleEndpoint(CycleMember):
+    """One bit of a local terminal and its physical net."""
+
+    port: int
+    bit: int
+    net_id: int
+
+CycleHop = TypedDict(
+    "CycleHop",
+    {
+        "kind": Literal["net", "component", "interface"],
+        "from": CycleEndpoint,
+        "to": CycleEndpoint,
+    },
+)
+
+class CycleWitness(TypedDict):
+    """One conservative feedback group and an ordered closed walk."""
+
+    root_circuit_id: int
+    circuit_id: int
+    circuit_ids: list[int]
+    components: list[int]
+    members: list[CycleMember]
+    instance_paths: list[list[int]]
+    cross_sheet: bool
+    structural: Literal[True]
+    path: list[CycleHop]
+
+class AnalysisBoundary(CycleMember):
+    """An intentional stop in dependency discovery."""
+
+    kind: Literal["external_input", "state", "interaction", "subcircuit", "plugin"]
+    port: int | None
+    net_id: int | None
+
+class _GapDetails(TypedDict, total=False):
+    """Cause-specific fields for excluded nets and traversal failures."""
+
+    widths: list[int]
+    skipped_checks: list[str]
+    field: str
+
+class CoverageGap(_GapDetails):
+    """A net, component or traversal excluded from feedback analysis."""
+
+    kind: Literal[
+        "width_mismatch", "unsupported_component", "invalid_project", "hierarchy_limit"
+    ]
+    circuit_id: int
+    instance_path: list[int]
+    component: int | None
+    port: int | None
+    net_id: int | None
+
+class _CycleEvidence(TypedDict, total=False):
+    """Structural witnesses and exclusions returned for cycles and all."""
+
+    analysis: Literal[
+        "conservative_local_dependencies", "conservative_hierarchy_dependencies"
+    ]
+    cycles: list[CycleWitness]
+    boundaries: list[AnalysisBoundary]
+    coverage_gaps: list[CoverageGap]
 
 class CheckResult(_CycleEvidence):
     """Successful inspection can still report circuit errors. Check result["ok"]."""
 
+    scope: CheckScope
     ok: bool
     summary: CheckSummary
     diagnostics: list[Diagnostic]
@@ -3018,9 +3103,10 @@ class Project(AbstractContextManager[Project]):
         self,
         circuit: Selector | None = None,
         *,
-        detail: Literal["ports", "cycles", "all"] | None = None,
+        detail: CheckDetail | None = None,
+        scope: CheckScope = "definition",
     ) -> CheckResult:
-        """Read electrical diagnostics. Check result["ok"] for circuit errors."""
+        """Check separate definitions or trace the hierarchy rooted at circuit or main."""
 
     def render(
         self,

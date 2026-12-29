@@ -151,7 +151,11 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
         project.save()
         project.convert("copy.lrs")
     with client.open("copy.lrs") as project:
-        assert project.check()["ok"]
+        assert project.check()["scope"] == "definition"
+        checked = project.check(circuit="Top", detail="all", scope="hierarchy")
+        assert checked["ok"] and checked["scope"] == "hierarchy"
+        assert checked["boundaries"][0]["kind"] == "plugin"
+        assert checked["coverage_gaps"] == [] and checked["cycles"] == []
     try:
         client.open("../outside.lrs")
     except sdk.CliError as error:
@@ -1868,6 +1872,19 @@ p.reset_appearance(1)
 infer:s.PlanOp={"op":"auto_partition","circuit":1,"appearance":{"kind":"default"},"eligibility":{"include":[{"id":1}],"exclude_kinds":["Button"]},"policy":{"subcircuits":{"max_external_ports":2}}}
 manual:s.PatchOp={"op":"auto_partition","circuit":1,"groups":[{"name":"A","components":[{"id":1}],"appearance":{}}]}
 p.extract_subcircuit("Box",[{"id":2}],appearance={"kind":"default"},boundaries=[{"endpoint":{"id":1,"port":0},"bits":1,"output":True}])
+def electrical(project:s.Project,output:s.DriverWitness)->None:
+    summary:s.CheckResult=project.check(circuit=1,scope="hierarchy",detail="all")
+    scope:s.CheckScope=summary["scope"]
+    release:s.ReleaseCapability=output["release_capability"]
+    if "cycles" in summary:
+        cycle:s.CycleWitness=summary["cycles"][0]
+        hop:s.CycleHop=cycle["path"][0]
+        end:s.CycleEndpoint=hop["from"]
+        path:list[int]=end["instance_path"]
+    if "boundaries" in summary:
+        boundary:s.AnalysisBoundary=summary["boundaries"][0]
+    if "coverage_gaps" in summary:
+        gap:s.CoverageGap=summary["coverage_gaps"][0]
 def review(plan:s.PlanResult)->None:
     if "resolved_op" in plan:
         p.append(plan["resolved_op"])
@@ -1915,6 +1932,15 @@ if "diff" in result:
 "#;
     let negative = r#"import slew as s
 p=s.PatchBuilder()
+bad_scope:s.CheckScope="all"
+bad_detail:s.CheckDetail="nets"
+bad_capability:s.ReleaseCapability=None
+def bad_check(project:s.Project)->None: project.check(scope="subtree")
+def old_driver(driver:s.DriverWitness)->None: print(driver["can_release"])
+def bad_hop(hop:s.CycleHop)->str: return hop["to"]["bit"]
+def bad_cycle(c:s.CycleWitness)->str: return c["members"][0]["instance_path"]
+def bad_boundary(b:s.AnalysisBoundary)->int: return b["kind"]
+def bad_gap(g:s.CoverageGap)->int: return g["component"]
 p.extract_subcircuit("Missing",[{"id":1}])
 p.auto_partition(1,appearance={"kind":"auto"})
 infer:s.PatchOp={"op":"auto_partition","circuit":1,"appearance":{}}
