@@ -662,7 +662,7 @@ with managed() as ctx:
 
 Use `sim.open()` for the main circuit or `sim.open(circuit)` to select a root by name or ID. Both use Stable simulation. If you call `sim.set_enabled(False)`, finish pending input changes with `sim.settle()` before ticking. To inspect one Stable batch at a time, call `result = sim.step()` and check `result["state"]["pending_count"]`.
 
-Use `state(watch=["Y"])` for an ordered watch list. A watch selector can include an instance `path` and a numeric `port` or routing name such as `"cin"`. Exact names win, followed by a unique case-insensitive match. Full state reports `error` and compact state reports `failure`. Four-state signals expose `bits`, `binary` and `number`. An X or E bit makes `number` equal to `None`. To stop early, pass `until={"target": 3, "op": "eq", "value": 3}` to `run` and inspect `stop_reason`. A run can write a new waveform with `vcd={"output": "wave.vcd"}` and watched signals.
+Use `state(watch=["Y"])` for an ordered watch list. A watch selector can include an instance `path` and a numeric `port` or routing name such as `"cin"`. Exact names win, followed by a unique case-insensitive match. Four-state signals expose `bits`, `binary` and `number`. An X or E bit makes `number` equal to `None`. For a bounded predicate, call `sim.run(16, until={"target": 3, "op": "eq", "value": 3})`. A run can write a new waveform with `vcd={"output": "wave.vcd"}` and watched signals.
 
 Checkpoints retain settled instance state in memory. A fork owns an independent project session. `test` and `batch` use isolated runtimes. Check `passed` for assertion failures. Truth tables and equivalence use `bitslice64` on acyclic, width-matched combinational definitions. Equivalence exhausts binary assignments through 16 free bits, then uses deterministic sampling for wider designs. Inspect `proof` before interpreting a match. `samples` caps random samples and additional deterministic vectors can increase the total. Explicit truth-table vectors bypass `limit` and have their own 4096-row cap. Probe-based equivalence exposes `output_probes` on both circuit records.
 
@@ -722,23 +722,48 @@ The renderer rounds each ink box outward to integer world coordinates. A box may
 
 ### Observe selected instances
 
+Full and compact states, controls, runs, RAM writes and checkpoint operations expose `fault: RuntimeFault | None`. A fault includes `reason`, numeric instance `path`, `message` and, when known, `component`. A topology fault includes `topology["reason"]`. Check `CliError.details` for the same fault and an `ExecutionReport` on runtime errors. Runs, observations and faulted results always include the report. Use `report=True` on other operations to inspect Stable batches, evaluations, sampling, plugin and memory work and pending status. Reads retain the previous counters.
+
 For an open simulation with an instance named U, read the current subtree and page through its anomalous ports. Keep the state unchanged while paging.
 
 ```python
-obs = {"issues": ["x", "e", "width_mismatch"], "scope": "subtree", "limit": 100}
+from slew import ObserveRequest
+
+obs: ObserveRequest = {"issues": ["x", "e", "width_mismatch"], "scope": "subtree", "limit": 100}
 while True:
     state = sim.state(path=["U"], observe=obs)
-    for issue in state["issues"]:
+    for issue in state.get("issues", []):
         print(issue["path"], issue["net"], issue["driver"], issue["resolved"], issue["bit_indices"])
-    offset = state["observation"]["next_offset"]
-    if offset is None:
+    page = state.get("observation")
+    if page is None or "next_cursor" not in page:
         break
-    obs["offset"] = offset
+    obs["cursor"] = page["next_cursor"]
 ```
+
+`ObservationPage` includes `limit`, `returned` and `truncated`. Only `sim.state` accepts a cursor. Reuse the same live session, root, instance path, scope and issue set. The page size may change. Any mutation, including reset or restore, invalidates previous cursors even when ticks and steps are unchanged. Malformed, stale and mismatched tokens raise `CliError` with code `invalid_arguments`. Remove `cursor` before starting another observation. Isolated tests and batch cases can return a bounded observation but their private runtimes cannot be paged after disposal.
 
 Scope defaults to `"circuit"`. Width mismatches are separate from ordinary X values. Each issue also gives its component, port, tick, step and pending status. Watches retain their order and repeated values. Observation never advances simulation.
 
-Use `sim.step(observe=obs, report=True)` for one pending batch or `sim.settle(observe=obs, report=True)` to finish pending work. Both accept `path`. Reset the page offset after changing state. Read `report` for Stable batches, evaluations and pending work. A `fault` gives a reason, instance path and component when available. Check `CliError.details` for a rejected call. In a clocked project, `sim.run(1, path=["U"], observe=obs, include_state=True, state_scope="selected")` returns the selected child in `state`. The default `state_scope="root"` retains root state. See [observation fields](cli.md#scope-observations-and-read-stable-progress).
+Use `sim.step(path=["U"], report=True)` for one pending batch or `sim.settle(path=["U"], report=True)` to finish pending work. In a clocked project, `sim.run(1, path=["U"], include_state=True)` returns the selected child in `state`. Pass `state_scope="root"` to include the root instead. Supplying `state_scope` without `include_state=True` raises `ValueError`. See the [observation contract](cli.md#scope-observations-and-read-stable-progress).
+
+### Require a match by a deadline
+
+`sim.run()` defaults to one tick. Without `until`, use 1–1,000,000 ticks. With `until`, supply 0–1,000,000 ticks explicitly. Zero tests only the initial settled boundary. A match is required by default. The SDK rejects either value of `require_match` without `until`.
+
+```python
+from slew import CliError
+
+try:
+    result = sim.run(16, until={"target": 3, "op": "eq", "value": 3}, watch=[3], trace_window=4)
+except CliError as error:
+    if error.code != "deadline_expired":
+        raise
+    print(error.details.get("deadline"), error.details.get("recent_trace"))
+else:
+    print(result["stop_reason"], result.get("matched_condition"), result["fault"])
+```
+
+The elapsed ticks remain committed on `deadline_expired`. The error retains the [final run evidence](cli.md#run-to-a-deadline). With `require_match=False`, expiration succeeds with `stop_reason="tick_limit"` and an expired `deadline`. Only a match adds `matched_condition`. A runtime fault or propagation limit takes precedence over expiration.
 
 ### Follow one committed bit through an instance
 
@@ -810,13 +835,13 @@ from slew import step
 
 target = {"id": 3, "port": "in"}
 stop = {"target": target, "op": "eq", "value": 3}
-steps = [step.run(32, until=stop, require_match=True), step.assert_signal(target, "eq", 3)]
+steps = [step.run(32, until=stop), step.assert_signal(target, "eq", 3)]
 report = sim.test(steps, watch=[target], trace_window=16)
 if not report["passed"]:
     print(report["failure"])
 ```
 
-`step` builds ordinary mappings. Raw dictionaries still work. Use exactly one operation per step, including `step.tick()`, `step.step()` for pending batches, `step.settle()`, `step.set_input(...)`, `step.plugin_action(...)`, `step.memory_write(...)`, `step.assert_memory(...)` or `step.reset()`. A run step requires `ticks`. The default `until` is an early stop and an unmatched limit can pass. Require a match to fail that step explicitly. Initial settled values count. Live `sim.run` returns `deadline` for a predicate. Test `deadlines` contains executed predicate outcomes, observed operands, `matched_leaves` indices and elapsed ticks.
+`step` builds ordinary mappings. Raw dictionaries still work. Use exactly one operation per step, including `step.tick()`, `step.step()` for pending batches, `step.settle()`, `step.set_input(...)`, `step.plugin_action(...)`, `step.memory_write(...)`, `step.assert_memory(...)` or `step.reset()`. A run step requires `ticks`. With `until`, missing the deadline fails the step by default. Inspect `failure` for the `TestFailure` and its `deadline`. Set `require_match=False` to continue after recording an expired deadline. Initial settled values count. Live `sim.run` returns `deadline` for a predicate. Test `deadlines` contains executed predicate outcomes, observed operands, `matched_leaves` indices and elapsed ticks.
 
 Use `sim.run(..., trace_window=16)` or `sim.test(..., trace_window=16)` with a watch list to retain recent samples in `trace`. Live `sample_every` keeps periodic samples there and the window in `recent_trace`. Each record includes absolute simulator `tick`, `relative_tick`, `batch`, `settled`, watch `values` and `step_index` (None for live or initial samples). Several unsettled records can share a tick. The window accepts zero to disable capture, up to 4096 samples and 65536 values. Failure traces default to 16 samples in tests.
 

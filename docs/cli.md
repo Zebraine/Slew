@@ -74,9 +74,27 @@ Choose `measured` for `label_source:"renderer_measured"`. The renderer uses host
 
 - Supply a nonempty subset of `x`, `e`, `width_mismatch`. Scope defaults to `circuit` for just the selected instance. `subtree` includes descendants. Observation reads the current values without settling or ticking. A pending snapshot can change on the next batch.
 - Each `issues[]` record identifies the `issue`, numeric instance `path`, definition `circuit`, local `net`, `component`, `port`, `driver` (nullable), `resolved` signal, LSB-based `bit_indices`, `tick`, `step` and `pending`. Width conflicts are classified separately even when they produce X. A watch list retains its order, duplicates and unchanged values.
-- `observation` returns `limit` (1–4096, default 100), `offset` (default 0), `truncated` and a nullable `next_offset`. To continue, use that offset in `simulation_state` with the same scope and filter before changing the state.
-- Use `report:true` on step or settle for Stable counters even without a filter. Runs and filtered reads also include `report`. It records `batches`, `evaluations` of compiled instructions, instance and node counts, state samples, plugin and memory work, `pending_count`, `pending`, `settled` and `limited`. A read returns retained counters. A step or settle with no work reports zero batches. On failure, look for `fault` with `reason`, `path`, nullable `component` and `message` alongside the legacy error string or under `error.details`. A successful report has `fault:null`.
-- For `simulation_run`, `include_state:true` returns the root by default. Set `state_scope:"selected"` to return the instance at `path`. The shell equivalents are `sim run --path '["U"]' --observe '{"issues":["e"]}' --include-state --state-scope selected`. Observation applies to the run's final state.
+- Each `observation` page reports `limit` (1–4096, default 100), `returned` and `truncated`. For a truncated live page, copy the opaque `next_cursor` into `observe.cursor` on **`simulation_state` only**. The final page omits `next_cursor`. Page size and watches may change. The session, runtime generation, root, resolved instance path, scope, set of issues, ticks, steps and pending count must match. Filter order and repetition have no effect.
+- A changed input or plugin action, RAM write, pause or resume, propagation, clock advance, reset, restore or runtime replacement invalidates previous pages. A restore invalidates them even when the counters are identical. A rejected memory allocation rolls the generation back with the state. Malformed, stale and mismatched cursors, continuation on a command and the old `offset` field return `invalid_arguments`.
+- For `simulation_run`, `include_state:true` defaults to `state_scope:"selected"`. The nested `state` follows `path`. To include the root while observing the child, use `sim run FILE.lrs --path '["U"]' --observe '{"issues":["e"]}' --include-state --state-scope root`. Supplying `state_scope` without `include_state:true` is invalid.
+
+Full and compact states, control results, runs, RAM writes and checkpoint metadata use `fault` throughout. A healthy boundary returns `fault:null`. A fault gives a numeric instance `path`, `message` and `reason` of `topology`, `hierarchy_requires_project`, `invalid_project`, `plugin` or `propagation_limit`. The host omits `component` when the engine has no component ID. A topology fault includes `topology.reason`, for example `width_mismatch` or `feedback`. Stable currently supplies no port index on this fault. Runtime tool errors carry the same `fault` and `report` in `error.details`.
+
+Use `report:true` on open, state, controls, RAM writes, checkpoint, restore, test or batch. Runs, observations and faulted results always include `report`. It records `batches`, `evaluations`, `instances`, `inlined_instances`, `compiled_nodes`, `folded_nodes`, `state_samples`, `sampled_components`, `evaluated_plugins`, `sampled_plugins`, `evaluated_memories`, `pending_count`, `pending`, `settled` and `limited`. A read returns retained counters. A step or settle with no work reports zero batches. A checkpoint saves the counters with the fault and state.
+
+Open, tick, reset, input, plugin and enable controls observe the root. RAM writes observe the target instance. An isolated test observes its own root. A batch applies `observe` and `report` to each case unless overridden there. A private runtime is discarded after its result, so truncated test observations have no continuation cursor. Increase `limit` within the page budget to inspect more issues.
+
+### Run to a deadline
+
+A live run without `until` advances one tick by default and accepts 1–1,000,000 ticks. With `until`, supply `ticks` explicitly (0–1,000,000). The initial settled boundary counts. Zero checks that boundary alone. Supplying either value of `require_match` without `until` is invalid.
+
+```sh
+slew-cli sim run examples/cli/counter.lrs --ticks 16 --watch '[3]' --until '{"target":3,"op":"eq","value":3}'
+```
+
+With `until`, `require_match` defaults to true. A match returns `stop_reason:"condition_matched"` and `matched_condition`. An unmet deadline returns `deadline_expired` after the elapsed ticks have committed. Inspect `error.details` for `deadline`, `ticks`, `ticks_advanced`, `stop_reason:"tick_limit"`, `fault`, `report` and final watches or pins and probes. Requested state, trace, observations and any published VCD metadata are retained there. Use `require_match:false` (shell `--require-match false`) for an optional early stop. Expiration then succeeds with `deadline.expired:true` and `stop_reason:"tick_limit"`. Only matched results include `matched_condition`.
+
+Runtime faults take precedence over deadline checks. A propagation limit returns `stop_reason:"propagation_limit"` with fault evidence. A plugin execution error carries the fault in the tool error details. Neither outcome counts as an expired predicate.
 
 ### Filter rows and compare interfaces
 
@@ -148,6 +166,7 @@ Verify that `protocol` is the integer 2 and `ok` is a boolean before accessing `
 | `invalid_settings` | Configuration version, value ranges and unknown fields in the [preferences file](desktop.md#frame-pacing-themes-and-preferences) |
 | `conflict`, `path_outside_root`, `partial_project` | Existing target or changed revision, link destinations, import warnings |
 | `unknown_session`, `simulation_not_open`, `not_settled` | Session lifetime, active simulation root and pending propagation |
+| `deadline_expired` | Unmet required predicate and [final run evidence](#run-to-a-deadline) |
 | `plugin_unavailable`, `plugin_error` | Wasm source, tool definition and runtime diagnostics |
 | `python_unavailable`, `script_failed`, `script_timeout` | Interpreter selection and captured output under `error.details` |
 
@@ -172,13 +191,13 @@ Save the following as `counter-test.json` and run `slew-cli sim test counter-tes
 
 Each step has one operation. Use `setup` to load RAM, drive inputs or invoke plugin actions before sampling. Use `vcd` with a new `output` path for a waveform. For a batch, replace `steps` with `cases` containing individual named step lists. `sim test suite.json --jobs 4` runs independent cases and returns them in input order. Give every waveform its own output path. See the [typed test and simulation interfaces](https://github.com/Zebraine/slew/blob/main/crates/slew-cli/python/slew.pyi) for step fields and result shapes.
 
-A `run` step requires `ticks`. Its optional `until` predicate is an early stop by default. Reaching the limit without a match can still pass. To make that a failed step, use the following operation in `simulation_test` or a `simulation_batch` case.
+A `run` step always requires `ticks`. The [same predicate and deadline rules](#run-to-a-deadline) apply in `simulation_test` and each `simulation_batch` case. An unmet required predicate fails the step with `passed:false` and a `failure` containing `deadline`. This field describes a test failure. A runtime fault instead produces a tool error or a case with `status:"error"` and `error.details.fault`. For an optional early stop, record the deadline and continue as follows.
 
 ```json
-{"run":{"ticks":32,"until":{"target":{"id":3,"port":"in"},"op":"eq","value":3},"require_match":true}}
+{"run":{"ticks":32,"until":{"target":{"id":3,"port":"in"},"op":"eq","value":3},"require_match":false}}
 ```
 
-The initial settled boundary counts. With `until`, zero ticks checks only that boundary. Live `simulation_run` returns `deadline` with the tick budget, ticks advanced, `matched`, `expired`, zero-based `matched_leaves` and the final observed and previous operands in `leaves`. Test `deadlines` adds the step and tick location for each executed predicate. Every leaf samples each boundary, including temporal predicates inside groups.
+Each `deadline` records the tick budget, ticks advanced, `require_match`, `matched`, `expired`, zero-based `matched_leaves` and the final observed and previous operands in `leaves`. The test’s `deadlines` list adds the step and tick location for each executed predicate. Every leaf samples each boundary, including temporal predicates inside groups.
 
 - `sim run --trace-window N` and `sim test --trace-window N` set `trace_window`. Supply `watch` for samples. A window retains up to 4096 records and 65536 signal values. Zero disables the window. Without a request, isolated failures retain the last 16 records. Live runs can combine periodic `sample_every` output in `trace` with a rolling `recent_trace`. With only a window, `trace` contains that window.
 - Records include `step_index` (null for initial and live samples), absolute simulator `tick`, `relative_tick` since run or test start, simulator `batch`, `settled` and binary `values` in watch order. Manual batches and unpropagated input changes can share a tick. The simulator tick can restart at reset while relative test time continues.
@@ -206,7 +225,7 @@ Use named fields for operations, prefixes, selectors, policies and cases. Keep a
 
 Call `component_catalog` for built-ins. The old name `project_catalog` is rejected. Use `east`, `south`, `west` and `north` for directions throughout the protocol, including component and symbol `facing`, `label_facing`, circuit label `up`, port `side` and layout `previous_facing`. Button label placement also allows `center`. User labels and plugin property strings retain their exact spelling.
 
-A signal target accepts numeric `port` or a routing name from `project_netlist`, such as `cin`. Resolution prefers exact spelling, then a unique case-insensitive match. Omission retains the first driven port or port zero. Full state uses `error` and compact state uses `failure`.
+A signal target accepts numeric `port` or a routing name from `project_netlist`, such as `cin`. Resolution prefers exact spelling, then a unique case-insensitive match. Omission retains the first driven port or port zero. Both projections use the [same runtime fault](#scope-observations-and-read-stable-progress).
 
 If you disable automatic propagation with `simulation_set_enabled`, use `simulation_settle` to finish pending input changes before ticking. For a closer look, `simulation_step` processes one pending Stable batch and returns `state.pending_count`.
 

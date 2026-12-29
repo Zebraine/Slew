@@ -37,6 +37,8 @@ W6 keeps static checking definition-local by default and makes rooted hierarchy 
 
 W7 makes [metrics](../cli.md#inspect-layout) comparable by reporting the query and ranking all physical nets by wire length, span and ID. Continue a bounded page on one unchanged definition. Plans and patches inspect normalized candidates with the same defaults. Label analysis is optional. Keep geometric estimates in core and use the editor's document text operations and headless renderer for measured ink. Record resolved host fonts and round outward in world units. Component geometry defaults to estimates. Runtime values stay outside both modes.
 
+W8 gives live state, controls and checkpoints one [runtime fault and execution report](../cli.md#scope-observations-and-read-stable-progress). Preserve assertion and deadline failures separately in test results. Bind observation cursors to one live runtime generation and resolved scope. Only a state read can continue a page. When requested, full state defaults to the selected instance. An `until` predicate requires an explicit tick budget. A match is [required by default](../cli.md#run-to-a-deadline). Runtime faults take priority over expiration.
+
 Script authors continue to choose routing and layout policies. Native `.lrs` v1, component schema numbering, Wasmtime ABI 5, Stable simulation, host preferences and configuration patch hashes remain independent. Keep the headless crate boundaries and safe Rust requirements.
 
 ## Consequences
