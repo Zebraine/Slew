@@ -154,7 +154,9 @@ pub fn route_fixed(
         Some(RouteStyle::Wire),
         !constraints.taps.is_empty(),
     )?;
-    Layout::new(circuit, &nets).constrained(&terminals, guide, constraints)
+    let mut layout = Layout::new(circuit, &nets);
+    layout.exclude(&constraints.keepouts, &terminals);
+    layout.constrained(&terminals, guide, constraints)
 }
 
 /// A guide requests wires between the exact ports, even under a tunnel fallback
@@ -238,6 +240,14 @@ fn resolve<'a>(
     Ok((terminals, bits))
 }
 
+/// Inclusive world-space obstruction. A label has separate diagnostic provenance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Keepout {
+    pub min: Point,
+    pub max: Point,
+    pub label: bool,
+}
+
 #[derive(Clone, Copy)]
 struct Rect {
     min: Point,
@@ -283,71 +293,124 @@ fn routable(p: Point) -> bool {
     on_grid(p) && p.x.unsigned_abs() <= 1_000_000 && p.y.unsigned_abs() <= 1_000_000
 }
 
+#[derive(Clone, Default)]
+struct Columns {
+    by_x: BTreeMap<i32, Vec<(usize, i32)>>,
+    wide: Vec<usize>,
+}
+
+impl Columns {
+    fn insert(&mut self, i: usize, rect: Rect) {
+        let lo = rect.min.x.div_euclid(100);
+        let hi = rect.max.x.div_euclid(100);
+        if hi - lo > 32 {
+            self.wide.push(i);
+        } else {
+            for col in lo..=hi {
+                self.by_x.entry(col).or_default().push((i, lo));
+            }
+        }
+    }
+
+    // Visit each rectangle only in its first column shared with the query.
+    fn candidates(&self, area: Rect) -> impl Iterator<Item = usize> {
+        let first = area.min.x.div_euclid(100);
+        self.by_x
+            .range(first..=area.max.x.div_euclid(100))
+            .flat_map(move |(&col, indices)| {
+                indices
+                    .iter()
+                    .filter_map(move |&(i, lo)| (col == first || col == lo).then_some(i))
+            })
+            .chain(self.wide.iter().copied())
+    }
+}
+
 struct Layout<'a> {
     circuit: &'a Circuit,
     nets: &'a Connectivity<'a>,
     pins: BTreeMap<Point, usize>,
     wires: WireIndex<'a>,
     bodies: Vec<(Id, Rect)>,
+    keepouts: Vec<(Rect, bool)>,
     off_grid: bool,
     attempts: std::cell::RefCell<Attempts>,
     costs: search::Costs<'a>,
-    body_columns: BTreeMap<i32, Vec<usize>>,
-    wide: Vec<usize>,
+    body_index: Columns,
+    keepout_index: Columns,
 }
 
 impl<'a> Layout<'a> {
     fn new(circuit: &'a Circuit, nets: &'a Connectivity<'a>) -> Self {
         let off_grid = nets.terminals.iter().any(|t| !on_grid(t.point))
             || circuit.wires.iter().any(|w| !on_grid(w.a) || !on_grid(w.b));
-        let mut body_columns = BTreeMap::<_, Vec<_>>::new();
-        let mut wide = Vec::new();
+        let mut body_index = Columns::default();
         let bodies: Vec<_> = circuit
             .components
             .iter()
             .map(|c| (c.id, Rect::body(c)))
             .collect();
         for (i, (_, body)) in bodies.iter().enumerate() {
-            let lo = body.min.x.div_euclid(100);
-            let hi = body.max.x.div_euclid(100);
-            if hi - lo > 32 {
-                wide.push(i);
-            } else {
-                for col in lo..=hi {
-                    body_columns.entry(col).or_default().push(i);
-                }
-            }
+            body_index.insert(i, *body);
         }
         Self {
             circuit,
             attempts: Default::default(),
             costs: search::Costs::default(),
-            body_columns,
-            wide,
+            body_index,
+            keepout_index: Columns::default(),
             nets,
             pins: nets.terminals.iter().map(|t| (t.point, t.net)).collect(),
             wires: WireIndex::new(&circuit.wires),
             bodies,
+            keepouts: vec![],
             off_grid,
         }
+    }
+
+    fn exclude<'k>(
+        &mut self,
+        boxes: impl IntoIterator<Item = &'k Keepout>,
+        terminals: &[&Terminal<'_>],
+    ) {
+        // Exempt only rectangles covering a requested port, on this net only.
+        // A label can surround its pin by more than one grid step.
+        for k in boxes {
+            let rect = Rect::new(k.min, k.max);
+            if !terminals.iter().any(|t| rect.contains(t.point)) {
+                self.keepout_index.insert(self.keepouts.len(), rect);
+                self.keepouts.push((rect, k.label));
+            }
+        }
+    }
+
+    fn obstruction(&self, a: Point, b: Point) -> Option<Blocker> {
+        let segment = Rect::new(a, b);
+        if self.keepouts.is_empty() {
+            return None;
+        }
+        let (rect, label) = self
+            .keepout_index
+            .candidates(segment)
+            .map(|i| self.keepouts[i])
+            .find(|(r, _)| r.touches(segment))?;
+        Some(Blocker {
+            reason: if label { "label_keepout" } else { "keepout" },
+            bounds: Some((rect.min, rect.max)),
+            point: rect.nearest(b),
+            segment: (a, b),
+            component: None,
+            wire: None,
+            foreign_net: None,
+        })
     }
 
     fn clears_bodies(&self, a: Point, b: Point) -> bool {
         self.blocking_bodies(a, b).next().is_none()
     }
 
-    /// Visit a body only in its first column shared with the query.
     fn body_candidates(&self, area: Rect) -> impl Iterator<Item = usize> {
-        let first = area.min.x.div_euclid(100);
-        self.body_columns
-            .range(first..=area.max.x.div_euclid(100))
-            .flat_map(move |(&col, indices)| {
-                indices
-                    .iter()
-                    .copied()
-                    .filter(move |&i| col == first || col == self.bodies[i].1.min.x.div_euclid(100))
-            })
-            .chain(self.wide.iter().copied())
+        self.body_index.candidates(area)
     }
 
     fn owns_port(&self, i: usize, p: Point) -> bool {

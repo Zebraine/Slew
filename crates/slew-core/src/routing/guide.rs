@@ -224,6 +224,19 @@ impl Layout<'_> {
         guide: Option<&RouteGuide>,
         constraints: &RouteConstraints,
     ) -> Result<Route, RouteError> {
+        if !constraints.approach.is_empty()
+            && !matches!(
+                guide.and_then(|g| g.trunk.as_ref()),
+                Some(RouteTrunk::X(_) | RouteTrunk::Y(_))
+            )
+        {
+            return Err(RouteError::InvalidGuide {
+                off_grid: false,
+                reason: "A root approach needs an axis corridor.",
+                waypoint: None,
+                point: None,
+            });
+        }
         if constraints.taps.is_empty() && guide.is_none() {
             return self.tree_from(terminals, true);
         }

@@ -44,6 +44,7 @@ impl Layout<'_> {
                     let wire = Wire { id: 0, a: x, b: y };
                     let interior = |p| p != a && p != end && wire.contains(p);
                     self.clears_bodies(x, y)
+                        && self.obstruction(x, y).is_none()
                         && !self.pins.keys().copied().any(interior)
                         && !self.circuit.wires.iter().any(|w| {
                             (wire.horizontal() == w.horizontal() && w.contains(x) && w.contains(y))

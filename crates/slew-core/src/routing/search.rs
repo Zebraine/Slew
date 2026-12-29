@@ -228,12 +228,15 @@ impl Leg<'_> {
 
     pub(super) fn can_stop(&self, p: Point) -> bool {
         // Either axis reports a nonzero cost or a prohibition on any foreign wire.
-        self.cost(p, Dir::Horizontal) == Some(0)
+        self.cost(p, Dir::Horizontal) == Some(0) && self.layout.obstruction(p, p).is_none()
     }
 
     /// Shared by direct segments and A*. Also check unsnapped contacts between
     /// grid points, where no turn or attachment is possible.
     fn step(&self, p: Point, q: Point, axis: Dir) -> Result<u64, Point> {
+        if let Some(b) = self.layout.obstruction(p, q) {
+            return Err(b.point);
+        }
         let mut penalty = 0;
         if self.layout.off_grid {
             let delta = q - p;
@@ -250,6 +253,9 @@ impl Leg<'_> {
     }
 
     pub(super) fn blocker(&self, a: Point, b: Point, at: Point, stop: bool) -> Blocker {
+        if let Some(blocker) = self.layout.obstruction(a, b) {
+            return blocker;
+        }
         let mut result = Blocker {
             reason: "foreign_contact",
             point: at,
@@ -506,12 +512,14 @@ impl Leg<'_> {
                     Ok(cost) => cost,
                     Err(at) => {
                         evidence.blocker_count += 1;
-                        if evidence.blockers.len() < 8
-                            && !evidence.blockers.iter().any(|b| b.point == at)
+                        if (evidence.blockers.len() < 8
+                            && !evidence.blockers.iter().any(|b| b.point == at))
+                            || (!self.layout.keepouts.is_empty()
+                                && self.layout.obstruction(p, q).is_some())
                         {
                             let blocker = self.blocker(p, q, at, false);
                             self.layout.attempts.borrow_mut().reject(&blocker);
-                            evidence.blockers.push(blocker);
+                            attempts::sample(&mut evidence.blockers, &blocker);
                         } else {
                             self.layout.attempts.borrow_mut().blocker_count += 1;
                         }

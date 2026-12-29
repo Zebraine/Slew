@@ -95,10 +95,25 @@ impl search::Leg<'_> {
         let mut taps = Vec::new();
         let mut branches = vec![];
         let fixed = exact.map_or(&[][..], |c| c.taps.as_slice());
-        for terminal in terminals {
+        for (i, terminal) in terminals.iter().enumerate() {
             self.source = terminal.net;
             let port = (terminal.component.id, terminal.index);
-            let path = if let Some(index) = fixed.iter().position(|(p, _)| *p == port) {
+            let path = if let Some(constraints) = exact.filter(|c| !c.approach.is_empty() && i == 0)
+            {
+                let approach = RouteGuide {
+                    waypoints: constraints.approach.clone(),
+                    trunk: None,
+                    ..guide.clone()
+                };
+                approach.validate(2, None)?;
+                let anchors =
+                    approach.anchors(terminal.point, self.goals[0].nearest(terminal.point))?;
+                self.check_stops(anchors.iter().skip(1))?;
+                let goals = std::mem::take(&mut self.goals);
+                let path = self.follow(&anchors, &approach)?;
+                self.goals = goals;
+                path.wires
+            } else if let Some(index) = fixed.iter().position(|(p, _)| *p == port) {
                 let at = fixed[index].1;
                 let failure = |e: RouteError| e.at_tap(index, port, at);
                 if !self.goals.iter().any(|g| g.contains(at)) {

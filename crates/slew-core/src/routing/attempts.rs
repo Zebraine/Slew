@@ -29,8 +29,9 @@ impl Attempts {
         self.blocker_count += other.blocker_count;
         self.samples
             .extend(other.samples.into_iter().take(32 - self.samples.len()));
-        self.blockers
-            .extend(other.blockers.into_iter().take(8 - self.blockers.len()));
+        for blocker in other.blockers {
+            sample(&mut self.blockers, &blocker);
+        }
     }
 
     pub(super) fn record(
@@ -55,8 +56,21 @@ impl Attempts {
     }
     pub(super) fn reject(&mut self, blocker: &Blocker) {
         self.blocker_count += 1;
-        if self.blockers.len() < 8 && !self.blockers.iter().any(|b| b.point == blocker.point) {
-            self.blockers.push(blocker.clone());
-        }
+        sample(&mut self.blockers, blocker);
+    }
+}
+
+// An early run of body contacts must not hide a subsequent sealed corridor.
+pub(super) fn sample(samples: &mut Vec<Blocker>, blocker: &Blocker) {
+    if samples.len() < 8 && !samples.iter().any(|b| b.point == blocker.point) {
+        samples.push(blocker.clone());
+    } else if matches!(blocker.reason, "keepout" | "label_keepout")
+        && !samples.iter().any(|b| b.reason == blocker.reason)
+        && let Some(old) = samples
+            .iter_mut()
+            .rev()
+            .find(|b| !matches!(b.reason, "keepout" | "label_keepout"))
+    {
+        *old = blocker.clone();
     }
 }

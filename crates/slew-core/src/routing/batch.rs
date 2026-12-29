@@ -26,8 +26,9 @@ pub enum TunnelMode {
     Auto,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct BatchConfig {
+    pub keepouts: Vec<Keepout>,
     pub preset: RoutePreset,
     pub tunnel_policy: TunnelMode,
     pub max_wire_span: Option<u32>,
@@ -38,6 +39,7 @@ pub struct BatchConfig {
 impl Default for BatchConfig {
     fn default() -> Self {
         Self {
+            keepouts: vec![],
             preset: RoutePreset::Balanced,
             tunnel_policy: TunnelMode::Never,
             max_wire_span: None,
@@ -67,6 +69,9 @@ pub enum TapSearch {
 
 #[derive(Clone, Debug, Default)]
 pub struct RouteConstraints {
+    pub keepouts: Vec<Keepout>,
+    /// Ordered stops from the root to its projected corridor junction.
+    pub approach: Vec<RouteWaypoint>,
     /// The caller orders this terminal first before resolution.
     pub fixed_root: bool,
     pub taps: Vec<((Id, usize), Point)>,
@@ -177,6 +182,12 @@ impl BatchConfig {
             !job.request.constraints.taps.is_empty(),
         )?;
         let mut layout = Layout::new(c, &topology);
+        layout.exclude(
+            self.keepouts
+                .iter()
+                .chain(&job.request.constraints.keepouts),
+            &terminals,
+        );
         let (crossing, turn) = match self.preset {
             RoutePreset::Compact => (3, 25),
             RoutePreset::LowCrossing => (80, 10),
@@ -195,7 +206,7 @@ impl BatchConfig {
         layout.attempts.get_mut().pass = decision.pass;
         layout.attempts.get_mut().reversed = decision.reversed;
         let result = (|| {
-            if job.request.constraints.fixed() {
+            if job.request.constraints.fixed() || !job.request.constraints.approach.is_empty() {
                 return layout.constrained(
                     &terminals,
                     job.request.guide.as_ref(),

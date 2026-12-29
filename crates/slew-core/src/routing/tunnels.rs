@@ -78,6 +78,8 @@ impl Layout<'_> {
             let (remaining, _) = resolve(&nets, &endpoints, None, None, false)?;
             let mut layout = Layout::new(&c, &nets);
             layout.costs = self.costs;
+            layout.keepout_index.clone_from(&self.keepout_index);
+            layout.keepouts.clone_from(&self.keepouts);
             layout.attempts.get_mut().pass = self.attempts.borrow().pass;
             layout.attempts.get_mut().reversed = self.attempts.borrow().reversed;
             let tree = layout.tree(&remaining);
@@ -121,6 +123,12 @@ impl Layout<'_> {
                 let previous = q;
                 q = q + step;
                 if !routable(q) {
+                    break;
+                }
+                if let Some(mut blocker) = self.obstruction(previous, q) {
+                    blocker.segment = (p, q);
+                    reject(&blocker);
+                    attempts::sample(blockers, &blocker);
                     break;
                 }
                 let mut rejection = Blocker {

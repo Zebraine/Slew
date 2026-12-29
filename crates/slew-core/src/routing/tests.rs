@@ -398,7 +398,7 @@ fn hybrid_thresholds_and_named_tunnels() {
             ..if policy == TunnelMode::Auto {
                 BatchConfig::default()
             } else {
-                config
+                config.clone()
             }
         };
         let plan = route_batch(&c, &jobs, &config).unwrap();
@@ -492,7 +492,7 @@ fn auto_can_tap_a_remote_stub_when_one_label_would_hit_a_foreign_wire() {
         std::slice::from_ref(&job),
         &BatchConfig {
             preset: RoutePreset::ZeroTunnel,
-            ..auto
+            ..auto.clone()
         },
     )
     .unwrap();
@@ -506,7 +506,7 @@ fn auto_can_tap_a_remote_stub_when_one_label_would_hit_a_foreign_wire() {
             &[pair],
             &BatchConfig {
                 max_wire_span: Some(1000),
-                ..auto
+                ..auto.clone()
             }
         ),
         Err(RouteError::InNet { index: 0, .. })
@@ -585,4 +585,51 @@ fn w3_checked_geometry_distinguishes_insulated_crossings_and_joins() {
         "self_contact"
     );
     assert!(polyline(&path, RouteCorner::Auto, true).is_ok());
+}
+
+#[test]
+fn keepouts_cover_unsnapped_steps_shortcuts_and_only_exempt_own_terminals() {
+    let mut c = Circuit::default();
+    let ports = [
+        pin(&mut c, 0, 0, Facing::East),
+        pin(&mut c, 180, 0, Facing::West),
+    ];
+    let mut constraints = RouteConstraints {
+        keepouts: vec![
+            Keepout {
+                min: Point::ZERO,
+                max: Point::new(22, 20),
+                label: true,
+            },
+            Keepout {
+                min: Point::new(75, -15),
+                max: Point::new(76, 15),
+                label: false,
+            },
+        ],
+        ..Default::default()
+    };
+    let route = route_fixed(&c, &ports, None, &constraints).unwrap();
+    assert!(route.wires.len() >= 3);
+    let k = constraints.keepouts[1];
+    assert!(
+        route
+            .wires
+            .iter()
+            .all(|&(a, b)| !Rect::new(a, b).touches(Rect::new(k.min, k.max)))
+    );
+    for label in [true, false] {
+        let barrier = Keepout {
+            min: Point::new(75, -500),
+            max: Point::new(76, 500),
+            label,
+        };
+        constraints.keepouts[1] = barrier;
+        let Err(RouteError::SearchFailed(e)) = route_fixed(&c, &ports, None, &constraints) else {
+            panic!()
+        };
+        assert!(e.blockers.iter().any(|b| b.reason
+            == if label { "label_keepout" } else { "keepout" }
+            && b.bounds == Some((barrier.min, barrier.max))));
+    }
 }
