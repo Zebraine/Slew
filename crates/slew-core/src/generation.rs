@@ -67,7 +67,14 @@ pub enum GateBasis {
     Nand,
 }
 
-/// Placement only. Both styles use the same minimizer, gates and item limits.
+/// Distinct signals physically shared by the compact layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sharing {
+    pub shared_terms: usize,
+    pub shared_inverters: usize,
+}
+
+/// Compact factors common logic after minimization. Item limits apply to both styles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SynthesisStyle {

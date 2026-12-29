@@ -411,3 +411,89 @@ fn compact_direct_rows_keep_reverse_fanout_and_constants_separate() {
     check(&mut board);
     equivalent(&mut board, "Standard", "Compact", 16);
 }
+
+#[test]
+fn compact_opcode_decoder_shares_terms_and_preserves_every_output() {
+    let flags: [&[usize]; 14] = [
+        &[3, 19, 23, 51, 55, 103, 111],
+        &[3],
+        &[35],
+        &[99],
+        &[103, 111],
+        &[103],
+        &[51],
+        &[19],
+        &[35, 23, 55],
+        &[99, 23, 55],
+        &[111],
+        &[3, 55],
+        &[103, 111, 55],
+        &[23],
+    ];
+    let inputs: Vec<_> = (0..7).rev().map(|i| format!("B{i}")).collect();
+    let outputs: Vec<_> = (0..flags.len()).map(|i| format!("Y{i}")).collect();
+    let mut table = json!({});
+    for (codes, name) in flags.iter().zip(&outputs) {
+        table[name] = (0..128)
+            .map(|v| json!(u8::from(codes.contains(&v))))
+            .collect();
+    }
+    let mut b = Board::new();
+    for basis in ["standard", "nand"] {
+        for form in ["sop", "pos"] {
+            for two in [false, true] {
+                let name = format!("{basis}_{form}_{two}");
+                let op = json!({"op":"synthesize_circuit","name":name,"style":"compact",
+                    "basis":basis,"form":form,"two_input_only":two,"inputs":inputs,"outputs":outputs,"table":table});
+                let result = b.patch(json!([op]), false).unwrap();
+                let change = &result["changes"][0];
+                let report = b
+                    .call(
+                        "project_metrics",
+                        json!({"circuit":name,"labels":"measured"}),
+                    )
+                    .unwrap();
+                let sheet = &report["circuits"][0];
+                assert_eq!(change["estimated_crossings"], sheet["wire_crossings"]);
+                assert_eq!(change["estimated_wires"], sheet["wires"]);
+                if name == "standard_sop_false" {
+                    assert!(change["shared_terms"].as_u64().unwrap() > 0);
+                    assert!(change["shared_inverters"].as_u64().unwrap() > 0);
+                    assert!(
+                        change["estimated_crossings"].as_u64().unwrap() < 270,
+                        "{change}"
+                    );
+                }
+                for issue in [
+                    "overlapping_components",
+                    "wire_body_collisions",
+                    "dangling_wire_ends",
+                    "boundary_hugging_wires",
+                    "label_overlaps",
+                    "wire_label_collisions",
+                ] {
+                    assert_eq!(sheet["layout"][issue], json!([]), "{name} {issue}");
+                }
+                let truth = b
+                    .call(
+                        "simulation_truth_table",
+                        json!({"circuit":name,"strategy":"binary"}),
+                    )
+                    .unwrap();
+                assert_eq!(truth["evaluated_vectors"], 128);
+                for row in truth["rows"].as_array().unwrap() {
+                    let code = inputs.iter().fold(0usize, |v, i| {
+                        v * 2 + row["inputs"][i].as_u64().unwrap() as usize
+                    });
+                    for (codes, n) in flags.iter().zip(&outputs) {
+                        assert_eq!(
+                            row["outputs"][n]["number"],
+                            u8::from(codes.contains(&code)),
+                            "{name} {code} {n}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

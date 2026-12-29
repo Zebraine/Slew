@@ -3,7 +3,7 @@ use super::*;
 use slew_core::CircuitDefinition;
 use slew_core::generation::{
     Analysis, Cell, Form, GateBasis, GenerationOptions, MAX_EXPRESSION_BYTES, Minimizer,
-    RebuildTarget, SynthesisStyle, analysis_pins,
+    RebuildTarget, Sharing, SynthesisStyle, analysis_pins,
 };
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -136,7 +136,7 @@ fn column(a: &mut Analysis, output: usize, path: &str, values: &Value) -> Result
 }
 
 impl Spec {
-    fn generate(&self) -> Result<(Circuit, Analysis)> {
+    fn generate(&self) -> Result<(Circuit, Analysis, Sharing)> {
         let (mut a, mode, columns) = match (&self.table, &self.expressions) {
             (Some(table), None) => (Analysis::default(), "table", table.len()),
             (None, Some(expressions)) if self.form.is_none() => {
@@ -206,7 +206,7 @@ impl Spec {
         // With complete, parsed columns the remaining failures are the shared
         // minimization budget and the generated item limit.
         Minimizer::default()
-            .generate_with_expressions(&a, options, || false)
+            .generate_with_stats(&a, options, || false)
             .map_err(|e| limit(mode, e))
     }
 
@@ -252,7 +252,7 @@ impl Spec {
         change: &mut Change,
     ) -> Result<()> {
         let target = self.target(project, aliases)?;
-        let (generated, resolved) = self.generate()?;
+        let (generated, resolved, sharing) = self.generate()?;
         let owner = self.install(project, aliases, ids, target, generated)?;
         if change.planning {
             let mut op = change.value.take();
@@ -265,7 +265,7 @@ impl Spec {
             }
             change.resolved = Some(op);
         }
-        change.value = self.summary(project.circuit(owner).unwrap(), &resolved)?;
+        change.value = self.summary(project.circuit(owner).unwrap(), &resolved, sharing)?;
         Ok(())
     }
 
@@ -357,7 +357,12 @@ impl Spec {
         Ok(owner)
     }
 
-    fn summary(&self, def: &CircuitDefinition, resolved: &Analysis) -> Result<Value> {
+    fn summary(
+        &self,
+        def: &CircuitDefinition,
+        resolved: &Analysis,
+        sharing: Sharing,
+    ) -> Result<Value> {
         let c = &def.circuit;
         let mut inputs = vec![];
         let mut outputs = vec![];
@@ -386,6 +391,8 @@ impl Spec {
             "mode":if self.table.is_some() {"table"} else {"expressions"},
             "basis":self.basis,"two_input_only":self.two_input_only,
             "inputs":inputs,"outputs":outputs,
+            "estimated_wires":c.wires.len(),"estimated_crossings":c.route_measurements().wire_crossings,
+            "shared_terms":sharing.shared_terms,"shared_inverters":sharing.shared_inverters,
             "counts":{"components":c.components.len(),"pins":inputs.len()+outputs.len(),"gates":gates,"wires":c.wires.len()}
         });
         if let Some(style) = self.style {

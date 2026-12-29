@@ -3,7 +3,7 @@ use super::{Error, MAX_EXPRESSION_BYTES, MAX_INPUTS, Result};
 const MAX_NODES: usize = 2048;
 const MAX_DEPTH: usize = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Op {
     And,
     Xor,
@@ -18,7 +18,7 @@ impl Op {
         }
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Node {
     Constant(bool),
     Input(usize),

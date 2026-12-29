@@ -133,14 +133,26 @@ fn multi_input_cancellation_and_size_failure_leave_the_analysis_intact() {
         })
         .is_err()
     );
-    assert!(
-        a.generate_with_options(GenerationOptions {
-            style: SynthesisStyle::Compact,
-            basis: GateBasis::Nand,
-            ..options
-        })
-        .is_err()
-    );
+    let compact = GenerationOptions {
+        style: SynthesisStyle::Compact,
+        basis: GateBasis::Nand,
+        ..options
+    };
+    // The OR tree fits now that its 512 leaves share one complemented input.
+    let (c, _, stats) = Minimizer::default()
+        .generate_with_stats(&a, compact, || false)
+        .unwrap();
+    assert_eq!(stats.shared_inverters, 1);
+    assert!(c.components.len() + c.wires.len() <= MAX_GENERATED_ITEMS);
+    assert!(c.layout_diagnostics().dangling_wire_ends.is_empty());
+    // A binary XOR tree still needs four NAND gates per internal node.
+    let mut oversized = a.clone();
+    oversized
+        .apply_expression(0, &text.replace('|', "^"))
+        .unwrap();
+    let before = oversized.clone();
+    assert!(oversized.generate_with_options(compact).is_err());
+    assert_eq!(oversized, before);
     assert!(a.generate_with_options(options).is_ok());
     assert_eq!(a, original);
 }

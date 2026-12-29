@@ -14,6 +14,9 @@ impl Layout {
         self.check()?;
         let point = match node {
             Node::Constant(value) => self.constant(*value ^ inverted),
+            Node::Input(index) if inverted && *index < self.primary => {
+                self.input(index + self.primary)
+            }
             Node::Input(index) => {
                 let source = self.input(*index);
                 if inverted {

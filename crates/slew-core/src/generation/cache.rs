@@ -109,6 +109,16 @@ impl Minimizer {
         options: impl Into<GenerationOptions>,
         cancelled: impl Fn() -> bool,
     ) -> Result<(Circuit, Analysis)> {
+        self.generate_with_stats(analysis, options, cancelled)
+            .map(|(c, a, _)| (c, a))
+    }
+
+    pub fn generate_with_stats(
+        &mut self,
+        analysis: &Analysis,
+        options: impl Into<GenerationOptions>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(Circuit, Analysis, super::Sharing)> {
         if analysis.outputs.is_empty() {
             return Err(super::Error::new(
                 "Add at least one output before building a circuit.",

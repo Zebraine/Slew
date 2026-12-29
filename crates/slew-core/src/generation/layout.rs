@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{Circuit, Component, Facing, Gate, Kind, Point};
 
+mod compact;
 mod multi;
 mod nand;
 
@@ -15,6 +16,7 @@ struct Layout {
     taps: Vec<Vec<Point>>,
     leaf_x: i32,
     next_y: i32,
+    primary: usize,
 }
 impl Layout {
     fn compact(&self) -> bool {
@@ -102,6 +104,11 @@ impl Layout {
             Node::Input(i) => self.input(*i),
             Node::Constant(value) => self.constant(*value),
             Node::Not(a) => {
+                if let Node::Input(i) = **a
+                    && i < self.primary
+                {
+                    return Ok(self.input(i + self.primary));
+                }
                 let source = self.node(a)?;
                 let p = source + Point::new(100, 0);
                 let c = Component::new(Kind::Gate(Gate::Not), p);
@@ -132,35 +139,35 @@ pub(super) fn generate(
     options: GenerationOptions,
     work: &mut super::work::Work<'_>,
     cache: &mut super::Minimizer,
-) -> Result<(Circuit, Analysis)> {
+) -> Result<(Circuit, Analysis, super::Sharing)> {
     let compact = options.style == SynthesisStyle::Compact;
     let inputs = analysis.inputs.len() as i32;
     let mut layout = Layout {
         options,
         circuit: Circuit::default(),
         taps: vec![vec![]; analysis.inputs.len()],
-        leaf_x: if compact {
-            200 + inputs * 20
-        } else {
-            300 + inputs * 30
-        },
+        leaf_x: if compact { 0 } else { 300 + inputs * 30 },
         next_y: if compact { 80 } else { 120 + inputs * 60 },
+        primary: if compact { analysis.inputs.len() } else { 0 },
     };
+    let mut sharing = super::Sharing::default();
     let mut roots = Vec::new();
     let mut expressions = Analysis::expressions();
     expressions.inputs.clone_from(&analysis.inputs);
     for i in 0..analysis.outputs.len() {
         let expression = cache.expression_with(analysis, i, options.form, work)?;
-        roots.push(layout.node(&expression.0.balanced())?);
+        if !compact {
+            roots.push(layout.node(&expression.0.balanced())?);
+            layout.next_y += 80;
+        }
         expressions.outputs.push(super::Output {
             name: analysis.outputs[i].name.clone(),
             values: Vec::new(),
             expression: Some(expression),
         });
-        // In compact mode the final leaf already reserves the next row.
-        if !compact {
-            layout.next_y += 80;
-        }
+    }
+    if compact {
+        (roots, sharing) = layout.shared_columns(&expressions, work)?;
     }
     let output_x = roots.iter().map(|p| p.x).max().unwrap() + 100;
     for (output, root) in analysis.outputs.iter().zip(roots) {
@@ -171,35 +178,27 @@ pub(super) fn generate(
         layout.circuit.add_wire(root, pin.position);
         layout.circuit.add_component(pin);
     }
-    for (i, name) in analysis.inputs.iter().enumerate() {
-        // Compact input leads run between tap rows so no two rails can
-        // short via collinear wires, even when the first tap is above its Pin.
-        let y = if compact {
-            90 + i as i32 * 40
-        } else {
-            80 + i as i32 * 60
-        };
-        let mut pin = Component::new(Kind::Pin, Point::new(80, y));
-        pin.label = name.clone();
-        let start = pin.position;
-        layout.circuit.add_component(pin);
-        if let Some(last) = layout.taps[i].last() {
-            let x = if compact {
-                140 + i as i32 * 20
-            } else {
-                200 + i as i32 * 30
-            };
-            layout.circuit.add_wire(start, Point::new(x, start.y));
-            layout.circuit.add_wire(
-                Point::new(x, start.y.min(layout.taps[i][0].y)),
-                Point::new(x, start.y.max(last.y)),
-            );
-            for tap in &layout.taps[i] {
-                layout.circuit.add_wire(Point::new(x, tap.y), *tap);
+    if !compact {
+        for (i, name) in analysis.inputs.iter().enumerate() {
+            let y = 80 + i as i32 * 60;
+            let mut pin = Component::new(Kind::Pin, Point::new(80, y));
+            pin.label = name.clone();
+            let start = pin.position;
+            layout.circuit.add_component(pin);
+            if let Some(last) = layout.taps[i].last() {
+                let x = 200 + i as i32 * 30;
+                layout.circuit.add_wire(start, Point::new(x, start.y));
+                layout.circuit.add_wire(
+                    Point::new(x, start.y.min(layout.taps[i][0].y)),
+                    Point::new(x, start.y.max(last.y)),
+                );
+                for tap in &layout.taps[i] {
+                    layout.circuit.add_wire(Point::new(x, tap.y), *tap);
+                }
             }
         }
     }
     layout.circuit.normalize_wires();
     layout.check()?;
-    Ok((layout.circuit, expressions))
+    Ok((layout.circuit, expressions, sharing))
 }
