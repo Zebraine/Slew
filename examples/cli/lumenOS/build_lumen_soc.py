@@ -8,6 +8,7 @@ import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from showcase_sdk import MANAGED, ROOT, host, open_project, sdk
@@ -31,7 +32,7 @@ Pin = tuple[int, int, Net, int]
 class Sheet:
     """Place components now and defer wiring until the host reports exact terminal positions."""
 
-    def __init__(self, patch: sdk.PatchBuilder, circuit: sdk.Selector):
+    def __init__(self, patch: sdk.PatchBuilder, circuit: sdk.Owner):
         # Generated component aliases affect persistent IDs. Place unaliased parts with PatchBuilder.
         self.patch = patch
         self.circuit = circuit
@@ -48,7 +49,7 @@ class Sheet:
         **props: object,
     ) -> None:
         """One side per terminal in CLI order. None leaves a port for direct wiring or unused."""
-        self.patch.add_component(kind, at, owner=self.circuit, properties=props)
+        self.patch.add_component(kind, at, owner=self.circuit, properties=cast(sdk.DocumentProperties, props))
         self.connections.append((sides, nets))
 
     def text(self, x: int, y: int, title: str, size: int = 15) -> None:
@@ -95,12 +96,13 @@ class Sheet:
                 self.routes.add_raw_wire(a, b)
 
     def tap(self, x: int, y: int, side: str, net: Net, bits: int, length: int = 20) -> None:
-        dx, dy, facing = {
+        exits: dict[str, tuple[int, int, sdk.Facing]] = {
             "L": (-1, 0, "east"),
             "R": (1, 0, "west"),
             "U": (0, -1, "south"),
             "D": (0, 1, "north"),
-        }[side]
+        }
+        dx, dy, facing = exits[side]
         u, v = x + dx * length, y + dy * length
         self.wire((x, y), (u, v))
         if isinstance(net, int):
@@ -147,7 +149,11 @@ class Sheet:
                 self.fan(side, sorted(pins, key=lambda p: p[1]), first, gap)
         # Placement aliases expire after the first batch. Bind the queued routes to the resolved ID.
         for op in self.routes.ops:
-            patch.append(dict(op, circuit=snapshot["id"]))
+            if "circuit" not in op:
+                raise ValueError(f"Expected a local routing operation: {op}")
+            resolved = op.copy()
+            resolved["circuit"] = snapshot["id"]
+            patch.append(resolved)
 
     def fan(self, side: str, pins: list[Pin], first: int | None = None, gap: int = 0) -> None:
         """Expand dense rows, leaving room for the width annotation below each bus."""
@@ -776,7 +782,7 @@ def board(
     source: sdk.PluginSourceInfo,
 ) -> None:
     def device(tool: str, x: int, y: int, sides: str, nets: str) -> None:
-        c.patch.add_plugin(tool, (x, y), source=dict(source), owner=c.circuit)
+        c.patch.add_plugin(tool, (x, y), source=source, owner=c.circuit)
         c.connections.append((sides, [None if net == "-" else net for net in nets.split()]))
 
     def block(name: str, x: int, y: int, **bindings: str) -> None:

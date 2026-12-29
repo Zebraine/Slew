@@ -8,6 +8,7 @@ import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from showcase_sdk import MANAGED, ROOT, host, open_project, sdk
@@ -473,13 +474,13 @@ class Sheet:
         pos = self.plan.positions.get(key, [0, 0])
         if "plugin" in c:
             plugin = c["plugin"]
-            patch.add_plugin(plugin["tool"], pos, source=dict(source), properties=plugin["properties"])
+            patch.add_plugin(plugin["tool"], pos, source=source, properties=plugin["properties"])
             return
         props = {k: v for k, v in c.items() if k in c["patchable_properties"] and k != "position"}
         if key in self.plan.facing:
             props["facing"] = self.plan.facing[key]
         target = sheets[c["circuit_name"]].id if "circuit_name" in c else None
-        patch.add_component(c["kind"], pos, properties=props, child=target)
+        patch.add_component(c["kind"], pos, properties=cast(sdk.DocumentProperties, props), child=target)
 
     def place(
         self,
