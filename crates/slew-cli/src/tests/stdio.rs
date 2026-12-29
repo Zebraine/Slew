@@ -170,6 +170,7 @@ fn progressive_help_covers_every_command() {
         "python",
         "python sdk",
         "python stubs",
+        "python api-index",
         "python init",
         "inspect",
         "inspect file",

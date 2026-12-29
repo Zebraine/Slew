@@ -355,7 +355,7 @@ On Linux, `--wasm-cache DIR` enables cross-process reuse of compiled Wasm module
 
 ## Replies and failures
 
-Every service reply and shell JSON result carries integer `protocol:2`, including decode and transport errors. The private packaging probe has a separate format. Help and `python sdk` or `python stubs` without `--output` print plain text. File exports report `data.path` and `data.sha256`. Workspace creation reports `data.files` with those fields for each file. A successful `run` includes `data.stdout`, `data.stderr`, truncation flags and `data.exit_code`.
+Every service reply and shell JSON result carries integer `protocol:2`, including decode and transport errors. The private packaging probe has a separate format. Help and `python sdk`, `python stubs` or `python api-index` without `--output` print plain text. File exports report `data.path` and `data.sha256`. Workspace creation reports `data.files` with those fields for each file. A successful `run` includes `data.stdout`, `data.stderr`, truncation flags and `data.exit_code`.
 
 ```jsonl
 {"protocol":2,"ok":true,"data":{"session_id":"s1","closed":true}}

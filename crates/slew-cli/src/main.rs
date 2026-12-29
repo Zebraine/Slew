@@ -411,12 +411,17 @@ fn run() -> std::io::Result<bool> {
         "python" => {
             let (cmd, args) = args.subcommand().unwrap();
             let force = args.get_flag("force");
+            let index;
             let (source, filename) = match cmd {
                 "init" => {
                     return respond(&mut out, python::init(&service, &path(args, "DIR"), force));
                 }
                 "sdk" => (python::SDK, "slew.py"),
                 "stubs" => (python::STUBS, "slew.pyi"),
+                "api-index" => {
+                    index = python::api_index();
+                    (index.as_str(), "slew-api-index.md")
+                }
                 _ => unreachable!(),
             };
             let Some(output) = args.get_one::<PathBuf>("output") else {

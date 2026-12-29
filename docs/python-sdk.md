@@ -23,9 +23,10 @@ For an existing workspace, create its configured stub directory first. Refresh j
 
 ```sh
 slew-cli python stubs --output demo/typings --force
+slew-cli python api-index
 ```
 
-Both `python stubs` and `python sdk` print raw source without `--output`. An existing output directory receives `slew.pyi` or `slew.py`. Any other path names the output file. Existing files require `--force`. Use `python init DIR --force` only when you want to replace **all three** workspace files, including your script.
+`python api-index`, `python stubs` and `python sdk` print plain text without `--output` (an existing output directory receives `slew-api-index.md`, `slew.pyi` or `slew.py`). Use `python api-index` first for a compact overview of core classes, helpers and `slew.pyi` line numbers instead of reading the full stub; `slew.pyi` itself places core entry classes ahead of the Protocol 2 `TypedDict` schemas. Any other `--output` path names the output file, and existing files require `--force`. Use `python init DIR --force` only when you want to replace **all three** workspace files, including your script.
 
 ### Run the standalone recipes
 

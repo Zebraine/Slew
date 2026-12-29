@@ -3,6 +3,26 @@
 Use 'with managed() as ctx' under 'slew-cli run' and ctx.client.create(path),
 or 'with Client(binary=...) as client' for a standalone process. Make one call
 at a time per client. Tool failures raise CliError. Close projects before clients.
+
+Navigation for agents and editors (do not read this whole stub into context):
+  - Run `slew-cli python api-index` for a compact API overview.
+  - Grep by symbol or method name (e.g. `def route_nets`, `class Simulation`),
+    or run Pyright against this stub for exact Protocol 2 type checking.
+
+Layout of this file:
+  1. Core API & Helpers (starts right below):
+       Session & Simulation: managed, connect, Context, Client, CliError,
+                             Project, Simulation, step, ByteLaneRam
+       Policies & Builders:  RoutingPolicy, SubcircuitPolicy, AuthoringPolicy,
+                             LayoutConfig, EditBatch, PatchBuilder,
+                             CircuitBuilder, NetDomain
+       Handles & Utilities:  ComponentRef, PortRef, BusSlice, BusHandle,
+                             NetSpec, AppearancePort, Tap, Boundary,
+                             PartitionGroup, WireRef, WireTap, PolylineHandle,
+                             Bounds, place/align/via/color/snap/keyboard helpers
+  2. Protocol Types & Payload Schemas (`# === Protocol Types and Payload Schemas ===`):
+       Public TypeAliases, Literal unions, and TypedDict request/response shapes
+       plus internal wire-op TypedDicts used by Pyright.
 """
 
 from collections.abc import Mapping, Sequence
@@ -11,54 +31,2377 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, TypeAlias, TypedDict, overload
 
+# === Core API and Helpers ===
+
+# --- Session & Simulation Entry Points ---
+
+def managed() -> Context:
+    """Connect to slew-cli run. Use with managed() as ctx, then ctx.client.create(path)."""
+
+def connect() -> Context:
+    """Authenticate using the current script host environment."""
+
+@dataclass
+class Context(AbstractContextManager[Context]):
+    """Managed connection and optional CLI root directory."""
+
+    client: Client
+    root: Path | None
+
+    def __exit__(self, *exc: object) -> None:
+        """Close this context on exit and propagate exceptions."""
+
+    def close(self) -> None:
+        """Release the authenticated managed connection after closing projects."""
+
+class Client(AbstractContextManager[Client]):
+    """One CLI process or one authenticated managed connection."""
+
+    def __init__(
+        self,
+        binary: File = "slew-cli",
+        *,
+        root: File | None = None,
+        wasm_cache: File | None = None,
+        memory_limit_mib: int | None = None,
+    ) -> None:
+        """Spawn slew-cli serve. Root bounds host paths, wasm_cache selects a private absolute directory and memory_limit_mib accepts 1–16384."""
+
+    def __exit__(self, *exc: object) -> None:
+        """Close this context on exit and propagate exceptions."""
+
+    def close(self) -> None:
+        """Close the bridge or close stdin and reap the owned service process."""
+
+    def call(self, tool: str, /, **arguments: Any) -> Mapping[str, Any]:
+        """Pass the tool name positionally and supply named protocol arguments."""
+
+    @overload
+    def component_catalog(
+        self, kind: str | None = None, *, compact: bool = False
+    ) -> ComponentCatalogResult:
+        """Read built-in properties and behavior, optionally for one name or alias."""
+
+    @overload
+    def component_catalog(
+        self, kind: None = None, *, wasm: File, compact: Literal[False] = False
+    ) -> PluginCatalogResult:
+        """Read tool protocols and validators from a Wasm module."""
+
+    catalog = component_catalog
+
+    def plugin_catalog(self, path: File) -> PluginCatalogResult:
+        """Read a Wasm manifest, including local tool bounds and sizes."""
+
+    def component_geometry(
+        self,
+        kind: BuiltinKind | str | None = None,
+        *,
+        properties: Mapping[str, object] | None = None,
+        facing: Facing | None = None,
+        wasm: File | None = None,
+        tool: str | None = None,
+        labels: LabelMode = "estimated",
+    ) -> ComponentGeometry:
+        """Measure a built-in kind or a wasm/tool pair before placement. Plugin values are strings."""
+
+    geometry = component_geometry
+
+    def create(
+        self,
+        path: File,
+        main: str | None = None,
+        id_seed: str | None = None,
+        *,
+        seed_direction_case: SeedDirectionCase | None = None,
+    ) -> Project:
+        """Start an unsaved .lrs project in an existing directory with main circuit ID 1.
+
+        Supply id_seed (1–128 characters) for repeatable IDs and save explicitly.
+        Use seed_direction_case="display" only for seeds derived from display-cased snapshots.
+        """
+
+    def open(self, path: File) -> Project:
+        """Open an existing project. Review info for import warnings before editing."""
+
+class CliError(Exception):
+    """A protocol failure. Inspect details for the operation index or candidates."""
+
+    code: str
+    message: str
+    details: ErrorDetails
+
+    def __init__(
+        self, code: str, message: str, details: ErrorDetails | None = None
+    ) -> None:
+        """Store a stable code, diagnostic message and optional details such as op_index."""
+
+    def placement_details(self) -> PlacementFailure | None:
+        """Return evidence for a failed instance placement."""
+
+    def route_details(self) -> RouteFailure | None:
+        """Return available routing evidence without interpreting message text."""
+
+class Project(AbstractContextManager[Project]):
+    """A session. Closing discards unsaved edits. Call save() explicitly."""
+
+    client: Client
+    session_id: str
+    info: ProjectInfo
+    simulation: Simulation
+
+    def __init__(self, client: Client, info: ProjectInfo) -> None:
+        """Attach a handle to a session returned by Client.create, Client.open or Simulation.fork."""
+
+    def __exit__(self, *exc: object) -> None:
+        """Close this context on exit and propagate exceptions."""
+
+    def close(self) -> None:
+        """Release the session and discard unsaved changes. Repeated closes are harmless."""
+
+    def call(self, tool: str, /, **arguments: Any) -> Mapping[str, Any]:
+        """Invoke a raw session tool, injecting this session ID and returning envelope data."""
+
+    @overload
+    def catalog(
+        self, kind: str | None = None, *, compact: bool = False
+    ) -> ComponentCatalogResult:
+        """Read built-in properties and behavior, optionally for one name or alias."""
+
+    @overload
+    def catalog(
+        self, kind: None = None, *, wasm: File, compact: Literal[False] = False
+    ) -> PluginCatalogResult:
+        """Read tool protocols and validators from a Wasm module."""
+
+    def component_geometry(
+        self,
+        kind: BuiltinKind | str | None = None,
+        *,
+        circuit: Selector | None = None,
+        properties: Mapping[str, object] | None = None,
+        facing: Facing | None = None,
+        wasm: File | None = None,
+        tool: str | None = None,
+        labels: LabelMode = "estimated",
+    ) -> ComponentGeometry:
+        """Measure a built-in, a Wasm tool or the current symbol of a circuit by ID or name."""
+
+    geometry = component_geometry
+
+    def checkpoint(self, label: str | None = None) -> ProjectCheckpointResult:
+        """Keep the current document across edits until this session closes."""
+
+    def checkpoints(self) -> ProjectCheckpointsResult:
+        """List document checkpoints and their memory charges in creation order."""
+
+    def restore(
+        self, checkpoint_id: str, *, guard: Guard | None = None
+    ) -> ProjectRestoreResult:
+        """Restore a document at a fresh revision and discard the live simulation."""
+
+    @overload
+    def snapshot(
+        self,
+        circuit: Selector | None = None,
+        *,
+        fields: Sequence[str] | None = None,
+        detail: Literal["full"] | None = None,
+        region: Region | None = None,
+        kinds: Sequence[str] | None = None,
+        label_contains: str | None = None,
+        neighborhood: NeighborhoodQuery | None = None,
+    ) -> ProjectSnapshot:
+        """Read full component records. Include "artwork" in fields for ordered shapes."""
+
+    @overload
+    def snapshot(
+        self,
+        circuit: Selector | None = None,
+        *,
+        fields: Sequence[str] | None = None,
+        detail: Literal["topology"],
+        region: Region | None = None,
+        kinds: Sequence[str] | None = None,
+        label_contains: str | None = None,
+        neighborhood: NeighborhoodQuery | None = None,
+    ) -> TopologyProjectSnapshot:
+        """Read terminal geometry without per-component property maps."""
+
+    @overload
+    def snapshot(
+        self,
+        circuit: Selector | None = None,
+        *,
+        fields: Sequence[str] | None = None,
+        detail: Literal["summary"],
+        region: Region | None = None,
+        kinds: Sequence[str] | None = None,
+        label_contains: str | None = None,
+        neighborhood: NeighborhoodQuery | None = None,
+    ) -> SummaryProjectSnapshot:
+        """Read compact component records and sheet counts."""
+
+    def dependencies(self) -> list[PluginDependency]:
+        """Resolve the project's recorded and referenced Wasm modules without simulation."""
+
+    def netlist(
+        self,
+        circuit: Selector | None = None,
+        *,
+        include_wires: bool = False,
+        include_bits: bool = False,
+        components: Sequence[Reference] | None = None,
+        hops: int | None = None,
+    ) -> NetlistResult:
+        """Read logical nets. On one circuit, select component nets and up to four extra hops."""
+
+    def metrics(
+        self,
+        circuit: Selector | None = None,
+        *,
+        labels: LabelMode | None = None,
+        nets: NetSelection = "all",
+        sort: NetSort = "wire_length",
+        net_limit: int | None = None,
+        net_cursor: str | None = None,
+    ) -> MetricsResult:
+        """Rank each sheet's nets. Continue with a circuit and its next_cursor."""
+
+    def check(
+        self,
+        circuit: Selector | None = None,
+        *,
+        detail: CheckDetail | None = None,
+        scope: CheckScope = "definition",
+    ) -> CheckResult:
+        """Check separate definitions or trace the hierarchy rooted at circuit or main."""
+
+    def render(
+        self,
+        output: File,
+        *,
+        circuit: Selector | None = None,
+        appearance: bool = False,
+        theme: ThemeMode = "light",
+        scheme: ColorScheme = "default",
+        language: Language = "en",
+        scale: float = 1.0,
+        zoom: float | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        padding: float = 40.0,
+        show_grid: bool = True,
+        show_values: bool = True,
+        inspect_visuals: bool = False,
+        viewport: tuple[float, float, float, float] | None = None,
+        focus: RenderFocus | None = None,
+        overlays: RenderOverlays | None = None,
+        memory_views: Sequence[MemoryView] | None = None,
+        include_simulation: bool | None = None,
+        instance_path: Sequence[Selector] = (),
+        force: bool = False,
+    ) -> RenderResult:
+        """Write the in-memory circuit or symbol to a PNG. Set force to replace a file.
+
+        An open simulation is included by default, without advancing it. Select a
+        child with instance_path. Use zoom as a factor (1.5 for 150%) and viewport
+        as (x, y, width, height) in zoomed logical points. Output sizes are pixels.
+        Use focus for a padded world crop instead of viewport. Set overlays to mark
+        findings and selections. Both options require a circuit view. Select RAM
+        windows with memory_views without changing live ports or memory.
+        Set show_values=False for a simulated circuit without wire and pin values.
+        Set inspect_visuals=True to inspect all circuit text at unit zoom.
+        """
+
+    def edit(
+        self,
+        dry_run: bool = False,
+        *,
+        guard: Guard | None = None,
+        inspect: Sequence[Inspection] | None = None,
+        policy: AuthoringPolicy | RoutingPolicy | None = None,
+    ) -> EditBatch:
+        """Collect one atomic patch. Use 'with project.edit() as batch' and inspect batch.result afterward.
+
+        Exceptions discard pending operations. dry_run previews without changing the session.
+        """
+
+    def plan(
+        self,
+        op: PlanOp,
+        *,
+        after: PatchBuilder | Sequence[PatchOp] = (),
+        guard: Guard | None = None,
+        inspect: Sequence[Literal["diff", "check", "metrics", "netlist"]] | None = None,
+    ) -> PlanResult:
+        """Review an operation after a disposable prefix. Check session_id and replay with guard.revision set to base_revision."""
+
+    def patch(
+        self,
+        ops: PatchBuilder | Sequence[PatchOp],
+        dry_run: bool = False,
+        *,
+        guard: Guard | None = None,
+        inspect: Sequence[Inspection] | None = None,
+    ) -> PatchResult:
+        """Preview or commit an atomic batch. Applied edits invalidate simulation."""
+
+    def save(self, *, guard: Guard | None = None, backup: bool = True) -> SaveResult:
+        """Publish to the bound path with a revision check and optional one-generation backup. Returns source_sha256."""
+
+    def convert(
+        self,
+        output: File,
+        *,
+        guard: Guard | None = None,
+        backup: bool = True,
+    ) -> ConvertResult:
+        """Write a separate copy while keeping the current session binding."""
+
+class Simulation:
+    """Session-bound simulation. A committed document change invalidates its runtime and checkpoints."""
+
+    project: Project
+
+    def __init__(self, project: Project) -> None:
+        """Bind to a project without opening a runtime. Also available as project.simulation."""
+
+    def open(
+        self,
+        circuit: Selector | None = None,
+        *,
+        capture: CaptureConfig | None = None,
+        report: bool = False,
+        observe: ObserveRequest | None = None,
+    ) -> SimOpenResult:
+        """Select a root. Reopening retains its state. Supplying capture starts a new window."""
+
+    def checkpoint(
+        self, label: str | None = None, *, report: bool = False
+    ) -> CheckpointResult:
+        """Save settled state with a label up to 128 characters and return checkpoint_id.
+
+        Each session can retain up to 32 checkpoints totaling at most 64 MiB.
+        """
+
+    def restore(self, checkpoint: str, *, report: bool = False) -> RestoreResult:
+        """Restore a local checkpoint ID and return restored clock and propagation counters."""
+
+    def fork(self, checkpoint: str | None = None) -> Project:
+        """Open an independent session from a checkpoint ID or current settled state.
+
+        Use 'with sim.fork() as branch' to close the new session after use.
+        """
+
+    @overload
+    def explain(
+        self,
+        target: Watch,
+        *,
+        bits: Sequence[int] | None = None,
+        path: Sequence[Selector] | None = None,
+        max_depth: int | None = None,
+        max_nodes: int | None = None,
+        expand_budget: bool = False,
+        history: ExplainHistoryMode = "none",
+        detail: Literal["full"] = "full",
+    ) -> SignalExplanation:
+        """Trace committed bits. With expand_budget, explicit maxima cap retries."""
+
+    @overload
+    def explain(
+        self,
+        target: Watch,
+        *,
+        bits: Sequence[int] | None = None,
+        path: Sequence[Selector] | None = None,
+        max_depth: int | None = None,
+        max_nodes: int | None = None,
+        expand_budget: bool = False,
+        history: ExplainHistoryMode = "none",
+        detail: Literal["summary"],
+    ) -> SignalExplanationSummary:
+        """Group stops and findings. With expand_budget, explicit maxima cap retries."""
+
+    def state(
+        self,
+        watch: Sequence[Watch] | None = None,
+        path: Sequence[Selector] | None = None,
+        *,
+        observe: ObserveRequest | None = None,
+        report: bool = False,
+    ) -> SimStateResult:
+        """Read a full state or compact ordered watch values, e.g. state(watch=["Y"]).
+
+        A path of up to 32 instance selectors starts at the simulation root.
+        """
+
+    def set_input(
+        self,
+        value: int | None = None,
+        *,
+        unknown: bool | None = None,
+        id: int | None = None,
+        agent_id: str | None = None,
+        label: str | None = None,
+        kind: str | None = None,
+        report: bool = False,
+        observe: ObserveRequest | None = None,
+    ) -> ControlResult:
+        """Drive one input by ID, persistent ID or label, e.g. set_input(1, label="A").
+
+        Supply an unsigned value fitting its width or unknown=True for X.
+        Use kind="Pin" when a Tunnel has the same label.
+        """
+
+    def plugin_action(
+        self,
+        action: str,
+        argument: str = "",
+        *,
+        id: int | None = None,
+        agent_id: str | None = None,
+        report: bool = False,
+        observe: ObserveRequest | None = None,
+    ) -> ControlResult:
+        """Send a declared action and argument to a root plugin instance by ID."""
+
+    def settle(
+        self,
+        *,
+        observe: ObserveRequest | None = None,
+        report: bool = False,
+        path: Sequence[Selector] | None = None,
+    ) -> ControlResult:
+        """Propagate pending changes to convergence and return the resulting state."""
+
+    def step(
+        self,
+        *,
+        observe: ObserveRequest | None = None,
+        report: bool = False,
+        path: Sequence[Selector] | None = None,
+    ) -> ControlResult:
+        """Advance one Stable batch and inspect state.pending_count."""
+
+    def tick(
+        self, *, report: bool = False, observe: ObserveRequest | None = None
+    ) -> ControlResult:
+        """Advance the clock by one tick and return the resulting state."""
+
+    def run(
+        self,
+        ticks: int | None = None,
+        *,
+        capture: CaptureConfig | None = None,
+        watch: Sequence[Watch] | None = None,
+        until: Condition | None = None,
+        require_match: bool | None = None,
+        path: Sequence[Selector] | None = None,
+        sample_every: int | None = None,
+        trace_window: int | None = None,
+        include_state: bool = False,
+        state_scope: StateScope | None = None,
+        observe: ObserveRequest | None = None,
+        vcd: VcdConfig | None = None,
+    ) -> SimRunResult:
+        """Advance 1–1000000 ticks, or zero with until to check the initial boundary.
+
+        watch alone returns final readings. Opt into periodic trace with sample_every.
+        run(6, watch=[3], sample_every=2) returns three trace samples.
+        capture and its edge_summary work independently of trace sampling.
+        Supply ticks with until. Unmatched deadlines raise CliError by default.
+        With include_state, the full state follows path unless state_scope="root".
+        Supplying capture starts a new window that continues after the run.
+        """
+
+    def test(
+        self,
+        steps: Sequence[TestStep],
+        *,
+        capture: CaptureConfig | None = None,
+        circuit: Selector | None = None,
+        reset: bool | None = None,
+        auto_settle: bool | None = None,
+        setup: Sequence[TestStep] | None = None,
+        explain_on_failure: OnFailure | None = None,
+        trace_window: int | None = None,
+        watch: Sequence[Watch] | None = None,
+        vcd: VcdConfig | None = None,
+        report: bool = False,
+        observe: ObserveRequest | None = None,
+    ) -> SimTestResult:
+        """Run one isolated test. Inspect passed and failure for assertion mismatches."""
+
+    def batch(
+        self,
+        cases: Sequence[TestCase],
+        *,
+        capture: CaptureConfig | None = None,
+        jobs: int | None = None,
+        circuit: Selector | None = None,
+        checkpoint: str | None = None,
+        reset: bool | None = None,
+        auto_settle: bool | None = None,
+        watch: Sequence[Watch] | None = None,
+        fail_fast: bool = False,
+        explain_on_failure: OnFailure | None = None,
+        trace_window: int | None = None,
+        results: Literal["all", "failures"] | None = None,
+        report: bool = False,
+        observe: ObserveRequest | None = None,
+    ) -> SimBatchResult:
+        """Run 1–256 independent cases with 1–64 jobs. Results stay in input order.
+
+        Use checkpoint to share a starting state and fail_fast to skip pending work after failure.
+        """
+
+    @overload
+    def truth_table(
+        self,
+        circuit: Selector | None = None,
+        *,
+        fixed_inputs: Vector | None = None,
+        strategy: TruthTableStrategy = "binary",
+        vectors: Sequence[Vector] | None = None,
+        four_state_corners: bool = False,
+        max_evaluated: int | None = None,
+        max_rows: int = 1024,
+        rows: Literal["all", "abnormal"] = "all",
+        issues: Sequence[Literal["x", "e"]] = ("x", "e"),
+        plan_only: Literal[False] = False,
+    ) -> TruthTableResult:
+        """Sweep binary inputs or supply assignments with strategy="vectors".
+
+        max_evaluated defaults to max_rows for all rows or 262144 for abnormal rows.
+        Check truncated for additional matches. Live state and history are unchanged.
+        """
+
+    @overload
+    def truth_table(
+        self,
+        circuit: Selector | None = None,
+        *,
+        fixed_inputs: Vector | None = None,
+        strategy: TruthTableStrategy = "binary",
+        vectors: Sequence[Vector] | None = None,
+        four_state_corners: bool = False,
+        max_evaluated: int | None = None,
+        max_rows: int = 1024,
+        rows: Literal["all", "abnormal"] = "all",
+        issues: Sequence[Literal["x", "e"]] = ("x", "e"),
+        plan_only: Literal[True],
+    ) -> TruthTablePlan:
+        """Validate columns and assignments and estimate cost without evaluating rows."""
+
+    @overload
+    def truth_table(
+        self,
+        circuit: Selector | None = None,
+        *,
+        fixed_inputs: Vector | None = None,
+        strategy: TruthTableStrategy = "binary",
+        vectors: Sequence[Vector] | None = None,
+        four_state_corners: bool = False,
+        max_evaluated: int | None = None,
+        max_rows: int = 1024,
+        rows: Literal["all", "abnormal"] = "all",
+        issues: Sequence[Literal["x", "e"]] = ("x", "e"),
+        plan_only: bool,
+    ) -> TruthTableResult | TruthTablePlan:
+        """Select a preflight plan or an executed result at runtime."""
+
+    @overload
+    def equivalence(
+        self,
+        circuit_a: Selector | None = None,
+        circuit_b: Selector | None = None,
+        other_path: File | None = None,
+        *,
+        fixed_inputs: Vector | None = None,
+        strategy: EquivalenceStrategy = "binary",
+        vectors: Sequence[Vector] | None = None,
+        samples: int | None = None,
+        seed: int | None = None,
+        four_state_corners: bool = False,
+        match: PinMatchMode = "labels",
+        pin_map: PinMap | None = None,
+        max_counterexamples: int | None = None,
+        max_evaluated: int = 262_144,
+        plan_only: Literal[False] = False,
+    ) -> EquivalenceResult:
+        """Compare combinational definitions by unique labels unless another match mode is selected.
+
+        Binary exhausts the free inputs. Only sampled accepts samples and seed.
+        Use strategy="vectors" for supplied assignments. Check proof for coverage.
+        """
+
+    @overload
+    def equivalence(
+        self,
+        circuit_a: Selector | None = None,
+        circuit_b: Selector | None = None,
+        other_path: File | None = None,
+        *,
+        fixed_inputs: Vector | None = None,
+        strategy: EquivalenceStrategy = "binary",
+        vectors: Sequence[Vector] | None = None,
+        samples: int | None = None,
+        seed: int | None = None,
+        four_state_corners: bool = False,
+        match: PinMatchMode = "labels",
+        pin_map: PinMap | None = None,
+        max_counterexamples: int | None = None,
+        max_evaluated: int = 262_144,
+        plan_only: Literal[True],
+    ) -> EquivalencePlan:
+        """Resolve paired pins and estimate cost without returning a verdict."""
+
+    @overload
+    def equivalence(
+        self,
+        circuit_a: Selector | None = None,
+        circuit_b: Selector | None = None,
+        other_path: File | None = None,
+        *,
+        fixed_inputs: Vector | None = None,
+        strategy: EquivalenceStrategy = "binary",
+        vectors: Sequence[Vector] | None = None,
+        samples: int | None = None,
+        seed: int | None = None,
+        four_state_corners: bool = False,
+        match: PinMatchMode = "labels",
+        pin_map: PinMap | None = None,
+        max_counterexamples: int | None = None,
+        max_evaluated: int = 262_144,
+        plan_only: bool,
+    ) -> EquivalenceResult | EquivalencePlan:
+        """Select a preflight plan or an executed result at runtime."""
+
+    def memory_read(
+        self,
+        address: int | None = None,
+        count: int | None = None,
+        *,
+        id: int | None = None,
+        agent_id: str | None = None,
+        label: str | None = None,
+        path: Sequence[Selector] | None = None,
+    ) -> MemoryReadResult:
+        """Read 1–4096 RAM or ROM words, by default one at address zero. Returns words and hex."""
+
+    def memory_write(
+        self,
+        words: Sequence[int | str] | None = None,
+        *,
+        hex_path: File | None = None,
+        address: int | None = None,
+        count: int | None = None,
+        fill: int | str | None = None,
+        clear: bool | None = None,
+        id: int | None = None,
+        agent_id: str | None = None,
+        label: str | None = None,
+        path: Sequence[Selector] | None = None,
+        report: bool = False,
+        observe: ObserveRequest | None = None,
+    ) -> MemoryWriteResult:
+        """Edit runtime RAM using words, fill plus count, clear=True or a hex image. Document ROM stays fixed."""
+
+    def reset(
+        self, *, report: bool = False, observe: ObserveRequest | None = None
+    ) -> ControlResult:
+        """Reset the active simulation and return the resulting state."""
+
+    def set_enabled(
+        self,
+        enabled: bool,
+        *,
+        report: bool = False,
+        observe: ObserveRequest | None = None,
+    ) -> ControlResult:
+        """Pause or resume automatic propagation and return the resulting state."""
+
+class step:
+    """Construct plain test step mappings without executing or submitting them."""
+
+    @staticmethod
+    def run(
+        ticks: int, *, until: Condition | None = None, require_match: bool | None = None
+    ) -> RunOp:
+        """Require a match by the tick limit unless require_match is False."""
+
+    @staticmethod
+    def tick(count: int = 1) -> TickOp:
+        """Advance clock ticks."""
+
+    @staticmethod
+    def step(count: int = 1) -> StepOp:
+        """Advance pending propagation batches."""
+
+    @staticmethod
+    def settle() -> SettleOp:
+        """Propagate to a settled boundary."""
+
+    @staticmethod
+    def reset() -> ResetOp:
+        """Reset the isolated runtime."""
+
+    @staticmethod
+    def set_input(
+        target: Watch,
+        value: int | None = None,
+        *,
+        unknown: bool | None = None,
+        kind: str | None = None,
+    ) -> SetInputOp:
+        """Drive a known integer or unknown. Use kind="Pin" to narrow a label."""
+
+    @staticmethod
+    def plugin_action(
+        target: Watch, action: str, argument: str | None = None
+    ) -> PluginActionOp:
+        """Apply a plugin action."""
+
+    @staticmethod
+    def memory_write(
+        target: Watch,
+        *,
+        address: int | None = None,
+        words: Sequence[int | str] | None = None,
+        fill: int | str | None = None,
+        count: int | None = None,
+        clear: bool | None = None,
+        hex_path: File | None = None,
+    ) -> MemoryWriteOp:
+        """Write words, fill a range, clear RAM or load a hex file."""
+
+    @staticmethod
+    def assert_signal(
+        target: Watch,
+        op: Comparison | SignalTest,
+        value: int | str | None = None,
+        *,
+        message: str | None = None,
+    ) -> AssertOp:
+        """Compare a signal or check whether it contains X or E or is known."""
+
+    @staticmethod
+    def assert_memory(
+        target: Watch,
+        words: Sequence[int | str],
+        *,
+        address: int | None = None,
+        message: str | None = None,
+    ) -> AssertMemoryOp:
+        """Check RAM or ROM words starting at the supplied address."""
+
+class ByteLaneRam:
+    """Four byte-wide RAMs in little-endian order sharing a word index."""
+
+    def __init__(
+        self, lanes: Sequence[RamTarget], *, path: Sequence[Selector] | None = None
+    ) -> None:
+        """Select four distinct RAMs from least to most significant at one instance."""
+
+    def read_u32(self, sim: Simulation, word_index: int) -> int:
+        """Read the byte at word_index in each live RAM and assemble a u32."""
+
+    def assert_u32_steps(self, word_index: int, expected: int) -> list[AssertMemoryOp]:
+        """Build four independent byte assertions at the same word index."""
+
+    @staticmethod
+    def write_u32_words(
+        words: Sequence[int],
+    ) -> tuple[list[int], list[int], list[int], list[int]]:
+        """Transpose u32s into four byte lists for memory_write in lane order."""
+
+# --- Editing Policies & Authoring Builders ---
+
+@dataclass
+class RoutingPolicy:
+    """Routing defaults for connections, batches and extraction. Never tunnels unless enabled by tunnel_policy.
+
+    Span 100–100000, crossings 0–500, direct fanout 2–64, passes 1–16.
+    RoutingPolicy(tunnel_policy="auto", max_wire_span=800) allows long nets
+    to use tunnels. The zero_tunnel preset always forces wires."""
+
+    tunnel_policy: TunnelPolicy = "never"
+    preset: RoutingPreset = "balanced"
+    max_wire_span: int | None = None
+    max_crossings: int | None = None
+    max_fanout_direct: int | None = None
+    congestion_passes: int = 4
+    zero_tunnel: bool = False
+    avoid_labels: LabelAvoidance = "none"
+    keepouts: Sequence[KeepoutRect] | None = None
+    forbid_dangling: bool = False
+
+    def to_dict(self) -> RoutingOptions:
+        """Serialize policy fields and omit unset thresholds."""
+
+    @classmethod
+    def from_dict(cls, data: RoutingOptions) -> RoutingPolicy:
+        """Construct from protocol fields. The host validates numeric limits when applying the patch."""
+
+@dataclass
+class SubcircuitPolicy:
+    """Enable inferred groups with auto_subcircuits or a sheet limit.
+
+    Limit components per child to 16–2000 and external ports to 2–128.
+    Automatic grouping defaults to 128 components and 32 ports."""
+
+    auto_subcircuits: bool = False
+    max_components_per_sheet: int | None = None
+    max_external_ports: int | None = None
+
+    def to_dict(self) -> SubcircuitOptions:
+        """Serialize policy fields and omit unset thresholds."""
+
+    @classmethod
+    def from_dict(cls, data: SubcircuitOptions) -> SubcircuitPolicy:
+        """Construct from protocol fields. The host validates numeric limits when applying the patch."""
+
+@dataclass
+class AuthoringPolicy:
+    """Default policies for project.edit(policy=...) and PatchBuilder(policy=...).
+
+    A per-operation policy replaces its corresponding defaults."""
+
+    routing: RoutingPolicy = ...
+    subcircuits: SubcircuitPolicy = ...
+
+    def to_dict(self) -> AuthoringOptions:
+        """Serialize policy fields and omit unset thresholds."""
+
+    @classmethod
+    def from_dict(cls, data: AuthoringOptions) -> AuthoringPolicy:
+        """Construct from protocol fields. The host validates numeric limits when applying the patch."""
+
+@dataclass(frozen=True)
+class LayoutConfig:
+    """Place logic on a 10-unit grid. Both gaps accept multiples of 10 from 20 to 1000.
+
+    Wired sheets are protected by default. Omit nets for physical connectivity
+    or supply an empty sequence for zero edges. Selectors belong to one builder.
+    """
+
+    origin: Point = (40, 40)
+    column_gap: int = 100
+    row_gap: int = 60
+    wire_action: WireAction = "reject"
+    connectivity: LayoutConnectivity | None = None
+    text: LayoutText = "keep"
+    single_fanout: FanoutMode | SingleFanout = "flow"
+    pinned: Sequence[ComponentRef] | None = None
+    columns: Sequence[Sequence[ComponentRef]] | None = None
+    partial_columns: Sequence[LayoutColumn] | None = None
+    lock_x: Sequence[ComponentRef] | None = None
+    lock_y: Sequence[ComponentRef] | None = None
+    keep_facing: Sequence[ComponentRef] | None = None
+    align: Sequence[SheetAlignment | AlignConstraint] | None = None
+    distribute: Sequence[SheetDistribution | DistributeConstraint] | None = None
+    keepouts: Sequence[KeepoutRect] | None = None
+    avoid_labels: LabelAvoidance | None = None
+
+class EditBatch(AbstractContextManager[EditBatch]):
+    """Collect edits across sheets and send one atomic patch on successful context exit.
+
+    Use batch.patch for low-level PatchBuilder operations in the same transaction.
+    result stays None if the body raises or the host rejects the patch.
+    """
+
+    patch: PatchBuilder
+    result: PatchResult | None
+
+    def __init__(
+        self,
+        project: Project,
+        dry_run: bool = False,
+        *,
+        guard: Guard | None = None,
+        inspect: Sequence[Inspection] | None = None,
+        policy: AuthoringPolicy | RoutingPolicy | None = None,
+    ) -> None:
+        """Bind an unsent patch to project with optional revision guard and policy defaults."""
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        """Submit once on clean exit. Propagate Python and host errors to the caller."""
+
+    def circuit_by_agent_id(self, id: str) -> CircuitBuilder:
+        """Select a definition by persistent ID without a lookup."""
+
+    def operation_for(self, error: CliError) -> PatchOp | None:
+        """Return an operation only for a proven unique cause."""
+
+    def operations_for(self, error: CliError) -> list[PatchOp]:
+        """Include both the contract owner and reported contributors, in submission order."""
+
+    def change(self, ref: ComponentRef | WireRef | CircuitBuilder) -> PatchChange:
+        """Get the unique creation change. Existing items have no creation in this batch."""
+
+    def final(self, ref: ComponentRef | WireRef | CircuitBuilder) -> FinalComponent:
+        """Resolve final geometry, wire survivors or a precise lookup status."""
+
+    def changes_for(
+        self,
+        ref: ComponentRef | WireRef | CircuitBuilder | PolylineHandle,
+        roles: Sequence[IdentityRole] | None = None,
+        follow: bool = False,
+    ) -> list[PatchChange]:
+        """Read direct references and effects. Set follow to traverse directed lineage."""
+
+    def circuit(self, selector_or_alias: Selector) -> CircuitBuilder:
+        """Select a numeric circuit ID or an earlier alias, e.g. batch.circuit(1)."""
+
+    def add_circuit(self, name: str, alias: str | None = None) -> CircuitBuilder:
+        """Create a definition and return its editor. Pass it directly to add_subcircuit."""
+
+class PatchBuilder:
+    """Build a single atomic batch. A string owner is a batch-local alias.
+
+    Use endpoint dictionaries such as {"alias": "a", "port": "io"}.
+    The bound policy is snapshotted at construction. A per-call policy replaces
+    it in full. Omitted fields use host defaults, including tunnel_policy never.
+    """
+
+    def __init__(
+        self,
+        owner: Owner = 1,
+        *,
+        policy: AuthoringPolicy | RoutingPolicy | None = None,
+    ) -> None:
+        """Choose the default owner (ID 1 or an alias) and optional policy for subsequent edits."""
+
+    @property
+    def ops(self) -> tuple[PatchOp, ...]:
+        """Read a recursively immutable snapshot, suitable for slicing and replay."""
+
+    def append(self, operation: PatchOp) -> PatchBuilder:
+        """Append a fully specified operation without applying the builder defaults."""
+
+    def pop_plan(self) -> PlanOp:
+        """Remove the last operation for planning, retaining the prefix."""
+
+    @overload
+    def synthesize_circuit(
+        self,
+        *,
+        name: str,
+        alias: str | None = None,
+        inputs: Sequence[str],
+        outputs: Sequence[str],
+        table: SynthesisTable,
+        form: SynthesisForm | None = None,
+        basis: SynthesisBasis | None = None,
+        style: SynthesisStyle | None = None,
+        two_input_only: bool | None = None,
+    ) -> PatchBuilder:
+        """Create a definition by name or explicitly replace an owner using one specification."""
+
+    @overload
+    def synthesize_circuit(
+        self,
+        *,
+        name: str,
+        alias: str | None = None,
+        inputs: Sequence[str],
+        outputs: Sequence[str],
+        expressions: Mapping[str, str],
+        basis: SynthesisBasis | None = None,
+        style: SynthesisStyle | None = None,
+        two_input_only: bool | None = None,
+    ) -> PatchBuilder:
+        """Create a definition by name or explicitly replace an owner using one specification."""
+
+    @overload
+    def synthesize_circuit(
+        self,
+        *,
+        owner: Owner,
+        replace: Literal[True],
+        inputs: Sequence[str],
+        outputs: Sequence[str],
+        table: SynthesisTable,
+        form: SynthesisForm | None = None,
+        basis: SynthesisBasis | None = None,
+        style: SynthesisStyle | None = None,
+        two_input_only: bool | None = None,
+    ) -> PatchBuilder:
+        """Create a definition by name or explicitly replace an owner using one specification."""
+
+    @overload
+    def synthesize_circuit(
+        self,
+        *,
+        owner: Owner,
+        replace: Literal[True],
+        inputs: Sequence[str],
+        outputs: Sequence[str],
+        expressions: Mapping[str, str],
+        basis: SynthesisBasis | None = None,
+        style: SynthesisStyle | None = None,
+        two_input_only: bool | None = None,
+    ) -> PatchBuilder:
+        """Create a definition by name or explicitly replace an owner using one specification."""
+
+    def add_circuit(self, name: str, alias: str | None = None) -> PatchBuilder:
+        """Add a named definition. Bind alias for subsequent operations in this batch."""
+
+    def net_domain(self, owner: Owner | None = None) -> NetDomain:
+        """Share the named tunnel registrations for one sheet in this patch."""
+
+    def split_bus(
+        self,
+        position: Point,
+        *,
+        width: int,
+        slices: Sequence[BusSlice | tuple[int, int]],
+        facing: Facing = "east",
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> BusHandle:
+        """Map combined bits to branches in slice order. Gaps stay unconnected."""
+
+    def pack_bus(
+        self,
+        position: Point,
+        *,
+        width: int,
+        slices: Sequence[BusSlice | tuple[int, int]],
+        facing: Facing = "west",
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> BusHandle:
+        """Place a reverse-facing Splitter using the same LSB-first field order."""
+
+    def add_text(
+        self,
+        position: Position,
+        text: str,
+        *,
+        color: Color | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Place a Text annotation. RGB colors default to full opacity."""
+
+    def add_component(
+        self,
+        kind: BuiltinKind | str,
+        position: Position,
+        *,
+        alias: str | None = None,
+        properties: DocumentProperties | None = None,
+        owner: Owner | None = None,
+        child: Owner | None = None,
+    ) -> PatchBuilder:
+        """Place a built-in with protocol properties. A Subcircuit also needs a child selector."""
+
+    def add_plugin(
+        self,
+        tool: str,
+        position: Position,
+        *,
+        source: PluginSource | PluginSourceInfo | None = None,
+        facing: Facing | None = None,
+        font: FontFields | None = None,
+        color: Sequence[int] | None = None,
+        properties: Mapping[str, str] | None = None,
+        alias: str | None = None,
+        owner: Owner | None = None,
+        label: str | None = None,
+        plugin: str | None = None,
+        version: str | None = None,
+    ) -> PatchBuilder:
+        """Place a Wasm tool by source or recorded plugin and version with string properties."""
+
+    def set_appearance(
+        self,
+        owner: Owner | None = None,
+        *,
+        replace_artwork: bool = False,
+        require_all_pins: bool | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        title: str | None = None,
+        fill: RGB | None = None,
+        stroke: RGB | None = None,
+        pin_labels: bool | None = None,
+        ports: Sequence[Binding] | None = None,
+    ) -> PatchBuilder:
+        """Generate a package. Supplying ports requires every Pin unless require_all_pins is false."""
+
+    def update_appearance(
+        self,
+        owner: Owner | None = None,
+        *,
+        bindings: Sequence[BindingEdit],
+        materialize_default: bool = False,
+    ) -> PatchBuilder:
+        """Edit exact positions. Enable materialize_default to fix default styling as artwork."""
+
+    def reset_appearance(self, owner: Owner | None = None) -> PatchBuilder:
+        """Restore the default symbol while preserving parent wire coordinates."""
+
+    def connect_ports(
+        self,
+        source: Endpoint | PortRef,
+        target: Endpoint | PortRef,
+        *,
+        owner: Owner | None = None,
+        style: RouteStyle | None = None,
+        name: str | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        waypoints: Sequence[Waypoint] | None = None,
+        trunk: Trunk | None = None,
+        guide: BuilderGuide | None = None,
+        route_mode: RouteMode | None = None,
+        root: Endpoint | None = None,
+        taps: Sequence[TapRequest] | None = None,
+        tap_search: TapSearch | None = None,
+        allow_reverse: bool | None = None,
+        name_mode: Literal["automatic", "exact"] | None = None,
+        hard_limits: HardLimits | None = None,
+        corner: RouteCorner | None = None,
+        explain: bool | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
+    ) -> PatchBuilder:
+        """Connect endpoint mappings or port references via waypoints or a trunk."""
+
+    def connect_net(
+        self,
+        endpoints: Sequence[Endpoint],
+        *,
+        owner: Owner | None = None,
+        style: RouteStyle | None = None,
+        name: str | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        waypoints: Sequence[Waypoint] | None = None,
+        trunk: Trunk | None = None,
+        guide: BuilderGuide | None = None,
+        route_mode: RouteMode | None = None,
+        root: Endpoint | None = None,
+        taps: Sequence[TapRequest] | None = None,
+        tap_search: TapSearch | None = None,
+        allow_reverse: bool | None = None,
+        name_mode: Literal["automatic", "exact"] | None = None,
+        hard_limits: HardLimits | None = None,
+        explain: bool | None = None,
+        corner: RouteCorner | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
+    ) -> PatchBuilder:
+        """Route 2–64 endpoints along an optional trunk. Waypoints require two endpoints."""
+
+    def layout_circuit(
+        self,
+        owner: Owner,
+        nets: Sequence[Sequence[Endpoint]] | None = None,
+        *,
+        columns: Sequence[Sequence[Target]] | None = None,
+        keep_facing: Sequence[Target] | None = None,
+        pinned: Sequence[Target] | None = None,
+        origin: Point | None = None,
+        column_gap: int | None = None,
+        row_gap: int | None = None,
+        partial_columns: Sequence[PartialColumn] | None = None,
+        lock_x: Sequence[Target] | None = None,
+        lock_y: Sequence[Target] | None = None,
+        connectivity: LayoutConnectivity | None = None,
+        text: LayoutText | None = None,
+        single_fanout: FanoutMode | SingleFanout | None = None,
+        wire_action: WireAction | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+        align: Sequence[AlignConstraint] | None = None,
+        distribute: Sequence[DistributeConstraint] | None = None,
+    ) -> PatchBuilder:
+        """Place components using explicit endpoint lists or current connectivity."""
+
+    @overload
+    def disconnect_net(
+        self,
+        owner: Owner | None = None,
+        *,
+        endpoints: Sequence[Endpoint | ComponentEndpoint],
+        components: Sequence[Target] | None = None,
+        remove_tunnels: bool | None = None,
+    ) -> PatchBuilder:
+        """Remove wires on selected nets and optionally remove their tunnels."""
+
+    @overload
+    def disconnect_net(
+        self,
+        owner: Owner | None = None,
+        *,
+        endpoints: Sequence[Endpoint | ComponentEndpoint] | None = None,
+        components: Sequence[Target],
+        remove_tunnels: bool | None = None,
+    ) -> PatchBuilder:
+        """Remove wires on selected nets and optionally remove their tunnels."""
+
+    @overload
+    def reroute_nets(
+        self,
+        owner: Owner | None = None,
+        *,
+        endpoints: Sequence[Endpoint | ComponentEndpoint],
+        components: Sequence[Target] | None = None,
+        moves: Sequence[RerouteMove] | None = None,
+        net_overrides: Sequence[NetOverride] | None = None,
+        replace_tunnels: bool | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
+    ) -> PatchBuilder:
+        """Move components and reroute their nets plus any explicit selections."""
+
+    @overload
+    def reroute_nets(
+        self,
+        owner: Owner | None = None,
+        *,
+        endpoints: Sequence[Endpoint | ComponentEndpoint] | None = None,
+        components: Sequence[Target],
+        moves: Sequence[RerouteMove] | None = None,
+        net_overrides: Sequence[NetOverride] | None = None,
+        replace_tunnels: bool | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
+    ) -> PatchBuilder:
+        """Move components and reroute their nets plus any explicit selections."""
+
+    @overload
+    def reroute_nets(
+        self,
+        owner: Owner | None = None,
+        *,
+        endpoints: Sequence[Endpoint | ComponentEndpoint] | None = None,
+        components: Sequence[Target] | None = None,
+        moves: Sequence[RerouteMove],
+        net_overrides: Sequence[NetOverride] | None = None,
+        replace_tunnels: bool | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
+    ) -> PatchBuilder:
+        """Move components and reroute their nets plus any explicit selections."""
+
+    @overload
+    def route_nets(
+        self,
+        owner: Owner,
+        nets: Sequence[NetRequest],
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        *,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+        bundles: Sequence[RouteBundle] | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
+    ) -> PatchBuilder:
+        """Route ordinary nets and optional ordered bundles together."""
+
+    @overload
+    def route_nets(
+        self,
+        owner: Owner,
+        nets: None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        *,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+        bundles: Sequence[RouteBundle],
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
+    ) -> PatchBuilder:
+        """Route ordered bundle lanes, optionally after ordinary nets."""
+
+    def auto_partition(
+        self,
+        owner: Owner,
+        groups: Sequence[GroupRequest] | None = None,
+        policy: AuthoringPolicy | AuthoringOptions | None = None,
+        name_prefix: str | None = None,
+        *,
+        appearance: CutAppearance | None = None,
+        eligibility: Eligibility | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        allow_reverse: bool | None = None,
+    ) -> PatchBuilder:
+        """Use groups for edits. For inference supply appearance, then pop_plan and review."""
+
+    def extract_subcircuit(
+        self,
+        name: str,
+        components: Sequence[Target],
+        *,
+        alias: str | None = None,
+        instance_alias: str | None = None,
+        owner: Owner | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        boundaries: Sequence[BoundarySelection] | None = None,
+        appearance: CutAppearance,
+        position: Point | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        allow_reverse: bool | None = None,
+    ) -> PatchBuilder:
+        """Move selected components to a child and reconnect the replacement instance."""
+
+    @overload
+    def write_rom(
+        self,
+        ref: ComponentRef | Owner | ItemSelector,
+        *,
+        address: int,
+        mode: Literal["overlay", "replace"],
+        words: Sequence[int | str],
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Write words or one external image, exclusively."""
+
+    @overload
+    def write_rom(
+        self,
+        ref: ComponentRef | Owner | ItemSelector,
+        *,
+        address: int,
+        mode: Literal["overlay", "replace"],
+        hex_path: File,
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Write words or one external image, exclusively."""
+
+    def edit_pla(
+        self,
+        ref: ComponentRef | Owner | ItemSelector,
+        *,
+        cells: Sequence[PlaCell],
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Change selected zero-based term and plane cells."""
+
+    def program_pla(
+        self,
+        ref: ComponentRef | Owner | Target,
+        *,
+        inputs: int,
+        terms: int,
+        outputs: int,
+        input_plane: Sequence[Sequence[AndValue]],
+        output_plane: Sequence[Sequence[bool]],
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Resize and replace both complete planes in one update."""
+
+    def set_label(
+        self,
+        text: str | None = None,
+        *,
+        up: Facing | None = None,
+        font: FontFields | None = None,
+        color: RGB | None = None,
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Edit the definition label shown inside its instances."""
+
+    def move_component(
+        self, position: Position, *, owner: Owner | None = None, target: Target | Owner
+    ) -> PatchBuilder:
+        """Move one selected component using host rerouting."""
+
+    def update_component(
+        self,
+        properties: DocumentProperties | PlaProgram,
+        *,
+        owner: Owner | None = None,
+        target: Target | Owner,
+    ) -> PatchBuilder:
+        """Apply related properties in one operation."""
+
+    def update_plugin(
+        self,
+        properties: Mapping[str, str] | None = None,
+        *,
+        owner: Owner | None = None,
+        label: str | None = None,
+        facing: Facing | None = None,
+        font: FontFields | None = None,
+        color: Sequence[int] | None = None,
+        target: Target | Owner,
+    ) -> PatchBuilder:
+        """Edit raw plugin values and separate document fields."""
+
+    def rename_circuit(self, name: str, owner: Owner | None = None) -> PatchBuilder:
+        """Rename a definition selected by ID, alias or persistent ID."""
+
+    def remove_circuit(self, owner: Owner | None = None) -> PatchBuilder:
+        """Remove an unused definition."""
+
+    def set_main_circuit(self, owner: Owner | None = None) -> PatchBuilder:
+        """Choose the project main definition."""
+
+    def set_property(
+        self,
+        key: str,
+        value: PropertyValue,
+        *,
+        owner: Owner | None = None,
+        target: Target | Owner,
+    ) -> PatchBuilder:
+        """Target a component by id, agent_id or alias."""
+
+    def remove_component(
+        self, *, owner: Owner | None = None, target: Target | Owner
+    ) -> PatchBuilder:
+        """Remove the component identified by id, agent_id or batch alias."""
+
+    def add_wire(
+        self,
+        start: Position,
+        end: Position,
+        owner: Owner | None = None,
+        *,
+        contacts: Sequence[ContactRequest] | None = None,
+    ) -> PatchBuilder:
+        """Add a checked orthogonal segment with explicit joins."""
+
+    def add_raw_wire(
+        self, start: Position, end: Position, owner: Owner | None = None
+    ) -> PatchBuilder:
+        """Add an orthogonal segment without collision checks."""
+
+    def add_polyline(
+        self,
+        points: Sequence[Position],
+        *,
+        owner: Owner | None = None,
+        corner: Literal["hv", "vh"] | None = None,
+        contacts: Sequence[ContactRequest] | None = None,
+    ) -> PatchBuilder:
+        """Add an atomic checked path. Specify an elbow for diagonal pairs."""
+
+    def add_raw_polyline(
+        self,
+        points: Sequence[Position],
+        *,
+        owner: Owner | None = None,
+        corner: Literal["hv", "vh"] | None = None,
+    ) -> PatchBuilder:
+        """Add an atomic raw path. Specify an elbow for diagonal pairs."""
+
+    def remove_wire(
+        self, *, owner: Owner | None = None, target: Target | Owner
+    ) -> PatchBuilder:
+        """Remove a wire by id or agent_id in the chosen definition."""
+
+class CircuitBuilder:
+    """One definition in an atomic patch. Add components, lay out, then route the same nets."""
+
+    selector: Owner
+
+    def __init__(self, patch: PatchBuilder, selector: Owner) -> None:
+        """Bind a low-level patch to a circuit ID or local alias. Usually use batch.circuit."""
+
+    @overload
+    def synthesize(
+        self,
+        *,
+        replace: Literal[True],
+        inputs: Sequence[str],
+        outputs: Sequence[str],
+        table: SynthesisTable,
+        form: SynthesisForm | None = None,
+        basis: SynthesisBasis | None = None,
+        style: SynthesisStyle | None = None,
+        two_input_only: bool | None = None,
+    ) -> None:
+        """Rebuild this sheet, retaining compatible Pin identities."""
+
+    @overload
+    def synthesize(
+        self,
+        *,
+        replace: Literal[True],
+        inputs: Sequence[str],
+        outputs: Sequence[str],
+        expressions: Mapping[str, str],
+        basis: SynthesisBasis | None = None,
+        style: SynthesisStyle | None = None,
+        two_input_only: bool | None = None,
+    ) -> None:
+        """Rebuild this sheet, retaining compatible Pin identities."""
+
+    def component(self, selector: Selector) -> ComponentRef:
+        """Reference an existing numeric ID or batch alias, e.g. circuit.component(3)[0]."""
+
+    def by_agent_id(self, id: str) -> ComponentRef:
+        """Reference a component by its persistent ID."""
+
+    def wire(self, *, id: int | None = None, agent_id: str | None = None) -> WireRef:
+        """Reference a wire using one numeric or persistent ID."""
+
+    def endpoint(self, net_endpoint: NetEndpoint) -> PortRef:
+        """Use a netlist terminal's exact routing name on this sheet."""
+
+    def add(
+        self,
+        kind: BuiltinKind | str,
+        at: Position,
+        *,
+        label: str | None = None,
+        bits: int | None = None,
+        facing: Facing | None = None,
+        output: bool | None = None,
+        value: int | None = None,
+        props: DocumentProperties | None = None,
+        alias: str | None = None,
+    ) -> ComponentRef:
+        """Place a component at (x, y) within ±1000000. Explicit keywords override props.
+
+        Use add("Pin", (40, 40), bits=8, label="A"). The host validates kind-specific
+        properties, including widths (usually 1–32) and Constant values.
+        """
+
+    def add_subcircuit(
+        self,
+        target: CircuitBuilder | Owner,
+        at: Position,
+        *,
+        label: str | None = None,
+        facing: Facing | None = None,
+        alias: str | None = None,
+    ) -> ComponentRef:
+        """Instantiate a child by builder, numeric ID or batch alias. Unique Pin labels become port names."""
+
+    def add_plugin(
+        self,
+        plugin: PluginSource | PluginSourceInfo | str,
+        tool: str,
+        at: Position,
+        *,
+        label: str | None = None,
+        props: Mapping[str, str] | None = None,
+        facing: Facing | None = None,
+        font: FontFields | None = None,
+        color: Sequence[int] | None = None,
+        alias: str | None = None,
+        version: str | None = None,
+    ) -> ComponentRef:
+        """Place a Wasm tool using a source mapping or recorded plugin ID plus version.
+
+        Supply string properties, e.g. props={"capacity": "8"}. The label is a document field.
+        """
+
+    @overload
+    def write_rom(
+        self,
+        ref: ComponentRef,
+        *,
+        address: int,
+        mode: Literal["overlay", "replace"],
+        words: Sequence[int | str],
+    ) -> None:
+        """Write words or one external image, exclusively."""
+
+    @overload
+    def write_rom(
+        self,
+        ref: ComponentRef,
+        *,
+        address: int,
+        mode: Literal["overlay", "replace"],
+        hex_path: File,
+    ) -> None:
+        """Write words or one external image, exclusively."""
+
+    def edit_pla(self, ref: ComponentRef, *, cells: Sequence[PlaCell]) -> None:
+        """Edit individual input or output cells, indexed from zero."""
+
+    def program_pla(
+        self,
+        ref: ComponentRef,
+        *,
+        inputs: int,
+        terms: int,
+        outputs: int,
+        input_plane: Sequence[Sequence[AndValue]],
+        output_plane: Sequence[Sequence[bool]],
+    ) -> None:
+        """Set both term-major planes and dimensions in one update."""
+
+    def set_label(
+        self,
+        text: str | None = None,
+        *,
+        up: Facing | None = None,
+        font: FontFields | None = None,
+        color: RGB | None = None,
+    ) -> None:
+        """Change the circuit label, preserving omitted style fields."""
+
+    def move(self, ref: ComponentRef, at: Position) -> None:
+        """Move a component and let the host reroute surviving connections."""
+
+    def update(self, ref: ComponentRef, props: DocumentProperties | PlaProgram) -> None:
+        """Update a group of component properties together."""
+
+    def update_plugin(
+        self,
+        ref: ComponentRef,
+        *,
+        props: Mapping[str, str] | None = None,
+        label: str | None = None,
+        facing: Facing | None = None,
+        font: FontFields | None = None,
+        color: Sequence[int] | None = None,
+    ) -> None:
+        """Update plugin properties or document styling."""
+
+    def remove(self, ref: ComponentRef) -> None:
+        """Remove one selected component."""
+
+    def remove_wire(self, wire: WireRef | int) -> None:
+        """Remove a wire by a scoped reference or numeric ID."""
+
+    def reset_appearance(self) -> None:
+        """Restore the default symbol without moving parent wires."""
+
+    def extract(
+        self,
+        name: str,
+        refs: Sequence[ComponentRef],
+        *,
+        alias: str | None = None,
+        instance_alias: str | None = None,
+        boundaries: Sequence[Boundary | BoundarySelection] | None = None,
+        appearance: CutAppearance,
+        position: Point | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        allow_reverse: bool | None = None,
+    ) -> CircuitBuilder:
+        """Extract the selection and return its new definition for subsequent edits."""
+
+    def rename(self, name: str) -> None:
+        """Rename this definition."""
+
+    def delete_definition(self) -> None:
+        """Delete this definition subject to host reference checks."""
+
+    def set_main(self) -> None:
+        """Select this definition as main."""
+
+    def add_wire(
+        self,
+        start: Position,
+        end: Position,
+        *,
+        contacts: Sequence[Tap | WireTap | ContactRequest] | None = None,
+    ) -> None:
+        """Add one checked wire and authorize only the given contacts."""
+
+    def add_raw_wire(self, start: Position, end: Position) -> None:
+        """Add one raw wire without collision checks."""
+
+    def add_polyline(
+        self,
+        points: Sequence[Position],
+        *,
+        corner: Literal["hv", "vh"] | None = None,
+        contacts: Sequence[Tap | WireTap | ContactRequest] | None = None,
+    ) -> PolylineHandle:
+        """Add one checked polyline with explicit elbows and contacts."""
+
+    def add_raw_polyline(
+        self,
+        points: Sequence[Point],
+        *,
+        corner: Literal["hv", "vh"] | None = None,
+        split: bool = False,
+    ) -> PolylineHandle:
+        """Bypass collisions. Set split to emit a range of individual raw wire operations."""
+
+    def connect(
+        self,
+        src: PortRef,
+        dst: PortRef,
+        *,
+        style: RouteStyle = "auto",
+        name: str | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        waypoints: Sequence[Waypoint] | None = None,
+        trunk: Trunk | None = None,
+        guide: BuilderGuide | None = None,
+        route_mode: RouteMode | None = None,
+        root: PortRef | None = None,
+        taps: Sequence[Tap] | None = None,
+        tap_search: TapSearch | None = None,
+        allow_reverse: bool | None = None,
+        name_mode: Literal["automatic", "exact"] | None = None,
+        hard_limits: HardLimits | None = None,
+        explain: bool | None = None,
+        corner: RouteCorner | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
+    ) -> None:
+        """Connect two ports through up to 32 waypoints or along a shared trunk.
+
+        Guided routing can detour and favors the specified initial axis per leg.
+        Direct routing enforces hv or vh. Auto prefers clear outlines and outward port exits.
+        """
+
+    def connect_net(
+        self,
+        endpoints: Sequence[PortRef],
+        *,
+        style: RouteStyle = "auto",
+        name: str | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        waypoints: Sequence[Waypoint] | None = None,
+        trunk: Trunk | None = None,
+        guide: BuilderGuide | None = None,
+        route_mode: RouteMode | None = None,
+        root: PortRef | None = None,
+        taps: Sequence[Tap] | None = None,
+        tap_search: TapSearch | None = None,
+        allow_reverse: bool | None = None,
+        name_mode: Literal["automatic", "exact"] | None = None,
+        hard_limits: HardLimits | None = None,
+        explain: bool | None = None,
+        corner: RouteCorner | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
+    ) -> None:
+        """Connect 2–64 terminals along an optional trunk. Waypoints require two terminals."""
+
+    def update_appearance(
+        self,
+        *,
+        bindings: Sequence[AppearancePort],
+        materialize_default: bool = False,
+    ) -> None:
+        """Preserve artwork and edit exact drawing positions. Defaults need explicit materialization."""
+
+    def set_appearance(
+        self,
+        *,
+        width: int | None = None,
+        height: int | None = None,
+        title: str | None = None,
+        fill: RGB | None = None,
+        stroke: RGB | None = None,
+        pin_labels: bool | None = None,
+        replace_artwork: bool = False,
+        require_all_pins: bool | None = None,
+        ports: Sequence[AppearancePort] | None = None,
+    ) -> None:
+        """Draw a custom symbol before parent routing. Dimensions are multiples of 10 from 20 to 2000.
+
+        Colors are RGB triples (0–255). Omit ports to generate all slots.
+        For partial lists set require_all_pins=False. Replacing shapes requires replace_artwork=True.
+        Existing parent wire coordinates stay fixed.
+        """
+
+    def layout(
+        self,
+        nets: Sequence[Net] | None = None,
+        pinned: Sequence[ComponentRef] | None = None,
+        config: LayoutConfig = LayoutConfig(),
+        *,
+        columns: Sequence[Sequence[ComponentRef]] | None = None,
+        partial_columns: Sequence[LayoutColumn] | None = None,
+        lock_x: Sequence[ComponentRef] | None = None,
+        lock_y: Sequence[ComponentRef] | None = None,
+        keep_facing: Sequence[ComponentRef] | None = None,
+        wire_action: WireAction | None = None,
+        connectivity: LayoutConnectivity | None = None,
+        text: LayoutText | None = None,
+        single_fanout: FanoutMode | SingleFanout | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+        align: Sequence[SheetAlignment | AlignConstraint] | None = None,
+        distribute: Sequence[SheetDistribution | DistributeConstraint] | None = None,
+    ) -> None:
+        """Place this sheet. Explicit arguments override matching config fields."""
+
+    @overload
+    def disconnect_net(
+        self,
+        *,
+        endpoints: Sequence[PortRef],
+        components: Sequence[ComponentRef] | None = None,
+        remove_tunnels: bool | None = None,
+    ) -> None:
+        """Remove wires on selected nets and optionally remove their tunnels."""
+
+    @overload
+    def disconnect_net(
+        self,
+        *,
+        endpoints: Sequence[PortRef] | None = None,
+        components: Sequence[ComponentRef],
+        remove_tunnels: bool | None = None,
+    ) -> None:
+        """Remove wires on selected nets and optionally remove their tunnels."""
+
+    @overload
+    def reroute_nets(
+        self,
+        *,
+        endpoints: Sequence[PortRef],
+        components: Sequence[ComponentRef] | None = None,
+        moves: Sequence[SheetRerouteMove | RerouteMove] | None = None,
+        net_overrides: Sequence[SheetNetOverride | NetOverride] | None = None,
+        replace_tunnels: bool | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
+    ) -> None:
+        """Move components and reroute their nets plus any explicit selections."""
+
+    @overload
+    def reroute_nets(
+        self,
+        *,
+        endpoints: Sequence[PortRef] | None = None,
+        components: Sequence[ComponentRef],
+        moves: Sequence[SheetRerouteMove | RerouteMove] | None = None,
+        net_overrides: Sequence[SheetNetOverride | NetOverride] | None = None,
+        replace_tunnels: bool | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
+    ) -> None:
+        """Move components and reroute their nets plus any explicit selections."""
+
+    @overload
+    def reroute_nets(
+        self,
+        *,
+        endpoints: Sequence[PortRef] | None = None,
+        components: Sequence[ComponentRef] | None = None,
+        moves: Sequence[SheetRerouteMove | RerouteMove],
+        net_overrides: Sequence[SheetNetOverride | NetOverride] | None = None,
+        replace_tunnels: bool | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
+    ) -> None:
+        """Move components and reroute their nets plus any explicit selections."""
+
+    @overload
+    def route_nets(
+        self,
+        nets: Sequence[Net],
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        *,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+        bundles: Sequence[SheetRouteBundle | RouteBundle] | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
+    ) -> None:
+        """Route ordinary nets and optional ordered bundles together."""
+
+    @overload
+    def route_nets(
+        self,
+        nets: None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        *,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+        bundles: Sequence[SheetRouteBundle | RouteBundle],
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
+    ) -> None:
+        """Route ordered bundle lanes, optionally after ordinary nets."""
+
+    def partition(
+        self,
+        groups: Sequence[PartitionGroup] | None = None,
+        policy: AuthoringPolicy | AuthoringOptions | None = None,
+        name_prefix: str | None = None,
+        *,
+        appearance: CutAppearance | None = None,
+        eligibility: Eligibility | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        allow_reverse: bool | None = None,
+    ) -> None:
+        """Extract explicit groups or prepare a plan-only inference request.
+
+        Automatic names start with Block_1 unless name_prefix is supplied.
+        """
+
+class NetDomain:
+    """Collect single-driver tunnel nets for one patch and sheet before routing."""
+
+    def __init__(self, patch: PatchBuilder, owner: Owner | None = None) -> None:
+        """Use the patch's default owner unless another sheet is selected."""
+
+    def register(
+        self,
+        name: str,
+        width: int,
+        driver: PortRef | Endpoint,
+        *,
+        sinks: Sequence[PortRef | Endpoint] = (),
+    ) -> None:
+        """Reserve a fresh name for one driver and optional initial sinks."""
+
+    def sink(self, name: str, port: PortRef | Endpoint, *, width: int | None = None) -> None:
+        """Add a sink before emission, optionally checking its declared width."""
+
+    def summary(self) -> dict[str, NetSummary]:
+        """Return counts by exact tunnel label, including previously emitted nets."""
+
+    def emit(self) -> None:
+        """Append a single exact-name tunnel routing request for pending nets."""
+
+# --- Handles, Geometry & Helper Functions ---
+
+@dataclass(frozen=True)
+class ComponentRef:
+    """A batch-local component. Index by port name or number, e.g. adder["A"] or pin[0]."""
+
+    circuit: CircuitBuilder
+    selector: Owner
+
+    @property
+    def visual(self) -> Bounds:
+        """Select estimated visual edges or centers."""
+
+    @property
+    def bounds(self) -> Bounds:
+        """Select rotated body and terminal edges or centers."""
+
+    @property
+    def x(self) -> Axis:
+        """Select the world x coordinate of this anchor."""
+
+    @property
+    def y(self) -> Axis:
+        """Select the world y coordinate of this anchor."""
+
+    def __getitem__(self, port: Selector) -> PortRef:
+        """Select a zero-based port or a snapshot name (exact match first) without an RPC."""
+
+@dataclass(frozen=True)
+class PortRef:
+    """Logical endpoint, resolved by the host after earlier edits in this batch."""
+
+    component: ComponentRef
+    port: Selector
+
+    @property
+    def x(self) -> Axis:
+        """Select the world x coordinate of this port."""
+
+    @property
+    def y(self) -> Axis:
+        """Select the world y coordinate of this port."""
+
+@dataclass(frozen=True)
+class BusSlice:
+    """A contiguous field starting at zero-based lsb, optionally named."""
+
+    lsb: int
+    width: int
+    name: str | None = None
+
+    def __post_init__(self) -> None:
+        """Reject fields outside a 32-bit word."""
+
+@dataclass(frozen=True)
+class BusHandle:
+    """Splitter ports keyed by zero-based branch index and optional field name."""
+
+    component: ComponentRef
+    combined: PortRef
+    branches: Mapping[Selector, PortRef]
+
+@dataclass(frozen=True)
+class AppearancePort:
+    """Bind a Pin by package edge or exact editable drawing position.
+
+    Package edges use multiples of 10 from 0 to 2000. Binding edits use
+    position alone on the 10-unit grid within ±1,000,000.
+    """
+
+    pin: ComponentRef
+    side: Facing | None = None
+    offset: int | None = None
+    position: Point | None = None
+
+@dataclass(frozen=True)
+class Tap:
+    """Attach the exact endpoint at a required junction."""
+
+    endpoint: PortRef
+    at: Position
+
+@dataclass(frozen=True)
+class NetSpec:
+    """Group 2–64 endpoints with optional tunnel name and route style.
+
+    Use trunk=via_x(80), trunk=via_y(40) or a polyline of 2–32 grid points
+    to pin a shared wire before automatic routing. A two-port net can use
+    waypoints instead. Both guides accept route_mode and corner.
+    """
+
+    endpoints: Sequence[PortRef]
+    name: str | None = None
+    style: RouteStyle | None = None
+    waypoints: Sequence[Waypoint] | None = None
+    route_mode: RouteMode | None = None
+    corner: RouteCorner | None = None
+    trunk: Trunk | None = None
+    root: PortRef | None = None
+    taps: Sequence[Tap] | None = None
+    tap_search: TapSearch | None = None
+    allow_reverse: bool | None = None
+    name_mode: Literal["automatic", "exact"] | None = None
+    hard_limits: HardLimits | None = None
+    forbid_dangling: bool | None = None
+    guide: BuilderGuide | None = None
+
+@dataclass(frozen=True)
+class Boundary:
+    """Select one cut net by endpoint and optionally constrain either side."""
+
+    endpoint: PortRef
+    label: str | None = None
+    pin_at: Point | None = None
+    symbol_at: Point | None = None
+    inside_guide: Guide | None = None
+    outside_guide: Guide | None = None
+    bits: int | None = None
+    output: bool | None = None
+
+@dataclass(frozen=True)
+class PartitionGroup:
+    """Extract disjoint components into a child. Aliases bind the definition and instance."""
+
+    name: str
+    components: Sequence[ComponentRef]
+    appearance: CutAppearance
+    alias: str | None = None
+    instance_alias: str | None = None
+    position: Point | None = None
+    boundaries: Sequence[Boundary | BoundarySelection] | None = None
+
+@dataclass(frozen=True)
+class WireRef:
+    """An existing wire in one sheet of a patch."""
+
+    circuit: CircuitBuilder
+    selector: Owner
+
+@dataclass(frozen=True)
+class WireTap:
+    """Allow one checked join to an existing wire on this sheet."""
+
+    wire: WireRef
+    at: Position
+
+@dataclass(frozen=True)
+class PolylineHandle:
+    """Half-open range of one atomic edit or several raw wire edits."""
+
+    circuit: CircuitBuilder
+    start: int
+    stop: int
+
+@dataclass(frozen=True)
+class Axis:
+    """One component coordinate, resolved by the host at operation time."""
+
+    ref: ComponentRef
+    axis: Literal["x", "y"]
+    feature: str | None = None
+    port: Selector | None = None
+    delta: int = 0
+    attachment: str | None = None
+    self_port: Selector | None = None
+    snap: Snap | None = None
+
+    def __add__(self, delta: int) -> Axis:
+        """Offset this target without changing its source."""
+
+    def __sub__(self, delta: int) -> Axis:
+        """Subtract a world-space offset from this target."""
+
+@dataclass(frozen=True)
+class Bounds:
+    """World-space feature expressions for the body or visual rectangle."""
+
+    ref: ComponentRef
+    feature: Literal["bounds", "visual"]
+
+    @property
+    def left(self) -> Axis:
+        """Read the left coordinate after preceding operations."""
+
+    @property
+    def right(self) -> Axis:
+        """Read the right coordinate after preceding operations."""
+
+    @property
+    def center_x(self) -> Axis:
+        """Read the center_x coordinate after preceding operations."""
+
+    @property
+    def top(self) -> Axis:
+        """Read the top coordinate after preceding operations."""
+
+    @property
+    def bottom(self) -> Axis:
+        """Read the bottom coordinate after preceding operations."""
+
+    @property
+    def center_y(self) -> Axis:
+        """Read the center_y coordinate after preceding operations."""
+
+@dataclass(frozen=True)
+class Placement:
+    """A point with two independently resolved axes."""
+
+    x: int | Axis
+    y: int | Axis
+
+@dataclass(frozen=True)
+class ViaX:
+    """Vertical routing corridor at world coordinate x."""
+
+    x: int | Axis
+
+@dataclass(frozen=True)
+class ViaY:
+    """Horizontal routing corridor at world coordinate y."""
+
+    y: int | Axis
+
+@dataclass(frozen=True)
+class AgentId:
+    """Persistent ID distinguished from a patch-local alias."""
+
+    value: str
+
+def place(*, x: int | Axis, y: int | Axis) -> Placement:
+    """Combine literal coordinates or scoped axis expressions without rounding."""
+
+def align(self_feature: str, target_expr: Axis, *, snap: Snap | None = None) -> Axis:
+    """Attach a rotated local anchor or edge to a target coordinate."""
+
+def align_port(
+    self_port: Selector, target_expr: Axis, *, snap: Snap | None = None
+) -> Axis:
+    """Attach a named or numbered local port along this axis."""
+
+def via_x(x: int | Axis, *, snap: Snap | None = None) -> ViaX:
+    """Select a vertical corridor at x for a waypoint or shared trunk."""
+
+def via_y(y: int | Axis, *, snap: Snap | None = None) -> ViaY:
+    """Select a horizontal corridor at y for a waypoint or shared trunk."""
+
+def color_rgba(color: Color, alpha: int = 255) -> tuple[int, int, int, int]:
+    """Validate byte channels and supply alpha only for a three-channel color."""
+
+def color_rgb(color: Color) -> tuple[int, int, int]:
+    """Validate all channels and drop alpha for a symbol or circuit label."""
+
+def snap_coord(value: int | float, step: int = 10) -> int:  # noqa: PYI041
+    """Round to the nearest grid line, with halfway points away from zero."""
+
+def snap_point(point: Point | tuple[float, float], step: int = 10) -> tuple[int, int]:
+    """Snap both world coordinates to the same grid."""
+
+def point_dict(point: Point) -> PointDict:
+    """Unpack a protocol coordinate pair into named world coordinates."""
+
+def bounds_dict(bounds: Sequence[Point]) -> BoundsDict:
+    """Name both corners of a snapshot or nonempty metrics bounding box."""
+
+def keyboard_text(text: str) -> str:
+    """Encode a committed text InputEvent for a plugin that accepts text."""
+
+def keyboard_special(key: KeyboardSpecialKey) -> str:
+    """Encode a special key such as Enter or ArrowLeft."""
+
+def keyboard_ctrl(key: KeyboardCtrlKey) -> str:
+    """Encode Ctrl plus an uppercase letter A through Z."""
+
+def tool_properties(
+    tool: PluginToolMetadata, values: Mapping[str, bool | int | str]
+) -> dict[str, str]:
+    """Validate supplied semantic values for one catalog tool and encode its wire strings."""
+
+def net_id(entry: NetInfo | LongestNetMetric) -> int:
+    """Read the definition-local net ID from a netlist or ranked metrics entry."""
+
+def affected_net_endpoints(change: DisconnectNetChange) -> list[AffectedEndpoints]:
+    """Copy endpoint lists in selection order, including only surviving tunnels.
+
+    Review retained_abutments before reconnecting coincident ports. Skip groups
+    with fewer than two endpoints when submitting a route request.
+    """
+
+# --- Internal Helper Classes ---
+
+@dataclass
+class _NamedNet:
+    """The driver is always the first endpoint."""
+
+    width: int
+    endpoints: list[Endpoint]
+    emitted: bool = False
+
+class _IdentityIndex:
+    """Scoped lookup and directed history of a single successful submission."""
+
+    def __init__(self, result: PatchResult) -> None:
+        """Build indices once, without resolving any selector again on the host."""
+
+    def resolve(
+        self, owner: Owner, kind: str, key: Owner
+    ) -> tuple[int | None, FinalStatus]:
+        """Intersect owner and item generations before testing liveness."""
+
+    def walk(self, index: int) -> tuple[set[int], set[int], FinalStatus]:
+        """Apply simultaneous edges in step order, even when a split retains its own ID."""
+
+    def indices(
+        self, indices: set[int], roles: Sequence[IdentityRole] | None
+    ) -> list[int]:
+        """Collect each matching change once, in submission order."""
+
+    def final(self, index: int) -> FinalComponent:
+        """Read only geometry explicitly included by this reply."""
+
+# === Protocol Types and Payload Schemas ===
+
 JsonValue: TypeAlias = (
     bool | int | float | str | None | list[JsonValue] | dict[str, JsonValue]
 )
+
 JsonObject: TypeAlias = dict[str, JsonValue]
+
 File: TypeAlias = str | Path
+
 Point: TypeAlias = tuple[int, int] | list[int]
+
 Region: TypeAlias = tuple[Point, Point] | list[Point]
+
 SnapshotDetail: TypeAlias = Literal["full", "topology", "summary"]
+
 RGB: TypeAlias = tuple[int, int, int] | list[int]
+
 RGBA: TypeAlias = tuple[int, int, int, int] | list[int]
+
 Color: TypeAlias = RGB | RGBA
+
 Selector: TypeAlias = int | str
+
 Facing: TypeAlias = Literal["east", "west", "north", "south"]
+
 LabelAvoidance: TypeAlias = Literal["none", "estimated", "measured"]
+
 BundleAxis: TypeAlias = Literal["vertical", "horizontal"]
+
 BundleMode: TypeAlias = Literal["manhattan", "direct"]
+
 AlignEdge: TypeAlias = Literal["anchor", "min", "center", "max"]
+
 DistributeMode: TypeAlias = Literal["pitch", "gap"]
+
 KeepoutRect: TypeAlias = Region
+
 LabelMode: TypeAlias = Literal["estimated", "measured"]
+
 LabelSource: TypeAlias = Literal["core_estimate", "renderer_measured"]
+
 LabelKind: TypeAlias = Literal["label", "text", "internal", "pla_internal", "width_caption"]
+
 NetSelection: TypeAlias = Literal["top10", "all"]
+
 NetSort: TypeAlias = Literal["span", "wire_length"]
+
 PortRole: TypeAlias = Literal["input", "output", "bidirectional"]
+
 SeedDirectionCase: TypeAlias = Literal["lowercase", "display"]
+
 ThemeMode: TypeAlias = Literal["light", "dark"]
+
 ColorScheme: TypeAlias = Literal[
     "default", "ayu", "gruvbox", "nord", "catppuccin", "solarized"
 ]
+
 Language: TypeAlias = Literal["en", "zh-CN"]
+
 TunnelPolicy: TypeAlias = Literal[
     "never", "explicit", "blocked", "global_only", "congested", "auto"
 ]
+
 RoutingPreset: TypeAlias = Literal["compact", "balanced", "low_crossing", "zero_tunnel"]
+
 TapSearch: TypeAlias = Literal["reject", "bounded"]
+
 WireAction: TypeAlias = Literal["reject", "keep_coordinates", "clear"]
+
 LayoutConnectivity: TypeAlias = Literal["physical", "explicit", "none", "contacts_only"]
+
 LayoutText: TypeAlias = Literal["keep", "header", "flow"]
+
 FanoutMode: TypeAlias = Literal["flow", "nearby", "nearby_or_flow"]
+
 RouteStyle: TypeAlias = Literal["auto", "wire", "tunnel"]
+
 RouteMode: TypeAlias = Literal["guided", "direct"]
+
 SynthesisStyle: TypeAlias = Literal["standard", "compact"]
+
 SynthesisBasis: TypeAlias = Literal["standard", "nand"]
+
 SynthesisForm: TypeAlias = Literal["sop", "pos"]
+
 SynthesisCell: TypeAlias = Literal[0, 1, "0", "1", "x", "X", "-"]
+
 SynthesisTable: TypeAlias = Mapping[str, str | Sequence[SynthesisCell]]
+
 RouteCorner: TypeAlias = Literal["auto", "hv", "vh"]
+
 BuiltinKind: TypeAlias = Literal[
     "7-Segment Display",
     "7-Segment Display Decoder",
@@ -129,18 +2472,6 @@ BuiltinKind: TypeAlias = Literal[
     "XOR Gate",
 ]
 
-def color_rgba(color: Color, alpha: int = 255) -> tuple[int, int, int, int]:
-    """Validate byte channels and supply alpha only for a three-channel color."""
-
-def color_rgb(color: Color) -> tuple[int, int, int]:
-    """Validate all channels and drop alpha for a symbol or circuit label."""
-
-def snap_coord(value: int | float, step: int = 10) -> int:  # noqa: PYI041
-    """Round to the nearest grid line, with halfway points away from zero."""
-
-def snap_point(point: Point | tuple[float, float], step: int = 10) -> tuple[int, int]:
-    """Snap both world coordinates to the same grid."""
-
 class PointDict(TypedDict):
     """Named canvas coordinates returned by point_dict([x, y])."""
 
@@ -152,12 +2483,6 @@ class BoundsDict(TypedDict):
 
     min: PointDict
     max: PointDict
-
-def point_dict(point: Point) -> PointDict:
-    """Unpack a protocol coordinate pair into named world coordinates."""
-
-def bounds_dict(bounds: Sequence[Point]) -> BoundsDict:
-    """Name both corners of a snapshot or nonempty metrics bounding box."""
 
 class _Port(TypedDict):
     """Stable routing name, world exit side and role on the containing net."""
@@ -271,7 +2596,6 @@ class PropertySchema(_PropertyType, total=False):
     prefixItems: list[PropertySchema]
     properties: dict[str, PropertySchema]
 
-
 class ConditionalPorts(TypedDict):
     """Port names in index order when these properties override the defaults."""
 
@@ -375,26 +2699,17 @@ KeyboardSpecialKey: TypeAlias = Literal[
     "Enter", "Backspace", "Tab", "Escape", "Delete", "Home", "End",
     "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
 ]
+
 KeyboardCtrlKey: TypeAlias = Literal[
     "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
     "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
 ]
-
-def keyboard_text(text: str) -> str:
-    """Encode a committed text InputEvent for a plugin that accepts text."""
-
-def keyboard_special(key: KeyboardSpecialKey) -> str:
-    """Encode a special key such as Enter or ArrowLeft."""
-
-def keyboard_ctrl(key: KeyboardCtrlKey) -> str:
-    """Encode Ctrl plus an uppercase letter A through Z."""
 
 class KeyboardBinding(_TextInput):
     """Keyboard action and supported keys declared by the plugin."""
 
     action: str
     keys: list[str]
-
 
 class _ToolInteraction(TypedDict, total=False):
     """Keyboard binding when the tool declares one."""
@@ -410,7 +2725,6 @@ class PluginToolInfo(_ToolInteraction):
     size: list[int]
     ports: list[PluginToolPort]
     actions: list[PluginToolAction]
-
 
 class _PluginProperty(TypedDict):
     """Property label and encoded default supplied by a Wasm tool."""
@@ -478,11 +2792,6 @@ class PluginToolMetadata(PluginToolInfo, _ToolMeta):
 
     properties: dict[str, BooleanProperty | IntegerProperty | ChoiceProperty]
     property_schema: dict[str, EnumWireProperty | IntegerWireProperty]
-
-def tool_properties(
-    tool: PluginToolMetadata, values: Mapping[str, bool | int | str]
-) -> dict[str, str]:
-    """Validate supplied semantic values for one catalog tool and encode its wire strings."""
 
 class PluginCatalogResult(TypedDict):
     """Wasm module identity and available tools."""
@@ -808,7 +3117,9 @@ class SummaryProjectSnapshot(_ProjectSnapshot):
     circuits: list[SummaryCircuitSnapshot]
 
 CheckScope: TypeAlias = Literal["definition", "hierarchy"]
+
 CheckDetail: TypeAlias = Literal["ports", "cycles", "all"]
+
 ReleaseCapability: TypeAlias = Literal["never", "possible", "unknown"]
 
 class PhysicalPull(TypedDict):
@@ -822,7 +3133,6 @@ class _ControlTie(TypedDict, total=False):
     """Known single constant drive on the control net."""
 
     tied_constant: Literal[0, 1]
-
 
 class ReleaseControl(_ControlTie):
     """One output control and its binary enabled level."""
@@ -1128,7 +3438,6 @@ class BitAlias(TypedDict):
     bit_id: int
     members: list[NetBit]
 
-
 class _CircuitNetlistDetails(TypedDict, total=False):
     """Physical membership scope and per-bit alias groups."""
 
@@ -1166,9 +3475,6 @@ class LongestNetMetric(NetMetric):
 
     crossing_indices: list[int]
 
-def net_id(entry: NetInfo | LongestNetMetric) -> int:
-    """Read the definition-local net ID from a netlist or ranked metrics entry."""
-
 class _Counts(TypedDict):
     """Component and normalized segment counts including tunnel components."""
 
@@ -1202,7 +3508,6 @@ class BoundaryHuggingWire(_WireEnds):
 
     wire_id: int
     component_id: int
-
 
 class DanglingWireEnd(TypedDict):
     """A wire endpoint with no other wire or port at its position."""
@@ -1425,7 +3730,6 @@ class _Lane(TypedDict, total=False):
     bundle_index: int
     lane_index: int
     lane_coordinate: int
-
 
 class _RouteEnds(TypedDict):
     """Open ends introduced by this operation on the normalized sheet."""
@@ -1864,12 +4168,10 @@ class _Avoidance(TypedDict, total=False):
     keepouts: Sequence[KeepoutRect]
     avoid_labels: LabelAvoidance
 
-
 class _Alignment(TypedDict, total=False):
     """Match anchors by default or a specified placement edge."""
 
     edge: AlignEdge
-
 
 class AlignConstraint(_Alignment):
     """Place selected components at a common X or Y."""
@@ -1877,19 +4179,16 @@ class AlignConstraint(_Alignment):
     axis: Literal["x", "y"]
     members: Sequence[Target]
 
-
 class SheetAlignment(_Alignment):
     """Align local handles from one circuit builder."""
 
     axis: Literal["x", "y"]
     members: Sequence[ComponentRef]
 
-
 class _Distribution(TypedDict, total=False):
     """Choose an exact anchor pitch or a minimum clear gap."""
 
     mode: DistributeMode
-
 
 class DistributeConstraint(_Distribution):
     """Space ordered component selectors along one axis."""
@@ -1898,14 +4197,12 @@ class DistributeConstraint(_Distribution):
     spacing: int
     members: Sequence[Target]
 
-
 class SheetDistribution(_Distribution):
     """Distribute local handles from one circuit builder."""
 
     axis: Literal["x", "y"]
     spacing: int
     members: Sequence[ComponentRef]
-
 
 class PartialColumn(TypedDict):
     """An ordered prefix of component selectors at one logical level."""
@@ -2067,7 +4364,6 @@ class _BundleFields(TypedDict, total=False):
 
     bundles: list[RouteBundle]
 
-
 class RouteNetsChange(_RouteEnds, _Wiring, _Order, _BundleFields):
     """Batch route results in request order."""
 
@@ -2111,14 +4407,6 @@ class AffectedEndpoints(TypedDict):
     net_id: int
     endpoints: list[ByIdEndpoint]
     retained_abutments: list[RetainedAbutment]
-
-
-def affected_net_endpoints(change: DisconnectNetChange) -> list[AffectedEndpoints]:
-    """Copy endpoint lists in selection order, including only surviving tunnels.
-
-    Review retained_abutments before reconnecting coincident ports. Skip groups
-    with fewer than two endpoints when submitting a route request.
-    """
 
 class ReroutePlacement(_Placement, _PlacementOptions):
     """A component moved in place, with its previous anchor and facing."""
@@ -2910,7 +5198,9 @@ class PatchResult(_Baseline, _CandidateInspections, _PreviewState):
     base_revision: int
 
 RenderEndpoint: TypeAlias = ByIdEndpoint | ByAgentIdEndpoint
+
 WorldBounds: TypeAlias = Sequence[Sequence[float]]
+
 LayoutOverlayKind: TypeAlias = Literal[
     "overlapping_components",
     "wire_body_collisions",
@@ -3051,8 +5341,11 @@ class SignalTarget(TypedDict, total=False):
     path: Sequence[Selector]
 
 TargetDict: TypeAlias = SignalTarget
+
 Watch: TypeAlias = Selector | SignalTarget
+
 Vector: TypeAlias = Mapping[str, int | str]
+
 Tone: TypeAlias = Literal["width_mismatch", "unknown", "error", "bus", "high", "low"]
 
 class Condition(TypedDict, total=False):
@@ -3183,17 +5476,23 @@ FaultReason: TypeAlias = Literal[
     "plugin",
     "propagation_limit",
 ]
+
 StateScope: TypeAlias = Literal["root", "selected"]
+
 SignalIssueKind: TypeAlias = Literal["x", "e", "width_mismatch"]
 
 ExplainDetail: TypeAlias = Literal["full", "summary"]
+
 ExplainHistoryMode: TypeAlias = Literal["none", "recent"]
+
 ExplainSelection: TypeAlias = Literal["strict", "first_unmatched_leaf"]
+
 ExplanationStop: TypeAlias = Literal[
     "rom", "storage", "opaque_plugin", "external_input", "source", "pull",
     "splitter_alias", "width_mismatch", "floating_input", "missing_binding",
     "unavailable_bit", "max_depth", "max_nodes", "work_limit",
 ]
+
 SelectionStop: TypeAlias = Literal[
     "no_signal_target", "ambiguous_watch_targets", "ambiguous_deadline_leaves"
 ]
@@ -3659,7 +5958,6 @@ class ExplanationOptions(TypedDict, total=False):
 
 OnFailure: TypeAlias = bool | ExplanationOptions
 
-
 class ExplanationNode(TypedDict):
     """One scoped terminal bit. The local net and bit IDs apply to this revision."""
 
@@ -3856,8 +6154,11 @@ class TruthRow(TypedDict):
     outputs: dict[str, SignalValue]
 
 PinMatchMode: TypeAlias = Literal["labels", "order", "explicit"]
+
 EquivalenceStrategy: TypeAlias = Literal["binary", "sampled", "vectors"]
+
 TruthTableStrategy: TypeAlias = Literal["binary", "vectors"]
+
 PinMap: TypeAlias = Mapping[str, Selector | Mapping[str, Selector]]
 
 class VectorCounts(TypedDict):
@@ -4060,9 +6361,7 @@ class StubBlocker(TypedDict):
     wire_id: int | None
     point: list[int]
 
-
 StubStatus: TypeAlias = Literal["free"] | StubBlocker
-
 
 class StubDirections(TypedDict):
     """Immediate stub clearance by world direction."""
@@ -4072,13 +6371,11 @@ class StubDirections(TypedDict):
     west: StubStatus
     north: StubStatus
 
-
 class _StubEscape(TypedDict, total=False):
     """Smallest clear longer stub found by the diagnostic probe."""
 
     min_clear_offset: int
     clear_direction: Facing
-
 
 class StubSummary(_StubEscape):
     """Failing terminal and local escape directions before the trial log."""
@@ -4221,24 +6518,6 @@ class ErrorDetails(
     word_index: int
     cell_index: int
 
-class CliError(Exception):
-    """A protocol failure. Inspect details for the operation index or candidates."""
-
-    code: str
-    message: str
-    details: ErrorDetails
-
-    def __init__(
-        self, code: str, message: str, details: ErrorDetails | None = None
-    ) -> None:
-        """Store a stable code, diagnostic message and optional details such as op_index."""
-
-    def placement_details(self) -> PlacementFailure | None:
-        """Return evidence for a failed instance placement."""
-
-    def route_details(self) -> RouteFailure | None:
-        """Return available routing evidence without interpreting message text."""
-
 class _RoutingLimits(TypedDict, total=False):
     """Soft routing thresholds require a policy that uses them."""
 
@@ -4272,468 +6551,9 @@ class AuthoringOptions(TypedDict, total=False):
     routing: RoutingOptions
     subcircuits: SubcircuitOptions
 
-@dataclass
-class RoutingPolicy:
-    """Routing defaults for connections, batches and extraction. Never tunnels unless enabled by tunnel_policy.
-
-    Span 100–100000, crossings 0–500, direct fanout 2–64, passes 1–16.
-    RoutingPolicy(tunnel_policy="auto", max_wire_span=800) allows long nets
-    to use tunnels. The zero_tunnel preset always forces wires."""
-
-    tunnel_policy: TunnelPolicy = "never"
-    preset: RoutingPreset = "balanced"
-    max_wire_span: int | None = None
-    max_crossings: int | None = None
-    max_fanout_direct: int | None = None
-    congestion_passes: int = 4
-    zero_tunnel: bool = False
-    avoid_labels: LabelAvoidance = "none"
-    keepouts: Sequence[KeepoutRect] | None = None
-    forbid_dangling: bool = False
-
-    def to_dict(self) -> RoutingOptions:
-        """Serialize policy fields and omit unset thresholds."""
-
-    @classmethod
-    def from_dict(cls, data: RoutingOptions) -> RoutingPolicy:
-        """Construct from protocol fields. The host validates numeric limits when applying the patch."""
-
-@dataclass
-class SubcircuitPolicy:
-    """Enable inferred groups with auto_subcircuits or a sheet limit.
-
-    Limit components per child to 16–2000 and external ports to 2–128.
-    Automatic grouping defaults to 128 components and 32 ports."""
-
-    auto_subcircuits: bool = False
-    max_components_per_sheet: int | None = None
-    max_external_ports: int | None = None
-
-    def to_dict(self) -> SubcircuitOptions:
-        """Serialize policy fields and omit unset thresholds."""
-
-    @classmethod
-    def from_dict(cls, data: SubcircuitOptions) -> SubcircuitPolicy:
-        """Construct from protocol fields. The host validates numeric limits when applying the patch."""
-
-@dataclass
-class AuthoringPolicy:
-    """Default policies for project.edit(policy=...) and PatchBuilder(policy=...).
-
-    A per-operation policy replaces its corresponding defaults."""
-
-    routing: RoutingPolicy = ...
-    subcircuits: SubcircuitPolicy = ...
-
-    def to_dict(self) -> AuthoringOptions:
-        """Serialize policy fields and omit unset thresholds."""
-
-    @classmethod
-    def from_dict(cls, data: AuthoringOptions) -> AuthoringPolicy:
-        """Construct from protocol fields. The host validates numeric limits when applying the patch."""
-
-class Client(AbstractContextManager[Client]):
-    """One CLI process or one authenticated managed connection."""
-
-    def __init__(
-        self,
-        binary: File = "slew-cli",
-        *,
-        root: File | None = None,
-        wasm_cache: File | None = None,
-        memory_limit_mib: int | None = None,
-    ) -> None:
-        """Spawn slew-cli serve. Root bounds host paths, wasm_cache selects a private absolute directory and memory_limit_mib accepts 1–16384."""
-
-    def __exit__(self, *exc: object) -> None:
-        """Close this context on exit and propagate exceptions."""
-
-    def close(self) -> None:
-        """Close the bridge or close stdin and reap the owned service process."""
-
-    def call(self, tool: str, /, **arguments: Any) -> Mapping[str, Any]:
-        """Pass the tool name positionally and supply named protocol arguments."""
-
-    @overload
-    def component_catalog(
-        self, kind: str | None = None, *, compact: bool = False
-    ) -> ComponentCatalogResult:
-        """Read built-in properties and behavior, optionally for one name or alias."""
-
-    @overload
-    def component_catalog(
-        self, kind: None = None, *, wasm: File, compact: Literal[False] = False
-    ) -> PluginCatalogResult:
-        """Read tool protocols and validators from a Wasm module."""
-
-    catalog = component_catalog
-
-    def plugin_catalog(self, path: File) -> PluginCatalogResult:
-        """Read a Wasm manifest, including local tool bounds and sizes."""
-
-    def component_geometry(
-        self,
-        kind: BuiltinKind | str | None = None,
-        *,
-        properties: Mapping[str, object] | None = None,
-        facing: Facing | None = None,
-        wasm: File | None = None,
-        tool: str | None = None,
-        labels: LabelMode = "estimated",
-    ) -> ComponentGeometry:
-        """Measure a built-in kind or a wasm/tool pair before placement. Plugin values are strings."""
-
-    geometry = component_geometry
-
-    def create(
-        self,
-        path: File,
-        main: str | None = None,
-        id_seed: str | None = None,
-        *,
-        seed_direction_case: SeedDirectionCase | None = None,
-    ) -> Project:
-        """Start an unsaved .lrs project in an existing directory with main circuit ID 1.
-
-        Supply id_seed (1–128 characters) for repeatable IDs and save explicitly.
-        Use seed_direction_case="display" only for seeds derived from display-cased snapshots.
-        """
-
-    def open(self, path: File) -> Project:
-        """Open an existing project. Review info for import warnings before editing."""
-
-@dataclass
-class Context(AbstractContextManager[Context]):
-    """Managed connection and optional CLI root directory."""
-
-    client: Client
-    root: Path | None
-
-    def __exit__(self, *exc: object) -> None:
-        """Close this context on exit and propagate exceptions."""
-
-    def close(self) -> None:
-        """Release the authenticated managed connection after closing projects."""
-
-def connect() -> Context:
-    """Authenticate using the current script host environment."""
-
-def managed() -> Context:
-    """Connect to slew-cli run. Use with managed() as ctx, then ctx.client.create(path)."""
-
-class Project(AbstractContextManager[Project]):
-    """A session. Closing discards unsaved edits. Call save() explicitly."""
-
-    client: Client
-    session_id: str
-    info: ProjectInfo
-    simulation: Simulation
-
-    def __init__(self, client: Client, info: ProjectInfo) -> None:
-        """Attach a handle to a session returned by Client.create, Client.open or Simulation.fork."""
-
-    def __exit__(self, *exc: object) -> None:
-        """Close this context on exit and propagate exceptions."""
-
-    def close(self) -> None:
-        """Release the session and discard unsaved changes. Repeated closes are harmless."""
-
-    def call(self, tool: str, /, **arguments: Any) -> Mapping[str, Any]:
-        """Invoke a raw session tool, injecting this session ID and returning envelope data."""
-
-    @overload
-    def catalog(
-        self, kind: str | None = None, *, compact: bool = False
-    ) -> ComponentCatalogResult:
-        """Read built-in properties and behavior, optionally for one name or alias."""
-
-    @overload
-    def catalog(
-        self, kind: None = None, *, wasm: File, compact: Literal[False] = False
-    ) -> PluginCatalogResult:
-        """Read tool protocols and validators from a Wasm module."""
-
-    def component_geometry(
-        self,
-        kind: BuiltinKind | str | None = None,
-        *,
-        circuit: Selector | None = None,
-        properties: Mapping[str, object] | None = None,
-        facing: Facing | None = None,
-        wasm: File | None = None,
-        tool: str | None = None,
-        labels: LabelMode = "estimated",
-    ) -> ComponentGeometry:
-        """Measure a built-in, a Wasm tool or the current symbol of a circuit by ID or name."""
-
-    geometry = component_geometry
-
-    def checkpoint(self, label: str | None = None) -> ProjectCheckpointResult:
-        """Keep the current document across edits until this session closes."""
-
-    def checkpoints(self) -> ProjectCheckpointsResult:
-        """List document checkpoints and their memory charges in creation order."""
-
-    def restore(
-        self, checkpoint_id: str, *, guard: Guard | None = None
-    ) -> ProjectRestoreResult:
-        """Restore a document at a fresh revision and discard the live simulation."""
-
-    @overload
-    def snapshot(
-        self,
-        circuit: Selector | None = None,
-        *,
-        fields: Sequence[str] | None = None,
-        detail: Literal["full"] | None = None,
-        region: Region | None = None,
-        kinds: Sequence[str] | None = None,
-        label_contains: str | None = None,
-        neighborhood: NeighborhoodQuery | None = None,
-    ) -> ProjectSnapshot:
-        """Read full component records. Include "artwork" in fields for ordered shapes."""
-
-    @overload
-    def snapshot(
-        self,
-        circuit: Selector | None = None,
-        *,
-        fields: Sequence[str] | None = None,
-        detail: Literal["topology"],
-        region: Region | None = None,
-        kinds: Sequence[str] | None = None,
-        label_contains: str | None = None,
-        neighborhood: NeighborhoodQuery | None = None,
-    ) -> TopologyProjectSnapshot:
-        """Read terminal geometry without per-component property maps."""
-
-    @overload
-    def snapshot(
-        self,
-        circuit: Selector | None = None,
-        *,
-        fields: Sequence[str] | None = None,
-        detail: Literal["summary"],
-        region: Region | None = None,
-        kinds: Sequence[str] | None = None,
-        label_contains: str | None = None,
-        neighborhood: NeighborhoodQuery | None = None,
-    ) -> SummaryProjectSnapshot:
-        """Read compact component records and sheet counts."""
-
-    def dependencies(self) -> list[PluginDependency]:
-        """Resolve the project's recorded and referenced Wasm modules without simulation."""
-
-    def netlist(
-        self,
-        circuit: Selector | None = None,
-        *,
-        include_wires: bool = False,
-        include_bits: bool = False,
-        components: Sequence[Reference] | None = None,
-        hops: int | None = None,
-    ) -> NetlistResult:
-        """Read logical nets. On one circuit, select component nets and up to four extra hops."""
-
-    def metrics(
-        self,
-        circuit: Selector | None = None,
-        *,
-        labels: LabelMode | None = None,
-        nets: NetSelection = "all",
-        sort: NetSort = "wire_length",
-        net_limit: int | None = None,
-        net_cursor: str | None = None,
-    ) -> MetricsResult:
-        """Rank each sheet's nets. Continue with a circuit and its next_cursor."""
-
-    def check(
-        self,
-        circuit: Selector | None = None,
-        *,
-        detail: CheckDetail | None = None,
-        scope: CheckScope = "definition",
-    ) -> CheckResult:
-        """Check separate definitions or trace the hierarchy rooted at circuit or main."""
-
-    def render(
-        self,
-        output: File,
-        *,
-        circuit: Selector | None = None,
-        appearance: bool = False,
-        theme: ThemeMode = "light",
-        scheme: ColorScheme = "default",
-        language: Language = "en",
-        scale: float = 1.0,
-        zoom: float | None = None,
-        width: int | None = None,
-        height: int | None = None,
-        padding: float = 40.0,
-        show_grid: bool = True,
-        show_values: bool = True,
-        inspect_visuals: bool = False,
-        viewport: tuple[float, float, float, float] | None = None,
-        focus: RenderFocus | None = None,
-        overlays: RenderOverlays | None = None,
-        memory_views: Sequence[MemoryView] | None = None,
-        include_simulation: bool | None = None,
-        instance_path: Sequence[Selector] = (),
-        force: bool = False,
-    ) -> RenderResult:
-        """Write the in-memory circuit or symbol to a PNG. Set force to replace a file.
-
-        An open simulation is included by default, without advancing it. Select a
-        child with instance_path. Use zoom as a factor (1.5 for 150%) and viewport
-        as (x, y, width, height) in zoomed logical points. Output sizes are pixels.
-        Use focus for a padded world crop instead of viewport. Set overlays to mark
-        findings and selections. Both options require a circuit view. Select RAM
-        windows with memory_views without changing live ports or memory.
-        Set show_values=False for a simulated circuit without wire and pin values.
-        Set inspect_visuals=True to inspect all circuit text at unit zoom.
-        """
-
-    def edit(
-        self,
-        dry_run: bool = False,
-        *,
-        guard: Guard | None = None,
-        inspect: Sequence[Inspection] | None = None,
-        policy: AuthoringPolicy | RoutingPolicy | None = None,
-    ) -> EditBatch:
-        """Collect one atomic patch. Use 'with project.edit() as batch' and inspect batch.result afterward.
-
-        Exceptions discard pending operations. dry_run previews without changing the session.
-        """
-
-    def plan(
-        self,
-        op: PlanOp,
-        *,
-        after: PatchBuilder | Sequence[PatchOp] = (),
-        guard: Guard | None = None,
-        inspect: Sequence[Literal["diff", "check", "metrics", "netlist"]] | None = None,
-    ) -> PlanResult:
-        """Review an operation after a disposable prefix. Check session_id and replay with guard.revision set to base_revision."""
-
-    def patch(
-        self,
-        ops: PatchBuilder | Sequence[PatchOp],
-        dry_run: bool = False,
-        *,
-        guard: Guard | None = None,
-        inspect: Sequence[Inspection] | None = None,
-    ) -> PatchResult:
-        """Preview or commit an atomic batch. Applied edits invalidate simulation."""
-
-    def save(self, *, guard: Guard | None = None, backup: bool = True) -> SaveResult:
-        """Publish to the bound path with a revision check and optional one-generation backup. Returns source_sha256."""
-
-    def convert(
-        self,
-        output: File,
-        *,
-        guard: Guard | None = None,
-        backup: bool = True,
-    ) -> ConvertResult:
-        """Write a separate copy while keeping the current session binding."""
-
 Snap: TypeAlias = Literal["ceil", "floor", "nearest", "none"]
 
-@dataclass(frozen=True)
-class Axis:
-    """One component coordinate, resolved by the host at operation time."""
-
-    ref: ComponentRef
-    axis: Literal["x", "y"]
-    feature: str | None = None
-    port: Selector | None = None
-    delta: int = 0
-    attachment: str | None = None
-    self_port: Selector | None = None
-    snap: Snap | None = None
-
-    def __add__(self, delta: int) -> Axis:
-        """Offset this target without changing its source."""
-
-    def __sub__(self, delta: int) -> Axis:
-        """Subtract a world-space offset from this target."""
-
-@dataclass(frozen=True)
-class Bounds:
-    """World-space feature expressions for the body or visual rectangle."""
-
-    ref: ComponentRef
-    feature: Literal["bounds", "visual"]
-
-    @property
-    def left(self) -> Axis:
-        """Read the left coordinate after preceding operations."""
-
-    @property
-    def right(self) -> Axis:
-        """Read the right coordinate after preceding operations."""
-
-    @property
-    def center_x(self) -> Axis:
-        """Read the center_x coordinate after preceding operations."""
-
-    @property
-    def top(self) -> Axis:
-        """Read the top coordinate after preceding operations."""
-
-    @property
-    def bottom(self) -> Axis:
-        """Read the bottom coordinate after preceding operations."""
-
-    @property
-    def center_y(self) -> Axis:
-        """Read the center_y coordinate after preceding operations."""
-
-@dataclass(frozen=True)
-class Placement:
-    """A point with two independently resolved axes."""
-
-    x: int | Axis
-    y: int | Axis
-
 Position: TypeAlias = Point | Placement
-
-def place(*, x: int | Axis, y: int | Axis) -> Placement:
-    """Combine literal coordinates or scoped axis expressions without rounding."""
-
-def align(self_feature: str, target_expr: Axis, *, snap: Snap | None = None) -> Axis:
-    """Attach a rotated local anchor or edge to a target coordinate."""
-
-def align_port(
-    self_port: Selector, target_expr: Axis, *, snap: Snap | None = None
-) -> Axis:
-    """Attach a named or numbered local port along this axis."""
-
-@dataclass(frozen=True)
-class ViaX:
-    """Vertical routing corridor at world coordinate x."""
-
-    x: int | Axis
-
-@dataclass(frozen=True)
-class ViaY:
-    """Horizontal routing corridor at world coordinate y."""
-
-    y: int | Axis
-
-
-def via_x(x: int | Axis, *, snap: Snap | None = None) -> ViaX:
-    """Select a vertical corridor at x for a waypoint or shared trunk."""
-
-def via_y(y: int | Axis, *, snap: Snap | None = None) -> ViaY:
-    """Select a horizontal corridor at y for a waypoint or shared trunk."""
-
-@dataclass(frozen=True)
-class AgentId:
-    """Persistent ID distinguished from a patch-local alias."""
-
-    value: str
 
 Owner: TypeAlias = Selector | AgentId
 
@@ -4903,7 +6723,9 @@ class HorizontalGuide(TypedDict):
 PatchPoint: TypeAlias = Point | RelativePoint
 
 GuidePoint: TypeAlias = PatchPoint | VerticalGuide | HorizontalGuide
+
 Waypoint: TypeAlias = GuidePoint | ViaX | ViaY | Placement
+
 Trunk: TypeAlias = ViaX | ViaY | VerticalGuide | HorizontalGuide | Sequence[PatchPoint | Placement]
 
 class Guide(TypedDict, total=False):
@@ -5016,9 +6838,7 @@ class RouteGuide(TypedDict, total=False):
     route_mode: RouteMode
     corner: RouteCorner
 
-
 BuilderGuide: TypeAlias = RouteGuide | Guide | ViaX | ViaY
-
 
 class _NetOptions(RouteGuide, _NetControls, total=False):
     """Fields for net options."""
@@ -5038,12 +6858,10 @@ class _BundleWire(_NetControls, total=False):
     style: Literal["auto", "wire"]
     waypoints: Sequence[GuidePoint]
 
-
 class BundleNet(_BundleWire):
     """One bundle member with two to 64 terminals."""
 
     endpoints: Sequence[Endpoint]
-
 
 class _BundleOptions(TypedDict, total=False):
     """Signed grid pitch defaults to 10. Direct mode forbids detours."""
@@ -5052,14 +6870,12 @@ class _BundleOptions(TypedDict, total=False):
     mode: BundleMode
     corner: RouteCorner
 
-
 class RouteBundle(_BundleOptions):
     """Ordered wire lanes at coordinate plus the lane index times pitch."""
 
     axis: BundleAxis
     coordinate: int
     nets: Sequence[BundleNet]
-
 
 class _RouteOptions(Guide, _SinglePolicy, _Avoidance, total=False):
     """Fields for route options."""
@@ -5455,7 +7271,6 @@ class _WithBundles(_RouteBatch, total=False):
 
     bundles: Sequence[RouteBundle]
 
-
 class _RouteNets(_WithBundles):
     """Fields for route nets."""
 
@@ -5477,18 +7292,14 @@ class _RouteBundles(_RouteBatch):
     op: Literal["route_nets"]
     bundles: Sequence[RouteBundle]
 
-
 class _RouteBundlesLocal(_RouteBundles, _LocalOwner):
     """Route bundles by circuit ID."""
-
 
 class _RouteBundlesAlias(_RouteBundles, _AliasOwner):
     """Route bundles by local alias."""
 
-
 class _RouteBundlesPersistent(_RouteBundles, _PersistentOwner):
     """Route bundles by circuit agent ID."""
-
 
 RouteNetsOp: TypeAlias = (
     _RouteNetsLocalOwner | _RouteNetsAliasOwner | _RouteNetsPersistentOwner
@@ -6053,647 +7864,6 @@ PatchOp: TypeAlias = (
     | _SharedPlan
 )
 
-class PatchBuilder:
-    """Build a single atomic batch. A string owner is a batch-local alias.
-
-    Use endpoint dictionaries such as {"alias": "a", "port": "io"}.
-    The bound policy is snapshotted at construction. A per-call policy replaces
-    it in full. Omitted fields use host defaults, including tunnel_policy never.
-    """
-
-    def __init__(
-        self,
-        owner: Owner = 1,
-        *,
-        policy: AuthoringPolicy | RoutingPolicy | None = None,
-    ) -> None:
-        """Choose the default owner (ID 1 or an alias) and optional policy for subsequent edits."""
-
-    @property
-    def ops(self) -> tuple[PatchOp, ...]:
-        """Read a recursively immutable snapshot, suitable for slicing and replay."""
-
-    def append(self, operation: PatchOp) -> PatchBuilder:
-        """Append a fully specified operation without applying the builder defaults."""
-
-    def pop_plan(self) -> PlanOp:
-        """Remove the last operation for planning, retaining the prefix."""
-
-    @overload
-    def synthesize_circuit(
-        self,
-        *,
-        name: str,
-        alias: str | None = None,
-        inputs: Sequence[str],
-        outputs: Sequence[str],
-        table: SynthesisTable,
-        form: SynthesisForm | None = None,
-        basis: SynthesisBasis | None = None,
-        style: SynthesisStyle | None = None,
-        two_input_only: bool | None = None,
-    ) -> PatchBuilder:
-        """Create a definition by name or explicitly replace an owner using one specification."""
-
-    @overload
-    def synthesize_circuit(
-        self,
-        *,
-        name: str,
-        alias: str | None = None,
-        inputs: Sequence[str],
-        outputs: Sequence[str],
-        expressions: Mapping[str, str],
-        basis: SynthesisBasis | None = None,
-        style: SynthesisStyle | None = None,
-        two_input_only: bool | None = None,
-    ) -> PatchBuilder:
-        """Create a definition by name or explicitly replace an owner using one specification."""
-
-    @overload
-    def synthesize_circuit(
-        self,
-        *,
-        owner: Owner,
-        replace: Literal[True],
-        inputs: Sequence[str],
-        outputs: Sequence[str],
-        table: SynthesisTable,
-        form: SynthesisForm | None = None,
-        basis: SynthesisBasis | None = None,
-        style: SynthesisStyle | None = None,
-        two_input_only: bool | None = None,
-    ) -> PatchBuilder:
-        """Create a definition by name or explicitly replace an owner using one specification."""
-
-    @overload
-    def synthesize_circuit(
-        self,
-        *,
-        owner: Owner,
-        replace: Literal[True],
-        inputs: Sequence[str],
-        outputs: Sequence[str],
-        expressions: Mapping[str, str],
-        basis: SynthesisBasis | None = None,
-        style: SynthesisStyle | None = None,
-        two_input_only: bool | None = None,
-    ) -> PatchBuilder:
-        """Create a definition by name or explicitly replace an owner using one specification."""
-
-    def add_circuit(self, name: str, alias: str | None = None) -> PatchBuilder:
-        """Add a named definition. Bind alias for subsequent operations in this batch."""
-
-    def net_domain(self, owner: Owner | None = None) -> NetDomain:
-        """Share the named tunnel registrations for one sheet in this patch."""
-
-    def split_bus(
-        self,
-        position: Point,
-        *,
-        width: int,
-        slices: Sequence[BusSlice | tuple[int, int]],
-        facing: Facing = "east",
-        alias: str | None = None,
-        owner: Owner | None = None,
-    ) -> BusHandle:
-        """Map combined bits to branches in slice order. Gaps stay unconnected."""
-
-    def pack_bus(
-        self,
-        position: Point,
-        *,
-        width: int,
-        slices: Sequence[BusSlice | tuple[int, int]],
-        facing: Facing = "west",
-        alias: str | None = None,
-        owner: Owner | None = None,
-    ) -> BusHandle:
-        """Place a reverse-facing Splitter using the same LSB-first field order."""
-
-    def add_text(
-        self,
-        position: Position,
-        text: str,
-        *,
-        color: Color | None = None,
-        font: FontFields | None = None,
-        alias: str | None = None,
-        owner: Owner | None = None,
-    ) -> PatchBuilder:
-        """Place a Text annotation. RGB colors default to full opacity."""
-
-    def add_component(
-        self,
-        kind: BuiltinKind | str,
-        position: Position,
-        *,
-        alias: str | None = None,
-        properties: DocumentProperties | None = None,
-        owner: Owner | None = None,
-        child: Owner | None = None,
-    ) -> PatchBuilder:
-        """Place a built-in with protocol properties. A Subcircuit also needs a child selector."""
-
-    def add_plugin(
-        self,
-        tool: str,
-        position: Position,
-        *,
-        source: PluginSource | PluginSourceInfo | None = None,
-        facing: Facing | None = None,
-        font: FontFields | None = None,
-        color: Sequence[int] | None = None,
-        properties: Mapping[str, str] | None = None,
-        alias: str | None = None,
-        owner: Owner | None = None,
-        label: str | None = None,
-        plugin: str | None = None,
-        version: str | None = None,
-    ) -> PatchBuilder:
-        """Place a Wasm tool by source or recorded plugin and version with string properties."""
-
-    def set_appearance(
-        self,
-        owner: Owner | None = None,
-        *,
-        replace_artwork: bool = False,
-        require_all_pins: bool | None = None,
-        width: int | None = None,
-        height: int | None = None,
-        title: str | None = None,
-        fill: RGB | None = None,
-        stroke: RGB | None = None,
-        pin_labels: bool | None = None,
-        ports: Sequence[Binding] | None = None,
-    ) -> PatchBuilder:
-        """Generate a package. Supplying ports requires every Pin unless require_all_pins is false."""
-
-    def update_appearance(
-        self,
-        owner: Owner | None = None,
-        *,
-        bindings: Sequence[BindingEdit],
-        materialize_default: bool = False,
-    ) -> PatchBuilder:
-        """Edit exact positions. Enable materialize_default to fix default styling as artwork."""
-
-    def reset_appearance(self, owner: Owner | None = None) -> PatchBuilder:
-        """Restore the default symbol while preserving parent wire coordinates."""
-
-    def connect_ports(
-        self,
-        source: Endpoint | PortRef,
-        target: Endpoint | PortRef,
-        *,
-        owner: Owner | None = None,
-        style: RouteStyle | None = None,
-        name: str | None = None,
-        policy: RoutingPolicy | RoutingOptions | None = None,
-        waypoints: Sequence[Waypoint] | None = None,
-        trunk: Trunk | None = None,
-        guide: BuilderGuide | None = None,
-        route_mode: RouteMode | None = None,
-        root: Endpoint | None = None,
-        taps: Sequence[TapRequest] | None = None,
-        tap_search: TapSearch | None = None,
-        allow_reverse: bool | None = None,
-        name_mode: Literal["automatic", "exact"] | None = None,
-        hard_limits: HardLimits | None = None,
-        corner: RouteCorner | None = None,
-        explain: bool | None = None,
-        avoid_labels: LabelAvoidance | None = None,
-        keepouts: Sequence[KeepoutRect] | None = None,
-        forbid_dangling: bool | None = None,
-    ) -> PatchBuilder:
-        """Connect endpoint mappings or port references via waypoints or a trunk."""
-
-    def connect_net(
-        self,
-        endpoints: Sequence[Endpoint],
-        *,
-        owner: Owner | None = None,
-        style: RouteStyle | None = None,
-        name: str | None = None,
-        policy: RoutingPolicy | RoutingOptions | None = None,
-        waypoints: Sequence[Waypoint] | None = None,
-        trunk: Trunk | None = None,
-        guide: BuilderGuide | None = None,
-        route_mode: RouteMode | None = None,
-        root: Endpoint | None = None,
-        taps: Sequence[TapRequest] | None = None,
-        tap_search: TapSearch | None = None,
-        allow_reverse: bool | None = None,
-        name_mode: Literal["automatic", "exact"] | None = None,
-        hard_limits: HardLimits | None = None,
-        explain: bool | None = None,
-        corner: RouteCorner | None = None,
-        avoid_labels: LabelAvoidance | None = None,
-        keepouts: Sequence[KeepoutRect] | None = None,
-        forbid_dangling: bool | None = None,
-    ) -> PatchBuilder:
-        """Route 2–64 endpoints along an optional trunk. Waypoints require two endpoints."""
-
-    def layout_circuit(
-        self,
-        owner: Owner,
-        nets: Sequence[Sequence[Endpoint]] | None = None,
-        *,
-        columns: Sequence[Sequence[Target]] | None = None,
-        keep_facing: Sequence[Target] | None = None,
-        pinned: Sequence[Target] | None = None,
-        origin: Point | None = None,
-        column_gap: int | None = None,
-        row_gap: int | None = None,
-        partial_columns: Sequence[PartialColumn] | None = None,
-        lock_x: Sequence[Target] | None = None,
-        lock_y: Sequence[Target] | None = None,
-        connectivity: LayoutConnectivity | None = None,
-        text: LayoutText | None = None,
-        single_fanout: FanoutMode | SingleFanout | None = None,
-        wire_action: WireAction | None = None,
-        avoid_labels: LabelAvoidance | None = None,
-        keepouts: Sequence[KeepoutRect] | None = None,
-        align: Sequence[AlignConstraint] | None = None,
-        distribute: Sequence[DistributeConstraint] | None = None,
-    ) -> PatchBuilder:
-        """Place components using explicit endpoint lists or current connectivity."""
-
-    @overload
-    def disconnect_net(
-        self,
-        owner: Owner | None = None,
-        *,
-        endpoints: Sequence[Endpoint | ComponentEndpoint],
-        components: Sequence[Target] | None = None,
-        remove_tunnels: bool | None = None,
-    ) -> PatchBuilder:
-        """Remove wires on selected nets and optionally remove their tunnels."""
-
-    @overload
-    def disconnect_net(
-        self,
-        owner: Owner | None = None,
-        *,
-        endpoints: Sequence[Endpoint | ComponentEndpoint] | None = None,
-        components: Sequence[Target],
-        remove_tunnels: bool | None = None,
-    ) -> PatchBuilder:
-        """Remove wires on selected nets and optionally remove their tunnels."""
-
-    @overload
-    def reroute_nets(
-        self,
-        owner: Owner | None = None,
-        *,
-        endpoints: Sequence[Endpoint | ComponentEndpoint],
-        components: Sequence[Target] | None = None,
-        moves: Sequence[RerouteMove] | None = None,
-        net_overrides: Sequence[NetOverride] | None = None,
-        replace_tunnels: bool | None = None,
-        policy: RoutingPolicy | RoutingOptions | None = None,
-        order: Literal["request", "optimized"] | None = None,
-        explain: bool | None = None,
-        avoid_labels: LabelAvoidance | None = None,
-        keepouts: Sequence[KeepoutRect] | None = None,
-        forbid_dangling: bool | None = None,
-    ) -> PatchBuilder:
-        """Move components and reroute their nets plus any explicit selections."""
-
-    @overload
-    def reroute_nets(
-        self,
-        owner: Owner | None = None,
-        *,
-        endpoints: Sequence[Endpoint | ComponentEndpoint] | None = None,
-        components: Sequence[Target],
-        moves: Sequence[RerouteMove] | None = None,
-        net_overrides: Sequence[NetOverride] | None = None,
-        replace_tunnels: bool | None = None,
-        policy: RoutingPolicy | RoutingOptions | None = None,
-        order: Literal["request", "optimized"] | None = None,
-        explain: bool | None = None,
-        avoid_labels: LabelAvoidance | None = None,
-        keepouts: Sequence[KeepoutRect] | None = None,
-        forbid_dangling: bool | None = None,
-    ) -> PatchBuilder:
-        """Move components and reroute their nets plus any explicit selections."""
-
-    @overload
-    def reroute_nets(
-        self,
-        owner: Owner | None = None,
-        *,
-        endpoints: Sequence[Endpoint | ComponentEndpoint] | None = None,
-        components: Sequence[Target] | None = None,
-        moves: Sequence[RerouteMove],
-        net_overrides: Sequence[NetOverride] | None = None,
-        replace_tunnels: bool | None = None,
-        policy: RoutingPolicy | RoutingOptions | None = None,
-        order: Literal["request", "optimized"] | None = None,
-        explain: bool | None = None,
-        avoid_labels: LabelAvoidance | None = None,
-        keepouts: Sequence[KeepoutRect] | None = None,
-        forbid_dangling: bool | None = None,
-    ) -> PatchBuilder:
-        """Move components and reroute their nets plus any explicit selections."""
-
-    @overload
-    def route_nets(
-        self,
-        owner: Owner,
-        nets: Sequence[NetRequest],
-        policy: RoutingPolicy | RoutingOptions | None = None,
-        *,
-        order: Literal["request", "optimized"] | None = None,
-        explain: bool | None = None,
-        bundles: Sequence[RouteBundle] | None = None,
-        avoid_labels: LabelAvoidance | None = None,
-        keepouts: Sequence[KeepoutRect] | None = None,
-        forbid_dangling: bool | None = None,
-    ) -> PatchBuilder:
-        """Route ordinary nets and optional ordered bundles together."""
-
-    @overload
-    def route_nets(
-        self,
-        owner: Owner,
-        nets: None = None,
-        policy: RoutingPolicy | RoutingOptions | None = None,
-        *,
-        order: Literal["request", "optimized"] | None = None,
-        explain: bool | None = None,
-        bundles: Sequence[RouteBundle],
-        avoid_labels: LabelAvoidance | None = None,
-        keepouts: Sequence[KeepoutRect] | None = None,
-        forbid_dangling: bool | None = None,
-    ) -> PatchBuilder:
-        """Route ordered bundle lanes, optionally after ordinary nets."""
-
-    def auto_partition(
-        self,
-        owner: Owner,
-        groups: Sequence[GroupRequest] | None = None,
-        policy: AuthoringPolicy | AuthoringOptions | None = None,
-        name_prefix: str | None = None,
-        *,
-        appearance: CutAppearance | None = None,
-        eligibility: Eligibility | None = None,
-        order: Literal["request", "optimized"] | None = None,
-        allow_reverse: bool | None = None,
-    ) -> PatchBuilder:
-        """Use groups for edits. For inference supply appearance, then pop_plan and review."""
-
-    def extract_subcircuit(
-        self,
-        name: str,
-        components: Sequence[Target],
-        *,
-        alias: str | None = None,
-        instance_alias: str | None = None,
-        owner: Owner | None = None,
-        policy: RoutingPolicy | RoutingOptions | None = None,
-        boundaries: Sequence[BoundarySelection] | None = None,
-        appearance: CutAppearance,
-        position: Point | None = None,
-        order: Literal["request", "optimized"] | None = None,
-        allow_reverse: bool | None = None,
-    ) -> PatchBuilder:
-        """Move selected components to a child and reconnect the replacement instance."""
-
-    @overload
-    def write_rom(
-        self,
-        ref: ComponentRef | Owner | ItemSelector,
-        *,
-        address: int,
-        mode: Literal["overlay", "replace"],
-        words: Sequence[int | str],
-        owner: Owner | None = None,
-    ) -> PatchBuilder:
-        """Write words or one external image, exclusively."""
-
-    @overload
-    def write_rom(
-        self,
-        ref: ComponentRef | Owner | ItemSelector,
-        *,
-        address: int,
-        mode: Literal["overlay", "replace"],
-        hex_path: File,
-        owner: Owner | None = None,
-    ) -> PatchBuilder:
-        """Write words or one external image, exclusively."""
-
-    def edit_pla(
-        self,
-        ref: ComponentRef | Owner | ItemSelector,
-        *,
-        cells: Sequence[PlaCell],
-        owner: Owner | None = None,
-    ) -> PatchBuilder:
-        """Change selected zero-based term and plane cells."""
-
-    def program_pla(
-        self,
-        ref: ComponentRef | Owner | Target,
-        *,
-        inputs: int,
-        terms: int,
-        outputs: int,
-        input_plane: Sequence[Sequence[AndValue]],
-        output_plane: Sequence[Sequence[bool]],
-        owner: Owner | None = None,
-    ) -> PatchBuilder:
-        """Resize and replace both complete planes in one update."""
-
-    def set_label(
-        self,
-        text: str | None = None,
-        *,
-        up: Facing | None = None,
-        font: FontFields | None = None,
-        color: RGB | None = None,
-        owner: Owner | None = None,
-    ) -> PatchBuilder:
-        """Edit the definition label shown inside its instances."""
-
-    def move_component(
-        self, position: Position, *, owner: Owner | None = None, target: Target | Owner
-    ) -> PatchBuilder:
-        """Move one selected component using host rerouting."""
-
-    def update_component(
-        self,
-        properties: DocumentProperties | PlaProgram,
-        *,
-        owner: Owner | None = None,
-        target: Target | Owner,
-    ) -> PatchBuilder:
-        """Apply related properties in one operation."""
-
-    def update_plugin(
-        self,
-        properties: Mapping[str, str] | None = None,
-        *,
-        owner: Owner | None = None,
-        label: str | None = None,
-        facing: Facing | None = None,
-        font: FontFields | None = None,
-        color: Sequence[int] | None = None,
-        target: Target | Owner,
-    ) -> PatchBuilder:
-        """Edit raw plugin values and separate document fields."""
-
-    def rename_circuit(self, name: str, owner: Owner | None = None) -> PatchBuilder:
-        """Rename a definition selected by ID, alias or persistent ID."""
-
-    def remove_circuit(self, owner: Owner | None = None) -> PatchBuilder:
-        """Remove an unused definition."""
-
-    def set_main_circuit(self, owner: Owner | None = None) -> PatchBuilder:
-        """Choose the project main definition."""
-
-    def set_property(
-        self,
-        key: str,
-        value: PropertyValue,
-        *,
-        owner: Owner | None = None,
-        target: Target | Owner,
-    ) -> PatchBuilder:
-        """Target a component by id, agent_id or alias."""
-
-    def remove_component(
-        self, *, owner: Owner | None = None, target: Target | Owner
-    ) -> PatchBuilder:
-        """Remove the component identified by id, agent_id or batch alias."""
-
-    def add_wire(
-        self,
-        start: Position,
-        end: Position,
-        owner: Owner | None = None,
-        *,
-        contacts: Sequence[ContactRequest] | None = None,
-    ) -> PatchBuilder:
-        """Add a checked orthogonal segment with explicit joins."""
-
-    def add_raw_wire(
-        self, start: Position, end: Position, owner: Owner | None = None
-    ) -> PatchBuilder:
-        """Add an orthogonal segment without collision checks."""
-
-    def add_polyline(
-        self,
-        points: Sequence[Position],
-        *,
-        owner: Owner | None = None,
-        corner: Literal["hv", "vh"] | None = None,
-        contacts: Sequence[ContactRequest] | None = None,
-    ) -> PatchBuilder:
-        """Add an atomic checked path. Specify an elbow for diagonal pairs."""
-
-    def add_raw_polyline(
-        self,
-        points: Sequence[Position],
-        *,
-        owner: Owner | None = None,
-        corner: Literal["hv", "vh"] | None = None,
-    ) -> PatchBuilder:
-        """Add an atomic raw path. Specify an elbow for diagonal pairs."""
-
-    def remove_wire(
-        self, *, owner: Owner | None = None, target: Target | Owner
-    ) -> PatchBuilder:
-        """Remove a wire by id or agent_id in the chosen definition."""
-
-@dataclass(frozen=True)
-class LayoutConfig:
-    """Place logic on a 10-unit grid. Both gaps accept multiples of 10 from 20 to 1000.
-
-    Wired sheets are protected by default. Omit nets for physical connectivity
-    or supply an empty sequence for zero edges. Selectors belong to one builder.
-    """
-
-    origin: Point = (40, 40)
-    column_gap: int = 100
-    row_gap: int = 60
-    wire_action: WireAction = "reject"
-    connectivity: LayoutConnectivity | None = None
-    text: LayoutText = "keep"
-    single_fanout: FanoutMode | SingleFanout = "flow"
-    pinned: Sequence[ComponentRef] | None = None
-    columns: Sequence[Sequence[ComponentRef]] | None = None
-    partial_columns: Sequence[LayoutColumn] | None = None
-    lock_x: Sequence[ComponentRef] | None = None
-    lock_y: Sequence[ComponentRef] | None = None
-    keep_facing: Sequence[ComponentRef] | None = None
-    align: Sequence[SheetAlignment | AlignConstraint] | None = None
-    distribute: Sequence[SheetDistribution | DistributeConstraint] | None = None
-    keepouts: Sequence[KeepoutRect] | None = None
-    avoid_labels: LabelAvoidance | None = None
-
-@dataclass(frozen=True)
-class ComponentRef:
-    """A batch-local component. Index by port name or number, e.g. adder["A"] or pin[0]."""
-
-    circuit: CircuitBuilder
-    selector: Owner
-
-    @property
-    def visual(self) -> Bounds:
-        """Select estimated visual edges or centers."""
-
-    @property
-    def bounds(self) -> Bounds:
-        """Select rotated body and terminal edges or centers."""
-
-    @property
-    def x(self) -> Axis:
-        """Select the world x coordinate of this anchor."""
-
-    @property
-    def y(self) -> Axis:
-        """Select the world y coordinate of this anchor."""
-
-    def __getitem__(self, port: Selector) -> PortRef:
-        """Select a zero-based port or a snapshot name (exact match first) without an RPC."""
-
-@dataclass(frozen=True)
-class PortRef:
-    """Logical endpoint, resolved by the host after earlier edits in this batch."""
-
-    component: ComponentRef
-    port: Selector
-
-    @property
-    def x(self) -> Axis:
-        """Select the world x coordinate of this port."""
-
-    @property
-    def y(self) -> Axis:
-        """Select the world y coordinate of this port."""
-
-@dataclass(frozen=True)
-class BusSlice:
-    """A contiguous field starting at zero-based lsb, optionally named."""
-
-    lsb: int
-    width: int
-    name: str | None = None
-
-    def __post_init__(self) -> None:
-        """Reject fields outside a 32-bit word."""
-
-@dataclass(frozen=True)
-class BusHandle:
-    """Splitter ports keyed by zero-based branch index and optional field name."""
-
-    component: ComponentRef
-    combined: PortRef
-    branches: Mapping[Selector, PortRef]
-
 class NetSummary(TypedDict):
     """Declared width, number of sinks and requested tunnel stubs."""
 
@@ -6701,86 +7871,7 @@ class NetSummary(TypedDict):
     fanout: int
     tunnels: int
 
-@dataclass
-class _NamedNet:
-    """The driver is always the first endpoint."""
-
-    width: int
-    endpoints: list[Endpoint]
-    emitted: bool = False
-
-class NetDomain:
-    """Collect single-driver tunnel nets for one patch and sheet before routing."""
-
-    def __init__(self, patch: PatchBuilder, owner: Owner | None = None) -> None:
-        """Use the patch's default owner unless another sheet is selected."""
-
-    def register(
-        self,
-        name: str,
-        width: int,
-        driver: PortRef | Endpoint,
-        *,
-        sinks: Sequence[PortRef | Endpoint] = (),
-    ) -> None:
-        """Reserve a fresh name for one driver and optional initial sinks."""
-
-    def sink(self, name: str, port: PortRef | Endpoint, *, width: int | None = None) -> None:
-        """Add a sink before emission, optionally checking its declared width."""
-
-    def summary(self) -> dict[str, NetSummary]:
-        """Return counts by exact tunnel label, including previously emitted nets."""
-
-    def emit(self) -> None:
-        """Append a single exact-name tunnel routing request for pending nets."""
-
-@dataclass(frozen=True)
-class AppearancePort:
-    """Bind a Pin by package edge or exact editable drawing position.
-
-    Package edges use multiples of 10 from 0 to 2000. Binding edits use
-    position alone on the 10-unit grid within ±1,000,000.
-    """
-
-    pin: ComponentRef
-    side: Facing | None = None
-    offset: int | None = None
-    position: Point | None = None
-
-@dataclass(frozen=True)
-class Tap:
-    """Attach the exact endpoint at a required junction."""
-
-    endpoint: PortRef
-    at: Position
-
-@dataclass(frozen=True)
-class NetSpec:
-    """Group 2–64 endpoints with optional tunnel name and route style.
-
-    Use trunk=via_x(80), trunk=via_y(40) or a polyline of 2–32 grid points
-    to pin a shared wire before automatic routing. A two-port net can use
-    waypoints instead. Both guides accept route_mode and corner.
-    """
-
-    endpoints: Sequence[PortRef]
-    name: str | None = None
-    style: RouteStyle | None = None
-    waypoints: Sequence[Waypoint] | None = None
-    route_mode: RouteMode | None = None
-    corner: RouteCorner | None = None
-    trunk: Trunk | None = None
-    root: PortRef | None = None
-    taps: Sequence[Tap] | None = None
-    tap_search: TapSearch | None = None
-    allow_reverse: bool | None = None
-    name_mode: Literal["automatic", "exact"] | None = None
-    hard_limits: HardLimits | None = None
-    forbid_dangling: bool | None = None
-    guide: BuilderGuide | None = None
-
 Net: TypeAlias = NetSpec | Sequence[PortRef]
-
 
 class _SheetBundleWire(TypedDict, total=False):
     """Optional local controls for a single wire lane."""
@@ -6794,12 +7885,10 @@ class _SheetBundleWire(TypedDict, total=False):
     hard_limits: HardLimits
     forbid_dangling: bool
 
-
 class SheetBundleNet(_SheetBundleWire):
     """An ordered list of ports on one circuit builder."""
 
     endpoints: Sequence[PortRef]
-
 
 class SheetRouteBundle(_BundleOptions):
     """Ordered local port lists, NetSpecs or member dictionaries."""
@@ -6807,31 +7896,6 @@ class SheetRouteBundle(_BundleOptions):
     axis: BundleAxis
     coordinate: int
     nets: Sequence[Net | SheetBundleNet]
-
-@dataclass(frozen=True)
-class Boundary:
-    """Select one cut net by endpoint and optionally constrain either side."""
-
-    endpoint: PortRef
-    label: str | None = None
-    pin_at: Point | None = None
-    symbol_at: Point | None = None
-    inside_guide: Guide | None = None
-    outside_guide: Guide | None = None
-    bits: int | None = None
-    output: bool | None = None
-
-@dataclass(frozen=True)
-class PartitionGroup:
-    """Extract disjoint components into a child. Aliases bind the definition and instance."""
-
-    name: str
-    components: Sequence[ComponentRef]
-    appearance: CutAppearance
-    alias: str | None = None
-    instance_alias: str | None = None
-    position: Point | None = None
-    boundaries: Sequence[Boundary | BoundarySelection] | None = None
 
 class _Source(TypedDict):
     """Wasm manifest identity and module path relative to the project."""
@@ -6845,103 +7909,6 @@ class PluginSource(_Source, total=False):
 
     fallback: File
 
-@dataclass(frozen=True)
-class WireRef:
-    """An existing wire in one sheet of a patch."""
-
-    circuit: CircuitBuilder
-    selector: Owner
-
-@dataclass(frozen=True)
-class WireTap:
-    """Allow one checked join to an existing wire on this sheet."""
-
-    wire: WireRef
-    at: Position
-
-@dataclass(frozen=True)
-class PolylineHandle:
-    """Half-open range of one atomic edit or several raw wire edits."""
-
-    circuit: CircuitBuilder
-    start: int
-    stop: int
-
-class _IdentityIndex:
-    """Scoped lookup and directed history of a single successful submission."""
-
-    def __init__(self, result: PatchResult) -> None:
-        """Build indices once, without resolving any selector again on the host."""
-
-    def resolve(
-        self, owner: Owner, kind: str, key: Owner
-    ) -> tuple[int | None, FinalStatus]:
-        """Intersect owner and item generations before testing liveness."""
-
-    def walk(self, index: int) -> tuple[set[int], set[int], FinalStatus]:
-        """Apply simultaneous edges in step order, even when a split retains its own ID."""
-
-    def indices(
-        self, indices: set[int], roles: Sequence[IdentityRole] | None
-    ) -> list[int]:
-        """Collect each matching change once, in submission order."""
-
-    def final(self, index: int) -> FinalComponent:
-        """Read only geometry explicitly included by this reply."""
-
-class EditBatch(AbstractContextManager[EditBatch]):
-    """Collect edits across sheets and send one atomic patch on successful context exit.
-
-    Use batch.patch for low-level PatchBuilder operations in the same transaction.
-    result stays None if the body raises or the host rejects the patch.
-    """
-
-    patch: PatchBuilder
-    result: PatchResult | None
-
-    def __init__(
-        self,
-        project: Project,
-        dry_run: bool = False,
-        *,
-        guard: Guard | None = None,
-        inspect: Sequence[Inspection] | None = None,
-        policy: AuthoringPolicy | RoutingPolicy | None = None,
-    ) -> None:
-        """Bind an unsent patch to project with optional revision guard and policy defaults."""
-
-    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
-        """Submit once on clean exit. Propagate Python and host errors to the caller."""
-
-    def circuit_by_agent_id(self, id: str) -> CircuitBuilder:
-        """Select a definition by persistent ID without a lookup."""
-
-    def operation_for(self, error: CliError) -> PatchOp | None:
-        """Return an operation only for a proven unique cause."""
-
-    def operations_for(self, error: CliError) -> list[PatchOp]:
-        """Include both the contract owner and reported contributors, in submission order."""
-
-    def change(self, ref: ComponentRef | WireRef | CircuitBuilder) -> PatchChange:
-        """Get the unique creation change. Existing items have no creation in this batch."""
-
-    def final(self, ref: ComponentRef | WireRef | CircuitBuilder) -> FinalComponent:
-        """Resolve final geometry, wire survivors or a precise lookup status."""
-
-    def changes_for(
-        self,
-        ref: ComponentRef | WireRef | CircuitBuilder | PolylineHandle,
-        roles: Sequence[IdentityRole] | None = None,
-        follow: bool = False,
-    ) -> list[PatchChange]:
-        """Read direct references and effects. Set follow to traverse directed lineage."""
-
-    def circuit(self, selector_or_alias: Selector) -> CircuitBuilder:
-        """Select a numeric circuit ID or an earlier alias, e.g. batch.circuit(1)."""
-
-    def add_circuit(self, name: str, alias: str | None = None) -> CircuitBuilder:
-        """Create a definition and return its editor. Pass it directly to add_subcircuit."""
-
 class SheetRerouteMove(_MoveFacing):
     """A sheet-local component and its new absolute or relative placement."""
 
@@ -6952,458 +7919,6 @@ class SheetNetOverride(_NetOptions):
     """Select an override by a port on this sheet."""
 
     endpoint: PortRef
-
-class CircuitBuilder:
-    """One definition in an atomic patch. Add components, lay out, then route the same nets."""
-
-    selector: Owner
-
-    def __init__(self, patch: PatchBuilder, selector: Owner) -> None:
-        """Bind a low-level patch to a circuit ID or local alias. Usually use batch.circuit."""
-
-    @overload
-    def synthesize(
-        self,
-        *,
-        replace: Literal[True],
-        inputs: Sequence[str],
-        outputs: Sequence[str],
-        table: SynthesisTable,
-        form: SynthesisForm | None = None,
-        basis: SynthesisBasis | None = None,
-        style: SynthesisStyle | None = None,
-        two_input_only: bool | None = None,
-    ) -> None:
-        """Rebuild this sheet, retaining compatible Pin identities."""
-
-    @overload
-    def synthesize(
-        self,
-        *,
-        replace: Literal[True],
-        inputs: Sequence[str],
-        outputs: Sequence[str],
-        expressions: Mapping[str, str],
-        basis: SynthesisBasis | None = None,
-        style: SynthesisStyle | None = None,
-        two_input_only: bool | None = None,
-    ) -> None:
-        """Rebuild this sheet, retaining compatible Pin identities."""
-
-    def component(self, selector: Selector) -> ComponentRef:
-        """Reference an existing numeric ID or batch alias, e.g. circuit.component(3)[0]."""
-
-    def by_agent_id(self, id: str) -> ComponentRef:
-        """Reference a component by its persistent ID."""
-
-    def wire(self, *, id: int | None = None, agent_id: str | None = None) -> WireRef:
-        """Reference a wire using one numeric or persistent ID."""
-
-    def endpoint(self, net_endpoint: NetEndpoint) -> PortRef:
-        """Use a netlist terminal's exact routing name on this sheet."""
-
-    def add(
-        self,
-        kind: BuiltinKind | str,
-        at: Position,
-        *,
-        label: str | None = None,
-        bits: int | None = None,
-        facing: Facing | None = None,
-        output: bool | None = None,
-        value: int | None = None,
-        props: DocumentProperties | None = None,
-        alias: str | None = None,
-    ) -> ComponentRef:
-        """Place a component at (x, y) within ±1000000. Explicit keywords override props.
-
-        Use add("Pin", (40, 40), bits=8, label="A"). The host validates kind-specific
-        properties, including widths (usually 1–32) and Constant values.
-        """
-
-    def add_subcircuit(
-        self,
-        target: CircuitBuilder | Owner,
-        at: Position,
-        *,
-        label: str | None = None,
-        facing: Facing | None = None,
-        alias: str | None = None,
-    ) -> ComponentRef:
-        """Instantiate a child by builder, numeric ID or batch alias. Unique Pin labels become port names."""
-
-    def add_plugin(
-        self,
-        plugin: PluginSource | PluginSourceInfo | str,
-        tool: str,
-        at: Position,
-        *,
-        label: str | None = None,
-        props: Mapping[str, str] | None = None,
-        facing: Facing | None = None,
-        font: FontFields | None = None,
-        color: Sequence[int] | None = None,
-        alias: str | None = None,
-        version: str | None = None,
-    ) -> ComponentRef:
-        """Place a Wasm tool using a source mapping or recorded plugin ID plus version.
-
-        Supply string properties, e.g. props={"capacity": "8"}. The label is a document field.
-        """
-
-    @overload
-    def write_rom(
-        self,
-        ref: ComponentRef,
-        *,
-        address: int,
-        mode: Literal["overlay", "replace"],
-        words: Sequence[int | str],
-    ) -> None:
-        """Write words or one external image, exclusively."""
-
-    @overload
-    def write_rom(
-        self,
-        ref: ComponentRef,
-        *,
-        address: int,
-        mode: Literal["overlay", "replace"],
-        hex_path: File,
-    ) -> None:
-        """Write words or one external image, exclusively."""
-
-    def edit_pla(self, ref: ComponentRef, *, cells: Sequence[PlaCell]) -> None:
-        """Edit individual input or output cells, indexed from zero."""
-
-    def program_pla(
-        self,
-        ref: ComponentRef,
-        *,
-        inputs: int,
-        terms: int,
-        outputs: int,
-        input_plane: Sequence[Sequence[AndValue]],
-        output_plane: Sequence[Sequence[bool]],
-    ) -> None:
-        """Set both term-major planes and dimensions in one update."""
-
-    def set_label(
-        self,
-        text: str | None = None,
-        *,
-        up: Facing | None = None,
-        font: FontFields | None = None,
-        color: RGB | None = None,
-    ) -> None:
-        """Change the circuit label, preserving omitted style fields."""
-
-    def move(self, ref: ComponentRef, at: Position) -> None:
-        """Move a component and let the host reroute surviving connections."""
-
-    def update(self, ref: ComponentRef, props: DocumentProperties | PlaProgram) -> None:
-        """Update a group of component properties together."""
-
-    def update_plugin(
-        self,
-        ref: ComponentRef,
-        *,
-        props: Mapping[str, str] | None = None,
-        label: str | None = None,
-        facing: Facing | None = None,
-        font: FontFields | None = None,
-        color: Sequence[int] | None = None,
-    ) -> None:
-        """Update plugin properties or document styling."""
-
-    def remove(self, ref: ComponentRef) -> None:
-        """Remove one selected component."""
-
-    def remove_wire(self, wire: WireRef | int) -> None:
-        """Remove a wire by a scoped reference or numeric ID."""
-
-    def reset_appearance(self) -> None:
-        """Restore the default symbol without moving parent wires."""
-
-    def extract(
-        self,
-        name: str,
-        refs: Sequence[ComponentRef],
-        *,
-        alias: str | None = None,
-        instance_alias: str | None = None,
-        boundaries: Sequence[Boundary | BoundarySelection] | None = None,
-        appearance: CutAppearance,
-        position: Point | None = None,
-        policy: RoutingPolicy | RoutingOptions | None = None,
-        order: Literal["request", "optimized"] | None = None,
-        allow_reverse: bool | None = None,
-    ) -> CircuitBuilder:
-        """Extract the selection and return its new definition for subsequent edits."""
-
-    def rename(self, name: str) -> None:
-        """Rename this definition."""
-
-    def delete_definition(self) -> None:
-        """Delete this definition subject to host reference checks."""
-
-    def set_main(self) -> None:
-        """Select this definition as main."""
-
-    def add_wire(
-        self,
-        start: Position,
-        end: Position,
-        *,
-        contacts: Sequence[Tap | WireTap | ContactRequest] | None = None,
-    ) -> None:
-        """Add one checked wire and authorize only the given contacts."""
-
-    def add_raw_wire(self, start: Position, end: Position) -> None:
-        """Add one raw wire without collision checks."""
-
-    def add_polyline(
-        self,
-        points: Sequence[Position],
-        *,
-        corner: Literal["hv", "vh"] | None = None,
-        contacts: Sequence[Tap | WireTap | ContactRequest] | None = None,
-    ) -> PolylineHandle:
-        """Add one checked polyline with explicit elbows and contacts."""
-
-    def add_raw_polyline(
-        self,
-        points: Sequence[Point],
-        *,
-        corner: Literal["hv", "vh"] | None = None,
-        split: bool = False,
-    ) -> PolylineHandle:
-        """Bypass collisions. Set split to emit a range of individual raw wire operations."""
-
-    def connect(
-        self,
-        src: PortRef,
-        dst: PortRef,
-        *,
-        style: RouteStyle = "auto",
-        name: str | None = None,
-        policy: RoutingPolicy | RoutingOptions | None = None,
-        waypoints: Sequence[Waypoint] | None = None,
-        trunk: Trunk | None = None,
-        guide: BuilderGuide | None = None,
-        route_mode: RouteMode | None = None,
-        root: PortRef | None = None,
-        taps: Sequence[Tap] | None = None,
-        tap_search: TapSearch | None = None,
-        allow_reverse: bool | None = None,
-        name_mode: Literal["automatic", "exact"] | None = None,
-        hard_limits: HardLimits | None = None,
-        explain: bool | None = None,
-        corner: RouteCorner | None = None,
-        avoid_labels: LabelAvoidance | None = None,
-        keepouts: Sequence[KeepoutRect] | None = None,
-        forbid_dangling: bool | None = None,
-    ) -> None:
-        """Connect two ports through up to 32 waypoints or along a shared trunk.
-
-        Guided routing can detour and favors the specified initial axis per leg.
-        Direct routing enforces hv or vh. Auto prefers clear outlines and outward port exits.
-        """
-
-    def connect_net(
-        self,
-        endpoints: Sequence[PortRef],
-        *,
-        style: RouteStyle = "auto",
-        name: str | None = None,
-        policy: RoutingPolicy | RoutingOptions | None = None,
-        waypoints: Sequence[Waypoint] | None = None,
-        trunk: Trunk | None = None,
-        guide: BuilderGuide | None = None,
-        route_mode: RouteMode | None = None,
-        root: PortRef | None = None,
-        taps: Sequence[Tap] | None = None,
-        tap_search: TapSearch | None = None,
-        allow_reverse: bool | None = None,
-        name_mode: Literal["automatic", "exact"] | None = None,
-        hard_limits: HardLimits | None = None,
-        explain: bool | None = None,
-        corner: RouteCorner | None = None,
-        avoid_labels: LabelAvoidance | None = None,
-        keepouts: Sequence[KeepoutRect] | None = None,
-        forbid_dangling: bool | None = None,
-    ) -> None:
-        """Connect 2–64 terminals along an optional trunk. Waypoints require two terminals."""
-
-    def update_appearance(
-        self,
-        *,
-        bindings: Sequence[AppearancePort],
-        materialize_default: bool = False,
-    ) -> None:
-        """Preserve artwork and edit exact drawing positions. Defaults need explicit materialization."""
-
-    def set_appearance(
-        self,
-        *,
-        width: int | None = None,
-        height: int | None = None,
-        title: str | None = None,
-        fill: RGB | None = None,
-        stroke: RGB | None = None,
-        pin_labels: bool | None = None,
-        replace_artwork: bool = False,
-        require_all_pins: bool | None = None,
-        ports: Sequence[AppearancePort] | None = None,
-    ) -> None:
-        """Draw a custom symbol before parent routing. Dimensions are multiples of 10 from 20 to 2000.
-
-        Colors are RGB triples (0–255). Omit ports to generate all slots.
-        For partial lists set require_all_pins=False. Replacing shapes requires replace_artwork=True.
-        Existing parent wire coordinates stay fixed.
-        """
-
-    def layout(
-        self,
-        nets: Sequence[Net] | None = None,
-        pinned: Sequence[ComponentRef] | None = None,
-        config: LayoutConfig = LayoutConfig(),
-        *,
-        columns: Sequence[Sequence[ComponentRef]] | None = None,
-        partial_columns: Sequence[LayoutColumn] | None = None,
-        lock_x: Sequence[ComponentRef] | None = None,
-        lock_y: Sequence[ComponentRef] | None = None,
-        keep_facing: Sequence[ComponentRef] | None = None,
-        wire_action: WireAction | None = None,
-        connectivity: LayoutConnectivity | None = None,
-        text: LayoutText | None = None,
-        single_fanout: FanoutMode | SingleFanout | None = None,
-        avoid_labels: LabelAvoidance | None = None,
-        keepouts: Sequence[KeepoutRect] | None = None,
-        align: Sequence[SheetAlignment | AlignConstraint] | None = None,
-        distribute: Sequence[SheetDistribution | DistributeConstraint] | None = None,
-    ) -> None:
-        """Place this sheet. Explicit arguments override matching config fields."""
-
-    @overload
-    def disconnect_net(
-        self,
-        *,
-        endpoints: Sequence[PortRef],
-        components: Sequence[ComponentRef] | None = None,
-        remove_tunnels: bool | None = None,
-    ) -> None:
-        """Remove wires on selected nets and optionally remove their tunnels."""
-
-    @overload
-    def disconnect_net(
-        self,
-        *,
-        endpoints: Sequence[PortRef] | None = None,
-        components: Sequence[ComponentRef],
-        remove_tunnels: bool | None = None,
-    ) -> None:
-        """Remove wires on selected nets and optionally remove their tunnels."""
-
-    @overload
-    def reroute_nets(
-        self,
-        *,
-        endpoints: Sequence[PortRef],
-        components: Sequence[ComponentRef] | None = None,
-        moves: Sequence[SheetRerouteMove | RerouteMove] | None = None,
-        net_overrides: Sequence[SheetNetOverride | NetOverride] | None = None,
-        replace_tunnels: bool | None = None,
-        policy: RoutingPolicy | RoutingOptions | None = None,
-        order: Literal["request", "optimized"] | None = None,
-        explain: bool | None = None,
-        avoid_labels: LabelAvoidance | None = None,
-        keepouts: Sequence[KeepoutRect] | None = None,
-        forbid_dangling: bool | None = None,
-    ) -> None:
-        """Move components and reroute their nets plus any explicit selections."""
-
-    @overload
-    def reroute_nets(
-        self,
-        *,
-        endpoints: Sequence[PortRef] | None = None,
-        components: Sequence[ComponentRef],
-        moves: Sequence[SheetRerouteMove | RerouteMove] | None = None,
-        net_overrides: Sequence[SheetNetOverride | NetOverride] | None = None,
-        replace_tunnels: bool | None = None,
-        policy: RoutingPolicy | RoutingOptions | None = None,
-        order: Literal["request", "optimized"] | None = None,
-        explain: bool | None = None,
-        avoid_labels: LabelAvoidance | None = None,
-        keepouts: Sequence[KeepoutRect] | None = None,
-        forbid_dangling: bool | None = None,
-    ) -> None:
-        """Move components and reroute their nets plus any explicit selections."""
-
-    @overload
-    def reroute_nets(
-        self,
-        *,
-        endpoints: Sequence[PortRef] | None = None,
-        components: Sequence[ComponentRef] | None = None,
-        moves: Sequence[SheetRerouteMove | RerouteMove],
-        net_overrides: Sequence[SheetNetOverride | NetOverride] | None = None,
-        replace_tunnels: bool | None = None,
-        policy: RoutingPolicy | RoutingOptions | None = None,
-        order: Literal["request", "optimized"] | None = None,
-        explain: bool | None = None,
-        avoid_labels: LabelAvoidance | None = None,
-        keepouts: Sequence[KeepoutRect] | None = None,
-        forbid_dangling: bool | None = None,
-    ) -> None:
-        """Move components and reroute their nets plus any explicit selections."""
-
-    @overload
-    def route_nets(
-        self,
-        nets: Sequence[Net],
-        policy: RoutingPolicy | RoutingOptions | None = None,
-        *,
-        order: Literal["request", "optimized"] | None = None,
-        explain: bool | None = None,
-        bundles: Sequence[SheetRouteBundle | RouteBundle] | None = None,
-        avoid_labels: LabelAvoidance | None = None,
-        keepouts: Sequence[KeepoutRect] | None = None,
-        forbid_dangling: bool | None = None,
-    ) -> None:
-        """Route ordinary nets and optional ordered bundles together."""
-
-    @overload
-    def route_nets(
-        self,
-        nets: None = None,
-        policy: RoutingPolicy | RoutingOptions | None = None,
-        *,
-        order: Literal["request", "optimized"] | None = None,
-        explain: bool | None = None,
-        bundles: Sequence[SheetRouteBundle | RouteBundle],
-        avoid_labels: LabelAvoidance | None = None,
-        keepouts: Sequence[KeepoutRect] | None = None,
-        forbid_dangling: bool | None = None,
-    ) -> None:
-        """Route ordered bundle lanes, optionally after ordinary nets."""
-
-    def partition(
-        self,
-        groups: Sequence[PartitionGroup] | None = None,
-        policy: AuthoringPolicy | AuthoringOptions | None = None,
-        name_prefix: str | None = None,
-        *,
-        appearance: CutAppearance | None = None,
-        eligibility: Eligibility | None = None,
-        order: Literal["request", "optimized"] | None = None,
-        allow_reverse: bool | None = None,
-    ) -> None:
-        """Extract explicit groups or prepare a plan-only inference request.
-
-        Automatic names start with Block_1 unless name_prefix is supplied.
-        """
 
 class _TargetStep(TypedDict):
     """Operation target."""
@@ -7459,6 +7974,7 @@ class HexWrite(_TargetStep):
     hex_path: File
 
 MemoryWriteStep: TypeAlias = WordWrite | FillWrite | ClearWrite | HexWrite
+
 MemoryStep: TypeAlias = MemoryWriteStep
 
 class _Message(TypedDict, total=False):
@@ -7483,6 +7999,7 @@ class RunStep(_RunFields):
     ticks: int
 
 Comparison: TypeAlias = Literal["eq", "ne", "lt", "le", "gt", "ge"]
+
 SignalTest: TypeAlias = Literal["has_x", "has_e", "is_known"]
 
 class ComparisonAssertion(_TargetStep, _Message):
@@ -7507,15 +8024,25 @@ class EmptyStep(TypedDict):
     """Operation with no options."""
 
 SetInputOp = TypedDict("SetInputOp", {"set_input": InputStep})
+
 PluginActionOp = TypedDict("PluginActionOp", {"plugin_action": ActionStep})
+
 MemoryWriteOp = TypedDict("MemoryWriteOp", {"memory_write": MemoryWriteStep})
+
 StepOp = TypedDict("StepOp", {"step": CountStep})
+
 SettleOp = TypedDict("SettleOp", {"settle": EmptyStep})
+
 TickOp = TypedDict("TickOp", {"tick": CountStep})
+
 RunOp = TypedDict("RunOp", {"run": RunStep})
+
 AssertOp = TypedDict("AssertOp", {"assert": Assertion})
+
 AssertMemoryOp = TypedDict("AssertMemoryOp", {"assert_memory": MemoryAssertStep})
+
 ResetOp = TypedDict("ResetOp", {"reset": EmptyStep})
+
 TestStep: TypeAlias = (
     SetInputOp
     | PluginActionOp
@@ -7528,80 +8055,6 @@ TestStep: TypeAlias = (
     | AssertMemoryOp
     | ResetOp
 )
-
-class step:
-    """Construct plain test step mappings without executing or submitting them."""
-
-    @staticmethod
-    def run(
-        ticks: int, *, until: Condition | None = None, require_match: bool | None = None
-    ) -> RunOp:
-        """Require a match by the tick limit unless require_match is False."""
-
-    @staticmethod
-    def tick(count: int = 1) -> TickOp:
-        """Advance clock ticks."""
-
-    @staticmethod
-    def step(count: int = 1) -> StepOp:
-        """Advance pending propagation batches."""
-
-    @staticmethod
-    def settle() -> SettleOp:
-        """Propagate to a settled boundary."""
-
-    @staticmethod
-    def reset() -> ResetOp:
-        """Reset the isolated runtime."""
-
-    @staticmethod
-    def set_input(
-        target: Watch,
-        value: int | None = None,
-        *,
-        unknown: bool | None = None,
-        kind: str | None = None,
-    ) -> SetInputOp:
-        """Drive a known integer or unknown. Use kind="Pin" to narrow a label."""
-
-    @staticmethod
-    def plugin_action(
-        target: Watch, action: str, argument: str | None = None
-    ) -> PluginActionOp:
-        """Apply a plugin action."""
-
-    @staticmethod
-    def memory_write(
-        target: Watch,
-        *,
-        address: int | None = None,
-        words: Sequence[int | str] | None = None,
-        fill: int | str | None = None,
-        count: int | None = None,
-        clear: bool | None = None,
-        hex_path: File | None = None,
-    ) -> MemoryWriteOp:
-        """Write words, fill a range, clear RAM or load a hex file."""
-
-    @staticmethod
-    def assert_signal(
-        target: Watch,
-        op: Comparison | SignalTest,
-        value: int | str | None = None,
-        *,
-        message: str | None = None,
-    ) -> AssertOp:
-        """Compare a signal or check whether it contains X or E or is known."""
-
-    @staticmethod
-    def assert_memory(
-        target: Watch,
-        words: Sequence[int | str],
-        *,
-        address: int | None = None,
-        message: str | None = None,
-    ) -> AssertMemoryOp:
-        """Check RAM or ROM words starting at the supplied address."""
 
 class _Steps(TypedDict):
     """Every batch case supplies its own ordered operations."""
@@ -7626,387 +8079,3 @@ class TestCase(_Steps, total=False):
     vcd: VcdConfig
 
 RamTarget: TypeAlias = Selector | Reference | ByLabel
-
-class ByteLaneRam:
-    """Four byte-wide RAMs in little-endian order sharing a word index."""
-
-    def __init__(
-        self, lanes: Sequence[RamTarget], *, path: Sequence[Selector] | None = None
-    ) -> None:
-        """Select four distinct RAMs from least to most significant at one instance."""
-
-    def read_u32(self, sim: Simulation, word_index: int) -> int:
-        """Read the byte at word_index in each live RAM and assemble a u32."""
-
-    def assert_u32_steps(self, word_index: int, expected: int) -> list[AssertMemoryOp]:
-        """Build four independent byte assertions at the same word index."""
-
-    @staticmethod
-    def write_u32_words(
-        words: Sequence[int],
-    ) -> tuple[list[int], list[int], list[int], list[int]]:
-        """Transpose u32s into four byte lists for memory_write in lane order."""
-
-class Simulation:
-    """Session-bound simulation. A committed document change invalidates its runtime and checkpoints."""
-
-    project: Project
-
-    def __init__(self, project: Project) -> None:
-        """Bind to a project without opening a runtime. Also available as project.simulation."""
-
-    def open(
-        self,
-        circuit: Selector | None = None,
-        *,
-        capture: CaptureConfig | None = None,
-        report: bool = False,
-        observe: ObserveRequest | None = None,
-    ) -> SimOpenResult:
-        """Select a root. Reopening retains its state. Supplying capture starts a new window."""
-
-    def checkpoint(
-        self, label: str | None = None, *, report: bool = False
-    ) -> CheckpointResult:
-        """Save settled state with a label up to 128 characters and return checkpoint_id.
-
-        Each session can retain up to 32 checkpoints totaling at most 64 MiB.
-        """
-
-    def restore(self, checkpoint: str, *, report: bool = False) -> RestoreResult:
-        """Restore a local checkpoint ID and return restored clock and propagation counters."""
-
-    def fork(self, checkpoint: str | None = None) -> Project:
-        """Open an independent session from a checkpoint ID or current settled state.
-
-        Use 'with sim.fork() as branch' to close the new session after use.
-        """
-
-    @overload
-    def explain(
-        self,
-        target: Watch,
-        *,
-        bits: Sequence[int] | None = None,
-        path: Sequence[Selector] | None = None,
-        max_depth: int | None = None,
-        max_nodes: int | None = None,
-        expand_budget: bool = False,
-        history: ExplainHistoryMode = "none",
-        detail: Literal["full"] = "full",
-    ) -> SignalExplanation:
-        """Trace committed bits. With expand_budget, explicit maxima cap retries."""
-
-    @overload
-    def explain(
-        self,
-        target: Watch,
-        *,
-        bits: Sequence[int] | None = None,
-        path: Sequence[Selector] | None = None,
-        max_depth: int | None = None,
-        max_nodes: int | None = None,
-        expand_budget: bool = False,
-        history: ExplainHistoryMode = "none",
-        detail: Literal["summary"],
-    ) -> SignalExplanationSummary:
-        """Group stops and findings. With expand_budget, explicit maxima cap retries."""
-
-    def state(
-        self,
-        watch: Sequence[Watch] | None = None,
-        path: Sequence[Selector] | None = None,
-        *,
-        observe: ObserveRequest | None = None,
-        report: bool = False,
-    ) -> SimStateResult:
-        """Read a full state or compact ordered watch values, e.g. state(watch=["Y"]).
-
-        A path of up to 32 instance selectors starts at the simulation root.
-        """
-
-    def set_input(
-        self,
-        value: int | None = None,
-        *,
-        unknown: bool | None = None,
-        id: int | None = None,
-        agent_id: str | None = None,
-        label: str | None = None,
-        kind: str | None = None,
-        report: bool = False,
-        observe: ObserveRequest | None = None,
-    ) -> ControlResult:
-        """Drive one input by ID, persistent ID or label, e.g. set_input(1, label="A").
-
-        Supply an unsigned value fitting its width or unknown=True for X.
-        Use kind="Pin" when a Tunnel has the same label.
-        """
-
-    def plugin_action(
-        self,
-        action: str,
-        argument: str = "",
-        *,
-        id: int | None = None,
-        agent_id: str | None = None,
-        report: bool = False,
-        observe: ObserveRequest | None = None,
-    ) -> ControlResult:
-        """Send a declared action and argument to a root plugin instance by ID."""
-
-    def settle(
-        self,
-        *,
-        observe: ObserveRequest | None = None,
-        report: bool = False,
-        path: Sequence[Selector] | None = None,
-    ) -> ControlResult:
-        """Propagate pending changes to convergence and return the resulting state."""
-
-    def step(
-        self,
-        *,
-        observe: ObserveRequest | None = None,
-        report: bool = False,
-        path: Sequence[Selector] | None = None,
-    ) -> ControlResult:
-        """Advance one Stable batch and inspect state.pending_count."""
-
-    def tick(
-        self, *, report: bool = False, observe: ObserveRequest | None = None
-    ) -> ControlResult:
-        """Advance the clock by one tick and return the resulting state."""
-
-    def run(
-        self,
-        ticks: int | None = None,
-        *,
-        capture: CaptureConfig | None = None,
-        watch: Sequence[Watch] | None = None,
-        until: Condition | None = None,
-        require_match: bool | None = None,
-        path: Sequence[Selector] | None = None,
-        sample_every: int | None = None,
-        trace_window: int | None = None,
-        include_state: bool = False,
-        state_scope: StateScope | None = None,
-        observe: ObserveRequest | None = None,
-        vcd: VcdConfig | None = None,
-    ) -> SimRunResult:
-        """Advance 1–1000000 ticks, or zero with until to check the initial boundary.
-
-        watch alone returns final readings. Opt into periodic trace with sample_every.
-        run(6, watch=[3], sample_every=2) returns three trace samples.
-        capture and its edge_summary work independently of trace sampling.
-        Supply ticks with until. Unmatched deadlines raise CliError by default.
-        With include_state, the full state follows path unless state_scope="root".
-        Supplying capture starts a new window that continues after the run.
-        """
-
-    def test(
-        self,
-        steps: Sequence[TestStep],
-        *,
-        capture: CaptureConfig | None = None,
-        circuit: Selector | None = None,
-        reset: bool | None = None,
-        auto_settle: bool | None = None,
-        setup: Sequence[TestStep] | None = None,
-        explain_on_failure: OnFailure | None = None,
-        trace_window: int | None = None,
-        watch: Sequence[Watch] | None = None,
-        vcd: VcdConfig | None = None,
-        report: bool = False,
-        observe: ObserveRequest | None = None,
-    ) -> SimTestResult:
-        """Run one isolated test. Inspect passed and failure for assertion mismatches."""
-
-    def batch(
-        self,
-        cases: Sequence[TestCase],
-        *,
-        capture: CaptureConfig | None = None,
-        jobs: int | None = None,
-        circuit: Selector | None = None,
-        checkpoint: str | None = None,
-        reset: bool | None = None,
-        auto_settle: bool | None = None,
-        watch: Sequence[Watch] | None = None,
-        fail_fast: bool = False,
-        explain_on_failure: OnFailure | None = None,
-        trace_window: int | None = None,
-        results: Literal["all", "failures"] | None = None,
-        report: bool = False,
-        observe: ObserveRequest | None = None,
-    ) -> SimBatchResult:
-        """Run 1–256 independent cases with 1–64 jobs. Results stay in input order.
-
-        Use checkpoint to share a starting state and fail_fast to skip pending work after failure.
-        """
-
-    @overload
-    def truth_table(
-        self,
-        circuit: Selector | None = None,
-        *,
-        fixed_inputs: Vector | None = None,
-        strategy: TruthTableStrategy = "binary",
-        vectors: Sequence[Vector] | None = None,
-        four_state_corners: bool = False,
-        max_evaluated: int | None = None,
-        max_rows: int = 1024,
-        rows: Literal["all", "abnormal"] = "all",
-        issues: Sequence[Literal["x", "e"]] = ("x", "e"),
-        plan_only: Literal[False] = False,
-    ) -> TruthTableResult:
-        """Sweep binary inputs or supply assignments with strategy="vectors".
-
-        max_evaluated defaults to max_rows for all rows or 262144 for abnormal rows.
-        Check truncated for additional matches. Live state and history are unchanged.
-        """
-
-    @overload
-    def truth_table(
-        self,
-        circuit: Selector | None = None,
-        *,
-        fixed_inputs: Vector | None = None,
-        strategy: TruthTableStrategy = "binary",
-        vectors: Sequence[Vector] | None = None,
-        four_state_corners: bool = False,
-        max_evaluated: int | None = None,
-        max_rows: int = 1024,
-        rows: Literal["all", "abnormal"] = "all",
-        issues: Sequence[Literal["x", "e"]] = ("x", "e"),
-        plan_only: Literal[True],
-    ) -> TruthTablePlan:
-        """Validate columns and assignments and estimate cost without evaluating rows."""
-
-    @overload
-    def truth_table(
-        self,
-        circuit: Selector | None = None,
-        *,
-        fixed_inputs: Vector | None = None,
-        strategy: TruthTableStrategy = "binary",
-        vectors: Sequence[Vector] | None = None,
-        four_state_corners: bool = False,
-        max_evaluated: int | None = None,
-        max_rows: int = 1024,
-        rows: Literal["all", "abnormal"] = "all",
-        issues: Sequence[Literal["x", "e"]] = ("x", "e"),
-        plan_only: bool,
-    ) -> TruthTableResult | TruthTablePlan:
-        """Select a preflight plan or an executed result at runtime."""
-
-    @overload
-    def equivalence(
-        self,
-        circuit_a: Selector | None = None,
-        circuit_b: Selector | None = None,
-        other_path: File | None = None,
-        *,
-        fixed_inputs: Vector | None = None,
-        strategy: EquivalenceStrategy = "binary",
-        vectors: Sequence[Vector] | None = None,
-        samples: int | None = None,
-        seed: int | None = None,
-        four_state_corners: bool = False,
-        match: PinMatchMode = "labels",
-        pin_map: PinMap | None = None,
-        max_counterexamples: int | None = None,
-        max_evaluated: int = 262_144,
-        plan_only: Literal[False] = False,
-    ) -> EquivalenceResult:
-        """Compare combinational definitions by unique labels unless another match mode is selected.
-
-        Binary exhausts the free inputs. Only sampled accepts samples and seed.
-        Use strategy="vectors" for supplied assignments. Check proof for coverage.
-        """
-
-    @overload
-    def equivalence(
-        self,
-        circuit_a: Selector | None = None,
-        circuit_b: Selector | None = None,
-        other_path: File | None = None,
-        *,
-        fixed_inputs: Vector | None = None,
-        strategy: EquivalenceStrategy = "binary",
-        vectors: Sequence[Vector] | None = None,
-        samples: int | None = None,
-        seed: int | None = None,
-        four_state_corners: bool = False,
-        match: PinMatchMode = "labels",
-        pin_map: PinMap | None = None,
-        max_counterexamples: int | None = None,
-        max_evaluated: int = 262_144,
-        plan_only: Literal[True],
-    ) -> EquivalencePlan:
-        """Resolve paired pins and estimate cost without returning a verdict."""
-
-    @overload
-    def equivalence(
-        self,
-        circuit_a: Selector | None = None,
-        circuit_b: Selector | None = None,
-        other_path: File | None = None,
-        *,
-        fixed_inputs: Vector | None = None,
-        strategy: EquivalenceStrategy = "binary",
-        vectors: Sequence[Vector] | None = None,
-        samples: int | None = None,
-        seed: int | None = None,
-        four_state_corners: bool = False,
-        match: PinMatchMode = "labels",
-        pin_map: PinMap | None = None,
-        max_counterexamples: int | None = None,
-        max_evaluated: int = 262_144,
-        plan_only: bool,
-    ) -> EquivalenceResult | EquivalencePlan:
-        """Select a preflight plan or an executed result at runtime."""
-
-    def memory_read(
-        self,
-        address: int | None = None,
-        count: int | None = None,
-        *,
-        id: int | None = None,
-        agent_id: str | None = None,
-        label: str | None = None,
-        path: Sequence[Selector] | None = None,
-    ) -> MemoryReadResult:
-        """Read 1–4096 RAM or ROM words, by default one at address zero. Returns words and hex."""
-
-    def memory_write(
-        self,
-        words: Sequence[int | str] | None = None,
-        *,
-        hex_path: File | None = None,
-        address: int | None = None,
-        count: int | None = None,
-        fill: int | str | None = None,
-        clear: bool | None = None,
-        id: int | None = None,
-        agent_id: str | None = None,
-        label: str | None = None,
-        path: Sequence[Selector] | None = None,
-        report: bool = False,
-        observe: ObserveRequest | None = None,
-    ) -> MemoryWriteResult:
-        """Edit runtime RAM using words, fill plus count, clear=True or a hex image. Document ROM stays fixed."""
-
-    def reset(
-        self, *, report: bool = False, observe: ObserveRequest | None = None
-    ) -> ControlResult:
-        """Reset the active simulation and return the resulting state."""
-
-    def set_enabled(
-        self,
-        enabled: bool,
-        *,
-        report: bool = False,
-        observe: ObserveRequest | None = None,
-    ) -> ControlResult:
-        """Pause or resume automatic propagation and return the resulting state."""

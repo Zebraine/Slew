@@ -195,7 +195,7 @@ fn python() -> Command {
         "python",
         "Set up a Python workspace or export the SDK and stubs",
         "Create a starter and editor configuration or export individual files without launching Python.",
-        "Examples\n  slew-cli python init demo\n  slew-cli python stubs --output demo/typings --force",
+        "Examples\n  slew-cli python init demo\n  slew-cli python api-index\n  slew-cli python stubs --output demo/typings --force",
     ))
     .subcommand(
         command(
@@ -223,6 +223,16 @@ fn python() -> Command {
             "Export the standalone slew.py client",
             "Print the standard-library Python 3.10+ client to stdout or save it for import.",
             "Example\n  slew-cli python sdk --output slew.py",
+        )
+        .arg(destination())
+        .arg(force()),
+    )
+    .subcommand(
+        command(
+            "api-index",
+            "Export a compact Markdown API index derived from slew.pyi",
+            "Print a concise overview of public Python SDK entry points, core classes and slew.pyi line numbers without launching Python.",
+            "Example\n  slew-cli python api-index --output slew-api-index.md",
         )
         .arg(destination())
         .arg(force()),

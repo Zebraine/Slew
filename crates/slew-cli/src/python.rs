@@ -1,10 +1,16 @@
 //! Embedded, standalone Python files and managed workspace setup.
+mod index;
+
 use crate::{Result, Service, io, native};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
 pub static SDK: &str = include_str!("../python/slew.py");
 pub static STUBS: &str = include_str!("../python/slew.pyi");
+
+pub fn api_index() -> String {
+    index::render(STUBS)
+}
 
 const PYRIGHT: &str = r#"{"stubPath": "typings", "typeCheckingMode": "standard"}
 "#;

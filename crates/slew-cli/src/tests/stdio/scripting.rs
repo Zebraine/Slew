@@ -789,6 +789,7 @@ fn script_options_validate_before_launch_and_contain_host_paths() {
         &["python", "init", "../outside", "--force"],
         &["python", "sdk", "--output", "../outside.py"],
         &["python", "stubs", "--output", "../outside.pyi"],
+        &["python", "api-index", "--output", "../outside.md"],
     ] {
         assert_eq!(
             fixture.run(args)["error"]["code"],
@@ -949,7 +950,11 @@ fn python_exports_and_workspace_respect_root_and_overwrite_policy() {
     );
     assert!(dir.join("inverter.lrs").is_file());
 
-    for (command, filename) in [("stubs", "slew.pyi"), ("sdk", "slew.py")] {
+    for (command, filename) in [
+        ("stubs", "slew.pyi"),
+        ("sdk", "slew.py"),
+        ("api-index", "slew-api-index.md"),
+    ] {
         let args = ["python", command, "--output", "work/demo"];
         let target = dir.join(filename);
         let result = fixture.run(&args);
@@ -980,11 +985,81 @@ fn python_force_rejects_symlink_escapes_before_publishing() {
         &["python", "init", ".", "--force"][..],
         &["python", "init", "typings/new/dir", "--force"],
         &["python", "stubs", "--output", "typings", "--force"],
+        &["python", "api-index", "--output", "typings", "--force"],
     ] {
         assert_eq!(fixture.run(args)["error"]["code"], "path_outside_root");
     }
     assert_eq!(fs::read_dir(&outside.0).unwrap().count(), 0);
     assert!(!fixture.0.join("circuit.py").exists());
+}
+
+#[test]
+fn python_api_index_matches_slew_stubs_and_stays_compact() {
+    let index = raw(&["python", "api-index"]);
+    let stubs = raw(&["python", "stubs"]);
+    let stub_lines: Vec<&str> = stubs.lines().collect();
+    let index_lines: Vec<&str> = index.lines().collect();
+
+    assert!(index.starts_with("# Slew Python SDK API Index\n"));
+    assert!(
+        index_lines.len() <= 260,
+        "expected compact api-index (<=260 lines), got {}",
+        index_lines.len()
+    );
+    assert!(index.contains("## Entry Points & Helpers"));
+    assert!(index.contains("## Core Classes"));
+    assert!(index.contains("## Protocol Types & Payload Schemas"));
+
+    // Core API classes appear near the top of slew.pyi, well before TypedDict schemas.
+    let schema_line = stub_lines
+        .iter()
+        .position(|line| line.trim() == "# === Protocol Types and Payload Schemas ===")
+        .expect("schema marker in slew.pyi")
+        + 1;
+    assert!(index.contains(&format!("Starts at `slew.pyi` L{schema_line}")));
+    for symbol in [
+        "managed",
+        "connect",
+        "Client",
+        "Project",
+        "Simulation",
+        "EditBatch",
+        "PatchBuilder",
+        "CircuitBuilder",
+        "NetDomain",
+        "ByteLaneRam",
+        "step",
+        "RoutingPolicy",
+        "LayoutConfig",
+        "color_rgba",
+        "snap_point",
+        "keyboard_text",
+        "net_id",
+    ] {
+        assert!(
+            index.contains(&format!("`{symbol}`")) || index.contains(&format!("`{symbol}(")),
+            "missing {symbol} in api-index"
+        );
+    }
+
+    // Verify every cited class line number in api-index resolves to that exact class in slew.pyi.
+    for line in &index_lines {
+        if let Some(rest) = line.strip_prefix("### `")
+            && let Some((name, after)) = rest.split_once("` (L")
+            && let Some((start, _)) = after.split_once("-L")
+        {
+            let line_no: usize = start.parse().expect("numeric class line");
+            assert!(
+                line_no < schema_line,
+                "core class {name} at L{line_no} should precede schema section L{schema_line}"
+            );
+            assert!(
+                stub_lines[line_no - 1].starts_with(&format!("class {name}")),
+                "L{line_no} does not declare class {name}: {}",
+                stub_lines[line_no - 1]
+            );
+        }
+    }
 }
 
 #[test]
