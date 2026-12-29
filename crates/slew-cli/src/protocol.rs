@@ -136,6 +136,12 @@ fn check_binding(item: &Value, path: &str) -> Result<()> {
 
 fn check_arguments(tool: &str, args: &Value) -> Result<()> {
     named(args, "arguments")?;
+    if tool == "project_check"
+        && let Some(scope) = args.get("scope")
+        && !matches!(scope.as_str(), Some("definition" | "hierarchy"))
+    {
+        return Err(invalid("scope", "Use definition or hierarchy."));
+    }
     if tool == "simulation_plugin_action"
         && args.get("id").is_some() == args.get("agent_id").is_some()
     {

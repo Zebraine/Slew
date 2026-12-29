@@ -252,8 +252,10 @@ fn inspect() -> Command {
             "Find electrical, hierarchy and plugin problems",
             "Check wiring, circuit hierarchy, combinational feedback and Wasm dependencies.\n\
             Read data.ok and the diagnostics to identify circuit errors.",
-            "Example\n  slew-cli inspect check examples/cli/register-file.lrs",
+            "Example\n  slew-cli inspect check examples/cli/register-file.lrs --scope hierarchy --detail all",
         )
+        .arg(option("scope", "SCOPE", "Check definitions separately or follow instances from --circuit (default main)")
+            .value_parser(["definition", "hierarchy"]).default_value("definition"))
         .arg(
             option(
                 "detail",

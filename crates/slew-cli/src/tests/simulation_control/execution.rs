@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 use slew_core::{Component, Gate, Kind, Point, Project};
 use std::{fs, path::Path};
 
+mod electrical;
+
 fn open_project(bytes: &[u8]) -> Session {
     let temp = Temp::new();
     fs::write(temp.0.join("test.lrs"), bytes).unwrap();
@@ -752,7 +754,7 @@ fn electrical_witnesses_explain_release_pulls_splitter_aliases_and_defaults() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|v| v["can_release"] == true)
+            .all(|v| v["release_capability"] == "possible" && v.get("can_release").is_none())
     );
     let pulls = find("opposing_pulls");
     assert_eq!(pulls["aliases"][0]["pulls"].as_array().unwrap().len(), 2);

@@ -95,7 +95,7 @@ pub(super) fn project(
     let diff = options.dry_run || wants("diff");
     let inspection = session.inspect_project(candidate);
     if wants("check") {
-        result["check"] = inspection.check(None, None)?;
+        result["check"] = inspection.check(None, None, crate::CheckScope::Definition)?;
     }
     if wants("metrics") {
         result["metrics"] = inspection.metrics(None, None, None, None)?;

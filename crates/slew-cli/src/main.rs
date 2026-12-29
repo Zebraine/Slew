@@ -79,6 +79,10 @@ fn inspect(service: &mut Service, args: &ArgMatches) -> Result<Value> {
                 "check" => Request::ProjectCheck {
                     session,
                     circuit,
+                    scope: match args.get_one::<String>("scope").map(String::as_str) {
+                        Some("hierarchy") => slew_cli::CheckScope::Hierarchy,
+                        _ => slew_cli::CheckScope::Definition,
+                    },
                     detail: args.get_one::<String>("detail").cloned(),
                 },
                 "metrics" => Request::ProjectMetrics {

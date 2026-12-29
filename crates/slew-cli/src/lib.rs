@@ -34,6 +34,14 @@ use simulation::{
 
 pub const PROTOCOL: u8 = 2;
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckScope {
+    #[default]
+    Definition,
+    Hierarchy,
+}
+
 /// The spelling used only when deriving seeded IDs for built-in placements.
 /// Snapshot-based generators historically hashed display names.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -142,6 +150,8 @@ pub enum Request {
     },
     ProjectCheck {
         session: String,
+        #[serde(default)]
+        scope: CheckScope,
         #[serde(default, deserialize_with = "supplied")]
         detail: Option<String>,
         #[serde(default, deserialize_with = "supplied")]
@@ -566,12 +576,13 @@ impl Service {
                 session,
                 circuit,
                 detail,
+                scope,
             } => self
                 .sessions
                 .get(&session)
                 .ok_or_else(unknown_session)?
                 .inspecting()
-                .check(circuit.as_ref(), detail.as_deref()),
+                .check(circuit.as_ref(), detail.as_deref(), scope),
             Request::ProjectSnapshot {
                 session,
                 circuit,

@@ -1,15 +1,18 @@
-//! Read-only projections of definition-local electrical topology.
+//! Read-only projections of electrical topology and structural dependencies.
 use super::Session;
-use crate::{Result, plugins};
+use crate::{CheckScope, Result, plugins};
 use serde_json::{Value, json};
 use slew_core::{
-    AgentIdKind, Arithmetic, Bit, CircuitDefinition, Component, Id, Kind, PinPull, Plexer,
-    PortRole, Project,
+    AgentIdKind, Arithmetic, Bit, CircuitDefinition, Component, Id, Kind, PortRole, Project,
 };
-use slew_sim::{LogicalNet, ProjectSimulator, Topology, combinational::BoundaryReason};
+use slew_sim::{LogicalNet, ProjectSimulator, Topology, combinational::hierarchy};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod feedback;
 mod labels;
+mod release;
+use feedback::Checks;
+use release::{ReleaseCapability, Releases};
 
 pub(crate) struct Inspection<'a> {
     project: &'a Project,
@@ -121,35 +124,85 @@ impl Inspection<'_> {
         Ok(report)
     }
 
-    pub fn check(&self, circuit: Option<&Value>, detail: Option<&str>) -> Result<Value> {
+    pub fn check(
+        &self,
+        circuit: Option<&Value>,
+        detail: Option<&str>,
+        scope: CheckScope,
+    ) -> Result<Value> {
         if !matches!(detail, None | Some("ports" | "cycles" | "all")) {
             return Err(crate::Error::invalid("Use detail=ports, cycles or all."));
         }
-        let definitions = self.definitions(circuit)?;
-        let mut diagnostics = Vec::new();
-        let mut cycles = matches!(detail, Some("cycles" | "all")).then(Cycles::default);
-        if let Err(message) = self.project.validate() {
-            let invalid = self.project.circuits.iter().find_map(|def| {
-                def.circuit.components.iter().find(|c|
-                    matches!(c.kind, Kind::Subcircuit(id) if !self.project.can_instantiate(def.id,id))
-                ).map(|c| (def, vec![c.id]))
-            });
-            if let Some((def, ids)) =
-                invalid.or_else(|| self.project.circuits.first().map(|d| (d, vec![])))
+        let selected = circuit
+            .map(|v| super::circuit_id(self.project, v))
+            .transpose()?;
+        let root = selected.unwrap_or(self.project.main);
+        let mut checks = Checks::new(scope, matches!(detail, Some("cycles" | "all")));
+        let mut context = slew_core::ValidationContext::default();
+        if let Err(message) = self.project.validate_with(&mut context) {
+            if scope == CheckScope::Hierarchy
+                && let Some(id) = context.circuit
             {
-                diagnostics.push(finding(def, "error", "invalid_project", &ids, &message));
+                context.path = representative_paths(self.project, root)
+                    .remove(&id)
+                    .unwrap_or_default();
             }
-            return Ok(report(diagnostics));
+            checks.failure(self.project, root, &context, &message);
+            return Ok(checks.finish());
         }
+        let hierarchy = if scope == CheckScope::Hierarchy {
+            match hierarchy::Analysis::new(self.project, root) {
+                Ok(analysis) => Some(analysis),
+                Err(error) => {
+                    checks.failure(self.project, root, &error.context, &error.message);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let mut definitions: BTreeMap<Id, Vec<Vec<Id>>> = BTreeMap::new();
+        let releases = if let Some(analysis) = &hierarchy {
+            for sheet in &analysis.sheets {
+                definitions
+                    .entry(sheet.circuit_id)
+                    .or_default()
+                    .push(sheet.instance_path.clone());
+            }
+            Releases::hierarchy(self.project, analysis)
+        } else {
+            if scope == CheckScope::Hierarchy {
+                // Recover one representative path per reachable definition for
+                // local net and dependency findings after failed expansion.
+                for (id, path) in representative_paths(self.project, root) {
+                    definitions.insert(id, vec![path]);
+                }
+            } else {
+                for def in &self.project.circuits {
+                    if selected.is_none_or(|s| s == def.id) {
+                        definitions.insert(def.id, vec![vec![]]);
+                    }
+                }
+            }
+            Releases::default()
+        };
         let (_, dependencies) = plugins::load_dependencies(
             self.project,
             self.session.path.parent().expect("absolute project file"),
             self.session.wasm_cache.as_deref(),
         );
         let mut reported = BTreeSet::new();
-        for def in definitions {
-            if let Err(message) = ProjectSimulator::check_hierarchy(self.project, def.id) {
-                diagnostics.push(finding(def, "error", "hierarchy_limit", &[], &message));
+        for def in self
+            .project
+            .circuits
+            .iter()
+            .filter(|d| definitions.contains_key(&d.id))
+        {
+            if scope == CheckScope::Definition
+                && let Err(message) =
+                    ProjectSimulator::check_hierarchy_with(self.project, def.id, &mut context)
+            {
+                checks.failure(self.project, def.id, &context, &message);
             }
             for (index, dep) in dependencies
                 .iter()
@@ -168,34 +221,65 @@ impl Inspection<'_> {
                     .map(|c| c.id)
                     .collect();
                 if !ids.is_empty() {
-                    diagnostics.push(plugin_error(def, dep, &ids));
+                    checks.diagnostics.push(plugin_error(def, dep, &ids));
                     reported.insert(index);
                 }
             }
+            let local;
+            let topology = if let Some(analysis) = &hierarchy {
+                &analysis.topologies[&def.id]
+            } else {
+                local = Topology::new(&def.circuit);
+                &local
+            };
             check_nets(
                 def,
-                &mut diagnostics,
+                topology,
+                &mut checks,
                 matches!(detail, Some("ports" | "all")),
-                cycles.as_mut(),
+                &releases,
+                &definitions[&def.id],
             );
+            if scope == CheckScope::Definition {
+                checks.definition(def, topology);
+            }
+        }
+        if let Some(analysis) = hierarchy {
+            checks.hierarchy(self.project, &analysis);
         }
         // Sources remain recorded after deleting the last instance.
-        if circuit.is_none() {
+        if circuit.is_none() && scope == CheckScope::Definition {
             for (index, dep) in dependencies.iter().enumerate() {
                 if dep["status"] == "missing" && !reported.contains(&index) {
-                    diagnostics.push(plugin_error(self.project.main_circuit(), dep, &[]));
+                    checks
+                        .diagnostics
+                        .push(plugin_error(self.project.main_circuit(), dep, &[]));
                 }
             }
         }
-        let mut result = report(diagnostics);
-        if let Some(cycles) = cycles {
-            result["cycles"] = cycles.paths.into();
-            result["boundaries"] = cycles.boundaries.into();
-            result["coverage_gaps"] = cycles.gaps.into();
-            result["analysis"] = "conservative_local_dependencies".into();
-        }
-        Ok(result)
+        Ok(checks.finish())
     }
+}
+
+fn representative_paths(project: &Project, root: Id) -> BTreeMap<Id, Vec<Id>> {
+    let mut paths = BTreeMap::from([(root, vec![])]);
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        let Some(def) = project.circuit(id) else {
+            continue;
+        };
+        for c in &def.circuit.components {
+            if let Kind::Subcircuit(child) = c.kind
+                && !paths.contains_key(&child)
+            {
+                let mut path = paths[&id].clone();
+                path.push(c.id);
+                paths.insert(child, path);
+                stack.push(child);
+            }
+        }
+    }
+    paths
 }
 
 fn port_name(c: &Component, i: usize) -> String {
@@ -382,40 +466,6 @@ fn plugin_error(def: &CircuitDefinition, dep: &Value, ids: &[Id]) -> Value {
     )
 }
 
-fn report(diagnostics: Vec<Value>) -> Value {
-    let errors = diagnostics
-        .iter()
-        .filter(|d| d["severity"] == "error")
-        .count();
-    json!({"ok":errors==0,"summary":{"errors":errors,"warnings":diagnostics.len()-errors},"diagnostics":diagnostics})
-}
-
-// Drivers that can deliberately release a line. Plugin internals are opaque.
-fn releases(c: &Component, i: usize) -> Option<bool> {
-    Some(match c.kind {
-        Kind::Parity(_) => c.parity.output != slew_core::ParityOutput::Normal,
-        Kind::Plugin => return None,
-        Kind::ControlledBuffer
-        | Kind::ControlledInverter
-        | Kind::Transistor
-        | Kind::TransmissionGate
-        | Kind::Rom
-        | Kind::Register
-        | Kind::PlaRom => true,
-        Kind::Ram => !c.memory_logic().unwrap().separate() || !c.memory.simple,
-        Kind::Pin => c.pin.three_state && c.pin.pull == PinPull::None,
-        Kind::Plexer(Plexer::PriorityEncoder) => {
-            i == 0 && (!c.plexing.disabled_zero || !c.plexing.no_input_zero)
-        }
-        Kind::Plexer(kind) => {
-            (c.plexing.enable && !c.plexing.disabled_zero)
-                || (matches!(kind, Plexer::Decoder | Plexer::Demultiplexer)
-                    && c.plexing.three_state)
-        }
-        _ => false,
-    })
-}
-
 #[derive(Default)]
 struct Contacts {
     pulls: Vec<(Id, usize, usize, slew_core::Pull)>,
@@ -437,10 +487,14 @@ struct Evidence<'a> {
     components: Components<'a>,
     contacts: BTreeMap<usize, Contacts>,
     detailed: bool,
+    releases: &'a Releases,
 }
 
 impl Evidence<'_> {
     fn attach(&self, d: &mut Value, net: &LogicalNet<'_>, bits: &[usize]) {
+        if !bits.is_empty() {
+            d["bit_indices"] = json!(bits);
+        }
         if !self.detailed {
             return;
         }
@@ -454,7 +508,7 @@ impl Evidence<'_> {
                 .drivers(bit)
                 .map(|(id, port, source_bit)| {
                     json!({"component_id":id,"port_index":port,"source_bit":source_bit,
-                    "can_release":releases(self.components[&id],port)})
+                    "release_capability":self.releases.get(self.def.id,self.components[&id],port,source_bit)})
                 })
                 .collect();
             let pulls:Vec<_>=contacts.pulls.iter().map(|&(id,port,bit,pull)| json!({"component_id":id,"port_index":port,"bit":bit,"value":pull})).collect();
@@ -465,8 +519,19 @@ impl Evidence<'_> {
                 .collect();
             aliases.push(json!({"bit_index":bit,"bit_id":alias,"drivers":drivers,"pulls":pulls,"sinks":sinks}));
         }
-        d["aliases"] = aliases.into();
-        d["bit_indices"] = json!(bits);
+        if bits.is_empty() {
+            d["pulls"] = net
+                .ports
+                .iter()
+                .filter_map(|&(id, i)| {
+                    let c = self.components[&id];
+                    (c.kind == Kind::PullResistor)
+                        .then(|| json!({"component_id":id,"port_index":i,"value":c.bus.pull}))
+                })
+                .collect();
+        } else {
+            d["aliases"] = aliases.into();
+        }
         d["widths"] = json!(widths(net, &self.components));
         d["endpoints"]=endpoints.into_iter().map(|(id,i)| {
             let c=self.components[&id];
@@ -490,13 +555,24 @@ impl Risk {
     }
 }
 
+const SKIPPED: &[&str] = &[
+    "floating_input",
+    "implicit_input_default",
+    "multiple_drivers",
+    "unpulled_tri_state",
+    "conditional_contention",
+    "combinational_feedback",
+];
+
 fn check_nets(
     def: &CircuitDefinition,
-    diagnostics: &mut Vec<Value>,
+    topology: &Topology<'_>,
+    checks: &mut Checks,
     detailed: bool,
-    cycles: Option<&mut Cycles>,
+    releases: &Releases,
+    paths: &[Vec<Id>],
 ) {
-    let topology = Topology::new(&def.circuit);
+    let diagnostics = &mut checks.diagnostics;
     let components: Components = def.circuit.components.iter().map(|c| (c.id, c)).collect();
     // Collect resistor identities before deduplicating aliases. Pull::Error by
     // itself is not proof of two opposing resistors.
@@ -535,6 +611,7 @@ fn check_nets(
         components,
         contacts,
         detailed,
+        releases,
     };
     let components = &evidence.components;
     let mut seen = BTreeSet::new();
@@ -548,15 +625,22 @@ fn check_nets(
                 &ids.into_iter().collect::<Vec<_>>(),
                 "Connected ports have incompatible widths.",
             );
-            d["bits"] = json!(widths(&net, components));
+            d["widths"] = json!(widths(&net, components));
+            d["skipped_checks"] = json!(SKIPPED);
+            if let Some(out) = &mut checks.evidence {
+                for path in paths {
+                    out.gaps
+                        .push(json!({"kind":"width_mismatch","circuit_id":def.id,
+                        "instance_path":path,"component":null,"port":null,"net_id":id,
+                        "widths":d["widths"],"skipped_checks":SKIPPED}));
+                }
+            }
             d["net_id"] = id.into();
             evidence.attach(&mut d, &net, &[]);
             diagnostics.push(d);
-            continue;
         }
-        // An isolated pair of resistors has no declared width and therefore
-        // no simulator bit IDs. Report the physical conflict without inventing a bit.
-        if net.bit_ids.is_empty() {
+        // A physical conflict needs no bit aliases or usable declared width.
+        if net.mismatch || net.bit_ids.is_empty() {
             let pulls: Vec<_> = net
                 .ports
                 .iter()
@@ -572,12 +656,14 @@ fn check_nets(
                     "warning",
                     "opposing_pulls",
                     &pulls.iter().map(|c| c.id).collect::<Vec<_>>(),
-                    "Opposing weak pulls share a net of unspecified width.",
+                    "Opposing weak pulls share a physical net.",
                 );
                 d["net_id"] = id.into();
+                d["widths"] = json!(widths(&net, components));
                 evidence.attach(&mut d, &net, &[]);
                 diagnostics.push(d);
             }
+            continue;
         }
         let mut floating = vec![];
         let mut conflicts = Risk::default();
@@ -606,16 +692,19 @@ fn check_nets(
             }
             let drivers: Vec<_> = net
                 .drivers(bit)
-                .map(|(id, i, _)| (id, releases(components[&id], i)))
+                .map(|(id, i, source)| (id, releases.get(def.id, components[&id], i, source)))
                 .collect();
-            let always = drivers.iter().filter(|p| p.1 == Some(false));
+            let always = drivers.iter().filter(|p| p.1 == ReleaseCapability::Never);
             if always.clone().count() > 1 {
                 conflicts.add(bit, always.map(|p| p.0));
             }
-            if drivers.len() > 1 && drivers.iter().any(|p| p.1 != Some(false)) {
+            if drivers.len() > 1 && drivers.iter().any(|p| p.1 != ReleaseCapability::Never) {
                 contention.add(bit, drivers.iter().map(|p| p.0));
             }
-            if !pulled && !drivers.is_empty() && drivers.iter().all(|p| p.1 == Some(true)) {
+            if !pulled
+                && !drivers.is_empty()
+                && drivers.iter().all(|p| p.1 == ReleaseCapability::Possible)
+            {
                 unpulled.add(bit, drivers.iter().map(|p| p.0));
             }
         }
@@ -686,84 +775,11 @@ fn check_nets(
                     };
                     let mut d = finding(def, "warning", code, &[cid], message);
                     d["port"] = i.into();
-                    d["bits"] = json!(floating);
                     d["net_id"] = id.into();
                     evidence.attach(&mut d, &net, &floating);
                     diagnostics.push(d);
                 }
             }
         }
-    }
-    let analysis = if let Some(out) = cycles {
-        out.collect(def, &topology)
-    } else {
-        topology.combinational_analysis()
-    };
-    let feedback: Vec<_> = analysis
-        .boundaries
-        .into_iter()
-        .filter(|b| b.reason == BoundaryReason::Feedback)
-        .map(|b| b.component)
-        .collect();
-    if !feedback.is_empty() {
-        diagnostics.push(finding(
-            def,
-            "warning",
-            "combinational_feedback",
-            &feedback,
-            "Possible combinational feedback within this circuit.",
-        ));
-    }
-}
-
-#[derive(Default)]
-struct Cycles {
-    paths: Vec<Value>,
-    boundaries: Vec<Value>,
-    gaps: Vec<Value>,
-}
-
-impl Cycles {
-    fn collect(
-        &mut self,
-        def: &CircuitDefinition,
-        topology: &Topology<'_>,
-    ) -> slew_sim::combinational::Analysis {
-        use slew_sim::combinational::{BoundaryReason::*, Source};
-        let (analysis, groups) = topology.feedback_analysis();
-        let mut nets = BTreeMap::new();
-        for (id, net) in topology.nets().enumerate() {
-            for &port in net.ports {
-                nets.insert(port, id);
-            }
-        }
-        let contact = |s: Source| json!({"component":s.port.0,"port":s.port.1,"bit":s.bit,"net_id":nets[&s.port]});
-        for group in groups {
-            let path: Vec<_> = group
-                .path
-                .into_iter()
-                .map(|(src, dst)| json!({"from":contact(src),"to":contact(dst)}))
-                .collect();
-            self.paths.push(json!({"circuit_id":def.id,"components":group.components,"path":path,"structural":true}));
-        }
-        for b in &analysis.boundaries {
-            let kind = match b.reason {
-                Feedback => continue,
-                ExternalInput => "external_input",
-                State => "state",
-                Interaction => "interaction",
-                Hierarchy => "subcircuit",
-                Plugin => "plugin",
-                UnsupportedComponent => "unsupported_component",
-                WidthMismatch => "width_mismatch",
-            };
-            let record = json!({"circuit_id":def.id,"component":b.component,"port":b.port,"kind":kind,"net_id":b.port.map(|p|nets[&(b.component,p)])});
-            if matches!(b.reason, WidthMismatch | UnsupportedComponent) {
-                self.gaps.push(record);
-            } else {
-                self.boundaries.push(record);
-            }
-        }
-        analysis
     }
 }

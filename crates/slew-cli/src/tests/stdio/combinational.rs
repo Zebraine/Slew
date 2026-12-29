@@ -2,6 +2,47 @@ use super::{Client, tool_error};
 use serde_json::{Value, json};
 use slew_core::{Arithmetic, Circuit, Component, Gate, Kind, Point, Project};
 
+#[test]
+fn w6_check_scope_is_strict_and_matches_the_shell() {
+    let file =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs");
+    let shell = super::command(&[
+        "inspect",
+        "check",
+        file.to_str().unwrap(),
+        "--scope",
+        "hierarchy",
+        "--detail",
+        "all",
+    ]);
+    assert_eq!(shell["scope"], "hierarchy");
+    let mut client = Client::start(&["serve"]);
+    let id = client.data("project_open", json!({"path":file}))["session_id"].clone();
+    for scope in [
+        json!(null),
+        json!("all"),
+        json!("Hierarchy"),
+        json!({"definition":null}),
+        json!(0),
+    ] {
+        let err = tool_error(&client.tool("project_check", json!({"session":id,"scope":scope})));
+        assert_eq!(err["code"], "invalid_arguments");
+        assert_eq!(err["details"]["field_path"], "scope");
+    }
+    assert_eq!(
+        client.data("project_check", json!({"session":id}))["scope"],
+        "definition"
+    );
+    assert_eq!(
+        client.data(
+            "project_check",
+            json!({"session":id,"scope":"hierarchy","detail":"all"})
+        ),
+        shell
+    );
+    client.finish();
+}
+
 fn pin(c: &mut Circuit, point: Point, label: &str, bits: u8, output: bool) {
     let mut p = Component::new(Kind::Pin, point);
     p.bits = bits;
