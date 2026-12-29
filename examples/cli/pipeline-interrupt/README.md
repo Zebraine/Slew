@@ -50,7 +50,10 @@ the Linux cache. For a new script with editor support, run
 
 The [builder](build_pipeline_interrupt.py) reads the
 [course project](../../course/pipeline-interrupt.lrs) through the SDK.
-`PatchBuilder` places components without aliases to preserve seeded IDs.
+`PatchBuilder` places components without aliases for reproducible seeded IDs.
+The bundled dashboard predates Protocol 2. Rebuilding preserves geometry
+and Pin bindings but changes some persistent component and wire IDs.
+Use `--output` to keep the bundled project intact.
 Each `CircuitBuilder` turns port references into `NetSpec` objects and
 reuses them for layout and routing. `LayoutConfig` sets the gaps on the nine
 child definitions. The flat processor floor plan uses IDs from the course
@@ -116,6 +119,9 @@ warnings in each flat build and 186 in the hierarchical build.
 
 Every build checks bounds, port order, dependencies and connectivity, saves,
 then reopens and validates the file. Add `--verify` for the comparisons below.
+The builder uses `match="explicit"` with the reconstructed Pin IDs because
+the hardwired controller has an unlabeled input. It opts into four-state
+corners and selects sampling only for the ALU.
 All three presets returned zero counterexamples against the course project.
 
 | Definition | Method | Vectors |

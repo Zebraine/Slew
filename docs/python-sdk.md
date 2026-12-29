@@ -6,6 +6,8 @@ Use Python 3.10 or newer. The SDK uses only the standard library. Each client ma
 
 Use the matching Protocol 2 binary and SDK. The client asserts `serve --protocol 2` when spawning a process, sends integer `"protocol":2` on every service request and validates the reply envelope before reading data. Managed connections authenticate first and check the same version on the authentication reply. Mismatches raise `CliError` without retrying. External `slew-cli sim test` documents also require `"protocol":2` at the top level. The SDK supplies the marker for service calls.
 
+When upgrading from Protocol 1, follow the [migration table](cli.md#migrate-from-protocol-1-to-protocol-2). Refresh both `slew.py` and `slew.pyi` if you export them. Check the changed routing, deadline and comparison defaults before rerunning an existing generator.
+
 ## Start with a working circuit
 
 ```sh
@@ -201,7 +203,7 @@ copy = project.convert("copy.lrs", guard={"revision": saved["revision"]})
 
 An unbound project's first save or a conversion requires a new destination by default. To authorize replacing known bytes, include their digest as `destination_sha256` in that call's guard. The host rejects this field on a bound save, patch or plan. Conversion keeps the original session binding.
 
-For reproducible generators, keep `id_seed` and the order of edits stable. If a generator previously copied display-cased direction properties from snapshots, pass `seed_direction_case="display"` to `client.create`. Only the private ID input changes. Send lowercase directions in either case.
+For reproducible generators, keep `id_seed` and the order of edits stable. If a generator previously copied display-cased direction properties from snapshots, pass `seed_direction_case="display"` to `client.create`. Only the private ID input changes. Send lowercase directions in either case. When migrating a generator, compare the old and new snapshots before reusing persistent IDs. Changes to the generated operations or their order can change those IDs even with the same seed.
 
 ### Build and replay typed operations
 

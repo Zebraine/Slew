@@ -58,6 +58,8 @@ slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 
 执行 `slew-cli --help`（或在任意子命令后加 `--help`）可逐层查看 `run`、`python`、`inspect`、`sim`、`render`、`convert`、`serve` 与 `config` 的用法与示例。
 
+请配套使用 **协议 2** 的 CLI、Python SDK 和类型存根。[迁移对照表](docs/cli.md#migrate-from-protocol-1-to-protocol-2) 介绍了请求版本标记、编辑前置条件、信号历史与显式等价性验证策略。原生 `.lrs` v1 工程格式和插件 ABI 5 保持不变。
+
 ### 精选示例
 
 | 示例 | 亮点 |

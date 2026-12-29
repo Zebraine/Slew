@@ -1,6 +1,6 @@
 # LumenOS 1.0 on LumenSoC
 
-The v0.7.0 CLI showcase boots an interactive OS on a single-cycle RV32IM
+This CLI showcase boots an interactive OS on a single-cycle RV32IM
 processor. [Open the board](lumen_soc.lrs) to use the shell, or drive the same
 board from [the headless CLI](../../../docs/cli.md). Both ROMs already
 contain [LumenOS](lumenos.hex). Keep the `examples/` and `plugins/` directories
@@ -106,10 +106,14 @@ parts without aliases to preserve their seeded IDs. Wiring follows the
 terminal positions and interface offsets in `Project.snapshot()`.
 
 The builder checks the board before saving and after reopening. For an
-existing file, `Project.save()` receives its original SHA-256 to detect
-concurrent changes. Rebuilding in the same directory reproduces the file
-byte for byte. A different output directory can change the relative
-Lumen I/O path and the five plugin instance IDs. The fallback stays empty.
+existing file, the generator passes its original SHA-256 as
+`guard.destination_sha256` on the new project's first save to detect
+concurrent changes. Protocol 2 rebuilds in the same directory are
+byte-identical to each other. The bundled board predates Protocol 2 and
+has different persistent component IDs. Choose a separate `--output` to
+keep those IDs in the original file. A different output directory can change
+the relative Lumen I/O path and the five plugin instance IDs. The fallback
+stays empty.
 
 ## Explore the hardware
 

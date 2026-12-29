@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. The integration branch stages W0 through W11 for one release.
+Accepted, implemented. W0 through W11 form a single cutover. See the [Protocol 1 to Protocol 2 migration table](../cli.md#migrate-from-protocol-1-to-protocol-2) for caller changes.
 
 ## Context
 
@@ -51,4 +51,6 @@ Older clients must pin the previous binary and matching SDK until migrated. Roll
 
 ## Verification
 
-Exercise sequential and parallel service framing, ordered recovery, authentication, suite versioning and Python reply validation. Check nested errors before dispatch, every direction projection, seeded native bytes, forks, previews, guard conflicts and publication races. Run SDK and stub parity, type and lint checks, the isolated CLI suite and workspace tests. Gate release on completion of all waves.
+Exercise sequential and parallel service framing, ordered recovery, authentication, suite versioning and Python reply validation. Check nested errors before dispatch, every direction projection, seeded native bytes, forks, previews, guard conflicts and publication races.
+
+Compare the SDK and stub declarations, including overloads, against one another and the exported bytes against their sources. Check service and operation names against the Rust decoders, submit each operation to the planning service and visit every shell command and alias. Run type and lint checks, the isolated CLI suite and workspace tests. Verify native bytes from the example scripts and replay the packaged CLI against the bundled projects.
