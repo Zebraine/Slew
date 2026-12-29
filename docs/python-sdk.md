@@ -599,7 +599,13 @@ Use `include_kinds`, `exclude_kinds`, `include` and `exclude` to change the [saf
 
 `snapshot()` returns document geometry and definitions. Coordinates remain `[x, y]` pairs. Use `point_dict` and `bounds_dict` for named coordinates. `netlist()` reports logical endpoints, widths and tunnels. `metrics()` counts each definition once. `check()` reports electrical errors and warnings separately. These three inspections accept an optional numeric ID, persistent circuit ID or exact circuit name.
 
-Use `project.check(detail="ports")` for `endpoints` with declared widths, positions, IDs, labels and routing names. Inspect `widths` and `bit_indices` separately. Legacy `bits` can mean conflicting widths or floating local bits. `aliases` groups driver triples, release capability, weak pulls and sinks per logical bit across splitters. `can_release=None` means unknown for an opaque plugin. A floating-mode parity output can release a bit. One unpulled output warns with `unpulled_tri_state`. Two can trigger `conditional_contention` without a false continuous-driver error. `opposing_pulls` and `implicit_input_default` are also advisory. No pulls are inserted. The longest-net list ranks by bounding-box span, then wire length, then ID.
+Use `project.check(circuit=..., detail=..., scope=...)` to get a `CheckResult` with the effective `scope`, `ok`, `summary` and `diagnostics`. The default `CheckScope` is `"definition"`. It checks the selected definition or all definitions independently. Patch and plan inspections use that default. Choose `"hierarchy"` to follow instances from the selected circuit or main. Net findings appear once per reachable definition. Each feedback witness identifies the actual instances involved.
+
+`CheckDetail` accepts `"ports"`, `"cycles"` or `"all"`. Omit it for compact results. Use `bit_indices` for affected local bits and `widths` for conflicting declarations. On `width_mismatch`, read `skipped_checks`. Physical pull conflicts still produce `opposing_pulls`. Port detail adds `endpoints` with positions, IDs, labels, declared widths and routing names. Mismatched and widthless nets use physical `pulls` without bit numbers. Other findings group driver, pull and sink evidence by logical bit in `aliases`.
+
+`DriverWitness["release_capability"]` replaces the nullable release flag. `"never"` means continuous drive, `"possible"` means the output can release, and `"unknown"` covers opaque ABI 5 plugins and untraced interfaces. Definition checks treat child outputs as unknown. Hierarchy checks follow each backing output Pin through aliases and nested bridges. A pull or continuous drive holds the bit. Floating or wholly releasable sources can release it. Unresolved cycles, width barriers or conflicting instance summaries stay unknown.
+
+Two continuous drivers trigger `multiple_drivers`. Multiple drivers including any possible or unknown release trigger `conditional_contention`. Only a nonempty set of all-possible drivers with no effective pull triggers `unpulled_tri_state`. See the [electrical evidence contract](cli.md#inspect-electrical-evidence) for the full rules and limits.
 
 Inspect `project.metrics()["circuits"][i]["layout"]` after applying a patch. For example, on a sheet intended to have no overlaps or loose ends, check the results before saving.
 
@@ -661,11 +667,19 @@ for crossing in layout["crossing_points"]:
     for leg in crossing["legs"]:
         net = by_id[leg["net_id"]]
         print(crossing["point"], leg["wire_id"], net["endpoints"])
-for cycle in project.check(1, detail="all")["cycles"]:
-    print(cycle["components"], cycle["path"])
+report = project.check(circuit=1, scope="hierarchy", detail="all")
+for cycle in report.get("cycles", []):
+    print(cycle["cross_sheet"], cycle["members"])
+    for hop in cycle["path"]:
+        src, dst = hop["from"], hop["to"]
+        print(hop["kind"], src["instance_path"], src["net_id"], dst)
+for gap in report.get("coverage_gaps", []):
+    print(gap["instance_path"], gap["kind"], gap["net_id"])
 ```
 
-Use one sheet and revision for these joins. `include_wires` returns normalized wire IDs and endpoints per physical net, including nets without ports. `include_bits` adds LSB-first `bit_ids` for width-consistent nets. Look up shared logical bits in the sheet's `aliases` to navigate splitter branches. `detail="cycles"` reports cyclic groups and one closed path of port, bit and net edges per group. `"all"` adds port evidence too. Inspect `boundaries` for child, plugin and state elements and `coverage_gaps` for excluded nodes. A possible structural cycle alone cannot establish oscillation.
+Join IDs only within one sheet and revision. `include_wires` returns normalized wire IDs and endpoints per physical net, including nets without ports. `include_bits` adds LSB-first `bit_ids` for width-consistent nets. Look up shared logical bits in the sheet's `aliases` to navigate splitter branches.
+
+Each `CycleWitness` includes a closed path of `CycleHop` records. Both `CycleEndpoint` objects identify the local circuit, component, port, bit and net. The root has `instance_path=[]`. Each descent appends the instance component ID. Use the endpoint's `circuit_id` when looking up a child net. Inspect `AnalysisBoundary` entries for intentional stops at state, interaction or plugins and `CoverageGap` entries for incomplete analysis. A structural cycle alone cannot establish runtime oscillation.
 
 The default ranking is `nets="top10", sort="span"`. With `nets="all"`, each net lists `crossing_indices` into the sheet's crossing points. `labels="estimated"` adds world-space `layout["labels"]["items"]` including internal PLA labels and separate width captions. Inspect `label_overlaps` for owner pairs and intersection boxes and `wire_label_collisions` for owner, net, wire and clipped segment. The [estimate metadata](cli.md#inspect-layout) identifies excluded decorations.
 

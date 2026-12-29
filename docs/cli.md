@@ -479,11 +479,40 @@ Use `inspect netlist FILE.lrs --include-wires --include-bits` or set `include_wi
 - With wires, each physical `nets[]` entry lists its `net_id`, `endpoints`, tunnel names and `wires` with `id`, `agent_id`, `from` and `to`. A wire-only net has no endpoints.
 - With bits, `bit_ids[i]` maps local bit i to a logical bit ID. The sheet's `aliases[]` groups shared IDs by `bit_id` with `members` containing `net_id` and `bit` across splitter branches. Mismatched nets list `widths` instead of a bit map.
 
-Use `inspect check FILE.lrs --detail cycles` or `project_check` with `detail:"cycles"` for one entry per cyclic strongly connected component. Choose `all` to include port evidence too. Each `cycles[]` entry has `circuit_id`, member `components` and one ordered closed `path`. Edge endpoints `from` and `to` identify component, port, bit and net ID. `boundaries` marks local graph limits such as subcircuits, plugins and state elements. `coverage_gaps` records excluded nodes such as width mismatches. This conservative structural analysis cannot establish runtime oscillation.
+Run a read-only check from the shell or against the current service session.
 
-Run `slew-cli inspect check FILE.lrs --detail ports` or pass `detail:"ports"` to `project_check`. Net findings add `endpoints` with circuit and component IDs, persistent IDs where available, labels, display and routing names, port indices, positions and declared widths. `widths` lists declared widths and `bit_indices` identifies affected local bits. Each `aliases` entry gives a logical bit ID, driver component/port/source-bit triples, `can_release`, weak pulls and sinks across splitter branches. A width mismatch has no reliable bit mapping. Compact findings retain legacy `bits` (widths on mismatch, local bit positions on floating inputs).
+```sh
+slew-cli inspect check examples/cli/lumenOS/lumen_soc.lrs --scope hierarchy --detail all
+```
 
-Floating parity modes `0/floating` and `floating/1` can release their output. An unpulled one now warns with `unpulled_tri_state`. Two such drivers can contend conditionally and no longer trigger a continuous `multiple_drivers` error, which may change `data.ok`. Plugin release behavior is unknown (null). `conditional_contention`, `opposing_pulls` and `implicit_input_default` are advisory. Opposing weak pulls yield E without an active drive. An undriven adder carry defaults to zero. Checks never insert pulls or change simulation.
+```json
+{"protocol":2,"tool":"project_check","arguments":{"session":"SESSION","scope":"hierarchy","detail":"cycles"}}
+```
+
+Each result echoes `scope`, including results with project errors. Omit optional arguments to use their defaults. Unknown scope values and explicit null are invalid.
+
+| Scope | Selection and analysis |
+| --- | --- |
+| `definition` (default) | Check the selected circuit or every definition separately. Subcircuits are boundaries. `project_patch` and `project_plan` use this scope for `inspect:["check"]`. Cycle detail reports `conservative_local_dependencies`. |
+| `hierarchy` | Start at `--circuit` or the service's `circuit`, defaulting to main. Check nets and missing plugin dependencies once per reachable definition. Trace dependencies separately for each instance. Cycle detail reports `conservative_hierarchy_dependencies`. |
+
+Choose `--detail cycles` or `detail:"cycles"` for one witness per cyclic strongly connected component. `all` also includes port evidence. A `combinational_feedback` warning identifies the analysis root (`root_circuit_id`), involved `circuit_ids`, `instance_paths` and `cross_sheet`. A cycle's `components` belong to its outermost participating `circuit_id`. Use `members` for every qualified component. Each ordered closed `path` hop has `from` and `to` endpoints with `instance_path`, `circuit_id`, `component`, `port`, `bit` and `net_id`. Paths start at `[]` for the root and append instance component IDs. Definition witnesses show net hops between components. Hierarchy witnesses also show internal `component` transfers and directional `interface` hops between the instance port and its backing Pin.
+
+The hierarchy graph follows splitter aliases, named tunnels and corresponding bus lanes through validated Pins. Address and control inputs can affect ROM and PLA data. Arithmetic and selection dependencies are conservative. Inspect `boundaries` for external inputs, state, interaction and opaque plugins. Inspect `coverage_gaps` for excluded nets, unsupported components and traversal failures. Expansion allows depth 32, 1,024 instances including the root, 65,536 expanded components and wires, 262,144 terminal bits and 1,048,576 dependency edge attempts. A `hierarchy_limit` or `invalid_project` error can leave traversal incomplete. Structural feedback alone cannot establish oscillation.
+
+Choose `--detail ports` or `detail:"ports"` for endpoints with local and persistent IDs, labels, port names, routing selectors, positions and declared widths. Compact and detailed findings use `bit_indices` for affected local bits and `widths` for conflicting declarations. Protocol 2 removes the ambiguous diagnostic `bits` field. A `width_mismatch` lists `skipped_checks` and has no bit indices or aliases. Physical `opposing_pulls` checks still apply on mismatched and widthless nets. Their detailed `pulls` list identifies each resistor by component, port and value. Where mapping is reliable, `aliases` groups drivers, weak pulls and sinks across splitter branches by logical bit.
+
+Each driver includes its component, port, source bit and `release_capability`. This describes deliberate release independently of transient unknown data. ABI 5 plugin outputs and definition-scope subcircuit outputs are always `unknown`. An open Switch, disabled controlled buffer, floating parity mode or three-state root input can release. A root poke bypasses Pin pulls.
+
+Hierarchy checks resolve each subcircuit output bit from its child output Pin's net, including nested interfaces and parent sources feeding child input Pins. A pull or continuous driver holds the line (`never`). A floating line or a line with only releasable drivers is `possible`. A Pin pull holds an ordinary child input. A three-state child input can retain an initially floating value. An opaque source without a guaranteed drive, mismatched bridge, unresolved bridge cycle or disagreement among repeated occurrences gives `unknown`.
+
+| Finding | Trigger on one logical bit |
+| --- | --- |
+| `multiple_drivers` (error) | At least two `never` drivers |
+| `conditional_contention` (warning) | At least two drivers including a `possible` or `unknown` driver |
+| `unpulled_tri_state` (warning) | No effective pull, at least one driver and all drivers `possible` |
+
+A mixed net can trigger both contention findings. Opposing weak pulls yield E without an active drive. An undriven arithmetic carry can use an implicit zero. Checks never insert pulls or change simulation.
 
 ### Inspect layout
 

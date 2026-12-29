@@ -33,6 +33,8 @@ Use one `guard` for planning, patching, saving and conversion. Its optional fiel
 
 W5 supersedes the delayed parent reconnection in [ADR 0008](0008-agent-native-authoring.md). Extraction installs its inline appearance and verifies both routes in one operation. Every later appearance edit preserves wire coordinates. Plan all groups together against the normalized source, reserving placements on a shared parent in request order. Inference is available during planning. Patches require explicit membership, which can come from a resolved plan.
 
+W6 keeps static checking definition-local by default and makes rooted hierarchy traversal explicit. Use the [electrical evidence contract](../cli.md#inspect-electrical-evidence) to distinguish per-definition findings from instance-qualified feedback paths. Traverse validated directional Pin bridges with bounded bit dependencies. Separate intentional analysis boundaries from coverage gaps. Report driver release as `never`, `possible` or `unknown`, keeping ABI 5 plugins opaque. Preserve physical pull evidence when width errors preclude bit checks.
+
 Script authors continue to choose routing and layout policies. Native `.lrs` v1, component schema numbering, Wasmtime ABI 5, Stable simulation, host preferences and configuration patch hashes remain independent. Keep the headless crate boundaries and safe Rust requirements.
 
 ## Consequences
