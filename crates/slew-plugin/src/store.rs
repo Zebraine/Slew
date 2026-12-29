@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use slew_plugin_api::{
     Component, Manifest,
     catalog_meta::CatalogMeta,
-    host::{LibraryFile, LibraryTier, PluginSource, WasmSearch},
+    host::{LibraryFile, LibraryTier, WasmSearch, WasmSource},
 };
 use std::{
     fs,
@@ -81,7 +81,7 @@ impl std::error::Error for ResolutionError {}
 /// Resolve an identity for browsing. Document loads use `resolve_candidates`
 /// with the complete saved instances and the host's compilation cache.
 pub fn resolve_wasm_source(
-    source: &PluginSource,
+    source: &impl WasmSource,
     paths: &impl WasmSearch,
 ) -> Result<ResolvedWasm, ResolutionError> {
     resolve_candidates(
@@ -93,26 +93,28 @@ pub fn resolve_wasm_source(
 }
 
 pub fn resolve_candidates<'a>(
-    source: &PluginSource,
+    source: &impl WasmSource,
     candidates: &[LibraryFile],
     components: impl Iterator<Item = &'a Component> + Clone,
     mut probe: impl FnMut(&Path) -> Result<Plugin, String>,
 ) -> Result<ResolvedWasm, ResolutionError> {
+    let (id, version) = source.identity();
+    let (primary, fallback) = source.hints();
     let mut errors = vec![];
     let mut mismatch = false;
     for LibraryFile { path, tier } in candidates {
         let scanned = matches!(tier, LibraryTier::Global | LibraryTier::Bundled);
-        let named = [&source.path, &source.fallback]
+        let named = [primary, fallback]
             .iter()
             .any(|hint| Path::new(hint).file_name() == path.file_name());
         let reason = match probe(path) {
             Ok(plugin) => {
                 // Other identities are expected in a store. Never mistake them
                 // for a broken explicit hint or hide a same-ID version mismatch.
-                if scanned && plugin.manifest().id != source.plugin && !named {
+                if scanned && plugin.manifest().id != id && !named {
                     continue;
                 }
-                match plugin.check_dependency(&source.plugin, &source.version, components.clone()) {
+                match plugin.check_dependency(id, version, components.clone()) {
                     Ok(()) => {
                         return Ok(ResolvedWasm {
                             plugin,

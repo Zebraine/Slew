@@ -7,7 +7,7 @@ mod tests;
 use crate::{Error, MAX_BYTES, Result, format::relative, parse_native};
 pub use digest::sha256;
 pub use install::{InstallError, InstalledLibrary, install_library_file};
-pub use slew_core::plugin::api::host::{LibraryFile, LibraryTier, WasmSearch};
+pub use slew_core::plugin::api::host::{LibraryFile, LibraryTier, WasmSearch, WasmSource};
 use slew_core::{AgentIdKind, CircuitLibrarySource, InterfacePort, Project, plugin::PluginSource};
 use std::{
     collections::BTreeSet,
@@ -139,13 +139,13 @@ pub struct WasmIndex {
 }
 
 impl WasmSearch for LibrarySearchPaths {
-    fn wasm_candidates(&self, source: &PluginSource) -> Vec<LibraryFile> {
+    fn wasm_candidates(&self, source: &impl WasmSource) -> Vec<LibraryFile> {
         self.wasm_index().wasm_candidates(source)
     }
 }
 
 impl WasmSearch for WasmIndex {
-    fn wasm_candidates(&self, source: &PluginSource) -> Vec<LibraryFile> {
+    fn wasm_candidates(&self, source: &impl WasmSource) -> Vec<LibraryFile> {
         let mut result = vec![];
         let mut seen = BTreeSet::new();
         let mut push = |path: PathBuf, tier| {
@@ -153,8 +153,13 @@ impl WasmSearch for WasmIndex {
                 result.push(LibraryFile { path, tier });
             }
         };
-        let mut hints = [Path::new(&source.path), Path::new(&source.fallback)];
-        hints.sort_by_key(|p| p.is_absolute());
+        let (primary, fallback) = source.hints();
+        let mut hints = [Path::new(primary), Path::new(fallback)];
+        // Desktop documents store the project hint as an absolute path in
+        // memory. An empty fallback must never demote that hint below a store.
+        if hints[0].is_absolute() && !fallback.is_empty() && hints[1].is_relative() {
+            hints.swap(0, 1);
+        }
         let [first, second] = hints;
         let locate = |p: &Path| {
             if p.as_os_str().is_empty() {
@@ -245,6 +250,12 @@ fn load(path: &Path) -> Result<(Project, String)> {
         && let Some(dir) = full.parent()
     {
         for source in &mut project.plugin_sources {
+            if Path::new(&source.path).is_absolute()
+                && !source.fallback.is_empty()
+                && Path::new(&source.fallback).is_relative()
+            {
+                std::mem::swap(&mut source.path, &mut source.fallback);
+            }
             for hint in [&mut source.path, &mut source.fallback] {
                 if !hint.is_empty() {
                     *hint = dir.join(&*hint).to_string_lossy().into_owned();
@@ -354,8 +365,13 @@ pub fn rebase_circuit_libraries(project: &mut Project, from: &Path, to: &Path) {
             continue;
         }
         let full = from.join(&source.path);
-        if let Some(base) = relative(from, to) {
-            source.path = base.join(&source.path).to_string_lossy().into_owned();
+        if let Some(hint) =
+            relative(&full, to).or_else(|| relative(from, to).map(|base| base.join(&source.path)))
+        {
+            source.path = hint.to_string_lossy().into_owned();
+            if source.fallback.is_empty() && full.is_absolute() {
+                source.fallback = full.to_string_lossy().into_owned();
+            }
         } else {
             // Different Windows volumes cannot have a relative path between them.
             source.path.clear();

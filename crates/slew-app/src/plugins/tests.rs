@@ -459,6 +459,14 @@ fn native_store_validates_abi_and_resolves_by_identity_in_tier_order() {
     p.plugin_sources[0].path = "module.wasm".into();
     p.plugin_sources[0].fallback = files[4].to_string_lossy().into_owned();
     let source = &p.plugin_sources[0];
+    // Storage normalizes the primary path in memory. No second hint should
+    // cause a same-ID global module to override that project file.
+    let mut normalized = p.clone();
+    normalized.plugin_sources[0].fallback.clear();
+    absolutize(&mut normalized, paths.project_dir.as_ref().unwrap());
+    let found = resolve_wasm_source(&normalized.plugin_sources[0], &paths).unwrap();
+    assert_eq!(found.tier, LibraryTier::Project);
+    assert_eq!(found.path, files[0].canonicalize().unwrap());
     fs::write(user.join("a.wasm"), other).unwrap();
     use LibraryTier::*;
     for (i, tier) in [Project, Global, Global, Bundled, Fallback, LegacyDirectory]
