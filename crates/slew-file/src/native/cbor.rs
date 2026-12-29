@@ -5,7 +5,7 @@ mod ser;
 #[cfg(test)]
 mod tests;
 
-use super::{Error, FORMAT, MAGIC, MAX_BYTES, Native, Project, Result, limits};
+use super::{Error, MAGIC, MAX_BYTES, Native, Project, Result, VERSION_V1, VERSION_V2, limits};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -18,7 +18,6 @@ fn invalid(reason: &str) -> CodecError {
     Box::new(Error(reason.into()))
 }
 
-const VERSION: u16 = 1;
 const HEADER_LEN: usize = 6;
 
 pub fn parse_native(bytes: &[u8]) -> Result<Project> {
@@ -39,7 +38,7 @@ pub(super) fn document(bytes: &[u8]) -> Result<Native> {
         .get(4..HEADER_LEN)
         .ok_or_else(|| Error("Truncated .lrs header".into()))?;
     let version = u16::from_be_bytes([version[0], version[1]]);
-    if version != VERSION {
+    if !matches!(version, VERSION_V1 | VERSION_V2) {
         return Err(Error(format!(
             "Unsupported native project version {version}"
         )));
@@ -47,9 +46,7 @@ pub(super) fn document(bytes: &[u8]) -> Result<Native> {
     let payload = &bytes[HEADER_LEN..];
     check(payload)?;
     let dto: Native = decode(payload).map_err(|e| Error(format!("Invalid .lrs CBOR: {e}")))?;
-    if dto.format != FORMAT || dto.version != u32::from(VERSION) {
-        return Err(Error("Unsupported native payload format or version".into()));
-    }
+    dto.check_schema(version)?;
     Ok(dto)
 }
 
@@ -65,7 +62,7 @@ pub fn serialize_native_with(
     let dto = Native::encode_with(project, context)?;
     context.at(None, None, "native");
     let mut output = limits::Output(Vec::from(*MAGIC), None);
-    output.0.extend_from_slice(&VERSION.to_be_bytes());
+    output.0.extend_from_slice(&dto.version.to_be_bytes());
     encode(&mut output, &dto).map_err(|e| {
         if let Some(actual) = output.1 {
             context.limit("native.bytes", actual, MAX_BYTES);
@@ -200,8 +197,8 @@ impl Scan<'_> {
                 }
             }
             5 => {
-                // Schema slots are small integers. Only plugin property dictionaries
-                // need a set of text keys, borrowed directly from the file.
+                // Schema slots are small integers. Plugin dictionaries and Pin maps
+                // use text keys borrowed directly from the file.
                 let mut slots = 0u64;
                 let mut names = HashSet::new();
                 for _ in 0..n {

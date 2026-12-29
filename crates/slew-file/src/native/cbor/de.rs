@@ -1,4 +1,4 @@
-//! Borrowed, definite-length decoding for preflighted v1 payloads.
+//! Borrowed, definite-length decoding for preflighted native payloads.
 use super::{CodecError as Error, CodecResult as Result, Input, invalid, limits};
 use serde::de::{self, DeserializeSeed, Deserializer, Visitor};
 use std::fmt;

@@ -11,33 +11,104 @@ use self::component::Part;
 use crate::{Error, MAX_BYTES, MAX_CIRCUIT_ITEMS, MAX_ITEMS, Result, valid_point};
 use serde::{Deserialize, Serialize};
 use slew_core::{
-    AgentIdKind as Tag, Appearance, Artwork, Circuit, CircuitLabel, Facing, Geometry, Id,
-    MAX_CIRCUITS, Paint, Point, Project, plugin::PluginSource,
+    AgentIdKind as Tag, Appearance, Artwork, Circuit, CircuitLabel, CircuitLibrarySource,
+    CircuitOrigin, CircuitVisibility, Facing, Geometry, Id, MAX_CIRCUITS, Paint, Point, Project,
+    plugin::PluginSource,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const MAGIC: &[u8; 4] = b"LRS\0";
 const FORMAT: &str = "slew-project";
+const VERSION_V1: u16 = 1;
+const VERSION_V2: u16 = 2;
+
+// Keep omitted v1 fields distinct from v2 defaults, including an explicit null origin.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    de: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(de).map(Some)
+}
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Native<P = Part> {
+struct Native {
     format: String,
-    version: u32,
+    version: u16,
     main: String,
-    circuits: Vec<Definition<P>>,
+    circuits: Vec<Definition>,
     plugin_sources: Vec<PluginSource>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    circuit_libraries: Option<Vec<CircuitLibrarySource>>,
 }
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Definition<P = Part> {
+struct Definition {
     display_order: usize,
     agent_id: String,
     name: String,
     label: CircuitLabel,
     appearance: Option<Package>,
-    components: Vec<P>,
+    components: Vec<Part>,
     wires: Vec<Segment>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    visibility: Option<CircuitVisibility>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    library_origin: Option<Option<NativeOrigin>>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct NativeOrigin {
+    library_id: String,
+    source_circuit_agent_id: String,
+    interface_hash: String,
+    pin_map: BTreeMap<String, String>,
+    transitive: bool,
+}
+
+impl NativeOrigin {
+    fn encode(origin: &CircuitOrigin, pin_id: impl Fn(Id) -> Result<String>) -> Result<Self> {
+        Ok(Self {
+            library_id: origin.library_id.clone(),
+            source_circuit_agent_id: origin.source_circuit_agent_id.clone(),
+            interface_hash: origin.interface_hash.clone(),
+            pin_map: origin
+                .pin_map
+                .iter()
+                .map(|(&id, source)| Ok((pin_id(id)?, source.clone())))
+                .collect::<Result<_>>()?,
+            transitive: origin.transitive,
+        })
+    }
+
+    fn decode(self, pins: &BTreeMap<String, Id>) -> Result<CircuitOrigin> {
+        let mut pin_map = BTreeMap::new();
+        for (pin, source) in self.pin_map {
+            let id = pins
+                .get(&pin)
+                .ok_or_else(|| Error(format!("Unknown library Pin {pin}")))?;
+            pin_map.insert(*id, source);
+        }
+        Ok(CircuitOrigin {
+            library_id: self.library_id,
+            source_circuit_agent_id: self.source_circuit_agent_id,
+            interface_hash: self.interface_hash,
+            pin_map,
+            transitive: self.transitive,
+        })
+    }
 }
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -91,11 +162,30 @@ fn budget(components: usize, wires: usize, total: &mut usize) -> Result<()> {
     Ok(())
 }
 impl Native {
+    fn check_schema(&self, version: u16) -> Result<()> {
+        if self.format != FORMAT || self.version != version {
+            return Err(Error("Unsupported native payload format or version".into()));
+        }
+        let v2 = version == VERSION_V2;
+        if self.circuit_libraries.is_some() != v2
+            || self
+                .circuits
+                .iter()
+                .any(|d| d.visibility.is_some() != v2 || d.library_origin.is_some() != v2)
+        {
+            return Err(Error(format!(
+                "Library fields do not match native version {version}"
+            )));
+        }
+        Ok(())
+    }
+
     fn encode(project: &Project) -> Result<Self> {
         Self::encode_with(project, &mut Default::default())
     }
     fn encode_with(project: &Project, context: &mut slew_core::ValidationContext) -> Result<Self> {
         project.validate_with(context).map_err(Error)?;
+        let v2 = project.uses_v2_features();
         context.at(None, None, "circuits");
         let names: BTreeMap<_, _> = project
             .circuits
@@ -185,6 +275,12 @@ impl Native {
                 .transpose()?;
             context.field = "label";
             validate_label(&c.label)?;
+            context.field = "library_origin";
+            let origin = d
+                .library_origin
+                .as_ref()
+                .map(|o| NativeOrigin::encode(o, |id| tag(Tag::Component, id)))
+                .transpose()?;
             circuits.push(Definition {
                 display_order,
                 agent_id: names[&d.id].clone(),
@@ -193,15 +289,18 @@ impl Native {
                 appearance,
                 components,
                 wires,
+                visibility: v2.then_some(d.visibility),
+                library_origin: v2.then_some(origin),
             });
         }
         circuits.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
         Ok(Self {
             format: FORMAT.into(),
-            version: 1,
+            version: if v2 { VERSION_V2 } else { VERSION_V1 },
             main: names[&project.main].clone(),
             circuits,
             plugin_sources: project.plugin_sources.clone(),
+            circuit_libraries: v2.then(|| project.circuit_libraries.clone()),
         })
     }
     fn decode(self) -> Result<Project> {
@@ -233,8 +332,11 @@ impl Native {
             .get(&self.main)
             .ok_or_else(|| Error(format!("Unknown main circuit {}", self.main)))?;
         p.plugin_sources = self.plugin_sources;
+        p.circuit_libraries = self.circuit_libraries.unwrap_or_default();
         for d in self.circuits {
-            let c = &mut p.circuit_mut(names[&d.agent_id]).unwrap().circuit;
+            let definition = p.circuit_mut(names[&d.agent_id]).unwrap();
+            definition.visibility = d.visibility.unwrap_or_default();
+            let c = &mut definition.circuit;
             c.agent_ids.circuit = Tag::Circuit.decode(&d.agent_id);
             validate_label(&d.label)?;
             c.label = d.label;
@@ -256,6 +358,11 @@ impl Native {
                 }
                 c.agent_ids.items.insert(local, tag);
             }
+            definition.library_origin = d
+                .library_origin
+                .flatten()
+                .map(|o| o.decode(&pins))
+                .transpose()?;
             for w in d.wires {
                 let tag = register(Tag::Wire, &w.agent_id, &mut used)?;
                 if !wire_valid(w.from, w.to) {
@@ -324,9 +431,10 @@ pub fn parse_legacy_json(bytes: &[u8]) -> Result<Project> {
         return Err(Error("Already a binary .lrs project".into()));
     }
     limits::check(bytes)?;
-    serde_json::from_slice::<Native>(bytes)
-        .map_err(|e| Error(format!("Invalid .lrs JSON: {e}")))?
-        .decode()
+    let dto = serde_json::from_slice::<Native>(bytes)
+        .map_err(|e| Error(format!("Invalid .lrs JSON: {e}")))?;
+    dto.check_schema(VERSION_V1)?;
+    dto.decode()
 }
 pub use cbor::{parse_native, serialize_native, serialize_native_with};
 

@@ -1,7 +1,44 @@
 use super::*;
 use crate::native::binary::plugin_field;
 use serde::Serializer;
+use slew_core::CircuitVisibility;
 use slew_core::plugin::api;
+
+#[test]
+fn native_versions_require_matching_headers_and_exact_library_fields() {
+    let mut project = Project::default();
+    project.main_circuit_mut().circuit.agent_ids.circuit = Some(1);
+    for version in [VERSION_V1, VERSION_V2] {
+        let v1 = version == VERSION_V1;
+        let mut valid = serialize_native(&project).unwrap();
+        assert_eq!(document(&valid).unwrap().version, version);
+        valid[5] = if v1 { 2 } else { 1 };
+        assert!(parse_native(&valid).unwrap_err().0.contains("version"));
+        for slot in [5, 7, 8] {
+            let mut dto = Native::encode(&project).unwrap();
+            match slot {
+                5 => dto.circuit_libraries = v1.then(Vec::new),
+                7 => dto.circuits[0].visibility = v1.then_some(CircuitVisibility::Public),
+                8 => dto.circuits[0].library_origin = v1.then_some(None),
+                _ => unreachable!(),
+            }
+            let mut out = limits::Output(Vec::from(*MAGIC), None);
+            out.0.extend_from_slice(&version.to_be_bytes());
+            encode(&mut out, &dto).unwrap();
+            assert!(
+                parse_native(&out.0)
+                    .unwrap_err()
+                    .0
+                    .contains("Library fields")
+            );
+            if v1 {
+                let legacy = serde_json::to_vec(&dto).unwrap();
+                assert!(crate::native::parse_legacy_json(&legacy).is_err());
+            }
+        }
+        project.main_circuit_mut().visibility = CircuitVisibility::Private;
+    }
+}
 
 fn bytes(value: &impl Serialize) -> Vec<u8> {
     let mut out = limits::Output::default();

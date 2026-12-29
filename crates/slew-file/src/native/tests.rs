@@ -1,5 +1,162 @@
 use super::*;
 
+fn snapshot_project() -> Project {
+    use slew_core::{Component, Kind};
+    let mut p = Project::default();
+    p.circuit_libraries.push(CircuitLibrarySource {
+        id: "alu".into(),
+        name: "Arithmetic".into(),
+        path: "../lib/alu.lrs".into(),
+        fallback: "/opt/lib/alu.lrs".into(),
+        content_sha256: "bc".repeat(32),
+    });
+    let child = p.add("helper".into()).unwrap();
+    let d = p.circuit_mut(child).unwrap();
+    d.visibility = CircuitVisibility::Private;
+    let c = &mut d.circuit;
+    c.agent_ids.circuit = Some(1);
+    let removed = c.add_component(Component::new(Kind::Led, Point::ZERO));
+    c.remove(&BTreeSet::from([removed]));
+    let a = c.add_component(Component::new(Kind::Pin, Point::ZERO));
+    let b = c.add_component(Component::new(Kind::Pin, Point::new(0, 20)));
+    let led = c.add_component(Component::new(Kind::Led, Point::new(60, 20)));
+    c.agent_ids.items.extend([(a, 12), (b, 11), (led, 13)]);
+    d.circuit.appearance = Some(d.editable_appearance());
+    d.library_origin = Some(CircuitOrigin {
+        library_id: "alu".into(),
+        source_circuit_agent_id: Tag::Circuit.encode(20),
+        interface_hash: String::new(),
+        pin_map: BTreeMap::from([
+            (a, Tag::Component.encode(21)),
+            (b, Tag::Component.encode(22)),
+        ]),
+        transitive: true,
+    });
+    d.library_origin.as_mut().unwrap().interface_hash = d.interface_fingerprint();
+    let instance = p.instance(child, Point::new(100, 0)).unwrap();
+    let main = &mut p.main_circuit_mut().circuit;
+    main.agent_ids.circuit = Some(2);
+    let id = main.add_component(instance);
+    main.agent_ids.items.insert(id, 14);
+    p
+}
+
+#[test]
+fn native_v2_remaps_pins_and_preserves_source_identities_and_custom_ports() {
+    let p = snapshot_project();
+    let bytes = serialize_native(&p).unwrap();
+    assert_eq!(&bytes[..6], b"LRS\0\0\x02");
+    let dto = cbor::document(&bytes).unwrap();
+    assert_eq!(dto.version, 2);
+    let origin = dto.circuits[0]
+        .library_origin
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        origin.pin_map,
+        BTreeMap::from([
+            (Tag::Component.encode(12), Tag::Component.encode(21)),
+            (Tag::Component.encode(11), Tag::Component.encode(22)),
+        ])
+    );
+    let reopened = parse_native(&bytes).unwrap();
+    assert_ne!(p.main, reopened.main);
+    assert_eq!(reopened.circuit_libraries, p.circuit_libraries);
+    assert!(!reopened.main_circuit().is_read_only());
+    let d = reopened.named("helper").unwrap();
+    assert!(d.is_read_only() && d.is_transitive() && !d.is_exported());
+    assert_eq!(d.visibility, CircuitVisibility::Private);
+    let o = d.library_origin.as_ref().unwrap();
+    let old = p.named("helper").unwrap().library_origin.as_ref().unwrap();
+    assert_ne!(old.pin_map, o.pin_map);
+    assert_eq!(o.interface_hash, d.interface_fingerprint());
+    assert_eq!(o.interface_hash, old.interface_hash);
+    assert_eq!(o.pin_map[&1], Tag::Component.encode(21));
+    assert_eq!(o.pin_map[&2], Tag::Component.encode(22));
+    assert_eq!(serialize_native(&reopened).unwrap(), bytes);
+    assert!(
+        crate::ProjectFormat::Circ
+            .export(&p)
+            .unwrap_err()
+            .0
+            .contains("library")
+    );
+}
+
+#[test]
+fn each_v2_feature_selects_the_native_version_and_blocks_lossy_xml_save() {
+    let mut p = Project::default();
+    p.main_circuit_mut().circuit.agent_ids.circuit = Some(7);
+    let original = serialize_native(&p).unwrap();
+    for with_sources in [true, false] {
+        if with_sources {
+            p.circuit_libraries = snapshot_project().circuit_libraries;
+        } else {
+            p.main_circuit_mut().visibility = CircuitVisibility::Private;
+        }
+        let bytes = serialize_native(&p).unwrap();
+        assert_eq!(&bytes[..6], b"LRS\0\0\x02");
+        assert_eq!(parse_native(&bytes).unwrap(), p);
+        assert!(crate::serialize(&p).is_err());
+        assert!(crate::ProjectFormat::Circ.export(&p).is_err());
+        p.main_circuit_mut().visibility = CircuitVisibility::Public;
+        p.circuit_libraries.clear();
+        assert_eq!(serialize_native(&p).unwrap(), original);
+    }
+}
+
+#[test]
+fn invalid_snapshot_references_never_open_or_save() {
+    let p = snapshot_project();
+    let valid = serialize_native(&p).unwrap();
+    for change in [
+        |o: &mut NativeOrigin| o.library_id = "unknown".into(),
+        |o: &mut NativeOrigin| o.source_circuit_agent_id = Tag::Component.encode(4),
+        |o: &mut NativeOrigin| o.interface_hash = "bad".into(),
+        |o: &mut NativeOrigin| o.pin_map.clear(),
+        |o: &mut NativeOrigin| *o.pin_map.values_mut().next().unwrap() = Tag::Wire.encode(3),
+        |o: &mut NativeOrigin| {
+            o.pin_map
+                .values_mut()
+                .for_each(|s| *s = Tag::Component.encode(3))
+        },
+        |o: &mut NativeOrigin| {
+            let (_, source) = o.pin_map.pop_first().unwrap();
+            o.pin_map.insert(Tag::Component.encode(13), source);
+        },
+    ] {
+        let mut dto = cbor::document(&valid).unwrap();
+        change(
+            dto.circuits[0]
+                .library_origin
+                .as_mut()
+                .unwrap()
+                .as_mut()
+                .unwrap(),
+        );
+        let mut bad = limits::Output(valid[..6].to_vec(), None);
+        cbor::encode(&mut bad, &dto).unwrap();
+        assert!(parse_native(&bad.0).is_err());
+    }
+    let mut dto = cbor::document(&valid).unwrap();
+    dto.main = dto.circuits[0].agent_id.clone();
+    dto.circuits[0]
+        .library_origin
+        .as_mut()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .transitive = false;
+    let mut bad = limits::Output(valid[..6].to_vec(), None);
+    cbor::encode(&mut bad, &dto).unwrap();
+    assert!(parse_native(&bad.0).unwrap_err().0.contains("main"));
+    let mut p = p;
+    p.main = p.named("helper").unwrap().id;
+    assert!(serialize_native(&p).unwrap_err().0.contains("main"));
+}
+
 #[test]
 fn every_native_example_preserves_v1_bytes_and_document_fields() {
     let mut dirs = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples")];
@@ -12,7 +169,9 @@ fn every_native_example_preserves_v1_bytes_and_document_fields() {
                 dirs.push(path);
             } else if path.extension().is_some_and(|ext| ext == "lrs") {
                 let original = std::fs::read(&path).unwrap();
+                assert_eq!(&original[..6], b"LRS\0\0\x01", "{path:?}");
                 let project = parse_native(&original).unwrap();
+                assert!(!project.uses_v2_features());
                 assert!(serialize_native(&project).unwrap() == original, "{path:?}");
                 assert!(
                     Native::encode(&project).unwrap() == cbor::document(&original).unwrap(),
@@ -394,10 +553,10 @@ fn binary_header_versions_keys_types_and_limits_are_checked_before_open() {
     assert!(parse_native(&vec![0; MAX_BYTES + 1]).is_err());
     assert!(parse_native(b"LRS\0\0").is_err());
     assert!(
-        parse_native(b"LRS\0\0\x02")
+        parse_native(b"LRS\0\0\x03")
             .unwrap_err()
             .0
-            .contains("version 2")
+            .contains("version 3")
     );
     // Allow deliberately ill-typed values in an otherwise valid envelope.
     use serde_json::json;

@@ -54,6 +54,11 @@ pub fn report(p: &Project, runs: usize) -> Result<Value> {
     if !(1..=10000).contains(&runs) {
         return Err(Error("Expected 1..10000 samples".into()));
     }
+    if p.uses_v2_features() {
+        return Err(Error(
+            "Legacy JSON and Postcard comparisons require a v1 project".into(),
+        ));
+    }
     let make = |p: &Project| Native::encode(p).unwrap();
     Native::encode(p)?;
     let mut json = compare(
@@ -82,10 +87,10 @@ pub fn report(p: &Project, runs: usize) -> Result<Value> {
         p,
         runs,
         6,
-        |p| make(p).map_parts::<PositionalPart>(),
+        |p| PositionalDocument::from(make(p)),
         |n| postcard::to_allocvec(n).unwrap(),
-        |b| postcard::from_bytes::<Native<PositionalPart>>(b).unwrap(),
-        |n| n.map_parts().decode(),
+        |b| postcard::from_bytes::<PositionalDocument>(b).unwrap(),
+        |n| Native::from(n).decode(),
     )?;
     let compact = serde_json::to_vec(&make(p)).unwrap();
     let binary = super::serialize_native(p)?;
@@ -144,14 +149,57 @@ macro_rules! convert_part {
 convert_part!(Part => PositionalPart);
 convert_part!(PositionalPart => Part);
 
-impl<P> Native<P> {
-    pub(super) fn map_parts<Q: From<P>>(self) -> Native<Q> {
-        Native {
-            format: self.format,
-            version: self.version,
-            main: self.main,
-            plugin_sources: self.plugin_sources,
-            circuits: self
+// Postcard cannot skip the absent library fields. Keep its original v1 layout.
+#[derive(Serialize, Deserialize)]
+struct PositionalDocument {
+    format: String,
+    version: u16,
+    main: String,
+    circuits: Vec<PositionalDefinition>,
+    plugin_sources: Vec<PluginSource>,
+}
+#[derive(Serialize, Deserialize)]
+struct PositionalDefinition {
+    display_order: usize,
+    agent_id: String,
+    name: String,
+    label: CircuitLabel,
+    appearance: Option<Package>,
+    components: Vec<PositionalPart>,
+    wires: Vec<Segment>,
+}
+impl From<Native> for PositionalDocument {
+    fn from(n: Native) -> Self {
+        Self {
+            format: n.format,
+            version: n.version,
+            main: n.main,
+            plugin_sources: n.plugin_sources,
+            circuits: n
+                .circuits
+                .into_iter()
+                .map(|d| PositionalDefinition {
+                    display_order: d.display_order,
+                    agent_id: d.agent_id,
+                    name: d.name,
+                    label: d.label,
+                    appearance: d.appearance,
+                    wires: d.wires,
+                    components: d.components.into_iter().map(Into::into).collect(),
+                })
+                .collect(),
+        }
+    }
+}
+impl From<PositionalDocument> for Native {
+    fn from(n: PositionalDocument) -> Self {
+        Self {
+            format: n.format,
+            version: n.version,
+            main: n.main,
+            plugin_sources: n.plugin_sources,
+            circuit_libraries: None,
+            circuits: n
                 .circuits
                 .into_iter()
                 .map(|d| Definition {
@@ -161,6 +209,8 @@ impl<P> Native<P> {
                     label: d.label,
                     appearance: d.appearance,
                     wires: d.wires,
+                    visibility: None,
+                    library_origin: None,
                     components: d.components.into_iter().map(Into::into).collect(),
                 })
                 .collect(),

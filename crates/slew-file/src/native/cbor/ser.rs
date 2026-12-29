@@ -1,4 +1,4 @@
-//! Packed CBOR v1 uses field ordinals, including slots skipped by Serde.
+//! Packed CBOR uses field ordinals, including slots skipped by Serde.
 use super::{CodecError as Error, CodecResult as Result, invalid, limits::Output};
 use serde::{Serialize, Serializer, ser};
 use std::fmt;
