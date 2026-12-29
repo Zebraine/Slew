@@ -32,6 +32,11 @@ impl Session {
             error.details["warnings"] = json!(self.warnings);
             return Err(error);
         }
+        self.check_baseline(guard, allow_destination)
+    }
+
+    // Restoring an in-memory snapshot can also preserve a partial import.
+    pub(super) fn check_baseline(&self, guard: &Guard, allow_destination: bool) -> Result<()> {
         if let Some(hash) = &guard.destination_sha256 {
             if !allow_destination {
                 return Err(Error::invalid(

@@ -136,6 +136,20 @@ pub enum Request {
         path: PathBuf,
     },
     ProjectRender(render::Render),
+    ProjectCheckpoint {
+        session: String,
+        #[serde(default, deserialize_with = "supplied")]
+        label: Option<String>,
+    },
+    ProjectCheckpoints {
+        session: String,
+    },
+    ProjectRestore {
+        session: String,
+        checkpoint_id: String,
+        #[serde(default)]
+        guard: Guard,
+    },
     ProjectNetlist {
         #[serde(default)]
         include_wires: bool,
@@ -324,6 +338,9 @@ impl Request {
             Self::SimulationBatch(batch) => Some(&batch.session),
             Self::ProjectRender(request) => Some(&request.session),
             Self::ProjectNetlist { session, .. }
+            | Self::ProjectCheckpoint { session, .. }
+            | Self::ProjectCheckpoints { session }
+            | Self::ProjectRestore { session, .. }
             | Self::ProjectMetrics { session, .. }
             | Self::ProjectCheck { session, .. }
             | Self::ProjectSnapshot { session, .. }
@@ -570,6 +587,25 @@ impl Service {
                 Ok(json!({"session_id":session,"closed":true}))
             }
             Request::ProjectRender(request) => request.execute(self),
+            Request::ProjectCheckpoint { session, label } => self
+                .sessions
+                .get_mut(&session)
+                .ok_or_else(unknown_session)?
+                .project_checkpoint(&session, label),
+            Request::ProjectCheckpoints { session } => Ok(self
+                .sessions
+                .get(&session)
+                .ok_or_else(unknown_session)?
+                .project_checkpoints(&session)),
+            Request::ProjectRestore {
+                session,
+                checkpoint_id,
+                guard,
+            } => self
+                .sessions
+                .get_mut(&session)
+                .ok_or_else(unknown_session)?
+                .project_restore(&session, &checkpoint_id, &guard),
             Request::ProjectNetlist {
                 session,
                 circuit,

@@ -31,6 +31,7 @@ pub(crate) struct Session {
     pub project: Arc<Project>,
     pub(crate) source: Arc<crate::memory::MemoryLease>,
     checkpoints: checkpoint::Checkpoints,
+    document_checkpoints: checkpoint::DocumentCheckpoints,
     pub path: PathBuf,
     pub wasm_cache: Option<PathBuf>,
     revision: u64,

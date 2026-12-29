@@ -229,6 +229,7 @@ impl Session {
             warnings: vec![],
             simulation: None,
             checkpoints: Default::default(),
+            document_checkpoints: Default::default(),
         })
     }
 
@@ -252,6 +253,7 @@ impl Session {
             warnings: source.warnings,
             simulation: None,
             checkpoints: Default::default(),
+            document_checkpoints: Default::default(),
         })
     }
 }

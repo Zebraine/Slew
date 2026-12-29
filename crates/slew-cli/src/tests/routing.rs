@@ -3,6 +3,7 @@ use serde_json::Value;
 use std::{fs, path::Path};
 
 mod batch;
+mod checkpoints;
 mod diagnostics;
 mod extraction;
 mod guided;

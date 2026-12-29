@@ -1,11 +1,170 @@
-//! Checkpoints are local to one session and one root. A fork transfers only
+//! Document checkpoints span edits. Runtime checkpoints belong to one root.
+//! Both are session-local. A fork transfers only
 //! immutable compilation, saved ABI bytes and document metadata.
 use super::*;
+use crate::memory::{Category, MemoryLease};
 use crate::{Service, simulation::Saved, simulation_not_open, unknown_session};
 use std::collections::HashMap;
 
 const MAX_COUNT: usize = 32;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
+
+fn validate_label(label: Option<&str>) -> Result<()> {
+    if label.is_some_and(|s| s.chars().count() > 128) {
+        return Err(Error::invalid("Checkpoint label exceeds 128 characters."));
+    }
+    Ok(())
+}
+
+fn admit(count: usize, used: usize, bytes: usize) -> Result<()> {
+    if count >= MAX_COUNT || bytes > MAX_BYTES - used {
+        let mut error = Error::new("resource_limit", "Session checkpoint budget exceeded.");
+        error.details = json!({"checkpoints":count,"max_checkpoints":MAX_COUNT,
+            "bytes":used,"requested_bytes":bytes,"max_bytes":MAX_BYTES});
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub(super) struct DocumentCheckpoints {
+    entries: Vec<DocumentCheckpoint>,
+    bytes: usize,
+}
+
+struct DocumentCheckpoint {
+    id: String,
+    project: Arc<Project>,
+    source: Arc<MemoryLease>,
+    saved_revision: u64,
+    dirty: bool,
+    baseline: Option<String>,
+    warnings: Vec<String>,
+    partial: bool,
+    label: Option<String>,
+    lease: MemoryLease,
+}
+
+impl DocumentCheckpoint {
+    fn identity(&self) -> Value {
+        json!({"checkpoint_id":self.id,"saved_revision":self.saved_revision,
+            "main":self.project.main,"circuits":self.project.circuits.len()})
+    }
+
+    fn description(&self) -> Value {
+        let mut entry = self.identity();
+        entry["bytes"] = self.lease.bytes().into();
+        if let Some(label) = &self.label {
+            entry["label"] = json!(label);
+        }
+        entry
+    }
+
+    fn dirty_against(&self, session: &Session) -> Result<bool> {
+        let Some(hash) = &session.sha256 else {
+            return Ok(true);
+        };
+        // An unedited import may not round-trip byte for byte. Otherwise
+        // compare the bytes a save would publish against today's binding.
+        if !self.dirty && self.baseline == session.sha256 {
+            return Ok(false);
+        }
+        Ok(digest::sha256(&saveable(&self.project, &session.path)?) != *hash)
+    }
+}
+
+impl Session {
+    pub(crate) fn project_checkpoint(
+        &mut self,
+        session: &str,
+        label: Option<String>,
+    ) -> Result<Value> {
+        validate_label(label.as_deref())?;
+        // Reuse the decoded source estimate, including sparse images and IDs.
+        // Charge the full size per handle even when the Arc is shared.
+        let bytes = self.source.bytes()
+            + size_of::<DocumentCheckpoint>()
+            + self
+                .warnings
+                .iter()
+                .map(|s| size_of::<String>() + s.len())
+                .sum::<usize>()
+            + label.as_ref().map_or(0, String::len)
+            + self.sha256.as_ref().map_or(0, String::len);
+        let store = &mut self.document_checkpoints;
+        admit(store.entries.len(), store.bytes, bytes)?;
+        let lease = self
+            .source
+            .governor
+            .try_reserve(bytes, Category::Checkpoints)?;
+        let entry = DocumentCheckpoint {
+            id: format!("doc-ckpt-{}", store.entries.len() + 1),
+            project: self.project.clone(),
+            source: self.source.clone(),
+            saved_revision: self.revision,
+            dirty: self.dirty,
+            baseline: self.sha256.clone(),
+            warnings: self.warnings.clone(),
+            partial: self.partial,
+            label,
+            lease,
+        };
+        let mut reply = entry.description();
+        store.entries.push(entry);
+        store.bytes += bytes;
+        reply["checkpoints"] = store.entries.len().into();
+        reply["session_id"] = session.into();
+        self.metadata(&mut reply);
+        Ok(reply)
+    }
+
+    pub(crate) fn project_checkpoints(&self, session: &str) -> Value {
+        let store = &self.document_checkpoints;
+        let checkpoints: Vec<_> = store
+            .entries
+            .iter()
+            .map(DocumentCheckpoint::description)
+            .collect();
+        json!({"session_id":session,"checkpoints":checkpoints,"count":store.entries.len(),
+            "total_bytes":store.bytes})
+    }
+
+    pub(crate) fn project_restore(
+        &mut self,
+        session: &str,
+        id: &str,
+        guard: &Guard,
+    ) -> Result<Value> {
+        self.check_baseline(guard, false)?;
+        let entry = self
+            .document_checkpoints
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .ok_or_else(|| {
+                Error::new(
+                    "invalid_checkpoint",
+                    "Unknown document checkpoint in this session.",
+                )
+            })?;
+        let next = self.next_revision()?;
+        let dirty = entry.dirty_against(self)?;
+        let mut reply = entry.identity();
+        // The publication baseline and all issued IDs belong to the session.
+        self.project = entry.project.clone();
+        self.source = entry.source.clone();
+        self.warnings.clone_from(&entry.warnings);
+        self.partial = entry.partial;
+        self.revision = next;
+        self.dirty = dirty;
+        self.checkpoints.clear();
+        self.simulation = None;
+        reply["session_id"] = session.into();
+        reply["restored"] = true.into();
+        self.metadata(&mut reply);
+        Ok(reply)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Checkpoints {
@@ -29,13 +188,7 @@ impl Checkpoints {
     }
 
     fn admit(&self, bytes: usize) -> Result<()> {
-        if self.entries.len() >= MAX_COUNT || bytes > MAX_BYTES - self.bytes {
-            let mut error = Error::new("resource_limit", "Session checkpoint budget exceeded.");
-            error.details = json!({"checkpoints":self.entries.len(),"max_checkpoints":MAX_COUNT,
-                "bytes":self.bytes,"requested_bytes":bytes,"max_bytes":MAX_BYTES});
-            return Err(error);
-        }
-        Ok(())
+        admit(self.entries.len(), self.bytes, bytes)
     }
 }
 
@@ -54,9 +207,7 @@ impl Session {
         label: Option<String>,
         report: bool,
     ) -> Result<Value> {
-        if label.as_ref().is_some_and(|s| s.chars().count() > 128) {
-            return Err(Error::invalid("Checkpoint label exceeds 128 characters."));
-        }
+        validate_label(label.as_deref())?;
         let runtime = self.simulation.as_mut().ok_or_else(simulation_not_open)?;
         let store = &mut self.checkpoints;
         store.admit(0)?;
@@ -166,6 +317,7 @@ impl Service {
             issued: seed.issued,
             wasm_cache: self.wasm_cache.clone(),
             checkpoints: Checkpoints::default(),
+            document_checkpoints: DocumentCheckpoints::default(),
             simulation: Some(runtime),
         };
         fork.metadata(&mut result);
