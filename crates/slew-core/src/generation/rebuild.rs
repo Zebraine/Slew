@@ -54,6 +54,26 @@ impl RebuildTarget {
                 .into(),
         })
     }
+    /// Bind an independently authored replacement by label and direction.
+    /// Unnamed, ambiguous and multi-bit Pins cannot identify a generated Pin.
+    pub fn bind_named(definition: &CircuitDefinition) -> Self {
+        let mut pins = BTreeMap::new();
+        let mut ambiguous = BTreeSet::new();
+        for p in analysis_pins(&definition.circuit) {
+            if p.bits == 1 && !p.label.is_empty() {
+                let key = (p.output, p.label.clone());
+                if pins.insert(key.clone(), p.id).is_some() {
+                    ambiguous.insert(key);
+                }
+            }
+        }
+        pins.retain(|key, _| !ambiguous.contains(key));
+        Self {
+            original: Arc::new(definition.clone()),
+            pins: Arc::new(pins),
+        }
+    }
+
     pub fn id(&self) -> Id {
         self.original.id
     }
@@ -72,8 +92,8 @@ impl RebuildTarget {
             .into_iter()
             .map(|p| (p.output, p.label.clone()))
             .collect();
-        let unchanged =
-            keys.len() == self.pins.len() && keys.iter().all(|key| self.pins.contains_key(key));
+        let unchanged = keys.len() == analysis_pins(&current.circuit).len()
+            && keys.iter().all(|key| self.pins.contains_key(key));
         // Retain the allocator watermark, never alias old internal state/selection
         // with a newly generated gate or wire. Surviving Pins keep their identity.
         let mut result = current.circuit.clone();

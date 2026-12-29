@@ -179,6 +179,7 @@ impl Generator {
                     GateBasis::Standard
                 },
                 two_input_only: self.two_input_only,
+                ..GenerationOptions::default()
             },
         });
     }

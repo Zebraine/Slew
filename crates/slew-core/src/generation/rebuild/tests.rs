@@ -16,6 +16,30 @@ fn fixture() -> (Analysis, CircuitDefinition) {
 }
 
 #[test]
+fn named_rebuild_reuses_only_unique_one_bit_pins() {
+    let (a, mut d) = fixture();
+    let old = analysis_pins(&d.circuit);
+    let [a_id, b_id, y_id] = [old[0].id, old[1].id, old[2].id];
+    let mut duplicate = old[1].clone();
+    duplicate.position.y += 100;
+    d.circuit.add_component(duplicate);
+    d.circuit
+        .components
+        .iter_mut()
+        .find(|p| p.id == y_id)
+        .unwrap()
+        .bits = 2;
+    let new = RebuildTarget::bind_named(&d)
+        .rebuild(&d, a.generate().unwrap())
+        .unwrap();
+    let pins = analysis_pins(&new);
+    assert_eq!(pins[0].id, a_id);
+    assert_ne!(pins[1].id, b_id);
+    assert_ne!(pins[2].id, y_id);
+    assert!(pins.iter().all(|p| p.bits == 1));
+}
+
+#[test]
 fn unchanged_custom_interface_survives_variable_reordering_and_fresh_internal_ids() {
     let (mut a, mut d) = fixture();
     let mut appearance = d.editable_appearance();

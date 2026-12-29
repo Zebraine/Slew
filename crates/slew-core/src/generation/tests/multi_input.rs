@@ -1,6 +1,40 @@
 use super::super::*;
 use crate::{Gate, Kind};
 
+#[test]
+fn table_form_selects_both_the_cached_cover_and_its_gates() {
+    let mut a = Analysis::default();
+    a.add_input("A".into()).unwrap();
+    a.add_input("B".into()).unwrap();
+    a.add_output("Y".into()).unwrap();
+    for row in 0..4 {
+        a.set_cell(0, row, Cell::from(matches!(row, 1 | 2)))
+            .unwrap();
+    }
+    let mut cache = Minimizer::default();
+    for (form, root) in [
+        (Form::default(), Gate::Or),
+        (Form::ProductOfSums, Gate::And),
+        (Form::SumOfProducts, Gate::Or),
+    ] {
+        let options = GenerationOptions {
+            form,
+            ..Default::default()
+        };
+        let (c, resolved) = cache
+            .generate_with_expressions(&a, options, || false)
+            .unwrap();
+        assert_eq!(resolved.expression(0), a.minimized(0, form));
+        assert_eq!(c, a.generate_with_options(options).unwrap());
+        let last = c
+            .components
+            .iter()
+            .rfind(|p| matches!(p.kind, Kind::Gate(_)))
+            .unwrap();
+        assert_eq!(last.kind, Kind::Gate(root));
+    }
+}
+
 fn chain(count: usize, operator: &str) -> Analysis {
     let mut a = Analysis::expressions();
     for i in 0..count {
@@ -22,6 +56,7 @@ fn multi_input_gates_compact_runs_and_keep_fanin_bounded() {
                     .generate_with_options(GenerationOptions {
                         basis,
                         two_input_only: false,
+                        ..GenerationOptions::default()
                     })
                     .unwrap();
                 let gates: Vec<_> = c
@@ -69,7 +104,8 @@ fn multi_input_gates_compact_runs_and_keep_fanin_bounded() {
                 assert_eq!(
                     a.generate_with_options(GenerationOptions {
                         basis,
-                        two_input_only: true
+                        two_input_only: true,
+                        ..GenerationOptions::default()
                     })
                     .unwrap(),
                     a.generate_with_basis(basis).unwrap()

@@ -15,7 +15,8 @@ impl Minimizer {
         }
         let mut result = analysis.clone();
         for (i, output) in result.outputs.iter_mut().enumerate() {
-            output.expression = Some(self.expression_with(analysis, i, &mut work)?);
+            output.expression =
+                Some(self.expression_with(analysis, i, super::Form::default(), &mut work)?);
             output.values = Vec::new();
         }
         result.expression_mode = true;

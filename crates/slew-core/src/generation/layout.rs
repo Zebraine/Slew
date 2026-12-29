@@ -134,7 +134,7 @@ pub(super) fn generate(
     let mut expressions = Analysis::expressions();
     expressions.inputs.clone_from(&analysis.inputs);
     for i in 0..analysis.outputs.len() {
-        let expression = cache.expression_with(analysis, i, work)?;
+        let expression = cache.expression_with(analysis, i, options.form, work)?;
         roots.push(layout.node(&expression.0.balanced())?);
         expressions.outputs.push(super::Output {
             name: analysis.outputs[i].name.clone(),

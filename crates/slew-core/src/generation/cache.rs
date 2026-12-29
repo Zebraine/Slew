@@ -77,6 +77,7 @@ impl Minimizer {
         &mut self,
         analysis: &Analysis,
         output: usize,
+        form: Form,
         work: &mut Work<'_>,
     ) -> Result<Expression> {
         work.step()?;
@@ -84,16 +85,11 @@ impl Minimizer {
         if let Some(expression) = analysis.supplied_expression(output) {
             return Ok(expression.clone());
         }
-        if let Some(result) = self.cached(analysis, output, Form::SumOfProducts) {
+        if let Some(result) = self.cached(analysis, output, form) {
             return result;
         }
-        let expression = analysis.minimize_with(output, Form::SumOfProducts, work)?;
-        self.insert(
-            analysis,
-            output,
-            Form::SumOfProducts,
-            Ok(expression.clone()),
-        );
+        let expression = analysis.minimize_with(output, form, work)?;
+        self.insert(analysis, output, form, Ok(expression.clone()));
         Ok(expression)
     }
     pub fn generate(

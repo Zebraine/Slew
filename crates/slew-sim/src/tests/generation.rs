@@ -115,6 +115,7 @@ fn generated_tables_and_both_simplification_forms_drive_the_specified_outputs() 
                 let options = GenerationOptions {
                     basis,
                     two_input_only,
+                    ..GenerationOptions::default()
                 };
                 verify(&a, &a.generate_with_options(options).unwrap());
                 verify(&a, &pos.generate_with_options(options).unwrap());
@@ -162,6 +163,7 @@ fn expression_only_thirty_two_input_xor_simulates_with_standard_and_nand_gates()
                 .generate_with_options(GenerationOptions {
                     basis,
                     two_input_only,
+                    ..GenerationOptions::default()
                 })
                 .unwrap();
             let inputs: Vec<_> = a
@@ -235,6 +237,7 @@ fn multi_input_routing_keeps_uneven_branches_and_repeated_inputs_separate() {
             .generate_with_options(GenerationOptions {
                 basis,
                 two_input_only: false,
+                ..GenerationOptions::default()
             })
             .unwrap();
         verify(&a, &c);

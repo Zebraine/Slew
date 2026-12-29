@@ -108,6 +108,7 @@ fn generated_multi_input_gates_roundtrip_with_parity_and_port_geometry() {
             .generate_with_options(GenerationOptions {
                 basis,
                 two_input_only: false,
+                ..GenerationOptions::default()
             })
             .unwrap();
         let document = Document::single("multi", c);

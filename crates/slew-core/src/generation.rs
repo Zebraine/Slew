@@ -70,6 +70,8 @@ pub enum GateBasis {
 /// Synthesis choices. Multi-input gates use the existing supported gate geometry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GenerationOptions {
+    /// Minimize table columns in this form. Supplied expressions keep their AST.
+    pub form: Form,
     pub basis: GateBasis,
     pub two_input_only: bool,
 }
@@ -79,6 +81,7 @@ impl From<GateBasis> for GenerationOptions {
         Self {
             basis,
             two_input_only: true,
+            ..Self::default()
         }
     }
 }
