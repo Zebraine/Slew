@@ -639,7 +639,10 @@ with sdk.managed() as ctx, ctx.client.create("batch.lrs") as project:
             {"endpoints":[{"alias":"first","port":0},{"alias":"last","port":"in0"}]},
             {"endpoints":[{"alias":"last","port":0},{"alias":"b","port":0}], "name":"done","name_mode":"automatic"},
         ])
-        .auto_partition(1))
+        .auto_partition(1,appearance={},eligibility={"exclude_kinds":["Probe"]}))
+    review=project.plan(patch.pop_plan(),after=patch)
+    assert review["proposal"]["limits"]=={"max_components_per_sheet":128,"max_external_ports":32}
+    patch.append(review["resolved_op"])
     changes = project.patch(patch)["changes"]
     assert changes[-3]["moved_components"] == 3
     assert changes[-2]["summary"]["routed_tunnel"] == 1
@@ -904,7 +907,7 @@ with sdk.managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="l
                              stroke=(0,0,0), pin_labels=True,
                              ports=[sdk.AppearancePort(a, "west", 30),
                                     sdk.AppearancePort(b, position=(100, 30))])
-        child.partition([sdk.PartitionGroup("Pair", [first, last])], policy=policy)
+        child.partition([sdk.PartitionGroup("Pair", [first, last], appearance={})], policy=policy)
         top = batch.circuit(1)
         src = top.add("Pin", (40, 80), label="A", alias="src")
         sub = top.add_subcircuit(batch.circuit("buf"), (180, 50), label="U")
@@ -1025,18 +1028,18 @@ for mode in ("blocked","auto"):
     a,b=sheet.component(1),sheet.component(2)
     ep=[{"id":1,"port":0},{"id":2,"port":0}]
     policy.routing.tunnel_policy="never"
-    low.connect_net(ep,style="auto").route_nets(1,[{"endpoints":ep}]).extract_subcircuit("Part",[{"id":1}],alias="part").auto_partition(1)
+    low.connect_net(ep,style="auto").route_nets(1,[{"endpoints":ep}]).extract_subcircuit("Part",[{"id":1}],alias="part",appearance={"kind":"default"}).auto_partition(1,appearance={})
     sheet.connect_net([a[0],b[0]])
     sheet.route_nets([[a[0],b[0]]])
-    sheet.extract("Part",[a],alias="part")
-    sheet.partition()
+    sheet.extract("Part",[a],alias="part",appearance={"kind":"default"})
+    sheet.partition(appearance={})
     assert low.ops==high.ops,(low.ops,high.ops)
     first,batch,cut,auto=low.ops
     assert first["policy"]==batch["policy"]==cut["policy"]==auto["policy"]["routing"]
     assert first["policy"]["tunnel_policy"]==mode
     replacement={"preset":"compact"}
     sheet.connect(a[0],b[0],policy=replacement)
-    sheet.partition(policy={"routing":replacement})
+    sheet.partition(policy={"routing":replacement},appearance={})
     sheet.route_nets([[a[0],b[0]]],policy=replacement)
     replacement["tunnel_policy"]="never"
     assert high.ops[-3]["policy"]==high.ops[-2]["policy"]["routing"]==high.ops[-1]["policy"]=={"preset":"compact"}
@@ -1118,7 +1121,7 @@ with s.managed() as ctx,ctx.client.create("edits.lrs") as project:
     with project.edit(policy=s.RoutingPolicy(tunnel_policy="explicit")) as edit:
         sheet=edit.circuit(1)
         gate=sheet.add("NOT Gate",(400,500))
-        child=sheet.extract("Gate",[gate])
+        child=sheet.extract("Gate",[gate],appearance={"kind":"default"})
         sheet.add_subcircuit(child,(900,500))
     assert edit.final(gate)["status"]=="moved" and edit.final(gate)["circuit"]==edit.change(child)["new_circuit_id"]
     assert edit.change(child)["new_circuit_id"]>1
@@ -1126,13 +1129,13 @@ with s.managed() as ctx,ctx.client.create("edits.lrs") as project:
     with project.edit(dry_run=True) as edit:
         sheet=edit.circuit(1)
         gate=sheet.add("NOT Gate",(1600,500))
-        child=sheet.extract("Outer",[gate])
-        grandchild=child.extract("Inner",[child.component(1)])
+        child=sheet.extract("Outer",[gate],appearance={"kind":"default"})
+        grandchild=child.extract("Inner",[child.component(1)],appearance={"kind":"default"})
     assert edit.final(gate)["circuit"]==edit.change(grandchild)["new_circuit_id"]
     with project.edit(dry_run=True) as edit:
         sheet=edit.circuit(1)
         gate=sheet.add("NOT Gate",(1600,500))
-        child=sheet.extract("Outer",[gate])
+        child=sheet.extract("Outer",[gate],appearance={"kind":"default"})
         child.remove(child.component(1))
     assert edit.final(gate)=={"status":"removed"}
 
@@ -1287,12 +1290,11 @@ with s.managed() as ctx,ctx.client.create("plans.lrs",id_seed="review") as p:
         try:p.patch(prefix.ops+(bad,))
         except s.CliError as e:assert "boundaries" in e.details["field_path"]
         else:assert False
-    try:p.patch(prefix.ops+(cut,{"op":"reset_appearance","circuit":2}))
-    except s.CliError as e:assert e.details["field_path"]=="appearance"
-    else:assert False
+    reset=p.patch(prefix.ops+(cut,{"op":"reset_appearance","circuit":2}),dry_run=True)
+    assert reset["changes"][-1]["symbol"]["kind"]=="default"
     assert p.snapshot()==before and sim.state()==state
     sim.restore(cp["checkpoint_id"])
-    prefix.append(cut)
+    prefix.append(plan['resolved_op'])
     dry=p.patch(prefix,dry_run=True,guard={"revision":plan["base_revision"]})
     actual=p.patch(prefix,guard={"revision":plan["base_revision"]})
     assert dry["changes"]==actual["changes"]
@@ -1300,7 +1302,7 @@ with s.managed() as ctx,ctx.client.create("plans.lrs",id_seed="review") as p:
     assert all(n["explanation"]["measured"] is None for n in actual["changes"][-2]["nets"])
     snapshot=p.snapshot()
     child=snapshot["circuits"][1]
-    assert data["recipe"]["title"]=="U" and "recipe" not in actual["changes"][-1]
+    assert data["recipe"]["title"]=="U" and data["recipe"]==actual["changes"][-1]["recipe"]
     assert child["appearance"]["kind"]=="custom"
     assert "title" not in child["appearance"]
     assert p.check()["ok"]
@@ -1741,8 +1743,8 @@ with s.managed() as ctx, ctx.client.create("journal.lrs",id_seed="w1") as p:
     with p.edit(dry_run=True) as chain:
         sheet=chain.circuit(1)
         g=sheet.add("NOT Gate",(300,500))
-        first=sheet.extract("One",[g],instance_alias="one")
-        second=first.extract("Two",[first.component(1)])
+        first=sheet.extract("One",[g],appearance={"kind":"default"},instance_alias="one")
+        second=first.extract("Two",[first.component(1)],appearance={"kind":"default"})
         second.remove(second.component(1))
     assert chain.final(g)["status"]=="removed"
     assert chain.change(sheet.component("one"))==chain.change(first)
@@ -1752,7 +1754,7 @@ with s.managed() as ctx, ctx.client.create("journal.lrs",id_seed="w1") as p:
     with p.edit(dry_run=True) as preview:
         sheet=preview.circuit(1)
         g=sheet.add("NOT Gate",(300,500))
-        child=sheet.extract("Nested",[g])
+        child=sheet.extract("Nested",[g],appearance={"kind":"default"})
     assert preview.result["moved"][0]["agent_id"]==preview.change(g)["agent_id"]
     assert preview.final(g)["agent_id"]==preview.final(child.component(1))["agent_id"]
     assert preview.final(sheet.component(1))["status"]=="present"
@@ -1768,7 +1770,7 @@ with s.managed() as ctx, ctx.client.create("journal.lrs",id_seed="w1") as p:
         line=sheet.add_polyline([(0,200),(400,200)])
         cut=sheet.add("Pin",(200,200))
         g=sheet.add("NOT Gate",(600,500))
-        sheet.extract("Unrelated",[g])
+        sheet.extract("Unrelated",[g],appearance={"kind":"default"})
         sheet.remove(cut)
     inserted=merged.changes_for(line)[0]["segments"][0]
     wire=sheet.wire(agent_id=inserted["agent_id"])
@@ -1863,6 +1865,12 @@ standard:s.PatchOp={"op":"update_appearance","circuit":1,"bindings":[{"pin":{"id
 regen:s.PlanOp={"op":"set_appearance","id":1,"replace_artwork":True,"require_all_pins":False}
 bind:s.PlanOp={"op":"update_appearance","alias":"cell","materialize_default":True,"bindings":[]}
 p.reset_appearance(1)
+infer:s.PlanOp={"op":"auto_partition","circuit":1,"appearance":{"kind":"default"},"eligibility":{"include":[{"id":1}],"exclude_kinds":["Button"]},"policy":{"subcircuits":{"max_external_ports":2}}}
+manual:s.PatchOp={"op":"auto_partition","circuit":1,"groups":[{"name":"A","components":[{"id":1}],"appearance":{}}]}
+p.extract_subcircuit("Box",[{"id":2}],appearance={"kind":"default"},boundaries=[{"endpoint":{"id":1,"port":0},"bits":1,"output":True}])
+def review(plan:s.PlanResult)->None:
+    if "resolved_op" in plan:
+        p.append(plan["resolved_op"])
 op:s.PatchOp={"op":"write_rom","circuit":1,"target":{"id":1},"words":[1],"mode":"replace","address":0}
 plan:s.PlanOp={"op":"layout_circuit","owner_agent_id":"k-example","pinned":[{"alias":"in"}],
     "partial_columns":[{"index":3,"members":[{"id":2}]}],"lock_x":[{"id":2}],"text":"flow",
@@ -1907,6 +1915,11 @@ if "diff" in result:
 "#;
     let negative = r#"import slew as s
 p=s.PatchBuilder()
+p.extract_subcircuit("Missing",[{"id":1}])
+p.auto_partition(1,appearance={"kind":"auto"})
+infer:s.PatchOp={"op":"auto_partition","circuit":1,"appearance":{}}
+badgroup:s.PatchOp={"op":"auto_partition","circuit":1,"groups":[{"name":"A","components":[{"id":1}]}]}
+badchoice:s.PlanOp={"op":"auto_partition","circuit":1,"appearance":{},"eligibility":{"include":[1]}}
 p.add_polyline([(0,0)],corner="auto")
 p.add_raw_wire((0,0),(10,0),contacts=[])
 p.connect_net([],intent="legacy")
@@ -2083,7 +2096,7 @@ with s.managed() as ctx, ctx.client.create("strict.lrs",id_seed="w3") as p:
         with p.edit() as edit:
             c=edit.circuit(1)
             g=c.add("NOT Gate",(300,200))
-            c.extract("Box",[g],position=(0,0))
+            c.extract("Box",[g],appearance={"kind":"default"},position=(0,0))
     except s.CliError as e:
         d=e.placement_details()
         assert e.code=="placement_blocked" and d["candidate_count"]==1 and d["windows"]==[]

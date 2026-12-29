@@ -1007,10 +1007,24 @@ class MovedComponent(TypedDict):
     position: list[int]
 
 
+class _GroupIndex(TypedDict, total=False):
+    """Present for partition banks."""
+
+    group_index: int
+
+
+class BoundaryOutcome(RouteOutcome, _GroupIndex):
+    """A bank request after substitution of all child interfaces."""
+
+    boundary_index: int
+    side: Literal["inside", "outside"]
+    endpoints: list[Endpoint]
+
+
 class BankResult(TypedDict):
     """Routing results in boundary request order for one side of a cut."""
 
-    nets: list[RouteOutcome]
+    nets: list[BoundaryOutcome]
     summary: RouteSummary
 
 
@@ -1021,10 +1035,46 @@ class BoundaryRouting(TypedDict):
     outside: BankResult
 
 
-class ExtractedGroup(TypedDict):
+class CutImpact(TypedDict):
+    """Path relative to each occurrence of the source sheet."""
+
+    source_id: int
+    kind: str
+    instance_path: list[int]
+    ui_impact: Literal[
+        "control_in_child", "display_in_child", "annotation_in_child",
+        "tunnel_scope_changed", "plugin_ui_in_child",
+    ]
+    plugin: dict[str, str] | None
+
+
+class _CutPackage(TypedDict, total=False):
+    """Custom package inputs and the Pins whose slots were automatic."""
+
+    recipe: SymbolRecipe
+    generated_pins: list[int]
+    require_all_pins: bool
+
+
+class ExtractedGroup(_CutPackage):
     """Child definition, generated interface size and replacement instance."""
 
     routing: BoundaryRouting
+    new_circuit_id: int
+    circuit: int
+    candidate_ids: list[int]
+    group_index: int
+    wires: list[WireSnapshot]
+    tunnels: list[RoutedTunnel]
+    boundaries: list[PlannedBoundary]
+    impacts: list[CutImpact]
+    ports: list[list[int]]
+    bounds: list[list[int]]
+    budget: CutBudget
+    child_after: _Counts
+    inferred_fields: list[list[str]]
+    instance_agent_id: str
+    new_circuit_agent_id: str
     circuit_id: int
     name: str
     component_count: int
@@ -1128,8 +1178,6 @@ class _ExtractionFields(TypedDict, total=False):
     """Optional replacement instance binding, cut choices and symbol layout."""
 
     instance_alias: str
-    boundaries: list[BoundarySelection]
-    appearance: SymbolLayout
 
 
 class _GroupFields(_ExtractionFields, total=False):
@@ -1137,11 +1185,13 @@ class _GroupFields(_ExtractionFields, total=False):
 
     alias: str
     position: list[int]
+    boundaries: list[BoundarySelection]
 
 
 class GroupSelection(_GroupFields):
     """Explicit selection supplied to the partitioner before IDs are remapped."""
 
+    appearance: CutAppearance
     name: str
     components: list[ItemSelector]
 
@@ -1568,11 +1618,26 @@ class RouteNetsChange(_Wiring, _Order):
     summary: RouteSummary
 
 
-class ExtractChange(_Wiring, _SinglePolicy, _ExtractionFields):
+class ExtractChange(_Wiring, _SinglePolicy, _ExtractionFields, _CutPackage):
     """Definition, placement and moved component mapping."""
 
     routing: BoundaryRouting
+    before: _Counts
+    after: _Counts
+    exclusions: list[Exclusion]
+    candidate_ids: list[int]
+    generated_components: int
+    port_count: int
+    component_count: int
     op: Literal["extract_subcircuit"]
+    appearance: CutAppearance
+    child_after: _Counts
+    inferred_fields: list[list[str]]
+    boundaries: list[PlannedBoundary]
+    impacts: list[CutImpact]
+    budget: CutBudget
+    bounds: list[list[int]]
+    ports: list[list[int]]
     name: str
     position: list[int]
     new_circuit_id: int
@@ -1599,6 +1664,8 @@ class PartitionChange(_OwnedChange, _PartitionFields):
     op: Literal["auto_partition"]
     policy: AuthoringOptions
     extracted: list[ExtractedGroup]
+    limits: PartitionLimits | None
+    exclusions: list[Exclusion]
     before: _Counts
     after: _Counts
 
@@ -2028,7 +2095,9 @@ class Exclusion(TypedDict, total=False):
 class CutBudget(TypedDict, total=False):
     """Fields for cut budget."""
 
-    selected: int
+    selected_components: int
+    routed_wires: None
+    routed_tunnels: None
     generated_pins: int
     components: int
     external_ports: int
@@ -2043,6 +2112,9 @@ class CutDriver(TypedDict, total=False):
     id: int
     port: int
     inside: bool
+    bit: int
+    source_bit: int
+    via_splitter: bool
     pull: bool
 
 
@@ -2129,10 +2201,47 @@ class PlannedPlacement(TypedDict):
     nearby_offset: int | None
 
 
+class PartitionLimits(TypedDict):
+    """Effective per-child budgets including generated components."""
+
+    max_components_per_sheet: int
+    max_external_ports: int
+
+
+class PartitionCandidate(TypedDict):
+    """One prefix of a growing cluster."""
+
+    id: int
+    score: int
+    components: int
+    external_ports: int
+    failed_budgets: list[str]
+
+
+class PartitionAttempt(TypedDict):
+    """Candidates in visit order and length of the chosen prefix."""
+
+    seed: int
+    candidates: list[PartitionCandidate]
+    selected: int
+
+
+class PartitionInference(TypedDict):
+    """Weighted sparse edges and growth attempts."""
+
+    weights: list[dict[str, int]]
+    attempts: list[PartitionAttempt]
+
+
 class PlannedBoundary(TypedDict):
     """Directional cut and original endpoint witnesses."""
 
     net: int
+    boundary_index: int
+    inside_endpoints: list[Endpoint]
+    outside_endpoints: list[Endpoint]
+    instance_endpoint: Endpoint
+    parent_link: dict[str, int]
     pin: int
     inside_guide: Guide | None
     outside_guide: Guide | None
@@ -2190,6 +2299,15 @@ class Proposal(TypedDict, total=False):
     wire_warning: str
     contact_changes: list[LayoutContact]
     candidate_ids: list[int]
+    group_index: int
+    before: _Counts
+    port_count: int
+    component_count: int
+    limits: PartitionLimits | None
+    inference: PartitionInference
+    impacts: list[CutImpact]
+    inferred_fields: list[list[str]]
+    ports: list[list[int]]
     exclusions: list[Exclusion]
     boundaries: list[PlannedBoundary]
     position: list[int]
@@ -2211,7 +2329,13 @@ class Proposal(TypedDict, total=False):
     moved_components: int | list[MovedComponent]
 
 
-class PlanResult(_Baseline):
+class _ResolvedCut(TypedDict, total=False):
+    """Available for a nonempty extraction or partition proposal."""
+
+    resolved_op: ExtractSubcircuitOp | AutoPartitionOp
+
+
+class PlanResult(_Baseline, _ResolvedCut):
     """Read-only proposal with a revision for explicit replay."""
 
     base_revision: int
@@ -4005,6 +4129,7 @@ Binding: TypeAlias = SideBinding | BindingEdit
 class SymbolLayout(TypedDict, total=False):
     """Fields for symbol layout."""
 
+    replace_artwork: bool
     width: int
     height: int
     title: str
@@ -4013,6 +4138,38 @@ class SymbolLayout(TypedDict, total=False):
     pin_labels: bool
     require_all_pins: bool
     ports: Sequence[Binding]
+
+
+class DefaultInterface(TypedDict):
+    """Use the native default interface without installing custom artwork."""
+
+    kind: Literal["default"]
+
+
+CutAppearance: TypeAlias = DefaultInterface | SymbolLayout
+
+
+class Eligibility(TypedDict, total=False):
+    """Adjust inference candidates. Only explicit groups require membership."""
+
+    include_kinds: Sequence[str]
+    exclude_kinds: Sequence[str]
+    include: Sequence[Target]
+    exclude: Sequence[Target]
+
+
+class CutApproval(TypedDict):
+    """Replay guard issued by project_plan."""
+
+    session_id: str
+    base_revision: int
+    sha256: str
+
+
+class _Approved(TypedDict, total=False):
+    """Omitted when specifying a fresh manual cut."""
+
+    approval: CutApproval
 
 
 class TapRequest(TypedDict):
@@ -4102,12 +4259,12 @@ class _GroupInput(TypedDict, total=False):
     instance_alias: str
     position: Point
     boundaries: Sequence[BoundarySelection]
-    appearance: SymbolLayout
 
 
 class GroupRequest(_GroupInput):
     """Fields for group request."""
 
+    appearance: CutAppearance
     name: str
     components: Sequence[Target]
 
@@ -4171,8 +4328,6 @@ class _BankOptions(TypedDict, total=False):
 class _PartitionInput(_BankOptions, total=False):
     """Fields for partition input."""
 
-    groups: Sequence[GroupRequest]
-    name_prefix: str
     policy: AuthoringOptions
 
 
@@ -4692,13 +4847,7 @@ SetCircuitLabelOp: TypeAlias = (
 )
 
 
-class _ReplaceArtwork(TypedDict, total=False):
-    """Explicit authorization to regenerate existing custom artwork."""
-
-    replace_artwork: bool
-
-
-class _SetAppearance(SymbolLayout, _ReplaceArtwork):
+class _SetAppearance(SymbolLayout):
     """Fields for set appearance."""
 
     op: Literal["set_appearance"]
@@ -4825,7 +4974,7 @@ UpdateAppearanceOp: TypeAlias = (
 )
 
 
-class _ExtractSubcircuit(GroupRequest, _SinglePolicy, _BankOptions):
+class _ExtractSubcircuit(GroupRequest, _SinglePolicy, _BankOptions, _Approved):
     """Fields for extract subcircuit."""
 
     op: Literal["extract_subcircuit"]
@@ -4850,9 +4999,39 @@ ExtractSubcircuitOp: TypeAlias = (
 )
 
 
-class _AutoPartition(_PartitionInput):
+class _InferenceOptions(_PartitionInput, total=False):
+    """Options exclusive to group inference."""
+
+    name_prefix: str
+    eligibility: Eligibility
+
+
+class _InferPartition(_InferenceOptions):
+    """Plan-only automatic grouping."""
+
+    op: Literal["auto_partition"]
+    appearance: CutAppearance
+
+
+class _InferLocal(_InferPartition, _LocalOwner):
+    """Infer on a numbered sheet."""
+
+
+class _InferAlias(_InferPartition, _AliasOwner):
+    """Infer on a batch-local sheet."""
+
+
+class _InferPersistent(_InferPartition, _PersistentOwner):
+    """Infer on a persistent sheet."""
+
+
+InferPartitionOp: TypeAlias = _InferLocal | _InferAlias | _InferPersistent
+
+
+class _AutoPartition(_PartitionInput, _Approved):
     """Fields for auto partition."""
 
+    groups: Sequence[GroupRequest]
     op: Literal["auto_partition"]
 
 
@@ -4949,7 +5128,7 @@ WriteRomHexOp: TypeAlias = (
     _WriteRomHexLocalOwner | _WriteRomHexAliasOwner | _WriteRomHexPersistentOwner
 )
 
-PlanOp: TypeAlias = (
+_SharedPlan: TypeAlias = (
     LayoutCircuitOp
     | SetAppearanceOp
     | ResetAppearanceOp
@@ -4957,6 +5136,8 @@ PlanOp: TypeAlias = (
     | ExtractSubcircuitOp
     | AutoPartitionOp
 )
+
+PlanOp: TypeAlias = _SharedPlan | InferPartitionOp
 
 PatchOp: TypeAlias = (
     AddComponentOp
@@ -4982,7 +5163,7 @@ PatchOp: TypeAlias = (
     | EditPlaOp
     | WriteRomWordsOp
     | WriteRomHexOp
-    | PlanOp
+    | _SharedPlan
 )
 
 
@@ -5491,16 +5672,28 @@ class PatchBuilder:
         policy: AuthoringPolicy | AuthoringOptions | None = None,
         name_prefix: str | None = None,
         *,
+        appearance: CutAppearance | None = None,
+        eligibility: Eligibility | None = None,
         order: Literal["request", "optimized"] | None = None,
         allow_reverse: bool | None = None,
     ) -> PatchBuilder:
-        """Extract explicit groups or infer connected groups under the policy."""
+        """Use groups for edits. For inference supply appearance, then pop_plan and review."""
+        if groups is None and appearance is None:
+            raise ValueError("Inference requires an explicit appearance.")
+        if groups is not None and any(
+            v is not None for v in (appearance, eligibility, name_prefix)
+        ):
+            raise ValueError(
+                "Only inference accepts appearance, eligibility or name_prefix."
+            )
         return self._add(
             "auto_partition",
             owner,
             groups=groups,
             policy=policy.to_dict() if isinstance(policy, AuthoringPolicy) else policy,
             name_prefix=name_prefix,
+            appearance=appearance,
+            eligibility=eligibility,
             order=order,
             allow_reverse=allow_reverse,
         )
@@ -5515,7 +5708,7 @@ class PatchBuilder:
         owner: Owner | None = None,
         policy: RoutingPolicy | RoutingOptions | None = None,
         boundaries: Sequence[BoundarySelection] | None = None,
-        appearance: SymbolLayout | None = None,
+        appearance: CutAppearance,
         position: Point | None = None,
         order: Literal["request", "optimized"] | None = None,
         allow_reverse: bool | None = None,
@@ -5934,11 +6127,11 @@ class PartitionGroup:
 
     name: str
     components: Sequence[ComponentRef]
+    appearance: CutAppearance
     alias: str | None = None
     instance_alias: str | None = None
     position: Point | None = None
     boundaries: Sequence[Boundary | BoundarySelection] | None = None
-    appearance: SymbolLayout | None = None
 
 
 class _Source(TypedDict):
@@ -6546,7 +6739,7 @@ class CircuitBuilder:
         alias: str | None = None,
         instance_alias: str | None = None,
         boundaries: Sequence[Boundary | BoundarySelection] | None = None,
-        appearance: SymbolLayout | None = None,
+        appearance: CutAppearance,
         position: Point | None = None,
         policy: RoutingPolicy | RoutingOptions | None = None,
         order: Literal["request", "optimized"] | None = None,
@@ -6927,10 +7120,12 @@ class CircuitBuilder:
         policy: AuthoringPolicy | AuthoringOptions | None = None,
         name_prefix: str | None = None,
         *,
+        appearance: CutAppearance | None = None,
+        eligibility: Eligibility | None = None,
         order: Literal["request", "optimized"] | None = None,
         allow_reverse: bool | None = None,
     ) -> None:
-        """Extract explicit groups or infer connected clusters under the selected policy.
+        """Extract explicit groups or prepare a plan-only inference request.
 
         Automatic names start with Block_1 unless name_prefix is supplied.
         """
@@ -6955,6 +7150,8 @@ class CircuitBuilder:
             cast(list[GroupRequest] | None, selections),
             policy,
             name_prefix,
+            appearance=appearance,
+            eligibility=eligibility,
             order=order,
             allow_reverse=allow_reverse,
         )

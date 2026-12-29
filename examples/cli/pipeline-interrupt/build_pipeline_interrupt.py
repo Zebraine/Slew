@@ -567,7 +567,11 @@ def partition(project: sdk.Project, main: Sheet, policy: sdk.AuthoringPolicy) ->
     """Extract the CPU and instrumentation, then order ports by their readouts."""
     root = indexed(project)[MAIN]
     print("Extracting processor and counters", flush=True)
-    fixed = sdk.AuthoringPolicy(sdk.RoutingPolicy(preset="zero_tunnel"), policy.subcircuits)
+    # Core still includes Interrupt during the first cut. Budget that full child.
+    fixed = sdk.AuthoringPolicy(
+        sdk.RoutingPolicy(preset="zero_tunnel"),
+        sdk.SubcircuitPolicy(max_components_per_sheet=1024, max_external_ports=64),
+    )
     with project.edit(policy=fixed) as batch:
         board = batch.circuit(main.id)
         core, counters, irq = [], [], set()
@@ -581,8 +585,8 @@ def partition(project: sdk.Project, main: Sheet, policy: sdk.AuthoringPolicy) ->
                 counters.append(board.component(part["id"]))
         board.partition(
             [
-                sdk.PartitionGroup("Core", core, position=(1800, 1250)),
-                sdk.PartitionGroup("Counters", counters, position=(3450, 1250)),
+                sdk.PartitionGroup("Core", core, appearance={"pin_labels": True}, position=(1800, 1250)),
+                sdk.PartitionGroup("Counters", counters, appearance={"pin_labels": True}, position=(3450, 1250)),
             ],
             order="optimized",
             allow_reverse=True,
@@ -599,7 +603,7 @@ def partition(project: sdk.Project, main: Sheet, policy: sdk.AuthoringPolicy) ->
         processor = batch.circuit(cpu["circuit_id"])
         block = [processor.component(i) for i in sorted(irq_ids)]
         processor.partition(
-            [sdk.PartitionGroup("Interrupt", block, position=(4200, 3300))],
+            [sdk.PartitionGroup("Interrupt", block, appearance={"pin_labels": True}, position=(4200, 3300))],
             order="optimized",
             allow_reverse=True,
         )
