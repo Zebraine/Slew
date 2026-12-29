@@ -211,6 +211,12 @@ fn render_rejects_empty_conflicting_and_malformed_sources_without_publishing() {
     for mut args in [
         json!({"appearance":true,"focus":{"region":[[0,0],[10,10]]}}),
         json!({"appearance":true,"overlays":{"electrical":true}}),
+        json!({"appearance":true,"inspect_visuals":true}),
+        json!({"appearance":true,"show_values":false,"include_simulation":true}),
+        json!({"show_values":false}),
+        json!({"show_values":false,"include_simulation":false}),
+        json!({"show_values":null}),
+        json!({"inspect_visuals":null}),
         json!({"overlays":{"electrical":false,"electrical_scope":"hierarchy","layout":["crossing_points"]}}),
         json!({"overlays":{"electrical":true,"electrical_scope":null}}),
         json!({"overlays":{"electrical":true,"electrical_scope":"invalid"}}),
@@ -357,4 +363,57 @@ fn electrical_scope_uses_main_for_reachable_children_and_badges_empty_views() {
         render(&mut board, args)["overlay_counts"]["electrical_warnings"],
         1
     );
+}
+
+#[test]
+fn visual_inspection_uses_unit_scene_text_and_optional_runtime_badges() {
+    let mut b = Board::new();
+    b.patch(json!([
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[0,0],"properties":{"bits":8}},
+        {"op":"add_component","circuit":1,"kind":"Probe","position":[240,0]},
+        {"op":"add_component","circuit":1,"kind":"Text","position":[100,0],"properties":{"text":"Hello"}},
+        {"op":"add_component","circuit":1,"kind":"Text","position":[100,0],"properties":{"text":"Hello"}},
+        {"op":"add_component","circuit":1,"kind":"Splitter","position":[100,100],"properties":{"facing":"south"}},
+        {"op":"add_component","circuit":1,"kind":"Splitter","position":[100,100],"properties":{"facing":"south"}},
+        {"op":"add_raw_wire","circuit":1,"from":[0,0],"to":[240,0]}
+    ]),false).unwrap();
+    b.call("simulation_open", json!({})).unwrap();
+    let plain = render(&mut b, json!({}));
+    assert!(plain.get("visual_inspection").is_none());
+    let shown = render(&mut b, json!({"inspect_visuals":true}));
+    assert_eq!(shown["sha256"], plain["sha256"]);
+    let hidden = render(&mut b, json!({"inspect_visuals":true,"show_values":false}));
+    assert_ne!(hidden["sha256"], plain["sha256"]);
+    let on = &shown["visual_inspection"];
+    let off = &hidden["visual_inspection"];
+    assert_eq!(
+        on["text_count"].as_u64().unwrap(),
+        off["text_count"].as_u64().unwrap() + 2
+    );
+    assert_eq!(on["truncated"], false);
+    let pairs = on["text_overlaps"].as_array().unwrap();
+    for name in ["Hello", "0:0"] {
+        assert!(
+            pairs
+                .iter()
+                .any(|pair| pair["a_text"] == name && pair["b_text"] == name)
+        );
+    }
+    let collisions = |v: &Value, text: &str| {
+        v["wire_text_collisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["text"] == text)
+    };
+    assert!(collisions(on, "00"));
+    assert!(!collisions(off, "00"));
+    assert!(collisions(off, "00000000"));
+    let crop = render(
+        &mut b,
+        json!({"inspect_visuals":true,"viewport":[40,50,200,120],"zoom":2,
+        "overlays":{"electrical":true,"highlight_boxes":[{"bounds":[[10,10],[30,30]],"label":"Extra"}]}}),
+    );
+    assert_eq!(&crop["visual_inspection"], on);
+    assert_eq!(render(&mut b, json!({}))["sha256"], plain["sha256"]);
 }

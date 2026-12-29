@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use slew_core::{AgentIdKind, Kind};
 use slew_editor::{ColorScheme, Language, PointF, RectF, ThemeMode, Vec2F};
 use slew_render::{
-    headless::{RenderOptions, render_project_png_with_fonts},
+    headless::{RenderOptions, VisualInspection, render_project_png_with_fonts},
     text::Fonts,
 };
 use std::path::PathBuf;
@@ -49,6 +49,8 @@ pub struct Render {
     show_grid: Option<bool>,
     #[serde(default, deserialize_with = "supplied")]
     show_values: Option<bool>,
+    #[serde(default)]
+    inspect_visuals: bool,
     #[serde(default, deserialize_with = "supplied")]
     viewport: Option<[f32; 4]>,
     #[serde(default, deserialize_with = "supplied")]
@@ -67,6 +69,11 @@ pub struct Render {
 
 impl Render {
     pub(crate) fn execute(self, service: &Service) -> Result<Value> {
+        if self.appearance && self.inspect_visuals {
+            return Err(Error::invalid(
+                "Cannot combine appearance with inspect_visuals.",
+            ));
+        }
         if self.appearance && !self.memory_views.is_empty() {
             return Err(Error::invalid(
                 "Cannot combine appearance with memory_views.",
@@ -113,6 +120,7 @@ impl Render {
             padding: self.padding.unwrap_or(defaults.padding),
             show_grid: self.show_grid.unwrap_or(defaults.show_grid),
             show_values: self.show_values.unwrap_or(defaults.show_values),
+            inspect_visuals: self.inspect_visuals,
             viewport: self
                 .viewport
                 .map(|[x, y, w, h]| RectF::from_min_size(PointF::new(x, y), Vec2F::new(w, h))),
@@ -184,6 +192,9 @@ impl Render {
         result["height"] = image.height.into();
         let rect = image.world_viewport;
         result["world_viewport"] = json!([[rect.min.x, rect.min.y], [rect.max.x, rect.max.y]]);
+        if let Some(report) = image.visual_inspection {
+            result["visual_inspection"] = visuals(report);
+        }
         if let Some(scope) = electrical_scope {
             result["overlay_electrical_scope"] = json!(scope);
         }
@@ -200,4 +211,24 @@ impl Render {
         result["ticks"] = view.map_or(0, |v| v.ticks).into();
         Ok(result)
     }
+}
+
+fn visuals(report: VisualInspection) -> Value {
+    let bounds = |r: RectF| [[r.min.x, r.min.y], [r.max.x, r.max.y]];
+    let mut result = json!({"text_count":report.text_count,"text_overlap_count":report.text_overlap_count,
+        "wire_text_collision_count":report.wire_text_collision_count,"truncated":report.truncated});
+    result["text_overlaps"] = report
+        .text_overlaps
+        .iter()
+        .map(|v| json!({"a_text":v.a_text,"b_text":v.b_text,"bounds":bounds(v.bounds)}))
+        .collect();
+    result["wire_text_collisions"] = report
+        .wire_text_collisions
+        .iter()
+        .map(|v| {
+            let [from, to] = bounds(v.segment);
+            json!({"wire_id":v.wire_id,"text":v.text,"from":from,"to":to,"bounds":bounds(v.bounds)})
+        })
+        .collect();
+    result
 }

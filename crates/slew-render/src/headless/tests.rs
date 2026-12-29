@@ -226,3 +226,58 @@ fn b3_final_crop_measures_marker_strokes_and_badges_independently() {
     assert_eq!(image.visible_overlays, [true, true, false]);
     assert_eq!(image.clipped_captions, 1);
 }
+
+#[test]
+fn counts_all_rotated_plugin_text_intersections_beyond_sample_limits() {
+    use slew_core::{Facing, plugin::api};
+    let mut project = Project::default();
+    let circuit = &mut project.main_circuit_mut().circuit;
+    let tool = api::Tool {
+        id: "display".into(),
+        name: "Display".into(),
+        properties: vec![],
+        ports: vec![],
+        actions: vec![],
+        bounds: [[0, 0], [100, 30]],
+        graphics: vec![],
+    };
+    let mut component = Component::from_plugin(
+        api::Component {
+            plugin: "test.scene".into(),
+            version: "1".into(),
+            properties: Default::default(),
+            tool,
+        },
+        Point::new(100, 100),
+    );
+    component.facing = Facing::South;
+    let id = circuit.add_component(component);
+    let mut view = SimulationView::default();
+    let label = api::Shape::Text {
+        at: [10, 10],
+        text: "Repeated".into(),
+        size: 12,
+        color: [0, 0, 0, 255],
+    };
+    view.plugin_graphics.insert(id, vec![label; 65].into());
+    circuit.add_wire(Point::new(0, 130), Point::new(200, 130));
+    let options = RenderOptions {
+        inspect_visuals: true,
+        show_values: false,
+        ..Default::default()
+    };
+    let report = render_project_png(&project, Some(&view), &options)
+        .unwrap()
+        .visual_inspection
+        .unwrap();
+    assert_eq!(report.text_count, 65);
+    assert_eq!(report.text_overlap_count, 65 * 64 / 2);
+    assert_eq!(report.wire_text_collision_count, 65);
+    assert_eq!(report.text_overlaps.len(), 64);
+    assert_eq!(report.wire_text_collisions.len(), 64);
+    assert!(report.truncated);
+    let hit = &report.wire_text_collisions[0];
+    assert_eq!(hit.text, "Repeated");
+    assert!(hit.bounds.height() > hit.bounds.width());
+    assert_eq!(hit.segment.min.y, 130.);
+}
