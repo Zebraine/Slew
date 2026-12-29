@@ -988,6 +988,38 @@ To look for anomalies without choosing signals in advance, use `sim.run(6, captu
 
 `history="none"` omits history by default. With `history="recent"`, a disabled recorder reports `capture_enabled=False`. An enabled recorder can have no matching transitions. Each `HistoryTransition` gives the `change_kind` and links a whole port to matching graph nodes through `node_ids`. Read `related_transitions` for other terminals in this graph. History is bounded observational evidence and can be incomplete even when the graph itself fits.
 
+#### Keep sparse changes
+
+Set `edge_summary=True` in a `CaptureConfig` with a nonempty `watch`. On a fresh counter simulation, tick six is quiet. This example retains just that frame and still finds the probe change at tick five.
+
+```python
+from slew import CaptureConfig, EdgeSummary
+
+sim = project.simulation
+config: CaptureConfig = {
+    "watch": [3], "window": 1, "edge_summary": True,
+    "max_edges": 2, "include_table": True,
+}
+sim.open(capture=config)
+run = sim.run(6)
+if "capture" in run and "edge_summary" in run["capture"]:
+    edges: EdgeSummary = run["capture"]["edge_summary"]
+    if "table" in edges:
+        print(edges["table"])
+    for event in edges["events"]:
+        for change in event["changes"]:
+            signal = edges["signals"][change["signal"]]
+            print(event["tick"], signal["label"], change["before"], change["after"])
+    print(edges["total_edges"], edges["dropped_edges"])  # 3 1
+graph = sim.explain(3, history="recent")
+if "history" in graph:
+    print(graph["history"]["target_transitions"][-1]["tick"])  # 5
+```
+
+`EdgeSignalSummary` gives binary `initial` and `final` values and a `transitions` count since capture started or last reset. `boundaries_observed` includes the baseline and quiet ticks. Each `EdgeEvent` groups the `SignalEdge` entries for one changing boundary. `max_edges` bounds their combined count (1–4096, default 512). The recorder evicts whole events and clips an oversized event in watch order. Check `truncated` and `dropped_edges` before relying on a complete sequence.
+
+Both `edge_summary` and `include_table` default to false. Only supply `max_edges` or enable `include_table` with edge summaries. The [table and event format](cli.md#keep-changes-across-quiet-ticks) also applies to `sim.state()`, isolated tests, individual batch cases and `CliError.details` on deadlines and runtime faults. Recent explanations combine retained edges with the frame window and report each terminal once per boundary.
+
 ### Follow one committed bit through an instance
 
 On a fresh project, wire the high bit of a four-bit input through a splitter in a child definition. Explain the child output and check that the observed parent source is bit 3.
