@@ -1,21 +1,31 @@
 //! Optional per-runtime commit notifications. A consumer supplies net prefixes
 //! in its own instance order and drains their union at observation boundaries.
 use super::*;
-use crate::{network::Network, work::WorkSet};
+use crate::{
+    network::{Network, Route},
+    work::WorkSet,
+};
 
 #[derive(Default)]
 pub(crate) struct Changes {
     local: Option<(usize, WorkSet)>,
     // One slot can drive several inlined instances, including direct aliases
     // of an input slot. Index raw drivers, not their potentially huge fanout.
-    slots: Vec<Vec<(usize, usize)>>,
+    slots: Vec<Vec<(usize, Source)>>,
     children: Vec<Child>,
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    Direct(usize),
+    Shared(usize),
 }
 
 struct Child {
     instance: usize,
     network: Arc<Network>,
     offset: usize,
+    direct: Box<[Option<usize>]>,
     dirty: WorkSet,
 }
 
@@ -23,17 +33,17 @@ impl Changes {
     pub(crate) fn buffer_bytes(&self) -> usize {
         size_of::<Self>()
             + self.local.as_ref().map_or(0, |(_, set)| set.buffer_bytes())
-            + self.slots.capacity() * size_of::<Vec<(usize, usize)>>()
+            + self.slots.capacity() * size_of::<Vec<(usize, Source)>>()
             + self
                 .slots
                 .iter()
-                .map(|v| v.capacity() * size_of::<(usize, usize)>())
+                .map(|v| v.capacity() * size_of::<(usize, Source)>())
                 .sum::<usize>()
             + self.children.capacity() * size_of::<Child>()
             + self
                 .children
                 .iter()
-                .map(|c| c.dirty.buffer_bytes())
+                .map(|c| c.dirty.buffer_bytes() + size_of_val(&*c.direct))
                 .sum::<usize>()
     }
 
@@ -54,9 +64,14 @@ impl Changes {
 
     pub(crate) fn slot(&mut self, slot: usize) {
         if let Some(drivers) = self.slots.get(slot) {
-            for &(index, driver) in drivers {
+            for &(index, source) in drivers {
                 let child = &mut self.children[index];
-                child.network.mark_driver_nets(driver, &mut child.dirty);
+                match source {
+                    Source::Direct(net) => child.dirty.insert(net),
+                    Source::Shared(driver) => {
+                        child.network.mark_driver_nets(driver, &mut child.dirty)
+                    }
+                }
             }
         }
     }
@@ -110,14 +125,26 @@ impl ProjectSimulator {
                 changes
                     .slots
                     .resize_with(program.stats().value_slots, Vec::new);
+                // Use the same fast path as dense resolution for unaliased
+                // buses. Shared nets still resolve every driver and pull.
+                let mut direct = vec![None; count].into_boxed_slice();
                 for driver in 0..network.drivers.len() {
+                    let source = match network.route(driver) {
+                        Route::Direct { net, .. } if net >= count => continue,
+                        Route::Direct { net, .. } => {
+                            direct[net] = Some(projection.offset + driver);
+                            Source::Direct(net)
+                        }
+                        Route::Shared(_) => Source::Shared(driver),
+                    };
                     let slot = program.hidden_slot(projection.offset + driver);
-                    changes.slots[slot].push((changes.children.len(), driver));
+                    changes.slots[slot].push((changes.children.len(), source));
                 }
                 changes.children.push(Child {
                     instance: index,
                     network,
                     offset: projection.offset,
+                    direct,
                     dirty: WorkSet::reserved(count),
                 });
             } else {
@@ -168,9 +195,12 @@ impl ProjectSimulator {
             {
                 for child in &mut changes.children {
                     for &net in &child.dirty.items {
-                        let value = child.network.projected_value(net, |driver, bit| {
-                            values.hidden_bit(child.offset + driver, bit)
-                        });
+                        let value = match child.direct[net] {
+                            Some(driver) => values.hidden_drive(driver),
+                            None => child.network.projected_value(net, |driver, bit| {
+                                values.hidden_bit(child.offset + driver, bit)
+                            }),
+                        };
                         visit(child.instance, net, value, &child.network.nets[net].ports);
                     }
                     child.dirty.clear();
