@@ -1,8 +1,9 @@
 //! The names accepted by add_component and the session-independent component directory.
-use super::{builtins, edit, properties};
-use crate::Result;
+mod behavior;
+use super::{builtins, edit, geometry, properties};
+use crate::{Error, Result};
 use serde_json::{Value, json};
-use slew_core::{Gate, Kind, Parity};
+use slew_core::{Component, Gate, Kind, Parity, Point};
 
 pub(super) struct Entry {
     pub kind: Kind,
@@ -29,7 +30,7 @@ fn entries() -> impl Iterator<Item = Entry> {
         .chain(builtins::names().map(|(kind, alias)| Entry { kind, alias }))
 }
 
-pub(super) fn kind_name(name: &str) -> Option<&'static str> {
+pub(crate) fn kind_name(name: &str) -> Option<&'static str> {
     entries()
         .find(|e| {
             e.kind.name().eq_ignore_ascii_case(name)
@@ -52,30 +53,64 @@ pub(super) fn placement(name: &str) -> Result<Entry> {
         .ok_or_else(|| edit::unsupported(name))
 }
 
-pub(crate) fn catalog() -> Value {
-    let mut kinds: Vec<_> = entries().collect();
+pub(crate) fn catalog(kind: Option<&str>, compact: bool) -> Result<Value> {
+    let selected = kind
+        .map(|name| {
+            kind_name(name).ok_or_else(|| {
+                let mut error = Error::new(
+                    "invalid_argument",
+                    format!("Unknown component kind {name}."),
+                );
+                error.details["field_path"] = "kind".into();
+                error
+            })
+        })
+        .transpose()?;
+    let mut kinds: Vec<_> = entries()
+        .filter(|e| selected.is_none_or(|name| name == e.kind.name()))
+        .collect();
     kinds.sort_unstable_by_key(|entry| entry.kind.name());
     let kinds: Vec<_> = kinds
         .into_iter()
         .map(|entry| {
-            let fields = properties::fields(entry.kind);
+            let mut fields = properties::fields(entry.kind);
             let writable = !fields.is_empty();
+            let component = Component::new(entry.kind, Point::ZERO);
+            if compact {
+                fields.retain(|(key, _)| !matches!(*key, "font" | "color" | "label"));
+            }
+            let mut schema = properties::property_schema(entry.kind, &fields);
+            if compact && writable {
+                let defaults = super::component(&component)?;
+                for &(key, _) in &fields {
+                    if let Some(value) = defaults.get(key) {
+                        schema[key]["default"] = value.clone();
+                    }
+                }
+            }
             let mut descriptor = json!({
                 "name": entry.kind.name(),
                 "aliases": entry.alias.as_slice(),
                 "addable": writable,
                 "editable": writable || entry.kind == Kind::Plugin,
                 "requires_circuit_id": entry.requires_circuit_id(),
-                "properties": properties::property_schema(entry.kind, &fields),
+                "properties": schema,
             });
+            if !entry.requires_circuit_id() && entry.kind != Kind::Plugin {
+                descriptor["ports"] = geometry::ports(&component, "offset");
+                if let Some(summary) = behavior::summary(entry.kind) {
+                    descriptor["behavior"] = summary.into();
+                    descriptor["conditional_ports"] = behavior::alternatives(component);
+                }
+            }
             if entry.kind == Kind::Plugin {
                 descriptor["requires_plugin_source"] = true.into();
                 descriptor["description"] =
                     "Use plugin_catalog for tool properties and add_plugin to create an instance."
                         .into();
             }
-            descriptor
+            Ok(descriptor)
         })
-        .collect();
-    json!({"schema":1,"kinds":kinds})
+        .collect::<Result<_>>()?;
+    Ok(json!({"schema":1,"kinds":kinds}))
 }

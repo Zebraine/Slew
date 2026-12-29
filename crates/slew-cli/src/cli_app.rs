@@ -308,10 +308,11 @@ fn inspect() -> Command {
         command(
             "catalog",
             "List built-in components or describe a Wasm plugin",
-            "List component types and property schemas. Supply a Wasm module to inspect its\n\
-            manifest, ports, actions and properties.",
-            "Example\n  slew-cli inspect catalog --wasm plugins/course/course.wasm",
+            "List component properties, behavior and default ports. Measure configured ports with inspect geometry. Supply --wasm to inspect a plugin manifest.",
+            "Examples\n  slew-cli inspect catalog --kind RAM --compact\n  slew-cli inspect catalog --wasm plugins/course/course.wasm",
         )
+        .arg(option("kind", "NAME", "Filter by built-in name or alias (case insensitive)").conflicts_with("wasm"))
+        .arg(flag("compact", "Show defaults and omit font, color and label schemas").conflicts_with("wasm"))
         .arg(
             option("wasm", "PLUGIN.wasm", "Inspect this module")
                 .value_parser(value_parser!(PathBuf)),

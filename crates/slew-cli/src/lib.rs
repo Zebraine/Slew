@@ -161,7 +161,12 @@ pub enum Request {
         expected_sha256: Option<String>,
         ops: Vec<Operation>,
     },
-    ComponentCatalog {},
+    ComponentCatalog {
+        #[serde(default, deserialize_with = "supplied")]
+        kind: Option<String>,
+        #[serde(default)]
+        compact: bool,
+    },
     ComponentGeometry(project::geometry::GeometryRequest),
     PluginCatalog {
         path: PathBuf,
@@ -412,7 +417,7 @@ impl Request {
             | Self::SettingsCatalog {}
             | Self::SettingsGet { .. }
             | Self::SettingsPatch { .. }
-            | Self::ComponentCatalog {}
+            | Self::ComponentCatalog { .. }
             | Self::PluginCatalog { .. } => None,
         }
     }
@@ -551,7 +556,9 @@ impl Service {
             Request::PluginCatalog { path } => {
                 plugins::catalog(&self.resolve_path(&path)?, self.wasm_cache.as_deref())
             }
-            Request::ComponentCatalog {} => Ok(project::catalog::catalog()),
+            Request::ComponentCatalog { kind, compact } => {
+                project::catalog::catalog(kind.as_deref(), compact)
+            }
             Request::SettingsCatalog {} => Ok(settings::catalog()),
             Request::SettingsGet { config } => settings::get(&self.resolve_path(&config)?),
             Request::SettingsPatch {

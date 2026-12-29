@@ -285,7 +285,7 @@ mod tests {
     #[test]
     fn plugin_catalog_entry_requires_a_module_for_dynamic_fields() {
         let kind = Kind::Plugin;
-        let catalog = catalog::catalog();
+        let catalog = catalog::catalog(None, false).unwrap();
         let snapshot = component(&Component::new(kind, Point::ZERO));
         assert_eq!(snapshot["patchable_properties"], json!([]));
         assert_eq!(snapshot["property_types"], json!({}));

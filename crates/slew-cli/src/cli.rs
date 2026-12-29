@@ -100,7 +100,7 @@ pub fn run(
                         request,
                         Request::SettingsCatalog {}
                             | Request::SettingsGet { .. }
-                            | Request::ComponentCatalog {}
+                            | Request::ComponentCatalog { .. }
                             | Request::ComponentGeometry(_)
                             | Request::PluginCatalog { .. }
                     )

@@ -54,7 +54,10 @@ fn inspect(service: &mut Service, args: &ArgMatches) -> Result<Value> {
         ),
         "catalog" => service.call(match args.get_one::<PathBuf>("wasm") {
             Some(path) => Request::PluginCatalog { path: path.clone() },
-            None => Request::ComponentCatalog {},
+            None => Request::ComponentCatalog {
+                kind: args.get_one::<String>("kind").cloned(),
+                compact: args.get_flag("compact"),
+            },
         }),
         "geometry" => {
             let mut fields = json!({});

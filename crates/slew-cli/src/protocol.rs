@@ -136,6 +136,14 @@ fn check_binding(item: &Value, path: &str) -> Result<()> {
 
 fn check_arguments(tool: &str, args: &Value) -> Result<()> {
     named(args, "arguments")?;
+    if tool == "component_catalog" {
+        if args.get("kind").is_some_and(|v| !v.is_string()) {
+            return Err(invalid("kind", "Expected a built-in name or alias."));
+        }
+        if args.get("compact").is_some_and(|v| !v.is_boolean()) {
+            return Err(invalid("compact", "Expected a boolean."));
+        }
+    }
     if tool == "project_check"
         && let Some(scope) = args.get("scope")
         && !matches!(scope.as_str(), Some("definition" | "hierarchy"))

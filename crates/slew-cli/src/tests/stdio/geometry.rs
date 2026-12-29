@@ -603,3 +603,72 @@ fn w7_geometry_measures_multiline_ink_and_rejects_bad_label_modes() {
     }
     peer.finish();
 }
+
+#[test]
+fn compact_catalog_filters_kinds_and_describes_actual_port_variants() {
+    let mut cli = Client::start(&["serve"]);
+    let query = |kind: &str| json!({"kind":kind,"compact":true});
+    let ram = cli.data("component_catalog", query("rAm"));
+    assert_eq!(
+        ram,
+        command(&["inspect", "catalog", "--kind", "RAM", "--compact"])
+    );
+    assert_eq!(ram["kinds"].as_array().unwrap().len(), 1);
+    let kind = &ram["kinds"][0];
+    assert_eq!(kind["name"], "RAM");
+    assert!(kind["behavior"].as_str().unwrap().contains("simple=false"));
+    let props = &kind["properties"];
+    assert_eq!(props["simple"]["default"], true);
+    assert_eq!(props["select_high"]["default"], false);
+    assert_eq!(props["interface"]["default"], "shared_sync");
+    assert_eq!(
+        props["interface"]["enum"],
+        json!(["shared_sync", "shared_async", "separate"])
+    );
+    assert_eq!(
+        kind["ports"],
+        cli.data(MEASURE, json!({"kind":"RAM"}))["ports"]
+    );
+    for case in kind["conditional_ports"].as_array().unwrap() {
+        let measured = cli.data(MEASURE, json!({"kind":"RAM","properties":case["when"]}));
+        let names: Vec<_> = measured["ports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| &p["name"])
+            .collect();
+        assert_eq!(case["ports"], json!(names));
+        if case["when"]["interface"] == "separate" {
+            assert_eq!(
+                case["ports"],
+                if case["when"]["simple"] == true {
+                    json!(["data", "addr", "in", "clk"])
+                } else {
+                    json!(["data", "addr", "in", "sel", "clk", "str", "clr"])
+                }
+            );
+        }
+    }
+    let compact = cli.data("component_catalog", json!({"compact":true}));
+    for entry in compact["kinds"].as_array().unwrap() {
+        for (key, schema) in entry["properties"].as_object().unwrap() {
+            assert!(!matches!(key.as_str(), "font" | "color" | "label"));
+            assert!(schema.get("default").is_some(), "{} {key}", entry["name"]);
+        }
+    }
+    let alias = cli.data("component_catalog", query("shiftregister"));
+    assert_eq!(alias["kinds"][0]["name"], "Shift Register");
+    assert_eq!(
+        tool_error(&cli.tool("component_catalog", query("missing")))["code"],
+        "invalid_argument"
+    );
+    let output = std::process::Command::new(super::BIN)
+        .args(["inspect", "catalog", "--kind", "missing"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        tool_error(&serde_json::from_slice(&output.stdout).unwrap())["code"],
+        "invalid_argument"
+    );
+}

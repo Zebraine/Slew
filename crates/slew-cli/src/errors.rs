@@ -19,7 +19,10 @@ pub(crate) const CODES: &[(&str, &str)] = &[
         "The circuit interfaces cannot be compared.",
     ),
     ("invalid_action", "The plugin does not accept this action."),
-    ("invalid_argument", "The plugin action argument is invalid."),
+    (
+        "invalid_argument",
+        "The component kind or plugin action argument is invalid.",
+    ),
     (
         "invalid_arguments",
         "Check the command, options, policy or tool input schema.",

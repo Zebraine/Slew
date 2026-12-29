@@ -153,7 +153,7 @@ fn write_visual_bounds(
     max - min
 }
 
-fn ports(c: &Component, coordinate: &str) -> Value {
+pub(super) fn ports(c: &Component, coordinate: &str) -> Value {
     c.ports()
         .into_iter()
         .enumerate()

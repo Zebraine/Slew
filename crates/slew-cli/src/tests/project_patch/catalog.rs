@@ -6,7 +6,10 @@ use std::collections::BTreeSet;
 #[test]
 fn catalog_names_are_unique_and_all_statically_addable_kinds_can_be_placed_by_name_or_alias() {
     let catalog = Service::default()
-        .call(Request::ComponentCatalog {})
+        .call(Request::ComponentCatalog {
+            kind: None,
+            compact: false,
+        })
         .unwrap();
     assert_eq!(catalog["schema"], 1);
     let kinds = catalog["kinds"].as_array().unwrap();
@@ -139,7 +142,10 @@ fn assert_schema_value(spec: &Value, v: &Value) {
 #[test]
 fn catalog_trigger_vocabularies_match_patches_and_the_file_codec() {
     let catalog = Service::default()
-        .call(Request::ComponentCatalog {})
+        .call(Request::ComponentCatalog {
+            kind: None,
+            compact: false,
+        })
         .unwrap();
     let kinds = catalog["kinds"].as_array().unwrap();
     let mut f = Fixture::new(SOURCE);
@@ -174,7 +180,10 @@ fn catalog_trigger_vocabularies_match_patches_and_the_file_codec() {
 #[test]
 fn schema_exposes_codec_limits_and_validates_partial_font_rgba_and_splitter_mapping() {
     let catalog = Service::default()
-        .call(Request::ComponentCatalog {})
+        .call(Request::ComponentCatalog {
+            kind: None,
+            compact: false,
+        })
         .unwrap();
     let fields = |name: &str| {
         &catalog["kinds"]
@@ -252,7 +261,10 @@ fn schema_exposes_codec_limits_and_validates_partial_font_rgba_and_splitter_mapp
 #[test]
 fn memory_programming_and_terminal_schemas_describe_only_persistent_fields() {
     let catalog = Service::default()
-        .call(Request::ComponentCatalog {})
+        .call(Request::ComponentCatalog {
+            kind: None,
+            compact: false,
+        })
         .unwrap();
     let fields = |name: &str| {
         &catalog["kinds"]
