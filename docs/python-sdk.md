@@ -110,7 +110,7 @@ with managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="logic
             width=100, height=60, title="Buffer", pin_labels=True,
             ports=[AppearancePort(a, "west", 30), AppearancePort(b, position=(100, 30))],
         )
-        child.partition([PartitionGroup("Pair", [first, last])])
+        child.partition([PartitionGroup("Pair", [first, last], appearance={})])
 
         top = batch.circuit(1)
         src = top.add("Pin", (40, 80), label="A")
@@ -217,7 +217,7 @@ preview = project.patch(saved, dry_run=True)
 
 ### Review chosen placements and cuts
 
-On a fresh native project, build a prefix containing aliased components. `project.plan(op, after=...)` takes a `PlanOp` and a `PatchBuilder` or a sequence of preceding edits. `pop_plan()` removes the last plannable operation from the builder and returns it for review. No call to `plan` commits a change, reserves IDs, touches disk or invalidates a simulation or checkpoint.
+On a fresh native project, build a prefix containing aliased components. `project.plan(op, after=...)` takes a `PlanOp` and a `PatchBuilder` or a sequence of preceding edits. `pop_plan()` removes the last plannable operation from the builder and returns it for review. Planning can read external inputs such as ROM files and plugin modules. It leaves the document, issued IDs, simulation and checkpoints unchanged.
 
 ```python
 from slew import Boundary, CircuitBuilder, PatchBuilder
@@ -231,7 +231,7 @@ y = sheet.add("Pin", (400, 100), label="Y", alias="out", output=True, facing="we
 sheet.layout(columns=[[gate], [y]], pinned=[a], keep_facing=[gate])
 layout_op = patch.pop_plan()
 layout = project.plan(layout_op, after=patch)
-print(layout["proposal"]["ordered_columns"], layout["proposal"]["placements"])
+print(layout["proposal"].get("ordered_columns"), layout["proposal"].get("placements"))
 ```
 
 Explicit columns cover every unpinned component once. The inner lists determine row order. Compare `inferred_columns` with `ordered_columns`, `empty_levels` and `displaced_edges`. For each placement, inspect `position`, `facing`, `rotated`, `reason`, `obstacle` and `fallback_reason`. Components outside the assigned ordering have `column=None` and `row=None` even if they had inferred indices. To accept selected placements, add `sheet.move(ref, placement["position"])` and any desired rotations with `sheet.update(ref, {"facing": placement["facing"]})` to the original prefix. Preview manual moves because they can reroute wires. For whole-sheet replay use the [layout wire policy](#tune-a-circuit).
@@ -257,22 +257,29 @@ parent.extract(
     ],
 )
 cut_op = edits.pop_plan()
-ops = (*prefix, *edits.ops, cut_op)
-plan = project.plan(cut_op, after=ops[:-1])
+before_cut = (*prefix, *edits.ops)
+plan = project.plan(cut_op, after=before_cut)
 cut = plan["proposal"]
-print(cut["boundaries"], cut["moved_components"], cut["budget"])
+print(cut.get("boundaries"), cut.get("moved_components"), cut.get("budget"))
 assert project.session_id == plan["session_id"]
+assert "resolved_op" in plan
+ops = (*before_cut, plan["resolved_op"])
 revision = plan["base_revision"]
-preview = project.patch(ops, dry_run=True, guard={"revision": revision})
-assert preview["changes"][-1]["slots"] == cut["slots"]
+preview = project.patch(ops, dry_run=True, guard={"revision": revision}, inspect=["diff"])
+change = preview["changes"][-1]
+assert change["op"] == "extract_subcircuit"
+assert change["slots"] == cut.get("slots")
 committed = project.patch(ops, guard={"revision": revision})
+assert committed["changes"] == preview["changes"]
 ```
 
-A cut proposal shows `candidate_ids`, exclusions and reasons, original ports, drivers and exact splitter bit mappings, directions, widths, generated labels, child positions, instance position and symbol slots. Review the number selected separately from generated Pins in `budget`. Routing both sides happens during preview and application. A legal proposal can still fail with `route_blocked`. In that case change the constraints and review again. Never submit an entire proposal as an operation. Copy only approved input fields. A stale `guard["revision"]` raises `CliError` with code `conflict`.
+Review `proposal` for the selected components, exclusions, original ports, drivers, pulls, Splitter bit mappings and inferred fields. The `budget` separates selected components and generated Pins. Counts for future routes are unknown. A legal proposal can still fail during preview with `route_blocked` or a budget error. Inspect `change["child_after"]` and `change["routing"]` for the routed counts and results on each side.
 
-For `sheet.partition` read `proposal["extracted"]` and translate the candidate IDs to `sheet.component(i)`. Use disjoint `PartitionGroup(name, refs, boundaries=..., position=..., appearance=...)` for replay. Each group uses the same boundary options as `extract`. Plans review all groups on the original sheet. Constrain instance positions if they matter and use the guarded preview to check sequential placement and identities.
+Replay the returned `resolved_op` unchanged. Its approval covers the session, base revision, preceding operations, resolved edit and external inputs. Changing the prefix, membership, group order, package, routing policy or input files requires a fresh plan. A stale revision or mismatched approval raises `CliError` with code `conflict`. Preview and commit the same operations. Approval is an optimistic check that leaves external files unlocked.
 
-- Choose one `Boundary` per constrained net using an original port. The plan's `endpoint` is a suitable selector for the mapping form. Optional `bits` and `output` must match the child Pin. Ambiguous selectors, duplicate bindings, conflicting drivers across the cut and incompatible widths reject the patch.
+Choose `appearance={"kind": "default"}` for a native interface or pass package fields such as `appearance={}` for a generated box. Supply this choice for each `extract` and `PartitionGroup`. Every group resolves against the same original sheet. The host places all instances on one staged parent in request order before routing. Use `proposal.get("extracted", [])` to inspect each group. The `parent_link` on a shared cut identifies the one group and boundary that routes the parent net. Only one outside guide may constrain that link.
+
+- Choose one `Boundary` per constrained net using an original port. Supply `bits` for an unknown width and `output` when neither side drives. True means the child drives the parent. Known widths and drivers must agree with explicit choices. Conflicting drivers, duplicate bindings and ambiguous selectors reject the patch.
 - `pin_at` uses child coordinates. `position` places the parent instance. Both use the 10-unit grid within ±1,000,000. `symbol_at` uses drawing coordinates on the box edge. Default symbols can have off-grid drawing positions. Leave these implicit or choose a custom package and explicit legal slots. For a partial set of slots, include `"require_all_pins": False` in the package.
 - Supply literal guide mappings starting at the generated Pin in the child or the instance contact in the parent. Use a trunk for more than one other contact, up to 63 per side. A guide requires wires. Omitting the guides uses the same routing policy on both sides. The [protocol guide](cli.md#review-a-proposal-before-routing) lists the proposal fields and budgets.
 
@@ -309,7 +316,7 @@ The batch indexes the result once without another host call. An alias, local ID 
 | `reset_appearance()`, `extract(name, refs, ...)` | `reset_appearance`, `extract_subcircuit` |
 | `rename(name)`, `delete_definition()`, `set_main()` | `rename_circuit`, `remove_circuit`, `set_main_circuit` |
 
-For example, `batch.patch.move_component((200, 60), owner=1, target=3)` uses the same host rerouting as `sheet.move`. Apply related properties in one `update`. Extraction returns the new child editor and accepts `alias`, `instance_alias` and `position`. An immediately following appearance edit can set the child geometry before parent reconnection. Resetting appearance preserves existing parent wire coordinates. The host rejects deletion of a referenced definition.
+For example, `batch.patch.move_component((200, 60), owner=1, target=3)` uses the same host rerouting as `sheet.move`. Apply related properties in one `update`. Extraction returns the new child editor and accepts `alias`, `instance_alias` and `position`. The inline appearance determines the child geometry before routing. Any later appearance edit preserves existing parent wire coordinates, even in the same batch. The host rejects deletion of a referenced definition.
 
 For Wasm values, select a tool explicitly from `client.plugin_catalog(path)["tools"]` and call `tool_properties(tool, {"capacity": 8})` for a tool declaring that integer. The helper checks exact booleans, integer ranges and choice strings against the catalog and returns only the supplied properties as strings. Booleans cannot stand in for integers. Pass that result as `props` or use raw strings directly. The host validates the merged values. Look for `property`, `expected`, `received` and `tool` in validation errors.
 
@@ -562,7 +569,31 @@ assert preview["changes"][-1] == plan["proposal"]
 
 The default origin is `(40, 40)`. Column and row gaps default to 100 and 60 and accept multiples of 10 from 20 to 1000. Unlisted Text stays fixed unless you request `text="header"` or `"flow"`. Single-use Constant, Power and Ground sources stay in flow unless you request `single_fanout="nearby"` or `"nearby_or_flow"`. Required nearby placement fails if no offset fits. The second mode allows fallback. See [placement constraints](cli.md#constrain-placement) for grid limits, option defaults and failure evidence.
 
-Partition explicit disjoint groups after routing. To infer groups, omit `groups` and set `SubcircuitPolicy(auto_subcircuits=True)` or a sheet limit. Generated names start at `Block_1` unless you supply `name_prefix`. Automatic budgets default to 128 components and 32 external ports per child. Valid overrides are 16–2000 components and 2–128 ports.
+### Review automatic partitions
+
+To specify mandatory membership, pass disjoint groups such as `sheet.partition([PartitionGroup("Pair", [first, last], appearance={})])`. Use `project.plan` for automatic selection. Inference is a `PlanOp` only. Both dry runs and commits require explicit groups. A builder can prepare inference with `sheet.partition(appearance=..., policy=...)` followed by `pop_plan()` before submitting the batch.
+
+```python
+from slew import PlanOp
+
+request: PlanOp = {
+    "op": "auto_partition", "circuit": 1,
+    "appearance": {"kind": "default"},
+    "policy": {"subcircuits": {"max_external_ports": 8}},
+    "eligibility": {"include_kinds": ["LED"], "exclude_kinds": ["Clock"]},
+}
+review = project.plan(request)
+proposal = review["proposal"]
+print(proposal.get("limits"), proposal.get("inference"), proposal.get("exclusions"))
+if "resolved_op" in review:
+    trial = project.patch([review["resolved_op"]], dry_run=True,
+                          guard={"revision": review["base_revision"]})
+    print(trial["changes"])
+```
+
+`SubcircuitPolicy(auto_subcircuits=True)` or either limit triggers inference. Generated names start at `Block_1` unless you supply `name_prefix`. The effective limits default to 128 components and 32 external ports per child. Valid overrides are 16–2000 components and 2–128 ports. The host counts generated Pins and rechecks limits after routing adds Tunnels.
+
+Use `include_kinds`, `exclude_kinds`, `include` and `exclude` to change the [safe defaults](cli.md#infer-groups-before-applying-a-partition). Inclusion allows a candidate to participate. Each attempt reports its seed, ordered candidates, scores and failed budgets. Review `impacts` for UI changes and relative instance paths when moving controls, displays or plugins. Text needs explicit group membership. Pins stay in their source and named Tunnels must remain together. An empty review lists exclusions and omits `resolved_op`.
 
 ## Inspect and simulate
 

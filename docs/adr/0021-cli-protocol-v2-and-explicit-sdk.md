@@ -31,11 +31,13 @@ Use one `guard` for planning, patching, saving and conversion. Its optional fiel
 | W10 | Explicit comparison and evaluation contracts |
 | W11 | Final migration, integration and release verification |
 
+W5 supersedes the delayed parent reconnection in [ADR 0008](0008-agent-native-authoring.md). Extraction installs its inline appearance and verifies both routes in one operation. Every later appearance edit preserves wire coordinates. Plan all groups together against the normalized source, reserving placements on a shared parent in request order. Inference is available during planning. Patches require explicit membership, which can come from a resolved plan.
+
 Script authors continue to choose routing and layout policies. Native `.lrs` v1, component schema numbering, Wasmtime ABI 5, Stable simulation, host preferences and configuration patch hashes remain independent. Keep the headless crate boundaries and safe Rust requirements.
 
 ## Consequences
 
-Older clients must pin the previous binary and matching SDK until migrated. Roll back both together. There is no Protocol 1 adapter or automatic negotiation. A preview does not establish a lock on dependencies. A verified replay would also have to bind all external inputs it reads.
+Older clients must pin the previous binary and matching SDK until migrated. Roll back both together. There is no Protocol 1 adapter or automatic negotiation. A preview does not establish a lock on dependencies. A resolved cut checks its session and revision, typed prefix and choices, ROM inputs and plugin dependencies again at replay. This optimistic check cannot prevent a concurrent file change.
 
 ## Verification
 
