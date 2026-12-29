@@ -4,7 +4,7 @@ use crate::{MAC, popup::Popup};
 use rune::{Ime, Key, KeyEvent, Mods, Tx, WakeKey};
 use slew_app::{
     DesktopSession, Layout, MAINTENANCE_INTERVAL, Preferences, Trigger, WorkspaceState,
-    dialogs::{DialogState, ExportPreview, Response, settings::Op},
+    dialogs::{DialogState, ExportPreview, HostDialog, Response, settings::Op},
     input::{self, Composition, HoverState, KeyAction, KeyModifiers, Pointer, PointerButton},
     inspector::Number,
     menus,
@@ -224,12 +224,20 @@ impl State {
             self.shell.number_preview = None;
             self.m.commands().finish_edit();
         }
+        let was_loading = self.session.loading();
         let req = drain_requests(
             &mut self.m,
             &mut self.panels,
             &mut self.shell.opened,
             &mut self.shell.cancel,
         );
+        let returning = req.responses.last().and_then(|(dialog, _)| {
+            let row = match dialog {
+                HostDialog::PluginPicker { index, .. } => Some(*index),
+                _ => None,
+            };
+            dialog.picker().map(|picker| (picker.mode, row))
+        });
         let layout = Layout {
             window: self.host.update(self.visible, &req.preferences),
             panels: self.shell.layout.take().unwrap_or(self.m.layout),
@@ -239,8 +247,12 @@ impl State {
             self.host.set_title(u.title);
             self.doc = u.document;
             if u.replaced {
+                self.edit = None;
+                self.ime.unmark();
+                self.pointer = Default::default();
                 self.panels.reset();
                 self.shell.reset();
+                self.shell.reset_pointer = true;
                 self.recenter();
             }
             self.jobs(u.analysis);
@@ -250,6 +262,17 @@ impl State {
                     .dialog(|| ExportPreview::new(self.view.camera, self.m.settings.show_grid))
             {
                 self.present_host(host);
+                if let Some((mode, row)) = returning {
+                    self.restore_picker_focus(mode, row);
+                }
+            }
+            if !was_loading
+                && self.session.loading()
+                && !self.panels.open()
+                && self.shell.modal.is_none()
+            {
+                self.shell.initial_focus = Some("dismiss".into());
+                self.shell.reset_pointer = true;
             }
             if std::mem::take(&mut self.m.appearance.fit_requested) {
                 self.fit = true;
@@ -360,6 +383,16 @@ impl State {
         }
         self.launch_native_dialog(tx);
         self.shell.flush(tx);
+        if std::mem::take(&mut self.shell.reset_pointer) {
+            tx.cancel_pointer();
+        }
+        if let Some(id) = self.shell.initial_focus.take()
+            && self.blocked()
+            && self.edit.is_none()
+            && !self.native_dialog_active()
+        {
+            tx.focus_in_and_reveal("dialog", id, true);
+        }
         // Home, End and repeated issue jumps can target the same row after
         // a wheel scroll. Rune's selection reveal only fires on a key change.
         if let Some(row) = self.panels.grid.reveal.take() {
@@ -478,7 +511,8 @@ impl State {
         });
     }
     pub fn act(&mut self, a: Action, at: [f32; 2]) {
-        if self.native_dialog_active() {
+        if self.native_dialog_active() || matches!(&a, Action::Panel(e) if !self.panels.enabled(e))
+        {
             return;
         }
         if matches!(
@@ -542,6 +576,7 @@ impl State {
             Effect::PanelEvent(e) => self.panel(e),
             Effect::OpenDialog(d) => {
                 if self.panels.open_page(&mut self.m, d, self.doc.partial) {
+                    self.shell.reset_pointer = true;
                     self.shell.opened.push(d)
                 }
             }
@@ -571,6 +606,9 @@ impl State {
         self.update_hover();
     }
     pub fn setting(&mut self, op: Op) {
+        if matches!(op, Op::Confirm(Some(_))) {
+            self.shell.initial_focus = Some("keepSettings".into());
+        }
         self.shell.reassign = None;
         self.edit = None;
         let layout = self.m.layout;
@@ -584,6 +622,17 @@ impl State {
         self.m.apply_settings(s);
         self.sync(Trigger::Workspace);
     }
+    /// The header is an explicit choice. Escape deliberately has no
+    /// equivalent for the unowned startup recovery copy.
+    pub fn dismiss_dialog(&mut self) {
+        if matches!(self.panels.host, Some(HostDialog::Recovery(_))) {
+            self.sync(Trigger::Close);
+        } else if !self.panels.open() && self.shell.modal.is_none() && self.session.loading() {
+            self.act(Action::CancelLoad, [0.; 2]);
+        } else {
+            self.dismiss();
+        }
+    }
     pub fn dismiss(&mut self) {
         if self.popup.take().is_some() {
             return;
@@ -596,9 +645,18 @@ impl State {
             }
         } else if self.shell.modal.take().is_some() {
             self.sync(Trigger::Workspace)
-        } else if self.panels.page.is_some() && self.panels.request_close() {
-            self.panels.close_page(&mut self.m);
-            self.sync(Trigger::Workspace);
+        } else if let Some(page) = self.panels.page {
+            if self.panels.request_close() {
+                self.panels.close_page(&mut self.m);
+                self.sync(Trigger::Workspace);
+            } else {
+                let key = match page {
+                    slew_app::workspace::Dialog::Memory { .. } => "clear",
+                    _ if self.panels.discard => "keep",
+                    _ => "dismiss",
+                };
+                self.shell.initial_focus = Some(key.into());
+            }
         }
     }
     fn text(&mut self, text: &str) -> bool {
@@ -688,11 +746,21 @@ impl State {
             return true;
         }
         if down && matches!(e.key, Key::Escape) {
-            if self.session.loading() && self.panels.host.is_none() {
+            if let Some(HostDialog::Libraries(manager)) = &self.panels.host
+                && matches!(
+                    manager.page,
+                    slew_app::dialogs::libraries::Page::Preview { .. }
+                )
+            {
+                self.answer(Response::Library(slew_app::dialogs::libraries::Op::Project));
+                return true;
+            }
+            if self.session.loading() && !self.panels.open() && self.shell.modal.is_none() {
                 self.act(Action::CancelLoad, [0.; 2]);
                 return true;
             }
             if self.panels.host.is_none()
+                && self.shell.modal.is_none()
                 && self.panels.page == Some(slew_app::workspace::Dialog::Settings)
                 && self.panels.settings.escape()
             {

@@ -2,12 +2,14 @@ use super::*;
 
 #[derive(Default)]
 pub struct Ring {
-    stops: std::cell::RefCell<Vec<Stop>>,
+    stops: std::cell::RefCell<Vec<(Stop, String)>>,
     pub active: Option<Stop>,
     issue: Option<usize>,
 }
 #[derive(Clone, PartialEq)]
 pub enum Stop {
+    Dismiss,
+    Listing,
     Respond(Response),
     Field(Input),
     Preview(preview::Op),
@@ -31,7 +33,14 @@ impl Ring {
                     .unwrap_or_else(|| tr("Damaged recovery snapshot").into()),
             )),
             d if d.picker().is_some() => None,
-            _ => Some(Stop::Respond(Response::Cancel)),
+            HostDialog::Unsaved
+            | HostDialog::ConfirmLegacy(_)
+            | HostDialog::Replace(_)
+            | HostDialog::ReplaceImage(_)
+            | HostDialog::ReplaceSettings(_)
+            | HostDialog::ImportSettings { .. }
+            | HostDialog::Plugins(_) => Some(Stop::Respond(Response::Cancel)),
+            _ => Some(Stop::Dismiss),
         };
         Self {
             active,
@@ -43,6 +52,7 @@ impl Ring {
 pub enum Step {
     Ignore,
     Handled,
+    Dismiss,
     Focus(Stop),
     Dispatch(Event),
 }
@@ -51,10 +61,10 @@ impl Ring {
     pub fn begin_frame(&self) {
         self.stops.borrow_mut().clear();
     }
-    pub fn register_field(&self, input: Input) {
-        self.stops.borrow_mut().push(Stop::Field(input));
+    pub fn register_stop(&self, id: &str, stop: Stop) {
+        self.stops.borrow_mut().push((stop, id.to_owned()));
     }
-    pub fn register(&self, event: &Event, editing: bool) -> bool {
+    pub fn register(&self, id: &str, event: &Event) {
         let stop = match event {
             Event::Respond(r) => Stop::Respond(r.clone()),
             Event::Settings(settings::Op::Copy(path)) => Stop::Copy(path.clone()),
@@ -64,11 +74,26 @@ impl Ring {
             Event::Memory(memory::Op::Write(slew_editor::memory::Edit::Clear)) => Stop::Clear,
             Event::Pla(pla::Op::Discard) => Stop::Discard,
             Event::Picker(op) => Stop::Picker(op.clone()),
-            _ => return false,
+            _ => return,
         };
-        let active = !editing && self.active.as_ref() == Some(&stop);
-        self.stops.borrow_mut().push(stop);
-        active
+        self.register_stop(id, stop);
+    }
+    /// Repeated row actions have local widget keys. Keep the row scope
+    /// with the semantic command when moving native focus.
+    pub fn target(&self) -> Option<(String, String)> {
+        let active = self.active.as_ref()?;
+        let stops = self.stops.borrow();
+        let (_, key) = stops.iter().find(|(s, _)| s == active)?;
+        let scope = match active {
+            Stop::Respond(Response::Library(
+                libraries::Op::Preview(i)
+                | libraries::Op::Relink(i)
+                | libraries::Op::Detach(i)
+                | libraries::Op::Add(i),
+            )) => format!("library{i}"),
+            _ => "dialog".into(),
+        };
+        Some((scope, key.clone()))
     }
     pub fn step(&mut self, k: &str, shift: bool, field: Option<Input>) -> Step {
         let tab = matches!(k, "tab" | "iso_left_tab");
@@ -79,9 +104,13 @@ impl Ring {
         let stops = self.stops.borrow();
         let n = stops.len();
         if n == 0 {
-            return if tab { Step::Handled } else { Step::Ignore };
+            return if tab || current.is_some() && matches!(k, "enter" | "space") {
+                Step::Handled
+            } else {
+                Step::Ignore
+            };
         }
-        let pos = stops.iter().position(|v| Some(v) == current.as_ref());
+        let pos = stops.iter().position(|(v, _)| Some(v) == current.as_ref());
         if tab || matches!(k, "left" | "right") {
             let prev = k == "left" || k == "iso_left_tab" || tab && shift;
             let index = if prev {
@@ -89,16 +118,44 @@ impl Ring {
             } else {
                 pos.map_or(0, |i| (i + 1) % n)
             };
-            let next = stops[index].clone();
+            let next = stops[index].0.clone();
 
             self.active = Some(next.clone());
             return Step::Focus(next);
         }
-        if !matches!(k, "enter" | "space") || pos.is_none() {
+        if !matches!(k, "enter" | "space") || current.is_none() {
             return Step::Ignore;
         }
+        if pos.is_none() {
+            // A disappearing or disabled button must not fall through to
+            // the picker's default action on the same key press.
+            return Step::Handled;
+        }
         drop(stops);
+        // Destructive operations require an explicit click or Space, even
+        // when a repeat of Enter lands on a newly opened confirmation.
+        if k == "enter"
+            && matches!(
+                current,
+                Some(
+                    Stop::Clear
+                        | Stop::Discard
+                        | Stop::Respond(
+                            Response::Discard
+                                | Response::Replace
+                                | Response::Import
+                                | Response::Bundle(bundle::Op::Import | bundle::Op::Export)
+                                | Response::Library(
+                                    libraries::Op::Apply | libraries::Op::Detach(_)
+                                )
+                        )
+                )
+            )
+        {
+            return Step::Handled;
+        }
         let event = match current {
+            Some(Stop::Dismiss) => return Step::Dismiss,
             Some(Stop::Respond(r)) => Event::Respond(r),
             Some(Stop::Copy(path)) => Event::Settings(settings::Op::Copy(path)),
             Some(Stop::NextError) => Event::NextError,
@@ -198,8 +255,8 @@ mod tests {
     #[test]
     fn ring_wraps_and_dispatches_only_current_stops() {
         let mut ring = Ring::new(&HostDialog::Unsaved);
-        ring.register(&Event::Respond(Response::Cancel), false);
-        ring.register(&Event::Respond(Response::Save), false);
+        ring.register("cancel", &Event::Respond(Response::Cancel));
+        ring.register("save", &Event::Respond(Response::Save));
         for (key, back, response) in [
             ("tab", false, Response::Save),
             ("right", false, Response::Cancel),
@@ -215,7 +272,7 @@ mod tests {
             Step::Dispatch(Event::Respond(Response::Cancel))
         ));
         ring.begin_frame();
-        assert!(matches!(ring.step("space", false, None), Step::Ignore));
+        assert!(matches!(ring.step("space", false, None), Step::Handled));
     }
     #[test]
     fn recovery_copy_focus_survives_preceding_controls() {
@@ -225,15 +282,42 @@ mod tests {
             ..Default::default()
         }));
         let copy = Event::Settings(settings::Op::Copy("details".into()));
-        assert!(ring.register(&copy, false));
+        ring.register("copyDetails", &copy);
+        assert_eq!(ring.target().unwrap().1, "copyDetails");
         ring.begin_frame();
-        ring.register_field(Input::Name);
-        assert!(ring.register(&copy, false));
+        ring.register_stop("dismiss", Stop::Dismiss);
+        ring.register("copyDetails", &copy);
+        assert_eq!(ring.target().unwrap().1, "copyDetails");
         assert!(matches!(
             ring.step("enter", false, None),
             Step::Dispatch(Event::Settings(settings::Op::Copy(text))) if text == "details"
         ));
     }
+    #[test]
+    fn dismiss_and_cancel_are_distinct_and_enter_cannot_replace() {
+        let mut ring = Ring::new(&HostDialog::Replace("file.lrs".into()));
+        ring.register_stop("dismiss", Stop::Dismiss);
+        ring.register("cancel", &Event::Respond(Response::Cancel));
+        ring.register("replace", &Event::Respond(Response::Replace));
+        assert_eq!(ring.target().unwrap().1, "cancel");
+        assert!(matches!(
+            ring.step("tab", true, None),
+            Step::Focus(Stop::Dismiss)
+        ));
+        assert!(matches!(ring.step("enter", false, None), Step::Dismiss));
+        ring.step("tab", true, None);
+        assert_eq!(ring.target().unwrap().1, "replace");
+        assert!(matches!(ring.step("enter", false, None), Step::Handled));
+        assert!(matches!(
+            ring.step("space", false, None),
+            Step::Dispatch(Event::Respond(Response::Replace))
+        ));
+        ring.begin_frame();
+        ring.register_stop("dismiss", Stop::Dismiss);
+        assert!(ring.target().is_none());
+        assert!(matches!(ring.step("space", false, None), Step::Handled));
+    }
+
     #[test]
     fn next_error_skips_resolved_plugins_and_wraps() {
         let mut ring = Ring::default();

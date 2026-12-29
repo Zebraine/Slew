@@ -9,39 +9,11 @@ fn control(s: &State, t: Theme, caption: &str, key: &str, op: Op) -> El {
     event(s, t, tr(caption), key, E::Respond(R::Library(op)))
 }
 
-pub(super) fn header_action(s: &State, t: Theme, m: &Manager) -> Option<El> {
-    match &m.page {
-        Page::Project(_) => Some(control(s, t, "Check Updates", "checkUpdates", Op::Check)),
-        Page::Browse(_) => Some(control(
-            s,
-            t,
-            "Install Library File…",
-            "install",
-            Op::Install,
-        )),
-        Page::Preview { .. } => None,
-    }
-}
-
-pub(super) fn footer(s: &State, t: Theme, m: &Manager) -> El {
-    let close = event(s, t, tr("Close"), "closeManager", E::Respond(R::Cancel));
-    match &m.page {
-        Page::Project(_) | Page::Browse(_) => {
-            line().key("footer").child(el().grow(1.)).child(close)
-        }
-        Page::Preview { .. } => line()
-            .key("confirmation")
-            .child(control(s, t, "Back", "back", Op::Project))
-            .child(el().grow(1.))
-            .child(control(s, t, "Apply Update", "applyUpdate", Op::Apply))
-            .child(close),
-    }
-}
-
-pub(super) fn manager(s: &State, t: Theme, m: &Manager) -> El {
+pub(super) fn manager(s: &State, t: Theme, m: &Manager) -> DialogSpec {
     let mut body = stack();
+    let mut panes = stack();
     if !matches!(m.page, Page::Preview { .. }) {
-        let mut tabs = line().key("tabs");
+        let mut tabs = line().flex_wrap().key("tabs");
         for (key, name, op, on) in [
             (
                 "projectLibraries",
@@ -62,7 +34,12 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager) -> El {
             }
             tabs = tabs.child(tab);
         }
-        body = body.child(tabs);
+        let tool = if matches!(m.page, Page::Project(_)) {
+            control(s, t, "Check Updates", "checkUpdates", Op::Check)
+        } else {
+            control(s, t, "Install Library File…", "install", Op::Install)
+        };
+        panes = panes.child(tabs.child(el().grow(1.)).child(tool));
     }
     if let Some(notice) = &m.notice {
         body = body.child(label(t, notice).key("notice").wrap().color(t.accent_text));
@@ -115,7 +92,7 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager) -> El {
                 if let Some(error) = &r.error {
                     item = item.child(label(t, error).key("reason").wrap());
                 }
-                let mut actions = line().key("actions");
+                let mut actions = line().flex_wrap().key("actions");
                 if r.status == Status::UpdateAvailable {
                     actions =
                         actions.child(control(s, t, "Preview & Update", "preview", Op::Preview(i)));
@@ -137,7 +114,10 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager) -> El {
         }
         Page::Browse(rows) => {
             if rows.is_empty() {
-                body=body.child(label(t,tr("No libraries found. Add a directory in Settings or install a library file.")).key("empty").wrap());
+                let empty = tr(
+                    "No libraries found. Add a directory in Settings or install a library file.",
+                );
+                body = body.child(label(t, empty).key("empty").wrap());
             }
             for (i, r) in rows.iter().enumerate() {
                 let mut header = line()
@@ -181,7 +161,39 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager) -> El {
             body = body.child(preview_changes(s, t, name, diff));
         }
     }
-    body
+    if matches!(m.page, Page::Preview { .. }) {
+        let mut actions = footer(
+            vec![],
+            response("Apply Update", "applyUpdate", R::Library(Op::Apply)),
+        );
+        actions.leading = Some(control(s, t, "Back", "back", Op::Project));
+        page(
+            "libraryPreview",
+            SizeClass::Libraries,
+            "Preview & Update",
+            Body::Scroll(body),
+            Some(actions),
+        )
+    } else {
+        let list = if matches!(m.page, Page::Project(_)) {
+            "projectList"
+        } else {
+            "browseList"
+        };
+        panes = panes.child(
+            body.key(list)
+                .grow(1.)
+                .min_h(0.)
+                .scroll(ScrollSpec::default()),
+        );
+        page(
+            "libraries",
+            SizeClass::Libraries,
+            "Manage Libraries…",
+            Body::Panes(panes.key("libraries")),
+            None,
+        )
+    }
 }
 
 fn point(p: Option<slew_core::Point>) -> String {

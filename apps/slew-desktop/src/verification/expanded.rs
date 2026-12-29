@@ -157,6 +157,7 @@ fn memory_and_pla() {
             .get(7),
         0xbeef
     );
+    w.dialog_shell(&["clear", "fill", "write"]);
     w.assert_view("memory", &["hexTable", "word7", "through", "write", "fill"]);
     w.click("clear");
     assert!(w.rt.state.panels.hex.confirm.is_some());
@@ -177,7 +178,7 @@ fn memory_and_pla() {
             .get(6),
         0
     );
-    w.click("closePage");
+    w.click("dismiss");
     w.click("diagnostics");
     assert!(!w.rt.state.m.editor.simulation.view.issues.is_empty());
     w.assert_view("issues", &["diagnostics", "issue0"]);
@@ -203,9 +204,10 @@ fn memory_and_pla() {
     w.click("clear");
     w.click("undo");
     assert!(w.rt.state.panels.pla.draft().output(0, 0));
+    w.dialog_shell(&["clear", "undo", "apply"]);
     w.assert_view("pla", &["matrix", "cell0-0", "issues", "apply"]);
     w.click("issues");
-    w.click("closePage");
+    w.click("dismiss");
     assert!(w.rt.state.panels.discard);
     w.click("keep");
     w.click("apply");
@@ -279,6 +281,7 @@ fn analysis_and_build() {
         g.analysis.outputs()[0].values(),
         [Cell::Zero, Cell::One, Cell::One, Cell::Zero]
     );
+    w.dialog_shell(&["build"]);
     w.assert_view("analysis", &["truth", "value3-3", "table", "build"]);
     w.click("value0-2");
     assert_eq!(
@@ -333,8 +336,9 @@ fn analysis_and_build() {
     w.key(Key::Enter, Mods::NONE);
     assert_eq!(w.rt.state.panels.generator.analysis.inputs()[1], "Base");
     w.click("outputs");
+    w.dialog_shell(&["build"]);
     w.assert_view("generator", &["variable", "add", "outputs", "build"]);
-    w.click("closePage");
+    w.click("dismiss");
     w.close()
 }
 #[test]
@@ -344,6 +348,8 @@ fn picker_preview_and_export() {
     w.picker_ready();
     w.key(Key::Down, Mods::NONE);
     assert_eq!(w.rt.state.panels.picker().unwrap().cursor(), Some(0));
+    w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("listing")));
+    w.dialog_shell(&["cancel", "submit"]);
     w.assert_view("picker", &["listing", "breadcrumbs", "entry0", "raw"]);
     w.click("raw");
     assert!(w.rt.state.panels.picker().unwrap().raw);
@@ -381,6 +387,7 @@ fn picker_preview_and_export() {
     let v = preview(&w.rt.state);
     let size = slew_render::cpu::dimensions(v.rect.get(), v.validate().unwrap());
     assert_eq!(v.factor(), Some(1.5));
+    w.dialog_shell(&["capture"]);
     w.assert_view("preview", &["preview", "scale", "grid", "capture"]);
     assert_eq!(w.canvas.slots, 3);
     let main = &w.canvas.gpu.as_ref().unwrap().2;
@@ -391,6 +398,7 @@ fn picker_preview_and_export() {
     w.click("capture");
     w.picker_ready();
     w.click("cancel");
+    w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("capture")));
     let restored = preview(&w.rt.state);
     assert_eq!(restored.camera.offset, v.camera.offset);
     assert_eq!(restored.camera.zoom, v.camera.zoom);
@@ -406,6 +414,7 @@ fn picker_preview_and_export() {
     w.frame(None);
     assert!(matches!(w.rt.state.panels.host, Some(H::ReplaceImage(_))));
     assert_eq!(fs::read(&path).unwrap(), b"overwrite guard");
+    w.dialog_shell(&["cancel", "replace"]);
     w.assert_view("replace", &["replace", "cancel"]);
     w.click("cancel");
     assert_eq!(fs::read(&path).unwrap(), b"overwrite guard");
@@ -415,14 +424,11 @@ fn picker_preview_and_export() {
     w.click("capture");
     w.picker_ready();
     w.submit_path(&path.with_extension(""));
-    w.key(
-        Key::Tab,
-        Mods {
-            shift: true,
-            ..Mods::NONE
-        },
-    );
+    w.key(Key::Tab, Mods::NONE);
     w.key(Key::Enter, Mods::NONE);
+    assert!(matches!(w.rt.state.panels.host, Some(H::ReplaceImage(_))));
+    assert_eq!(fs::read(&path).unwrap(), b"overwrite guard");
+    w.key(Key::Text(" ".into()), Mods::NONE);
     assert_eq!(w.rt.state.m.recent(), recent);
     assert!(!w.rt.state.doc.dirty);
     assert!(matches!(
@@ -435,7 +441,7 @@ fn picker_preview_and_export() {
     let image = image::open(path).unwrap().into_rgba8();
     assert_eq!(image.dimensions(), size);
     assert!(image.pixels().any(|p| p != image.get_pixel(0, 0)));
-    w.click("cancel");
+    w.click("dismiss");
     w.close()
 }
 #[test]
@@ -494,6 +500,7 @@ fn catalogue_and_prompts() {
     assert!(!w.rt.state.shell.invalid);
     w.replace("hex", "186AD9EB");
     w.replace("channel0", "32");
+    w.dialog_shell(&["accept"]);
     w.assert_view("color", &["hex", "channel0", "channel3", "accept"]);
     w.click("accept");
     assert!(
@@ -504,6 +511,7 @@ fn catalogue_and_prompts() {
     );
     w.act(A::Tool(Tool::Select));
     w.act(A::Dialog(D::ProjectOptions));
+    w.dialog_shell(&[]);
     w.assert_view("options", &["resolve", "open1"]);
     w.click("open1");
     assert_eq!(w.rt.state.m.active_circuit(), 1);
@@ -519,17 +527,20 @@ fn catalogue_and_prompts() {
     w.click("dismiss");
     w.act(A::CustomRate);
     w.replace("rate", "64");
+    w.dialog_shell(&["accept"]);
     w.assert_view("rate", &["rate", "accept"]);
     w.click("accept");
     assert_eq!(w.rt.state.m.settings.tick_hz.get(), 64);
     w.act(A::About);
-    w.assert_view("about", &["accept", "cancel"]);
-    w.click("accept");
+    w.dialog_shell(&[]);
+    w.assert_view("about", &["dismiss"]);
+    w.click("dismiss");
     w.act(A::Project(
         w.rt.state.m.active_circuit(),
         CircuitCommand::Add,
     ));
     w.replace("name", "Example");
+    w.dialog_shell(&["accept"]);
     w.assert_view("name", &["name", "accept"]);
     w.click("accept");
     assert_eq!(w.rt.state.m.circuit_name(), "Example");
@@ -544,15 +555,17 @@ fn catalogue_and_prompts() {
         w.rt.state.m.active_circuit(),
         CircuitCommand::Remove,
     ));
+    w.dialog_shell(&["cancel", "accept"]);
     w.assert_view("remove", &["accept", "cancel"]);
     w.click("accept");
     assert_eq!(w.rt.state.m.project().circuits.len(), 1);
     w.rt.state.show(Modal::Error("Example error".into()));
     w.rt.invalidate();
     w.frame(None);
-    w.assert_view("error", &["accept"]);
+    w.dialog_shell(&[]);
+    w.assert_view("error", &["dismiss"]);
     assert!(w.rt.a11y_json().contains("Example error"));
-    w.click("accept");
+    w.click("dismiss");
     let rows = (0..2)
         .map(|i| PluginRow {
             source: slew_core::plugin::PluginSource {
@@ -570,6 +583,10 @@ fn catalogue_and_prompts() {
     w.rt.state.present_host(H::Plugins(rows));
     w.rt.invalidate();
     w.frame(None);
+    w.compact_dialog_action("nextError");
+    w.key(Key::Tab, Mods::NONE);
+    w.key(Key::Tab, Mods::NONE);
+    w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("dismiss")));
     w.click("nextError");
     assert!(w.rt.state.edit == Some(Edit::Panel(Input::Location(0))));
     w.click("nextError");
@@ -588,6 +605,7 @@ fn catalogue_and_prompts() {
     w.key(Key::Escape, Mods::NONE);
     assert!(matches!(&w.rt.state.panels.host, Some(H::Plugins(rows))
         if rows[1].location == "missing1.wasm" && rows[1].error.is_some() && !rows[1].changed));
+    w.dialog_shell(&["cancel", "apply"]);
     w.assert_view("plugins", &["location0", "nextError", "all"]);
     w.rt.state.panels.host = None;
     let mut recovery = slew_editor::RecoveryView {
@@ -610,7 +628,8 @@ fn catalogue_and_prompts() {
     });
     w.rt.invalidate();
     w.frame(None);
-    w.assert_view("notice", &["cancel"]);
+    w.dialog_shell(&[]);
+    w.assert_view("notice", &["dismiss"]);
     assert!(w.rt.a11y_json().contains("Saved copy"));
     w.key(Key::Tab, Mods::NONE);
     w.key(
@@ -620,10 +639,7 @@ fn catalogue_and_prompts() {
             ..Mods::NONE
         },
     );
-    assert!(
-        w.rt.state.panels.ring.active
-            == Some(slew_app::dialogs::host_controls::Stop::Respond(R::Cancel))
-    );
+    assert!(w.rt.state.panels.ring.active == Some(slew_app::dialogs::host_controls::Stop::Dismiss));
     w.key(Key::Enter, Mods::NONE);
     assert!(w.rt.state.panels.host.is_none());
     w.close()
@@ -706,11 +722,15 @@ fn alu_appearance() {
         poly.geometry.handles()[0] + Point::new(10, 10)
     );
     w.act(A::Generate);
+    w.dialog_shell(&["cancel", "accept"]);
     w.assert_view("generate-package", &["accept", "cancel"]);
     w.click("accept");
     assert!(w.rt.state.m.editor.session.circuit.appearance.is_some());
     w.act(A::Revert);
     assert!(w.rt.a11y_json().contains("Restore default appearance"));
+    w.key(Key::Tab, Mods::NONE);
+    w.key(Key::Enter, Mods::NONE);
+    assert!(w.rt.state.m.editor.session.circuit.appearance.is_some());
     w.click("accept");
     assert!(w.rt.state.m.editor.session.circuit.appearance.is_none());
     w.close()
@@ -790,8 +810,10 @@ fn runtime_inspector_and_ram() {
     w.click("clear");
     w.key(Key::Tab, Mods::NONE);
     w.key(Key::Enter, Mods::NONE);
+    assert!(w.rt.state.panels.hex.confirm.is_some());
+    w.key(Key::Text(" ".into()), Mods::NONE);
     w.until(|s| s.m.editor.simulation.view.memories[&ram].get(9) == 0);
-    w.click("closePage");
+    w.click("dismiss");
     assert!(!w.rt.state.doc.dirty);
     w.close()
 }
@@ -829,7 +851,9 @@ fn relink_native_plugin() {
     );
     w.key(Key::Enter, Mods::NONE);
     w.picker_ready();
+    w.dialog_shell(&["cancel", "submit"]);
     w.click("cancel");
+    w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("browse0")));
     w.click("location0");
     let clipboard = rune::clipboard::memory();
     w.rt.use_clipboard(&clipboard);
@@ -938,7 +962,7 @@ fn virtual_tables_and_picker() {
     w.visible_in("matrix", "cell0-0");
     w.key(Key::End, Mods::NONE);
     w.visible_in("matrix", "cell31-0");
-    w.click("closePage");
+    w.click("dismiss");
     w.act(A::Dialog(D::Generator));
     let mut a = Analysis::default();
     for i in 0..12 {
@@ -979,7 +1003,7 @@ fn virtual_tables_and_picker() {
             );
         }
     }
-    w.click("closePage");
+    w.click("dismiss");
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
         "target/fixtures/deep-{}/a/b/c/d/e/f/g/h/i/j/k",
         std::process::id()
@@ -1056,7 +1080,7 @@ fn import_memory_images() {
         w.picker_ready();
         w.submit_path(&invalid);
         assert!(matches!(w.rt.state.panels.host, Some(H::Message { .. })));
-        w.click("cancel");
+        w.click("dismiss");
         assert!(!w.rt.state.doc.dirty);
         w.click("import");
         w.picker_ready();
@@ -1074,7 +1098,7 @@ fn import_memory_images() {
             w.click("import");
             w.picker_ready();
             w.submit_path(&invalid);
-            w.click("cancel");
+            w.click("dismiss");
             assert_eq!(
                 w.rt.state.m.editor.simulation.view.memories[&id].get(0),
                 0xab
@@ -1121,7 +1145,7 @@ fn import_memory_images() {
         assert_eq!(w.rt.state.m.memory.address, 65503);
         w.click("next");
         assert_eq!(w.rt.state.m.memory.address, 65535);
-        w.click("closePage");
+        w.click("dismiss");
         w.close();
     }
 }
@@ -1177,9 +1201,9 @@ fn project_options_and_focus() {
     for dialog in [D::ProjectOptions, D::Generator] {
         w.act(A::Dialog(dialog));
         w.key(Key::Tab, Mods::NONE);
-        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("closePage")));
+        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("dismiss")));
         w.key(Key::Tab, Mods::NONE);
-        w.rt.update(|_, tx| assert_ne!(tx.focused(), Some("closePage")));
+        w.rt.update(|_, tx| assert_ne!(tx.focused(), Some("dismiss")));
         w.key(
             Key::Tab,
             Mods {
@@ -1187,7 +1211,7 @@ fn project_options_and_focus() {
                 ..Mods::NONE
             },
         );
-        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("closePage")));
+        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("dismiss")));
         w.key(Key::Enter, Mods::NONE);
         assert!(!w.rt.state.blocked());
     }
@@ -1210,6 +1234,16 @@ fn guarded_dialog_keys() {
         id: rom,
     }));
     w.click("clear");
+    w.dialog_shell(&["keep", "confirm"]);
+    w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("keep")));
+    w.click("word1");
+    assert_eq!(w.rt.state.m.memory.address, 0);
+    w.click("import");
+    assert!(w.rt.state.panels.host.is_none());
+    w.click("dismiss");
+    assert!(w.rt.state.panels.hex.confirm.is_none() && w.rt.state.panels.page.is_some());
+    w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("clear")));
+    w.click("clear");
     w.key(Key::Tab, Mods::NONE);
     assert!(w.rt.state.panels.ring.active == Some(Stop::Clear));
     w.key(Key::Tab, shift);
@@ -1226,21 +1260,38 @@ fn guarded_dialog_keys() {
     w.click("cell0-0");
     w.key(Key::Escape, Mods::NONE);
     assert!(w.rt.state.panels.discard);
+    w.dialog_shell(&["keep", "discard"]);
+    let draft = w.rt.state.panels.pla.draft().clone();
+    w.click("cell0-0");
+    w.key(Key::Text("0".into()), Mods::NONE);
+    assert_eq!(w.rt.state.panels.pla.draft(), &draft);
+    w.click("dismiss");
+    assert!(!w.rt.state.panels.discard && w.rt.state.panels.pla.dirty());
+    w.click("dismiss");
+    w.key(Key::Tab, shift);
+    assert!(w.rt.state.panels.ring.active == Some(Stop::Dismiss));
     w.key(Key::Tab, shift);
     assert!(w.rt.state.panels.ring.active == Some(Stop::Discard));
+    w.key(Key::Enter, Mods::NONE);
+    assert!(w.rt.state.panels.discard);
     w.key(Key::Tab, Mods::NONE);
     w.key(Key::Enter, Mods::NONE);
     assert!(!w.rt.state.panels.discard);
     w.key(Key::Escape, Mods::NONE);
     w.key(Key::Tab, Mods::NONE);
-    w.key(Key::Enter, Mods::NONE);
+    w.key(Key::Text(" ".into()), Mods::NONE);
     assert!(!w.rt.state.blocked());
     w.act(A::File(F::Open));
     w.picker_ready();
     w.key(Key::Tab, shift);
-    assert!(w.rt.state.panels.ring.active == Some(Stop::Respond(R::Cancel)));
+    assert!(
+        w.rt.state.panels.ring.active == Some(Stop::Picker(slew_app::dialogs::picker::Op::Submit))
+    );
     w.key(Key::Tab, Mods::NONE);
+    assert!(w.rt.state.panels.ring.active == Some(Stop::Dismiss));
     w.key(Key::Tab, shift);
+    w.key(Key::Tab, shift);
+    assert!(w.rt.state.panels.ring.active == Some(Stop::Respond(R::Cancel)));
     w.key(Key::Enter, Mods::NONE);
     assert!(!w.rt.state.blocked());
     w.act(A::File(F::ExportImage));
@@ -1257,6 +1308,11 @@ fn guarded_dialog_keys() {
     w.rt.update(|s, _| s.sync(Trigger::Close));
     w.frame(None);
     assert!(matches!(w.rt.state.panels.host, Some(H::Unsaved)));
+    w.dialog_shell(&["discard", "cancel", "save"]);
+    w.key(Key::Tab, shift);
+    w.key(Key::Enter, Mods::NONE);
+    assert!(matches!(w.rt.state.panels.host, Some(H::Unsaved)) && w.rt.state.doc.dirty);
+    w.key(Key::Tab, Mods::NONE);
     w.key(Key::Tab, Mods::NONE);
     assert!(w.rt.state.panels.ring.active == Some(Stop::Respond(R::Save)));
     w.key(Key::Tab, shift);

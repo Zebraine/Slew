@@ -291,7 +291,7 @@ fn parity_bits_and_color_drafts_commit_once() {
     assert_eq!(color(&w), [18, 171, 52]);
     w.reveal_and_click(&format!("color{i}"));
     w.replace("channel1", "23");
-    w.click("cancel");
+    w.click("dismiss");
     assert_eq!(color(&w), [18, 171, 52]);
     w.reveal_and_click(&format!("color{i}"));
     w.replace("channel1", "23");

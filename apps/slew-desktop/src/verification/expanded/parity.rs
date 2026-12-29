@@ -22,17 +22,24 @@ fn loading_banner_cancels_only_the_pending_open() {
         running.recv_timeout(Duration::from_secs(5)).unwrap();
         w.rt.invalidate();
         w.frame(None);
-        assert!(w.rt.presented("cancelLoad").is_some());
+        w.dialog_shell(&[]);
+        assert!(w.rt.presented("dismiss").is_some());
+        assert!(w.rt.elements().iter().any(|n| {
+            n.key.as_deref() == Some("dismiss")
+                && n.help
+                    .as_deref()
+                    .is_some_and(|h| h.contains("cancellation"))
+        }));
         if escape {
             w.key(Key::Escape, Mods::NONE)
         } else {
-            w.click("cancelLoad")
+            w.click("dismiss")
         }
         joined.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(!w.rt.state.session.loading());
         assert_eq!(w.rt.state.doc.path, original);
         assert!(!w.rt.state.doc.dirty);
-        assert!(w.rt.presented("cancelLoad").is_none());
+        assert!(w.rt.presented("dismiss").is_none());
     }
     w.close();
 }
@@ -229,7 +236,7 @@ fn appearance_export_uses_an_independent_camera_and_matches_the_artwork() {
     assert_eq!(fs::read(&path).unwrap(), png);
     let image = image::open(path).unwrap().into_rgba8();
     assert!(image.pixels().any(|p| p != image.get_pixel(0, 0)));
-    w.click("cancel");
+    w.click("dismiss");
     w.close();
 }
 
@@ -249,7 +256,7 @@ fn export_size_guards_and_localized_compact_picker() {
         w.click("capture");
         assert!(matches!(w.rt.state.panels.host, Some(H::ExportPreview(_))));
     }
-    w.click("cancel");
+    w.click("dismiss");
     assert!(!w.rt.state.blocked(), "invalid export cancellation");
     let files = Temp::new();
     fs::write(files.path("visible.PNG"), []).unwrap();
@@ -437,11 +444,158 @@ fn framed_png_freezes_grid_camera_scale_and_palette_before_path_selection() {
     let image = image::load_from_memory(&bytes).unwrap().into_rgba8();
     assert_eq!(image.dimensions(), slew_render::cpu::dimensions(rect, 1.5));
     assert_ne!(image[(wire.x as u32, wire.y as u32)].0, [12, 34, 56, 255]);
-    assert!(
-        image
-            .enumerate_pixels()
-            .all(|(_, y, p)| (y as f32 - wire.y).abs() < 5. || p.0 == [12, 34, 56, 255])
-    );
-    w.click("cancel");
+    if let Some((x, y, pixel)) = image
+        .enumerate_pixels()
+        .find(|(_, y, p)| (*y as f32 - wire.y).abs() >= 5. && p.0 != [12, 34, 56, 255])
+    {
+        panic!("unexpected pixel at ({x}, {y}) {pixel:?} for {rect:?}, wire {wire:?}");
+    }
+    w.click("dismiss");
+    w.close();
+}
+
+#[test]
+fn picker_modes_keep_navigation_listing_and_footer_visible_at_maximum_scale() {
+    use slew_app::dialogs::{Format, Mode, Picker};
+    use slew_editor::{SettingsFileAction, UiScale};
+    let files = Temp::new();
+    fs::create_dir(files.path("folder")).unwrap();
+    let mut w = TestWindow::new(0);
+    w.rt.state.m.settings.ui_scale = UiScale::P150;
+    w.rt.set_viewport((720., 480.), 1.);
+    for mode in [
+        Mode::Open,
+        Mode::Save(Format::Lrs),
+        Mode::Save(Format::Circ),
+        Mode::Memory,
+        Mode::ExportMemory,
+        Mode::NativeLibrary,
+        Mode::InstallLibrary,
+        Mode::Library,
+        Mode::Plugin,
+        Mode::ExportImage,
+        Mode::ExportBundle,
+        Mode::ImportBundle,
+        Mode::BundleDirectory,
+        Mode::Directory,
+        Mode::LibraryDirectory,
+        Mode::Settings(SettingsFileAction::Import),
+        Mode::Settings(SettingsFileAction::Export),
+    ] {
+        let mut picker = Picker::new(mode, files.0.clone(), "");
+        picker.install(
+            files.0.clone(),
+            Picker::scan(mode, &files.0).unwrap(),
+            &Op::Refresh,
+        );
+        w.rt.update(|s, _| s.present_host(H::Picker(picker)));
+        w.frame(None);
+        w.dialog_shell(&["cancel", "submit"]);
+        let nodes = w.rt.elements();
+        let node = |key: &str| {
+            nodes
+                .iter()
+                .find(|n| n.path.contains("/overlay/dialog/") && n.key.as_deref() == Some(key))
+                .unwrap()
+        };
+        let name = if mode.extension().is_none() {
+            "Use this folder"
+        } else if mode.saving() {
+            "Save"
+        } else {
+            "Open"
+        };
+        assert_eq!(node("submit").label.as_deref(), Some(name));
+        assert!(!node("picker").scroll_axes[1] && node("listing").scroll_axes[1]);
+        assert!(
+            node("listing").rect[3] >= ui::chrome(&w.rt.state).row,
+            "{mode:?} {:?}",
+            node("listing").rect
+        );
+        for key in ["navigation", "breadcrumbs", "filename", "submit", "listing"] {
+            assert_eq!(node(key).visible, node(key).rect, "{mode:?} {key}");
+        }
+        if mode == Mode::Save(Format::Circ) {
+            let warning = node("legacyWarning");
+            assert_eq!(warning.visible, warning.rect);
+        }
+        w.key(Key::Tab, Mods::NONE);
+        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("dismiss")));
+        w.key(Key::Tab, Mods::NONE);
+        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("up")));
+        w.key(Key::Escape, Mods::NONE);
+        assert!(!w.rt.state.blocked());
+    }
+    w.close();
+}
+
+#[test]
+fn plugin_import_picker_uses_the_shared_chooser() {
+    let mut w = TestWindow::open(example(0).with_file_name("register-file.lrs"));
+    let component =
+        w.rt.state
+            .m
+            .editor
+            .session
+            .circuit
+            .components
+            .iter()
+            .find(|c| c.label == "Register File")
+            .unwrap()
+            .id;
+    w.act(A::File(F::ImportPlugin {
+        component,
+        import: 0,
+    }));
+    assert!(matches!(
+        w.rt.state.panels.host,
+        Some(H::PluginImportPicker { .. })
+    ));
+    w.picker_ready();
+    w.dialog_shell(&["cancel", "submit"]);
+    w.click("dismiss");
+    assert!(w.rt.state.panels.host.is_none());
+    assert!(!w.rt.state.doc.dirty);
+    w.close();
+}
+
+#[test]
+fn long_file_prompts_keep_the_decision_visible_during_scroll() {
+    let mut w = TestWindow::new(0);
+    let path = PathBuf::from("a long project directory/".repeat(100)).join("file.lrs");
+    for (host, body, primary) in [
+        (H::ReplaceSettings(path.clone()), "replaceFile", "replace"),
+        (
+            H::ImportSettings { path: path.clone() },
+            "importSettings",
+            "import",
+        ),
+        (H::ConfirmLegacy(path.clone()), "legacy", "save"),
+    ] {
+        w.rt.update(|s, _| s.present_host(host));
+        w.frame(None);
+        w.dialog_shell(&["cancel", primary]);
+        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("cancel")));
+        let pinned = w.rt.presented(primary).unwrap().0;
+        let path_y = |w: &TestWindow| {
+            w.rt.elements()
+                .iter()
+                .find(|n| n.text.as_deref() == path.to_str())
+                .unwrap()
+                .rect[1]
+        };
+        let before = path_y(&w);
+        w.rt.update(|_, tx| tx.scroll_to_instant(body, 0., 200.));
+        w.frame(None);
+        assert!(path_y(&w) < before);
+        assert_eq!(w.rt.presented(primary).unwrap().0, pinned);
+        if primary != "save" {
+            w.key(Key::Tab, Mods::NONE);
+            w.key(Key::Enter, Mods::NONE);
+            w.dialog_shell(&["cancel", primary]);
+        }
+        w.key(Key::Escape, Mods::NONE);
+        assert!(w.rt.state.panels.host.is_none());
+    }
     w.close();
 }

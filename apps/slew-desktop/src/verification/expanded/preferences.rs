@@ -638,7 +638,7 @@ fn settings_transfer() {
             ..
         })
     ));
-    w.click("cancel");
+    w.click("dismiss");
     w.click("category2");
     w.pref("light");
     w.click("category8");
@@ -659,7 +659,7 @@ fn settings_transfer() {
         })
     ));
     assert_eq!(w.rt.state.m.settings, saved);
-    w.click("cancel");
+    w.click("dismiss");
     let data = fs::read_to_string(&path).unwrap();
     for bad in [
         "bad json".to_owned(),
@@ -676,7 +676,7 @@ fn settings_transfer() {
                 ..
             })
         ));
-        w.click("cancel");
+        w.click("dismiss");
         assert_eq!(w.rt.state.m.settings, saved);
     }
     w.click("dismiss");
@@ -706,6 +706,33 @@ fn autosave(w: &mut TestWindow) {
     assert!(s.m.host.recovery.can_clear(), "{:?}", s.m.host.recovery);
 }
 #[test]
+fn recovery_dismiss_exits_and_preserves_the_pair_for_the_next_window() {
+    let profile = Profile::new("recovery-close");
+    let dir = profile.0.join("recovery");
+    {
+        let mut window = profile.window();
+        autosave(&mut window);
+    }
+    let bytes = || ["current.lrs", "current.json"].map(|file| fs::read(dir.join(file)).unwrap());
+    let before = bytes();
+    let mut w = profile.window();
+    w.dialog_shell(&["discard", "recover"]);
+    assert!(w.rt.presented("exitHelp").is_some());
+    w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("recover")));
+    w.key(Key::Escape, Mods::NONE);
+    assert!(!w.rt.state.session.closed());
+    w.click("dismiss");
+    assert!(w.rt.state.session.closed() && w.rt.state.session.loader_stopped());
+    assert_eq!(bytes(), before);
+    let mut next = profile.window();
+    next.click("recover");
+    next.until(|s| !s.session.loading());
+    assert!(next.rt.state.doc.dirty && next.rt.state.m.project().named("Checkpoint").is_some());
+    assert!(next.rt.state.m.host.recovery.owned);
+    next.close();
+}
+
+#[test]
 fn recovery_guards_and_settings_clear() {
     use slew_app::dialogs::host_controls::Stop;
     for recover in [true, false] {
@@ -721,9 +748,10 @@ fn recovery_guards_and_settings_clear() {
         assert!(matches!(w.rt.state.panels.host, Some(H::Recovery(_))));
         w.key(Key::Escape, Mods::NONE);
         assert!(snapshot.exists() && matches!(w.rt.state.panels.host, Some(H::Recovery(_))));
-        w.key(Key::Tab, Mods::NONE);
-        assert!(w.rt.state.panels.ring.active == Some(Stop::Respond(R::Discard)));
+        assert!(w.rt.state.panels.ring.active == Some(Stop::Respond(R::Recover)));
         if recover {
+            w.key(Key::Enter, Mods::NONE);
+        } else {
             w.key(
                 Key::Tab,
                 Mods {
@@ -731,9 +759,11 @@ fn recovery_guards_and_settings_clear() {
                     ..Mods::NONE
                 },
             );
-            assert!(w.rt.state.panels.ring.active == Some(Stop::Respond(R::Recover)));
+            assert!(w.rt.state.panels.ring.active == Some(Stop::Respond(R::Discard)));
+            w.key(Key::Enter, Mods::NONE);
+            assert!(snapshot.exists() && matches!(w.rt.state.panels.host, Some(H::Recovery(_))));
+            w.key(Key::Text(" ".into()), Mods::NONE);
         }
-        w.key(Key::Enter, Mods::NONE);
         w.until(|s| !s.session.loading());
         assert_eq!(
             w.rt.state.m.project().named("Checkpoint").is_some(),
@@ -921,6 +951,9 @@ fn damaged_recovery_requires_explicit_discard() {
     let mut w = profile.window();
     let clipboard = rune::clipboard::memory();
     w.rt.use_clipboard(&clipboard);
+    w.dialog_shell(&["discard"]);
+    w.compact_dialog_action("copyDetails");
+    w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("copyDetails")));
     for k in [Key::Escape, Key::Escape, Key::Enter] {
         w.key(k, Mods::NONE);
         assert!(matches!(w.rt.state.panels.host, Some(H::Recovery(_))));

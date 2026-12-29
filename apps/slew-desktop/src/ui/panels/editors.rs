@@ -10,10 +10,11 @@ use slew_editor::{
     memory::{Edit as Write, MemoryEditor},
 };
 
-pub(super) fn memory(s: &State, t: Theme) -> El {
+pub(super) fn memory(s: &State, t: Theme) -> DialogSpec {
+    let render = |body, actions| page("memory", SizeClass::Wide, "Memory editor", body, actions);
     let h = &s.panels.hex;
     let Some(target) = s.m.editor.memory_import_target() else {
-        return label(t, tr("Memory unavailable"));
+        return render(Body::Scroll(label(t, tr("Memory unavailable"))), None);
     };
     let part = target.component();
     let data = if part.kind == slew_core::Kind::Ram {
@@ -25,6 +26,7 @@ pub(super) fn memory(s: &State, t: Theme) -> El {
     let page = s.m.memory.page();
     let mut c = stack().child(
         line()
+            .flex_wrap()
             .key("controls")
             .child(label(
                 t,
@@ -62,7 +64,12 @@ pub(super) fn memory(s: &State, t: Theme) -> El {
     );
     let digits = part.bits.div_ceil(4) as usize;
     let addresses = s.m.memory.addresses(cap).collect::<Vec<_>>();
-    let mut table = col().gap(3.).key("hexTable");
+    let mut table = col()
+        .gap(3.)
+        .key("hexTable")
+        .min_h(0.)
+        .grow(1.)
+        .scroll(ScrollSpec::default());
     for chunk in addresses.chunks(4) {
         let mut r = line()
             .key(format!("address{}", chunk[0]))
@@ -77,6 +84,7 @@ pub(super) fn memory(s: &State, t: Theme) -> El {
                     Action::Panel(E::Memory(M::Select(a))),
                     s.m.memory.address == a,
                 )
+                .tab_index(if s.m.memory.address == a { 0 } else { -1 })
                 .w(125.)
                 .border(1., t.control_border),
             )
@@ -85,21 +93,14 @@ pub(super) fn memory(s: &State, t: Theme) -> El {
     }
     c = c.child(table);
     if h.confirm.is_some() {
-        return c.child(
-            line()
-                .key("confirmation")
-                .child(label(t, tr("Clear all memory?")))
-                .child(event(s, t, tr("Cancel"), "keep", E::Memory(M::Cancel)))
-                .child(event(
-                    s,
-                    t,
-                    tr("Clear"),
-                    "confirm",
-                    E::Memory(M::Write(Write::Clear)),
-                )),
+        let mut actions = footer(
+            vec![panel_command("Cancel", "keep", E::Close)],
+            panel_command("Clear", "confirm", E::Memory(M::Write(Write::Clear))),
         );
+        actions.leading = Some(label(t, tr("Clear all memory?")).key("confirmation").wrap());
+        return render(Body::Panes(c.key("memory").inert()), Some(actions));
     }
-    let mut fields = line().key("memoryFields");
+    let mut fields = line().flex_wrap().key("memoryFields");
     for (i, id, name, v) in [
         (I::Address, "address", "Address", &h.address),
         (I::Last, "through", "Through", &h.through),
@@ -115,25 +116,14 @@ pub(super) fn memory(s: &State, t: Theme) -> El {
     } else if h.failed {
         c = c.child(label(t, tr("Write failed")).key("writeError"))
     }
-    c.child(
-        line()
-            .key("actions")
-            .child(event(
-                s,
-                t,
-                tr("Write"),
-                "write",
-                E::Memory(M::Write(Write::Word)),
-            ))
-            .child(event(
-                s,
-                t,
-                tr("Fill"),
-                "fill",
-                E::Memory(M::Write(Write::Range)),
-            ))
-            .child(event(s, t, tr("Clear"), "clear", E::Memory(M::Clear))),
-    )
+    let actions = footer(
+        vec![
+            panel_command("Clear", "clear", E::Memory(M::Clear)),
+            panel_command("Fill", "fill", E::Memory(M::Write(Write::Range))),
+        ],
+        panel_command("Write", "write", E::Memory(M::Write(Write::Word))),
+    );
+    render(Body::Panes(c.key("memory")), Some(actions))
 }
 fn arrows(s: &State, t: Theme, plane: usize) -> El {
     line()
@@ -157,13 +147,14 @@ fn plane_capacity(width: f32, cell: f32) -> usize {
     // Leave the row label and both sets of columns aligned, including gaps.
     ((width - 50.) / (2. * (cell + 6.))).floor().max(1.) as usize
 }
-pub(super) fn pla(s: &State, t: Theme, width: f32) -> El {
+pub(super) fn pla(s: &State, t: Theme, width: f32) -> DialogSpec {
     let p = s.panels.pla.draft();
     let (a, n, b) = p.dimensions();
     let grid = &s.panels.grid;
     let issues = pla::issues(p);
     let mut c = stack().child(
         line()
+            .flex_wrap()
             .key("controls")
             .child(label(t, format!("{}  {a}", tr("Inputs"))))
             .child(arrows(s, t, 0))
@@ -204,7 +195,7 @@ pub(super) fn pla(s: &State, t: Theme, width: f32) -> El {
         "row",
         n as usize,
         Some(grid.row),
-        304.,
+        None,
         move |s, r| {
             let grid = &s.panels.grid;
             let p = s.panels.pla.draft();
@@ -231,6 +222,11 @@ pub(super) fn pla(s: &State, t: Theme, width: f32) -> El {
                         Action::Panel(E::Pla(L::Cycle(r, j, false))),
                         (r, j) == (grid.row, grid.col),
                     )
+                    .tab_index(if (r, j) == (grid.row, grid.col) {
+                        0
+                    } else {
+                        -1
+                    })
                     .w(39.)
                     .border(
                         1.,
@@ -246,43 +242,63 @@ pub(super) fn pla(s: &State, t: Theme, width: f32) -> El {
         },
     );
     c = c.child(header).child(table);
-    if s.panels.discard {
-        return c.child(
-            line()
-                .key("confirmation")
-                .child(label(t, tr("Discard changes?")))
-                .child(event(s, t, tr("Cancel"), "keep", E::Close))
-                .child(event(s, t, tr("Discard"), "discard", E::Pla(L::Discard))),
+    let actions = if s.panels.discard {
+        c = c.inert();
+        let mut actions = footer(
+            vec![panel_command("Cancel", "keep", E::Close)],
+            panel_command("Discard", "discard", E::Pla(L::Discard)),
         );
-    }
-    if s.panels.pla_failed {
-        c = c.child(label(t, tr("Apply failed")).key("applyError"))
-    }
-    c.child(
-        line()
-            .key("actions")
-            .child(event(s, t, tr("Clear"), "clear", E::Pla(L::Clear)))
-            .child(event(s, t, tr("Undo clear"), "undo", E::Pla(L::Undo)))
-            .child(event(s, t, tr("Apply"), "apply", E::Pla(L::Apply)))
-            .child(label(t, tr("1   0   −    ·    Space    ·    ← ↑ ↓ →"))),
+        actions.leading = Some(label(t, tr("Discard changes?")).key("confirmation").wrap());
+        actions
+    } else {
+        if s.panels.pla_failed {
+            c = c.child(label(t, tr("Apply failed")).key("applyError"))
+        }
+        c = c.child(label(t, tr("1   0   −    ·    Space    ·    ← ↑ ↓ →")).key("hint"));
+        footer(
+            vec![
+                panel_command("Clear", "clear", E::Pla(L::Clear)),
+                panel_command("Undo clear", "undo", E::Pla(L::Undo)),
+            ],
+            panel_command("Apply", "apply", E::Pla(L::Apply)),
+        )
+    };
+    page(
+        "pla",
+        SizeClass::Wide,
+        "PLA editor",
+        Body::Panes(c.key("pla")),
+        Some(actions),
     )
 }
-pub(super) fn generator(s: &State, t: Theme, width: f32) -> El {
+pub(super) fn generator(s: &State, t: Theme, width: f32) -> DialogSpec {
+    let render = |body, actions| {
+        page(
+            "generator",
+            SizeClass::Wide,
+            "Combinational analysis",
+            body,
+            actions,
+        )
+    };
     let g = &s.panels.generator;
     let a = &g.analysis;
     let err = |e: &slew_core::generation::Error| {
         label(t, format!("{}  {}", tr(e.message), e.detail)).wrap()
     };
     if let Some(e) = s.panels.analysis.error() {
-        return err(e);
+        return render(Body::Scroll(err(e)), None);
     }
     if s.panels.analysis.open() {
-        return label(t, tr("Analyzing…"));
+        return render(
+            Body::Scroll(label(t, tr("Analyzing…"))),
+            Some(footer(vec![], command("Stop", "stop", Action::Close))),
+        );
     }
     let op = move |name: &str, key: &str, z: G, on: bool| {
         action(t, tr(name), key, Action::Panel(E::Generation(z)), on)
     };
-    let mut tabs = line().key("tabs");
+    let mut tabs = line().flex_wrap().key("tabs");
     for (tab, key, name) in [
         (Tab::Inputs, "inputs", "Inputs"),
         (Tab::Outputs, "outputs", "Outputs"),
@@ -299,8 +315,8 @@ pub(super) fn generator(s: &State, t: Theme, width: f32) -> El {
             let mut vars = col()
                 .key(if input_var { "inputVars" } else { "outputVars" })
                 .gap(2.)
-                .min_h(145.)
-                .h(206.)
+                .min_h(0.)
+                .grow(1.)
                 .scroll(ScrollSpec::default());
             for (i, name) in generation::names(g, input_var).iter().enumerate() {
                 vars = vars.child(action(
@@ -313,6 +329,7 @@ pub(super) fn generator(s: &State, t: Theme, width: f32) -> El {
             }
             c = c.child(vars).child(
                 line()
+                    .flex_wrap()
                     .key("variableActions")
                     .child(input(
                         s,
@@ -330,12 +347,18 @@ pub(super) fn generator(s: &State, t: Theme, width: f32) -> El {
             )
         }
         Tab::Table if a.is_expression_mode() => {
-            c = c.child(op(
-                "Convert to truth table",
-                "convert",
-                G::Mode(false),
-                false,
-            ))
+            c = c.child(
+                action_row(
+                    t,
+                    [op(
+                        "Convert to truth table",
+                        "convert",
+                        G::Mode(false),
+                        false,
+                    )],
+                )
+                .key("tableMode"),
+            )
         }
         Tab::Table => {
             let grid = &s.panels.grid;
@@ -365,7 +388,7 @@ pub(super) fn generator(s: &State, t: Theme, width: f32) -> El {
                 "row",
                 a.rows(),
                 Some(grid.row),
-                256.,
+                None,
                 move |s, r| {
                     let grid = &s.panels.grid;
                     let a = &s.panels.generator.analysis;
@@ -395,6 +418,11 @@ pub(super) fn generator(s: &State, t: Theme, width: f32) -> El {
                                 G::Cell(j - n, r),
                                 grid.row == r && grid.col == j,
                             )
+                            .tab_index(if grid.row == r && grid.col == j {
+                                0
+                            } else {
+                                -1
+                            })
                             .w(51.)
                             .border(1., t.control_border),
                         )
@@ -405,6 +433,7 @@ pub(super) fn generator(s: &State, t: Theme, width: f32) -> El {
             c = c
                 .child(
                     line()
+                        .flex_wrap()
                         .key("truthControls")
                         .child(label(t, format!("{}  {n}", tr("Inputs"))))
                         .child(arrows(s, t, 0))
@@ -418,7 +447,7 @@ pub(super) fn generator(s: &State, t: Theme, width: f32) -> El {
                 .child(table)
         }
         Tab::Expression => {
-            let mut outputs = line().key("outputList");
+            let mut outputs = line().key("outputList").flex_wrap();
             for (i, out) in a.outputs().iter().enumerate() {
                 outputs = outputs.child(action(
                     t,
@@ -433,6 +462,7 @@ pub(super) fn generator(s: &State, t: Theme, width: f32) -> El {
                 .child(input(s, t, I::Expression, &g.draft, "expression", 570.))
                 .child(
                     line()
+                        .flex_wrap()
                         .key("expressionActions")
                         .child(op("Apply", "apply", G::Apply, false))
                         .child(op("Revert", "revert", G::Revert, false))
@@ -461,6 +491,7 @@ pub(super) fn generator(s: &State, t: Theme, width: f32) -> El {
         })
     };
     let mut build = line()
+        .flex_wrap()
         .key("buildControls")
         .child(input(s, t, I::Name, &g.name, "generatedName", 180.))
         .child(option("NAND", "nand", G::Nand, g.nand_only))
@@ -468,9 +499,17 @@ pub(super) fn generator(s: &State, t: Theme, width: f32) -> El {
     if g.target.is_some() {
         build = build.child(option("Replace", "replace", G::Replace, g.replace_target))
     }
-    c.child(build.child(if g.computing {
-        op("Cancel", "stop", G::Cancel, false)
+    let primary = if g.computing {
+        panel_command("Stop", "stop", E::Generation(G::Cancel))
     } else {
-        op("Build", "build", G::Build, true)
-    }))
+        let mut generate = panel_command("Generate", "build", E::Generation(G::Build));
+        generate.enabled = !g.pending() && !a.outputs().is_empty();
+        generate
+    };
+    c = c.child(build);
+    let body = match g.tab {
+        Tab::Expression => Body::Scroll(c),
+        _ => Body::Panes(c.key("generator")),
+    };
+    render(body, Some(footer(vec![], primary)))
 }

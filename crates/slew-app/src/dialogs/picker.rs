@@ -209,6 +209,18 @@ impl Picker {
             selected: None,
         }
     }
+    pub fn enabled(&self, op: &Op) -> bool {
+        !self.pending
+            && match op {
+                Op::Back => self.back().is_some(),
+                Op::Forward => self.forward().is_some(),
+                Op::Up => self.directory.parent().is_some(),
+                Op::Go => self.raw,
+                Op::Select(i, _) => !self.raw && *i < self.entries.len(),
+                Op::Submit => !self.raw,
+                _ => true,
+            }
+    }
     pub fn clear_selection(&mut self) {
         self.selected = None;
         self.cursor = None;
@@ -502,7 +514,7 @@ impl super::DialogState {
         let Some(p) = self.picker_mut() else {
             return Effect::None;
         };
-        if p.pending {
+        if !p.enabled(&op) {
             return Effect::None;
         }
         let mut directory = p.directory.clone();

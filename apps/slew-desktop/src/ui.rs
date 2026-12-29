@@ -27,6 +27,7 @@ pub mod hints;
 use hints::{Hint, tooltip};
 mod menu;
 mod panels;
+pub(crate) use panels::hex;
 pub mod performance;
 mod preferences;
 mod sidebar;
@@ -1012,16 +1013,18 @@ fn overlay(s: &State, t: Theme, w: f32, h: f32, reduced: bool) -> El {
         if s.native_dialog_active() {
             return root;
         }
+        let viewport = [w, h];
         s.panels.ring.begin_frame();
-        if s.panels.host.is_none()
-            && s.shell.modal.is_none()
-            && s.panels.page == Some(Dialog::Settings)
-        {
-            let viewport = [w, h];
-            root = dialog::shell(root, t, viewport, preferences::spec(s, t, viewport));
-        } else {
-            root = root.child(panels::dialog(s, t, w, h));
+        if s.panels.trap_buttons() {
+            s.panels
+                .ring
+                .register_stop("dismiss", slew_app::dialogs::host_controls::Stop::Dismiss);
         }
+        let mut spec = panels::spec(s, t, viewport);
+        if let Some(footer) = &mut spec.footer {
+            footer.prepare(s);
+        }
+        root = dialog::shell(root, t, viewport, spec);
     }
     if let Some(p) = &s.popup {
         return root.child(menu::stack(p, t, w, h, reduced).key("menus"));

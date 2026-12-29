@@ -2,7 +2,7 @@ use super::*;
 use slew_app::dialogs::bundle::{Bundle, Op};
 use slew_editor::tf;
 
-pub(super) fn panel(s: &State, t: Theme, b: &Bundle) -> (String, El) {
+pub(super) fn panel(s: &State, t: Theme, b: &Bundle) -> DialogSpec {
     let control = |name: &str, key: &str, op| event(s, t, tr(name), key, E::Respond(R::Bundle(op)));
     let destination = |path: &Option<std::path::PathBuf>| {
         let text = path
@@ -21,32 +21,33 @@ pub(super) fn panel(s: &State, t: Theme, b: &Bundle) -> (String, El) {
             .child(control("Choose…", "chooseDestination", Op::Destination))
     };
     let mut body = stack();
-    let mut actions = line().key("actions");
-    let title = match b {
+    let (key, title, primary) = match b {
         Bundle::Export {
             destination: path,
             include_library_sources,
         } => {
-            let mut toggle = labeled_checkbox(
+            let destination = destination(path);
+            let toggle = labeled_checkbox(
                 t,
                 *include_library_sources,
                 tr("Include source circuit libraries"),
                 "includeSources",
                 |s| s.answer(R::Bundle(Op::IncludeSources)),
             );
-            if s.panels
+            s.panels
                 .ring
-                .register(&E::Respond(R::Bundle(Op::IncludeSources)), s.edit.is_some())
-            {
-                toggle = toggle.radius(4.).border(1., t.focus);
-            }
-            body=body.child(section(t,tr("Bundle destination")).key("heading"))
-                .child(destination(path)).child(toggle)
-                .child(label(t,tr("The bundle includes the current project and its required Wasm modules.")).key("hint").wrap());
-            if path.is_some() {
-                actions = actions.child(control("Export", "exportBundle", Op::Export));
-            }
-            "Export Portable Bundle…"
+                .register("includeSources", &E::Respond(R::Bundle(Op::IncludeSources)));
+            let hint = tr("The bundle includes the current project and its required Wasm modules.");
+            body = body
+                .child(section(t, tr("Bundle destination")).key("heading"))
+                .child(destination)
+                .child(toggle)
+                .child(label(t, hint).key("hint").wrap());
+            (
+                "bundleExport",
+                "Export Portable Bundle…",
+                response("Export", "exportBundle", R::Bundle(Op::Export)),
+            )
         }
         Bundle::Import {
             summary,
@@ -99,7 +100,7 @@ pub(super) fn panel(s: &State, t: Theme, b: &Bundle) -> (String, El) {
                 .child(section(t, tr("Destination folder")).key("folder"))
                 .child(destination(path))
                 .child(section(t, tr("Install dependencies")).key("mode"));
-            let mut modes = line().key("modes");
+            let mut modes = line().flex_wrap().key("modes");
             for (value, name, key) in [
                 (false, "Local (beside project)", "local"),
                 (true, "Global Library Store", "global"),
@@ -113,10 +114,11 @@ pub(super) fn panel(s: &State, t: Theme, b: &Bundle) -> (String, El) {
                 modes = modes.child(choice);
             }
             body = body.child(modes);
-            if path.is_some() {
-                actions = actions.child(control("Import", "importBundle", Op::Import));
-            }
-            "Import Portable Bundle…"
+            (
+                "bundleImport",
+                "Import Portable Bundle…",
+                response("Import", "importBundle", R::Bundle(Op::Import)),
+            )
         }
         Bundle::Imported(result) => {
             body = body.child(
@@ -143,17 +145,18 @@ pub(super) fn panel(s: &State, t: Theme, b: &Bundle) -> (String, El) {
                     .wrap(),
                 );
             }
-            actions = actions.child(control("Open Project", "openImported", Op::Open));
-            "Portable bundle imported"
+            (
+                "bundleResult",
+                "Portable bundle imported",
+                response("Open Project", "openImported", R::Bundle(Op::Open)),
+            )
         }
     };
-    let close = if matches!(b, Bundle::Imported(_)) {
-        "Close"
-    } else {
-        "Cancel"
-    };
-    (
-        tr(title).into(),
-        body.child(actions.child(event(s, t, tr(close), "cancel", E::Respond(R::Cancel)))),
+    page(
+        key,
+        SizeClass::Standard,
+        title,
+        Body::Scroll(body),
+        Some(footer(vec![], primary)),
     )
 }

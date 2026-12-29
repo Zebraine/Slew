@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 use super::*;
+use dialog::{Body, Control, DialogSpec, DismissIntent, Footer, SizeClass, Tone, action_row};
+use slew_app::dialogs::host_controls::Stop;
 use slew_app::{
     dialogs::{
         Event as E, HostDialog as H, Input as I, Response as R,
@@ -13,7 +15,7 @@ use slew_editor::FileAction;
 mod bundle;
 mod editors;
 mod libraries;
-pub(super) fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02X}")).collect()
 }
 pub(super) fn swatch(bytes: &[u8]) -> El {
@@ -40,49 +42,113 @@ fn action(t: Theme, name: &str, key: &str, a: Action, on: bool) -> El {
         .on_press(move |s: &mut State| s.act(a.clone(), [0.; 2]))
 }
 fn event(s: &State, t: Theme, name: &str, key: &str, e: E) -> El {
-    let on = s.panels.trap_buttons() && s.panels.ring.register(&e, s.edit.is_some());
-    action(t, name, key, Action::Panel(e), on)
+    let enabled = s.panels.enabled(&e);
+    if enabled && s.panels.trap_buttons() {
+        s.panels.ring.register(key, &e);
+    }
+    action(t, name, key, Action::Panel(e), false).unavailable(t, !enabled)
 }
-fn modal(s: &State, t: Theme, m: &Modal) -> (&'static str, El) {
+
+fn page(
+    key: &'static str,
+    size: SizeClass,
+    title: &str,
+    body: Body,
+    footer: Option<Footer>,
+) -> DialogSpec {
+    DialogSpec {
+        key,
+        size,
+        title: tr(title).into(),
+        body,
+        footer,
+        header_tools: None,
+        dismiss: DismissIntent {
+            on_press: State::dismiss_dialog,
+            help: tr("Close").into(),
+        },
+    }
+}
+
+fn command(label: &str, id: &str, action: Action) -> Control {
+    Control {
+        id: id.into(),
+        label: tr(label).into(),
+        action,
+        enabled: true,
+        tone: Tone::Secondary,
+    }
+}
+fn panel_command(label: &str, id: &str, event: E) -> Control {
+    command(label, id, Action::Panel(event))
+}
+fn response(label: &str, id: &str, r: R) -> Control {
+    panel_command(label, id, E::Respond(r))
+}
+fn cancel() -> Control {
+    response("Cancel", "cancel", R::Cancel)
+}
+fn footer(secondary: Vec<Control>, mut primary: Control) -> Footer {
+    primary.tone = Tone::Primary;
+    Footer {
+        leading: None,
+        secondary,
+        primary: Some(primary),
+    }
+}
+
+fn modal(s: &State, t: Theme, m: &Modal) -> DialogSpec {
     let mut c = stack();
-    let title = match m {
+    let (key, title, verb) = match m {
         Modal::Name(n) => {
             c = c
                 .child(field(s, t, Edit::Modal, &n.name, "name", 310.))
-                .child(label(t, tr(&n.error)).key("nameError"));
+                .child(label(t, tr(&n.error)).key("nameError").wrap());
             if n.rename {
-                "Rename circuit"
+                ("rename", "Rename circuit", Some("Rename"))
             } else {
-                "Add circuit"
+                ("add", "Add circuit", Some("Add"))
             }
         }
         Modal::Rate(v) => {
             c = c
                 .child(field(s, t, Edit::Modal, v, "rate", 205.))
                 .child(label(t, tr("0 = Unlimited")).key("rateHelp"));
-            "Tick frequency (Hz)"
+            ("rateForm", "Tick frequency (Hz)", Some("Apply"))
         }
         Modal::Remove(id) => {
             if let Some(v) = s.m.project().circuit(*id) {
-                c = c.child(label(t, &v.name))
+                c = c.child(label(t, &v.name).wrap())
             }
-            "Remove circuit?"
+            ("remove", "Remove circuit?", Some("Remove"))
         }
-        Modal::Package(true) => "Generate package?",
-        Modal::Package(false) => "Restore default appearance?",
+        Modal::Package(generate) => {
+            let effect = if *generate {
+                "Replace the current appearance with a package built from the circuit pins."
+            } else {
+                "Remove the custom appearance and restore the default pin layout."
+            };
+            c = c.child(label(t, tr(effect)).wrap());
+            if *generate {
+                ("package", "Generate package?", Some("Generate package"))
+            } else {
+                ("restore", "Restore default appearance?", Some("Restore"))
+            }
+        }
         Modal::Error(v) => {
             c = c.child(label(t, tr(v)).wrap());
-            "Error"
+            ("modalError", "Error", None)
         }
         Modal::About => {
             c = c
-                .child(label(t, tr("Slew   /   Rune desktop")))
-                .child(label(t, tr("Stable simulation   ·   Wasm ABI 5")));
-            "About Slew"
+                .child(label(t, tr("Slew   /   Rune desktop")).wrap())
+                .child(label(t, tr("Stable simulation   ·   Wasm ABI 5")).wrap());
+            ("about", "About Slew", None)
         }
         Modal::Color(_, initial, bytes) => {
             c = c.child(
                 line()
+                    .flex_wrap()
                     .key("swatches")
                     .child(swatch(initial))
                     .child(label(t, "→"))
@@ -90,35 +156,41 @@ fn modal(s: &State, t: Theme, m: &Modal) -> (&'static str, El) {
                     .child(label(t, "#"))
                     .child(field(s, t, Edit::Modal, &hex(bytes), "hex", 154.)),
             );
-            let mut r = line();
+            let mut channels = line().flex_wrap().key("channels");
             for (i, b) in bytes.iter().enumerate() {
-                r = r
-                    .child(label(t, ["R", "G", "B", "A"][i]).key(format!("channelLabel{i}")))
-                    .child(field(
-                        s,
-                        t,
-                        Edit::Channel(i),
-                        &b.to_string(),
-                        &format!("channel{i}"),
-                        66.,
-                    ))
+                channels = channels.child(
+                    line()
+                        .key(format!("channelGroup{i}"))
+                        .child(label(t, ["R", "G", "B", "A"][i]).key(format!("channelLabel{i}")))
+                        .child(field(
+                            s,
+                            t,
+                            Edit::Channel(i),
+                            &b.to_string(),
+                            &format!("channel{i}"),
+                            66.,
+                        )),
+                );
             }
-            c = c.child(r.key("channels"));
-            "Color"
+            c = c.child(channels);
+            ("colorForm", "Color", Some("Apply"))
         }
     };
     if s.shell.invalid && s.edit.is_none() {
-        c = c.child(label(t, tr("Invalid number · Esc to cancel")).key("invalid"))
+        c = c.child(
+            label(t, tr("Invalid number · Esc to cancel"))
+                .key("invalid")
+                .wrap(),
+        )
     }
-    (
-        title,
-        c.child(
-            line()
-                .key("modalActions")
-                .child(action(t, tr("Cancel"), "cancel", Action::Close, false))
-                .child(action(t, tr("OK"), "accept", Action::Accept, true)),
-        ),
-    )
+    let actions = verb.map(|name| {
+        let mut secondary = vec![];
+        if matches!(m, Modal::Remove(_) | Modal::Package(_)) {
+            secondary.push(command("Cancel", "cancel", Action::Close));
+        }
+        footer(secondary, command(name, "accept", Action::Accept))
+    });
+    page(key, SizeClass::Compact, title, Body::Scroll(c), actions)
 }
 // Keys and extents depend only on the row index. Read cell contents from
 // the current state when Rune mounts the visible window, including wheel-only frames.
@@ -128,37 +200,38 @@ pub(super) fn virtual_list(
     prefix: &'static str,
     count: usize,
     selected: Option<usize>,
-    height: f32,
+    height: Option<f32>,
     build: impl Fn(&State, usize) -> El + 'static,
 ) -> El {
     let row_height = t.row + 5.;
     let key = move |i| format!("{prefix}{i}");
-    col()
-        .key(scope)
-        .h(height)
-        .min_h(height)
-        .w_full()
-        .scroll(ScrollSpec::default())
-        .child(
-            col()
-                .key("rows")
-                .w_full()
-                .growth(rune::GrowthSpec::default())
-                .virtual_rows(
-                    count,
-                    row_height,
-                    move |_: &State, i| key(i).into(),
-                    move |s: &State, i| build(s, i).h(row_height),
-                )
-                .virtual_rows_version(prefix)
-                .virtual_row_heights(move |_: &State, _| row_height)
-                .virtual_row_heights_version(row_height.to_bits())
-                .reveal_selected(true)
-                .virtual_selected_row(selected.map(key).as_deref()),
-        )
+    let list = col().key(scope);
+    match height {
+        Some(h) => list.h(h).min_h(h),
+        None => list.min_h(0.).grow(1.),
+    }
+    .w_full()
+    .scroll(ScrollSpec::default())
+    .child(
+        col()
+            .key("rows")
+            .w_full()
+            .growth(rune::GrowthSpec::default())
+            .virtual_rows(
+                count,
+                row_height,
+                move |_: &State, i| key(i).into(),
+                move |s: &State, i| build(s, i).h(row_height),
+            )
+            .virtual_rows_version(prefix)
+            .virtual_row_heights(move |_: &State, _| row_height)
+            .virtual_row_heights_version(row_height.to_bits())
+            .reveal_selected(true)
+            .virtual_selected_row(selected.map(key).as_deref()),
+    )
 }
-fn picker_view(s: &State, t: Theme, p: &picker::Picker, height: f32) -> (&'static str, El) {
-    let (title, _) = p.mode.text();
+fn picker_view(s: &State, t: Theme, p: &picker::Picker) -> DialogSpec {
+    let (title, hint) = p.mode.text();
     let ok = if p.mode.extension().is_none() {
         tr("Use this folder")
     } else if p.mode.saving() {
@@ -166,7 +239,7 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker, height: f32) -> (&'stati
     } else {
         tr("Open")
     };
-    let mut nav = line();
+    let mut nav = line().flex_wrap();
     for (key, name, op) in [
         ("back", "←", P::Back),
         ("forward", "→", P::Forward),
@@ -202,13 +275,17 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker, height: f32) -> (&'stati
         }
         c = c.child(crumbs)
     }
+    let enabled = p.enabled(&P::Select(0, false));
+    if enabled {
+        s.panels.ring.register_stop("listing", Stop::Listing);
+    }
     let entries = virtual_list(
         t,
         "listing",
         "entry",
         p.entries().len(),
         p.cursor(),
-        (height - 8. * (t.row + 8.) - 34.).clamp(86., 310.),
+        None,
         move |s, i| {
             let Some(p) = s.panels.picker() else {
                 return el();
@@ -222,7 +299,8 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker, height: f32) -> (&'stati
                 path.file_name().unwrap_or_default().to_string_lossy()
             );
             let selected = p.cursor() == Some(i);
-            button(t, &name, selected)
+            dialog::list_choice(t, &name, selected)
+                .focusable(false)
                 .key(format!("entry{i}"))
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.act(
@@ -234,17 +312,18 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker, height: f32) -> (&'stati
                 .justify_start()
         },
     );
-    c = c.child(entries);
+    c = c.child(
+        entries
+            .focusable(enabled)
+            .focus_ring(2., 1., t.focus)
+            .unavailable(t, !enabled),
+    );
     if let picker::Mode::Save(fmt) = p.mode {
-        let mut formats = line().key("formats");
+        let mut formats = line().key("formats").flex_wrap();
         for f in [picker::Format::Lrs, picker::Format::Circ] {
-            formats = formats.child(event(
-                s,
-                t,
-                f.label(),
-                f.extension(),
-                E::Picker(P::Format(f)),
-            ))
+            formats = formats.child(
+                event(s, t, f.label(), f.extension(), E::Picker(P::Format(f))).checked(f == fmt),
+            )
         }
         c = c.child(formats);
         if fmt == picker::Format::Circ {
@@ -254,27 +333,32 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker, height: f32) -> (&'stati
                     .wrap(),
             )
         }
+    } else {
+        c = c.child(label(t, tr(hint)).key("modeHint").wrap());
     }
     if let Some(e) = &p.error {
         c = c.child(label(t, tr(e)).key("error").wrap())
     }
-    (
+    let mut fields = line()
+        .key("pickerFields")
+        .child(label(t, format!("{} {}", p.total, tr("items"))));
+    if !p.raw {
+        fields = fields.child(input(s, t, I::Path, &p.filename, "filename", 325.));
+    }
+    c = c.child(fields);
+    page(
+        "picker",
+        SizeClass::Standard,
         title,
-        c.child(
-            line()
-                .key("pickerActions")
-                .child(label(t, format!("{} {}", p.total, tr("items"))))
-                .child(input(s, t, I::Path, &p.filename, "filename", 325.))
-                .child(
-                    event(s, t, ok, "submit", E::Picker(P::Submit))
-                        .unavailable(t, p.raw || p.pending),
-                )
-                .child(event(s, t, tr("Cancel"), "cancel", E::Respond(R::Cancel))),
-        ),
+        Body::Panes(c.key("picker")),
+        Some(footer(
+            vec![cancel()],
+            panel_command(ok, "submit", E::Picker(P::Submit)),
+        )),
     )
 }
-fn preview(s: &State, t: Theme, v: &slew_app::dialogs::ExportPreview, height: f32) -> El {
-    let mut r = line();
+fn preview(s: &State, t: Theme, v: &slew_app::dialogs::ExportPreview) -> DialogSpec {
+    let mut r = line().flex_wrap();
     for (key, name, op) in [
         ("out", "−", Z::Out),
         ("in", "+", Z::In),
@@ -284,15 +368,10 @@ fn preview(s: &State, t: Theme, v: &slew_app::dialogs::ExportPreview, height: f3
     ] {
         r = r.child(event(s, t, tr(name), key, E::Preview(op)))
     }
-    let mut grid = labeled_checkbox(t, v.grid, tr("Show grid"), "grid", |s| {
+    let grid = labeled_checkbox(t, v.grid, tr("Show grid"), "grid", |s| {
         s.act(Action::Panel(E::Preview(Z::Grid)), [0.; 2])
     });
-    if s.panels
-        .ring
-        .register(&E::Preview(Z::Grid), s.edit.is_some())
-    {
-        grid = grid.radius(4.).border(1., t.focus);
-    }
+    s.panels.ring.register("grid", &E::Preview(Z::Grid));
     r = r
         .child(grid)
         .child(input(s, t, I::ViewZoom, &v.zoom, "previewZoom", 86.))
@@ -301,7 +380,8 @@ fn preview(s: &State, t: Theme, v: &slew_app::dialogs::ExportPreview, height: f3
         .key("preview")
         .label(tr("Export preview"))
         .w_full()
-        .h((height - 142. - 4. * t.row).max(110.))
+        .min_h(0.)
+        .grow(1.)
         .hit()
         .cursor(Cursor::Grab)
         .pointer_buttons([PointerButton::Middle])
@@ -341,9 +421,10 @@ fn preview(s: &State, t: Theme, v: &slew_app::dialogs::ExportPreview, height: f3
         });
     let mut c = stack().child(r.key("previewTools")).child(canvas);
     if let Err(e) = v.validate() {
-        c = c.child(label(t, tr(e)).key("previewError"))
+        c = c.child(label(t, tr(e)).key("previewError").wrap())
     }
     let mut scale = line()
+        .flex_wrap()
         .key("previewScale")
         .child(label(t, tr("Export scale")));
     for n in 1..=4 {
@@ -363,36 +444,27 @@ fn preview(s: &State, t: Theme, v: &slew_app::dialogs::ExportPreview, height: f3
         let (width, height) = slew_render::cpu::dimensions(v.rect.get(), factor);
         scale = scale.child(label(t, format!("{width} × {height} px")).key("dimensions"));
     }
-    c.child(scale).child(
-        line()
-            .key("previewActions")
-            .child(
-                event(
-                    s,
-                    t,
-                    tr("Choose path"),
-                    "capture",
-                    E::Preview(Z::ChoosePath),
-                )
-                .unavailable(t, v.validate().is_err()),
-            )
-            .child(event(s, t, tr("Cancel"), "cancel", E::Respond(R::Cancel))),
+    page(
+        "imagePreview",
+        SizeClass::Wide,
+        "Export image",
+        Body::Panes(c.child(scale).key("imagePreview")),
+        Some(footer(
+            vec![],
+            panel_command("Choose Path…", "capture", E::Preview(Z::ChoosePath)),
+        )),
     )
 }
-fn host(s: &State, t: Theme, d: &H, height: f32) -> (String, El) {
+fn host(s: &State, t: Theme, d: &H) -> DialogSpec {
     let mut c = stack();
-    let mut choices = vec![];
-    let title = match d {
+    let (key, title, actions) = match d {
         H::Picker(p)
         | H::PluginPicker { picker: p, .. }
         | H::MemoryPicker { picker: p, .. }
-        | H::PluginImportPicker { picker: p, .. } => {
-            let (title, c) = picker_view(s, t, p, height);
-            return (tr(title).into(), c);
-        }
-        H::ExportPreview(v) => return (tr("Export image").into(), preview(s, t, v, height)),
+        | H::PluginImportPicker { picker: p, .. } => return picker_view(s, t, p),
+        H::ExportPreview(v) => return preview(s, t, v),
         H::Bundle(b) => return bundle::panel(s, t, b),
-        H::Libraries(m) => return (tr("Manage Libraries…").into(), libraries::manager(s, t, m)),
+        H::Libraries(m) => return libraries::manager(s, t, m),
         H::Plugins(rows) => {
             for (i, row) in rows.iter().enumerate() {
                 c = c
@@ -401,10 +473,12 @@ fn host(s: &State, t: Theme, d: &H, height: f32) -> (String, El) {
                             t,
                             format!("{}  ·  {}", row.source.plugin, row.source.version),
                         )
-                        .key(format!("pluginTitle{i}")),
+                        .key(format!("pluginTitle{i}"))
+                        .wrap(),
                     )
                     .child(
                         line()
+                            .flex_wrap()
                             .key(format!("pluginLocation{i}"))
                             .child(input(
                                 s,
@@ -439,29 +513,57 @@ fn host(s: &State, t: Theme, d: &H, height: f32) -> (String, El) {
                 };
                 c = c.child(label(t, status).key(format!("pluginStatus{i}")).wrap());
             }
-            c = c.child(event(s, t, tr("Next error"), "nextError", E::NextError));
-            choices.extend([
-                (
-                    "Manage Libraries…",
-                    "manageLibraries",
-                    R::Library(slew_app::dialogs::libraries::Op::Project),
+            let tools = action_row(
+                t,
+                [
+                    event(s, t, tr("Next error"), "nextError", E::NextError),
+                    event(
+                        s,
+                        t,
+                        tr("Manage Libraries…"),
+                        "manageLibraries",
+                        E::Respond(R::Library(slew_app::dialogs::libraries::Op::Project)),
+                    ),
+                    event(s, t, tr("Check all"), "all", E::Respond(R::CheckAll)),
+                ],
+            )
+            .key("pluginTools");
+            return page(
+                "resolver",
+                SizeClass::Standard,
+                "Resolve plugins",
+                Body::Panes(
+                    stack()
+                        .key("resolver")
+                        .child(
+                            c.key("pluginRows")
+                                .grow(1.)
+                                .min_h(0.)
+                                .scroll(ScrollSpec::default()),
+                        )
+                        .child(tools),
                 ),
-                ("Check all", "all", R::CheckAll),
-                ("Apply", "apply", R::ConfirmPlugins),
-            ]);
-            tr("Resolve plugins")
+                Some(footer(
+                    vec![cancel()],
+                    response("Apply", "apply", R::ConfirmPlugins),
+                )),
+            );
         }
         H::Unsaved => {
-            choices.extend([
-                ("Save", "save", R::Save),
-                ("Discard", "discard", R::Discard),
-            ]);
-            c = c.child(label(t, s.doc.display_title()));
-            tr("Unsaved changes")
+            c = c.child(label(t, s.doc.display_title()).wrap());
+            (
+                "unsaved",
+                "Unsaved changes",
+                Some(footer(
+                    vec![response("Discard", "discard", R::Discard), cancel()],
+                    response("Save", "save", R::Save),
+                )),
+            )
         }
         H::Recovery(v) => {
-            if let slew_editor::SnapshotState::Available { source, saved_at } = &v.state {
-                choices.push(("Recover", "recover", R::Recover));
+            let recover = if let slew_editor::SnapshotState::Available { source, saved_at } =
+                &v.state
+            {
                 c = c
                     .child(
                         label(t, source.as_deref().unwrap_or(tr("Untitled")))
@@ -470,31 +572,55 @@ fn host(s: &State, t: Theme, d: &H, height: f32) -> (String, El) {
                     )
                     .child(
                         label(t, slew_editor::settings::recovery::utc_time(*saved_at)).key("time"),
-                    )
+                    );
+                if let Some(error) = &v.error {
+                    c = c.child(label(t, tr(error)).key("error").wrap());
+                }
+                Some(response("Recover", "recover", R::Recover))
             } else {
                 let detail = v
                     .error
                     .clone()
                     .unwrap_or_else(|| tr("Damaged recovery snapshot").into());
-                c = c
-                    .child(label(t, tr(&detail)).key("error").wrap())
-                    .child(event(
-                        s,
+                c = c.child(label(t, tr(&detail)).key("error").wrap()).child(
+                    action_row(
                         t,
-                        tr("Copy details"),
-                        "copyDetails",
-                        E::Settings(Op::Copy(detail)),
-                    ));
-            }
-            // Startup observes an unowned snapshot. The host checks the lease
-            // and the observed file pair again before deleting it.
-            choices.push(("Discard", "discard", R::Discard));
-            c = c.child(
-                label(t, tr("Discard deletes the recovery copy."))
-                    .key("warning")
+                        [event(
+                            s,
+                            t,
+                            tr("Copy details"),
+                            "copyDetails",
+                            E::Settings(Op::Copy(detail)),
+                        )],
+                    )
+                    .key("details"),
+                );
+                None
+            };
+            c = c
+                .child(
+                    label(t, tr("Discard deletes the recovery copy."))
+                        .key("warning")
+                        .wrap(),
+                )
+                .child(
+                    label(
+                        t,
+                        tr("Closing this window exits Slew and keeps the recovery copy."),
+                    )
+                    .key("exitHelp")
                     .wrap(),
-            );
-            tr("Recovery")
+                );
+            let discard = response("Discard", "discard", R::Discard);
+            let actions = match recover {
+                Some(primary) => footer(vec![discard], primary),
+                None => Footer {
+                    leading: None,
+                    secondary: vec![discard],
+                    primary: None,
+                },
+            };
+            ("recovery", "Recovery", Some(actions))
         }
         H::Replace(path)
         | H::ReplaceImage(path)
@@ -507,39 +633,43 @@ fn host(s: &State, t: Theme, d: &H, height: f32) -> (String, El) {
                         .key("legacyWarning")
                         .wrap(),
                 );
-                choices.push(("Save", "save", R::Save));
-                tr("Legacy Logisim (*.circ)")
+                (
+                    "legacy",
+                    "Legacy Logisim (*.circ)",
+                    Some(footer(vec![cancel()], response("Save", "save", R::Save))),
+                )
             } else {
-                choices.push(("Replace", "replace", R::Replace));
-                tr("Replace existing file?")
+                (
+                    "replaceFile",
+                    "Replace existing file?",
+                    Some(footer(
+                        vec![cancel()],
+                        response("Replace", "replace", R::Replace),
+                    )),
+                )
             }
         }
         H::ImportSettings { path } => {
-            choices.push(("Import", "import", R::Import));
-            c = c.child(label(t, path.display().to_string()));
-            tr("Import settings")
+            c = c.child(label(t, path.display().to_string()).wrap());
+            (
+                "importSettings",
+                "Import settings",
+                Some(footer(
+                    vec![cancel()],
+                    response("Import", "import", R::Import),
+                )),
+            )
         }
         H::SettingsMessage { title, body } | H::ImageMessage { title, body } => {
             c = c.child(label(t, body).wrap());
-            tr(title)
+            ("notice", *title, None)
         }
         H::Message { title, body } => {
             c = c.child(label(t, tr(body)).wrap());
-            tr(title)
+            ("message", title.as_str(), None)
         }
     };
-    match d {
-        H::Recovery(_) => {}
-        H::SettingsMessage { .. } | H::ImageMessage { .. } | H::Message { .. } => {
-            choices.push(("OK", "cancel", R::Cancel))
-        }
-        _ => choices.push(("Cancel", "cancel", R::Cancel)),
-    }
-    let mut r = line();
-    for (name, key, response) in choices {
-        r = r.child(event(s, t, tr(name), key, E::Respond(response)))
-    }
-    (title.to_string(), c.child(r.key("hostActions")))
+    page(key, SizeClass::Compact, title, Body::Scroll(c), actions)
 }
 pub(super) fn visibility(t: Theme, circ: &slew_core::CircuitDefinition) -> El {
     if circ.is_read_only() {
@@ -562,6 +692,7 @@ fn options(s: &State, t: Theme) -> El {
     let (deps, n) = project_options::dependencies(overview);
     let mut c = stack().child(
         line()
+            .flex_wrap()
             .child(event(
                 s,
                 t,
@@ -645,96 +776,42 @@ fn options(s: &State, t: Theme) -> El {
     }
     c
 }
-pub(super) fn dialog(s: &State, t: Theme, w: f32, h: f32) -> El {
-    let scope = if let Some(host) = &s.panels.host {
-        format!("host-{:?}", std::mem::discriminant(host))
-    } else if let Some(modal) = &s.shell.modal {
-        format!("modal-{:?}", std::mem::discriminant(modal))
-    } else {
-        format!("page-{:?}", s.panels.page)
-    };
-    let preview = matches!(s.panels.host, Some(H::ExportPreview(_)));
-    let scale = if preview { t.scale.max(1.) } else { 1. };
-    let page_width = (w - 28.).min(834. * scale);
-    let page_height = (h - 30.).min(618. * scale);
-    let header_action = match &s.panels.host {
-        Some(H::Libraries(m)) => libraries::header_action(s, t, m),
-        _ => None,
-    };
-    let (title, body) = if let Some(d) = &s.panels.host {
-        host(s, t, d, page_height)
-    } else if let Some(m) = &s.shell.modal {
-        let (name, c) = modal(s, t, m);
-        (tr(name).into(), c)
-    } else {
-        let (name, c) = match s.panels.page {
-            Some(Dialog::Memory { .. }) => ("Memory editor", editors::memory(s, t)),
-            Some(Dialog::Pla { .. }) => ("PLA editor", editors::pla(s, t, page_width - 40.)),
-            Some(Dialog::Analysis(_) | Dialog::Generator) => (
-                "Combinational analysis",
-                editors::generator(s, t, page_width - 40.),
-            ),
-            Some(Dialog::ProjectOptions) => ("Project options", options(s, t)),
-            _ => (
+pub(super) fn spec(s: &State, t: Theme, viewport: [f32; 2]) -> DialogSpec {
+    if let Some(d) = &s.panels.host {
+        return host(s, t, d);
+    }
+    if let Some(m) = &s.shell.modal {
+        return modal(s, t, m);
+    }
+    let width = SizeClass::Wide.layout(t, viewport).inner_width;
+    match s.panels.page {
+        Some(Dialog::Settings) => preferences::spec(s, t, viewport),
+        Some(Dialog::Memory { .. }) => editors::memory(s, t),
+        Some(Dialog::Pla { .. }) => editors::pla(s, t, width),
+        Some(Dialog::Analysis(_) | Dialog::Generator) => editors::generator(s, t, width),
+        Some(Dialog::ProjectOptions) => page(
+            "projectOptions",
+            SizeClass::Standard,
+            "Project options",
+            Body::Scroll(options(s, t)),
+            None,
+        ),
+        None => {
+            let mut loading = page(
+                "loading",
+                SizeClass::Compact,
                 "Loading…",
-                action(t, tr("Cancel"), "cancelLoad", Action::CancelLoad, false),
-            ),
-        };
-        (tr(name).into(), c)
-    };
-    let footer = match &s.panels.host {
-        Some(H::Libraries(m)) => Some(libraries::footer(s, t, m)),
-        _ => None,
-    };
-    let compact = s.shell.modal.is_some()
-        || matches!(
-            s.panels.host,
-            Some(H::Unsaved | H::Recovery(_) | H::Message { .. })
-        );
-    let width = if compact {
-        page_width.min(515.)
-    } else {
-        page_width
-    };
-    let height = if compact {
-        page_height.min(252.)
-    } else {
-        page_height
-    };
-    let mut header = line()
-        .key("header")
-        .child(text(&title).font(type_::TITLE).color(t.text))
-        .child(el().grow(1.));
-    if let Some(control) = header_action {
-        header = header.child(control);
-    } else if s.panels.host.is_none() && s.panels.page.is_some() && s.shell.modal.is_none() {
-        header = header.child(action(t, tr("Close"), "closePage", Action::Close, false))
+                Body::Scroll(
+                    label(t, tr("Please wait while the operation completes."))
+                        .key("status")
+                        .wrap(),
+                ),
+                None,
+            );
+            loading.dismiss.help =
+                tr("Request cancellation. An operation already being published will finish.")
+                    .into();
+            loading
+        }
     }
-    let mut dialog = col()
-        .absolute((w - width) / 2., (h - height) / 2.)
-        .size(width, height)
-        .key("dialog")
-        .label(title)
-        .fill(t.card)
-        .radius(11.)
-        .border(1., t.card_border)
-        .hit()
-        .on_press(|_: &mut State| {})
-        .padding(20.)
-        .gap(13.)
-        .shadow(10., 28., t.shadow)
-        .child(header)
-        .child(el().key("divider").h(1.).fill(t.separator))
-        .child(
-            col()
-                .key(scope)
-                .grow(1.)
-                .min_h(0.)
-                .scroll(ScrollSpec::default())
-                .child(body),
-        );
-    if let Some(footer) = footer {
-        dialog = dialog.child(footer);
-    }
-    dialog
 }

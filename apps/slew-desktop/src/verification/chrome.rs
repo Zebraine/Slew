@@ -1,6 +1,101 @@
 use super::*;
 
 impl TestWindow {
+    /// Inspect just the dialog subtree. The workbench still has its own
+    /// status footer and unrelated controls with some of the same names.
+    pub(super) fn dialog_shell(&self, actions: &[&str]) {
+        let nodes = self.rt.elements();
+        let dialog = nodes
+            .iter()
+            .find(|n| n.key.as_deref() == Some("dialog"))
+            .unwrap();
+        assert_eq!(dialog.role, "dialog");
+        let prefix = format!("{}/", dialog.path);
+        let contents = || nodes.iter().filter(|n| n.path.starts_with(&prefix));
+        let mut dismiss = contents().filter(|n| n.key.as_deref() == Some("dismiss"));
+        let close = dismiss.next().unwrap();
+        assert!(dismiss.next().is_none());
+        assert_eq!(
+            close.label.as_deref(),
+            Some(self.rt.state.m.language().translate("Close"))
+        );
+        assert!(close.focusable && !close.inert && !close.disabled);
+        assert!(
+            contents()
+                .any(|n| n.path.ends_with("/dismiss/caption") && n.text.as_deref() == Some("×"))
+        );
+        let [x, y, w, h] = close.rect;
+        let rule = contents()
+            .find(|n| n.key.as_deref() == Some("headerRule"))
+            .unwrap();
+        assert!(w == h && y + h < rule.rect[1]);
+        assert_eq!(x + w, rule.rect[0] + rule.rect[2]);
+        assert_eq!(
+            contents()
+                .filter(|n| n.rect[3] == 1. && n.rect[2] >= rule.rect[2] - 1.)
+                .count(),
+            1
+        );
+        assert!(!contents().any(|n| n.key.as_deref() == Some("footerRule")));
+        let footer = contents().find(|n| n.key.as_deref() == Some("footer"));
+        if actions.is_empty() {
+            assert!(footer.is_none(), "{:?}", dialog.label);
+            return;
+        }
+        let footer = footer.unwrap();
+        assert!(
+            footer.rect[1] > rule.rect[1]
+                && footer.rect[1] + footer.rect[3] <= dialog.rect[1] + dialog.rect[3]
+        );
+        let buttons = contents()
+            .filter(|n| {
+                n.path.starts_with(&footer.path)
+                    && (n.focusable || n.disabled)
+                    && n.key.as_deref() != Some("caption")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            buttons
+                .iter()
+                .filter_map(|n| n.key.as_deref())
+                .collect::<Vec<_>>(),
+            actions
+        );
+        for button in &buttons {
+            let [left, top, width, height] = button.rect;
+            assert!(top >= footer.rect[1] && top + height <= footer.rect[1] + footer.rect[3] + 0.5);
+            assert!(left >= footer.rect[0] && left + width <= x + w + 0.5);
+            self.compact_dialog_action(button.key.as_deref().unwrap());
+        }
+        let last = buttons.last().unwrap().rect;
+        assert_eq!(last[0] + last[2], x + w);
+    }
+    pub(super) fn compact_dialog_action(&self, key: &str) {
+        let nodes = self.rt.elements();
+        let (index, button) = nodes
+            .iter()
+            .enumerate()
+            .find(|(_, n)| n.path.contains("/overlay/dialog/") && n.key.as_deref() == Some(key))
+            .unwrap();
+        let label = nodes
+            .iter()
+            .find(|n| n.parent == Some(index) && n.key.as_deref() == Some("caption"))
+            .unwrap();
+        let t = ui::chrome(&self.rt.state);
+        let expected = rune::text::measure(
+            label.text.as_deref().unwrap(),
+            &[],
+            t.font(rune::tok::type_::LABEL),
+            None,
+        )
+        .0 + 4. * t.gap;
+        assert!(
+            (button.rect[2] - expected).abs() < 2.,
+            "{key} {:?} expected {expected}",
+            button.rect
+        );
+    }
+
     fn bounds(&self, key: &str) -> [f32; 4] {
         self.rt
             .presented(key)
@@ -198,12 +293,14 @@ fn chinese_settings_choices_dialogs_and_performance_chrome() {
     verify(&w, "Unlimited");
     w.key(Key::Escape, Mods::NONE);
     w.act(Action::CustomRate);
+    w.dialog_shell(&["accept"]);
     verify(&w, "0 = Unlimited");
-    w.click("cancel");
+    w.click("dismiss");
     w.act(Action::About);
+    w.dialog_shell(&[]);
     verify(&w, "Slew   /   Rune desktop");
     verify(&w, "Stable simulation   ·   Wasm ABI 5");
-    w.click("accept");
+    w.click("dismiss");
     w.rest_on("performanceToggle");
     assert!(w.tip_text().contains(zh.translate("Performance Overlay")));
     w.click("performanceToggle");

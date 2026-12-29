@@ -9,7 +9,7 @@ use slew_app::{
         memory, picker, project_options,
     },
     workspace::{
-        Action, Dialog,
+        Action, Dialog, WorkspaceExt,
         catalogue::Navigation,
         interaction::{Modal, parse_color},
     },
@@ -29,6 +29,8 @@ pub struct Shell {
     pub collapsed: BTreeSet<usize>,
     pub opened: Vec<Dialog>,
     pub cancel: bool,
+    pub initial_focus: Option<String>,
+    pub reset_pointer: bool,
     pub copy: Option<String>,
     pub modal: Option<Modal>,
     pub ports: String,
@@ -108,7 +110,16 @@ impl State {
         self.edit = None;
         self.ime.unmark();
         self.shell.reassign = None;
-        self.panels.present_host(h);
+        self.shell.reset_pointer = true;
+        slew_editor::i18n::with_language(self.m.language(), || self.panels.present_host(h));
+        self.shell.initial_focus = match self.panels.ring.active {
+            Some(Stop::Dismiss) => Some("dismiss"),
+            Some(Stop::Respond(Response::Recover)) => Some("recover"),
+            Some(Stop::Respond(Response::Cancel)) => Some("cancel"),
+            Some(Stop::Copy(_)) => Some("copyDetails"),
+            _ => None,
+        }
+        .map(str::to_owned);
         if self.panels.picker().is_some_and(|p| !p.scanned) {
             if self.m.settings.files.file_dialog == slew_editor::FileDialogMode::System {
                 self.shell.native = native::Dialog::Queued;
@@ -116,6 +127,41 @@ impl State {
                 self.pick(picker::Op::Refresh)
             }
         }
+    }
+    // The file workflow replaces each dialog with its continuation. Restore
+    // the invoking control only when we actually return to its parent.
+    pub fn restore_picker_focus(&mut self, mode: picker::Mode, row: Option<usize>) {
+        use picker::Mode::*;
+        use slew_app::dialogs::{bundle, libraries, preview};
+        let (stop, key) = match (&self.panels.host, mode) {
+            (Some(HostDialog::Plugins(rows)), _)
+                if let Some(i) = row
+                    && i < rows.len() =>
+            {
+                (
+                    Stop::Respond(Response::BrowsePlugin(i)),
+                    format!("browse{i}"),
+                )
+            }
+            (Some(HostDialog::ExportPreview(_)), ExportImage) => {
+                (Stop::Preview(preview::Op::ChoosePath), "capture".into())
+            }
+            (Some(HostDialog::Bundle(_)), ExportBundle | BundleDirectory) => (
+                Stop::Respond(Response::Bundle(bundle::Op::Destination)),
+                "chooseDestination".into(),
+            ),
+            (Some(HostDialog::Libraries(manager)), InstallLibrary)
+                if matches!(manager.page, libraries::Page::Browse(_)) =>
+            {
+                (
+                    Stop::Respond(Response::Library(libraries::Op::Install)),
+                    "install".into(),
+                )
+            }
+            _ => return,
+        };
+        self.panels.ring.active = Some(stop);
+        self.shell.initial_focus = Some(key);
     }
     fn pick(&mut self, op: picker::Op) {
         use picker::Effect;
@@ -131,7 +177,11 @@ impl State {
                     result
                 }));
             }
-            Effect::Reveal(i) => self.shell.show_entry = Some(i),
+            Effect::Reveal(i) => {
+                self.panels.ring.active = Some(Stop::Listing);
+                self.shell.initial_focus = Some("listing".into());
+                self.shell.show_entry = Some(i);
+            }
             Effect::None => {}
         }
     }
@@ -201,7 +251,12 @@ impl State {
             Event::Generation(op) => {
                 p.generation_action(op);
             }
-            Event::Memory(op) => p.memory_action(&mut self.m, op),
+            Event::Memory(op) => {
+                p.memory_action(&mut self.m, op);
+                if p.hex.confirm.is_some() {
+                    self.shell.initial_focus = Some("keep".into());
+                }
+            }
             Event::Pla(op) => {
                 if p.pla_action(&mut self.m, op) {
                     p.close_page(&mut self.m)
@@ -242,6 +297,13 @@ impl State {
     pub fn show(&mut self, m: Modal) {
         self.shell.nav.focused = None;
         self.shell.rename = None;
+        self.shell.reset_pointer = true;
+        self.shell.initial_focus = match m {
+            Modal::Remove(_) | Modal::Package(_) => Some("cancel"),
+            Modal::Error(_) | Modal::About => Some("dismiss"),
+            _ => None,
+        }
+        .map(str::to_owned);
         self.shell.modal = Some(m);
         self.shell.invalid = false;
         self.focus_modal();
@@ -250,6 +312,7 @@ impl State {
         match &self.shell.modal {
             Some(Modal::Name(n)) => self.begin(Edit::Modal, n.name.clone()),
             Some(Modal::Rate(v)) => self.begin(Edit::Modal, v.clone()),
+            Some(Modal::Color(_, _, bytes)) => self.begin(Edit::Modal, crate::ui::hex(bytes)),
             _ => {}
         }
     }
@@ -370,6 +433,10 @@ impl State {
                     return true;
                 }
                 Step::Handled => return true,
+                Step::Dismiss => {
+                    self.dismiss_dialog();
+                    return true;
+                }
                 Step::Dispatch(e) => e,
                 Step::Ignore => match p.picker_key(k, cmd, mods.alt, field.is_some()) {
                     picker::Key::Apply(op) => Event::Picker(op),
@@ -382,14 +449,8 @@ impl State {
                 },
             }
         } else if self.shell.modal.is_some() {
-            if k == "enter" {
-                if matches!(self.shell.modal, Some(Modal::Remove(_))) {
-                    self.dismiss();
-                } else {
-                    self.act(Action::Accept, [0.; 2]);
-                }
-                return true;
-            }
+            // Rune activates the focused control. A modal never has an
+            // implicit Enter command when there is no focused field.
             return false;
         } else {
             match p.page {

@@ -80,7 +80,7 @@ pub(super) fn stack(p: &Popup, t: Theme, w: f32, h: f32, reduced: bool) -> El {
                 "menuRow-0-",
                 level.items.len(),
                 selected,
-                (h - 32.).min(12. * (t.row + 5.)),
+                Some((h - 32.).min(12. * (t.row + 5.))),
                 move |s, index| {
                     let Some(level) = s.popup.as_ref().and_then(|popup| popup.levels.first())
                     else {

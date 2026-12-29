@@ -128,6 +128,10 @@ fn native_ime_replaces_selection_once_and_cancels_preedit() {
     assert_eq!(w.active().text, "a中文b");
     assert!(w.rt.focused_preedit().is_none());
     w.ime(Ime::Preedit("音".into(), None, vec![]));
+    w.key(Key::Escape, Mods::NONE);
+    assert_eq!(w.rt.focused_preedit().unwrap().0, "音");
+    assert!(w.rt.state.edit == Some(Edit::Search));
+    assert_eq!(w.active().text, "a中文b");
     w.ime(Ime::Disabled);
     assert!(w.rt.focused_preedit().is_none());
     assert_eq!(w.active().text, "a中文b");
@@ -211,10 +215,7 @@ fn inspector_focus_validation_and_canvas_shortcuts() {
 #[test]
 fn modals_absorb_blank_clicks_but_popups_dismiss_outside() {
     let mut w = TestWindow::new(0);
-    for (page, close) in [
-        (Dialog::Settings, "dismiss"),
-        (Dialog::ProjectOptions, "closePage"),
-    ] {
+    for page in [Dialog::Settings, Dialog::ProjectOptions] {
         w.act(Action::Dialog(page));
         let ([x, y, ..], _) = w.rt.presented("dialog").unwrap();
         w.click_at(x + 12., y + 12.);
@@ -222,7 +223,7 @@ fn modals_absorb_blank_clicks_but_popups_dismiss_outside() {
         w.click_at(10., 10.);
         assert_eq!(w.rt.state.panels.page, Some(page));
         assert!(w.rt.state.popup.is_none());
-        w.click(close);
+        w.click("dismiss");
         assert!(!w.rt.state.blocked());
     }
     w.click("settings");
@@ -238,6 +239,14 @@ fn modals_absorb_blank_clicks_but_popups_dismiss_outside() {
 #[test]
 fn modal_submit_escape_and_traversal() {
     let mut w = TestWindow::new(0);
+    w.act(Action::About);
+    w.dialog_shell(&[]);
+    for key in [Mods::NONE, SHIFT] {
+        w.key(Key::Tab, key);
+        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("dismiss")));
+    }
+    w.key(Key::Enter, Mods::NONE);
+    assert!(!w.rt.state.blocked());
     w.act(Action::CustomRate);
     assert!(w.rt.a11y_json().contains("0 = Unlimited"));
     w.ctrl('a');
@@ -270,7 +279,7 @@ fn modal_submit_escape_and_traversal() {
         w.rt.state.edit,
         Some(Edit::Panel(Input::Variable(_)))
     ));
-    w.click("closePage");
+    w.click("dismiss");
     w.close();
 }
 

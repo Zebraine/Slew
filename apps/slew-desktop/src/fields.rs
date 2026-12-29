@@ -136,7 +136,9 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
     if let Edit::Panel(i) = edit
         && s.panels.trap_buttons()
     {
-        s.panels.ring.register_field(i);
+        s.panels
+            .ring
+            .register_stop(id, slew_app::dialogs::host_controls::Stop::Field(i));
     }
     let placeholder = tr(match edit {
         Edit::Search | Edit::Catalogue => "Search",
@@ -263,6 +265,9 @@ impl State {
         {
             *model = TextEdit::new(&value);
         }
+        if self.panels.trap_buttons() {
+            self.panels.ring.active = None;
+        }
         self.edit = Some(edit);
         self.fields.original = value;
         self.fields.invalid = None;
@@ -289,6 +294,9 @@ impl State {
     // Rune keeps caret navigation, clipboard, composition, selection and
     // undo/redo local to the focused TextEdit.
     pub fn capture(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.native_dialog_active() {
+            return true;
+        }
         if self.panels.settings.bindings.capture.is_some() && self.edit.is_none() {
             return self.key(e, true, tx);
         }
@@ -357,6 +365,7 @@ impl State {
             return true;
         }
         if self.panels.host.is_none()
+            && self.shell.modal.is_none()
             && self.panels.page == Some(slew_app::workspace::Dialog::Settings)
         {
             if find {
@@ -427,6 +436,8 @@ impl State {
         if e.key == Key::Escape
             && let Some(edit) = self.edit
         {
+            // Rune retains Escape during IME composition. Only an Escape
+            // delivered after composition ends should cancel the field.
             self.cancel_field(edit);
             if edit == Edit::Modal && matches!(self.shell.modal, Some(Modal::Name(_))) {
                 self.dismiss();
@@ -434,20 +445,45 @@ impl State {
             tx.blur();
             return true;
         }
-        if e.key == Key::Tab && self.panels.trap_buttons() {
-            if matches!(
-                self.edit,
-                Some(Edit::Panel(Input::Path | Input::Location(_)))
-            ) {
-                self.finish_field();
+        // Trapped buttons use Rune for focus paint/reveal only. Capture
+        // activation before press_on_return can invoke the same command.
+        if self.panels.trap_buttons() {
+            if e.key == Key::Tab {
+                if matches!(
+                    self.edit,
+                    Some(Edit::Panel(Input::Path | Input::Location(_)))
+                ) {
+                    self.finish_field();
+                }
+                self.panel_key("tab", e.mods);
+            } else if self.edit.is_none()
+                && (matches!(e.key, Key::Left | Key::Right | Key::Enter)
+                    || matches!(&e.key, Key::Text(t) if t == " "))
+            {
+                if !tx.key_repeat() || matches!(e.key, Key::Left | Key::Right) {
+                    self.key(e, true, tx);
+                }
+            } else {
+                return false;
             }
-            self.panel_key("tab", e.mods);
-            if self.edit.is_none() {
-                tx.blur();
+            if self.edit.is_none()
+                && self.panels.trap_buttons()
+                && let Some((scope, key)) = self.panels.ring.target()
+            {
+                tx.focus_in_and_reveal(scope, key, true);
             }
             return true;
         }
-
+        if self.blocked() && self.edit.is_none() && e.key == Key::Enter {
+            let guarded_modal =
+                matches!(self.shell.modal, Some(Modal::Remove(_) | Modal::Package(_)));
+            if matches!(tx.focused(), Some("remove" | "confirmSettings"))
+                || guarded_modal && tx.focused() == Some("accept")
+                || tx.focused() == Some("build") && self.panels.generator.replace_target
+            {
+                return true;
+            }
+        }
         false
     }
 

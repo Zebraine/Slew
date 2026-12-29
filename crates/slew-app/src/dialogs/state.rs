@@ -173,6 +173,53 @@ impl DialogState {
         self.host.is_some() || self.discard || self.hex.confirm.is_some()
     }
 
+    /// Both rendering and dispatch use the current model, including when
+    /// a directory scan or inline guard changes between frames.
+    pub fn enabled(&self, event: &Event) -> bool {
+        if self.host.is_none() {
+            if self.discard {
+                return matches!(event, Event::Close | Event::Pla(pla::Op::Discard));
+            }
+            if self.hex.confirm.is_some() {
+                return matches!(
+                    event,
+                    Event::Close
+                        | Event::Memory(
+                            memory::Op::Cancel
+                                | memory::Op::Write(slew_editor::memory::Edit::Clear)
+                        )
+                );
+            }
+        }
+        match event {
+            Event::Picker(op) => self.picker().is_some_and(|p| p.enabled(op)),
+            Event::Preview(preview::Op::ChoosePath) => {
+                matches!(&self.host, Some(HostDialog::ExportPreview(v)) if v.validate().is_ok())
+            }
+            Event::Respond(Response::Bundle(bundle::Op::Export)) => matches!(
+                &self.host,
+                Some(HostDialog::Bundle(bundle::Bundle::Export {
+                    destination: Some(_),
+                    ..
+                }))
+            ),
+            Event::Respond(Response::Bundle(bundle::Op::Import)) => matches!(
+                &self.host,
+                Some(HostDialog::Bundle(bundle::Bundle::Import {
+                    destination: Some(_),
+                    ..
+                }))
+            ),
+            Event::NextError => {
+                matches!(&self.host, Some(HostDialog::Plugins(rows)) if rows.iter().any(|row| row.error.is_some()))
+            }
+            Event::Pla(pla::Op::Undo) => self.pla.can_undo_clear(),
+            Event::Pla(pla::Op::Discard)
+            | Event::Memory(memory::Op::Write(slew_editor::memory::Edit::Clear)) => false,
+            _ => true,
+        }
+    }
+
     pub fn open_page(&mut self, m: &mut WorkspaceState, d: Dialog, partial: bool) -> bool {
         let state = self;
         let ready = {

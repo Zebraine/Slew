@@ -3,10 +3,6 @@
 use super::*;
 
 #[derive(Clone, Copy)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "other routes still use panels::dialog")
-)]
 pub(super) enum SizeClass {
     Compact,
     Standard,
@@ -62,10 +58,6 @@ pub(super) struct DismissIntent {
 }
 
 pub(super) enum Body {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Settings has independent panes")
-    )]
     Scroll(El),
     Panes(El),
 }
@@ -101,6 +93,19 @@ impl Control {
 }
 
 impl Footer {
+    /// Body controls register as they are built. Resolve the footer last,
+    /// after all fields, even if its descriptor was prepared first.
+    pub fn prepare(&mut self, s: &State) {
+        for control in self.secondary.iter_mut().chain(&mut self.primary) {
+            if let Action::Panel(event) = &control.action {
+                control.enabled &= s.panels.enabled(event);
+                if control.enabled && s.panels.trap_buttons() {
+                    s.panels.ring.register(&control.id, event);
+                }
+            }
+        }
+    }
+
     fn render(self, t: Theme) -> El {
         let controls = self
             .secondary
