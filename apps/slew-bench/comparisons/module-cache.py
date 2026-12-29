@@ -4,13 +4,12 @@ import concurrent.futures
 import hashlib
 import json
 import os
-from pathlib import Path
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
-
-import shutil
+from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 TRAJECTORIES = {"plugin": ("a2689cffb70ff825", 512, 1536),

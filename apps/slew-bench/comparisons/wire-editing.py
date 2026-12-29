@@ -1,8 +1,7 @@
 """Write the native desktop wire-editing fixture to stdout with the repository codec."""
 import argparse
-from pathlib import Path
 import subprocess
-
+from pathlib import Path
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

@@ -48,10 +48,11 @@ def read(server):
 
 @contextmanager
 def cli(args, root, jobs):
-    command = [args.cli, "--root", root, "serve", "--jobs", str(jobs)]
+    command = [args.cli, "--root", root, "serve", "--protocol", "2", "--jobs", str(jobs)]
     if args.cli_cpus:
         command = ["taskset", "-c", args.cli_cpus, *command]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as server:
+        assert server.stdin is not None
         try:
             yield server
             server.stdin.close()
@@ -70,7 +71,7 @@ def tool(server, name, arguments):
 def data(envelope):
     if type(envelope.get("protocol")) is not int or envelope["protocol"] != 2:
         raise RuntimeError("Expected a Protocol 2 reply")
-    if not envelope["ok"]:
+    if envelope.get("ok") is not True:
         raise RuntimeError(envelope["error"])
     return envelope["data"]
 
@@ -158,7 +159,7 @@ def run(args, root, count, expected):
             tool(server, names(index), {"session": sessions[lane]})
 
         scheduler_before = scheduling(workers)
-        start = time.perf_counter_ns()
+        start = completed = time.perf_counter_ns()
         for lane in range(count):
             submit(lane, 0)
         while pending:
@@ -173,7 +174,10 @@ def run(args, root, count, expected):
         scheduler_ms = [[(a - b) / 1e6 for a, b in zip(after, before)]
                         for after, before in zip(scheduling(workers), scheduler_before)]
         status = Path(f"/proc/{server.pid}/status").read_text()
-        rss = int(re.search(r"^VmHWM:\s+(\d+) kB$", status, re.MULTILINE)[1])
+        peak = re.search(r"^VmHWM:\s+(\d+) kB$", status, re.MULTILINE)
+        if peak is None:
+            raise RuntimeError("server peak RSS unavailable")
+        rss = int(peak[1])
         hashes = [hashlib.sha256() for _ in sessions]
         for raw, lane, index in captured:
             result = data(json.loads(raw))
