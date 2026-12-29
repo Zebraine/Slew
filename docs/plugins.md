@@ -18,7 +18,7 @@ Use `Evaluate` only for reset and explicit actions. During simulation, `StableOu
 
 ## Loading and dependency resolution
 
-Open [**Project → Manage Libraries…**](desktop.md#libraries) to browse and install circuit libraries and Wasm modules. **Add to Project** registers a module’s tools or embeds a library’s public circuits and required helpers. **Project → Load Wasm Plugin…** also loads a module directly.
+Open [**Project → Manage Libraries…**](desktop.md#libraries) to browse and install circuit libraries and Wasm modules. **Add to Project** registers a module’s tools under **Components → Plugins** or embeds a library’s public circuits and required helpers under **Project → Libraries**.
 
 Slew searches three tiers in order for circuit sources and modules.
 

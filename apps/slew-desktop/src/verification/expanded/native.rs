@@ -167,11 +167,24 @@ fn library_and_bundle_dialogs_keep_canvas_focus_and_native_picker_continuations(
     w.act(A::Dialog(D::ProjectOptions));
     w.click("manageLibraries");
     w.until(|s| !s.session.loading());
+    let [dlg_x, dlg_y, dlg_w, dlg_h] = w.rt.presented("dialog").unwrap().0;
+    let [check_x, check_y, check_w, _] = w.rt.presented("checkUpdates").unwrap().0;
+    let [close_x, close_y, close_w, close_h] = w.rt.presented("closeManager").unwrap().0;
+    let [tab_x, tab_y, _, _] = w.rt.presented("projectLibraries").unwrap().0;
+    assert!(check_x > tab_x && check_y < tab_y);
+    assert!(((check_x + check_w) - (dlg_x + dlg_w - 20.)).abs() < 4.);
+    assert!((check_y - (dlg_y + 20.)).abs() < 12.);
+    assert!(close_x > tab_x && close_y > tab_y);
+    assert!(((close_x + close_w) - (dlg_x + dlg_w - 20.)).abs() < 4.);
+    assert!(((close_y + close_h) - (dlg_y + dlg_h - 20.)).abs() < 4.);
     w.click("browse");
     w.until(|s| !s.session.loading());
     assert!(w.rt.a11y_json().contains("Reusable"));
     w.click("add");
     w.until(|s| !s.session.loading());
+    assert!(w.rt.presented("closeManager").is_some());
+    w.click("closeManager");
+    w.frame(None);
     let id =
         w.rt.state
             .m
@@ -181,7 +194,12 @@ fn library_and_bundle_dialogs_keep_canvas_focus_and_native_picker_continuations(
             .find(|c| c.is_read_only())
             .unwrap()
             .id;
+    w.click("circuits");
+    assert!(w.rt.presented("librariesHeading").is_some());
+    assert!(w.rt.presented("pluginsHeading").is_none());
     w.click("components");
+    assert!(w.rt.presented("pluginsHeading").is_some());
+    assert!(w.rt.presented("librariesHeading").is_none());
     w.key(
         Key::Command('f'),
         Mods {

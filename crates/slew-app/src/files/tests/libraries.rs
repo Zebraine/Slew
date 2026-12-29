@@ -49,11 +49,16 @@ fn explorer_visibility_and_read_only_source_navigation_preserve_history() {
             .import_circuit_library(lib.source, &lib.project, &[])
             .unwrap()[0];
     assert_eq!(h.ws.project().circuits.len(), 3);
-    let catalogue = h.ws.explorer(LayoutTab::Components, "");
-    assert!(!catalogue.builtins.is_empty());
-    assert_eq!(catalogue.local.len(), 1);
-    assert_eq!(catalogue.libraries[0].circuits.len(), 1);
-    assert_eq!(catalogue.libraries[0].circuits[0].id, id);
+    let components = h.ws.explorer(LayoutTab::Components, "");
+    assert!(!components.builtins.is_empty());
+    assert!(components.local.is_empty());
+    assert!(components.libraries.is_empty());
+    let project = h.ws.explorer(LayoutTab::Circuits, "");
+    assert!(project.builtins.is_empty());
+    assert!(project.plugins.is_empty());
+    assert_eq!(project.local.len(), 1);
+    assert_eq!(project.libraries[0].circuits.len(), 1);
+    assert_eq!(project.libraries[0].circuits[0].id, id);
     assert!(
         h.ws.explorer(LayoutTab::Components, "hidden")
             .libraries
@@ -71,6 +76,10 @@ fn explorer_visibility_and_read_only_source_navigation_preserve_history() {
             .len(),
         1
     );
+    let menu = crate::menus::project_menu(&h.ws, false, local, false);
+    assert!(menu.iter().any(|i| i.label == "Manage Libraries…"));
+    assert!(!menu.iter().any(|i| i.label == "Load Wasm Plugin…"));
+    assert!(!menu.iter().any(|i| i.label == "Load .circ Library…"));
     h.ws.apply_action(Action::Open(id, false));
     assert_eq!(h.ws.library_banner().unwrap().library_name, "Blocks");
     let before = h.ws.project().clone();
@@ -123,6 +132,10 @@ impl Harness {
         let i = rows.iter().position(|r| r.path == path).unwrap();
         assert_eq!(rows[i].error, None);
         self.library_op(Op::Add(i));
+        assert!(!self.files.loading());
+        assert!(matches!(self.manager().page, Page::Browse(_)));
+        assert!(self.manager().notice.as_ref().unwrap().contains("Added"));
+        self.respond(Response::Cancel);
         assert!(!self.files.busy());
     }
     fn library_status(&self) -> Status {
@@ -161,8 +174,18 @@ fn browse_install_add_relink_and_detach_are_explicit() {
     }
     assert!(!h.files.present(&h.ws).dirty);
     h.library_op(Op::Add(0));
+    assert!(matches!(h.manager().page, Page::Browse(_)));
+    assert!(
+        h.manager()
+            .notice
+            .as_ref()
+            .unwrap()
+            .contains("Added Blocks to project.")
+    );
     let imported = h.ws.project().clone();
     assert_eq!(imported.circuits.len(), 3);
+    h.respond(Response::Cancel);
+    assert!(h.files.dialog.is_none());
     h.ws.editor.undo();
     assert!(!h.files.present(&h.ws).dirty);
     h.ws.editor.redo();
@@ -172,10 +195,25 @@ fn browse_install_add_relink_and_detach_are_explicit() {
     assert_eq!(h.library_status(), Status::Offline);
     h.library_op(Op::Relink(0));
     h.respond(Response::Pick(moved));
-    h.file(FileAction::ManageLibraries);
     assert_eq!(h.library_status(), Status::Synced);
+    assert!(
+        h.manager()
+            .notice
+            .as_ref()
+            .unwrap()
+            .contains("Relinked Blocks.")
+    );
     h.library_op(Op::Detach(0));
+    assert!(matches!(&h.manager().page, Page::Project(rows) if rows.is_empty()));
+    assert!(
+        h.manager()
+            .notice
+            .as_ref()
+            .unwrap()
+            .contains("Detached Blocks.")
+    );
     assert!(h.ws.project().circuits.iter().all(|c| !c.is_read_only()));
+    h.respond(Response::Cancel);
     h.ws.editor.undo();
     assert!(h.ws.project().circuits[1].is_read_only());
     h.ws.editor.undo();
@@ -188,6 +226,8 @@ fn browse_install_add_relink_and_detach_are_explicit() {
     .unwrap();
     h.add_library(&plugin);
     assert_eq!(h.ws.project().plugin_sources.len(), 1);
+    assert_eq!(h.ws.explorer(LayoutTab::Components, "").plugins.len(), 1);
+    assert!(h.ws.explorer(LayoutTab::Circuits, "").plugins.is_empty());
     assert_eq!(
         h.ws.explorer(LayoutTab::Components, "plugin-only")
             .plugins
@@ -233,10 +273,19 @@ fn updates_require_matching_review_for_both_compatible_and_breaking_changes() {
         assert_eq!(c.parent_contacts[0].parent_circuit, before.main);
         assert_eq!(h.ws.project(), &before);
         h.library_op(Op::Apply);
+        assert_eq!(h.library_status(), Status::Synced);
+        assert!(
+            h.manager()
+                .notice
+                .as_ref()
+                .unwrap()
+                .contains("Updated Blocks.")
+        );
         assert_eq!(
             h.ws.project().circuit_libraries[0].content_sha256,
             slew_file::libraries::sha256(&bytes)
         );
+        h.respond(Response::Cancel);
         h.ws.editor.undo();
         assert_eq!(h.ws.project(), &before);
     }

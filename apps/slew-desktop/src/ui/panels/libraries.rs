@@ -5,15 +5,46 @@ use slew_editor::{
     tf,
 };
 
+fn control(s: &State, t: Theme, caption: &str, key: &str, op: Op) -> El {
+    event(s, t, tr(caption), key, E::Respond(R::Library(op)))
+}
+
+pub(super) fn header_action(s: &State, t: Theme, m: &Manager) -> Option<El> {
+    match &m.page {
+        Page::Project(_) => Some(control(s, t, "Check Updates", "checkUpdates", Op::Check)),
+        Page::Browse(_) => Some(control(
+            s,
+            t,
+            "Install Library File…",
+            "install",
+            Op::Install,
+        )),
+        Page::Preview { .. } => None,
+    }
+}
+
+pub(super) fn footer(s: &State, t: Theme, m: &Manager) -> El {
+    let close = event(s, t, tr("Close"), "closeManager", E::Respond(R::Cancel));
+    match &m.page {
+        Page::Project(_) | Page::Browse(_) => {
+            line().key("footer").child(el().grow(1.)).child(close)
+        }
+        Page::Preview { .. } => line()
+            .key("confirmation")
+            .child(control(s, t, "Back", "back", Op::Project))
+            .child(el().grow(1.))
+            .child(control(s, t, "Apply Update", "applyUpdate", Op::Apply))
+            .child(close),
+    }
+}
+
 pub(super) fn manager(s: &State, t: Theme, m: &Manager) -> El {
-    let control =
-        |caption: &str, key: &str, op| event(s, t, tr(caption), key, E::Respond(R::Library(op)));
     let mut body = stack();
     if !matches!(m.page, Page::Preview { .. }) {
         let mut tabs = line().key("tabs");
         for (key, name, op, on) in [
             (
-                "project",
+                "projectLibraries",
                 "Project Libraries",
                 Op::Project,
                 matches!(m.page, Page::Project(_)),
@@ -25,7 +56,7 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager) -> El {
                 matches!(m.page, Page::Browse(_)),
             ),
         ] {
-            let mut tab = control(name, key, op);
+            let mut tab = control(s, t, name, key, op);
             if on {
                 tab = tab.fill(t.selected);
             }
@@ -45,18 +76,6 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager) -> El {
     };
     match &m.page {
         Page::Project(rows) => {
-            body = body.child(
-                line()
-                    .key("actions")
-                    .child(control("Check Updates", "checkUpdates", Op::Check))
-                    .child(event(
-                        s,
-                        t,
-                        tr("Close"),
-                        "closeManager",
-                        E::Respond(R::Cancel),
-                    )),
-            );
             if rows.is_empty() {
                 body = body.child(label(t, tr("This project has no libraries.")).key("empty"));
             }
@@ -98,16 +117,17 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager) -> El {
                 }
                 let mut actions = line().key("actions");
                 if r.status == Status::UpdateAvailable {
-                    actions = actions.child(control("Preview & Update", "preview", Op::Preview(i)));
+                    actions =
+                        actions.child(control(s, t, "Preview & Update", "preview", Op::Preview(i)));
                 }
                 if matches!(
                     r.status,
                     Status::Missing | Status::Offline | Status::Mismatch
                 ) {
-                    actions = actions.child(control("Relink…", "relink", Op::Relink(i)));
+                    actions = actions.child(control(s, t, "Relink…", "relink", Op::Relink(i)));
                 }
                 if r.kind == Kind::Circuit {
-                    actions = actions.child(control("Detach", "detach", Op::Detach(i)));
+                    actions = actions.child(control(s, t, "Detach", "detach", Op::Detach(i)));
                 }
                 if r.kind == Kind::Circuit || r.status != Status::Synced {
                     item = item.child(actions);
@@ -116,18 +136,6 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager) -> El {
             }
         }
         Page::Browse(rows) => {
-            body = body.child(
-                line()
-                    .key("actions")
-                    .child(control("Install Library File…", "install", Op::Install))
-                    .child(event(
-                        s,
-                        t,
-                        tr("Close"),
-                        "closeManager",
-                        E::Respond(R::Cancel),
-                    )),
-            );
             if rows.is_empty() {
                 body=body.child(label(t,tr("No libraries found. Add a directory in Settings or install a library file.")).key("empty").wrap());
             }
@@ -148,7 +156,7 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager) -> El {
                             .wrap(),
                     );
                 if r.error.is_none() {
-                    header = header.child(control("Add to Project", "add", Op::Add(i)));
+                    header = header.child(control(s, t, "Add to Project", "add", Op::Add(i)));
                 }
                 let mut item = card(i).child(header).child(
                     label(t, r.path.to_string_lossy())
@@ -170,13 +178,7 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager) -> El {
             }
         }
         Page::Preview { name, diff, .. } => {
-            body = body.child(preview_changes(s, t, name, diff)).child(
-                line()
-                    .key("confirmation")
-                    .child(control("Apply Update", "applyUpdate", Op::Apply))
-                    .child(control("Back", "back", Op::Project))
-                    .child(event(s, t, tr("Cancel"), "cancel", E::Respond(R::Cancel))),
-            );
+            body = body.child(preview_changes(s, t, name, diff));
         }
     }
     body

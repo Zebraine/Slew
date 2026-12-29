@@ -53,7 +53,7 @@ enum Prepared {
     Manager(libraries::Outcome),
     Recovered(Box<Autosave>, Box<Document>),
     Library(PathBuf, Box<LibraryImport>, Resolution),
-    Plugin(PathBuf, Registry, Vec<PluginSource>),
+    Plugin(PathBuf, Registry, Vec<PluginSource>, Option<String>),
     Repair(Resolution),
     Refresh(Resolution),
     Checked(Box<Resolution>, bool),
@@ -310,7 +310,7 @@ impl Files {
                 self.finish_resolution(resolution, false, workspace, sim);
                 self.remember_parent(&path);
             }
-            Ok(Prepared::Plugin(path, registry, sources)) => {
+            Ok(Prepared::Plugin(path, registry, sources, reopen_notice)) => {
                 self.plugins = registry;
                 workspace.set_plugin_sources(sources);
                 self.active_sources
@@ -318,6 +318,9 @@ impl Files {
                 workspace.libraries = self.plugins.libraries().collect();
                 sim.set_plugins(self.plugins.clone());
                 self.remember_parent(&path);
+                if let Some(notice) = reopen_notice {
+                    self.browse(workspace, sim, Some(notice));
+                }
             }
             Ok(Prepared::Refresh(resolution)) => {
                 self.finish_resolution(resolution, false, workspace, sim)
@@ -576,12 +579,13 @@ impl Files {
         workspace: &mut Workspace,
         sim: &mut impl Host,
     ) {
-        self.load_plugin_checked(path, None, workspace, sim)
+        self.load_plugin_checked(path, None, None, workspace, sim)
     }
     fn load_plugin_checked(
         &mut self,
         path: PathBuf,
         digest: Option<String>,
+        reopen_notice: Option<String>,
         workspace: &mut Workspace,
         sim: &mut impl Host,
     ) {
@@ -626,6 +630,7 @@ impl Files {
                     path.to_owned(),
                     registry,
                     project.plugin_sources,
+                    reopen_notice,
                 ))
             };
             prepare(&path).map_err(|error| format!("{}\n\n{error}", path.display()))

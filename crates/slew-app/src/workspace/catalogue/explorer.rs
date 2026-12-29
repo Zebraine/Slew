@@ -54,7 +54,8 @@ impl WorkspaceState {
             plugins: vec![],
         };
         let project = self.project();
-        if tab == LayoutTab::Components || !q.is_empty() {
+        let search = !q.is_empty();
+        if tab == LayoutTab::Components || search {
             for g in groups() {
                 let tools: Vec<_> = g
                     .tools
@@ -66,67 +67,69 @@ impl WorkspaceState {
                     view.builtins.push((g.key, tools))
                 }
             }
-        }
-        for c in &project.circuits {
-            if !c.is_read_only()
-                && !self.groups.iter().any(|g| g.circuits.contains(&c.id))
-                && matches(&c.name, q)
-            {
-                view.local.push(c);
+            for (i, lib) in self.libraries.iter().enumerate() {
+                let m = &lib.manifest;
+                let tools: Vec<_> = m
+                    .tools
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, tool)| {
+                        [&tool.name, &tool.id, &m.name, &m.id]
+                            .iter()
+                            .any(|s| matches(s, q))
+                            || matches(plugins::text(Some(&lib.presentation), &tool.name), q)
+                            || matches(plugins::text(Some(&lib.presentation), &m.name), q)
+                    })
+                    .map(|(j, _)| j)
+                    .collect();
+                if !tools.is_empty() {
+                    view.plugins.push((i, tools))
+                }
             }
         }
-        for g in &self.groups {
-            let circuits: Vec<_> = g
-                .circuits
-                .iter()
-                .filter_map(|&id| project.circuit(id))
-                .filter(|c| !c.is_read_only() && (matches(&c.name, q) || matches(&g.name, q)))
-                .collect();
-            if !circuits.is_empty() {
-                view.snapshots.push(CircuitGroup {
-                    key: format!("lib/{}", g.circuits[0]),
-                    name: &g.name,
-                    circuits,
-                });
+        if tab == LayoutTab::Circuits || search {
+            for c in &project.circuits {
+                if !c.is_read_only()
+                    && !self.groups.iter().any(|g| g.circuits.contains(&c.id))
+                    && matches(&c.name, q)
+                {
+                    view.local.push(c);
+                }
             }
-        }
-        for lib in &project.circuit_libraries {
-            let all = matches(&lib.name, q) || matches(&lib.id, q);
-            let circuits: Vec<_> = project
-                .circuits
-                .iter()
-                .filter(|c| {
-                    c.library_origin
-                        .as_ref()
-                        .is_some_and(|o| o.library_id == lib.id && !o.transitive)
-                        && (all || matches(&c.name, q))
-                })
-                .collect();
-            if !circuits.is_empty() {
-                view.libraries.push(CircuitGroup {
-                    key: format!("native/{}", lib.id),
-                    name: &lib.name,
-                    circuits,
-                });
+            for g in &self.groups {
+                let circuits: Vec<_> = g
+                    .circuits
+                    .iter()
+                    .filter_map(|&id| project.circuit(id))
+                    .filter(|c| !c.is_read_only() && (matches(&c.name, q) || matches(&g.name, q)))
+                    .collect();
+                if !circuits.is_empty() {
+                    view.snapshots.push(CircuitGroup {
+                        key: format!("lib/{}", g.circuits[0]),
+                        name: &g.name,
+                        circuits,
+                    });
+                }
             }
-        }
-        for (i, lib) in self.libraries.iter().enumerate() {
-            let m = &lib.manifest;
-            let tools: Vec<_> = m
-                .tools
-                .iter()
-                .enumerate()
-                .filter(|(_, tool)| {
-                    [&tool.name, &tool.id, &m.name, &m.id]
-                        .iter()
-                        .any(|s| matches(s, q))
-                        || matches(plugins::text(Some(&lib.presentation), &tool.name), q)
-                        || matches(plugins::text(Some(&lib.presentation), &m.name), q)
-                })
-                .map(|(j, _)| j)
-                .collect();
-            if !tools.is_empty() {
-                view.plugins.push((i, tools))
+            for lib in &project.circuit_libraries {
+                let all = matches(&lib.name, q) || matches(&lib.id, q);
+                let circuits: Vec<_> = project
+                    .circuits
+                    .iter()
+                    .filter(|c| {
+                        c.library_origin
+                            .as_ref()
+                            .is_some_and(|o| o.library_id == lib.id && !o.transitive)
+                            && (all || matches(&c.name, q))
+                    })
+                    .collect();
+                if !circuits.is_empty() {
+                    view.libraries.push(CircuitGroup {
+                        key: format!("native/{}", lib.id),
+                        name: &lib.name,
+                        circuits,
+                    });
+                }
             }
         }
         view

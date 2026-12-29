@@ -658,6 +658,10 @@ pub(super) fn dialog(s: &State, t: Theme, w: f32, h: f32) -> El {
     let scale = if preview { t.scale.max(1.) } else { 1. };
     let page_width = (w - 28.).min(834. * scale);
     let page_height = (h - 30.).min(618. * scale);
+    let header_action = match &s.panels.host {
+        Some(H::Libraries(m)) => libraries::header_action(s, t, m),
+        _ => None,
+    };
     let (title, body) = if let Some(d) = &s.panels.host {
         host(s, t, d, page_height)
     } else if let Some(m) = &s.shell.modal {
@@ -679,6 +683,10 @@ pub(super) fn dialog(s: &State, t: Theme, w: f32, h: f32) -> El {
         };
         (tr(name).into(), c)
     };
+    let footer = match &s.panels.host {
+        Some(H::Libraries(m)) => Some(libraries::footer(s, t, m)),
+        _ => None,
+    };
     let compact = s.shell.modal.is_some()
         || matches!(
             s.panels.host,
@@ -698,10 +706,12 @@ pub(super) fn dialog(s: &State, t: Theme, w: f32, h: f32) -> El {
         .key("header")
         .child(text(&title).font(type_::TITLE).color(t.text))
         .child(el().grow(1.));
-    if s.panels.host.is_none() && s.panels.page.is_some() && s.shell.modal.is_none() {
+    if let Some(control) = header_action {
+        header = header.child(control);
+    } else if s.panels.host.is_none() && s.panels.page.is_some() && s.shell.modal.is_none() {
         header = header.child(action(t, tr("Close"), "closePage", Action::Close, false))
     }
-    col()
+    let mut dialog = col()
         .absolute((w - width) / 2., (h - height) / 2.)
         .size(width, height)
         .key("dialog")
@@ -723,5 +733,9 @@ pub(super) fn dialog(s: &State, t: Theme, w: f32, h: f32) -> El {
                 .min_h(0.)
                 .scroll(ScrollSpec::default())
                 .child(body),
-        )
+        );
+    if let Some(footer) = footer {
+        dialog = dialog.child(footer);
+    }
+    dialog
 }

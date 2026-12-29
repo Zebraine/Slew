@@ -280,11 +280,6 @@ pub fn project_menu(m: &WorkspaceState, mac: bool, id: Id, context: bool) -> Vec
                 "Manage Libraries…",
                 Action::File(FileAction::ManageLibraries),
             ),
-            item("Load Wasm Plugin…", Action::File(FileAction::LoadPlugin)),
-            item(
-                "Load .circ Library…",
-                Action::File(FileAction::ImportLibrary),
-            ),
         ])
     }
     menu.extend([

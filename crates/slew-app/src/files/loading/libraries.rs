@@ -8,7 +8,7 @@ const CHANGED: &str = "The library changed. Check updates and review it again.";
 const OFFLINE: &str = "The library source is offline. The embedded circuits are still available.";
 
 pub(super) enum Outcome {
-    Show(Manager),
+    Show(Manager, Option<Box<Resolution>>),
     Import(CircuitLibrarySource, Box<Project>),
     Relink(CircuitLibrarySource),
     Review(
@@ -93,10 +93,19 @@ fn bind_source(source: CircuitLibrarySource, path: &Path, base: &Path) -> Circui
 
 impl Files {
     pub(in crate::files) fn scan_project(&mut self, w: &mut Workspace, sim: &mut impl Host) {
+        self.scan_project_with(w, sim, None);
+    }
+    fn scan_project_with(
+        &mut self,
+        w: &mut Workspace,
+        sim: &mut impl Host,
+        notice: Option<String>,
+    ) {
         let project = w.project().clone();
         let revision = w.document_revision();
         let base = plugins::base(self.storage.path.as_deref());
         let library_base = self.storage.library_base.clone();
+        let sync_plugins = self.active_sources != project.plugin_sources;
         self.schedule(w, sim, Resume::None, move |mut sources, cancel| {
             sources.paths.project_dir = library_base;
             let mut rows = vec![];
@@ -105,15 +114,15 @@ impl Files {
                 rows.push(checked(source, &project, &sources.paths));
             }
             let resolution = sources.resolve(&project, base, vec![], cancel)?;
-            for row in resolution.rows {
+            for row in &resolution.rows {
                 rows.push(Dependency {
                     kind: Kind::Plugin,
                     id: row.source.plugin.clone(),
-                    name: row
-                        .loaded
-                        .as_ref()
-                        .map_or(row.source.plugin, |lib| lib.manifest().name.clone()),
-                    version: row.source.version,
+                    name: row.loaded.as_ref().map_or_else(
+                        || row.source.plugin.clone(),
+                        |lib| lib.manifest().name.clone(),
+                    ),
+                    version: row.source.version.clone(),
                     status: if row.loaded.is_some() {
                         Status::Synced
                     } else if row.mismatch {
@@ -121,30 +130,52 @@ impl Files {
                     } else {
                         Status::Missing
                     },
-                    error: row.error,
+                    error: row.error.clone(),
                 });
             }
-            Ok(Prepared::Manager(Outcome::Show(Manager {
-                revision,
-                page: Page::Project(rows),
-                notice: None,
-            })))
+            Ok(Prepared::Manager(Outcome::Show(
+                Manager {
+                    revision,
+                    page: Page::Project(rows),
+                    notice,
+                },
+                sync_plugins.then(|| Box::new(resolution)),
+            )))
         });
     }
-    fn browse(&mut self, w: &mut Workspace, sim: &mut impl Host, notice: Option<String>) {
+    pub(super) fn browse(
+        &mut self,
+        w: &mut Workspace,
+        sim: &mut impl Host,
+        notice: Option<String>,
+    ) {
+        let project = w.project().clone();
         let revision = w.document_revision();
+        let base = plugins::base(self.storage.path.as_deref());
+        let library_base = self.storage.library_base.clone();
+        let sync_plugins = self.active_sources != project.plugin_sources;
         self.schedule(w, sim, Resume::None, move |mut sources, cancel| {
-            sources.paths.legacy_fallback_dir = None;
+            sources.paths.project_dir = library_base;
+            let mut browse_paths = sources.paths.clone();
+            browse_paths.legacy_fallback_dir = None;
+            let resolution = if sync_plugins {
+                Some(Box::new(sources.resolve(&project, base, vec![], cancel)?))
+            } else {
+                None
+            };
             let mut rows = vec![];
-            for file in libraries::discover_library_files(&sources.paths) {
+            for file in libraries::discover_library_files(&browse_paths) {
                 cancel.check()?;
                 rows.push(discover(file.path));
             }
-            Ok(Prepared::Manager(Outcome::Show(Manager {
-                revision,
-                page: Page::Browse(rows),
-                notice,
-            })))
+            Ok(Prepared::Manager(Outcome::Show(
+                Manager {
+                    revision,
+                    page: Page::Browse(rows),
+                    notice,
+                },
+                resolution,
+            )))
         });
     }
     fn library_picker(&mut self, manager: Box<Manager>, op: Op, mode: Mode) {
@@ -198,7 +229,8 @@ impl Files {
                 let path = row.path.clone();
                 let digest = row.digest.clone();
                 if row.kind == Kind::Plugin {
-                    self.load_plugin_checked(path, Some(digest), w, sim);
+                    let notice = tf!("Added {} to project.", row.title);
+                    self.load_plugin_checked(path, Some(digest), Some(notice), w, sim);
                 } else {
                     self.schedule(w, sim, Resume::None, move |_, _| {
                         let lib = inspect_circuit_library(&path)
@@ -257,8 +289,12 @@ impl Files {
                 let Some(row) = rows.get(i).filter(|r| r.kind == Kind::Circuit) else {
                     return;
                 };
-                if let Err(e) = w.editor.detach_library(&row.id) {
-                    self.error(tr(&e).into())
+                let name = row.name.clone();
+                match w.editor.detach_library(&row.id) {
+                    Ok(()) => {
+                        self.scan_project_with(w, sim, Some(tf!("Detached {}.", name)));
+                    }
+                    Err(e) => self.error(tr(&e).into()),
                 }
             }
             (Page::Project(rows), Op::Preview(i)) => {
@@ -311,7 +347,10 @@ impl Files {
         sim: &mut impl Host,
     ) -> Result<(), String> {
         match result {
-            Outcome::Show(manager) => {
+            Outcome::Show(manager, resolution) => {
+                if let Some(resolution) = resolution {
+                    self.activate_plugins(&resolution, w, sim);
+                }
                 if let Page::Project(rows) = &manager.page {
                     w.host.available_libraries = rows
                         .iter()
@@ -323,8 +362,11 @@ impl Files {
             }
             Outcome::Import(source, project) => {
                 let id = source.id.clone();
+                let name = source.name.clone();
                 w.editor.import_circuit_library(source, &project, &[])?;
                 w.host.available_libraries.insert(id);
+                self.browse(w, sim, Some(tf!("Added {} to project.", name)));
+                return Ok(());
             }
             Outcome::Relink(source) => {
                 let before = w.editor.snapshot();
@@ -336,15 +378,21 @@ impl Files {
                     .iter_mut()
                     .find(|s| s.id == source.id)
                     .ok_or(CHANGED)?;
+                let name = source.name.clone();
                 w.host.available_libraries.insert(source.id.clone());
                 *old = source;
                 w.editor.record(before);
+                self.scan_project_with(w, sim, Some(tf!("Relinked {}.", name)));
+                return Ok(());
             }
             Outcome::Review(source, hit, apply) => {
                 if apply {
+                    let name = source.name.clone();
                     w.editor
                         .apply_library_update(&source.id, &hit.project, &hit.sha256, true)
                         .map_err(|e| e.to_string())?;
+                    self.scan_project_with(w, sim, Some(tf!("Updated {}.", name)));
+                    return Ok(());
                 } else {
                     let diff =
                         w.editor

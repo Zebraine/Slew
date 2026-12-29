@@ -24,19 +24,19 @@ To try a clock, open [`examples/cli/counter.lrs`](../examples/cli/counter.lrs) v
 
 ## Libraries
 
-The left explorer groups **Built-in** tools, **Project Circuits** and **Libraries**. Use `Ctrl+F` to search. To publish a circuit, open its layout, choose **Select** and clear the selection. In the Inspector, toggle **Public** (available to other projects) or **Private** (usable within this project). Save the project as `.lrs`.
+The left explorer separates circuits and components across its two tabs: **Project** lists **Project Circuits** and imported circuit **Libraries** (hiding transitive helpers), while **Components** lists **Built-in** tools and loaded Wasm **Plugins**. Use `Ctrl+F` to search across all groups. To publish a circuit, open its layout, choose **Select** and clear the selection. In the Inspector, toggle **Public** (available to other projects) or **Private** (usable within this project). Save the project as `.lrs`.
 
 ### Browse & Install
 
-1. Choose **Project → Manage Libraries…** or the **+** beside **Libraries**. Select **Browse Global & Bundled Libraries**.
-2. Choose **Install Library File…** to copy a validated `.lrs` or `.wasm` file into your user store. Slew reuses an identical file and reports a conflict if the contents differ. Install any required Wasm files separately.
-3. Choose **Add to Project** on a listed library. A Wasm module registers its tools. A circuit library adds read-only snapshots of all public exports, including the helpers they need. Transitive helpers stay hidden from the explorer and public exports.
+1. Choose **Project → Manage Libraries…** or the **+** beside **Libraries** (on **Project**) or **Plugins** (on **Components**). Select **Browse Global & Bundled Libraries**.
+2. Choose **Install Library File…** at the top right to copy a validated `.lrs` or `.wasm` file into your user store. Slew reuses an identical file and reports a conflict if the contents differ. Install any required Wasm files separately.
+3. Choose **Add to Project** on a listed library. The manager stays open and reports each result so you can add several libraries before clicking **Close** at the bottom right. A Wasm module registers its tools under **Components → Plugins**. A circuit library adds read-only snapshots of all public exports, including the helpers they need, under **Project → Libraries**. Transitive helpers stay hidden from the explorer and public exports.
 
 Drag a snapshot onto a local circuit to place an instance. Double-click its entry to inspect it. Its read-only banner offers **Detach to Local** to edit an independent copy, or **Open Source** to open the resolved library after handling any unsaved changes. To make all snapshots from one library editable together, choose **Detach** on its **Project Libraries** row.
 
 ### Review changes
 
-In **Project → Manage Libraries…**, choose **Project Libraries → Check Updates**. The badges indicate what you can do next.
+In **Project → Manage Libraries…**, choose **Check Updates** at the top right of **Project Libraries**. The badges indicate what you can do next.
 
 | Badge | Action |
 | --- | --- |

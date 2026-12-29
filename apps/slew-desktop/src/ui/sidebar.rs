@@ -399,6 +399,28 @@ fn project(s: &State, t: Theme, width: f32) -> El {
         }
         b
     };
+    let shelf_heading = |key: &str, title: &str, show_add: bool| {
+        let mut heading = row().key(key).gap(t.gap).center_y().child(
+            section(t, tr(title))
+                .key("title")
+                .grow(1.)
+                .min_w(0.)
+                .truncate(),
+        );
+        if show_add {
+            heading = heading.child(
+                item(
+                    t,
+                    Item::new("+", Action::File(FileAction::ManageLibraries)),
+                    None,
+                    [0.; 2],
+                )
+                .key("manageShelf")
+                .help(tr("Manage Libraries…")),
+            );
+        }
+        heading
+    };
     if !view.local.is_empty() || !view.snapshots.is_empty() {
         p = p.child(section(t, tr("Project Circuits")).key("projectHeading"));
         for c in view.local {
@@ -406,29 +428,14 @@ fn project(s: &State, t: Theme, width: f32) -> El {
         }
     }
     for (libraries, groups) in [(false, view.snapshots), (true, view.libraries)] {
-        if libraries {
-            let heading = row()
-                .key("librariesHeading")
-                .gap(t.gap)
-                .center_y()
-                .child(
-                    section(t, tr("Libraries"))
-                        .key("title")
-                        .grow(1.)
-                        .min_w(0.)
-                        .truncate(),
-                )
-                .child(
-                    item(
-                        t,
-                        Item::new("+", Action::File(FileAction::ManageLibraries)),
-                        None,
-                        [0.; 2],
-                    )
-                    .key("manageShelf")
-                    .help(tr("Manage Libraries…")),
-                );
-            p = p.child(heading);
+        let show_heading =
+            libraries && ((tab == LayoutTab::Circuits && q.is_empty()) || !groups.is_empty());
+        if show_heading {
+            p = p.child(shelf_heading(
+                "librariesHeading",
+                "Libraries",
+                tab == LayoutTab::Circuits,
+            ));
         }
         for g in groups {
             let (header, open) = group(&g.key, g.name, g.circuits.len(), None);
@@ -439,6 +446,13 @@ fn project(s: &State, t: Theme, width: f32) -> El {
                 }
             }
         }
+    }
+    if (tab == LayoutTab::Components && q.is_empty()) || !view.plugins.is_empty() {
+        p = p.child(shelf_heading(
+            "pluginsHeading",
+            "Plugins",
+            tab == LayoutTab::Components,
+        ));
     }
     for (i, tools) in view.plugins {
         let lib = &s.m.libraries[i];
