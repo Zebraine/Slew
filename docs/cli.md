@@ -56,17 +56,21 @@ Upgrade the binary, scripts and exported SDK and stubs together. There is no neg
 
 `slew-cli inspect catalog` lists built-in names, aliases and writable properties. Use `--kind NAME` for a single case-insensitive name or alias. An unknown kind returns `invalid_argument`. Add `--compact` to omit the generic `font`, `color` and `label` schemas and include each remaining property's `default`. For a plugin, use `--wasm FILE` alone to see tools with unrotated manifest `bounds` and `size`.
 
-These commands show the RAM options and measure a configuration with independent read and write ports.
+Compare the two RAM configurations with separate read and write ports, then check the Register's control pins.
 
 ```sh
 slew-cli inspect catalog --kind RAM --compact
+slew-cli inspect geometry --kind RAM --props '{"interface":"separate","simple":true}'
 slew-cli inspect geometry --kind RAM --props '{"interface":"separate","simple":false,"select_high":true}'
+slew-cli inspect geometry --kind Register --props '{"trigger":"rising","select_high":true}'
 ```
 
 The equivalent catalog request in `serve` is `{"protocol":2,"tool":"component_catalog","arguments":{"kind":"RAM","compact":true}}`. Read `kinds[0].behavior` for control semantics. `ports` describes the default geometry. Each `conditional_ports` entry lists terminal names in index order for the property overrides in `when`. Use `component_geometry` for actual offsets and widths after configuring the component.
 
 - With `interface:"separate"` and `simple:true`, RAM exposes only `data`, `addr`, `in` and `clk`. Every rising edge stores the input. Set `simple:false` to add `sel`, `str` and `clr`. With `select_high:true`, drive `sel=1`, `clr=0`, `addr=4`, `in=37` and `str=1`. Raise `clk` from 0 to 1 to store 37. Lower `clk`, set `str=0`, change `in` and raise `clk` again. The asynchronous read at address 4 still returns 37. Raising `clr` clears all words. The combined data interfaces are `shared_sync` (default) and `shared_async`. Both use `ld` for read/write direction.
 - Register with `trigger:"rising"` and `select_high:true` captures known `d` on a 0 to 1 clock transition with `sel=en=1` and `pre=clr=0`. Hold with `en=0`. While selected, `pre=1` sets all bits and `clr=1` clears them with priority. Deselect to release `q` and hold state. Register, ROM and RAM default to active-low select.
+
+Run the [Register and RAM checks](python-sdk.md#test-register-and-ram-controls) to verify each level independently. For a bus, the [18-bit instruction round trip](python-sdk.md#split-and-recombine-an-instruction) shows how to connect the named branches to a west-facing Splitter.
 
 Other geometry queries can use the same command.
 
@@ -191,6 +195,8 @@ With `until`, `require_match` defaults to true. A match returns `stop_reason:"co
 
 Runtime faults take precedence over deadline checks. A propagation limit returns `stop_reason:"propagation_limit"` with fault evidence. A plugin execution error carries the fault in the tool error details. Neither outcome counts as an expired predicate.
 
+**Restarting after HALT.** Driving a physical `Reset` Pin clears only what the circuit connects to it. A free-running Clock keeps its phase. With one tick high and one low, a rising-edge program that takes N ticks from low can take N + 1 from high. Check that Halted drops before running again, since an already high signal matches at tick zero. Use a bounded `until` on each run. To restart the whole simulator, including clock phase, call `simulation_reset`. The [counter example](python-sdk.md#restart-after-halt) demonstrates both paths in one session.
+
 ### Filter rows and compare interfaces
 
 Use `simulation_truth_table` to read output rows and `circuit_equivalence` to compare two definitions. For comparison, select `circuit_b` in the current project or pass `other_path` and optionally `circuit_b` there. The default circuit in either project is its main definition. Without output Pins the tools use observable Probes and report `output_probes`. Comparison requires two Pin interfaces or two nonempty Probe interfaces.
@@ -251,7 +257,7 @@ slew-cli render examples/cli/counter.lrs --ticks 6 --output counter.png
 slew-cli render examples/cli/pipeline-interrupt/pipeline-interrupt.lrs --circuit ◆ALU --appearance --theme dark --output alu.png
 ```
 
-The default is a static view of the main circuit. Select a definition by name or ID with `--circuit`. Add `--simulate` for its initial signals and Wasm displays, or `--ticks N` to simulate through tick N, including zero. A PNG is created atomically in an existing directory. Use `--force` to replace it.
+The default is a static view of the main circuit. Select a definition by name or ID with `--circuit`. Add `--simulate` for its initial signals and Wasm displays, or `--ticks N` to simulate through tick N, including zero. A PNG is created atomically in an existing directory. Use `--force` to replace it. Leave the [empty lock file](#save-and-reopen-a-project) beside the PNG.
 
 The camera fits the content with `--padding 40` world units on each side. Specify `--width` or `--height` in pixels to derive the other dimension, or set both to center the circuit in a fixed box. `--zoom 150` fixes magnification at 150% and can crop a fixed box. `--scale` sets pixels per logical point (0.25–8, default 1). The limit is 32,768 pixels per side and 33,554,432 pixels total. Use `--no-grid`, `--theme`, `--scheme` and `--language` to customize the view. Document text uses system fonts.
 
@@ -389,7 +395,7 @@ Use named fields for operations, prefixes, selectors, policies and cases. Keep a
 
 Call `component_catalog` for built-ins. The old name `project_catalog` is rejected. Use `east`, `south`, `west` and `north` for directions throughout the protocol, including component and symbol `facing`, `label_facing`, circuit label `up`, port `side` and layout `previous_facing`. Button label placement also allows `center`. User labels and plugin property strings retain their exact spelling.
 
-When a Pin and Tunnels share the label PC, watch `{"label":"PC","kind":"Pin"}`. The optional `kind` matches a catalog name or alias without regard to ASCII case and narrows the selected ID, persistent ID or label. A bare `"PC"` still returns `ambiguous_target`, as does a filter that leaves multiple matches.
+The optional signal target `kind` matches a catalog name or alias without regard to ASCII case and narrows the selected ID, persistent ID or label. A filter that leaves multiple matches returns `ambiguous_target`. See [how to select a Pin after reopening](#save-and-reopen-a-project).
 
 A signal target accepts numeric `port` or a routing name from `project_netlist`, such as `cin`. Resolution prefers exact spelling, then a unique case-insensitive match. Omit the port only for a single terminal or exactly one driven output. Specify a port for RAM, splitters and components with multiple outputs, including counters, adders, multi-output subcircuits or plugins. For example, use `{"id":2,"port":"q"}` for the counter in `examples/cli/counter.lrs`. An ambiguous default returns `ambiguous_target` with `details.candidates` giving each port’s `index`, `name`, `role` and `bits`. The same rule applies to watches, assertions, predicates, VCD signals, captures and explanations. Runtime projections use the [same runtime fault](#scope-observations-and-read-stable-progress).
 
@@ -397,13 +403,19 @@ If you disable automatic propagation with `simulation_set_enabled`, use `simulat
 
 The default server is sequential. With `serve --jobs N` (1–64), independent sessions can run concurrently. Commands in a session and all replies retain input order. EOF drains pending work. Close unused projects and forks to stay within 64 open sessions.
 
-For a new native project, use `project_create` with a `path` ending in `.lrs` and optional `main` and `id_seed`. The parent directory must exist. For reproducible document IDs, keep the seed, main name, edit order and plugin definitions fixed. Seeded generators that previously copied display-cased direction properties from snapshots can request `seed_direction_case:"display"` on creation. This changes only the private identity input for built-in additions. The default is `"lowercase"` and both modes require lowercase directions on the wire. The initial definition has numeric ID 1. Snapshot numeric IDs are session-local. Use `agent_id` for persistent references.
+### Save and reopen a project
+
+For a new native project, use `project_create` with a `path` ending in `.lrs` and optional `main` and `id_seed`. The parent directory must exist. For reproducible document IDs, keep the seed, main name, edit order and plugin definitions fixed. Seeded generators that previously copied display-cased direction properties from snapshots can request `seed_direction_case:"display"` on creation. This changes only the private identity input for built-in additions. The default is `"lowercase"` and both modes require lowercase directions on the wire. The initial definition has numeric ID 1.
+
+**Resolve targets again after `project_open`.** Numeric circuit and component IDs are session-local. They can reorder on reopen, so a saved number can silently select another object. Keep the persistent `agent_id`, use an exact circuit name or look up fresh IDs in `project_snapshot`. When a Pin and a Tunnel share the label PC, a bare `"PC"` watch is ambiguous. Use `{"label": "PC", "kind": "Pin"}` to watch the interface.
 
 Submit edits as `project_patch` with `session`, `ops` and optional `dry_run`. An operation can bind a temporary alias for later operations in the same patch. Errors discard the whole patch. A committed document change invalidates the interactive simulation and its runtime checkpoints. [Document checkpoints](#restore-a-document-checkpoint) survive edits. Use `project_check`, `project_netlist` and `project_metrics` on unsaved edits. The [SDK guide](python-sdk.md) shows how to compose one patch across multiple sheets.
 
 `project_render` uses the in-memory native document. It accepts the [Python render options](python-sdk.md#render-a-png) as named JSON fields, including `zoom` as a factor, `viewport` as `[x,y,width,height]` and `instance_path` as an array. [Focus and overlay](#focus-on-a-net-or-diagnostic) selectors use the definition at that path. An open simulation is included by default. Rendering does not advance the clock.
 
-Call `project_save` explicitly before closing. First publication requires absence unless you supply `guard.destination_sha256`. Later saves reread the original under lock and keep a `.bak` by default. A persistent `.lock` sidecar coordinates writers. PNG and Python exports use the same lock even for a new file. An empty sidecar can remain after the writer unlocks it. On Unix, deleting it while another writer has it open can let two writers lock different inodes for the same destination. Leave it in place. `project_convert` writes a separate copy and keeps the current binding. Partial imports are read-only. Use native `.lrs` for new work.
+Call `project_save` explicitly before closing. First publication requires absence unless you supply `guard.destination_sha256`. Later saves reread the original under lock and keep a `.bak` by default. `project_convert` writes a separate copy and keeps the current binding. Partial imports are read-only. Use native `.lrs` for new work.
+
+**Empty `*.lock` files are expected.** Atomic saves, conversions, PNG renders and Python SDK and stub exports leave a sibling file after releasing the lock. Its presence alone tells you nothing about active writers. Leave it in place. On Unix, deleting it while another writer has it open can let two writers acquire `flock` locks on different inodes for the same destination.
 
 Use one of `circuit`, `circuit_alias` and `owner_agent_id` for a scoped patch owner. The last selects a persistent definition directly. Component and wire targets use `id`, `agent_id` or supported aliases. Labels work only where named endpoint selectors are supported. Definition management takes a definition target. For `add_plugin` and `update_plugin`, keep `label`, `facing`, `font` and opaque RGBA `color` outside the string-valued `properties` object. Check `plugin_catalog.tools[].property_schema`. A rejected property can include `tool`, `property`, `expected` and `received`. The host validates the merged tool configuration.
 
@@ -856,6 +868,8 @@ Hierarchy checks resolve each subcircuit output bit from its child output Pin's 
 A mixed net can trigger both contention findings. Opposing weak pulls yield E without an active drive. An undriven arithmetic carry can use an implicit zero. Checks never insert pulls or change simulation.
 
 ### Inspect layout
+
+To trace one store from a synthesized decoder to RAM, follow the [end-to-end SDK example](python-sdk.md#trace-a-store-from-synthesis-to-readback). It joins `project_metrics` to `project_netlist` on a single revision, reroutes the enable net and checks the live result against the edge table and a focused render.
 
 `inspect metrics` and `project_metrics` count each selected definition once. Protocol 2 defaults to `nets="all"` and `sort="wire_length"`. Each sheet's `nets` includes isolated contacts. Rank by descending total wire length, then descending bounding-box span over terminals and wire ends, then ascending net ID. Use `sort="span"` to swap the first two keys. With `nets="top10"`, select the first ten entries of this same ranking. In both cases `top_longest_nets` gives the first ten entries independently of pagination.
 

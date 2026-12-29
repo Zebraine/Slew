@@ -27,6 +27,10 @@ slew-cli python stubs --output demo/typings --force
 
 Both `python stubs` and `python sdk` print raw source without `--output`. An existing output directory receives `slew.pyi` or `slew.py`. Any other path names the output file. Existing files require `--force`. Use `python init DIR --force` only when you want to replace **all three** workspace files, including your script.
 
+### Run the standalone recipes
+
+Put `slew-cli` on PATH and run `slew-cli python sdk --output .` in an empty directory. Leave the [lock file](#guard-a-publication) beside the export. Save each block under the filename on its first line and run it with Python 3.10+ (for example, `python3 storage.py`). Try [storage controls](#test-register-and-ram-controls), [instruction fields](#split-and-recombine-an-instruction), [clock phase](#restart-after-halt) or the [complete RAM store](#trace-a-store-from-synthesis-to-readback). Each builds its own project in memory.
+
 ## Choose a host
 
 **Managed.** Run trusted scripts with `slew-cli run build.py --timeout 60 -- --verify`. The host provides a temporary SDK, passes arguments after `--` to the script and captures stdout and stderr. Both `managed()` and `connect()` authenticate to its loopback bridge. The returned context has `client` and an optional `root` path.
@@ -52,6 +56,8 @@ with Client(binary="slew-cli", root="demo", memory_limit_mib=256) as client:
 
 In both modes, relative service paths start at `--root` or the host working directory. Use `Path(__file__).with_name("board.lrs")` for a sibling output. Python itself retains your account’s filesystem access.
 
+**Reopening a saved project.** Numeric circuit and component IDs are session-local. After `client.create(...)`, `project.save()` and a later `client.open(...)`, the same number can identify a different object. Use a persistent `agent_id`, an exact circuit name or a fresh snapshot. For a PC interface Pin sharing its label with a Tunnel, watch `{"label": "PC", "kind": "Pin"}` to disambiguate it.
+
 ## Measure before placing
 
 `client.component_catalog()["kinds"]` lists names, aliases and writable properties. Use `client.catalog(kind="RAM", compact=True)` or `project.catalog(...)` for one built-in. Names and aliases ignore ASCII case. Compact schemas include functional defaults and omit `label`, `font` and `color`. Compare the default ports with the [separate RAM interface](cli.md#measure-a-component-before-placement) before wiring it.
@@ -67,8 +73,6 @@ ports = project.geometry("RAM", properties={
 })["ports"]
 assert any(port["name"] == "str" for port in ports)
 ```
-
-After reopening a project, resolve fresh numeric IDs from its snapshot or use persistent `agent_id` values.
 
 Each tool in `client.plugin_catalog(path)["tools"]` includes its unrotated manifest `bounds` and `size`. Use `component_geometry` on a client or project for the full rotated bounds, including ports. A project can also measure a circuit's current symbol by numeric ID, persistent ID or name after its edits have been applied.
 
@@ -160,6 +164,51 @@ with managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="logic
 - Explicit aliases share a batch namespace and expire on exit. The host resolves references after preceding edits. Reuse the same `ComponentRef` only on its owning sheet and patch. For low-level operations, use `batch.patch` or submit a standalone `PatchBuilder` with `project.patch`.
 - A clean exit sends one atomic `project_patch` and stores the reply in `batch.result`. A Python exception skips submission. A rejected operation rolls back the whole batch. Applied edits invalidate the current runtime. Saving remains explicit.
 
+### Split and recombine an instruction
+
+In the [standalone script](#run-the-standalone-recipes) `fields.py`, `mapping[i]` assigns bit *i* of `combined` to a branch, starting at the least significant bit. Each branch packs its bits in increasing order. Both Splitters number branches top to bottom, even when the second faces west. Connect branches with matching names.
+
+| Port | Field | Word bits | Width | East offset | West offset |
+| --- | --- | --- | ---: | --- | --- |
+| `split0` | K | 7–0 | 8 | (20, −50) | (−20, 10) |
+| `split1` | B | 9–8 | 2 | (20, −40) | (−20, 20) |
+| `split2` | A | 11–10 | 2 | (20, −30) | (−20, 30) |
+| `split3` | D | 13–12 | 2 | (20, −20) | (−20, 40) |
+| `split4` | OP | 17–14 | 4 | (20, −10) | (−20, 50) |
+
+The placement anchor is `combined` (port index 0). Add the table's port offsets to the anchors to get world positions. Here both `split0` ports land on y = 110. The geometry result's `anchor_offset` instead takes you from the top-left bound to the anchor.
+
+```python
+# fields.py
+import slew
+
+mapping = [0] * 8 + [1] * 2 + [2] * 2 + [3] * 2 + [4] * 4
+props: slew.DocumentProperties = {"input_bits": 18, "fanout": 5, "mapping": mapping}
+with slew.Client() as client, client.create("fields.lrs") as p:
+    with p.edit() as batch:
+        s = batch.circuit(1)
+        word = s.add("Pin", (60, 160), label="Word", bits=18)
+        split = s.add("Splitter", (200, 160), facing="east", props=props)
+        join = s.add("Splitter", (400, 100), facing="west", props=props)
+        copy = s.add("Pin", (540, 100), label="Copy", bits=18, output=True, facing="west")
+        s.connect(word["io"], split["combined"])
+        for i in range(5):
+            s.connect(split[f"split{i}"], join[f"split{i}"])
+        s.connect(join["combined"], copy["io"])
+
+    placed = batch.final(split)
+    assert "id" in placed and "ports" in placed
+    assert [port["bits"] for port in placed["ports"]] == [18, 8, 2, 2, 2, 4]
+    fields: list[slew.Watch] = [{"id": placed["id"], "port": f"split{i}"} for i in range(5)]
+    sim = p.simulation
+    sim.open()
+    sim.set_input(0x29B5D, label="Word")
+    state = sim.state(watch=[*fields, "Copy"])
+    assert "watch" in state
+    expected = [0x5D, 3, 2, 1, 0xA, 0x29B5D]  # K, B, A, D, OP, Copy
+    assert [v["number"] for v in state["watch"]] == expected
+```
+
 ### Preview final geometry and align by port
 
 On a fresh project, align a rotated input with a port of a child created in the same batch. Use the snapshot revision for both the preview and any later commit.
@@ -246,6 +295,8 @@ copy = project.convert("copy.lrs", guard={"revision": saved["revision"]})
 ```
 
 An unbound project's first save or a conversion requires a new destination by default. To authorize replacing known bytes, include their digest as `destination_sha256` in that call's guard. The host rejects this field on a bound save, patch or plan. Conversion keeps the original session binding.
+
+Leave empty `*.lock` siblings beside saved projects, conversions, renders and SDK exports. They give concurrent writers a stable file to lock during atomic publication. Removing one while a Unix writer has it open can split `flock` protection across two inodes. The file remains after the lock is released.
 
 For reproducible generators, keep `id_seed` and the order of edits stable. If a generator previously copied display-cased direction properties from snapshots, pass `seed_direction_case="display"` to `client.create`. Only the private ID input changes. Send lowercase directions in either case. When migrating a generator, compare the old and new snapshots before reusing persistent IDs. Changes to the generated operations or their order can change those IDs even with the same seed.
 
@@ -413,6 +464,85 @@ The batch indexes the result once without another host call. An alias, local ID 
 For example, `batch.patch.move_component((200, 60), owner=1, target=3)` uses the same host rerouting as `sheet.move`. Apply related properties in one `update`. Extraction returns the new child editor and accepts `alias`, `instance_alias` and `position`. The inline appearance determines the child geometry before routing. Any later appearance edit preserves existing parent wire coordinates, even in the same batch. The host rejects deletion of a referenced definition.
 
 For Wasm values, select a tool explicitly from `client.plugin_catalog(path)["tools"]` and call `tool_properties(tool, {"capacity": 8})` for a tool declaring that integer. The helper checks exact booleans, integer ranges and choice strings against the catalog and returns only the supplied properties as strings. Booleans cannot stand in for integers. Pass that result as `props` or use raw strings directly. The host validates the merged values. Look for `property`, `expected`, `received` and `tool` in validation errors.
+
+### Test Register and RAM controls
+
+Run [`storage.py` standalone](#run-the-standalone-recipes) to drive one Pin per input in two independent projects. Both use 8-bit data and `select_high=True` (the default select is active low). On a rising edge with `sel=1`, Register captures `d` when `en=1` and separate RAM stores `in` when `str=1`. Setting the enable to zero holds the old value. The simple separate RAM omits `str`, `sel` and `clr` and writes on every rising edge.
+
+The test leaves each output unpulled on purpose. With `sel=0` the released bus reads eight X bits, explaining the [tri-state warning](cli.md#inspect-electrical-evidence). Reselecting reveals the old byte. The last checks change the RAM read address or preset the Register without a clock edge. Active-high `clr` clears all RAM words and takes priority over Register `pre`.
+
+```python
+# storage.py
+import slew
+
+
+def exercise(p: slew.Project, kind, props: slew.DocumentProperties, data, enable, output):
+    ports = p.geometry(kind, properties=props)["ports"]
+    with p.edit() as batch:
+        sheet = batch.circuit(1)
+        unit = sheet.add(kind, (400, 200), label="Unit", props=props)
+        nets = []
+        for port in ports:
+            if port["role"] == "input":
+                name = port["name"]
+                pin = sheet.add("Pin", (60, 60 + 60 * len(nets)), label=name, bits=port["bits"])
+                nets.append([pin["io"], unit[name]])
+        sheet.route_nets(nets, forbid_dangling=True)
+    assert p.check()["ok"]
+    sim = p.simulation
+    sim.open()
+
+    def drive(**levels):
+        for name, level in levels.items():
+            sim.set_input(level, label=name)
+
+    def read():
+        state = sim.state(watch=[{"label": "Unit", "port": output}])
+        assert "watch" in state
+        return state["watch"][0]
+
+    drive(clk=0, sel=1, clr=0)
+    if kind == "RAM":
+        drive(addr=4)
+    else:
+        drive(pre=0)
+    drive(**{data: 37, enable: 1})
+    assert read()["number"] == 0
+    drive(clk=1)  # Capture 37 on the rising edge.
+    assert read()["number"] == 37
+    drive(clk=0)
+    drive(**{data: 5, enable: 0})
+    drive(clk=1)  # Hold despite the changed input.
+    assert read()["number"] == 37
+    drive(clk=0, sel=0)
+    drive(**{enable: 1})
+    drive(clk=1)
+    assert read()["binary"] == "XXXXXXXX"
+    drive(sel=1)
+    assert read()["number"] == 37
+    if kind == "RAM":
+        drive(addr=5)
+        assert read()["number"] == 0
+        drive(addr=4)
+        assert read()["number"] == 37
+    else:
+        drive(pre=1)
+        assert read()["number"] == 255
+    drive(clr=1)
+    assert read()["number"] == 0
+
+
+with slew.Client() as client:
+    with client.create("reg.lrs") as p:
+        exercise(p, "Register", {"trigger": "rising", "select_high": True}, "d", "en", "q")
+    with client.create("ram.lrs") as p:
+        simple = p.geometry("RAM", properties={"interface": "separate", "simple": True})
+        assert {port["name"] for port in simple["ports"]} == {"data", "addr", "in", "clk"}
+        props: slew.DocumentProperties = {
+            "interface": "separate", "simple": False, "select_high": True,
+        }
+        exercise(p, "RAM", props, "in", "str", "data")
+```
 
 ### Edit ROM, PLA and circuit labels
 
@@ -1009,6 +1139,56 @@ else:
 
 The elapsed ticks remain committed on `deadline_expired`. The error retains the [final run evidence](cli.md#run-to-a-deadline). With `require_match=False`, expiration succeeds with `stop_reason="tick_limit"` and an expired `deadline`. Only a match adds `matched_condition`. A runtime fault or propagation limit takes precedence over expiration.
 
+#### Restart after HALT
+
+Run [`phase.py` standalone](#run-the-standalone-recipes). The two-bit PC stops at 3 and asserts `Halted` on the third rising edge. The Clock keeps running. Driving the physical `Reset` Pin clears the PC while the Clock stays high. The next tick is a falling edge, so the restart takes six ticks. `sim.reset()` calls `simulation_reset` and restores the initial low phase, giving five ticks again.
+
+Check that `Halted` falls before waiting for it to rise. With this clock, budget for N or N + 1 ticks and use a required `until` on each run. The exact counts below test the phase difference.
+
+```python
+# phase.py
+import slew
+
+with slew.Client() as client, client.create("phase.lrs") as p:
+    with p.edit() as batch:
+        s = batch.circuit(1)
+        clock = s.add("Clock", (100, 300), label="Clock", props={"low_ticks": 1, "high_ticks": 1})
+        reset = s.add("Pin", (400, 300), label="Reset", facing="west")
+        pc = s.add("Counter", (300, 200), label="PC", bits=2,
+                   props={"trigger": "rising", "counter_max": 3, "counter_overflow": "stay"})
+        halt = s.add("Pin", (460, 210), label="Halted", output=True, facing="west")
+        low = s.add("Constant", (80, 100), value=0)
+        high = s.add("Constant", (280, 80), value=1, facing="south")
+        zero = s.add("Constant", (80, 200), value=0, bits=2)
+        s.route_nets([[clock["out"], pc["clk"]], [reset["io"], pc["clr"]],
+                      [low[0], pc["load"], pc["up_down"], pc["pre"]],
+                      [high[0], pc["en"]], [zero[0], pc["d"]], [pc["carry"], halt["io"]]])
+
+    sim = p.simulation
+    sim.open()
+
+    def run_to_halt():
+        run = sim.run(ticks=8, until={"target": "Halted", "op": "eq", "value": 1})
+        assert run["fault"] is None and run["stop_reason"] == "condition_matched"
+        return run["ticks_advanced"]
+
+    def levels():
+        state = sim.state(watch=["Clock", "Halted"])
+        assert "watch" in state
+        return [v["number"] for v in state["watch"]]
+
+    first = run_to_halt()
+    assert levels() == [1, 1]
+    sim.set_input(1, label="Reset")
+    assert levels() == [1, 0]
+    sim.set_input(0, label="Reset")
+    restart = run_to_halt()
+    sim.reset()
+    assert levels() == [0, 0]
+    fresh = run_to_halt()
+    assert (first, restart, fresh) == (5, 6, 5)
+```
+
 ### Inspect recent changes
 
 On `examples/cli/counter.lrs`, capture the probe and the counter's Q output. The history is optional on `SignalExplanation`, so check for it before reading transitions.
@@ -1260,6 +1440,88 @@ Use `{"id": n}` or `{"agent_id": tag}` for a component in the selected definitio
 With overlays, `overlay_counts` describes all generated markers and `visible_overlay_counts` counts those whose stroked bounds intersect the final crop. `omitted_overlays` counts wholly excluded markers. Check `clipped_captions` separately for badges partly or wholly outside the frame.
 
 For a diagnostic crop, use `focus={"diagnostics": True}` with `overlays={"layout": ["label_overlaps", "wire_label_collisions"], "labels": "measured", "electrical": True}`. The label mode defaults to `"estimated"` and only applies to label diagnostics. Electrical findings use definition-local checks. If the sheet might be clean, omit diagnostic focus and inspect `overlay_counts["total"]` first. A diagnostic crop with zero markers raises `CliError`. See the [overlay fields and counts](cli.md#focus-on-a-net-or-diagnostic) for all eight `LayoutOverlayKind` values and the per-shape counting rules.
+
+## Trace a store from synthesis to readback
+
+Run [`store.py` standalone](#run-the-standalone-recipes) in a directory with no `store.png`. The compact decoder drives the RAM store input and an LED over a shared vertical trunk. Find `str` in the topology snapshot, then join the netlist endpoints to the wire lengths with `slew.net_id`. Use the same sheet and revision for both queries.
+
+Preview a disconnect to check all three endpoints and any retained contacts. The preview leaves the live net intact. Reroute that net through a horizontal trunk using its terminal selector. Both routing operations reject new dangling ends. Open the simulation after editing, capture the first write and render words 0–7 while the live address is 4.
+
+```python
+# store.py
+import slew
+
+with slew.Client() as client, client.create("store.lrs") as p:
+    with p.edit() as batch:
+        batch.patch.synthesize_circuit(name="Control", alias="ctl", style="compact",
+                                       inputs=["Stop"], outputs=["MemWrite"],
+                                       expressions={"MemWrite": "!Stop"})
+        s = batch.circuit(1)
+        dec = s.add_subcircuit("ctl", (180, 320), label="Decode")
+        ram = s.add("RAM", (500, 160), label="Data", props={
+            "interface": "separate", "simple": False, "select_high": True,
+        })
+        addr = s.add("Constant", (180, 160), bits=8, value=4)
+        byte = s.add("Constant", (180, 220), bits=8, value=37)
+        select = s.add("Constant", (410, 400), value=1, facing="north")
+        clear = s.add("Constant", (530, 300), value=0, facing="west")
+        stop = s.add("Constant", (60, 320), value=0)
+        clk = s.add("Clock", (460, 400), label="Clock", facing="north")
+        led = s.add("LED", (340, 400))
+        pull = s.add("Pull Resistor", (600, 160), props={"pull": "0"})
+        s.route_nets([
+            [ram["data"], pull["io"]],
+            [addr[0], ram["addr"]], [byte[0], ram["in"]], [select[0], ram["sel"]],
+            [clear[0], ram["clr"]], [clk[0], ram["clk"]], [stop[0], dec["Stop"]],
+            slew.NetSpec([dec["MemWrite"], ram["str"], led["in"]], trunk=slew.via_x(260)),
+        ], forbid_dangling=True)
+
+    parts = p.snapshot(1, detail="topology")["circuits"][0]["components"]
+    data = next(c for c in parts if c["kind"] == "RAM")
+    pin = next(t for t in data["ports"] if t["name"] == "str")
+    metrics = p.metrics(1)["circuits"][0]
+    nets = p.netlist(1, include_wires=True)["circuits"][0]["nets"]
+    lengths = {slew.net_id(m): m["wire_length"] for m in metrics["nets"]}
+    ports = {(e["component_id"], e["routing_port"]): slew.net_id(n)
+             for n in nets for e in n["endpoints"]}
+    key = ports[data["id"], pin["name"]]
+    print(pin["position"], lengths[key])
+
+    end: slew.ByIdEndpoint = {"id": data["id"], "port": "str"}
+    cut = slew.PatchBuilder(owner=1).disconnect_net(endpoints=[end])
+    change = p.patch(cut, dry_run=True)["changes"][0]
+    assert change["op"] == "disconnect_net"
+    (group,) = slew.affected_net_endpoints(change)
+    assert group["net_id"] == key
+    assert len(group["endpoints"]) == 3 and not group["retained_abutments"]
+    with p.edit() as batch:
+        s = batch.circuit(1)
+        store = s.component(data["id"])["str"]
+        guide = slew.SheetNetOverride(endpoint=store, trunk=slew.via_y(260))
+        s.reroute_nets(endpoints=[store], net_overrides=[guide], forbid_dangling=True)
+    assert p.check(scope="hierarchy")["summary"] == {"errors": 0, "warnings": 0}
+    assert not p.metrics(1)["circuits"][0]["layout"]["dangling_wire_ends"]
+
+    sim = p.simulation
+    sim.open()
+    out: slew.SignalTarget = {"label": "Data", "port": "data"}
+    run = sim.run(1, capture={"window": 4, "watch": ["Clock", out],
+                              "edge_summary": True, "include_table": True})
+    assert run["fault"] is None
+    assert "capture" in run and "edge_summary" in run["capture"]
+    edges = run["capture"]["edge_summary"]
+    assert "table" in edges and "Data.data:0x0->0x25" in edges["table"]
+    print(edges["table"])
+    assert sim.memory_read(4, 1, label="Data")["words"] == [37]
+    target: slew.Reference = {"id": data["id"]}
+    p.render("store.png", focus={"components": [target]}, overlays={"highlight_nets": [end]},
+             memory_views=[{"target": target, "address": 0}], zoom=3)
+    why = sim.explain(out, bits=[0], detail="summary", history="recent")
+    assert "history" in why and any(b["stop"] == "storage" for b in why["boundaries"])
+    assert why["history"]["target_transitions"][0]["tick"] == 1
+```
+
+The table shows `Data.data` changing from `0x0` to `0x25` at tick 1. The memory read verifies the stored byte. The summary identifies the storage boundary and retains the observed transition. The highlighted net in `store.png` is the rerouted store enable.
 
 ## Handle failures
 
