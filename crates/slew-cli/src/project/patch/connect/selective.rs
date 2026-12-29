@@ -556,20 +556,17 @@ impl Reroute {
             if let Some(i) = e.details["net_index"].as_u64() {
                 let n = routed[i as usize];
                 e.details["net_id"] = n.into();
-                if let Some((index, _)) = overrides.get(&n)
-                    && let Some(path) = e.details["field_path"].as_str()
-                {
-                    e.details["field_path"] = path
-                        .replacen(
-                            &format!("nets[{i}]."),
-                            &format!("net_overrides[{index}]."),
-                            1,
-                        )
-                        .into();
+                if let Some((source, _)) = overrides.get(&n) {
+                    override_path(&mut e, i as usize, *source);
                 }
             }
             e
         })?;
+        for check in &mut change.checks {
+            if let Some(index) = check.index {
+                check.override_index = overrides.get(&routed[index]).map(|(source, _)| *source);
+            }
+        }
         change.value["rerouted_nets"] = routed.len().into();
         change.value["skipped_nets"] = json!(skipped);
         for (i, n) in routed.iter().enumerate() {

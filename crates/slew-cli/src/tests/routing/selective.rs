@@ -316,6 +316,17 @@ fn malformed_selections_and_blocked_reroutes_roll_back_the_whole_patch() {
             {"op":"reroute_nets","circuit":1,"moves":[{"target":{"id":2},"position":position}],"net_overrides":options}
         ]),false).unwrap_err();
         assert_eq!(error.code, code, "{error:?}");
+        if code == "invalid_edit" {
+            assert_eq!(error.details["net_index"], 1);
+            assert_eq!(
+                error.details["field_path"],
+                "net_overrides[0].hard_limits.max_wire_length"
+            );
+        }
+        if code == "route_blocked" {
+            assert_eq!(error.details["net_index"], 1);
+            assert_eq!(error.details["field_path"], "net_overrides[0].waypoints[0]");
+        }
         assert_eq!(b.snapshot(), original);
     }
 }

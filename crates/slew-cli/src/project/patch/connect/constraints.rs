@@ -202,6 +202,7 @@ impl Controls {
 pub(in crate::project::patch) struct Verification {
     owner: Id,
     pub(super) index: Option<usize>,
+    pub(super) override_index: Option<usize>,
     ports: Vec<(Id, usize)>,
     constraints: RouteConstraints,
     limits: Option<HardLimits>,
@@ -252,6 +253,7 @@ impl Verification {
         Self {
             owner,
             index,
+            override_index: None,
             ports: ports.to_vec(),
             constraints: constraints.clone(),
             limits,
@@ -633,7 +635,12 @@ pub(in crate::project::patch) fn verify(
                 check.record(&mut change.value, Some(metric), wires);
                 Ok(())
             };
-            validate().map_err(|e| journal.constraint(e, op, check.owner, &subjects))?;
+            validate().map_err(|mut e| {
+                if let (Some(index), Some(source)) = (check.index, check.override_index) {
+                    override_path(&mut e, index, source);
+                }
+                journal.constraint(e, op, check.owner, &subjects)
+            })?;
         }
     }
     Ok(())

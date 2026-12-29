@@ -947,6 +947,17 @@ fn indexed(mut e: Error, index: Option<usize>) -> Error {
     e
 }
 
+// The batch index identifies a route outcome. Its caller-supplied controls
+// can come from a sparse, differently ordered list of reroute overrides.
+fn override_path(e: &mut Error, index: usize, source: usize) {
+    if let Some(path) = e.details["field_path"].as_str()
+        && let Some(field) = path.strip_prefix(&format!("nets[{index}]."))
+        && !field.starts_with("endpoints")
+    {
+        e.details["field_path"] = format!("net_overrides[{source}].{field}").into();
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_inputs(
     project: &mut Project,
