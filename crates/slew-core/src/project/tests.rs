@@ -4,6 +4,8 @@ fn pins(groups: &[(Facing, usize)]) -> CircuitDefinition {
         id: 1,
         name: "part".into(),
         circuit: Circuit::default(),
+        visibility: CircuitVisibility::Public,
+        library_origin: None,
     };
     for (side, (facing, count)) in groups.iter().enumerate() {
         for i in 0..*count {

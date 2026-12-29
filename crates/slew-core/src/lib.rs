@@ -16,8 +16,10 @@ pub use appearance::{
 };
 
 mod library;
+mod library_ref;
 mod project;
 pub use library::LibraryImport;
+pub use library_ref::{CircuitLibrarySource, CircuitOrigin, CircuitVisibility};
 pub use project::{
     CircuitDefinition, CircuitLabel, Interface, InterfacePort, MAX_CIRCUITS, Project,
 };

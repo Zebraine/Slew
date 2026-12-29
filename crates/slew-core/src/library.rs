@@ -15,6 +15,9 @@ impl Project {
     pub fn with_library(&self, library: &Self, name: &str) -> Result<LibraryImport, String> {
         self.validate()?;
         library.validate()?;
+        if library.uses_v2_features() {
+            return Err("Editable library import cannot discard native library metadata.".into());
+        }
         if self.circuits.len() + library.circuits.len() > MAX_CIRCUITS {
             return Err("The library would exceed the project circuit limit.".into());
         }

@@ -1,5 +1,8 @@
 //! Project identity and independently derived default subcircuit interfaces.
-use crate::{Circuit, Component, Facing, Id, Kind, Point};
+use crate::{
+    Circuit, CircuitLibrarySource, CircuitOrigin, CircuitVisibility, Component, Facing, Id, Kind,
+    Point,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_CIRCUITS: usize = 128;
@@ -35,6 +38,8 @@ pub struct CircuitDefinition {
     pub id: Id,
     pub name: String,
     pub circuit: Circuit,
+    pub visibility: CircuitVisibility,
+    pub library_origin: Option<CircuitOrigin>,
 }
 impl CircuitDefinition {
     pub fn interface(&self) -> Interface {
@@ -155,6 +160,7 @@ impl CircuitDefinition {
 }
 #[derive(Clone, Debug)]
 pub struct Project {
+    pub circuit_libraries: Vec<CircuitLibrarySource>,
     pub plugin_sources: Vec<crate::plugin::PluginSource>,
     pub circuits: Vec<CircuitDefinition>,
     pub main: Id,
@@ -164,6 +170,7 @@ impl PartialEq for Project {
     fn eq(&self, other: &Self) -> bool {
         self.main == other.main
             && self.circuits == other.circuits
+            && self.circuit_libraries == other.circuit_libraries
             && self.plugin_sources == other.plugin_sources
     }
 }
@@ -182,10 +189,13 @@ impl Project {
     pub fn single(name: impl Into<String>, circuit: Circuit) -> Self {
         Self {
             plugin_sources: vec![],
+            circuit_libraries: vec![],
             circuits: vec![CircuitDefinition {
                 id: 1,
                 name: name.into(),
                 circuit,
+                visibility: CircuitVisibility::Public,
+                library_origin: None,
             }],
             main: 1,
             next_id: 2,
@@ -228,6 +238,8 @@ impl Project {
             id,
             name,
             circuit: Circuit::default(),
+            visibility: CircuitVisibility::Public,
+            library_origin: None,
         });
         Ok(id)
     }
@@ -240,7 +252,9 @@ impl Project {
         Ok(())
     }
     pub fn can_remove(&self, id: Id) -> bool {
-        self.circuits.len() > 1
+        self.circuits
+            .iter()
+            .any(|c| c.id != id && !c.is_read_only())
             && self.circuit(id).is_some()
             && !self.circuits.iter().any(|c| {
                 c.circuit
@@ -258,14 +272,21 @@ impl Project {
         }
         self.circuits.retain(|c| c.id != id);
         if self.main == id {
-            self.main = self.circuits[0].id;
+            self.main = self.circuits.iter().find(|c| !c.is_read_only()).unwrap().id;
         }
         Ok(())
     }
     pub fn can_instantiate(&self, parent: Id, target: Id) -> bool {
-        self.circuit(parent).is_some()
-            && self.circuit(target).is_some()
-            && !self.reaches(target, parent)
+        let (Some(owner), Some(child)) = (self.circuit(parent), self.circuit(target)) else {
+            return false;
+        };
+        if let (Some(from), Some(to)) = (&owner.library_origin, &child.library_origin)
+            && to.transitive
+            && from.library_id != to.library_id
+        {
+            return false;
+        }
+        !self.reaches(target, parent)
     }
 
     /// Whether a definition is the root itself or occurs below it.
@@ -317,6 +338,7 @@ impl Project {
         {
             return Err("Invalid project circuit list or main circuit.".into());
         }
+        self.validate_libraries(context)?;
         let mut ids = BTreeSet::new();
         let mut names = BTreeSet::new();
         for c in &self.circuits {
@@ -356,7 +378,10 @@ impl Project {
                 if let Kind::Subcircuit(target) = component.kind
                     && !self.can_instantiate(c.id, target)
                 {
-                    return Err(format!("Missing or recursive subcircuit in '{}'.", c.name));
+                    return Err(format!(
+                        "Missing, recursive or inaccessible subcircuit in '{}'.",
+                        c.name
+                    ));
                 }
             }
         }
