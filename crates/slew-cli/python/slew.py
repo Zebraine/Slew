@@ -29,7 +29,7 @@ JsonObject: TypeAlias = dict[str, JsonValue]
 File: TypeAlias = str | Path
 Point: TypeAlias = tuple[int, int] | list[int]
 Region: TypeAlias = tuple[Point, Point] | list[Point]
-SnapshotDetail: TypeAlias = Literal["full", "summary"]
+SnapshotDetail: TypeAlias = Literal["full", "topology", "summary"]
 RGB: TypeAlias = tuple[int, int, int] | list[int]
 Selector: TypeAlias = int | str
 Facing: TypeAlias = Literal["east", "west", "north", "south"]
@@ -62,6 +62,7 @@ LayoutText: TypeAlias = Literal["keep", "header", "flow"]
 FanoutMode: TypeAlias = Literal["flow", "nearby", "nearby_or_flow"]
 RouteStyle: TypeAlias = Literal["auto", "wire", "tunnel"]
 RouteMode: TypeAlias = Literal["guided", "direct"]
+SynthesisStyle: TypeAlias = Literal["standard", "compact"]
 SynthesisBasis: TypeAlias = Literal["standard", "nand"]
 SynthesisForm: TypeAlias = Literal["sop", "pos"]
 SynthesisCell: TypeAlias = Literal[0, 1, "0", "1", "x", "X", "-"]
@@ -252,6 +253,7 @@ _PropertyConstraints = TypedDict(
     "_PropertyConstraints",
     {
         "description": str,
+        "default": JsonValue,
         "enum": list[str] | list[int],
         "minimum": int,
         "maximum": int,
@@ -288,9 +290,19 @@ class PropertySchema(_PropertyType, total=False):
     properties: dict[str, PropertySchema]
 
 
-class _CatalogSource(TypedDict, total=False):
-    """Extra instructions for kinds that need an external plugin."""
+class ConditionalPorts(TypedDict):
+    """Port names in index order when these properties override the defaults."""
 
+    when: JsonObject
+    ports: list[str]
+
+
+class _CatalogSource(TypedDict, total=False):
+    """Built-in behavior and default geometry or plugin requirements."""
+
+    behavior: str
+    ports: list[ComponentGeometryPort]
+    conditional_ports: list[ConditionalPorts]
     requires_plugin_source: bool
     description: str
 
@@ -558,6 +570,13 @@ class SummaryComponentSnapshot(_SummaryFields):
     bits: int
 
 
+class TopologyComponentSnapshot(SummaryComponentSnapshot):
+    """Placement, estimated visual bounds and exact terminals for wiring."""
+
+    visual_bounds: list[list[int]]
+    ports: list[PortSnapshot]
+
+
 class ComponentSnapshot(_ComponentFields):
     """Component geometry, stable port names and editable fields for its kind.
 
@@ -666,6 +685,12 @@ class CircuitSnapshot(_CircuitSnapshot, _SnapshotCounts):
     components: list[ComponentSnapshot]
 
 
+class TopologyCircuitSnapshot(_CircuitSnapshot, _SnapshotCounts):
+    """Sheet topology with counts when a filter is active."""
+
+    components: list[TopologyComponentSnapshot]
+
+
 class SummaryCircuitSnapshot(_CircuitSnapshot):
     """Compact component records with counts for the entire sheet and the selection."""
 
@@ -753,6 +778,12 @@ class ProjectSnapshot(_ProjectSnapshot):
     circuits: list[CircuitSnapshot]
 
 
+class TopologyProjectSnapshot(_ProjectSnapshot):
+    """Selected definitions with terminal geometry and no property maps."""
+
+    circuits: list[TopologyCircuitSnapshot]
+
+
 class SummaryProjectSnapshot(_ProjectSnapshot):
     """Selected definitions with compact component details."""
 
@@ -770,6 +801,22 @@ class PhysicalPull(TypedDict):
     component_id: int
     port_index: int
     value: Literal["zero", "one", "error"]
+
+
+class _ControlTie(TypedDict, total=False):
+    """Known single constant drive on the control net."""
+
+    tied_constant: Literal[0, 1]
+
+
+class ReleaseControl(_ControlTie):
+    """One output control and its binary enabled level."""
+
+    component_id: int
+    control_port: int
+    control_port_name: str
+    active_level: Literal[0, 1]
+    constant_enabled: bool
 
 
 class _Location(TypedDict, total=False):
@@ -791,6 +838,7 @@ class _Location(TypedDict, total=False):
     limit: int
     endpoints: list[CheckEndpoint]
     aliases: list[BitWitness]
+    release_controls: list[ReleaseControl]
 
 
 class CheckEndpoint(TypedDict):
@@ -2126,6 +2174,36 @@ class DisconnectNetChange(_OwnedChange, _NetRemoval):
     retained_abutments: list[RetainedAbutment]
 
 
+class AffectedEndpoints(TypedDict):
+    """Editable local routing endpoints and surviving contacts for one net."""
+
+    net_id: int
+    endpoints: list[ByIdEndpoint]
+    retained_abutments: list[RetainedAbutment]
+
+
+def affected_net_endpoints(change: DisconnectNetChange) -> list[AffectedEndpoints]:
+    """Copy endpoint lists in selection order, including only surviving tunnels.
+
+    Review retained_abutments before reconnecting coincident ports. Skip groups
+    with fewer than two endpoints when submitting a route request.
+    """
+    contacts: dict[int, list[RetainedAbutment]] = {}
+    for contact in change["retained_abutments"]:
+        contacts.setdefault(contact["net_id"], []).append(deepcopy(contact))
+    groups: list[AffectedEndpoints] = []
+    for net in change["affected_nets"]:
+        endpoints = deepcopy(net["endpoints"])
+        if not change["remove_tunnels"]:
+            endpoints.extend(deepcopy(net["tunnels"]))
+        groups.append({
+            "net_id": net["net_id"],
+            "endpoints": endpoints,
+            "retained_abutments": contacts.get(net["net_id"], []),
+        })
+    return groups
+
+
 class ReroutePlacement(_Placement, _PlacementOptions):
     """A component moved in place, with its previous anchor and facing."""
 
@@ -2231,6 +2309,7 @@ class SynthesisCounts(TypedDict):
 class _SynthesisDetails(TypedDict, total=False):
     """The selected cover is present only for table synthesis."""
 
+    style: SynthesisStyle
     form: SynthesisForm
     alias: str
 
@@ -2864,6 +2943,7 @@ class Proposal(_Avoidance, _BundleFields, total=False):
     replaced: bool
     mode: Literal["table", "expressions", "wire", "tunnel", "already_connected"]
     basis: SynthesisBasis
+    style: SynthesisStyle
     two_input_only: bool
     form: SynthesisForm
     inputs: list[SynthesisPin]
@@ -3086,8 +3166,9 @@ class ConvertResult(_Baseline):
 
 
 class SignalTarget(TypedDict, total=False):
-    """Select by id, agent_id or label. Specify port for ambiguous components."""
+    """Select by id, agent_id or label and optionally narrow by catalog kind."""
 
+    kind: str
     id: int
     agent_id: str
     label: str
@@ -3095,6 +3176,7 @@ class SignalTarget(TypedDict, total=False):
     path: Sequence[Selector]
 
 
+TargetDict: TypeAlias = SignalTarget
 Watch: TypeAlias = Selector | SignalTarget
 Vector: TypeAlias = Mapping[str, int | str]
 Tone: TypeAlias = Literal["width_mismatch", "unknown", "error", "bus", "high", "low"]
@@ -4225,6 +4307,14 @@ class SegmentWitness(_WireEnds):
     id: int
 
 
+class OmittedComponent(TypedDict):
+    """Unpinned component missing from exhaustive layout columns."""
+
+    id: int
+    kind: str
+    label: str
+
+
 class ErrorDetails(
     RouteFailure, _Report, _Observation, _RunExtras, _Readings, total=False
 ):
@@ -4268,6 +4358,8 @@ class ErrorDetails(
     axes: list[Literal["x", "y"]]
     bounds: list[list[int]] | list[list[list[int]]]
     selector_paths: list[str]
+    omitted: list[OmittedComponent]
+    hint: str
     layout_search: LayoutSearch
     component_ids: list[int]
     segments: list[SegmentWitness]
@@ -4600,9 +4692,16 @@ class Client(AbstractContextManager["Client"]):
         """Pass the tool name positionally and supply named protocol arguments."""
         return self._exchange({"protocol": 2, "tool": tool, "arguments": arguments})
 
-    def component_catalog(self) -> ComponentCatalogResult:
-        """List component names, aliases and writable properties without a session."""
-        return cast(ComponentCatalogResult, self.call("component_catalog"))
+    def component_catalog(
+        self, kind: str | None = None, *, compact: bool = False
+    ) -> ComponentCatalogResult:
+        """Read built-in properties and behavior, optionally for one name or alias."""
+        return cast(
+            ComponentCatalogResult,
+            self.call("component_catalog", **_supplied(kind=kind, compact=compact or None)),
+        )
+
+    catalog = component_catalog
 
     def plugin_catalog(self, path: File) -> PluginCatalogResult:
         """Read a Wasm manifest, including local tool bounds and sizes."""
@@ -4735,6 +4834,12 @@ class Project(AbstractContextManager["Project"]):
         """Invoke a raw session tool, injecting this session ID and returning envelope data."""
         return self.client.call(tool, session=self.session_id, **arguments)
 
+    def catalog(
+        self, kind: str | None = None, *, compact: bool = False
+    ) -> ComponentCatalogResult:
+        """Read the built-in catalog without attaching a session to the request."""
+        return self.client.catalog(kind=kind, compact=compact)
+
     def component_geometry(
         self,
         kind: BuiltinKind | str | None = None,
@@ -4802,6 +4907,20 @@ class Project(AbstractContextManager["Project"]):
         circuit: Selector | None = None,
         *,
         fields: Sequence[str] | None = None,
+        detail: Literal["topology"],
+        region: Region | None = None,
+        kinds: Sequence[str] | None = None,
+        label_contains: str | None = None,
+        neighborhood: NeighborhoodQuery | None = None,
+    ) -> TopologyProjectSnapshot:
+        """Read terminal geometry without per-component property maps."""
+
+    @overload
+    def snapshot(
+        self,
+        circuit: Selector | None = None,
+        *,
+        fields: Sequence[str] | None = None,
         detail: Literal["summary"],
         region: Region | None = None,
         kinds: Sequence[str] | None = None,
@@ -4820,10 +4939,10 @@ class Project(AbstractContextManager["Project"]):
         kinds: Sequence[str] | None = None,
         label_contains: str | None = None,
         neighborhood: NeighborhoodQuery | None = None,
-    ) -> ProjectSnapshot | SummaryProjectSnapshot:
+    ) -> ProjectSnapshot | TopologyProjectSnapshot | SummaryProjectSnapshot:
         """Read selected definitions. Neighborhood queries require one circuit."""
         return cast(
-            ProjectSnapshot | SummaryProjectSnapshot,
+            ProjectSnapshot | TopologyProjectSnapshot | SummaryProjectSnapshot,
             self.call(
                 "project_snapshot",
                 **_supplied(
@@ -5160,10 +5279,6 @@ class ViaY:
     y: int | Axis
 
 
-Waypoint: TypeAlias = Position | ViaX | ViaY
-Trunk: TypeAlias = ViaX | ViaY | Sequence[Position]
-
-
 def _rounded(expr: int | Axis, snap: Snap | None) -> int | Axis:
     if snap is None:
         return expr
@@ -5182,23 +5297,22 @@ def via_y(y: int | Axis, *, snap: Snap | None = None) -> ViaY:
     return ViaY(_rounded(y, snap))
 
 
-def _guide_fields(
-    waypoints: Sequence[Waypoint] | None,
-    trunk: Trunk | None,
-    route_mode: RouteMode | None,
-    corner: RouteCorner | None,
-) -> dict[str, object]:
-    def guide(item: Waypoint) -> object:
-        return item if isinstance(item, (ViaX, ViaY, Placement)) else list(item)
-
-    return _supplied(
-        trunk=trunk
-        if trunk is None or isinstance(trunk, (ViaX, ViaY))
-        else [guide(p) for p in trunk],
-        waypoints=None if waypoints is None else [guide(item) for item in waypoints],
-        route_mode=route_mode,
-        corner=corner,
-    )
+def _expand_guide(fields: Mapping[str, object]) -> Mapping[str, object]:
+    """Expand a reusable guide before the common owner-aware encoder freezes it."""
+    if "guide" not in fields:
+        return fields
+    result = dict(fields)
+    guide = result.pop("guide")
+    if isinstance(guide, (ViaX, ViaY)):
+        guide = {"trunk": guide}
+    if not isinstance(guide, Mapping) or not set(guide) <= {
+        "waypoints", "trunk", "route_mode", "corner"
+    }:
+        raise ValueError("Expected a routing guide.")
+    if result.keys() & guide.keys():
+        raise ValueError("Specify each guide field only once.")
+    result.update(guide)
+    return result
 
 
 @dataclass(frozen=True)
@@ -5391,6 +5505,8 @@ class HorizontalGuide(TypedDict):
 PatchPoint: TypeAlias = Point | RelativePoint
 
 GuidePoint: TypeAlias = PatchPoint | VerticalGuide | HorizontalGuide
+Waypoint: TypeAlias = GuidePoint | ViaX | ViaY | Placement
+Trunk: TypeAlias = ViaX | ViaY | VerticalGuide | HorizontalGuide | Sequence[PatchPoint | Placement]
 
 
 class Guide(TypedDict, total=False):
@@ -5512,9 +5628,22 @@ class _NetControls(TypedDict, total=False):
     forbid_dangling: bool
 
 
-class _NetOptions(Guide, _NetControls, total=False):
+class RouteGuide(TypedDict, total=False):
+    """Reusable builder guide with raw protocol coordinates or scoped helpers."""
+
+    waypoints: Sequence[Waypoint]
+    trunk: Trunk
+    route_mode: RouteMode
+    corner: RouteCorner
+
+
+BuilderGuide: TypeAlias = RouteGuide | Guide | ViaX | ViaY
+
+
+class _NetOptions(RouteGuide, _NetControls, total=False):
     """Fields for net options."""
 
+    guide: BuilderGuide
     style: RouteStyle
     name: str
 
@@ -6217,8 +6346,9 @@ LayoutCircuitOp: TypeAlias = (
 
 
 class _SynthesisOptions(TypedDict, total=False):
-    """Select gate basis and fan-in."""
+    """Select gate basis, placement style and fan-in."""
 
+    style: SynthesisStyle
     basis: SynthesisBasis
     two_input_only: bool
 
@@ -6896,8 +7026,7 @@ class PatchBuilder:
 
     def append(self, operation: PatchOp) -> PatchBuilder:
         """Append a fully specified operation without applying the builder defaults."""
-        snapshot = cast(PatchOp, self._encode(self._owner, operation))
-        self._remember(snapshot)
+        self._remember(self._encode_op(self._owner, operation))
         return self
 
     def pop_plan(self) -> PlanOp:
@@ -6926,6 +7055,19 @@ class PatchBuilder:
                 if isinstance(alias, str):
                     self._aliases.add(alias)
         self._ops.append(op)
+
+    def _encode_op(self, owner: Owner, operation: Mapping[str, Any]) -> PatchOp:
+        op = operation["op"]
+        if op in ("connect_ports", "connect_net"):
+            operation = _expand_guide(operation)
+        elif op in ("route_nets", "reroute_nets"):
+            group = "nets" if op == "route_nets" else "net_overrides"
+            if group in operation:
+                operation = {
+                    **operation,
+                    group: [_expand_guide(net) for net in operation[group]],
+                }
+        return cast(PatchOp, self._encode(owner, operation))
 
     def _encode(self, owner: Owner, item: object, key: str = "") -> object:
         def axis(expr: int | Axis, name: str) -> object:
@@ -7022,7 +7164,7 @@ class PatchBuilder:
             if not any(selected) or any(v is not None and not v for v in selected):
                 raise ValueError("Select at least one net and omit empty lists.")
         operation = {"op": op, **_supplied(**fields)}
-        self._remember(cast(PatchOp, self._encode(owner, operation)))
+        self._remember(self._encode_op(owner, operation))
         return self
 
     @overload
@@ -7036,6 +7178,7 @@ class PatchBuilder:
         table: SynthesisTable,
         form: SynthesisForm | None = None,
         basis: SynthesisBasis | None = None,
+        style: SynthesisStyle | None = None,
         two_input_only: bool | None = None,
     ) -> PatchBuilder:
         """Create a definition by name or explicitly replace an owner using one specification."""
@@ -7050,6 +7193,7 @@ class PatchBuilder:
         outputs: Sequence[str],
         expressions: Mapping[str, str],
         basis: SynthesisBasis | None = None,
+        style: SynthesisStyle | None = None,
         two_input_only: bool | None = None,
     ) -> PatchBuilder:
         """Create a definition by name or explicitly replace an owner using one specification."""
@@ -7065,6 +7209,7 @@ class PatchBuilder:
         table: SynthesisTable,
         form: SynthesisForm | None = None,
         basis: SynthesisBasis | None = None,
+        style: SynthesisStyle | None = None,
         two_input_only: bool | None = None,
     ) -> PatchBuilder:
         """Create a definition by name or explicitly replace an owner using one specification."""
@@ -7079,6 +7224,7 @@ class PatchBuilder:
         outputs: Sequence[str],
         expressions: Mapping[str, str],
         basis: SynthesisBasis | None = None,
+        style: SynthesisStyle | None = None,
         two_input_only: bool | None = None,
     ) -> PatchBuilder:
         """Create a definition by name or explicitly replace an owner using one specification."""
@@ -7096,6 +7242,7 @@ class PatchBuilder:
         form: SynthesisForm | None = None,
         expressions: Mapping[str, str] | None = None,
         basis: SynthesisBasis | None = None,
+        style: SynthesisStyle | None = None,
         two_input_only: bool | None = None,
     ) -> PatchBuilder:
         """Create a definition by name or explicitly replace an owner using one specification."""
@@ -7115,6 +7262,7 @@ class PatchBuilder:
             expressions=expressions,
             form=form,
             basis=basis,
+            style=style,
             two_input_only=two_input_only,
         )
 
@@ -7254,6 +7402,7 @@ class PatchBuilder:
         policy: RoutingPolicy | RoutingOptions | None = None,
         waypoints: Sequence[Waypoint] | None = None,
         trunk: Trunk | None = None,
+        guide: BuilderGuide | None = None,
         route_mode: RouteMode | None = None,
         root: Endpoint | None = None,
         taps: Sequence[TapRequest] | None = None,
@@ -7284,7 +7433,11 @@ class PatchBuilder:
             style=style,
             policy=policy.to_dict() if isinstance(policy, RoutingPolicy) else policy,
             name=name,
-            **_guide_fields(waypoints, trunk, route_mode, corner),
+            waypoints=waypoints,
+            trunk=trunk,
+            route_mode=route_mode,
+            corner=corner,
+            guide=guide,
             explain=explain,
         )
 
@@ -7298,6 +7451,7 @@ class PatchBuilder:
         policy: RoutingPolicy | RoutingOptions | None = None,
         waypoints: Sequence[Waypoint] | None = None,
         trunk: Trunk | None = None,
+        guide: BuilderGuide | None = None,
         route_mode: RouteMode | None = None,
         root: Endpoint | None = None,
         taps: Sequence[TapRequest] | None = None,
@@ -7329,7 +7483,11 @@ class PatchBuilder:
             style=style,
             policy=policy.to_dict() if isinstance(policy, RoutingPolicy) else policy,
             name=name,
-            **_guide_fields(waypoints, trunk, route_mode, corner),
+            waypoints=waypoints,
+            trunk=trunk,
+            route_mode=route_mode,
+            corner=corner,
+            guide=guide,
         )
 
     def layout_circuit(
@@ -8009,6 +8167,7 @@ class NetSpec:
     name_mode: Literal["automatic", "exact"] | None = None
     hard_limits: HardLimits | None = None
     forbid_dangling: bool | None = None
+    guide: BuilderGuide | None = None
 
 
 Net: TypeAlias = NetSpec | Sequence[PortRef]
@@ -8409,6 +8568,7 @@ class CircuitBuilder:
         table: SynthesisTable,
         form: SynthesisForm | None = None,
         basis: SynthesisBasis | None = None,
+        style: SynthesisStyle | None = None,
         two_input_only: bool | None = None,
     ) -> None:
         """Rebuild this sheet, retaining compatible Pin identities."""
@@ -8422,6 +8582,7 @@ class CircuitBuilder:
         outputs: Sequence[str],
         expressions: Mapping[str, str],
         basis: SynthesisBasis | None = None,
+        style: SynthesisStyle | None = None,
         two_input_only: bool | None = None,
     ) -> None:
         """Rebuild this sheet, retaining compatible Pin identities."""
@@ -8436,6 +8597,7 @@ class CircuitBuilder:
         form: SynthesisForm | None = None,
         expressions: Mapping[str, str] | None = None,
         basis: SynthesisBasis | None = None,
+        style: SynthesisStyle | None = None,
         two_input_only: bool | None = None,
     ) -> None:
         """Rebuild this sheet, retaining compatible Pin identities."""
@@ -8449,6 +8611,7 @@ class CircuitBuilder:
             expressions=expressions,
             form=form,
             basis=basis,
+            style=style,
             two_input_only=two_input_only,
         )
 
@@ -8871,6 +9034,7 @@ class CircuitBuilder:
         policy: RoutingPolicy | RoutingOptions | None = None,
         waypoints: Sequence[Waypoint] | None = None,
         trunk: Trunk | None = None,
+        guide: BuilderGuide | None = None,
         route_mode: RouteMode | None = None,
         root: PortRef | None = None,
         taps: Sequence[Tap] | None = None,
@@ -8908,6 +9072,7 @@ class CircuitBuilder:
             policy=policy,
             waypoints=waypoints,
             trunk=trunk,
+            guide=guide,
             route_mode=route_mode,
             corner=corner,
         )
@@ -8921,6 +9086,7 @@ class CircuitBuilder:
         policy: RoutingPolicy | RoutingOptions | None = None,
         waypoints: Sequence[Waypoint] | None = None,
         trunk: Trunk | None = None,
+        guide: BuilderGuide | None = None,
         route_mode: RouteMode | None = None,
         root: PortRef | None = None,
         taps: Sequence[Tap] | None = None,
@@ -8953,6 +9119,7 @@ class CircuitBuilder:
             policy=policy,
             waypoints=waypoints,
             trunk=trunk,
+            guide=guide,
             route_mode=route_mode,
             corner=corner,
         )
@@ -9280,12 +9447,14 @@ class CircuitBuilder:
                         name_mode=net.name_mode,
                         hard_limits=net.hard_limits,
                         forbid_dangling=net.forbid_dangling,
+                        guide=net.guide,
+                        waypoints=net.waypoints,
+                        trunk=net.trunk,
+                        route_mode=net.route_mode,
+                        corner=net.corner,
                     )
                 )
-                fields.update(
-                    _guide_fields(net.waypoints, net.trunk, net.route_mode, net.corner)
-                )
-            return cast(NetRequest, fields)
+            return cast(NetRequest, _expand_guide(fields))
 
         def member(net: BundleNet | SheetBundleNet | Net) -> object:
             return net if isinstance(net, Mapping) else request(net)

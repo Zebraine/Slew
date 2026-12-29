@@ -235,7 +235,10 @@ for layer in ("PatchBuilder", "CircuitBuilder"):
     assert len(runtime[f"{layer}.route_nets"]) == 2
 assert len(runtime["PatchBuilder.synthesize_circuit"]) == 4
 assert len(runtime["CircuitBuilder.synthesize"]) == 2
-assert len(runtime["Project.snapshot"]) == 2
+assert len(runtime["Project.snapshot"]) == 3
+assert set(typing.get_args(sdk.SnapshotDetail)) == {"full","topology","summary"}
+assert set(typing.get_args(sdk.SynthesisStyle)) == {"standard","compact"}
+assert "kind" in sdk.TargetDict.__optional_keys__
 assert set(typing.get_args(sdk.LayoutOverlayKind)) == {
     "overlapping_components", "wire_body_collisions", "boundary_hugging_wires", "dangling_wire_ends",
     "unconnected_ports", "crossing_points", "label_overlaps", "wire_label_collisions",
@@ -273,6 +276,9 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
 
     with client.create("test.lrs", main="Top", id_seed="test") as project:
         assert project.snapshot()["circuits"][0]["name"] == "Top"
+        ram=client.catalog(kind="RAM",compact=True)
+        assert ram==project.catalog(kind="ram",compact=True)==client.component_catalog("RAM",compact=True)
+        assert len(ram["kinds"])==1 and "font" not in ram["kinds"][0]["properties"]
         initial = project.checkpoint(label="empty")
         assert project.checkpoints()["checkpoints"][0]["checkpoint_id"] == initial["checkpoint_id"]
         try:
@@ -302,6 +308,8 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
         compact = sheet["components"][0]
         assert compact["plugin"] == {k:keyboard["plugin"][k] for k in ("id","version","tool")}
         assert set(compact) == {"id","agent_id","kind","position","facing","bits","bounds","label","plugin"}
+        topology=project.snapshot(detail="topology")["circuits"][0]["components"][0]
+        assert topology==dict(compact,ports=keyboard["ports"],visual_bounds=keyboard["visual_bounds"])
         nets = project.netlist(1, components=refs, hops=0, include_bits=True)["circuits"][0]
         assert len(nets["nets"]) == nets["matched_nets"] == nets["total_nets"] > 0
         project.simulation.open()
@@ -2341,10 +2349,11 @@ with s.Client(sys.argv[1], root=".") as client, client.create("plan.lrs") as pro
     assert project.snapshot() == before
     columns = {"Y":[1,"0"]}
     synthesis = s.PatchBuilder().synthesize_circuit(name="Synth", alias="cell",
-        inputs=["A"], outputs=["Y"], table=columns, form="pos", basis="nand")
+        inputs=["A"], outputs=["Y"], table=columns, form="pos", basis="nand", style="compact")
     columns["Y"].clear()
     plan = project.plan(synthesis.pop_plan(), inspect=["netlist","check"])
     assert plan["proposal"]["outputs"][0]["expression"] == "~A"
+    assert plan["proposal"]["style"] == "compact"
     assert plan["check"]["summary"]["errors"] == 0 and len(plan["netlist"]["circuits"]) == 2
     with project.edit(dry_run=True, guard={"revision":plan["base_revision"]}) as batch:
         batch.patch.append(plan["resolved_op"])
@@ -2421,7 +2430,18 @@ def inspect_document(project:s.Project, detail:s.SnapshotDetail)->None:
     count:int=page["circuits"][0]["matched_components"]
     full:s.ProjectSnapshot=project.snapshot(1)
     ports:list[s.PortSnapshot]=full["circuits"][0]["components"][0]["ports"]
-    dynamic:s.ProjectSnapshot|s.SummaryProjectSnapshot=project.snapshot(detail=detail)
+    dynamic:s.ProjectSnapshot|s.TopologyProjectSnapshot|s.SummaryProjectSnapshot=project.snapshot(detail=detail)
+    topo:s.TopologyProjectSnapshot=project.snapshot(1,detail="topology")
+    contacts:list[s.PortSnapshot]=topo["circuits"][0]["components"][0]["ports"]
+    selector:s.TargetDict={"label":"PC","kind":"Pin"}
+    target:s.Watch=selector
+    catalog:s.ComponentCatalogResult=project.catalog(kind="RAM",compact=True)
+    register:s.CatalogKind=project.client.catalog("Register",compact=True)["kinds"][0]
+    if "conditional_ports" in register: cases:list[s.ConditionalPorts]=register["conditional_ports"]
+    for diagnostic in project.check(detail="ports")["diagnostics"]:
+        if "release_controls" in diagnostic:
+            ctrl:s.ReleaseControl=diagnostic["release_controls"][0]
+            enabled:bool=ctrl["constant_enabled"]
     nets=project.netlist(1, components=query["targets"], hops=1, include_wires=True, include_bits=True)["circuits"][0]
     if "total_nets" in nets: total:int=nets["total_nets"]
     result:s.ProjectRestoreResult=project.restore(savepoint["checkpoint_id"],guard={"revision":revision})
@@ -2471,11 +2491,11 @@ reroute:s.RerouteNetsOp={"op":"reroute_nets","circuit_alias":"sheet","moves":[mo
 p.append(disconnect).append(reroute).disconnect_net(1,components=[{"id":2}]).reroute_nets(1,moves=[move],order="optimized")
 create:s.SynthesizeCircuitOp={"op":"synthesize_circuit","name":"X","alias":"x","inputs":["A"],"outputs":["F"],"table":{"F":[0,"-"]},"form":"pos"}
 rebuild:s.PlanOp={"op":"synthesize_circuit","circuit_agent_id":"k-example","replace":True,"inputs":["A"],"outputs":["F"],"expressions":{"F":"~A"}}
-p.append(create).synthesize_circuit(name="Child",inputs=["A"],outputs=["Y"],table={"Y":[1,"0"]},basis="nand",form="sop")
+p.append(create).synthesize_circuit(name="Child",inputs=["A"],outputs=["Y"],table={"Y":[1,"0"]},basis="nand",form="sop",style="compact")
 p.synthesize_circuit(owner="x",replace=True,inputs=["A"],outputs=["F"],expressions={"F":"A"},two_input_only=True)
 def synthesis(project:s.Project, sheet:s.CircuitBuilder, change:s.PatchChange)->None:
     sheet.synthesize(replace=True,inputs=["A"],outputs=["F"],table={"F":"01"})
-    sheet.synthesize(replace=True,inputs=["A"],outputs=["F"],expressions={"F":"~A"})
+    sheet.synthesize(replace=True,inputs=["A"],outputs=["F"],expressions={"F":"~A"},style="standard")
     plan=project.plan(create,inspect=["netlist"])
     if "resolved_op" in plan: p.append(plan["resolved_op"])
     if "netlist" in plan: net:s.NetlistResult=plan["netlist"]
@@ -2486,11 +2506,19 @@ def synthesis(project:s.Project, sheet:s.CircuitBuilder, change:s.PatchChange)->
 def selective(project:s.Project, sheet:s.CircuitBuilder, change:s.PatchChange)->None:
     gate=sheet.component(2)
     sheet.disconnect_net(endpoints=[gate[0]])
+    guide=s.RouteGuide(trunk=s.via_x(100))
+    override:s.SheetNetOverride={"endpoint":gate[0],"guide":guide}
+    sheet.reroute_nets(components=[gate],net_overrides=[override,{"endpoint":gate[1],"trunk":s.via_y(50)}])
+    sheet.connect(gate[0],gate[1],guide=guide)
+    sheet.route_nets([s.NetSpec([gate[0],gate[1]],guide=guide)])
+    p.reroute_nets(1,components=[{"id":2}],net_overrides=[{"endpoint":{"id":2,"port":0},"trunk":s.via_y(40)}])
     sheet.reroute_nets(moves=[{"target":gate,"position":s.place(x=gate.x+100,y=0),"facing":"south"}],net_overrides=[{"endpoint":gate[0],"style":"wire"}])
     plan=project.plan(reroute,inspect=["diff","check","metrics"])
     if "resolved_op" in plan: p.append(plan["resolved_op"])
     if change["op"]=="disconnect_net":
-        kept:s.RetainedAbutment=change["retained_abutments"][0]
+        group:s.AffectedEndpoints=s.affected_net_endpoints(change)[0]
+        p.connect_net(group["endpoints"])
+        kept:s.RetainedAbutment=group["retained_abutments"][0]
         wire:s.WireSnapshot=change["removed_wires"][0]
     if change["op"]=="reroute_nets":
         placement:s.ReroutePlacement=change["moved_components"][0]
@@ -2686,6 +2714,14 @@ bad_render_mode:s.RenderOverlays={"electrical":"yes"}
 def bad_render_count(c:s.OverlayCounts)->str: return c["highlight_nets"]
 def bad_render_world(r:s.RenderResult)->int: return r["world_viewport"][0][0]
 def bad_detail(project:s.Project)->None: project.snapshot(detail="tiny")
+def bad_topology(project:s.Project)->None: print(project.snapshot(detail="topology")["circuits"][0]["components"][0]["property_schema"])
+def bad_catalog(project:s.Project)->None: project.catalog(kind="RAM",compact="true")
+def bad_tie(ctrl:s.ReleaseControl)->str: return ctrl["constant_enabled"]
+bad_kind:s.TargetDict={"label":"PC","kind":1}
+def bad_disconnect(change:s.RerouteNetsChange)->None: s.affected_net_endpoints(change)
+def bad_override(port:s.PortRef)->s.SheetNetOverride: return {"endpoint":port,"trunk":42}
+bad_guide:s.RouteGuide={"trunk":{"z":0}}
+p.synthesize_circuit(name="X",inputs=["A"],outputs=["Y"],table={"Y":"01"},style="tiny")
 def bad_summary(project:s.Project)->None: print(project.snapshot(detail="summary")["circuits"][0]["components"][0]["ports"])
 def bad_region(project:s.Project)->None: project.snapshot(region=(1,2))
 def bad_checkpoint(project:s.Project)->None: project.checkpoint(label=2)
@@ -3042,5 +3078,51 @@ with s.managed() as ctx, ctx.client.create("strict.lrs",id_seed="w3") as p:
     assert p.snapshot()==before
 "#).unwrap();
     let result = fixture.run(&["run", "strict.py"]);
+    assert_eq!(result["ok"], true, "{result}");
+}
+
+#[test]
+fn reusable_guides_and_disconnect_groups_round_trip_through_both_builders() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("guides.py"),r#"
+import slew as s
+with s.managed() as ctx, ctx.client.create("guides.lrs") as project:
+    guide = s.RouteGuide(trunk=s.via_x(80))
+    with project.edit() as edit:
+        sheet=edit.circuit(1)
+        a=sheet.add("Pin",(0,0),label="A")
+        b=sheet.add("Pin",(200,100),output=True,facing="west",label="B")
+        sheet.add("Pin",(0,300),label="C")
+        sheet.add("Pin",(0,300),output=True,facing="west",label="D")
+        sheet.route_nets([s.NetSpec([a[0],b[0]],guide=guide)])
+        assert edit.patch.ops[-1]["nets"][0]["trunk"]=={"x":80}
+    endpoint={"id":1,"port":0}
+    for option, expected in [
+        ({"trunk":s.via_x(100)},{"x":100}), ({"trunk":s.via_y(40)},{"y":40}),
+        ({"guide":guide},{"x":80}), ({"guide":s.via_y(60)},{"y":60}),
+        ({"trunk":{"x":90}},{"x":90}),
+    ]:
+        with project.edit() as edit:
+            sheet=edit.circuit(1)
+            port=sheet.component(1)[0]
+            sheet.reroute_nets(endpoints=[port],net_overrides=[s.SheetNetOverride(endpoint=port,**option)])
+            raw={"endpoint":endpoint,"trunk":expected}
+            low=s.PatchBuilder().reroute_nets(1,endpoints=[endpoint],net_overrides=[raw])
+            assert edit.patch.ops==low.ops
+        assert edit.result["changes"][0]["rerouted_nets"]==1
+    change=project.patch(s.PatchBuilder().disconnect_net(1,components=[{"id":1},{"id":3}]))["changes"][0]
+    groups=s.affected_net_endpoints(change)
+    assert len(groups)==2
+    route=next(g for g in groups if not g["retained_abutments"])
+    other=next(g for g in groups if g["retained_abutments"])
+    assert other["retained_abutments"]==change["retained_abutments"]
+    assert other["retained_abutments"][0]["position"]==[0,300]
+    route["endpoints"].reverse()
+    assert route["endpoints"]!=change["affected_nets"][groups.index(route)]["endpoints"]
+    project.patch(s.PatchBuilder().connect_net(route["endpoints"],trunk={"x":80}))
+    assert project.check()["ok"]
+    assert not project.metrics()["totals"]["dangling_wire_ends"]
+"#).unwrap();
+    let result = fixture.run(&["run", "guides.py"]);
     assert_eq!(result["ok"], true, "{result}");
 }
