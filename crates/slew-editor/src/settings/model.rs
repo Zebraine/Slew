@@ -95,6 +95,12 @@ pub struct EditorDisplay {
     pub show_connection_markers: bool,
 }
 
+impl Default for EditorDisplay {
+    fn default() -> Self {
+        Settings::default().editor_display()
+    }
+}
+
 #[derive(Clone)]
 pub struct PlacementDefaults {
     pub probe_radix: Radix,
