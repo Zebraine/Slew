@@ -1,6 +1,32 @@
 pub const DEFAULT_TICK_HZ: u32 = 4;
 pub const MAX_TICK_HZ: u32 = 32768;
-pub const CONFIG_VERSION: u32 = 21;
+pub const CONFIG_VERSION: u32 = 22;
+
+/// Additional host search locations, in precedence order. Offline paths remain valid.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Libraries {
+    pub directories: Vec<String>,
+}
+
+impl Libraries {
+    pub const MAX_DIRECTORIES: usize = 16;
+    pub const MAX_PATH_BYTES: usize = 1024;
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.directories.len() > Self::MAX_DIRECTORIES
+            || self.directories.iter().enumerate().any(|(i, path)| {
+                path.trim().is_empty()
+                    || path.len() > Self::MAX_PATH_BYTES
+                    || path.chars().any(char::is_control)
+                    || self.directories[..i].contains(path)
+            })
+        {
+            return Err("Invalid or duplicate library directories.");
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MaxFrameRate {

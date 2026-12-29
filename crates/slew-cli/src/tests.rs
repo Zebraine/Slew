@@ -34,7 +34,7 @@ impl Drop for Temp {
 }
 
 #[test]
-fn settings_catalog_and_patch_support_unlimited_ticks_in_v21() {
+fn settings_catalog_and_patch_preserve_unlimited_ticks_in_v22() {
     let catalog = settings::catalog();
     let key = "simulation.tick_hz";
     let entry = catalog["entries"]
@@ -43,7 +43,7 @@ fn settings_catalog_and_patch_support_unlimited_ticks_in_v21() {
         .iter()
         .find(|e| e["key"] == key)
         .unwrap();
-    assert_eq!(catalog["version"], 21);
+    assert_eq!(catalog["version"], 22);
     assert_eq!(entry["minimum"], 0);
     assert_eq!(entry["maximum"], 32768);
     assert_eq!(entry["default"], 4);
@@ -57,11 +57,56 @@ fn settings_catalog_and_patch_support_unlimited_ticks_in_v21() {
     };
     let patched = settings::patch(&path, None, vec![op], false).unwrap();
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["version"], 21);
+    assert_eq!(saved["version"], 22);
+    assert_eq!(saved["libraries"]["directories"], json!([]));
     assert_eq!(saved["simulation"]["tick_hz"], 0);
     let read = settings::get(&path).unwrap();
     assert_eq!(read["settings"], patched["settings"]);
     assert_eq!(read["settings"]["simulation"]["tick_hz"], 0);
+}
+
+#[test]
+fn settings_patch_upgrades_library_paths_atomically_and_preserves_search_order() {
+    let key = "libraries.directories";
+    let catalog = settings::catalog();
+    let entry = catalog["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["key"] == key)
+        .unwrap();
+    assert_eq!(entry["default"], json!([]));
+    assert_eq!(entry["maxItems"], 16);
+    assert_eq!(entry["items"]["x-maxUtf8Bytes"], 1024);
+    assert_eq!(entry["uniqueItems"], true);
+    let temp = Temp::new();
+    let path = temp.0.join("preferences.json");
+    let original = br#"{"version":21,"simulation":{"tick_hz":0}}"#;
+    std::fs::write(&path, original).unwrap();
+    let before = settings::get(&path).unwrap();
+    assert_eq!(before["settings"]["libraries"]["directories"], json!([]));
+    let patch = |value, dry_run| {
+        settings::patch(
+            &path,
+            None,
+            vec![Operation {
+                key: key.into(),
+                value,
+            }],
+            dry_run,
+        )
+    };
+    assert!(patch(json!(["dup", "dup"]), false).is_err());
+    assert!(patch(json!(null), false).is_err());
+    let paths = json!(["/z", "/a"]);
+    let preview = patch(paths.clone(), true).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    let applied = patch(paths.clone(), false).unwrap();
+    assert_eq!(preview["settings"], applied["settings"]);
+    let saved = settings::get(&path).unwrap();
+    assert_eq!(saved["settings"]["libraries"]["directories"], paths);
+    assert_eq!(saved["settings"]["simulation"]["tick_hz"], 0);
+    assert_eq!(saved["version"], 22);
 }
 
 #[test]

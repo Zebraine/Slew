@@ -116,7 +116,9 @@ fn missing_fields_default_and_invalid_json_stays_intact_after_edits() {
     for json in [
         "{",
         "{}",
-        r#"{"version":22}"#,
+        r#"{"version":23}"#,
+        r#"{"version":21,"libraries":{}}"#,
+        r#"{"version":22,"libraries":{"directories":["dup","dup"]}}"#,
         r#"{"version":16,"editor":{"default_font_family":"unknown"}}"#,
         r#"{"version":16,"editor":{"default_font_italic":1}}"#,
         r#"{"version":15,"appearance":{"dark_artwork_contrast":"false"}}"#,
@@ -435,6 +437,8 @@ fn supported_preferences_round_trip_with_current_defaults() {
         assert_eq!(encoded["editor"]["default_font_italic"], false);
         assert_eq!(encoded["appearance"]["dark_artwork_contrast"], true);
         assert!(config.plugins.fallback_directory.is_none());
+        assert!(config.libraries.directories.is_empty());
+        assert_eq!(encoded["libraries"]["directories"], serde_json::json!([]));
         assert_eq!(encoded["appearance"]["theme"], "light");
         assert_eq!(encoded["appearance"]["density"], "comfortable");
         assert_eq!(encoded["appearance"]["accent"], "indigo");
@@ -754,7 +758,9 @@ fn portable_files_migrate_validate_bindings_and_ignore_host_metadata() {
     for json in [
         "",
         "{}",
-        r#"{"version":22}"#,
+        r#"{"version":23}"#,
+        r#"{"version":21,"libraries":{}}"#,
+        r#"{"version":22,"libraries":{"directories":["bad\npath"]}}"#,
         r#"{"version":16,"editor":{"default_font_family":"unknown"}}"#,
         r#"{"version":16,"editor":{"default_font_italic":1}}"#,
         r#"{"version":15,"appearance":{"dark_artwork_contrast":"false"}}"#,
@@ -846,6 +852,30 @@ fn refused_import_preserves_live_settings_and_conflicting_or_protected_config() 
         assert_eq!(fs::read(&path).unwrap(), b"external edit");
         prefs = Preferences::at(Some(path.clone()), &mut ws);
     }
+}
+
+#[test]
+fn library_directories_persist_locally_and_survive_portable_settings_imports() {
+    use serde_json::{Value, json};
+    let temp = Temp::new();
+    let path = temp.0.join("preferences.json");
+    let mut ws = Workspace::default();
+    let mut prefs = Preferences::at(Some(path.clone()), &mut ws);
+    ws.host.libraries.directories = vec!["/offline/z".into(), "/offline/a".into()];
+    prefs.synchronize(&mut ws);
+    let portable: Value = serde_json::from_slice(&Preferences::export_settings(&ws)).unwrap();
+    assert!(portable.get("libraries").is_none());
+    let other =
+        json!({"version":22,"libraries":{"directories":["/other"]},"editor":{"show_grid":false}});
+    let settings = Preferences::validate_import(&serde_json::to_vec(&other).unwrap()).unwrap();
+    prefs.import_settings(settings, &mut ws).unwrap();
+    let mut restarted = Workspace::default();
+    Preferences::at(Some(path), &mut restarted);
+    assert_eq!(
+        restarted.host.libraries.directories,
+        ["/offline/z", "/offline/a"]
+    );
+    assert!(!restarted.preferences().show_grid);
 }
 
 #[test]
@@ -1079,6 +1109,7 @@ fn cli_catalog_and_atomic_patch_round_trip_every_desktop_preference() {
     let mut expected: Value =
         serde_json::from_slice(&schema::encode_settings(&config.settings)).unwrap();
     expected.as_object_mut().unwrap().remove("version");
+    expected["libraries"] = json!(config.libraries);
     assert_eq!(settings["settings"], expected);
     let catalog = service.call(Request::SettingsCatalog {}).unwrap();
     let entries = catalog["entries"].as_array().unwrap();
@@ -1096,6 +1127,7 @@ fn cli_catalog_and_atomic_patch_round_trip_every_desktop_preference() {
         let (section, field) = key.split_once('.').unwrap();
         assert_eq!(expected[section][field], entry["default"], "{key}");
         let value = match entry["type"].as_str().unwrap() {
+            "array" if key == "libraries.directories" => json!(["/first", "/second"]),
             "string" if key == "editor.default_font_family" => json!("Liberation Serif"),
             "bool" => json!(!entry["default"].as_bool().unwrap()),
             "enum" => entry["values"]
@@ -1158,6 +1190,7 @@ fn cli_catalog_and_atomic_patch_round_trip_every_desktop_preference() {
         desktop.as_object_mut().unwrap().remove("version"),
         Some(json!(slew_editor::CONFIG_VERSION))
     );
+    desktop["libraries"] = json!(decoded.libraries);
     assert_eq!(desktop, expected);
     let old: Value = serde_json::from_slice(&original).unwrap();
     let new: Value = serde_json::from_slice(&bytes).unwrap();

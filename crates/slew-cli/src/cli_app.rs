@@ -574,21 +574,21 @@ fn sim() -> Command {
 fn config() -> Command {
     group(command(
         "config",
-        "Inspect and edit portable desktop preferences",
-        "Read or patch portable v21 preferences in an explicitly chosen configuration file.",
+        "Inspect and edit desktop preferences",
+        "Read or patch v22 preferences in an explicitly chosen configuration file.",
         "Examples\n  slew-cli config catalog\n  slew-cli config get preferences.json",
     ))
     .subcommand(command(
         "catalog",
-        "List portable preference keys",
-        "Show portable v21 preference names, defaults and allowed values.",
+        "List editable preference keys",
+        "Show v22 preference names, defaults and allowed values.",
         "Example\n  slew-cli config catalog",
     ))
     .subcommand(
         command(
             "get",
             "Read a preference file and its SHA-256",
-            "Return portable preferences and the disk revision for a later patch.",
+            "Return editable preferences and the disk revision for a later patch.",
             "Example\n  slew-cli config get preferences.json",
         )
         .arg(path("CONFIG_FILE", "Preferences file")),

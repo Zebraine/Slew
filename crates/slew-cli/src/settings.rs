@@ -3,7 +3,7 @@ use crate::{Error, Operation, Result, digest::sha256, io};
 use serde_json::{Value, json};
 use slew_preferences::{
     colors::{ColorScheme, ColorSlot},
-    model::{CONFIG_VERSION, MAX_TICK_HZ, UiScale},
+    model::{CONFIG_VERSION, Libraries, MAX_TICK_HZ, UiScale},
     schema::File,
     storage::{WriteError, write_preferences},
 };
@@ -14,9 +14,13 @@ fn invalid(message: impl ToString) -> Error {
 }
 
 fn decode(bytes: &[u8]) -> Result<(Value, Value)> {
-    let file: File = serde_json::from_slice(bytes).map_err(invalid)?;
+    let mut file: File = serde_json::from_slice(bytes).map_err(invalid)?;
     file.validate_local().map_err(invalid)?;
-    let mut settings = serde_json::to_value(file.portable()).map_err(invalid)?;
+    // An explicit config file also exposes its host search paths to CLI transactions.
+    let libraries = file.libraries.take().unwrap_or_default();
+    let mut editable = file.portable();
+    editable.libraries = Some(libraries);
+    let mut settings = serde_json::to_value(editable).map_err(invalid)?;
     settings.as_object_mut().unwrap().remove("version");
     let document: Value = serde_json::from_slice(bytes).map_err(invalid)?;
     let object = document
@@ -62,6 +66,10 @@ pub fn catalog() -> Value {
                     json!({"type":"string","minLength":1,"x-maxUtf8Bytes":256,"presets":["dialog","monospace","serif"]})
                 }
                 "files.file_dialog" => choices(json!(["built-in", "system"])),
+                "libraries.directories" => json!({
+                    "type":"array","maxItems":Libraries::MAX_DIRECTORIES,"uniqueItems":true,
+                    "items":{"type":"string","minLength":1,"x-maxUtf8Bytes":Libraries::MAX_PATH_BYTES}
+                }),
                 "simulation.tick_hz" => range(0, MAX_TICK_HZ),
                 "editor.default_gate_inputs" => range(2, 32),
                 "editor.default_pin_bits" | "editor.default_tunnel_width" => range(1, 32),
@@ -140,6 +148,9 @@ pub fn patch(
         document[section][field] = op.value;
     }
     document["version"] = CONFIG_VERSION.into();
+    if document["libraries"].get("directories").is_none() {
+        document["libraries"]["directories"] = json!([]);
+    }
     // Materialize migrated defaults and use the desktop's sparse hex encoding.
     let appearance = document
         .as_object_mut()

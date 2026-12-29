@@ -44,30 +44,10 @@ impl ColorScheme {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CustomThemeColors {
-    #[serde(deserialize_with = "object")]
+    #[serde(deserialize_with = "crate::object")]
     pub light: ThemeColorOverrides,
-    #[serde(deserialize_with = "object")]
+    #[serde(deserialize_with = "crate::object")]
     pub dark: ThemeColorOverrides,
-}
-
-// Serde also accepts positional arrays for derived structs. Color maps are
-// keyed by name only, so a new slot can never change the meaning of a file.
-pub(crate) fn object<'de, D, T>(d: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    struct Object<T>(std::marker::PhantomData<T>);
-    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Object<T> {
-        type Value = T;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a color map")
-        }
-        fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
-            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
-        }
-    }
-    d.deserialize_map(Object(std::marker::PhantomData))
 }
 
 // Keep the JSON field names, CLI catalogue and editable slots in sync.

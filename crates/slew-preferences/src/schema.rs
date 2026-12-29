@@ -37,6 +37,12 @@ pub struct File<R = Vec<String>, W = WindowState, P = WorkspaceLayout> {
     pub panels: Option<P>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugins: Option<PluginFields>,
+    #[serde(
+        default,
+        deserialize_with = "libraries",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub libraries: Option<Libraries>,
     #[serde(default)]
     pub general: General,
     #[serde(default)]
@@ -71,7 +77,7 @@ pub struct Appearance {
     pub theme: ThemeCode,
     #[serde(deserialize_with = "crate::colors::ColorScheme::from_name")]
     pub color_scheme: crate::colors::ColorScheme,
-    #[serde(deserialize_with = "crate::colors::object")]
+    #[serde(deserialize_with = "crate::object")]
     pub custom_colors: crate::colors::CustomThemeColors,
     pub dark_artwork_contrast: bool,
     pub accent: AccentCode,
@@ -231,6 +237,10 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(d).map(Some)
 }
 
+fn libraries<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Libraries>, D::Error> {
+    crate::object(d).map(Some)
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PluginFields {
@@ -243,8 +253,13 @@ impl<R, W, P> File<R, W, P> {
         if !matches!(self.version, 1..=CONFIG_VERSION) {
             return Err("Unsupported configuration version.");
         }
-        if self.version == 1 && self.workspace.is_some() {
+        if (self.version == 1 && self.workspace.is_some())
+            || (self.version < 22 && self.libraries.is_some())
+        {
             return Err("Unknown or invalid settings.");
+        }
+        if let Some(libraries) = &self.libraries {
+            libraries.validate()?;
         }
         let workspace = self.workspace.unwrap_or_default();
         if let FontPreset::Named(name) = &self.editor.default_font_family
@@ -304,6 +319,7 @@ impl File {
         self.window = None;
         self.panels = None;
         self.plugins = None;
+        self.libraries = None;
         self
     }
 }

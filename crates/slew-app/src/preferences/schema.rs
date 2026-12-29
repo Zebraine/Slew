@@ -42,6 +42,7 @@ fn fallback_directory(value: &serde_json::Value) -> Option<String> {
 #[derive(Default)]
 pub(super) struct Config {
     pub plugins: PluginSettings,
+    pub libraries: slew_preferences::model::Libraries,
     pub settings: Settings,
     pub recent: Vec<String>,
     pub window: WindowState,
@@ -61,6 +62,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Config, &'static str> {
     let window = file.window.unwrap_or_default();
     slew_preferences::host::validate(window, panels, &recent)?;
     Ok(Config {
+        libraries: file.libraries.unwrap_or_default(),
         plugins: PluginSettings {
             fallback_directory: file
                 .plugins
@@ -137,6 +139,7 @@ fn validated<R, W, P>(file: &File<R, W, P>) -> Result<Settings, &'static str> {
 }
 pub(super) fn encode(config: &Config) -> Vec<u8> {
     bytes(&File {
+        libraries: Some(config.libraries.clone()),
         plugins: Some(wire::PluginFields {
             fallback_directory: serde_json::Value::from(config.plugins.fallback_directory.clone()),
         }),
@@ -153,6 +156,7 @@ pub(super) fn encode_settings(settings: &Settings) -> Vec<u8> {
 
 fn portable(s: &Settings) -> File {
     File {
+        libraries: None,
         plugins: None,
         recent: None,
         window: None,

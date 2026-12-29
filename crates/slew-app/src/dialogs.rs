@@ -192,6 +192,7 @@ pub struct HostInfo {
     pub config_path: Option<String>,
     pub config_error: Option<String>,
     pub fallback_directory: Option<PathBuf>,
+    pub libraries: slew_preferences::model::Libraries,
     pub fallback_sources: Vec<PluginSource>,
 }
 

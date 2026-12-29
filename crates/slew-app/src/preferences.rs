@@ -138,6 +138,7 @@ impl Preferences {
             state.loaded = loaded;
         }
         workspace.apply_settings(state.loaded.config.settings.clone());
+        workspace.host.libraries = state.loaded.config.libraries.clone();
         workspace.host.fallback_directory =
             state.loaded.config.plugins.directory().map(Path::to_owned);
         workspace.recent = state.loaded.config.recent.clone();
@@ -174,6 +175,7 @@ impl Preferences {
             );
         }
         self.persist(Config {
+            libraries: workspace.host.libraries.clone(),
             plugins: PluginSettings::from_workspace(workspace),
             settings: settings.clone(),
             recent: workspace.recent().to_vec(),
@@ -244,6 +246,7 @@ impl Preferences {
         let baseline = self.loaded.config.settings.clone();
         let directory_changed =
             workspace.host.fallback_directory.as_deref() != self.loaded.config.plugins.directory();
+        let libraries_changed = workspace.host.libraries != self.loaded.config.libraries;
         let recent_changed = workspace.recent() != self.loaded.config.recent;
         if self.path.is_none() {
             self.path = config_path();
@@ -276,6 +279,9 @@ impl Preferences {
             workspace.host.fallback_directory =
                 loaded.config.plugins.directory().map(Path::to_owned);
         }
+        if !libraries_changed {
+            workspace.host.libraries = loaded.config.libraries.clone();
+        }
         if !recent_changed {
             workspace.recent = loaded.config.recent.clone();
         }
@@ -296,6 +302,7 @@ impl Preferences {
         if self.blocked
             || !values.files.valid_interval()
             || (values == self.loaded.config.settings
+                && workspace.host.libraries == self.loaded.config.libraries
                 && workspace.host.fallback_directory.as_deref()
                     == self.loaded.config.plugins.directory()
                 && workspace.recent() == self.loaded.config.recent
@@ -306,6 +313,7 @@ impl Preferences {
             return;
         }
         let config = Config {
+            libraries: workspace.host.libraries.clone(),
             plugins: PluginSettings::from_workspace(workspace),
             window: if layout_due {
                 self.window
@@ -336,6 +344,7 @@ impl Preferences {
         }
     }
     fn persist(&mut self, config: Config) -> Result<(), String> {
+        config.libraries.validate()?;
         let path = self.path.as_ref().expect("loaded configuration path");
         let bytes = schema::encode(&config);
         fs::create_dir_all(path.parent().expect("configuration directory"))
