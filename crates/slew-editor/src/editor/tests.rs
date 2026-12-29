@@ -33,6 +33,86 @@ fn escape(e: &mut Editor) {
 }
 
 #[test]
+fn port_bends_match_preview_for_drag_click_and_shift_override() {
+    use slew_core::{Facing, InterfacePort};
+    let p = Point::new;
+    for facing in Facing::ALL {
+        for tool in [Tool::Wire, Tool::Select] {
+            for flip in [false, true] {
+                let mut e: Editor = Editor::default();
+                e.set_tool(tool);
+                let start = p(300, 300);
+                let end = start + facing.transform(p(80, 100));
+                let mut part = Component::new(Kind::Subcircuit(2), start);
+                part.interface.min = p(-100, -40);
+                part.interface.max = p(0, 40);
+                part.interface.ports.push(InterfacePort {
+                    bits: 1,
+                    ..Default::default()
+                });
+                part.facing = facing;
+                e.session.circuit.add_component(part);
+                e.sync_project();
+                let mut i = frame(1.);
+                i.modifiers.shift = flip;
+                if tool == Tool::Wire {
+                    i.clicked = true;
+                    i.pointer = Some(i.screen(start));
+                    e.interact(&i, &[]);
+                    i.pointer = Some(i.screen(end));
+                } else {
+                    drag(&mut i, start, end);
+                    e.interact(&i, &[]);
+                    release(&mut i);
+                }
+                let horizontal = matches!(facing, Facing::East | Facing::West) ^ flip;
+                assert_eq!(e.preview_wire(&i), Some((start, end, horizontal)));
+                e.interact(&i, &[]);
+                let elbow = Circuit::route(start, end, horizontal)[1];
+                assert_eq!(e.session.circuit.wires.len(), 2);
+                assert!(e.session.circuit.wires.iter().all(|w| w.contains(elbow)));
+            }
+        }
+    }
+}
+
+#[test]
+fn wire_and_endpoint_bends_avoid_obstacles_and_respond_to_shift_in_place() {
+    let p = Point::new;
+    let mut e: Editor = Editor::default();
+    let (a, b) = (p(100, 100), p(400, 240));
+    let mut i = frame(1.);
+    for y in [100, 140] {
+        e.session.circuit.components.clear();
+        e.session
+            .circuit
+            .add_component(Component::new(Kind::Rom, p(300, y)));
+        assert!(!e.session.circuit.preferred_route_horizontal(a, b));
+    }
+    let old = p(140, 100);
+    let id = e.session.circuit.add_wire(a, old).unwrap();
+    e.session.selection.insert(id);
+    e.sync_project();
+    drag(&mut i, old, b);
+    e.interact(&i, &[]);
+    assert!(
+        e.session
+            .circuit
+            .wires
+            .iter()
+            .all(|w| w.contains(p(100, 240)))
+    );
+    i.drag_origin = None;
+    i.modifiers.shift = true;
+    e.interact(&i, &[]);
+    let preview = e.session.circuit.wires.clone();
+    assert!(preview.iter().all(|w| w.contains(p(400, 100))));
+    release(&mut i);
+    e.interact(&i, &[]);
+    assert_eq!(e.session.circuit.wires, preview);
+}
+
+#[test]
 fn picking_uses_screen_tolerance_reverse_order_and_port_priority() {
     for zoom in [0.2, 0.5, 1., 2., 4.] {
         let input = frame(zoom);

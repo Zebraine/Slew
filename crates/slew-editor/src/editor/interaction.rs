@@ -5,7 +5,16 @@ use crate::{
     input::{CanvasInput, EditKey},
     plugins::keyboard::Focus,
 };
-use slew_core::{Component, GRID, Id, Kind, Point, plugin::api::presentation::Library};
+use slew_core::{Circuit, Component, GRID, Id, Kind, Point, plugin::api::presentation::Library};
+
+pub(super) fn preferred_route_horizontal(
+    c: &Circuit,
+    start: Point,
+    end: Point,
+    flip: bool,
+) -> bool {
+    c.preferred_route_horizontal(start, end) ^ flip
+}
 
 impl<O: ProjectObserver> Editor<O> {
     pub fn port_at(&self, world: Vec2F, tolerance: f32) -> Option<Point> {
@@ -113,24 +122,19 @@ impl<O: ProjectObserver> Editor<O> {
     pub fn preview_wire(&self, canvas: &CanvasInput) -> Option<(Point, Point, bool)> {
         let pointer = canvas.pointer;
         let tolerance = canvas.tolerance();
-        match &self.gesture {
-            Some(Gesture::Wire {
-                start,
-                end,
-                horizontal,
-            }) => Some((*start, *end, *horizontal)),
-            _ => pointer
-                .filter(|p| canvas.hovered && canvas.rect.contains(*p))
-                .and_then(|p| {
-                    self.wire_start.map(|a| {
-                        (
-                            a,
-                            self.connection_point(canvas.world(p), tolerance),
-                            !canvas.modifiers.shift,
-                        )
-                    })
-                }),
-        }
+        let (a, b) = match &self.gesture {
+            Some(Gesture::Wire { start, end }) => (*start, *end),
+            _ => {
+                let start = self.wire_start?;
+                let p = pointer.filter(|p| canvas.hovered && canvas.rect.contains(*p))?;
+                (start, self.connection_point(canvas.world(p), tolerance))
+            }
+        };
+        Some((
+            a,
+            b,
+            preferred_route_horizontal(&self.session.circuit, a, b, canvas.modifiers.shift),
+        ))
     }
     /// Returns whether the frontend should request canvas keyboard focus.
     pub fn interact(&mut self, canvas: &CanvasInput, libraries: &[Library]) -> bool {
@@ -199,12 +203,10 @@ impl<O: ProjectObserver> Editor<O> {
                         | Gesture::Endpoint { before, .. }
                         | Gesture::Slider { before, .. },
                     ) => self.record(before),
-                    Some(Gesture::Wire {
-                        start,
-                        end,
-                        horizontal,
-                    }) if pointer.is_some_and(|p| canvas.rect.contains(p)) => {
-                        self.add_route(start, end, horizontal)
+                    Some(Gesture::Wire { start, end })
+                        if pointer.is_some_and(|p| canvas.rect.contains(p)) =>
+                    {
+                        self.add_route(start, end, canvas.modifiers.shift)
                     }
                     _ => {}
                 }
@@ -282,11 +284,7 @@ impl<O: ProjectObserver> Editor<O> {
                 .wire_start
                 .take()
                 .unwrap_or_else(|| self.connection_point(world, tolerance));
-            self.gesture = Some(Gesture::Wire {
-                start,
-                end: start,
-                horizontal: true,
-            });
+            self.gesture = Some(Gesture::Wire { start, end: start });
         } else if self.tool == Tool::Select {
             self.wire_start = None;
             if let Some((wire, fixed)) = selected_endpoint.filter(|_| !ctrl) {
@@ -295,7 +293,7 @@ impl<O: ProjectObserver> Editor<O> {
                     before: self.snapshot(),
                     fixed,
                     id: wire.id,
-                    horizontal: wire.horizontal(),
+                    flip: false,
                 });
             } else if let Some(id) = hit {
                 if !self.session.selection.contains(&id) {
@@ -381,26 +379,24 @@ impl<O: ProjectObserver> Editor<O> {
                             .map(|w| w.id),
                     );
                 }
-                Gesture::Wire {
-                    end, horizontal, ..
-                } => {
-                    *end = snap;
-                    *horizontal = !shift;
-                }
+                Gesture::Wire { end, .. } => *end = snap,
                 Gesture::Endpoint {
                     before,
                     fixed,
                     end,
                     id,
-                    horizontal,
-                } if snap != *end => {
+                    flip,
+                } if snap != *end || *flip != shift => {
+                    *flip = shift;
+                    let horizontal =
+                        preferred_route_horizontal(before.circuit(), *fixed, snap, shift);
                     *end = snap;
                     *self.session.circuit = before.circuit().clone();
                     self.session.circuit.wires.retain(|w| w.id != *id);
                     self.session.selection = self
                         .session
                         .circuit
-                        .add_route(*fixed, snap, *horizontal)
+                        .add_route(*fixed, snap, horizontal)
                         .into_iter()
                         .collect();
                 }
@@ -482,7 +478,7 @@ impl<O: ProjectObserver> Editor<O> {
             Tool::Wire => {
                 let snap = self.connection_point(world, tolerance);
                 if let Some(start) = self.wire_start.take() {
-                    self.add_route(start, snap, !modifiers.shift);
+                    self.add_route(start, snap, modifiers.shift);
                 } else {
                     self.wire_start = Some(snap);
                 }
@@ -495,7 +491,7 @@ impl<O: ProjectObserver> Editor<O> {
                     self.add_route(
                         start,
                         self.connection_point(world, tolerance),
-                        !modifiers.shift,
+                        modifiers.shift,
                     );
                 } else if !modifiers.ctrl && !modifiers.shift && wire {
                     self.commit_properties();

@@ -57,14 +57,13 @@ enum Gesture {
     Wire {
         start: Point,
         end: Point,
-        horizontal: bool,
     },
     Endpoint {
         end: Point,
         before: Snapshot,
         fixed: Point,
         id: Id,
-        horizontal: bool,
+        flip: bool,
     },
 }
 
@@ -590,7 +589,8 @@ impl<O: ProjectObserver> Editor<O> {
         self.tool = Tool::Select;
         self.record(before);
     }
-    fn add_route(&mut self, a: Point, b: Point, horizontal: bool) {
+    fn add_route(&mut self, a: Point, b: Point, flip: bool) {
+        let horizontal = interaction::preferred_route_horizontal(&self.session.circuit, a, b, flip);
         let before = self.snapshot();
         self.session.selection = self
             .session
