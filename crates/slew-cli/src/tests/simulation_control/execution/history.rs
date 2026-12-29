@@ -296,6 +296,7 @@ fn w9_history_is_read_only_tracks_every_tick_and_follows_checkpoints() {
     assert_eq!(h["evidence"], "bounded_committed_history");
     assert_eq!(h["target_transitions"].as_array().unwrap().len(), 2);
     assert_eq!(h["target_transitions"][0]["tick"], 3);
+    assert_eq!(h["target_transitions"][0]["change_kind"], "changed");
     assert_eq!(h["target_transitions"][1]["step"], before["steps"]);
     assert_eq!(h["related_transitions"][1]["component"], 2);
     assert_eq!(h["related_transitions"][1]["after"], "0011");
@@ -406,6 +407,10 @@ fn w9_watchless_capture_tracks_mask_changes_clearance_width_and_clocks() {
         .unwrap();
     assert_eq!(graph["history"]["target_transitions"][1]["issue"], "e");
     assert_eq!(graph["history"]["related_transitions"][0]["component"], 2);
+    assert_eq!(
+        graph["history"]["related_transitions"][0]["change_kind"],
+        "entered"
+    );
     assert_eq!(sim.state()["capture"], *capture);
     let capped = sim
         .call(

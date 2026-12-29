@@ -2491,11 +2491,11 @@ class _Transition(_BoundaryTime, CaptureTerminal):
 
     before: str | None
     after: str
-    kind: Literal["entered", "changed", "cleared"]
 
 class AbnormalChange(_Transition):
     """A change in X or E bit positions or a width mismatch."""
 
+    kind: Literal["entered", "changed", "cleared"]
     issue: SignalIssueKind
     issues_before: list[SignalIssueKind]
     issues_after: list[SignalIssueKind]
@@ -2522,6 +2522,7 @@ class _ChangeIssues(TypedDict, total=False):
 class HistoryTransition(_Transition, _ChangeIssues):
     """Graph nodes sharing the observed terminal, without causal attribution."""
 
+    change_kind: Literal["entered", "changed", "cleared"]
     node_ids: list[int]
 
 class ExplanationHistory(TypedDict):

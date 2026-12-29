@@ -272,7 +272,7 @@ struct Change {
 }
 
 impl Change {
-    fn project(&self, terminal: &Terminal, stamp: Stamp) -> Value {
+    fn project(&self, terminal: &Terminal, stamp: Stamp, kind_field: &str) -> Value {
         let before = self
             .before
             .map(|v| Issues::of(v, terminal.mismatch))
@@ -285,7 +285,8 @@ impl Change {
         } else {
             "changed"
         };
-        let mut data = transition(terminal, stamp, self.before, self.after, kind);
+        let mut data = transition(terminal, stamp, self.before, self.after);
+        data[kind_field] = kind.into();
         data["issue"] = json!(after.names().chain(before.names()).next());
         data["issues_before"] = before.names().map(Value::from).collect();
         data["issues_after"] = after.names().map(Value::from).collect();
@@ -293,21 +294,22 @@ impl Change {
     }
 }
 
-fn transition(
-    t: &Terminal,
-    stamp: Stamp,
-    before: Option<Signal>,
-    after: Signal,
-    kind: &str,
-) -> Value {
-    let mut data = json!(stamp);
-    data.as_object_mut()
-        .unwrap()
-        .append(json!(t).as_object_mut().unwrap());
-    data["before"] = json!(before.map(Signal::binary));
-    data["after"] = after.binary().into();
-    data["kind"] = kind.into();
-    data
+fn transition(t: &Terminal, stamp: Stamp, before: Option<Signal>, after: Signal) -> Value {
+    #[derive(Serialize)]
+    struct Transition<'a> {
+        #[serde(flatten)]
+        terminal: &'a Terminal,
+        #[serde(flatten)]
+        stamp: Stamp,
+        before: Option<String>,
+        after: String,
+    }
+    json!(Transition {
+        terminal: t,
+        stamp,
+        before: before.map(Signal::binary),
+        after: after.binary()
+    })
 }
 
 #[derive(Clone)]
@@ -401,12 +403,15 @@ impl Recorder {
                 frame
                     .changes
                     .iter()
-                    .map(|c| c.project(&self.plan.scan[c.index], frame.stamp))
+                    .map(|c| c.project(&self.plan.scan[c.index], frame.stamp, "kind"))
             })
             .collect();
-        json!({"window":self.plan.window, "retained_boundaries":self.frames.len(),
-            "truncated":self.truncated, "watch":self.plan.watch, "boundaries":boundaries,
-            "abnormal_changes":changes, "scanned_ports":self.plan.scan.len(), "max_changes":self.plan.max_changes})
+        let mut summary = json!({"window":self.plan.window, "retained_boundaries":self.frames.len(),
+            "truncated":self.truncated, "watch":self.plan.watch,
+            "scanned_ports":self.plan.scan.len(), "max_changes":self.plan.max_changes});
+        summary["boundaries"] = boundaries.into();
+        summary["abnormal_changes"] = changes.into();
+        summary
     }
 }
 
@@ -491,23 +496,26 @@ impl Runtime {
         // Work newest first to keep recent evidence if projection reaches its cap.
         for (i, frame) in recorder.frames.iter().enumerate().rev() {
             let mut seen = BTreeSet::new();
-            let mut add = |t: &Terminal, mut entry: Value| {
-                let ids = &graph[&t.key()];
-                entry["node_ids"] = json!(ids);
-                if t.key() == key {
-                    direct.push(entry);
+            let mut add = |t: &Terminal, project: &dyn Fn() -> Value| {
+                let Some(ids) = graph.get(&t.key()) else {
+                    return;
+                };
+                let destination = if t.key() == key {
+                    &mut direct
                 } else if related.len() < MAX_CHANGES {
-                    related.push(entry);
+                    &mut related
                 } else {
                     truncated = true;
-                }
+                    return;
+                };
+                let mut entry = project();
+                entry["node_ids"] = json!(ids);
+                destination.push(entry);
             };
             for change in frame.changes.iter().rev() {
                 let t = &recorder.plan.scan[change.index];
-                if graph.contains_key(&t.key()) {
-                    seen.insert(t.key());
-                    add(t, change.project(t, frame.stamp));
-                }
+                seen.insert(t.key());
+                add(t, &|| change.project(t, frame.stamp, "change_kind"));
             }
             let previous = if i == 0 {
                 &recorder.preceding
@@ -522,11 +530,12 @@ impl Runtime {
                 .zip(frame.values.iter())
                 .rev()
             {
-                if before != after && graph.contains_key(&t.key()) && seen.insert(t.key()) {
-                    add(
-                        t,
-                        transition(t, frame.stamp, Some(before), after, "changed"),
-                    );
+                if before != after && seen.insert(t.key()) {
+                    add(t, &|| {
+                        let mut entry = transition(t, frame.stamp, Some(before), after);
+                        entry["change_kind"] = "changed".into();
+                        entry
+                    });
                 }
             }
         }
