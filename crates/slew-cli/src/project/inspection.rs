@@ -131,7 +131,7 @@ impl Inspection<'_> {
         let (_, dependencies) = plugins::load_dependencies(
             self.project,
             self.session.path.parent().expect("absolute project file"),
-            self.session.wasm_cache.as_deref(),
+            &self.session.wasm,
         );
         let mut reported = BTreeSet::new();
         for def in self

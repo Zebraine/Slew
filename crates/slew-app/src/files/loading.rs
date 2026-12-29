@@ -9,6 +9,7 @@ use crate::{
 };
 use slew_core::{LibraryImport, Project, plugin::PluginSource};
 use slew_editor::i18n::with_language;
+use slew_file::libraries::LibrarySearchPaths;
 use slew_plugin::Registry;
 
 #[derive(Default)]
@@ -48,7 +49,7 @@ enum Prepared {
 
 struct Sources {
     loader: PluginLoader,
-    fallback: Option<PathBuf>,
+    paths: LibrarySearchPaths,
 }
 
 impl Sources {
@@ -60,14 +61,8 @@ impl Sources {
         cancel: &Cancellation,
     ) -> Result<Resolution, String> {
         cancel.check()?;
-        let resolution = Resolution::prepare(
-            self.loader,
-            project,
-            base,
-            self.fallback.as_deref(),
-            warnings,
-            cancel,
-        );
+        let resolution =
+            Resolution::prepare(self.loader, project, base, self.paths, warnings, cancel);
         cancel.check()?;
         Ok(resolution)
     }
@@ -165,9 +160,25 @@ impl Files {
         resume: Resume,
         prepare: impl FnOnce(Sources, &Cancellation) -> Result<Prepared, String> + Send + 'static,
     ) -> bool {
+        let config_dir = workspace
+            .host
+            .config_path
+            .as_deref()
+            .and_then(|p| Path::new(p).parent());
         let sources = Sources {
             loader: self.loader.clone(),
-            fallback: workspace.host.fallback_directory.clone(),
+            paths: LibrarySearchPaths {
+                user_dir: config_dir.map(|dir| dir.join("libraries")),
+                extra_dirs: workspace
+                    .host
+                    .libraries
+                    .directories
+                    .iter()
+                    .map(|path| config_dir.unwrap_or(Path::new("")).join(path))
+                    .collect(),
+                legacy_fallback_dir: workspace.host.fallback_directory.clone(),
+                ..LibrarySearchPaths::bundled()
+            },
         };
         let language = workspace.language();
         let run = move |cancel: &Cancellation| with_language(language, || prepare(sources, cancel));

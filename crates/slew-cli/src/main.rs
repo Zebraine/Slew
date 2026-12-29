@@ -21,6 +21,9 @@ fn host(args: &ArgMatches) -> Result<Service> {
     if let Some(path) = args.get_one::<PathBuf>("wasm-cache") {
         service = service.with_wasm_cache(path)?;
     }
+    if let Some(path) = args.get_one::<PathBuf>("library-config") {
+        service = service.with_library_config(path)?;
+    }
     service.with_memory_limit_mib(*args.get_one::<u32>("memory-limit-mib").unwrap() as usize)
 }
 

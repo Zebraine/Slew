@@ -393,7 +393,10 @@ fn separate_paths_overlap_and_a_shared_fallback_is_probed_once_per_pass() {
         resolve_rows(
             &mut resolution.rows,
             &temp.0,
-            None,
+            &LibrarySearchPaths {
+                project_dir: Some(temp.0.clone()),
+                ..Default::default()
+            },
             &Cancellation::default(),
             |path| {
                 if path == temp.path("shared.wasm") {
@@ -410,4 +413,97 @@ fn separate_paths_overlap_and_a_shared_fallback_is_probed_once_per_pass() {
         assert!(resolution.rows[0].loaded.is_some());
         assert!(resolution.rows[1].loaded.is_none());
     }
+}
+
+#[test]
+fn native_store_validates_abi_and_resolves_by_identity_in_tier_order() {
+    use crate::install_library_file;
+    use slew_plugin::store::{ResolutionError, inspect_wasm_library, resolve_wasm_source};
+    let temp = Temp::new();
+    let (mut p, wasm) = fixture("test.store", 1);
+    let (_, other) = fixture("test.unrelated", 0);
+    let paths = LibrarySearchPaths {
+        project_dir: Some(temp.path("project")),
+        user_dir: Some(temp.path("user")),
+        extra_dirs: vec![temp.path("extra")],
+        bundled_dirs: vec![temp.path("package/plugins")],
+        legacy_fallback_dir: Some(temp.path("old")),
+    };
+    let files = [
+        "project/module.wasm",
+        "user/renamed.wasm",
+        "extra/sub/extra.wasm",
+        "package/plugins/tool/tool.wasm",
+        "absolute.wasm",
+        "old/module.wasm",
+    ]
+    .map(|p| temp.path(p));
+    for path in &files {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, &wasm).unwrap();
+    }
+    let user = paths.user_dir.as_ref().unwrap();
+    let input = temp.path("renamed.wasm");
+    fs::write(&input, &wasm).unwrap();
+    assert!(!install_library_file(&input, user, false).unwrap().changed);
+    fs::write(&input, &other).unwrap();
+    assert!(matches!(
+        install_library_file(&input, user, false),
+        Err(slew_file::libraries::InstallError::Conflict(_))
+    ));
+    fs::write(&input, b"\0asm\x01\0\0\0").unwrap();
+    assert!(install_library_file(&input, user, true).is_err());
+    let (manifest, sha, _) = inspect_wasm_library(&files[1]).unwrap();
+    assert_eq!(manifest.id, "test.store");
+    assert_eq!(sha, slew_file::libraries::sha256(&wasm));
+    p.plugin_sources[0].path = "module.wasm".into();
+    p.plugin_sources[0].fallback = files[4].to_string_lossy().into_owned();
+    let source = &p.plugin_sources[0];
+    fs::write(user.join("a.wasm"), other).unwrap();
+    use LibraryTier::*;
+    for (i, tier) in [Project, Global, Global, Bundled, Fallback, LegacyDirectory]
+        .into_iter()
+        .enumerate()
+    {
+        let hit = resolve_wasm_source(source, &paths).unwrap();
+        assert_eq!((hit.path, hit.tier), (files[i].clone(), tier));
+        let res = Resolution::prepare(
+            PluginLoader::default(),
+            &p,
+            paths.project_dir.clone().unwrap(),
+            paths.clone(),
+            vec![],
+            &Cancellation::default(),
+        );
+        assert_eq!(res.rows[0].found, Some(files[i].canonicalize().unwrap()));
+        assert_eq!(output(&res, &p), 1);
+        fs::remove_file(&files[i]).unwrap();
+    }
+    assert!(matches!(
+        resolve_wasm_source(source, &paths),
+        Err(ResolutionError::Missing(_))
+    ));
+    fs::write(&files[1], &wasm).unwrap();
+    let mut wrong = source.clone();
+    wrong.version = "99".into();
+    assert!(matches!(
+        resolve_wasm_source(&wrong, &paths),
+        Err(ResolutionError::Mismatch(_))
+    ));
+    p.main_circuit_mut().circuit.components[0]
+        .plugin
+        .as_mut()
+        .unwrap()
+        .tool
+        .name = "untrusted".into();
+    let res = Resolution::prepare(
+        PluginLoader::default(),
+        &p,
+        paths.project_dir.clone().unwrap(),
+        paths,
+        vec![],
+        &Cancellation::default(),
+    );
+    assert!(res.missing());
+    assert!(res.rows[0].error.as_ref().unwrap().contains("definition"));
 }

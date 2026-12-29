@@ -433,7 +433,7 @@ const MAX_SESSIONS: usize = 64;
 
 pub struct Service {
     cache: std::sync::Arc<project::Cache>,
-    wasm_cache: Option<PathBuf>,
+    wasm: crate::plugins::Host,
     root: Option<paths::Root>,
     sessions: HashMap<String, Session>,
 }
@@ -441,7 +441,7 @@ impl Default for Service {
     fn default() -> Self {
         Self {
             cache: project::Cache::new(memory::DEFAULT_LIMIT),
-            wasm_cache: None,
+            wasm: Default::default(),
             root: None,
             sessions: HashMap::new(),
         }
@@ -452,7 +452,7 @@ impl Service {
         Self {
             cache: self.cache.clone(),
             root: self.root.clone(),
-            wasm_cache: self.wasm_cache.clone(),
+            wasm: self.wasm.clone(),
             sessions: HashMap::new(),
         }
     }
@@ -489,7 +489,34 @@ impl Service {
                 "--wasm-cache requires an absolute directory without '..'.",
             ));
         }
-        self.wasm_cache = Some(path.to_owned());
+        self.wasm.cache = Some(path.to_owned());
+        Ok(self)
+    }
+
+    /// Opt in at startup. Protocol clients cannot redirect the host's search paths.
+    pub fn with_library_config(mut self, config: &Path) -> Result<Self> {
+        let path = self
+            .resolve_path(config)?
+            .canonicalize()
+            .map_err(io::file_error)?;
+        let file: slew_preferences::schema::File =
+            serde_json::from_slice(&io::read(&path)?).map_err(Error::invalid)?;
+        file.validate_local().map_err(Error::invalid)?;
+        let dir = path.parent().expect("absolute configuration file");
+        self.wasm.paths.user_dir = Some(dir.join("libraries"));
+        self.wasm.paths.extra_dirs = file
+            .libraries
+            .unwrap_or_default()
+            .directories
+            .into_iter()
+            .map(|p| dir.join(p))
+            .collect();
+        self.wasm.paths.legacy_fallback_dir = file.plugins.and_then(|p| {
+            p.fallback_directory
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|s| dir.join(s))
+        });
         Ok(self)
     }
 
@@ -503,11 +530,9 @@ impl Service {
 
     fn open_session(&mut self, id: String, request: Request) -> Result<Value> {
         let session = match request {
-            Request::ProjectOpen { path } => Session::open(
-                &self.resolve_path(&path)?,
-                self.wasm_cache.clone(),
-                &self.cache,
-            )?,
+            Request::ProjectOpen { path } => {
+                Session::open(&self.resolve_path(&path)?, self.wasm.clone(), &self.cache)?
+            }
             Request::ProjectCreate {
                 path,
                 main,
@@ -524,7 +549,7 @@ impl Service {
                     main,
                     id_seed,
                     seed_direction_case,
-                    self.wasm_cache.clone(),
+                    self.wasm.clone(),
                     &self.cache,
                 )?
             }
@@ -560,7 +585,7 @@ impl Service {
         match request {
             Request::ComponentGeometry(request) => request.measure(self),
             Request::PluginCatalog { path } => {
-                plugins::catalog(&self.resolve_path(&path)?, self.wasm_cache.as_deref())
+                plugins::catalog(&self.resolve_path(&path)?, self.wasm.cache.as_deref())
             }
             Request::ComponentCatalog {
                 kind,
@@ -571,7 +596,7 @@ impl Service {
                     if kind.is_some() || compact {
                         return Err(Error::invalid("Use wasm without kind or compact."));
                     }
-                    plugins::catalog(&self.resolve_path(&path)?, self.wasm_cache.as_deref())
+                    plugins::catalog(&self.resolve_path(&path)?, self.wasm.cache.as_deref())
                 } else {
                     project::catalog::catalog(kind.as_deref(), compact)
                 }

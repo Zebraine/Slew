@@ -407,7 +407,7 @@ impl Equivalence {
                         "other_path must name a .lrs or .circ project.",
                     ));
                 }
-                Session::open(&path, None, &service.cache)
+                Session::open(&path, Default::default(), &service.cache)
             })
             .transpose()?;
         let mut a = Design::compile(service, doc, self.circuit_a.as_ref())?;

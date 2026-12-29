@@ -5,7 +5,8 @@ use slew_core::{
     Project,
     plugin::{PluginSource, api},
 };
-use slew_plugin::{MAX_MODULE, Plugin, Registry};
+use slew_file::libraries::{LibrarySearchPaths, WasmSearch};
+use slew_plugin::{MAX_MODULE, Plugin, Registry, store::resolve_candidates};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -30,49 +31,36 @@ pub(crate) fn no_source() -> Error {
     unavailable("No plugin path is recorded.")
 }
 
-pub(crate) fn resolve<'a>(
-    source: &PluginSource,
-    base: &Path,
-    cache: Option<&Path>,
-    components: impl Iterator<Item = &'a api::Component> + Clone,
-) -> Result<(Plugin, PathBuf)> {
-    resolve_with(source, base, cache, components, |_, _| {})
+#[derive(Clone)]
+pub(crate) struct Host {
+    pub cache: Option<PathBuf>,
+    pub paths: LibrarySearchPaths,
 }
+impl Default for Host {
+    fn default() -> Self {
+        Self {
+            cache: None,
+            paths: LibrarySearchPaths::bundled(),
+        }
+    }
+}
+
 pub(crate) fn resolve_with<'a>(
     source: &PluginSource,
     base: &Path,
-    cache: Option<&Path>,
+    host: &Host,
     components: impl Iterator<Item = &'a api::Component> + Clone,
     mut read: impl FnMut(&Path, &[u8]),
 ) -> Result<(Plugin, PathBuf)> {
-    let mut paths: Vec<_> = [&source.path, &source.fallback]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .map(Path::new)
-        .collect();
-    paths.sort_by_key(|p| p.is_absolute());
-    paths.dedup();
-    let mut errors = Vec::new();
-    for path in paths {
-        let path = base.join(path);
-        let loaded = io::read_limited(&path, MAX_MODULE)
-            .map_err(|e| e.message)
-            .and_then(|bytes| {
-                read(&path, &bytes);
-                let plugin = load(&bytes, cache)?;
-                plugin.check_dependency(&source.plugin, &source.version, components.clone())?;
-                Ok(plugin)
-            });
-        match loaded {
-            Ok(plugin) => return Ok((plugin, path)),
-            Err(error) => errors.push(format!("{}: {error}", path.display())),
-        }
-    }
-    Err(if errors.is_empty() {
-        no_source()
-    } else {
-        unavailable(errors.join("\n"))
+    let mut paths = host.paths.clone();
+    paths.project_dir = Some(base.to_owned());
+    let hit = resolve_candidates(source, &paths.wasm_candidates(source), components, |path| {
+        let bytes = io::read_limited(path, MAX_MODULE).map_err(|e| e.message)?;
+        read(path, &bytes);
+        load(&bytes, host.cache.as_deref())
     })
+    .map_err(unavailable)?;
+    Ok((hit.plugin, hit.path))
 }
 
 pub(crate) fn tool_info(tool: &api::Tool, interaction: &api::interaction::Interaction) -> Value {
@@ -163,12 +151,26 @@ struct Dependency<'a> {
 }
 
 impl Dependency<'_> {
-    fn load(&self, base: &Path, cache: Option<&Path>) -> Result<(Plugin, PathBuf)> {
-        resolve(
-            self.source.ok_or_else(no_source)?,
+    fn load(&self, base: &Path, cache: &Host) -> Result<(Plugin, PathBuf)> {
+        let identity;
+        let source = if let Some(source) = self.source {
+            source
+        } else {
+            let component = self.components.first().ok_or_else(no_source)?;
+            identity = PluginSource {
+                plugin: component.plugin.clone(),
+                version: component.version.clone(),
+                path: String::new(),
+                fallback: String::new(),
+            };
+            &identity
+        };
+        resolve_with(
+            source,
             base,
             cache,
             self.components.iter().copied(),
+            |_, _| {},
         )
     }
 }
@@ -200,7 +202,7 @@ fn dependencies(project: &Project) -> BTreeMap<(&str, &str), Dependency<'_>> {
 }
 
 /// Include recorded sources even after the last instance has been removed.
-pub(crate) fn inventory(project: &Project, base: &Path, cache: Option<&Path>) -> Vec<Value> {
+pub(crate) fn inventory(project: &Project, base: &Path, cache: &Host) -> Vec<Value> {
     dependencies(project)
         .into_iter()
         .map(|((id, version), dep)| {
@@ -225,7 +227,7 @@ pub(crate) fn inventory(project: &Project, base: &Path, cache: Option<&Path>) ->
 pub(crate) fn load_dependencies(
     project: &Project,
     base: &Path,
-    cache: Option<&Path>,
+    cache: &Host,
 ) -> (Registry, Vec<Value>) {
     let mut registry = Registry::default();
     let mut reports = Vec::new();

@@ -1,4 +1,4 @@
-//! Sandboxed module loading. No filesystem access or implicit plugin discovery.
+//! Sandboxed module loading. Only the explicit host store performs discovery.
 #[cfg(feature = "plugin-metrics")]
 pub mod metrics;
 // With metrics disabled the expansion contains only the original expression.
@@ -21,6 +21,7 @@ mod raster;
 mod reconfiguration;
 mod stable;
 mod state_output;
+pub mod store;
 use state_output::StateOutput;
 #[cfg(feature = "engine-study")]
 pub mod study;

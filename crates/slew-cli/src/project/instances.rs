@@ -27,7 +27,7 @@ fn read_library(
     project: &Project,
     source: &PluginSource,
     base: &Path,
-    cache: Option<&Path>,
+    cache: &plugins::Host,
     reads: &mut InputReads,
 ) -> Result<Library> {
     let instances = project
@@ -53,12 +53,12 @@ fn tool<'a>(library: &'a Library, id: &str) -> Result<&'a api::Tool> {
 /// One projection or patch transaction. Snapshots cache missing modules as well as successes.
 pub(super) struct Manifests<'a> {
     base: &'a Path,
-    cache: Option<&'a Path>,
+    cache: &'a plugins::Host,
     pub(super) reads: InputReads,
     entries: BTreeMap<(String, String), std::result::Result<Library, String>>,
 }
 impl<'a> Manifests<'a> {
-    pub(super) fn new(project_path: &'a Path, cache: Option<&'a Path>) -> Self {
+    pub(super) fn new(project_path: &'a Path, cache: &'a plugins::Host) -> Self {
         Self {
             cache,
             base: project_path.parent().expect("absolute project file"),

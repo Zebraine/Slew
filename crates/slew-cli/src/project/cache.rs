@@ -188,7 +188,7 @@ impl Session {
         main: Option<String>,
         id_seed: Option<String>,
         seed_direction_case: crate::SeedDirectionCase,
-        wasm_cache: Option<PathBuf>,
+        wasm: crate::plugins::Host,
         cache: &Cache,
     ) -> Result<Self> {
         let path = super::save::destination(path)?;
@@ -221,7 +221,7 @@ impl Session {
             sha256: None,
             id_seed,
             seed_direction_case,
-            wasm_cache,
+            wasm,
             issued,
             partial: false,
             source: source_lease(&cache.memory, &project, encoded)?,
@@ -233,7 +233,7 @@ impl Session {
         })
     }
 
-    pub fn open(path: &Path, wasm_cache: Option<PathBuf>, cache: &Cache) -> Result<Self> {
+    pub fn open(path: &Path, wasm: crate::plugins::Host, cache: &Cache) -> Result<Self> {
         let path = path.canonicalize().map_err(io::file_error)?;
         let bytes = io::read(&path)?;
         let sha256 = digest::sha256(&bytes);
@@ -245,7 +245,7 @@ impl Session {
             sha256: Some(sha256),
             id_seed: None,
             seed_direction_case: Default::default(),
-            wasm_cache,
+            wasm,
             issued: source.issued,
             partial: source.partial,
             project: source.project,

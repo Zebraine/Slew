@@ -315,7 +315,7 @@ impl Service {
             warnings: seed.warnings,
             partial: seed.partial,
             issued: seed.issued,
-            wasm_cache: self.wasm_cache.clone(),
+            wasm: self.wasm.clone(),
             checkpoints: Checkpoints::default(),
             document_checkpoints: DocumentCheckpoints::default(),
             simulation: Some(runtime),

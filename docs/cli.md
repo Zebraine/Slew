@@ -324,10 +324,12 @@ With overlays, `visible_overlay_counts` gives the same breakdown for shapes whos
 
 Put host options before the command, for example `slew-cli --root . --memory-limit-mib 256 serve --jobs 4`. Session requests cannot change these options.
 
-- `--root DIR` selects an existing directory for relative service paths, including scripts, SDK exports, test files, memory images, PNGs and VCD outputs. Without it, paths start in the working directory. Absolute paths, symlinks and write sidecars are checked against the root. Choose a directory controlled by trusted processes. Python’s own filesystem calls remain unrestricted. Dependencies already recorded in projects retain their project-relative lookup and absolute fallback.
+- `--root DIR` selects an existing directory for relative service paths, including scripts, SDK exports, test files, memory images, PNGs and VCD outputs. Without it, paths start in the working directory. Absolute paths, symlinks and write sidecars are checked against the root. Choose a directory controlled by trusted processes. Python’s own filesystem calls remain unrestricted. Dependencies already recorded in projects retain their own lookup rules.
 - `--memory-limit-mib N` sets a shared admission budget of 1–16384 MiB, default 512. It estimates runtime, checkpoint, batch, waveform and cache allocations. Actual process memory can differ. For `memory_limit` inspect `error.details.breakdown`, close unused sessions or reduce concurrency.
 
 ### Private Wasmtime cache
+
+Wasm dependencies use the project hint first, then configured libraries, executable-adjacent `plugins/` and `libraries/`, the recorded fallback and finally the legacy fallback directory. Only modules matching the saved ID, version and tool definitions qualify. The CLI reads a user store only when started with `--library-config FILE`. Choose a trusted preferences file. Its sibling `libraries/` directory precedes `libraries.directories` in the file. Relative directories start at the preferences file's parent. These directories may be outside the project root. Protocol requests cannot change this startup policy.
 
 On Linux, `--wasm-cache DIR` enables cross-process reuse of compiled Wasm modules. Choose a private absolute path without `..`, independent of `--root`. The loader checks ownership, ancestors and permissions (directory `0700`, records `0600`). Cache failures fall back to compilation. The default cache is in memory. The host still checks module identity and saved definitions on every open.
 

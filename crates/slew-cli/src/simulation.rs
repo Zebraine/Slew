@@ -102,7 +102,7 @@ impl Template {
         let (registry, plugins) = load_dependencies(
             project,
             doc.path.parent().expect("absolute project file"),
-            doc.wasm_cache.as_deref(),
+            &doc.wasm,
         );
         let compilation = cache.compile(project, root, &registry, &doc.source)?;
         Ok(Arc::new(Self {

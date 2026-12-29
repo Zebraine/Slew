@@ -1010,7 +1010,7 @@ fn preview(
     let original = &session.project;
     let mut edited = original.clone();
     let candidate = std::sync::Arc::make_mut(&mut edited);
-    let mut manifests = Manifests::new(&session.path, session.wasm_cache.as_deref());
+    let mut manifests = Manifests::new(&session.path, &session.wasm);
     if options.planning && ops.last().is_some_and(ProjectOp::is_cut)
         || ops.iter().any(|op| op.cut_approval().is_some())
     {

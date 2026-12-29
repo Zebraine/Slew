@@ -77,6 +77,7 @@ pub fn app() -> Command {
         )
         .value_parser(value_parser!(PathBuf)),
     )
+    .arg(option("library-config", "FILE", "Use library directories from a trusted preferences file and its sibling libraries directory").value_parser(value_parser!(PathBuf)))
     .arg(
         option(
             "wasm-cache",

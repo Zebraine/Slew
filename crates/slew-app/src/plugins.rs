@@ -5,7 +5,8 @@ use slew_core::{
     plugin::{PluginSource, api},
 };
 use slew_editor::i18n::{current_language, tr, with_language};
-use slew_plugin::{Plugin, Registry};
+use slew_file::libraries::{LibraryFile, LibrarySearchPaths, LibraryTier, WasmIndex, WasmSearch};
+use slew_plugin::{Plugin, Registry, store::resolve_candidates};
 #[cfg(test)]
 mod tests;
 use std::{
@@ -48,7 +49,7 @@ pub(crate) struct Resolution {
     loader: PluginLoader,
     pub rows: Vec<Row>,
     pub base: PathBuf,
-    fallback_directory: Option<PathBuf>,
+    paths: LibrarySearchPaths,
     pub warnings: Vec<String>,
 }
 pub(crate) fn base(path: Option<&Path>) -> PathBuf {
@@ -96,39 +97,14 @@ pub(crate) fn absolutize(project: &mut Project, base: &Path) {
 }
 pub(crate) use slew_file::rebase_plugin_sources as rebase;
 impl Row {
-    fn candidates(&self, base: &Path, directory: Option<&Path>) -> Vec<(PathBuf, bool)> {
-        // Never mask a bad location explicitly entered in the repair dialog.
+    fn candidates(&self, base: &Path, index: &WasmIndex) -> Vec<LibraryFile> {
         if !self.location.is_empty() {
-            return vec![(absolute(Path::new(&self.location), base), false)];
+            return vec![LibraryFile {
+                path: absolute(Path::new(&self.location), base),
+                tier: LibraryTier::Project,
+            }];
         }
-        let mut recorded = [
-            Path::new(&self.source.path),
-            Path::new(&self.source.fallback),
-        ];
-        recorded.sort_by_key(|p| p.is_absolute());
-        let mut paths: Vec<_> = recorded
-            .into_iter()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| (absolute(p, base), false))
-            .collect();
-        paths.dedup();
-        if let Some(dir) = directory {
-            let name = [&self.source.path, &self.source.fallback]
-                .into_iter()
-                .filter_map(|p| Path::new(p).file_name())
-                .find(|name| {
-                    Path::new(name)
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("wasm"))
-                });
-            if let Some(name) = name {
-                let path = dir.join(name);
-                if !paths.iter().any(|(recorded, _)| *recorded == path) {
-                    paths.push((path, true));
-                }
-            }
-        }
-        paths
+        index.wasm_candidates(&self.source)
     }
 }
 
@@ -145,7 +121,10 @@ impl Resolution {
             loader,
             project,
             base,
-            fallback_directory,
+            LibrarySearchPaths {
+                legacy_fallback_dir: fallback_directory.map(Path::to_owned),
+                ..Default::default()
+            },
             warnings,
             &Default::default(),
         )
@@ -154,7 +133,7 @@ impl Resolution {
         loader: PluginLoader,
         project: &Project,
         base: PathBuf,
-        fallback_directory: Option<&Path>,
+        mut paths: LibrarySearchPaths,
         warnings: Vec<String>,
         cancel: &Cancellation,
     ) -> Self {
@@ -197,11 +176,12 @@ impl Resolution {
                 .components
                 .push(c.clone());
         }
+        paths.project_dir = Some(base.clone());
         let mut result = Self {
             loader,
             rows: rows.into_values().collect(),
             base,
-            fallback_directory: fallback_directory.map(Path::to_owned),
+            paths,
             warnings,
         };
         result.recheck(None, cancel);
@@ -220,17 +200,11 @@ impl Resolution {
             Some(i) => &mut self.rows[i..=i],
             None => &mut self.rows[..],
         };
-        resolve_rows(
-            rows,
-            &self.base,
-            self.fallback_directory.as_deref(),
-            cancel,
-            |path| {
-                let bytes = crate::storage::read_file(path, tr("Choose a regular .wasm file."))?;
-                cancel.check()?;
-                self.loader.load(&bytes).map_err(|e| tr(&e).to_owned())
-            },
-        );
+        resolve_rows(rows, &self.base, &self.paths, cancel, |path| {
+            let bytes = crate::storage::read_file(path, tr("Choose a regular .wasm file."))?;
+            cancel.check()?;
+            self.loader.load(&bytes).map_err(|e| tr(&e).to_owned())
+        });
     }
     pub fn registry(&self) -> Registry {
         let mut registry = Registry::default();
@@ -275,46 +249,32 @@ impl Resolution {
 impl Row {
     fn resolve(
         &mut self,
-        candidates: &[(PathBuf, bool)],
+        candidates: &[LibraryFile],
         cancel: &Cancellation,
         probe: impl Fn(&Path) -> Result<Plugin, String>,
     ) {
         self.loaded = None;
         self.found = None;
         self.from_directory = false;
-        let mut errors = Vec::new();
-        for (path, from_directory) in candidates {
-            if cancel.is_cancelled() {
-                return;
+        match resolve_candidates(&self.source, candidates, self.components.iter(), |path| {
+            cancel.check()?;
+            probe(path)
+        }) {
+            Ok(hit) => {
+                self.from_directory = hit.tier == LibraryTier::LegacyDirectory;
+                self.found = Some(hit.path.canonicalize().unwrap_or(hit.path));
+                self.loaded = Some(hit.plugin);
+                self.error = None;
             }
-            match probe(path).and_then(|plugin| {
-                plugin
-                    .check_dependency(&self.source.plugin, &self.source.version, &self.components)
-                    .map_err(|e| tr(&e).to_owned())?;
-                Ok(plugin)
-            }) {
-                Ok(plugin) => {
-                    self.from_directory = *from_directory;
-                    self.loaded = Some(plugin);
-                    self.found = Some(path.canonicalize().unwrap_or_else(|_| path.clone()));
-                    self.error = None;
-                    return;
-                }
-                Err(e) => errors.push(format!("{}: {e}", path.display())),
-            }
+            Err(error) => self.error = Some(error.message(|e| tr(e).to_owned())),
         }
-        self.error = Some(if errors.is_empty() {
-            tr("No plugin path is recorded.").into()
-        } else {
-            errors.join("\n")
-        });
     }
 }
 
 fn resolve_rows(
     rows: &mut [Row],
     base: &Path,
-    fallback_directory: Option<&Path>,
+    search: &LibrarySearchPaths,
     cancel: &Cancellation,
     probe: impl Fn(&Path) -> Result<Plugin, String> + Sync,
 ) {
@@ -323,12 +283,13 @@ fn resolve_rows(
     }
     // Only repeated candidates need to retain their probe. This table is
     // private to one pass, so a repair always rereads the selected files.
+    let index = search.wasm_index();
     let mut paths = BTreeMap::new();
     let mut work: Vec<_> = rows
         .iter_mut()
         .map(|row| {
-            let candidates = row.candidates(base, fallback_directory);
-            for (path, _) in &candidates {
+            let candidates = row.candidates(base, &index);
+            for LibraryFile { path, .. } in &candidates {
                 paths
                     .entry(path.clone())
                     .and_modify(|cell| *cell = Some(OnceLock::new()))
@@ -338,7 +299,7 @@ fn resolve_rows(
         })
         .collect();
     let language = current_language();
-    let resolve = |chunk: &mut [(&mut Row, Vec<(PathBuf, bool)>)]| {
+    let resolve = |chunk: &mut [(&mut Row, Vec<LibraryFile>)]| {
         with_language(language, || {
             for (row, candidates) in chunk {
                 if cancel.is_cancelled() {

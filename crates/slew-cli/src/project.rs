@@ -34,7 +34,7 @@ pub(crate) struct Session {
     checkpoints: checkpoint::Checkpoints,
     document_checkpoints: checkpoint::DocumentCheckpoints,
     pub path: PathBuf,
-    pub wasm_cache: Option<PathBuf>,
+    pub wasm: crate::plugins::Host,
     revision: u64,
     dirty: bool,
     sha256: Option<String>,
@@ -126,7 +126,7 @@ impl Session {
         let artwork = fields.is_some() && wants("artwork");
         let mut result = self.summary(id);
         let mut circuits = Vec::with_capacity(self.project.circuits.len());
-        let mut manifests = instances::Manifests::new(&self.path, self.wasm_cache.as_deref());
+        let mut manifests = instances::Manifests::new(&self.path, &self.wasm);
         for def in self
             .project
             .circuits
@@ -202,7 +202,7 @@ impl Session {
             result["dependencies"] = crate::plugins::inventory(
                 &self.project,
                 self.path.parent().expect("absolute project file"),
-                self.wasm_cache.as_deref(),
+                &self.wasm,
             )
             .into();
         }

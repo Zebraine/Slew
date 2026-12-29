@@ -15,6 +15,20 @@ mod clocks;
 mod files;
 mod generation;
 mod library_import;
+/// Publish a native library or an ABI 5 module to the configured user store.
+pub fn install_library_file(
+    source_path: &std::path::Path,
+    user_dir: &std::path::Path,
+    force: bool,
+) -> Result<slew_file::libraries::InstalledLibrary, slew_file::libraries::InstallError> {
+    slew_file::libraries::install_library_file(
+        source_path,
+        user_dir,
+        force,
+        slew_plugin::store::validate_wasm,
+    )
+}
+
 mod memory_import;
 mod plugins;
 mod preferences;

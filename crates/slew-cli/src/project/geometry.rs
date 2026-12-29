@@ -88,7 +88,7 @@ impl GeometryRequest {
                 labels,
             } => {
                 let path = service.resolve_path(&wasm)?;
-                let library = plugins::library(&path, service.wasm_cache.as_deref())?;
+                let library = plugins::library(&path, service.wasm.cache.as_deref())?;
                 let mut c = instances::measure_tool(&library, &tool, properties)?;
                 if let Some(facing) = facing {
                     c.facing = facing;

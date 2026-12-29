@@ -305,3 +305,53 @@ fn moving_a_plugin_reroutes_attached_wire_and_removing_last_keeps_source() {
         2
     );
 }
+
+#[test]
+fn configured_library_tiers_are_opt_in_and_do_not_bypass_explicit_root_checks() {
+    let mut f = Fixture::new(SOURCE);
+    let dir = f.path.parent().unwrap().to_owned();
+    let root = dir.join("root");
+    fs::create_dir_all(root.join("libraries")).unwrap();
+    fs::create_dir(dir.join("global")).unwrap();
+    fs::copy(module(), dir.join("global/renamed.wasm")).unwrap();
+    let config = root.join("preferences.json");
+    fs::write(
+        &config,
+        json!({"version":22,"libraries":{"directories":[dir.join("global")]}}).to_string(),
+    )
+    .unwrap();
+    f.path = root.join("test.lrs");
+    let mut p = slew_core::Project::default();
+    p.main_circuit_mut().circuit.agent_ids.circuit = Some(1);
+    p.plugin_sources
+        .push(serde_json::from_value(source()).unwrap());
+    fs::write(&f.path, slew_file::serialize_native(&p).unwrap()).unwrap();
+    let status = |f: &mut Fixture| {
+        f.call("project_snapshot", json!({"fields":["dependencies"]}))
+            .unwrap()["dependencies"][0]
+            .clone()
+    };
+    f.cli = Service::with_root(&root).unwrap();
+    f.id = crate::tests::open(&mut f.cli, &f.path);
+    assert_eq!(status(&mut f)["status"], "missing");
+    f.cli = Service::with_root(&root)
+        .unwrap()
+        .with_library_config(&config)
+        .unwrap();
+    f.id = crate::tests::open(&mut f.cli, &f.path);
+    assert_eq!(
+        status(&mut f)["path"],
+        json!(dir.join("global/renamed.wasm"))
+    );
+    let user = root.join("libraries/user.wasm");
+    fs::copy(module(), &user).unwrap();
+    assert_eq!(status(&mut f)["path"], json!(user));
+    let mut op = add();
+    op["source"]["path"] = json!("../global/renamed.wasm");
+    assert_eq!(
+        f.patch(json!([op]), false).unwrap_err().code,
+        "path_outside_root"
+    );
+    f.patch(json!([add()]), false).unwrap();
+    assert!(f.call("simulation_open", json!({})).is_ok());
+}
