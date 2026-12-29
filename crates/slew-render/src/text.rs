@@ -11,10 +11,11 @@ use slew_editor::{
     scene::{Rotation, TextMetrics, TextOp},
 };
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::OnceCell,
+    collections::BTreeSet,
     hash::Hash,
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 const REF_EM: f32 = 48.;
@@ -162,11 +163,11 @@ impl Ink {
     }
 }
 
-// Shared only by sinks on the same UI thread. Standalone export sinks
-// construct their own inventory. Raster budgets and warnings stay per sink.
+// Hosts can share font discovery across worker threads. Layouts, raster
+// caches and warnings remain local to each sink.
 #[derive(Clone)]
 pub struct Fonts {
-    system: Rc<RefCell<FontSystem>>,
+    system: Arc<Mutex<FontSystem>>,
     serif: bool,
     families: Arc<[String]>,
 }
@@ -253,7 +254,7 @@ impl Default for Fonts {
         families.dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
         Self {
             families: families.into(),
-            system: Rc::new(RefCell::new(FontSystem::new_with_locale_and_db(
+            system: Arc::new(Mutex::new(FontSystem::new_with_locale_and_db(
                 "zh-CN".into(),
                 db,
             ))),
@@ -465,7 +466,7 @@ impl TextSystem {
         let family = match &font.family {
             FontFamily::Named(name) => {
                 let requested = Family::Name(name);
-                let db = self.fonts.system.borrow();
+                let db = self.fonts.system.lock().unwrap();
                 if db
                     .db()
                     .query(&fontdb::Query {
@@ -504,7 +505,7 @@ impl TextSystem {
         } else {
             Style::Normal
         });
-        let mut fonts = self.fonts.system.borrow_mut();
+        let mut fonts = self.fonts.system.lock().unwrap();
         let layout = if font.family == FontFamily::Monospace
             && !font.italic
             && !op.text.is_empty()
@@ -566,6 +567,32 @@ impl TextSystem {
         self.layout(op).geometry.metrics(op)
     }
 
+    pub fn measure_with_fonts(
+        &mut self,
+        op: &TextOp,
+        scale: f32,
+        families: &mut BTreeSet<String>,
+    ) -> Result<TextMetrics, &'static str> {
+        Self::exact(op, scale)?;
+        let layout = self.layout(op);
+        let fonts = self.fonts.system.lock().unwrap();
+        let mut previous = None;
+        for glyph in &layout.glyphs {
+            if previous != Some(glyph.font) {
+                previous = Some(glyph.font);
+                if let Some((name, _)) = fonts
+                    .db()
+                    .face(glyph.font)
+                    .and_then(|face| face.families.first())
+                    && !families.contains(name)
+                {
+                    families.insert(name.clone());
+                }
+            }
+        }
+        Ok(layout.geometry.metrics(op))
+    }
+
     pub fn label(
         &mut self,
         op: &TextOp,
@@ -596,7 +623,7 @@ impl TextSystem {
             em,
             tiles: Vec::new(),
         };
-        let mut fonts = self.fonts.system.borrow_mut();
+        let mut fonts = self.fonts.system.lock().unwrap();
         let edge = bold % 256;
         let bold = (bold / 256) as i32;
         // Keep bitmap coverage separate from the scale-invariant ink box.

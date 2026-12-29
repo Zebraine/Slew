@@ -10,6 +10,25 @@ pub(super) fn draw(p: &Painter, canvas: &Viewport, c: &Component, color: Rgba8) 
         Stroke::new(1.6, color),
         Placement::Inside,
     );
+    p.add(DrawOp::Text(label(canvas, c, color)));
+    let (inputs, terms, outputs) = c.pla.dimensions();
+    p.text(
+        at(30, 9),
+        Align::Center,
+        format!("{inputs} / {terms} / {outputs}"),
+        Font::monospace(7.0 * z),
+        color,
+    );
+    p.text(
+        at(30, 24),
+        Align::Center,
+        if c.pla.select_high { "CS" } else { "/CS" },
+        Font::monospace(6.0 * z),
+        color,
+    );
+}
+
+pub(super) fn label(canvas: &Viewport, c: &Component, color: Rgba8) -> TextOp {
     let label = if c.label.is_empty() {
         "PLA ROM"
     } else {
@@ -27,23 +46,11 @@ pub(super) fn draw(p: &Painter, canvas: &Viewport, c: &Component, color: Rgba8) 
         text: label,
         font: &font,
         color,
-        zoom: z,
+        zoom: canvas.camera.zoom,
         rotation: Rotation::Zero,
     }
-    .paint(p, at(30, -9), Align::Center);
-    let (inputs, terms, outputs) = c.pla.dimensions();
-    p.text(
-        at(30, 9),
+    .op(
+        canvas.screen(c.position + Point::new(30, -9)),
         Align::Center,
-        format!("{inputs} / {terms} / {outputs}"),
-        Font::monospace(7.0 * z),
-        color,
-    );
-    p.text(
-        at(30, 24),
-        Align::Center,
-        if c.pla.select_high { "CS" } else { "/CS" },
-        Font::monospace(6.0 * z),
-        color,
-    );
+    )
 }

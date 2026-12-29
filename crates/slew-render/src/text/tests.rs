@@ -54,7 +54,7 @@ fn digit_strip_preserves_advanced_shaping_metrics_and_pixels() {
 fn sinks_share_one_inventory_with_independent_fallback_warnings() {
     let fonts = Fonts::default();
     let mut sinks = std::array::from_fn::<_, 3, _>(|_| TextSystem::new(fonts.clone()));
-    assert_eq!(Rc::strong_count(&fonts.system), 4);
+    assert_eq!(Arc::strong_count(&fonts.system), 4);
     let label = TextOp::new(
         PointF::new(0., 0.),
         Align::Center,
@@ -214,7 +214,8 @@ fn named_families_share_the_inventory_and_keep_distinct_layouts_and_ink() {
     );
     let name = fonts
         .system
-        .borrow()
+        .lock()
+        .unwrap()
         .db()
         .family_name(&Family::Monospace)
         .to_owned();
@@ -244,7 +245,8 @@ fn named_families_share_the_inventory_and_keep_distinct_layouts_and_ink() {
     assert!(
         fonts
             .system
-            .borrow()
+            .lock()
+            .unwrap()
             .db()
             .face(layout.glyphs[0].font)
             .unwrap()
@@ -261,4 +263,60 @@ fn named_families_share_the_inventory_and_keep_distinct_layouts_and_ink() {
         op.font = named(family.into());
         assert_eq!(text.layout(&op).glyphs[0].font, layout.glyphs[0].font);
     }
+}
+
+#[test]
+fn w7_document_label_ink_matches_unscaled_component_replay() {
+    use crate::SceneSink;
+    use slew_core::{Component, Facing, Kind, Point};
+    use slew_editor::{
+        Camera, Settings,
+        drawing::{self, Viewport},
+        scene::DrawOp,
+    };
+
+    let sink = SceneSink::new(1.);
+    let view = Viewport {
+        camera: Camera {
+            zoom: 1.,
+            offset: Vec2F::ZERO,
+        },
+        rect: RectF::from_min_size(PointF::ZERO, Vec2F::splat(800.)),
+    };
+    let painter = sink.painter(view.rect, &Settings::default());
+    let mut families = BTreeSet::new();
+    for (kind, label, expected) in [
+        (Kind::Pin, "IN", "label"),
+        (Kind::Text, "Wide W\n小字", "text"),
+        (Kind::Tunnel, "BUS 总线", "internal"),
+        (Kind::PlaRom, "", "pla_internal"),
+        (Kind::Button, "按钮", "internal"),
+    ] {
+        let mut c = Component::new(kind, Point::new(130, 250));
+        c.label = label.into();
+        c.label_center = true;
+        c.label_facing = Facing::East;
+        c.facing = Facing::North;
+        c.font.bold = true;
+        c.font.italic = true;
+        c.bits = if kind == Kind::Pin { 8 } else { 1 };
+        drawing::component(&painter, &view, &c, false, false, None, None);
+        let scene = sink.take();
+        let labels = drawing::document_labels(&c);
+        assert_eq!(labels[0].0, expected);
+        assert_eq!(labels.len(), if kind == Kind::Pin { 2 } else { 1 });
+        if kind == Kind::Pin {
+            assert_eq!(labels[1].0, "width_caption");
+        }
+        for (_, op) in labels {
+            let metrics = sink.measure_with_fonts(&op, &mut families).unwrap();
+            assert!(scene.contains(&DrawOp::Text(op.clone())));
+            assert_eq!(
+                metrics,
+                sink.label(&op, RasterMode::Exact).unwrap().metrics(&op)
+            );
+            assert!(metrics.ink.width() > 0. && metrics.ink.height() > 0.);
+        }
+    }
+    assert!(!families.is_empty());
 }

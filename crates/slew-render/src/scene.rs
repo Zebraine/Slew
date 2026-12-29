@@ -74,6 +74,18 @@ impl SceneSink {
         Ref::map(self.cache.borrow(), CircuitCache::visual_bounds)
     }
 
+    /// Measure the same unclipped ink as replay without allocating raster
+    /// tiles. Collect the families actually chosen by shaping, including fallback.
+    pub fn measure_with_fonts(
+        &self,
+        op: &TextOp,
+        families: &mut std::collections::BTreeSet<String>,
+    ) -> Result<TextMetrics, &'static str> {
+        self.text
+            .borrow_mut()
+            .measure_with_fonts(op, self.scale(), families)
+    }
+
     /// Rasterize a document label with this canvas's font inventory and scale.
     pub fn label(&self, op: &TextOp, mode: RasterMode) -> Result<Rc<Ink>, &'static str> {
         self.text.borrow_mut().label(op, self.scale(), mode)

@@ -461,13 +461,6 @@ fn body(
             DrawOp::line(points, stroke)
         });
     };
-    let text = Label {
-        text: &c.label,
-        font: &c.font,
-        color,
-        zoom: canvas.camera.zoom,
-        rotation: Rotation::Zero,
-    };
     let body_text = |at: PointF, text: String, color: Rgba8| {
         p.add(DrawOp::Text(TextOp {
             rotation: Rotation::vertical(c.facing),
@@ -805,40 +798,82 @@ fn body(
                 ],
                 true,
             );
-            let label = if c.label.is_empty() {
-                tr("(unnamed)")
-            } else {
-                &c.label
-            };
-            let center = at(-width * 0.5 - 3.0, 0.0);
-            Label {
-                text: label,
+        }
+        Kind::Text => {}
+    }
+    let compact = p.sink.compact().then_some(p.pixels_per_point);
+    component_labels(c, canvas, color, compact, |_, op| p.add(DrawOp::Text(op)));
+}
+
+/// Full-detail document text in world units, using the canvas anchors, font
+/// styles and rotations. Skip the localized placeholder for an unnamed tunnel.
+pub fn document_labels(c: &Component) -> Vec<(&'static str, TextOp)> {
+    let mut ops = Vec::new();
+    let canvas = Viewport {
+        camera: crate::Camera {
+            zoom: 1.,
+            offset: Vec2F::ZERO,
+        },
+        rect: RectF::from_min_size(PointF::ZERO, Vec2F::ZERO),
+    };
+    let [r, g, b] = c.color;
+    let color = Rgba8::new(r, g, b, c.color_alpha);
+    if c.kind == Kind::PlaRom {
+        ops.push(("pla_internal", pla::label(&canvas, c, color)));
+    }
+    component_labels(c, &canvas, color, None, |kind, op| {
+        if !(c.kind == Kind::Tunnel && c.label.is_empty() && kind == "internal") {
+            ops.push((kind, op));
+        }
+    });
+    ops
+}
+
+fn component_labels(
+    c: &Component,
+    canvas: &Viewport,
+    color: Rgba8,
+    compact: Option<f32>,
+    mut emit: impl FnMut(&'static str, TextOp),
+) {
+    let text = Label {
+        text: &c.label,
+        font: &c.font,
+        color,
+        zoom: canvas.camera.zoom,
+        rotation: Rotation::Zero,
+    };
+    match c.kind {
+        Kind::Tunnel => {
+            let center = local(c, vec2(-(text_width(c) + 22.) * 0.5 - 3., 0.));
+            let label = Label {
+                text: if c.label.is_empty() {
+                    tr("(unnamed)")
+                } else {
+                    &c.label
+                },
                 rotation: Rotation::vertical(c.facing),
                 ..text
-            }
-            .paint(p, center, Align::Center);
+            };
+            emit(
+                "internal",
+                label.op(canvas.screen_vec(center), Align::Center),
+            );
         }
         Kind::Text => {
-            // Keep large annotations anchored at their authored alignment
-            // when the ordinary scaled font would be hard to read.
-            if p.sink.compact() && c.font.size >= 16 {
-                let zoom = text
-                    .zoom
-                    .max(7. / (p.pixels_per_point * f32::from(c.font.size)));
+            // Preserve the authored alignment when enlarging compact annotations.
+            let (anchor, zoom) = if let Some(scale) = compact
+                && c.font.size >= 16
+            {
+                let zoom = text.zoom.max(7. / (scale * f32::from(c.font.size)));
                 let (x, y) = c.text_offset();
-                Label { zoom, ..text }.paint(
-                    p,
-                    canvas.screen(c.position) + vec2(x, y) * zoom,
-                    Align::LeftTop,
-                );
+                (canvas.screen(c.position) + vec2(x, y) * zoom, zoom)
             } else {
-                text.paint(
-                    p,
-                    canvas.screen_vec(text_origin(c).to_vec()),
-                    Align::LeftTop,
-                );
-            }
+                (canvas.screen_vec(text_origin(c).to_vec()), text.zoom)
+            };
+            emit("text", Label { zoom, ..text }.op(anchor, Align::LeftTop));
         }
+        _ => {}
     }
     if !matches!(c.kind, Kind::Text | Kind::Tunnel | Kind::PlaRom) && !c.label.is_empty() {
         let r = bounds(c);
@@ -866,7 +901,12 @@ fn body(
         } else {
             (vec2(r.center().x, r.top() - 8.0), Align::CenterBottom)
         };
-        text.paint(p, canvas.screen_vec(anchor), align);
+        let kind = if c.kind == Kind::Button && c.label_center {
+            "internal"
+        } else {
+            "label"
+        };
+        emit(kind, text.op(canvas.screen_vec(anchor), align));
     }
     if c.bits > 1
         && !c.kind.is_io()
@@ -881,12 +921,15 @@ fn body(
         )
     {
         let r = bounds(c);
-        p.text(
-            canvas.screen_vec(vec2(r.center().x, r.bottom() + 6.0)),
-            Align::CenterTop,
-            tf!("{} bit", c.bits),
-            Font::proportional(10.0 * canvas.camera.zoom),
-            color,
+        emit(
+            "width_caption",
+            TextOp::new(
+                canvas.screen_vec(vec2(r.center().x, r.bottom() + 6.0)),
+                Align::CenterTop,
+                tf!("{} bit", c.bits),
+                Font::proportional(10.0 * canvas.camera.zoom),
+                color,
+            ),
         );
     }
 }
