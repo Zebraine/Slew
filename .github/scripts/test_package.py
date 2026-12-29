@@ -14,10 +14,36 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from package import archive_sha256, cli_data
+
+# The shipped projects predate Protocol 2's seeded component and routing IDs.
+# Pin the complete native bytes produced by the new generators independently.
+REBUILD_SHA256 = {
+    "lumen_soc.lrs": "9da2613cca068f94ca8e1a248080f4fd140740531943b0b1fefbf05b34e8e3db",
+    "pipeline-interrupt.lrs": "fd27339fa7bfea6602155f398eb8b88d378c5ca490e5b288dfdb43e450cd5438",
+}
+
+
+def rebuild_contents(document):
+    """Compare native inspections across ID generations, retaining every Pin binding."""
+    for circuit in document["circuits"]:
+        # Components retain their document order. Ports and wires are sorted by ID
+        # on disk, so compare those by bound component and geometry respectively.
+        indices = {part.pop("agent_id"): i for i, part in enumerate(circuit["components"])}
+        if circuit["appearance"] is not None:
+            ports = circuit["appearance"]["ports"]
+            for port in ports:
+                port["pin"] = indices[port["pin"]]
+            ports.sort(key=lambda port: port["pin"])
+        for wire in circuit["wires"]:
+            del wire["agent_id"]
+        circuit["wires"].sort(key=lambda wire: json.dumps(wire, sort_keys=True))
+    return document
+
 
 def check_archive_metadata(archive):
     with archive.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = archive_sha256(stream)
         stream.seek(0)
         if archive.name.endswith(".tar.gz") and stream.read(8)[3:8] != bytes(5):
             raise ValueError("Unexpected gzip flags or timestamp")
@@ -112,11 +138,7 @@ def check_archive(archive, plugin_check=None):
         binary = package / ("slew-cli.exe" if os.name == "nt" else "slew-cli")
 
         def cli(*args):
-            result = subprocess.run([binary, *args], check=False, cwd=package, stdout=subprocess.PIPE)
-            reply = json.loads(result.stdout)
-            if result.returncode or reply.get("protocol") != 2 or not reply["ok"]:
-                raise ValueError(f"Packaged CLI failed for {args}: {reply}")
-            return reply["data"]
+            return cli_data(binary, *args, cwd=package)
 
         def managed(script, *args):
             data = cli("run", script, "--python", sys.executable, "--", *args)
@@ -124,6 +146,10 @@ def check_archive(archive, plugin_check=None):
                 raise ValueError(f"Script did not use the managed CLI: {script}")
 
         # The extracted scripts must work without the checkout or a Python install of the SDK.
+        for command, filename in (("sdk", "slew.py"), ("stubs", "slew.pyi")):
+            exported = subprocess.check_output([binary, "python", command], cwd=package)
+            if exported != (root / "crates/slew-cli/python" / filename).read_bytes():
+                raise ValueError(f"Packaged Python export differs from {filename}")
         showcase = examples / "build_showcase.py"
         managed(showcase)
         subprocess.run([sys.executable, "-E", "-s", "-B", showcase], cwd=package, check=True)
@@ -136,9 +162,13 @@ def check_archive(archive, plugin_check=None):
             (lumen / "lumen_soc.lrs", "lumen-io"),
             (pipeline / "pipeline-interrupt.lrs", "course"),
         ):
-            if project.read_bytes() != (root / project.relative_to(package)).read_bytes():
-                raise ValueError(f"Packaged CLI did not reproduce {project.name}")
-            source, = cli("inspect", "file", project)["plugin_sources"]
+            if hashlib.sha256(project.read_bytes()).hexdigest() != REBUILD_SHA256[project.name]:
+                raise ValueError(f"Protocol 2 rebuild differs from the approved bytes for {project.name}")
+            rebuilt = cli("inspect", "file", project)
+            shipped = cli("inspect", "file", root / project.relative_to(package))
+            if rebuild_contents(rebuilt) != rebuild_contents(shipped):
+                raise ValueError(f"Rebuilt circuit differs from the shipped project: {project.name}")
+            source, = rebuilt["plugin_sources"]
             if source["path"] != f"../../../plugins/{plugin}/{plugin}.wasm" or source["fallback"] != "":
                 raise ValueError(f"Non-portable dependency in {project.name}")
 
@@ -279,11 +309,7 @@ def check_deb(archive, plugin_check=None):
             raise ValueError("Packaged desktop-runtime.json differs in .deb")
 
         def cli(*args):
-            result = subprocess.run([cli_bin, *args], check=False, cwd=share_dir, stdout=subprocess.PIPE)
-            reply = json.loads(result.stdout)
-            if result.returncode or reply.get("protocol") != 2 or not reply["ok"]:
-                raise ValueError(f"Debian CLI failed for {args}: {reply}")
-            return reply["data"]
+            return cli_data(cli_bin, *args, cwd=share_dir)
 
         for module in sorted((share_dir / "plugins").glob("*/*.wasm")):
             manifest = cli("inspect", "catalog", "--wasm", module)

@@ -60,15 +60,31 @@ def check_plugin_paths(dependencies, plugin_paths, circuit):
             raise ValueError(f"Non-portable plugin dependency: {circuit.name}")
 
 
+def archive_sha256(stream):
+    """Hash a binary archive without reading the entire package into memory."""
+    digest = hashlib.sha256()
+    while block := stream.read(1024 * 1024):
+        digest.update(block)
+    return digest.hexdigest()
+
+
+def cli_data(binary, *args, cwd=None, timeout=None):
+    """Require a successful Protocol 2 envelope before using a packaged CLI result."""
+    result = subprocess.run(
+        [binary, *args], check=False, cwd=cwd, timeout=timeout, stdin=subprocess.DEVNULL, capture_output=True,
+    )
+    if result.returncode or not result.stdout:
+        raise ValueError(f"CLI failed for {args}: {result.stdout or result.stderr}")
+    reply = json.loads(result.stdout)
+    version = reply.get("protocol")
+    if type(version) is not int or version != 2 or reply.get("ok") is not True:
+        raise ValueError(f"Expected Protocol 2 success for {args}: {reply}")
+    return reply["data"]
+
+
 def check_native_example(cli, circuit, plugin_paths):
     # Use the same native codec as the desktop before accepting the packaged bytes.
-    result = subprocess.run(
-        [cli, "inspect", "file", circuit],
-        check=False, input="", capture_output=True, text=True, encoding="utf-8",
-    )
-    if result.returncode:
-        raise ValueError(f"Cannot open {circuit.name}: {result.stdout or result.stderr}")
-    project = json.loads(result.stdout)["data"]
+    project = cli_data(cli, "inspect", "file", circuit)
     dependencies = project["plugin_sources"]
     if not dependencies and circuit.parent.name != "cli":
         raise ValueError(f"Missing plugin dependency: {circuit.name}")
@@ -126,32 +142,34 @@ MIME_XML = """<?xml version="1.0" encoding="UTF-8"?>
 def write_tar_gz_bytes(root):
     """Create a deterministic tar.gz with ./ root-relative paths and zeroed metadata."""
     buf = io.BytesIO()
-    with gzip.GzipFile(filename="", mode="wb", fileobj=buf, compresslevel=9, mtime=0) as gz:
-        with tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as tar:
-            root_info = tarfile.TarInfo("./")
-            root_info.type = tarfile.DIRTYPE
-            root_info.mode = 0o755
-            root_info.mtime = 0
-            root_info.uid = root_info.gid = 0
-            root_info.uname = root_info.gname = ""
-            tar.addfile(root_info)
-            for path in sorted(root.rglob("*")):
-                rel = path.relative_to(root).as_posix()
-                arcname = f"./{rel}/" if path.is_dir() else f"./{rel}"
-                info = tarfile.TarInfo(arcname)
-                info.mtime = 0
-                info.uid = info.gid = 0
-                info.uname = info.gname = ""
-                if path.is_dir():
-                    info.type = tarfile.DIRTYPE
-                    info.mode = 0o755
-                    tar.addfile(info)
-                else:
-                    data = path.read_bytes()
-                    info.type = tarfile.REGTYPE
-                    info.size = len(data)
-                    info.mode = 0o755 if (path.stat().st_mode & 0o111) else 0o644
-                    tar.addfile(info, io.BytesIO(data))
+    with (
+        gzip.GzipFile(filename="", mode="wb", fileobj=buf, compresslevel=9, mtime=0) as gz,
+        tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as tar,
+    ):
+        root_info = tarfile.TarInfo("./")
+        root_info.type = tarfile.DIRTYPE
+        root_info.mode = 0o755
+        root_info.mtime = 0
+        root_info.uid = root_info.gid = 0
+        root_info.uname = root_info.gname = ""
+        tar.addfile(root_info)
+        for path in sorted(root.rglob("*")):
+            rel = path.relative_to(root).as_posix()
+            arcname = f"./{rel}/" if path.is_dir() else f"./{rel}"
+            info = tarfile.TarInfo(arcname)
+            info.mtime = 0
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            if path.is_dir():
+                info.type = tarfile.DIRTYPE
+                info.mode = 0o755
+                tar.addfile(info)
+            else:
+                data = path.read_bytes()
+                info.type = tarfile.REGTYPE
+                info.size = len(data)
+                info.mode = 0o755 if (path.stat().st_mode & 0o111) else 0o644
+                tar.addfile(info, io.BytesIO(data))
     return buf.getvalue()
 
 
@@ -241,7 +259,7 @@ def write_deb(staging, destination, release):
             out.write(ar_member("control.tar.gz", control_tar))
             out.write(ar_member("data.tar.gz", data_tar))
         with deb_path.open("rb") as built:
-            digest = hashlib.file_digest(built, "sha256").hexdigest()
+            digest = archive_sha256(built)
         deb_path.with_name(deb_path.name + ".sha256").write_text(
             f"{digest}  {deb_path.name}\n", encoding="utf-8"
         )
@@ -278,8 +296,7 @@ def package(target, plugins, profile="release"):
         if module.read_bytes() != source.read_bytes():
             raise ValueError(f"Built module differs from committed bytes: {plugin}")
         # The isolated CLI performs the same ABI and manifest validation as the desktop.
-        subprocess.run([cli_executable, "inspect", "catalog", "--wasm", module.resolve()],
-                       check=True, stdout=subprocess.DEVNULL, timeout=60)
+        cli_data(cli_executable, "inspect", "catalog", "--wasm", module.resolve(), timeout=60)
     name = f"slew-v{release}-{target}"
     destination = ROOT / "dist"
     destination.mkdir(exist_ok=True)
@@ -372,7 +389,7 @@ def package(target, plugins, profile="release"):
             ) as compressed, tarfile.open(fileobj=compressed, mode="w") as bundle:
                 bundle.add(staging, arcname=name, filter=archive_member)
         with archive.open("rb") as built:
-            digest = hashlib.file_digest(built, "sha256").hexdigest()
+            digest = archive_sha256(built)
         archive.with_name(archive.name + ".sha256").write_text(
             f"{digest}  {archive.name}\n", encoding="utf-8"
         )
