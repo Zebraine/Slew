@@ -211,6 +211,39 @@ The default is a static view of the main circuit. Select a definition by name or
 
 The camera fits the content with `--padding 40` world units on each side. Specify `--width` or `--height` in pixels to derive the other dimension, or set both to center the circuit in a fixed box. `--zoom 150` fixes magnification at 150% and can crop a fixed box. `--scale` sets pixels per logical point (0.25–8, default 1). The limit is 32,768 pixels per side and 33,554,432 pixels total. Use `--no-grid`, `--theme`, `--scheme` and `--language` to customize the view. Document text uses system fonts.
 
+### Focus on a net or diagnostic
+
+Use `--focus` to crop in world coordinates and `--overlays` to annotate the PNG. Each takes a JSON object. The same objects work as `focus` and `overlays` in `project_render`. Both require a circuit view. Omit unused fields, supply nonempty lists and use at least one source per object.
+
+```sh
+slew-cli render examples/cli/counter.lrs --output count-net.png --padding 16 \
+  --focus '{"endpoints":[{"id":2,"port":"q"}]}' \
+  --overlays '{"highlight_nets":[{"id":2,"port":"q"}]}'
+slew-cli render examples/cli/counter.lrs --output findings.png --theme dark \
+  --focus '{"diagnostics":true}' \
+  --overlays '{"layout":["unconnected_ports","wire_label_collisions"],"labels":"measured"}'
+```
+
+Focus combines the following sources before applying padding, zoom and pixel dimensions. A fixed zoom and fixed dimensions can still clip the result. Use either `focus` or the service's zoomed `viewport`. You can use overlays with either one. With neither crop, automatic framing includes annotations.
+
+| Focus field | Area included |
+| --- | --- |
+| `components` | Component bodies, ports, estimated visual bounds and measured document labels. Each reference has exactly one of `id` and `agent_id` in the rendered definition. |
+| `endpoints` | All wires and terminal components on the selected logical nets, including connections through matching named tunnels. Add `port` to each component reference using an index or routing name. |
+| `region` | Ordered world corners `[[min_x,min_y],[max_x,max_y]]`. Equal coordinates are allowed. |
+| `diagnostics` | Set to `true` to include every generated overlay, including manual highlights and badges. Requires at least one actual marker, even when another focus source is present. |
+
+| Overlay field | Markers |
+| --- | --- |
+| `layout` | One per [layout finding](#inspect-layout). Use any of `overlapping_components`, `wire_body_collisions`, `dangling_wire_ends`, `unconnected_ports`, `crossing_points`, `label_overlaps` and `wire_label_collisions`. Repeated kinds count once. |
+| `labels` | Only valid with a label diagnostic. Choose `estimated` (default) or `measured` for host font ink. |
+| `electrical` | Set to `true` for definition-local [electrical checks](#inspect-electrical-evidence). Each implicated component gets an error or warning box, or a ring at the reported port. Findings without a local component have no marker. |
+| `highlight_components` | One blue box per selected component. Use the same references as `focus.components`. |
+| `highlight_nets` | One green segment per wire and one ring per terminal on each distinct net. Use the same endpoints as `focus.endpoints`. |
+| `highlight_boxes` | Violet keepout boxes such as `[{"bounds":[[30,40],[90,80]],"label":"bus"}]`. Use ordered world corners and an optional single-line label of up to 64 characters. |
+
+Every response includes `world_viewport`, the two world corners of the final PNG after pixel rounding. When you request overlays, `overlay_counts` lists the seven layout kinds, `electrical_errors`, `electrical_warnings`, `highlight_components`, `highlight_nets`, `highlight_boxes` and their `total`. Counts refer to generated shapes before clipping. A single electrical finding can mark several components. Zero counts are valid unless you request diagnostic focus.
+
 ## Host options
 
 Put host options before the command, for example `slew-cli --root . --memory-limit-mib 256 serve --jobs 4`. Session requests cannot change these options.
@@ -310,7 +343,7 @@ For a new native project, use `project_create` with a `path` ending in `.lrs` an
 
 Submit edits as `project_patch` with `session`, `ops` and optional `dry_run`. An operation can bind a temporary alias for later operations in the same patch. Errors discard the whole patch. A committed document change invalidates the interactive simulation and its runtime checkpoints. [Document checkpoints](#restore-a-document-checkpoint) survive edits. Use `project_check`, `project_netlist` and `project_metrics` on unsaved edits. The [SDK guide](python-sdk.md) shows how to compose one patch across multiple sheets.
 
-`project_render` uses the in-memory native document. It accepts the [Python render options](python-sdk.md#render-a-png) as named JSON fields, including `zoom` as a factor, `viewport` as `[x,y,width,height]` and `instance_path` as an array. An open simulation is included by default. Rendering does not advance the clock.
+`project_render` uses the in-memory native document. It accepts the [Python render options](python-sdk.md#render-a-png) as named JSON fields, including `zoom` as a factor, `viewport` as `[x,y,width,height]` and `instance_path` as an array. [Focus and overlay](#focus-on-a-net-or-diagnostic) selectors use the definition at that path. An open simulation is included by default. Rendering does not advance the clock.
 
 Call `project_save` explicitly before closing. First publication requires absence unless you supply `guard.destination_sha256`. Later saves reread the original under lock and keep a `.bak` by default. A persistent `.lock` sidecar coordinates writers. `project_convert` writes a separate copy and keeps the current binding. Partial imports are read-only. Use native `.lrs` for new work.
 

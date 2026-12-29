@@ -1086,7 +1086,7 @@ A failed assertion includes the original step and available `resolved_target` ev
 
 ## Render a PNG
 
-`Project.render(output, ...)` captures the current native project, including committed edits before you save. Its `RenderResult` contains `path`, `sha256`, `bytes`, pixel `width` and `height`, `circuit_id`, `circuit_name`, `simulated` and `ticks`.
+`Project.render(output, ...)` captures the current native project, including committed edits before you save. Its `RenderResult` contains `path`, `sha256`, `bytes`, pixel `width` and `height`, `circuit_id`, `circuit_name`, `simulated`, `ticks` and `world_viewport`. The latter gives the outer pixel edges in world units as `[[min_x, min_y], [max_x, max_y]]`.
 
 ```python
 from slew import managed
@@ -1103,6 +1103,32 @@ with managed() as ctx, ctx.client.open("examples/cli/counter.lrs") as project:
 - An open simulation supplies live signals and Wasm graphics without advancing time. For a child instance, pass `instance_path=["U1", "U2"]` using labels, numeric IDs or persistent component IDs. A supplied circuit must match that instance. Set `include_simulation=False` to capture a static definition, or `True` to require a live session.
 - `width` and `height` are pixel dimensions. Automatic framing includes `padding=40.0` world units. Set `zoom=1.5` for 150% or crop with `viewport=(x, y, width, height)` in zoomed logical points. A crop defaults to 1× zoom and ignores padding. Explicit pixel dimensions override the crop size. `scale` ranges from 0.25 to 8.0.
 - Choose `theme="light"` or `"dark"`, any of the six color schemes, and `language="en"` or `"zh-CN"`. Set `force=True` to replace an existing PNG. [CLI rendering](cli.md#render-a-png) describes image limits.
+
+### Crop and annotate a circuit
+
+Pass a `RenderFocus` to fit the union of `components`, `endpoints`, a world `region` and any requested diagnostic markers. Padding applies before zoom. Omit `viewport` when using focus. A `RenderOverlays` object can also annotate a full sheet or explicit viewport. Both options require `appearance=False`.
+
+```python
+from slew import RenderEndpoint, RenderFocus, RenderOverlays, managed
+
+with managed() as ctx, ctx.client.open("examples/cli/counter.lrs") as project:
+    output: RenderEndpoint = {"id": 2, "port": "q"}
+    focus: RenderFocus = {"endpoints": [output], "diagnostics": True}
+    marks: RenderOverlays = {
+        "highlight_nets": [output],
+        "highlight_components": [{"id": 2}],
+        "highlight_boxes": [{"bounds": ((340, 145), (420, 175)), "label": "bus"}],
+    }
+    crop = project.render("count.png", focus=focus, overlays=marks, padding=16)
+    print(crop["world_viewport"])
+    if "overlay_counts" in crop:
+        print(crop["overlay_counts"]["highlight_nets"])
+    project.render("plain.png", focus={"region": crop["world_viewport"]}, padding=0)
+```
+
+Use `{"id": n}` or `{"agent_id": tag}` for a component in the selected definition. Add a port index or routing name to select the whole logical net through named tunnels. A `HighlightBox` accepts the same ordered corners as a keepout or the non-null `bounds` of a `RouteBlocker`.
+
+For a diagnostic crop, use `focus={"diagnostics": True}` with `overlays={"layout": ["label_overlaps", "wire_label_collisions"], "labels": "measured", "electrical": True}`. The label mode defaults to `"estimated"` and only applies to label diagnostics. Electrical findings use definition-local checks. If the sheet might be clean, omit diagnostic focus and inspect `overlay_counts["total"]` first. A diagnostic crop with zero markers raises `CliError`. See the [overlay fields and counts](cli.md#focus-on-a-net-or-diagnostic) for all seven `LayoutOverlayKind` values and the per-shape counting rules.
 
 ## Handle failures
 
