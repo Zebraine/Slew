@@ -472,3 +472,38 @@ fn w6_local_feedback_in_repeated_instances_preserves_distinct_paths() {
         assert_eq!(cycle["circuit_id"], local["cycles"][0]["circuit_id"]);
     }
 }
+
+#[test]
+fn release_controls_distinguish_constant_and_variable_register_selects() {
+    for (source, high, expected) in [
+        (Kind::Constant, true, Some(1)),
+        (Kind::Power, true, Some(1)),
+        (Kind::Pin, true, None),
+        (Kind::Ground, false, Some(0)),
+        (Kind::Power, false, Some(1)),
+    ] {
+        let mut p = Project::default();
+        let c = &mut p.main_circuit_mut().circuit;
+        let mut reg = component(Kind::Register, 200, 100);
+        reg.sequential.select_high = high;
+        let sel = reg.ports()[4];
+        let id = c.add_component(reg);
+        c.add_component(Component::new(source, sel));
+        let mut s = open_project(&native(p));
+        for detail in ["ports", "all", "cycles"] {
+            let result = s.call("project_check", json!({"detail":detail})).unwrap();
+            let warnings = findings(&result, "unpulled_tri_state");
+            assert_eq!(warnings.len(), 1);
+            if detail == "cycles" {
+                assert!(warnings[0].get("release_controls").is_none());
+                continue;
+            }
+            let active = u8::from(high);
+            let mut control = json!({"component_id":id,"control_port":4,"control_port_name":"sel","active_level":active,"constant_enabled":expected==Some(active)});
+            if let Some(value) = expected {
+                control["tied_constant"] = value.into();
+            }
+            assert_eq!(warnings[0]["release_controls"], json!([control]));
+        }
+    }
+}

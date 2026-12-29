@@ -1,6 +1,9 @@
 //! Intentional electrical release, independent of transient unknown data.
 use serde::Serialize;
+use serde_json::{Value, json};
 use slew_core::{Bit, Component, Id, Kind, ParityOutput, PinPull, Plexer, Project};
+use slew_core::{MemoryRole, PlexerRole};
+use slew_sim::LogicalNet;
 use slew_sim::combinational::{Source, hierarchy::Analysis};
 use std::collections::BTreeMap;
 
@@ -68,6 +71,68 @@ fn builtin(c: &Component, port: usize) -> ReleaseCapability {
         | Kind::DotMatrix => return Unknown,
     };
     if possible { Possible } else { Never }
+}
+
+/// Only a unique constant drive on a width-valid control net is evidence
+/// of a tie. Do not infer values through gates, pulls or instance boundaries.
+#[derive(Default)]
+pub(super) struct ControlTies(BTreeMap<(Id, usize), u8>);
+
+impl ControlTies {
+    pub fn observe(&mut self, net: &LogicalNet<'_>, components: &super::Components<'_>) {
+        if net.bit_ids.len() != 1 {
+            return;
+        }
+        let mut drivers = net.drivers(0);
+        let Some((id, _, bit)) = drivers.next() else {
+            return;
+        };
+        let c = components[&id];
+        let value = match c.kind {
+            Kind::Constant => ((c.constant >> bit) & 1) as u8,
+            Kind::Power => 1,
+            Kind::Ground => 0,
+            _ => return,
+        };
+        if drivers.next().is_none() {
+            self.0.extend(net.ports.iter().map(|&p| (p, value)));
+        }
+    }
+
+    pub fn controls(&self, c: &Component) -> Vec<Value> {
+        let mut controls = Vec::new();
+        let mut add = |port: usize, high: bool| {
+            let active = u8::from(high);
+            let tied = self.0.get(&(c.id, port)).copied();
+            let mut item = json!({"component_id":c.id, "control_port":port,
+                "control_port_name":c.port_name(port), "active_level":active,
+                "constant_enabled": tied == Some(active)});
+            if let Some(value) = tied {
+                item["tied_constant"] = value.into();
+            }
+            controls.push(item);
+        };
+        match c.kind {
+            Kind::Register => add(4, c.sequential.select_high),
+            Kind::Rom | Kind::Ram => {
+                if let Some(port) = c.memory_port(MemoryRole::Select) {
+                    add(port, c.memory.select_high);
+                }
+                if let Some(port) = c.memory_port(MemoryRole::Load) {
+                    add(port, true);
+                }
+            }
+            Kind::PlaRom => add(2, c.pla.select_high),
+            Kind::ControlledBuffer | Kind::ControlledInverter => add(2, !c.bus.negate_control),
+            Kind::Plexer(_) => {
+                if let Some(port) = c.plexer_logic().unwrap().port_index(PlexerRole::Enable) {
+                    add(port, true);
+                }
+            }
+            _ => {}
+        }
+        controls
+    }
 }
 
 #[derive(Default)]

@@ -464,6 +464,7 @@ struct Evidence<'a> {
     contacts: BTreeMap<usize, Contacts>,
     detailed: bool,
     releases: &'a Releases,
+    ties: release::ControlTies,
 }
 
 impl Evidence<'_> {
@@ -476,6 +477,7 @@ impl Evidence<'_> {
         }
         let mut endpoints: BTreeSet<_> = net.ports.iter().copied().collect();
         let mut aliases = vec![];
+        let mut possible = BTreeSet::new();
         for &bit in bits {
             let alias = net.bit_ids[bit];
             let contacts = &self.contacts[&alias];
@@ -483,8 +485,14 @@ impl Evidence<'_> {
             let drivers: Vec<_> = net
                 .drivers(bit)
                 .map(|(id, port, source_bit)| {
+                    let capability =
+                        self.releases
+                            .get(self.def.id, self.components[&id], port, source_bit);
+                    if capability == ReleaseCapability::Possible {
+                        possible.insert(id);
+                    }
                     json!({"component_id":id,"port_index":port,"source_bit":source_bit,
-                    "release_capability":self.releases.get(self.def.id,self.components[&id],port,source_bit)})
+                    "release_capability":capability})
                 })
                 .collect();
             let pulls:Vec<_>=contacts.pulls.iter().map(|&(id,port,bit,pull)| json!({"component_id":id,"port_index":port,"bit":bit,"value":pull})).collect();
@@ -494,6 +502,13 @@ impl Evidence<'_> {
                 .map(|&(id, port, bit)| json!({"component_id":id,"port_index":port,"bit":bit}))
                 .collect();
             aliases.push(json!({"bit_index":bit,"bit_id":alias,"drivers":drivers,"pulls":pulls,"sinks":sinks}));
+        }
+        let controls: Vec<_> = possible
+            .into_iter()
+            .flat_map(|id| self.ties.controls(self.components[&id]))
+            .collect();
+        if !controls.is_empty() {
+            d["release_controls"] = controls.into();
         }
         if bits.is_empty() {
             d["pulls"] = net
@@ -553,7 +568,11 @@ fn check_nets(
     // Collect resistor identities before deduplicating aliases. Pull::Error by
     // itself is not proof of two opposing resistors.
     let mut contacts = BTreeMap::<usize, Contacts>::new();
+    let mut ties = release::ControlTies::default();
     for net in topology.nets().filter(|n| !n.mismatch) {
+        if detailed {
+            ties.observe(&net, &components);
+        }
         if !detailed
             && !net
                 .ports
@@ -586,6 +605,7 @@ fn check_nets(
         def,
         components,
         contacts,
+        ties,
         detailed,
         releases,
     };
