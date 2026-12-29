@@ -89,7 +89,7 @@ impl ProjectFormat {
     }
 }
 
-fn relative(path: &Path, base: &Path) -> Option<PathBuf> {
+pub(crate) fn relative(path: &Path, base: &Path) -> Option<PathBuf> {
     let path: Vec<_> = path.components().collect();
     let base: Vec<_> = base.components().collect();
     if path.first() != base.first()

@@ -49,6 +49,7 @@
 pub mod audio;
 pub mod catalog_meta;
 pub mod frame;
+pub mod host;
 pub mod interaction;
 pub mod presentation;
 pub mod raster;

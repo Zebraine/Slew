@@ -17,6 +17,8 @@ pub enum SaveMode<'a> {
 pub struct Storage {
     pub path: Option<PathBuf>,
     pub protected: Option<PathBuf>,
+    // Relative circuit hints in the undo history keep their original base across Save As.
+    pub(crate) library_base: Option<PathBuf>,
     baseline: Project,
     saved_checkpoint: Option<u64>,
     partial_warnings: Vec<String>,
@@ -109,6 +111,7 @@ impl Storage {
         self.recovered = false;
         self.conflicting_source = None;
         self.saved_checkpoint = None;
+        self.library_base = path.parent().map(Path::to_owned);
         self.baseline = import.document.clone();
         self.protected = (!import.warnings.is_empty()).then(|| path.clone());
         self.path = Some(path);
@@ -136,6 +139,17 @@ impl Storage {
             ));
         }
         Ok(())
+    }
+    pub(crate) fn portable(&self, project: &Project, to: &Path) -> Project {
+        let mut portable = project.clone();
+        let base = crate::plugins::base(self.path.as_deref());
+        crate::plugins::rebase(&mut portable, &base, to);
+        slew_file::rebase_circuit_libraries(
+            &mut portable,
+            self.library_base.as_deref().unwrap_or(&base),
+            to,
+        );
+        portable
     }
     pub fn save(
         &mut self,
@@ -165,12 +179,7 @@ impl Storage {
                 (format, expected)
             }
         };
-        let mut portable = project.clone();
-        crate::plugins::rebase(
-            &mut portable,
-            &crate::plugins::base(self.path.as_deref()),
-            &crate::plugins::base(Some(&path)),
-        );
+        let mut portable = self.portable(project, &crate::plugins::base(Some(&path)));
         let legacy_export = matches!(mode, SaveMode::Selected(ProjectFormat::Circ, _));
         let bytes = if legacy_export {
             self.identities
@@ -206,6 +215,8 @@ impl Storage {
         self.tagged_legacy = format == ProjectFormat::Circ && (legacy_export || self.tagged_legacy);
         self.partial_warnings.clear();
         self.format = format;
+        self.library_base
+            .get_or_insert_with(|| crate::plugins::base(self.path.as_deref()));
         self.path = Some(path);
         self.disk = bytes;
         self.recovered = false;

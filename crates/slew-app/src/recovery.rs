@@ -1,6 +1,6 @@
 //! Single-document crash recovery. All disk work happens on deadlines or explicit actions.
 mod slot;
-use crate::{plugins, storage::Storage};
+use crate::storage::Storage;
 use slew_core::Project;
 use slew_editor::FileSettings;
 use slew_preferences::storage::FileLock;
@@ -166,6 +166,7 @@ impl Autosave {
         pair.verify(dir)?;
         let (meta, project) = self.inspect(pair)?;
         *storage = Storage::recovered(meta.source.as_deref(), meta.source_fnv1a64, meta.codec())?;
+        storage.library_base = Some(dir.to_owned());
         if let Some(pair) = replacement {
             self.observed = pair;
         }
@@ -264,8 +265,7 @@ impl Autosave {
         } else {
             None
         };
-        let mut portable = project.clone();
-        plugins::rebase(&mut portable, &plugins::base(storage.path.as_deref()), &dir);
+        let mut portable = storage.portable(project, &dir);
         let bytes = storage.encode(storage.bound_format(), &mut portable)?;
         let meta = self.observed.write(
             &dir,

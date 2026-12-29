@@ -362,3 +362,44 @@ fn selected_codec_mismatch_partial_conversion_and_loss_leave_the_target_untouche
     assert_eq!(fs::read(&legacy).unwrap(), xml.as_bytes());
     assert!(!native.exists());
 }
+
+#[test]
+fn native_library_hints_survive_repeated_save_as_and_direct_save() {
+    let temp = Temp::new();
+    let source = temp.path("source.lrs");
+    let mut project = Project::default();
+    project.main_circuit_mut().circuit.agent_ids.circuit = Some(10);
+    fs::write(&source, slew_file::serialize_native(&project).unwrap()).unwrap();
+    let mut lib = slew_file::libraries::inspect_circuit_library(&source)
+        .unwrap()
+        .source;
+    lib.fallback.clear();
+    project.circuit_libraries.push(lib);
+    let original = temp.path("project.lrs");
+    fs::write(&original, slew_file::serialize_native(&project).unwrap()).unwrap();
+    let mut storage = Storage::new();
+    let (project, _) = storage.load(&original).unwrap();
+    for name in ["first", "second"] {
+        let dir = temp.path(name);
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("project.lrs");
+        storage
+            .save(
+                &project,
+                &path,
+                SaveMode::Selected(slew_file::ProjectFormat::Lrs, None),
+                false,
+            )
+            .unwrap();
+        storage
+            .save(&project, &path, SaveMode::Current, false)
+            .unwrap();
+        let disk = slew_file::parse_native(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            dir.join(&disk.circuit_libraries[0].path)
+                .canonicalize()
+                .unwrap(),
+            source.canonicalize().unwrap()
+        );
+    }
+}

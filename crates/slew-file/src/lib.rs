@@ -1,5 +1,5 @@
 //! Native v1 and v2 CBOR projects and the supported legacy .circ subset.
-//! No filesystem or simulator dependency; unsupported content is never silently saved.
+//! Only the library store accesses the filesystem. Unsupported content is never silently saved.
 mod agent_ids;
 mod appearance;
 mod arithmetic;
@@ -12,6 +12,8 @@ mod gates;
 mod hex;
 mod io;
 mod latches;
+pub mod libraries;
+pub use libraries::rebase_circuit_libraries;
 #[cfg(test)]
 mod tests;
 

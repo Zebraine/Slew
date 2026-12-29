@@ -152,6 +152,7 @@ impl Session {
         let mut portable = (*self.project).clone();
         let from = self.path.parent().expect("absolute source file");
         if from != parent {
+            slew_file::rebase_circuit_libraries(&mut portable, from, parent);
             if self.sha256.is_none() {
                 slew_file::rebase_portable_plugin_sources(&mut portable, from, parent);
             } else {
