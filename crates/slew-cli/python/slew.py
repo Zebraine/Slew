@@ -54,6 +54,10 @@ LayoutText: TypeAlias = Literal["keep", "header", "flow"]
 FanoutMode: TypeAlias = Literal["flow", "nearby", "nearby_or_flow"]
 RouteStyle: TypeAlias = Literal["auto", "wire", "tunnel"]
 RouteMode: TypeAlias = Literal["guided", "direct"]
+SynthesisBasis: TypeAlias = Literal["standard", "nand"]
+SynthesisForm: TypeAlias = Literal["sop", "pos"]
+SynthesisCell: TypeAlias = Literal[0, 1, "0", "1", "x", "X", "-"]
+SynthesisTable: TypeAlias = Mapping[str, str | Sequence[SynthesisCell]]
 RouteCorner: TypeAlias = Literal["auto", "hv", "vh"]
 BuiltinKind: TypeAlias = Literal[
     "7-Segment Display",
@@ -2030,6 +2034,53 @@ class PartitionChange(_OwnedChange, _PartitionFields):
     after: _Counts
 
 
+class SynthesisPin(TypedDict):
+    """A one-bit Pin in the requested interface order."""
+
+    name: str
+    id: int
+    agent_id: str
+    position: list[int]
+
+
+class SynthesisOutput(SynthesisPin):
+    """The expression used before gate lowering."""
+
+    expression: str
+
+
+class SynthesisCounts(TypedDict):
+    """Generated items, including constants in the component total."""
+
+    components: int
+    pins: int
+    gates: int
+    wires: int
+
+
+class _SynthesisDetails(TypedDict, total=False):
+    """The selected cover is present only for table synthesis."""
+
+    form: SynthesisForm
+    alias: str
+
+
+class SynthesizeCircuitChange(_SynthesisDetails):
+    """Created or rebuilt circuit with the exact ordered synthesis result."""
+
+    op: Literal["synthesize_circuit"]
+    circuit: int
+    circuit_agent_id: str
+    name: str
+    replaced: bool
+    mode: Literal["table", "expressions"]
+    basis: SynthesisBasis
+    two_input_only: bool
+    inputs: list[SynthesisPin]
+    outputs: list[SynthesisOutput]
+    counts: SynthesisCounts
+
+
 class AddCircuitChange(_PlacementOptions):
     """Created circuit identity."""
 
@@ -2100,6 +2151,7 @@ PatchChange: TypeAlias = (
     | ExtractChange
     | PartitionChange
     | AddCircuitChange
+    | SynthesizeCircuitChange
     | RenameCircuitChange
     | DefinitionChange
 )
@@ -2532,11 +2584,6 @@ class _CandidateInspections(TypedDict, total=False):
     final: list[FinalSheet]
     moved: list[MoveDestination]
     aliases: dict[str, list[int]]
-
-
-class _Inspections(_CandidateInspections, total=False):
-    """Additional patch inspections."""
-
     netlist: NetlistResult
 
 
@@ -2629,6 +2676,7 @@ class Proposal(TypedDict, total=False):
     circuit: int
     op: Literal[
         "layout_circuit",
+        "synthesize_circuit",
         "disconnect_net",
         "reroute_nets",
         "extract_subcircuit",
@@ -2638,6 +2686,16 @@ class Proposal(TypedDict, total=False):
         "reset_appearance",
     ]
     name: str
+    circuit_agent_id: str
+    alias: str
+    replaced: bool
+    mode: Literal["table", "expressions"]
+    basis: SynthesisBasis
+    two_input_only: bool
+    form: SynthesisForm
+    inputs: list[SynthesisPin]
+    outputs: list[SynthesisOutput]
+    counts: SynthesisCounts
     new_circuit_id: int
     new_circuit_agent_id: str
     instance_id: int
@@ -2714,9 +2772,15 @@ class Proposal(TypedDict, total=False):
 
 
 class _Replay(TypedDict, total=False):
-    """Available for selective net edits and nonempty structural proposals."""
+    """Available for synthesis, selective net edits and nonempty structural proposals."""
 
-    resolved_op: ExtractSubcircuitOp | AutoPartitionOp | DisconnectNetOp | RerouteNetsOp
+    resolved_op: (
+        ExtractSubcircuitOp
+        | AutoPartitionOp
+        | DisconnectNetOp
+        | RerouteNetsOp
+        | SynthesizeCircuitOp
+    )
 
 
 class PlanResult(_Baseline, _Replay, _CandidateInspections):
@@ -2733,7 +2797,7 @@ class _PreviewState(TypedDict, total=False):
     projected_dirty: bool
 
 
-class PatchResult(_Baseline, _Inspections, _PreviewState):
+class PatchResult(_Baseline, _CandidateInspections, _PreviewState):
     """One change per operation. A dry run reports the same plan without applying it."""
 
     dry_run: bool
@@ -4454,7 +4518,7 @@ class Project(AbstractContextManager["Project"]):
         *,
         after: PatchBuilder | Sequence[PatchOp] = (),
         guard: Guard | None = None,
-        inspect: Sequence[Literal["diff", "check", "metrics"]] | None = None,
+        inspect: Sequence[Literal["diff", "check", "metrics", "netlist"]] | None = None,
     ) -> PlanResult:
         """Review an operation after a disposable prefix. Check session_id and replay with guard.revision set to base_revision."""
         return cast(
@@ -5504,7 +5568,7 @@ class _NetSelection(TypedDict, total=False):
 
 
 class _CircuitAgentOwner(TypedDict):
-    """Alternate persistent scope for selective net edits."""
+    """Alternate persistent scope for synthesis and selective net edits."""
 
     circuit_agent_id: str
 
@@ -5622,6 +5686,123 @@ class _LayoutCircuitPersistentOwner(_LayoutCircuit, _PersistentOwner):
 
 LayoutCircuitOp: TypeAlias = (
     _LayoutCircuitLocalOwner | _LayoutCircuitAliasOwner | _LayoutCircuitPersistentOwner
+)
+
+
+class _SynthesisOptions(TypedDict, total=False):
+    """Select gate basis and fan-in."""
+
+    basis: SynthesisBasis
+    two_input_only: bool
+
+
+class _Synthesis(_SynthesisOptions):
+    """Ordered interface shared by the two specification modes."""
+
+    op: Literal["synthesize_circuit"]
+    inputs: Sequence[str]
+    outputs: Sequence[str]
+
+
+class _TableOptions(TypedDict, total=False):
+    """Select how the truth table is minimized."""
+
+    form: SynthesisForm
+
+
+class _SynthesisTable(_Synthesis, _TableOptions):
+    """One truth column for every output."""
+
+    table: SynthesisTable
+
+
+class _SynthesisExpressions(_Synthesis):
+    """One exact expression for every output."""
+
+    expressions: Mapping[str, str]
+
+
+class _SynthesisCreateOptions(_NewDefinition, total=False):
+    """Only replacement requests can set replace to true."""
+
+    replace: Literal[False]
+
+
+class _SynthesisCreate(_SynthesisCreateOptions):
+    """Create a named definition, optionally binding a batch alias."""
+
+    name: str
+
+
+class _SynthesisReplace(TypedDict):
+    """Rebuild an explicitly selected definition."""
+
+    replace: Literal[True]
+
+
+class _SynthesizeTableCreate(_SynthesisTable, _SynthesisCreate):
+    """Create a circuit using a truth table."""
+
+
+class _SynthesizeTableLocalOwner(_SynthesisTable, _SynthesisReplace, _LocalOwner):
+    """Replace a circuit by numeric ID using a truth table."""
+
+
+class _SynthesizeTableAliasOwner(_SynthesisTable, _SynthesisReplace, _AliasOwner):
+    """Replace a circuit by alias using a truth table."""
+
+
+class _SynthesizeTablePersistentOwner(
+    _SynthesisTable, _SynthesisReplace, _PersistentOwner
+):
+    """Replace a circuit by owner_agent_id using a truth table."""
+
+
+class _SynthesizeTableCircuitAgentOwner(
+    _SynthesisTable, _SynthesisReplace, _CircuitAgentOwner
+):
+    """Replace a circuit by circuit_agent_id using a truth table."""
+
+
+class _SynthesizeExpressionsCreate(_SynthesisExpressions, _SynthesisCreate):
+    """Create a circuit using expressions."""
+
+
+class _SynthesizeExpressionsLocalOwner(
+    _SynthesisExpressions, _SynthesisReplace, _LocalOwner
+):
+    """Replace a circuit by numeric ID using expressions."""
+
+
+class _SynthesizeExpressionsAliasOwner(
+    _SynthesisExpressions, _SynthesisReplace, _AliasOwner
+):
+    """Replace a circuit by alias using expressions."""
+
+
+class _SynthesizeExpressionsPersistentOwner(
+    _SynthesisExpressions, _SynthesisReplace, _PersistentOwner
+):
+    """Replace a circuit by owner_agent_id using expressions."""
+
+
+class _SynthesizeExpressionsCircuitAgentOwner(
+    _SynthesisExpressions, _SynthesisReplace, _CircuitAgentOwner
+):
+    """Replace a circuit by circuit_agent_id using expressions."""
+
+
+SynthesizeCircuitOp: TypeAlias = (
+    _SynthesizeTableCreate
+    | _SynthesizeTableLocalOwner
+    | _SynthesizeTableAliasOwner
+    | _SynthesizeTablePersistentOwner
+    | _SynthesizeTableCircuitAgentOwner
+    | _SynthesizeExpressionsCreate
+    | _SynthesizeExpressionsLocalOwner
+    | _SynthesizeExpressionsAliasOwner
+    | _SynthesizeExpressionsPersistentOwner
+    | _SynthesizeExpressionsCircuitAgentOwner
 )
 
 
@@ -6010,6 +6191,7 @@ WriteRomHexOp: TypeAlias = (
 
 _SharedPlan: TypeAlias = (
     LayoutCircuitOp
+    | SynthesizeCircuitOp
     | DisconnectNetOp
     | RerouteNetsOp
     | SetAppearanceOp
@@ -6191,6 +6373,7 @@ class PatchBuilder:
         """Remove the last operation for planning, retaining the prefix."""
         if not self._ops or self._ops[-1]["op"] not in (
             "layout_circuit",
+            "synthesize_circuit",
             "disconnect_net",
             "reroute_nets",
             "auto_partition",
@@ -6272,7 +6455,9 @@ class PatchBuilder:
         _selector(owner)
         if op in ("rename_circuit", "remove_circuit", "set_main_circuit"):
             fields.update(_selector(owner))
-        elif op != "add_circuit":
+        elif op != "add_circuit" and not (
+            op == "synthesize_circuit" and fields.get("name") is not None
+        ):
             if isinstance(owner, AgentId):
                 fields["owner_agent_id"] = owner.value
             else:
@@ -6286,6 +6471,14 @@ class PatchBuilder:
             "auto_partition",
         ):
             self._routing(op, fields)
+        if op == "synthesize_circuit":
+            creating = fields.get("name") is not None
+            if creating == (fields.get("replace") is True):
+                raise ValueError("Set replace=True only when rebuilding a circuit.")
+            if (fields.get("table") is None) == (fields.get("expressions") is None):
+                raise ValueError("Supply exactly one of table or expressions.")
+            if fields.get("table") is None and fields.get("form") is not None:
+                raise ValueError("Only truth tables accept form.")
         if op in ("disconnect_net", "reroute_nets"):
             selected = [fields.get(k) for k in ("endpoints", "components", "moves")]
             if not any(selected) or any(v is not None and not v for v in selected):
@@ -6293,6 +6486,99 @@ class PatchBuilder:
         operation = {"op": op, **_supplied(**fields)}
         self._remember(cast(PatchOp, self._encode(owner, operation)))
         return self
+
+    @overload
+    def synthesize_circuit(
+        self,
+        *,
+        name: str,
+        alias: str | None = None,
+        inputs: Sequence[str],
+        outputs: Sequence[str],
+        table: SynthesisTable,
+        form: SynthesisForm | None = None,
+        basis: SynthesisBasis | None = None,
+        two_input_only: bool | None = None,
+    ) -> PatchBuilder:
+        """Create a definition by name or explicitly replace an owner using one specification."""
+
+    @overload
+    def synthesize_circuit(
+        self,
+        *,
+        name: str,
+        alias: str | None = None,
+        inputs: Sequence[str],
+        outputs: Sequence[str],
+        expressions: Mapping[str, str],
+        basis: SynthesisBasis | None = None,
+        two_input_only: bool | None = None,
+    ) -> PatchBuilder:
+        """Create a definition by name or explicitly replace an owner using one specification."""
+
+    @overload
+    def synthesize_circuit(
+        self,
+        *,
+        owner: Owner,
+        replace: Literal[True],
+        inputs: Sequence[str],
+        outputs: Sequence[str],
+        table: SynthesisTable,
+        form: SynthesisForm | None = None,
+        basis: SynthesisBasis | None = None,
+        two_input_only: bool | None = None,
+    ) -> PatchBuilder:
+        """Create a definition by name or explicitly replace an owner using one specification."""
+
+    @overload
+    def synthesize_circuit(
+        self,
+        *,
+        owner: Owner,
+        replace: Literal[True],
+        inputs: Sequence[str],
+        outputs: Sequence[str],
+        expressions: Mapping[str, str],
+        basis: SynthesisBasis | None = None,
+        two_input_only: bool | None = None,
+    ) -> PatchBuilder:
+        """Create a definition by name or explicitly replace an owner using one specification."""
+
+    def synthesize_circuit(
+        self,
+        *,
+        name: str | None = None,
+        alias: str | None = None,
+        owner: Owner | None = None,
+        replace: Literal[True] | None = None,
+        inputs: Sequence[str],
+        outputs: Sequence[str],
+        table: SynthesisTable | None = None,
+        form: SynthesisForm | None = None,
+        expressions: Mapping[str, str] | None = None,
+        basis: SynthesisBasis | None = None,
+        two_input_only: bool | None = None,
+    ) -> PatchBuilder:
+        """Create a definition by name or explicitly replace an owner using one specification."""
+        if (name is None) == (owner is None):
+            raise ValueError("Supply a new name or one existing owner.")
+        if owner is not None and alias is not None:
+            raise ValueError("Only a new circuit can bind an alias.")
+        return self._add(
+            "synthesize_circuit",
+            owner,
+            name=name,
+            alias=alias,
+            replace=replace,
+            inputs=inputs,
+            outputs=outputs,
+            table=table,
+            expressions=expressions,
+            form=form,
+            basis=basis,
+            two_input_only=two_input_only,
+        )
 
     def add_circuit(self, name: str, alias: str | None = None) -> PatchBuilder:
         """Add a named definition. Bind alias for subsequent operations in this batch."""
@@ -7467,6 +7753,59 @@ class CircuitBuilder:
         self._patch = patch
         _selector(selector)
         self.selector = selector
+
+    @overload
+    def synthesize(
+        self,
+        *,
+        replace: Literal[True],
+        inputs: Sequence[str],
+        outputs: Sequence[str],
+        table: SynthesisTable,
+        form: SynthesisForm | None = None,
+        basis: SynthesisBasis | None = None,
+        two_input_only: bool | None = None,
+    ) -> None:
+        """Rebuild this sheet, retaining compatible Pin identities."""
+
+    @overload
+    def synthesize(
+        self,
+        *,
+        replace: Literal[True],
+        inputs: Sequence[str],
+        outputs: Sequence[str],
+        expressions: Mapping[str, str],
+        basis: SynthesisBasis | None = None,
+        two_input_only: bool | None = None,
+    ) -> None:
+        """Rebuild this sheet, retaining compatible Pin identities."""
+
+    def synthesize(
+        self,
+        *,
+        replace: Literal[True],
+        inputs: Sequence[str],
+        outputs: Sequence[str],
+        table: SynthesisTable | None = None,
+        form: SynthesisForm | None = None,
+        expressions: Mapping[str, str] | None = None,
+        basis: SynthesisBasis | None = None,
+        two_input_only: bool | None = None,
+    ) -> None:
+        """Rebuild this sheet, retaining compatible Pin identities."""
+        self._patch._add(
+            "synthesize_circuit",
+            self.selector,
+            replace=replace,
+            inputs=inputs,
+            outputs=outputs,
+            table=table,
+            expressions=expressions,
+            form=form,
+            basis=basis,
+            two_input_only=two_input_only,
+        )
 
     def component(self, selector: Selector) -> ComponentRef:
         """Reference an existing numeric ID or batch alias, e.g. circuit.component(3)[0]."""

@@ -216,6 +216,8 @@ for name, signature in runtime.items():
 for layer in ("PatchBuilder", "CircuitBuilder"):
     assert len(runtime[f"{layer}.disconnect_net"]) == 2
     assert len(runtime[f"{layer}.reroute_nets"]) == 3
+assert len(runtime["PatchBuilder.synthesize_circuit"]) == 4
+assert len(runtime["CircuitBuilder.synthesize"]) == 2
 with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", memory_limit_mib=256) as client:
     # Preferences are available through raw calls, independently of project guards.
     def settings(tool, **args):
@@ -2157,6 +2159,7 @@ ops = (s.PatchBuilder().add_circuit("Child").rename_circuit("Other").remove_circ
        .add_wire(*points).add_raw_wire(*points).add_polyline(points).add_raw_polyline(points)
        .remove_wire(target=1).connect_ports(*ports).connect_net(ports)
        .disconnect_net(1, endpoints=ports).reroute_nets(1, components=[{"id":2}])
+       .synthesize_circuit(name="Synth", inputs=["A"], outputs=["Y"], table={"Y":"10"})
        .route_nets(1, [{"endpoints":ports}]).layout_circuit(1, wire_action="clear")
        .set_appearance().update_appearance(materialize_default=True, bindings=[
            {"pin":{"id":1}, "position":[100,110]}, {"pin":{"id":3}, "position":[160,110]}
@@ -2187,6 +2190,21 @@ with s.Client(sys.argv[1], root=".") as client, client.create("plan.lrs") as pro
             raise AssertionError(op)
         assert plan["proposal"]["op"] == builder.pop_plan()["op"] == op["op"]
         plans.add(op["op"])
+    assert project.snapshot() == before
+    columns = {"Y":[1,"0"]}
+    synthesis = s.PatchBuilder().synthesize_circuit(name="Synth", alias="cell",
+        inputs=["A"], outputs=["Y"], table=columns, form="pos", basis="nand")
+    columns["Y"].clear()
+    plan = project.plan(synthesis.pop_plan(), inspect=["netlist","check"])
+    assert plan["proposal"]["outputs"][0]["expression"] == "~A"
+    assert plan["check"]["summary"]["errors"] == 0 and len(plan["netlist"]["circuits"]) == 2
+    with project.edit(dry_run=True, guard={"revision":plan["base_revision"]}) as batch:
+        batch.patch.append(plan["resolved_op"])
+        batch.circuit("cell").synthesize(replace=True, inputs=["A"], outputs=["Y"], expressions={"Y":"A"})
+    created, rebuilt = batch.result["changes"]
+    assert created == plan["proposal"] and rebuilt["replaced"]
+    assert rebuilt["inputs"][0]["agent_id"] == created["inputs"][0]["agent_id"]
+    assert rebuilt["outputs"][0]["expression"] == "A" and "form" not in rebuilt
     assert project.snapshot() == before
     for by_port in (False, True):
         low = s.PatchBuilder()
@@ -2254,6 +2272,20 @@ disconnect:s.DisconnectNetOp={"op":"disconnect_net","circuit_agent_id":"k-exampl
 move:s.RerouteMove={"target":{"id":2},"position":{"x":{"of":{"id":1},"feature":"anchor","delta":200},"y":80},"facing":"north"}
 reroute:s.RerouteNetsOp={"op":"reroute_nets","circuit_alias":"sheet","moves":[move],"net_overrides":[{"endpoint":{"id":1,"port":0},"waypoints":[[60,80]]}]}
 p.append(disconnect).append(reroute).disconnect_net(1,components=[{"id":2}]).reroute_nets(1,moves=[move],order="optimized")
+create:s.SynthesizeCircuitOp={"op":"synthesize_circuit","name":"X","alias":"x","inputs":["A"],"outputs":["F"],"table":{"F":[0,"-"]},"form":"pos"}
+rebuild:s.PlanOp={"op":"synthesize_circuit","circuit_agent_id":"k-example","replace":True,"inputs":["A"],"outputs":["F"],"expressions":{"F":"~A"}}
+p.append(create).synthesize_circuit(name="Child",inputs=["A"],outputs=["Y"],table={"Y":[1,"0"]},basis="nand",form="sop")
+p.synthesize_circuit(owner="x",replace=True,inputs=["A"],outputs=["F"],expressions={"F":"A"},two_input_only=True)
+def synthesis(project:s.Project, sheet:s.CircuitBuilder, change:s.PatchChange)->None:
+    sheet.synthesize(replace=True,inputs=["A"],outputs=["F"],table={"F":"01"})
+    sheet.synthesize(replace=True,inputs=["A"],outputs=["F"],expressions={"F":"~A"})
+    plan=project.plan(create,inspect=["netlist"])
+    if "resolved_op" in plan: p.append(plan["resolved_op"])
+    if "netlist" in plan: net:s.NetlistResult=plan["netlist"]
+    if change["op"]=="synthesize_circuit":
+        output:s.SynthesisOutput=change["outputs"][0]
+        count:int=change["counts"]["gates"]
+        if "form" in change: form:s.SynthesisForm=change["form"]
 def selective(project:s.Project, sheet:s.CircuitBuilder, change:s.PatchChange)->None:
     gate=sheet.component(2)
     sheet.disconnect_net(endpoints=[gate[0]])
@@ -2497,6 +2529,19 @@ p.write_rom(1,address=0,mode="overlay")
 p.write_rom(1,address=0,mode="overlay",words=[1],hex_path="a")
 p.route_nets(1,[],policy={"invalid":True})
 p.disconnect_net(1)
+p.synthesize_circuit(name="X",inputs=["A"],outputs=["Y"])
+p.synthesize_circuit(name="X",inputs=["A"],outputs=["Y"],table={"Y":"01"},expressions={"Y":"A"})
+p.synthesize_circuit(name="X",inputs=["A"],outputs=["Y"],expressions={"Y":"A"},form="sop")
+p.synthesize_circuit(name="X",inputs=["A"],outputs=["Y"],table={"Y":"01"},basis="nor")
+p.synthesize_circuit(name="X",inputs=["A"],outputs=["Y"],table={"Y":[2,0]})
+p.synthesize_circuit(owner=1,inputs=["A"],outputs=["Y"],table={"Y":"01"})
+p.synthesize_circuit(owner=1,replace=False,inputs=["A"],outputs=["Y"],table={"Y":"01"})
+p.synthesize_circuit(name="X",replace=True,inputs=["A"],outputs=["Y"],table={"Y":"01"})
+def bad_sheet(sheet:s.CircuitBuilder)->None: sheet.synthesize(inputs=["A"],outputs=["Y"],table={"Y":"01"})
+def bad_form(sheet:s.CircuitBuilder)->None: sheet.synthesize(replace=True,inputs=["A"],outputs=["Y"],expressions={"Y":"A"},form="pos")
+bad_target:s.PatchOp={"op":"synthesize_circuit","circuit":1,"inputs":["A"],"outputs":["F"],"table":{"F":"10"}}
+bad_cover:s.PlanOp={"op":"synthesize_circuit","name":"X","inputs":["A"],"outputs":["F"],"expressions":{"F":"A"},"form":"sop"}
+bad_spec:s.SynthesizeCircuitOp={"op":"synthesize_circuit","name":"X","inputs":["A"],"outputs":["F"],"expressions":{"F":"A"},"table":{"F":"01"}}
 p.disconnect_net(1,components=[{"label":"Gate"}])
 p.disconnect_net(1,endpoints=[{"id":1}])
 p.reroute_nets(1)
