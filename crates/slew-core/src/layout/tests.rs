@@ -436,3 +436,94 @@ fn w2_header_reserves_vertical_space_and_respects_a_later_x_lock() {
     assert!(r.placements[&left].bounds.1.x < r.placements[&right].bounds.0.x);
     check(&c);
 }
+
+#[test]
+fn relative_blocks_honor_pins_edges_spacing_and_forbidden_zones() {
+    for axis in [Axis::X, Axis::Y] {
+        for edge in [
+            AlignEdge::Anchor,
+            AlignEdge::Min,
+            AlignEdge::Center,
+            AlignEdge::Max,
+        ] {
+            for mode in [DistributeMode::Gap, DistributeMode::Pitch] {
+                let mut c = Circuit::default();
+                let ids: Vec<_> = (0..4).map(|_| add(&mut c, Kind::Pin)).collect();
+                let pos = Point::new(-100, 120);
+                c.components[1].position = pos;
+                let cfg = LayoutConfig {
+                    pinned: vec![ids[1]],
+                    align: vec![AlignConstraint {
+                        axis,
+                        edge,
+                        members: ids.clone(),
+                    }],
+                    distribute: vec![DistributeConstraint {
+                        axis: if axis == Axis::X { Axis::Y } else { Axis::X },
+                        mode,
+                        spacing: 80,
+                        members: ids,
+                    }],
+                    ..Default::default()
+                };
+                layout_circuit(&mut c, &cfg, None).unwrap();
+                check(&c);
+                assert_eq!(c.components[1].position, pos);
+                let along = |p: Point| if axis == Axis::X { p.x } else { p.y };
+                let across = |p: Point| if axis == Axis::X { p.y } else { p.x };
+                for pair in c.components.windows(2) {
+                    let (a, b) = (&pair[0], &pair[1]);
+                    assert_eq!(along(a.position), along(pos));
+                    if mode == DistributeMode::Pitch {
+                        assert_eq!(across(b.position) - across(a.position), 80);
+                    } else {
+                        assert!(across(b.grid_bounds().0) - across(a.grid_bounds().1) >= 80);
+                    }
+                }
+            }
+        }
+    }
+    let mut c = Circuit::default();
+    let ids: Vec<_> = (0..3).map(|_| add(&mut c, Kind::Button)).collect();
+    let mut cfg = LayoutConfig {
+        align: vec![AlignConstraint {
+            axis: Axis::X,
+            edge: AlignEdge::Anchor,
+            members: ids.clone(),
+        }],
+        distribute: vec![DistributeConstraint {
+            axis: Axis::Y,
+            mode: DistributeMode::Pitch,
+            spacing: 100,
+            members: ids.clone(),
+        }],
+        keepouts: vec![(Point::new(30, 210), Point::new(120, 300))],
+        ..Default::default()
+    };
+    layout_circuit(&mut c, &cfg, None).unwrap();
+    assert!(
+        c.components
+            .iter()
+            .all(|p| !overlaps(p.grid_bounds(), cfg.keepouts[0]))
+    );
+    let before = c.clone();
+    cfg.distribute.push(DistributeConstraint {
+        axis: Axis::Y,
+        mode: DistributeMode::Gap,
+        spacing: 10,
+        members: vec![ids[2], ids[0]],
+    });
+    let e = layout_circuit(&mut c, &cfg, None).unwrap_err();
+    assert!(
+        e.selector_paths
+            .contains(&"distribute[1].members[0]".into())
+    );
+    assert_eq!(c, before);
+    cfg.distribute.pop();
+    cfg.pinned = vec![ids[0]];
+    cfg.keepouts = vec![c.components[0].grid_bounds()];
+    assert_eq!(
+        layout_circuit(&mut c, &cfg, None).unwrap_err().field_path,
+        "keepouts[0]"
+    );
+}

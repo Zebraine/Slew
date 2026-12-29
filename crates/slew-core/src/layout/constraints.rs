@@ -11,6 +11,7 @@ pub(super) struct Rule {
     pub facing: bool,
     pub keep: bool,
     pub header: bool,
+    pub relative: bool,
     pub paths: Vec<String>,
 }
 
@@ -143,6 +144,22 @@ impl LayoutConfig {
                 ));
             }
         }
+        for (i, &(a, b)) in self.keepouts.iter().enumerate() {
+            if !supported(a) || !supported(b) || a.x > b.x || a.y > b.y {
+                return Err(LayoutError::new(
+                    format!("keepouts[{i}]"),
+                    "Use ordered rectangles within coordinate limits.",
+                ));
+            }
+        }
+        for (i, d) in self.distribute.iter().enumerate() {
+            if !(GRID..=1000).contains(&d.spacing) || d.spacing % GRID != 0 {
+                return Err(LayoutError::new(
+                    format!("distribute[{i}].spacing"),
+                    "Use grid spacing between 10 and 1000.",
+                ));
+            }
+        }
         let policy = &self.single_fanout;
         if !(GRID..=COORD_LIMIT).contains(&policy.distance) || policy.distance % GRID != 0 {
             return Err(LayoutError::new(
@@ -234,6 +251,40 @@ impl LayoutConfig {
                     "partial_columns",
                     format!("partial_columns[{i}].members[{j}]"),
                 )?;
+            }
+        }
+        for (key, members) in self
+            .align
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (format!("align[{i}]"), &a.members))
+            .chain(
+                self.distribute
+                    .iter()
+                    .enumerate()
+                    .map(|(i, d)| (format!("distribute[{i}]"), &d.members)),
+            )
+        {
+            if members.len() < 2 {
+                return Err(rules.error(
+                    format!("{key}.members"),
+                    "Select at least two distinct components.",
+                    members,
+                ));
+            }
+            let mut seen = BTreeSet::new();
+            for (i, &id) in members.iter().enumerate() {
+                let path = format!("{key}.members[{i}]");
+                if !seen.insert(id) || !parts.contains_key(&id) {
+                    return Err(rules.error(
+                        path,
+                        "Select distinct components on this sheet.",
+                        &[id],
+                    ));
+                }
+                let r = rules.0.get_mut(&id).unwrap();
+                r.relative = true;
+                r.paths.push(path);
             }
         }
         for (&id, p) in parts {

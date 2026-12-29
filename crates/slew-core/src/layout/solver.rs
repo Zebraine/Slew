@@ -1,6 +1,7 @@
 //! Ordered columns use intervals of feasible anchors. Reserve space backwards
 //! from locked rows and columns, then jump past occupied rectangles forwards.
 use super::*;
+mod relative;
 
 type Limit = Option<(i32, Id)>;
 
@@ -8,9 +9,10 @@ fn floor(v: i32) -> i32 {
     v.div_euclid(GRID) * GRID
 }
 
-fn local(p: &Component) -> Bounds {
-    let (a, b) = p.grid_bounds();
-    (a - p.position, b - p.position)
+struct Obstacle {
+    id: Option<Id>,
+    bounds: Bounds,
+    keepout: Option<usize>,
 }
 
 fn earlier(a: Limit, b: Limit) -> Limit {
@@ -47,6 +49,39 @@ impl<'a> Solver<'a> {
         }
     }
 
+    fn bounds(&self, p: &Component) -> Bounds {
+        let mut bounds = p.grid_bounds();
+        let mut include = |(a, b): Bounds| {
+            bounds.0.x = bounds.0.x.min(a.x);
+            bounds.0.y = bounds.0.y.min(a.y);
+            bounds.1.x = bounds.1.x.max(b.x);
+            bounds.1.y = bounds.1.y.max(b.y);
+        };
+        if self.cfg.avoid_labels {
+            include(p.visual_bounds());
+            for label in p.estimated_labels() {
+                include(label.bounds);
+            }
+        }
+        let extent = if self.parts[&p.id].facing == p.facing {
+            self.cfg.visual_extents.get(&p.id)
+        } else {
+            self.cfg
+                .rotated_extents
+                .get(&p.id)
+                .and_then(|v| v.iter().find(|(f, _)| *f == p.facing).map(|(_, b)| b))
+        };
+        if let Some(&(a, b)) = extent {
+            include((a + p.position, b + p.position));
+        }
+        bounds
+    }
+
+    fn local(&self, p: &Component) -> Bounds {
+        let (a, b) = self.bounds(p);
+        (a - p.position, b - p.position)
+    }
+
     fn conflict(
         &self,
         id: Id,
@@ -70,19 +105,34 @@ impl<'a> Solver<'a> {
             e.bounds.push(
                 self.placements
                     .get(&other)
-                    .map_or_else(|| self.parts[&other].grid_bounds(), |p| p.bounds),
+                    .map_or_else(|| self.bounds(self.parts[&other]), |p| p.bounds),
             );
         }
         e.probes = self.probes;
         e
     }
 
-    fn collision(&mut self, id: Id, bounds: Bounds) -> Result<Option<(Id, Bounds)>> {
-        for (&other, p) in &self.placements {
+    fn collision(&mut self, id: Id, bounds: Bounds) -> Result<Option<Obstacle>> {
+        let reserved = self.placements.iter().map(|(&id, p)| Obstacle {
+            id: Some(id),
+            bounds: p.bounds,
+            keepout: None,
+        });
+        let forbidden = self
+            .cfg
+            .keepouts
+            .iter()
+            .enumerate()
+            .map(|(i, &bounds)| Obstacle {
+                id: None,
+                bounds,
+                keepout: Some(i),
+            });
+        for obstacle in forbidden.chain(reserved) {
             if self.probes == SEARCH_LIMIT {
                 return Err(self.conflict(
                     id,
-                    Some(other),
+                    obstacle.id,
                     bounds,
                     "both",
                     self.rules.0[&id].path("x"),
@@ -90,11 +140,35 @@ impl<'a> Solver<'a> {
                 ));
             }
             self.probes += 1;
-            if overlaps(p.bounds, bounds) {
-                return Ok(Some((other, p.bounds)));
+            if overlaps(obstacle.bounds, bounds) {
+                return Ok(Some(obstacle));
             }
         }
         Ok(None)
+    }
+
+    fn blocked(
+        &self,
+        id: Id,
+        obstacle: &Obstacle,
+        bounds: Bounds,
+        axis: &'static str,
+        message: &'static str,
+    ) -> Box<LayoutError> {
+        let path = obstacle.keepout.map(|i| format!("keepouts[{i}]"));
+        let mut error = self.conflict(
+            id,
+            obstacle.id,
+            bounds,
+            axis,
+            path.as_deref()
+                .unwrap_or_else(|| self.rules.0[&id].path(axis)),
+            message,
+        );
+        if path.is_some() {
+            error.bounds.push(obstacle.bounds);
+        }
+        error
     }
 
     // All callers have checked collisions. No document mutation until solve succeeds.
@@ -173,7 +247,7 @@ impl<'a> Solver<'a> {
         let mut next: Limit = None;
         for (i, &id) in column.iter().enumerate().rev() {
             let p = self.parts[&id];
-            let (a, b) = local(p);
+            let (a, b) = self.local(p);
             limits[i] = next;
             if self.rules.0[&id].y.is_some() {
                 next = Some((p.position.y + a.y, id));
@@ -202,9 +276,9 @@ impl<'a> Solver<'a> {
             for &id in col {
                 let p = self.parts[&id];
                 if self.rules.0[&id].x.is_some() {
-                    locked = earlier(locked, Some((p.grid_bounds().0.x, id)));
+                    locked = earlier(locked, Some((self.bounds(p).0.x, id)));
                 } else {
-                    let (a, b) = local(p);
+                    let (a, b) = self.local(p);
                     width = width.max(ceil(-a.x) + b.x);
                 }
             }
@@ -230,7 +304,7 @@ impl<'a> Solver<'a> {
     ) -> Result<Point> {
         let p = self.parts[&id];
         let r = &self.rules.0[&id];
-        let (a, b) = local(p);
+        let (a, b) = self.local(p);
         let mut anchor = Point::new(ceil(start.x - a.x), ceil(start.y - a.y));
         if r.x.is_some() {
             anchor.x = p.position.x
@@ -292,11 +366,12 @@ impl<'a> Solver<'a> {
                     ));
                 }
             }
-            let Some((other, block)) = self.collision(id, bounds)? else {
+            let Some(obstacle) = self.collision(id, bounds)? else {
                 self.reserve(id, anchor, p.facing, bounds, reason, trial)?;
                 return Ok(bounds.1);
             };
-            trial.obstacle = Some(other);
+            trial.obstacle = obstacle.id;
+            let block = obstacle.bounds;
             let y = ceil(block.1.y + self.cfg.row_gap - a.y);
             let x = ceil(block.1.x + self.cfg.column_gap - a.x);
             next_x = Some(next_x.map_or(x, |prev| prev.min(x)));
@@ -321,12 +396,11 @@ impl<'a> Solver<'a> {
                 } else {
                     "x"
                 };
-                return Err(self.conflict(
+                return Err(self.blocked(
                     id,
-                    Some(other),
+                    &obstacle,
                     bounds,
                     axis,
-                    r.path(axis),
                     "No free interval for this component.",
                 ));
             }
@@ -370,7 +444,7 @@ impl<'a> Solver<'a> {
         let mut axis = "both";
         for &offset in &policy.offsets {
             part.position = anchor + direction.transform(Point::new(-policy.distance, offset));
-            let bounds = part.grid_bounds();
+            let bounds = self.bounds(&part);
             let pos = part.position;
             axis = "both";
             if r.x.is_some() && pos.x != source.position.x {
@@ -385,8 +459,8 @@ impl<'a> Solver<'a> {
                 trial.fallback = Some("coordinate_limit");
             } else if header_bottom.is_some_and(|bottom| bounds.0.y < bottom) {
                 trial.fallback = Some("header");
-            } else if let Some((other, _)) = self.collision(id, bounds)? {
-                trial.obstacle = Some(other);
+            } else if let Some(obstacle) = self.collision(id, bounds)? {
+                trial.obstacle = obstacle.id;
                 trial.fallback = Some("collision");
             } else {
                 trial.offset = Some(offset);
@@ -407,7 +481,7 @@ impl<'a> Solver<'a> {
             return Err(self.conflict(
                 id,
                 trial.obstacle.or(Some(target.0)),
-                part.grid_bounds(),
+                self.bounds(&part),
                 axis,
                 path,
                 "No permitted nearby placement.",
@@ -426,14 +500,13 @@ impl<'a> Solver<'a> {
         ) {
             let p = self.parts[&id];
             let r = &self.rules.0[&id];
-            let bounds = p.grid_bounds();
-            if let Some((other, _)) = self.collision(id, bounds)? {
-                return Err(self.conflict(
+            let bounds = self.bounds(p);
+            if let Some(obstacle) = self.collision(id, bounds)? {
+                return Err(self.blocked(
                     id,
-                    Some(other),
+                    &obstacle,
                     bounds,
                     "both",
-                    r.path("x"),
                     "Fixed component bounds overlap.",
                 ));
             }
@@ -471,12 +544,17 @@ impl<'a> Solver<'a> {
             top = top.max(ceil(end.y + cfg.row_gap));
         }
         let header = (!headers.is_empty()).then_some(top);
+        let relative = self.relative(columns, header)?;
         let mut nearby = BTreeMap::new();
         let mut lane = 0;
         if cfg.single_fanout.mode != FanoutMode::Flow {
             for (&id, &target) in ties {
                 let r = &self.rules.0[&id];
-                if let Some(field) = &r.column {
+                if let Some(field) = r
+                    .column
+                    .as_ref()
+                    .or_else(|| r.relative.then(|| r.paths.last().unwrap()))
+                {
                     if cfg.single_fanout.mode == FanoutMode::Nearby {
                         return Err(self.rules.error(
                             field,
@@ -486,7 +564,7 @@ impl<'a> Solver<'a> {
                     }
                     continue;
                 }
-                let (a, b) = local(self.parts[&id]);
+                let (a, b) = self.local(self.parts[&id]);
                 if cfg.single_fanout.mode == FanoutMode::NearbyOrFlow {
                     lane = lane.max(ceil(b.x - a.x) + GRID);
                 }
@@ -500,7 +578,7 @@ impl<'a> Solver<'a> {
         loop {
             let mut active = columns.to_vec();
             for col in &mut active {
-                col.retain(|id| !nearby.contains_key(id))
+                col.retain(|id| !nearby.contains_key(id) && !relative.contains(id))
             }
             let mut fallback = self.flow(&active, header, lane, &forced, ties)?;
             let mut remaining = Vec::new();
@@ -520,7 +598,7 @@ impl<'a> Solver<'a> {
                 nearby.retain(|id, _| !forced.contains_key(id));
                 self.placements.retain(|id, _| {
                     let rule = &self.rules.0[id];
-                    rule.pinned || rule.keep || rule.header
+                    rule.pinned || rule.keep || rule.header || relative.contains(id)
                 });
                 continue;
             }
@@ -534,6 +612,15 @@ impl<'a> Solver<'a> {
                 let end = self.place(id, fallback, next_band, None, "fallback", trial)?;
                 fallback.y = ceil(end.y + cfg.row_gap);
                 active[1].push(id);
+            }
+            for (col, original) in active.iter_mut().zip(columns.iter()) {
+                for (i, id) in original
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, id)| relative.contains(id))
+                {
+                    col.insert(i.min(col.len()), *id);
+                }
             }
             columns.swap_with_slice(&mut active);
             return Ok(());

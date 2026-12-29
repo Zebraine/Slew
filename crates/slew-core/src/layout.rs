@@ -71,6 +71,46 @@ pub struct PartialColumn {
     pub members: Vec<Id>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Axis {
+    X,
+    Y,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AlignEdge {
+    #[default]
+    Anchor,
+    Min,
+    Center,
+    Max,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DistributeMode {
+    #[default]
+    Pitch,
+    Gap,
+}
+
+#[derive(Clone, Debug)]
+pub struct AlignConstraint {
+    pub axis: Axis,
+    pub edge: AlignEdge,
+    pub members: Vec<Id>,
+}
+
+#[derive(Clone, Debug)]
+pub struct DistributeConstraint {
+    pub axis: Axis,
+    pub mode: DistributeMode,
+    pub spacing: i32,
+    pub members: Vec<Id>,
+}
+
 #[derive(Clone, Debug)]
 pub struct LayoutConfig {
     pub origin: Point,
@@ -86,6 +126,14 @@ pub struct LayoutConfig {
     pub keep_facing: Vec<Id>,
     pub columns: Option<Vec<Vec<Id>>>,
     pub partial_columns: Option<Vec<PartialColumn>>,
+    pub align: Vec<AlignConstraint>,
+    pub distribute: Vec<DistributeConstraint>,
+    pub keepouts: Vec<(Point, Point)>,
+    /// Local visual bounds supplied by a host, relative to the current anchor.
+    pub visual_extents: BTreeMap<Id, (Point, Point)>,
+    /// Alternative local bounds for sources eligible for nearby rotation.
+    pub rotated_extents: BTreeMap<Id, Vec<(Facing, Bounds)>>,
+    pub avoid_labels: bool,
 }
 
 impl Default for LayoutConfig {
@@ -104,6 +152,12 @@ impl Default for LayoutConfig {
             keep_facing: vec![],
             columns: None,
             partial_columns: None,
+            align: vec![],
+            distribute: vec![],
+            keepouts: vec![],
+            visual_extents: BTreeMap::new(),
+            rotated_extents: BTreeMap::new(),
+            avoid_labels: false,
         }
     }
 }
