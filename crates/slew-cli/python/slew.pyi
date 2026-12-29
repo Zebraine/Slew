@@ -2911,7 +2911,7 @@ class ExplanationCandidate(TypedDict):
     target: Watch
 
 class CaptureConfig(TypedDict, total=False):
-    """Keep 1–256 boundaries with watched signals, abnormal changes or both."""
+    """Keep recent boundaries and optionally retain changes across quiet ticks."""
 
     window: int
     watch: Sequence[Watch]
@@ -2919,6 +2919,9 @@ class CaptureConfig(TypedDict, total=False):
     path: Sequence[Selector]
     scope: Literal["circuit", "subtree"]
     max_changes: int
+    edge_summary: bool
+    max_edges: int
+    include_table: bool
 
 class CaptureTerminal(TypedDict):
     """Resolved port identity within the runtime's fixed hierarchy."""
@@ -2957,7 +2960,53 @@ class AbnormalChange(_Transition):
     issues_before: list[SignalIssueKind]
     issues_after: list[SignalIssueKind]
 
-class CaptureSummary(TypedDict):
+class EdgeSignalSummary(CaptureTerminal):
+    """A watch's identity, binary endpoints and total transitions since the baseline."""
+
+    index: int
+    label: str
+    port_name: str
+    bits: int
+    initial: str
+    final: str
+    transitions: int
+
+class SignalEdge(TypedDict):
+    """One change in four-state binary, indexed into EdgeSummary.signals."""
+
+    signal: int
+    before: str
+    after: str
+
+class EdgeEvent(_BoundaryTime):
+    """Changes at one committed boundary, in watch order."""
+
+    changes: list[SignalEdge]
+
+class _EdgeTable(TypedDict, total=False):
+    """Compact text included only when include_table is true."""
+
+    table: str
+
+class EdgeSummary(_EdgeTable):
+    """Sparse events and cumulative counters, including evicted transitions."""
+
+    signals: list[EdgeSignalSummary]
+    initial_stamp: _BoundaryTime
+    events: list[EdgeEvent]
+    boundaries_observed: int
+    total_edges: int
+    retained_edges: int
+    dropped_edges: int
+    max_edges: int
+    truncated: bool
+
+class _CaptureEdges(TypedDict, total=False):
+    """Present only when edge_summary is enabled."""
+
+    edge_summary: EdgeSummary
+
+class CaptureSummary(_CaptureEdges):
     """Bounded runtime observations in chronological order."""
 
     window: int
@@ -2983,7 +3032,7 @@ class HistoryTransition(_Transition, _ChangeIssues):
     node_ids: list[int]
 
 class ExplanationHistory(TypedDict):
-    """Evidence from the retained boundaries of this runtime only."""
+    """Evidence from this runtime's retained boundaries and watched changes."""
 
     mode: Literal["recent"]
     evidence: Literal["bounded_committed_history"]

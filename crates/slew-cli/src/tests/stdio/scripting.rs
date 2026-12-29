@@ -1389,6 +1389,46 @@ with s.managed() as ctx,ctx.client.open("counter.lrs") as project:
 }
 
 #[test]
+fn a6_cli_and_managed_sdk_project_the_same_edge_table() {
+    let fixture = Fixture::new();
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs"),
+        fixture.0.join("counter.lrs"),
+    )
+    .unwrap();
+    let run = fixture.run(&[
+        "sim",
+        "run",
+        "counter.lrs",
+        "--ticks",
+        "6",
+        "--capture",
+        r#"{"window":1,"watch":[3],"edge_summary":true,"max_edges":2,"include_table":true}"#,
+    ]);
+    let table = &run["data"]["capture"]["edge_summary"]["table"];
+    assert_eq!(
+        table,
+        "@0 init Count=0x0\n@3 Count:0x1->0x2\n@5 Count:0x2->0x3\n# truncated: dropped 1 earlier edges"
+    );
+    fs::write(fixture.0.join("edges.py"),r#"
+import slew as s
+with s.managed() as ctx, ctx.client.open("counter.lrs") as project:
+    sim = project.simulation
+    config: s.CaptureConfig = {"window":1, "watch":[3], "edge_summary":True, "max_edges":2, "include_table":True}
+    sim.open(capture=config)
+    edges: s.EdgeSummary = sim.run(6)["capture"]["edge_summary"]
+    assert sim.state()["capture"]["edge_summary"] == edges
+    assert edges["signals"][0]["transitions"] == 3
+    assert edges["events"][0]["changes"] == [{"signal":0,"before":"0001","after":"0010"}]
+    assert sim.explain(3, history="recent")["history"]["target_transitions"][0]["tick"] == 3
+    print(edges["table"])
+"#).unwrap();
+    let reply = fixture.run(&["run", "edges.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["data"]["stdout"].as_str().unwrap().trim(), table);
+}
+
+#[test]
 fn guarded_sdk_preview_and_programming_use_final_geometry() {
     let fixture = Fixture::new();
     fs::write(fixture.0.join("review.py"),r#"
@@ -2478,14 +2518,24 @@ def verification(sim:s.Simulation, preview:bool)->None:
     if choice["plan_only"] is False:
         ok:bool=choice["equivalent"]
 def history(sim:s.Simulation)->None:
-    config:s.CaptureConfig={"window":4,"watch":[{"id":2,"port":"q"}],"scope":"subtree","abnormal_changes":True}
+    config:s.CaptureConfig={"window":4,"watch":[{"id":2,"port":"q"}],"scope":"subtree","abnormal_changes":True,"edge_summary":True,"max_edges":64,"include_table":True}
     opts:s.ExplanationOptions={"history":"recent","selection":"first_unmatched_leaf"}
     sim.open(capture=config)
-    run=sim.run(1,capture={"abnormal_changes":True})
+    run=sim.run(1,capture=config)
     if "capture" in run:
         summary:s.CaptureSummary=run["capture"]
         change:s.AbnormalChange=summary["abnormal_changes"][0]
         issue:s.SignalIssueKind=change["issue"]
+        if "edge_summary" in summary:
+            edges:s.EdgeSummary=summary["edge_summary"]
+            event:s.EdgeEvent=edges["events"][0]
+            edge:s.SignalEdge=event["changes"][0]
+            signal:s.EdgeSignalSummary=edges["signals"][edge["signal"]]
+            final:str=signal["final"]
+            initial_tick:int=edges["initial_stamp"]["tick"]
+            count:int=edges["retained_edges"]+edges["dropped_edges"]
+            if "table" in edges:
+                table:str=edges["table"]
     graph=sim.explain(1,history="recent")
     boundary:s.ExplanationStop|None=graph["nodes"][0]["stop"]
     if "history" in graph:
@@ -2644,6 +2694,14 @@ def bad_counts(p:s.EquivalencePlan)->str: return p["planned_vectors"]["samples"]
 bad_capture:s.CaptureConfig={"watch":[{"port":None}]}
 bad_scan:s.CaptureConfig={"scope":"all"}
 bad_changes:s.CaptureConfig={"abnormal_changes":1}
+bad_edges:s.CaptureConfig={"edge_summary":1}
+bad_max_edges:s.CaptureConfig={"max_edges":None}
+bad_table:s.CaptureConfig={"include_table":"yes"}
+def wrong_summary(c:s.CaptureSummary)->None: c["edge_summary"]=True
+def wrong_event(e:s.EdgeEvent)->str: return e["step"]
+def wrong_edge(e:s.SignalEdge)->None: e["before"]=None
+def wrong_signal(sg:s.EdgeSignalSummary)->int: return sg["final"]
+def wrong_table(e:s.EdgeSummary)->None: e["table"]=None
 bad_selection:s.ExplanationOptions={"selection":"auto"}
 def bad_history(sim:s.Simulation)->None: sim.explain(1,history="full")
 def bad_boundary(n:s.ExplanationNode)->None: n["stop"]="other"
