@@ -2,6 +2,7 @@
 //! Apply a successful plan with Circuit::add_wire and Circuit::add_component.
 mod attempts;
 mod batch;
+mod clearance;
 pub use attempts::{Attempt, Attempts};
 mod diagnostics;
 mod guide;
@@ -16,8 +17,8 @@ pub use batch::{
     TunnelMode, route_batch, route_batch_ordered,
 };
 pub use diagnostics::{
-    ComponentOverlap, CrossingPoint, DanglingWireEnd, LayoutDiagnostics, UnconnectedPort,
-    WireBodyCollision,
+    BoundaryHuggingWire, ComponentOverlap, CrossingPoint, DanglingWireEnd, LayoutDiagnostics,
+    UnconnectedPort, WireBodyCollision,
 };
 pub use guide::{RouteCorner, RouteGuide, RouteMode, RouteTrunk, RouteWaypoint, verify_taps};
 pub use metrics::{CircuitMetrics, NetMetrics};
@@ -330,6 +331,7 @@ struct Layout<'a> {
     circuit: &'a Circuit,
     nets: &'a Connectivity<'a>,
     pins: BTreeMap<Point, usize>,
+    normals: BTreeMap<Point, Facing>,
     wires: WireIndex<'a>,
     bodies: Vec<(Id, Rect)>,
     keepouts: Vec<(Rect, bool)>,
@@ -360,6 +362,11 @@ impl<'a> Layout<'a> {
             body_index,
             keepout_index: Columns::default(),
             nets,
+            normals: nets
+                .terminals
+                .iter()
+                .filter_map(|t| Some((t.point, t.component.port_side(t.index)?)))
+                .collect(),
             pins: nets.terminals.iter().map(|t| (t.point, t.net)).collect(),
             wires: WireIndex::new(&circuit.wires),
             bodies,
@@ -418,24 +425,8 @@ impl<'a> Layout<'a> {
     }
 
     fn blocking_bodies(&self, a: Point, b: Point) -> impl Iterator<Item = usize> {
-        let edge = Rect::new(a, b);
-        self.body_candidates(edge).filter(move |&i| {
-            let (_, body) = self.bodies[i];
-            if edge.max.x <= body.min.x
-                || edge.min.x >= body.max.x
-                || edge.max.y <= body.min.y
-                || edge.min.y >= body.max.y
-            {
-                return false;
-            }
-            // Some terminal bounds include padding (e.g. a splitter). Permit
-            // only a single step clearing its own body, never a path through it.
-            let port = match (body.inside(a), body.inside(b)) {
-                (true, false) => a,
-                (false, true) => b,
-                _ => return true,
-            };
-            !self.owns_port(i, port)
+        self.body_candidates(Rect::new(a, b)).filter(move |&i| {
+            clearance::blocks_body(a, b, self.bodies[i].1, |p| self.owns_port(i, p))
         })
     }
 }

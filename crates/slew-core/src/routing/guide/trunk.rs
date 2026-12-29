@@ -188,7 +188,11 @@ impl search::Leg<'_> {
                 })
             })
         };
-        for corner in [RouteCorner::Hv, RouteCorner::Vh] {
+        let mut corners = [RouteCorner::Hv, RouteCorner::Vh];
+        if guide.corner == RouteCorner::Auto && !self.layout.preferred_horizontal(start, at) {
+            corners.reverse();
+        }
+        for corner in corners {
             if guide.mode == RouteMode::Direct
                 && !matches!(guide.corner, RouteCorner::Auto)
                 && guide.corner != corner
@@ -227,16 +231,21 @@ impl search::Leg<'_> {
             .map(|goal| goal.nearest(start))
             .min_by_key(|&p| (metrics::length(p, start), p))
             .expect("nonempty trunk");
-        let point = match self.direct(start, target, guide.corner) {
-            Ok(path) => return Ok(path),
-            Err(point) => point,
-        };
-        let blocked = RouteError::BlockedAt {
-            blocker: Box::new(point),
-            waypoint: None,
-        };
-        if guide.mode == RouteMode::Direct {
-            return Err(blocked);
+        match self.direct(start, target, guide.corner) {
+            Ok(path)
+                if guide.mode == RouteMode::Direct
+                    || self.connected.len() == 1
+                    || !path.iter().any(|&(a, b)| self.layout.hugs_any_body(a, b)) =>
+            {
+                return Ok(path);
+            }
+            Err(point) if guide.mode == RouteMode::Direct => {
+                return Err(RouteError::BlockedAt {
+                    blocker: Box::new(point),
+                    waypoint: None,
+                });
+            }
+            _ => {}
         }
         let starts = if exact {
             BTreeSet::from([start])
@@ -262,7 +271,10 @@ impl search::Leg<'_> {
         let a = *junctions.first().unwrap();
         let b = *junctions.last().unwrap();
         match self.check_segment(a, b) {
-            Ok(()) => return Ok(vec![(a, b)]),
+            Ok(()) if guide.mode == RouteMode::Direct || !self.layout.hugs_any_body(a, b) => {
+                return Ok(vec![(a, b)]);
+            }
+            Ok(()) => {}
             Err(point) if guide.mode == RouteMode::Direct => {
                 return Err(RouteError::BlockedAt {
                     blocker: Box::new(point),
@@ -277,7 +289,9 @@ impl search::Leg<'_> {
         let mut spine = Vec::new();
         let mut previous = a;
         for &next in junctions.iter().skip(1) {
-            if self.check_segment(previous, next).is_err() {
+            if self.check_segment(previous, next).is_err()
+                || self.layout.hugs_any_body(previous, next)
+            {
                 self.goals = vec![Rect::new(next, next)];
                 let path = self
                     .guided_path(

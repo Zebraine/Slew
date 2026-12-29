@@ -1,6 +1,7 @@
 use super::*;
 use crate::Wire;
 
+mod clearance;
 mod diagnostics;
 mod guided;
 mod trunk;
@@ -33,7 +34,7 @@ fn routes_around_an_ic_and_coalesces_steps() {
     let (min, max) = rom.grid_bounds();
     c.add_component(rom);
     let plan = route(&c, &ports, RouteStyle::Wire, None).unwrap();
-    assert_eq!(plan.wires.len(), 3);
+    assert_eq!(plan.wires.len(), 5); // Leave both port faces before turning.
     assert_eq!(
         plan.wires,
         route(&c, &ports, RouteStyle::Wire, None).unwrap().wires
@@ -252,7 +253,7 @@ fn long_diagonal_route_progresses_across_a_bank_of_buses() {
         c.add_wire(Point::new(x, -500), Point::new(x, 5500));
     }
     let plan = route(&c, &ports, RouteStyle::Wire, None).unwrap();
-    assert_eq!(plan.wires.len(), 2);
+    assert_eq!(plan.wires.len(), 3);
     apply(&mut c, plan);
     let nets = c.connectivity();
     assert_eq!(nets.terminals[0].net, nets.terminals[1].net);
@@ -269,7 +270,7 @@ fn bends_keep_foreign_pin_exits_open_when_both_elbows_are_clear() {
         ];
         pin(&mut c, x, y, facing);
         let plan = route(&c, &ports, RouteStyle::Wire, None).unwrap();
-        assert_eq!(plan.wires.len(), 2);
+        assert_eq!(plan.wires.len(), 3);
         let elbow = plan.wires[0].1;
         assert!(elbow.x.abs_diff(x) + elbow.y.abs_diff(y) > GRID as u32);
     }
@@ -472,7 +473,7 @@ fn six_hundred_local_nets() {
     let batch = route_batch(&c, &jobs, &BatchConfig::default()).unwrap();
     assert_eq!(batch.nets.len(), 600);
     assert_eq!(batch.total_crossings, 0);
-    assert!(batch.nets.iter().all(|r| r.route.wires.len() == 2));
+    assert!(batch.nets.iter().all(|r| r.route.wires.len() == 3));
 }
 
 #[test]

@@ -7,6 +7,7 @@ const TURN: u64 = 15;
 const CROSSING: u64 = 8;
 #[derive(Clone, Copy)]
 pub(super) struct Costs<'a> {
+    pub allow_boundary_hug: bool,
     pub crossing: u64,
     pub turn: u64,
     pub history: Option<&'a BTreeMap<Point, u64>>,
@@ -16,6 +17,7 @@ pub(super) struct Costs<'a> {
 impl Default for Costs<'_> {
     fn default() -> Self {
         Self {
+            allow_boundary_hug: false,
             crossing: CROSSING,
             turn: TURN,
             history: None,
@@ -25,6 +27,11 @@ impl Default for Costs<'_> {
 }
 
 const PIN_TURN: u64 = 50;
+const BOUNDARY_HUG: u64 = 4_000;
+// Only used after a failed search or a plan exceeding the sheet item limit.
+// Favor a short outline run over a route that adds two extra bends per port.
+const COMPACT_BOUNDARY_HUG: u64 = 8;
+const PORT_NON_NORMAL: u64 = 250;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Dir {
@@ -291,10 +298,20 @@ impl Leg<'_> {
             }
         });
         if result.wire.is_none()
-            && let Some(i) = self.layout.blocking_bodies(a, b).next()
+            && let Some((reason, i)) = self
+                .layout
+                .blocking_bodies(a, b)
+                .next()
+                .map(|i| ("body", i))
+                .or_else(|| {
+                    self.layout
+                        .hugging_bodies(a, b)
+                        .next()
+                        .map(|i| ("body_boundary", i))
+                })
         {
             let (id, body) = self.layout.bodies[i];
-            result.reason = "body";
+            result.reason = reason;
             result.component = Some(id);
             result.bounds = Some((body.min, body.max));
             // The step end may be outside a narrow body. Report a point
@@ -375,7 +392,12 @@ impl Leg<'_> {
             goals: vec![goal],
             ..*self
         });
-        let reserve = if first.is_some() { budget / 2 } else { 0 };
+        // Keep enough of the original leg budget for tight channels with no clear exit.
+        let reserve = if first.is_some() || !self.layout.costs.allow_boundary_hug {
+            budget / 2
+        } else {
+            0
+        };
         budget -= reserve;
         let mut evidence = SearchFailure {
             reason: "window_exhausted",
@@ -389,9 +411,9 @@ impl Leg<'_> {
             destination: None,
             waypoint: None,
         };
-        for (leg, padding, extra) in [
-            (first.as_ref().unwrap_or(self), 120, 0),
-            (self, 240, reserve),
+        for (leg, padding, extra, penalize_boundary) in [
+            (first.as_ref().unwrap_or(self), 120, 0, false),
+            (self, 240, reserve, true),
         ] {
             budget += extra;
             if budget == 0 {
@@ -401,7 +423,15 @@ impl Leg<'_> {
             let area = Rect::new(window.min - delta, window.max + delta);
             evidence.window = (area.min, area.max);
             let before = budget;
-            let result = leg.search(starts, area, &mut budget, corner, &mut evidence, avoid);
+            let result = leg.search(
+                starts,
+                area,
+                &mut budget,
+                corner,
+                &mut evidence,
+                avoid,
+                penalize_boundary,
+            );
             self.layout.attempts.borrow_mut().record(
                 "search",
                 evidence.window,
@@ -444,6 +474,7 @@ impl Leg<'_> {
             .expect("nonempty tree")
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn search(
         &self,
         starts: &BTreeSet<Point>,
@@ -452,6 +483,7 @@ impl Leg<'_> {
         corner: RouteCorner,
         evidence: &mut SearchFailure,
         avoid: &BTreeSet<Point>,
+        penalize_boundary: bool,
     ) -> Option<Vec<(Point, Point)>> {
         // On long legs a broad front of nearly equal-cost paths can
         // exhaust the pop budget before reaching even a simple obstacle.
@@ -508,7 +540,38 @@ impl Leg<'_> {
                 {
                     continue;
                 }
-                let mut penalty = match self.step(p, q, axis) {
+                let step = self.step(p, q, axis).and_then(|cost| {
+                    let mut hugs = false;
+                    for i in self.layout.hugging_bodies(p, q) {
+                        // An explicit bend may request a sideways port exit. It
+                        // should not waive clearance past unrelated bodies.
+                        if corner != RouteCorner::Auto
+                            && self.layout.circuit.components[i]
+                                .ports()
+                                .into_iter()
+                                .any(|port| {
+                                    ((p.x == q.x && port.x == p.x) || (p.y == q.y && port.y == p.y))
+                                        && (starts.contains(&port) || self.distance(port) == 0)
+                                })
+                        {
+                            continue;
+                        }
+                        if self.layout.circuit.components[i].kind == Kind::Text {
+                            return Err(q);
+                        }
+                        hugs = true;
+                    }
+                    if !hugs {
+                        Ok(cost)
+                    } else if self.layout.costs.allow_boundary_hug {
+                        Ok(cost + COMPACT_BOUNDARY_HUG)
+                    } else if penalize_boundary {
+                        Ok(cost + BOUNDARY_HUG)
+                    } else {
+                        Err(q)
+                    }
+                });
+                let mut penalty = match step {
                     Ok(cost) => cost,
                     Err(at) => {
                         evidence.blocker_count += 1;
@@ -526,6 +589,26 @@ impl Leg<'_> {
                         continue;
                     }
                 };
+                // A tree search grows from the next sink back to the root.
+                if corner == RouteCorner::Auto && !self.layout.costs.allow_boundary_hug {
+                    if best[&state].1.is_none() && self.layout.non_normal(p, q) {
+                        penalty += PORT_NON_NORMAL;
+                    }
+                    // Leave space for a corridor to continue through a movable tap.
+                    if self.goals.len() == 1
+                        && self.goals[0].min != self.goals[0].max
+                        && self.goals[0].contains(q)
+                        && self
+                            .layout
+                            .body_candidates(Rect::new(q, q))
+                            .any(|i| self.layout.bodies[i].1.contains(q))
+                    {
+                        penalty += PIN_TURN;
+                    }
+                    if self.layout.non_normal(q, p) && self.distance(q) == 0 {
+                        penalty += PORT_NON_NORMAL;
+                    }
+                }
                 // A turn beside a foreign pin can seal its only exit.
                 // A straight crossing here leaves the exit usable.
                 if axis != dir

@@ -125,6 +125,7 @@ pub struct BatchRoute {
 }
 
 struct Job<'a> {
+    allow_boundary_hug: bool,
     request: &'a NetRequest,
     span: u64,
     fanout: u32,
@@ -194,6 +195,7 @@ impl BatchConfig {
             _ => (8, 15),
         };
         layout.costs = search::Costs {
+            allow_boundary_hug: job.allow_boundary_hug,
             crossing: crossing + u64::from(pass) * 80,
             turn,
             history: (pass > 0).then_some(history),
@@ -478,6 +480,7 @@ pub fn route_batch_ordered(
                 .map(|t| t.point),
         );
         jobs.push(Job {
+            allow_boundary_hug: false,
             request,
             span,
             fanout: endpoints.len() as u32,
@@ -494,11 +497,13 @@ pub fn route_batch_ordered(
             }
         });
     }
+    let initial_order = order.clone();
     let mut best: Option<Candidate> = None;
     let mut history = BTreeMap::new();
     let mut attempts = vec![Attempts::default(); jobs.len()];
     let mut stale = 0;
-    'passes: for pass in 0..config.congestion_passes.clamp(1, 16) {
+    let passes = config.congestion_passes.clamp(1, 16);
+    'passes: for pass in 0..passes {
         let mut c = circuit.clone();
         let mut owners = vec![None; c.wires.len()];
         let mut candidate = Candidate::default();
@@ -507,6 +512,13 @@ pub fn route_batch_ordered(
             .nets
             .resize_with(jobs.len(), NetRoute::default);
         if let Some(old) = &best {
+            // Once both windows have exhausted the search budget, give a
+            // blocked leg a bounded last resort on its next negotiation pass.
+            for (&i, error) in &old.blocked {
+                if matches!(error, RouteError::SearchFailed(f) if f.reason == "budget_exhausted") {
+                    jobs[i].allow_boundary_hug = true;
+                }
+            }
             if old.retry.is_empty() || stale >= 2 {
                 break;
             }
@@ -521,12 +533,20 @@ pub fn route_batch_ordered(
                     if order.len() >= 64 {
                         break;
                     }
-                    let points: Vec<_> = topology
+                    let mut points: Vec<_> = topology
                         .terminals
                         .iter()
                         .filter(|t| jobs[i].original.contains(&t.net))
                         .map(|t| t.point)
                         .collect();
+                    // A boxed-in source needs its local channel reopened. Avoid
+                    // displacing other routes near distant, reachable terminals.
+                    if let RouteError::SearchFailed(f) = &old.blocked[&i]
+                        && f.reason == "window_exhausted"
+                        && let Some(p) = f.start
+                    {
+                        points = vec![p];
+                    }
                     for (j, net) in old.plan.nets.iter().enumerate() {
                         if order.len() >= 64 {
                             break;
@@ -581,7 +601,7 @@ pub fn route_batch_ordered(
         }
         // Recover feasibility before spending search effort on crossing
         // reductions. Inflate costs only after obtaining a complete plan.
-        let negotiation = if best.as_ref().is_some_and(|b| !b.blocked.is_empty()) {
+        let negotiation = if best.as_ref().is_none_or(|b| !b.blocked.is_empty()) {
             0
         } else {
             pass
@@ -633,6 +653,25 @@ pub fn route_batch_ordered(
                     });
                 }
             }
+        }
+        // A plan with too many bends cannot be committed. Spend the remaining
+        // negotiation passes rebuilding from the unchanged input with optional
+        // clearance relaxed. Keep the same search, tap and document limits.
+        let oversized = c.wires.len() + c.components.len() > crate::MAX_CIRCUIT_ITEMS;
+        if oversized && best.as_ref().is_some_and(|b| b.blocked.is_empty()) {
+            // Do not discard a feasible plan to improve its crossing count.
+            stale += 1;
+            continue;
+        }
+        if oversized && pass + 1 < passes && jobs.iter().any(|j| !j.allow_boundary_hug) {
+            for job in &mut jobs {
+                job.allow_boundary_hug = true;
+            }
+            order.clone_from(&initial_order);
+            best = None;
+            stale = 0;
+            history.clear();
+            continue;
         }
         candidate.assess(&c, &owners, &mut history);
         candidate.retry.retain(|&i| {

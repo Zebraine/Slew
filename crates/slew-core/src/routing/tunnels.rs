@@ -116,7 +116,9 @@ impl Layout<'_> {
             Facing::West => body.min.x.abs_diff(p.x),
             Facing::North => body.min.y.abs_diff(p.y),
         });
+        let mut fallback = None;
         for dir in directions {
+            let mut hugs = false;
             let step = dir.transform(Point::new(GRID, 0));
             let mut q = p;
             for length in 1..=4 {
@@ -140,6 +142,7 @@ impl Layout<'_> {
                     foreign_net: None,
                     bounds: None,
                 };
+                hugs |= self.hugs_any_body(previous, q);
                 if let Some(i) = self.blocking_bodies(previous, q).next() {
                     let (id, body) = self.bodies[i];
                     rejection.component = Some(id);
@@ -202,6 +205,10 @@ impl Layout<'_> {
                     rejection.bounds = Some((a, b));
                     rejection.point = Rect::new(a, b).nearest(q);
                 } else {
+                    if hugs {
+                        fallback.get_or_insert(tunnel);
+                        break;
+                    }
                     self.attempts.borrow_mut().record("stub", (p, q), 0, None);
                     return Some(tunnel);
                 }
@@ -211,6 +218,11 @@ impl Layout<'_> {
                 }
             }
         }
-        None
+        if let Some(t) = &fallback {
+            self.attempts
+                .borrow_mut()
+                .record("stub", (p, t.position), 0, None);
+        }
+        fallback
     }
 }

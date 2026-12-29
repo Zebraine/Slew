@@ -395,6 +395,19 @@ impl search::Leg<'_> {
                 continue;
             }
             let waypoint = pair[1].waypoint.or(pair[0].waypoint);
+            // A parallel run to an existing connection or an aligned pinned spine
+            // must reach its exact anchors. A dogleg can double back onto the next
+            // leg or attach a branch before its selected tap.
+            let fixed = self.connected.len() == 1
+                || (guide.trunk.is_none() && guide.waypoints.is_empty() && anchors.len() > 2);
+            if fixed
+                && guide.mode == RouteMode::Guided
+                && (a.x == b.x || a.y == b.y)
+                && self.check_segment(a, b).is_ok()
+            {
+                plan.wires.push((a, b));
+                continue;
+            }
             let mut path = match guide.mode {
                 RouteMode::Guided => {
                     self.goals = vec![Rect::new(b, b)];
@@ -461,9 +474,14 @@ impl search::Leg<'_> {
             }
             Ok(path)
         };
-        let result = attempt(corner != RouteCorner::Vh);
+        let horizontal = match corner {
+            RouteCorner::Hv => true,
+            RouteCorner::Vh => false,
+            RouteCorner::Auto => self.layout.preferred_horizontal(a, b),
+        };
+        let result = attempt(horizontal);
         if corner == RouteCorner::Auto && a.x != b.x && a.y != b.y && result.is_err() {
-            attempt(false).or(result)
+            attempt(!horizontal).or(result)
         } else {
             result
         }

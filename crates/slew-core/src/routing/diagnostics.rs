@@ -6,6 +6,7 @@ use serde::Serialize;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct LayoutDiagnostics {
     pub overlapping_components: Vec<ComponentOverlap>,
+    pub boundary_hugging_wires: Vec<BoundaryHuggingWire>,
     pub wire_body_collisions: Vec<WireBodyCollision>,
     pub dangling_wire_ends: Vec<DanglingWireEnd>,
     pub unconnected_ports: Vec<UnconnectedPort>,
@@ -21,6 +22,14 @@ pub struct ComponentOverlap {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct WireBodyCollision {
+    pub wire_id: Id,
+    pub component_id: Id,
+    pub from: [i32; 2],
+    pub to: [i32; 2],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BoundaryHuggingWire {
     pub wire_id: Id,
     pub component_id: Id,
     pub from: [i32; 2],
@@ -102,6 +111,17 @@ impl Layout<'_> {
                     });
                 }
             }
+            for j in self.hugging_bodies(w.a, w.b) {
+                let c = &self.circuit.components[j];
+                if c.kind != Kind::Text {
+                    result.boundary_hugging_wires.push(BoundaryHuggingWire {
+                        wire_id: w.id,
+                        component_id: c.id,
+                        from: [w.a.x, w.a.y],
+                        to: [w.b.x, w.b.y],
+                    });
+                }
+            }
             for p in [w.a, w.b] {
                 if !self.pins.contains_key(&p) && !touches_wire(p, Some(i)) {
                     result.dangling_wire_ends.push(DanglingWireEnd {
@@ -148,6 +168,9 @@ impl Layout<'_> {
             .sort_unstable_by_key(|o| (o.a, o.b));
         result
             .wire_body_collisions
+            .sort_unstable_by_key(|w| (w.wire_id, w.component_id));
+        result
+            .boundary_hugging_wires
             .sort_unstable_by_key(|w| (w.wire_id, w.component_id));
         result
             .dangling_wire_ends

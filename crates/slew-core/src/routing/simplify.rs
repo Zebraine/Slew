@@ -44,6 +44,7 @@ impl Layout<'_> {
                     let wire = Wire { id: 0, a: x, b: y };
                     let interior = |p| p != a && p != end && wire.contains(p);
                     self.clears_bodies(x, y)
+                        && !self.hugs_any_body(x, y)
                         && self.obstruction(x, y).is_none()
                         && !self.pins.keys().copied().any(interior)
                         && !self.circuit.wires.iter().any(|w| {
@@ -81,7 +82,11 @@ impl Layout<'_> {
                         .into_iter()
                         .filter(|(x, y)| x != y)
                         .collect();
-                    if edges.iter().all(untouched) {
+                    if edges.iter().all(untouched)
+                        && (self.non_normal(a, b) || !self.non_normal(a, edges[0].1))
+                        && (self.non_normal(end, c)
+                            || !self.non_normal(end, edges.last().unwrap().0))
+                    {
                         replacement = Some(edges);
                         break;
                     }
