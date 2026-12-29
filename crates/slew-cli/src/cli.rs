@@ -24,11 +24,15 @@ fn frame(result: crate::Result<Value>) -> Vec<u8> {
     frame
 }
 
-/// Skip busy sessions without letting a later command overtake a settings
-/// write. Global reads can overlap, writes run on the coordinator at a barrier.
+/// Settings and bundle writes form a barrier across otherwise independent sessions.
 fn ready(queue: &VecDeque<(u64, Request)>, router: &Router, active: usize) -> Option<usize> {
     for (i, (_, request)) in queue.iter().enumerate() {
-        if matches!(request, Request::SettingsPatch { .. }) {
+        if matches!(
+            request,
+            Request::SettingsPatch { .. }
+                | Request::BundleImport(_)
+                | Request::ProjectExportBundle { .. }
+        ) {
             return (i == 0 && active == 0).then_some(i);
         }
         if !request.session().is_some_and(|s| router.busy(s)) {
@@ -64,6 +68,7 @@ pub fn run(
     let (mut issued, mut next) = (0u64, 0u64);
     let mut active = 0;
     let mut eof = None;
+    let mut exporting = false;
     thread::scope(|scope| -> std::io::Result<()> {
         while eof.is_none() || next != issued {
             match inbox.recv().expect("CLI event channel") {
@@ -89,16 +94,20 @@ pub fn run(
                     active -= 1;
                 }
             }
-            while active < jobs {
+            exporting &= active != 0;
+            while active < jobs && !exporting {
                 let Some(i) = ready(&queue, &router, active) else {
                     break;
                 };
                 let (seq, request) = queue.remove(i).unwrap();
+                let export = matches!(request, Request::ProjectExportBundle { .. });
                 let tx = events.clone();
                 if request.session().is_none()
                     && matches!(
                         request,
                         Request::SettingsCatalog {}
+                            | Request::LibraryCatalog { .. }
+                            | Request::BundleInspect { .. }
                             | Request::SettingsGet { .. }
                             | Request::ComponentCatalog { .. }
                             | Request::ComponentGeometry(_)
@@ -121,6 +130,7 @@ pub fn run(
                 }) {
                     replies.insert(seq, reply);
                 } else {
+                    exporting = export;
                     active += 1;
                 }
             }

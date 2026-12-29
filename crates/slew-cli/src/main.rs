@@ -122,6 +122,54 @@ fn inspect(service: &mut Service, args: &ArgMatches) -> Result<Value> {
     }
 }
 
+fn library(service: &mut Service, args: &ArgMatches) -> Result<Value> {
+    let (cmd, args) = args.subcommand().unwrap();
+    let store = || args.get_one::<PathBuf>("store").map(PathBuf::as_path);
+    match cmd {
+        "paths" => Ok(service.library_paths()),
+        "list" => service.call(Request::LibraryCatalog {
+            session: None,
+            kind: args
+                .get_one::<String>("kind")
+                .map(|kind| match kind.as_str() {
+                    "plugin" => slew_cli::LibraryKind::Plugin,
+                    _ => slew_cli::LibraryKind::Circuit,
+                }),
+        }),
+        "install" => service.install_library(&path(args, "FILE"), store(), args.get_flag("force")),
+        "remove" => service.remove_library(args.get_one::<String>("NAME").unwrap(), store()),
+        _ => unreachable!(),
+    }
+}
+
+fn bundle(service: &mut Service, args: &ArgMatches) -> Result<Value> {
+    let (cmd, args) = args.subcommand().unwrap();
+    let request = match cmd {
+        "export" => Request::ProjectExportBundle {
+            session: open(service, path(args, "PROJECT.lrs"))?,
+            output: path(args, "output"),
+            include_library_sources: args.get_flag("include-library-sources"),
+            force: args.get_flag("force"),
+        },
+        "inspect" => Request::BundleInspect {
+            path: path(args, "FILE.lrsb"),
+        },
+        "import" => Request::BundleImport(slew_cli::BundleImport {
+            path: path(args, "FILE.lrsb"),
+            destination_dir: path(args, "output"),
+            mode: match args.get_one::<String>("dependencies").unwrap().as_str() {
+                "global" => slew_cli::DependencyMode::Global,
+                _ => slew_cli::DependencyMode::Local,
+            },
+            store_dir: args.get_one::<PathBuf>("store").cloned(),
+            project_name: args.get_one::<String>("project-name").cloned(),
+            force: args.get_flag("force"),
+        }),
+        _ => unreachable!(),
+    };
+    service.call(request)
+}
+
 fn config(service: &mut Service, args: &ArgMatches) -> Result<Value> {
     let (cmd, args) = args.subcommand().unwrap();
     service.call(match cmd {
@@ -434,6 +482,8 @@ fn run() -> std::io::Result<bool> {
             };
             python::write(&service, output, filename, source, force)
         }
+        "library" => library(&mut service, args),
+        "bundle" => bundle(&mut service, args),
         "inspect" => inspect(&mut service, args),
         "sim" => sim(&mut service, args),
         "render" => render(&mut service, args),

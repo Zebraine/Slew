@@ -703,3 +703,111 @@ fn protocol2_versions_suite_documents_and_checks_launch_assertions() {
         );
     }
 }
+
+#[test]
+fn library_and_bundle_paths_are_confined_and_publication_is_explicit() {
+    let f = Fixture::new();
+    let work = f.0.join("work");
+    let root = work.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(BIN)
+            .args(["--root", root, "--library-config", "prefs.json"])
+            .args(args)
+            .output()
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.success(), reply["ok"], "{args:?} {reply}");
+        reply
+    };
+    let mut project = slew_core::Project::default();
+    project.main_circuit_mut().circuit.agent_ids.circuit = Some(1);
+    let native = slew_file::serialize_native(&project).unwrap();
+    fs::write(work.join("cell.lrs"), &native).unwrap();
+    let store = work.join("libraries");
+    assert_eq!(
+        run(&["library", "paths"])["data"]["user_dir"],
+        json!(work.canonicalize().unwrap().join("libraries"))
+    );
+    for changed in [true, false] {
+        let r = run(&["library", "install", "cell.lrs"]);
+        assert_eq!(r["data"]["changed"], changed, "{r}");
+    }
+    let export = ["bundle", "export", "cell.lrs", "--output", "a.lrsb"];
+    let r = run(&export);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(run(&export)["ok"], false);
+    let summary = run(&["bundle", "inspect", "a.lrsb"]);
+    assert_eq!(summary["data"], r["data"]["summary"]);
+    let import = ["bundle", "import", "a.lrsb", "--output", "dir"];
+    assert_eq!(run(&import)["ok"], true);
+    assert_eq!(fs::read(work.join("dir/cell.lrs")).unwrap(), native);
+    assert_eq!(run(&import)["ok"], false);
+    for args in [
+        &["library", "install", "../cell.lrs"][..],
+        &["library", "install", "cell.lrs", "--store", "../store"],
+        &["library", "remove", "cell.lrs", "--store", "../store"],
+        &["bundle", "export", "cell.lrs", "--output", "../a.lrsb"],
+        &["bundle", "export", "../cell.lrs", "--output", "b.lrsb"],
+        &["bundle", "inspect", "../a.lrsb"],
+        &["bundle", "import", "../a.lrsb", "--output", "dir"],
+        &["bundle", "import", "a.lrsb", "--output", "../other"],
+        &[
+            "bundle",
+            "import",
+            "a.lrsb",
+            "--output",
+            "copy",
+            "--dependencies",
+            "global",
+            "--store",
+            "../other",
+        ],
+    ] {
+        assert_eq!(run(args)["error"]["code"], "path_outside_root", "{args:?}");
+    }
+    for name in ["../cell.lrs", r"..\cell.lrs", "./cell.lrs", "prefs.json"] {
+        assert_eq!(run(&["library", "remove", name])["ok"], false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(work.join("cell.lrs"), store.join("alias.lrs")).unwrap();
+        assert_eq!(run(&["library", "remove", "alias.lrs"])["ok"], false);
+        symlink(&f.0, work.join("escape")).unwrap();
+        for args in [
+            &["library", "install", "cell.lrs", "--store", "escape/store"][..],
+            &["library", "remove", "cell.lrs", "--store", "escape"],
+            &[
+                "bundle",
+                "export",
+                "cell.lrs",
+                "--output",
+                "escape/out.lrsb",
+            ],
+            &["bundle", "inspect", "escape/out.lrsb"],
+            &["bundle", "import", "a.lrsb", "--output", "escape/copy"],
+        ] {
+            assert_eq!(run(args)["error"]["code"], "path_outside_root", "{args:?}");
+        }
+    }
+    assert_eq!(
+        run(&["library", "remove", "cell.lrs"])["data"]["removed"],
+        true
+    );
+    assert!(!store.join("cell.lrs").exists());
+    assert_eq!(fs::read(work.join("cell.lrs")).unwrap(), native);
+    let large = fs::File::create(work.join("bad.lrsb")).unwrap();
+    large
+        .set_len(slew_file::bundle::MAX_BUNDLE_BYTES as u64 + 1)
+        .unwrap();
+    assert_eq!(
+        run(&["bundle", "inspect", "bad.lrsb"])["error"]["code"],
+        "too_large"
+    );
+    fs::write(work.join("bad.lrsb"), b"LRSB").unwrap();
+    assert_eq!(
+        run(&["bundle", "import", "bad.lrsb", "--output", "bad"])["error"]["code"],
+        "invalid_bundle"
+    );
+    assert!(!work.join("bad").exists());
+}

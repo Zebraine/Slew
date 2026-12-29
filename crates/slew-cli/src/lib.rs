@@ -6,7 +6,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod bundles;
+pub use bundles::{BundleImport, DependencyMode};
 pub mod cli;
+mod libraries;
+pub use libraries::LibraryKind;
 mod digest;
 mod errors;
 pub mod io;
@@ -174,6 +178,22 @@ pub enum Request {
         compact: bool,
     },
     ComponentGeometry(project::geometry::GeometryRequest),
+    LibraryCatalog {
+        session: Option<String>,
+        kind: Option<LibraryKind>,
+    },
+    ProjectExportBundle {
+        session: String,
+        output: PathBuf,
+        #[serde(default)]
+        include_library_sources: bool,
+        #[serde(default)]
+        force: bool,
+    },
+    BundleInspect {
+        path: PathBuf,
+    },
+    BundleImport(BundleImport),
     PluginCatalog {
         path: PathBuf,
     },
@@ -384,6 +404,9 @@ fn supplied<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 impl Request {
     fn session(&self) -> Option<&str> {
         match self {
+            Self::LibraryCatalog { session, .. } => session.as_deref(),
+            Self::ProjectExportBundle { session, .. } => Some(session),
+            Self::BundleInspect { .. } | Self::BundleImport(_) => None,
             Self::ComponentGeometry(request) => request.session(),
             Self::SimulationTruthTable(request) => Some(&request.session),
             Self::CircuitEquivalence(request) => Some(&request.session),
@@ -584,6 +607,17 @@ impl Service {
     pub fn call(&mut self, request: Request) -> Result<Value> {
         match request {
             Request::ComponentGeometry(request) => request.measure(self),
+            Request::LibraryCatalog { session, kind } => {
+                self.library_catalog(session.as_deref(), kind)
+            }
+            Request::BundleInspect { path } => self.inspect_bundle(&path),
+            Request::BundleImport(request) => self.import_bundle(request),
+            Request::ProjectExportBundle {
+                session,
+                output,
+                include_library_sources,
+                force,
+            } => self.export_bundle(&session, &output, include_library_sources, force),
             Request::PluginCatalog { path } => {
                 plugins::catalog(&self.resolve_path(&path)?, self.wasm.cache.as_deref())
             }

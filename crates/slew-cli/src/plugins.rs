@@ -16,7 +16,7 @@ use std::{
 static MODULES: std::sync::LazyLock<slew_plugin::module_cache::ModuleMemoryCache> =
     std::sync::LazyLock::new(Default::default);
 
-fn load(bytes: &[u8], cache: Option<&Path>) -> std::result::Result<Plugin, String> {
+pub(crate) fn load(bytes: &[u8], cache: Option<&Path>) -> std::result::Result<Plugin, String> {
     let (plugin, outcome) = MODULES.load_compact_with_cache(bytes, cache)?;
     if let Some(reason) = outcome.warning() {
         eprintln!("Wasmtime cache {}: {reason}", outcome.label());

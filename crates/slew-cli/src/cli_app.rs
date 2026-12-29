@@ -127,6 +127,8 @@ pub fn app() -> Command {
         ),
     )
     .subcommand(python())
+    .subcommand(library())
+    .subcommand(bundle())
     .subcommand(inspect())
     .subcommand(sim())
     .subcommand(render())
@@ -180,6 +182,87 @@ pub fn app() -> Command {
         .arg(jobs().default_value("1")),
     )
     .subcommand(config())
+}
+
+fn store() -> Arg {
+    option(
+        "store",
+        "DIR",
+        "Use this store instead of the configured user directory",
+    )
+    .value_parser(value_parser!(PathBuf))
+}
+
+fn library() -> Command {
+    group(command(
+        "library",
+        "Discover and manage circuit and plugin libraries",
+        "Search library tiers or install and remove files in a selected store.",
+        "Example\n  slew-cli --library-config settings.json library list",
+    ))
+    .subcommand(command(
+        "paths",
+        "Show library search paths",
+        "Show configured and bundled directories in lookup order.",
+        "Example\n  slew-cli library paths",
+    ))
+    .subcommand(
+        command(
+            "list",
+            "List available libraries",
+            "Inspect native circuit exports and ABI 5 Wasm tools.",
+            "Example\n  slew-cli library list --kind plugin",
+        )
+        .arg(
+            option("kind", "KIND", "Limit results to one library kind")
+                .value_parser(["circuit", "plugin"]),
+        ),
+    )
+    .subcommand(
+        command(
+            "install",
+            "Install a validated library",
+            "Atomically install a native project or Wasm module by basename.",
+            "Example\n  slew-cli library install cells.lrs --store libraries",
+        )
+        .arg(path("FILE", "Library file"))
+        .arg(store())
+        .arg(flag(
+            "force",
+            "Replace a different library with the same filename",
+        )),
+    )
+    .subcommand(
+        command(
+            "remove",
+            "Remove an installed library",
+            "Remove one regular .lrs or .wasm file by basename.",
+            "Example\n  slew-cli library remove cells.lrs --store libraries",
+        )
+        .arg(Arg::new("NAME").required(true).help("Installed basename"))
+        .arg(store()),
+    )
+}
+
+fn bundle() -> Command {
+    group(command("bundle","Transfer projects with dependencies",
+        "Export, inspect or import portable native projects and their validated dependencies.",
+        "Example\n  slew-cli bundle inspect board.lrsb"))
+    .subcommand(command("export","Create a portable bundle","Export a native project with all required Wasm modules.",
+        "Example\n  slew-cli bundle export board.lrs --output board.lrsb")
+        .arg(path("PROJECT.lrs","Native project")).arg(output("OUT.lrsb").required(true))
+        .arg(flag("include-library-sources","Include the original hash-locked library files"))
+        .arg(flag("force","Replace an existing bundle")))
+    .subcommand(command("inspect","Inspect a portable bundle","Check hashes, native documents and ABI 5 dependencies without writing files.",
+        "Example\n  slew-cli bundle inspect board.lrsb")
+        .arg(path("FILE.lrsb","Portable bundle")))
+    .subcommand(command("import","Install a portable project","Validate and stage all files before publishing the project last.",
+        "Example\n  slew-cli bundle import board.lrsb --output example --dependencies global --store libraries")
+        .arg(path("FILE.lrsb","Portable bundle"))
+        .arg(option("output","DIR","Destination project directory").required(true).value_parser(value_parser!(PathBuf)))
+        .arg(option("dependencies","MODE","Place dependencies beside the project or in a global store").value_parser(["local","global"]).default_value("local"))
+        .arg(store()).arg(option("project-name","NAME.lrs","Override the project basename"))
+        .arg(flag("force","Replace conflicting files")))
 }
 
 fn python() -> Command {

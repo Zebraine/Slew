@@ -18,6 +18,7 @@ pub(crate) const CODES: &[(&str, &str)] = &[
         "interface_mismatch",
         "The circuit interfaces cannot be compared.",
     ),
+    ("invalid_bundle", "Bundle validation or publication failed."),
     ("invalid_action", "The plugin does not accept this action."),
     (
         "invalid_argument",
