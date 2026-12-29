@@ -2,7 +2,7 @@ use super::*;
 
 #[derive(Default)]
 pub struct Ring {
-    pub stops: std::cell::RefCell<Vec<Stop>>,
+    stops: std::cell::RefCell<Vec<Stop>>,
     pub active: Option<Stop>,
     issue: Option<usize>,
 }
@@ -15,7 +15,7 @@ pub enum Stop {
     Keep,
     Discard,
     Clear,
-    Copy(usize, String),
+    Copy(String),
     Picker(picker::Op),
 }
 impl Ring {
@@ -26,7 +26,6 @@ impl Ring {
                 Some(Stop::Respond(Response::Recover))
             }
             HostDialog::Recovery(r) => Some(Stop::Copy(
-                0,
                 r.error
                     .clone()
                     .unwrap_or_else(|| tr("Damaged recovery snapshot").into()),
@@ -48,12 +47,17 @@ pub enum Step {
     Dispatch(Event),
 }
 impl Ring {
+    /// Rebuild in visual order each frame. Focus follows the control, not its position.
+    pub fn begin_frame(&self) {
+        self.stops.borrow_mut().clear();
+    }
+    pub fn register_field(&self, input: Input) {
+        self.stops.borrow_mut().push(Stop::Field(input));
+    }
     pub fn register(&self, event: &Event, editing: bool) -> bool {
         let stop = match event {
             Event::Respond(r) => Stop::Respond(r.clone()),
-            Event::Settings(settings::Op::Copy(path)) => {
-                Stop::Copy(self.stops.borrow().len(), path.clone())
-            }
+            Event::Settings(settings::Op::Copy(path)) => Stop::Copy(path.clone()),
             Event::Preview(z) => Stop::Preview(*z),
             Event::NextError => Stop::NextError,
             Event::Memory(memory::Op::Cancel) | Event::Close => Stop::Keep,
@@ -96,7 +100,7 @@ impl Ring {
         drop(stops);
         let event = match current {
             Some(Stop::Respond(r)) => Event::Respond(r),
-            Some(Stop::Copy(_, path)) => Event::Settings(settings::Op::Copy(path)),
+            Some(Stop::Copy(path)) => Event::Settings(settings::Op::Copy(path)),
             Some(Stop::NextError) => Event::NextError,
             Some(Stop::Keep) => Event::Close,
             Some(Stop::Clear) => Event::Memory(memory::Op::Write(slew_editor::memory::Edit::Clear)),
@@ -210,8 +214,25 @@ mod tests {
             ring.step("enter", false, None),
             Step::Dispatch(Event::Respond(Response::Cancel))
         ));
-        ring.stops.borrow_mut().clear();
+        ring.begin_frame();
         assert!(matches!(ring.step("space", false, None), Step::Ignore));
+    }
+    #[test]
+    fn recovery_copy_focus_survives_preceding_controls() {
+        let mut ring = Ring::new(&HostDialog::Recovery(RecoveryView {
+            state: slew_editor::SnapshotState::Damaged,
+            error: Some("details".into()),
+            ..Default::default()
+        }));
+        let copy = Event::Settings(settings::Op::Copy("details".into()));
+        assert!(ring.register(&copy, false));
+        ring.begin_frame();
+        ring.register_field(Input::Name);
+        assert!(ring.register(&copy, false));
+        assert!(matches!(
+            ring.step("enter", false, None),
+            Step::Dispatch(Event::Settings(settings::Op::Copy(text))) if text == "details"
+        ));
     }
     #[test]
     fn next_error_skips_resolved_plugins_and_wraps() {

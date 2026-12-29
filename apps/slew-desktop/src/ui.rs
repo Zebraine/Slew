@@ -1011,6 +1011,7 @@ fn overlay(s: &State, t: Theme, w: f32, h: f32, reduced: bool) -> El {
         if s.native_dialog_active() {
             return root;
         }
+        s.panels.ring.begin_frame();
         if s.panels.host.is_none()
             && s.shell.modal.is_none()
             && s.panels.page == Some(Dialog::Settings)

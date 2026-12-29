@@ -646,7 +646,6 @@ fn options(s: &State, t: Theme) -> El {
     c
 }
 pub(super) fn dialog(s: &State, t: Theme, w: f32, h: f32) -> El {
-    s.panels.ring.stops.borrow_mut().clear();
     let scope = if let Some(host) = &s.panels.host {
         format!("host-{:?}", std::mem::discriminant(host))
     } else if let Some(modal) = &s.shell.modal {

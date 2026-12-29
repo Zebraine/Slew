@@ -136,11 +136,7 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
     if let Edit::Panel(i) = edit
         && s.panels.trap_buttons()
     {
-        s.panels
-            .ring
-            .stops
-            .borrow_mut()
-            .push(slew_app::dialogs::host_controls::Stop::Field(i));
+        s.panels.ring.register_field(i);
     }
     let placeholder = tr(match edit {
         Edit::Search | Edit::Catalogue => "Search",
