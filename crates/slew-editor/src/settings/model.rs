@@ -87,6 +87,8 @@ impl Default for Settings {
 
 #[derive(Clone, Copy)]
 pub struct EditorDisplay {
+    /// Per-view override for runtime annotations, independent of saved preferences.
+    pub show_live_values: bool,
     pub dark_artwork_contrast: bool,
     pub show_wire_values: bool,
     pub highlight_net: bool,
@@ -152,6 +154,7 @@ impl Settings {
 
     pub fn editor_display(&self) -> EditorDisplay {
         EditorDisplay {
+            show_live_values: true,
             dark_artwork_contrast: self.dark_artwork_contrast,
             show_wire_values: self.show_wire_values,
             highlight_net: self.highlight_net,

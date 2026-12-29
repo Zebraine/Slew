@@ -880,3 +880,68 @@ fn width_caption_anchors_follow_world_orientation_and_zoom() {
     gate.bits = 8;
     assert_eq!(gate.width_caption(), Some((Facing::South, -10., 16.)));
 }
+
+#[test]
+fn live_value_toggle_keeps_probes_leds_and_dynamic_plugin_text() {
+    let mut editor: Editor = Editor::default();
+    let doc = &mut editor.session.circuit;
+    let view = &mut editor.simulation.view;
+    let pin = doc.add_component(Component::new(Kind::Pin, Point::new(100, 200)));
+    let probe = doc.add_component(Component::new(Kind::Probe, Point::new(350, 200)));
+    let led = doc.add_component(Component::new(Kind::Led, Point::new(300, 300)));
+    let plugin = doc.add_component(display());
+    let wire = doc
+        .add_wire(Point::new(100, 200), Point::new(350, 200))
+        .unwrap();
+    let val = Arc::new(SignalView {
+        text: "A5".into(),
+        binary: "10100101".into(),
+        tone: SignalTone::Bus,
+    });
+    view.ports.insert((pin, 0), val.clone());
+    view.ports.insert((probe, 0), val.clone());
+    view.wires.insert(wire, val);
+    view.indicators.insert(led, [true; 8]);
+    view.plugin_graphics.insert(
+        plugin,
+        vec![Shape::Text {
+            at: [8, 8],
+            text: "live".into(),
+            size: 9,
+            color: [0, 0, 0, 255],
+        }]
+        .into(),
+    );
+    let sink = RecordingCanvasSink::default();
+    let mut cache = CircuitCache::default();
+    assert!(editor.display.show_live_values);
+    let mut paint = |shown, view: &SimulationView| {
+        editor.display.show_live_values = shown;
+        circuit(
+            &painter(&sink),
+            &viewport(),
+            doc,
+            &BTreeSet::new(),
+            view,
+            &mut cache,
+            editor.display,
+        );
+        sink.take()
+    };
+    let on = paint(true, view);
+    let off = paint(false, view);
+    let values = |scene: &[DrawOp]| {
+        scene
+            .iter()
+            .filter(|op| matches!(op, DrawOp::Text(t) if t.text=="A5"))
+            .count()
+    };
+    assert_eq!(values(&on), 3);
+    assert_eq!(values(&off), 1);
+    assert!(
+        off.iter()
+            .any(|op| matches!(op, DrawOp::Text(t) if t.text=="live"))
+    );
+    view.indicators.insert(led, [false; 8]);
+    assert_ne!(off, paint(false, view));
+}

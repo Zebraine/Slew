@@ -258,8 +258,7 @@ impl CircuitCache {
         p: &Painter,
         canvas: &Viewport,
         c: &Component,
-        simulation: &SimulationView,
-        contrast: Option<ArtworkContrast>,
+        ink: ComponentInk<'_>,
     ) {
         let selected = self.selection.contains(&c.id);
         let draw = || {
@@ -271,8 +270,7 @@ impl CircuitCache {
                     selected,
                     ghost: false,
                 },
-                Some(simulation),
-                contrast,
+                ink,
             )
         };
         if !static_extent(c) {

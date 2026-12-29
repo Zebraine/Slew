@@ -48,6 +48,8 @@ pub struct Render {
     #[serde(default, deserialize_with = "supplied")]
     show_grid: Option<bool>,
     #[serde(default, deserialize_with = "supplied")]
+    show_values: Option<bool>,
+    #[serde(default, deserialize_with = "supplied")]
     viewport: Option<[f32; 4]>,
     #[serde(default, deserialize_with = "supplied")]
     focus: Option<Focus>,
@@ -110,12 +112,18 @@ impl Render {
             height: self.height,
             padding: self.padding.unwrap_or(defaults.padding),
             show_grid: self.show_grid.unwrap_or(defaults.show_grid),
+            show_values: self.show_values.unwrap_or(defaults.show_values),
             viewport: self
                 .viewport
                 .map(|[x, y, w, h]| RectF::from_min_size(PointF::new(x, y), Vec2F::new(w, h))),
             ..defaults
         };
         let simulated = self.include_simulation.unwrap_or(doc.simulation.is_some());
+        if !options.show_values && (!simulated || self.appearance) {
+            return Err(Error::invalid(
+                "show_values=false requires a simulated circuit view.",
+            ));
+        }
         let mut lease = service.cache.memory.try_reserve(0, Category::Runtimes)?;
         let view = if simulated {
             let runtime = doc

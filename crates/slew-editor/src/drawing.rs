@@ -158,7 +158,8 @@ fn paint_circuit(
             p.line_segment(segment, stroke);
         }
         p.sink.end_live();
-        if display.show_wire_values
+        if display.show_live_values
+            && display.show_wire_values
             && bus
             && (highlighted
                 || (canvas.camera.zoom >= 0.8 && segment[0].distance(segment[1]) >= 96.0))
@@ -198,10 +199,15 @@ fn paint_circuit(
             }
         }
     }
+    let ink = ComponentInk {
+        simulation: Some(simulation),
+        contrast,
+        show_live_values: display.show_live_values,
+    };
     for i in 0..cache.visible_bodies.len() {
         let index = cache.visible_bodies[i];
         let c = &circuit.components[index];
-        cache.component(index, p, canvas, c, simulation, contrast);
+        cache.component(index, p, canvas, c, ink);
     }
 }
 /// The core and optional underlay use the same style during retained replay.
@@ -281,8 +287,11 @@ pub fn component(
         canvas,
         (c, &c.ports(), None),
         ComponentStyle::Canvas { selected, ghost },
-        simulation,
-        contrast,
+        ComponentInk {
+            simulation,
+            contrast,
+            show_live_values: true,
+        },
     );
 }
 
@@ -293,8 +302,11 @@ pub fn component_icon(p: &Painter, canvas: &Viewport, c: &Component, ink: Rgba8)
         canvas,
         (c, &c.ports(), None),
         ComponentStyle::Icon(ink),
-        None,
-        None,
+        ComponentInk {
+            simulation: None,
+            contrast: None,
+            show_live_values: true,
+        },
     );
 }
 
@@ -303,19 +315,27 @@ enum ComponentStyle {
     Icon(Rgba8),
 }
 
+#[derive(Clone, Copy)]
+struct ComponentInk<'a> {
+    simulation: Option<&'a SimulationView>,
+    contrast: Option<ArtworkContrast>,
+    show_live_values: bool,
+}
+
 fn component_with_ports(
     p: &Painter,
     canvas: &Viewport,
     (c, ports, index): (&Component, &[Point], Option<usize>),
     style: ComponentStyle,
-    simulation: Option<&SimulationView>,
-    contrast: Option<ArtworkContrast>,
+    mut ink: ComponentInk<'_>,
 ) {
     let (selected, ghost, icon_ink, port_radius) = match style {
         ComponentStyle::Canvas { selected, ghost } => (selected, ghost, None, 2.6),
         ComponentStyle::Icon(ink) => (false, false, Some(ink), 1.0),
     };
-    let contrast = contrast.filter(|_| !selected && !ghost && icon_ink.is_none());
+    ink.contrast = ink
+        .contrast
+        .filter(|_| !selected && !ghost && icon_ink.is_none());
     let paint = p.palette;
     let accent = p.accent.base;
     let color = if let Some(ink) = icon_ink {
@@ -346,7 +366,7 @@ fn component_with_ports(
         {
             plugins::draw_icon(p, canvas, c, ink);
         } else {
-            body(p, canvas, c, ghost, simulation, contrast, color);
+            body(p, canvas, c, ghost, ink, color);
         }
         if live.is_some() {
             p.sink.end_live();
@@ -364,7 +384,7 @@ fn component_with_ports(
         if live_contacts {
             p.sink.begin_live(LiveInk::Port(c.id, index));
         }
-        let signal = simulation.and_then(|s| s.ports.style(&(c.id, index)));
+        let signal = ink.simulation.and_then(|s| s.ports.style(&(c.id, index)));
         p.connection(
             canvas.screen(port),
             port_radius,
@@ -417,8 +437,11 @@ pub fn live_body(
         canvas,
         c,
         false,
-        Some(&editor.simulation.view),
-        contrast.filter(|_| !editor.session.selection.contains(&c.id)),
+        ComponentInk {
+            simulation: Some(&editor.simulation.view),
+            contrast: contrast.filter(|_| !editor.session.selection.contains(&c.id)),
+            show_live_values: editor.display.show_live_values,
+        },
         p.palette.component_ink(c.color, c.color_alpha),
     );
 }
@@ -432,8 +455,11 @@ fn body(
     canvas: &Viewport,
     c: &Component,
     ghost: bool,
-    simulation: Option<&SimulationView>,
-    contrast: Option<ArtworkContrast>,
+    ComponentInk {
+        simulation,
+        contrast,
+        show_live_values,
+    }: ComponentInk<'_>,
     color: Rgba8,
 ) {
     let paint = p.palette;
@@ -776,14 +802,16 @@ fn body(
                 ],
                 true,
             );
-            let signal = simulation.and_then(|s| s.ports.get(&(c.id, 0)));
-            let text = simulation
-                .and_then(|s| s.inputs.get(&c.id))
-                .map(|v| v.text())
-                .or_else(|| signal.map(|s| s.text.clone()))
-                .unwrap_or_else(|| if c.output { "OUT".into() } else { "IN".into() });
-            let color = signal.map_or(color, |s| p.signal_text(s.tone));
-            body_text(at(-width * 0.5 - 3.0, 0.0), text, color);
+            if show_live_values {
+                let signal = simulation.and_then(|s| s.ports.get(&(c.id, 0)));
+                let text = simulation
+                    .and_then(|s| s.inputs.get(&c.id))
+                    .map(|v| v.text())
+                    .or_else(|| signal.map(|s| s.text.clone()))
+                    .unwrap_or_else(|| if c.output { "OUT".into() } else { "IN".into() });
+                let color = signal.map_or(color, |s| p.signal_text(s.tone));
+                body_text(at(-width * 0.5 - 3.0, 0.0), text, color);
+            }
         }
         Kind::Tunnel => {
             let width = text_width(c) + 22.0;

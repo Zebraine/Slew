@@ -29,6 +29,8 @@ pub struct RenderOptions {
     /// World units around measured content. Ignored for an explicit viewport.
     pub padding: f32,
     pub show_grid: bool,
+    /// Show live wire and pin values, leaving instrument displays intact.
+    pub show_values: bool,
     /// Logical crop after camera zoom. Pixel dimensions can override its size.
     pub viewport: Option<RectF>,
     /// Crop before zoom and padding, instead of measuring the entire document.
@@ -53,6 +55,7 @@ impl Default for RenderOptions {
             height: None,
             padding: 40.,
             show_grid: true,
+            show_values: true,
             viewport: None,
             world_bounds: None,
             overlays: Vec::new(),
@@ -192,6 +195,8 @@ pub fn render_project_png_with_fonts(
         ..Settings::default()
     };
     let sink = SceneSink::with_fonts(options.scale, fonts);
+    let mut display = settings.editor_display();
+    display.show_live_values = options.show_values;
     let blank = SimulationView::default();
     let mut cache = CircuitCache::default();
     let symbol = options.appearance.then(|| {
@@ -220,7 +225,7 @@ pub fn render_project_png_with_fonts(
                 &Default::default(),
                 simulation.unwrap_or(&blank),
                 &mut cache,
-                settings.editor_display(),
+                display,
             );
         }
     };
