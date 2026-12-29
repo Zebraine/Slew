@@ -301,6 +301,11 @@ fn unresolved_plugin_is_local_across_checkpoint_restore_and_relinking() {
             runtime.plugin_failures(),
             [(vec![], missing, "relink required".into())]
         );
+        let graph = runtime.explain(&[], (missing, 0), &[0], 8, 16).unwrap();
+        let driver = &graph.nodes[1];
+        assert_eq!(driver.stop, Some(crate::explain::Stop::OpaquePlugin));
+        assert_eq!(driver.finding, Some("plugin_fault"));
+        assert_eq!(driver.fault.as_deref(), Some("relink required"));
         let view = runtime.view(&[]).unwrap();
         assert_eq!(
             view.plugin_frames()

@@ -132,7 +132,7 @@ impl Query {
             "id":id,"path":n.path,"circuit":n.circuit,"component":n.component,"kind":n.kind,"port":n.port,
             "bit":n.bit,"net_id":n.net,"bit_id":n.alias,"role":n.role,"inlined":n.inlined,
             "resolved":bit(n.value),"drive":n.drive.map(bit),"pull":n.pull.map(bit),
-            "finding":n.finding,"stop":n.stop,"fault":n.fault
+            "finding":n.finding,"stop":n.stop.map(slew_sim::explain::Stop::name),"fault":n.fault
         })).collect();
         let edges: Vec<_> = graph
             .edges

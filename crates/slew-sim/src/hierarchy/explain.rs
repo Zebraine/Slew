@@ -10,6 +10,46 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_DEPTH: usize = 32;
 pub const MAX_NODES: usize = 512;
 
+/// Why a branch of the committed signal graph ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    Rom,
+    Storage,
+    OpaquePlugin,
+    ExternalInput,
+    Source,
+    Pull,
+    SplitterAlias,
+    WidthMismatch,
+    FloatingInput,
+    MissingBinding,
+    UnavailableBit,
+    MaxDepth,
+    MaxNodes,
+    WorkLimit,
+}
+
+impl Stop {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Rom => "rom",
+            Self::Storage => "storage",
+            Self::OpaquePlugin => "opaque_plugin",
+            Self::ExternalInput => "external_input",
+            Self::Source => "source",
+            Self::Pull => "pull",
+            Self::SplitterAlias => "splitter_alias",
+            Self::WidthMismatch => "width_mismatch",
+            Self::FloatingInput => "floating_input",
+            Self::MissingBinding => "missing_binding",
+            Self::UnavailableBit => "unavailable_bit",
+            Self::MaxDepth => "max_depth",
+            Self::MaxNodes => "max_nodes",
+            Self::WorkLimit => "work_limit",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
     path: Vec<Id>,
@@ -34,7 +74,7 @@ pub struct Node {
     pub drive: Option<Bit>,
     pub pull: Option<Bit>,
     pub finding: Option<&'static str>,
-    pub stop: Option<&'static str>,
+    pub stop: Option<Stop>,
     pub fault: Option<String>,
 }
 
@@ -118,8 +158,8 @@ impl ProjectSimulator {
 }
 
 impl Walk {
-    fn cut(&mut self, parent: Option<usize>, reason: &'static str) {
-        self.graph.truncated.insert(reason);
+    fn cut(&mut self, parent: Option<usize>, reason: Stop) {
+        self.graph.truncated.insert(reason.name());
         if let Some(i) = parent {
             self.graph.nodes[i].stop = Some(reason);
         }
@@ -135,15 +175,15 @@ impl Walk {
         let source = parent.map(|p| p.0);
         let prior = self.seen.get(&key).copied();
         if depth > self.depth {
-            self.cut(source, "max_depth");
+            self.cut(source, Stop::MaxDepth);
             return None;
         }
         if self.graph.edges.len() >= 4 * self.limit || self.work == 0 {
-            self.cut(source, "work_limit");
+            self.cut(source, Stop::WorkLimit);
             return None;
         }
         if prior.is_none() && self.graph.nodes.len() >= self.limit {
-            self.cut(source, "max_nodes");
+            self.cut(source, Stop::MaxNodes);
             return None;
         }
         self.work -= 1;
@@ -192,9 +232,9 @@ impl Walk {
         };
         if logical.mismatch {
             node.finding = Some("width_mismatch");
-            node.stop = node.finding;
+            node.stop = Some(Stop::WidthMismatch);
         } else if key.bit >= signal.width() || node.alias.is_none() {
-            node.stop = Some("unavailable_bit");
+            node.stop = Some(Stop::UnavailableBit);
         }
         self.graph.nodes.push(node);
         self.seen.insert(key.clone(), id);
@@ -205,9 +245,9 @@ impl Walk {
                 "drive" => self.driver(sim, view, part, &key, id, depth),
                 "pull" => {
                     self.graph.nodes[id].pull = Some(crate::bus::pull_bit(part.bus.pull));
-                    self.graph.nodes[id].stop = Some("pull");
+                    self.graph.nodes[id].stop = Some(Stop::Pull);
                 }
-                _ => self.graph.nodes[id].stop = Some("splitter_alias"),
+                _ => self.graph.nodes[id].stop = Some(Stop::SplitterAlias),
             }
         }
         self.active.remove(&id);
@@ -272,7 +312,7 @@ impl Walk {
                     "no_active_drive"
                 });
                 if count == 0 {
-                    node.stop = node.finding;
+                    node.stop = Some(Stop::FloatingInput);
                 }
             }
         }
@@ -293,7 +333,7 @@ impl Walk {
         let (mut up, mut down) = (false, false);
         for (port, bit) in view.network.alias_ports(group) {
             if self.work == 0 {
-                self.cut(Some(id), "work_limit");
+                self.cut(Some(id), Stop::WorkLimit);
                 break;
             }
             self.work -= 1;
@@ -338,11 +378,11 @@ impl Walk {
                     node.fault = Some(error.chars().take(256).collect());
                     node.finding = Some("plugin_fault");
                 }
-                node.stop = Some("opaque_plugin");
+                node.stop = Some(Stop::OpaquePlugin);
             }
             Kind::Subcircuit(_) => {
                 let Some(binding) = part.interface.ports.get(key.port.1) else {
-                    node.stop = Some("missing_binding");
+                    node.stop = Some(Stop::MissingBinding);
                     return;
                 };
                 let mut path = key.path.clone();
@@ -362,7 +402,7 @@ impl Walk {
                     PinPull::None => None,
                 };
                 let Some((&instance, path)) = key.path.split_last() else {
-                    node.stop = Some("external_input");
+                    node.stop = Some(Stop::ExternalInput);
                     return;
                 };
                 let binding = sim
@@ -375,7 +415,7 @@ impl Walk {
                             .position(|p| p.pin == part.id && !p.output)
                     });
                 let Some(index) = binding else {
-                    node.stop = Some("missing_binding");
+                    node.stop = Some(Stop::MissingBinding);
                     return;
                 };
                 let target = Key {
@@ -386,10 +426,10 @@ impl Walk {
                 };
                 self.visit(sim, target, depth + 1, Some((id, "parent_input")));
             }
-            kind if kind.is_storage()
-                || matches!(kind, Kind::Ram | Kind::Rom | Kind::Keyboard | Kind::Tty) =>
-            {
-                node.stop = Some("storage")
+            // Both lookup tables are immutable document data.
+            Kind::Rom | Kind::PlaRom => node.stop = Some(Stop::Rom),
+            kind if kind.is_storage() || matches!(kind, Kind::Ram | Kind::Keyboard | Kind::Tty) => {
+                node.stop = Some(Stop::Storage)
             }
             Kind::Clock
             | Kind::Constant
@@ -398,7 +438,7 @@ impl Walk {
             | Kind::Button
             | Kind::DipSwitch
             | Kind::Slider
-            | Kind::Joystick => node.stop = Some("source"),
+            | Kind::Joystick => node.stop = Some(Stop::Source),
             _ => {
                 let mut any = false;
                 for port in 0..part.local_ports().len() {
@@ -428,7 +468,7 @@ impl Walk {
                     }
                 }
                 if !any {
-                    self.graph.nodes[id].stop = Some("source");
+                    self.graph.nodes[id].stop = Some(Stop::Source);
                 }
             }
         }

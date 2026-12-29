@@ -658,7 +658,11 @@ fn distinguishes_contention_floating_width_faults_and_storage_without_time_chang
         assert_eq!(g.nodes[0].finding, Some(expected));
     }
     let g = sim.explain(&[], (reg, 0), &[0], 12, 128).unwrap();
-    assert!(g.nodes.iter().any(|n| n.stop == Some("storage")));
+    assert!(
+        g.nodes
+            .iter()
+            .any(|n| n.stop == Some(crate::explain::Stop::Storage))
+    );
     sim.set_enabled(false);
     sim.set_input(a, 1);
     let before = (
@@ -735,4 +739,30 @@ fn explanations_bound_fanout_and_distinguish_pull_witnesses() {
     let crowded = sim.explain(&[], (bus, 0), &[0], 4, 8).unwrap();
     assert_eq!(crowded.nodes.len(), 8);
     assert!(crowded.truncated.contains("max_nodes"));
+}
+
+#[test]
+fn w9_explanation_separates_document_lookup_from_state() {
+    use crate::explain::Stop;
+    for (kind, expected) in [
+        (Kind::Rom, Stop::Rom),
+        (Kind::PlaRom, Stop::Rom),
+        (Kind::Ram, Stop::Storage),
+        (Kind::Random, Stop::Storage),
+        (Kind::Register, Stop::Storage),
+    ] {
+        let mut project = Project::default();
+        let id = project
+            .main_circuit_mut()
+            .circuit
+            .add_component(Component::new(kind, Point::ZERO));
+        let mut sim = ProjectSimulator::default();
+        sim.synchronize(&project, project.main);
+        sim.settle().unwrap();
+        let graph = sim.explain(&[], (id, 0), &[0], 12, 128).unwrap();
+        assert!(
+            graph.nodes.iter().any(|n| n.stop == Some(expected)),
+            "{kind:?} {graph:?}"
+        );
+    }
 }
