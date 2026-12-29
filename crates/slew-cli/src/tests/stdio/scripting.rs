@@ -34,6 +34,42 @@ fn raw(args: &[&str]) -> String {
     String::from_utf8(result.stdout).unwrap()
 }
 
+#[test]
+fn standalone_guide_recipes_run_with_the_exported_sdk() {
+    use std::env;
+
+    let fixture = Fixture::new();
+    let sdk = fixture.run(&["python", "sdk", "--output", "slew.py"]);
+    assert_eq!(sdk["ok"], true, "{sdk}");
+    let guide = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/python-sdk.md"),
+    )
+    .unwrap()
+    .replace("\r\n", "\n");
+    // Client() resolves slew-cli on PATH. Prefer the binary under test.
+    let bin_dir = std::path::Path::new(BIN).parent().unwrap().to_owned();
+    let path = env::join_paths(
+        std::iter::once(bin_dir).chain(env::split_paths(&env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    for name in ["storage.py", "fields.py", "phase.py", "store.py"] {
+        let marker = format!("```python\n# {name}\n");
+        let (_, block) = guide
+            .split_once(&marker)
+            .unwrap_or_else(|| panic!("Missing {name}"));
+        let (source, _) = block.split_once("\n```").expect("closing code fence");
+        fs::write(fixture.0.join(name), source).unwrap();
+        let result = Command::new(if cfg!(windows) { "python" } else { "python3" })
+            .current_dir(&fixture.0)
+            .env("PATH", &path)
+            .args(["-E", "-B", name])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{name}: {result:?}");
+    }
+    assert!(fixture.0.join("store.png").is_file());
+}
+
 // Ask the actual Serde decoder for its wire names, including renames and aliases.
 fn wire_names<T: serde::de::DeserializeOwned>(tag: Option<&str>) -> &'static [&'static str] {
     use serde::de::value::{MapDeserializer, StrDeserializer};
