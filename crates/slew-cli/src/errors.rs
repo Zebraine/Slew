@@ -5,6 +5,10 @@ pub(crate) const CODES: &[(&str, &str)] = &[
         "ambiguous_target",
         "Several targets match. Use an ID or a more specific path.",
     ),
+    (
+        "breaking_library_update",
+        "Review the Pin and parent contact changes before allowing a breaking update.",
+    ),
     ("backup_failed", "The original file could not be backed up."),
     (
         "conflict",
@@ -18,7 +22,6 @@ pub(crate) const CODES: &[(&str, &str)] = &[
         "interface_mismatch",
         "The circuit interfaces cannot be compared.",
     ),
-    ("invalid_bundle", "Bundle validation or publication failed."),
     ("invalid_action", "The plugin does not accept this action."),
     (
         "invalid_argument",
@@ -28,6 +31,7 @@ pub(crate) const CODES: &[(&str, &str)] = &[
         "invalid_arguments",
         "Check the command, options, policy or tool input schema.",
     ),
+    ("invalid_bundle", "Bundle validation or publication failed."),
     (
         "invalid_checkpoint",
         "The checkpoint is unknown in this session.",

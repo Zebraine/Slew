@@ -51,6 +51,11 @@ impl Fields {
             .map(|d| d.id)
             .collect();
         for circuit in sheets {
+            if let (Some(before), Some(after)) = (old.circuit(circuit), new.circuit(circuit))
+                && before.visibility != after.visibility
+            {
+                self.add(||json!({"field":"visibility","circuit":circuit,"before":before.visibility,"after":after.visibility}));
+            }
             let a = old.circuit(circuit).map(|d| &d.circuit);
             let b = new.circuit(circuit).map(|d| &d.circuit);
             if a == b {

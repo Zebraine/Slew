@@ -61,6 +61,11 @@ pub enum ProjectOp {
     WriteRom(data::Rom),
     EditPla(data::Pla),
     SetCircuitLabel(data::Label),
+    SetCircuitVisibility {
+        #[serde(flatten)]
+        scope: Scope,
+        visibility: slew_core::CircuitVisibility,
+    },
     AddPlugin(Box<NewPlugin>),
     UpdatePlugin(Box<PluginUpdate>),
     MoveComponent {
@@ -325,7 +330,10 @@ impl ProjectOp {
     fn preserves_wires(&self) -> bool {
         matches!(
             self,
-            Self::WriteRom(_) | Self::EditPla(_) | Self::SetCircuitLabel(_)
+            Self::WriteRom(_)
+                | Self::EditPla(_)
+                | Self::SetCircuitLabel(_)
+                | Self::SetCircuitVisibility { .. }
         ) || self.is_appearance()
             || matches!(self,Self::LayoutCircuit(l) if l.keeps_coordinates())
     }
@@ -434,6 +442,14 @@ impl ProjectOp {
             WriteRom(op) => op.apply(project, aliases, root, change, &mut manifests.reads)?,
             EditPla(op) => op.apply(project, aliases, change)?,
             SetCircuitLabel(op) => op.apply(project, aliases, change)?,
+            SetCircuitVisibility { scope, visibility } => {
+                let owner = scope.required(project, aliases)?;
+                let def = project
+                    .circuit_mut(owner)
+                    .ok_or_else(|| invalid(format!("Unknown circuit {owner}.")))?;
+                def.visibility = *visibility;
+                change["circuit"] = owner.into();
+            }
             AddPlugin(add) => {
                 let cid = add.scope.required(project, aliases)?;
                 change["circuit"] = cid.into();
@@ -704,6 +720,10 @@ impl ProjectOp {
                 if matches!(self, RenameCircuit { .. }) {
                     ids.journal.record(id, 0, Role::Write, "name", false);
                 }
+            }
+            SetCircuitVisibility { .. } => {
+                ids.journal
+                    .record(owner, 0, Role::Write, "visibility", false)
             }
             SetCircuitLabel(_) => ids.journal.record(owner, 0, Role::Write, "label", false),
             SetAppearance(_) | UpdateAppearance(_) | ResetAppearance { .. } => {
@@ -1331,9 +1351,31 @@ impl Session {
         }
         let previewed = preview(self, id, ops, root, &options, fonts)
             .map_err(|e| journal::request(e, "validation", "project"))?;
-        let changed = previewed.project != self.project;
+        let mut reply = previewed.projection;
+        reply["changes"] = previewed.changes.into();
+        self.finish_edit(
+            id,
+            dry_run,
+            previewed.project,
+            previewed.encoded,
+            previewed.allocated,
+            reply,
+        )
+    }
+
+    /// Publish only after validation and memory admission. Previews never retire identities.
+    pub(super) fn finish_edit(
+        &mut self,
+        id: &str,
+        dry_run: bool,
+        project: std::sync::Arc<Project>,
+        encoded: usize,
+        allocated: HashSet<u128>,
+        mut reply: Value,
+    ) -> Result<Value> {
+        let changed = project != self.project;
         let base_revision = self.revision;
-        let revision = if changed || !previewed.allocated.is_empty() {
+        let revision = if changed || !allocated.is_empty() {
             self.next_revision()
                 .map_err(|e| journal::request(e, "precondition", "revision"))?
         } else {
@@ -1342,21 +1384,16 @@ impl Session {
         let dirty = self.dirty || changed;
         if !dry_run {
             if changed {
-                self.source = super::cache::source_lease(
-                    &self.source.governor,
-                    &previewed.project,
-                    previewed.encoded,
-                )
-                .map_err(|e| journal::request(e, "admission", "memory"))?;
-                self.project = previewed.project;
+                self.source = super::cache::source_lease(&self.source.governor, &project, encoded)
+                    .map_err(|e| journal::request(e, "admission", "memory"))?;
+                self.project = project;
                 self.checkpoints.clear();
                 self.simulation = None;
             }
-            self.issued.commit(previewed.allocated);
+            self.issued.commit(allocated);
             self.revision = revision;
             self.dirty = dirty;
         }
-        let mut reply = previewed.projection;
         reply["session_id"] = id.into();
         self.metadata(&mut reply);
         reply["dry_run"] = dry_run.into();
@@ -1366,7 +1403,6 @@ impl Session {
             reply["projected_revision"] = revision.into();
             reply["projected_dirty"] = dirty.into();
         }
-        reply["changes"] = previewed.changes.into();
         Ok(reply)
     }
 }

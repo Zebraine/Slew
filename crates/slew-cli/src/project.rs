@@ -12,6 +12,7 @@ mod ids;
 pub(crate) mod inspection;
 mod instances;
 mod journal;
+mod libraries;
 mod memory;
 pub(crate) mod patch;
 mod pla;
@@ -114,6 +115,7 @@ impl Session {
             "artwork",
             "plugin_sources",
             "dependencies",
+            "libraries",
         ];
         if let Some(field) = fields
             .into_iter()
@@ -123,6 +125,7 @@ impl Session {
             return Err(Error::invalid(format!("Unknown snapshot field {field}.")));
         }
         let wants = |field: &str| fields.is_none_or(|keys| keys.iter().any(|k| k == field));
+        let libraries = self.project.uses_v2_features() || (fields.is_some() && wants("libraries"));
         let artwork = fields.is_some() && wants("artwork");
         let mut result = self.summary(id);
         let mut circuits = Vec::with_capacity(self.project.circuits.len());
@@ -186,6 +189,10 @@ impl Session {
             circuit.as_object_mut().unwrap().retain(|key, _| {
                 identity.contains(&key.as_str()) || wants(key) || (key == "appearance" && artwork)
             });
+            if libraries {
+                circuit["visibility"] = json!(def.visibility);
+                circuit["library_origin"] = json!(def.library_origin);
+            }
             if counts {
                 circuit["total_components"] = def.circuit.components.len().into();
                 circuit["total_wires"] = def.circuit.wires.len().into();
@@ -195,6 +202,9 @@ impl Session {
             circuits.push(circuit);
         }
         result["circuits"] = circuits.into();
+        if libraries {
+            result["circuit_libraries"] = json!(self.project.circuit_libraries);
+        }
         if wants("plugin_sources") {
             result["plugin_sources"] = json!(self.project.plugin_sources);
         }

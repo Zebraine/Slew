@@ -811,3 +811,211 @@ fn library_and_bundle_paths_are_confined_and_publication_is_explicit() {
     );
     assert!(!work.join("bad").exists());
 }
+
+#[test]
+fn parallel_library_edits_preview_guard_and_detach_without_touching_the_source() {
+    let f = Fixture::new();
+    let work = f.0.join("work");
+    let mut cli = Client::start(&["--root", work.to_str().unwrap(), "serve", "--jobs", "3"]);
+    let source =
+        cli.data("project_create", json!({"path":"cells.lrs","main":"Cell"}))["session_id"].clone();
+    let build = cli.data("project_patch",json!({"session":source,"ops":[
+        {"op":"add_circuit","name":"Helper","alias":"h"},
+        {"op":"set_circuit_visibility","circuit_alias":"h","visibility":"private"},
+        {"op":"add_component","circuit":1,"kind":"Subcircuit","circuit_target_alias":"h","position":[100,100]},
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[200,100],"properties":{"output":true,"label":"Y"}}
+    ]}));
+    let pin = &build["changes"][3]["agent_id"];
+    cli.data("project_save", json!({"session":source}));
+    let doc = cli.data(
+        "project_create",
+        json!({"path":"consumer.lrs","main":"Main"}),
+    )["session_id"]
+        .clone();
+    let initial = cli.data("project_snapshot", json!({"session":doc}));
+    assert!(
+        initial.get("circuit_libraries").is_none()
+            && initial["circuits"][0].get("visibility").is_none()
+    );
+    let opt = cli.data(
+        "project_snapshot",
+        json!({"session":doc,"fields":["libraries","dependencies"]}),
+    );
+    assert_eq!(opt["circuit_libraries"], json!([]));
+    assert_eq!(opt["circuits"][0]["visibility"], "public");
+    assert_eq!(opt["dependencies"], json!([]));
+    for (tool, args) in [
+        (
+            "project_library_add",
+            json!({"session":doc,"path":"cells.lrs","guard":{"unknown":0}}),
+        ),
+        (
+            "project_library_check_updates",
+            json!({"session":doc,"library_id":null}),
+        ),
+        (
+            "project_library_update",
+            json!({"session":doc,"library_id":"cells","allow_breaking":1}),
+        ),
+        (
+            "project_library_detach",
+            json!({"session":doc,"circuit":{} }),
+        ),
+        ("library_catalog", json!({"kind":"other"})),
+        (
+            "project_export_bundle",
+            json!({"session":doc,"output":"test.lrsb","replace":true}),
+        ),
+        ("bundle_inspect", json!({"path":"missing","extra":true})),
+        (
+            "bundle_import",
+            json!({"path":"missing","destination_dir":"a","mode":"bad"}),
+        ),
+    ] {
+        assert_eq!(
+            tool_error(&cli.tool(tool, args))["code"],
+            "invalid_arguments",
+            "{tool}"
+        );
+    }
+    for (path, selection, error) in [
+        ("../cells.lrs", json!([]), "path_outside_root"),
+        ("cells.lrs", json!(["Helper"]), "invalid_circuit"),
+    ] {
+        assert_eq!(
+            tool_error(&cli.tool(
+                "project_library_add",
+                json!({"session":doc,"path":path,"circuits":selection})
+            ))["code"],
+            error
+        );
+    }
+    let catalog = cli.data("library_catalog", json!({"kind":"circuit","session":doc}));
+    let export = &catalog["libraries"][0]["circuits"][0];
+    assert_eq!(export["pin_count"], 1);
+    assert_eq!(
+        catalog["libraries"][0]["circuits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    cli.data("simulation_open", json!({"session":doc}));
+    let trial = cli.data(
+        "project_library_add",
+        json!({"session":doc,"path":"cells.lrs","circuits":[export["agent_id"]],"dry_run":true}),
+    );
+    assert_eq!(trial["projected_revision"], 1);
+    assert_eq!(
+        cli.data("project_snapshot", json!({"session":doc})),
+        initial
+    );
+    cli.data("simulation_state", json!({"session":doc}));
+    let added = cli.data(
+        "project_library_add",
+        json!({"session":doc,"path":"cells.lrs","circuits":[],"guard":{"revision":0}}),
+    );
+    assert_eq!(added["circuits"], trial["circuits"]);
+    assert_eq!(added["revision"], 1);
+    let cell = &added["circuits"][0];
+    let helper = &added["circuits"][1];
+    assert_eq!(helper["transitive"], true);
+    assert_eq!(cell["source_circuit_agent_id"], export["agent_id"]);
+    assert_eq!(
+        tool_error(&cli.tool("simulation_state", json!({"session":doc})))["code"],
+        "simulation_not_open"
+    );
+    let visibility = json!({"op":"set_circuit_visibility","owner_agent_id":cell["agent_id"],"visibility":"private"});
+    let denied = tool_error(&cli.tool("project_patch", json!({"session":doc,"ops":[visibility]})));
+    assert!(denied["message"].as_str().unwrap().contains("read-only"));
+    cli.data("project_patch",json!({"session":doc,"ops":[
+        {"op":"add_component","circuit":1,"kind":"Subcircuit","circuit_agent_id":cell["agent_id"],"position":[200,200]},
+        {"op":"add_raw_wire","circuit":1,"from":[200,200],"to":[100,200]},
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[100,200],"properties":{"output":true}}
+    ]}));
+    let saved = cli.data("project_save", json!({"session":doc}));
+    let guard = json!({"revision":saved["revision"],"source_sha256":saved["source_sha256"]});
+    assert_eq!(
+        &fs::read(work.join("consumer.lrs")).unwrap()[..6],
+        b"LRS\0\0\x02"
+    );
+    cli.data(
+        "project_patch",
+        json!({"session":source,"ops":[{"op":"set_circuit_label","circuit":1,"text":"New"}]}),
+    );
+    cli.data("project_save", json!({"session":source}));
+    let check = cli.data(
+        "project_library_check_updates",
+        json!({"session":doc,"library_id":"cells"}),
+    );
+    assert_eq!(check["libraries"][0]["status"], "update_available");
+    assert_eq!(
+        check["libraries"][0]["preview"]["interface_compatible"],
+        true
+    );
+    let update = cli.data(
+        "project_library_update",
+        json!({"session":doc,"library_id":"cells","guard":guard}),
+    );
+    assert_eq!(update["preview"], check["libraries"][0]["preview"]);
+    assert_eq!(
+        tool_error(&cli.tool(
+            "project_library_update",
+            json!({"session":doc,"library_id":"cells","guard":guard})
+        ))["code"],
+        "conflict"
+    );
+    cli.data("project_patch",json!({"session":source,"ops":[{"op":"update_component","circuit":1,"agent_id":pin,"properties":{"bits":8}}]}));
+    cli.data("project_save", json!({"session":source}));
+    let check = cli.data("project_library_check_updates", json!({"session":doc}));
+    let preview = &check["libraries"][0]["preview"];
+    assert_eq!(preview["interface_compatible"], false);
+    let delta = &preview["circuits"][0];
+    assert_eq!(delta["changed_pins"][0]["new"]["bits"], 8);
+    assert_eq!(delta["parent_contacts"][0]["width_mismatch"], true);
+    cli.data("simulation_open", json!({"session":doc}));
+    let err = tool_error(&cli.tool(
+        "project_library_update",
+        json!({"session":doc,"library_id":"cells"}),
+    ));
+    assert_eq!(err["code"], "breaking_library_update");
+    assert_eq!(&err["details"]["preview"], preview);
+    cli.data("simulation_state", json!({"session":doc}));
+    let accepted = cli.data(
+        "project_library_update",
+        json!({"session":doc,"library_id":"cells","allow_breaking":true}),
+    );
+    assert_eq!(&accepted["preview"], preview);
+    assert_eq!(
+        tool_error(&cli.tool("simulation_state", json!({"session":doc})))["code"],
+        "simulation_not_open"
+    );
+    fs::remove_file(work.join("cells.lrs")).unwrap();
+    assert_eq!(
+        cli.data("project_library_check_updates", json!({"session":doc}))["libraries"][0]["status"],
+        "source_offline"
+    );
+    for selector in [&cell["name"], &cell["id"], &cell["agent_id"]] {
+        let detached = cli.data(
+            "project_library_detach",
+            json!({"session":doc,"circuit":selector,"dry_run":selector!=&cell["agent_id"]}),
+        );
+        assert_eq!(detached["promoted_helper_ids"], json!([helper["id"]]));
+        assert_eq!(detached["pruned_library_id"], "cells");
+    }
+    let edited = cli.data(
+        "project_patch",
+        json!({"session":doc,"ops":[visibility],"inspect":["diff"]}),
+    );
+    assert_eq!(edited["changes"][0]["visibility"], "private");
+    let final_doc = cli.data("project_snapshot", json!({"session":doc}));
+    assert_eq!(final_doc["circuit_libraries"], json!([]));
+    assert!(
+        final_doc["circuits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["library_origin"].is_null())
+    );
+    cli.finish();
+}

@@ -182,6 +182,38 @@ pub enum Request {
         session: Option<String>,
         kind: Option<LibraryKind>,
     },
+    ProjectLibraryAdd {
+        session: String,
+        path: PathBuf,
+        #[serde(default)]
+        circuits: Vec<String>,
+        #[serde(default)]
+        dry_run: bool,
+        #[serde(default)]
+        guard: Guard,
+    },
+    ProjectLibraryCheckUpdates {
+        session: String,
+        library_id: Option<String>,
+    },
+    ProjectLibraryUpdate {
+        session: String,
+        library_id: String,
+        #[serde(default)]
+        allow_breaking: bool,
+        #[serde(default)]
+        dry_run: bool,
+        #[serde(default)]
+        guard: Guard,
+    },
+    ProjectLibraryDetach {
+        session: String,
+        circuit: Value,
+        #[serde(default)]
+        dry_run: bool,
+        #[serde(default)]
+        guard: Guard,
+    },
     ProjectExportBundle {
         session: String,
         output: PathBuf,
@@ -405,7 +437,11 @@ impl Request {
     fn session(&self) -> Option<&str> {
         match self {
             Self::LibraryCatalog { session, .. } => session.as_deref(),
-            Self::ProjectExportBundle { session, .. } => Some(session),
+            Self::ProjectLibraryAdd { session, .. }
+            | Self::ProjectLibraryCheckUpdates { session, .. }
+            | Self::ProjectLibraryUpdate { session, .. }
+            | Self::ProjectLibraryDetach { session, .. }
+            | Self::ProjectExportBundle { session, .. } => Some(session),
             Self::BundleInspect { .. } | Self::BundleImport(_) => None,
             Self::ComponentGeometry(request) => request.session(),
             Self::SimulationTruthTable(request) => Some(&request.session),
@@ -610,6 +646,67 @@ impl Service {
             Request::LibraryCatalog { session, kind } => {
                 self.library_catalog(session.as_deref(), kind)
             }
+            Request::ProjectLibraryAdd {
+                session,
+                path,
+                circuits,
+                dry_run,
+                guard,
+            } => {
+                let doc = self
+                    .sessions
+                    .get_mut(&session)
+                    .ok_or_else(unknown_session)?;
+                doc.add_library(
+                    &session,
+                    &path,
+                    &circuits,
+                    dry_run,
+                    &guard,
+                    self.root.as_ref(),
+                )
+            }
+            Request::ProjectLibraryCheckUpdates {
+                session,
+                library_id,
+            } => {
+                let paths = self.search_paths(Some(&session))?;
+                self.sessions[&session].check_library_updates(
+                    &session,
+                    library_id.as_deref(),
+                    &paths,
+                )
+            }
+            Request::ProjectLibraryUpdate {
+                session,
+                library_id,
+                allow_breaking,
+                dry_run,
+                guard,
+            } => {
+                let paths = self.search_paths(Some(&session))?;
+                self.sessions
+                    .get_mut(&session)
+                    .ok_or_else(unknown_session)?
+                    .update_library(
+                        &session,
+                        &library_id,
+                        allow_breaking,
+                        dry_run,
+                        &guard,
+                        &paths,
+                    )
+            }
+            Request::ProjectLibraryDetach {
+                session,
+                circuit,
+                dry_run,
+                guard,
+            } => self
+                .sessions
+                .get_mut(&session)
+                .ok_or_else(unknown_session)?
+                .detach_library(&session, &circuit, dry_run, &guard),
             Request::BundleInspect { path } => self.inspect_bundle(&path),
             Request::BundleImport(request) => self.import_bundle(request),
             Request::ProjectExportBundle {
