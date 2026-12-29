@@ -58,8 +58,6 @@ slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 
 Run `slew-cli --help` (or `<command> --help`) to explore `run`, `python`, `inspect`, `sim`, `render`, `convert`, `serve` and `config`.
 
-Use the matching **Protocol 2** CLI, Python SDK and stubs. The [migration table](docs/cli.md#migrate-from-protocol-1-to-protocol-2) covers versioned requests, guarded edits, signal history and explicit comparison strategies. Existing native `.lrs` v1 projects and ABI 5 plugins keep their formats.
-
 ### Featured Examples
 
 | Example | Highlights |
