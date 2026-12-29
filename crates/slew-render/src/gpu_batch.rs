@@ -193,7 +193,8 @@ impl GpuBatcher {
 
     /// Replay a live canvas into reusable storage. Body stamps sit between
     /// balanced runs of operations, in the order emitted by the editor.
-    /// Pass no stamps and disable compaction for full-detail previews.
+    /// The compact flag only enables batching aligned contact swatches.
+    /// All semantic detail decisions have already been made by the painter.
     pub fn record_live_into(
         &mut self,
         sink: &SceneSink,
@@ -322,10 +323,6 @@ impl Recorder<'_> {
 }
 
 impl Target for Recorder<'_> {
-    fn compact(&self) -> bool {
-        self.compact
-    }
-
     fn text_mode(&self) -> RasterMode {
         self.text_mode
     }

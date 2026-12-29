@@ -31,6 +31,8 @@ pub struct Painter<'a> {
     pub(super) accent: AccentColors,
     pub(super) signals: ResolvedSignals,
     pub(super) pixels_per_point: f32,
+    pub(super) policy: RenderPolicy,
+    pub(super) compact: Option<f32>,
     clip: Cell<RectF>,
     pub(super) measuring: Cell<Option<RectF>>,
 }
@@ -43,6 +45,8 @@ impl<'a> Painter<'a> {
     ) -> Self {
         Self {
             sink,
+            policy: RenderPolicy::default(),
+            compact: None,
             clip: Cell::new(clip),
             pixels_per_point,
             palette: theme.palette,
@@ -50,6 +54,11 @@ impl<'a> Painter<'a> {
             signals: theme.signals,
             measuring: Cell::new(None),
         }
+    }
+    pub fn with_policy(mut self, policy: RenderPolicy, reference_zoom: f32) -> Self {
+        self.policy = policy;
+        self.compact = policy.detail.compact_scale(reference_zoom);
+        self
     }
     pub fn clipped(&self, rect: RectF, paint: impl FnOnce(&Self)) {
         let parent = self.clip.get();
@@ -68,6 +77,12 @@ impl<'a> Painter<'a> {
         self.measuring.take().expect("measuring a single component")
     }
     pub(super) fn add(&self, op: DrawOp) {
+        if let (Some(scale), DrawOp::Text(label)) = (self.compact, &op)
+            && label.font.size * scale < DetailPolicy::MIN_EM
+        {
+            self.sink.hidden_text(label.font.size * scale);
+            return;
+        }
         if let Some(bounds) = self.measuring.get() {
             self.measuring.set(Some(bounds.union(op.bounds(self.sink))));
         }
@@ -127,10 +142,9 @@ impl<'a> Painter<'a> {
         self.circle(center, radius, fill, Stroke::default());
     }
     pub(super) fn connection(&self, center: PointF, radius: f32, fill: Rgba8) {
-        if self.sink.compact() {
+        if let Some(scale) = self.compact {
             // One aligned square per contact. Keep junctions a little larger
             // than ports, and leave other circular artwork untouched.
-            let scale = self.pixels_per_point;
             let side = (radius * 1.25 * scale).round().max(1.);
             let edge = |x: f32| (x * scale - side * 0.5).round() / scale;
             let min = PointF::new(edge(center.x), edge(center.y));

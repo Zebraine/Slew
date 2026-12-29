@@ -57,6 +57,9 @@ pub(super) fn draw(
             p.circle(at(edge), 2.5 * z, fill, stroke);
         }
     }
+    if p.policy.state == StateProjection::Neutral {
+        return;
+    }
     let value = simulation.and_then(|s| s.storage.get(&c.id));
     p.text(
         at(Point::new((min.x + max.x) / 2, (min.y + max.y) / 2)),

@@ -10,14 +10,14 @@ use slew_editor::{
     drawing::{self, CanvasCursor, CircuitCache, Painter, Viewport},
     editor::{HoverIndex, ProjectObserver},
     input::CanvasInput,
-    scene::{CanvasSink, DrawOp, TextMetrics, TextOp},
+    scene::{CanvasSink, DrawOp, RenderPolicy, TextMetrics, TextOp},
 };
 use std::{
     cell::{Cell, Ref, RefCell, RefMut},
     rc::Rc,
 };
 
-/// Records full-detail editor scenes. Live backends can wrap this sink to
+/// Records policy-resolved editor scenes. Live backends can wrap this sink to
 /// retain tiles independently of the display list used for CPU export.
 pub struct SceneSink {
     scale: Cell<f32>,
@@ -135,7 +135,14 @@ impl SceneSink {
         viewport: Viewport,
         input: Option<&CanvasInput>,
     ) -> Option<CanvasCursor> {
-        self.circuit_into(self, editor, settings, viewport, input)
+        self.circuit_into(
+            self,
+            editor,
+            settings,
+            viewport,
+            input,
+            RenderPolicy::full(settings),
+        )
     }
 
     /// A live adapter can intercept body and geometry hooks before forwarding
@@ -147,14 +154,11 @@ impl SceneSink {
         settings: &Settings,
         viewport: Viewport,
         input: Option<&CanvasInput>,
+        policy: RenderPolicy,
     ) -> Option<CanvasCursor> {
-        let p = Painter::new(sink, viewport.rect, self.scale(), self.theme(settings));
-        drawing::background(
-            &p,
-            &viewport,
-            settings.show_grid,
-            settings.show_origin_marker,
-        );
+        let p = Painter::new(sink, viewport.rect, self.scale(), self.theme(settings))
+            .with_policy(policy, viewport.camera.zoom);
+        drawing::background(&p, &viewport, policy.show_grid, policy.show_origin);
         drawing::editor_circuit(&p, &viewport, editor, &mut self.cache.borrow_mut());
         input.and_then(|i| {
             if i.down || i.dragging {
@@ -173,17 +177,31 @@ impl SceneSink {
         settings: &Settings,
         input: &CanvasInput,
     ) {
+        self.appearance_with_policy(
+            editor,
+            appearance,
+            settings,
+            input,
+            RenderPolicy::full(settings),
+        );
+    }
+
+    pub fn appearance_with_policy(
+        &self,
+        editor: &Editor<impl ProjectObserver>,
+        appearance: &AppearanceEditor,
+        settings: &Settings,
+        input: &CanvasInput,
+        policy: RenderPolicy,
+    ) {
         let viewport = Viewport {
             rect: input.rect,
             camera: input.camera,
         };
-        let p = self.painter(viewport.rect, settings);
-        drawing::background(
-            &p,
-            &viewport,
-            settings.show_grid,
-            settings.show_origin_marker,
-        );
+        let p = self
+            .painter(viewport.rect, settings)
+            .with_policy(policy, viewport.camera.zoom);
+        drawing::background(&p, &viewport, policy.show_grid, policy.show_origin);
         let world = input
             .pointer
             .filter(|_| input.hovered && !input.blocked)

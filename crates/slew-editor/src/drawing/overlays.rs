@@ -9,7 +9,9 @@ use slew_core::{Appearance, Artwork};
 
 pub fn background(p: &Painter, canvas: &Viewport, grid: bool, origin_marker: bool) {
     let rect = canvas.rect;
-    p.rect_filled(rect, 0., p.palette.canvas);
+    if p.policy.background == BackgroundMode::Canvas {
+        p.rect_filled(rect, 0., p.palette.canvas);
+    }
     if grid {
         let mut spacing = 10. * canvas.camera.zoom;
         // Thin the grid at low zoom, keeping work bounded by viewport size.
@@ -147,12 +149,56 @@ pub fn appearance(
     preview: &Appearance,
     world: Option<Vec2F>,
 ) {
+    appearance_ink(
+        painter,
+        canvas,
+        &editor.session.circuit,
+        editor.display,
+        editor_ui,
+        preview,
+    );
     let accent = painter.accent.base;
-    let custom = editor.session.circuit.appearance.is_some();
+    if let Some((start, end)) = editor_ui.marquee() {
+        painter.rect_stroke(
+            RectF::from_points(canvas.screen_vec(start), canvas.screen_vec(end)),
+            0.0,
+            Stroke::new(1.0, accent),
+            Placement::Middle,
+        );
+    }
+
+    let drawing = editor_ui.drawing(world);
+    if let Some(geometry) = drawing {
+        artwork::paint(
+            painter,
+            canvas,
+            &Artwork {
+                id: 0,
+                geometry,
+                paint: editor_ui.paint.clone(),
+            },
+            |p| p,
+            Rotation::Zero,
+            None,
+        );
+    }
+}
+
+/// Persistent appearance ink without marquee, draft or pointer gestures.
+pub fn appearance_ink(
+    painter: &Painter,
+    canvas: &Viewport,
+    circuit: &Circuit,
+    display: crate::EditorDisplay,
+    editor_ui: &AppearanceEditor,
+    preview: &Appearance,
+) {
+    let accent = painter.accent.base;
+    let custom = circuit.appearance.is_some();
     let contrast = ArtworkContrast::new(
         &painter.palette,
         painter.pixels_per_point,
-        custom && editor.display.dark_artwork_contrast,
+        custom && display.dark_artwork_contrast,
     );
     for shape in &preview.shapes {
         artwork::paint(
@@ -161,15 +207,18 @@ pub fn appearance(
             shape,
             |p| p,
             Rotation::Zero,
-            contrast.filter(|_| !editor_ui.selected.contains(&Target::Shape(shape.id))),
+            contrast.filter(|_| {
+                !painter.policy.include_selection
+                    || !painter.policy.include_appearance_guides
+                    || !editor_ui.selected.contains(&Target::Shape(shape.id))
+            }),
         );
     }
+    if !painter.policy.include_appearance_guides {
+        return;
+    }
     for (id, at) in &preview.ports {
-        let output = editor
-            .session
-            .circuit
-            .component(*id)
-            .is_some_and(|p| p.output);
+        let output = circuit.component(*id).is_some_and(|p| p.output);
         let center = canvas.screen(*at);
         let radius = if output { 5.0 } else { 4.0 } * canvas.camera.zoom;
         let stroke = Stroke::new(1.5, accent);
@@ -195,6 +244,9 @@ pub fn appearance(
         ],
         Stroke::new(1.7, green),
     );
+    if !painter.policy.include_selection {
+        return;
+    }
     for target in &editor_ui.selected {
         let handles = match target {
             Target::Shape(id) => preview
@@ -224,29 +276,5 @@ pub fn appearance(
             );
             painter.rect_stroke(rect, 1.0, Stroke::new(1.0, accent), Placement::Middle);
         }
-    }
-    if let Some((start, end)) = editor_ui.marquee() {
-        painter.rect_stroke(
-            RectF::from_points(canvas.screen_vec(start), canvas.screen_vec(end)),
-            0.0,
-            Stroke::new(1.0, accent),
-            Placement::Middle,
-        );
-    }
-
-    let drawing = editor_ui.drawing(world);
-    if let Some(geometry) = drawing {
-        artwork::paint(
-            painter,
-            canvas,
-            &Artwork {
-                id: 0,
-                geometry,
-                paint: editor_ui.paint.clone(),
-            },
-            |p| p,
-            Rotation::Zero,
-            None,
-        );
     }
 }

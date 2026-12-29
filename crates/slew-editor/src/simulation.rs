@@ -89,7 +89,7 @@ pub struct SimulationIssue {
     pub message: String,
     pub targets: BTreeSet<Id>,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SimulationView {
     pub awaiting_snapshot: bool,
     pub plugin_error_count: usize,

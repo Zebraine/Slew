@@ -3,30 +3,8 @@ use image::RgbaImage;
 use slew_app::workspace::Action;
 use slew_editor::{
     FileAction, Vec2F,
-    scene::{CanvasSink, DrawOp, TextMetrics, TextOp},
+    scene::{DrawOp, RenderPolicy},
 };
-
-// Match the live detail contract independently of the retained tile and
-// GPU replay paths. The CPU still rasterizes all visible ink from scratch.
-struct Reference<'a> {
-    sink: &'a slew_render::SceneSink,
-    compact: bool,
-}
-
-impl CanvasSink for Reference<'_> {
-    fn compact(&self) -> bool {
-        self.compact
-    }
-    fn emit(&self, op: DrawOp) {
-        if self.compact && matches!(&op, DrawOp::Text(t) if t.font.size * self.sink.scale() < 3.) {
-            return;
-        }
-        self.sink.emit(op);
-    }
-    fn measure(&self, op: &TextOp) -> TextMetrics {
-        self.sink.measure(op)
-    }
-}
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -114,13 +92,20 @@ impl TestWindow {
         let settings = s.m.display_settings();
         slew_editor::i18n::with_language(settings.language, || {
             if s.art() {
-                scene.appearance(&s.m.editor, &s.m.appearance, &settings, &input);
+                scene.appearance_with_policy(
+                    &s.m.editor,
+                    &s.m.appearance,
+                    &settings,
+                    &input,
+                    RenderPolicy::matched(&settings, scale),
+                );
             } else {
-                let reference = Reference {
-                    sink: &scene,
-                    compact,
+                let policy = if compact {
+                    RenderPolicy::matched(&settings, scale)
+                } else {
+                    RenderPolicy::full(&settings)
                 };
-                scene.circuit_into(&reference, &s.m.editor, &settings, s.view, Some(&input));
+                scene.circuit_into(&scene, &s.m.editor, &settings, s.view, Some(&input), policy);
             }
         });
         scene
@@ -298,7 +283,7 @@ fn dense_canvas_reuses_bodies_and_invalidates_changed_ink() {
 }
 
 #[test]
-fn compact_live_canvas_keeps_full_detail_in_export_preview() {
+fn match_compacts_ink_while_legacy_preview_explicitly_keeps_full_detail() {
     use slew_render::text::RasterMode;
     let mut w = TestWindow::new(1);
     for z in [1., 0.75, 0.74, 0.2] {
@@ -321,15 +306,23 @@ fn compact_live_canvas_keeps_full_detail_in_export_preview() {
     let scene = slew_render::SceneSink::new(1.);
     let mut settings = s.m.display_settings();
     settings.show_grid = v.grid;
-    scene.circuit(&s.m.editor, &settings, v.viewport(), None);
-    let ops = scene.take();
+    let record = |policy| {
+        scene.circuit_into(&scene, &s.m.editor, &settings, v.viewport(), None, policy);
+        scene.take()
+    };
+    let ops = record(RenderPolicy::full(&settings));
+    let matched = record(RenderPolicy::matched(&settings, 1.));
+    assert!(
+        matched
+            .iter()
+            .all(|op| !matches!(op, DrawOp::Text(t) if t.font.size < 3.))
+    );
     let mut batcher = GpuBatcher::new();
-    let mut compact = GpuFrame::default();
-    batcher
-        .record_live_into(&scene, v.rect.get(), &ops, &[], true, &mut compact)
-        .unwrap();
     for mode in [RasterMode::Exact, RasterMode::Live] {
         let full = batcher.record(&scene, v.rect.get(), &ops, mode).unwrap();
+        let compact = batcher
+            .record(&scene, v.rect.get(), &matched, mode)
+            .unwrap();
         assert!(full.textures.len() > compact.textures.len());
         if matches!(mode, RasterMode::Live) {
             let preview = w.canvas.preview.as_ref().unwrap();

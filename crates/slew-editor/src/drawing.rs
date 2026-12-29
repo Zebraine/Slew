@@ -28,7 +28,8 @@ use crate::{
 };
 pub use cache::CircuitCache;
 pub use overlays::{
-    CanvasCursor, HoverFeedback, appearance, background, feedback, overlays, overlays_indexed,
+    CanvasCursor, HoverFeedback, appearance, appearance_ink, background, feedback, overlays,
+    overlays_indexed,
 };
 use painter::Label;
 pub use painter::{ArtworkContrast, Painter, Viewport};
@@ -60,6 +61,12 @@ pub fn circuit(
     cache: &mut CircuitCache,
     display: crate::settings::EditorDisplay,
 ) {
+    let empty = BTreeSet::new();
+    let selection = if p.policy.include_selection {
+        selection
+    } else {
+        &empty
+    };
     cache.synchronize(circuit, selection);
     paint_circuit(p, canvas, circuit, selection, simulation, cache, display);
 }
@@ -72,17 +79,23 @@ pub fn editor_circuit(
     cache: &mut CircuitCache,
 ) {
     let session = &editor.session;
+    let empty = BTreeSet::new();
+    let selection = if p.policy.include_selection {
+        &session.selection
+    } else {
+        &empty
+    };
     cache.synchronize_revision(
         &session.circuit,
         session.context.active,
         session.circuit_revision(),
-        &session.selection,
+        selection,
     );
     paint_circuit(
         p,
         canvas,
         &session.circuit,
-        &session.selection,
+        selection,
         &editor.simulation.view,
         cache,
         editor.display,
@@ -99,6 +112,7 @@ fn paint_circuit(
     display: crate::settings::EditorDisplay,
 ) {
     p.sink.begin_geometry(cache.working_generation());
+    let captured = p.policy.state == StateProjection::Captured;
     let accent = p.accent.base;
     let paint = p.palette;
     let contrast = ArtworkContrast::new(&paint, p.pixels_per_point, display.dark_artwork_contrast);
@@ -133,7 +147,7 @@ fn paint_circuit(
             );
         }
         let style = simulation.wires.style(&w.id);
-        let tone = style.map(|s| s.0);
+        let tone = style.filter(|_| captured).map(|s| s.0);
         let bus = style.is_some_and(|s| s.1);
         p.sink.begin_live(LiveInk::Wire {
             id: w.id,
@@ -158,7 +172,8 @@ fn paint_circuit(
             p.line_segment(segment, stroke);
         }
         p.sink.end_live();
-        if display.show_live_values
+        if captured
+            && display.show_live_values
             && display.show_wire_values
             && bus
             && (highlighted
@@ -188,6 +203,7 @@ fn paint_circuit(
                 continue;
             }
             let color = wire
+                .filter(|_| captured)
                 .and_then(|id| simulation.wires.style(&id))
                 .map_or(paint.ink, |s| palette.ink(s.0));
             if let Some(id) = wire {
@@ -200,9 +216,9 @@ fn paint_circuit(
         }
     }
     let ink = ComponentInk {
-        simulation: Some(simulation),
+        simulation: captured.then_some(simulation),
         contrast,
-        show_live_values: display.show_live_values,
+        show_live_values: captured && display.show_live_values,
     };
     for i in 0..cache.visible_bodies.len() {
         let index = cache.visible_bodies[i];
@@ -350,7 +366,7 @@ fn component_with_ports(
         && !ghost
         && !selected
         && cache::static_extent(c)
-        && !(c.kind == Kind::Text && p.sink.compact());
+        && !(c.kind == Kind::Text && p.compact.is_some());
     if retain && let Some(r) = p.sink.reuse_body(c.id, position) {
         if let Some(bounds) = p.measuring.get() {
             p.measuring.set(Some(bounds.union(r)));
@@ -720,11 +736,13 @@ fn body(
                     }
                 },
             );
-            body_text(
-                at(-width / 2.0 - 3.0, 0.0),
-                text,
-                signal.map_or(color, |s| p.signal_text(s.tone)),
-            );
+            if p.policy.state == StateProjection::Captured {
+                body_text(
+                    at(-width / 2.0 - 3.0, 0.0),
+                    text,
+                    signal.map_or(color, |s| p.signal_text(s.tone)),
+                );
+            }
         }
         Kind::Splitter => {
             let ports = c.local_ports();
@@ -829,7 +847,7 @@ fn body(
         }
         Kind::Text => {}
     }
-    let compact = p.sink.compact().then_some(p.pixels_per_point);
+    let compact = p.compact;
     component_labels(c, canvas, color, compact, |_, op| p.add(DrawOp::Text(op)));
 }
 

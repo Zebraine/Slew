@@ -23,7 +23,7 @@ impl<K: Eq + Hash> SignalIndex<K> {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SignalMap<K> {
     index: Arc<HashMap<K, usize>>,
     values: Option<Arc<dyn SignalSource>>,

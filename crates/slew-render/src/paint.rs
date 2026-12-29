@@ -16,9 +16,6 @@ pub trait Target {
     fn text_mode(&self) -> RasterMode {
         Self::TEXT_MODE
     }
-    fn compact(&self) -> bool {
-        false
-    }
     fn clip(&mut self, rect: RectF);
     /// Consume a prefix without crossing a clip, stamp or other primitive.
     fn lines(&mut self, _ops: &[DrawOp], _clip: RectF) -> usize {
@@ -277,9 +274,6 @@ pub(crate) fn replay<T: Target>(
             }
             DrawOp::Image(image) => rasters.draw(image, clip, scale, |p, b| out.bitmap(p, b)),
             DrawOp::Text(label) => {
-                if out.compact() && label.font.size * scale < crate::text::MIN_LIVE_EM {
-                    continue;
-                }
                 let ink = match text.label(label, scale, out.text_mode()) {
                     Ok(ink) => ink,
                     Err(e) => {

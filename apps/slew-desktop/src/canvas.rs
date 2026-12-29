@@ -4,7 +4,7 @@ use slew_core::Id;
 use slew_editor::{
     PointF, RectF,
     i18n::with_language,
-    scene::{CanvasSink, DrawOp, TextMetrics, TextOp},
+    scene::{CanvasSink, DrawOp, RenderPolicy, TextMetrics, TextOp},
 };
 use slew_render::{
     SceneSink,
@@ -158,11 +158,18 @@ impl LiveScene {
         let settings = s.m.display_settings();
         let editor = &s.m.editor;
         let input = s.pointer.sample(s.view.camera, s.view.rect);
+        let policy = RenderPolicy::matched(&settings, scale);
+        let compact = policy.detail.compact_scale(s.view.camera.zoom).is_some();
         self.bodies.get_mut().enable_retention(!s.art());
         with_language(settings.language, || {
             if s.art() {
-                self.scene
-                    .appearance(editor, &s.m.appearance, &settings, &input);
+                self.scene.appearance_with_policy(
+                    editor,
+                    &s.m.appearance,
+                    &settings,
+                    &input,
+                    policy,
+                );
             } else {
                 self.bodies.get_mut().prepare_bodies(
                     &self.scene,
@@ -175,12 +182,12 @@ impl LiveScene {
                     self.capture.replace(LivePlan::new(
                         &editor.simulation.view,
                         s.view.rect,
-                        self.compact(),
+                        compact,
                         self.scene.theme(&settings),
                     ));
                 }
                 self.scene
-                    .circuit_into(self, editor, &settings, s.view, Some(&input));
+                    .circuit_into(self, editor, &settings, s.view, Some(&input), policy);
             }
         });
         (
@@ -191,7 +198,7 @@ impl LiveScene {
                 slot,
                 ops: self.scene.take(),
                 stamps: std::mem::take(&mut self.bodies.get_mut().order),
-                compact: self.compact(),
+                compact,
             },
             self.capture.take(),
         )
@@ -205,8 +212,8 @@ impl LiveScene {
 }
 
 impl CanvasSink for LiveScene {
-    fn compact(&self) -> bool {
-        self.bodies.borrow().low_zoom()
+    fn hidden_text(&self, em: f32) {
+        self.bodies.borrow_mut().hidden_text(em);
     }
     fn begin_geometry(&self, generation: u64) {
         self.bodies

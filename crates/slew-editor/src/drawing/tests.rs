@@ -945,3 +945,52 @@ fn live_value_toggle_keeps_probes_leds_and_dynamic_plugin_text() {
     view.indicators.insert(led, [false; 8]);
     assert_ne!(off, paint(false, view));
 }
+
+#[test]
+fn neutral_plugin_projection_keeps_authored_graphics_and_omits_focus_and_faults() {
+    let mut editor: Editor = Editor::default();
+    let id = editor.session.circuit.add_component(display());
+    let view = &mut editor.simulation.view;
+    view.keyboard_focus = Some(id);
+    view.plugin_graphics.insert(
+        id,
+        vec![Shape::Line {
+            a: [0, 0],
+            b: [1, 2],
+            color: [1, 2, 3, 255],
+        }]
+        .into(),
+    );
+    let sink = RecordingCanvasSink::default();
+    let mut cache = CircuitCache::default();
+    let mut record = |editor: &Editor, policy| {
+        let p = painter(&sink).with_policy(policy, 1.);
+        editor_circuit(&p, &viewport(), editor, &mut cache);
+        sink.take()
+    };
+    let neutral = RenderPolicy {
+        state: StateProjection::Neutral,
+        ..Default::default()
+    };
+    let authored = record(&editor, neutral);
+    assert!(
+        authored
+            .iter()
+            .any(|op| matches!(op, DrawOp::Ellipse { .. }))
+    );
+    let clean = record(&editor, RenderPolicy::default().clean());
+    assert_eq!(clean.len(), authored.len() + 1);
+    let focused = |op: &DrawOp| {
+        matches!(op, DrawOp::Rect { stroke, .. }
+        if stroke.placement == Placement::Outside && stroke.color == painter(&sink).accent.base)
+    };
+    assert!(record(&editor, RenderPolicy::default()).iter().any(focused));
+    assert!(!clean.iter().any(focused));
+    editor
+        .simulation
+        .view
+        .plugin_errors
+        .insert(id, "fault".into());
+    assert_eq!(authored, record(&editor, neutral));
+    assert_ne!(authored, record(&editor, RenderPolicy::default()));
+}

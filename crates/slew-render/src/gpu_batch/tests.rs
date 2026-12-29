@@ -41,7 +41,7 @@ fn image(r: RectF) -> DrawOp {
 }
 
 #[test]
-fn retained_live_replay_orders_stamps_reuses_buffers_and_limits_compaction() {
+fn retained_live_replay_orders_stamps_reuses_buffers_and_preserves_recorded_text() {
     let sink = SceneSink::new(1.);
     let view = rect(3., 5., 80., 50.);
     let text = DrawOp::Text(TextOp::new(
@@ -51,9 +51,9 @@ fn retained_live_replay_orders_stamps_reuses_buffers_and_limits_compaction() {
         Font::monospace(2.),
         Rgba8::WHITE,
     ));
-    let scene = [solid(view), text, solid(view)];
+    let scene = [solid(view), solid(view)];
     let bitmap = Rc::new(Bitmap::new(image::RgbaImage::new(8, 8)));
-    let stamps = [0, 1, 1, 3].map(|index| Stamp {
+    let stamps = [0, 1, 1, 2].map(|index| Stamp {
         index,
         rect: rect(4., 7., 4., 4.),
         texture: bitmap.clone(),
@@ -99,8 +99,9 @@ fn retained_live_replay_orders_stamps_reuses_buffers_and_limits_compaction() {
             .iter()
             .all(|q| Rc::ptr_eq(&q.bitmap, &bitmap) && q.dest == [1., 2., 5., 6.])
     );
+    let scene = [text];
     batcher
-        .record_live_into(&sink, view, &scene, &[], false, &mut frame)
+        .record_live_into(&sink, view, &scene, &[], true, &mut frame)
         .unwrap();
     assert!(!frame.textures.is_empty());
     assert!(

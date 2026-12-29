@@ -89,6 +89,9 @@ pub(super) fn draw(
         if c.sequential.trigger == Trigger::Falling {
             p.circle_stroke(at(clock), 2.5 * z, stroke);
         }
+        if p.policy.state == StateProjection::Neutral {
+            return;
+        }
         let value = simulation.and_then(|s| s.storage.get(&c.id));
         let label = value.map_or("0", |s| s.text.as_str());
         let tone = value.map_or(color, |s| p.signal_text(s.tone));
@@ -197,6 +200,9 @@ pub(super) fn draw(
             },
             color,
         );
+    }
+    if p.policy.state == StateProjection::Neutral {
+        return;
     }
     let state = simulation.and_then(|s| s.storage.get(&c.id));
     let center = if c.kind == Kind::Register {

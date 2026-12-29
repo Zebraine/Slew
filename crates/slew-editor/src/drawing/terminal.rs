@@ -15,7 +15,8 @@ pub(super) fn draw(
     let z = canvas.camera.zoom;
     let rgba = |a: [u8; 4]| Rgba8::new(a[0], a[1], a[2], a[3]);
     let keyboard = c.kind == Kind::Keyboard;
-    let focused = view.is_some_and(|v| v.keyboard_focus == Some(c.id));
+    let focused =
+        p.policy.include_keyboard_focus && view.is_some_and(|v| v.keyboard_focus == Some(c.id));
     p.rect(
         body,
         4.0 * z,
@@ -65,6 +66,9 @@ pub(super) fn draw(
                         rgba(c.io.on_color),
                     );
                 }
+            }
+            if cp.policy.state == StateProjection::Neutral {
+                return;
             }
             let (row, column) = screen.map_or((0, 0), |s| (s.row, s.column));
             let cursor = at(row, column);

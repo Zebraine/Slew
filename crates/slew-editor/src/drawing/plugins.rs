@@ -34,7 +34,8 @@ pub(super) fn draw(
     };
     let at = |p: [i32; 2]| canvas.screen(c.position + c.facing.transform(Point::new(p[0], p[1])));
     let bounds = RectF::from_points(at(plugin.tool.bounds[0]), at(plugin.tool.bounds[1]));
-    let focused = view.is_some_and(|v| v.keyboard_focus == Some(c.id));
+    let focused =
+        p.policy.include_keyboard_focus && view.is_some_and(|v| v.keyboard_focus == Some(c.id));
     let failed = view.is_some_and(|v| v.plugin_errors.contains_key(&c.id));
     if let Some(contrast) = contrast
         && !focused

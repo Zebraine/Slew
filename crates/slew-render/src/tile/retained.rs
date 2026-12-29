@@ -7,8 +7,10 @@ use crate::{
 };
 use slew_core::Id;
 use slew_editor::{
-    Editor, PointF, RectF, ResolvedTheme, Settings, Vec2F, drawing::Viewport,
-    editor::ProjectObserver, scene::DrawOp,
+    Editor, PointF, RectF, ResolvedTheme, Settings, Vec2F,
+    drawing::Viewport,
+    editor::ProjectObserver,
+    scene::{DetailPolicy, DrawOp},
 };
 use std::rc::Rc;
 
@@ -27,7 +29,7 @@ impl RetainedTexture for Rc<Bitmap> {
     }
 }
 
-const NORMAL_ZOOM: f32 = 0.75;
+const NORMAL_ZOOM: f32 = DetailPolicy::NORMAL_ZOOM;
 
 const ZOOMS: &[f32] = &[
     0.2, 0.25, 0.35, 0.5, 0.65, 0.8, 1., 1.25, 1.5, 2., 2.5, 3., 4.,
@@ -57,6 +59,7 @@ impl PartialEq for Stamp<Rc<Bitmap>> {
 }
 pub struct Bodies<T: RetainedTexture> {
     enabled: bool,
+    hidden_em: f32,
     frame_bytes: usize,
     key: Option<(Id, ResolvedTheme, slew_editor::Language, bool, u32)>,
     generation: u64,
@@ -70,6 +73,7 @@ impl<T: RetainedTexture> Default for Bodies<T> {
     fn default() -> Self {
         Self {
             enabled: false,
+            hidden_em: 0.,
             frame_bytes: 0,
             key: None,
             generation: 0,
@@ -167,6 +171,7 @@ impl<T: RetainedTexture> Bodies<T> {
         if !self.enabled {
             return None;
         }
+        self.hidden_em = 0.;
         self.start = scene.ops.borrow().len();
         let zoom = self.bucket?;
         let entry = self.cache.get(&(id, zoom.to_bits()))?;
@@ -176,6 +181,9 @@ impl<T: RetainedTexture> Bodies<T> {
             return None;
         }
         Some(self.stamp(&entry, position))
+    }
+    pub fn hidden_text(&mut self, em: f32) {
+        self.hidden_em = self.hidden_em.max(em);
     }
     pub fn record_body(
         &mut self,
@@ -190,28 +198,20 @@ impl<T: RetainedTexture> Bodies<T> {
         let Some(zoom) = self.bucket else { return };
         let mut ops = scene.ops.borrow_mut();
         let start = self.start;
-        // A body is rasterized at the bucket's upper resolution, but labels
-        // must be filtered at the actual display scale. Reuse the tile only
-        // while every label stays on the same side of the visibility floor.
+        // The painter already filtered the labels. Expire this bucket when
+        // zoom crosses either the first hidden or the smallest visible em.
         let mut visible_at = NORMAL_ZOOM..f32::INFINITY;
         if self.low_zoom() {
-            visible_at = 0.0..NORMAL_ZOOM;
-            ops.extract_if(start.., |op| {
-                let DrawOp::Text(label) = op else {
-                    return false;
-                };
-                let em = label.font.size * scene.scale();
-                let current = self.viewport.camera.zoom;
-                let threshold = current * (crate::text::MIN_LIVE_EM / em);
-                if em < crate::text::MIN_LIVE_EM {
-                    visible_at.end = visible_at.end.min(threshold.max(current.next_up()));
-                    true
-                } else {
-                    visible_at.start = visible_at.start.max(threshold);
-                    false
+            let current = self.viewport.camera.zoom;
+            let threshold = |em| current * (DetailPolicy::MIN_EM / em);
+            visible_at = 0.0..NORMAL_ZOOM.min(threshold(self.hidden_em).max(current.next_up()));
+            for op in &ops[start..] {
+                if let DrawOp::Text(label) = op {
+                    visible_at.start = visible_at
+                        .start
+                        .max(threshold(label.font.size * scene.scale()));
                 }
-            })
-            .for_each(drop);
+            }
         }
         let body = &ops[start..];
         if body.is_empty() {

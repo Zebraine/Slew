@@ -6,6 +6,95 @@ pub use slew_core::plugin::api::raster::Image as PluginRaster;
 use slew_core::{Facing, Id};
 use std::{cell::RefCell, sync::Arc};
 
+/// The viewport zoom is the reference zoom. Output density may differ from
+/// the captured device scale and never changes label eligibility.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum DetailPolicy {
+    Match {
+        reference_scale: f32,
+    },
+    #[default]
+    Full,
+}
+
+impl DetailPolicy {
+    pub const NORMAL_ZOOM: f32 = 0.75;
+    pub const MIN_EM: f32 = 3.;
+
+    pub fn compact_scale(self, reference_zoom: f32) -> Option<f32> {
+        match self {
+            Self::Match { reference_scale } if reference_zoom < Self::NORMAL_ZOOM => {
+                Some(reference_scale)
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackgroundMode {
+    #[default]
+    Canvas,
+    Transparent,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StateProjection {
+    #[default]
+    Captured,
+    Neutral,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RenderPolicy {
+    pub detail: DetailPolicy,
+    pub background: BackgroundMode,
+    pub state: StateProjection,
+    pub show_grid: bool,
+    pub show_origin: bool,
+    pub include_selection: bool,
+    pub include_appearance_guides: bool,
+    pub include_keyboard_focus: bool,
+}
+
+impl Default for RenderPolicy {
+    fn default() -> Self {
+        Self {
+            detail: DetailPolicy::Full,
+            background: BackgroundMode::Canvas,
+            state: StateProjection::Captured,
+            show_grid: false,
+            show_origin: false,
+            include_selection: true,
+            include_appearance_guides: true,
+            include_keyboard_focus: true,
+        }
+    }
+}
+impl RenderPolicy {
+    pub fn full(settings: &crate::Settings) -> Self {
+        Self {
+            show_grid: settings.show_grid,
+            show_origin: settings.show_origin_marker,
+            ..Self::default()
+        }
+    }
+    pub fn matched(settings: &crate::Settings, reference_scale: f32) -> Self {
+        Self {
+            detail: DetailPolicy::Match { reference_scale },
+            ..Self::full(settings)
+        }
+    }
+    pub fn clean(self) -> Self {
+        Self {
+            include_selection: false,
+            include_appearance_guides: false,
+            include_keyboard_focus: false,
+            ..self
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Placement {
     Inside,
@@ -344,11 +433,8 @@ pub enum LiveInk {
 /// Backends provide the same layout for measurement and painting. The commands
 /// are owned so the recording backend can retain paths and images without copying.
 pub trait CanvasSink {
-    /// Low-zoom live views can request simplified connection dots and
-    /// a minimum size for headings. Full scene recorders keep all detail.
-    fn compact(&self) -> bool {
-        false
-    }
+    /// A retained body containing hidden text expires when zoom reveals it.
+    fn hidden_text(&self, _physical_em: f32) {}
     /// Identifies changes to working geometry, including previews.
     fn begin_geometry(&self, _generation: u64) {}
     /// A live backend can replay a previous body at this exact position in

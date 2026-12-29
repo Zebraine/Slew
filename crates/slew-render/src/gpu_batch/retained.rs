@@ -6,7 +6,7 @@ use slew_editor::{
     Editor, ResolvedTheme, SignalTone, SimulationView,
     drawing::{self, ArtworkContrast, Painter, Viewport},
     editor::ProjectObserver,
-    scene::LiveInk,
+    scene::{DetailPolicy, LiveInk, RenderPolicy},
     simulation::{SignalIndex, SignalSource},
 };
 
@@ -156,8 +156,7 @@ impl LivePlan {
                 }
                 LiveInk::Port(id, n) => (self.ports.slot(&(id, n)), sources.1, &mut self.port_ink),
                 LiveInk::Component { index, value_em } => {
-                    if !self.compact
-                        || value_em.is_none_or(|em| em * scale >= crate::text::MIN_LIVE_EM)
+                    if !self.compact || value_em.is_none_or(|em| em * scale >= DetailPolicy::MIN_EM)
                     {
                         self.dynamic.push(Dynamic::new(
                             DynamicInk::Body(index),
@@ -245,7 +244,20 @@ impl LivePlan {
         let Some((wires, _)) = self.sources(view) else {
             return false;
         };
-        let painter = &Painter::new(sink, canvas.rect, sink.scale(), self.theme);
+        let detail = if self.compact {
+            DetailPolicy::Match {
+                reference_scale: sink.scale(),
+            }
+        } else {
+            DetailPolicy::Full
+        };
+        let painter = &Painter::new(sink, canvas.rect, sink.scale(), self.theme).with_policy(
+            RenderPolicy {
+                detail,
+                ..Default::default()
+            },
+            canvas.camera.zoom,
+        );
         let contrast = ArtworkContrast::new(
             &self.theme.palette,
             sink.scale(),

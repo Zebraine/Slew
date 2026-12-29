@@ -67,7 +67,7 @@ pub(super) fn draw(
         let y = -18 + (offset % 4) as i32 * 11;
         let left = if offset < 4 { -120 } else { -65 };
         let right = if window.is_some() { left + 45 } else { -20 };
-        if active == Some(a) {
+        if p.policy.state == StateProjection::Captured && active == Some(a) {
             p.rect_filled(
                 RectF::from_min_max(at(left - 5, y - 5), at(right + 5, y + 5)),
                 1.0,
@@ -85,6 +85,9 @@ pub(super) fn draw(
             ),
             size,
         );
+        if c.kind == Kind::Ram && p.policy.state == StateProjection::Neutral {
+            continue;
+        }
         let word = contents.map_or(0, |words| words.get(a));
         let word_color = if c.kind == Kind::Ram && contents.is_some() {
             p.signal_text(crate::SignalTone::word(c.bits, word))
