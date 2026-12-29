@@ -30,6 +30,7 @@ fn sizes_reject_overflow_and_reduce_with_the_original_lock() {
     assert_eq!(OutputSize::max_opposite(1), Ok(32768));
     assert_eq!(OutputSize::max_opposite(0), Err(ZeroDimension));
     let ratio = Aspect::new(16, 9).unwrap();
+    assert_eq!(OutputSize::new(1920, 1080).unwrap().aspect(), ratio);
     assert_eq!(ratio.with_width(8).unwrap().dimensions(), (8, 5));
     assert_eq!(ratio.with_height(5).unwrap().dimensions(), (9, 5));
     assert_eq!(ratio.with_width(1920).unwrap().dimensions(), (1920, 1080));
@@ -123,6 +124,25 @@ fn fit_includes_rotated_ink_and_centers_empty_tiny_and_huge_regions() {
             assert!(fit.zoom() < MIN_ZOOM);
             assert_eq!(fit.pan([1., 0.]).unwrap().zoom(), fit.zoom());
         }
+    }
+    // Fit real wires too. The dangling contacts keep fixed screen radii.
+    for half_width in [5, 5_000_000] {
+        let mut wire = Editor::default();
+        wire.session
+            .circuit
+            .add_wire(Point::new(-half_width, 0), Point::new(half_width, 0))
+            .unwrap();
+        let scene = snapshot(&wire);
+        let fit = scene.fit(frame(), policy, fonts.clone()).unwrap();
+        assert_eq!(fit.center(), [0., 0.]);
+        let ink = scene
+            .bounds_at(
+                &SceneSink::with_fonts(fit.density() as f32, fonts.clone()),
+                policy,
+                fit.zoom() as f32,
+            )
+            .unwrap();
+        assert!((f64::from(ink.width()) / fit.visible_span()[0] - 0.9).abs() < 1e-4);
     }
     let mut part = Component::new(Kind::Tunnel, Point::new(-200, 500));
     part.label = "中文 rotated label".into();

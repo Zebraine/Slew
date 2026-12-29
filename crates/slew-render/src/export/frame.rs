@@ -44,7 +44,7 @@ impl OutputSize {
     }
 
     pub fn aspect(self) -> Aspect {
-        Aspect(self.width, self.height)
+        Aspect::reduced(self.width, self.height)
     }
 
     /// Search the original long side, rounding only the derived dimension.
@@ -79,7 +79,15 @@ impl Aspect {
         if width == 0 || height == 0 {
             return Err(SizeError::ZeroDimension);
         }
-        Ok(Self(width, height))
+        Ok(Self::reduced(width, height))
+    }
+
+    fn reduced(width: u32, height: u32) -> Self {
+        let (mut a, mut b) = (width, height);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        Self(width / a, height / a)
     }
 
     fn derived(side: u32, numerator: u32, denominator: u32) -> u32 {
@@ -112,10 +120,15 @@ pub struct ExportFrame {
 
 impl ExportFrame {
     pub fn capture(view: Viewport, output: OutputSize) -> Result<Self, ExportError> {
+        if !view.rect.is_finite() {
+            return Err(ExportError::InvalidTransform);
+        }
         let z = f64::from(view.camera.zoom);
         let offset = view.camera.offset;
-        let size = view.rect.size();
-        let span = [f64::from(size.x) / z, f64::from(size.y) / z];
+        let span = [
+            (f64::from(view.rect.max.x) - f64::from(view.rect.min.x)) / z,
+            (f64::from(view.rect.max.y) - f64::from(view.rect.min.y)) / z,
+        ];
         let center = [
             span[0] / 2. - f64::from(offset.x) / z,
             span[1] / 2. - f64::from(offset.y) / z,
