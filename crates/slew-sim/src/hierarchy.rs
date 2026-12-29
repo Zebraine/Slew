@@ -5,6 +5,8 @@ pub mod explain;
 pub use checkpoint::{ProjectCheckpoint, Savepoint};
 mod control;
 mod schedule;
+mod selection;
+pub use selection::SignalSelection;
 mod template;
 mod views;
 use std::sync::Arc;

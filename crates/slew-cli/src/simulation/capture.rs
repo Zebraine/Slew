@@ -124,18 +124,13 @@ impl Terminal {
     fn key(&self) -> (&[Id], Id, Id, usize) {
         (&self.path, self.circuit, self.component, self.port)
     }
-
-    fn read(&self, sim: &ProjectSimulator) -> Signal {
-        sim.view(&self.path)
-            .and_then(|v| v.port_value(self.component, self.port))
-            .expect("capture plan shares the runtime topology")
-    }
 }
 
 struct Plan {
     window: usize,
     max_changes: usize,
     watch: Box<[Terminal]>,
+    selection: Option<slew_sim::SignalSelection>,
     scan: anomalies::Scan,
     bytes: usize,
 }
@@ -169,6 +164,16 @@ impl Plan {
                 mismatch: false,
             })
             .collect();
+        let selection = if watch.is_empty() {
+            None
+        } else {
+            Some(
+                sim.select_signals(watch.iter().map(|t| (&*t.path, t.component, t.port)))
+                    .ok_or_else(|| {
+                        Error::new("invalid_state", "Capture requires a prepared runtime.")
+                    })?,
+            )
+        };
         let scan = anomalies::Scan::compile(project, sim, &mut scope, &config);
         // Charge immutable edge names once, outside the per-boundary loop.
         let bytes = size_of::<Self>()
@@ -176,6 +181,7 @@ impl Plan {
                 size_of_val(&*o.names) + o.names.iter().map(|s| s.len()).sum::<usize>()
             })
             + scan.bytes()
+            + selection.as_ref().map_or(0, |s| s.estimated_bytes())
             + watch
                 .iter()
                 .map(|t| size_of::<Terminal>() + size_of_val(&*t.path))
@@ -185,6 +191,7 @@ impl Plan {
                 window: config.window.unwrap_or(16),
                 max_changes: config.max_changes.unwrap_or(256),
                 watch,
+                selection,
                 scan,
                 bytes,
             },
@@ -320,7 +327,15 @@ impl Recorder {
         }
         self.frames.push_back(Frame {
             stamp,
-            values: self.plan.watch.iter().map(|t| t.read(sim)).collect(),
+            values: self
+                .plan
+                .selection
+                .as_ref()
+                .map_or_else(Box::default, |selection| {
+                    selection
+                        .read(sim)
+                        .expect("capture shares the runtime topology")
+                }),
         });
     }
 

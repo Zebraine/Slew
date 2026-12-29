@@ -543,7 +543,7 @@ fn lazy_children_are_cached_per_pass_and_checkpointed_without_prior_reads() {
 #[test]
 fn drained_changes_match_committed_nets_including_lazy_children() {
     let mut project = Project::default();
-    let (child, _, _) = inverter(&mut project, "child", 4);
+    let (child, _, output) = inverter(&mut project, "child", 4);
     let part = project.instance(child, Point::new(200, 100)).unwrap();
     let root = &mut project.main_circuit_mut().circuit;
     let id = root.add_component(part);
@@ -568,6 +568,12 @@ fn drained_changes_match_committed_nets_including_lazy_children() {
     let prefixes = [(paths[0], previous[0].len()), (paths[1], previous[1].len())];
     sim.track_signal_changes(&prefixes).unwrap();
     assert_eq!(sim.settle().unwrap().inlined_instances, 1);
+    let targets = [
+        (paths[0], output, 0),
+        (paths[1], input, 0),
+        (paths[0], output, 0),
+    ];
+    let selection = sim.select_signals(targets).unwrap();
     let mut compare = |sim: &mut ProjectSimulator| {
         let mut seen = std::collections::BTreeSet::new();
         sim.drain_signal_changes(|instance, net, value, ports| {
@@ -575,13 +581,21 @@ fn drained_changes_match_committed_nets_including_lazy_children() {
             assert!(!ports.is_empty());
             previous[instance][net] = value;
         });
+        let frame = selection.read(sim).unwrap();
         assert_eq!(sim.views.cached().count(), 0);
+        for ((path, component, port), value) in targets.iter().zip(frame.iter()) {
+            assert_eq!(
+                sim.view(path).unwrap().port_value(*component, *port),
+                Some(*value)
+            );
+        }
         assert_eq!(previous, full(sim));
         sim.drain_signal_changes(|_, _, _, _| panic!("duplicate after drain"));
         seen.len()
     };
     compare(&mut sim);
     let saved = sim.checkpoint().unwrap();
+    let baseline = selection.read(&sim).unwrap();
     sim.set_input(input, 5);
     sim.step_batch().unwrap();
     assert_eq!(compare(&mut sim), 4);
@@ -594,6 +608,7 @@ fn drained_changes_match_committed_nets_including_lazy_children() {
     sim.settle().unwrap();
     compare(&mut sim);
     sim.restore(&saved).unwrap();
+    assert_eq!(selection.read(&sim).unwrap(), baseline);
     sim.track_signal_changes(&prefixes).unwrap();
     sim.set_input_unknown_at(&[], input);
     sim.settle().unwrap();
