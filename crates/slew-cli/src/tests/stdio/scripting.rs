@@ -3290,3 +3290,30 @@ fn b3_one_shot_exports_share_the_stable_sibling_lock_across_processes() {
         assert_eq!(metadata.ino(), inode);
     }
 }
+
+#[test]
+fn c1_sdk_set_input_kind_narrows_live_and_isolated_selectors() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("targets.py"),
+        r#"
+import slew as s
+
+with s.managed() as ctx, ctx.client.create("targets.lrs") as project:
+    project.patch(s.PatchBuilder()
+        .add_component("Pin", (0, 0), properties={"label": "Data"})
+        .add_component("Tunnel", (100, 0), properties={"label": "Data"}))
+    sim = project.simulation
+    sim.open(capture={"abnormal_changes": True, "mode": "full_scan"})
+    sim.set_input(1, label="Data", kind="Pin")
+    pin = {"label": "Data", "kind": "Pin"}
+    assert sim.state([pin])["watch"][0]["number"] == 1
+    assert sim.state()["capture"]["mode"] == "full_scan"
+    steps = [s.step.set_input("Data", 1, kind="Pin"), s.step.assert_signal(pin, "eq", 1)]
+    assert sim.batch([{"steps": steps}])["cases"][0]["passed"]
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "targets.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}

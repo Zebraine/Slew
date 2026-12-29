@@ -1,5 +1,5 @@
 //! Resolve instance and port identities while the session's topology is fixed.
-use super::{Signal, tone, value};
+use super::{Signal, suggestions, tone, value};
 use crate::{Error, Result, supplied};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -81,11 +81,11 @@ impl Identity {
             .ok_or_else(|| Error::new(code, "Expected a numeric ID, component agent_id or label."))
     }
 
-    pub(super) fn input_id(&self, def: &CircuitDefinition) -> Result<Id> {
+    pub(super) fn input_id(&self, scope: &Scope<'_>) -> Result<Id> {
         // Retain the control's invalid_input error for an unknown numeric ID.
         match &self.key {
             Key::Id(id) if self.kind.is_none() => Ok(*id),
-            _ => Ok(self.resolve(def, false)?.id),
+            _ => Ok(scope.component(self)?.id),
         }
     }
 
@@ -162,6 +162,7 @@ fn identity(def: &CircuitDefinition, c: &Component) -> Value {
 
 #[derive(Clone)]
 pub(super) struct Scope<'p> {
+    project: &'p Project,
     pub path: Vec<Id>,
     pub(super) chain: Vec<(&'p CircuitDefinition, &'p Component)>,
     pub def: &'p CircuitDefinition,
@@ -170,6 +171,7 @@ pub(super) struct Scope<'p> {
 impl<'p> Scope<'p> {
     pub fn root(project: &'p Project, sim: &ProjectSimulator) -> Self {
         Self {
+            project,
             path: vec![],
             chain: vec![],
             def: project.circuit(sim.root()).expect("selected circuit"),
@@ -210,7 +212,16 @@ impl<'p> Scope<'p> {
     }
 
     pub fn component(&self, target: &Identity) -> Result<&'p Component> {
-        target.resolve(self.def, false)
+        target.resolve(self.def, false).map_err(|mut error| {
+            if error.code == "invalid_target"
+                && let Key::Label(label) = &target.key
+                && !label.is_empty()
+            {
+                error.details["suggestions"] =
+                    suggestions::find(self.project, self, label, target.kind.as_deref()).into();
+            }
+            error
+        })
     }
 
     pub fn describe(&self, data: &mut Value) {

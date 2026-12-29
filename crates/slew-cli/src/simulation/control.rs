@@ -1,5 +1,5 @@
 //! Explicit stimuli and propagation boundaries for a single headless session.
-use super::{Runtime, target::Identity};
+use super::{Runtime, Scope, target::Identity};
 use crate::{Error, Result, project::reference::Reference};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -293,7 +293,7 @@ impl Runtime {
                 "set_input",
                 self.set_input(
                     project,
-                    target.input_id(project.circuit(self.root()).expect("selected circuit"))?,
+                    target.input_id(&Scope::root(project, &self.sim))?,
                     input,
                 )?,
             ),

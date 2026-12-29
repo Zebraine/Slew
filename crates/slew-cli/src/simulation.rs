@@ -12,6 +12,7 @@ pub(crate) mod observe;
 mod outcome;
 use outcome::{FaultReason, Progress, RuntimeFault};
 pub(crate) mod run;
+mod suggestions;
 pub(crate) mod target;
 pub(crate) mod testbench;
 pub(crate) mod vcd;

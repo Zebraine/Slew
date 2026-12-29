@@ -367,3 +367,79 @@ fn c1_capture_modes_match_wasm_output_contention_and_clearance() {
     };
     assert_eq!(evidence(0), evidence(1));
 }
+
+#[test]
+fn c1_target_kind_narrows_input_and_label_misses_suggest_descendants() {
+    let mut project = Project::default();
+    let child = project.add("Interrupt".into()).unwrap();
+    let mut pin = Component::new(Kind::Pin, Point::ZERO);
+    pin.label = "Trap".into();
+    project
+        .circuit_mut(child)
+        .unwrap()
+        .circuit
+        .add_component(pin);
+    let mut instance = project.instance(child, Point::new(500, 0)).unwrap();
+    instance.label = "IRQ".into();
+    let circuit = &mut project.main_circuit_mut().circuit;
+    circuit.add_component(instance);
+    for (x, kind) in [(0, Kind::Pin), (100, Kind::Tunnel)] {
+        let mut part = Component::new(kind, Point::new(x, 0));
+        part.label = "Trip".into();
+        circuit.add_component(part);
+    }
+    let files = Files::new(native(project));
+    let mut client = Client::start(&["--root", files.root(), "serve"]);
+    let session = client.data("project_open", json!({"path":"test.lrs"}))["session_id"].clone();
+    client.data("simulation_open", json!({"session":session}));
+    let ambiguous = client.tool(
+        "simulation_set_input",
+        json!({"session":session,"label":"Trip","value":1}),
+    );
+    assert_eq!(ambiguous["error"]["code"], "ambiguous_target");
+    let target = json!({"label":"Trip","kind":"Pin"});
+    client.data(
+        "simulation_set_input",
+        json!({"session":session,"label":"Trip","kind":"Pin","value":1}),
+    );
+    let state = client.data(
+        "simulation_state",
+        json!({"session":session,"watch":[target]}),
+    );
+    assert_eq!(state["watch"][0]["number"], 1);
+    let batch = client.data("simulation_batch",json!({"session":session,"cases":[{"steps":[
+        {"set_input":{"target":target,"value":1}},{"assert":{"target":target,"op":"eq","value":1}}
+    ]}]}));
+    assert_eq!(batch["cases"][0]["passed"], true, "{batch}");
+    for (tool, args) in [
+        (
+            "simulation_state",
+            json!({"session":session,"watch":["trap"]}),
+        ),
+        (
+            "simulation_set_input",
+            json!({"session":session,"label":"trap","value":1}),
+        ),
+        (
+            "simulation_explain",
+            json!({"session":session,"target":"trap"}),
+        ),
+    ] {
+        let reply = client.tool(tool, args);
+        let error = &reply["error"];
+        assert_eq!(error["code"], "invalid_target");
+        let details = &error["details"];
+        assert_eq!(details["circuit"], state["root"]["id"]);
+        assert_eq!(details["target"]["label"], "trap");
+        assert_eq!(
+            details["suggestions"][0],
+            json!({"path":["IRQ"],"label":"Trap","kind":"Pin","target":"IRQ/Trap"})
+        );
+        assert_eq!(details["suggestions"][1]["target"], "Trip");
+    }
+    client.data(
+        "simulation_state",
+        json!({"session":session,"watch":["IRQ/Trap"]}),
+    );
+    client.finish();
+}

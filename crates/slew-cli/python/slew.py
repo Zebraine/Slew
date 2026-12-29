@@ -3385,6 +3385,7 @@ class CaptureConfig(TypedDict, total=False):
     window: int
     watch: Sequence[Watch | CaptureWatch]
     abnormal_changes: bool
+    mode: Literal["incremental", "full_scan"]
     path: Sequence[Selector]
     scope: Literal["circuit", "subtree"]
     max_changes: int
@@ -3498,7 +3499,14 @@ class CaptureSummary(_CaptureEdges):
     boundaries: list[CaptureBoundary]
     abnormal_changes: list[AbnormalChange]
     max_changes: int
+    mode: Literal["incremental", "full_scan"]
+    scope_instances: int
+    total_ports: int
     scanned_ports: int
+    scan_truncated: bool
+    window_evicted: bool
+    changes_dropped: int
+    total_abnormal_changes: int
 
 
 class _ChangeIssues(TypedDict, total=False):
@@ -9783,13 +9791,31 @@ class step:
 
     @staticmethod
     def set_input(
-        target: Watch, value: int | None = None, *, unknown: bool | None = None
+        target: Watch,
+        value: int | None = None,
+        *,
+        unknown: bool | None = None,
+        kind: str | None = None,
     ) -> SetInputOp:
-        """Drive a known integer or explicitly request unknown."""
+        """Drive a known integer or unknown. Use kind="Pin" to narrow a label."""
         if (value is None and unknown is not True) or (
             value is not None and unknown is not None
         ):
             raise ValueError("Supply value or unknown=True.")
+        if kind is not None:
+            if isinstance(target, int):
+                target = {"id": target, "kind": kind}
+            elif isinstance(target, str):
+                if len(target) == 34 and target.startswith("c-") and all(
+                    c in "0123456789abcdef" for c in target[2:]
+                ):
+                    target = {"agent_id": target, "kind": kind}
+                else:
+                    target = {"label": target, "kind": kind}
+            else:
+                if "kind" in target and target["kind"] != kind:
+                    raise ValueError("Conflicting set_input target kinds.")
+                target = {**target, "kind": kind}
         return {
             "set_input": cast(
                 InputStep, _supplied(target=target, value=value, unknown=unknown)
@@ -10039,12 +10065,14 @@ class Simulation:
         id: int | None = None,
         agent_id: str | None = None,
         label: str | None = None,
+        kind: str | None = None,
         report: bool = False,
         observe: ObserveRequest | None = None,
     ) -> ControlResult:
         """Drive one input by ID, persistent ID or label, e.g. set_input(1, label="A").
 
         Supply an unsigned value fitting its width or unknown=True for X.
+        Use kind="Pin" when a Tunnel has the same label.
         """
         return cast(
             ControlResult,
@@ -10055,6 +10083,7 @@ class Simulation:
                 id=id,
                 agent_id=agent_id,
                 label=label,
+                kind=kind,
                 value=value,
                 unknown=unknown,
             ),
@@ -10136,7 +10165,9 @@ class Simulation:
     ) -> SimRunResult:
         """Advance 1–1000000 ticks, or zero with until to check the initial boundary.
 
+        watch alone returns final readings. Opt into periodic trace with sample_every.
         run(6, watch=[3], sample_every=2) returns three trace samples.
+        capture and its edge_summary work independently of trace sampling.
         Supply ticks with until. Unmatched deadlines raise CliError by default.
         With include_state, the full state follows path unless state_scope="root".
         Supplying capture starts a new window that continues after the run.
