@@ -126,7 +126,21 @@ def implementation(key, variants, impl):
     assert union(impl.returns) == set().union(*(union(fn.returns) for fn in variants)), key
     for fn in variants:
         assert type(fn) is type(impl), key
-        assert positional(fn) == positional(impl), key
+        if key.endswith(".route_nets"):
+            # The bundle-only overload makes the positional nets list optional.
+            combined = copy.deepcopy(fn)
+            index = next(i for i, arg in enumerate(fn.args.args) if arg.arg == "nets")
+            param = combined.args.args[index]
+            if isinstance(param.annotation, ast.Constant):
+                assert param.annotation.value is None
+                assert ast.unparse(fn.args.defaults[0]) == "None"
+                param.annotation = impl.args.args[index].annotation
+            else:
+                param.annotation = ast.BinOp(param.annotation, ast.BitOr(), ast.Constant(None))
+                combined.args.defaults.insert(0, ast.Constant(None))
+            assert positional(combined) == positional(impl), key
+        else:
+            assert positional(fn) == positional(impl), key
     for name, (annotation, default) in actual.items():
         types, defaults = set(), set()
         for choice in choices:
@@ -218,6 +232,7 @@ for name, signature in runtime.items():
 for layer in ("PatchBuilder", "CircuitBuilder"):
     assert len(runtime[f"{layer}.disconnect_net"]) == 2
     assert len(runtime[f"{layer}.reroute_nets"]) == 3
+    assert len(runtime[f"{layer}.route_nets"]) == 2
 assert len(runtime["PatchBuilder.synthesize_circuit"]) == 4
 assert len(runtime["CircuitBuilder.synthesize"]) == 2
 assert len(runtime["Project.snapshot"]) == 2
@@ -2304,6 +2319,23 @@ p.write_rom(1,address=0,mode="overlay",words=(1,"0x2"))
 p.write_rom({"label":"rom"},address=0,mode="replace",hex_path="table.hex")
 p.edit_pla(2,cells=({"plane":"and","column":0,"row":0,"value":"direct"},{"plane":"or","column":0,"row":0,"value":True}))
 p.route_nets(1,[{"endpoints":[{"id":1,"port":0},{"label":"Output","port":"in"}]}],policy={"preset":"balanced"})
+zone:s.KeepoutRect=((20,40),(90,70))
+lanes:s.RouteBundle={"axis":"vertical","coordinate":120,"mode":"manhattan","pitch":-20,"nets":[{"endpoints":[{"id":1,"port":0},{"id":2,"port":0}],"style":"wire"}]}
+routing:s.RouteNetsOp={"op":"route_nets","circuit":1,"bundles":[lanes],"avoid_labels":"estimated","keepouts":[zone]}
+p.route_nets(1,bundles=[lanes],avoid_labels="measured").append(routing)
+p.route_nets(1,[],bundles=[lanes],policy=s.RoutingPolicy(keepouts=[zone],avoid_labels="estimated"))
+align:s.AlignConstraint={"members":[{"id":1},{"alias":"q"}],"axis":"x","edge":"min"}
+dist:s.DistributeConstraint={"members":[{"id":1},{"alias":"q"}],"axis":"y","spacing":60,"mode":"pitch"}
+p.layout_circuit(1,align=[align],distribute=[dist],avoid_labels="none",keepouts=[zone])
+p.connect_net([],keepouts=[zone]).reroute_nets(1,components=[{"id":1}],avoid_labels="measured")
+def relative(sheet:s.CircuitBuilder,project:s.Project,outcome:s.RouteOutcome)->None:
+    x,y=sheet.component(1),sheet.component(2)
+    sheet.layout(align=[{"axis":"x","members":[x,y]}],distribute=[{"axis":"y","members":[x,y],"spacing":80,"mode":"gap"}],avoid_labels="measured")
+    sheet.route_nets(bundles=[{"axis":"horizontal","coordinate":90,"nets":[[x[0],y[0]],s.NetSpec([x[1],y[1]])]}],keepouts=[zone])
+    sheet.route_nets([[x[0],y[0]]],bundles=[lanes])
+    sheet.reroute_nets(components=[x],avoid_labels="estimated",keepouts=[zone])
+    project.plan(routing)
+    if "lane_coordinate" in outcome: coord:int=outcome["lane_coordinate"]
 disconnect:s.DisconnectNetOp={"op":"disconnect_net","circuit_agent_id":"k-example","endpoints":[{"component":{"alias":"a"},"port":"io"}]}
 move:s.RerouteMove={"target":{"id":2},"position":{"x":{"of":{"id":1},"feature":"anchor","delta":200},"y":80},"facing":"north"}
 reroute:s.RerouteNetsOp={"op":"reroute_nets","circuit_alias":"sheet","moves":[move],"net_overrides":[{"endpoint":{"id":1,"port":0},"waypoints":[[60,80]]}]}
@@ -2575,6 +2607,19 @@ p.edit_pla(1,cells=[{"plane":"or","column":0,"row":0,"value":"direct"}])
 p.write_rom(1,address=0,mode="overlay")
 p.write_rom(1,address=0,mode="overlay",words=[1],hex_path="a")
 p.route_nets(1,[],policy={"invalid":True})
+p.route_nets(1)
+badlanes:s.RouteNetsOp={"op":"route_nets","circuit":1}
+p.route_nets(1,bundles=[{"axis":"x","coordinate":80,"nets":[]}])
+p.route_nets(1,bundles=[{"axis":"vertical","coordinate":80,"nets":[{"style":"tunnel","endpoints":[]}]}])
+p.route_nets(1,bundles=[{"axis":"horizontal","coordinate":80,"nets":[{"trunk":{"x":20},"endpoints":[]}]}])
+p.route_nets(1,[],avoid_labels="renderer")
+p.connect_net([],keepouts=[(1,2)])
+p.layout_circuit(1,align=[{"axis":"x","edge":"left","members":[]}])
+p.layout_circuit(1,distribute=[{"axis":"y","mode":"distance","spacing":40,"members":[]}])
+s.RoutingPolicy(avoid_labels="exact")
+def bad_lanes(sheet:s.CircuitBuilder)->None: sheet.route_nets()
+def bad_placement(sheet:s.CircuitBuilder)->None: sheet.layout(align=[{"axis":"x","members":[1,2]}])
+def bad_spacing(sheet:s.CircuitBuilder)->None: sheet.layout(distribute=[{"axis":"x","members":[]}])
 p.disconnect_net(1)
 p.synthesize_circuit(name="X",inputs=["A"],outputs=["Y"])
 p.synthesize_circuit(name="X",inputs=["A"],outputs=["Y"],table={"Y":"01"},expressions={"Y":"A"})
@@ -2657,6 +2702,52 @@ rom:s.PatchOp={"op":"write_rom","circuit":1,"target":{"id":1},"mode":"overlay","
         rejected.insert(d["range"]["start"]["line"].as_u64().unwrap() as usize);
     }
     assert_eq!(rejected, (2..negative.lines().count()).collect());
+}
+
+#[test]
+fn relative_layout_and_bundle_builders_replay_measured_plans() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("lanes.py"),
+        r#"
+import slew as s
+with s.managed() as ctx, ctx.client.create("lanes.lrs") as project:
+    zone = [[[-50,-80],[0,-40]]]
+    patch = s.PatchBuilder(policy=s.RoutingPolicy(avoid_labels="measured",keepouts=zone))
+    sheet = s.CircuitBuilder(patch,1)
+    a = sheet.add("Pin",(0,0),alias="a")
+    b = sheet.add("Pin",(300,100),alias="b",output=True,facing="west")
+    sheet.layout(pinned=[a], config=s.LayoutConfig(
+        distribute=[{"axis":"x","spacing":300,"members":[a,b]}],
+        align=[{"axis":"y","edge":"anchor","members":[a,b]}],keepouts=zone,
+        avoid_labels="estimated"))
+    zone.clear()
+    layout = patch.pop_plan()
+    assert len(layout["keepouts"]) == 1
+    proposal = project.plan(layout,after=patch)["proposal"]
+    assert proposal["placements"][1]["position"] == [300,0]
+    patch.append(layout)
+    sheet.route_nets(bundles=[{"axis":"horizontal","coordinate":100,"nets":[
+        {"endpoints":[a[0],b[0]],"taps":[s.Tap(b[0],(300,100))]}]}],explain=True)
+    op = patch.pop_plan()
+    assert len(op["policy"]["keepouts"]) == 1 and "nets" not in op
+    raw = s.PatchBuilder().route_nets(1,policy=op["policy"],explain=True,
+        bundles=[{"axis":"horizontal","coordinate":100,"nets":[
+            {"endpoints":[{"alias":"a","port":0},{"alias":"b","port":0}],
+             "taps":[{"endpoint":{"alias":"b","port":0},"at":[300,100]}]}]}])
+    assert raw.pop_plan() == op
+    route = project.plan(op,after=patch)["proposal"]
+    assert route["nets"][0]["lane_coordinate"] == 100
+    assert project.patch(patch.ops+(op,))["changes"][-1] == route
+    redraw = s.PatchBuilder()
+    s.CircuitBuilder(redraw,1).reroute_nets(components=[s.CircuitBuilder(redraw,1).component(1)],
+        avoid_labels="estimated",keepouts=[((100,-10),(200,10))])
+    assert project.plan(redraw.pop_plan())["proposal"]["rerouted_nets"] == 1
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "lanes.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
 }
 
 #[test]

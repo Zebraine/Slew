@@ -33,6 +33,12 @@ SnapshotDetail: TypeAlias = Literal["full", "summary"]
 RGB: TypeAlias = tuple[int, int, int] | list[int]
 Selector: TypeAlias = int | str
 Facing: TypeAlias = Literal["east", "west", "north", "south"]
+LabelAvoidance: TypeAlias = Literal["none", "estimated", "measured"]
+BundleAxis: TypeAlias = Literal["vertical", "horizontal"]
+BundleMode: TypeAlias = Literal["manhattan", "direct"]
+AlignEdge: TypeAlias = Literal["anchor", "min", "center", "max"]
+DistributeMode: TypeAlias = Literal["pitch", "gap"]
+KeepoutRect: TypeAlias = Region
 LabelMode: TypeAlias = Literal["estimated", "measured"]
 LabelSource: TypeAlias = Literal["core_estimate", "renderer_measured"]
 LabelKind: TypeAlias = Literal["label", "text", "internal", "pla_internal", "width_caption"]
@@ -1351,7 +1357,15 @@ class _Evidence(TypedDict, total=False):
     explanation: RouteExplanation
 
 
-class RouteOutcome(_Evidence):
+class _Lane(TypedDict, total=False):
+    """Zero-based bundle and lane, with the actual X or Y of the trunk."""
+
+    bundle_index: int
+    lane_index: int
+    lane_coordinate: int
+
+
+class RouteOutcome(_Evidence, _Lane):
     """Result for one requested net, in request order."""
 
     name: str | None
@@ -1824,6 +1838,55 @@ AppearanceChange: TypeAlias = (
 )
 
 
+class _Avoidance(TypedDict, total=False):
+    """World rectangles and optional document label geometry."""
+
+    keepouts: Sequence[KeepoutRect]
+    avoid_labels: LabelAvoidance
+
+
+class _Alignment(TypedDict, total=False):
+    """Match anchors by default or a specified placement edge."""
+
+    edge: AlignEdge
+
+
+class AlignConstraint(_Alignment):
+    """Place selected components at a common X or Y."""
+
+    axis: Literal["x", "y"]
+    members: Sequence[Target]
+
+
+class SheetAlignment(_Alignment):
+    """Align local handles from one circuit builder."""
+
+    axis: Literal["x", "y"]
+    members: Sequence[ComponentRef]
+
+
+class _Distribution(TypedDict, total=False):
+    """Choose an exact anchor pitch or a minimum clear gap."""
+
+    mode: DistributeMode
+
+
+class DistributeConstraint(_Distribution):
+    """Space ordered component selectors along one axis."""
+
+    axis: Literal["x", "y"]
+    spacing: int
+    members: Sequence[Target]
+
+
+class SheetDistribution(_Distribution):
+    """Distribute local handles from one circuit builder."""
+
+    axis: Literal["x", "y"]
+    spacing: int
+    members: Sequence[ComponentRef]
+
+
 class PartialColumn(TypedDict):
     """An ordered prefix of component selectors at one logical level."""
 
@@ -1888,12 +1951,14 @@ class LayoutContact(TypedDict):
     after: list[list[int]]
 
 
-class _LayoutFields(TypedDict, total=False):
+class _LayoutFields(_Avoidance, total=False):
     """Explicit constraints and fixed-wire diagnostics when applicable."""
 
     nets: list[list[Endpoint]]
     columns: list[list[Target]]
     partial_columns: list[PartialColumn]
+    align: list[AlignConstraint]
+    distribute: list[DistributeConstraint]
     wire_warning: str
     contact_changes: list[LayoutContact]
 
@@ -1947,7 +2012,7 @@ class _GuideFields(TypedDict, total=False):
     corner: RouteCorner
 
 
-class _Connection(_Evidence, _Wiring, _SinglePolicy, _GuideFields):
+class _Connection(_Evidence, _Wiring, _SinglePolicy, _GuideFields, _Avoidance):
     """One planned connection."""
 
     mode: Literal["wire", "tunnel", "already_connected"]
@@ -1986,7 +2051,7 @@ class ConnectNetChange(_Connection, _NetFields):
     endpoints: list[Endpoint]
 
 
-class _Order(TypedDict, total=False):
+class _Order(_Avoidance, total=False):
     """Request indices in the chosen routing order."""
 
     explain: bool
@@ -1994,7 +2059,13 @@ class _Order(TypedDict, total=False):
     routing_order: list[int]
 
 
-class RouteNetsChange(_Wiring, _Order):
+class _BundleFields(TypedDict, total=False):
+    """Input bundles in their original order."""
+
+    bundles: list[RouteBundle]
+
+
+class RouteNetsChange(_Wiring, _Order, _BundleFields):
     """Batch route results in request order."""
 
     op: Literal["route_nets"]
@@ -2681,7 +2752,7 @@ class PlannedPlacement(TypedDict):
     inferred_column: int | None
     inferred_row: int | None
     reason: Literal[
-        "pinned", "keep", "header", "explicit", "flow", "nearby", "fallback"
+        "pinned", "keep", "header", "explicit", "flow", "nearby", "fallback", "relative"
     ]
     bounds: list[list[int]]
     pinned: bool
@@ -2750,12 +2821,15 @@ class PlannedBoundary(TypedDict):
     symbol_at: list[int]
 
 
-class Proposal(TypedDict, total=False):
+class Proposal(_Avoidance, _BundleFields, total=False):
     """Operation-specific decisions on a disposable candidate."""
 
     circuit: int
     op: Literal[
         "layout_circuit",
+        "route_nets",
+        "connect_ports",
+        "connect_net",
         "synthesize_circuit",
         "disconnect_net",
         "reroute_nets",
@@ -2769,7 +2843,7 @@ class Proposal(TypedDict, total=False):
     circuit_agent_id: str
     alias: str
     replaced: bool
-    mode: Literal["table", "expressions"]
+    mode: Literal["table", "expressions", "wire", "tunnel", "already_connected"]
     basis: SynthesisBasis
     two_input_only: bool
     form: SynthesisForm
@@ -2800,9 +2874,11 @@ class Proposal(TypedDict, total=False):
     layout_search: LayoutSearch
     placements: list[PlannedPlacement]
     cleared_wires: int
-    nets: list[list[Endpoint]] | list[ReroutedNet]
+    nets: list[list[Endpoint]] | list[ReroutedNet] | list[RouteOutcome]
     columns: list[list[Target]]
     partial_columns: list[PartialColumn]
+    align: list[AlignConstraint]
+    distribute: list[DistributeConstraint]
     wire_warning: str
     contact_changes: list[LayoutContact]
     candidate_ids: list[int]
@@ -3917,7 +3993,7 @@ class PlacementFailure(AttemptEvidence, total=False):
     radius: int
 
 
-class RouteFailure(AttemptEvidence, total=False):
+class RouteFailure(AttemptEvidence, _Lane, total=False):
     """Available evidence depends on the routing phase and failure kind."""
 
     phase: str
@@ -4062,7 +4138,7 @@ class _RoutingLimits(TypedDict, total=False):
     max_fanout_direct: int
 
 
-class RoutingOptions(_RoutingLimits, total=False):
+class RoutingOptions(_RoutingLimits, _Avoidance, total=False):
     """Serialized routing options."""
 
     tunnel_policy: TunnelPolicy
@@ -4106,6 +4182,8 @@ class RoutingPolicy:
     max_fanout_direct: int | None = None
     congestion_passes: int = 4
     zero_tunnel: bool = False
+    avoid_labels: LabelAvoidance = "none"
+    keepouts: Sequence[KeepoutRect] | None = None
 
     def to_dict(self) -> RoutingOptions:
         """Serialize policy fields and omit unset thresholds."""
@@ -4120,6 +4198,10 @@ class RoutingPolicy:
             result["max_crossings"] = self.max_crossings
         if self.max_fanout_direct is not None:
             result["max_fanout_direct"] = self.max_fanout_direct
+        if self.avoid_labels != "none":
+            result["avoid_labels"] = self.avoid_labels
+        if self.keepouts is not None:
+            result["keepouts"] = self.keepouts
         if self.zero_tunnel:
             result["zero_tunnel"] = True
         return result
@@ -5245,7 +5327,36 @@ class NetRequest(_NetOptions):
     endpoints: Sequence[Endpoint]
 
 
-class _RouteOptions(Guide, _SinglePolicy, total=False):
+class _BundleWire(_NetControls, total=False):
+    """Wire-only controls. Waypoints guide the root to the lane."""
+
+    style: Literal["auto", "wire"]
+    waypoints: Sequence[GuidePoint]
+
+
+class BundleNet(_BundleWire):
+    """One bundle member with two to 64 terminals."""
+
+    endpoints: Sequence[Endpoint]
+
+
+class _BundleOptions(TypedDict, total=False):
+    """Signed grid pitch defaults to 10. Direct mode forbids detours."""
+
+    pitch: int
+    mode: BundleMode
+    corner: RouteCorner
+
+
+class RouteBundle(_BundleOptions):
+    """Ordered wire lanes at coordinate plus the lane index times pitch."""
+
+    axis: BundleAxis
+    coordinate: int
+    nets: Sequence[BundleNet]
+
+
+class _RouteOptions(Guide, _SinglePolicy, _Avoidance, total=False):
     """Fields for route options."""
 
     style: RouteStyle
@@ -5253,7 +5364,7 @@ class _RouteOptions(Guide, _SinglePolicy, total=False):
     name: str
 
 
-class _LayoutInput(TypedDict, total=False):
+class _LayoutInput(_Avoidance, total=False):
     """Fields for layout input."""
 
     nets: Sequence[Sequence[Endpoint]]
@@ -5264,6 +5375,8 @@ class _LayoutInput(TypedDict, total=False):
     column_gap: int
     row_gap: int
     partial_columns: Sequence[PartialColumn]
+    align: Sequence[AlignConstraint]
+    distribute: Sequence[DistributeConstraint]
     lock_x: Sequence[Target]
     lock_y: Sequence[Target]
     connectivity: LayoutConnectivity
@@ -5330,7 +5443,7 @@ class _LabelInput(TypedDict, total=False):
     color: RGB
 
 
-class _RouteBatch(TypedDict, total=False):
+class _RouteBatch(_Avoidance, total=False):
     """Fields for route batch."""
 
     order: Literal["request", "optimized"]
@@ -5718,7 +5831,13 @@ ConnectNetOp: TypeAlias = (
 )
 
 
-class _RouteNets(_RouteBatch):
+class _WithBundles(_RouteBatch, total=False):
+    """Ordinary nets may be followed by additional bundles."""
+
+    bundles: Sequence[RouteBundle]
+
+
+class _RouteNets(_WithBundles):
     """Fields for route nets."""
 
     op: Literal["route_nets"]
@@ -5737,8 +5856,28 @@ class _RouteNetsPersistentOwner(_RouteNets, _PersistentOwner):
     """RouteNets with PersistentOwner scope."""
 
 
+class _RouteBundles(_RouteBatch):
+    """Bundle-only form of the routing operation."""
+
+    op: Literal["route_nets"]
+    bundles: Sequence[RouteBundle]
+
+
+class _RouteBundlesLocal(_RouteBundles, _LocalOwner):
+    """Route bundles by circuit ID."""
+
+
+class _RouteBundlesAlias(_RouteBundles, _AliasOwner):
+    """Route bundles by local alias."""
+
+
+class _RouteBundlesPersistent(_RouteBundles, _PersistentOwner):
+    """Route bundles by circuit agent ID."""
+
+
 RouteNetsOp: TypeAlias = (
     _RouteNetsLocalOwner | _RouteNetsAliasOwner | _RouteNetsPersistentOwner
+    | _RouteBundlesLocal | _RouteBundlesAlias | _RouteBundlesPersistent
 )
 
 
@@ -6380,6 +6519,9 @@ WriteRomHexOp: TypeAlias = (
 
 _SharedPlan: TypeAlias = (
     LayoutCircuitOp
+    | ConnectPortsOp
+    | ConnectNetOp
+    | RouteNetsOp
     | SynthesizeCircuitOp
     | DisconnectNetOp
     | RerouteNetsOp
@@ -6405,9 +6547,6 @@ PatchOp: TypeAlias = (
     | AddRawWireOp
     | AddWireOp
     | RemoveWireOp
-    | ConnectPortsOp
-    | ConnectNetOp
-    | RouteNetsOp
     | AddCircuitOp
     | RenameCircuitOp
     | RemoveCircuitOp
@@ -6465,6 +6604,10 @@ _INTEGER_FIELDS: frozenset[str] = frozenset(
         "contents",
         "column_gap",
         "row_gap",
+        "pitch",
+        "coordinate",
+        "spacing",
+        "keepouts",
         "index",
         "distance",
         "offsets",
@@ -6562,6 +6705,9 @@ class PatchBuilder:
         """Remove the last operation for planning, retaining the prefix."""
         if not self._ops or self._ops[-1]["op"] not in (
             "layout_circuit",
+            "route_nets",
+            "connect_ports",
+            "connect_net",
             "synthesize_circuit",
             "disconnect_net",
             "reroute_nets",
@@ -6609,6 +6755,8 @@ class PatchBuilder:
                 **cast(Target, self._encode(owner, item.component)),
                 "port": item.port,
             }
+        elif isinstance(item, Tap):
+            item = {"endpoint": item.endpoint, "at": item.at}
         elif isinstance(item, Placement):
             item = {"x": axis(item.x, "x"), "y": axis(item.y, "y")}
         elif isinstance(item, ViaX):
@@ -6660,6 +6808,8 @@ class PatchBuilder:
             "auto_partition",
         ):
             self._routing(op, fields)
+        if op == "route_nets" and not (fields.get("nets") or fields.get("bundles")):
+            raise ValueError("Supply at least one net or bundle.")
         if op == "synthesize_circuit":
             creating = fields.get("name") is not None
             if creating == (fields.get("replace") is True):
@@ -6914,12 +7064,16 @@ class PatchBuilder:
         hard_limits: HardLimits | None = None,
         corner: RouteCorner | None = None,
         explain: bool | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
     ) -> PatchBuilder:
         """Connect two endpoint mappings via waypoints or a trunk. Returns this builder."""
         return self._add(
             "connect_ports",
             owner,
             **{"from": source, "to": target},
+            avoid_labels=avoid_labels,
+            keepouts=keepouts,
             root=root,
             taps=taps,
             tap_search=tap_search,
@@ -6952,11 +7106,15 @@ class PatchBuilder:
         hard_limits: HardLimits | None = None,
         explain: bool | None = None,
         corner: RouteCorner | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
     ) -> PatchBuilder:
         """Route 2–64 endpoints along an optional trunk. Waypoints require two endpoints."""
         return self._add(
             "connect_net",
             owner,
+            avoid_labels=avoid_labels,
+            keepouts=keepouts,
             root=root,
             taps=taps,
             tap_search=tap_search,
@@ -6989,6 +7147,10 @@ class PatchBuilder:
         text: LayoutText | None = None,
         single_fanout: FanoutMode | SingleFanout | None = None,
         wire_action: WireAction | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+        align: Sequence[AlignConstraint] | None = None,
+        distribute: Sequence[DistributeConstraint] | None = None,
     ) -> PatchBuilder:
         """Place components using explicit endpoint lists or current connectivity."""
         return self._add(
@@ -6997,6 +7159,10 @@ class PatchBuilder:
             nets=nets,
             columns=columns,
             keep_facing=keep_facing,
+            avoid_labels=avoid_labels,
+            keepouts=keepouts,
+            align=align,
+            distribute=distribute,
             pinned=pinned,
             origin=origin,
             column_gap=column_gap,
@@ -7062,6 +7228,8 @@ class PatchBuilder:
         policy: RoutingPolicy | RoutingOptions | None = None,
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
     ) -> PatchBuilder:
         """Move components and reroute their nets plus any explicit selections."""
 
@@ -7078,6 +7246,8 @@ class PatchBuilder:
         policy: RoutingPolicy | RoutingOptions | None = None,
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
     ) -> PatchBuilder:
         """Move components and reroute their nets plus any explicit selections."""
 
@@ -7094,6 +7264,8 @@ class PatchBuilder:
         policy: RoutingPolicy | RoutingOptions | None = None,
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
     ) -> PatchBuilder:
         """Move components and reroute their nets plus any explicit selections."""
 
@@ -7109,11 +7281,15 @@ class PatchBuilder:
         policy: RoutingPolicy | RoutingOptions | None = None,
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
     ) -> PatchBuilder:
         """Move components and reroute their nets plus any explicit selections."""
         return self._add(
             "reroute_nets",
             owner,
+            avoid_labels=avoid_labels,
+            keepouts=keepouts,
             endpoints=endpoints,
             components=components,
             moves=moves,
@@ -7124,6 +7300,7 @@ class PatchBuilder:
             explain=explain,
         )
 
+    @overload
     def route_nets(
         self,
         owner: Owner,
@@ -7132,14 +7309,49 @@ class PatchBuilder:
         *,
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
+        bundles: Sequence[RouteBundle] | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
     ) -> PatchBuilder:
-        """Route a batch using the bound routing policy unless overridden."""
+        """Route ordinary nets and optional ordered bundles together."""
+
+    @overload
+    def route_nets(
+        self,
+        owner: Owner,
+        nets: None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        *,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+        bundles: Sequence[RouteBundle],
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+    ) -> PatchBuilder:
+        """Route ordered bundle lanes, optionally after ordinary nets."""
+
+    def route_nets(
+        self,
+        owner: Owner,
+        nets: Sequence[NetRequest] | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        *,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+        bundles: Sequence[RouteBundle] | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+    ) -> PatchBuilder:
+        """Route ordinary nets and optional ordered bundles together."""
         return self._add(
             "route_nets",
             owner,
             order=order,
             explain=explain,
             nets=nets,
+            bundles=bundles,
+            avoid_labels=avoid_labels,
+            keepouts=keepouts,
             policy=policy.to_dict() if isinstance(policy, RoutingPolicy) else policy,
         )
 
@@ -7484,6 +7696,10 @@ class LayoutConfig:
     lock_x: Sequence[ComponentRef] | None = None
     lock_y: Sequence[ComponentRef] | None = None
     keep_facing: Sequence[ComponentRef] | None = None
+    align: Sequence[SheetAlignment | AlignConstraint] | None = None
+    distribute: Sequence[SheetDistribution | DistributeConstraint] | None = None
+    keepouts: Sequence[KeepoutRect] | None = None
+    avoid_labels: LabelAvoidance | None = None
 
 
 @dataclass(frozen=True)
@@ -7583,6 +7799,32 @@ class NetSpec:
 
 
 Net: TypeAlias = NetSpec | Sequence[PortRef]
+
+
+class _SheetBundleWire(TypedDict, total=False):
+    """Optional local controls for a single wire lane."""
+
+    style: Literal["auto", "wire"]
+    root: PortRef
+    waypoints: Sequence[Waypoint]
+    taps: Sequence[Tap]
+    tap_search: TapSearch
+    allow_reverse: Literal[False]
+    hard_limits: HardLimits
+
+
+class SheetBundleNet(_SheetBundleWire):
+    """An ordered list of ports on one circuit builder."""
+
+    endpoints: Sequence[PortRef]
+
+
+class SheetRouteBundle(_BundleOptions):
+    """Ordered local port lists, NetSpecs or member dictionaries."""
+
+    axis: BundleAxis
+    coordinate: int
+    nets: Sequence[Net | SheetBundleNet]
 
 
 @dataclass(frozen=True)
@@ -8424,6 +8666,8 @@ class CircuitBuilder:
         hard_limits: HardLimits | None = None,
         explain: bool | None = None,
         corner: RouteCorner | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
     ) -> None:
         """Connect two ports through up to 32 waypoints or along a shared trunk.
 
@@ -8434,6 +8678,8 @@ class CircuitBuilder:
             self._endpoint(src),
             self._endpoint(dst),
             owner=self.selector,
+            avoid_labels=avoid_labels,
+            keepouts=keepouts,
             root=self._endpoint(root) if root else None,
             taps=self._taps(taps),
             tap_search=tap_search,
@@ -8468,10 +8714,14 @@ class CircuitBuilder:
         hard_limits: HardLimits | None = None,
         explain: bool | None = None,
         corner: RouteCorner | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
     ) -> None:
         """Connect 2–64 terminals along an optional trunk. Waypoints require two terminals."""
         self._patch.connect_net(
             self._endpoints(endpoints),
+            avoid_labels=avoid_labels,
+            keepouts=keepouts,
             root=self._endpoint(root) if root else None,
             taps=self._taps(taps),
             tap_search=tap_search,
@@ -8569,6 +8819,10 @@ class CircuitBuilder:
         connectivity: LayoutConnectivity | None = None,
         text: LayoutText | None = None,
         single_fanout: FanoutMode | SingleFanout | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+        align: Sequence[SheetAlignment | AlignConstraint] | None = None,
+        distribute: Sequence[SheetDistribution | DistributeConstraint] | None = None,
     ) -> None:
         """Place this sheet. Explicit arguments override matching config fields."""
 
@@ -8591,6 +8845,10 @@ class CircuitBuilder:
         self._patch.layout_circuit(
             self.selector,
             None if nets is None else [self._endpoints(net) for net in nets],
+            avoid_labels=config.avoid_labels if avoid_labels is None else avoid_labels,
+            keepouts=config.keepouts if keepouts is None else keepouts,
+            align=cast(Sequence[AlignConstraint] | None, config.align if align is None else align),
+            distribute=cast(Sequence[DistributeConstraint] | None, config.distribute if distribute is None else distribute),
             pinned=targets(config.pinned if pinned is None else pinned),
             columns=None
             if columns is None
@@ -8673,6 +8931,8 @@ class CircuitBuilder:
         policy: RoutingPolicy | RoutingOptions | None = None,
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
     ) -> None:
         """Move components and reroute their nets plus any explicit selections."""
 
@@ -8688,6 +8948,8 @@ class CircuitBuilder:
         policy: RoutingPolicy | RoutingOptions | None = None,
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
     ) -> None:
         """Move components and reroute their nets plus any explicit selections."""
 
@@ -8703,6 +8965,8 @@ class CircuitBuilder:
         policy: RoutingPolicy | RoutingOptions | None = None,
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
     ) -> None:
         """Move components and reroute their nets plus any explicit selections."""
 
@@ -8717,11 +8981,15 @@ class CircuitBuilder:
         policy: RoutingPolicy | RoutingOptions | None = None,
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
     ) -> None:
         """Move components and reroute their nets plus any explicit selections."""
         self._patch._add(
             "reroute_nets",
             self.selector,
+            avoid_labels=avoid_labels,
+            keepouts=keepouts,
             endpoints=endpoints,
             components=components,
             moves=moves,
@@ -8732,6 +9000,7 @@ class CircuitBuilder:
             explain=explain,
         )
 
+    @overload
     def route_nets(
         self,
         nets: Sequence[Net],
@@ -8739,13 +9008,42 @@ class CircuitBuilder:
         *,
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
+        bundles: Sequence[SheetRouteBundle | RouteBundle] | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
     ) -> None:
-        """Route endpoint lists or NetSpecs together. A supplied policy overrides the batch default."""
-        requests: list[NetRequest] = []
-        for net in nets:
-            request: dict[str, object] = {"endpoints": self._endpoints(net)}
+        """Route ordinary nets and optional ordered bundles together."""
+
+    @overload
+    def route_nets(
+        self,
+        nets: None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        *,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+        bundles: Sequence[SheetRouteBundle | RouteBundle],
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+    ) -> None:
+        """Route ordered bundle lanes, optionally after ordinary nets."""
+
+    def route_nets(
+        self,
+        nets: Sequence[Net] | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        *,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+        bundles: Sequence[SheetRouteBundle | RouteBundle] | None = None,
+        avoid_labels: LabelAvoidance | None = None,
+        keepouts: Sequence[KeepoutRect] | None = None,
+    ) -> None:
+        """Route ordinary nets and optional ordered bundles together."""
+        def request(net: Net) -> NetRequest:
+            fields: dict[str, object] = {"endpoints": self._endpoints(net)}
             if isinstance(net, NetSpec):
-                request.update(
+                fields.update(
                     _supplied(
                         name=net.name,
                         style=net.style,
@@ -8757,12 +9055,27 @@ class CircuitBuilder:
                         hard_limits=net.hard_limits,
                     )
                 )
-                request.update(
+                fields.update(
                     _guide_fields(net.waypoints, net.trunk, net.route_mode, net.corner)
                 )
-            requests.append(cast(NetRequest, request))
-        self._patch.route_nets(
-            self.selector, requests, policy, order=order, explain=explain
+            return cast(NetRequest, fields)
+
+        def member(net: BundleNet | SheetBundleNet | Net) -> object:
+            return net if isinstance(net, Mapping) else request(net)
+
+        lanes = None if bundles is None else [
+            {**bundle, "nets": [member(n) for n in bundle["nets"]]} for bundle in bundles
+        ]
+        self._patch._add(
+            "route_nets",
+            self.selector,
+            nets=None if nets is None else [request(net) for net in nets],
+            bundles=lanes,
+            policy=policy.to_dict() if isinstance(policy, RoutingPolicy) else policy,
+            order=order,
+            explain=explain,
+            avoid_labels=avoid_labels,
+            keepouts=keepouts,
         )
 
     def partition(
