@@ -1,4 +1,6 @@
 //! LumenSoC MMIO devices. Stable requests use explicit device state.
+mod catalog;
+pub use catalog::metadata as catalog_metadata;
 mod buzzer;
 mod clock;
 mod keyboard;
@@ -19,6 +21,7 @@ use terminal::Terminal;
 
 slew_plugin_sdk::export_plugin!(
     handle,
+    catalog_meta = catalog_metadata,
     stable_with_flags = stable_frame,
     presentation = presentation,
     reconfiguration = reconfiguration,

@@ -1,4 +1,6 @@
 //! Example dynamic library: geometry, ports, editable properties, actions and behavior.
+mod catalog;
+pub use catalog::metadata as catalog_metadata;
 mod graphics;
 mod presentation;
 pub use presentation::metadata as ui_metadata;
@@ -14,6 +16,7 @@ use slew_course::RegisterFile;
 use slew_plugin_api::*;
 slew_plugin_sdk::export_plugin!(
     handle,
+    catalog_meta = catalog_metadata,
     stable_with_flags = handle_stable_frame,
     presentation = ui_metadata
 );
