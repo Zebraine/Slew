@@ -1,6 +1,7 @@
 //! Dialogs carry display data and immutable targets. The host retains any
 //! pending transaction (validated bytes, write guard, plugin store).
 pub mod bindings;
+pub mod bundle;
 pub mod frequency;
 pub mod generation;
 pub mod grid;
@@ -75,6 +76,7 @@ impl PluginRow {
 }
 
 pub enum HostDialog {
+    Bundle(bundle::Bundle),
     Libraries(Box<libraries::Manager>),
     Recovery(RecoveryView),
     Plugins(Vec<PluginRow>),
@@ -116,6 +118,7 @@ pub enum HostDialog {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Response {
+    Bundle(bundle::Op),
     Library(libraries::Op),
     Captured(Result<Vec<u8>, String>),
     Import,

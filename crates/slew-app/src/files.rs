@@ -275,6 +275,8 @@ impl Files {
                 )));
             }
             FileAction::Settings(action) => self.picker(Mode::Settings(action)),
+            FileAction::ImportBundle => self.picker(Mode::ImportBundle),
+            FileAction::ExportBundle => self.begin_export(),
             FileAction::ExportImage => self.dialog = Some(Dialog::ExportPreview(None)),
             FileAction::SaveAs => self.picker(Mode::Save(Format::Lrs)),
             FileAction::ClearRecovery { disabled_autosave } => {
@@ -462,6 +464,7 @@ impl Files {
                 Dialog::PluginPicker { resolution, .. } => {
                     self.dialog = Some(Dialog::Plugins(resolution))
                 }
+                Dialog::BundlePicker(_, transfer) => self.dialog = Some(Dialog::Bundle(transfer)),
                 Dialog::LibraryPicker(_, manager, _) => {
                     self.dialog = Some(Dialog::Libraries(manager))
                 }
@@ -495,6 +498,13 @@ impl Files {
                     self.autosave.report(error);
                 }
                 self.open_startup(cli, workspace, sim);
+            }
+            (Dialog::Bundle(transfer), Response::Bundle(op)) => {
+                self.transfer(transfer, op, workspace, sim)
+            }
+            (Dialog::BundlePicker(_, mut transfer), Response::Pick(path)) => {
+                transfer.select(path);
+                self.dialog = Some(Dialog::Bundle(transfer));
             }
             (Dialog::Plugins(resolution), Response::ConfirmPlugins) => {
                 self.check_plugins(resolution, None, true, workspace, sim)
@@ -572,7 +582,7 @@ impl Files {
                     self.load_plugin(path, workspace, sim);
                 } else if picker.mode == Mode::Library {
                     self.import_library(path, workspace, sim);
-                } else if picker.mode == Mode::Open {
+                } else if matches!(picker.mode, Mode::Open | Mode::ImportBundle) {
                     self.load(&path, workspace, sim);
                 } else if let Mode::Save(format) = picker.mode {
                     let format = project_format(format);

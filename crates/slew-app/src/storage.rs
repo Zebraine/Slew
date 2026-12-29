@@ -140,6 +140,15 @@ impl Storage {
         }
         Ok(())
     }
+    pub(crate) fn bundle_project(&self, project: &Project) -> Result<Project> {
+        self.require_complete()?;
+        let mut copy = project.clone();
+        self.identities
+            .borrow_mut()
+            .complete(&mut copy)
+            .map_err(|e| e.to_string())?;
+        Ok(copy)
+    }
     pub(crate) fn portable(&self, project: &Project, to: &Path) -> Project {
         let mut portable = project.clone();
         let base = crate::plugins::base(self.path.as_deref());

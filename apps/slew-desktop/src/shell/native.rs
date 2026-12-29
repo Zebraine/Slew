@@ -25,8 +25,8 @@ fn options(picker: &Picker) -> FileDialogOptions {
         ..Default::default()
     };
     match mode {
-        Mode::LibraryDirectory | Mode::Directory => options,
-        Mode::Open => options.filter(tr(description), &["lrs", "circ"]),
+        Mode::BundleDirectory | Mode::LibraryDirectory | Mode::Directory => options,
+        Mode::Open => options.filter(tr(description), &["lrs", "circ", "lrsb"]),
         Mode::Save(first) => {
             let other = if first == Format::Lrs {
                 Format::Circ
@@ -43,7 +43,7 @@ fn options(picker: &Picker) -> FileDialogOptions {
         Mode::Library => options.filter(Format::Circ.label(), &["circ"]),
         Mode::Plugin => options.filter(tr("Wasm plugins (*.wasm)"), &["wasm"]),
         Mode::Memory | Mode::ExportMemory => options.filter(tr("Memory images (*.hex)"), &["hex"]),
-        Mode::ExportImage | Mode::Settings(_) => {
+        Mode::ExportBundle | Mode::ImportBundle | Mode::ExportImage | Mode::Settings(_) => {
             options.filter(tr(description), &[mode.extension().unwrap()])
         }
     }
@@ -65,7 +65,7 @@ impl State {
         let options = with_language(self.m.settings.language, || options(picker));
         self.shell.native = Dialog::Waiting;
         match picker.mode {
-            Mode::LibraryDirectory | Mode::Directory => {
+            Mode::BundleDirectory | Mode::LibraryDirectory | Mode::Directory => {
                 tx.open_folder(options, Self::native_answer)
             }
             Mode::Save(first) => {

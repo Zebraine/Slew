@@ -10,6 +10,7 @@ use slew_app::{
     workspace::interaction::Modal,
 };
 use slew_editor::FileAction;
+mod bundle;
 mod editors;
 mod libraries;
 pub(super) fn hex(bytes: &[u8]) -> String {
@@ -390,6 +391,7 @@ fn host(s: &State, t: Theme, d: &H, height: f32) -> (String, El) {
             return (tr(title).into(), c);
         }
         H::ExportPreview(v) => return (tr("Export image").into(), preview(s, t, v, height)),
+        H::Bundle(b) => return bundle::panel(s, t, b),
         H::Libraries(m) => return (tr("Manage Libraries…").into(), libraries::manager(s, t, m)),
         H::Plugins(rows) => {
             for (i, row) in rows.iter().enumerate() {

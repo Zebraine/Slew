@@ -1,5 +1,7 @@
 //! File preparation owns its inputs. Only the foreground commit changes the
 //! editor, active registry, recent paths, recovery ownership or simulation.
+mod bundle;
+pub(super) use bundle::Transfer;
 mod libraries;
 use super::*;
 use crate::{
@@ -37,11 +39,16 @@ struct OpenError {
     message: String,
     remove_recent: Option<PathBuf>,
 }
-type OpenResult = Result<Box<Document>, OpenError>;
+enum Opened {
+    Project(Box<Document>),
+    Bundle(Box<Transfer>),
+}
+type OpenResult = Result<Opened, OpenError>;
 
 enum Prepared {
     Startup(Box<Autosave>, Option<PathBuf>, Option<OpenResult>),
     Open(OpenResult),
+    Exported(PathBuf, Vec<u8>),
     Source(String, Option<PathBuf>),
     Manager(libraries::Outcome),
     Recovered(Box<Autosave>, Box<Document>),
@@ -109,6 +116,14 @@ impl Sources {
         autosave: &Autosave,
         cancel: &Cancellation,
     ) -> OpenResult {
+        if Mode::ImportBundle.accepts(&path) {
+            return Transfer::inspect(&path, &self.loader, cancel)
+                .map(Opened::Bundle)
+                .map_err(|message| OpenError {
+                    message,
+                    remove_recent: None,
+                });
+        }
         let mut storage = Storage::new();
         let target = storage::destination(&path);
         if target
@@ -123,7 +138,7 @@ impl Sources {
         let prepared = target
             .and_then(|target| storage.prepare(target, cancel))
             .and_then(|(project, warnings)| self.document(storage, project, warnings, cancel));
-        prepared.map_err(|error| {
+        prepared.map(Opened::Project).map_err(|error| {
             let remove = reopen || matches!(path.try_exists(), Ok(false));
             OpenError {
                 message: format!("{}\n\n{}", path.display(), tr(&error)),
@@ -269,6 +284,7 @@ impl Files {
                     return self.commit_open(result, workspace, sim);
                 }
             }
+            Ok(Prepared::Exported(path, bytes)) => self.publish_export(path, &bytes),
             Ok(Prepared::Manager(result)) => {
                 if let Err(e) = self.finish_manager(result, workspace, sim) {
                     self.error(tr(&e).into());
@@ -337,7 +353,11 @@ impl Files {
         sim: &mut impl Host,
     ) -> bool {
         match result {
-            Ok(document) => {
+            Ok(Opened::Bundle(transfer)) => {
+                self.dialog = Some(Dialog::Bundle(transfer));
+                true
+            }
+            Ok(Opened::Project(document)) => {
                 self.autosave.finish_document();
                 recent::record(
                     workspace,

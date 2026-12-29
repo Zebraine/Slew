@@ -265,3 +265,152 @@ fn stale_manager_scan_cannot_replace_the_current_document() {
     assert!(!h.files.busy());
     h.files.shutdown_loading();
 }
+
+use crate::dialogs::bundle::{Bundle, Op as TransferOp};
+
+impl Harness {
+    fn bundle_op(&mut self, op: TransferOp) {
+        self.respond(Response::Bundle(op));
+    }
+    fn bundle(&self) -> &Bundle {
+        match self.files.dialog.as_ref() {
+            Some(Dialog::Bundle(t)) => &t.view,
+            Some(Dialog::Message { body, .. }) => panic!("{body}"),
+            _ => panic!("expected portable bundle dialog"),
+        }
+    }
+    fn export_to(&mut self, path: &Path, include: bool) {
+        self.file(FileAction::ExportBundle);
+        assert!(matches!(
+            self.bundle(),
+            Bundle::Export {
+                include_library_sources: false,
+                ..
+            }
+        ));
+        if include {
+            self.bundle_op(TransferOp::IncludeSources);
+        }
+        self.bundle_op(TransferOp::Destination);
+        self.respond(Response::Pick(path.to_owned()));
+        self.bundle_op(TransferOp::Export);
+    }
+}
+
+#[test]
+fn portable_bundle_reopens_with_live_wasm_in_local_and_global_modes() {
+    let mut h = Harness::default();
+    let dir = h.ws.library_paths().user_dir.unwrap();
+    fs::create_dir(&dir).unwrap();
+    let source = dir.join("Blocks.lrs");
+    blocks(&source);
+    let (mut project, wasm) = crate::tests::support::plugins::fixture("test.bundle", 1);
+    let plugin = dir.join("tool.wasm");
+    project.plugin_sources[0].path = "tool.wasm".into();
+    fs::write(&plugin, wasm).unwrap();
+    h.ws.replace_project(project);
+    h.file(FileAction::SaveAs);
+    let original = h.config_dir.path("Logic.lrs");
+    h.respond(Response::Pick(original.clone()));
+    h.add_library(&source);
+    let before = h.ws.project().clone();
+    let path = h.config_dir.path("Transfer.lrsb");
+    h.export_to(&path, true);
+    if !path.exists() {
+        let _ = h.bundle();
+        panic!("not exported")
+    }
+    h.respond(Response::Cancel);
+    assert_eq!(h.files.storage.path.as_ref(), Some(&original));
+    assert_eq!(h.ws.project(), &before);
+    assert!(h.files.present(&h.ws).dirty);
+    fs::remove_file(&source).unwrap();
+    let rejected = h.config_dir.path("offline.lrsb");
+    h.export_to(&rejected, true);
+    assert!(matches!(&h.files.dialog,Some(Dialog::Message{body,..}) if body.contains("offline")));
+    assert!(!rejected.exists());
+    h.respond(Response::Cancel);
+    h.export_to(&rejected, false);
+    assert!(rejected.exists());
+    h.respond(Response::Cancel);
+    fs::remove_file(&plugin).unwrap();
+    let missing = h.config_dir.path("missing.lrsb");
+    h.export_to(&missing, false);
+    assert!(
+        matches!(&h.files.dialog,Some(Dialog::Message{body,..}) if body.contains("test.bundle"))
+    );
+    assert!(!missing.exists());
+
+    for global in [false, true] {
+        let mut dest = Harness::default();
+        let folder = dest.config_dir.path("import");
+        fs::create_dir(&folder).unwrap();
+        if global {
+            dest.files
+                .startup(Some(path.clone()), &mut dest.ws, &mut dest.sim);
+        } else {
+            dest.file(FileAction::ImportBundle);
+            dest.respond(Response::Pick(path.clone()));
+        }
+        let Bundle::Import {
+            summary,
+            global: false,
+            ..
+        } = dest.bundle()
+        else {
+            panic!()
+        };
+        assert_eq!(summary.project_name, "Logic.lrs");
+        assert_eq!(summary.circuits.count, 3);
+        assert_eq!(summary.wasm_modules[0].plugin, "test.bundle");
+        assert_eq!(summary.circuit_libraries[0].id, "blocks");
+        dest.bundle_op(TransferOp::Global(global));
+        dest.bundle_op(TransferOp::Destination);
+        dest.respond(Response::Pick(folder.clone()));
+        dest.bundle_op(TransferOp::Import);
+        let Bundle::Imported(report) = dest.bundle() else {
+            panic!()
+        };
+        let store = if global {
+            dest.ws.library_paths().user_dir.unwrap()
+        } else {
+            folder.clone()
+        };
+        for entry in report.wasm_modules.iter().chain(&report.circuit_libraries) {
+            assert!(entry.path.starts_with(&store) && entry.path.is_file());
+            assert_eq!(entry.status, slew_file::bundle::ImportStatus::Written);
+        }
+        dest.bundle_op(TransferOp::Open);
+        assert_eq!(dest.files.storage.path, Some(folder.join("Logic.lrs")));
+        assert!(!dest.files.busy() && !dest.files.present(&dest.ws).dirty);
+        dest.sim
+            .synchronize(dest.ws.project(), dest.ws.active_circuit());
+        dest.sim.settle().unwrap();
+        let id = dest.ws.project().main_circuit().circuit.components[0].id;
+        assert_eq!(
+            dest.sim
+                .view(&[])
+                .unwrap()
+                .port_value(id, 0)
+                .unwrap()
+                .number(),
+            Some(1)
+        );
+        dest.file(FileAction::ManageLibraries);
+        let Page::Project(rows) = &dest.manager().page else {
+            panic!()
+        };
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.status == Status::Synced));
+        dest.respond(Response::Cancel);
+        dest.file(FileAction::Open);
+        dest.respond(Response::Pick(path.clone()));
+        dest.bundle_op(TransferOp::Global(global));
+        dest.bundle_op(TransferOp::Destination);
+        dest.respond(Response::Pick(folder));
+        dest.bundle_op(TransferOp::Import);
+        assert!(
+            matches!(&dest.files.dialog,Some(Dialog::Message{body,..}) if body.contains("already exists"))
+        );
+    }
+}

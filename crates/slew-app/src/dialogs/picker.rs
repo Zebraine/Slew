@@ -38,6 +38,9 @@ pub enum Mode {
     Library,
     Plugin,
     ExportImage,
+    ExportBundle,
+    ImportBundle,
+    BundleDirectory,
     Directory,
     LibraryDirectory,
     Settings(SettingsFileAction),
@@ -48,6 +51,7 @@ impl Mode {
         Some(match f {
             Open => Self::Open,
             Save | SaveAs => Self::Save(Format::Lrs),
+            ImportBundle => Self::ImportBundle,
             ExportMemory => Self::ExportMemory,
             ImportMemory | ImportPlugin { .. } => Self::Memory,
             ImportLibrary => Self::Library,
@@ -60,7 +64,13 @@ impl Mode {
     }
     pub fn text(self) -> (&'static str, &'static str) {
         match self {
-            Self::Open => ("Open circuit", "Project files (.circ, .lrs)"),
+            Self::Open => ("Open circuit", "Project files (.circ, .lrs, .lrsb)"),
+            Self::ExportBundle => ("Export Portable Bundle…", "Portable bundle (*.lrsb)"),
+            Self::ImportBundle => ("Import Portable Bundle…", "Portable bundle (*.lrsb)"),
+            Self::BundleDirectory => (
+                "Choose destination folder",
+                "Choose where to import the project.",
+            ),
             Self::Save(_) => ("Save circuit as", "Save as type"),
             Self::NativeLibrary => ("Relink…", "Slew Project (*.lrs)"),
             Self::InstallLibrary => ("Install Library File…", "Library files (*.lrs, *.wasm)"),
@@ -95,7 +105,8 @@ impl Mode {
     }
     pub fn extension(self) -> Option<&'static str> {
         Some(match self {
-            Self::LibraryDirectory | Self::Directory => return None,
+            Self::BundleDirectory | Self::LibraryDirectory | Self::Directory => return None,
+            Self::ExportBundle | Self::ImportBundle => "lrsb",
             Self::Save(f) => f.extension(),
             Self::Open | Self::Library => "circ",
             Self::NativeLibrary | Self::InstallLibrary => "lrs",
@@ -109,6 +120,7 @@ impl Mode {
         matches!(
             self,
             Self::Save(_)
+                | Self::ExportBundle
                 | Self::ExportImage
                 | Self::ExportMemory
                 | Self::Settings(SettingsFileAction::Export)
@@ -119,7 +131,8 @@ impl Mode {
             self.extension()
                 .is_some_and(|ext| s.eq_ignore_ascii_case(ext))
                 || self == Self::InstallLibrary && s.eq_ignore_ascii_case("wasm")
-                || self == Self::Open && s.eq_ignore_ascii_case("lrs")
+                || self == Self::Open
+                    && (s.eq_ignore_ascii_case("lrs") || s.eq_ignore_ascii_case("lrsb"))
         })
     }
     pub fn validate(self, mut path: PathBuf) -> Result<PathBuf, String> {
@@ -141,6 +154,7 @@ impl Mode {
         }
         if !self.accepts(&path) {
             return Err(match self {
+                Self::ExportBundle | Self::ImportBundle => "Choose a .lrsb file.",
                 Self::Settings(_) => "Choose a .json settings file.",
                 Self::ExportImage => "Choose a .png image file.",
                 Self::Memory | Self::ExportMemory => "Choose a regular .hex file.",

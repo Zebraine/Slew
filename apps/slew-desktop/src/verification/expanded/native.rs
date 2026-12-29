@@ -55,7 +55,7 @@ fn native_picker_open_save_folder_and_cancel() {
     assert_eq!(w.rt.state.doc.path.as_ref(), Some(&saved));
     assert!(fs::read(saved).unwrap().starts_with(b"LRS\0"));
     let options = request(&mut w, F::Open, Open);
-    assert_eq!(options.filters[0].1, ["lrs", "circ"]);
+    assert_eq!(options.filters[0].1, ["lrs", "circ", "lrsb"]);
     answer(&mut w, Some(example(0)));
     w.until(|s| !s.session.loading());
     assert_eq!(w.rt.state.doc.path, Some(example(0)));
@@ -146,5 +146,87 @@ fn native_picker_memory_import_and_export() {
     let text = fs::read_to_string(root.join("output.hex")).unwrap();
     assert_eq!(slew_file::parse_hex(&text, 8, 8).unwrap().get(0), 0xaa);
     w.click("closePage");
+    w.close();
+}
+
+#[test]
+fn library_and_bundle_dialogs_keep_canvas_focus_and_native_picker_continuations() {
+    use slew_app::dialogs::bundle::Bundle;
+    let temp = Temp::new();
+    let root = temp.0.canonicalize().unwrap();
+    let mut source = Project::default();
+    source.main_circuit_mut().name = "Reusable".into();
+    source.main_circuit_mut().circuit.agent_ids.circuit = Some(901);
+    let path = root.join("Parts.lrs");
+    fs::write(&path, slew_file::serialize_native(&source).unwrap()).unwrap();
+    let mut w = TestWindow::with_state(State::new(None, None));
+    w.until(|s| !s.session.loading());
+    w.rt.state.m.settings.files.file_dialog = FileDialogMode::System;
+    request(&mut w, F::AddLibraryDirectory, Folder);
+    answer(&mut w, Some(root.clone()));
+    w.act(A::Dialog(D::ProjectOptions));
+    w.click("manageLibraries");
+    w.until(|s| !s.session.loading());
+    w.click("browse");
+    w.until(|s| !s.session.loading());
+    assert!(w.rt.a11y_json().contains("Reusable"));
+    w.click("add");
+    w.until(|s| !s.session.loading());
+    let id =
+        w.rt.state
+            .m
+            .project()
+            .circuits
+            .iter()
+            .find(|c| c.is_read_only())
+            .unwrap()
+            .id;
+    w.act(A::Open(id, false));
+    let [_, top, _, height] = w.rt.presented("libraryBanner").unwrap().0;
+    assert!(height > 0. && w.rt.presented("canvas").unwrap().0[1] >= top + height - 1.);
+    w.click("detachLocal");
+    assert!(w.rt.presented("libraryBanner").is_none());
+    w.act(A::Command(C::Undo));
+    assert!(w.rt.presented("libraryBanner").is_some());
+    w.act(A::File(F::ExportBundle));
+    w.click("includeSources");
+    w.click("chooseDestination");
+    assert_eq!(w.rt.file_dialog().unwrap().0, Save);
+    let target = root.join("parts.lrsb");
+    answer(&mut w, Some(target.clone()));
+    w.click("exportBundle");
+    w.until(|s| !s.session.loading());
+    assert!(target.is_file());
+    w.click("cancel");
+    request(&mut w, F::ImportBundle, Open);
+    answer(&mut w, Some(target));
+    w.until(|s| !s.session.loading());
+    assert!(
+        matches!(&w.rt.state.panels.host,Some(H::Bundle(Bundle::Import{summary,..})) if summary.circuit_libraries.len()==1)
+    );
+    w.click("global");
+    w.click("chooseDestination");
+    assert_eq!(w.rt.file_dialog().unwrap().0, Folder);
+    answer(&mut w, None);
+    assert!(matches!(
+        &w.rt.state.panels.host,
+        Some(H::Bundle(Bundle::Import { global: true, .. }))
+    ));
+    w.click("local");
+    w.click("chooseDestination");
+    answer(&mut w, Some(root.clone()));
+    w.click("importBundle");
+    w.click("openImported");
+    w.click("discard");
+    w.until(|s| !s.session.loading());
+    assert_eq!(w.rt.state.doc.path, Some(root.join("Untitled.lrs")));
+    assert!(
+        w.rt.state
+            .m
+            .project()
+            .circuits
+            .iter()
+            .any(|c| c.is_read_only())
+    );
     w.close();
 }

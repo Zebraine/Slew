@@ -238,6 +238,14 @@ pub fn file_menu(m: &WorkspaceState, mac: bool) -> Vec<Item> {
         item("Recent Projects", Action::Popup(recent)),
         Item::separator(),
         item("Export Image…", Action::File(FileAction::ExportImage)),
+        item(
+            "Export Portable Bundle…",
+            Action::File(FileAction::ExportBundle),
+        ),
+        item(
+            "Import Portable Bundle…",
+            Action::File(FileAction::ImportBundle),
+        ),
         Item::separator(),
         item("Settings", Action::Dialog(Dialog::Settings)),
         command_item(m, Exit, mac),

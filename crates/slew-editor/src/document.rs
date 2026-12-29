@@ -17,6 +17,8 @@ pub enum FileAction {
     Save,
     SaveAs,
     ExportImage,
+    ExportBundle,
+    ImportBundle,
     Settings(SettingsFileAction),
     ChoosePluginFallback,
     AddLibraryDirectory,
