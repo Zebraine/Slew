@@ -59,20 +59,26 @@ pub fn overlay_bounds(overlays: &[Overlay], fonts: Fonts) -> Option<RectF> {
     let sink = SceneSink::with_fonts(1., fonts);
     let mut unit = Viewport::default();
     unit.camera.offset = Vec2F::ZERO;
-    draw(&sink, &unit, ThemeMode::Light, overlays);
+    draw(&sink, &unit, ThemeMode::Light, overlays, |_, _| {});
     sink.take()
         .iter()
         .map(|op| op.bounds(&sink))
         .reduce(RectF::union)
 }
 
-pub(super) fn draw(sink: &SceneSink, frame: &Viewport, theme: ThemeMode, overlays: &[Overlay]) {
+pub(super) fn draw(
+    sink: &SceneSink,
+    frame: &Viewport,
+    theme: ThemeMode,
+    overlays: &[Overlay],
+    mut observe: impl FnMut(RectF, Option<RectF>),
+) {
     let screen = |p: PointF| frame.screen_vec(p.to_vec());
     let zoom = frame.camera.zoom;
     let pixel = sink.scale().recip();
     let width = (2. * zoom).max(1.5 * pixel);
     for overlay in overlays {
-        let (anchor, color, label) = match overlay {
+        let (shape, badge) = match overlay {
             Overlay::Box {
                 bounds,
                 style,
@@ -83,23 +89,23 @@ pub(super) fn draw(sink: &SceneSink, frame: &Viewport, theme: ThemeMode, overlay
                 // Keep a zero-width or zero-height keepout visible.
                 let rect =
                     RectF::from_center_size(rect.center(), rect.size().max(Vec2F::splat(width)));
-                sink.emit(DrawOp::Rect {
+                let shape = DrawOp::Rect {
                     rect,
                     radius: 0.,
                     fill: color.opacity(0.16),
                     stroke: Stroke::new(width, color),
-                });
-                (rect.min, color, label)
+                };
+                (shape, label.as_deref().map(|s| (rect.min, color, s)))
             }
             Overlay::Segment { from, to, style } => {
-                sink.emit(DrawOp::Line {
+                let shape = DrawOp::Line {
                     points: [screen(*from), screen(*to)],
                     stroke: Stroke::new(
                         (5. * zoom).max(3. * pixel),
                         style.color(theme).opacity(0.8),
                     ),
-                });
-                continue;
+                };
+                (shape, None)
             }
             Overlay::Point {
                 at,
@@ -110,38 +116,49 @@ pub(super) fn draw(sink: &SceneSink, frame: &Viewport, theme: ThemeMode, overlay
                 let color = style.color(theme);
                 let center = screen(*at);
                 let radius = (radius * zoom).max(2.5 * pixel);
-                sink.emit(DrawOp::Circle {
+                let shape = DrawOp::Circle {
                     center,
                     radius,
                     fill: color.opacity(0.2),
                     stroke: Stroke::new(width, color),
-                });
-                (center + Vec2F::new(radius, -radius), color, label)
+                };
+                (
+                    shape,
+                    label
+                        .as_deref()
+                        .map(|s| (center + Vec2F::new(radius, -radius), color, s)),
+                )
             }
         };
-        if let Some(label) = label.as_ref().filter(|s| !s.is_empty()) {
-            let ink = match theme {
-                ThemeMode::Light => Rgba8::WHITE,
-                ThemeMode::Dark => rgb(0x101522),
-            };
-            let text = TextOp::new(
-                anchor + Vec2F::new(3., -4.) * zoom,
-                Align::LeftBottom,
-                label,
-                Font::proportional(11. * zoom),
-                ink,
-            );
-            let metrics = sink.measure(&text);
-            let rect = RectF::from_min_size(text.origin(metrics.size), metrics.size)
-                .union(metrics.ink)
-                .expand(2. * zoom);
-            sink.emit(DrawOp::Rect {
-                rect,
-                radius: 2. * zoom,
-                fill: color,
-                stroke: Stroke::default(),
+        let bounds = shape.bounds(sink);
+        sink.emit(shape);
+        let caption = badge
+            .filter(|(_, _, s)| !s.is_empty())
+            .map(|(anchor, color, label)| {
+                let ink = match theme {
+                    ThemeMode::Light => Rgba8::WHITE,
+                    ThemeMode::Dark => rgb(0x101522),
+                };
+                let text = TextOp::new(
+                    anchor + Vec2F::new(3., -4.) * zoom,
+                    Align::LeftBottom,
+                    label,
+                    Font::proportional(11. * zoom),
+                    ink,
+                );
+                let metrics = sink.measure(&text);
+                let rect = RectF::from_min_size(text.origin(metrics.size), metrics.size)
+                    .union(metrics.ink)
+                    .expand(2. * zoom);
+                sink.emit(DrawOp::Rect {
+                    rect,
+                    radius: 2. * zoom,
+                    fill: color,
+                    stroke: Stroke::default(),
+                });
+                sink.emit(DrawOp::Text(text));
+                rect
             });
-            sink.emit(DrawOp::Text(text));
-        }
+        observe(bounds, caption);
     }
 }

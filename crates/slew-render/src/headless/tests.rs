@@ -190,3 +190,39 @@ fn world_overlays_paint_over_ink_with_theme_specific_badges() {
     }
     assert_ne!(colors[0], colors[1]);
 }
+
+#[test]
+fn b3_final_crop_measures_marker_strokes_and_badges_independently() {
+    let options = RenderOptions {
+        world_bounds: Some(RectF::from_min_max(
+            PointF::new(100., -100.),
+            PointF::new(200., 0.),
+        )),
+        padding: 0.,
+        scale: 1.25,
+        zoom: Some(0.4),
+        overlays: vec![
+            Overlay::Point {
+                at: PointF::new(94., -40.),
+                radius: 1.,
+                style: OverlayStyle::Error,
+                label: None,
+            },
+            Overlay::Box {
+                bounds: RectF::from_min_max(PointF::new(180., -95.), PointF::new(195., -85.)),
+                style: OverlayStyle::Keepout,
+                label: Some("caption".into()),
+            },
+            Overlay::Segment {
+                from: PointF::new(80., -40.),
+                to: PointF::new(90., -40.),
+                style: OverlayStyle::Net,
+            },
+        ],
+        ..Default::default()
+    };
+    let image = render_project_png(&Project::default(), None, &options).unwrap();
+    // The point's minimum pixel radius reaches inside the crop at this zoom.
+    assert_eq!(image.visible_overlays, [true, true, false]);
+    assert_eq!(image.clipped_captions, 1);
+}

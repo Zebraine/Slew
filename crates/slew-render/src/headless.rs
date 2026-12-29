@@ -67,6 +67,10 @@ pub struct RenderedImage {
     pub viewport: RectF,
     /// Outer pixel edges mapped back through the camera into world coordinates.
     pub world_viewport: RectF,
+    /// One flag per overlay, in paint order, including the stroke but excluding its caption.
+    pub visible_overlays: Vec<bool>,
+    /// Measured badge boxes not fully contained in the final image.
+    pub clipped_captions: usize,
     pub circuit_id: Id,
     pub circuit_name: String,
 }
@@ -253,7 +257,7 @@ pub fn render_project_png_with_fonts(
                 },
             };
             draw(&unit);
-            overlay::draw(&sink, &unit, options.theme, &options.overlays);
+            overlay::draw(&sink, &unit, options.theme, &options.overlays, |_, _| {});
             let scene = sink.take();
             for op in &scene {
                 rect = rect.union(op.bounds(&sink));
@@ -280,7 +284,25 @@ pub fn render_project_png_with_fonts(
             settings.show_origin_marker,
         );
         draw(&frame);
-        overlay::draw(&sink, &frame, options.theme, &options.overlays);
+        // Use the final pass so minimum pixel widths and shaped text follow
+        // the actual zoom, output scale and rounded pixel edges.
+        let mut visible_overlays = Vec::with_capacity(options.overlays.len());
+        let mut clipped_captions = 0;
+        let world = |r: RectF| {
+            RectF::from_min_max(frame.world(r.min).to_point(), frame.world(r.max).to_point())
+        };
+        overlay::draw(
+            &sink,
+            &frame,
+            options.theme,
+            &options.overlays,
+            |shape, caption| {
+                visible_overlays.push(world_viewport.intersects(world(shape)));
+                if caption.is_some_and(|r| !world_viewport.contains_rect(world(r))) {
+                    clipped_captions += 1;
+                }
+            },
+        );
         // Keep exact integer dimensions even at fractional scale and nonzero origins.
         let png = cpu::render_sized(&sink, viewport, &sink.take(), width, height, options.scale)?
             .encode_png()
@@ -291,6 +313,8 @@ pub fn render_project_png_with_fonts(
             height,
             viewport,
             world_viewport,
+            visible_overlays,
+            clipped_captions,
             circuit_id: id,
             circuit_name: definition.name.clone(),
         })
