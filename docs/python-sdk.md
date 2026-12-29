@@ -973,7 +973,7 @@ Scoped `netlist()` starts at the incident logical nets and accepts 0–4 additio
 
 ### Check electrical evidence
 
-Use `project.check(circuit=..., detail=..., scope=...)` to get a `CheckResult` with the effective `scope`, `ok`, `summary` and `diagnostics`. The default `CheckScope` is `"definition"`. It checks the selected definition or all definitions independently. Patch and plan inspections use that default. Choose `"hierarchy"` to follow instances from the selected circuit or main. Net findings appear once per reachable definition. Each feedback witness identifies the actual instances involved.
+Use `project.check(circuit=..., detail=..., scope=...)` to get a `CheckResult` with the effective `scope`, `ok`, `summary`, `tri_state_summary` and `diagnostics`. The default `CheckScope` is `"definition"`. It checks the selected definition or all definitions independently. Patch and plan inspections use that default. Choose `"hierarchy"` to follow instances from the selected circuit or main. Net findings appear once per reachable definition. Each feedback witness identifies the actual instances involved.
 
 Use `project.plan(op, after=prefix, inspect=["check", "metrics"])` for a disposable candidate's `CheckResult` and `MetricsResult`. Select either inspection independently. Both plans and patches use default metrics on the normalized candidate. Extraction and partition proposals precede routing. To inspect completed routes, replay the prefix and resolved operation with `project.patch(..., dry_run=True, inspect=["check", "metrics"])`.
 
@@ -982,6 +982,17 @@ Use `project.plan(op, after=prefix, inspect=["check", "metrics"])` for a disposa
 `DriverWitness["release_capability"]` replaces the nullable release flag. `"never"` means continuous drive, `"possible"` means the output can release, and `"unknown"` covers opaque ABI 5 plugins and untraced interfaces. Definition checks treat child outputs as unknown. Hierarchy checks follow each backing output Pin through aliases and nested bridges. A pull or continuous drive holds the bit. Floating or wholly releasable sources can release it. Unresolved cycles, width barriers or conflicting instance summaries stay unknown.
 
 With `detail="ports"` or `"all"`, inspect `diagnostic.get("release_controls", [])`. A `ReleaseControl` names the component and control port, its numeric active level and any directly driven `tied_constant`. For example, a Register with `select_high=True` and `sel` wired to Power reports `constant_enabled=True`. A variable select reports false and omits the tie. This evidence leaves the conservative warning in place.
+
+Start with `project.check(scope="hierarchy")["tri_state_summary"]`. The `TriStateSummary` splits `total_warnings` into `tied_active_warnings` and `variable_or_unknown_warnings`. Review the latter first. The same warning can occur in several source groups. Each group includes up to eight sample nets.
+
+```python
+result = project.check(scope="hierarchy")
+for group in result["tri_state_summary"]["groups"]:
+    if group["classification"] == "variable_or_unknown":
+        print(group["root_source"], group["warning_count"], group["sample_nets"])
+```
+
+On each unpulled or conditional contention diagnostic, read `release_classification`, `propagated` and `root_sources` even without port detail. Up to 64 distinct driver ports identify the origins across interfaces. A tie requires local proof at the source. Opaque drivers stay unknown.
 
 Two continuous drivers trigger `multiple_drivers`. Multiple drivers including any possible or unknown release trigger `conditional_contention`. Only a nonempty set of all-possible drivers with no effective pull triggers `unpulled_tri_state`. See the [electrical evidence contract](cli.md#inspect-electrical-evidence) for the full rules and limits.
 
@@ -1091,10 +1102,11 @@ if "labels" in layout:
 for overlap in layout.get("label_overlaps", []):
     print(overlap["a"]["label"], overlap["b"]["label"], overlap["bounds"])
 for hit in layout.get("wire_label_collisions", []):
-    print(hit["net_id"], hit["owner"]["label"], hit["from"], hit["to"])
+    print(hit["relation"], hit["net_id"], hit["owner"]["label"], hit["from"], hit["to"])
+print(layout.get("self_width_caption_collisions"), layout.get("unrelated_wire_label_collisions"))
 ```
 
-The renderer rounds each ink box outward to integer world coordinates. A box may cover whitespace in a multiline annotation. See the [layout contract](cli.md#inspect-layout) for inclusion, clipping and comparison rules.
+A hit on a net connected to the label owner has relation `"self_width_caption"` for its width or `"self_label"` for other text. All other hits are `"unrelated"`. The renderer rounds each ink box outward to integer world coordinates. A box may cover whitespace in a multiline annotation. See the [layout contract](cli.md#inspect-layout) for inclusion, clipping and comparison rules.
 
 ### Observe selected instances
 
@@ -1404,6 +1416,23 @@ with managed() as ctx, ctx.client.open("examples/cli/counter.lrs") as project:
 - `width` and `height` are pixel dimensions. Automatic framing includes `padding=40.0` world units. Set `zoom=1.5` for 150% or crop with `viewport=(x, y, width, height)` in zoomed logical points. A crop defaults to 1× zoom and ignores padding. Explicit pixel dimensions override the crop size. `scale` ranges from 0.25 to 8.0.
 - Choose `theme="light"` or `"dark"`, any of the six color schemes, and `language="en"` or `"zh-CN"`. Set `force=True` to replace an existing PNG. [CLI rendering](cli.md#render-a-png) describes image limits.
 
+### Inspect live text
+
+For a live dashboard, `show_values=False` hides wire badges and Pin readings while keeping Probes, displays, LEDs, RAM and plugin graphics. It requires a simulated circuit. The default is `True`. Use `inspect_visuals=True` on a static or simulated circuit to inspect all recorded text at unit zoom, including splitter markings and plugin text. Both options leave the session unchanged. A symbol view rejects either nondefault option.
+
+```python
+frame = project.render("dashboard.png", include_simulation=True, show_values=False,
+                       inspect_visuals=True,
+                       overlays={"electrical": True, "electrical_scope": "hierarchy"})
+if "visual_inspection" in frame:
+    ink = frame["visual_inspection"]
+    print(ink["text_count"], ink["text_overlap_count"], ink["wire_text_collision_count"])
+    for collision in ink["wire_text_collisions"]:
+        print(collision["wire_id"], collision["text"], collision["bounds"])
+```
+
+The optional `VisualInspection` covers the entire sheet independently of cropping and annotations. Both `text_overlaps` and `wire_text_collisions` contain at most 64 examples. Check `truncated` for omitted examples. A badge can intersect its own wire. See [inspection coordinates and fields](cli.md#inspect-circuit-text).
+
 ### Show RAM independently of the live address
 
 For a live simulation with a RAM labeled `Data`, use the persistent component ID from a memory read. This example shows words 0–7 even if the CPU halted with address 13 on the port.
@@ -1449,7 +1478,7 @@ Use `{"id": n}` or `{"agent_id": tag}` for a component in the selected definitio
 
 With overlays, `overlay_counts` describes all generated markers and `visible_overlay_counts` counts those whose stroked bounds intersect the final crop. `omitted_overlays` counts wholly excluded markers. Check `clipped_captions` separately for badges partly or wholly outside the frame.
 
-For a diagnostic crop, use `focus={"diagnostics": True}` with `overlays={"layout": ["label_overlaps", "wire_label_collisions"], "labels": "measured", "electrical": True}`. The label mode defaults to `"estimated"` and only applies to label diagnostics. Electrical findings use definition-local checks. If the sheet might be clean, omit diagnostic focus and inspect `overlay_counts["total"]` first. A diagnostic crop with zero markers raises `CliError`. See the [overlay fields and counts](cli.md#focus-on-a-net-or-diagnostic) for all eight `LayoutOverlayKind` values and the per-shape counting rules.
+For a diagnostic crop, use `focus={"diagnostics": True}` with `overlays={"layout": ["label_overlaps", "wire_label_collisions"], "labels": "measured", "electrical": True}`. The label mode defaults to `"estimated"` and only applies to label diagnostics. Electrical checks default to `"definition"`. With `"electrical": True`, use `"electrical_scope": "hierarchy"` for checks rooted at main or, for a detached circuit, that circuit itself. Only the rendered definition's findings appear. The result includes `overlay_electrical_scope`. The scope badge stays outside marker and clipped-caption counts. If the sheet might be clean, omit diagnostic focus and inspect `overlay_counts["total"]` first. A diagnostic crop with zero markers raises `CliError`. See the [overlay fields and counts](cli.md#focus-on-a-net-or-diagnostic) for all eight `LayoutOverlayKind` values and the per-shape counting rules.
 
 ## Trace a store from synthesis to readback
 

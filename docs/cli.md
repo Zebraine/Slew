@@ -273,6 +273,20 @@ The default is a static view of the main circuit. Select a definition by name or
 
 The camera fits the content with `--padding 40` world units on each side. Specify `--width` or `--height` in pixels to derive the other dimension, or set both to center the circuit in a fixed box. `--zoom 150` fixes magnification at 150% and can crop a fixed box. `--scale` sets pixels per logical point (0.25–8, default 1). The limit is 32,768 pixels per side and 33,554,432 pixels total. Use `--no-grid`, `--theme`, `--scheme` and `--language` to customize the view. Document text uses system fonts.
 
+### Inspect circuit text
+
+In Protocol 2, `project_render` accepts `show_values` (default `true`) and `inspect_visuals` (default `false`). Use `show_values:false` only with a live circuit view. It hides wire badges and Pin readings for this PNG. Wire colors, splitter bit markings, Probes, LEDs, displays, RAM windows and Wasm graphics remain live. The service rejects it for a symbol or when `include_simulation` resolves to false.
+
+```jsonl
+{"protocol":2,"tool":"project_render","arguments":{"session":"SESSION","output":"dashboard.png","show_values":false,"include_simulation":true,"inspect_visuals":true,"overlays":{"electrical":true,"electrical_scope":"hierarchy"}}}
+```
+
+Set `inspect_visuals:true` on a static or live circuit to include `visual_inspection`. A symbol view rejects this option. The renderer measures the entire selected sheet at unit zoom in a separate pass without overlays, independently of focus and viewport. Measurement uses the scene's shaped ink and clip rectangles, including rotated text, splitter markings, interface text, plugin text shapes and enabled runtime values. It skips raster image content.
+
+- `text_count` counts nonempty text boxes. `text_overlap_count` counts pairs with positive intersection area. Each `text_overlaps` example gives `a_text`, `b_text` and intersection `bounds`.
+- `wire_text_collision_count` counts positive-length intersections with wire segments, including a badge over its own wire. Each `wire_text_collisions` example gives `wire_id`, `text`, clipped endpoints `from` and `to`, and the text box in `bounds`.
+- Coordinates are fractional world units. Each list holds up to 64 examples. `truncated` indicates that either count exceeds its sample length. Font choice and enabled values can change these counts. Use [layout metrics](#inspect-layout) for document-only comparisons.
+
 ### Select a RAM window
 
 Use `--memory-views` with `--simulate` or `--ticks` to show up to eight consecutive words on a RAM body. For a RAM with component ID 7, use `--memory-views '[{"target":{"id":7},"address":0}]'` to show words 0–7. The left column shows the first four words and the right column shows the next four. The window starts at the exact requested address and stops at capacity. The active address is highlighted only if known and visible.
@@ -309,10 +323,13 @@ Focus combines the following sources before applying padding, zoom and pixel dim
 | --- | --- |
 | `layout` | One per [layout finding](#inspect-layout). Use any of `overlapping_components`, `wire_body_collisions`, `boundary_hugging_wires`, `dangling_wire_ends`, `unconnected_ports`, `crossing_points`, `label_overlaps` and `wire_label_collisions`. Repeated kinds count once. |
 | `labels` | Only valid with a label diagnostic. Choose `estimated` (default) or `measured` for host font ink. |
-| `electrical` | Set to `true` for definition-local [electrical checks](#inspect-electrical-evidence). Each implicated component gets an error or warning box, or a ring at the reported port. Findings without a local component have no marker. |
+| `electrical` | Set to `true` for [electrical checks](#inspect-electrical-evidence). Each implicated component gets an error or warning box, or a ring at the reported port. Findings without a local component have no marker. |
+| `electrical_scope` | Requires `electrical:true`. Use `definition` (default) to inspect the selected sheet alone. Use `hierarchy` to inspect from main, falling back to the selected definition as root if unreachable. Only findings with the displayed circuit ID are marked. |
 | `highlight_components` | One blue box per selected component. Use the same references as `focus.components`. |
 | `highlight_nets` | One green segment per wire and one ring per terminal on each distinct net. Use the same endpoints as `focus.endpoints`. |
 | `highlight_boxes` | Violet keepout boxes such as `[{"bounds":[[30,40],[90,80]],"label":"bus"}]`. Use ordered world corners and an optional single-line label of up to 64 characters. |
+
+Electrical overlays report `overlay_electrical_scope` and show the scope in a corner badge, even on a clean sheet. This badge is independent of marker counts, diagnostic focus and clipped captions.
 
 Every response includes `world_viewport`, the two world corners of the final PNG after pixel rounding. When you request overlays, `overlay_counts` lists the eight layout kinds, `electrical_errors`, `electrical_warnings`, `highlight_components`, `highlight_nets`, `highlight_boxes` and their `total`. Counts refer to generated shapes before clipping. A single electrical finding can mark several components. Zero counts are valid unless you request diagnostic focus.
 
@@ -888,6 +905,12 @@ Hierarchy checks resolve each subcircuit output bit from its child output Pin's 
 | `conditional_contention` (warning) | At least two drivers including a `possible` or `unknown` driver |
 | `unpulled_tri_state` (warning) | No effective pull, at least one driver and all drivers `possible` |
 
+Every `project_check` includes `tri_state_summary`. Its `total_warnings` counts `unpulled_tri_state` diagnostics once each. `tied_active_warnings` counts those with a proven active constant on every originating release driver. `variable_or_unknown_warnings` counts the remainder. These classifications help prioritize review and leave all warnings in place.
+
+Even without port detail, `unpulled_tri_state` and `conditional_contention` include `release_classification` (`tied_active` or `variable_or_unknown`), `propagated` for interface transfers, and up to 64 distinct `root_sources` with `circuit_id`, `circuit_name`, `component_id`, `kind`, `port`, `release_capability` and `constant_enabled`. Only direct local control ties count. Hierarchy checks carry this evidence through bridges. Floating inputs, unproven controls and opaque plugin sources cannot establish a tie. Unknown capabilities still follow the diagnostic rules above.
+
+Each entry in `tri_state_summary.groups` gives `classification`, `release_capability`, `root_source` (driver fields without the capability, or null for an unresolved origin), `warning_count`, sorted unique `affected_circuits` and up to eight `sample_nets` with `circuit_id` and `net_id`. A warning with several recorded originating ports appears in each corresponding group. Use the summary for the distinct count.
+
 A mixed net can trigger both contention findings. Opposing weak pulls yield E without an active drive. An undriven arithmetic carry can use an implicit zero. Checks never insert pulls or change simulation.
 
 ### Inspect layout
@@ -930,6 +953,8 @@ Omit `labels` to skip label analysis. Both modes add `layout.labels` with `space
 | `measured` | `renderer_measured` | Inspect shaped ink at `scale:1.0`, including multiline layout, alignment, rotation, style and Unicode fallback. The headless renderer reports `host_font_dependent:true` and the sheet's sorted `resolved_fonts`. Compare on hosts with matching fonts and versions. |
 
 Measured boxes round the ink minimum down and maximum up on each axis before adding the component position. This conservative enclosure can include empty space between glyphs or lines. `layout.label_overlaps` gives owners `a` and `b` and their positive-area box intersection. `layout.wire_label_collisions` gives `wire_id`, `net_id`, `owner` and the positive-length segment clipped to that box, including edges, as `from` and `to`. Each finding records `source` and `space`. These advisory lists leave totals and electrical severity unchanged.
+
+For each wire-label hit, `relation` is `self_width_caption` if the wire's net touches the owner's port and the text is a width caption, `self_label` for other text on that component, or `unrelated` otherwise. The sheet's `layout` reports `self_width_caption_collisions` and `unrelated_wire_label_collisions` in either label mode. Both modes share the same width caption anchor. A clear south edge keeps its original caption. South exits move the caption to a clear edge, above a label or beside a north port column.
 
 ### Guide a wire
 
