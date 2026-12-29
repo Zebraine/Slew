@@ -235,15 +235,16 @@ impl LayoutConfig {
                     rules.add(id, "columns", format!("columns[{i}][{j}]"))?;
                 }
             }
-            if let Some((&id, _)) = rules
+            let omitted: Vec<_> = rules
                 .0
                 .iter()
-                .find(|(_, r)| !r.pinned && r.column.is_none())
-            {
+                .filter_map(|(&id, rule)| (!rule.pinned && rule.column.is_none()).then_some(id))
+                .collect();
+            if !omitted.is_empty() {
                 return Err(rules.error(
                     "columns",
                     "Include every unpinned component in columns.",
-                    &[id],
+                    &omitted,
                 ));
             }
         }

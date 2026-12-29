@@ -166,7 +166,7 @@ pub struct Layout {
     row_gap: Option<i32>,
 }
 
-fn failure(owner: Id, e: &LayoutError) -> Error {
+fn failure(owner: Id, c: &Circuit, e: &LayoutError) -> Error {
     let mut err = field_error(&e.field_path, e.message);
     let bounds: Vec<_> = e
         .bounds
@@ -175,6 +175,19 @@ fn failure(owner: Id, e: &LayoutError) -> Error {
         .collect();
     err.details["circuit"] = owner.into();
     err.details["component_ids"] = json!(e.component_ids);
+    if e.field_path == "columns" && !e.component_ids.is_empty() {
+        let parts: BTreeMap<_, _> = c.components.iter().map(|p| (p.id, p)).collect();
+        err.details["omitted"] = e
+            .component_ids
+            .iter()
+            .map(|id| {
+                let p = parts[id];
+                json!({"id":id, "kind":p.kind.name(), "label":p.label})
+            })
+            .collect();
+        err.details["hint"] =
+            "Include every unpinned component in columns, pin them, or use partial_columns.".into();
+    }
     err.details["selector_paths"] = json!(e.selector_paths);
     err.details["axes"] = json!(e.axes);
     err.details["bounds"] = json!(bounds);
@@ -275,7 +288,7 @@ impl Layout {
         let c = circuit(project, owner)?;
         config
             .source(c.wires.len(), self.nets.is_some())
-            .map_err(|e| failure(owner, &e))?;
+            .map_err(|e| failure(owner, c, &e))?;
         // Provisionally routed prefix segments need document identities before
         // we freeze their geometry. Already labelled wires must remain intact.
         if self.keeps_coordinates()
@@ -445,7 +458,7 @@ impl Layout {
             .map(|p| (p.id, (p.position, p.facing)))
             .collect();
         let report =
-            layout_with_report(c, &config, nets.as_deref()).map_err(|e| failure(owner, &e))?;
+            layout_with_report(c, &config, nets.as_deref()).map_err(|e| failure(owner, c, &e))?;
         let inferred = rows(&report.inferred_columns);
         let assigned = rows(&report.columns);
         change["circuit"] = owner.into();

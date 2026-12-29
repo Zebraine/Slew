@@ -303,3 +303,25 @@ fn strict_relative_and_obstacle_shapes_reject_null_and_invalid_selectors() {
         );
     }
 }
+
+#[test]
+fn exhaustive_columns_report_every_unpinned_omission() {
+    let mut b = Board::new();
+    b.patch(json!([
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[0,0]},
+        {"op":"add_component","circuit":1,"kind":"Text","position":[0,80],"properties":{"text":"Notes"}},
+        {"op":"add_component","circuit":1,"kind":"ROM","position":[300,0],"properties":{"label":"Code"}},
+        {"op":"add_component","circuit":1,"kind":"Clock","position":[0,160]}
+    ]),false).unwrap();
+    let op = json!({"op":"layout_circuit","circuit":1,"text":"keep","columns":[[{"id":1}]],"pinned":[{"id":4}]});
+    let error = b.patch(json!([op]), false).unwrap_err();
+    assert_eq!(error.details["component_ids"], json!([2, 3]));
+    assert_eq!(
+        error.details["omitted"],
+        json!([{"id":2,"kind":"Text","label":"Notes"},{"id":3,"kind":"ROM","label":"Code"}])
+    );
+    assert_eq!(
+        error.details["hint"],
+        "Include every unpinned component in columns, pin them, or use partial_columns."
+    );
+}
