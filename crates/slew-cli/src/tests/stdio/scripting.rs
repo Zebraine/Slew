@@ -3801,3 +3801,202 @@ with s.managed() as ctx, ctx.client.create("inventory.lrs") as p:
     let reply = fixture.run(&["run", "inventory.py"]);
     assert_eq!(reply["ok"], true, "{reply}");
 }
+
+#[test]
+fn managed_libraries_and_both_bundle_transports_reopen_without_originals() {
+    let fixture = Fixture::new();
+    let root = &fixture.0;
+    let source = root.join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(root.join("prefs.json"), r#"{"version":22}"#).unwrap();
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/input/input.wasm"),
+        source.join("input.wasm"),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let mut cmd = vec!["--library-config", "prefs.json"];
+        cmd.extend_from_slice(args);
+        let mut reply = fixture.run(&cmd);
+        assert_eq!(reply["ok"], true, "{args:?} {reply}");
+        reply["data"].take()
+    };
+    let script = |code: &str| {
+        fs::write(root.join("libraries.py"), code).unwrap();
+        run(&["run", "libraries.py"]);
+    };
+    script(
+        r#"
+import slew as s
+with s.managed() as ctx, ctx.client.create("source/Controls.lrs",main="Pad") as p:
+    p.simulation.open()
+    trial = p.add_library("source/input.wasm",dry_run=True)
+    assert trial["revision"] == 0 and not p.dependencies()
+    p.simulation.state()
+    plugin = p.add_library("source/input.wasm",guard={"revision":0})
+    assert plugin["revision"] == 1 and plugin["registered_plugins"] == trial["registered_plugins"]
+    try: p.simulation.state()
+    except s.CliError as e: assert e.code == "simulation_not_open"
+    else: raise AssertionError("stale runtime")
+    with p.edit() as edit:
+        keys = edit.add_circuit("Keys")
+        keys.set_visibility("private")
+        device = keys.add_plugin(plugin["registered_plugins"][0], "keyboard", (100,100))
+        held = keys.add("Pin",(460,100),bits=8,output=True,facing="west",label="Held")
+        keys.connect(device["held"],held[0])
+        pad = edit.circuit(1)
+        instance = pad.add_subcircuit(keys,(100,100))
+        out = pad.add("Pin",(400,100),bits=8,output=True,facing="west",label="Code")
+        pad.connect(instance["Held"],out[0])
+    p.save()
+    assert p.library_catalog("plugin")["libraries"][0]["tier"] == "project"
+"#,
+    );
+    for name in ["input.wasm", "Controls.lrs"] {
+        let installed = run(&["library", "install", &format!("source/{name}")]);
+        assert_eq!(installed["changed"], true);
+    }
+    fs::remove_dir_all(&source).unwrap();
+    let circuits = run(&["library", "list", "--kind", "circuit"]);
+    let pad = &circuits["libraries"][0];
+    assert_eq!(pad["tier"], "global");
+    assert_eq!(pad["circuits"].as_array().unwrap().len(), 1);
+    assert_eq!(pad["circuits"][0]["name"], "Pad");
+    assert_eq!(pad["plugin_sources"][0]["plugin"], "org.slew.input");
+    let plugins = run(&["library", "list", "--kind", "plugin"]);
+    assert_eq!(plugins["libraries"][0]["tools"][0], "keyboard");
+    assert_eq!(
+        plugins["libraries"][0]["sha256"].as_str().unwrap().len(),
+        64
+    );
+    script(
+        r#"
+import slew as s
+with s.managed() as ctx,ctx.client.create("Board.lrs",main="Main") as p:
+    client = ctx.client
+    pad = next(c for c in client.library_catalog("circuit")["libraries"] if c["id"]=="controls")
+    assert pad["circuits"][0]["pin_count"] == 1
+    dep = p.add_library("libraries/Controls.lrs",circuits=["Pad"])
+    assert dep["library"]["content_sha256"] == pad["content_sha256"]
+    assert len(dep["registered_plugins"]) == 1
+    root, helper = dep["circuits"]
+    assert not root["transitive"] and helper["transitive"]
+    with p.edit() as edit:
+        board = edit.circuit(1)
+        item = board.add_subcircuit(root["id"],(100,100))
+        pin = board.add("Pin",(350,100),bits=8,output=True,facing="west",label="Result")
+        board.connect(item["Code"],pin[0])
+    p.save()
+    with p.edit() as edit: edit.add_circuit("Unsaved")
+    before = p.snapshot()
+    result = p.export_bundle("sdk.lrsb", include_library_sources=True)
+    assert result["summary"] == client.bundle_inspect("sdk.lrsb")
+    assert result["summary"]["circuits"]["count"] == 4
+    assert result["summary"]["project_version"] == 2
+    assert result["summary"]["circuit_libraries"][0]["sha256"] == pad["content_sha256"]
+    assert p.snapshot() == before and before["dirty"]
+    try: p.export_bundle("sdk.lrsb")
+    except s.CliError: pass
+    else: raise AssertionError("bundle overwritten")
+    assert p.export_bundle("sdk.lrsb", include_library_sources=True,force=True) == result
+"#,
+    );
+    let exported = run(&[
+        "bundle",
+        "export",
+        "Board.lrs",
+        "--output",
+        "cli.lrsb",
+        "--include-library-sources",
+    ]);
+    assert_eq!(exported["summary"]["circuits"]["count"], 3);
+    assert_eq!(
+        exported["summary"]["wasm_modules"][0]["sha256"],
+        plugins["libraries"][0]["sha256"]
+    );
+    assert_eq!(exported["summary"], run(&["bundle", "inspect", "cli.lrsb"]));
+    script(
+        r#"
+import slew as s
+with s.managed() as ctx,ctx.client.open("Board.lrs") as p,ctx.client.open("libraries/Controls.lrs") as up:
+    snap = p.snapshot(fields=["libraries","dependencies"])
+    pad = next(c for c in snap["circuits"] if c["name"]=="Controls::Pad")
+    assert pad["library_origin"]["library_id"]=="controls"
+    assert snap["dependencies"][0]["status"]=="loaded"
+    assert all(d["status"]=="synced" for d in p.check_library_updates()["libraries"])
+    p.simulation.open()
+    assert p.simulation.state(["Result"])["watch"][0]["number"]==0
+    try: p.patch(s.PatchBuilder(pad["id"]).set_label("Changed"))
+    except s.CliError as e: assert "read-only" in str(e)
+    else: raise AssertionError("edited a snapshot")
+    upstream = up.snapshot("Pad")["circuits"][0]
+    pin = next(c for c in upstream["components"] if c["kind"]=="Pin")
+    up.patch(s.PatchBuilder(upstream["id"]).set_label("Changed"))
+    up.save()
+    preview = p.check_library_updates("controls")["libraries"][0]["preview"]
+    assert preview["status"]=="update_available" and preview["interface_compatible"]
+    guard = {"source_sha256":snap["source_sha256"],"revision":snap["revision"]}
+    assert p.update_library("controls",dry_run=True,guard=guard)["preview"]==preview
+    p.update_library("controls",guard=guard)
+    up.patch(s.PatchBuilder(upstream["id"]).remove_component(target=pin["id"]))
+    up.save()
+    preview = p.check_library_updates("controls")["libraries"][0]["preview"]
+    changed = next(c for c in preview["circuits"] if c["circuit"]==pad["id"])
+    assert changed["removed_pins"] and changed["parent_contacts"][0]["disconnects"]
+    try: p.update_library("controls")
+    except s.CliError as e:
+        assert e.code=="breaking_library_update" and e.details["preview"]==preview
+    else: raise AssertionError("breaking pull accepted")
+    p.update_library("controls",allow_breaking=True)
+    detached = p.detach_library(pad["agent_id"])
+    assert detached["pruned_library_id"]=="controls" and len(detached["promoted_helper_ids"])==1
+    p.patch(s.PatchBuilder(pad["id"]).set_label("Local"))
+"#,
+    );
+    for name in ["input.wasm", "Controls.lrs"] {
+        assert_eq!(run(&["library", "remove", name])["removed"], true);
+    }
+    fs::remove_file(root.join("Board.lrs")).unwrap();
+    for mode in ["local", "global"] {
+        let imported = run(&[
+            "bundle",
+            "import",
+            "cli.lrsb",
+            "--output",
+            &format!("cli-{mode}"),
+            "--dependencies",
+            mode,
+        ]);
+        assert_eq!(imported["mode"], mode);
+        assert_eq!(imported["wasm_modules"][0]["status"], "written");
+    }
+    script(
+        r#"
+import json
+import slew as s
+with s.managed() as ctx:
+    client = ctx.client
+    for mode in ("local","global"):
+        result = client.import_bundle("sdk.lrsb", "sdk-"+mode, mode=mode,
+            project_name="Copy.lrs",store_dir="libraries" if mode=="global" else None)
+        assert result["wasm_modules"][0]["status"]==("reused" if mode=="global" else "written")
+        for sdk,path in [(True,result["project_path"]),(False,"cli-"+mode+"/Board.lrs")]:
+            with client.open(path) as p:
+                sheets = {c["name"]:c for c in p.snapshot()["circuits"]}
+                assert ("Unsaved" in sheets)==sdk
+                deps = p.check_library_updates()["libraries"]
+                assert len(deps)==2 and all(d["status"]=="synced" for d in deps),deps
+                assert all(d["tier"]==("project" if mode=="local" else "global") for d in deps),deps
+                sim = p.simulation
+                sim.open()
+                assert sim.state(["Result"])["watch"][0]["number"]==0
+                keys = sheets["Controls::Keys"]
+                keyboard = next(c for c in keys["components"] if "plugin" in c)
+                sim.open(keys["id"])
+                for pressed,expected in [(True,4),(False,0)]:
+                    sim.plugin_action("key",json.dumps({"type":"key","key":"ArrowLeft","pressed":pressed}),id=keyboard["id"])
+                    sim.settle()
+                    assert sim.state(["Held"])["watch"][0]["number"]==expected
+"#,
+    );
+}
