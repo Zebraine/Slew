@@ -290,6 +290,8 @@ A violated contract identifies its declaring edit in `constraint_op_index`. The 
 
 `project_plan` takes one `op` and an optional `prefix_ops` array (default empty). Use native editable sessions. The prefix runs in patch order on a disposable copy. Its aliases, numeric IDs, persistent identities, scoped ports and geometry are available to the proposed operation. The reply contains `session_id`, live `dirty`, `base_revision` and `proposal`. A successful or rejected request leaves the document, issued IDs, disk baseline, revision, active simulation and checkpoints intact.
 
+To inspect the candidate, pass `inspect:["check"]`. The plan's optional `check` contains compact definition-scope findings. Plans support only this inspection. Extraction and partition proposals have staged terminals and no generated routes yet, so floating inputs can be temporary. To review completed connections, dry-run `project_patch` with the prefix, the plan's `resolved_op` and `inspect:["check"]`.
+
 ```jsonl
 {"protocol":2,"tool":"project_plan","arguments":{"session":"SESSION","prefix_ops":[{"op":"add_component","circuit":1,"kind":"Pin","alias":"a","position":[0,100]},{"op":"add_component","circuit":1,"kind":"NOT Gate","alias":"g","position":[200,100]}],"op":{"op":"layout_circuit","circuit":1,"pinned":[{"alias":"a"}],"columns":[[{"alias":"g"}]],"keep_facing":[{"alias":"g"}]}}}
 ```

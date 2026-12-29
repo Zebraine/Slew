@@ -169,6 +169,8 @@ pub enum Request {
         #[serde(default)]
         guard: Guard,
         #[serde(default)]
+        inspect: Vec<String>,
+        #[serde(default)]
         prefix_ops: Vec<ProjectOp>,
         op: Box<ProjectOp>,
     },
@@ -490,6 +492,7 @@ impl Service {
             Request::ProjectPlan {
                 session,
                 guard,
+                inspect,
                 mut prefix_ops,
                 op,
             } => {
@@ -497,7 +500,7 @@ impl Service {
                 self.sessions
                     .get(&session)
                     .ok_or_else(project::patch::missing_session)?
-                    .plan(&session, &guard, &prefix_ops, self.root.as_ref())
+                    .plan(&session, &guard, inspect, &prefix_ops, self.root.as_ref())
             }
             Request::ProjectPatch {
                 session,

@@ -1267,6 +1267,15 @@ with s.managed() as ctx,ctx.client.create("plans.lrs",id_seed="review") as p:
     op=prefix.pop_plan()
     layout=p.plan(op,after=prefix)
     assert layout==p.plan(op,after=prefix)
+    checked=p.plan(op,after=prefix,inspect=["check"])
+    assert checked["check"]["scope"]=="definition" and "check" not in layout
+    preview=p.patch(prefix.ops+(op,),dry_run=True,inspect=["check"])
+    assert checked["check"]==preview["check"] and checked["check"]!=p.check()
+    assert p.snapshot()==before and sim.state()==state
+    for bad in [None,["bad"]]:
+        try:p.call("project_plan",op=op,prefix_ops=prefix.ops,inspect=bad)
+        except s.CliError as e: assert e.code=="invalid_arguments"
+        else:assert False
     assert layout["proposal"]["ordered_columns"]==[[2],[3]]
     assert layout["proposal"]["placements"][0]["pinned"]
     moves=layout["proposal"]["placements"]
@@ -1285,6 +1294,10 @@ with s.managed() as ctx,ctx.client.create("plans.lrs",id_seed="review") as p:
     cut=prefix.pop_plan()
     plan=p.plan(cut,after=prefix)
     assert plan==p.plan(cut,after=prefix)
+    checked_cut=p.plan(cut,after=prefix,inspect=["check"])
+    assert checked_cut["resolved_op"]==plan["resolved_op"]
+    assert checked_cut["check"]["scope"]=="definition"
+    assert any(d["code"]=="floating_input" for d in checked_cut["check"]["diagnostics"])
     data=plan["proposal"]
     assert data["candidate_ids"]==[2] and data["position"]==[140,80]
     assert data["boundaries"][0]["drivers"][0]["id"]==1
@@ -1874,6 +1887,9 @@ manual:s.PatchOp={"op":"auto_partition","circuit":1,"groups":[{"name":"A","compo
 p.extract_subcircuit("Box",[{"id":2}],appearance={"kind":"default"},boundaries=[{"endpoint":{"id":1,"port":0},"bits":1,"output":True}])
 def electrical(project:s.Project,output:s.DriverWitness)->None:
     summary:s.CheckResult=project.check(circuit=1,scope="hierarchy",detail="all")
+    planned=project.plan(regen,inspect=["check"])
+    if "check" in planned:
+        candidate:s.CheckResult=planned["check"]
     scope:s.CheckScope=summary["scope"]
     release:s.ReleaseCapability=output["release_capability"]
     if "cycles" in summary:
@@ -1934,6 +1950,7 @@ if "diff" in result:
 p=s.PatchBuilder()
 bad_scope:s.CheckScope="all"
 bad_detail:s.CheckDetail="nets"
+def plan_inspect(project:s.Project,op:s.PlanOp)->None: project.plan(op,inspect=["bogus"])
 bad_capability:s.ReleaseCapability=None
 def bad_check(project:s.Project)->None: project.check(scope="subtree")
 def old_driver(driver:s.DriverWitness)->None: print(driver["can_release"])

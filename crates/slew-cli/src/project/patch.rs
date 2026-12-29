@@ -1189,11 +1189,19 @@ impl Session {
         &self,
         id: &str,
         guard: &super::Guard,
+        inspect: Vec<String>,
         ops: &[ProjectOp],
         root: Option<&Root>,
     ) -> Result<Value> {
         self.check_guard(guard, false)
             .map_err(|e| journal::request(e, "precondition", "guard"))?;
+        if inspect.iter().any(|field| field != "check") {
+            return Err(journal::request(
+                Error::invalid("Plans support only the check inspection."),
+                "inspection",
+                "inspect",
+            ));
+        }
         if !matches!(
             ops.last(),
             Some(
@@ -1218,12 +1226,15 @@ impl Session {
             root,
             &Options {
                 planning: true,
+                inspect,
                 ..Default::default()
             },
         )
         .map_err(|e| journal::request(e, "validation", "project"))?;
-        let mut reply =
-            json!({"session_id":id,"base_revision":self.revision,"proposal":planned.changes.pop()});
+        let mut reply = planned.projection;
+        reply["session_id"] = id.into();
+        reply["base_revision"] = self.revision.into();
+        reply["proposal"] = planned.changes.pop().expect("planned operation");
         if let Some(value) = planned.resolved {
             reply["resolved_op"] = value;
         }

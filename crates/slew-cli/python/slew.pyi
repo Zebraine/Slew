@@ -1998,11 +1998,15 @@ class FinalComponent(_FinalStatus, total=False):
     visual_bounds: list[list[int]]
     ports: list[PortSnapshot]
 
-class _Inspections(TypedDict, total=False):
+class _CheckInspection(TypedDict, total=False):
+    """Definition check on the disposable plan or patch candidate."""
+
+    check: CheckResult
+
+class _Inspections(_CheckInspection, total=False):
     """Optional projections from the same normalized candidate."""
 
     diff: PatchDiff
-    check: CheckResult
     metrics: MetricsResult
     netlist: NetlistResult
     final: list[FinalSheet]
@@ -2163,7 +2167,7 @@ class _ResolvedCut(TypedDict, total=False):
 
     resolved_op: ExtractSubcircuitOp | AutoPartitionOp
 
-class PlanResult(_Baseline, _ResolvedCut):
+class PlanResult(_Baseline, _ResolvedCut, _CheckInspection):
     """Read-only proposal with a revision for explicit replay."""
 
     base_revision: int
@@ -3154,6 +3158,7 @@ class Project(AbstractContextManager[Project]):
         *,
         after: PatchBuilder | Sequence[PatchOp] = (),
         guard: Guard | None = None,
+        inspect: Sequence[Literal["check"]] | None = None,
     ) -> PlanResult:
         """Review an operation after a disposable prefix. Check session_id and replay with guard.revision set to base_revision."""
 
