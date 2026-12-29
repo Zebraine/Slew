@@ -290,7 +290,8 @@ for layer in (sdk.PatchBuilder, sdk.CircuitBuilder):
         assert "forbid_dangling" in inspect.signature(getattr(layer,name)).parameters
 assert sdk.RoutingPolicy.from_dict({"forbid_dangling":True}).to_dict()["forbid_dangling"]
 assert "world_viewport" in sdk.RenderResult.__required_keys__
-assert sdk.RenderResult.__optional_keys__ == {"overlay_counts","visible_overlay_counts","omitted_overlays","clipped_captions"}
+assert sdk.RenderResult.__optional_keys__ == {"overlay_counts","visible_overlay_counts","omitted_overlays",
+    "clipped_captions","overlay_electrical_scope","visual_inspection"}
 with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", memory_limit_mib=256) as client:
     # Preferences are available through raw calls, independently of project guards.
     def settings(tool, **args):
@@ -1248,7 +1249,12 @@ with sdk.managed() as ctx:
         assert live["simulated"] and live["circuit_id"] == static["circuit_id"]
         assert (live["width"], live["height"]) == (350, 240)
         assert live["world_viewport"] == [[0,0],[175,120]]
-        assert "overlay_counts" not in live
+        assert "overlay_counts" not in live and "visual_inspection" not in live
+        inspected = project.render("inspected.png", instance_path=["U"], show_values=False,
+            inspect_visuals=True, overlays={"electrical":True, "electrical_scope":"hierarchy"})
+        assert inspected["overlay_electrical_scope"] == "hierarchy"
+        assert set(inspected["visual_inspection"]) == sdk.VisualInspection.__required_keys__
+        assert set(project.check()["tri_state_summary"]) == sdk.TriStateSummary.__required_keys__
         part = project.snapshot("Child")["circuits"][0]["components"][0]
         endpoint = {"agent_id":part["agent_id"], "port":"io"}
         focused = project.render("focused.png", instance_path=["U"], padding=0, zoom=2,
@@ -2461,10 +2467,16 @@ def render_findings(project:s.Project, blocker:s.RouteBlocker, zone:s.KeepoutRec
     endpoint:s.RenderEndpoint={"agent_id":"c-example","port":"io"}
     focus:s.RenderFocus={"components":[{"id":1}],"endpoints":[endpoint],"diagnostics":True,"region":((0,0),(4.5,6))}
     kinds:list[s.LayoutOverlayKind]=["label_overlaps","wire_label_collisions","crossing_points"]
-    overlays:s.RenderOverlays={"layout":kinds,"labels":"measured","electrical":True,
+    overlays:s.RenderOverlays={"layout":kinds,"labels":"measured","electrical":True,"electrical_scope":"hierarchy",
         "highlight_boxes":[box],"highlight_nets":[{"id":1,"port":0}],"highlight_components":[{"agent_id":"c-example"}]}
     window:s.MemoryView={"target":{"id":1},"address":0}
-    frame:s.RenderResult=project.render("focus.png",focus=focus,overlays=overlays,memory_views=[window])
+    frame:s.RenderResult=project.render("focus.png",focus=focus,overlays=overlays,memory_views=[window],
+        show_values=False, inspect_visuals=True)
+    if "overlay_electrical_scope" in frame: scope:s.CheckScope=frame["overlay_electrical_scope"]
+    if "visual_inspection" in frame:
+        visual:s.VisualInspection=frame["visual_inspection"]
+        hit:s.WireTextCollision=visual["wire_text_collisions"][0]
+        x:float=hit["from"][0]
     if "visible_overlay_counts" in frame:
         visible:s.OverlayCounts=frame["visible_overlay_counts"]
     if "omitted_overlays" in frame: omitted:int=frame["omitted_overlays"]
@@ -2703,6 +2715,9 @@ def layout(project:s.Project,client:s.Client)->None:
     if "wire_label_collisions" in report:
         clipped:s.WireLabelCollision=report["wire_label_collisions"][0]
         start:list[int]=clipped["from"]
+        relation:str=clipped["relation"]
+    if "self_width_caption_collisions" in report:
+        captions:int=report["self_width_caption_collisions"]
     if "label_overlaps" in report:
         overlap:s.LabelOverlap=report["label_overlaps"][0]
     plan=project.plan(regen,inspect=["metrics"])
@@ -2710,6 +2725,11 @@ def layout(project:s.Project,client:s.Client)->None:
         count:int=plan["metrics"]["circuits"][0]["nets_total"]
 def electrical(project:s.Project,output:s.DriverWitness)->None:
     summary:s.CheckResult=project.check(circuit=1,scope="hierarchy",detail="all")
+    tri:s.TriStateSummary=summary["tri_state_summary"]
+    for group in tri["groups"]:
+        classification:s.ReleaseClassification=group["classification"]
+    for item in summary["diagnostics"]:
+        if "root_sources" in item: roots:list[s.RootSource]=item["root_sources"]
     planned=project.plan(regen,inspect=["check"])
     if "check" in planned:
         candidate:s.CheckResult=planned["check"]

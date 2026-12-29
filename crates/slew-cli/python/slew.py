@@ -819,6 +819,53 @@ class ReleaseControl(_ControlTie):
     constant_enabled: bool
 
 
+ReleaseClassification: TypeAlias = Literal["tied_active", "variable_or_unknown"]
+
+
+class ReleaseSource(TypedDict):
+    """A source port, identified once across bits and instances."""
+
+    circuit_id: int
+    circuit_name: str
+    component_id: int
+    kind: str
+    port: int
+    constant_enabled: bool
+
+
+class RootSource(ReleaseSource):
+    """Originating driver before any interface transfers."""
+
+    release_capability: Literal["possible", "unknown"]
+
+
+class TriStateNet(TypedDict):
+    """Example net in an affected circuit definition."""
+
+    circuit_id: int
+    net_id: int
+
+
+class TriStateGroup(TypedDict):
+    """Warnings attributed to a single release source and classification."""
+
+    classification: ReleaseClassification
+    release_capability: Literal["possible", "unknown"]
+    root_source: ReleaseSource | None
+    warning_count: int
+    affected_circuits: list[int]
+    sample_nets: list[TriStateNet]
+
+
+class TriStateSummary(TypedDict):
+    """Counts across all unpulled tri-state warnings, including tied controls."""
+
+    total_warnings: int
+    tied_active_warnings: int
+    variable_or_unknown_warnings: int
+    groups: list[TriStateGroup]
+
+
 class _Location(TypedDict, total=False):
     """Optional net, port and affected bits or conflicting widths."""
 
@@ -839,6 +886,9 @@ class _Location(TypedDict, total=False):
     endpoints: list[CheckEndpoint]
     aliases: list[BitWitness]
     release_controls: list[ReleaseControl]
+    release_classification: ReleaseClassification
+    propagated: bool
+    root_sources: list[RootSource]
 
 
 class CheckEndpoint(TypedDict):
@@ -992,6 +1042,7 @@ class CheckResult(_CycleEvidence):
     scope: CheckScope
     ok: bool
     summary: CheckSummary
+    tri_state_summary: TriStateSummary
     diagnostics: list[Diagnostic]
 
 
@@ -1263,6 +1314,7 @@ class WireLabelCollision(_LabelEvidence, _WireEnds):
     """Portion of a wire inside the owner's label box."""
 
     owner: LabelItem
+    relation: Literal["self_width_caption", "self_label", "unrelated"]
     wire_id: int
     net_id: int
 
@@ -1272,6 +1324,8 @@ class _LayoutDiagnosticsDetails(TypedDict, total=False):
 
     label_overlaps: list[LabelOverlap]
     wire_label_collisions: list[WireLabelCollision]
+    self_width_caption_collisions: int
+    unrelated_wire_label_collisions: int
     labels: LabelReport
 
 
@@ -3115,6 +3169,7 @@ class RenderOverlays(TypedDict, total=False):
     layout: Sequence[LayoutOverlayKind]
     labels: LabelMode
     electrical: bool
+    electrical_scope: CheckScope
     highlight_components: Sequence[Reference]
     highlight_nets: Sequence[RenderEndpoint]
     highlight_boxes: Sequence[HighlightBox]
@@ -3139,13 +3194,45 @@ class OverlayCounts(TypedDict):
     total: int
 
 
+class TextOverlap(TypedDict):
+    """Positive-area intersection of two rendered text boxes in world units."""
+
+    a_text: str
+    b_text: str
+    bounds: list[list[float]]
+
+
+_VisualSegment = TypedDict("_VisualSegment", {"from": list[float], "to": list[float]})
+
+
+class WireTextCollision(_VisualSegment):
+    """Rendered text bounds and the portion of a wire inside them."""
+
+    wire_id: int
+    text: str
+    bounds: list[list[float]]
+
+
+class VisualInspection(TypedDict):
+    """Full unit-zoom circuit text counts with up to 64 examples per list."""
+
+    text_count: int
+    text_overlap_count: int
+    text_overlaps: list[TextOverlap]
+    wire_text_collision_count: int
+    wire_text_collisions: list[WireTextCollision]
+    truncated: bool
+
+
 class _RenderAnnotations(TypedDict, total=False):
-    """Present when overlays were requested, even when no findings matched."""
+    """Optional marker counts, electrical scope and full-scene text inspection."""
 
     overlay_counts: OverlayCounts
     visible_overlay_counts: OverlayCounts
     omitted_overlays: int
     clipped_captions: int
+    overlay_electrical_scope: CheckScope
+    visual_inspection: VisualInspection
 
 
 class RenderResult(_RenderAnnotations):
@@ -5126,6 +5213,8 @@ class Project(AbstractContextManager["Project"]):
         height: int | None = None,
         padding: float = 40.0,
         show_grid: bool = True,
+        show_values: bool = True,
+        inspect_visuals: bool = False,
         viewport: tuple[float, float, float, float] | None = None,
         focus: RenderFocus | None = None,
         overlays: RenderOverlays | None = None,
@@ -5142,6 +5231,8 @@ class Project(AbstractContextManager["Project"]):
         Use focus for a padded world crop instead of viewport. Set overlays to mark
         findings and selections. Both options require a circuit view. Select RAM
         windows with memory_views without changing live ports or memory.
+        Set show_values=False for a simulated circuit without wire and pin values.
+        Set inspect_visuals=True to inspect all circuit text at unit zoom.
         """
         return cast(
             RenderResult,
@@ -5162,6 +5253,8 @@ class Project(AbstractContextManager["Project"]):
                     zoom=zoom,
                     width=width,
                     height=height,
+                    show_values=None if show_values else False,
+                    inspect_visuals=inspect_visuals or None,
                     viewport=viewport,
                     focus=focus,
                     overlays=overlays,
