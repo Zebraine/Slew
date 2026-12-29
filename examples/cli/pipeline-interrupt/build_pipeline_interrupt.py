@@ -974,7 +974,7 @@ def build(client: sdk.Client, output: Path, verify: bool, policy: sdk.AuthoringP
             "path": Path(os.path.relpath(MODULE, output.parent)).as_posix(),
             "fallback": "",
         }
-        with client.create(output, main=MAIN, id_seed=SEED, seed_direction_case="display") as project:
+        with client.create(output, main=MAIN, id_seed=SEED) as project:
             hierarchy = policy.subcircuits.auto_subcircuits
             # Extraction needs directional cuts. Keep the source nets wired
             # across boundaries and apply the selected policy on the dashboard.
@@ -1011,7 +1011,7 @@ def build(client: sdk.Client, output: Path, verify: bool, policy: sdk.AuthoringP
 def select_policy(mode: str) -> sdk.AuthoringPolicy:
     """Define routing and hierarchy inside the builder for either launch method."""
     routing = (
-        sdk.RoutingPolicy(tunnel_policy="auto")
+        sdk.RoutingPolicy(tunnel_policy="auto", preset="compact")
         if mode == "balanced-tunnels"
         else sdk.RoutingPolicy(preset="zero_tunnel")
     )

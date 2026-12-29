@@ -16,30 +16,6 @@ from pathlib import Path
 
 from package import archive_sha256, cli_data
 
-# The shipped LumenSoC predates Protocol 2's seeded component and routing IDs.
-# Pin the complete native bytes produced by each generator independently.
-REBUILD_SHA256 = {
-    "lumen_soc.lrs": "9da2613cca068f94ca8e1a248080f4fd140740531943b0b1fefbf05b34e8e3db",
-    "pipeline-interrupt.lrs": "1aebd547f21f7e5aa8ec63934049acdb0f1df99c364c09f3aeb4480af6d46f4c",
-}
-
-
-def rebuild_contents(document):
-    """Compare native inspections across ID generations, retaining every Pin binding."""
-    for circuit in document["circuits"]:
-        # Components retain their document order. Ports and wires are sorted by ID
-        # on disk, so compare those by bound component and geometry respectively.
-        indices = {part.pop("agent_id"): i for i, part in enumerate(circuit["components"])}
-        if circuit["appearance"] is not None:
-            ports = circuit["appearance"]["ports"]
-            for port in ports:
-                port["pin"] = indices[port["pin"]]
-            ports.sort(key=lambda port: port["pin"])
-        for wire in circuit["wires"]:
-            del wire["agent_id"]
-        circuit["wires"].sort(key=lambda wire: json.dumps(wire, sort_keys=True))
-    return document
-
 
 def check_archive_metadata(archive):
     with archive.open("rb") as stream:
@@ -162,12 +138,9 @@ def check_archive(archive, plugin_check=None):
             (lumen / "lumen_soc.lrs", "lumen-io"),
             (pipeline / "pipeline-interrupt.lrs", "course"),
         ):
-            if hashlib.sha256(project.read_bytes()).hexdigest() != REBUILD_SHA256[project.name]:
-                raise ValueError(f"Protocol 2 rebuild differs from the approved bytes for {project.name}")
-            rebuilt = cli("inspect", "file", project)
-            shipped = cli("inspect", "file", root / project.relative_to(package))
-            if rebuild_contents(rebuilt) != rebuild_contents(shipped):
+            if project.read_bytes() != (root / project.relative_to(package)).read_bytes():
                 raise ValueError(f"Rebuilt circuit differs from the shipped project: {project.name}")
+            rebuilt = cli("inspect", "file", project)
             source, = rebuilt["plugin_sources"]
             if source["path"] != f"../../../plugins/{plugin}/{plugin}.wasm" or source["fallback"] != "":
                 raise ValueError(f"Non-portable dependency in {project.name}")
