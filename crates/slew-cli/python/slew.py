@@ -231,6 +231,46 @@ class ComponentGeometry(_GeometrySource):
     ports: list[ComponentGeometryPort]
 
 
+_PropertyConstraints = TypedDict(
+    "_PropertyConstraints",
+    {
+        "description": str,
+        "enum": list[str] | list[int],
+        "minimum": int,
+        "maximum": int,
+        "const": int,
+        "nullable": bool,
+        "minLength": int,
+        "maxLength": int,
+        "pattern": str,
+        "minItems": int,
+        "maxItems": int,
+        "additionalProperties": bool,
+        "x-maxUtf8Bytes": int,
+        "x-addressBits": str,
+        "x-wordBits": str,
+        "x-strictlyIncreasingIndex": int,
+        "x-columns": str,
+        "x-rows": str,
+    },
+    total=False,
+)
+
+
+class _PropertyType(_PropertyConstraints):
+    """Every property schema declares a JSON type or a list of allowed types."""
+
+    type: str | list[str]
+
+
+class PropertySchema(_PropertyType, total=False):
+    """Recursive constraints on built-in array elements and object fields."""
+
+    items: PropertySchema
+    prefixItems: list[PropertySchema]
+    properties: dict[str, PropertySchema]
+
+
 class _CatalogSource(TypedDict, total=False):
     """Extra instructions for kinds that need an external plugin."""
 
@@ -246,7 +286,7 @@ class CatalogKind(_CatalogSource):
     addable: bool
     editable: bool
     requires_circuit_id: bool
-    properties: dict[str, JsonObject]
+    properties: dict[str, PropertySchema]
 
 
 class ComponentCatalogResult(TypedDict):
@@ -274,14 +314,27 @@ class PluginToolAction(TypedDict):
     argument: str | None
 
 
+class _TextInput(TypedDict, total=False):
+    """Present when a keyboard accepts text events."""
+
+    text: Literal[True]
+
+
+class KeyboardBinding(_TextInput):
+    """Keyboard action and supported keys declared by the plugin."""
+
+    action: str
+    keys: list[str]
+
+
 class _ToolInteraction(TypedDict, total=False):
     """Keyboard binding when the tool declares one."""
 
-    keyboard: JsonObject
+    keyboard: KeyboardBinding
 
 
-class PluginToolMetadata(_ToolInteraction):
-    """Unrotated manifest bounds, terminals, actions and property schemas."""
+class PluginToolInfo(_ToolInteraction):
+    """Unrotated manifest geometry and interactions in a resolved snapshot."""
 
     id: str
     name: str
@@ -289,8 +342,64 @@ class PluginToolMetadata(_ToolInteraction):
     size: list[int]
     ports: list[PluginToolPort]
     actions: list[PluginToolAction]
-    properties: dict[str, JsonObject]
-    property_schema: dict[str, JsonObject]
+
+
+class _PluginProperty(TypedDict):
+    """Property label and encoded default supplied by a Wasm tool."""
+
+    label: str
+    default: str
+
+
+class BooleanProperty(_PluginProperty):
+    """Property accepting true or false."""
+
+    type: Literal["boolean"]
+
+
+class IntegerProperty(_PluginProperty):
+    """Property accepting a bounded integer."""
+
+    type: Literal["integer"]
+    minimum: int
+    maximum: int
+
+
+class ChoiceProperty(_PluginProperty):
+    """Property accepting one of the listed wire strings."""
+
+    type: Literal["choice"]
+    values: list[str]
+
+
+class _WireProperty(TypedDict):
+    """Plugin property values travel as strings."""
+
+    type: Literal["string"]
+    default: str
+
+
+class EnumWireProperty(_WireProperty):
+    """Allowed encodings for a boolean or choice."""
+
+    enum: list[str]
+
+
+_IntegerRange = TypedDict("_IntegerRange", {"x-minimum": int, "x-maximum": int})
+
+
+class IntegerWireProperty(_WireProperty, _IntegerRange):
+    """Encoded integer constraints and inclusive numeric range."""
+
+    pattern: str
+    maxLength: int
+
+
+class PluginToolMetadata(PluginToolInfo):
+    """Catalog entry with both semantic properties and their wire encodings."""
+
+    properties: dict[str, BooleanProperty | IntegerProperty | ChoiceProperty]
+    property_schema: dict[str, EnumWireProperty | IntegerWireProperty]
 
 
 def tool_properties(
@@ -299,13 +408,13 @@ def tool_properties(
     """Validate supplied semantic values for one catalog tool and encode its wire strings."""
     result: dict[str, str] = {}
     for key, value in values.items():
-        schema = cast(dict[str, Any] | None, tool["property_schema"].get(key))
+        schema = tool["property_schema"].get(key)
         if schema is None:
             raise ValueError(f"Unknown property {key!r} on {tool['id']}.")
         kind = tool["properties"][key]["type"]
         if kind == "boolean" and type(value) is bool:
             encoded = "true" if value else "false"
-        elif kind == "integer" and type(value) is int:
+        elif kind == "integer" and type(value) is int and "x-minimum" in schema:
             if not schema["x-minimum"] <= value <= schema["x-maximum"]:
                 raise ValueError(f"{key} is outside the tool's integer range.")
             encoded = str(value)
@@ -408,8 +517,8 @@ class _ComponentFields(TypedDict, total=False):
     interface_ports: list[InterfacePort]
     plugin: PluginInfo
     source: PluginSourceInfo | None
-    tool: JsonObject
-    plugin_error: str
+    tool: PluginToolInfo
+    plugin_error: ErrorInfo
 
 
 class ComponentSnapshot(_ComponentFields):
@@ -431,7 +540,7 @@ class ComponentSnapshot(_ComponentFields):
     ports: list[PortSnapshot]
     patchable_properties: list[str]
     property_types: dict[str, str]
-    property_schema: dict[str, JsonObject]
+    property_schema: dict[str, PropertySchema | EnumWireProperty | IntegerWireProperty]
 
 
 # The wire protocol uses a Python keyword as a field name.
@@ -847,11 +956,33 @@ class _Definition(CircuitInfo):
     is_main: bool
 
 
+class NetlistScope(TypedDict):
+    """Identity and bit numbering for one circuit definition."""
+
+    circuit_id: int
+    ids: Literal["definition_local"]
+    bit_order: Literal["lsb_first"]
+
+
+class NetBit(TypedDict):
+    """Zero-based bit within one physical net."""
+
+    net_id: int
+    bit: int
+
+
+class BitAlias(TypedDict):
+    """Physical net bits sharing one logical bit."""
+
+    bit_id: int
+    members: list[NetBit]
+
+
 class _CircuitNetlistDetails(TypedDict, total=False):
     """Physical membership scope and per-bit alias groups."""
 
-    scope: JsonObject
-    aliases: list[JsonObject]
+    scope: NetlistScope
+    aliases: list[BitAlias]
 
 
 class CircuitNetlist(_Definition, _CircuitNetlistDetails):
@@ -3202,7 +3333,7 @@ class _FailureFields(TypedDict, total=False):
     explanation: SignalExplanation
     explanation_stop: SelectionStop
     explanation_candidates: list[ExplanationCandidate]
-    explanation_error: JsonObject
+    explanation_error: ErrorInfo
     target: Watch
     resolved_target: ResolvedSignal | ResolvedMemory
     address: int
@@ -3223,7 +3354,7 @@ class TestFailure(_FailureFields):
 
     step_index: int
     tick: int
-    assertion: JsonObject
+    assertion: AssertOp | AssertMemoryOp | RunOp
     message: str
     expected: int | str | list[int] | Condition
     actual: SignalValue | list[int] | bool
@@ -3602,8 +3733,8 @@ class ErrorDetails(
     explanation: SignalExplanation
     explanation_stop: SelectionStop
     explanation_candidates: list[ExplanationCandidate]
-    explanation_error: JsonObject
-    capture_error: JsonObject
+    explanation_error: ErrorInfo
+    capture_error: ErrorInfo
     candidates: list[SignalPortCandidate] | list[InstanceInfo]
     coordinate: float
     nearest: list[int]
