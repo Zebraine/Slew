@@ -59,7 +59,7 @@ In both modes, relative service paths start at `--root` or the host working dire
 
 ## Reuse a circuit library
 
-Choose `Client(library_config="preferences.json")` in a standalone script or launch a managed script with `slew-cli --library-config preferences.json run build.py`. The configured user store is optional for direct file imports. Use `client.library_catalog()` to browse host libraries or `project.library_catalog("circuit")` to include the project directory. A plugin can be registered with `project.add_library("input.wasm")` before placing tools.
+Use `Client(library_config="preferences.json")` in a standalone script or `slew-cli --library-config preferences.json run build.py` for managed access to the [user store](cli.md#host-options). Direct file imports work without a store. To try this example, save it as `build.py` in an empty directory and run `slew-cli run build.py`.
 
 ```python
 from slew import managed
@@ -85,9 +85,20 @@ with managed() as ctx:
         print(project.check_library_updates()["libraries"])
 ```
 
-An empty selection imports all public circuits. Omit helpers from direct placement. The low-level equivalent of `helper.set_visibility("private")` is `patch.set_circuit_visibility("private", owner=...)`. Use `project.snapshot(fields=["libraries", "dependencies"])` to read source locks, origins and Wasm status.
+Run `slew-cli python api-index` to find these methods in `slew.pyi`. The [Protocol 2 examples](cli.md#reuse-and-update-libraries) show the underlying requests.
 
-After upstream edits, review `project.check_library_updates("cells")`. Pass its revision as `guard={"revision": revision}` to `project.update_library("cells", guard=guard)`. For a breaking update, inspect `CliError.details["preview"]` before explicitly setting `allow_breaking=True`. To edit a local copy, call `project.detach_library("cells::Block")`. Add, update and detach all support `dry_run=True`. The [CLI transfer guide](cli.md#install-libraries-and-transfer-projects) covers global mode, source portability and overwrite behavior.
+| Task | SDK methods |
+| --- | --- |
+| Browse | `Client.library_catalog()` searches host libraries. `Project.library_catalog()` searches the project directory first. Both accept `kind="circuit"` or `kind="plugin"`. |
+| Choose exports | `CircuitBuilder.set_visibility("private")` hides a helper from consumers. `PatchBuilder.set_circuit_visibility("public", owner=2)` publishes a local definition by ID. |
+| Add | `Project.add_library(path, circuits=["Block"])` selects circuits by public name or upstream agent ID. An empty selection imports every public circuit. A Wasm path registers the module directly. |
+| Review | `Project.check_library_updates()` returns the revision and dependency status. Check the preview for changes to pins and parent contacts before calling `Project.update_library(library_id)`. |
+| Edit independently | `Project.detach_library(circuit)` takes a snapshot’s ID, persistent ID or exact name, such as `cells::Block`. Helpers used only by that circuit become local too. |
+| Transfer | `Project.export_bundle(output)` includes unsaved edits. `Client.bundle_inspect(path)` validates without writing. `Client.import_bundle(path, destination_dir)` returns the published `project_path` and per-file results. |
+
+Add, update and detach support `dry_run=True` and a revision guard. For example, after reviewing `check = project.check_library_updates("cells")`, call `project.update_library("cells", guard={"revision": check["revision"]})`. For a breaking update, review `CliError.details["preview"]` before passing `allow_breaking=True`. Save explicitly after editing.
+
+Use `project.snapshot(fields=["libraries", "dependencies"])` to read source locks, origins and Wasm status. Bundle import defaults to `mode="local"`. For a shared installation use `mode="global"` with a configured store or `store_dir="shared"`. Keep the store searchable when reopening. Both export and import accept `force=True` to replace [conflicting files](cli.md#install-libraries-and-transfer-projects).
 
 ## Measure before placing
 

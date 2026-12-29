@@ -6,6 +6,8 @@ Run `slew-cli --help` to discover commands. Append `--help` at any level, for ex
 
 ## Choose a command
 
+The ten command groups share the same [host options](#host-options).
+
 | Command | Use it to |
 | --- | --- |
 | `inspect` | Read a file, check electrical diagnostics, list logical nets, measure a component or sheet, or browse component and Wasm catalogs. |
@@ -13,11 +15,11 @@ Run `slew-cli --help` to discover commands. Append `--help` at any level, for ex
 | `library` | Browse search tiers or install and remove native circuit libraries and ABI 5 plugins. |
 | `bundle` | Export, inspect or import a portable `.lrsb` project with its dependencies. |
 | `render` | Export a native schematic, symbol or live simulation frame as a PNG without a display server. |
-| `python` | Create an editor workspace or export the embedded Python SDK and type stubs. |
+| `python` | Create a workspace, export the SDK and type stubs, or list methods and stub line numbers with [`python api-index`](python-sdk.md#start-with-a-working-circuit). |
 | `run` | Execute a trusted Python 3.10+ script with the matching SDK and a private local connection. Pass script arguments after `--`. |
 | `serve` | Retain unsaved projects, simulation state and checkpoints across newline-delimited JSON requests. |
-| `convert` | Write a separate native `.lrs` or supported legacy `.circ` copy. Use `--migrate-legacy` for development-era JSON `.lrs` files. |
-| `config` | List portable desktop settings, read preferences or preview and apply edits to a configuration file. |
+| `convert` | Write a separate native `.lrs` or supported `.circ` copy. XML export refuses to discard library metadata or visibility. |
+| `config` | List desktop settings, read preferences or preview and apply edits to a configuration file. |
 
 From the repository or package root, try a counter, then build an inverter in a new workspace.
 
@@ -34,23 +36,27 @@ The counter reaches 3. The starter prints both input/output pairs and saves `dem
 
 ## Install libraries and transfer projects
 
-Use a trusted preferences file to enable its sibling `libraries/` store. An explicit `--store DIR` selects a write destination for one command. Include that directory in the search configuration when reopening a globally installed project. Store writes and user-selected paths obey `--root`. Bundle export also checks the dependency bytes it reads against this boundary.
+Use `--library-config FILE` to enable the `libraries/` store beside a trusted preferences file. For an isolated store, create a fresh directory with a `preferences.json` containing `{"version":22}`. The [SDK example](python-sdk.md#reuse-a-circuit-library) creates `cells.lrs` and `board.lrs`. Supply your own module path for the plugin install example.
 
 ```sh
 slew-cli --library-config preferences.json library paths
 slew-cli --library-config preferences.json library install cells.lrs
 slew-cli --library-config preferences.json library list --kind circuit
 slew-cli library install plugins/input/input.wasm --store shared
-slew-cli bundle export board.lrs --output board.lrsb --include-library-sources
-slew-cli bundle inspect board.lrsb
-slew-cli bundle import board.lrsb --output local
-slew-cli --library-config preferences.json bundle import board.lrsb --output global --dependencies global --project-name copy.lrs
-slew-cli --library-config preferences.json library remove cells.lrs
+slew-cli bundle export board.lrs --output transfer.lrsb --include-library-sources
+slew-cli bundle inspect transfer.lrsb
+slew-cli bundle import transfer.lrsb --output local
+slew-cli --library-config preferences.json bundle import transfer.lrsb --output global --dependencies global --project-name copy.lrs
+slew-cli library remove input.wasm --store shared
 ```
 
 `library list` returns `libraries` in search order and per-file `errors`. Omit `--kind` for both types. Circuit entries list public definitions, Pin counts and plugin requirements. Plugin entries list validated tool IDs. Installation validates one file at a time. Install required modules separately. Removal accepts a regular filename without directory components.
 
-A bundle always contains the embedded definitions and all required Wasm modules. Include original circuit library files only when they are available, match their saved hashes and use portable dependency hints. Inspection checks the 64 MiB limit, manifest, digests, native documents, ABI and saved tools without installing anything. Import stages files before publishing the project. Local mode places dependencies in `plugins/` and `libraries/` beside the project. Global mode installs them in the selected store. Use `--force` on install, export or import only to replace conflicting files.
+A [portable bundle](formats.md#portable-bundles) contains embedded definitions and all required Wasm modules. Include original circuit library files only when they are available, match their saved hashes and use portable dependency hints. Inspection checks the 64 MiB limit, digests, native documents, ABI 5 and saved tools without installing anything. Import stages files before publishing the project.
+
+- `--dependencies local` (default) puts dependencies in `plugins/` and `libraries/` beside the project. `--dependencies global` installs them in the selected store. Use `--project-name NAME.lrs` to change the imported filename.
+- `--store DIR` selects the store for one install, removal or global import. Keep that store searchable on reopen. Removing a file from it affects all projects that use that file.
+- Store writes and user-selected paths obey `--root`. Bundle export checks dependency reads against this boundary too. Use `--force` on install, export or import only to replace conflicting files.
 
 ## Measure a component before placement
 
@@ -263,7 +269,7 @@ Any difference gives `equivalent:false` and `proof:"counterexample"`. Compare `v
 
 `slew-cli config catalog` lists `simulation.tick_hz` as an integer from 0 to 32,768 (default 4). A positive value sets the [desktop automatic clock](desktop.md#controls-and-shortcuts) in Hz. Use `0` for **Unlimited**. The CLI’s `--ticks` option still specifies a count.
 
-Preferences v1–v20 require a positive rate. To set Unlimited in a valid older file, save this patch as `changes.json` and run `slew-cli config patch preferences.json --ops changes.json --apply`. The CLI validates the original file before writing v21.
+To set Unlimited, save this patch as `changes.json` and run `slew-cli config patch preferences.json --ops changes.json --apply`. Omit `--apply` to preview the change. The CLI validates the preferences and writes changes as v22.
 
 ```json
 {"ops":[{"key":"simulation.tick_hz","value":0}]}
@@ -347,11 +353,10 @@ With overlays, `visible_overlay_counts` gives the same breakdown for shapes whos
 Put host options before the command, for example `slew-cli --root . --memory-limit-mib 256 serve --jobs 4`. Session requests cannot change these options.
 
 - `--root DIR` selects an existing directory for relative service paths, including scripts, SDK exports, test files, memory images, PNGs and VCD outputs. Without it, paths start in the working directory. Absolute paths, symlinks and write sidecars are checked against the root. Choose a directory controlled by trusted processes. Python’s own filesystem calls remain unrestricted. Dependencies already recorded in projects retain their own lookup rules.
+- `--library-config FILE` enables user lookup in the [library search order](plugins.md#loading-and-dependency-resolution). The sibling `libraries/` store precedes the ordered `libraries.directories` array. Relative entries start at the preferences file’s parent. Use a trusted file because these directories may be outside the project root. Use `library paths` to inspect the effective settings.
 - `--memory-limit-mib N` sets a shared admission budget of 1–16384 MiB, default 512. It estimates runtime, checkpoint, batch, waveform and cache allocations. Actual process memory can differ. For `memory_limit` inspect `error.details.breakdown`, close unused sessions or reduce concurrency.
 
 ### Private Wasmtime cache
-
-Wasm dependencies use the project hint first, then configured libraries, executable-adjacent `plugins/` and `libraries/`, the recorded fallback and finally the legacy fallback directory. Only modules matching the saved ID, version and tool definitions qualify. The CLI reads a user store only when started with `--library-config FILE`. Choose a trusted preferences file. Its sibling `libraries/` directory precedes `libraries.directories` in the file. Relative directories start at the preferences file's parent. These directories may be outside the project root. Protocol requests cannot change this startup policy.
 
 On Linux, `--wasm-cache DIR` enables cross-process reuse of compiled Wasm modules. Choose a private absolute path without `..`, independent of `--root`. The loader checks ownership, ancestors and permissions (directory `0700`, records `0600`). Cache failures fall back to compilation. The default cache is in memory. The host still checks module identity and saved definitions on every open.
 
@@ -414,7 +419,7 @@ Each `deadline` records the tick budget, ticks advanced, `require_match`, `match
 
 ## Stateful JSON protocol
 
-The JSON service uses **Protocol 2**. The component catalog schema uses version 1. Native projects use v2 for library snapshots or private circuits and retain v1 otherwise. Wasmtime plugins use ABI 5 and desktop preferences use their own versions (`config patch` accepts `expected_sha256`).
+The JSON service uses **Protocol 2**. The component catalog schema uses version 1. [Native projects](formats.md#native-projects) use v2 for circuit library sources, snapshots or private circuits and v1 otherwise. Wasmtime plugins use ABI 5. Desktop preferences use v22 (`config patch` accepts `expected_sha256`).
 
 Start `slew-cli serve` or assert the version at launch with `slew-cli serve --protocol 2`. Send one JSON object per line on stdin and read one envelope per line from stdout. Wait for `data.session_id` from the first request, then replace `SESSION` on subsequent lines in the same process.
 
@@ -452,15 +457,18 @@ The default server is sequential. With `serve --jobs N` (1–64), independent se
 
 ### Reuse and update libraries
 
-Use `library_catalog` with optional `kind` (`circuit` or `plugin`). Include `session` to search the project directory first. All project library edits accept `guard` and `dry_run` like `project_patch`. A committed document change advances the revision and invalidates simulation. Save explicitly.
+Use `library_catalog` with optional `kind` (`circuit` or `plugin`). Include `session` to search the project directory first. In a native session, add, update and detach accept `guard` and `dry_run` like `project_patch`. A committed document change advances the revision and invalidates simulation. Save explicitly.
 
 ```jsonl
 {"protocol":2,"tool":"library_catalog","arguments":{"session":"SESSION","kind":"circuit"}}
-{"protocol":2,"tool":"project_library_add","arguments":{"session":"SESSION","path":"cells.lrs","circuits":["Adder"]}}
+{"protocol":2,"tool":"project_library_add","arguments":{"session":"SESSION","path":"cells.lrs","circuits":["Block"]}}
 {"protocol":2,"tool":"project_snapshot","arguments":{"session":"SESSION","fields":["libraries","dependencies"]}}
 {"protocol":2,"tool":"project_library_check_updates","arguments":{"session":"SESSION","library_id":"cells"}}
 {"protocol":2,"tool":"project_library_update","arguments":{"session":"SESSION","library_id":"cells","dry_run":true}}
-{"protocol":2,"tool":"project_library_detach","arguments":{"session":"SESSION","circuit":"cells::Adder"}}
+{"protocol":2,"tool":"project_export_bundle","arguments":{"session":"SESSION","output":"review.lrsb"}}
+{"protocol":2,"tool":"bundle_inspect","arguments":{"path":"review.lrsb"}}
+{"protocol":2,"tool":"bundle_import","arguments":{"path":"review.lrsb","destination_dir":"review"}}
+{"protocol":2,"tool":"project_library_detach","arguments":{"session":"SESSION","circuit":"cells::Block"}}
 ```
 
 - `project_library_add` accepts public names or source circuit agent IDs. Omit `circuits` or pass an empty list to import every public circuit. Instantiate the returned local definitions by `id` or `agent_id`. The dependency closure includes read-only transitive helpers and `registered_plugins`. A `.wasm` path registers or relinks the validated module directly.
@@ -534,7 +542,7 @@ A bound save locks the destination and checks its actual bytes against the sourc
 {"protocol":2,"tool":"project_patch","arguments":{"session":"SESSION","dry_run":true,"guard":{"revision":0},"inspect":["diff","check","metrics","netlist"],"ops":[{"op":"add_component","circuit":1,"kind":"Pin","position":[40,80]}]}}
 ```
 
-- Select a snapshot `circuit` by ID, persistent ID or exact name. `fields` limits the sheet data to `components`, `wires`, `label`, `interface_ports`, `interface_bounds`, `interface_size`, `custom_appearance` or `appearance`. Request `artwork` to include the ordered shapes in `appearance.artwork`. Include `plugin_sources` for that project-level list. Sheet `id`, `agent_id`, `name`, `main` and project metadata remain available. Omitting both filters returns all sheets and standard fields, excluding optional artwork and dependency resolution.
+- Select a snapshot `circuit` by ID, persistent ID or exact name. `fields` limits the sheet data to `components`, `wires`, `label`, `interface_ports`, `interface_bounds`, `interface_size`, `custom_appearance` or `appearance`. Request `artwork` to include the ordered shapes in `appearance.artwork`. Include `plugin_sources` for the recorded modules, `dependencies` for their resolution status and `libraries` for [circuit library metadata](#reuse-and-update-libraries). Sheet `id`, `agent_id`, `name`, `main` and project metadata remain available. Omitting both filters returns all sheets and standard fields, excluding optional artwork and dependency resolution.
 - Request `fields:["dependencies"]` in `project_snapshot` for a project-wide Wasm inventory, even with a sheet filter. Each entry reports `id`, `version`, distinct used tool IDs in `tools`, and either `status:"loaded"` with the resolved `path` or `status:"missing"` with `error` and the recorded path (null if absent). This uses the simulation dependency checks without starting or changing a runtime. The [32-bit Python recipe](python-sdk.md#build-a-32-bit-data-path) calls `project.dependencies()` and shows exact-name tunnel routing, byte-lane assertions and keyboard input.
 - Use the snapshot's revision as `guard.revision` for both preview and submission. Require the same `session_id` when replaying a preview or plan. Equal revisions in different sessions do not identify the same work.
 - `dry_run:true` executes the whole patch, including normalization and validation, on a disposable copy. `base_revision` identifies the starting state. `projected_revision` and `projected_dirty` describe the candidate. `revision` and `dirty` always describe live state. The live document, revision and simulation stay unchanged. To apply a reviewed edit, resubmit the same operations with the **base** revision and omit `dry_run` (default false).
