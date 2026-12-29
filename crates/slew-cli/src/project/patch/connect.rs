@@ -816,12 +816,18 @@ fn apply_plan(
     owner: Id,
     plan: routing::Route,
     ids: &mut BatchIds,
+    change: &Value,
 ) -> Result<Routed> {
     for t in &plan.tunnels {
         slew_file::validate_component(t, project).map_err(invalid)?;
     }
     let c = circuit(project, owner)?;
     let mut tunnels = Vec::new();
+    let offset = change["tunnels"].as_array().unwrap().len();
+    let prefix = change["group_index"]
+        .as_u64()
+        .map(|i| format!("groups[{i}]."))
+        .unwrap_or_default();
     for t in plan.tunnels {
         let mut item = json!({"label":t.label,"position":point(t.position),"bits":t.bits});
         let id = c.add_component(t);
@@ -831,7 +837,7 @@ fn apply_plan(
             AgentIdKind::Component,
             id,
             &mut item,
-            &format!("tunnels[{}].id", tunnels.len()),
+            &format!("{prefix}tunnels[{}].id", offset + tunnels.len()),
         );
         tunnels.push(item);
     }
@@ -1066,7 +1072,13 @@ fn plan_batch(
     }
     for (index, (request, mut net)) in requests.iter().zip(plan.nets).enumerate() {
         let spine = std::mem::take(&mut net.route.spine);
-        let route = apply_plan(project, owner, std::mem::take(&mut net.route), ids)?;
+        let route = apply_plan(
+            project,
+            owner,
+            std::mem::take(&mut net.route),
+            ids,
+            &change.value,
+        )?;
         if let Some(inputs) = inputs
             && (explain
                 || inputs[index].controls.checked()

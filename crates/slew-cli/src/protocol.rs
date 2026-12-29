@@ -193,6 +193,8 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                     | "inside_guide"
                     | "outside_guide"
                     | "appearance"
+                    | "eligibility"
+                    | "approval"
                     | "pin"
                     | "of"
                     | "root"
@@ -241,6 +243,29 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                     continue;
                 }
                 let child = format!("{path}.{key}");
+                if edit && field == "appearance" {
+                    match key.as_str() {
+                        "kind" if item == "default" && map.len() == 1 => (),
+                        "width" | "height"
+                            if !item
+                                .as_i64()
+                                .is_some_and(|v| (20..=2000).contains(&v) && v % 10 == 0) =>
+                        {
+                            return Err(invalid(
+                                &child,
+                                "Use a multiple of 10 from 20 through 2000.",
+                            ));
+                        }
+                        "width" | "height" | "title" | "fill" | "stroke" | "pin_labels"
+                        | "replace_artwork" | "ports" | "require_all_pins" => (),
+                        _ => {
+                            return Err(invalid(
+                                &child,
+                                "Choose kind default alone, or supply package fields.",
+                            ));
+                        }
+                    }
+                }
                 if edit && value["op"] == "update_appearance" && key == "preserve_artwork" {
                     return Err(invalid(
                         &child,
@@ -379,6 +404,8 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                             | "members"
                             | "keep_facing"
                             | "components"
+                            | "include"
+                            | "exclude"
                             | "groups"
                             | "boundaries"
                             | "endpoints"

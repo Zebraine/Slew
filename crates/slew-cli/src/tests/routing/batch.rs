@@ -88,18 +88,29 @@ fn grouped_and_automatic_partitions_preserve_the_root_and_truth_table() {
         board.patch(json!(chain(count, json!({}))), false).unwrap();
         board.call("project_save", json!({})).unwrap();
         let before = board.snapshot();
-        let mut partition = json!({"op":"auto_partition","circuit":1,"name_prefix":"Stage",
+        let mut partition = json!({"op":"auto_partition","circuit":1,
             "policy":{"subcircuits":{"max_components_per_sheet":16,"max_external_ports":2},
                 "routing":if automatic {json!({})}else{json!({"tunnel_policy":"auto","max_wire_span":800})}}});
-        if !automatic {
+        if automatic {
+            partition["name_prefix"] = "Stage".into();
+            partition["appearance"] = json!({});
+            let mut plan = board.call("project_plan", json!({"op":partition})).unwrap();
+            let attempt = &plan["proposal"]["inference"]["attempts"][0];
+            assert_eq!(attempt["selected"], 14);
+            assert_eq!(
+                attempt["candidates"][14]["failed_budgets"],
+                json!(["max_components_per_sheet"])
+            );
+            partition = plan["resolved_op"].take();
+        } else {
             partition["groups"] = json!([
-                {"name":"Stage_1","alias":"first","instance_alias":"front","components":[{"id":4},{"agent_id":before["circuits"][0]["components"][4]["agent_id"]}]},
-                {"name":"Stage_2","components":[{"id":6},{"id":7}]}
+                {"name":"Stage_1","appearance":{},"alias":"first","instance_alias":"front","components":[{"id":4},{"agent_id":before["circuits"][0]["components"][4]["agent_id"]}]},
+                {"name":"Stage_2","appearance":{},"components":[{"id":6},{"id":7}]}
             ]);
             for bad in [
                 json!({"op":"auto_partition","circuit":1}),
-                json!({"op":"auto_partition","circuit":1,"groups":[{"name":"One","components":[{"id":4}]},{"name":"Two","components":[{"id":4}]}]}),
-                json!({"op":"auto_partition","circuit":1,"groups":[{"name":"One","components":[{"id":4}]},{"name":"One","components":[{"id":6}]}]}),
+                json!({"op":"auto_partition","circuit":1,"groups":[{"name":"One","appearance":{},"components":[{"id":4}]},{"name":"Two","appearance":{},"components":[{"id":4}]}]}),
+                json!({"op":"auto_partition","circuit":1,"groups":[{"name":"One","appearance":{},"components":[{"id":4}]},{"name":"One","appearance":{},"components":[{"id":6}]}]}),
             ] {
                 assert!(board.patch(json!([bad]), false).is_err());
                 assert_eq!(before, board.snapshot());

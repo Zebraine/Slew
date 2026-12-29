@@ -378,21 +378,6 @@ fn edge(side: Facing, offset: i32, size: Point) -> Point {
 }
 
 impl Layout {
-    pub(super) fn labeled(owner: Id) -> Self {
-        Self {
-            target: Target::Circuit(owner),
-            width: None,
-            height: None,
-            title: None,
-            fill: None,
-            stroke: None,
-            pin_labels: Some(true),
-            ports: None,
-            replace_artwork: false,
-            require_all_pins: None,
-        }
-    }
-
     fn build(
         &self,
         project: &Project,

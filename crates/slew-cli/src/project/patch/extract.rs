@@ -1,8 +1,12 @@
-//! Extract one selection on the disposable batch clone. Build the definition
-//! first so a following symbol edit can choose the new instance's terminals.
+//! Stage all structure before either routing bank sees a request.
 mod auto;
 mod cut;
+mod plan;
+mod replay;
 pub use auto::AutoPartition;
+use auto::Group;
+use plan::{Config, Selection, at_group};
+pub(super) use replay::{Approval, Binding};
 
 use super::{
     Aliases, BatchIds, Change, Reference, Scope, check_limits, circuit, connect, invalid, point,
@@ -19,38 +23,14 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Spec {
     #[serde(flatten)]
     scope: Scope,
+    #[serde(flatten)]
+    group: Group,
     #[serde(
         default,
         deserialize_with = "crate::supplied",
         skip_serializing_if = "Option::is_none"
     )]
-    boundaries: Option<Vec<Choice>>,
-    #[serde(
-        default,
-        deserialize_with = "crate::supplied",
-        skip_serializing_if = "Option::is_none"
-    )]
-    appearance: Option<serde_json::Map<String, Value>>,
-    components: Vec<Reference>,
-    name: String,
-    #[serde(
-        default,
-        deserialize_with = "crate::supplied",
-        skip_serializing_if = "Option::is_none"
-    )]
-    alias: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "crate::supplied",
-        skip_serializing_if = "Option::is_none"
-    )]
-    instance_alias: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "crate::supplied",
-        skip_serializing_if = "Option::is_none"
-    )]
-    position: Option<[i32; 2]>,
+    pub(super) approval: Option<Approval>,
     #[serde(default)]
     policy: crate::policy::RoutingPolicy,
     #[serde(flatten)]
@@ -115,17 +95,77 @@ struct Link {
     boundary: usize,
 }
 
-pub(super) struct Reconnect {
-    owner: Id,
+impl Link {
+    fn validate(&self, owner: Id, side: &str) -> Result<()> {
+        let Some(guide) = &self.guide else {
+            return Ok(());
+        };
+        let check = if self.ports.len() > 63 {
+            Err(super::field_error(
+                &self.field,
+                "A guided boundary accepts at most 63 contacts per side.",
+            ))
+        } else {
+            guide
+                .check(self.ports.len() + 1)
+                .map_err(|err| connect::route_error(err, owner, &self.ports, Some(guide)))
+        };
+        check.map_err(|mut e| {
+            guide_path(&mut e, &self.field);
+            e.details["boundary_index"] = self.boundary.into();
+            e.details["side"] = side.into();
+            e
+        })
+    }
+}
+
+type Package = serde_json::Map<String, Value>;
+
+struct Prepared {
     child: Id,
-    instance_alias: Option<String>,
-    position: Option<Point>,
-    center: Point,
-    policy: crate::policy::RoutingPolicy,
-    routing: BankOptions,
-    parent: Partition,
-    links: Vec<Link>,
-    explicit_symbol: Option<slew_core::Appearance>,
+    expected: Partition,
+    inside: Bank,
+    outside: Bank,
+    links: Vec<(usize, Port, Link, String)>,
+    resolved: Value,
+    step: Change,
+}
+
+impl Spec {
+    pub(super) fn apply(
+        &self,
+        project: &mut Project,
+        aliases: &mut Aliases,
+        ids: &mut BatchIds,
+        result: &mut Change,
+        previous: &mut [Change],
+        remaining: &mut usize,
+    ) -> Result<()> {
+        let owner = self.scope.required(project, aliases)?;
+        self.policy.validate("policy")?;
+        let c = circuit(project, owner)?;
+        super::remap(owner, previous, &ids.normalize_wires(owner, c)?)?;
+        let topology = project.circuit(owner).unwrap().circuit.connectivity();
+        let groups = std::slice::from_ref(&self.group);
+        let plan = Selection::new(
+            project,
+            owner,
+            aliases,
+            &topology,
+            groups,
+            false,
+            remaining,
+            BTreeMap::new(),
+        )?;
+        Config {
+            owner,
+            grouped: false,
+            limits: None,
+            policy: &self.policy,
+            routing: self.routing,
+        }
+        .execute(project, groups, plan, aliases, ids, result, previous)
+    }
 }
 
 fn add(
@@ -143,23 +183,27 @@ fn add(
     Ok(id)
 }
 
-impl Spec {
+impl Group {
     fn selection(&self, project: &Project, owner: Id, aliases: &Aliases) -> Result<BTreeSet<Id>> {
         if self.components.is_empty() {
             return Err(invalid("Select at least one component to extract."));
         }
         let mut selected = BTreeSet::new();
         for (index, reference) in self.components.iter().enumerate() {
-            let (_, id) =
-                reference.resolve_in(project, AgentIdKind::Component, Some(owner), aliases)?;
-            aliases.resolved(
-                owner,
-                id,
-                super::Role::Read,
-                &format!("components[{index}]"),
-            );
+            let path = format!("components[{index}]");
+            let (_, id) = reference
+                .resolve_in(project, AgentIdKind::Component, Some(owner), aliases)
+                .map_err(|mut e| {
+                    e.details["field_path"] = path.clone().into();
+                    e.details["selector"] = json!(reference);
+                    e
+                })?;
+            aliases.resolved(owner, id, super::Role::Read, &path);
             if !selected.insert(id) {
-                return Err(invalid("Duplicate component in extraction."));
+                return Err(super::field_error(
+                    &path,
+                    "Duplicate component in extraction.",
+                ));
             }
             let part = project
                 .circuit(owner)
@@ -168,7 +212,8 @@ impl Spec {
                 .component(id)
                 .unwrap();
             if part.kind == Kind::Pin {
-                return Err(invalid(
+                return Err(super::field_error(
+                    &path,
                     "Pins define the source interface and cannot be extracted.",
                 ));
             }
@@ -176,18 +221,21 @@ impl Spec {
         Ok(selected)
     }
 
-    pub(super) fn prepare(
+    fn prepare(
         &self,
         project: &mut Project,
+        owner: Id,
         aliases: &mut Aliases,
         ids: &mut BatchIds,
-        result: &mut Change,
-        previous: &mut [Change],
-    ) -> Result<Reconnect> {
-        let owner = self.scope.required(project, aliases)?;
-        let policy = &self.policy;
-        policy.validate("policy")?;
-        let change = &mut result.value;
+        cut: cut::Cut,
+        routing: BankOptions,
+    ) -> Result<Prepared> {
+        let selected = cut.selected;
+        let moving = cut.moving;
+        let choices = cut.choices;
+        let mut step = Change::default();
+        let change = &mut step.value;
+        let mut resolved = json!(self);
         let position = self.position.map(point).transpose()?;
         if position.is_some_and(|p| p.x % 10 != 0 || p.y % 10 != 0) {
             let mut error =
@@ -196,7 +244,6 @@ impl Spec {
             error.details["reason"] = "off_grid".into();
             return Err(error);
         }
-        let selected = self.selection(project, owner, aliases)?;
         let child = project.add(self.name.clone()).map_err(invalid)?;
         aliases.bind(self.alias.as_deref(), AgentIdKind::Circuit, child, child)?;
         let tag = ids.allocate(("extract", owner, child, &self.name, &selected));
@@ -214,66 +261,20 @@ impl Spec {
         change["wires"] = json!([]);
         change["tunnels"] = json!([]);
 
-        let c = circuit(project, owner)?;
-        // Split at junctions before pruning. Keep earlier routing reports in sync.
-        super::remap(owner, previous, &ids.normalize_wires(owner, c)?)?;
-        let cut = cut::partition(c, &selected, result.planning)?;
-        if result.planning {
-            change["candidate_ids"] = json!(selected);
-            change["exclusions"]=c.components.iter().filter(|p|!selected.contains(&p.id)).map(|p|
-                json!({"id":p.id,"reason":if p.kind==Kind::Pin {"interface"} else {"not_selected"}})).collect();
-        }
-        let mut choices = BTreeMap::new();
-        for (index, choice) in self.boundaries.iter().flatten().enumerate() {
-            let path = format!("boundaries[{index}]");
-            let port = choice
-                .endpoint
-                .resolve(project, owner, aliases)
-                .map_err(|mut e| {
-                    e.details["field_path"] = format!("{path}.endpoint").into();
-                    e.details["selector"] = json!(choice.endpoint);
-                    e
-                })?;
-            let field = if aliases.prefix.is_empty() {
-                "endpoint"
-            } else {
-                "witness"
-            };
-            aliases.resolved(
-                owner,
-                port.0,
-                super::Role::Constraint,
-                &format!("{path}.{field}"),
-            );
-            let Some(net) = cut
-                .child
-                .get(&port)
-                .or_else(|| cut.parent.get(&port))
-                .filter(|n| cut.boundaries.iter().any(|b| b.net == **n))
-            else {
-                return Err(super::field_error(&path, "Endpoint is not on a cut net."));
-            };
-            if choices.insert(*net, (index, choice)).is_some() {
-                return Err(super::field_error(&path, "Bind each cut net once."));
-            }
-        }
-        let c = circuit(project, owner)?;
-        let mut moving = vec![];
+        change["candidate_ids"] = json!(selected);
+        change["name"] = self.name.clone().into();
+        change["circuit_id"] = child.into();
+        change["component_count"] = selected.len().into();
+        let mut impacts = vec![];
         let mut min = Point::new(i32::MAX, i32::MAX);
         let mut max = Point::new(i32::MIN, i32::MIN);
-        for part in c.components.iter().filter(|p| selected.contains(&p.id)) {
+        for part in &moving {
             let (a, b) = part.grid_bounds();
             min = Point::new(min.x.min(a.x), min.y.min(a.y));
             max = Point::new(max.x.max(b.x), max.y.max(b.y));
-            moving.push(part.clone());
         }
         let center = Point::new((min.x + max.x) / 2, (min.y + max.y) / 2);
-        for &id in &cut.remove {
-            if !selected.contains(&id) && !cut.internal.iter().any(|w| w.id == id) {
-                ids.journal.retire(owner, id, None, "wires");
-            }
-        }
-        c.remove(&cut.remove);
+
         // Include wire detours in the child margins. Translate by a whole grid
         // offset even when a component's visual bounds include odd padding.
         for p in cut.internal.iter().flat_map(|w| [w.a, w.b]) {
@@ -288,6 +289,13 @@ impl Spec {
         let mut mapping = BTreeMap::new();
         for mut part in moving {
             let old = part.id;
+            if let Some(impact) = auto::impact(part.kind) {
+                let plugin = part
+                    .plugin
+                    .as_ref()
+                    .map(|p| json!({"plugin":p.plugin,"version":p.version,"tool":p.tool.id}));
+                impacts.push(json!({"source_id":old,"kind":part.kind.name(),"plugin":plugin,"ui_impact":impact}));
+            }
             part.position = part.position + delta;
             point(coords(part.position))?;
             let mut item =
@@ -309,7 +317,7 @@ impl Spec {
             moved.push(item);
         }
         change["moved_components"] = moved.into();
-        let child_wires = result.routed.entry(child).or_default();
+        let child_wires = step.routed.entry(child).or_default();
         for w in &cut.internal {
             let a = point(coords(w.a + delta))?;
             let b = point(coords(w.b + delta))?;
@@ -337,46 +345,27 @@ impl Spec {
         let mut labels = BTreeSet::new();
         let mut locations = BTreeSet::new();
         let mut proposals = vec![];
+        let mut inferred_fields = vec![];
+        let mut resolved_choices = vec![Value::Null; cut.boundaries.len()];
+        let mut implicit_index = choices.len();
         for boundary in cut.boundaries {
-            let choice = choices.get(&boundary.net).copied();
-            let boundary_index = choice.map_or(pins.len(), |c| c.0);
+            let choice = choices.get(&boundary.net);
+            let boundary_index = choice.map_or_else(
+                || {
+                    let i = implicit_index;
+                    implicit_index += 1;
+                    i
+                },
+                |c| c.0,
+            );
             let path = format!("boundaries[{boundary_index}]");
-            let choice = choice.map(|c| c.1);
-            if choice.is_some_and(|c| {
-                c.bits.is_some_and(|v| v != boundary.bits)
-                    || c.output.is_some_and(|v| v != boundary.output)
-            }) {
-                return Err(super::field_error(
-                    &path,
-                    "Boundary direction or width differs from the cut.",
-                ));
-            }
+            let choice = choice.map(|c| &c.1);
             let inside_guide = choice
                 .and_then(|c| c.inside_guide.clone())
                 .filter(|g| g != &Guide::default());
             let outside_guide = choice
                 .and_then(|c| c.outside_guide.clone())
                 .filter(|g| g != &Guide::default());
-            for (field, guide, ports) in [
-                ("inside_guide", &inside_guide, &boundary.inside),
-                ("outside_guide", &outside_guide, &boundary.outside),
-            ] {
-                if let Some(g) = guide {
-                    if ports.len() > 63 {
-                        return Err(super::field_error(
-                            &path,
-                            "A guided boundary accepts at most 63 contacts per side.",
-                        ));
-                    }
-                    g.check(ports.len() + 1).map_err(|err| {
-                        let mut e = connect::route_error(err, owner, ports, Some(g));
-                        guide_path(&mut e, &format!("{path}.{field}"));
-                        e.details["boundary_index"] = boundary_index.into();
-                        e.details["side"] = field.trim_end_matches("_guide").into();
-                        e
-                    })?;
-                }
-            }
             let min_y = &mut next_y[usize::from(boundary.output)];
             let y = (*min_y).max((boundary.y + delta.y).div_euclid(10) * 10);
             *min_y = y + 60;
@@ -421,47 +410,82 @@ impl Spec {
             if let Some(slot) = choice.and_then(|c| c.symbol_at) {
                 slots.push((boundary_index, id, slot));
             }
-            if result.planning {
-                let endpoints = |ports: &[Port]| {
-                    ports
-                        .iter()
-                        .map(|&(id, port)| json!({"id":id,"port":port}))
-                        .collect::<Vec<_>>()
-                };
-                let inside = endpoints(&boundary.inside);
-                proposals.push(json!({"net":boundary.net,"endpoint":inside[0],"inside":inside,"outside":endpoints(&boundary.outside),
-                    "drivers":boundary.drivers,"bits":boundary.bits,"output":boundary.output,"pin":id,"label":item["label"],
-                    "pin_at":[x,y],"inside_guide":inside_guide,"outside_guide":outside_guide}));
+
+            let inside_ports: Vec<_> = boundary
+                .inside
+                .iter()
+                .map(|&(id, p)| (mapping[&id], p))
+                .collect();
+            let witness = choice
+                .map(|c| c.endpoint.clone())
+                .unwrap_or_else(|| connect::Endpoint::local(boundary.inside[0]));
+            resolved_choices[boundary_index] = json!(Choice {
+                endpoint: witness.clone(),
+                bits: Some(boundary.bits),
+                output: Some(boundary.output),
+                label: Some(item["label"].as_str().unwrap().into()),
+                pin_at: Some([x, y]),
+                symbol_at: None,
+                inside_guide: inside_guide.clone(),
+                outside_guide: outside_guide.clone(),
+            });
+            let mut inferred = vec![];
+            if choice.is_none() {
+                inferred.push("endpoint");
             }
+            if choice.is_none_or(|c| c.bits.is_none()) {
+                inferred.push("bits");
+            }
+            if choice.is_none_or(|c| c.output.is_none()) {
+                inferred.push("output");
+            }
+            if choice.is_none_or(|c| c.label.is_none()) {
+                inferred.push("label");
+            }
+            if choice.is_none_or(|c| c.pin_at.is_none()) {
+                inferred.push("pin_at");
+            }
+            inferred_fields.push(inferred);
+            proposals.push(json!({"net":boundary.net,"boundary_index":boundary_index,"endpoint":witness,"inside":endpoints(&boundary.inside),"outside":endpoints(&boundary.outside),
+                "inside_endpoints":rooted_endpoints((id,0),&inside_ports),
+                "drivers":boundary.drivers,"bits":boundary.bits,"output":boundary.output,"pin":id,"label":item["label"],
+                "pin_at":[x,y],"inside_guide":inside_guide,"outside_guide":outside_guide}));
             pins.push(item);
             expected.insert((id, 0), boundary.net);
-            links.push(Link {
-                pin: id,
-                ports: boundary.outside,
-                guide: outside_guide,
-                boundary: boundary_index,
-                field: format!("{path}.outside_guide"),
-            });
+            links.push((
+                boundary.net,
+                Link {
+                    pin: id,
+                    ports: vec![],
+                    guide: outside_guide,
+                    boundary: boundary_index,
+                    field: format!("{path}.outside_guide"),
+                },
+            ));
             inside.push(Link {
                 pin: id,
+                ports: inside_ports,
                 guide: inside_guide,
                 boundary: boundary_index,
                 field: format!("{path}.inside_guide"),
-                ports: boundary
-                    .inside
-                    .into_iter()
-                    .map(|(id, i)| (mapping[&id], i))
-                    .collect::<Vec<_>>(),
             });
         }
         change["boundary_pins"] = pins.into();
-        if result.planning {
-            change["boundaries"] = proposals.into();
-            change["budget"] = json!({"selected":selected.len(),"generated_pins":inside.len(),"components":selected.len()+inside.len(),"external_ports":inside.len(),"internal_wires":child_wires.len()});
-        }
-        let explicit = self.appearance.is_some() || !slots.is_empty();
-        if explicit {
-            let mut fields = self.appearance.clone().unwrap_or_default();
+        change["boundaries"] = proposals.into();
+        change["port_count"] = inside.len().into();
+        change["budget"] = json!({"selected_components":selected.len(),"generated_pins":inside.len(),"components":selected.len()+inside.len(),"external_ports":inside.len(),"internal_wires":child_wires.len(),"routed_wires":null,"routed_tunnels":null});
+        let mut fields = self.appearance.clone();
+        if fields.get("kind") == Some(&json!("default")) {
+            if fields.len() != 1 || !slots.is_empty() {
+                return Err(super::field_error(
+                    "appearance",
+                    "Default interfaces do not accept package fields or symbol slots.",
+                ));
+            }
+            for inferred in &mut inferred_fields {
+                inferred.push("symbol_at");
+            }
+        } else {
             if fields.insert("circuit".into(), child.into()).is_some() {
                 return Err(super::field_error(
                     "appearance",
@@ -501,75 +525,45 @@ impl Spec {
                     }
                     e
                 })?;
-            if result.planning {
-                change["recipe"] = package["recipe"].take();
-            }
-        }
-        check_limits(project)?;
-        // Place every body before routing so later Pins cannot obscure earlier paths.
-        if !result.planning {
-            let mut bank = Bank {
-                options: self.routing,
-                ..Default::default()
-            };
-            for link in inside {
-                bank.push((link.pin, 0), link, None);
-            }
-            bank.route(project, child, "inside", policy, ids, result)?;
-            cut::verify(circuit(project, child)?, &expected)?;
-        }
-        project.refresh_interfaces(false);
-        Ok(Reconnect {
-            owner,
-            child,
-            instance_alias: self.instance_alias.clone(),
-            position,
-            center,
-            policy: policy.clone(),
-            routing: self.routing,
-            parent: cut.parent,
-            links,
-            explicit_symbol: if explicit {
-                circuit(project, child)?.appearance.clone()
-            } else {
-                None
-            },
-        })
-    }
-}
 
-impl Reconnect {
-    pub(super) fn finish(
-        mut self,
-        project: &mut Project,
-        aliases: &mut Aliases,
-        ids: &mut BatchIds,
-        change: &mut Change,
-    ) -> Result<()> {
-        if let Some(symbol) = &self.explicit_symbol
-            && circuit(project, self.child)?.appearance.as_ref() != Some(symbol)
-        {
-            return Err(super::field_error(
-                "appearance",
-                "The following symbol edit conflicts with the explicit extraction symbol.",
-            ));
+            let generated: BTreeSet<_> = package["generated_pins"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|pin| pin.as_u64().unwrap())
+                .collect();
+            for (link, inferred) in inside.iter().zip(&mut inferred_fields) {
+                if generated.contains(&link.pin) {
+                    inferred.push("symbol_at");
+                }
+            }
+            for key in ["recipe", "generated_pins", "require_all_pins"] {
+                change[key] = package[key].take();
+            }
+            resolved["appearance"] = change["recipe"].clone();
+            resolved["appearance"]["ports"] = json!([]);
         }
+        change["inferred_fields"] = json!(inferred_fields);
+        check_limits(project)?;
+        project.refresh_interfaces(false);
         let mut instance = project
-            .instance(self.child, Point::ZERO)
+            .instance(child, Point::ZERO)
             .expect("new definition");
-        instance.position = placement(
-            circuit(project, self.owner)?,
-            &instance,
-            self.center,
-            self.position,
-        )
-        .map_err(|mut e| {
-            e.details["circuit"] = self.owner.into();
-            e
-        })?;
-        let value = &mut change.value;
+        instance.position = placement(circuit(project, owner)?, &instance, center, position)
+            .map_err(|mut e| {
+                e.details["circuit"] = owner.into();
+                e
+            })?;
+        let value = change;
+        resolved["position"] = json!(coords(instance.position));
+        value["bounds"] = json!([
+            coords(instance.grid_bounds().0),
+            coords(instance.grid_bounds().1)
+        ]);
+        value["ports"] = json!(instance.ports().into_iter().map(coords).collect::<Vec<_>>());
         value["position"] = json!(coords(instance.position));
-        let mut item = json!({"circuit":self.owner,"circuit_id":self.child,"position":coords(instance.position)});
+        let mut item =
+            json!({"circuit":owner,"circuit_id":child,"position":coords(instance.position)});
         let ports: BTreeMap<_, _> = instance
             .interface
             .ports
@@ -579,7 +573,7 @@ impl Reconnect {
             .collect();
         let id = add(
             project,
-            self.owner,
+            owner,
             instance,
             ids,
             &mut item,
@@ -588,45 +582,95 @@ impl Reconnect {
         aliases.bind(
             self.instance_alias.as_deref(),
             AgentIdKind::Component,
-            self.owner,
+            owner,
             id,
         )?;
         value["instance_id"] = id.into();
         value["instance_agent_id"] = item["agent_id"].take();
-        let mut bank = Bank {
-            options: self.routing,
+
+        for impact in &mut impacts {
+            let old = impact["source_id"].as_u64().unwrap();
+            impact["instance_path"] = json!([id, mapping[&old]]);
+        }
+        value["impacts"] = impacts.into();
+        let def = project.circuit(child).unwrap();
+        crate::project::appearance::report(def, &def.interface(), value)?;
+        let slots = value["slots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| (s["pin"].as_u64().unwrap(), s["drawing"].clone()))
+            .collect::<BTreeMap<_, _>>();
+        let mut inner = Bank {
+            options: routing,
             ..Default::default()
         };
-        let def = project.circuit(self.child).unwrap();
-        crate::project::appearance::report(def, &def.interface(), value)?;
-        if change.planning {
-            let slots = value["slots"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|s| (s["pin"].as_u64().unwrap(), s["drawing"].clone()))
-                .collect::<BTreeMap<_, _>>();
-            for b in value["boundaries"].as_array_mut().unwrap() {
-                b["symbol_at"] = slots[&b["pin"].as_u64().unwrap()].clone();
+        for link in inside {
+            link.validate(child, "inside")?;
+            inner.push((link.pin, 0), link, None);
+        }
+        let mut outer = vec![];
+        let recipe = value["recipe"].clone();
+        for (i, (b, (net, link))) in value["boundaries"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(links)
+            .enumerate()
+        {
+            b["symbol_at"] = slots[&link.pin].clone();
+            // Freeze generated package slots by cut witness. At a corner the
+            // point alone cannot preserve the label edge. Use the unique Pin
+            // label bound by that witness and the recipe's side and offset.
+            // A native default has no editable package slots.
+            if !recipe.is_null() {
+                let at = &b["symbol_at"];
+                if (at[0] == 0 || at[0] == recipe["width"])
+                    && (at[1] == 0 || at[1] == recipe["height"])
+                {
+                    let mut binding = recipe["ports"][i].clone();
+                    binding["pin"] = json!({"label":b["label"]});
+                    resolved["appearance"]["ports"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(binding);
+                } else {
+                    resolved_choices[link.boundary]["symbol_at"] = at.clone();
+                }
             }
-            return Ok(());
-        }
-        for link in self.links {
             let port = (id, ports[&link.pin]);
-            self.parent.insert(port, self.parent[&link.ports[0]]);
-            let name = circuit(project, self.child)?
-                .component(link.pin)
-                .unwrap()
-                .label
-                .clone();
-            bank.push(port, link, Some(name));
+            b["instance_endpoint"] = json!({"id":id,"port":port.1});
+            outer.push((net, port, link, b["label"].as_str().unwrap().to_owned()));
         }
-        bank.route(project, self.owner, "outside", &self.policy, ids, change)?;
-        cut::verify(circuit(project, self.owner)?, &self.parent)?;
-        Ok(())
+        resolved["boundaries"] = resolved_choices.into();
+        Ok(Prepared {
+            child,
+            expected,
+            inside: inner,
+            outside: Bank {
+                options: routing,
+                ..Default::default()
+            },
+            links: outer,
+            resolved,
+            step,
+        })
     }
 }
 
+fn rooted_endpoints(root: Port, ports: &[Port]) -> Vec<Value> {
+    std::iter::once(root)
+        .chain(ports.iter().copied().filter(|&p| p != root))
+        .map(|p| json!(connect::Endpoint::local(p)))
+        .collect()
+}
+
+fn endpoints(ports: &[Port]) -> Vec<Value> {
+    ports
+        .iter()
+        .map(|&p| json!(connect::Endpoint::local(p)))
+        .collect()
+}
 #[derive(Default, Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(default)]
 struct BankOptions {
@@ -668,7 +712,7 @@ impl Bank {
         ids: &mut BatchIds,
         change: &mut Change,
     ) -> Result<()> {
-        let (outcomes, summary) = connect::batch(
+        let (mut outcomes, summary) = connect::batch(
             project,
             owner,
             &self.requests,
@@ -687,6 +731,20 @@ impl Bank {
             }
             e
         })?;
+        for ((outcome, (boundary, _)), request) in outcomes
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(self.fields)
+            .zip(self.requests)
+        {
+            outcome["boundary_index"] = boundary.into();
+            outcome["side"] = side.into();
+            outcome["endpoints"] = json!(endpoints(&request.endpoints));
+            if let Some(group) = change.value.get("group_index") {
+                outcome["group_index"] = group.clone();
+            }
+        }
         change.value["routing"][side] = json!({"nets":outcomes,"summary":summary});
         Ok(())
     }

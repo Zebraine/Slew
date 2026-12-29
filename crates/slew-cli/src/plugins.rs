@@ -36,6 +36,15 @@ pub(crate) fn resolve<'a>(
     cache: Option<&Path>,
     components: impl Iterator<Item = &'a api::Component> + Clone,
 ) -> Result<(Plugin, PathBuf)> {
+    resolve_with(source, base, cache, components, |_, _| {})
+}
+pub(crate) fn resolve_with<'a>(
+    source: &PluginSource,
+    base: &Path,
+    cache: Option<&Path>,
+    components: impl Iterator<Item = &'a api::Component> + Clone,
+    mut read: impl FnMut(&Path, &[u8]),
+) -> Result<(Plugin, PathBuf)> {
     let mut paths: Vec<_> = [&source.path, &source.fallback]
         .into_iter()
         .filter(|s| !s.is_empty())
@@ -49,6 +58,7 @@ pub(crate) fn resolve<'a>(
         let loaded = io::read_limited(&path, MAX_MODULE)
             .map_err(|e| e.message)
             .and_then(|bytes| {
+                read(&path, &bytes);
                 let plugin = load(&bytes, cache)?;
                 plugin.check_dependency(&source.plugin, &source.version, components.clone())?;
                 Ok(plugin)

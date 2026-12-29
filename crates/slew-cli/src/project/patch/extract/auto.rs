@@ -1,8 +1,6 @@
-//! Plan disjoint groups against one snapshot. Each cut then uses the same
-//! interface construction, symbol layout and topology checks as manual edits.
+//! Inference is a review step. Group membership in a mutation is always explicit.
 use super::*;
 use crate::policy::AuthoringPolicy;
-use crate::project::patch::appearance::Layout;
 use std::cmp::Reverse;
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -16,6 +14,24 @@ pub struct AutoPartition {
         skip_serializing_if = "Option::is_none"
     )]
     groups: Option<Vec<Group>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    appearance: Option<Package>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    eligibility: Option<Eligibility>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) approval: Option<Approval>,
     #[serde(default)]
     policy: AuthoringPolicy,
     #[serde(flatten)]
@@ -30,158 +46,73 @@ pub struct AutoPartition {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Group {
-    name: String,
+pub(super) struct Group {
+    pub(super) name: String,
     #[serde(
         default,
         deserialize_with = "crate::supplied",
         skip_serializing_if = "Option::is_none"
     )]
-    boundaries: Option<Vec<Choice>>,
+    pub(super) boundaries: Option<Vec<Choice>>,
+    pub(super) appearance: Package,
+    pub(super) components: Vec<Reference>,
     #[serde(
         default,
         deserialize_with = "crate::supplied",
         skip_serializing_if = "Option::is_none"
     )]
-    appearance: Option<serde_json::Map<String, Value>>,
-    components: Vec<Reference>,
+    pub(super) alias: Option<String>,
     #[serde(
         default,
         deserialize_with = "crate::supplied",
         skip_serializing_if = "Option::is_none"
     )]
-    alias: Option<String>,
+    pub(super) instance_alias: Option<String>,
     #[serde(
         default,
         deserialize_with = "crate::supplied",
         skip_serializing_if = "Option::is_none"
     )]
-    instance_alias: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "crate::supplied",
-        skip_serializing_if = "Option::is_none"
-    )]
-    position: Option<[i32; 2]>,
+    pub(super) position: Option<[i32; 2]>,
 }
 
-const AUTO_COMPONENTS: u32 = 128;
-const AUTO_PORTS: u32 = 32;
-
-fn counts(c: &Circuit) -> Value {
-    json!({"components":c.components.len(),"wires":c.wires.len(),"tunnels":c.components.iter().filter(|p|p.kind==Kind::Tunnel).count()})
+#[derive(Default, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct Eligibility {
+    include_kinds: Vec<String>,
+    exclude_kinds: Vec<String>,
+    include: Vec<Reference>,
+    exclude: Vec<Reference>,
+}
+#[derive(Clone, Copy)]
+pub(super) struct Limits {
+    pub components: usize,
+    pub ports: usize,
 }
 
-impl AutoPartition {
-    fn selections(&self, project: &Project, owner: Id, aliases: &Aliases) -> Result<Vec<Group>> {
-        let mut groups = Vec::new();
-        if let Some(explicit) = &self.groups {
-            if explicit.is_empty() {
-                return Err(invalid("Select at least one group."));
-            }
-            // Resolve boundary selectors before earlier groups can move their
-            // referents. A cut is identified by its net. Keep one terminal on
-            // the selected side as its witness for the sequential replay.
-            let mut nets = BTreeMap::new();
-            if explicit.iter().any(|g| g.boundaries.is_some()) {
-                for t in project
-                    .circuit(owner)
-                    .unwrap()
-                    .circuit
-                    .connectivity()
-                    .terminals
-                {
-                    nets.insert((t.component.id, t.index), t.net);
-                }
-            }
-            let mut seen = BTreeSet::new();
-            for (group_index, group) in explicit.iter().enumerate() {
-                let mut components = Vec::new();
-                let mut witnesses = BTreeMap::new();
-                for reference in &group.components {
-                    let (_, id) = reference.resolve_in(
-                        project,
-                        AgentIdKind::Component,
-                        Some(owner),
-                        aliases,
-                    )?;
-                    if !seen.insert(id) {
-                        return Err(invalid("Extraction groups must be disjoint."));
-                    }
-                    for (&port, &net) in nets.range((id, 0)..=(id, usize::MAX)) {
-                        witnesses.entry(net).or_insert(port);
-                    }
-                    components.push(Reference::Id(id));
-                }
-                let mut boundaries = group.boundaries.clone();
-                for (index, choice) in boundaries.iter_mut().flatten().enumerate() {
-                    let path = format!("groups[{group_index}].boundaries[{index}].endpoint");
-                    let endpoint = choice
-                        .endpoint
-                        .resolve(project, owner, aliases)
-                        .and_then(|p| {
-                            aliases.resolved(owner, p.0, super::super::Role::Constraint, &path);
-                            nets.get(&p)
-                                .and_then(|n| witnesses.get(n))
-                                .copied()
-                                .ok_or_else(|| invalid("Endpoint is not connected to this group."))
-                        })
-                        .map_err(|mut e| {
-                            e.details["field_path"] = path.into();
-                            e.details["selector"] = json!(choice.endpoint);
-                            e
-                        })?;
-                    choice.endpoint = connect::Endpoint::local(endpoint);
-                }
-                groups.push(Group {
-                    name: group.name.clone(),
-                    components,
-                    alias: group.alias.clone(),
-                    instance_alias: group.instance_alias.clone(),
-                    boundaries,
-                    appearance: group.appearance.clone(),
-                    position: group.position,
-                });
-            }
-        } else {
-            let limits = &self.policy.subcircuits;
-            if !limits.auto_subcircuits && limits.max_components_per_sheet.is_none() {
-                return Err(invalid(
-                    "Supply groups, enable auto_subcircuits or specify max_components_per_sheet.",
-                ));
-            }
-            let prefix = self.name_prefix.as_deref().unwrap_or("Block");
-            if prefix.trim().is_empty() {
-                return Err(invalid("Use a nonempty name prefix."));
-            }
-            let mut suffix = 1;
-            let c = &project.circuit(owner).unwrap().circuit;
-            for ids in clusters(
-                c,
-                limits.max_components_per_sheet.unwrap_or(AUTO_COMPONENTS) as usize,
-                limits.max_external_ports.unwrap_or(AUTO_PORTS) as usize,
-            ) {
-                let name = loop {
-                    let name = format!("{prefix}_{suffix}");
-                    suffix += 1;
-                    if !project.circuits.iter().any(|d| d.name == name) {
-                        break name;
-                    }
-                };
-                groups.push(Group {
-                    name,
-                    components: ids.into_iter().map(Reference::Id).collect(),
-                    alias: None,
-                    instance_alias: None,
-                    boundaries: None,
-                    appearance: None,
-                    position: None,
-                });
-            }
+impl Limits {
+    pub fn check(self, c: &Circuit, stage: &str) -> Result<()> {
+        let ports = c.components.iter().filter(|p| p.kind == Kind::Pin).count();
+        if c.components.len() > self.components || ports > self.ports {
+            let mut e = super::super::field_error(
+                "policy.subcircuits",
+                "Child exceeds the component or external port budget.",
+            );
+            e.details["stage"] = stage.into();
+            e.details["actual"] = json!({"components":c.components.len(),"external_ports":ports});
+            e.details["limits"] = self.value();
+            return Err(e);
         }
-        Ok(groups)
+        Ok(())
     }
-
+    fn value(self) -> Value {
+        json!({"max_components_per_sheet":self.components,"max_external_ports":self.ports})
+    }
+}
+impl AutoPartition {
+    pub(in crate::project::patch) fn approval(&self) -> Option<&Approval> {
+        self.approval.as_ref()
+    }
     pub(in crate::project::patch) fn apply(
         &self,
         project: &mut Project,
@@ -189,172 +120,235 @@ impl AutoPartition {
         ids: &mut BatchIds,
         result: &mut Change,
         previous: &mut [Change],
+        remaining: &mut usize,
     ) -> Result<()> {
         let owner = self.scope.required(project, aliases)?;
         self.policy.routing.validate("policy.routing")?;
-        let parent = circuit(project, owner)?;
-        super::super::remap(owner, previous, &ids.normalize_wires(owner, parent)?)?;
-        let before = counts(parent);
-        let groups = self.selections(project, owner, aliases)?;
-        let limits = &self.policy.subcircuits;
-        let automatic = self.groups.is_none();
-        let component_limit = limits
-            .max_components_per_sheet
-            .or(automatic.then_some(AUTO_COMPONENTS));
-        let port_limit = limits
-            .max_external_ports
-            .or(automatic.then_some(AUTO_PORTS));
-        let routing = &self.policy.routing;
-        let mut extracted = Vec::new();
-        // Every proposed partition is cut from the same pre-routing topology.
-        let original = result
-            .planning
-            .then(|| project.circuit(owner).unwrap().circuit.clone());
-        let mut chosen = BTreeSet::new();
-        for (group_index, group) in groups.into_iter().enumerate() {
-            aliases.prefix = format!("groups[{group_index}].");
-            if let Some(source) = &original {
-                circuit(project, owner)?.clone_from(source);
+        let policy = &self.policy.subcircuits;
+        let limits = (policy.auto_subcircuits
+            || policy.max_components_per_sheet.is_some()
+            || policy.max_external_ports.is_some())
+        .then(|| Limits {
+            components: policy.max_components_per_sheet.unwrap_or(128) as usize,
+            ports: policy.max_external_ports.unwrap_or(32) as usize,
+        });
+        let c = circuit(project, owner)?;
+        super::super::remap(owner, previous, &ids.normalize_wires(owner, c)?)?;
+        let topology = project.circuit(owner).unwrap().circuit.connectivity();
+        let mut inference = Value::Null;
+        let mut reasons = BTreeMap::new();
+        let inferred;
+        let groups = if let Some(groups) = &self.groups {
+            if groups.is_empty() {
+                return Err(invalid("Select at least one group."));
             }
-            let spec = Spec {
-                scope: self.scope.clone(),
-                components: group.components,
-                name: group.name,
-                alias: group.alias,
-                instance_alias: group.instance_alias,
-                boundaries: group.boundaries,
-                appearance: group.appearance,
-                position: group.position,
-                policy: routing.clone(),
-                routing: self.routing,
-            };
-            let mut step = Change {
-                checks: vec![],
-                planning: result.planning,
-                value: json!({}),
-                fixed_parents: BTreeSet::new(),
-                routed: BTreeMap::new(),
-            };
-            let group_error = |mut e: Error| {
-                e.details["group_index"] = group_index.into();
-                let path = e.details["field_path"].as_str().unwrap_or("");
-                if !path.starts_with("groups[") && !path.starts_with("policy.") {
-                    e.details["field_path"] = format!("groups[{group_index}].{path}").into();
-                }
-                e
-            };
-            let plan = spec
-                .prepare(project, aliases, ids, &mut step, previous)
-                .map_err(group_error)?;
-            let child = plan.child;
-            let ports = plan.links.len();
-            let count = circuit(project, child)?.components.len();
-            if port_limit.is_some_and(|n| ports > n as usize)
-                || component_limit.is_some_and(|n| count > n as usize)
+            if self.eligibility.is_some() || self.appearance.is_some() || self.name_prefix.is_some()
             {
-                return Err(invalid(format!(
-                    "{} exceeds the component or external port budget.",
-                    spec.name
-                )));
+                return Err(invalid(
+                    "Eligibility, top-level appearance and name_prefix apply only to inference.",
+                ));
             }
-            if circuit(project, child)?.appearance.is_none() {
-                let layout = Layout::labeled(child);
-                let mut package = json!({});
-                layout
-                    .target
-                    .apply(project, aliases, Some(&layout), &mut package)
-                    .map_err(group_error)?;
-                if result.planning {
-                    step.value["recipe"] = package["recipe"].take();
-                }
+            groups
+        } else {
+            if !result.planning {
+                return Err(invalid(
+                    "Use project_plan for inference, then replay resolved_op or provide explicit groups.",
+                ));
             }
-            plan.finish(project, aliases, ids, &mut step)
-                .map_err(group_error)?;
-            if result.planning {
-                chosen.extend(
-                    step.value["candidate_ids"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .filter_map(Value::as_u64),
-                );
-                step.value["budget"]["component_limit"] = json!(component_limit);
-                step.value["budget"]["port_limit"] = json!(port_limit);
-                step.value["name"] = spec.name.into();
-                step.value.as_object_mut().unwrap().remove("exclusions");
-                extracted.push(step.value);
-                continue;
+            let limits = limits.ok_or_else(|| {
+                invalid("Enable auto_subcircuits or specify a sheet or port limit.")
+            })?;
+            let appearance = self.appearance.as_ref().ok_or_else(|| {
+                super::super::field_error(
+                    "appearance",
+                    "Choose an explicit package or default interface for inferred groups.",
+                )
+            })?;
+            let prefix = self.name_prefix.as_deref().unwrap_or("Block");
+            if prefix.trim().is_empty() {
+                return Err(invalid("Use a nonempty name prefix."));
             }
-            extracted.push(json!({"circuit_id":child,"name":spec.name,"component_count":spec.components.len(),"port_count":ports,
-                "boundary_pins":step.value["boundary_pins"],"slots":step.value["slots"],"symbol":step.value["symbol"],"generated_components":count-spec.components.len(),"moved_components":step.value["moved_components"].take(),
-                "routing":step.value["routing"],"instance_id":step.value["instance_id"],"position":step.value["position"]}));
+            let eligible = self
+                .eligibility
+                .as_ref()
+                .unwrap_or(&Eligibility::default())
+                .resolve(project, owner, aliases, &mut reasons)?;
+            let mut suffix = 1;
+            inferred = clusters(&topology, eligible, limits, &mut inference)?
+                .into_iter()
+                .map(|ids| {
+                    let name = loop {
+                        let name = format!("{prefix}_{suffix}");
+                        suffix += 1;
+                        if project.named(&name).is_none() {
+                            break name;
+                        }
+                    };
+                    Group {
+                        name,
+                        components: ids.into_iter().map(Reference::Id).collect(),
+                        alias: None,
+                        instance_alias: None,
+                        boundaries: None,
+                        appearance: appearance.clone(),
+                        position: None,
+                    }
+                })
+                .collect::<Vec<_>>();
+            &inferred
+        };
+        let plan = Selection::new(
+            project, owner, aliases, &topology, groups, true, remaining, reasons,
+        )?;
+        let config = Config {
+            owner,
+            grouped: true,
+            limits,
+            policy: &self.policy.routing,
+            routing: self.routing,
+        };
+        config.execute(project, groups, plan, aliases, ids, result, previous)?;
+        result.value["limits"] = json!(limits.map(Limits::value));
+        if !inference.is_null() {
+            result.value["inference"] = inference;
         }
-        aliases.prefix.clear();
-        if let Some(source) = original {
-            result.value["exclusions"]=source.components.iter().filter(|p|!chosen.contains(&p.id)).map(|p|
-                json!({"id":p.id,"reason":if !automatic {"not_selected"} else if internal(p.kind) {"no_fitting_cluster"} else {"ineligible"},"kind":p.kind.name()})).collect();
-            result.value["circuit"] = owner.into();
-            result.value["extracted"] = extracted.into();
-            return Ok(());
-        }
-        let parent = circuit(project, owner)?;
-        super::super::remap(owner, previous, &ids.normalize_wires(owner, parent)?)?;
-        result.value["circuit"] = owner.into();
-        result.value["before"] = before;
-        result.value["after"] = counts(parent);
-        result.value["extracted"] = extracted.into();
         Ok(())
     }
 }
 
-fn internal(kind: Kind) -> bool {
-    // A plugin can own interactive graphics without declaring a host kind.
-    !matches!(
-        kind,
-        Kind::Pin
-            | Kind::Button
-            | Kind::Clock
-            | Kind::Switch
-            | Kind::DipSwitch
-            | Kind::Led
-            | Kind::HexDisplay
-            | Kind::Probe
-            | Kind::Text
-            | Kind::Tunnel
-            | Kind::Plugin
-            | Kind::Slider
-            | Kind::Joystick
-            | Kind::Keyboard
-            | Kind::Tty
-            | Kind::SevenSegment
-            | Kind::RgbLed
-            | Kind::DotMatrix
-    )
+impl Eligibility {
+    fn resolve(
+        &self,
+        project: &Project,
+        owner: Id,
+        aliases: &Aliases,
+        reasons: &mut BTreeMap<Id, &'static str>,
+    ) -> Result<BTreeSet<Id>> {
+        let mut includes = BTreeSet::new();
+        let mut excludes = BTreeSet::new();
+        let mut kinds_in = BTreeSet::new();
+        let mut kinds_out = BTreeSet::new();
+        for (name, items, kinds, ids, names) in [
+            (
+                "include",
+                &self.include,
+                &self.include_kinds,
+                &mut includes,
+                &mut kinds_in,
+            ),
+            (
+                "exclude",
+                &self.exclude,
+                &self.exclude_kinds,
+                &mut excludes,
+                &mut kinds_out,
+            ),
+        ] {
+            for (i, r) in items.iter().enumerate() {
+                let (_, id) =
+                    r.resolve_in(project, AgentIdKind::Component, Some(owner), aliases)?;
+                aliases.resolved(
+                    owner,
+                    id,
+                    super::super::Role::Constraint,
+                    &format!("eligibility.{name}[{i}]"),
+                );
+                if !ids.insert(id) {
+                    return Err(invalid("Repeated eligibility selector."));
+                }
+            }
+            for kind in kinds {
+                let kind = crate::project::catalog::kind_name(kind)
+                    .ok_or_else(|| invalid(format!("Unknown eligibility kind {kind}.")))?;
+                if !names.insert(kind) {
+                    return Err(invalid("Repeated eligibility kind."));
+                }
+            }
+        }
+        if kinds_in.contains(Kind::Pin.name()) || !kinds_in.is_disjoint(&kinds_out) {
+            return Err(invalid(
+                "Cannot include interface Pins or both include and exclude a kind.",
+            ));
+        }
+        let mut eligible = BTreeSet::new();
+        for p in &project.circuit(owner).unwrap().circuit.components {
+            let include = includes.contains(&p.id) || kinds_in.contains(p.kind.name());
+            let exclude = excludes.contains(&p.id) || kinds_out.contains(p.kind.name());
+            if include && (exclude || p.kind == Kind::Pin) {
+                return Err(invalid(
+                    "Conflicting eligibility selectors or forbidden Pin inclusion.",
+                ));
+            }
+            let reason = if p.kind == Kind::Pin {
+                "interface"
+            } else if exclude {
+                "excluded"
+            } else if p.kind == Kind::Text {
+                "explicit_group_required"
+            } else if impact(p.kind).is_none() || include {
+                eligible.insert(p.id);
+                "no_fitting_cluster"
+            } else {
+                "safe_defaults"
+            };
+            reasons.insert(p.id, reason);
+        }
+        Ok(eligible)
+    }
+}
+
+// These moves change the path to a control, display, or sheet-local object.
+// A plugin can own interactive graphics without declaring a host kind.
+pub(super) fn impact(kind: Kind) -> Option<&'static str> {
+    Some(match kind {
+        Kind::Button
+        | Kind::Clock
+        | Kind::Switch
+        | Kind::DipSwitch
+        | Kind::Slider
+        | Kind::Joystick
+        | Kind::Keyboard => "control_in_child",
+        Kind::Led
+        | Kind::HexDisplay
+        | Kind::Probe
+        | Kind::Tty
+        | Kind::SevenSegment
+        | Kind::RgbLed
+        | Kind::DotMatrix => "display_in_child",
+        Kind::Text => "annotation_in_child",
+        Kind::Tunnel => "tunnel_scope_changed",
+        Kind::Plugin => "plugin_ui_in_child",
+        _ => return None,
+    })
 }
 
 /// Grow a connected region from the lowest remaining ID. Favor shared
 /// low-fanout nets over global buses. Count each cut net once, including
 /// contacts to ineligible parts, and reserve one child Pin per cut.
-fn clusters(c: &Circuit, limit: usize, max_ports: usize) -> Vec<Vec<Id>> {
-    let topology = c.connectivity();
-    let mut remaining: BTreeSet<_> = c
-        .components
-        .iter()
-        .filter(|p| internal(p.kind))
-        .map(|p| p.id)
-        .collect();
+fn clusters(
+    topology: &slew_core::Connectivity<'_>,
+    mut remaining: BTreeSet<Id>,
+    limits: Limits,
+    report: &mut Value,
+) -> Result<Vec<Vec<Id>>> {
+    let limit = limits.components;
+    let max_ports = limits.ports;
+    let mut attempts = Vec::new();
+    let mut edges_report = vec![];
+    let mut work = 0;
     let mut members = vec![BTreeSet::new(); topology.net_count];
     let mut incident = BTreeMap::<Id, BTreeSet<usize>>::new();
-    for t in topology.terminals {
+    for t in &topology.terminals {
         members[t.net].insert(t.component.id);
         incident.entry(t.component.id).or_default().insert(t.net);
     }
     // Sparse edges between successive members keep high fanout linear.
     let mut edges = BTreeMap::<Id, Vec<(Id, usize)>>::new();
-    for net in &members {
+    for (n, net) in members.iter().enumerate() {
         let logic: Vec<_> = net.intersection(&remaining).copied().collect();
         for pair in logic.windows(2) {
             let weight = 1 + 1024 / net.len();
+            edges_report.push(json!({"net":n,"from":pair[0],"to":pair[1],"weight":weight}));
             edges.entry(pair[0]).or_default().push((pair[1], weight));
             edges.entry(pair[1]).or_default().push((pair[0], weight));
         }
@@ -367,7 +361,10 @@ fn clusters(c: &Circuit, limit: usize, max_ports: usize) -> Vec<Vec<Id>> {
         let mut group = Vec::new();
         let mut ports = 0;
         let mut best = 0;
-        while let Some((_, id)) = frontier.pop_first() {
+        let mut candidates = vec![];
+        while let Some((Reverse(score), id)) = frontier.pop_first() {
+            work += 1;
+            crate::project::journal::bound(work, "partition_candidates")?;
             remaining.remove(&id);
             group.push(id);
             for &net in incident.get(&id).into_iter().flatten() {
@@ -380,6 +377,14 @@ fn clusters(c: &Circuit, limit: usize, max_ports: usize) -> Vec<Vec<Id>> {
                     ports -= 1;
                 }
             }
+            let mut failed = vec![];
+            if ports > max_ports {
+                failed.push("max_external_ports");
+            }
+            if group.len() + ports > limit {
+                failed.push("max_components_per_sheet");
+            }
+            candidates.push(json!({"id":id,"score":score,"external_ports":ports,"components":group.len()+ports,"failed_budgets":failed}));
             if ports <= max_ports && group.len() + ports <= limit {
                 best = group.len();
             }
@@ -395,6 +400,8 @@ fn clusters(c: &Circuit, limit: usize, max_ports: usize) -> Vec<Vec<Id>> {
                 }
             }
         }
+        attempts
+            .push(json!({"seed":seed,"candidates":candidates,"selected":if best>=2{best}else{0}}));
         if best >= 2 {
             remaining.extend(group.drain(best..));
             groups.push(group);
@@ -404,5 +411,6 @@ fn clusters(c: &Circuit, limit: usize, max_ports: usize) -> Vec<Vec<Id>> {
             remaining.extend(group.into_iter().skip(1));
         }
     }
-    groups
+    *report = json!({"weights":edges_report,"attempts":attempts});
+    Ok(groups)
 }

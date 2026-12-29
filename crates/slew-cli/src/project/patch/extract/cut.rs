@@ -1,11 +1,16 @@
-//! Partition by electrical net, then prune only dead branches of boundary trees.
-use super::{Error, Result, invalid};
-use serde_json::json;
-use slew_core::{Circuit, Id, Kind, Point, Wire};
+//! Partition one immutable source topology. A net belongs to one child, stays
+//! entirely in the parent, or has one parent link and a Pin per incident child.
+use super::{Choice, Result, invalid};
+use serde_json::{Value, json};
+use slew_core::{Circuit, Connectivity, Id, Kind, Point, Wire};
 use std::collections::{BTreeMap, BTreeSet};
+
+#[cfg(test)]
+mod tests;
 
 pub(super) type Port = (Id, usize);
 pub(super) type Partition = BTreeMap<Port, usize>;
+pub(super) type Choices = BTreeMap<usize, (usize, Choice)>;
 
 pub(super) struct Boundary {
     pub net: usize,
@@ -15,55 +20,165 @@ pub(super) struct Boundary {
     pub output: bool,
     pub label: String,
     pub y: i32,
-    pub drivers: Vec<serde_json::Value>,
+    pub drivers: Vec<Value>,
 }
 
+#[derive(Default)]
 pub(super) struct Cut {
-    pub remove: BTreeSet<Id>,
+    pub selected: BTreeSet<Id>,
+    pub moving: Vec<slew_core::Component>,
+    pub choices: Choices,
     pub internal: Vec<Wire>,
     pub boundaries: Vec<Boundary>,
-    pub parent: Partition,
     pub child: Partition,
+}
+
+pub(super) struct CutPlan {
+    pub remove: BTreeSet<Id>,
+    pub parent: Partition,
+    pub cuts: Vec<Cut>,
 }
 
 #[derive(Default)]
 struct Net {
-    inside: Vec<Port>,
-    outside: Vec<Port>,
-    drivers: [bool; 2],
-    evidence: Vec<serde_json::Value>,
-    splitters: [bool; 2],
-    pull: bool,
+    groups: BTreeSet<Option<usize>>,
+    drivers: BTreeSet<Option<usize>>,
+    splitters: BTreeSet<Option<usize>>,
+    evidence: Vec<Value>,
+    pulls: Vec<Port>,
     widths: BTreeSet<u8>,
     names: BTreeSet<String>,
-    y: Option<i32>,
+    terminals: Vec<(Port, i32)>,
 }
 
 impl Net {
-    fn boundary(&self) -> bool {
-        !self.inside.is_empty() && !self.outside.is_empty()
+    fn record(&mut self, remaining: &mut usize, value: Value) -> Result<()> {
+        let count = self.groups.iter().flatten().count();
+        *remaining = remaining.checked_sub(count).ok_or_else(|| {
+            invalid("Extraction exceeds 32768 driver and pull records per transaction.")
+        })?;
+        self.evidence.push(value);
+        Ok(())
+    }
+    fn boundary(
+        &self,
+        index: usize,
+        group: usize,
+        membership: &BTreeMap<Id, usize>,
+        choices: &Choices,
+    ) -> Result<Boundary> {
+        let mut inside = vec![];
+        let mut outside = vec![];
+        let mut y = i32::MAX;
+        for &(port, at) in &self.terminals {
+            if membership.get(&port.0) == Some(&group) {
+                inside.push(port);
+                y = y.min(at);
+            } else {
+                outside.push(port);
+            }
+        }
+        let choice = choices.get(&index);
+        let error = |field: &str, message: &str| {
+            let mut e = invalid(message);
+            if let Some((i, _)) = choice {
+                e.details["boundary_index"] = (*i).into();
+                e.details["field_path"] = format!("boundaries[{i}].{field}").into();
+            } else {
+                e.details["field_path"] = "boundaries".into();
+            }
+            e.details["net_id"] = index.into();
+            e.details["inside"] = json!(inside);
+            e.details["outside"] = json!(outside);
+            e
+        };
+        let declared = choice.and_then(|(_, c)| c.bits);
+        if self.widths.len() > 1
+            || self.widths.contains(&0)
+            || declared.is_some_and(|bits| {
+                !(1..=32).contains(&bits) || !self.widths.is_empty() && !self.widths.contains(&bits)
+            })
+        {
+            let mut e = error("bits", "Incompatible widths on an extraction boundary.");
+            e.code = "width_mismatch";
+            e.details["widths"] = json!(self.widths);
+            return Err(e);
+        }
+        let bits = self
+            .widths
+            .first()
+            .copied()
+            .or(declared)
+            .ok_or_else(|| error("bits", "Declare bits for a cut without a known width."))?;
+        let direction = choice.and_then(|(_, c)| c.output);
+        let output = match (
+            self.drivers.contains(&Some(group)),
+            self.drivers.iter().any(|&side| side != Some(group)),
+        ) {
+            (true, true) => {
+                return Err(error(
+                    "output",
+                    "Drivers on both sides require a bidirectional connection.",
+                ));
+            }
+            (false, false) => direction
+                .ok_or_else(|| error("output", "Declare output for a cut without a driver."))?,
+            (inside, _) => inside,
+        };
+        if direction.is_some_and(|d| d != output) {
+            return Err(error(
+                "output",
+                "Declared direction contradicts the cut drivers.",
+            ));
+        }
+        let mut drivers = self.evidence.clone();
+        for d in &mut drivers {
+            if let Some(id) = d["id"].as_u64() {
+                d["inside"] = (membership.get(&id) == Some(&group)).into();
+            }
+        }
+        Ok(Boundary {
+            net: index,
+            inside,
+            outside,
+            bits,
+            output,
+            y,
+            drivers,
+            label: if self.names.len() == 1 {
+                self.names.first().unwrap().clone()
+            } else {
+                String::new()
+            },
+        })
     }
 }
 
-pub(super) fn partition(c: &Circuit, selected: &BTreeSet<Id>, planning: bool) -> Result<Cut> {
-    let topology = c.connectivity();
+pub(super) fn partition(
+    c: &Circuit,
+    topology: &Connectivity<'_>,
+    membership: &BTreeMap<Id, usize>,
+    mut cuts: Vec<Cut>,
+    remaining: &mut usize,
+    grouped: bool,
+) -> Result<CutPlan> {
     let mut nets = Vec::new();
     nets.resize_with(topology.net_count, Net::default);
     let mut parent = Partition::new();
-    let mut child = Partition::new();
     let mut retained = BTreeSet::new();
     let mut tunnels = BTreeMap::new();
-    for t in topology.terminals {
+    let mut numbers = Partition::new();
+    for t in &topology.terminals {
         let part = t.component;
+        let group = membership.get(&part.id).copied();
         let net = &mut nets[t.net];
-        let inside = selected.contains(&part.id);
         let port = (part.id, t.index);
-        if inside {
-            net.inside.push(port);
-            net.y = Some(net.y.unwrap_or(t.point.y).min(t.point.y));
-            child.insert(port, t.net);
+        numbers.insert(port, t.net);
+        net.terminals.push((port, t.point.y));
+        net.groups.insert(group);
+        if let Some(i) = group {
+            cuts[i].child.insert(port, t.net);
         } else {
-            net.outside.push(port);
             retained.insert(t.point);
             parent.insert(port, t.net);
         }
@@ -71,131 +186,126 @@ pub(super) fn partition(c: &Circuit, selected: &BTreeSet<Id>, planning: bool) ->
             net.widths.insert(bits);
         }
         if part.kind == Kind::Splitter {
-            net.splitters[usize::from(inside)] = true;
+            net.splitters.insert(group);
         }
-        net.pull |= part.kind == Kind::PullResistor;
+        if part.kind == Kind::PullResistor {
+            net.pulls.push(port);
+        }
         if part.drives_port(t.index) || part.kind == Kind::PullResistor {
-            net.drivers[usize::from(inside)] = true;
-            if planning && part.kind == Kind::PullResistor {
-                net.evidence
-                    .push(json!({"id":part.id,"port":t.index,"inside":inside,"pull":true}));
-            }
+            net.drivers.insert(group);
         }
         if matches!(part.kind, Kind::Pin | Kind::Tunnel) && !part.label.trim().is_empty() {
             net.names.insert(part.label.trim().to_owned());
         }
         if part.kind == Kind::Tunnel
             && !part.label.is_empty()
-            && tunnels
-                .insert(&part.label, inside)
-                .is_some_and(|old| old != inside)
+            && let Some(old) = tunnels.insert(&part.label, group)
+            && old != group
         {
-            return Err(invalid(
-                "Keep all tunnels with the same label on one side of the extraction.",
+            return Err(super::at_group(
+                grouped,
+                group.or(old).unwrap(),
+                super::super::field_error(
+                    "components",
+                    "Keep all tunnels with the same label in one group or in the parent.",
+                ),
             ));
         }
     }
-
-    // Splitter branches can carry a driver from another bus. The simulator
-    // compiles bit aliases over the same core connectivity partition.
-    let mut remaining = 32768usize;
-    if planning || c.components.iter().any(|p| p.kind == Kind::Splitter) {
-        for logical in slew_sim::Topology::new(c).nets() {
-            let Some(first) = logical.ports.first() else {
-                continue;
-            };
-            let number = |p: &Port| *parent.get(p).unwrap_or_else(|| &child[p]);
-            let index = number(first);
-            let net = &mut nets[index];
-            if !net.boundary() {
-                continue;
-            }
-            if planning {
-                for bit in 0..logical.bit_ids.len() {
-                    for (id, port, source_bit) in logical.drivers(bit) {
-                        remaining = remaining
-                            .checked_sub(1)
-                            .ok_or_else(|| invalid("Cut plan exceeds 32768 driver records."))?;
-                        net.evidence.push(json!({"id":id,"port":port,"bit":bit,"source_bit":source_bit,
-                            "inside":selected.contains(&id),"via_splitter":number(&(id,port))!=index}));
-                    }
-                    if !net.pull && logical.pull(bit) != slew_core::Bit::Unknown {
-                        net.evidence
-                            .push(json!({"bit":bit,"pull":true,"via_splitter":true}));
-                    }
+    // Bit aliases are compiled once for all groups. Charge evidence once for
+    // each boundary that will actually project it, including pull witnesses.
+    for logical in slew_sim::Topology::new(c).nets() {
+        let Some(first) = logical.ports.first() else {
+            continue;
+        };
+        let index = numbers[first];
+        let net = &mut nets[index];
+        if net.groups.len() < 2 {
+            continue;
+        }
+        let direct_pull = !net.pulls.is_empty();
+        for (id, port) in std::mem::take(&mut net.pulls) {
+            net.record(remaining, json!({"id":id,"port":port,"pull":true}))?;
+        }
+        for bit in 0..logical.bit_ids.len() {
+            for (id, port, source_bit) in logical.drivers(bit) {
+                let indirect = numbers[&(id, port)] != index;
+                net.record(remaining,json!({"id":id,"port":port,"bit":bit,"source_bit":source_bit,"via_splitter":indirect}))?;
+                if indirect {
+                    net.drivers.extend(&net.splitters);
                 }
             }
-            if !net.splitters.contains(&true) {
-                continue;
-            }
-            // An indirect drive enters this net through a splitter, even when
-            // the original driver will live across another boundary Pin.
-            if (0..logical.bit_ids.len()).any(|bit| {
-                logical
-                    .drivers(bit)
-                    .any(|(id, i, _)| number(&(id, i)) != index)
-                    || (!net.pull && logical.pull(bit) != slew_core::Bit::Unknown)
-            }) {
-                for (drive, splitter) in net.drivers.iter_mut().zip(net.splitters) {
-                    *drive |= splitter;
-                }
+            if !direct_pull && logical.pull(bit) != slew_core::Bit::Unknown {
+                net.record(
+                    remaining,
+                    json!({"bit":bit,"pull":true,"via_splitter":true}),
+                )?;
+                net.drivers.extend(&net.splitters);
             }
         }
     }
-
-    let mut internal = vec![];
-    let mut remove = selected.clone();
+    let mut remove: BTreeSet<_> = membership.keys().copied().collect();
     let mut branches = vec![];
-    for (&wire, n) in c.wires.iter().zip(topology.wire_nets) {
-        if nets[n].boundary() {
+    for (&wire, &n) in c.wires.iter().zip(&topology.wire_nets) {
+        let groups = &nets[n].groups;
+        if groups.len() > 1 {
             branches.push(wire);
-        } else if !nets[n].inside.is_empty() {
+        } else if let Some(&Some(i)) = groups.first() {
             remove.insert(wire.id);
-            internal.push(wire);
+            cuts[i].internal.push(wire);
         }
     }
     prune(&branches, &retained, &mut remove);
-
-    let mut boundaries = Vec::new();
-    for (index, net) in nets.into_iter().enumerate().filter(|(_, n)| n.boundary()) {
-        if net.widths.len() > 1 || net.widths.contains(&0) {
-            let mut error = Error::new(
-                "width_mismatch",
-                "Incompatible widths on an extraction boundary.",
-            );
-            error.details["net_id"] = index.into();
-            error.details["inside"] = json!(net.inside);
-            error.details["outside"] = json!(net.outside);
-            error.details["widths"] = json!(net.widths);
-            return Err(error);
+    let mut contacts = 0;
+    for (index, net) in nets.iter().enumerate().filter(|(_, n)| n.groups.len() > 1) {
+        let mut width = None;
+        let mut output = false;
+        for &i in net.groups.iter().flatten() {
+            contacts += net.terminals.len();
+            crate::project::journal::bound(contacts, "boundary_endpoints")?;
+            let b = net
+                .boundary(index, i, membership, &cuts[i].choices)
+                .map_err(|e| super::at_group(grouped, i, e))?;
+            if width.replace(b.bits).is_some_and(|old| old != b.bits) || output && b.output {
+                return Err(super::at_group(
+                    grouped,
+                    i,
+                    super::super::field_error(
+                        "boundaries",
+                        "Inconsistent width or multiple outputs on a shared cut.",
+                    ),
+                ));
+            }
+            output |= b.output;
+            cuts[i].boundaries.push(b);
         }
-        if net.drivers == [true, true] {
-            let mut error = invalid(
-                "Drivers on both sides of a net require a bidirectional connection. Extraction requires a directional boundary.",
-            );
-            error.details["net_id"] = index.into();
-            error.details["inside"] = json!(net.inside);
-            error.details["outside"] = json!(net.outside);
-            return Err(error);
-        }
-        boundaries.push(Boundary {
-            net: index,
-            drivers: net.evidence,
-            inside: net.inside,
-            outside: net.outside,
-            bits: net.widths.first().copied().unwrap_or(1),
-            output: net.drivers[1],
-            y: net.y.expect("inside port"),
-            label: if net.names.len() == 1 {
-                net.names.into_iter().next().unwrap()
-            } else {
-                String::new()
-            },
-        });
     }
+    for (i, cut) in cuts.iter_mut().enumerate() {
+        for (&n, (k, _)) in &cut.choices {
+            if !nets[n].groups.contains(&Some(i)) || nets[n].groups.len() < 2 {
+                return Err(super::at_group(
+                    grouped,
+                    i,
+                    super::super::field_error(
+                        &format!("boundaries[{k}].endpoint"),
+                        "Endpoint is not on a cut net.",
+                    ),
+                ));
+            }
+        }
+        name(&mut cut.boundaries);
+    }
+    Ok(CutPlan {
+        remove,
+        parent,
+        cuts,
+    })
+}
+
+fn name(boundaries: &mut [Boundary]) {
     boundaries.sort_by_key(|b| (b.output, b.y, b.inside[0]));
     let mut names = BTreeSet::new();
-    for b in &mut boundaries {
+    for b in &mut *boundaries {
         if !names.insert(b.label.clone()) {
             b.label.clear();
         }
@@ -212,13 +322,6 @@ pub(super) fn partition(c: &Circuit, selected: &BTreeSet<Id>, planning: bool) ->
             }
         }
     }
-    Ok(Cut {
-        remove,
-        internal,
-        boundaries,
-        parent,
-        child,
-    })
 }
 
 // Source segments are normalized at all electrical junctions. Keep every

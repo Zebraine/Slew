@@ -66,6 +66,7 @@ impl Rom {
         aliases: &Aliases,
         root: Option<&Root>,
         change: &mut Value,
+        reads: &mut crate::project::instances::InputReads,
     ) -> Result<()> {
         let c = part(
             project,
@@ -114,6 +115,9 @@ impl Rom {
             (None, Some(path)) => {
                 let path = root.map_or_else(|| Ok(path.clone()), |root| root.resolve(path))?;
                 let bytes = crate::io::read_limited(&path, slew_file::MAX_BYTES)?;
+                if let Some(reads) = reads {
+                    reads.push((path, crate::digest::sha256(&bytes)));
+                }
                 let text = std::str::from_utf8(&bytes).map_err(|e| Error::new("invalid_hex", e))?;
                 let mut index = 0;
                 slew_file::visit_hex(text, capacity - start, |a, b, v, line| {

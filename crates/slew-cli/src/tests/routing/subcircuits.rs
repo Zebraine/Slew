@@ -143,7 +143,7 @@ fn extraction_rejects_invalid_cuts_and_discards_all_changes() {
         json!({"op":"add_component","kind":"Tunnel","circuit":1,"position":[0,200],"alias":"t","properties":{"label":"shared"}}),
         json!({"op":"add_component","kind":"Tunnel","circuit":1,"position":[0,300],"properties":{"label":"shared"}}),
     ];
-    let extract = |name: &str, components: serde_json::Value| json!({"op":"extract_subcircuit","name":name,"circuit":1,"components":components});
+    let extract = |name: &str, components: serde_json::Value| json!({"op":"extract_subcircuit","appearance":{"kind":"default"},"name":name,"circuit":1,"components":components});
     for (bad, code) in [
         (extract("Bad", json!([])), "invalid_edit"),
         (extract("Bad", json!([{"alias":"pin"}])), "invalid_edit"),
@@ -160,11 +160,11 @@ fn extraction_rejects_invalid_cuts_and_discards_all_changes() {
             "invalid_arguments",
         ),
         (
-            json!({"op":"extract_subcircuit","name":"Bad","circuit":1,"components":[{"id":2}],"typo":1}),
+            json!({"op":"extract_subcircuit","appearance":{"kind":"default"},"name":"Bad","circuit":1,"components":[{"id":2}],"typo":1}),
             "invalid_arguments",
         ),
         (
-            json!({"op":"extract_subcircuit","name":"Bad","circuit":1,"components":[{"id":2}],"position":[1,2]}),
+            json!({"op":"extract_subcircuit","appearance":{"kind":"default"},"name":"Bad","circuit":1,"components":[{"id":2}],"position":[1,2]}),
             "invalid_edit",
         ),
         (
@@ -224,7 +224,7 @@ fn clock_and_register_keep_internal_routes_and_tick_sequence() {
                 .iter()
                 .map(|item| json!({"id":item["id"]}))
                 .collect();
-            let result=board.patch(json!([{"op":"extract_subcircuit","circuit":1,"components":components,"name":"MemoryCell","position":[220,100]}]),false).unwrap();
+            let result=board.patch(json!([{"op":"extract_subcircuit","appearance":{"kind":"default"},"circuit":1,"components":components,"name":"MemoryCell","position":[220,100]}]),false).unwrap();
             let pins = &result["changes"][0]["boundary_pins"];
             assert_eq!(pins.as_array().unwrap().len(), 2);
             assert_eq!(pins[0]["bits"], 8);
@@ -283,7 +283,7 @@ fn extracting_one_branch_preserves_the_trunk_and_all_four_states() {
     for extracted in [false, true] {
         let mut trace = steps.clone();
         let branch = if extracted {
-            board.patch(json!([{"op":"extract_subcircuit","circuit":1,"name":"Tap","components":[{"id":4}],"position":[260,160]}]),false).unwrap();
+            board.patch(json!([{"op":"extract_subcircuit","appearance":{"kind":"default"},"circuit":1,"name":"Tap","components":[{"id":4}],"position":[260,160]}]),false).unwrap();
             let snapshot = board.snapshot();
             assert!(
                 snapshot["circuits"][0]["wires"]
@@ -319,7 +319,7 @@ fn splitter_aliases_drive_the_extracted_branch_outputs() {
         {"op":"connect_ports","circuit":1,"from":{"alias":"in","port":0},"to":{"alias":"split","port":0}},
         {"op":"connect_ports","circuit":1,"from":{"alias":"split","port":1},"to":{"alias":"first","port":0}},
         {"op":"connect_ports","circuit":1,"from":{"alias":"split","port":2},"to":{"alias":"second","port":0}},
-        {"op":"extract_subcircuit","circuit":1,"name":"Bus","components":[{"alias":"split"}],"alias":"bus"},
+        {"op":"extract_subcircuit","appearance":{"kind":"default"},"circuit":1,"name":"Bus","components":[{"alias":"split"}],"alias":"bus"},
         {"op":"add_component","circuit":1,"kind":"subcircuit","position":[600,0],"circuit_target_alias":"bus"}
     ]);
     let plan = board
@@ -366,7 +366,7 @@ fn blocked_parent_route_can_use_tunnels_without_leaking_the_failed_cut() {
             json!({"op":"add_component","kind":"ROM","circuit_alias":"sheet","position":[300,y]}),
         );
     }
-    setup.push(json!({"op":"extract_subcircuit","circuit_alias":"sheet","name":"Check","position":[400,0],"components":[{"alias":"probe"}]}));
+    setup.push(json!({"op":"extract_subcircuit","appearance":{"kind":"default"},"circuit_alias":"sheet","name":"Check","position":[400,0],"components":[{"alias":"probe"}]}));
     let before = board.snapshot();
     let err = board.patch(json!(setup), false).unwrap_err();
     assert_eq!(err.code, "route_blocked", "{err:?}");
@@ -455,9 +455,9 @@ fn grouped_boundary_selectors_resolve_before_the_first_group_moves() {
         {"op":"connect_ports","circuit":1,"from":{"alias":"a","port":"out"},"to":{"alias":"b","port":"in0"}}
     ]);
     let cut = json!({"op":"auto_partition","circuit":1,"groups":[
-        {"name":"Source","components":[{"alias":"a"}],"position":[0,-20],
+        {"name":"Source","appearance":{},"components":[{"alias":"a"}],"position":[0,-20],
          "boundaries":[{"endpoint":{"alias":"b","port":"in0"},"label":"Q","symbol_at":[120,20]}]},
-        {"name":"Sink","components":[{"alias":"b"}],"position":[300,-20],
+        {"name":"Sink","appearance":{},"components":[{"alias":"b"}],"position":[300,-20],
          "boundaries":[{"endpoint":{"alias":"a","port":"out"},"label":"D","symbol_at":[0,20]}]}
     ]});
     let plan = board

@@ -235,10 +235,10 @@ fn seeded_full_adder_routes_and_simulates_identically_with_one_or_four_workers()
         let extract = |dry| {
             json!({"session":id,"dry_run":dry,"ops":[
                 {"op":"extract_subcircuit","circuit":1,"name":"HalfAdder","alias":"ha","instance_alias":"stage",
-                    "components":[{"id":applied["changes"][5]["id"]},{"agent_id":applied["changes"][6]["agent_id"]}]},
-                {"op":"set_appearance","circuit_alias":"ha","width":100,"height":100,"title":"HA",
+                    "components":[{"id":applied["changes"][5]["id"]},{"agent_id":applied["changes"][6]["agent_id"]}],
+                "appearance":{"width":100,"height":100,"title":"HA",
                     "ports":[{"pin":{"label":"A"},"side":"west","offset":20},{"pin":{"label":"B"},"position":[0,80]},
-                             {"pin":{"label":"out_0"},"side":"east","offset":20},{"pin":{"label":"out_1"},"position":[100,80]}]},
+                             {"pin":{"label":"out_0"},"side":"east","offset":20},{"pin":{"label":"out_1"},"position":[100,80]}]}},
                 {"op":"update_component","alias":"stage","properties":{"label":"first"}}
             ]})
         };

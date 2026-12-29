@@ -29,6 +29,17 @@ fn entries() -> impl Iterator<Item = Entry> {
         .chain(builtins::names().map(|(kind, alias)| Entry { kind, alias }))
 }
 
+pub(super) fn kind_name(name: &str) -> Option<&'static str> {
+    entries()
+        .find(|e| {
+            e.kind.name().eq_ignore_ascii_case(name)
+                || e.alias
+                    .is_some_and(|alias| alias.eq_ignore_ascii_case(name))
+                || e.kind == Kind::Plugin && name.eq_ignore_ascii_case("plugin")
+        })
+        .map(|e| e.kind.name())
+}
+
 pub(super) fn placement(name: &str) -> Result<Entry> {
     entries()
         .find(|entry| {

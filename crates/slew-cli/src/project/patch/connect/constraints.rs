@@ -198,6 +198,7 @@ impl Controls {
     }
 }
 
+#[derive(Clone)]
 pub(in crate::project::patch) struct Verification {
     owner: Id,
     pub(super) index: Option<usize>,

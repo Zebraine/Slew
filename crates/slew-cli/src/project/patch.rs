@@ -281,7 +281,10 @@ fn apply_properties(
     Ok(())
 }
 
+#[derive(Default, Clone)]
 struct Change {
+    groups: Vec<Change>,
+    resolved: Option<Value>,
     checks: Vec<connect::Verification>,
     planning: bool,
     value: Value,
@@ -292,6 +295,18 @@ struct Change {
 }
 
 impl ProjectOp {
+    fn cut_approval(&self) -> Option<&extract::Approval> {
+        match self {
+            Self::ExtractSubcircuit(s) => s.approval.as_ref(),
+            Self::AutoPartition(s) => s.approval(),
+            _ => None,
+        }
+    }
+
+    fn is_cut(&self) -> bool {
+        matches!(self, Self::ExtractSubcircuit(_) | Self::AutoPartition(_))
+    }
+
     fn preserves_wires(&self) -> bool {
         matches!(
             self,
@@ -317,11 +332,13 @@ impl ProjectOp {
         ids: &mut BatchIds,
         aliases: &mut Aliases,
         previous: &mut [Change],
-    ) -> Result<(Change, Option<extract::Reconnect>)> {
+        remaining: &mut usize,
+    ) -> Result<Change> {
         use ProjectOp::*;
 
-        let mut reconnect = None;
         let mut result = Change {
+            groups: vec![],
+            resolved: None,
             checks: vec![],
             planning,
             value: serde_json::to_value(self).expect("JSON edit"),
@@ -397,7 +414,7 @@ impl ProjectOp {
                 change["facing"] = json!(facing);
                 aliases.bind(alias.as_deref(), AgentIdKind::Component, cid, id)?;
             }
-            WriteRom(op) => op.apply(project, aliases, root, change)?,
+            WriteRom(op) => op.apply(project, aliases, root, change, &mut manifests.reads)?,
             EditPla(op) => op.apply(project, aliases, change)?,
             SetCircuitLabel(op) => op.apply(project, aliases, change)?,
             AddPlugin(add) => {
@@ -559,9 +576,11 @@ impl ProjectOp {
                 pin_edit = true;
             }
             RouteNets(batch) => batch.apply(project, aliases, ids, &mut result)?,
-            AutoPartition(spec) => spec.apply(project, aliases, ids, &mut result, previous)?,
+            AutoPartition(spec) => {
+                spec.apply(project, aliases, ids, &mut result, previous, remaining)?
+            }
             ExtractSubcircuit(spec) => {
-                reconnect = Some(spec.prepare(project, aliases, ids, &mut result, previous)?);
+                spec.apply(project, aliases, ids, &mut result, previous, remaining)?
             }
             RemoveWire { scope, target } => {
                 let (cid, id) = target.resolve_in(
@@ -714,7 +733,7 @@ impl ProjectOp {
         ids.journal.resolutions(aliases);
         ids.journal.admit()?;
         check_limits(project)?;
-        Ok((result, reconnect))
+        Ok(result)
     }
 }
 
@@ -824,6 +843,9 @@ fn check_limits(project: &Project) -> Result<()> {
 fn remap(owner: Id, changes: &mut [Change], mapped: &BTreeMap<Id, BTreeSet<Id>>) -> Result<()> {
     let mut count = 0;
     for change in changes {
+        if !change.groups.is_empty() {
+            remap(owner, &mut change.groups, mapped)?;
+        }
         if let Some(wires) = change.routed.get_mut(&owner) {
             let survivors: BTreeSet<_> = wires
                 .iter()
@@ -849,7 +871,96 @@ fn remap(owner: Id, changes: &mut [Change], mapped: &BTreeMap<Id, BTreeSet<Id>>)
     Ok(())
 }
 
+fn append_wires(
+    change: &mut Value,
+    def: &slew_core::CircuitDefinition,
+    segments: &[Id],
+    scoped: bool,
+) {
+    let wires = change["wires"].as_array_mut().expect("routed wires");
+    for w in &def.circuit.wires {
+        if segments.binary_search(&w.id).is_ok() {
+            let mut item = super::wire_summary(w, &def.circuit.agent_ids);
+            if scoped {
+                item["circuit"] = def.id.into();
+            }
+            wires.push(item);
+        }
+    }
+}
+
+fn validate_prefix(
+    project: &Project,
+    session: &Session,
+    ids: &BatchIds,
+    changes: &[Change],
+    fixed: &BTreeMap<Id, Vec<slew_core::Wire>>,
+) -> Result<()> {
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let mut prefix = project.clone();
+    let mut checks: Vec<_> = changes
+        .iter()
+        .map(|change| {
+            if change.checks.is_empty() {
+                Change::default()
+            } else {
+                change.clone()
+            }
+        })
+        .collect();
+    // Normalization can introduce untagged segments. Give them disposable
+    // identities for codec validation, without advancing the real allocator.
+    let mut scratch = BatchIds::new("prefix", &session.issued, session.seed_direction_case);
+    scratch.fresh.clone_from(&ids.fresh);
+    for def in &mut prefix.circuits {
+        if fixed.get(&def.id) == Some(&def.circuit.wires)
+            || session
+                .project
+                .circuit(def.id)
+                .is_some_and(|d| d.circuit == def.circuit)
+        {
+            continue;
+        }
+        let report = def
+            .circuit
+            .normalize_with_evidence(
+                ids.stops.get(&def.id).unwrap_or(&BTreeSet::new()),
+                journal::LIMIT,
+            )
+            .map_err(|context| journal::admission(context, "normalization"))?;
+        remap(def.id, &mut checks, &report.mapped)?;
+        for w in &def.circuit.wires {
+            def.circuit
+                .agent_ids
+                .items
+                .entry(w.id)
+                .or_insert_with(|| scratch.allocate((def.id, w.id)));
+        }
+    }
+    connect::verify(&prefix, &mut checks, &ids.journal)?;
+    check_limits(&prefix)?;
+    hierarchy(&prefix, ids)?;
+    validate_save(&prefix, &session.path, &ids.journal)?;
+    Ok(())
+}
+
+fn hierarchy(candidate: &Project, ids: &BatchIds) -> Result<()> {
+    // Expanded budgets include all segments created by final normalization.
+    for def in &candidate.circuits {
+        let mut context = Default::default();
+        slew_sim::ProjectSimulator::check_hierarchy_with(candidate, def.id, &mut context).map_err(
+            |message| {
+                ids.journal
+                    .hierarchy(invalid(message), candidate, def.id, &context)
+            },
+        )?;
+    }
+    Ok(())
+}
 struct Preview {
+    resolved: Option<Value>,
     projection: Value,
     encoded: usize,
     project: std::sync::Arc<Project>,
@@ -870,6 +981,11 @@ fn preview(
     let mut edited = original.clone();
     let candidate = std::sync::Arc::make_mut(&mut edited);
     let mut manifests = Manifests::new(&session.path, session.wasm_cache.as_deref());
+    if options.planning && ops.last().is_some_and(ProjectOp::is_cut)
+        || ops.iter().any(|op| op.cut_approval().is_some())
+    {
+        manifests.reads = Some(Vec::new());
+    }
     let mut changes = Vec::with_capacity(ops.len());
     let mut ids = BatchIds::new(
         session.id_seed.as_deref().unwrap_or(session_id),
@@ -878,42 +994,54 @@ fn preview(
     );
     ids.journal.load(candidate)?;
     let mut aliases = Aliases::default();
-    let mut pending = None;
+    let mut remaining = 32768usize;
+    let mut resolved = None;
     let mut fixed = BTreeMap::new();
     for (index, op) in ops.iter().enumerate() {
         ids.journal.op = index;
-        let (change, plan) = op
+        let planning = options.planning && index + 1 == ops.len();
+        let cut = op.is_cut();
+        let approval = op.cut_approval();
+        let binding = (cut && (planning || approval.is_some()))
+            .then(|| {
+                extract::Binding::new(session, session_id, &ops[..index], candidate, &manifests)
+            })
+            .transpose()
+            .map_err(|e| indexed(e, index))?;
+        if let Some(approval) = approval {
+            binding
+                .as_ref()
+                .unwrap()
+                .check(op, approval)
+                .map_err(|e| indexed(journal::request(e, "precondition", "approval"), index))?;
+        }
+        if cut {
+            validate_prefix(candidate, session, &ids, &changes, &fixed)?;
+        }
+        let mut change = op
             .apply(
-                options.planning && index + 1 == ops.len(),
+                planning,
                 candidate,
                 &mut manifests,
                 root,
                 &mut ids,
                 &mut aliases,
                 &mut changes,
+                &mut remaining,
             )
             .map_err(|e| applying(e, index))?;
         if let Some(owner) = change.value["circuit"].as_u64() {
-            if matches!(op, ProjectOp::LayoutCircuit(l) if l.keeps_coordinates()) {
+            if cut || matches!(op, ProjectOp::LayoutCircuit(l) if l.keeps_coordinates()) {
                 fixed.insert(owner, circuit(candidate, owner)?.wires.clone());
             } else if !op.preserves_wires() {
                 fixed.remove(&owner);
             }
         }
+        if let Some(mut value) = change.resolved.take() {
+            binding.unwrap().bind(&mut value)?;
+            resolved = Some(value);
+        }
         changes.push(change);
-        if let Some(plan) = plan {
-            pending = Some((index, plan));
-        }
-        // An immediately following symbol layout determines this new instance's
-        // ports before the first parent route. Existing wires never follow a style edit.
-        if !ops.get(index + 1).is_some_and(ProjectOp::is_appearance)
-            && let Some((i, plan)) = pending.take()
-        {
-            ids.journal.op = i;
-            plan.finish(candidate, &mut aliases, &mut ids, &mut changes[i])
-                .and_then(|_| check_limits(candidate))
-                .map_err(|e| applying(e, i))?;
-        }
     }
     for def in &mut candidate.circuits {
         // Symbol and layout refreshes can move a parent port onto or off a wire interior.
@@ -950,6 +1078,11 @@ fn preview(
             )?;
         }
         for (op, result) in ops.iter().zip(&mut changes) {
+            for group in &mut result.groups {
+                if let Some(segments) = group.routed.get(&def.id) {
+                    append_wires(&mut group.value, def, segments, true);
+                }
+            }
             let Some(segments) = result.routed.get(&def.id) else {
                 continue;
             };
@@ -968,27 +1101,22 @@ fn preview(
                 change["wire_ids"] = json!(segments);
                 change["wire_agent_ids"] = json!(tags);
             } else {
-                let wires = change["wires"].as_array_mut().expect("routed wires");
-                for w in &def.circuit.wires {
-                    if segments.binary_search(&w.id).is_ok() {
-                        let mut item = super::wire_summary(w, &def.circuit.agent_ids);
-                        if matches!(op, ProjectOp::ExtractSubcircuit(_)) {
-                            item["circuit"] = def.id.into();
-                        }
-                        wires.push(item);
-                    }
-                }
+                append_wires(
+                    change,
+                    def,
+                    segments,
+                    matches!(op, ProjectOp::ExtractSubcircuit(_)),
+                );
             }
         }
     }
-    // Cut proposals intentionally stop before routing. Other proposals
-    // already have a complete candidate for validating prefix constraints.
-    if !options.planning
-        || !matches!(
-            ops.last(),
-            Some(ProjectOp::ExtractSubcircuit(_) | ProjectOp::AutoPartition(_))
-        )
-    {
+    for (op, change) in ops.iter().zip(&mut changes) {
+        if matches!(op, ProjectOp::AutoPartition(_)) {
+            change.value["extracted"] = change.groups.drain(..).map(|g| g.value).collect();
+        }
+    }
+    // A structural plan verified its prefix independently before moving terminals.
+    if !options.planning || !ops.last().is_some_and(ProjectOp::is_cut) {
         connect::verify(candidate, &mut changes, &ids.journal)?;
     }
     if ops.iter().any(|op| {
@@ -1010,15 +1138,7 @@ fn preview(
                 }
         )
     }) {
-        // Expanded budgets include all segments created by final normalization.
-        for def in &candidate.circuits {
-            let mut context = Default::default();
-            slew_sim::ProjectSimulator::check_hierarchy_with(candidate, def.id, &mut context)
-                .map_err(|message| {
-                    ids.journal
-                        .hierarchy(invalid(message), candidate, def.id, &context)
-                })?;
-        }
+        hierarchy(candidate, &ids)?;
     }
     let encoded = validate_save(candidate, &session.path, &ids.journal)?;
     // Extraction always creates a fresh child. Follow the resulting acyclic
@@ -1043,6 +1163,7 @@ fn preview(
         projection["identity"] = ids.journal.project(&aliases);
     }
     Ok(Preview {
+        resolved,
         projection,
         encoded,
         project: edited,
@@ -1103,6 +1224,9 @@ impl Session {
         .map_err(|e| journal::request(e, "validation", "project"))?;
         let mut reply =
             json!({"session_id":id,"base_revision":self.revision,"proposal":planned.changes.pop()});
+        if let Some(value) = planned.resolved {
+            reply["resolved_op"] = value;
+        }
         self.metadata(&mut reply);
         Ok(reply)
     }

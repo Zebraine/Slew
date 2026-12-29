@@ -21,11 +21,14 @@ fn recorded<'a>(project: &'a Project, plugin: &str, version: &str) -> Option<&'a
         .find(|s| s.plugin == plugin && s.version == version)
 }
 
+pub(super) type InputReads = Option<Vec<(std::path::PathBuf, String)>>;
+
 fn read_library(
     project: &Project,
     source: &PluginSource,
     base: &Path,
     cache: Option<&Path>,
+    reads: &mut InputReads,
 ) -> Result<Library> {
     let instances = project
         .circuits
@@ -33,7 +36,12 @@ fn read_library(
         .flat_map(|d| &d.circuit.components)
         .filter_map(|c| c.plugin.as_ref())
         .filter(|c| c.plugin == source.plugin && c.version == source.version);
-    plugins::resolve(source, base, cache, instances).map(|(p, _)| p.library())
+    plugins::resolve_with(source, base, cache, instances, |path, bytes| {
+        if let Some(reads) = reads {
+            reads.push((path.to_owned(), crate::digest::sha256(bytes)));
+        }
+    })
+    .map(|(p, _)| p.library())
 }
 fn tool<'a>(library: &'a Library, id: &str) -> Result<&'a api::Tool> {
     let manifest = &library.manifest;
@@ -46,6 +54,7 @@ fn tool<'a>(library: &'a Library, id: &str) -> Result<&'a api::Tool> {
 pub(super) struct Manifests<'a> {
     base: &'a Path,
     cache: Option<&'a Path>,
+    pub(super) reads: InputReads,
     entries: BTreeMap<(String, String), std::result::Result<Library, String>>,
 }
 impl<'a> Manifests<'a> {
@@ -54,6 +63,7 @@ impl<'a> Manifests<'a> {
             cache,
             base: project_path.parent().expect("absolute project file"),
             entries: BTreeMap::new(),
+            reads: None,
         }
     }
 
@@ -62,7 +72,8 @@ impl<'a> Manifests<'a> {
             .entries
             .entry((source.plugin.clone(), source.version.clone()))
             .or_insert_with(|| {
-                read_library(project, source, self.base, self.cache).map_err(|e| e.message)
+                read_library(project, source, self.base, self.cache, &mut self.reads)
+                    .map_err(|e| e.message)
             });
         entry.as_ref().map_err(plugins::unavailable)
     }
@@ -233,7 +244,13 @@ impl NewPlugin {
                 if existing != input {
                     // Keep the recorded source for every instance. Accept a second location
                     // only when its requested tool agrees with the module used on reopen.
-                    let explicit = read_library(project, input, manifests.base, manifests.cache)?;
+                    let explicit = read_library(
+                        project,
+                        input,
+                        manifests.base,
+                        manifests.cache,
+                        &mut manifests.reads,
+                    )?;
                     if tool(&explicit, &self.tool)?
                         != tool(manifests.library(project, existing)?, &self.tool)?
                     {

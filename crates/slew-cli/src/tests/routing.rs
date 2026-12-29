@@ -4,6 +4,7 @@ use std::{fs, path::Path};
 
 mod batch;
 mod diagnostics;
+mod extraction;
 mod guided;
 mod strict;
 mod subcircuits;

@@ -360,7 +360,7 @@ fn w3_placement_search_counts_distinct_positions_and_bounds_samples() {
             ops.push(json!({"op":"add_raw_wire","circuit":1,"from":[-600,y],"to":[600,y]}));
         }
     }
-    ops.push(json!({"op":"extract_subcircuit","name":"Child","circuit":1,"components":[{"id":1}]}));
+    ops.push(json!({"op":"extract_subcircuit","appearance":{"kind":"default"},"name":"Child","circuit":1,"components":[{"id":1}]}));
     let e = b.patch(json!(ops), false).unwrap_err();
     assert_eq!(e.code, "placement_blocked", "{e:?}");
     assert_eq!(e.details["candidate_count"], 1201);
