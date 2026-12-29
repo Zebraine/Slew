@@ -1140,6 +1140,11 @@ class LongestNetMetric(NetMetric):
     crossing_indices: list[int]
 
 
+def net_id(entry: NetInfo | LongestNetMetric) -> int:
+    """Read the definition-local net ID from a netlist or ranked metrics entry."""
+    return entry["net_id"] if "net_id" in entry else entry["id"]
+
+
 class _Counts(TypedDict):
     """Component and normalized segment counts including tunnel components."""
 
@@ -3088,6 +3093,13 @@ class HighlightBox(_HighlightLabel):
     bounds: WorldBounds
 
 
+class MemoryView(TypedDict):
+    """Show up to eight words from address on this RAM in one live render."""
+
+    target: Reference
+    address: int
+
+
 class RenderFocus(TypedDict, total=False):
     """Frame the union of selected components, logical nets, region and markers."""
 
@@ -3109,7 +3121,7 @@ class RenderOverlays(TypedDict, total=False):
 
 
 class OverlayCounts(TypedDict):
-    """Generated shapes per category before clipping to the image."""
+    """Overlay shapes per category, either generated or visible."""
 
     overlapping_components: int
     wire_body_collisions: int
@@ -3131,6 +3143,9 @@ class _RenderAnnotations(TypedDict, total=False):
     """Present when overlays were requested, even when no findings matched."""
 
     overlay_counts: OverlayCounts
+    visible_overlay_counts: OverlayCounts
+    omitted_overlays: int
+    clipped_captions: int
 
 
 class RenderResult(_RenderAnnotations):
@@ -3329,6 +3344,7 @@ StateScope: TypeAlias = Literal["root", "selected"]
 SignalIssueKind: TypeAlias = Literal["x", "e", "width_mismatch"]
 
 
+ExplainDetail: TypeAlias = Literal["full", "summary"]
 ExplainHistoryMode: TypeAlias = Literal["none", "recent"]
 ExplainSelection: TypeAlias = Literal["strict", "first_unmatched_leaf"]
 ExplanationStop: TypeAlias = Literal[
@@ -3357,11 +3373,17 @@ class ExplanationCandidate(TypedDict):
     target: Watch
 
 
+class CaptureWatch(SignalTarget, total=False):
+    """A capture-only terminal selector with an optional edge summary alias."""
+
+    alias: str
+
+
 class CaptureConfig(TypedDict, total=False):
     """Keep recent boundaries and optionally retain changes across quiet ticks."""
 
     window: int
-    watch: Sequence[Watch]
+    watch: Sequence[Watch | CaptureWatch]
     abnormal_changes: bool
     path: Sequence[Selector]
     scope: Literal["circuit", "subtree"]
@@ -3417,6 +3439,7 @@ class EdgeSignalSummary(CaptureTerminal):
     """A watch's identity, binary endpoints and total transitions since the baseline."""
 
     index: int
+    display_name: str
     label: str
     port_name: str
     bits: int
@@ -3826,6 +3849,7 @@ class TestWatch(TypedDict):
 class ExplanationOptions(TypedDict, total=False):
     """Optional signal and traversal budgets to use before disposing of a failed case."""
 
+    detail: ExplainDetail
     history: ExplainHistoryMode
     selection: ExplainSelection
     target: Watch
@@ -3870,8 +3894,8 @@ ExplanationEdge = TypedDict(
 )
 
 
-class SignalExplanation(_RecentHistory):
-    """Bounded upstream graph of an already committed signal."""
+class _Explanation(_RecentHistory):
+    """Target, runtime position and traversal limits shared by both projections."""
 
     resolved_target: ResolvedSignal
     bits: list[int]
@@ -3882,17 +3906,69 @@ class SignalExplanation(_RecentHistory):
     settled: bool
     max_depth: int
     max_nodes: int
+    truncated: bool
+    truncation: list[Literal["max_depth", "max_nodes", "work_limit"]]
+
+
+class SignalExplanation(_Explanation):
+    """Bounded upstream graph of an already committed signal."""
+
     roots: list[int]
     nodes: list[ExplanationNode]
     edges: list[ExplanationEdge]
-    truncated: bool
-    truncation: list[Literal["max_depth", "max_nodes", "work_limit"]]
+
+
+class _ExplanationFault(TypedDict, total=False):
+    """The committed plugin error, when available."""
+
+    fault: str
+
+
+class ExplanationBoundary(CaptureTerminal, _ExplanationFault):
+    """Stop reason and resolved values in the same order as the bit indices."""
+
+    kind: str
+    stop: ExplanationStop
+    bits: list[int]
+    resolved_values: list[Literal["0", "1", "X", "E"]]
+
+
+class ExplanationFinding(CaptureTerminal, _ExplanationFault):
+    """Electrical or plugin evidence for a single scoped terminal bit."""
+
+    bit: int
+    finding: Literal[
+        "conflicting_drives", "conflicting_pulls", "error_pull", "floating_input",
+        "no_active_drive", "width_mismatch", "plugin_fault",
+    ]
+
+
+class SuggestedBudget(TypedDict):
+    """Next traversal limits capped at depth 32 and 512 nodes."""
+
+    max_depth: int
+    max_nodes: int
+
+
+class _Suggestion(TypedDict, total=False):
+    """Present only when the traversal was truncated."""
+
+    suggested_budget: SuggestedBudget
+
+
+class SignalExplanationSummary(_Explanation, _Suggestion):
+    """Compact stop and finding evidence from the same traversal as full detail."""
+
+    node_count: int
+    edge_count: int
+    boundaries: list[ExplanationBoundary]
+    findings: list[ExplanationFinding]
 
 
 class _FailureFields(TypedDict, total=False):
     """Evidence depends on the failed operation."""
 
-    explanation: SignalExplanation
+    explanation: SignalExplanation | SignalExplanationSummary
     explanation_stop: SelectionStop
     explanation_candidates: list[ExplanationCandidate]
     explanation_error: ErrorInfo
@@ -4341,7 +4417,7 @@ class ErrorDetails(
     case_index: int
     relative_tick: int
     tick: int
-    explanation: SignalExplanation
+    explanation: SignalExplanation | SignalExplanationSummary
     explanation_stop: SelectionStop
     explanation_candidates: list[ExplanationCandidate]
     explanation_error: ErrorInfo
@@ -5040,6 +5116,7 @@ class Project(AbstractContextManager["Project"]):
         viewport: tuple[float, float, float, float] | None = None,
         focus: RenderFocus | None = None,
         overlays: RenderOverlays | None = None,
+        memory_views: Sequence[MemoryView] | None = None,
         include_simulation: bool | None = None,
         instance_path: Sequence[Selector] = (),
         force: bool = False,
@@ -5050,7 +5127,8 @@ class Project(AbstractContextManager["Project"]):
         child with instance_path. Use zoom as a factor (1.5 for 150%) and viewport
         as (x, y, width, height) in zoomed logical points. Output sizes are pixels.
         Use focus for a padded world crop instead of viewport. Set overlays to mark
-        findings and selections. Both options require a circuit view.
+        findings and selections. Both options require a circuit view. Select RAM
+        windows with memory_views without changing live ports or memory.
         """
         return cast(
             RenderResult,
@@ -5074,6 +5152,7 @@ class Project(AbstractContextManager["Project"]):
                     viewport=viewport,
                     focus=focus,
                     overlays=overlays,
+                    memory_views=memory_views,
                     include_simulation=include_simulation,
                 ),
             ),
@@ -9879,6 +9958,7 @@ class Simulation:
             cast(ProjectInfo, self._call("fork", checkpoint=checkpoint)),
         )
 
+    @overload
     def explain(
         self,
         target: Watch,
@@ -9888,10 +9968,38 @@ class Simulation:
         max_depth: int = 12,
         max_nodes: int = 128,
         history: ExplainHistoryMode = "none",
+        detail: Literal["full"] = "full",
     ) -> SignalExplanation:
+        """Trace committed bits as a full upstream graph."""
+
+    @overload
+    def explain(
+        self,
+        target: Watch,
+        *,
+        bits: Sequence[int] | None = None,
+        path: Sequence[Selector] | None = None,
+        max_depth: int = 12,
+        max_nodes: int = 128,
+        history: ExplainHistoryMode = "none",
+        detail: Literal["summary"],
+    ) -> SignalExplanationSummary:
+        """Group stop nodes and findings without returning the full graph."""
+
+    def explain(
+        self,
+        target: Watch,
+        *,
+        bits: Sequence[int] | None = None,
+        path: Sequence[Selector] | None = None,
+        max_depth: int = 12,
+        max_nodes: int = 128,
+        history: ExplainHistoryMode = "none",
+        detail: ExplainDetail = "full",
+    ) -> SignalExplanation | SignalExplanationSummary:
         """Trace committed bits read-only. Use history="recent" for retained observations."""
         return cast(
-            SignalExplanation,
+            SignalExplanation | SignalExplanationSummary,
             self._call(
                 "explain",
                 target=target,
@@ -9900,6 +10008,7 @@ class Simulation:
                 max_depth=max_depth,
                 max_nodes=max_nodes,
                 history=history,
+                detail=None if detail == "full" else detail,
             ),
         )
 

@@ -117,8 +117,8 @@ def implementation(key, variants, impl):
     def union(node):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
             return union(node.left) | union(node.right)
-        if isinstance(node, ast.Name) and node.id == "SnapshotDetail":
-            return {f"Literal[{value!r}]" for value in typing.get_args(sdk.SnapshotDetail)}
+        if isinstance(node, ast.Name) and node.id in {"SnapshotDetail", "ExplainDetail"}:
+            return {f"Literal[{value!r}]" for value in typing.get_args(getattr(sdk, node.id))}
         return {ast.unparse(node)}
     actual = keywords(impl)
     choices = [keywords(fn) for fn in variants]
@@ -236,6 +236,12 @@ for layer in ("PatchBuilder", "CircuitBuilder"):
 assert len(runtime["PatchBuilder.synthesize_circuit"]) == 4
 assert len(runtime["CircuitBuilder.synthesize"]) == 2
 assert len(runtime["Project.snapshot"]) == 3
+assert len(runtime["Simulation.explain"]) == 2
+assert set(typing.get_args(sdk.ExplainDetail)) == {"full", "summary"}
+assert "alias" in sdk.CaptureWatch.__optional_keys__ and "alias" not in sdk.SignalTarget.__optional_keys__
+assert "display_name" in sdk.EdgeSignalSummary.__required_keys__
+assert sdk.MemoryView.__required_keys__ == {"target","address"}
+assert sdk.SignalExplanationSummary.__optional_keys__ == {"suggested_budget","history"}
 assert set(typing.get_args(sdk.SnapshotDetail)) == {"full","topology","summary"}
 assert set(typing.get_args(sdk.SynthesisStyle)) == {"standard","compact"}
 assert "kind" in sdk.TargetDict.__optional_keys__
@@ -248,7 +254,7 @@ for layer in (sdk.PatchBuilder, sdk.CircuitBuilder):
         assert "forbid_dangling" in inspect.signature(getattr(layer,name)).parameters
 assert sdk.RoutingPolicy.from_dict({"forbid_dangling":True}).to_dict()["forbid_dangling"]
 assert "world_viewport" in sdk.RenderResult.__required_keys__
-assert sdk.RenderResult.__optional_keys__ == {"overlay_counts"}
+assert sdk.RenderResult.__optional_keys__ == {"overlay_counts","visible_overlay_counts","omitted_overlays","clipped_captions"}
 with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", memory_limit_mib=256) as client:
     # Preferences are available through raw calls, independently of project guards.
     def settings(tool, **args):
@@ -316,6 +322,9 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
         snapshot=project.simulation.state()
         trace=project.simulation.explain({"label":"Keys","port":"held"}, bits=[0])
         assert any(n["stop"]=="opaque_plugin" for n in trace["nodes"])
+        short=project.simulation.explain({"label":"Keys","port":"held"},bits=[0],detail="summary")
+        assert short["node_count"]==len(trace["nodes"]) and "nodes" not in short
+        assert short["boundaries"][0]["stop"]=="opaque_plugin"
         assert project.simulation.state()==snapshot
         saved = project.save()
         project.convert("copy.lrs")
@@ -1211,6 +1220,8 @@ with sdk.managed() as ctx:
         assert focused["simulated"] and focused["ticks"] == live["ticks"]
         assert focused["world_viewport"] == [[94,44],[106,56]]
         assert set(focused["overlay_counts"]) == sdk.OverlayCounts.__required_keys__
+        assert focused["visible_overlay_counts"]==focused["overlay_counts"]
+        assert focused["omitted_overlays"]==focused["clipped_captions"]==0
         assert focused["overlay_counts"]["highlight_nets"] == focused["overlay_counts"]["total"] == 1
         assert not (ctx.root / "unsaved.lrs").exists()
     with ctx.client.open("counter.lrs") as project:
@@ -1433,6 +1444,9 @@ with s.managed() as ctx, ctx.client.open("counter.lrs") as project:
     assert edges["signals"][0]["transitions"] == 3
     assert edges["events"][0]["changes"] == [{"signal":0,"before":"0001","after":"0010"}]
     assert sim.explain(3, history="recent")["history"]["target_transitions"][0]["tick"] == 3
+    assert edges["signals"][0]["display_name"] == "Count"
+    named = sim.run(1,capture={"watch":[{"id":3,"alias":"probe:q"}],"edge_summary":True})["capture"]
+    assert named["edge_summary"]["signals"][0]["display_name"]=="probe:q"
     print(edges["table"])
 "#).unwrap();
     let reply = fixture.run(&["run", "edges.py"]);
@@ -1682,6 +1696,9 @@ with s.managed() as ctx, ctx.client.create("labels.lrs",id_seed="labels") as p:
     second=p.metrics(1,net_cursor=first["next_cursor"],labels="measured",nets="top10",sort="span")["circuits"][0]
     assert "next_cursor" not in second and first["nets_total"]==2
     assert first["nets"]+second["nets"]==p.metrics(1,sort="span")["circuits"][0]["nets"]
+    nets = {s.net_id(n): n for n in p.netlist(1,include_wires=True)["circuits"][0]["nets"]}
+    for metric in first["nets"]+second["nets"]:
+        assert s.net_id(metric) == metric["id"] == nets[metric["id"]]["net_id"]
 "#).unwrap();
     let reply = fixture.run(&["run", "label_metrics.py"]);
     assert_eq!(reply["ok"], true, "{reply}");
@@ -2410,13 +2427,20 @@ def render_findings(project:s.Project, blocker:s.RouteBlocker, zone:s.KeepoutRec
     kinds:list[s.LayoutOverlayKind]=["label_overlaps","wire_label_collisions","crossing_points"]
     overlays:s.RenderOverlays={"layout":kinds,"labels":"measured","electrical":True,
         "highlight_boxes":[box],"highlight_nets":[{"id":1,"port":0}],"highlight_components":[{"agent_id":"c-example"}]}
-    frame:s.RenderResult=project.render("focus.png",focus=focus,overlays=overlays)
+    window:s.MemoryView={"target":{"id":1},"address":0}
+    frame:s.RenderResult=project.render("focus.png",focus=focus,overlays=overlays,memory_views=[window])
+    if "visible_overlay_counts" in frame:
+        visible:s.OverlayCounts=frame["visible_overlay_counts"]
+    if "omitted_overlays" in frame: omitted:int=frame["omitted_overlays"]
+    if "clipped_captions" in frame: clipped:int=frame["clipped_captions"]
     left:float=frame["world_viewport"][0][0]
     if "overlay_counts" in frame:
         counts:s.OverlayCounts=frame["overlay_counts"]
         errors:int=counts["electrical_errors"]
         total:int=counts["total"]
     project.render("again.png",focus={"region":frame["world_viewport"]})
+def join_nets(net:s.NetInfo, metric:s.LongestNetMetric)->bool:
+    return s.net_id(net)==s.net_id(metric)
 def inspect_document(project:s.Project, detail:s.SnapshotDetail)->None:
     savepoint:s.ProjectCheckpointResult=project.checkpoint("baseline")
     listing:s.ProjectCheckpointsResult=project.checkpoints()
@@ -2563,8 +2587,8 @@ def verification(sim:s.Simulation, preview:bool)->None:
     if choice["plan_only"] is False:
         ok:bool=choice["equivalent"]
 def history(sim:s.Simulation)->None:
-    config:s.CaptureConfig={"window":4,"watch":[{"id":2,"port":"q"}],"scope":"subtree","abnormal_changes":True,"edge_summary":True,"max_edges":64,"include_table":True}
-    opts:s.ExplanationOptions={"history":"recent","selection":"first_unmatched_leaf"}
+    config:s.CaptureConfig={"window":4,"watch":[{"id":2,"port":"q","alias":"count"}],"scope":"subtree","abnormal_changes":True,"edge_summary":True,"max_edges":64,"include_table":True}
+    opts:s.ExplanationOptions={"history":"recent","selection":"first_unmatched_leaf","detail":"summary"}
     sim.open(capture=config)
     run=sim.run(1,capture=config)
     if "capture" in run:
@@ -2577,10 +2601,18 @@ def history(sim:s.Simulation)->None:
             edge:s.SignalEdge=event["changes"][0]
             signal:s.EdgeSignalSummary=edges["signals"][edge["signal"]]
             final:str=signal["final"]
+            display:str=signal["display_name"]
             initial_tick:int=edges["initial_stamp"]["tick"]
             count:int=edges["retained_edges"]+edges["dropped_edges"]
             if "table" in edges:
                 table:str=edges["table"]
+    short:s.SignalExplanationSummary=sim.explain(1,detail="summary",history="recent")
+    stop:s.ExplanationBoundary=short["boundaries"][0]
+    finding:s.ExplanationFinding=short["findings"][0]
+    total:int=short["node_count"]+short["edge_count"]
+    if "suggested_budget" in short:
+        budget:s.SuggestedBudget=short["suggested_budget"]
+        sim.explain(1,detail="full",max_nodes=budget["max_nodes"],max_depth=budget["max_depth"])
     graph=sim.explain(1,history="recent")
     boundary:s.ExplanationStop|None=graph["nodes"][0]["stop"]
     if "history" in graph:
@@ -2747,6 +2779,22 @@ def bad_pair(e:s.EquivalenceResult)->str: return e["pairings"]["inputs"][0]["id_
 def bad_bits(v:s.Replay)->str: return v["differences"][0]["bit_indices"][0]
 def bad_counts(p:s.EquivalencePlan)->str: return p["planned_vectors"]["samples"]
 bad_capture:s.CaptureConfig={"watch":[{"port":None}]}
+bad_alias:s.CaptureConfig={"watch":[{"id":1,"alias":None}]}
+bad_plain_alias:s.SignalTarget={"id":1,"alias":"test"}
+def bad_name(sg:s.EdgeSignalSummary)->int: return sg["display_name"]
+def bad_memory(p:s.Project)->None: p.render("frame.png",memory_views=[{"target":{"id":1},"address":"0"}])
+bad_ram:s.MemoryView={"target":{"label":"RAM"},"address":0}
+def bad_visible(r:s.RenderResult)->str: return r["visible_overlay_counts"]["total"]
+def bad_clipped(r:s.RenderResult)->str: return r["clipped_captions"]
+def bad_omitted(r:s.RenderResult)->str: return r["omitted_overlays"]
+def bad_id(n:s.NetEndpoint)->int: return s.net_id(n)
+def bad_explain(sim:s.Simulation)->None: sim.explain(1,detail="tiny")
+def summary_graph(sim:s.Simulation)->None: print(sim.explain(1,detail="summary")["nodes"])
+def full_graph(sim:s.Simulation)->None: print(sim.explain(1)["boundaries"])
+bad_opts:s.ExplanationOptions={"detail":"compact"}
+def bad_finding(f:s.ExplanationFinding)->None: f["finding"]="other"
+def bad_values(b:s.ExplanationBoundary)->None: b["resolved_values"]=["bad"]
+bad_budget:s.SuggestedBudget={"max_depth":4}
 bad_scan:s.CaptureConfig={"scope":"all"}
 bad_changes:s.CaptureConfig={"abnormal_changes":1}
 bad_edges:s.CaptureConfig={"edge_summary":1}
