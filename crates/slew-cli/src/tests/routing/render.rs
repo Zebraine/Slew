@@ -47,7 +47,14 @@ fn plain_png_is_unchanged_and_focus_unions_component_net_region_and_markers() {
     )
     .unwrap();
     let plain = render(&mut board, json!({}));
-    assert!(plain.get("overlay_counts").is_none());
+    for key in [
+        "overlay_counts",
+        "visible_overlay_counts",
+        "omitted_overlays",
+        "clipped_captions",
+    ] {
+        assert!(plain.get(key).is_none());
+    }
     assert_eq!(
         fs::read(board.dir.0.join("frame.png")).unwrap(),
         baseline.png
@@ -155,6 +162,7 @@ fn layout_marker_counts_match_metrics_in_both_themes_and_label_modes() {
                 json!({"theme":theme,"viewport":frame,"overlays":overlays}),
             );
             assert_eq!(result["overlay_counts"][kind], expected);
+            assert_eq!(result["visible_overlay_counts"], result["overlay_counts"]);
             assert_eq!(result["overlay_counts"]["total"], expected);
             assert_ne!(plain["sha256"], result["sha256"], "{kind}");
             total += expected;
@@ -270,4 +278,45 @@ fn render_rejects_empty_conflicting_and_malformed_sources_without_publishing() {
         .unwrap_err();
     assert_eq!(err.code, "invalid_arguments");
     assert_eq!(err.details["available_ports"], json!(["io"]));
+}
+
+#[test]
+fn b3_cropped_markers_count_partial_shapes_and_cut_off_captions() {
+    let mut board = Board::new();
+    board
+        .patch(
+            json!([
+                {"op":"add_component","circuit":1,"kind":"Pin","position":[300,0]},
+                {"op":"add_raw_wire","circuit":1,"from":[-100,50],"to":[400,50]},
+                {"op":"add_raw_wire","circuit":1,"from":[50,-50],"to":[50,150]},
+                {"op":"add_raw_wire","circuit":1,"from":[250,-50],"to":[250,150]}
+            ]),
+            false,
+        )
+        .unwrap();
+    let overlays = json!({"layout":["crossing_points"],"highlight_components":[{"id":1}],
+        "highlight_boxes":[{"bounds":[[90,5],[120,30]],"label":"partial badge"},
+            {"bounds":[[20,65],[60,90]],"label":"inside"}]});
+    let crop = render(
+        &mut board,
+        json!({"focus":{"region":[[0,0],[100,100]]},"padding":0,
+        "overlays":overlays,"scale":1.25,"zoom":2}),
+    );
+    assert_eq!(viewport(&crop), [[0., 0.], [100., 100.]]);
+    assert_eq!(crop["overlay_counts"]["total"], 5);
+    let shown = &crop["visible_overlay_counts"];
+    assert_eq!(shown["total"], 3);
+    assert_eq!(shown["highlight_components"], 0);
+    assert_eq!(shown["crossing_points"], 1);
+    assert_eq!(shown["highlight_boxes"], 2);
+    assert_eq!(crop["omitted_overlays"], 2);
+    assert_eq!(crop["clipped_captions"], 1);
+    let all = render(
+        &mut board,
+        json!({"focus":{"diagnostics":true},"overlays":overlays}),
+    );
+    assert_eq!(all["overlay_counts"], crop["overlay_counts"]);
+    assert_eq!(all["visible_overlay_counts"], all["overlay_counts"]);
+    assert_eq!(all["omitted_overlays"], 0);
+    assert_eq!(all["clipped_captions"], 0);
 }

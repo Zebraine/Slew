@@ -54,7 +54,7 @@ pub(super) struct Focus {
     diagnostics: bool,
 }
 
-#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
     OverlappingComponents,
@@ -114,6 +114,78 @@ pub(super) struct Counts {
     highlight_nets: usize,
     highlight_boxes: usize,
     total: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Category {
+    Layout(Kind),
+    ElectricalError,
+    ElectricalWarning,
+    Component,
+    Net,
+    Box,
+}
+
+impl Counts {
+    fn add(&mut self, category: Category) {
+        let count = match category {
+            Category::Layout(kind) => match kind {
+                Kind::OverlappingComponents => &mut self.overlapping_components,
+                Kind::WireBodyCollisions => &mut self.wire_body_collisions,
+                Kind::BoundaryHuggingWires => &mut self.boundary_hugging_wires,
+                Kind::DanglingWireEnds => &mut self.dangling_wire_ends,
+                Kind::UnconnectedPorts => &mut self.unconnected_ports,
+                Kind::CrossingPoints => &mut self.crossing_points,
+                Kind::LabelOverlaps => &mut self.label_overlaps,
+                Kind::WireLabelCollisions => &mut self.wire_label_collisions,
+            },
+            Category::ElectricalError => &mut self.electrical_errors,
+            Category::ElectricalWarning => &mut self.electrical_warnings,
+            Category::Component => &mut self.highlight_components,
+            Category::Net => &mut self.highlight_nets,
+            Category::Box => &mut self.highlight_boxes,
+        };
+        *count += 1;
+        self.total += 1;
+    }
+}
+
+// Keep CLI categories in paint order alongside the renderer's geometry.
+#[derive(Default)]
+struct Markers {
+    shapes: Vec<Overlay>,
+    categories: Vec<Category>,
+}
+
+impl Markers {
+    fn push(&mut self, category: Category, shape: Overlay) {
+        self.shapes.push(shape);
+        self.categories.push(category);
+    }
+
+    fn extend(&mut self, kind: Kind, shapes: impl Iterator<Item = Overlay>) {
+        for shape in shapes {
+            self.push(Category::Layout(kind), shape);
+        }
+    }
+}
+
+pub(super) struct Categories(Vec<Category>);
+
+impl Categories {
+    pub(super) fn counts(&self, visible: &[bool]) -> (Counts, Counts, usize) {
+        assert_eq!(self.0.len(), visible.len());
+        let mut all = Counts::default();
+        let mut shown = Counts::default();
+        for (&category, &inside) in self.0.iter().zip(visible) {
+            all.add(category);
+            if inside {
+                shown.add(category);
+            }
+        }
+        let omitted = all.total - shown.total;
+        (all, shown, omitted)
+    }
 }
 
 fn point([x, y]: [i32; 2]) -> PointF {
@@ -182,23 +254,24 @@ impl Overlays {
         &self,
         circuit: &Circuit,
         fonts: &OnceLock<Fonts>,
-        out: &mut Vec<Overlay>,
-        counts: &mut Counts,
+        out: &mut Markers,
     ) -> Result<()> {
         // Process each category once, in a stable paint order independent of request order.
         let wants = |kind| self.layout.contains(&kind);
         if self.layout.iter().any(|kind| !kind.uses_labels()) {
             let layout = circuit.layout_diagnostics();
             if wants(Kind::OverlappingComponents) {
-                counts.overlapping_components = layout.overlapping_components.len();
                 for item in layout.overlapping_components {
                     let [a, b] = item.bounds.map(point);
-                    out.push(box_marker(RectF::from_min_max(a, b), Style::Collision));
+                    out.push(
+                        Category::Layout(Kind::OverlappingComponents),
+                        box_marker(RectF::from_min_max(a, b), Style::Collision),
+                    );
                 }
             }
             if wants(Kind::WireBodyCollisions) {
-                counts.wire_body_collisions = layout.wire_body_collisions.len();
                 out.extend(
+                    Kind::WireBodyCollisions,
                     layout
                         .wire_body_collisions
                         .into_iter()
@@ -206,8 +279,8 @@ impl Overlays {
                 );
             }
             if wants(Kind::BoundaryHuggingWires) {
-                counts.boundary_hugging_wires = layout.boundary_hugging_wires.len();
                 out.extend(
+                    Kind::BoundaryHuggingWires,
                     layout
                         .boundary_hugging_wires
                         .into_iter()
@@ -219,8 +292,8 @@ impl Overlays {
                 );
             }
             if wants(Kind::DanglingWireEnds) {
-                counts.dangling_wire_ends = layout.dangling_wire_ends.len();
                 out.extend(
+                    Kind::DanglingWireEnds,
                     layout
                         .dangling_wire_ends
                         .into_iter()
@@ -228,8 +301,8 @@ impl Overlays {
                 );
             }
             if wants(Kind::UnconnectedPorts) {
-                counts.unconnected_ports = layout.unconnected_ports.len();
                 out.extend(
+                    Kind::UnconnectedPorts,
                     layout
                         .unconnected_ports
                         .into_iter()
@@ -237,8 +310,8 @@ impl Overlays {
                 );
             }
             if wants(Kind::CrossingPoints) {
-                counts.crossing_points = layout.crossing_points.len();
                 out.extend(
+                    Kind::CrossingPoints,
                     layout
                         .crossing_points
                         .into_iter()
@@ -255,14 +328,18 @@ impl Overlays {
             if wants(Kind::LabelOverlaps) {
                 for (_, _, bounds) in labels.overlaps() {
                     let [a, b] = bounds.map(point);
-                    out.push(box_marker(RectF::from_min_max(a, b), Style::Collision));
-                    counts.label_overlaps += 1;
+                    out.push(
+                        Category::Layout(Kind::LabelOverlaps),
+                        box_marker(RectF::from_min_max(a, b), Style::Collision),
+                    );
                 }
             }
             if wants(Kind::WireLabelCollisions) {
                 for (_, _, [from, to]) in labels.collisions() {
-                    out.push(collision(from, to));
-                    counts.wire_label_collisions += 1;
+                    out.push(
+                        Category::Layout(Kind::WireLabelCollisions),
+                        collision(from, to),
+                    );
                 }
             }
         }
@@ -270,13 +347,7 @@ impl Overlays {
     }
 }
 
-fn electrical(
-    doc: &Session,
-    owner: Id,
-    circuit: &Circuit,
-    out: &mut Vec<Overlay>,
-    counts: &mut Counts,
-) -> Result<()> {
+fn electrical(doc: &Session, owner: Id, circuit: &Circuit, out: &mut Markers) -> Result<()> {
     let check = doc
         .inspecting()
         .check(Some(&owner.into()), None, CheckScope::Definition)?;
@@ -285,21 +356,20 @@ fn electrical(
         if finding["circuit_id"] != owner {
             continue;
         }
-        let (style, count) = if finding["severity"] == "error" {
-            (Style::Error, &mut counts.electrical_errors)
+        let (style, category) = if finding["severity"] == "error" {
+            (Style::Error, Category::ElectricalError)
         } else {
-            (Style::Warning, &mut counts.electrical_warnings)
+            (Style::Warning, Category::ElectricalWarning)
         };
         for id in finding["components"].as_array().expect("check components") {
             let Some(c) = id.as_u64().and_then(|id| components.get(&id)) else {
                 continue;
             };
             if let Some(port) = finding["port"].as_u64() {
-                out.push(ring(pos(c.ports()[port as usize]), style));
+                out.push(category, ring(pos(c.ports()[port as usize]), style));
             } else {
-                out.push(box_marker(visual(c), style));
+                out.push(category, box_marker(visual(c), style));
             }
-            *count += 1;
         }
     }
     Ok(())
@@ -336,7 +406,7 @@ pub(super) fn prepare(
     focus: Option<Focus>,
     overlays: Option<Overlays>,
     options: &mut RenderOptions,
-) -> Result<Option<Counts>> {
+) -> Result<Option<Categories>> {
     if focus.is_none() && overlays.is_none() {
         return Ok(None);
     }
@@ -353,8 +423,7 @@ pub(super) fn prepare(
         overlays.validate()?;
     }
     let overlays = overlays.unwrap_or_default();
-    let out = &mut options.overlays;
-    let mut counts = Counts::default();
+    let mut out = Markers::default();
     let mut bounds = focus.region.map_or(RectF::EMPTY, |r| r.0);
     let targets = |refs: &[Reference]| {
         if refs.is_empty() {
@@ -381,11 +450,14 @@ pub(super) fn prepare(
                 bounds.extend_with(to);
             }
             if mark.contains(&net) {
-                out.push(Overlay::Segment {
-                    from,
-                    to,
-                    style: Style::Net,
-                });
+                out.push(
+                    Category::Net,
+                    Overlay::Segment {
+                        from,
+                        to,
+                        style: Style::Net,
+                    },
+                );
             }
         }
         for terminal in nets.terminals {
@@ -393,10 +465,9 @@ pub(super) fn prepare(
                 selected.insert(terminal.component.id);
             }
             if mark.contains(&terminal.net) {
-                out.push(ring(pos(terminal.point), Style::Net));
+                out.push(Category::Net, ring(pos(terminal.point), Style::Net));
             }
         }
-        counts.highlight_nets = out.len();
     }
     if !selected.is_empty() || !highlights.is_empty() {
         let geometry = LabelMode::Measured.geometry(fonts);
@@ -413,27 +484,28 @@ pub(super) fn prepare(
                 bounds = bounds.union(rect);
             }
             if highlights.contains(&c.id) {
-                out.push(box_marker(rect, Style::Focus));
-                counts.highlight_components += 1;
+                out.push(Category::Component, box_marker(rect, Style::Focus));
             }
         }
     }
-    overlays.diagnostics(circuit, fonts, out, &mut counts)?;
+    overlays.diagnostics(circuit, fonts, &mut out)?;
     if overlays.electrical {
-        electrical(doc, owner, circuit, out, &mut counts)?;
+        electrical(doc, owner, circuit, &mut out)?;
     }
-    counts.highlight_boxes = overlays.highlight_boxes.len();
     for b in overlays.highlight_boxes {
-        out.push(Overlay::Box {
-            bounds: b.bounds.0,
-            style: Style::Keepout,
-            label: b.label,
-        });
+        out.push(
+            Category::Box,
+            Overlay::Box {
+                bounds: b.bounds.0,
+                style: Style::Keepout,
+                label: b.label,
+            },
+        );
     }
-    counts.total = out.len();
+    options.overlays = out.shapes;
     if focus.diagnostics {
-        let rect =
-            overlay_bounds(out, fonts.get_or_init(Fonts::default).clone()).ok_or_else(|| {
+        let rect = overlay_bounds(&options.overlays, fonts.get_or_init(Fonts::default).clone())
+            .ok_or_else(|| {
                 Error::invalid("focus.diagnostics requires overlays with at least one marker.")
             })?;
         bounds = bounds.union(rect);
@@ -446,5 +518,5 @@ pub(super) fn prepare(
         }
         options.world_bounds = Some(bounds);
     }
-    Ok(annotated.then_some(counts))
+    Ok(annotated.then_some(Categories(out.categories)))
 }

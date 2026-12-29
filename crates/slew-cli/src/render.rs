@@ -161,7 +161,7 @@ impl Render {
             None
         };
         let fonts = &service.cache.fonts;
-        let counts = annotations::prepare(doc, fonts, self.focus, self.overlays, &mut options)?;
+        let categories = annotations::prepare(doc, fonts, self.focus, self.overlays, &mut options)?;
         let image = render_project_png_with_fonts(
             &doc.project,
             view.as_ref(),
@@ -175,8 +175,12 @@ impl Render {
         result["height"] = image.height.into();
         let rect = image.world_viewport;
         result["world_viewport"] = json!([[rect.min.x, rect.min.y], [rect.max.x, rect.max.y]]);
-        if let Some(counts) = counts {
+        if let Some(categories) = categories {
+            let (counts, visible, omitted) = categories.counts(&image.visible_overlays);
             result["overlay_counts"] = json!(counts);
+            result["visible_overlay_counts"] = json!(visible);
+            result["omitted_overlays"] = omitted.into();
+            result["clipped_captions"] = image.clipped_captions.into();
         }
         result["circuit_id"] = image.circuit_id.into();
         result["circuit_name"] = image.circuit_name.into();
