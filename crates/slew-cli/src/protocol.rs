@@ -231,7 +231,7 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
             if edit && map.contains_key("op") {
                 if matches!(
                     value["op"].as_str(),
-                    Some("disconnect_net" | "reroute_nets")
+                    Some("disconnect_net" | "reroute_nets" | "synthesize_circuit")
                 ) && map.contains_key("circuit_agent_id")
                     && ["circuit", "circuit_alias", "owner_agent_id"]
                         .iter()
@@ -259,6 +259,17 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                     continue;
                 }
                 let child = format!("{path}.{key}");
+                if edit
+                    && value["op"] == "synthesize_circuit"
+                    && matches!(key.as_str(), "table" | "expressions")
+                {
+                    // Output names are opaque even when they spell protocol fields.
+                    named(item, &child)?;
+                    for (name, column) in item.as_object().unwrap() {
+                        check("", column, "", &format!("{child}.{name}"))?;
+                    }
+                    continue;
+                }
                 if edit && field == "appearance" {
                     match key.as_str() {
                         "kind" if item == "default" && map.len() == 1 => (),

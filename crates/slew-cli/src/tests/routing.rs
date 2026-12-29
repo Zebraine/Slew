@@ -11,6 +11,7 @@ mod selective;
 mod strict;
 mod subcircuits;
 mod symbols;
+mod synthesis;
 
 struct Board {
     service: Service,

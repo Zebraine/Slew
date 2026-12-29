@@ -8,6 +8,7 @@ mod diff_fields;
 mod extract;
 mod geometry;
 mod layout;
+mod synthesis;
 use super::{
     Session, edit,
     ids::BatchIds,
@@ -164,6 +165,7 @@ pub enum ProjectOp {
         target: Reference,
     },
     LayoutCircuit(layout::Layout),
+    SynthesizeCircuit(synthesis::Spec),
     RouteNets(connect::Batch),
     DisconnectNet(connect::Disconnect),
     RerouteNets(connect::Reroute),
@@ -581,6 +583,7 @@ impl ProjectOp {
                 layout.apply(project, aliases, change, ids, previous)?;
                 pin_edit = true;
             }
+            SynthesizeCircuit(spec) => spec.apply(project, aliases, ids, &mut result)?,
             RouteNets(batch) => batch.apply(project, aliases, ids, &mut result)?,
             DisconnectNet(op) => op.apply(project, aliases, ids, &mut result, previous)?,
             RerouteNets(op) => {
@@ -727,6 +730,7 @@ impl ProjectOp {
                         ..
                     }
                     | ExtractSubcircuit(_)
+                    | SynthesizeCircuit(_)
                     | AutoPartition(_)
                     | RenameCircuit { .. }
             )
@@ -736,7 +740,7 @@ impl ProjectOp {
                     .circuit(owner)
                     .is_some_and(|d| d.circuit.appearance.is_some());
             for cid in ids.journal.changed_interfaces(project) {
-                if custom_pin_edit {
+                if custom_pin_edit || matches!(self, SynthesizeCircuit(_)) {
                     result.fixed_parents.insert(cid);
                 }
                 ids.sync_wires(cid, &project.circuit(cid).unwrap().circuit);
@@ -1140,6 +1144,7 @@ fn preview(
         matches!(
             op,
             ProjectOp::ExtractSubcircuit(_)
+                | ProjectOp::SynthesizeCircuit(_)
                 | ProjectOp::AutoPartition(_)
                 | ProjectOp::AddComponent {
                     circuit_id: Some(_),
@@ -1214,10 +1219,10 @@ impl Session {
             .map_err(|e| journal::request(e, "precondition", "guard"))?;
         if inspect
             .iter()
-            .any(|field| !matches!(field.as_str(), "check" | "metrics" | "diff"))
+            .any(|field| !matches!(field.as_str(), "check" | "metrics" | "diff" | "netlist"))
         {
             return Err(journal::request(
-                Error::invalid("Plans support diff, check and metrics inspections."),
+                Error::invalid("Plans support diff, check, metrics and netlist inspections."),
                 "inspection",
                 "inspect",
             ));
@@ -1226,6 +1231,7 @@ impl Session {
             ops.last(),
             Some(
                 ProjectOp::LayoutCircuit(_)
+                    | ProjectOp::SynthesizeCircuit(_)
                     | ProjectOp::AutoPartition(_)
                     | ProjectOp::ExtractSubcircuit(_)
             )
@@ -1236,7 +1242,7 @@ impl Session {
             return Err(applying(
                 field_error(
                     "op",
-                    "Plan a layout, extraction, partition, appearance, disconnect or reroute operation.",
+                    "Plan a layout, synthesis, extraction, partition, appearance, disconnect or reroute operation.",
                 ),
                 ops.len().saturating_sub(1),
             ));
