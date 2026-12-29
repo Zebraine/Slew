@@ -1124,6 +1124,13 @@ class WireBodyCollision(_WireEnds):
     component_id: int
 
 
+class BoundaryHuggingWire(_WireEnds):
+    """A segment following a component outline, including its own port face."""
+
+    wire_id: int
+    component_id: int
+
+
 class DanglingWireEnd(TypedDict):
     """A wire endpoint with no other wire or port at its position."""
 
@@ -1220,6 +1227,7 @@ class LayoutDiagnostics(_LayoutDiagnosticsDetails):
 
     overlapping_components: list[ComponentOverlap]
     wire_body_collisions: list[WireBodyCollision]
+    boundary_hugging_wires: list[BoundaryHuggingWire]
     dangling_wire_ends: list[DanglingWireEnd]
     unconnected_ports: list[UnconnectedPort]
     crossing_points: list[CrossingPoint]
@@ -1249,6 +1257,7 @@ class MetricsTotals(_Geometry):
     circuits: int
     overlapping_components: int
     wire_body_collisions: int
+    boundary_hugging_wires: int
     dangling_wire_ends: int
     unconnected_ports: int
 
@@ -1277,7 +1286,7 @@ class MetricsResult(TypedDict):
 
 
 class RouteSummary(TypedDict):
-    """Batch routing outcomes and additions counted before final normalization."""
+    """Batch additions before normalization and new open ends after normalization."""
 
     routed_wire: int
     routed_tunnel: int
@@ -1285,6 +1294,7 @@ class RouteSummary(TypedDict):
     total_wires_added: int
     total_tunnels_added: int
     total_crossings: int
+    dangling_ends_added: int
 
 
 class HardLimits(TypedDict, total=False):
@@ -1365,7 +1375,14 @@ class _Lane(TypedDict, total=False):
     lane_coordinate: int
 
 
-class RouteOutcome(_Evidence, _Lane):
+class _RouteEnds(TypedDict):
+    """Open ends introduced by this operation on the normalized sheet."""
+
+    new_dangling_ends: list[DanglingWireEnd]
+    dangling_ends_added: int
+
+
+class RouteOutcome(_Evidence, _Lane, _RouteEnds):
     """Result for one requested net, in request order."""
 
     name: str | None
@@ -2012,7 +2029,7 @@ class _GuideFields(TypedDict, total=False):
     corner: RouteCorner
 
 
-class _Connection(_Evidence, _Wiring, _SinglePolicy, _GuideFields, _Avoidance):
+class _Connection(_RouteEnds, _Evidence, _Wiring, _SinglePolicy, _GuideFields, _Avoidance):
     """One planned connection."""
 
     mode: Literal["wire", "tunnel", "already_connected"]
@@ -2035,6 +2052,7 @@ class _NetFields(TypedDict, total=False):
     allow_reverse: bool
     name_mode: Literal["automatic", "exact"]
     hard_limits: HardLimits
+    forbid_dangling: bool
     explain: bool
 
 
@@ -2055,6 +2073,7 @@ class _Order(_Avoidance, total=False):
     """Request indices in the chosen routing order."""
 
     explain: bool
+    forbid_dangling: bool
     order: Literal["request", "optimized"]
     routing_order: list[int]
 
@@ -2065,7 +2084,7 @@ class _BundleFields(TypedDict, total=False):
     bundles: list[RouteBundle]
 
 
-class RouteNetsChange(_Wiring, _Order, _BundleFields):
+class RouteNetsChange(_RouteEnds, _Wiring, _Order, _BundleFields):
     """Batch route results in request order."""
 
     op: Literal["route_nets"]
@@ -2120,7 +2139,7 @@ class ReroutedNet(RouteOutcome):
     net_id: int
 
 
-class RerouteNetsChange(_Wiring, _NetRemoval, _Order, _PinEffects):
+class RerouteNetsChange(_RouteEnds, _Wiring, _NetRemoval, _Order, _PinEffects):
     """Atomic placements, skipped net IDs and complete routing results."""
 
     op: Literal["reroute_nets"]
@@ -2968,6 +2987,7 @@ WorldBounds: TypeAlias = Sequence[Sequence[float]]
 LayoutOverlayKind: TypeAlias = Literal[
     "overlapping_components",
     "wire_body_collisions",
+    "boundary_hugging_wires",
     "dangling_wire_ends",
     "unconnected_ports",
     "crossing_points",
@@ -3013,6 +3033,7 @@ class OverlayCounts(TypedDict):
 
     overlapping_components: int
     wire_body_collisions: int
+    boundary_hugging_wires: int
     dangling_wire_ends: int
     unconnected_ports: int
     crossing_points: int
@@ -4118,6 +4139,44 @@ class PlacementFailure(AttemptEvidence, total=False):
     radius: int
 
 
+class StubBlocker(TypedDict):
+    """The obstruction on a tunnel stub's first grid step."""
+
+    reason: str
+    component_id: int | None
+    wire_id: int | None
+    point: list[int]
+
+
+StubStatus: TypeAlias = Literal["free"] | StubBlocker
+
+
+class StubDirections(TypedDict):
+    """Immediate stub clearance by world direction."""
+
+    east: StubStatus
+    south: StubStatus
+    west: StubStatus
+    north: StubStatus
+
+
+class _StubEscape(TypedDict, total=False):
+    """Smallest clear longer stub found by the diagnostic probe."""
+
+    min_clear_offset: int
+    clear_direction: Facing
+
+
+class StubSummary(_StubEscape):
+    """Failing terminal and local escape directions before the trial log."""
+
+    component: int
+    port: int
+    point: list[int]
+    directions: StubDirections
+    free_directions: list[Facing]
+
+
 class RouteFailure(AttemptEvidence, _Lane, total=False):
     """Available evidence depends on the routing phase and failure kind."""
 
@@ -4155,6 +4214,9 @@ class RouteFailure(AttemptEvidence, _Lane, total=False):
     blocked_nets: list[int]
     reason: str
     search: RouteSearch
+    stub: StubSummary
+    dangling_ends: list[DanglingWireEnd]
+    suggested_trunk: dict[Literal["x", "y"], int] | list[list[int]]
 
 
 class SegmentWitness(_WireEnds):
@@ -4268,6 +4330,7 @@ class RoutingOptions(_RoutingLimits, _Avoidance, total=False):
 
     tunnel_policy: TunnelPolicy
     zero_tunnel: bool
+    forbid_dangling: bool
     preset: RoutingPreset
     congestion_passes: int
 
@@ -4309,6 +4372,7 @@ class RoutingPolicy:
     zero_tunnel: bool = False
     avoid_labels: LabelAvoidance = "none"
     keepouts: Sequence[KeepoutRect] | None = None
+    forbid_dangling: bool = False
 
     def to_dict(self) -> RoutingOptions:
         """Serialize policy fields and omit unset thresholds."""
@@ -4327,6 +4391,8 @@ class RoutingPolicy:
             result["avoid_labels"] = self.avoid_labels
         if self.keepouts is not None:
             result["keepouts"] = self.keepouts
+        if self.forbid_dangling:
+            result["forbid_dangling"] = True
         if self.zero_tunnel:
             result["zero_tunnel"] = True
         return result
@@ -5443,6 +5509,7 @@ class _NetControls(TypedDict, total=False):
     tap_search: TapSearch
     allow_reverse: bool
     hard_limits: HardLimits
+    forbid_dangling: bool
 
 
 class _NetOptions(Guide, _NetControls, total=False):
@@ -5577,6 +5644,7 @@ class _LabelInput(TypedDict, total=False):
 class _RouteBatch(_Avoidance, total=False):
     """Fields for route batch."""
 
+    forbid_dangling: bool
     order: Literal["request", "optimized"]
     policy: RoutingOptions
     explain: bool
@@ -7197,6 +7265,7 @@ class PatchBuilder:
         explain: bool | None = None,
         avoid_labels: LabelAvoidance | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
     ) -> PatchBuilder:
         """Connect two endpoint mappings via waypoints or a trunk. Returns this builder."""
         return self._add(
@@ -7205,6 +7274,7 @@ class PatchBuilder:
             **{"from": source, "to": target},
             avoid_labels=avoid_labels,
             keepouts=keepouts,
+            forbid_dangling=forbid_dangling,
             root=root,
             taps=taps,
             tap_search=tap_search,
@@ -7239,6 +7309,7 @@ class PatchBuilder:
         corner: RouteCorner | None = None,
         avoid_labels: LabelAvoidance | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
     ) -> PatchBuilder:
         """Route 2–64 endpoints along an optional trunk. Waypoints require two endpoints."""
         return self._add(
@@ -7246,6 +7317,7 @@ class PatchBuilder:
             owner,
             avoid_labels=avoid_labels,
             keepouts=keepouts,
+            forbid_dangling=forbid_dangling,
             root=root,
             taps=taps,
             tap_search=tap_search,
@@ -7361,6 +7433,7 @@ class PatchBuilder:
         explain: bool | None = None,
         avoid_labels: LabelAvoidance | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
     ) -> PatchBuilder:
         """Move components and reroute their nets plus any explicit selections."""
 
@@ -7379,6 +7452,7 @@ class PatchBuilder:
         explain: bool | None = None,
         avoid_labels: LabelAvoidance | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
     ) -> PatchBuilder:
         """Move components and reroute their nets plus any explicit selections."""
 
@@ -7397,6 +7471,7 @@ class PatchBuilder:
         explain: bool | None = None,
         avoid_labels: LabelAvoidance | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
     ) -> PatchBuilder:
         """Move components and reroute their nets plus any explicit selections."""
 
@@ -7414,6 +7489,7 @@ class PatchBuilder:
         explain: bool | None = None,
         avoid_labels: LabelAvoidance | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
     ) -> PatchBuilder:
         """Move components and reroute their nets plus any explicit selections."""
         return self._add(
@@ -7421,6 +7497,7 @@ class PatchBuilder:
             owner,
             avoid_labels=avoid_labels,
             keepouts=keepouts,
+            forbid_dangling=forbid_dangling,
             endpoints=endpoints,
             components=components,
             moves=moves,
@@ -7443,6 +7520,7 @@ class PatchBuilder:
         bundles: Sequence[RouteBundle] | None = None,
         avoid_labels: LabelAvoidance | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
     ) -> PatchBuilder:
         """Route ordinary nets and optional ordered bundles together."""
 
@@ -7458,6 +7536,7 @@ class PatchBuilder:
         bundles: Sequence[RouteBundle],
         avoid_labels: LabelAvoidance | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
     ) -> PatchBuilder:
         """Route ordered bundle lanes, optionally after ordinary nets."""
 
@@ -7472,6 +7551,7 @@ class PatchBuilder:
         bundles: Sequence[RouteBundle] | None = None,
         avoid_labels: LabelAvoidance | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
     ) -> PatchBuilder:
         """Route ordinary nets and optional ordered bundles together."""
         return self._add(
@@ -7483,6 +7563,7 @@ class PatchBuilder:
             bundles=bundles,
             avoid_labels=avoid_labels,
             keepouts=keepouts,
+            forbid_dangling=forbid_dangling,
             policy=policy.to_dict() if isinstance(policy, RoutingPolicy) else policy,
         )
 
@@ -7927,6 +8008,7 @@ class NetSpec:
     allow_reverse: bool | None = None
     name_mode: Literal["automatic", "exact"] | None = None
     hard_limits: HardLimits | None = None
+    forbid_dangling: bool | None = None
 
 
 Net: TypeAlias = NetSpec | Sequence[PortRef]
@@ -7942,6 +8024,7 @@ class _SheetBundleWire(TypedDict, total=False):
     tap_search: TapSearch
     allow_reverse: Literal[False]
     hard_limits: HardLimits
+    forbid_dangling: bool
 
 
 class SheetBundleNet(_SheetBundleWire):
@@ -8799,11 +8882,12 @@ class CircuitBuilder:
         corner: RouteCorner | None = None,
         avoid_labels: LabelAvoidance | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
     ) -> None:
         """Connect two ports through up to 32 waypoints or along a shared trunk.
 
         Guided routing can detour and favors the specified initial axis per leg.
-        Direct routing enforces hv or vh. Auto tries hv first, then vh if blocked.
+        Direct routing enforces hv or vh. Auto prefers clear outlines and outward port exits.
         """
         self._patch.connect_ports(
             self._endpoint(src),
@@ -8811,6 +8895,7 @@ class CircuitBuilder:
             owner=self.selector,
             avoid_labels=avoid_labels,
             keepouts=keepouts,
+            forbid_dangling=forbid_dangling,
             root=self._endpoint(root) if root else None,
             taps=self._taps(taps),
             tap_search=tap_search,
@@ -8847,12 +8932,14 @@ class CircuitBuilder:
         corner: RouteCorner | None = None,
         avoid_labels: LabelAvoidance | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
     ) -> None:
         """Connect 2–64 terminals along an optional trunk. Waypoints require two terminals."""
         self._patch.connect_net(
             self._endpoints(endpoints),
             avoid_labels=avoid_labels,
             keepouts=keepouts,
+            forbid_dangling=forbid_dangling,
             root=self._endpoint(root) if root else None,
             taps=self._taps(taps),
             tap_search=tap_search,
@@ -9064,6 +9151,7 @@ class CircuitBuilder:
         explain: bool | None = None,
         avoid_labels: LabelAvoidance | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
     ) -> None:
         """Move components and reroute their nets plus any explicit selections."""
 
@@ -9081,6 +9169,7 @@ class CircuitBuilder:
         explain: bool | None = None,
         avoid_labels: LabelAvoidance | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
     ) -> None:
         """Move components and reroute their nets plus any explicit selections."""
 
@@ -9098,6 +9187,7 @@ class CircuitBuilder:
         explain: bool | None = None,
         avoid_labels: LabelAvoidance | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
     ) -> None:
         """Move components and reroute their nets plus any explicit selections."""
 
@@ -9114,6 +9204,7 @@ class CircuitBuilder:
         explain: bool | None = None,
         avoid_labels: LabelAvoidance | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
     ) -> None:
         """Move components and reroute their nets plus any explicit selections."""
         self._patch._add(
@@ -9121,6 +9212,7 @@ class CircuitBuilder:
             self.selector,
             avoid_labels=avoid_labels,
             keepouts=keepouts,
+            forbid_dangling=forbid_dangling,
             endpoints=endpoints,
             components=components,
             moves=moves,
@@ -9142,6 +9234,7 @@ class CircuitBuilder:
         bundles: Sequence[SheetRouteBundle | RouteBundle] | None = None,
         avoid_labels: LabelAvoidance | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
     ) -> None:
         """Route ordinary nets and optional ordered bundles together."""
 
@@ -9156,6 +9249,7 @@ class CircuitBuilder:
         bundles: Sequence[SheetRouteBundle | RouteBundle],
         avoid_labels: LabelAvoidance | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
     ) -> None:
         """Route ordered bundle lanes, optionally after ordinary nets."""
 
@@ -9169,6 +9263,7 @@ class CircuitBuilder:
         bundles: Sequence[SheetRouteBundle | RouteBundle] | None = None,
         avoid_labels: LabelAvoidance | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
+        forbid_dangling: bool | None = None,
     ) -> None:
         """Route ordinary nets and optional ordered bundles together."""
         def request(net: Net) -> NetRequest:
@@ -9184,6 +9279,7 @@ class CircuitBuilder:
                         allow_reverse=net.allow_reverse,
                         name_mode=net.name_mode,
                         hard_limits=net.hard_limits,
+                        forbid_dangling=net.forbid_dangling,
                     )
                 )
                 fields.update(
@@ -9207,6 +9303,7 @@ class CircuitBuilder:
             explain=explain,
             avoid_labels=avoid_labels,
             keepouts=keepouts,
+            forbid_dangling=forbid_dangling,
         )
 
     def partition(

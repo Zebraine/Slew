@@ -96,7 +96,7 @@ fn bundled_sdk_and_stubs_match_and_run_standalone() {
         .arg("-c")
         .arg(
             r#"
-import ast, copy, hashlib, json, sys, typing
+import ast, copy, hashlib, inspect, json, sys, typing
 from pathlib import Path
 import slew as sdk
 
@@ -237,9 +237,13 @@ assert len(runtime["PatchBuilder.synthesize_circuit"]) == 4
 assert len(runtime["CircuitBuilder.synthesize"]) == 2
 assert len(runtime["Project.snapshot"]) == 2
 assert set(typing.get_args(sdk.LayoutOverlayKind)) == {
-    "overlapping_components", "wire_body_collisions", "dangling_wire_ends",
+    "overlapping_components", "wire_body_collisions", "boundary_hugging_wires", "dangling_wire_ends",
     "unconnected_ports", "crossing_points", "label_overlaps", "wire_label_collisions",
 }
+for layer in (sdk.PatchBuilder, sdk.CircuitBuilder):
+    for name in ("route_nets", "reroute_nets", "connect_net"):
+        assert "forbid_dangling" in inspect.signature(getattr(layer,name)).parameters
+assert sdk.RoutingPolicy.from_dict({"forbid_dangling":True}).to_dict()["forbid_dangling"]
 assert "world_viewport" in sdk.RenderResult.__required_keys__
 assert sdk.RenderResult.__optional_keys__ == {"overlay_counts"}
 with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", memory_limit_mib=256) as client:
@@ -2492,6 +2496,19 @@ def selective(project:s.Project, sheet:s.CircuitBuilder, change:s.PatchChange)->
         placement:s.ReroutePlacement=change["moved_components"][0]
         outcome:s.ReroutedNet=change["nets"][0]
         summary:s.RouteSummary=change["summary"]
+        added:int=summary["dangling_ends_added"]
+        new_ends:list[s.DanglingWireEnd]=outcome["new_dangling_ends"]
+        op_ends:list[s.DanglingWireEnd]=change["new_dangling_ends"]
+    sheet.route_nets([s.NetSpec([gate[0],gate[1]],forbid_dangling=True)],forbid_dangling=False)
+    sheet.connect(gate[0],gate[1],policy=s.RoutingPolicy(forbid_dangling=True))
+    sheet.reroute_nets(components=[gate],forbid_dangling=True,net_overrides=[{"endpoint":gate[0],"forbid_dangling":False}])
+def stub_failure(error:s.CliError)->None:
+    if "stub" in error.details:
+        stub:s.StubSummary=error.details["stub"]
+        status:s.StubStatus=stub["directions"]["north"]
+        dirs:list[s.Facing]=stub["free_directions"]
+    if "dangling_ends" in error.details:
+        end:s.DanglingWireEnd=error.details["dangling_ends"][0]
 p.update_appearance(1,bindings=[{"pin":{"alias":"in"},"position":(0,10)}],materialize_default=True)
 standard:s.PatchOp={"op":"update_appearance","circuit":1,"bindings":[{"pin":{"id":1},"position":[100,110]}]}
 regen:s.PlanOp={"op":"set_appearance","id":1,"replace_artwork":True,"require_all_pins":False}
@@ -2579,6 +2596,8 @@ def layout(project:s.Project,client:s.Client)->None:
     if "next_cursor" in circuit:
         page=project.metrics(1,net_cursor=circuit["next_cursor"],labels=mode)
     report:s.LayoutDiagnostics=circuit["layout"]
+    hug:s.BoundaryHuggingWire=report["boundary_hugging_wires"][0]
+    advisory:s.LayoutOverlayKind="boundary_hugging_wires"
     leg:s.CrossingLeg=report["crossing_points"][0]["legs"][0]
     if "labels" in report:
         labels:s.LabelReport=report["labels"]
@@ -2770,6 +2789,12 @@ p.connect_net([],keepouts=[(1,2)])
 p.layout_circuit(1,align=[{"axis":"x","edge":"left","members":[]}])
 p.layout_circuit(1,distribute=[{"axis":"y","mode":"distance","spacing":40,"members":[]}])
 s.RoutingPolicy(avoid_labels="exact")
+s.RoutingPolicy(forbid_dangling="no")
+p.route_nets(1,[],forbid_dangling=1)
+p.connect_net([],forbid_dangling="reject")
+s.NetSpec([],forbid_dangling=1)
+def bad_stub(stub:s.StubSummary)->None: side=stub["directions"]["up"]
+def bad_hug(hug:s.BoundaryHuggingWire)->None: point= hug["point"]
 def bad_lanes(sheet:s.CircuitBuilder)->None: sheet.route_nets()
 def bad_placement(sheet:s.CircuitBuilder)->None: sheet.layout(align=[{"axis":"x","members":[1,2]}])
 def bad_spacing(sheet:s.CircuitBuilder)->None: sheet.layout(distribute=[{"axis":"x","members":[]}])
