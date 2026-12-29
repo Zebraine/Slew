@@ -57,6 +57,38 @@ In both modes, relative service paths start at `--root` or the host working dire
 
 **Reopening a saved project.** Numeric circuit and component IDs are session-local. After `client.create(...)`, `project.save()` and a later `client.open(...)`, the same number can identify a different object. Use a persistent `agent_id`, an exact circuit name or a fresh snapshot. For a PC interface Pin sharing its label with a Tunnel, watch `{"label": "PC", "kind": "Pin"}` to disambiguate it.
 
+## Reuse a circuit library
+
+Choose `Client(library_config="preferences.json")` in a standalone script or launch a managed script with `slew-cli --library-config preferences.json run build.py`. The configured user store is optional for direct file imports. Use `client.library_catalog()` to browse host libraries or `project.library_catalog("circuit")` to include the project directory. A plugin can be registered with `project.add_library("input.wasm")` before placing tools.
+
+```python
+from slew import managed
+
+with managed() as ctx:
+    client = ctx.client
+    with client.create("cells.lrs", main="Block") as source:
+        with source.edit() as edit:
+            helper = edit.add_circuit("Helper")
+            helper.set_visibility("private")
+            edit.circuit(1).add_subcircuit(helper, (100, 100))
+        source.save()
+    with client.create("board.lrs", main="Main") as board:
+        imported = board.add_library("cells.lrs", circuits=["Block"])
+        block = next(c for c in imported["circuits"] if not c["transitive"])
+        with board.edit() as edit:
+            edit.circuit(1).add_subcircuit(block["id"], (200, 100))
+        board.export_bundle("board.lrsb", include_library_sources=True)
+        board.save()
+    print(client.bundle_inspect("board.lrsb")["circuits"])
+    copy = client.import_bundle("board.lrsb", "copy")
+    with client.open(copy["project_path"]) as project:
+        print(project.check_library_updates()["libraries"])
+```
+
+An empty selection imports all public circuits. Omit helpers from direct placement. The low-level equivalent of `helper.set_visibility("private")` is `patch.set_circuit_visibility("private", owner=...)`. Use `project.snapshot(fields=["libraries", "dependencies"])` to read source locks, origins and Wasm status.
+
+After upstream edits, review `project.check_library_updates("cells")`. Pass its revision as `guard={"revision": revision}` to `project.update_library("cells", guard=guard)`. For a breaking update, inspect `CliError.details["preview"]` before explicitly setting `allow_breaking=True`. To edit a local copy, call `project.detach_library("cells::Block")`. Add, update and detach all support `dry_run=True`. The [CLI transfer guide](cli.md#install-libraries-and-transfer-projects) covers global mode, source portability and overwrite behavior.
+
 ## Measure before placing
 
 `client.component_catalog()["kinds"]` lists names, aliases and writable properties. Use `client.catalog(kind="RAM", compact=True)` or `project.catalog(...)` for one built-in. Names and aliases ignore ASCII case. Compact schemas include functional defaults and omit `label`, `font` and `color`. Compare the default ports with the [separate RAM interface](cli.md#measure-a-component-before-placement) before wiring it.

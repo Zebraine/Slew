@@ -10,6 +10,8 @@ Run `slew-cli --help` to discover commands. Append `--help` at any level, for ex
 | --- | --- |
 | `inspect` | Read a file, check electrical diagnostics, list logical nets, measure a component or sheet, or browse component and Wasm catalogs. |
 | `sim` | Run a circuit, execute a test or batch, enumerate a truth table or compare two files. Each invocation starts fresh. |
+| `library` | Browse search tiers or install and remove native circuit libraries and ABI 5 plugins. |
+| `bundle` | Export, inspect or import a portable `.lrsb` project with its dependencies. |
 | `render` | Export a native schematic, symbol or live simulation frame as a PNG without a display server. |
 | `python` | Create an editor workspace or export the embedded Python SDK and type stubs. |
 | `run` | Execute a trusted Python 3.10+ script with the matching SDK and a private local connection. Pass script arguments after `--`. |
@@ -29,6 +31,26 @@ slew-cli run demo/circuit.py
 ```
 
 The counter reaches 3. The starter prints both input/output pairs and saves `demo/inverter.lrs`. See [Python authoring](python-sdk.md) for layout, routing and partition policies, typed results and editor setup. Run only trusted scripts. Python runs with your account’s permissions.
+
+## Install libraries and transfer projects
+
+Use a trusted preferences file to enable its sibling `libraries/` store. An explicit `--store DIR` selects a write destination for one command. Include that directory in the search configuration when reopening a globally installed project. Store writes and user-selected paths obey `--root`. Bundle export also checks the dependency bytes it reads against this boundary.
+
+```sh
+slew-cli --library-config preferences.json library paths
+slew-cli --library-config preferences.json library install cells.lrs
+slew-cli --library-config preferences.json library list --kind circuit
+slew-cli library install plugins/input/input.wasm --store shared
+slew-cli bundle export board.lrs --output board.lrsb --include-library-sources
+slew-cli bundle inspect board.lrsb
+slew-cli bundle import board.lrsb --output local
+slew-cli --library-config preferences.json bundle import board.lrsb --output global --dependencies global --project-name copy.lrs
+slew-cli --library-config preferences.json library remove cells.lrs
+```
+
+`library list` returns `libraries` in search order and per-file `errors`. Omit `--kind` for both types. Circuit entries list public definitions, Pin counts and plugin requirements. Plugin entries list validated tool IDs. Installation validates one file at a time. Install required modules separately. Removal accepts a regular filename without directory components.
+
+A bundle always contains the embedded definitions and all required Wasm modules. Include original circuit library files only when they are available, match their saved hashes and use portable dependency hints. Inspection checks the 64 MiB limit, manifest, digests, native documents, ABI and saved tools without installing anything. Import stages files before publishing the project. Local mode places dependencies in `plugins/` and `libraries/` beside the project. Global mode installs them in the selected store. Use `--force` on install, export or import only to replace conflicting files.
 
 ## Measure a component before placement
 
@@ -392,7 +414,7 @@ Each `deadline` records the tick budget, ticks advanced, `require_match`, `match
 
 ## Stateful JSON protocol
 
-The JSON service uses **Protocol 2**. The component catalog schema and native `.lrs` format use version 1, Wasmtime plugins use ABI 5, and desktop preferences use their own versions (`config patch` accepts `expected_sha256`).
+The JSON service uses **Protocol 2**. The component catalog schema uses version 1. Native projects use v2 for library snapshots or private circuits and retain v1 otherwise. Wasmtime plugins use ABI 5 and desktop preferences use their own versions (`config patch` accepts `expected_sha256`).
 
 Start `slew-cli serve` or assert the version at launch with `slew-cli serve --protocol 2`. Send one JSON object per line on stdin and read one envelope per line from stdout. Wait for `data.session_id` from the first request, then replace `SESSION` on subsequent lines in the same process.
 
@@ -427,6 +449,24 @@ A signal target accepts numeric `port` or a routing name from `project_netlist`,
 If you disable automatic propagation with `simulation_set_enabled`, use `simulation_settle` to finish pending input changes before ticking. For a closer look, `simulation_step` processes one pending Stable batch and returns `state.pending_count`.
 
 The default server is sequential. With `serve --jobs N` (1–64), independent sessions can run concurrently. Commands in a session and all replies retain input order. EOF drains pending work. Close unused projects and forks to stay within 64 open sessions.
+
+### Reuse and update libraries
+
+Use `library_catalog` with optional `kind` (`circuit` or `plugin`). Include `session` to search the project directory first. All project library edits accept `guard` and `dry_run` like `project_patch`. A committed document change advances the revision and invalidates simulation. Save explicitly.
+
+```jsonl
+{"protocol":2,"tool":"library_catalog","arguments":{"session":"SESSION","kind":"circuit"}}
+{"protocol":2,"tool":"project_library_add","arguments":{"session":"SESSION","path":"cells.lrs","circuits":["Adder"]}}
+{"protocol":2,"tool":"project_snapshot","arguments":{"session":"SESSION","fields":["libraries","dependencies"]}}
+{"protocol":2,"tool":"project_library_check_updates","arguments":{"session":"SESSION","library_id":"cells"}}
+{"protocol":2,"tool":"project_library_update","arguments":{"session":"SESSION","library_id":"cells","dry_run":true}}
+{"protocol":2,"tool":"project_library_detach","arguments":{"session":"SESSION","circuit":"cells::Adder"}}
+```
+
+- `project_library_add` accepts public names or source circuit agent IDs. Omit `circuits` or pass an empty list to import every public circuit. Instantiate the returned local definitions by `id` or `agent_id`. The dependency closure includes read-only transitive helpers and `registered_plugins`. A `.wasm` path registers or relinks the validated module directly.
+- Omit `library_id` to check every circuit source and plugin. The `libraries` entries report `synced`, `update_available`, `source_offline`, `missing` or `mismatch`. A resolved circuit's `preview` lists Pin changes and `parent_contacts` with original and proposed positions, disconnections and width mismatches. A breaking pull returns `breaking_library_update` with `details.preview`. Review it before passing `allow_breaking:true`. Detach by numeric ID, persistent ID or exact local name to edit a copy independently.
+- In an upstream project, use the patch operation `{"op":"set_circuit_visibility","circuit":2,"visibility":"private"}` to hide a helper or `public` to export it. The other owner selectors are `circuit_alias` and `owner_agent_id`. Native v2 snapshots include `circuit_libraries`, per-sheet `visibility` and nullable `library_origin`. Request `fields:["libraries"]` to include those keys on v1 too.
+- `project_export_bundle` takes `session`, `output`, optional `include_library_sources` and `force`. It includes unsaved edits and preserves the session binding. Use `bundle_inspect` with `path`, or `bundle_import` with `path` and `destination_dir`. Optional import arguments are `mode` (`local` by default or `global`), `store_dir` for global mode, `project_name` and `force`. See [portable transfers](#install-libraries-and-transfer-projects).
 
 ### Save and reopen a project
 
