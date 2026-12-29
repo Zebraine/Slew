@@ -2,7 +2,7 @@
 
 [Open the CPU](pipeline-interrupt.lrs) to follow nested interrupts on a
 single dashboard. The committed **hierarchical** build has 95 components,
-194 wire segments and five crossings on the main sheet. All 13 circuits
+284 wire segments and four crossings on the main sheet. All 13 circuits
 are tunnel-free. Keep `examples/` and `plugins/` together so the CLI and
 desktop can load the course Wasm module.
 
@@ -51,9 +51,7 @@ the Linux cache. For a new script with editor support, run
 The [builder](build_pipeline_interrupt.py) reads the
 [course project](../../course/pipeline-interrupt.lrs) through the SDK.
 `PatchBuilder` places components without aliases for reproducible seeded IDs.
-The bundled dashboard predates Protocol 2. Rebuilding preserves geometry
-and Pin bindings but changes some persistent component and wire IDs.
-Use `--output` to keep the bundled project intact.
+Rebuilding in the same directory reproduces the bundled dashboard byte for byte.
 Each `CircuitBuilder` turns port references into `NetSpec` objects and
 reuses them for layout and routing. `LayoutConfig` sets the gaps on the nine
 child definitions. The flat processor floor plan uses IDs from the course
@@ -61,8 +59,9 @@ snapshot to keep the five stages in order.
 
 - **zero-tunnels** keeps the ten sheets and requires direct wiring with
   `tunnel_policy=never` and `preset=zero_tunnel`.
-- **balanced-tunnels** uses `auto` and the course signal names for selective
-  tunnels. Pick this mode for the shortest total wire length of the rebuilds.
+- **balanced-tunnels** uses `tunnel_policy=auto`, `preset=compact` and the
+  course signal names for selective tunnels. Pick this mode for the shortest
+  total wire length of the rebuilds.
 - **hierarchical** starts from the direct wiring, then `partition()`
   extracts explicit `PartitionGroup` selections for Core and Counters and
   moves Interrupt inside Core. The four combinational definitions remain
@@ -101,12 +100,12 @@ units. Crossings exclude junctions and intersections on the same net.
 | Project | Circuits | Main components | Main wires | Main crossings | Total tunnels | Total wires | Total length | Total crossings | Errors |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Course | 10 | 1,932 | 1,694 | 28 | 1,603 | 4,118 | 387,990 | 651 | 0 |
-| `zero-tunnels` | 10 | 649 | 3,138 | 4,858 | 0 | 4,759 | 1,016,950 | 5,872 | 0 |
-| `balanced-tunnels` | 10 | 936 | 2,565 | 2,034 | 414 | 4,090 | 666,610 | 2,891 | 0 |
-| `hierarchical` | 13 | 95 | 194 | 5 | 0 | 4,924 | 1,096,970 | 5,140 | 0 |
+| `zero-tunnels` | 10 | 649 | 3,272 | 4,849 | 0 | 5,182 | 1,020,190 | 5,921 | 0 |
+| `balanced-tunnels` | 10 | 986 | 2,981 | 1,758 | 481 | 4,659 | 608,350 | 2,591 | 0 |
+| `hierarchical` | 13 | 95 | 284 | 4 | 0 | 5,499 | 1,099,930 | 5,242 | 0 |
 
 Hierarchy keeps most wiring inside the processor. Its main sheet uses
-25,420 units of wire compared with 752,270 in the flat zero-tunnel build.
+25,990 units of wire compared with 756,230 in the flat zero-tunnel build.
 The extra boundary pins and their routes increase the project-wide length.
 
 Both `IR` pins in `◆IF/ID` share the same register output. The native course

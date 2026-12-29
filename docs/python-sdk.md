@@ -6,8 +6,6 @@ Use Python 3.10 or newer. The SDK uses only the standard library. Each client ma
 
 Use the matching Protocol 2 binary and SDK. The client asserts `serve --protocol 2` when spawning a process, sends integer `"protocol":2` on every service request and validates the reply envelope before reading data. Managed connections authenticate first and check the same version on the authentication reply. Mismatches raise `CliError` without retrying. External `slew-cli sim test` documents also require `"protocol":2` at the top level. The SDK supplies the marker for service calls.
 
-When upgrading from Protocol 1, follow the [migration table](cli.md#migrate-from-protocol-1-to-protocol-2). Refresh both `slew.py` and `slew.pyi` if you export them. Check the changed routing, deadline and comparison defaults before rerunning an existing generator.
-
 ## Start with a working circuit
 
 ```sh
@@ -75,7 +73,7 @@ ports = project.geometry("RAM", properties={
 assert any(port["name"] == "str" for port in ports)
 ```
 
-Call `client.component_catalog(wasm="plugins/lumen-io/lumen-io.wasm")` or `project.catalog(wasm=path)` to read a module's `tools`. When declared, each tool provides `summary`, `reset_behavior`, `address_unit` and `registers`. Read `access`, `side_effects` and `example` alongside each register offset. Look up an action by `id` in `actions` and check its optional `description`, `validator` and `example`. Older modules may supply only manifest fields.
+Call `client.component_catalog(wasm="plugins/lumen-io/lumen-io.wasm")` or `project.catalog(wasm=path)` to read a module's `tools`. When declared, each tool provides `summary`, `reset_behavior`, `address_unit` and `registers`. Read `access`, `side_effects` and `example` alongside each register offset. Look up an action by `id` in `actions` and check its optional `description`, `validator` and `example`. Modules without the catalog metadata extension supply only manifest fields.
 
 Each tool in `client.plugin_catalog(path)["tools"]` includes its unrotated manifest `bounds` and `size`. Use `component_geometry` on a client or project for the full rotated bounds, including ports. A project can also measure a circuit's current symbol by numeric ID, persistent ID or name after its edits have been applied.
 
@@ -373,7 +371,7 @@ An unbound project's first save or a conversion requires a new destination by de
 
 Leave empty `*.lock` siblings beside saved projects, conversions, renders and SDK exports. They give concurrent writers a stable file to lock during atomic publication. Removing one while a Unix writer has it open can split `flock` protection across two inodes. The file remains after the lock is released.
 
-For reproducible generators, keep `id_seed` and the order of edits stable. If a generator previously copied display-cased direction properties from snapshots, pass `seed_direction_case="display"` to `client.create`. Only the private ID input changes. Send lowercase directions in either case. When migrating a generator, compare the old and new snapshots before reusing persistent IDs. Changes to the generated operations or their order can change those IDs even with the same seed.
+For reproducible generators, keep `id_seed` and the order of edits stable. Changes to the generated operations or their order can change persistent IDs even with the same seed.
 
 ### Build and replay typed operations
 
@@ -671,7 +669,7 @@ with managed() as ctx, ctx.client.open("logic.lrs") as project:
 
 ### Move bindings without redrawing a symbol
 
-Supply exact `position` values for one or more custom bindings. Omitted Pins stay in place. The anchor and final positions must be on the 10-unit grid within ±1,000,000. You can swap slots in one operation because the host checks uniqueness after applying all replacements. Omit the retired `preserve_artwork` parameter. Use `reset_appearance()` to discard artwork and return to the default symbol.
+Supply exact `position` values for one or more custom bindings. Omitted Pins stay in place. The anchor and final positions must be on the 10-unit grid within ±1,000,000. You can swap slots in one operation because the host checks uniqueness after applying all replacements. Use `reset_appearance()` to discard artwork and return to the default symbol.
 
 Symbol edits keep parent wire coordinates fixed. Inspect `parent_contacts` on the plan or change for disconnections across all parents. The transaction journal links `binding_changes` and `parent_contacts` to Pins and instances. For the net effect, check `diff["coverage"]["complete"]` before interpreting absent `binding` or `artwork` deltas. A null `before` or `after` marks an added or removed binding.
 
@@ -949,7 +947,7 @@ For an in-place reroute, omit `moves` and select `endpoints=[gate[0]]` or `compo
 
 Choose `compact`, `balanced` (default), `low_crossing` or `zero_tunnel` as the preset. The last preset and `zero_tunnel=True` require `never`. Use `max_wire_span` (100–100000) and `max_crossings` (0–500) with `congested` or `auto`. Those policies and `global_only` accept `max_fanout_direct` (2–64). `congestion_passes` accepts 1–16 (default 4). These are soft policy controls. Unused thresholds fail validation.
 
-Use `style="auto"` (default), `"wire"` or `"tunnel"`. For an explicit tunnel use `sheet.connect(a, b, style="tunnel", name="Bus", policy=RoutingPolicy(tunnel_policy="explicit"))`. A supplied `name` defaults to `name_mode="exact"`. Use 1–64 characters without surrounding whitespace or controls. `"automatic"` allows suffixes on collision. Omit the name on wire-only paths. An empty waypoint list with only `corner="auto"` has no effect. Direct mode without a trunk takes two endpoints. The retired `intent`, `fallback` and `tunnel_name` arguments are rejected.
+Use `style="auto"` (default), `"wire"` or `"tunnel"`. For an explicit tunnel use `sheet.connect(a, b, style="tunnel", name="Bus", policy=RoutingPolicy(tunnel_policy="explicit"))`. A supplied `name` defaults to `name_mode="exact"`. Use 1–64 characters without surrounding whitespace or controls. `"automatic"` allows suffixes on collision. Omit the name on wire-only paths. An empty waypoint list with only `corner="auto"` has no effect. Direct mode without a trunk takes two endpoints.
 
 Set `RoutingPolicy(forbid_dangling=True)` to reject newly open wire ends. The default is false. A connection, batch or reroute can override the policy with `forbid_dangling`. A value on an individual `NetSpec` or `NetOverride` takes priority. Route changes and batch outcomes report `new_dangling_ends` with each normalized `wire_id` and `point`, plus `dangling_ends_added`. The batch `RouteSummary` also counts additions. Clean results use an empty list and zero. Existing open points are exempt. On rejection, look for `reason == "dangling_wire_end"`, inspect `dangling_ends` and try the optional `suggested_trunk` in a dry run. An axis suggestion moves inside the port span and a polyline suggestion shortens the overrun ends.
 

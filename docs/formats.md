@@ -6,7 +6,7 @@
 
 ## Native `.lrs` v1
 
-- The header contains `LRS\0` and a big-endian 16-bit version number (`1`). The packed CBOR payload must have the format tag `slew-project`. Earlier payload tags are rejected.
+- The header contains `LRS\0` and a big-endian 16-bit version number (`1`). The packed CBOR payload uses the format tag `slew-project`.
 - Preserves persistent circuit, component and wire IDs. Subcircuit instances and custom appearance ports bind to these IDs, and wire endpoints keep their coordinates.
 - Embeds all circuit definitions while keeping Wasm plugins as external dependencies resolved relative to the project directory.
 - Default format for new projects and **Save As…**.

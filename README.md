@@ -62,7 +62,7 @@ Run `slew-cli --help` (or `<command> --help`) to explore `run`, `python`, `inspe
 
 | Example | Highlights |
 | --- | --- |
-| [Interrupt pipeline](examples/cli/pipeline-interrupt/README.md) | Five-stage RISC-V CPU with nested interrupts — 95 dashboard components, 5 wire crossings and 0 tunnels, rebuildable with three Python SDK presets. |
+| [Interrupt pipeline](examples/cli/pipeline-interrupt/README.md) | Five-stage RISC-V CPU with nested interrupts — 95 dashboard components, 4 wire crossings and 0 tunnels, rebuildable with three Python SDK presets. |
 | [LumenOS 1.0](examples/cli/lumenOS/README.md) | RV32IM SoC booting an interactive shell, RAMFS, Fibonacci and a Pixel Array sunset demo over Wasm I/O peripherals. |
 | [`examples/course/`](examples/course/) & [`examples/game/`](examples/game/) | Native `.lrs` single-cycle/pipelined CPUs, branch prediction, and G16 Snake / Ping-Pong games. |
 | [`examples/cli/`](examples/cli/) | Minimal counter, adder and plugin register-file walkthroughs. |

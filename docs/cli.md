@@ -30,28 +30,6 @@ slew-cli run demo/circuit.py
 
 The counter reaches 3. The starter prints both input/output pairs and saves `demo/inverter.lrs`. See [Python authoring](python-sdk.md) for layout, routing and partition policies, typed results and editor setup. Run only trusted scripts. Python runs with your account’s permissions.
 
-## Migrate from Protocol 1 to Protocol 2
-
-Upgrade the binary, scripts and exported SDK and stubs together. There is no negotiation or compatibility adapter. Pin the previous pair until a client is ready. Project tools such as `project_open` are service calls through `serve` or the SDK. The shell uses `inspect`, `convert` and the other [commands above](#choose-a-command).
-
-| Contract | Protocol 1 usage to retire | Protocol 2 migration |
-| --- | --- | --- |
-| W0 · [Framing](#stateful-json-protocol) | Unversioned requests or suites, positional records, duplicate keys and null defaults | Send `{"protocol":2,"tool":"component_catalog","arguments":{}}` with the appropriate tool and named arguments on every line. Add integer `protocol` 2 to external test suites. Omit unset fields except defined nullable values. Check reply versions before reading data, including after authentication. Stop on `unsupported_protocol`. |
-| W0 · SDK and directions | `project_catalog`, display names for directions, `facing_key`, keyword tool selection | Use `component_catalog`, lowercase `facing` and `call(tool, /, **arguments)`. A plugin argument can itself be named `tool`. For historical snapshot-derived seeds only, use `seed_direction_case="display"` at creation. |
-| W0 · [Guards](#preview-and-guard-an-edit) | Top-level project `expected_revision` and `expected_sha256` | Combine `revision` (live session) and `source_sha256` (baseline) in `guard`. Only first save and conversion can use `guard.destination_sha256` to overwrite known bytes. Configuration patches retain `expected_sha256`. |
-| W1 · [Transactions](#follow-an-object-through-a-patch) | Unscoped ID lookup, prefix replay and `prefix_candidate` | Build closed `PatchOp` and `PlanOp` requests with `PatchBuilder`. Follow the scoped `identity` journal with `change`, `changes_for` and `final`. Read direct [validation attribution](#interpret-a-patch-failure) and `op_indices`. Only exact attribution supplies `op_index`. |
-| W2 · [Placement](#constrain-placement) | `clear_wires` and implicit graph changes | `layout_circuit` defaults to `wire_action="reject"`. Choose `clear` or `keep_coordinates` deliberately. Select `connectivity` separately, using `explicit` with `nets`. Constrain placement with `partial_columns`, `lock_x`, `lock_y`, `text` and `single_fanout`. |
-| W3 · [Routing](#select-a-routing-policy) | `intent`, legacy `fallback`, `tunnel_name` and implicit retries | Use one strict policy with defaults `tunnel_policy="never"`, `order="request"` for batches and `allow_reverse=false`. Use `name` for tunnels. The final normalized graph must preserve taps and tunnel labels. Opt into `tap_search="bounded"` for alternate-contact retries. Handle `placement_blocked` for replacement instances. |
-| W3 · [Geometry](#draw-exact-wire-geometry) | Unchecked `add_wire` and `add_polyline` | Both now check collisions. Declare intended `contacts` or choose `add_raw_wire` and `add_raw_polyline` explicitly. |
-| W4 · [Symbols](#edit-symbols-and-bindings) | Implicit redraws, partial port lists and `preserve_artwork` | Read structural `appearance.kind` (`default` or `custom`) and request `artwork` separately. To overwrite shapes with `set_appearance`, pass `replace_artwork=true`. Port lists default to `require_all_pins=true`. To edit default bindings, use `update_appearance` with `materialize_default=true` and replace off-grid positions. |
-| W5 · [Extraction](#extract-and-review-groups) | Delayed parent reconnection, lookahead to a later appearance edit and implicit patch membership | Supply inline `appearance`. One joint `CutPlan` reserves placements and an atomic patch connects both sides. Infer groups only in `project_plan`. A port limit alone (`max_external_ports`) can trigger inference. Set `eligibility` and replay the approved `resolved_op` with the same session, revision guard, prefix and inputs. |
-| W6 · [Electrical checks](#inspect-electrical-evidence) | Nullable `can_release` and ambiguous diagnostic `bits` | Choose `project_check` scope `definition` (default) or `hierarchy`. Read `bit_indices`, `widths` and driver `release_capability` (`never`, `possible` or `unknown`). ABI 5 remains unchanged. Physical `opposing_pulls` checks still run on `width_mismatch` nets. |
-| W7 · [Metrics](#inspect-layout) | Assuming ten nets ranked by span | `project_metrics` defaults to `nets="all"` and `sort="wire_length"`. Use `net_limit` and pass `next_cursor` back as `net_cursor`. Opt into `labels="measured"` for host font geometry from headless `slew-render`. |
-| W8 · [Runtime state](#scope-observations-and-read-stable-progress) | Split runtime `error` strings and `failure` fields, root-only full state, observation offsets | Read `fault` (`RuntimeFault` or null) and `report` (`ExecutionReport`). Test assertion failures remain separate. Included state defaults to `state_scope="selected"`. Continue `observe.cursor` only on `simulation_state` in the same runtime generation and scope. |
-| W8 · [Deadlines](#run-to-a-deadline) | An implicit tick budget or optional predicate match | Supply `ticks` with `until` and on every test run step. The default `require_match=true` makes live expiration a `deadline_expired` error after advancing time. Use false for an optional early stop. |
-| W9 · [Explanation](#explain-committed-signal-bits) | Guessing a port or failing leaf | Resolve `ambiguous_target` with an explicit `port`. Configure `explain_on_failure.selection` (`strict` or `first_unmatched_leaf`). Distinguish `rom`, `storage` and `opaque_plugin` stops. Enable bounded [capture](#capture-recent-committed-history) with `watch` or watchless `abnormal_changes`, then read `simulation_explain` with `history="recent"` without advancing time. |
-| W10 · [Comparison and tables](#filter-rows-and-compare-interfaces) | `match="auto"`, automatic sampling, implicit X/E corners and table `limit` | `sim equivalence` (alias `sim equiv`, tool `circuit_equivalence`) defaults to `match="labels"`. Choose `order` or `explicit` when needed. Both tools default to `strategy="binary"` and `four_state_corners=false`. Select `vectors` for supplied assignments or `sampled` for comparisons only. Cap all evaluations with `max_evaluated` (hard maximum 262,144), returned table rows with `max_rows`, and preflight with `plan_only=true`. |
-
 ## Measure a component before placement
 
 `slew-cli inspect catalog` lists built-in names, aliases and writable properties. Use `--kind NAME` for a single case-insensitive name or alias. An unknown kind returns `invalid_argument`. Add `--compact` to omit the generic `font`, `color` and `label` schemas and include each remaining property's `default`. For a plugin, use `--wasm FILE` alone to see tools with unrotated manifest `bounds` and `size`.
@@ -412,7 +390,7 @@ Each `deadline` records the tick budget, ticks advanced, `require_match`, `match
 
 ## Stateful JSON protocol
 
-The [Protocol 2 migration table](#migrate-from-protocol-1-to-protocol-2) covers service and SDK changes. The component catalog schema and native `.lrs` format remain at 1. Wasmtime uses ABI 5. Desktop preferences retain their own versions, and `config patch` still accepts `expected_sha256`.
+The JSON service uses **Protocol 2**. The component catalog schema and native `.lrs` format use version 1, Wasmtime plugins use ABI 5, and desktop preferences use their own versions (`config patch` accepts `expected_sha256`).
 
 Start `slew-cli serve` or assert the version at launch with `slew-cli serve --protocol 2`. Send one JSON object per line on stdin and read one envelope per line from stdout. Wait for `data.session_id` from the first request, then replace `SESSION` on subsequent lines in the same process.
 
@@ -429,7 +407,7 @@ Every line must contain exactly `protocol` (integer 2), `tool` (string) and `arg
 
 Use named fields for operations, prefixes, selectors, policies and cases. Keep arrays for lists and coordinate pairs. Duplicate keys are errors at any depth. Omit unset arguments and thresholds to use defaults. Explicit null is invalid except for defined nullable values such as an unassigned Splitter mapping entry or the default font size preference. JSON replies may report null for unavailable data.
 
-Call `component_catalog` for built-ins. The old name `project_catalog` is rejected. Use `east`, `south`, `west` and `north` for directions throughout the protocol, including component and symbol `facing`, `label_facing`, circuit label `up`, port `side` and layout `previous_facing`. Button label placement also allows `center`. User labels and plugin property strings retain their exact spelling.
+Call `component_catalog` for built-ins. Use `east`, `south`, `west` and `north` for directions throughout the protocol, including component and symbol `facing`, `label_facing`, circuit label `up`, port `side` and layout `previous_facing`. Button label placement also allows `center`. User labels and plugin property strings retain their exact spelling.
 
 The optional signal target `kind` matches a catalog name or alias without regard to ASCII case and narrows the selected ID, persistent ID or label. A filter that leaves multiple matches returns `ambiguous_target`. See [how to select a Pin after reopening](#save-and-reopen-a-project).
 
@@ -450,7 +428,7 @@ The default server is sequential. With `serve --jobs N` (1–64), independent se
 
 ### Save and reopen a project
 
-For a new native project, use `project_create` with a `path` ending in `.lrs` and optional `main` and `id_seed`. The parent directory must exist. For reproducible document IDs, keep the seed, main name, edit order and plugin definitions fixed. Seeded generators that previously copied display-cased direction properties from snapshots can request `seed_direction_case:"display"` on creation. This changes only the private identity input for built-in additions. The default is `"lowercase"` and both modes require lowercase directions on the wire. The initial definition has numeric ID 1.
+For a new native project, use `project_create` with a `path` ending in `.lrs` and optional `main` and `id_seed`. The parent directory must exist. For reproducible document IDs, keep the seed, main name, edit order and plugin definitions fixed. The optional `seed_direction_case` (`"lowercase"` default or `"display"`) changes only the private identity input for built-in additions; wire requests always use lowercase directions. The initial definition has numeric ID 1.
 
 **Resolve targets again after `project_open`.** Numeric circuit and component IDs are session-local. They can reorder on reopen, so a saved number can silently select another object. Keep the persistent `agent_id`, use an exact circuit name or look up fresh IDs in `project_snapshot`. When a Pin and a Tunnel share the label PC, a bare `"PC"` watch is ambiguous. Use `{"label": "PC", "kind": "Pin"}` to watch the interface.
 
@@ -806,7 +784,7 @@ Both operations support `project_plan` with `inspect:["diff","check","metrics"]`
 {"op":"route_nets","circuit":1,"nets":[{"style":"wire","endpoints":[{"alias":"a","port":0},{"alias":"b","port":0}]}]}
 ```
 
-`connect_ports`, `connect_net`, `route_nets`, `reroute_nets` and `extract_subcircuit` take `policy`. `auto_partition` takes the same options under `policy.routing`. Both sides of every extraction use that policy. Protocol 2 rejects the retired `intent`, `fallback` and `tunnel_name` fields.
+`connect_ports`, `connect_net`, `route_nets`, `reroute_nets` and `extract_subcircuit` take `policy`. `auto_partition` takes the same options under `policy.routing`. Both sides of every extraction use that policy.
 
 | `tunnel_policy` | Behavior |
 | --- | --- |

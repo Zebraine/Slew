@@ -4,13 +4,13 @@
 
 Slew extends its component catalogue with standalone WebAssembly modules built against `slew-plugin-api` **Wasm32 ABI 5**. Graphics, ports, properties, actions and behavior are defined by the plugin and handled generically by the host.
 
-- The desktop, CLI and checkers use **Wasmtime** exclusively. Rebuild older modules with the current `slew-plugin-sdk`. Its `export_plugin!` macro exports `slew_abi5`, `slew_buffer`, `slew_call` and the selected `slew_` extensions. Verify the result with `slew-plugin-check MODULE.wasm`.
+- The desktop, CLI and checkers use **Wasmtime** exclusively. Build modules with `slew-plugin-sdk`, whose `export_plugin!` macro exports `slew_abi5`, `slew_buffer`, `slew_call` and the selected `slew_` extensions. Verify modules with `slew-plugin-check MODULE.wasm`.
 - The host validates every module before compilation and forbids WASI and host imports. It never executes Java or inspects JAR files.
 - The seven bundled modules under `plugins/` use version `1.0.0` and the manifest IDs `org.slew.course`, `org.slew.ttl`, `org.slew.ttl-combinational`, `org.slew.ttl-sequential`, `org.slew.input`, `org.slew.display` and `org.slew.lumen-io`.
 
 ## Implementing Stable simulation
 
-`Describe` returns a manifest with exactly `abi` (5), `id`, `version`, `name` and `tools`. Existing projects can use the rebuilt bundled modules because their IDs, versions and tool definitions are unchanged.
+`Describe` returns a manifest with exactly `abi` (5), `id`, `version`, `name` and `tools`.
 
 Every tool configuration must return a valid `StableContract`. Declare each output port once with every input that can affect it. List dependencies for graphics and next state separately. Set `state_inputs` to `None` for a stateless tool. Missing or invalid contracts prevent binding.
 

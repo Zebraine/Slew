@@ -62,7 +62,7 @@ slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 
 | 示例 | 亮点 |
 | --- | --- |
-| [多级中断流水线](examples/cli/pipeline-interrupt/README.md) | 五级 RISC-V 嵌套中断 CPU：主面板仅 95 个元件、5 处交叉、全图 0 隧道，支持三种 Python SDK 预设一键重建。 |
+| [多级中断流水线](examples/cli/pipeline-interrupt/README.md) | 五级 RISC-V 嵌套中断 CPU：主面板仅 95 个元件、4 处交叉、全图 0 隧道，支持三种 Python SDK 预设一键重建。 |
 | [LumenOS 1.0](examples/cli/lumenOS/README.md) | 基于 RV32IM 与 Wasm 外设启动的交互式极简系统，可体验 Shell、RAMFS、斐波那契与像素阵列日落演示。 |
 | [`examples/course/`](examples/course/) 与 [`examples/game/`](examples/game/) | 原生 `.lrs` 单周期/流水线 CPU、动态分支预测以及 G16 贪吃蛇/乒乓球游戏。 |
 | [`examples/cli/`](examples/cli/) | 计数器、加法器与插件寄存器文件入门示例。 |
