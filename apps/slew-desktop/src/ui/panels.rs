@@ -541,6 +541,22 @@ fn host(s: &State, t: Theme, d: &H, height: f32) -> (String, El) {
     }
     (title.to_string(), c.child(r.key("hostActions")))
 }
+pub(super) fn visibility(t: Theme, circ: &slew_core::CircuitDefinition) -> El {
+    if circ.is_read_only() {
+        label(t, tr("Read-only")).color(t.text_secondary)
+    } else {
+        use slew_core::CircuitVisibility::{Private, Public};
+        let private = circ.visibility == Private;
+        action(
+            t,
+            tr(if private { "Private" } else { "Public" }),
+            &format!("visibility{}", circ.id),
+            Action::Visibility(circ.id, if private { Public } else { Private }),
+            private,
+        )
+        .help(tr("Toggle circuit visibility"))
+    }
+}
 fn options(s: &State, t: Theme) -> El {
     let overview = project_options::project_options(&s.m);
     let (deps, n) = project_options::dependencies(overview);
@@ -592,20 +608,6 @@ fn options(s: &State, t: Theme) -> El {
         )
     }
     for circ in s.m.project().circuits.iter().filter(|c| !c.is_transitive()) {
-        let visibility = if circ.is_read_only() {
-            label(t, tr("Read-only")).color(t.text_secondary)
-        } else {
-            use slew_core::CircuitVisibility::{Private, Public};
-            let private = circ.visibility == Private;
-            action(
-                t,
-                tr(if private { "Private" } else { "Public" }),
-                &format!("visibility{}", circ.id),
-                Action::Visibility(circ.id, if private { Public } else { Private }),
-                private,
-            )
-            .help(tr("Toggle circuit visibility"))
-        };
         c = c.child(
             line()
                 .key(format!("circuitRow{}", circ.id))
@@ -621,7 +623,7 @@ fn options(s: &State, t: Theme) -> El {
                             t.text
                         }),
                 )
-                .child(visibility)
+                .child(visibility(t, circ))
                 .child(event(
                     s,
                     t,

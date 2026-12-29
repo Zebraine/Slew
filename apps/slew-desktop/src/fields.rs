@@ -343,13 +343,27 @@ impl State {
                 return true;
             }
         }
+        let find = !e.mods.shift
+            && !e.mods.alt
+            && (matches!(e.key, Key::Command('f' | 'F'))
+                || ((e.mods.cmd || !crate::MAC && e.mods.ctrl)
+                    && matches!(&e.key, Key::Text(v) if v.eq_ignore_ascii_case("f"))));
+        if find && !self.blocked() && self.placement.is_none() && !self.m.editor.simulation.typing()
+        {
+            if self.edit != Some(Edit::Catalogue) && self.finish_field() {
+                self.shell.issues = false;
+                self.shell.nav.focused = None;
+                self.begin(
+                    Edit::Catalogue,
+                    self.shell.nav.query(self.m.layout.tab).to_owned(),
+                );
+            }
+            return true;
+        }
         if self.panels.host.is_none()
             && self.panels.page == Some(slew_app::workspace::Dialog::Settings)
         {
-            if matches!(e.key, Key::Command('f' | 'F'))
-                || ((e.mods.cmd || !crate::MAC && e.mods.ctrl)
-                    && matches!(&e.key, Key::Text(v) if v.eq_ignore_ascii_case("f")))
-            {
+            if find {
                 if self.edit != Some(Edit::Search) && self.finish_field() {
                     self.begin(Edit::Search, self.panels.settings.query.clone());
                 }

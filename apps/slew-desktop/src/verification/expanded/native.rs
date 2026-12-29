@@ -181,7 +181,21 @@ fn library_and_bundle_dialogs_keep_canvas_focus_and_native_picker_continuations(
             .find(|c| c.is_read_only())
             .unwrap()
             .id;
-    w.act(A::Open(id, false));
+    w.click("components");
+    w.key(
+        Key::Command('f'),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    assert!(w.rt.state.edit == Some(Edit::Catalogue));
+    w.key(Key::Text("Reusable".into()), Mods::NONE);
+    assert!(w.rt.presented(&format!("circuit{id}")).is_some());
+    w.key(Key::Down, Mods::NONE);
+    w.key(Key::Enter, Mods::NONE);
+    assert_eq!(w.rt.state.m.active_circuit(), id);
     let [_, top, _, height] = w.rt.presented("libraryBanner").unwrap().0;
     assert!(height > 0. && w.rt.presented("canvas").unwrap().0[1] >= top + height - 1.);
     w.click("detachLocal");

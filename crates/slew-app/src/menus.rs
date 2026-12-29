@@ -293,8 +293,10 @@ pub fn project_menu(m: &WorkspaceState, mac: bool, id: Id, context: bool) -> Vec
         item(
             "Rename Circuit…",
             Action::Project(id, CircuitCommand::Rename),
-        ),
-        item("Set as Main Circuit", Action::Main(id)).enabled(id != p.main),
+        )
+        .enabled(CircuitCommand::Rename.enabled(p, id)),
+        item("Set as Main Circuit", Action::Main(id))
+            .enabled(id != p.main && p.circuit(id).is_some_and(|d| !d.is_read_only())),
     ]);
     for (k, c) in [
         ("Move Circuit Up", CircuitCommand::Up),

@@ -820,6 +820,14 @@ fn inspector(s: &State, t: Theme) -> El {
                 ),
         );
     }
+    if !s.art()
+        && s.m.editor.session.selection.is_empty()
+        && s.m.editor.tool == Tool::Select
+        && let Some(c) = s.m.project().circuit(s.m.active_circuit())
+        && !c.is_read_only()
+    {
+        header = header.child(panels::visibility(t, c));
+    }
     let mut panel = col()
         .grow(1.)
         .min_h(0.)

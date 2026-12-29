@@ -54,7 +54,7 @@ impl WorkspaceState {
             plugins: vec![],
         };
         let project = self.project();
-        if tab == LayoutTab::Components {
+        if tab == LayoutTab::Components || !q.is_empty() {
             for g in groups() {
                 let tools: Vec<_> = g
                     .tools
@@ -66,29 +66,28 @@ impl WorkspaceState {
                     view.builtins.push((g.key, tools))
                 }
             }
-        } else {
-            for c in &project.circuits {
-                if !c.is_read_only()
-                    && !self.groups.iter().any(|g| g.circuits.contains(&c.id))
-                    && matches(&c.name, q)
-                {
-                    view.local.push(c);
-                }
+        }
+        for c in &project.circuits {
+            if !c.is_read_only()
+                && !self.groups.iter().any(|g| g.circuits.contains(&c.id))
+                && matches(&c.name, q)
+            {
+                view.local.push(c);
             }
-            for g in &self.groups {
-                let circuits: Vec<_> = g
-                    .circuits
-                    .iter()
-                    .filter_map(|&id| project.circuit(id))
-                    .filter(|c| !c.is_read_only() && (matches(&c.name, q) || matches(&g.name, q)))
-                    .collect();
-                if !circuits.is_empty() {
-                    view.snapshots.push(CircuitGroup {
-                        key: format!("lib/{}", g.circuits[0]),
-                        name: &g.name,
-                        circuits,
-                    });
-                }
+        }
+        for g in &self.groups {
+            let circuits: Vec<_> = g
+                .circuits
+                .iter()
+                .filter_map(|&id| project.circuit(id))
+                .filter(|c| !c.is_read_only() && (matches(&c.name, q) || matches(&g.name, q)))
+                .collect();
+            if !circuits.is_empty() {
+                view.snapshots.push(CircuitGroup {
+                    key: format!("lib/{}", g.circuits[0]),
+                    name: &g.name,
+                    circuits,
+                });
             }
         }
         for lib in &project.circuit_libraries {

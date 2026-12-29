@@ -49,7 +49,8 @@ fn explorer_visibility_and_read_only_source_navigation_preserve_history() {
             .import_circuit_library(lib.source, &lib.project, &[])
             .unwrap()[0];
     assert_eq!(h.ws.project().circuits.len(), 3);
-    let catalogue = h.ws.explorer(LayoutTab::Circuits, "");
+    let catalogue = h.ws.explorer(LayoutTab::Components, "");
+    assert!(!catalogue.builtins.is_empty());
     assert_eq!(catalogue.local.len(), 1);
     assert_eq!(catalogue.libraries[0].circuits.len(), 1);
     assert_eq!(catalogue.libraries[0].circuits[0].id, id);

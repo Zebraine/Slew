@@ -254,6 +254,17 @@ impl State {
         }
     }
     pub fn rename(&mut self, id: slew_core::Id) {
+        if self
+            .m
+            .editor
+            .session
+            .project
+            .circuit(id)
+            .is_some_and(|c| c.is_read_only())
+        {
+            self.show(Modal::Error(slew_editor::libraries::READ_ONLY.into()));
+            return;
+        }
         if let Some(n) = self.shell.nav.prepare_rename(&self.m, id) {
             self.show(Modal::Name(NameDialog::new(true, &n)));
             self.shell.rename = Some(id)

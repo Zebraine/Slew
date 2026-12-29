@@ -399,7 +399,7 @@ fn project(s: &State, t: Theme, width: f32) -> El {
         }
         b
     };
-    if tab == LayoutTab::Circuits {
+    if !view.local.is_empty() || !view.snapshots.is_empty() {
         p = p.child(section(t, tr("Project Circuits")).key("projectHeading"));
         for c in view.local {
             p = p.child(circuit(c));
@@ -407,7 +407,28 @@ fn project(s: &State, t: Theme, width: f32) -> El {
     }
     for (libraries, groups) in [(false, view.snapshots), (true, view.libraries)] {
         if libraries {
-            p = p.child(section(t, tr("Libraries")).key("librariesHeading"));
+            let heading = row()
+                .key("librariesHeading")
+                .gap(t.gap)
+                .center_y()
+                .child(
+                    section(t, tr("Libraries"))
+                        .key("title")
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .child(
+                    item(
+                        t,
+                        Item::new("+", Action::File(FileAction::ManageLibraries)),
+                        None,
+                        [0.; 2],
+                    )
+                    .key("manageShelf")
+                    .help(tr("Manage Libraries…")),
+                );
+            p = p.child(heading);
         }
         for g in groups {
             let (header, open) = group(&g.key, g.name, g.circuits.len(), None);
