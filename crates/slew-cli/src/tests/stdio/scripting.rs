@@ -1246,6 +1246,57 @@ with s.managed() as ctx,ctx.client.create("review.lrs") as p:
 }
 
 #[test]
+fn w10_managed_sdk_preflights_and_preserves_live_history() {
+    let fixture = Fixture::new();
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/adder.lrs"),
+        fixture.0.join("adder.lrs"),
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("compare.py"),
+        r#"
+import slew as s
+with s.managed() as ctx, ctx.client.open("adder.lrs") as p:
+    sim=p.simulation
+    sim.open(capture={"watch":["A","Sum"]})
+    sim.set_input(7,label="A")
+    before=sim.state(watch=["A","Sum"])
+    history=sim.explain("Sum",history="recent")["history"]
+    plan=sim.equivalence("Adder","Adder",max_evaluated=10,plan_only=True)
+    assert plan["planned_total"]==256 and plan["evaluated_vectors"]==0
+    assert plan["plan_only"] and not plan["within_budget"] and "equivalent" not in plan
+    assert plan["match"]=="labels" and plan["circuit_b"]["output_probes"][0]["label"]=="Sum"
+    table=sim.truth_table(fixed_inputs={"B":0},max_rows=1,plan_only=True)
+    assert table["planned_total"]==16 and not table["within_budget"] and "rows" not in table
+    test=[{"A":"XXXX","B":1},{"A":1,"B":"EEEE"}]
+    result=sim.equivalence("Adder","Adder",strategy="vectors",vectors=test,max_evaluated=2)
+    assert result["proof"]=="vectors" and result["vector_counts"]["explicit_vectors"]==2
+    assert sim.truth_table(strategy="vectors",vectors=test,rows="abnormal",max_rows=1)["truncated"]
+    assert sim.equivalence("Adder","Adder",strategy="sampled",samples=1,seed=17)["seed"]==17
+    assert sim.state(watch=["A","Sum"])==before
+    assert sim.explain("Sum",history="recent")["history"]==history
+    with ctx.client.create("wide.lrs") as wide:
+        with wide.edit() as batch:
+            c=batch.circuit(1)
+            c.add("Pin",(0,0),label="A",bits=32)
+            c.add("Pin",(0,100),label="B",bits=32)
+        assert wide.simulation.truth_table(plan_only=True)["planned_total"]==2**64
+        try:
+            wide.simulation.truth_table(four_state_corners=True)
+        except s.CliError as exc:
+            assert exc.code=="resource_limit" and exc.details["planned_vectors"]["binary"]==2**64
+            assert exc.details["planned_total"]==2**64+6
+        else:
+            raise AssertionError("oversized table ran")
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "compare.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
 fn w8_managed_sdk_checks_deadlines_and_cursor_scope() {
     let fixture = Fixture::new();
     fs::write(
@@ -2008,6 +2059,23 @@ p.reset_appearance(1)
 infer:s.PlanOp={"op":"auto_partition","circuit":1,"appearance":{"kind":"default"},"eligibility":{"include":[{"id":1}],"exclude_kinds":["Button"]},"policy":{"subcircuits":{"max_external_ports":2}}}
 manual:s.PatchOp={"op":"auto_partition","circuit":1,"groups":[{"name":"A","components":[{"id":1}],"appearance":{}}]}
 p.extract_subcircuit("Box",[{"id":2}],appearance={"kind":"default"},boundaries=[{"endpoint":{"id":1,"port":0},"bits":1,"output":True}])
+def verification(sim:s.Simulation, preview:bool)->None:
+    tp:s.TruthTablePlan=sim.truth_table(strategy="binary",plan_only=True,max_rows=10)
+    rows:s.TruthTableResult=sim.truth_table(strategy="vectors",vectors=[{"A":"X"}],max_evaluated=4)
+    count:int=rows["returned_rows"]
+    plan:s.EquivalencePlan=sim.equivalence("A","B",match="order",plan_only=True)
+    budget:bool=plan["within_work_budget"]
+    mode:s.PinMatchMode=plan["match"]
+    pair:s.PinPairing=plan["pairings"]["outputs"][0]
+    pins:int=pair["id_a"]
+    proof:s.EquivalenceResult=sim.equivalence("A","B",match="explicit",pin_map={"inputs":{"A":1},"outputs":{"B":"Q"}},strategy="sampled",samples=1,seed=7,four_state_corners=True)
+    counts:s.VectorCounts=proof["vector_counts"]
+    explicit:int=counts["explicit_vectors"]
+    diff:s.OutputDifference=proof["counterexamples"][0]["differences"][0]
+    bits:list[int]=diff["bit_indices"]
+    choice=sim.equivalence("A","B",plan_only=preview)
+    if choice["plan_only"] is False:
+        ok:bool=choice["equivalent"]
 def history(sim:s.Simulation)->None:
     config:s.CaptureConfig={"window":4,"watch":[{"id":2,"port":"q"}],"scope":"subtree","abnormal_changes":True}
     opts:s.ExplanationOptions={"history":"recent","selection":"first_unmatched_leaf"}
@@ -2137,6 +2205,16 @@ if "diff" in result:
 "#;
     let negative = r#"import slew as s
 p=s.PatchBuilder()
+def auto_match(sim:s.Simulation)->None: sim.equivalence("A","B",match="auto")
+def bad_strategy(sim:s.Simulation)->None: sim.equivalence("A","B",strategy="exhaustive")
+def sampled_table(sim:s.Simulation)->None: sim.truth_table(strategy="sampled")
+def stale_table(sim:s.Simulation)->None: sim.truth_table(limit=4)
+def wrong_plan(sim:s.Simulation)->None: print(sim.truth_table(plan_only=True)["rows"])
+def wrong_proof(sim:s.Simulation)->None: print(sim.equivalence("A","B",plan_only=True)["proof"])
+def wrong_vectors(sim:s.Simulation)->None: sim.equivalence("A","B",strategy="vectors",vectors=[{"A":None}])
+def bad_pair(e:s.EquivalenceResult)->str: return e["pairings"]["inputs"][0]["id_b"]
+def bad_bits(v:s.Replay)->str: return v["differences"][0]["bit_indices"][0]
+def bad_counts(p:s.EquivalencePlan)->str: return p["planned_vectors"]["samples"]
 bad_capture:s.CaptureConfig={"watch":[{"port":None}]}
 bad_scan:s.CaptureConfig={"scope":"all"}
 bad_changes:s.CaptureConfig={"abnormal_changes":1}

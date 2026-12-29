@@ -3305,13 +3305,48 @@ class TruthRow(TypedDict):
     outputs: dict[str, SignalValue]
 
 
+PinMatchMode: TypeAlias = Literal["labels", "order", "explicit"]
+EquivalenceStrategy: TypeAlias = Literal["binary", "sampled", "vectors"]
+TruthTableStrategy: TypeAlias = Literal["binary", "vectors"]
+PinMap: TypeAlias = Mapping[str, Selector | Mapping[str, Selector]]
+
+
+class VectorCounts(TypedDict):
+    """Generated patterns, X/E corners, random samples and supplied assignments."""
+
+    binary: int
+    corners: int
+    samples: int
+    explicit_vectors: int
+
+
 class _Verification(TypedDict):
-    """Combinational input dimensions and actual vector count."""
+    """Coverage and admission estimates for a read-only combinational request."""
 
     session_id: str
     engine: Literal["bitslice64"]
     total_input_bits: int
     free_input_bits: int
+    four_state_corners: bool
+    planned_total: int
+    planned_vectors: VectorCounts
+    max_evaluated: int
+    within_budget: bool
+    work_estimate: int
+    within_work_budget: bool
+
+
+class _PlanOnly(TypedDict):
+    """A validated plan has no evaluation evidence."""
+
+    plan_only: Literal[True]
+    evaluated_vectors: Literal[0]
+
+
+class _Evaluated(TypedDict):
+    """Actual coverage may end early after a counterexample."""
+
+    plan_only: Literal[False]
     evaluated_vectors: int
 
 
@@ -3321,12 +3356,25 @@ class _Probes(TypedDict, total=False):
     output_probes: list[PinInfo]
 
 
-class TruthTableResult(_Verification, _Probes):
-    """Ordered combinational rows with input and output column metadata."""
+class _TruthTable(_Verification, _Probes):
+    """Selected circuit, columns, strategy and materialization limit."""
 
     circuit: CircuitInfo
     input_pins: list[PinInfo]
     output_pins: list[PinInfo]
+    strategy: TruthTableStrategy
+    max_rows: int
+
+
+class TruthTablePlan(_TruthTable, _PlanOnly):
+    """Requested truth table with cost estimates and no rows."""
+
+
+class TruthTableResult(_TruthTable, _Evaluated):
+    """Ordered rows and whether any matching rows were omitted."""
+
+    returned_rows: int
+    truncated: bool
     rows: list[TruthRow]
 
 
@@ -3339,11 +3387,19 @@ class Counterexample(TypedDict):
     differing_outputs: list[str]
 
 
+class OutputDifference(TypedDict):
+    """Paired output names and zero-based bit positions counted from the LSB."""
+
+    a: str
+    b: str
+    bit_indices: list[int]
+
+
 class Replay(Counterexample):
     """Indexed differing vector with output pair and bit details."""
 
     vector_index: int
-    differences: list[JsonObject]
+    differences: list[OutputDifference]
 
 
 class _Difference(TypedDict, total=False):
@@ -3358,18 +3414,50 @@ class ComparedCircuit(CircuitInfo, _Probes, total=False):
     path: str
 
 
-class EquivalenceResult(_Verification, _Difference):
-    """Check proof to distinguish exhaustive binary coverage from deterministic sampling."""
+class PinPairing(TypedDict):
+    """Two equally wide pins or probes in their respective circuit namespaces."""
 
-    counterexamples: list[Replay]
+    a: str
+    b: str
+    id_a: int
+    id_b: int
+    bits: int
+
+
+class PinPairings(TypedDict):
+    """Matched columns in the first circuit's order."""
+
+    inputs: list[PinPairing]
+    outputs: list[PinPairing]
+
+
+class _Sampling(TypedDict, total=False):
+    """Only sampled comparisons have a random seed."""
+
     seed: int
-    vector_counts: dict[str, int]
-    planned_vectors: dict[str, int]
-    pairings: dict[str, list[JsonObject]]
+
+
+class _Equivalence(_Verification, _Sampling):
+    """Resolved comparison interface and coverage strategy."""
+
+    strategy: EquivalenceStrategy
+    match: PinMatchMode
+    pairings: PinPairings
     circuit_a: ComparedCircuit
     circuit_b: ComparedCircuit
+
+
+class EquivalencePlan(_Equivalence, _PlanOnly):
+    """A comparison plan with resolved pairs and no equivalence verdict."""
+
+
+class EquivalenceResult(_Equivalence, _Evaluated, _Difference):
+    """Inspect proof for the scope of a match or a replayable mismatch."""
+
+    counterexamples: list[Replay]
+    vector_counts: VectorCounts
     equivalent: bool
-    proof: Literal["exhaustive", "sampled", "counterexample"]
+    proof: Literal["exhaustive", "sampled", "vectors", "counterexample"]
     elapsed_ms: float
 
 
@@ -3490,6 +3578,18 @@ class ErrorDetails(
 ):
     """Typed failure context. Evidence varies with the validator and tool."""
 
+    strategy: EquivalenceStrategy
+    match: PinMatchMode
+    free_input_bits: int
+    total_input_bits: int
+    planned_total: int
+    planned_vectors: VectorCounts
+    max_evaluated: int
+    max_rows: int
+    within_budget: bool
+    work_estimate: int
+    within_work_budget: bool
+    vector: int
     fault: RuntimeFault | None
     ticks: int
     ticks_advanced: int
@@ -3708,6 +3808,14 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return value
 
 
+def _decode_plan_counts(data: dict[str, Any]) -> None:
+    # The wire uses hexadecimal for plans wider than a JSON u64.
+    if isinstance(data.get("planned_total"), str):
+        data["planned_total"] = int(data["planned_total"], 16)
+        counts = data["planned_vectors"]
+        counts["binary"] = int(counts["binary"], 16)
+
+
 class Client(AbstractContextManager["Client"]):
     """One CLI process or one authenticated managed connection."""
 
@@ -3805,6 +3913,8 @@ class Client(AbstractContextManager["Client"]):
             and set(reply) == {"protocol", "ok", "data"}
             and isinstance(reply["data"], dict)
         ):
+            if request.get("tool") in ("simulation_truth_table", "circuit_equivalence"):
+                _decode_plan_counts(reply["data"])
             return cast(dict[str, Any], reply["data"])
         if reply.get("ok") is False and set(reply) == {"protocol", "ok", "error"}:
             error = reply["error"]
@@ -3815,6 +3925,8 @@ class Client(AbstractContextManager["Client"]):
                 and isinstance(error["message"], str)
                 and isinstance(error["details"], dict)
             ):
+                if request.get("tool") in ("simulation_truth_table", "circuit_equivalence"):
+                    _decode_plan_counts(error["details"])
                 raise CliError(
                     error["code"],
                     error["message"],
@@ -8221,32 +8333,163 @@ class Simulation:
             ),
         )
 
+    @overload
     def truth_table(
         self,
         circuit: Selector | None = None,
         *,
         fixed_inputs: Vector | None = None,
+        strategy: TruthTableStrategy = "binary",
         vectors: Sequence[Vector] | None = None,
-        limit: int | None = None,
+        four_state_corners: bool = False,
+        max_evaluated: int | None = None,
+        max_rows: int = 1024,
         rows: Literal["all", "abnormal"] = "all",
         issues: Sequence[Literal["x", "e"]] = ("x", "e"),
+        plan_only: Literal[False] = False,
     ) -> TruthTableResult:
-        """Enumerate binary combinations or evaluate supplied vectors without touching live state.
+        """Sweep binary inputs or supply assignments with strategy="vectors".
 
-        Expansion defaults to 1024 rows. Explicit vectors bypass limit and have a separate 4096 cap. Read rows[i]["outputs"] by column name.
+        max_evaluated defaults to max_rows for all rows or 262144 for abnormal rows.
+        Check truncated for additional matches. Live state and history are unchanged.
+        """
+
+    @overload
+    def truth_table(
+        self,
+        circuit: Selector | None = None,
+        *,
+        fixed_inputs: Vector | None = None,
+        strategy: TruthTableStrategy = "binary",
+        vectors: Sequence[Vector] | None = None,
+        four_state_corners: bool = False,
+        max_evaluated: int | None = None,
+        max_rows: int = 1024,
+        rows: Literal["all", "abnormal"] = "all",
+        issues: Sequence[Literal["x", "e"]] = ("x", "e"),
+        plan_only: Literal[True],
+    ) -> TruthTablePlan:
+        """Validate columns and assignments and estimate cost without evaluating rows."""
+
+    @overload
+    def truth_table(
+        self,
+        circuit: Selector | None = None,
+        *,
+        fixed_inputs: Vector | None = None,
+        strategy: TruthTableStrategy = "binary",
+        vectors: Sequence[Vector] | None = None,
+        four_state_corners: bool = False,
+        max_evaluated: int | None = None,
+        max_rows: int = 1024,
+        rows: Literal["all", "abnormal"] = "all",
+        issues: Sequence[Literal["x", "e"]] = ("x", "e"),
+        plan_only: bool,
+    ) -> TruthTableResult | TruthTablePlan:
+        """Select a preflight plan or an executed result at runtime."""
+
+    def truth_table(
+        self,
+        circuit: Selector | None = None,
+        *,
+        fixed_inputs: Vector | None = None,
+        strategy: TruthTableStrategy = "binary",
+        vectors: Sequence[Vector] | None = None,
+        four_state_corners: bool = False,
+        max_evaluated: int | None = None,
+        max_rows: int = 1024,
+        rows: Literal["all", "abnormal"] = "all",
+        issues: Sequence[Literal["x", "e"]] = ("x", "e"),
+        plan_only: bool = False,
+    ) -> TruthTableResult | TruthTablePlan:
+        """Sweep binary inputs or supply assignments with strategy="vectors".
+
+        max_evaluated defaults to max_rows for all rows or 262144 for abnormal rows.
+        Check truncated for additional matches. Live state and history are unchanged.
         """
         return cast(
-            TruthTableResult,
+            TruthTableResult | TruthTablePlan,
             self._call(
                 "truth_table",
                 circuit=circuit,
                 fixed_inputs=fixed_inputs,
+                strategy=strategy,
                 vectors=vectors,
+                four_state_corners=four_state_corners,
+                max_evaluated=max_evaluated,
+                max_rows=max_rows,
                 rows=rows,
                 issues=issues,
-                limit=limit,
+                plan_only=plan_only,
             ),
         )
+
+    @overload
+    def equivalence(
+        self,
+        circuit_a: Selector | None = None,
+        circuit_b: Selector | None = None,
+        other_path: File | None = None,
+        *,
+        fixed_inputs: Vector | None = None,
+        strategy: EquivalenceStrategy = "binary",
+        vectors: Sequence[Vector] | None = None,
+        samples: int | None = None,
+        seed: int | None = None,
+        four_state_corners: bool = False,
+        match: PinMatchMode = "labels",
+        pin_map: PinMap | None = None,
+        max_counterexamples: int | None = None,
+        max_evaluated: int = 262_144,
+        plan_only: Literal[False] = False,
+    ) -> EquivalenceResult:
+        """Compare combinational definitions by unique labels unless another match mode is selected.
+
+        Binary exhausts the free inputs. Only sampled accepts samples and seed.
+        Use strategy="vectors" for supplied assignments. Check proof for coverage.
+        """
+
+    @overload
+    def equivalence(
+        self,
+        circuit_a: Selector | None = None,
+        circuit_b: Selector | None = None,
+        other_path: File | None = None,
+        *,
+        fixed_inputs: Vector | None = None,
+        strategy: EquivalenceStrategy = "binary",
+        vectors: Sequence[Vector] | None = None,
+        samples: int | None = None,
+        seed: int | None = None,
+        four_state_corners: bool = False,
+        match: PinMatchMode = "labels",
+        pin_map: PinMap | None = None,
+        max_counterexamples: int | None = None,
+        max_evaluated: int = 262_144,
+        plan_only: Literal[True],
+    ) -> EquivalencePlan:
+        """Resolve paired pins and estimate cost without returning a verdict."""
+
+    @overload
+    def equivalence(
+        self,
+        circuit_a: Selector | None = None,
+        circuit_b: Selector | None = None,
+        other_path: File | None = None,
+        *,
+        fixed_inputs: Vector | None = None,
+        strategy: EquivalenceStrategy = "binary",
+        vectors: Sequence[Vector] | None = None,
+        samples: int | None = None,
+        seed: int | None = None,
+        four_state_corners: bool = False,
+        match: PinMatchMode = "labels",
+        pin_map: PinMap | None = None,
+        max_counterexamples: int | None = None,
+        max_evaluated: int = 262_144,
+        plan_only: bool,
+    ) -> EquivalenceResult | EquivalencePlan:
+        """Select a preflight plan or an executed result at runtime."""
 
     def equivalence(
         self,
@@ -8255,20 +8498,24 @@ class Simulation:
         other_path: File | None = None,
         *,
         fixed_inputs: Vector | None = None,
+        strategy: EquivalenceStrategy = "binary",
+        vectors: Sequence[Vector] | None = None,
         samples: int | None = None,
         seed: int | None = None,
-        four_state_corners: bool = True,
-        match: Literal["auto", "labels", "order", "explicit"] = "auto",
-        pin_map: Mapping[str, object] | None = None,
+        four_state_corners: bool = False,
+        match: PinMatchMode = "labels",
+        pin_map: PinMap | None = None,
         max_counterexamples: int | None = None,
-    ) -> EquivalenceResult:
-        """Compare combinational definitions, optionally against another file.
+        max_evaluated: int = 262_144,
+        plan_only: bool = False,
+    ) -> EquivalenceResult | EquivalencePlan:
+        """Compare combinational definitions by unique labels unless another match mode is selected.
 
-        Exhaust up to 16 free bits, else use up to 262144 random samples plus deterministic vectors.
-        Inspect proof and the first counterexample on a mismatch.
+        Binary exhausts the free inputs. Only sampled accepts samples and seed.
+        Use strategy="vectors" for supplied assignments. Check proof for coverage.
         """
         return cast(
-            EquivalenceResult,
+            EquivalenceResult | EquivalencePlan,
             self.project.call(
                 "circuit_equivalence",
                 **_supplied(
@@ -8276,12 +8523,16 @@ class Simulation:
                     circuit_b=circuit_b,
                     other_path=other_path,
                     fixed_inputs=fixed_inputs,
+                    strategy=strategy,
+                    vectors=vectors,
                     samples=samples,
                     seed=seed,
                     four_state_corners=four_state_corners,
                     match=match,
                     pin_map=pin_map,
                     max_counterexamples=max_counterexamples,
+                    max_evaluated=max_evaluated,
+                    plan_only=plan_only,
                 ),
             ),
         )
