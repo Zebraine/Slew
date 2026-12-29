@@ -35,6 +35,8 @@ W5 supersedes the delayed parent reconnection in [ADR 0008](0008-agent-native-au
 
 W6 keeps static checking definition-local by default and makes rooted hierarchy traversal explicit. Use the [electrical evidence contract](../cli.md#inspect-electrical-evidence) to distinguish per-definition findings from instance-qualified feedback paths. Traverse validated directional Pin bridges with bounded bit dependencies. Separate intentional analysis boundaries from coverage gaps. Report driver release as `never`, `possible` or `unknown`, keeping ABI 5 plugins opaque. Preserve physical pull evidence when width errors preclude bit checks.
 
+W7 makes [metrics](../cli.md#inspect-layout) comparable by reporting the query and ranking all physical nets by wire length, span and ID. Continue a bounded page on one unchanged definition. Plans and patches inspect normalized candidates with the same defaults. Label analysis is optional. Keep geometric estimates in core and use the editor's document text operations and headless renderer for measured ink. Record resolved host fonts and round outward in world units. Component geometry defaults to estimates. Runtime values stay outside both modes.
+
 Script authors continue to choose routing and layout policies. Native `.lrs` v1, component schema numbering, Wasmtime ABI 5, Stable simulation, host preferences and configuration patch hashes remain independent. Keep the headless crate boundaries and safe Rust requirements.
 
 ## Consequences

@@ -76,7 +76,15 @@ For a Wasm tool, use `client.component_geometry(wasm=path, tool="keyboard", prop
 
 `PortSnapshot` uses absolute `position` and includes `index`, `name`, `bits`, `role` and `side`. Both `add_component` and `add_plugin` return these ports and absolute `bounds` in each `PatchChange`, including previews with `dry_run=True`. For `set_appearance`, `ports` echoes the requested placements when supplied. Read `slots` for the complete result. Netlist endpoints keep `port_name` for display and provide `routing_port` and `side` for routing.
 
-Use `visual_bounds` and `visual_size` from `component_geometry()` to reserve space for a label. Subtract the minimum visual corner from the desired top left to get the anchor. The box combines body and ports (`bounds`) with the estimated `label_bounds`, which is `None` without an external label. Snapshots and addition changes return all three boxes in absolute coordinates. Label estimates are independent of installed fonts.
+Use `visual_bounds` and `visual_size` from `component_geometry()` to reserve space for a label. Subtract the minimum visual corner from the desired top left to get the anchor. The default `labels="estimated"` combines body and ports (`bounds`) with the external `label_bounds`, which is `None` without an external label. These estimates use `label_source="core_estimate"` and are independent of installed fonts. Snapshots and addition changes keep these estimates in absolute coordinates.
+
+`Client.geometry()` and `Project.geometry()` are short names for their `component_geometry()` methods. Use `labels="measured"` to enclose all rendered label ink, including internal labels, captions and Text annotations. Add the anchor to each corner to compare with placed world bounds. The body and port offsets stay fixed.
+
+```python
+note = project.geometry("Text", properties={"text": "Status\nBus A"}, labels="measured")
+assert note["label_source"] == "renderer_measured"
+print(note["label_bounds"], note["visual_bounds"])
+```
 
 ## Author several sheets in one patch
 
@@ -601,7 +609,7 @@ Use `include_kinds`, `exclude_kinds`, `include` and `exclude` to change the [saf
 
 Use `project.check(circuit=..., detail=..., scope=...)` to get a `CheckResult` with the effective `scope`, `ok`, `summary` and `diagnostics`. The default `CheckScope` is `"definition"`. It checks the selected definition or all definitions independently. Patch and plan inspections use that default. Choose `"hierarchy"` to follow instances from the selected circuit or main. Net findings appear once per reachable definition. Each feedback witness identifies the actual instances involved.
 
-Use `project.plan(op, after=prefix, inspect=["check"])` for the disposable candidate's `CheckResult`. Plans accept only the check inspection. Extraction and partition proposals precede routing. For electrical evidence after routing, replay the prefix and resolved operation with `project.patch(..., dry_run=True, inspect=["check"])`.
+Use `project.plan(op, after=prefix, inspect=["check", "metrics"])` for a disposable candidate's `CheckResult` and `MetricsResult`. Select either inspection independently. Both plans and patches use default metrics on the normalized candidate. Extraction and partition proposals precede routing. To inspect completed routes, replay the prefix and resolved operation with `project.patch(..., dry_run=True, inspect=["check", "metrics"])`.
 
 `CheckDetail` accepts `"ports"`, `"cycles"` or `"all"`. Omit it for compact results. Use `bit_indices` for affected local bits and `widths` for conflicting declarations. On `width_mismatch`, read `skipped_checks`. Physical pull conflicts still produce `opposing_pulls`. Port detail adds `endpoints` with positions, IDs, labels, declared widths and routing names. Mismatched and widthless nets use physical `pulls` without bit numbers. Other findings group driver, pull and sink evidence by logical bit in `aliases`.
 
@@ -683,7 +691,34 @@ Join IDs only within one sheet and revision. `include_wires` returns normalized 
 
 Each `CycleWitness` includes a closed path of `CycleHop` records. Both `CycleEndpoint` objects identify the local circuit, component, port, bit and net. The root has `instance_path=[]`. Each descent appends the instance component ID. Use the endpoint's `circuit_id` when looking up a child net. Inspect `AnalysisBoundary` entries for intentional stops at state, interaction or plugins and `CoverageGap` entries for incomplete analysis. A structural cycle alone cannot establish runtime oscillation.
 
-The default ranking is `nets="top10", sort="span"`. With `nets="all"`, each net lists `crossing_indices` into the sheet's crossing points. `labels="estimated"` adds world-space `layout["labels"]["items"]` including internal PLA labels and separate width captions. Inspect `label_overlaps` for owner pairs and intersection boxes and `wire_label_collisions` for owner, net, wire and clipped segment. The [estimate metadata](cli.md#inspect-layout) identifies excluded decorations.
+### Compare ranked nets and label boxes
+
+`project.metrics()` defaults to `nets="all", sort="wire_length"`. Check the returned `query` before comparing reports. Each sheet's `nets` includes isolated contacts and sorts by descending length, descending span and ascending net ID. Use `sort="span"` to prioritize span or `nets="top10"` to restrict the selection to ten. `top_longest_nets` always summarizes the first ten of the ranking. Each net has `crossing_indices` into the complete sheet's crossing points.
+
+For a bounded page, set `net_limit` from 1 through 4096. Continue with one circuit, its `next_cursor` and the same ranking and label mode. The limit may change and defaults to 4096 on continuation. Keep the project revision fixed. For a given circuit, totals, layout findings and the summary repeat on each page.
+
+```python
+page = project.metrics(1, net_limit=50)["circuits"][0]
+ranked = list(page["nets"])
+while "next_cursor" in page:
+    page = project.metrics(1, net_limit=50, net_cursor=page["next_cursor"])["circuits"][0]
+    ranked.extend(page["nets"])
+assert len(ranked) == page["nets_total"]
+```
+
+Omit `labels` to skip collision analysis. Choose `labels="estimated"` for reproducible core estimates across machines or `labels="measured"` for shaped world-space ink at scale 1.0. The latter depends on host fonts. Check the report's `resolved_fonts` and use the same font versions when comparing results. Both modes exclude simulation values.
+
+```python
+layout = project.metrics(1, labels="measured")["circuits"][0]["layout"]
+if "labels" in layout:
+    print(layout["labels"]["source"], layout["labels"].get("resolved_fonts", []))
+for overlap in layout.get("label_overlaps", []):
+    print(overlap["a"]["label"], overlap["b"]["label"], overlap["bounds"])
+for hit in layout.get("wire_label_collisions", []):
+    print(hit["net_id"], hit["owner"]["label"], hit["from"], hit["to"])
+```
+
+The renderer rounds each ink box outward to integer world coordinates. A box may cover whitespace in a multiline annotation. See the [layout contract](cli.md#inspect-layout) for inclusion, clipping and comparison rules.
 
 ### Observe selected instances
 

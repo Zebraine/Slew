@@ -36,6 +36,7 @@ The counter reaches 3. The starter prints both input/output pairs and saves `dem
 
 ```sh
 slew-cli inspect geometry --kind 'AND Gate' --props '{"inputs":5,"size":"Wide"}' --facing south
+slew-cli inspect geometry --kind Text --props '{"text":"Status\nBus A"}' --labels measured
 slew-cli inspect geometry --wasm plugins/input/input.wasm --tool keyboard --props '{"capacity":"8"}'
 slew-cli inspect geometry --project examples/cli/counter.lrs --circuit Counter
 ```
@@ -52,7 +53,9 @@ Specify `facing` once, either as a top-level direction (`east`, `south`, `west`,
 
 Each port has an `index`, routing `name`, `bits` (null for inferred width), outward `side` and electrical `role` (`input`, `output` or `bidirectional`). A circuit input Pin drives its local net, so its role is `output`. For placed components in `project_snapshot` and the `add_component` and `add_plugin` changes of `project_patch`, bounds are absolute and ports use absolute `position` in place of `offset`. Use lowercase `facing` directly in later requests. Geometry in a change describes that operation, even when a later move or layout changes the same component. A dry run returns the same placement data without applying edits. In `project_netlist`, use `routing_port` for connections and `side` for routing. The original `port_name` remains available for display.
 
-`bounds` encloses the body and ports. `label_bounds` estimates an external label with an eight-unit gap, or is `null` for blank labels, Text, Tunnel, Joystick and centered Buttons. `visual_bounds` is the inclusive union of both boxes. `component_geometry` also returns `visual_size` as maximum minus minimum. These estimates use document font size and line lengths. They reserve space above PLA ROM even though the desktop draws its label inside.
+`bounds` encloses the body and ports. All three selectors accept `labels` (`--labels` in the shell). The default `estimated` returns `label_source:"core_estimate"`. It reserves space for an external label using the document font size, line lengths and an eight-unit gap. This estimate includes space above PLA ROM. It returns `label_bounds:null` for blank labels, Text, Tunnel, Joystick and centered Buttons.
+
+Choose `measured` for `label_source:"renderer_measured"`. The renderer uses host fonts to measure the [same document labels as metrics](#inspect-layout) at anchor `[0,0]`. Here `label_bounds` encloses all their ink, including Text, internal labels and width captions, or is null when there is no ink. Translate both corners by the placement position. In either mode `visual_bounds` combines the label box with the unchanged body and ports, and `visual_size` is maximum minus minimum. Snapshots and placement changes retain their deterministic estimates.
 
 ## Simulation and combinational checks
 
@@ -290,7 +293,7 @@ A violated contract identifies its declaring edit in `constraint_op_index`. The 
 
 `project_plan` takes one `op` and an optional `prefix_ops` array (default empty). Use native editable sessions. The prefix runs in patch order on a disposable copy. Its aliases, numeric IDs, persistent identities, scoped ports and geometry are available to the proposed operation. The reply contains `session_id`, live `dirty`, `base_revision` and `proposal`. A successful or rejected request leaves the document, issued IDs, disk baseline, revision, active simulation and checkpoints intact.
 
-To inspect the candidate, pass `inspect:["check"]`. The plan's optional `check` contains compact definition-scope findings. Plans support only this inspection. Extraction and partition proposals have staged terminals and no generated routes yet, so floating inputs can be temporary. To review completed connections, dry-run `project_patch` with the prefix, the plan's `resolved_op` and `inspect:["check"]`.
+Plans accept `inspect:["check","metrics"]` or either entry alone. The optional `check` contains compact definition-scope findings. Both plans and patches report [default metrics](#inspect-layout) on the normalized candidate. Extraction and partition proposals have staged terminals and no generated routes yet, so floating inputs can be temporary. To review completed connections and lengths, dry-run `project_patch` with the prefix, the plan's `resolved_op` and the same inspections.
 
 ```jsonl
 {"protocol":2,"tool":"project_plan","arguments":{"session":"SESSION","prefix_ops":[{"op":"add_component","circuit":1,"kind":"Pin","alias":"a","position":[0,100]},{"op":"add_component","circuit":1,"kind":"NOT Gate","alias":"g","position":[200,100]}],"op":{"op":"layout_circuit","circuit":1,"pinned":[{"alias":"a"}],"columns":[[{"alias":"g"}]],"keep_facing":[{"alias":"g"}]}}}
@@ -518,7 +521,22 @@ A mixed net can trigger both contention findings. Opposing weak pulls yield E wi
 
 ### Inspect layout
 
-`inspect metrics` and `project_metrics` return a sorted `layout` report for each selected definition. IDs refer to that sheet's snapshot. Findings are advisory and leave `project_check` unchanged. The ten longest nets rank by descending bounding-box span over terminals and wire ends, then wire length, then net ID.
+`inspect metrics` and `project_metrics` count each selected definition once. Protocol 2 defaults to `nets="all"` and `sort="wire_length"`. Each sheet's `nets` includes isolated contacts. Rank by descending total wire length, then descending bounding-box span over terminals and wire ends, then ascending net ID. Use `sort="span"` to swap the first two keys. With `nets="top10"`, select the first ten entries of this same ranking. In both cases `top_longest_nets` gives the first ten entries independently of pagination.
+
+The result's `query` echoes the effective `nets`, `sort`, and any requested label and paging options. Omit optional arguments to choose defaults. Unknown modes and explicit nulls fail. To page the nets, start with a `net_limit` of 1 to 4096 per sheet.
+
+```sh
+slew-cli inspect metrics board.lrs --net-limit 25 --labels measured
+slew-cli inspect metrics board.lrs --circuit Main --net-limit 25 --labels measured --net-cursor "$cursor"
+```
+
+```json
+{"protocol":2,"tool":"project_metrics","arguments":{"session":"SESSION","circuit":"Main","net_limit":25,"labels":"measured","net_cursor":"TOKEN"}}
+```
+
+Read the sheet's `nets_total` before pagination. Use its opaque `next_cursor` as the next request's `net_cursor` until the field is absent. A continuation requires a single `circuit`, the same revision and ranking, and matching `nets`, `sort` and `labels`. You may change the page size. Omitting it on continuation gives a limit of 4096. An initial request without a limit returns the whole selection. Malformed, stale and mismatched tokens fail with `invalid_arguments`. Count each sheet's diagnostics only once. Totals cover the selected definitions, so continuing one sheet from a multi-sheet query narrows the totals to that sheet.
+
+IDs refer to one sheet and revision. Match persistent identities across reloads. Each ranked net's `crossing_indices` indexes the full `layout.crossing_points` list. Each point gives sorted `wire_ids` (also in `wires`) and matching `legs` with `net_id` and `wire_id`, even if a leg belongs to a different page.
 
 | List | What to inspect |
 | --- | --- |
@@ -530,12 +548,14 @@ A mixed net can trigger both contention findings. Opposing weak pulls yield E wi
 
 The first two checks use body and port bounds, excluding Text and external labels. Wire interiors count as contacts for ends and ports. `totals` sums the first four lists by name and keeps `wire_crossings` for the fifth. After fixing overlaps and dangling ends, use crossing coordinates to choose a clear corridor for `waypoints` or a shared `trunk`.
 
-For more detail, run `inspect metrics FILE.lrs --labels estimated --nets all --sort wire_length` or pass the equivalent `labels`, `nets` and `sort` strings to `project_metrics`. Options are independent.
+Omit `labels` to skip label analysis. Both modes add `layout.labels` with `space:"world"`, `included` categories, `excluded` decorations and `items`. Each item identifies its component (`id`, `kind`), `object_kind`, text in `label`, and integer `bounds`. Categories cover component labels, Text annotations, internal Button and Tunnel labels, PLA titles and separate width captions. Runtime values, pin markings, PLA dimensions, unnamed tunnel placeholders, plugin graphics and interface artwork and text are excluded.
 
-- `nets` defaults to `top10`. Choose `all` to add the complete sheet-level `nets` list, including isolated nets. `sort` defaults to `span`. Choosing `wire_length` ranks by length, then span, then ID. The existing `top_longest_nets` remains bounded at ten.
-- With any detailed option, crossings include sorted `wire_ids` alongside `wires`, plus `legs` with `net_id` and `wire_id`. Each full net's `crossing_indices` points into that sheet's `layout.crossing_points`.
-- With `labels:"estimated"`, `layout.labels` gives `source`, world coordinate `space`, excluded decorations and estimated `items`. Each owner has a component `id`, `kind`, `object_kind`, label text and bounds. These estimates distinguish internal PLA lettering from external labels and model multi-bit width captions separately. They use deterministic geometry independent of installed fonts.
-- `layout.label_overlaps` pairs owners `a` and `b` with their intersection `bounds`. `layout.wire_label_collisions` gives the `wire_id`, `net_id`, label `owner` and clipped `from` and `to` points. Both lists include the estimate source and space. Neither changes electrical severity or existing totals.
+| Mode | Source | When to use it |
+| --- | --- | --- |
+| `estimated` | `core_estimate` | Compare deterministic core geometry across hosts without discovering fonts. |
+| `measured` | `renderer_measured` | Inspect shaped ink at `scale:1.0`, including multiline layout, alignment, rotation, style and Unicode fallback. The headless renderer reports `host_font_dependent:true` and the sheet's sorted `resolved_fonts`. Compare on hosts with matching fonts and versions. |
+
+Measured boxes round the ink minimum down and maximum up on each axis before adding the component position. This conservative enclosure can include empty space between glyphs or lines. `layout.label_overlaps` gives owners `a` and `b` and their positive-area box intersection. `layout.wire_label_collisions` gives `wire_id`, `net_id`, `owner` and the positive-length segment clipped to that box, including edges, as `from` and `to`. Each finding records `source` and `space`. These advisory lists leave totals and electrical severity unchanged.
 
 ### Guide a wire
 
