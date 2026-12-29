@@ -202,6 +202,28 @@ impl Solver<'_> {
                 }
             }
         }
+        // For long rows or columns start free members in adjacent slots.
+        // These are preferences only. A lock or another relation takes priority.
+        let constrained: BTreeSet<_> = scale.edges.iter().flat_map(|&(a, b, _)| [a, b]).collect();
+        for row in self.cfg.align.iter().filter(|a| a.axis != axis) {
+            let space = if axis == Axis::X {
+                self.cfg.column_gap
+            } else {
+                self.cfg.row_gap
+            };
+            let mut cursor = axis.get(self.cfg.origin);
+            for id in &row.members {
+                let i = index[id];
+                if constrained.contains(&i) {
+                    continue;
+                }
+                let (a, b) = local[i];
+                if scale.min[i] != scale.max[i] {
+                    scale.preferred[i] = ceil(cursor - axis.get(a));
+                }
+                cursor = ceil(scale.preferred[i] + axis.get(b) + space).min(COORD_LIMIT);
+            }
+        }
         // Explicit rows and levels remain ordered even if relative constraints
         // span multiple columns. Graph-inferred levels remain hints.
         let mut previous = vec![];

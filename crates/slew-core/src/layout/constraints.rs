@@ -144,6 +144,22 @@ impl LayoutConfig {
                 ));
             }
         }
+        for (&id, &(a, b)) in self.visual_extents.iter().chain(
+            self.rotated_extents
+                .iter()
+                .flat_map(|(id, extents)| extents.iter().map(move |(_, bounds)| (id, bounds))),
+        ) {
+            if a.x > b.x
+                || a.y > b.y
+                || [a.x, a.y, b.x, b.y]
+                    .iter()
+                    .any(|&v| !(-2 * COORD_LIMIT..=2 * COORD_LIMIT).contains(&v))
+            {
+                let mut error = LayoutError::new("visual_extents", "Invalid local visual bounds.");
+                error.component_ids.push(id);
+                return Err(error);
+            }
+        }
         for (i, &(a, b)) in self.keepouts.iter().enumerate() {
             if !supported(a) || !supported(b) || a.x > b.x || a.y > b.y {
                 return Err(LayoutError::new(

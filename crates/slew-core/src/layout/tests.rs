@@ -527,3 +527,50 @@ fn relative_blocks_honor_pins_edges_spacing_and_forbidden_zones() {
         "keepouts[0]"
     );
 }
+
+#[test]
+fn relative_edges_use_local_shapes_and_large_rows_stay_bounded() {
+    let mut c = Circuit::default();
+    let a = add(&mut c, Kind::Clock);
+    let b = add(&mut c, Kind::Register);
+    c.components[0].position = Point::new(100, 100);
+    let mut cfg = LayoutConfig {
+        lock_x: vec![a],
+        align: vec![AlignConstraint {
+            axis: Axis::X,
+            edge: AlignEdge::Min,
+            members: vec![a, b],
+        }],
+        ..Default::default()
+    };
+    layout_circuit(&mut c, &cfg, None).unwrap();
+    assert_eq!(c.components[1].position.x, 110);
+    assert_eq!(
+        c.components[0].grid_bounds().0.x,
+        c.components[1].grid_bounds().0.x
+    );
+    cfg.align[0].edge = AlignEdge::Center;
+    assert!(layout_circuit(&mut c, &cfg, None).is_err());
+    cfg.align[0].edge = AlignEdge::Max;
+    layout_circuit(&mut c, &cfg, None).unwrap();
+    assert_eq!(c.components[1].position.x, 100);
+
+    let mut c = Circuit::default();
+    let row = (0..256).map(|_| add(&mut c, Kind::Clock)).collect();
+    cfg = LayoutConfig {
+        align: vec![AlignConstraint {
+            axis: Axis::Y,
+            edge: AlignEdge::Anchor,
+            members: row,
+        }],
+        ..Default::default()
+    };
+    let report = layout_with_report(&mut c, &cfg, None).unwrap();
+    assert!(report.probes < 100_000);
+    check(&c);
+    assert!(
+        c.components
+            .windows(2)
+            .all(|p| p[0].position.y == p[1].position.y)
+    );
+}
