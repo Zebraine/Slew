@@ -246,3 +246,211 @@ fn optional_sources_require_exact_locks_and_portable_metadata() {
         assert_eq!(saved.circuit_libraries[0].path, "libraries/Math.lrs");
     }
 }
+
+#[test]
+fn dependencies_are_preflighted_and_reused_or_overwritten_in_both_modes() {
+    use ImportStatus::*;
+    let dir = Temp::new();
+    let (wire, summary) = export(&with_library(&dir), true).unwrap();
+    assert_eq!(summary, inspect_bundle(&wire, validate).unwrap());
+    for global in [false, true] {
+        let base = dir.0.join(if global { "global" } else { "local" });
+        let (mode, wasm, library) = if global {
+            let store = dir.0.join("store");
+            (
+                BundleDependencyMode::Global {
+                    user_library_dir: store.clone(),
+                },
+                store.join("alu.wasm"),
+                store.join("Math.lrs"),
+            )
+        } else {
+            (
+                BundleDependencyMode::Local,
+                base.join("plugins/alu/alu.wasm"),
+                base.join("libraries/Math.lrs"),
+            )
+        };
+        let mut options = ImportBundleOptions {
+            destination_dir: base.clone(),
+            mode,
+            ..Default::default()
+        };
+        fs::create_dir_all(library.parent().unwrap()).unwrap();
+        fs::write(&library, b"other").unwrap();
+        let err = import_bundle(&wire, options.clone(), validate).unwrap_err();
+        assert!(err.0.contains("SHA-256 conflict"));
+        assert_eq!(fs::read(&library).unwrap(), b"other");
+        assert!(!wasm.exists() && !base.join("Board.lrs").exists());
+        assert!(!base.join("plugins").exists());
+        if global {
+            assert!(!base.exists());
+        }
+        fs::remove_file(&library).unwrap();
+        let first = import_bundle(&wire, options.clone(), validate).unwrap();
+        assert_eq!(first.wasm_modules[0].status, Written);
+        assert_eq!(first.wasm_modules[0].path, wasm);
+        assert_eq!(first.circuit_libraries[0].status, Written);
+        assert_eq!(first.circuit_libraries[0].path, library);
+        let disk = fs::read(&first.project_path).unwrap();
+        assert_eq!(first.project_sha256, sha256(&disk));
+        assert_eq!(first.project_sha256 == summary.project_sha256, !global);
+        let p = parse_native(&disk).unwrap();
+        assert!(p.plugin_sources[0].fallback.is_empty());
+        assert!(p.circuit_libraries[0].fallback.is_empty());
+        assert!(
+            import_bundle(&wire, options.clone(), validate)
+                .unwrap_err()
+                .0
+                .contains("already exists")
+        );
+        options.project_name_override = Some("Copy.lrs".into());
+        let second = import_bundle(&wire, options.clone(), validate).unwrap();
+        assert_eq!(second.project_path, base.join("Copy.lrs"));
+        assert_eq!(second.wasm_modules[0].status, Reused);
+        assert_eq!(second.circuit_libraries[0].status, Reused);
+        fs::write(&wasm, b"bad").unwrap();
+        fs::write(&second.project_path, b"old").unwrap();
+        assert!(
+            import_bundle(&wire, options.clone(), validate)
+                .unwrap_err()
+                .0
+                .contains("SHA-256 conflict")
+        );
+        assert_eq!(fs::read(&wasm).unwrap(), b"bad");
+        options.force = true;
+        let third = import_bundle(&wire, options, validate).unwrap();
+        assert_eq!(third.wasm_modules[0].status, Overwritten);
+        assert_eq!(third.circuit_libraries[0].status, Reused);
+        assert_eq!(fs::read(&wasm).unwrap(), b"alu");
+        assert_eq!(fs::read(&third.project_path).unwrap(), disk);
+    }
+}
+
+#[test]
+fn invalid_content_override_and_colliding_roots_leave_no_files() {
+    let dir = Temp::new();
+    let (wire, _) = export(&with_library(&dir), true).unwrap();
+    let root = dir.0.join("empty");
+    let mut options = ImportBundleOptions {
+        destination_dir: root.clone(),
+        force: true,
+        ..Default::default()
+    };
+    assert!(import_bundle(&wire, options.clone(), |_, _| Err("Bad ABI".into())).is_err());
+    assert!(import_bundle(&wire[..wire.len() - 1], options.clone(), validate).is_err());
+    options.project_name_override = Some("../escape.lrs".into());
+    assert!(import_bundle(&wire, options.clone(), validate).is_err());
+    options.project_name_override = Some("mAtH.lrs".into());
+    options.mode = BundleDependencyMode::Global {
+        user_library_dir: root.clone(),
+    };
+    assert!(import_bundle(&wire, options.clone(), validate).is_err());
+    options.mode = BundleDependencyMode::Global {
+        user_library_dir: root.join("mAtH.lrs"),
+    };
+    assert!(import_bundle(&wire, options, validate).is_err());
+    assert!(!root.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_ancestors_directories_and_members_are_never_followed_even_with_force() {
+    use std::os::unix::fs::symlink;
+    let dir = Temp::new();
+    let (wire, _) = export(&with_library(&dir), true).unwrap();
+    let outside = dir.0.join("outside");
+    fs::create_dir(&outside).unwrap();
+    let dest = dir.0.join("dest");
+    let options = ImportBundleOptions {
+        destination_dir: dest.clone(),
+        force: true,
+        ..Default::default()
+    };
+    let link = dir.0.join("link");
+    symlink(&outside, &link).unwrap();
+    for test in [
+        ImportBundleOptions {
+            destination_dir: link.join("sub"),
+            ..options.clone()
+        },
+        ImportBundleOptions {
+            mode: BundleDependencyMode::Global {
+                user_library_dir: link,
+            },
+            ..options.clone()
+        },
+    ] {
+        assert!(
+            import_bundle(&wire, test, validate)
+                .unwrap_err()
+                .0
+                .contains("symbolic link")
+        );
+    }
+    assert!(!dest.exists());
+    for path in [
+        "plugins",
+        "libraries",
+        "Board.lrs",
+        "plugins/alu/alu.wasm",
+        "libraries/Math.lrs",
+    ] {
+        let target = dest.join(path);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        symlink(&outside, &target).unwrap();
+        assert!(
+            import_bundle(&wire, options.clone(), validate)
+                .unwrap_err()
+                .0
+                .contains("symbolic link")
+        );
+        assert!(target.is_symlink());
+        fs::remove_file(target).unwrap();
+    }
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[test]
+fn late_publish_and_stage_failures_restore_old_files_and_remove_created_directories() {
+    for stage_failure in [false, true] {
+        let dir = Temp::new();
+        let original = dir.0.join("original");
+        fs::write(&original, b"original").unwrap();
+        let nested = dir.0.join("new/dir/dep");
+        let last = dir.0.join("project");
+        let mut plan = publish::Plan::default();
+        plan.add(original.clone(), b"replacement", true, true)
+            .unwrap();
+        plan.add(nested, b"new", true, false).unwrap();
+        plan.add(last.clone(), b"project", false, false).unwrap();
+        // A competitor arrives after preflight. In the second case the last
+        // no-clobber publish fails after both dependencies were published.
+        if stage_failure {
+            fs::write(dir.0.join("new"), b"competitor").unwrap();
+        } else {
+            fs::write(&last, b"competitor").unwrap();
+        }
+        assert!(plan.publish().is_err());
+        assert_eq!(fs::read(&original).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+        if !stage_failure {
+            assert_eq!(fs::read(&last).unwrap(), b"competitor");
+            assert!(!dir.0.join("new").exists());
+        }
+    }
+}
+
+#[test]
+fn bundle_writer_requires_explicit_replacement_and_removes_siblings() {
+    let dir = Temp::new();
+    let path = dir.0.join("example.lrsb");
+    let bytes = codec::encode(&sample()).unwrap();
+    write_bundle_file(&path, &bytes, false).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert!(write_bundle_file(&path, &bytes, false).is_err());
+    fs::write(&path, b"old").unwrap();
+    write_bundle_file(&path, &bytes, true).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+}

@@ -1,7 +1,13 @@
 //! Portable, bounded transfers of native projects and their external dependencies.
 //! The host supplies the Wasm runtime. Inspection never resolves a filesystem hint.
 mod codec;
+mod import;
+mod publish;
 mod validate;
+pub use import::{
+    BundleDependencyMode, ImportBundleOptions, ImportStatus, ImportedBundle, ImportedFile,
+    import_bundle, write_bundle_file,
+};
 
 use crate::{
     Error, MAX_BYTES, Result,

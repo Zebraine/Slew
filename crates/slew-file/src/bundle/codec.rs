@@ -11,6 +11,10 @@ pub(super) fn encode(bundle: &Bundle) -> Result<Vec<u8>> {
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Bundle> {
+    cbor::decode(preflight(bytes)?)
+}
+
+pub(super) fn preflight(bytes: &[u8]) -> Result<&[u8]> {
     if bytes.len() > MAX_BUNDLE_BYTES {
         return Err(Error("Portable bundle exceeds 64 MiB".into()));
     }
@@ -26,7 +30,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Bundle> {
         _ => members(input, MAX_BUNDLED_CIRCUIT_LIBRARIES, MAX_BYTES),
     })?;
     input.end()?;
-    cbor::decode(payload)
+    Ok(payload)
 }
 
 fn count(input: &mut Input<'_>, major: u8, limit: usize) -> Result<usize> {

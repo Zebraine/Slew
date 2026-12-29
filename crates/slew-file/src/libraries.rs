@@ -192,7 +192,7 @@ impl WasmSearch for WasmIndex {
     }
 }
 
-fn read(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
     use std::io::{Error as IoError, ErrorKind};
     if !path.metadata()?.is_file() {
         return Err(IoError::new(
