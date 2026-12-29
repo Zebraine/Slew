@@ -214,8 +214,9 @@ impl Runtime {
         self.sim.replace_memory(path, c.id, image);
         self.check_execution();
         if self.sim.enabled() {
-            self.settle_pending();
+            self.propagate_pending();
         }
+        self.record(None);
         self.account()?;
         if let Some(fault) = &self.progress.fault {
             let mut error = Error::new(

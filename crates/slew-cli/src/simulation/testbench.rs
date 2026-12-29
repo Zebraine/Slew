@@ -32,6 +32,8 @@ fn one() -> u64 {
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     #[serde(default, deserialize_with = "supplied")]
+    pub(super) capture: Option<super::capture::Config>,
+    #[serde(default, deserialize_with = "supplied")]
     pub(super) report: Option<bool>,
     #[serde(default, deserialize_with = "supplied")]
     pub(super) observe: Option<super::observe::Observation>,
@@ -237,6 +239,12 @@ impl Spec {
             observe: self.observe.take(),
         };
         options.validate_command()?;
+        if let Some(capture) = &self.capture {
+            capture.validate()?;
+        }
+        if let Some(request) = &self.explain_on_failure {
+            request.validate()?;
+        }
         if self.steps.is_empty() || self.steps.len() + self.setup.len() > MAX_STEPS {
             return Err(Error::invalid(
                 "Provide steps and at most 4096 operations including setup.",
@@ -305,7 +313,12 @@ impl Plan {
         })();
         let project = runtime.template.project.clone();
         let scope = Scope::root(&project, &runtime.sim);
+        let capture = runtime.configure_capture(self.spec.capture.take(), None);
         if let Err(mut e) = ready {
+            if let Err(reason) = capture {
+                e.details["capture_error"] = json!(reason);
+            }
+            runtime.attach_capture(&mut e.details);
             self.options
                 .attach(&runtime, &project, &scope, None, &mut e.details)?;
             if let Some(request) = &self.spec.explain_on_failure {
@@ -318,14 +331,12 @@ impl Plan {
             }
             return Err(e);
         }
+        capture?;
         // Setup always propagates, including when the source checkpoint was paused.
         if !self.spec.setup.is_empty() && !runtime.sim.enabled() {
             runtime.sim.set_enabled(true);
         }
         let watch = self.spec.watch.as_deref().unwrap_or(default_watch);
-        if let Some(request) = &self.spec.explain_on_failure {
-            request.validate()?;
-        }
         let mut bench = Bench {
             project: &project,
             session,
@@ -372,6 +383,7 @@ impl Plan {
                 Err(mut e) => {
                     self.options
                         .attach(&bench.runtime, &project, &scope, None, &mut e.details)?;
+                    bench.runtime.attach_capture(&mut e.details);
                     e.details["recent_trace"] = bench.trace.project();
                     e.details["relative_tick"] = bench.ticks.into();
                     e.details["tick"] = bench.runtime.sim.ticks().into();
@@ -420,6 +432,7 @@ impl Plan {
         }
         self.options
             .attach(&bench.runtime, &project, &scope, None, &mut report)?;
+        bench.runtime.attach_capture(&mut report);
         Ok(report)
     }
 }
@@ -457,7 +470,7 @@ impl Bench<'_> {
         let start = self.runtime.sim.ticks();
         let outcome = self
             .runtime
-            .run_ticks(ticks, condition.as_mut(), |sim, offset| {
+            .run_ticks(ticks, condition.as_mut(), None, |sim, offset| {
                 let tick = self.ticks + offset;
                 self.trace.record(&self.watch, sim, self.index, tick);
                 if let Some(wave) = &mut self.wave {
@@ -532,6 +545,9 @@ impl Bench<'_> {
                 for _ in 0..count {
                     let advanced = rt.step_pending();
                     if advanced {
+                        if rt.capture.is_some() {
+                            rt.reserve_growth()?;
+                        }
                         self.trace
                             .record(&self.watch, &rt.sim, self.index, self.ticks);
                     }
@@ -638,6 +654,9 @@ impl Bench<'_> {
                 return Ok(actual.iter().zip(&expected).position(|(a,b)|a!=b).map(|i|json!({"target":target,"resolved_target":resolved,"address":address+i as u32,"start_address":address,"expected":expected,
                     "actual":actual,"message":message.unwrap_or_else(||"Memory assertion failed.".into())})));
             }
+        }
+        if rt.capture.is_some() {
+            rt.reserve_growth()?;
         }
         rt.require_ready()?;
         if let Some(wave) = &mut self.wave {

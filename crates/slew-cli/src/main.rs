@@ -214,6 +214,7 @@ fn render(service: &mut Service, args: &ArgMatches) -> Result<Value> {
     let ticks = args.get_one::<u64>("ticks").copied();
     if args.get_flag("simulate") || ticks.is_some() {
         let state = service.call(Request::SimulationOpen {
+            capture: None,
             options: Default::default(),
             session: session.clone(),
             circuit: selector,
@@ -252,6 +253,7 @@ fn sim(service: &mut Service, args: &ArgMatches) -> Result<Value> {
     let (tool, structured, numbers): (_, &[_], &[_]) = match cmd {
         "run" => {
             service.call(Request::SimulationOpen {
+                capture: None,
                 options: Default::default(),
                 session,
                 circuit: circuit(args, "circuit"),
@@ -265,7 +267,7 @@ fn sim(service: &mut Service, args: &ArgMatches) -> Result<Value> {
             fields["include_state"] = args.get_flag("include-state").into();
             (
                 "simulation_run",
-                &["watch", "until", "vcd", "observe", "path"],
+                &["watch", "until", "vcd", "observe", "path", "capture"],
                 &["ticks", "sample-every", "trace-window"],
             )
         }

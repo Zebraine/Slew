@@ -27,7 +27,7 @@ pub struct Observation {
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Extent {
+pub(super) enum Extent {
     #[default]
     Circuit,
     Subtree,

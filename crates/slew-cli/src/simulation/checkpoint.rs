@@ -7,6 +7,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub(crate) struct Saved {
     checkpoint: ProjectCheckpoint,
+    capture: Option<Arc<capture::Recorder>>,
     template: Arc<Template>,
     runtime_bytes: usize,
     generation: u64,
@@ -18,6 +19,7 @@ impl Saved {
     pub(crate) fn bytes(&self) -> usize {
         size_of::<Self>()
             + self.checkpoint.estimated_bytes()
+            + self.capture.as_ref().map_or(0, |r| r.estimated_bytes())
             + self.progress.fault.as_ref().map_or(0, |f| {
                 size_of::<RuntimeFault>() + f.message.len() + size_of_val(f.path.as_slice())
             })
@@ -32,9 +34,12 @@ impl Saved {
         let sim =
             ProjectSimulator::from_checkpoint(&self.checkpoint, self.template.registry.clone())
                 .map_err(|e| Error::new("invalid_state", e))?;
-        lease.resize(self.runtime_bytes.max(sim.estimated_bytes()))?;
+        lease.resize(self.runtime_bytes.max(
+            sim.estimated_bytes() + self.capture.as_ref().map_or(0, |r| r.estimated_bytes()),
+        ))?;
         Ok(Runtime {
             sim,
+            capture: self.capture,
             template: self.template,
             lease,
             generation: self.generation,
@@ -62,7 +67,8 @@ impl Runtime {
                 error
             })?,
             template: self.template.clone(),
-            runtime_bytes: self.sim.estimated_bytes().max(self.lease.bytes()),
+            capture: self.capture.clone(),
+            runtime_bytes: self.estimated_bytes().max(self.lease.bytes()),
             generation: self.generation,
             step_origin: self.step_origin,
             progress: self.progress.clone(),
@@ -75,6 +81,7 @@ impl Runtime {
             .restore(&saved.checkpoint)
             .map_err(|e| Error::new("invalid_state", e))?;
         self.template = saved.template.clone();
+        self.capture.clone_from(&saved.capture);
         self.changed();
         self.step_origin = saved.step_origin;
         self.progress.clone_from(&saved.progress);

@@ -235,6 +235,7 @@ fn running_state_is_per_session_and_survives_only_nonchanging_project_actions() 
     let sibling = s
         .service
         .call(Request::SimulationOpen {
+            capture: None,
             options: Default::default(),
             circuit: None,
             session: other,

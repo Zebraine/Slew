@@ -208,7 +208,7 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                     | "target"
             ))
         || (simulation
-            && (matches!(field, "observe" | "vcd" | "until")
+            && (matches!(field, "observe" | "vcd" | "until" | "capture")
                 || (field == "explain_on_failure" && !value.is_boolean())))
     {
         named(value, path)?;

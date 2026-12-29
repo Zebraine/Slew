@@ -1,5 +1,6 @@
 //! Session-owned root circuit simulation and current signal observations.
 pub(crate) mod batch;
+pub(crate) mod capture;
 mod checkpoint;
 pub(crate) mod combinational;
 pub(crate) use checkpoint::Saved;
@@ -71,6 +72,7 @@ fn tone(v: Option<Signal>, mismatch: bool) -> &'static str {
 
 pub(crate) struct Runtime {
     sim: ProjectSimulator,
+    capture: Option<Arc<capture::Recorder>>,
     template: Arc<Template>,
     lease: MemoryLease,
     generation: u64,
@@ -152,6 +154,7 @@ impl Runtime {
         };
         let mut runtime = Self {
             sim,
+            capture: None,
             template,
             lease,
             generation: next_generation(),
@@ -171,6 +174,7 @@ impl Runtime {
         command: impl FnOnce(&mut Self) -> Result<Value>,
     ) -> Result<Value> {
         let before = self.sim.savepoint();
+        let capture = self.capture.clone();
         let bytes = self.lease.bytes();
         let generation = self.generation;
         let origin = self.step_origin;
@@ -182,6 +186,7 @@ impl Runtime {
             before
                 .rollback(&mut self.sim)
                 .map_err(|e| crate::Error::new("invalid_state", e))?;
+            self.capture = capture;
             self.generation = generation;
             self.progress = progress;
             self.step_origin = origin;
@@ -193,13 +198,17 @@ impl Runtime {
         result
     }
 
+    fn estimated_bytes(&self) -> usize {
+        self.sim.estimated_bytes() + self.capture.as_ref().map_or(0, |r| r.estimated_bytes())
+    }
+
     fn reserve_growth(&mut self) -> Result<()> {
         self.lease
-            .resize(self.lease.bytes().max(self.sim.estimated_bytes()))
+            .resize(self.lease.bytes().max(self.estimated_bytes()))
     }
 
     fn account(&mut self) -> Result<()> {
-        self.lease.resize(self.sim.estimated_bytes())
+        self.lease.resize(self.estimated_bytes())
     }
 
     pub(crate) fn root(&self) -> slew_core::Id {
@@ -269,7 +278,9 @@ impl Runtime {
         options: &observe::Options,
     ) -> Result<Value> {
         if path.is_none() && watch.is_none() && options.observe.is_none() && !options.report {
-            return Ok(self.state(project, session));
+            let mut data = self.state(project, session);
+            self.attach_capture(&mut data);
+            return Ok(data);
         }
         let scope = if path.is_none_or(<[Value]>::is_empty) {
             Scope::root(project, &self.sim)
@@ -283,6 +294,7 @@ impl Runtime {
             self.full_state(project, session, &scope)
         };
         options.attach(self, project, &scope, Some(session), &mut state)?;
+        self.attach_capture(&mut state);
         Ok(state)
     }
 

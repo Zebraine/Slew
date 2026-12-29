@@ -9,6 +9,8 @@ use slew_sim::explain::{MAX_DEPTH, MAX_NODES};
 #[serde(deny_unknown_fields)]
 pub struct Options {
     #[serde(default)]
+    history: History,
+    #[serde(default)]
     path: Vec<Value>,
     #[serde(default, deserialize_with = "supplied")]
     bits: Option<Vec<u8>>,
@@ -46,6 +48,14 @@ pub enum Selection {
     #[default]
     Strict,
     FirstUnmatchedLeaf,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum History {
+    #[default]
+    None,
+    Recent,
 }
 
 fn argument(field: &str, message: &str) -> Error {
@@ -142,7 +152,7 @@ impl Query {
                 limit,
             )
             .map_err(Error::invalid)?;
-        let nodes:Vec<_>=graph.nodes.into_iter().enumerate().map(|(id,n)|json!({
+        let nodes:Vec<_>=graph.nodes.iter().enumerate().map(|(id,n)|json!({
             "id":id,"path":n.path,"circuit":n.circuit,"component":n.component,"kind":n.kind,"port":n.port,
             "bit":n.bit,"net_id":n.net,"bit_id":n.alias,"role":n.role,"inlined":n.inlined,
             "resolved":bit(n.value),"drive":n.drive.map(bit),"pull":n.pull.map(bit),
@@ -158,12 +168,14 @@ impl Query {
                 })
             })
             .collect();
-        Ok(
-            json!({"resolved_target":port.resolved(),"bits":bits,"tick":sim.ticks(),"step":sim.steps()-rt.step_origin,
+        let mut data = json!({"resolved_target":port.resolved(),"bits":bits,"tick":sim.ticks(),"step":sim.steps()-rt.step_origin,
             "pending_count":sim.pending_count(),"pending":sim.pending_count()!=0,"settled":sim.is_settled(),
             "max_depth":depth,"max_nodes":limit,"roots":graph.roots,"nodes":nodes,"edges":edges,
-            "truncated":!graph.truncated.is_empty(),"truncation":graph.truncated}),
-        )
+            "truncated":!graph.truncated.is_empty(),"truncation":graph.truncated});
+        if matches!(self.options.history, History::Recent) {
+            data["history"] = rt.history(&port, &graph.nodes);
+        }
+        Ok(data)
     }
 }
 
@@ -193,7 +205,7 @@ impl OnFailure {
         };
         let target = if let Some(target) = explicit {
             target.clone()
-        } else if failure.get("address").is_none() && failure.get("target").is_some() {
+        } else if failure.get("differing_bits").is_some() {
             if options.bits.is_none()
                 && let Some(bits) = failure["differing_bits"]
                     .as_array()
@@ -240,6 +252,14 @@ impl OnFailure {
             .into();
             return;
         };
+        // A selected failure already has its own root-relative identity.
+        if explicit.is_none() && !options.path.is_empty() {
+            failure["explanation_error"] = json!(argument(
+                "path",
+                "A separate path requires an explicit explanation target."
+            ));
+            return;
+        }
         // Resolve only after capturing the primary failure, even for an explicit target.
         match (Query { target, options }).execute(rt, project) {
             Ok(graph) => failure["explanation"] = graph,

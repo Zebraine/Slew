@@ -18,6 +18,8 @@ const MAX_TRACE_VALUES: u64 = 65_536;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Run {
+    #[serde(default, deserialize_with = "supplied")]
+    pub(super) capture: Option<super::capture::Config>,
     pub(crate) session: String,
     #[serde(default, deserialize_with = "supplied")]
     ticks: Option<u64>,
@@ -126,6 +128,9 @@ impl Trace {
 impl Runtime {
     pub(crate) fn run(&mut self, project: &Project, request: Run) -> Result<Value> {
         request.options.validate_command()?;
+        if let Some(config) = &request.capture {
+            config.validate()?;
+        }
         if !request.include_state && request.state_scope.is_some() {
             return Err(Error::invalid("state_scope requires include_state:true."));
         }
@@ -203,21 +208,31 @@ impl Runtime {
         recent.record(&watch, &self.sim, None, 0);
         self.progress = Default::default();
         let (advanced, matched) = self
-            .run_ticks(ticks, condition.as_mut(), |sim, advanced| {
-                recent.record(&watch, sim, None, advanced);
-                if let (Some(trace), Some(n)) = (&mut trace, request.sample_every)
-                    && advanced.is_multiple_of(n)
-                {
-                    trace.record(&watch, sim, None, advanced);
-                }
-                if let Some(wave) = &mut wave {
-                    wave.capture(sim, advanced)?;
-                }
-                Ok(())
-            })
+            .run_ticks(
+                ticks,
+                condition.as_mut(),
+                request
+                    .capture
+                    .map(|config| (config, request.path.as_slice())),
+                |sim, advanced| {
+                    recent.record(&watch, sim, None, advanced);
+                    if let (Some(trace), Some(n)) = (&mut trace, request.sample_every)
+                        && advanced.is_multiple_of(n)
+                    {
+                        trace.record(&watch, sim, None, advanced);
+                    }
+                    if let Some(wave) = &mut wave {
+                        wave.capture(sim, advanced)?;
+                    }
+                    Ok(())
+                },
+            )
             .map_err(|mut e| {
                 self.attach_progress(&mut e.details);
                 e.details["recent_trace"] = recent.project();
+                if e.code != "memory_limit" && e.code != "no_clocks" {
+                    self.attach_capture(&mut e.details);
+                }
                 e
             })?;
         self.account()?;
@@ -228,6 +243,7 @@ impl Runtime {
             &scope,
             request.watch.as_ref().map(|_| watch.as_slice()),
         );
+        self.attach_capture(&mut data);
         data["ticks_advanced"] = advanced.into();
         let fault = self.progress.fault.as_ref();
         data["stop_reason"] = if self.sim.limited() {
@@ -299,6 +315,7 @@ impl Runtime {
         &mut self,
         ticks: u64,
         mut condition: Option<&mut Condition<'_>>,
+        capture: Option<(super::capture::Config, &[Value])>,
         mut sample: impl FnMut(&ProjectSimulator, u64) -> Result<()>,
     ) -> Result<(u64, bool)> {
         self.require_settled()?;
@@ -307,19 +324,31 @@ impl Runtime {
         let mut matches =
             |sim: &ProjectSimulator| condition.as_mut().is_some_and(|c| c.sample(sim));
         let mut matched = matches(&self.sim);
-        if !matched && ticks > 0 {
-            if !self.sim.has_clock_source() {
-                return Err(Error::new(
-                    "no_clocks",
-                    "No clock source in the active hierarchy.",
-                ));
-            }
+        let advancing = !matched && ticks > 0;
+        if advancing && !self.sim.has_clock_source() {
+            return Err(Error::new(
+                "no_clocks",
+                "No clock source in the active hierarchy.",
+            ));
+        }
+        if let Some((config, path)) = capture {
+            self.configure_capture(Some(config), Some(path))?;
+        }
+        if advancing {
             self.changed();
         }
         let mut outcome = Ok(());
+        let mut reserved = self.capture.as_ref().map_or(0, |r| r.estimated_bytes());
         while !matched && advanced < ticks {
             outcome = self.advance_tick();
             advanced += 1;
+            // Record the faulting boundary too. Charge growth immediately,
+            // independently of the periodic RAM and plugin accounting below.
+            let bytes = self.record(Some(advanced));
+            if bytes > reserved {
+                self.lease.resize(self.lease.bytes() + (bytes - reserved))?;
+                reserved = bytes;
+            }
             if outcome.is_err() || self.sim.limited() || self.sim.runtime_plugin_failure().is_some()
             {
                 break;

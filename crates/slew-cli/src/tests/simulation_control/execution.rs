@@ -554,9 +554,14 @@ fn w8_run_stops_at_the_first_unsettled_edge_and_preserves_the_limit() {
     let run = s
         .call(
             "simulation_run",
-            json!({"ticks":12,"until":{"target":2,"op":"rising"}}),
+            json!({"ticks":12,"until":{"target":2,"op":"rising"},"capture":{"watch":[2]}}),
         )
         .unwrap();
+    assert_eq!(run["capture"]["retained_boundaries"], 2);
+    let boundary = &run["capture"]["boundaries"][1];
+    assert_eq!(boundary["relative_tick"], 1);
+    assert_eq!(boundary["step"], run["steps"]);
+    assert_eq!(boundary["settled"], run["report"]["settled"]);
     assert_eq!(run["fault"]["reason"], "propagation_limit");
     assert_eq!(run["fault"]["path"], json!([]));
     assert!(run["report"]["batches"].as_u64().unwrap() > 1);

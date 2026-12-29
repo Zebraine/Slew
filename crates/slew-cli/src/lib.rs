@@ -203,6 +203,8 @@ pub enum Request {
         session: String,
     },
     SimulationOpen {
+        #[serde(default, deserialize_with = "supplied")]
+        capture: Option<simulation::capture::Config>,
         #[serde(flatten)]
         options: Options,
         session: String,
@@ -610,6 +612,7 @@ impl Service {
                 .ok_or_else(unknown_session)?
                 .snapshot(&session, circuit.as_ref(), fields.as_deref()),
             Request::SimulationOpen {
+                capture,
                 session,
                 circuit,
                 options,
@@ -630,10 +633,13 @@ impl Service {
                 if created {
                     let template =
                         simulation::Template::prepare(&self.cache, doc, &doc.project, root)?;
-                    let runtime =
+                    let mut runtime =
                         simulation::Runtime::open_template(template, memory::Category::Runtimes)?;
+                    runtime.configure_capture(capture, None)?;
                     doc.clear_checkpoints();
                     doc.simulation = Some(runtime);
+                } else if let Some(runtime) = &mut doc.simulation {
+                    runtime.configure_capture(capture, None)?;
                 }
                 let runtime = doc.simulation.as_ref().expect("opened above");
                 let mut state = runtime.observe(&doc.project, &session, None, None, &options)?;

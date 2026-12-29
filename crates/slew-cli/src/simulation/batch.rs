@@ -19,6 +19,8 @@ pub(crate) const MAX_JOBS: usize = 64;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Batch {
+    #[serde(default, deserialize_with = "supplied")]
+    pub(super) capture: Option<super::capture::Config>,
     #[serde(flatten)]
     options: super::observe::Options,
     #[serde(default, deserialize_with = "supplied")]
@@ -101,6 +103,9 @@ impl Batch {
             return Err(Error::invalid("Provide 1 to 256 cases and 1 to 64 jobs."));
         }
         self.options.validate_command()?;
+        if let Some(capture) = &self.capture {
+            capture.validate()?;
+        }
         super::target::validate_watch(&self.watch)?;
         let jobs = self
             .jobs
@@ -141,6 +146,7 @@ impl Batch {
                 .transpose()?
                 .or_else(|| saved.clone());
             check_selection(snapshot.is_some(), spec.circuit.is_some())?;
+            spec.capture = spec.capture.or_else(|| self.capture.clone());
             spec.report.get_or_insert(self.options.report);
             spec.observe = spec.observe.or_else(|| self.options.observe.clone());
             spec.trace_window = spec.trace_window.or(self.trace_window);

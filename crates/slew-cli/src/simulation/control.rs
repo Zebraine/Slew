@@ -65,10 +65,19 @@ impl Runtime {
         self.changed();
         let outcome = self.progress.capture(self.sim.step_batch_report());
         self.finish_propagation(outcome);
+        self.record(None);
         true
     }
 
     pub(super) fn settle_pending(&mut self) -> bool {
+        let changed = self.propagate_pending();
+        if changed {
+            self.record(None);
+        }
+        changed
+    }
+
+    pub(super) fn propagate_pending(&mut self) -> bool {
         if self.sim.pending_count() == 0 {
             return false;
         }
@@ -106,6 +115,7 @@ impl Runtime {
         if self.progress.fault.is_none() {
             self.step_origin = self.sim.steps();
         }
+        self.reset_capture();
         self.account()
     }
 
@@ -157,7 +167,10 @@ impl Runtime {
                 Input::Unknown => self.sim.set_input_unknown_at(&[], id),
             }
         }
-        let propagated = self.sim.enabled() && self.settle_pending();
+        let propagated = self.sim.enabled() && self.propagate_pending();
+        if target != current || propagated {
+            self.record(None);
+        }
         Ok(target != current || propagated)
     }
 
@@ -232,10 +245,15 @@ impl Runtime {
         if propagate {
             self.propagate();
         }
+        if changed || propagate || self.progress.fault.is_some() {
+            self.record(None);
+        }
         if let Some(reason) = self.sim.runtime_plugin_failure() {
             let mut error = Error::new("plugin_error", reason);
+            self.account()?;
             self.attach_progress(&mut error.details);
             error.details["state"] = self.state(project, session);
+            self.attach_capture(&mut error.details["state"]);
             return Err(error);
         }
         Ok(changed || propagate)
@@ -285,6 +303,7 @@ impl Runtime {
                     self.changed();
                     let outcome = self.advance_tick();
                     self.finish_propagation(outcome);
+                    self.record(None);
                     ("tick", true)
                 } else {
                     reason = Some("no_clocks");
@@ -310,12 +329,13 @@ impl Runtime {
             }
         };
         self.account()?;
-        let state = self.state(project, session);
+        let mut state = self.state(project, session);
+        let changed = before_reset.map_or(changed, |old| old != state);
+        self.attach_capture(&mut state);
         if !pausing && let Err(mut error) = self.require_ready() {
             error.details["state"] = state;
             return Err(error);
         }
-        let changed = before_reset.map_or(changed, |old| old != state);
         let mut result =
             json!({"session_id":session, "action":name, "changed":changed, "state":state});
         if let Some(reason) = reason {
