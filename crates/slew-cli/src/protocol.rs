@@ -599,7 +599,11 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                         check(tool, item, "net", &child)?;
                     }
                 } else {
-                    if simulation && matches!(field, "watch" | "signals") {
+                    // Capture validates aliased objects after extracting the alias.
+                    if simulation
+                        && matches!(field, "watch" | "signals")
+                        && !(path.ends_with("capture.watch") && item.get("alias").is_some())
+                    {
                         crate::simulation::target::validate_selector(item, &child)?;
                     }
                     if simulation && field == "path" && !item.is_string() && !item.is_u64() {

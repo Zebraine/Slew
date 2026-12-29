@@ -18,13 +18,43 @@ const MAX_CHANGES: usize = 4096;
 const MAX_PORTS: usize = 4096;
 const SCAN_WORK: usize = 16384;
 
+// Only capture watches accept aliases. Strip them before passing the remaining
+// selector through the same strict decoder as every other signal target.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(try_from = "Vec<Value>")]
+struct Watches {
+    targets: Vec<Value>,
+    aliases: BTreeMap<usize, String>,
+}
+
+impl TryFrom<Vec<Value>> for Watches {
+    type Error = String;
+
+    fn try_from(mut targets: Vec<Value>) -> std::result::Result<Self, String> {
+        let mut aliases = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        for (index, target) in targets.iter_mut().enumerate() {
+            if let Some(alias) = target.as_object_mut().and_then(|t| t.remove("alias")) {
+                let name = alias.as_str().filter(|s| edges::token(s)).ok_or_else(|| {
+                    format!("Use 1..32 letters, digits or _-.: for capture.watch[{index}].alias.")
+                })?;
+                if !seen.insert(name.to_owned()) {
+                    return Err(format!("Duplicate capture alias {name}."));
+                }
+                aliases.insert(index, name.to_owned());
+            }
+        }
+        Ok(Self { targets, aliases })
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default, deserialize_with = "supplied")]
     window: Option<usize>,
     #[serde(default)]
-    watch: Vec<Value>,
+    watch: Watches,
     #[serde(default)]
     abnormal_changes: bool,
     #[serde(default, deserialize_with = "supplied")]
@@ -44,7 +74,7 @@ pub struct Config {
 impl Config {
     pub(super) fn validate(&self) -> Result<()> {
         if self.edge_summary {
-            if self.watch.is_empty() {
+            if self.watch.targets.is_empty() {
                 return Err(Error::invalid(
                     "capture.edge_summary requires a nonempty capture.watch.",
                 ));
@@ -52,12 +82,16 @@ impl Config {
             if self.max_edges.is_some_and(|n| !(1..=4096).contains(&n)) {
                 return Err(Error::invalid("Use capture.max_edges 1..4096."));
             }
+        } else if !self.watch.aliases.is_empty() {
+            return Err(Error::invalid(
+                "Watch aliases require capture.edge_summary:true.",
+            ));
         } else if self.max_edges.is_some() || self.include_table {
             return Err(Error::invalid(
                 "max_edges and include_table:true require capture.edge_summary:true.",
             ));
         }
-        if self.watch.is_empty() && !self.abnormal_changes {
+        if self.watch.targets.is_empty() && !self.abnormal_changes {
             return Err(Error::invalid(
                 "Capture needs watch targets or abnormal_changes:true.",
             ));
@@ -69,7 +103,7 @@ impl Config {
                 "Use capture.window 1..256 and max_changes 1..4096.",
             ));
         }
-        super::target::validate_watch(&self.watch)
+        super::target::validate_watch(&self.watch.targets)
     }
 }
 
@@ -172,10 +206,20 @@ impl Plan {
         sim: &ProjectSimulator,
         config: Config,
         default: &[Value],
-    ) -> Result<Self> {
+    ) -> Result<(Self, Option<edges::Options>)> {
         config.validate()?;
         let mut scope = Scope::resolve(project, sim, config.path.as_deref().unwrap_or(default))?;
-        let watch: Box<[_]> = resolve_watch(project, sim, &scope, &config.watch)?
+        let ports = resolve_watch(project, sim, &scope, &config.watch.targets)?;
+        let options = if config.edge_summary {
+            Some(edges::Options {
+                max_edges: config.max_edges.unwrap_or(512),
+                include_table: config.include_table,
+                names: edges::display_names(&ports, &config.watch.aliases)?,
+            })
+        } else {
+            None
+        };
+        let watch: Box<[_]> = ports
             .into_iter()
             .map(|p| Terminal {
                 path: p.scope.path.into(),
@@ -198,20 +242,27 @@ impl Plan {
                 matches!(config.scope, Extent::Subtree),
             );
         let scan = scan.ports.into_boxed_slice();
+        // Charge immutable edge names once, outside the per-boundary loop.
         let bytes = size_of::<Self>()
+            + options.as_ref().map_or(0, |o| {
+                size_of_val(&*o.names) + o.names.iter().map(|s| s.len()).sum::<usize>()
+            })
             + watch
                 .iter()
                 .chain(&scan)
                 .map(|t| size_of::<Terminal>() + size_of_val(&*t.path))
                 .sum::<usize>();
-        Ok(Self {
-            window: config.window.unwrap_or(16),
-            max_changes: config.max_changes.unwrap_or(256),
-            watch,
-            scan,
-            incomplete,
-            bytes,
-        })
+        Ok((
+            Self {
+                window: config.window.unwrap_or(16),
+                max_changes: config.max_changes.unwrap_or(256),
+                watch,
+                scan,
+                incomplete,
+                bytes,
+            },
+            options,
+        ))
     }
 }
 
@@ -481,11 +532,7 @@ impl Runtime {
         run_path: Option<&[Value]>,
     ) -> Result<()> {
         let Some(config) = config else { return Ok(()) };
-        let options = config.edge_summary.then_some(edges::Options {
-            max_edges: config.max_edges.unwrap_or(512),
-            include_table: config.include_table,
-        });
-        let plan = Plan::compile(
+        let (plan, options) = Plan::compile(
             &self.template.project,
             &self.sim,
             config,
@@ -518,7 +565,7 @@ impl Runtime {
                 capture.plan.clone(),
                 &self.sim,
                 self.stamp(None),
-                capture.edges.as_ref().map(|e| e.options),
+                capture.edges.as_ref().map(|e| e.options.clone()),
             );
             self.capture = Some(Arc::new(recorder));
         }

@@ -1,13 +1,64 @@
 //! A second retention limit for sparse watches. Reuse the frame's sample
 //! and keep raw words until the caller asks for a projection.
-use super::{Project, Signal, Stamp, Terminal};
+use super::{Port, Project, Signal, Stamp, Terminal};
 use serde::{Serialize, Serializer};
-use std::{collections::VecDeque, fmt::Write};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    fmt::Write,
+};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Options {
     pub max_edges: usize,
     pub include_table: bool,
+    pub names: Box<[Box<str>]>,
+}
+
+pub(super) fn token(value: &str) -> bool {
+    (1..=32).contains(&value.chars().count())
+        && value
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_-.:".contains(c))
+}
+
+pub(super) fn display_names(
+    ports: &[Port<'_>],
+    aliases: &BTreeMap<usize, String>,
+) -> crate::Result<Box<[Box<str>]>> {
+    let mut labels = BTreeMap::new();
+    for p in ports {
+        *labels.entry(p.component.label.trim()).or_insert(0) += 1;
+    }
+    let mut counts = BTreeMap::new();
+    let mut names = Vec::with_capacity(ports.len());
+    for (index, p) in ports.iter().enumerate() {
+        let label = p.component.label.trim();
+        let name = if let Some(alias) = aliases.get(&index) {
+            alias.clone()
+        } else if !token(label) {
+            format!("#{index}")
+        } else if labels[label] > 1 || p.component.local_ports().len() > 1 {
+            match p.component.port_name(p.port) {
+                Some(port) if token(&port) => format!("{label}.{port}"),
+                _ => format!("#{index}"),
+            }
+        } else {
+            label.to_owned()
+        };
+        *counts.entry(name.clone()).or_insert(0) += 1;
+        names.push(name.into_boxed_str());
+    }
+    for (index, name) in names.iter_mut().enumerate() {
+        if counts[name.as_ref()] > 1 {
+            if aliases.contains_key(&index) {
+                return Err(crate::Error::invalid(format!(
+                    "Capture alias {name} conflicts with another display name."
+                )));
+            }
+            *name = format!("#{index}").into_boxed_str();
+        }
+    }
+    Ok(names.into_boxed_slice())
 }
 
 #[derive(Clone)]
@@ -48,6 +99,7 @@ struct EdgeSignalSummary<'a> {
     index: usize,
     #[serde(flatten)]
     terminal: &'a Terminal,
+    display_name: &'a str,
     label: &'a str,
     port_name: String,
     bits: u8,
@@ -148,6 +200,7 @@ impl Recorder {
                 EdgeSignalSummary {
                     index,
                     terminal,
+                    display_name: &self.options.names[index],
                     label: &component.label,
                     port_name: component.port_name(terminal.port).unwrap_or_default(),
                     bits: self.initial_values[index].width(),
@@ -172,30 +225,9 @@ impl Recorder {
     }
 
     fn table(&self, signals: &[EdgeSignalSummary<'_>]) -> String {
-        // Keep a single short token per name, even for multiline, duplicated
-        // or missing labels. Reserve # for unambiguous watch indices.
-        let names: Vec<_> = signals
-            .iter()
-            .map(|s| {
-                let label = s.label.trim();
-                if !label.is_empty()
-                    && label.len() <= 32
-                    && label
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || "_-.".contains(c))
-                    && !signals
-                        .iter()
-                        .any(|other| other.index != s.index && other.label.trim() == label)
-                {
-                    label.to_owned()
-                } else {
-                    format!("#{}", s.index)
-                }
-            })
-            .collect();
         let mut text = format!("@{} init", self.initial_stamp.tick);
         for s in signals {
-            write!(text, " {}={}", names[s.index], compact(s.initial)).unwrap();
+            write!(text, " {}={}", s.display_name, compact(s.initial)).unwrap();
         }
         for event in &self.events {
             write!(text, "\n@{}", event.stamp.tick).unwrap();
@@ -203,7 +235,7 @@ impl Recorder {
                 write!(
                     text,
                     " {}:{}->{}",
-                    names[edge.signal],
+                    signals[edge.signal].display_name,
                     compact(edge.before),
                     compact(edge.after)
                 )

@@ -43,7 +43,7 @@ fn a6_quiet_ticks_preserve_sparse_events_and_explanation_evidence() {
         edges["signals"][0],
         json!({
             "index":0,"path":[],"circuit":1,"component":2,"port":0,"label":"Q",
-            "port_name":"in","bits":1,"initial":"0","final":"1","transitions":3
+            "port_name":"in","display_name":"Q","bits":1,"initial":"0","final":"1","transitions":3
         })
     );
     assert_eq!(edges["events"].as_array().unwrap().len(), 3);
@@ -112,7 +112,7 @@ fn a6_watch_order_counts_and_whole_event_eviction_survive_overlap() {
     }
     assert_eq!(
         edges["table"],
-        "@0 init #0=0x0 #1=0x0 #2=0x0\n@3 #0:0x1->0x2 #1:0x1->0x2 #2:0x1->0x2\n@5 #0:0x2->0x3 #1:0x2->0x3 #2:0x2->0x3\n# truncated: dropped 3 earlier edges"
+        "@0 init #0=0x0 Count.q=0x0 #2=0x0\n@3 #0:0x1->0x2 Count.q:0x1->0x2 #2:0x1->0x2\n@5 #0:0x2->0x3 Count.q:0x2->0x3 #2:0x2->0x3\n# truncated: dropped 3 earlier edges"
     );
     let graph = sim
         .call("simulation_explain", json!({"target":3,"history":"recent"}))
@@ -491,5 +491,90 @@ fn a6_invalid_options_are_atomic_and_omission_keeps_the_original_shape() {
     for result in [&test, &batch["cases"][0], &run, &sim.state()] {
         assert!(result["capture"].get("edge_summary").is_none());
         assert_eq!(result["capture"].as_object().unwrap().len(), 8);
+    }
+}
+
+#[test]
+fn b3_edge_names_qualify_terminals_and_keep_aliases_local_to_capture() {
+    let mut p = Project::default();
+    let child = p.add("Control".into()).unwrap();
+    for (y, label) in [(0, "MemWrite"), (50, "Halt")] {
+        let mut pin = component(Kind::Pin, 0, y);
+        pin.output = true;
+        pin.label = label.into();
+        p.circuit_mut(child).unwrap().circuit.add_component(pin);
+    }
+    let mut decode = p.instance(child, Point::new(300, 0)).unwrap();
+    decode.label = "Decode".into();
+    let root = &mut p.main_circuit_mut().circuit;
+    root.add_component(decode);
+    let mut ram = component(Kind::Ram, 600, 0);
+    ram.label = "Data".into();
+    ram.memory.interface = slew_core::MemoryInterface::Separate;
+    root.add_component(ram);
+    for (kind, label, x) in [(Kind::Clock, "Clock", 0), (Kind::Probe, "PC", 100)] {
+        let mut part = component(kind, x, 0);
+        part.label = label.into();
+        root.add_component(part);
+    }
+    let mut sim = session(&native(p));
+    let mut config = json!({"edge_summary":true,"include_table":true,"watch":[
+        "Clock","PC",{"label":"Decode","port":"MemWrite"},
+        {"label":"Data","port":"addr"},{"label":"Data","port":"in"}
+    ]});
+    let initial = sim
+        .call("simulation_open", json!({"capture":config}))
+        .unwrap();
+    let summary = &initial["capture"]["edge_summary"];
+    let names: Vec<_> = summary["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["display_name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["Clock", "PC", "Decode.MemWrite", "Data.addr", "Data.in"]
+    );
+    for name in names {
+        assert!(
+            summary["table"]
+                .as_str()
+                .unwrap()
+                .contains(&format!(" {name}="))
+        );
+    }
+    config["watch"][2]["alias"] = "cpu:store".into();
+    let run = sim
+        .call("simulation_run", json!({"ticks":2,"capture":config}))
+        .unwrap();
+    let summary = &run["capture"]["edge_summary"];
+    assert_eq!(summary["signals"][2]["display_name"], "cpu:store");
+    assert!(summary["table"].as_str().unwrap().contains(" cpu:store="));
+    assert_eq!(
+        sim.act("simulation_reset", json!({}))["state"]["capture"]["edge_summary"]["signals"][2]["display_name"],
+        "cpu:store"
+    );
+    assert!(
+        sim.call("simulation_state", json!({"watch":config["watch"]}))
+            .is_err()
+    );
+    for alias in [
+        json!(null),
+        json!(123),
+        json!(""),
+        json!("bad name"),
+        json!("#1"),
+        json!("a".repeat(33)),
+        json!("cpu:store"),
+        json!("Clock"),
+    ] {
+        config["watch"][3]["alias"] = alias;
+        assert_eq!(
+            sim.call("simulation_open", json!({"capture":config}))
+                .unwrap_err()
+                .code,
+            "invalid_arguments"
+        );
     }
 }
