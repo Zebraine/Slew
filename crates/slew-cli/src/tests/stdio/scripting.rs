@@ -2486,6 +2486,18 @@ def author(p:s.PatchBuilder, source:s.PortRef, target:s.Endpoint)->None:
     info:s.NetSummary = d.summary()["Wr"]
     count:int = info["tunnels"]
     d.emit()
+def byte_lanes(sim:s.Simulation, target:s.ByAgentId)->None:
+    ram = s.ByteLaneRam(["lo",2,{"label":"hi"},target],path=["CPU",7])
+    value:int = ram.read_u32(sim,0)
+    steps:list[s.AssertMemoryOp] = ram.assert_u32_steps(4,value)
+    sim.batch([{"steps":steps}])
+    a,b,c,d = ram.write_u32_words([value,0xFFFFFFFF])
+    sim.memory_write(a,label="lo")
+    key:s.KeyboardSpecialKey = "ArrowRight"
+    ctrl:s.KeyboardCtrlKey = "C"
+    sim.plugin_action("input",s.keyboard_text("a"),id=1)
+    actions:list[s.TestStep] = [s.step.plugin_action(1,"input",s.keyboard_special(key)),
+                              s.step.plugin_action(1,"input",s.keyboard_ctrl(ctrl))]
 def render_findings(project:s.Project, blocker:s.RouteBlocker, zone:s.KeepoutRect)->None:
     box:s.HighlightBox={"bounds":zone,"label":"reserved"}
     if "bounds" in blocker and blocker["bounds"] is not None: box={"bounds":blocker["bounds"]}
@@ -2828,6 +2840,15 @@ def bad_branch(handle:s.BusHandle)->str: return handle.branches[0]
 p.net_domain().register("Wr",1,{"alias":"x"})
 p.net_domain().sink("Wr",{"id":1,"port":0},width="1")
 def bad_net_summary(net:s.NetDomain)->str: return net.summary()["D"]["fanout"]
+s.ByteLaneRam([1,2,3,{"alias":"bad"}])
+s.ByteLaneRam([1,2,3,4],path=[None])
+def bad_read(r:s.ByteLaneRam)->int: return r.read_u32(None,0)
+def bad_expected(r:s.ByteLaneRam)->None: r.assert_u32_steps(1,"0xff")
+s.ByteLaneRam.write_u32_words([0,"0"])
+s.keyboard_text(b"keys")
+s.keyboard_special("Return")
+s.keyboard_ctrl("c")
+s.keyboard_ctrl("Enter")
 def bad_focus(p:s.Project)->None: p.render("frame.png",focus={"components":[{"label":"A"}]})
 def bad_overlays(p:s.Project)->None: p.render("frame.png",overlays={"layout":["crossings"]})
 bad_render_port:s.RenderFocus={"endpoints":[{"alias":"x","port":0}]}
@@ -3471,5 +3492,99 @@ with s.managed() as ctx, ctx.client.create("author.lrs") as project:
     )
     .unwrap();
     let reply = fixture.run(&["run", "author.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
+fn c4_instance_ram_lanes_and_keyboard_events_run_live_and_in_batches() {
+    let fixture = Fixture::new();
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/lumen-io/lumen-io.wasm"),
+        fixture.0.join("io.wasm"),
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("lanes.py"),
+        r#"
+import slew as s
+
+def rejected(f, *args, **kw):
+    try:
+        f(*args, **kw)
+    except ValueError:
+        return
+    raise AssertionError((f, args, kw))
+
+import json
+
+labels = ["B0", "B1", "B2", "B3"]
+for lanes in [[], labels[:3], labels + ["B4"], [1, 2, 3, 1], [1, 2, True, 4],
+              [1, 2, 3, {"port":0}], [1, 2, 3, {"id":4,"label":"B3"}]]:
+    rejected(s.ByteLaneRam, lanes)
+ram = s.ByteLaneRam(labels)
+for bad in (-1, 1 << 32, True, 3.0):
+    rejected(ram.assert_u32_steps, bad, 1)
+    rejected(ram.assert_u32_steps, 0, bad)
+    rejected(ram.write_u32_words, [1, bad])
+assert ram.write_u32_words([]) == ([], [], [], [])
+words = [0, 0x80FE2301, 0xFFFFFFFF]
+data = ram.write_u32_words(words)
+assert data == ([0, 1, 255], [0, 0x23, 255], [0, 0xFE, 255], [0, 0x80, 255])
+for bad in ("", "x\0y", "x"*257, "é"*129):
+    rejected(s.keyboard_text, bad)
+assert json.loads(s.keyboard_text("é"*128)) == {"type":"text","text":"é"*128}
+assert s.keyboard_text('A\n"') == r'{"type":"text","text":"A\n\""}'
+assert s.keyboard_special("ArrowLeft") == '{"type":"special","key":"ArrowLeft"}'
+assert s.keyboard_ctrl("C") == '{"type":"ctrl","key":"C"}'
+for bad in ("c", "Enter", "AB", "é"):
+    rejected(s.keyboard_ctrl, bad)
+rejected(s.keyboard_special, "Return")
+
+with s.managed() as ctx, ctx.client.create("lanes.lrs") as p:
+    with p.edit() as batch:
+        sheet = batch.circuit(1)
+        bank = batch.add_circuit("Bank")
+        lanes = [bank.add("RAM", (200*i, 0), bits=8, label=k) for i,k in enumerate(labels)]
+        bank.add("RAM", (800, 0), bits=16, label="Wide")
+        sheet.add_subcircuit(bank, (0, 0), label="First")
+        sheet.add_subcircuit(bank, (0, 200), label="Second")
+        source = {"plugin":"org.slew.lumen-io","version":"1.0.0","path":"io.wasm"}
+        keys = sheet.add_plugin(source, "ext_keyboard", (500, 0))
+        sheet.connect(sheet.add("Constant", (300, 70), value=1)[0], keys["en"])
+        sheet.connect(sheet.add("Constant", (300, 90), value=0)[0], keys["addr"])
+    key_id = batch.final(keys)["id"]
+    path = ["Second"]
+    high = {"agent_id":batch.final(lanes[3])["agent_id"]}
+    ram = s.ByteLaneRam(["B0", batch.final(lanes[1])["id"], {"label":"B2"}, high], path=path)
+    path.clear()
+    high.clear()
+    sim = p.simulation
+    sim.open()
+    steps = []
+    for label, values in zip(labels, data):
+        sim.memory_write(values, label=label, path=["Second"], address=8)
+        steps.append(s.step.memory_write({"label":label, "path":["Second"]}, words=values, address=8))
+    for i, value in enumerate(words):
+        assert ram.read_u32(sim, 8+i) == value
+        checks = ram.assert_u32_steps(8+i, value)
+        assert len(checks) == 4
+        steps.extend(checks)
+    assert s.ByteLaneRam(labels, path=["First"]).read_u32(sim, 9) == 0
+    bad = s.ByteLaneRam(["Wide", 1, 2, 3], path=["First"])
+    rejected(bad.read_u32, sim, 8)
+    target = {"id": key_id, "port": "rdata"}
+    for arg, byte in [(s.keyboard_text("A"), 65), (s.keyboard_special("ArrowLeft"), 0x82),
+                      (s.keyboard_ctrl("C"), 3)]:
+        sim.plugin_action("clear", id=key_id)
+        sim.plugin_action("input", arg, id=key_id)
+        assert sim.state([target])["watch"][0]["number"] == byte
+        steps += [s.step.plugin_action(key_id, "clear"), s.step.plugin_action(key_id, "input", arg),
+                  s.step.assert_signal(target, "eq", byte)]
+    case = sim.batch([{"steps":steps}])["cases"][0]
+    assert case["passed"], case
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "lanes.py"]);
     assert_eq!(reply["ok"], true, "{reply}");
 }

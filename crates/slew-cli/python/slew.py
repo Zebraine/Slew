@@ -21,7 +21,7 @@ from io import BufferedRWPair
 from itertools import pairwise
 from pathlib import Path
 from types import MappingProxyType
-from typing import IO, Any, Literal, TypeAlias, TypedDict, cast, overload
+from typing import IO, Any, Literal, TypeAlias, TypedDict, cast, get_args, overload
 
 JsonValue: TypeAlias = (
     bool | int | float | str | None | list["JsonValue"] | dict[str, "JsonValue"]
@@ -438,6 +438,37 @@ class _TextInput(TypedDict, total=False):
     """Present when a keyboard accepts text events."""
 
     text: Literal[True]
+
+
+KeyboardSpecialKey: TypeAlias = Literal[
+    "Enter", "Backspace", "Tab", "Escape", "Delete", "Home", "End",
+    "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+]
+KeyboardCtrlKey: TypeAlias = Literal[
+    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+    "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+]
+
+
+def keyboard_text(text: str) -> str:
+    """Encode a committed text InputEvent for a plugin that accepts text."""
+    if not isinstance(text, str) or not 1 <= len(text.encode()) <= 256 or "\0" in text:
+        raise ValueError("Keyboard text requires 1 to 256 UTF-8 bytes without NUL.")
+    return json.dumps({"type": "text", "text": text}, ensure_ascii=False, separators=(",", ":"))
+
+
+def keyboard_special(key: KeyboardSpecialKey) -> str:
+    """Encode a special key such as Enter or ArrowLeft."""
+    if key not in get_args(KeyboardSpecialKey):
+        raise ValueError(f"Unknown special key {key!r}.")
+    return json.dumps({"type": "special", "key": key}, separators=(",", ":"))
+
+
+def keyboard_ctrl(key: KeyboardCtrlKey) -> str:
+    """Encode Ctrl plus an uppercase letter A through Z."""
+    if key not in get_args(KeyboardCtrlKey):
+        raise ValueError("Ctrl requires a letter from A to Z.")
+    return json.dumps({"type": "ctrl", "key": key}, separators=(",", ":"))
 
 
 class KeyboardBinding(_TextInput):
@@ -10444,6 +10475,85 @@ class TestCase(_Steps, total=False):
     trace_window: int
     watch: Sequence[Watch]
     vcd: VcdConfig
+
+
+RamTarget: TypeAlias = Selector | Reference | ByLabel
+
+
+def _u32(value: int) -> int:
+    if type(value) is not int or not 0 <= value <= 0xFFFF_FFFF:
+        raise ValueError("Expected an unsigned 32-bit integer.")
+    return value
+
+
+def _ram_target(lane: RamTarget, path: tuple[Selector, ...]) -> SignalTarget:
+    if isinstance(lane, int):
+        lane = {"id": lane}
+    elif isinstance(lane, str):
+        lane = {"label": lane}
+    if len(lane) != 1 or not lane.keys() <= {"label", "id", "agent_id"}:
+        raise ValueError("Select each byte lane by ID, agent_id or label.")
+    key, value = next(iter(lane.items()))
+    if key == "id":
+        if type(value) is not int or value < 0:
+            raise ValueError("Expected a numeric component ID.")
+    elif not isinstance(value, str) or not value.strip():
+        raise ValueError("Expected a nonblank label or agent_id.")
+    target = cast(SignalTarget, dict(lane))
+    if path:
+        target["path"] = path
+    return target
+
+
+class ByteLaneRam:
+    """Four byte-wide RAMs in little-endian order sharing a word index."""
+
+    def __init__(
+        self, lanes: Sequence[RamTarget], *, path: Sequence[Selector] | None = None
+    ) -> None:
+        """Select four distinct RAMs from least to most significant at one instance."""
+        if len(lanes) != 4 or isinstance(lanes, str):
+            raise ValueError("Expected four byte lanes.")
+        if isinstance(path, str):
+            raise TypeError("Supply an instance path as a sequence of selectors.")
+        scope = tuple(path or ())
+        self._targets = tuple(_ram_target(lane, scope) for lane in lanes)
+        for i, target in enumerate(self._targets):
+            if target in self._targets[:i]:
+                raise ValueError("Byte lanes must be distinct.")
+
+    def read_u32(self, sim: Simulation, word_index: int) -> int:
+        """Read the byte at word_index in each live RAM and assemble a u32."""
+        address = _u32(word_index)
+        data = bytearray()
+        for target in self._targets:
+            result = sim.memory_read(
+                address, id=target.get("id"), agent_id=target.get("agent_id"),
+                label=target.get("label"), path=target.get("path"),
+            )
+            if result["kind"] != "RAM" or result["data_bits"] != 8:
+                raise ValueError(f"Expected an 8-bit RAM at {target!r}.")
+            data.append(result["words"][0])
+        return int.from_bytes(data, "little")
+
+    def assert_u32_steps(self, word_index: int, expected: int) -> list[AssertMemoryOp]:
+        """Build four independent byte assertions at the same word index."""
+        address = _u32(word_index)
+        return [
+            step.assert_memory(target.copy(), [byte], address=address)
+            for target, byte in zip(self._targets, _u32(expected).to_bytes(4, "little"))
+        ]
+
+    @staticmethod
+    def write_u32_words(
+        words: Sequence[int],
+    ) -> tuple[list[int], list[int], list[int], list[int]]:
+        """Transpose u32s into four byte lists for memory_write in lane order."""
+        lanes: tuple[list[int], list[int], list[int], list[int]] = ([], [], [], [])
+        for word in words:
+            for lane, byte in zip(lanes, _u32(word).to_bytes(4, "little")):
+                lane.append(byte)
+        return lanes
 
 
 class Simulation:

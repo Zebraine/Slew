@@ -371,6 +371,24 @@ class _TextInput(TypedDict, total=False):
 
     text: Literal[True]
 
+KeyboardSpecialKey: TypeAlias = Literal[
+    "Enter", "Backspace", "Tab", "Escape", "Delete", "Home", "End",
+    "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+]
+KeyboardCtrlKey: TypeAlias = Literal[
+    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+    "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+]
+
+def keyboard_text(text: str) -> str:
+    """Encode a committed text InputEvent for a plugin that accepts text."""
+
+def keyboard_special(key: KeyboardSpecialKey) -> str:
+    """Encode a special key such as Enter or ArrowLeft."""
+
+def keyboard_ctrl(key: KeyboardCtrlKey) -> str:
+    """Encode Ctrl plus an uppercase letter A through Z."""
+
 class KeyboardBinding(_TextInput):
     """Keyboard action and supported keys declared by the plugin."""
 
@@ -7584,6 +7602,28 @@ class TestCase(_Steps, total=False):
     trace_window: int
     watch: Sequence[Watch]
     vcd: VcdConfig
+
+RamTarget: TypeAlias = Selector | Reference | ByLabel
+
+class ByteLaneRam:
+    """Four byte-wide RAMs in little-endian order sharing a word index."""
+
+    def __init__(
+        self, lanes: Sequence[RamTarget], *, path: Sequence[Selector] | None = None
+    ) -> None:
+        """Select four distinct RAMs from least to most significant at one instance."""
+
+    def read_u32(self, sim: Simulation, word_index: int) -> int:
+        """Read the byte at word_index in each live RAM and assemble a u32."""
+
+    def assert_u32_steps(self, word_index: int, expected: int) -> list[AssertMemoryOp]:
+        """Build four independent byte assertions at the same word index."""
+
+    @staticmethod
+    def write_u32_words(
+        words: Sequence[int],
+    ) -> tuple[list[int], list[int], list[int], list[int]]:
+        """Transpose u32s into four byte lists for memory_write in lane order."""
 
 class Simulation:
     """Session-bound simulation. A committed document change invalidates its runtime and checkpoints."""
