@@ -61,7 +61,7 @@ Choose `measured` for `label_source:"renderer_measured"`. The renderer uses host
 
 `sim run`, `sim test`, live rendering and server sessions use the same Stable simulation as the desktop. Each tick settles the circuit before the next edge. Width errors are reported per net. Feedback that fails to converge stops simulation at the propagation limit.
 
-`sim truth-table` and `sim equiv` use `bitslice64` to check up to 64 input combinations at a time. These checks require acyclic, width-matched combinational logic. Inspect `proof` in an equivalence result to distinguish exhaustive comparison from sampling. Truth-table `limit` caps binary expansion. Explicit `vectors` bypass it and have an independent cap of 4096. Equivalence checks every binary assignment through 16 free bits. Beyond that, `samples` caps random vectors at 262144. Deterministic vectors and optional four-state corners can increase `evaluated_vectors`. If output Probes supply the comparison columns, each circuit descriptor includes `output_probes`.
+`sim truth-table` and `sim equivalence` (also `sim equiv`) check up to 64 input combinations at a time with `bitslice64`. Both tools compile acyclic, width-matched combinational definitions directly from the document. They neither read nor change live inputs, clocks, checkpoints or history. Start with [a plan](#filter-rows-and-compare-interfaces) to see the cost and pin choices before running a sweep.
 
 ### Scope observations and read Stable progress
 
@@ -127,22 +127,46 @@ Runtime faults take precedence over deadline checks. A propagation limit returns
 
 ### Filter rows and compare interfaces
 
-`simulation_truth_table` takes `rows:"all"` (default) or `"abnormal"` and an `issues` array (default `["x","e"]`). An abnormal row has a matching bit in any output. All requested vectors still count toward `evaluated_vectors`. Use `sim truth-table FILE.lrs --rows abnormal --issues '["e"]'` to see only rows with E.
-
-`circuit_equivalence` accepts `match` and `max_counterexamples` (1–256, default 1). Matching applies separately to inputs and outputs. All pairs must agree in width.
-
-| Mode | Pairing rule |
-| --- | --- |
-| `auto` (default) | Match unique labels, falling back to ascending numeric ID order for a direction with any blank label. |
-| `labels` | Require unique, nonblank labels with exact matches. |
-| `order` | Use ascending numeric ID order regardless of labels. |
-| `explicit` | Supply a complete one-to-one `pin_map` from A to B, by unique label or decimal component ID. Use a flat object or separate `inputs` and `outputs` objects. |
+Use `simulation_truth_table` to read output rows and `circuit_equivalence` to compare two definitions. For comparison, select `circuit_b` in the current project or pass `other_path` and optionally `circuit_b` there. The default circuit in either project is its main definition. Without output Pins the tools use observable Probes and report `output_probes`. Comparison requires two Pin interfaces or two nonempty Probe interfaces.
 
 ```sh
-slew-cli sim equiv a.lrs b.lrs --match explicit --pin-map '{"inputs":{"A":"D"},"outputs":{"Y":"Q"}}' --max-counterexamples 4 --seed 9
+slew-cli sim truth-table examples/cli/adder.lrs --plan-only
+slew-cli sim truth-table examples/cli/adder.lrs --strategy vectors --vectors '[{"A":5,"B":3},{"A":"XXXX","B":0}]' --rows abnormal --max-rows 1
+slew-cli sim equivalence before.lrs after.lrs --match explicit --pin-map '{"inputs":{"A":"D"},"outputs":{"Y":"Q"}}' --four-state-corners
+slew-cli sim equivalence before.lrs after.lrs --strategy sampled --samples 4096 --seed 9 --max-evaluated 8192 --plan-only
 ```
 
-Both outcomes report `pairings.inputs` and `pairings.outputs` with `a`, `b`, `id_a`, `id_b` and `bits`, plus the effective `seed` (default 1). Compare `planned_vectors` with `vector_counts` for planned and examined `binary`, `corners` and `samples`. Comparison stops when the counterexample limit is met. `counterexamples[]` includes a zero-based `vector_index`, replay `inputs` in A's naming, `outputs_a`, `outputs_b`, `differing_outputs` and `differences[]` with paired names and differing `bit_indices`. The original `counterexample` still gives the first mismatch. Equal X or E bits compare equal. On `not_combinational`, inspect `error.details` for the offending `circuit`, instance `path`, `reason` and available `component` and `kind`.
+#### Plan a sweep
+
+Pass `plan_only:true` (`--plan-only`) to compile the chosen definitions, resolve pairings and fixed inputs, and validate every explicit vector without evaluating any assignment. A plan reports `plan_only:true` and `evaluated_vectors:0`. It omits rows, verdicts and counterexamples. Invalid options or interfaces still fail. For `not_combinational` inspect `error.details` for the circuit, instance path, reason and available component evidence.
+
+`planned_total` sums the `binary`, `corners`, `samples` and `explicit_vectors` fields of `planned_vectors`. Compare `total_input_bits` with `free_input_bits` after `fixed_inputs`. Counts above the largest unsigned 64-bit integer use exact `0x` hexadecimal strings in JSON. The Python client decodes them to integers.
+
+The **total** `max_evaluated` budget is 1–262144. It defaults to 262144 for comparisons and abnormal tables. All-row tables default to `max_rows`. The service checks the entire plan before execution, even if a comparison might stop early. `within_budget` includes the vector, applicable row and work limits. `work_estimate` charges each 64-lane batch at the largest planned batch size across the selected definitions, saturating at the host integer maximum. `within_work_budget` tests the 512000000 work limit. An over-budget plan succeeds with `within_budget:false`. Execution instead fails with `resource_limit` and the estimate in `error.details`. Memory admission remains separate.
+
+#### Choose coverage
+
+The response echoes `strategy` and `four_state_corners`. Let `b` be the number of free input bits and `n` the number of free input Pins.
+
+| Strategy | Planned assignments |
+| --- | --- |
+| `binary` (default) | All `2^b` binary assignments. The first free input occupies the least significant bits. No automatic sampling occurs. |
+| `sampled` (comparison only) | `5 + 2*b + n` deterministic binary patterns when `b > 0`, or one fixed assignment otherwise. After any corners, generate `samples` pseudo-random assignments using `seed` (default 1). Only this mode accepts `samples` (1–262144, default 16384) and `seed`. |
+| `vectors` | Supply a nonempty `vectors` array. Each object must assign every free input exactly once and leave fixed inputs untouched. Use unique labels or decimal pin IDs from circuit A. Integers and full-width patterns such as `"00XE"` are accepted. Only this strategy accepts `vectors`. |
+
+Generated four-state corners default to **off**. With `four_state_corners:true`, binary and sampled sweeps add all-X and all-E assignments, then each free Pin individually set to X and E with other free Pins zero. This adds zero vectors for no free Pins, two for one, or `2 + 2*n` for multiple Pins. Explicit vectors cannot request generated corners. Fixed inputs retain their supplied values throughout.
+
+#### Bound truth-table output
+
+`max_rows` (1–4096, default 1024) replaces `limit`. With `rows:"all"` (default), every vector must fit **both** budgets, including explicitly supplied vectors. With `rows:"abnormal"`, evaluation continues through the entire plan. Keep the first `max_rows` assignments with any output bit matching `issues` (default `["x","e"]`). The response gives `evaluated_vectors`, `returned_rows`, `max_evaluated` and `max_rows`. Only additional matching rows set `truncated:true`.
+
+#### Match pins and read the verdict
+
+`match` applies to both directions. The default `labels` requires unique, nonblank labels across each interface and exact matches within each direction. Blank, duplicate, missing or incompatible labels give `interface_mismatch`. `auto` is invalid. Choose `order` for ascending numeric component IDs within each direction. Only `explicit` accepts and requires a complete one-to-one `pin_map` from A to B, using unique labels or decimal IDs. Use separate `inputs` and `outputs` objects or a flat map with distinct keys. Every pair must agree in width.
+
+Plans and results report `match`, `pairings.inputs` and `pairings.outputs`. Each pair has `a`, `b`, `id_a`, `id_b` and `bits`. Sampled checks also report the effective `seed`. Equal X or E bits compare equal. When `equivalent:true`, `proof:"exhaustive"` covers all binary assignments and any requested corners. The corners do not exhaust all four-state combinations. `proof:"sampled"` and `proof:"vectors"` cover only the selected assignments.
+
+Any difference gives `equivalent:false` and `proof:"counterexample"`. Compare `vector_counts` with `planned_vectors` to see coverage through the stopping point. `max_counterexamples` defaults to 1 and accepts 1–256. `counterexample` gives the first mismatch. Each `counterexamples[]` entry includes a zero-based `vector_index`, replay `inputs` in A's naming, `outputs_a`, `outputs_b`, `differing_outputs` and `differences[]` with paired names and LSB-based `bit_indices`.
 
 ## Desktop tick preferences
 
@@ -185,7 +209,7 @@ Every service reply and shell JSON result carries integer `protocol:2`, includin
 {"protocol":2,"ok":false,"error":{"code":"unknown_session","message":"Project session is not open in this process.","details":{}}}
 ```
 
-Verify that `protocol` is the integer 2 and `ok` is a boolean before accessing `data` or `error`. Never automatically retry a request after a version mismatch. Then inspect `data.ok` for electrical checks, `data.passed` for tests and `data.equivalent` for equivalence. A completed `sim test` with a failing assertion still returns `ok:true` and exits nonzero.
+Verify that `protocol` is the integer 2 and `ok` is a boolean before accessing `data` or `error`. Never automatically retry a request after a version mismatch. Then inspect `data.ok` for electrical checks, `data.passed` for tests and `data.equivalent` for executed comparisons. For preflight requests inspect `data.within_budget`. A completed `sim test` with a failing assertion still returns `ok:true` and exits nonzero.
 
 | Common error codes | What to check |
 | --- | --- |

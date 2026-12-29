@@ -41,6 +41,8 @@ W8 gives live state, controls and checkpoints one [runtime fault and execution r
 
 W9 requires an unambiguous default port and explicit selection among multiple failing deadline leaves. Keep [committed history](../cli.md#capture-recent-committed-history) opt-in, bounded, charged to the runtime and restorable with checkpoints. Correlate recent observations by instance and terminal with a read-only explanation graph. Distinguish document lookup, mutable storage and opaque plugins. Preserve primary failures and avoid attributing unique causes from structural dependencies or timing.
 
+W10 supersedes the automatic sweep selection and default four-state corners in [ADR 0007](0007-headless-agent-v070-platform.md). Require unique nonblank labels by default. Order and explicit maps are deliberate choices. [Plan the full cost](../cli.md#filter-rows-and-compare-interfaces) of binary, sampled or supplied vectors with one evaluation cap, a separate table row cap and the existing work and memory checks. Validate all inputs before evaluation. Keep preflight results distinct from execution evidence. Only completed binary sweeps with no differences establish exhaustive binary coverage. Generated X/E corners are opt-in. Both tools operate on document definitions independently of live simulation and history.
+
 Script authors continue to choose routing and layout policies. Native `.lrs` v1, component schema numbering, Wasmtime ABI 5, Stable simulation, host preferences and configuration patch hashes remain independent. Keep the headless crate boundaries and safe Rust requirements.
 
 ## Consequences

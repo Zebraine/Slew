@@ -664,7 +664,7 @@ Use `sim.open()` for the main circuit or `sim.open(circuit)` to select a root by
 
 Use `state(watch=["Y"])` for an ordered watch list. A watch selector can include an instance `path` and a numeric `port` or routing name such as `"cin"`. Exact names win, followed by a unique case-insensitive match. Omit the port for single terminals and unique driven outputs. RAM, splitters and multi-output components require an explicit port. For example, use `{"id": 2, "port": "q"}` for counter Q. On `ambiguous_target`, inspect `CliError.details["candidates"]` for port indices, names, roles and widths or for matching component identities. Four-state signals expose `bits`, `binary` and `number`. An X or E bit makes `number` equal to `None`. For a bounded predicate, call `sim.run(16, until={"target": 3, "op": "eq", "value": 3})`. A run can write a new waveform with `vcd={"output": "wave.vcd"}` and watched signals.
 
-Checkpoints retain settled instance state in memory. A fork owns an independent project session. `test` and `batch` use isolated runtimes. Check `passed` for assertion failures. Truth tables and equivalence use `bitslice64` on acyclic, width-matched combinational definitions. Equivalence exhausts binary assignments through 16 free bits, then uses deterministic sampling for wider designs. Inspect `proof` before interpreting a match. `samples` caps random samples and additional deterministic vectors can increase the total. Explicit truth-table vectors bypass `limit` and have their own 4096-row cap. Probe-based equivalence exposes `output_probes` on both circuit records.
+Checkpoints retain settled instance state in memory. A fork owns an independent project session. `test` and `batch` use isolated runtimes. Check `passed` for assertion failures. Truth tables and equivalence compile acyclic, width-matched combinational definitions with `bitslice64`. They leave live state and history untouched. [Plan the sweep](#filter-truth-rows-and-replay-mismatches) before comparing wide inputs. Binary coverage is the default at every width.
 
 ### Join nets, crossings and feedback
 
@@ -842,23 +842,37 @@ Use ordinary watch targets. Supply a path once, as in `"U1/Hi"` or `path=["U1"]`
 
 ### Filter truth rows and replay mismatches
 
-For the Top and Buffer definitions above, specify the pairing directly.
+Use the Top and Buffer definitions above. Check a `TruthTablePlan` or `EquivalencePlan` before allocating the results. Plans validate the definitions, pin pairing, fixed inputs and every supplied vector. They have `plan_only=True` and `evaluated_vectors=0`. Only `TruthTableResult` has rows and only `EquivalenceResult` gives a verdict. When passing a variable boolean, branch on `result["plan_only"] is False` to narrow the result type.
 
 ```python
-table = sim.truth_table("Buffer", rows="abnormal", issues=("x", "e"))
-print(table["evaluated_vectors"], table["rows"])
-proof = sim.equivalence("Top", "Buffer", match="explicit",
-                        pin_map={"inputs": {"A": "A"}, "outputs": {"B": "B"}},
-                        seed=9, max_counterexamples=4)
-print(proof["pairings"], proof["seed"], proof["vector_counts"])
-for example in proof["counterexamples"]:
-    print(example["vector_index"], example["differences"])
-    print(sim.truth_table("Top", vectors=[example["inputs"]])["rows"])
+from slew import managed
+
+with managed() as ctx, ctx.client.open("logic.lrs") as logic:
+    sim = logic.simulation
+    plan = sim.equivalence("Top", "Buffer", plan_only=True)
+    print(plan["free_input_bits"], plan["planned_vectors"], plan["work_estimate"])
+    if plan["within_budget"]:
+        proof = sim.equivalence("Top", "Buffer", max_counterexamples=4)
+        print(proof["match"], proof["pairings"], proof["proof"], proof["vector_counts"])
+        for example in proof["counterexamples"]:
+            print(example["vector_index"], example["differences"])
+            replay = sim.truth_table("Top", strategy="vectors", vectors=[example["inputs"]])
+            print(replay["rows"])
+
+    table = sim.truth_table("Buffer", rows="abnormal", issues=("x", "e"),
+                            four_state_corners=True, max_rows=1)
+    print(table["evaluated_vectors"], table["returned_rows"], table["truncated"])
 ```
 
-`rows="all"` is the default. Filtering on any matching output bit keeps the original coverage. For equivalence, `match="auto"` uses labels unless a direction contains blank labels, then uses ID order for that direction. Force `"labels"` for unique, nonblank exact labels or `"order"` for ID order. `"explicit"` requires a complete A-to-B mapping of equal-width pins by unique labels or decimal IDs. You may use a flat map when inputs and outputs have distinct keys.
+`match="labels"` requires unique nonblank labels and equal-width pairs. Choose `match="order"` for ascending numeric component IDs within each direction. If names differ, pass `match="explicit"` and a complete `pin_map` such as `{"inputs": {"A": "D"}, "outputs": {"B": "Q"}}`. Decimal IDs work too. `PinPairing` gives each resolved pair's keys, IDs and width. Both circuits report `output_probes` when Probes provide the output columns.
 
-Inspect `planned_vectors` and `vector_counts` for binary, corner and sample counts even on mismatch. `max_counterexamples` defaults to one and accepts 1–256. The first mismatch remains in `counterexample`. Each example's `differences` lists both output names and LSB-based differing bits. Compilation refusal includes the affected path and available component evidence in `CliError.details`. See [comparison results](cli.md#filter-rows-and-compare-interfaces).
+- `strategy="binary"` tries every binary assignment of the free inputs. Use `fixed_inputs` to hold individual Pins constant. Generated X/E corners require `four_state_corners=True`.
+- For comparisons, `strategy="sampled"` adds `samples` random assignments (default 16384) to the deterministic patterns and optional corners. The default `seed` is 1. Only this strategy accepts these two options.
+- `strategy="vectors"` requires a nonempty sequence of assignments, each specifying all free inputs. Supply X/E values directly as full-width patterns. Omit generated corners. For example, use `sim.truth_table("Buffer", strategy="vectors", vectors=[{"A": "X"}])` for a one-bit input.
+
+`planned_total` sums the `VectorCounts` fields `binary`, `corners`, `samples` and `explicit_vectors`. The SDK converts wide hexadecimal counts to Python integers. `max_evaluated` (1–262144) applies to the full plan. It defaults to 262144 for comparisons and abnormal tables. For `rows="all"` the default is `max_rows` (1–4096, default 1024) and all vectors must fit both limits. `rows="abnormal"` evaluates the full sweep and returns up to `max_rows` matches. `truncated` flags extra matches. If `within_budget` is false, inspect `within_work_budget` and the count limits. Execution of an oversized plan raises `CliError` with code `resource_limit`.
+
+Inspect `proof` for `"exhaustive"` binary coverage, `"sampled"` or `"vectors"` coverage, or `"counterexample"`. The first mismatch is in `counterexample`. `max_counterexamples` accepts 1–256 and defaults to one. `vector_counts` covers the examined prefix. Each `Replay` in `counterexamples` includes `OutputDifference` entries with both output names and LSB-based differing bits. See [comparison results](cli.md#filter-rows-and-compare-interfaces) for the exact pattern counts and work limit.
 
 ### Require a deadline
 
