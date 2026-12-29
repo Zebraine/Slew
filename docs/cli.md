@@ -438,7 +438,7 @@ Plans accept any subset of `inspect:["diff","check","metrics","netlist"]`. The o
 {"protocol":2,"tool":"project_plan","arguments":{"session":"SESSION","prefix_ops":[{"op":"add_component","circuit":1,"kind":"Pin","alias":"a","position":[0,100]},{"op":"add_component","circuit":1,"kind":"NOT Gate","alias":"g","position":[200,100]}],"op":{"op":"layout_circuit","circuit":1,"pinned":[{"alias":"a"}],"columns":[[{"alias":"g"}]],"keep_facing":[{"alias":"g"}]}}}
 ```
 
-Choose `layout_circuit`, `synthesize_circuit`, `disconnect_net`, `reroute_nets`, `extract_subcircuit`, `auto_partition`, `set_appearance`, `update_appearance` or `reset_appearance`. To approve, assemble the prefix and chosen edits into ordinary `project_patch.ops`. Preview with `dry_run:true`, then submit with `guard.revision` equal to the proposal's `base_revision` both times. A stale guard returns `conflict`. There is no stored plan handle or implicit approval.
+Choose `layout_circuit`, `synthesize_circuit`, `connect_ports`, `connect_net`, `route_nets`, `disconnect_net`, `reroute_nets`, `extract_subcircuit`, `auto_partition`, `set_appearance`, `update_appearance` or `reset_appearance`. To approve, assemble the prefix and chosen edits into ordinary `project_patch.ops`. Preview with `dry_run:true`, then submit with `guard.revision` equal to the proposal's `base_revision` both times. A stale guard returns `conflict`. There is no stored plan handle or implicit approval.
 
 - Layout reports the same [constraints and placement decisions](#constrain-placement) as a patch. Check `ordered_columns`, `placements` and any `contact_changes`. To accept selected positions or rotations, submit individual `move_component` or `update_component` edits. Preview these separately because a manual move can reroute wires.
 
@@ -567,9 +567,31 @@ The following edit places the gate first in logical level 2, keeps its X coordin
 - `text` defaults to `keep`, leaving unlisted Text fixed. `header` reserves a row above flow. `flow` includes Text in graph order. Listed Text follows the requested column.
 - `single_fanout` defaults to `flow`. For an unpinned Constant, Power or Ground driving just one consumer terminal, `nearby` requires an available offset by that terminal. `nearby_or_flow` permits fallback. A listed source has an assigned row and conflicts with required nearby placement. The object form above shows the defaults for the optional parameters. Use a positive distance and 1–64 distinct perpendicular offsets, all multiples of 10 with magnitude at most 1,000,000. Trials follow array order. `rotate:false` preserves facing.
 
-The default `origin` is `[40,40]`. `column_gap` and `row_gap` default to 100 and 60 and accept multiples of 10 from 20 to 1000. The solver reserves space backwards from locked positions, then advances past occupied rectangles. Locks can shift the starting point. Anchors use the 10-unit grid and inclusive rotated body and terminal bounds must stay within ±1,000,000. External labels are excluded. Search stops after 33,554,432 collision probes. A failed placement leaves the sheet unchanged. Inspect `field_path`, `component_ids`, `selector_paths`, `axes`, `bounds` and `layout_search` for the conflict and limits.
+The default `origin` is `[40,40]`. `column_gap` and `row_gap` default to 100 and 60 and accept multiples of 10 from 20 to 1000. The solver reserves space backwards from locked positions, then advances past occupied rectangles. Locks can shift the starting point. Anchors use the 10-unit grid and inclusive rotated body and terminal bounds must stay within ±1,000,000. External labels are excluded by default. Search stops after 33,554,432 probes, including relative constraint checks. A failed placement leaves the sheet unchanged. Inspect `field_path`, `component_ids`, `selector_paths`, `axes`, `bounds` and `layout_search` for the conflict and limits.
 
 Compare `inferred_columns` with `ordered_columns` and `empty_levels`. `displaced_edges` lists graph edges as `[from_id,to_id]` when the relative order of their assigned levels changes, including a split or newly shared level. Feedback groups start together. Four alternating barycenter sweeps break ties by component ID. `tie_break` records these choices. Each placement gives the previous and actual anchor and facing, inclusive bounds, effective locks, `reason`, `obstacle`, `nearby_target`, `nearby_offset` and `fallback_reason`. Compare `inferred_column` and `inferred_row` with zero-based `column` and `row`. Components outside the assigned ordering have null indices there. Each contact change groups terminal pairs `[component_id,port_index]` by fixed `position`, with incident wire IDs in `wires` and terminal lists in `before` and `after`.
+
+#### Align and distribute components
+
+This edit keeps the first Pin at its current position and places two more Pins below it. All three anchors share one X coordinate.
+
+```jsonl
+{"op":"layout_circuit","circuit":1,"pinned":[{"alias":"a"}],"align":[{"axis":"x","members":[{"alias":"a"},{"alias":"b"},{"alias":"c"}]}],"distribute":[{"axis":"y","mode":"pitch","spacing":80,"members":[{"alias":"a"},{"alias":"b"},{"alias":"c"}]}],"avoid_labels":"measured","keepouts":[[[400,0],[500,300]]]}
+```
+
+Each constraint takes at least two distinct `members` selected by `id`, `agent_id` or `alias`. A component may belong to several constraints. Use `axis:"x"` for horizontal coordinates and `axis:"y"` for vertical coordinates.
+
+- `align` matches the selected `edge` of every member. Choose `anchor` (default), `min`, `center` or `max`. Edges and centers use the current placement bounds. A pinned member or an axis lock fixes the shared coordinate. Incompatible fixed coordinates and edges that cannot coincide on the anchor grid fail.
+- `distribute` advances in member order. Use `spacing` from 10 through 1000 in steps of 10. The default `mode:"pitch"` fixes the anchor step exactly. With `mode:"gap"`, each minimum edge clears the preceding maximum edge by at least the specified distance. Anchors round outward to the grid.
+- Relative groups reserve their space before ordinary flow. Explicit column and row order still applies. Relative sources have assigned positions and cannot also require `nearby`. Contradictions, positive spacing cycles and blocked groups fail atomically. Inspect `selector_paths` and `component_ids` to find the participating selectors.
+
+#### Reserve space and avoid labels
+
+`layout_circuit`, `route_nets`, `connect_ports`, `connect_net` and `reroute_nets` accept both options below, including in `project_plan`. Routing also accepts them in `policy`. An operation-level value overrides the corresponding policy field, so `keepouts:[]` clears inherited rectangles.
+
+- `keepouts` is a list of inclusive world rectangles `[[min_x,min_y],[max_x,max_y]]` within ±1,000,000. Both minima must be at most their maxima. Corners may lie between grid points. Placement checks every reserved bound, including pinned components. New route segments cannot touch a rectangle. A rectangle containing or touching a requested terminal is exempt for that net alone so the terminal can exit.
+- `avoid_labels` defaults to `none`. Choose `estimated` for deterministic core estimates or `measured` for the same host-dependent ink boxes as `project_metrics` with `labels:"measured"`. Placement extends body and port bounds to include text. Routing avoids each label separately. Existing wires stay in place unless selected for rerouting. Check `layout.label_overlaps` and `layout.wire_label_collisions` with the same metrics mode.
+- Route failure samples identify `keepout` or `label_keepout` with world `bounds`, a conflict `point` and the attempted `segment`. Direct paths fail on a blocked segment. Guided searches may find a detour.
 
 ### Draw exact wire geometry
 
@@ -633,6 +655,20 @@ Both operations support `project_plan` with `inspect:["diff","check","metrics"]`
 
 Use `max_wire_span` (100–100000) and `max_crossings` (0–500) with `congested` or `auto`. Those policies and `global_only` accept `max_fanout_direct` (2–64). `congestion_passes` accepts 1–16 (default 4). The host rejects unused policy thresholds. Use `hard_limits` for guarantees on the final physical net.
 
+### Route parallel lanes
+
+In `route_nets`, supply at least one net across `nets` and `bundles`. Ordinary nets come first, followed by each bundle in list order. A bundle contains 1–64 ordered wire nets. This example gives two signals vertical trunks at X = 200 and X = 190.
+
+```jsonl
+{"op":"route_nets","circuit":1,"avoid_labels":"measured","explain":true,"bundles":[{"axis":"vertical","coordinate":200,"pitch":-10,"mode":"direct","nets":[{"endpoints":[{"alias":"a0","port":0},{"alias":"b0","port":0}]},{"endpoints":[{"alias":"a1","port":0},{"alias":"b1","port":0}]}]}]}
+```
+
+Set `axis` to `vertical` for X or `horizontal` for Y. Lane `i` uses `coordinate + i * pitch`. Every coordinate must lie on the 10-unit grid within ±1,000,000. The default pitch is 10. Signed multiples of 10 from −500 to 500 except zero are valid. Reverse the pitch to match terminal order.
+
+Each lane uses the ordinary [trunk router](#guide-a-wire). Bundle `mode:"manhattan"` (default) uses guided search, which can detour. Choose `direct` for a straight spine and direct branches. Set `corner` to `auto` (default), `hv` or `vh` on the bundle. Members accept `endpoints`, wire controls, fixed `taps` and optional `waypoints` on the root approach to its projected lane junction. Omit member `trunk`, `route_mode`, `corner`, `name` and tunnel style. Terminal order and detours can introduce crossings. Use `hard_limits.max_crossings:0` on each member when any crossing must reject the patch.
+
+The flat `nets` results and lane errors include zero-based `bundle_index`, `lane_index` and the world `lane_coordinate`. The flat `net_index` on failure includes preceding ordinary nets. A member error points into `bundles[b].nets[i]`. Planning returns the same normalized routing proposal as a dry run using the same prefix.
+
 ### Constrain and explain a route
 
 ```jsonl
@@ -642,7 +678,7 @@ Use `max_wire_span` (100–100000) and `max_crossings` (0–500) with `congested
 `order` defaults to `request` for batches and extraction banks, preserving request order on every pass. Opt into `optimized` to schedule guides first and retry selected automatic jobs. Results stay in input order. `connect_ports` and `connect_net` accept the per-net controls and `explain` directly.
 
 - `root` names a selected port. The first terminal starts the tree by default. Set `allow_reverse:true` to permit reversed automatic retries on blockage. The default is false. A fixed root, pinned tap, wire guide or explicit tunnel rejects a reversal request. Extraction and partition accept `allow_reverse` for unguided bank routes.
-- Each `taps` item chooses a distinct non-root `endpoint` and an exact `at` grid point or relative axis pair. Choose each selected terminal once in the 2–64 endpoints. Without a trunk, the router connects the root to the junctions in order. With a trunk, each point must lie on the resolved spine. Branches may share a tap. Omit waypoints with taps.
+- Each `taps` item chooses a distinct non-root `endpoint` and an exact `at` grid point or relative axis pair. Choose each selected terminal once in the 2–64 endpoints. Without a trunk, the router connects the root to the junctions in order. With a trunk, each point must lie on the resolved spine. Branches may share a tap. Omit waypoints with taps outside bundles.
 - `tap_search:"reject"` (default) rejects any path reaching a different spine contact first. `"bounded"` allows up to eight retries across automatic or guided branches. A retry excludes the observed alternate contact and spends the remaining leg budget. It preserves the spine, root, taps, order and caps. Direct routes reject bounded search.
 - The host rechecks the assembled graph and the final normalized net, including existing wires and tunnel links. Removed or ambiguous spine lineage, missing junctions or a later bypass reject the whole patch even if the requested point remains a wire end. Inspect `constraint_op_index`, contributing `op_indices` and `contact_proof`.
 - A supplied `name` defaults to `name_mode:"exact"`. Supply 1–64 characters without surrounding whitespace or controls. An exact tunnel needs a fresh label. Each created tunnel must retain that label through normalization. If the router chose wires, the name imposes no final constraint. `name_mode:"automatic"` allows suffixing.

@@ -235,7 +235,7 @@ For reproducible generators, keep `id_seed` and the order of edits stable. If a 
 
 ### Build and replay typed operations
 
-`PatchOp` is a closed union of operation dictionaries discriminated by `op`. `PlanOp` covers layout, synthesis, selective disconnection and rerouting, extraction, partition and the three appearance operations. Pass a `PatchBuilder` or a sequence of `PatchOp` values to `project.patch`. The host checks unknown fields, selector exclusivity and component-specific schemas. Python permits booleans in some integer annotations, so the builder and host also check integer inputs at runtime.
+`PatchOp` is a closed union of operation dictionaries discriminated by `op`. `PlanOp` covers layout, synthesis, port and net connections, batch routing, selective disconnection and rerouting, extraction, partition and the three appearance operations. Pass a `PatchBuilder` or a sequence of `PatchOp` values to `project.patch`. The host checks unknown fields, selector exclusivity and component-specific schemas. Python permits booleans in some integer annotations, so the builder and host also check integer inputs at runtime.
 
 ```python
 from slew import PatchBuilder, PatchOp
@@ -537,6 +537,47 @@ sheet.route_nets([
 - With `route_mode="direct"`, each leg runs straight or takes one elbow. `"hv"` and `"vh"` enforce that order. `"auto"` tries horizontal first and falls back to vertical first. A turn or waypoint cannot land on a foreign wire. A straight segment can cross its interior perpendicularly.
 - Guided taps and corridor segments can detour around obstacles. Direct mode requires clear taps and a clear spine. Use only one guide per net and omit `style="tunnel"` and `name`. Optimized batches pin guides before automatic nets. Both ordering modes return outcomes in request order.
 - A blocked guide raises `CliError` even if the policy allows tunnels. Check `error.details` for the zero-based `waypoint_index` (also used for polyline points) and `conflict_point` when available. Explicit waypoints or trunks can add a second path between connected ports. Exact existing segments are reused.
+
+### Place and route parallel signals
+
+On a fresh project, place two banks of Pins at a 60-unit pitch. Each bank uses one pinned anchor. The signals run to progressively smaller X coordinates so the branches clear adjacent lanes.
+
+```python
+from slew import CircuitBuilder, PatchBuilder, RoutingPolicy
+
+patch = PatchBuilder(policy=RoutingPolicy(avoid_labels="measured"))
+sheet = CircuitBuilder(patch, 1)
+left = [sheet.add("Pin", (0, i * 80), label=f"A{i}") for i in range(4)]
+right = [
+    sheet.add("Pin", (400, 240 + i * 80), output=True, facing="west", label=f"B{i}")
+    for i in range(4)
+]
+sheet.layout(
+    pinned=[left[0], right[0]],
+    align=[{"axis": "x", "members": bank} for bank in (left, right)],
+    distribute=[{"axis": "y", "spacing": 60, "members": bank} for bank in (left, right)],
+    avoid_labels="measured",
+    keepouts=[((100, 460), (300, 500))],
+)
+sheet.route_nets(
+    bundles=[{
+        "axis": "vertical", "coordinate": 200, "pitch": -10, "mode": "direct",
+        "nets": [[a[0], b[0]] for a, b in zip(left, right)],
+    }],
+    explain=True,
+)
+op = patch.pop_plan()
+plan = project.plan(op, after=patch, inspect=["metrics"])
+assert plan["proposal"]["summary"]["total_crossings"] == 0
+result = project.patch(patch.ops + (op,), guard={"revision": plan["base_revision"]})
+assert result["changes"][-1] == plan["proposal"]
+```
+
+`sheet.layout` and `LayoutConfig` accept `SheetAlignment` and `SheetDistribution` with local handles. For `patch.layout_circuit`, use `AlignConstraint` and `DistributeConstraint` with selectors. Choose two or more distinct members, axis `"x"` or `"y"`, and an alignment edge of `"anchor"`, `"min"`, `"center"` or `"max"`. Distribution uses an exact anchor `"pitch"` by default. Choose `mode="gap"` for minimum clearance between bounds. Use a multiple of 10 from 10 to 1000 for either spacing.
+
+`sheet.route_nets` accepts ordinary nets, `SheetRouteBundle` entries with port lists or `NetSpec` members, or both. For low-level `patch.route_nets(1, bundles=[...])`, use `RouteBundle` entries whose `nets` contain `BundleNet` dictionaries with `endpoints`. Each bundle takes 1–64 wire nets. `"vertical"` selects X and `"horizontal"` selects Y. The default `pitch` is 10. The default `mode="manhattan"` permits detours. Set `mode="direct"` and optionally `corner="hv"` or `"vh"` on the bundle to constrain all its lanes. Use member waypoints for the root approach and taps for exact junctions. Inspect `bundle_index`, `lane_index` and `lane_coordinate` on routed results or via `error.route_details()`.
+
+Pass `keepouts` as a sequence of `KeepoutRect` corner pairs to layout, connections, batch routing or rerouting. Choose `avoid_labels="estimated"` for portable estimates or `"measured"` for host font geometry. Both options also work in `RoutingPolicy`. Explicit keywords override the corresponding policy fields. Defaults are no rectangles and `"none"`. A box touching a requested terminal is exempt for that net. Review [rectangle and lane rules](cli.md#reserve-space-and-avoid-labels) and check `project.metrics(labels="measured")` after routing.
 
 ### Draw checked wires and polylines
 
