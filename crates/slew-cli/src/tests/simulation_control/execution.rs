@@ -978,3 +978,109 @@ fn w8_subtree_issues_keep_watches_and_select_child_state_without_advancing() {
     assert_eq!(run["issues"][0]["path"], json!([instance]));
     assert!(run["report"]["batches"].as_u64().unwrap() > 0);
 }
+
+#[test]
+fn b3_render_ram_window_changes_only_the_selected_snapshot() {
+    let mut p = Project::default();
+    let child = p.add("Bank".into()).unwrap();
+    let bank = &mut p.circuit_mut(child).unwrap().circuit;
+    let mut ram = component(Kind::Ram, 200, 100);
+    ram.label = "Data".into();
+    ram.bits = 8;
+    ram.memory.address_bits = 8;
+    ram.memory.interface = slew_core::MemoryInterface::Separate;
+    let mut address = Component::new(Kind::Constant, ram.ports()[1]);
+    address.bits = 8;
+    address.constant = 0x0D;
+    bank.add_component(ram);
+    bank.add_component(address);
+    let mut pc = component(Kind::Constant, 300, 100);
+    pc.label = "PC".into();
+    pc.bits = 8;
+    pc.constant = 0x0B;
+    bank.add_component(pc);
+    bank.add_component(component(Kind::Clock, 400, 100));
+    for (x, name) in [(0, "Left"), (300, "Right")] {
+        let mut instance = p.instance(child, Point::new(x, 0)).unwrap();
+        instance.label = name.into();
+        p.main_circuit_mut().circuit.add_component(instance);
+    }
+    let mut sim = session(&native(p));
+    sim.call("simulation_run", json!({"ticks":3})).unwrap();
+    let window = json!([{"target":{"id":1},"address":0}]);
+    let render = |s: &mut Session, path: &str, views: Option<&Value>| {
+        let mut args = json!({"instance_path":[path],"output":"ram.png","force":true,"zoom":3,
+            "focus":{"components":[{"id":1}]}});
+        if let Some(v) = views {
+            args["memory_views"] = v.clone();
+        }
+        s.call("project_render", args).unwrap()
+    };
+    let empty = render(&mut sim, "Left", Some(&window));
+    let plain = render(&mut sim, "Left", None);
+    sim.call(
+        "simulation_memory_write",
+        json!({"path":["Left"],"label":"Data","address":7,"words":[171]}),
+    )
+    .unwrap();
+    sim.act("simulation_set_enabled", json!({"enabled":false}));
+    let watch = json!({"path":["Left"],"watch":[{"label":"Data","port":"addr"},"PC"]});
+    let before = sim.call("simulation_state", watch.clone()).unwrap();
+    let read = json!({"path":["Left"],"label":"Data","count":16});
+    let memory = sim.call("simulation_memory_read", read.clone()).unwrap();
+    let agent = &memory["agent_id"];
+    assert_eq!(memory["words"][7], 171);
+    assert_eq!(before["watch"][0]["number"], 13);
+    assert_eq!(before["watch"][1]["number"], 11);
+    let frame = render(&mut sim, "Left", Some(&window));
+    assert_eq!(frame["ticks"], 3);
+    assert_ne!(frame["sha256"], empty["sha256"]);
+    assert_ne!(frame["sha256"], plain["sha256"]);
+    assert_eq!(
+        frame,
+        render(
+            &mut sim,
+            "Left",
+            Some(&json!([{"target":{"agent_id":agent},"address":0}]))
+        )
+    );
+    assert_eq!(empty, render(&mut sim, "Right", Some(&window)));
+    assert_eq!(plain, render(&mut sim, "Left", None));
+    for views in [
+        json!(null),
+        json!([]),
+        json!([[{"id":1},0]]),
+        json!([{"target":[1],"address":0}]),
+        json!([{"target":{"id":2},"address":0}]),
+        json!([{"target":{"id":1},"address":256}]),
+        json!([{"target":{"id":1},"address":null}]),
+        json!([{"target":{"id":1},"address":-1}]),
+        json!([{"target":{"id":1},"address":0,"unexpected":1}]),
+        json!([{"target":{"id":1},"address":1},{"target":{"agent_id":agent},"address":2}]),
+    ] {
+        assert_eq!(
+            sim.call(
+                "project_render",
+                json!({"instance_path":["Left"],"memory_views":views,"output":"bad.png"})
+            )
+            .unwrap_err()
+            .code,
+            "invalid_arguments"
+        );
+    }
+    for mut args in [
+        json!({}),
+        json!({"include_simulation":false}),
+        json!({"appearance":true,"instance_path":["Left"]}),
+    ] {
+        args["memory_views"] = window.clone();
+        args["output"] = "bad.png".into();
+        assert_eq!(
+            sim.call("project_render", args).unwrap_err().code,
+            "invalid_arguments"
+        );
+    }
+    assert!(!sim.temp.0.join("bad.png").exists());
+    assert_eq!(before, sim.call("simulation_state", watch).unwrap());
+    assert_eq!(memory, sim.call("simulation_memory_read", read).unwrap());
+}

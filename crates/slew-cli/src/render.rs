@@ -1,7 +1,8 @@
 //! Shared export path for one-shot renders, sessions and Python scripts.
-use crate::{Error, Result, Service, memory::Category, native, supplied};
+use crate::{Error, Reference, Result, Service, memory::Category, native, supplied};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use slew_core::{AgentIdKind, Kind};
 use slew_editor::{ColorScheme, Language, PointF, RectF, ThemeMode, Vec2F};
 use slew_render::{
     headless::{RenderOptions, render_project_png_with_fonts},
@@ -11,6 +12,13 @@ use std::path::PathBuf;
 
 mod annotations;
 use annotations::{Focus, Overlays};
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryView {
+    target: Reference,
+    address: u32,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,6 +55,8 @@ pub struct Render {
     overlays: Option<Overlays>,
     #[serde(default, deserialize_with = "supplied")]
     include_simulation: Option<bool>,
+    #[serde(default, deserialize_with = "annotations::nonempty")]
+    memory_views: Vec<MemoryView>,
     #[serde(default)]
     instance_path: Vec<Value>,
     #[serde(default)]
@@ -55,6 +65,11 @@ pub struct Render {
 
 impl Render {
     pub(crate) fn execute(self, service: &Service) -> Result<Value> {
+        if self.appearance && !self.memory_views.is_empty() {
+            return Err(Error::invalid(
+                "Cannot combine appearance with memory_views.",
+            ));
+        }
         if self.appearance && (self.focus.is_some() || self.overlays.is_some()) {
             return Err(Error::invalid(
                 "Cannot combine appearance with focus or overlays.",
@@ -107,15 +122,39 @@ impl Render {
                 .simulation
                 .as_ref()
                 .ok_or_else(crate::simulation_not_open)?;
-            let (id, view) = runtime.render_view(
+            let (id, mut view) = runtime.render_view(
                 &doc.project,
                 &self.instance_path,
                 options.circuit,
                 &mut lease,
             )?;
+            // Resolve against the selected instance and change only this export's snapshot.
+            for window in self.memory_views {
+                let (_, part) = window
+                    .target
+                    .resolve(&doc.project, AgentIdKind::Component, Some(id))
+                    .map_err(annotations::selector_error)?;
+                let ram = doc
+                    .project
+                    .circuit(id)
+                    .and_then(|d| d.circuit.component(part))
+                    .expect("resolved memory view target");
+                if ram.kind != Kind::Ram || !view.memories.contains_key(&part) {
+                    return Err(Error::invalid("memory_views requires a live RAM target."));
+                }
+                if window.address >= ram.memory_capacity() {
+                    return Err(Error::invalid("memory_views address exceeds RAM capacity."));
+                }
+                if view.memory_views.insert(part, window.address).is_some() {
+                    return Err(Error::invalid("Supply only one memory view per RAM."));
+                }
+            }
             options.circuit = Some(id);
             Some(view)
         } else {
+            if !self.memory_views.is_empty() {
+                return Err(Error::invalid("memory_views requires a live simulation."));
+            }
             if !self.instance_path.is_empty() {
                 return Err(Error::invalid("instance_path requires a live simulation."));
             }

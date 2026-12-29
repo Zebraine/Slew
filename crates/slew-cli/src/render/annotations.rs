@@ -16,7 +16,7 @@ use std::{
     sync::OnceLock,
 };
 
-fn nonempty<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+pub(super) fn nonempty<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> std::result::Result<Vec<T>, D::Error> {
     let items = Vec::deserialize(d)?;
@@ -306,7 +306,7 @@ fn electrical(
 }
 
 // Preserve port choices and other selector evidence from the shared edit resolver.
-fn selector_error(mut error: Error) -> Error {
+pub(super) fn selector_error(mut error: Error) -> Error {
     if error.code == "invalid_edit" {
         error.code = "invalid_arguments";
     }

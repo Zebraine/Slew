@@ -495,6 +495,13 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
         Value::Array(items) => {
             for (i, item) in items.iter().enumerate() {
                 let child = format!("{path}[{i}]");
+                if tool == "project_render" && field == "memory_views" {
+                    named(item, &child)?;
+                    named(&item["target"], &format!("{child}.target"))?;
+                    if item["target"].get("alias").is_some() {
+                        return Err(invalid(&child, "Use a component id or agent_id."));
+                    }
+                }
                 if (tool == "project_snapshot" && field == "targets")
                     || (tool == "project_netlist" && field == "components")
                     || (tool == "project_render"
