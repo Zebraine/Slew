@@ -600,3 +600,111 @@ fn w9_reading_recent_evidence_keeps_the_live_cursor_valid() {
     assert_eq!(graph["tick"], page["ticks"]);
     assert_eq!(graph["step"], page["steps"]);
 }
+
+#[test]
+fn b3_summary_projects_the_same_bounded_traversal_and_recent_history() {
+    let mut p = Project::default();
+    let root = &mut p.main_circuit_mut().circuit;
+    let mut pos = Point::new(400, 0);
+    for _ in 0..12 {
+        let mut gate = component(Kind::Gate(Gate::Not), pos.x, pos.y);
+        gate.bits = 8;
+        pos = gate.ports()[1];
+        root.add_component(gate);
+    }
+    let mut sim = session(&native(p));
+    sim.call(
+        "simulation_open",
+        json!({"capture":{"watch":[1],"abnormal_changes":true}}),
+    )
+    .unwrap();
+    let before = sim.state();
+    let mut options = json!({"target":1,"max_depth":32,"max_nodes":512,"history":"recent"});
+    let full = sim.call("simulation_explain", options.clone()).unwrap();
+    options["detail"] = "full".into();
+    assert_eq!(
+        sim.call("simulation_explain", options.clone()).unwrap(),
+        full
+    );
+    options["detail"] = "summary".into();
+    let short = sim.call("simulation_explain", options.clone()).unwrap();
+    assert_eq!(short["node_count"], full["nodes"].as_array().unwrap().len());
+    assert_eq!(short["edge_count"], full["edges"].as_array().unwrap().len());
+    assert!(short["node_count"].as_u64().unwrap() > 180);
+    for key in ["nodes", "edges", "roots", "suggested_budget"] {
+        assert!(short.get(key).is_none());
+    }
+    for key in [
+        "resolved_target",
+        "bits",
+        "tick",
+        "step",
+        "pending",
+        "pending_count",
+        "settled",
+        "max_depth",
+        "max_nodes",
+        "truncation",
+        "history",
+    ] {
+        assert_eq!(short[key], full[key]);
+    }
+    assert_eq!(short["history"]["capture_enabled"], true);
+    assert_eq!(short["truncated"], false);
+    assert_eq!(short["boundaries"].as_array().unwrap().len(), 1);
+    let stop = &short["boundaries"][0];
+    assert_eq!(stop["stop"], "floating_input");
+    assert_eq!(stop["bits"], json!([0, 1, 2, 3, 4, 5, 6, 7]));
+    assert_eq!(stop["resolved_values"], json!(vec!["X"; 8]));
+    assert_eq!(short["findings"].as_array().unwrap().len(), 8);
+    for bit in 0..8 {
+        assert_eq!(
+            short["findings"][bit],
+            json!({"path":[],"circuit":1,"component":12,"port":1,"bit":bit,"finding":"floating_input"})
+        );
+    }
+    // Measure the projection independently of the unchanged abnormal-change history.
+    options["history"] = "none".into();
+    let compact = sim.call("simulation_explain", options.clone()).unwrap();
+    options["detail"] = "full".into();
+    let verbose = sim.call("simulation_explain", options.clone()).unwrap();
+    assert!(compact.to_string().len() * 10 < verbose.to_string().len());
+    options["detail"] = "summary".into();
+    for (depth, limit, stop, next) in [
+        (0, 128, "max_depth", [1, 256]),
+        (20, 300, "max_depth", [32, 512]),
+        (32, 3, "max_nodes", [32, 6]),
+    ] {
+        options["max_depth"] = depth.into();
+        options["max_nodes"] = limit.into();
+        let limited = sim.call("simulation_explain", options.clone()).unwrap();
+        assert_eq!(limited["truncated"], true);
+        assert_eq!(limited["boundaries"][0]["stop"], stop);
+        assert_eq!(
+            limited["suggested_budget"],
+            json!({"max_depth":next[0],"max_nodes":next[1]})
+        );
+    }
+    for detail in [json!("short"), json!(null), json!(false)] {
+        options["detail"] = detail;
+        assert_eq!(
+            sim.call("simulation_explain", options.clone())
+                .unwrap_err()
+                .code,
+            "invalid_arguments"
+        );
+    }
+    assert_eq!(sim.state(), before);
+}
+
+#[test]
+fn b3_summary_on_failure_keeps_storage_evidence_and_history() {
+    let mut sim = session(COUNTER);
+    let spec = json!({"steps":[{"run":{"ticks":3}},{"assert":{"target":3,"op":"eq","value":0}}],
+        "capture":{"watch":[3]},"explain_on_failure":{"history":"recent","detail":"summary"}});
+    let test = sim.call("simulation_test", spec).unwrap();
+    let graph = &test["failure"]["explanation"];
+    assert_eq!(graph["boundaries"][0]["stop"], "storage");
+    assert_eq!(graph["history"]["target_transitions"][1]["after"], "0010");
+    assert!(graph.get("nodes").is_none());
+}

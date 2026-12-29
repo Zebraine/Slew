@@ -3,11 +3,22 @@ use super::{Bit, Port, Project, Runtime, Scope};
 use crate::{Error, Result, supplied};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use slew_sim::explain::{MAX_DEPTH, MAX_NODES};
+use slew_sim::explain::{Explanation, MAX_DEPTH, MAX_NODES};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Detail {
+    #[default]
+    Full,
+    Summary,
+}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Options {
+    #[serde(default)]
+    detail: Detail,
     #[serde(default)]
     history: History,
     #[serde(default)]
@@ -152,30 +163,92 @@ impl Query {
                 limit,
             )
             .map_err(Error::invalid)?;
-        let nodes:Vec<_>=graph.nodes.iter().enumerate().map(|(id,n)|json!({
-            "id":id,"path":n.path,"circuit":n.circuit,"component":n.component,"kind":n.kind,"port":n.port,
-            "bit":n.bit,"net_id":n.net,"bit_id":n.alias,"role":n.role,"inlined":n.inlined,
-            "resolved":bit(n.value),"drive":n.drive.map(bit),"pull":n.pull.map(bit),
-            "finding":n.finding,"stop":n.stop.map(slew_sim::explain::Stop::name),"fault":n.fault
-        })).collect();
-        let edges: Vec<_> = graph
-            .edges
-            .into_iter()
-            .map(|e| {
-                json!({
-                    "from":e.from,"to":e.to,"relation":e.relation,"cycle":e.cycle,"shared":e.shared,
-                    "possible":e.relation=="possible_input"
-                })
-            })
-            .collect();
         let mut data = json!({"resolved_target":port.resolved(),"bits":bits,"tick":sim.ticks(),"step":sim.steps()-rt.step_origin,
             "pending_count":sim.pending_count(),"pending":sim.pending_count()!=0,"settled":sim.is_settled(),
-            "max_depth":depth,"max_nodes":limit,"roots":graph.roots,"nodes":nodes,"edges":edges,
+            "max_depth":depth,"max_nodes":limit,
             "truncated":!graph.truncated.is_empty(),"truncation":graph.truncated});
+        match self.options.detail {
+            Detail::Full => full(&mut data, &graph),
+            Detail::Summary => summary(&mut data, &graph, depth, limit),
+        }
         if matches!(self.options.history, History::Recent) {
             data["history"] = rt.history(&port, &graph.nodes);
         }
         Ok(data)
+    }
+}
+
+fn full(data: &mut Value, graph: &Explanation) {
+    let nodes: Vec<_> = graph.nodes.iter().enumerate().map(|(id, n)| {
+        json!({
+            "id":id,"path":n.path,"circuit":n.circuit,"component":n.component,"kind":n.kind,"port":n.port,
+            "bit":n.bit,"net_id":n.net,"bit_id":n.alias,"role":n.role,"inlined":n.inlined,
+            "resolved":bit(n.value),"drive":n.drive.map(bit),"pull":n.pull.map(bit),
+            "finding":n.finding,"stop":n.stop.map(slew_sim::explain::Stop::name),"fault":n.fault
+        })
+    }).collect();
+    let edges: Vec<_> = graph
+        .edges
+        .iter()
+        .map(|e| {
+            json!({
+                "from":e.from,"to":e.to,"relation":e.relation,"cycle":e.cycle,"shared":e.shared,
+                "possible":e.relation=="possible_input"
+            })
+        })
+        .collect();
+    data["roots"] = json!(graph.roots);
+    data["nodes"] = nodes.into();
+    data["edges"] = edges.into();
+}
+
+fn summary(data: &mut Value, graph: &Explanation, depth: usize, limit: usize) {
+    // Different graph roles can witness the same terminal bit. Group only
+    // within an instance and stop reason, keeping bit/value pairs in LSB order.
+    let mut groups = BTreeMap::new();
+    let mut findings = BTreeSet::new();
+    for node in &graph.nodes {
+        let terminal = (&node.path, node.circuit, node.component, node.port);
+        if let Some(stop) = node.stop {
+            groups
+                .entry((terminal, node.kind, stop.name()))
+                .or_insert_with(BTreeMap::new)
+                .insert(node.bit, node);
+        }
+        if let Some(finding) = node.finding {
+            findings.insert((terminal, node.bit, finding, &node.fault));
+        }
+    }
+    data["node_count"] = graph.nodes.len().into();
+    data["edge_count"] = graph.edges.len().into();
+    data["boundaries"] = groups
+        .into_iter()
+        .map(|(((path, circuit, component, port), kind, stop), nodes)| {
+            let mut item = json!({"path":path,"circuit":circuit,"component":component,"kind":kind,
+            "port":port,"stop":stop,"bits":nodes.keys().collect::<Vec<_>>(),
+            "resolved_values":nodes.values().map(|n|bit(n.value)).collect::<Vec<_>>()});
+            if let Some(fault) = nodes.values().find_map(|n| n.fault.as_ref()) {
+                item["fault"] = json!(fault);
+            }
+            item
+        })
+        .collect();
+    data["findings"] = findings
+        .into_iter()
+        .map(|((path, circuit, component, port), bit, finding, fault)| {
+            let mut item = json!({"path":path,"circuit":circuit,"component":component,
+            "port":port,"bit":bit,"finding":finding});
+            if let Some(fault) = fault {
+                item["fault"] = json!(fault);
+            }
+            item
+        })
+        .collect();
+    if !graph.truncated.is_empty() {
+        data["suggested_budget"] = json!({
+            "max_depth": (depth * 2).clamp(1, MAX_DEPTH),
+            "max_nodes": (limit * 2).min(MAX_NODES),
+        });
     }
 }
 

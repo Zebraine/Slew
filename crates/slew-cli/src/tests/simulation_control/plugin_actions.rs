@@ -394,5 +394,15 @@ fn explain_missing_plugin_reports_the_committed_fault_and_stops() {
     assert_eq!(drive["finding"], "plugin_fault");
     assert_eq!(drive["stop"], "opaque_plugin");
     assert!(drive["fault"].is_string());
+    let short = s
+        .call(
+            "simulation_explain",
+            json!({"target":{"id":1,"port":0},"bits":[0],"detail":"summary"}),
+        )
+        .unwrap();
+    assert_eq!(short["boundaries"][0]["stop"], "opaque_plugin");
+    assert_eq!(short["boundaries"][0]["fault"], drive["fault"]);
+    assert_eq!(short["findings"][0]["finding"], "plugin_fault");
+    assert_eq!(short["findings"][0]["fault"], drive["fault"]);
     assert_eq!(s.state(), before);
 }
