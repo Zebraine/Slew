@@ -46,6 +46,12 @@ pub(super) fn draw(
             ((address / 4) * 4, 4, Some(address))
         }
     };
+    if window.is_some() && start.saturating_add(4) < c.memory_capacity() {
+        p.line_segment(
+            [at(-70, -23), at(-70, 20)],
+            Stroke::new(1.0, color.opacity(0.35)),
+        );
+    }
     let digits = c.memory.address_bits.div_ceil(4) + c.bits.div_ceil(4);
     let size = if window.is_some() {
         // Each column has 45 points for both hex fields and the gap.
