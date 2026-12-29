@@ -25,6 +25,7 @@ Record major architectural changes here. Number each record in sequence and use 
 | [0019](0019-rune-desktop-cutover.md) | Accepted | Make Rune the sole desktop host, replay shared GPU batches and inject desktop audio into the simulation worker |
 | [0020](0020-stationary-canvas.md) | Accepted | Retain stationary circuit frames and patch live ink between simulation snapshots |
 | [0021](0021-cli-protocol-v2-and-explicit-sdk.md) | Accepted, implemented | Cut over to explicit CLI Protocol 2 and matching Python SDK contracts |
+| [0022](0022-unified-libraries-and-portable-bundles.md) | Accepted, in progress | Unify circuit snapshots and Wasm dependencies and transfer them in portable bundles |
 
 Acceptance records a design choice. The [project README](../../README.md) describes the desktop users can run today.
 
