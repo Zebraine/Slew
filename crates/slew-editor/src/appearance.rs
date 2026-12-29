@@ -146,6 +146,9 @@ impl AppearanceEditor {
         self.points.clear();
     }
     pub fn revert(&mut self, editor: &mut Editor<impl ProjectObserver>) {
+        if !editor.allow_edit() {
+            return;
+        }
         self.fit_requested = true;
         self.cancel();
         editor.commit_properties();
@@ -161,6 +164,9 @@ impl AppearanceEditor {
         before: Snapshot,
         appearance: Appearance,
     ) {
+        if !editor.allow_edit() {
+            return;
+        }
         if appearance == Self::current(editor) {
             return;
         }
@@ -272,6 +278,9 @@ impl AppearanceEditor {
         self.selected.iter().any(|t| matches!(t, Target::Shape(_)))
     }
     pub fn command(&mut self, editor: &mut Editor<impl ProjectObserver>, command: Command) {
+        if !matches!(command, Command::Copy | Command::All) && !editor.allow_edit() {
+            return;
+        }
         self.cancel();
         editor.commit_properties();
         let before = editor.snapshot();
@@ -498,6 +507,9 @@ impl AppearanceEditor {
     }
 
     pub fn generate_package(&mut self, editor: &mut Editor<impl ProjectObserver>) {
+        if !editor.allow_edit() {
+            return;
+        }
         self.fit_requested = true;
         self.cancel();
         editor.commit_properties();

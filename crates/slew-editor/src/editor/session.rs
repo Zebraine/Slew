@@ -172,6 +172,12 @@ impl EditSession {
 
     pub fn synchronize(&mut self) {
         let definition = self.project.circuit_mut(self.context.active).unwrap();
+        if definition.is_read_only() {
+            if definition.circuit != self.circuit {
+                self.reload();
+            }
+            return;
+        }
         if definition.circuit != self.circuit {
             definition.circuit = self.circuit.clone();
             self.project.refresh_interfaces(true);
@@ -182,8 +188,9 @@ impl EditSession {
 
     pub fn normalize_wires_since(&mut self, before: &Snapshot) {
         for definition in &mut self.project.circuits {
-            if before.project.circuit(definition.id).map(|d| &d.circuit)
-                != Some(&definition.circuit)
+            if !definition.is_read_only()
+                && before.project.circuit(definition.id).map(|d| &d.circuit)
+                    != Some(&definition.circuit)
             {
                 let mapped = definition.circuit.normalize_wires();
                 if definition.id == self.context.active {

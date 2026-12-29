@@ -548,6 +548,7 @@
     "Legacy Logisim (*.circ)": "Legacy Logisim (*.circ)",
     "Less than": "Less than",
     "Libraries": "Libraries",
+    "Library circuits are read-only. Detach this circuit to edit it.": "Library circuits are read-only. Detach this circuit to edit it.",
     "Library import cancelled: unsupported content would be omitted.\n\n{}": "Library import cancelled: unsupported content would be omitted.\n\n{}",
     "Light": "Light",
     "Light persistence (ticks)": "Light persistence (ticks)",

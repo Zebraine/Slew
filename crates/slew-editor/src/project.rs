@@ -19,6 +19,9 @@ pub enum CircuitCommand {
 }
 impl CircuitCommand {
     pub fn enabled(self, project: &Project, active: Id) -> bool {
+        if project.circuit(active).is_some_and(|d| d.is_read_only()) {
+            return false;
+        }
         match self {
             Self::Up => project.circuits.first().is_some_and(|c| c.id != active),
             Self::Down => project.circuits.last().is_some_and(|c| c.id != active),
@@ -81,6 +84,14 @@ impl<O: ProjectObserver> Editor<O> {
         command: CircuitCommand,
         name: String,
     ) -> Result<(), String> {
+        if self
+            .session
+            .project
+            .circuit(target)
+            .is_some_and(|d| d.is_read_only())
+        {
+            return Err(crate::libraries::READ_ONLY.into());
+        }
         if self.session.project.circuit(target).is_none() {
             return Err("Missing circuit".into());
         }
@@ -132,6 +143,12 @@ impl<O: ProjectObserver> Editor<O> {
 }
 impl<O: ProjectObserver> Editor<O> {
     pub fn install_generated(&mut self, name: String, circuit: Circuit) -> Result<(), Error> {
+        if self.is_read_only() {
+            return Err(Error {
+                message: crate::libraries::READ_ONLY,
+                detail: String::new(),
+            });
+        }
         let before = self.snapshot();
         let mut project = before.project.clone();
         let id = project.add(name).map_err(|message| Error {
@@ -146,6 +163,17 @@ impl<O: ProjectObserver> Editor<O> {
         target: RebuildTarget,
         circuit: Circuit,
     ) -> Result<(), Error> {
+        if self
+            .session
+            .project
+            .circuit(target.id())
+            .is_some_and(|d| d.is_read_only())
+        {
+            return Err(Error {
+                message: crate::libraries::READ_ONLY,
+                detail: String::new(),
+            });
+        }
         let before = self.snapshot();
         let mut project = before.project.clone();
         let definition = project.circuit_mut(target.id()).ok_or_else(|| Error {

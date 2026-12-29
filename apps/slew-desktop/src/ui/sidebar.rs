@@ -377,7 +377,9 @@ fn project(s: &State, t: Theme, width: f32) -> El {
         return pane.child(p.key("componentList"));
     }
     for c in &s.m.project().circuits {
-        if !s.m.groups.iter().any(|g| g.circuits.contains(&c.id)) && catalogue::matches(&c.name, &q)
+        if !c.is_transitive()
+            && !s.m.groups.iter().any(|g| g.circuits.contains(&c.id))
+            && catalogue::matches(&c.name, &q)
         {
             p = p.child(entry(
                 &c.name,

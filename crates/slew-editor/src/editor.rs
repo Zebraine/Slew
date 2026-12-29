@@ -216,6 +216,44 @@ impl<O: ProjectObserver> Editor<O> {
             self.tool = Tool::Select;
         }
     }
+    /// Library snapshots are already validated. Normalizing wires here would
+    /// change the source geometry and could split or merge parent wires.
+    pub(crate) fn commit_library(&mut self, project: Project) {
+        if project == self.session.project {
+            return;
+        }
+        let before = self.snapshot();
+        let context = &mut self.session.context;
+        let resolved = context.path.iter().try_fold(context.root, |id, item| {
+            match project.circuit(id)?.circuit.component(*item)?.kind {
+                Kind::Subcircuit(child) => Some(child),
+                _ => None,
+            }
+        });
+        if project.circuit(context.active).is_none() {
+            context.active = project.main;
+        }
+        if resolved != Some(context.active) {
+            context.root = context.active;
+            context.path.clear();
+            context.appearance_mode = false;
+        }
+        if context.active != before.context.active
+            || project.circuit(context.active) != before.project.circuit(context.active)
+        {
+            self.session.selection.clear();
+        }
+        self.observer.advance(&before.project, &project);
+        self.session.replace_project(project);
+        self.sync_project();
+        if let Tool::Place(Kind::Subcircuit(id)) = self.tool
+            && self.session.project.circuit(id).is_none()
+        {
+            self.tool = Tool::Select;
+        }
+        self.history.record(before, &self.session);
+    }
+
     pub fn record(&mut self, before: Snapshot) {
         self.sync_project();
         self.session.normalize_wires_since(&before);
@@ -240,6 +278,15 @@ impl<O: ProjectObserver> Editor<O> {
     }
 
     pub fn set_main_circuit(&mut self, id: Id) {
+        if self
+            .session
+            .project
+            .circuit(id)
+            .is_some_and(|d| d.is_read_only())
+        {
+            self.project_error = Some(crate::libraries::READ_ONLY.into());
+            return;
+        }
         if self.session.project.main != id && self.session.project.circuit(id).is_some() {
             let before = self.snapshot();
             self.session.project.main = id;
@@ -254,6 +301,9 @@ impl<O: ProjectObserver> Editor<O> {
         }
     }
     pub fn update_circuit_label(&mut self, label: slew_core::CircuitLabel) {
+        if !self.allow_edit() {
+            return;
+        }
         if self.session.circuit.label == label {
             return;
         }
@@ -261,6 +311,9 @@ impl<O: ProjectObserver> Editor<O> {
         self.session.circuit.label = label;
     }
     pub fn update_appearance(&mut self, appearance: slew_core::Appearance) {
+        if !self.allow_edit() {
+            return;
+        }
         if self.session.circuit.appearance.as_ref() == Some(&appearance) {
             return;
         }
@@ -268,6 +321,9 @@ impl<O: ProjectObserver> Editor<O> {
         self.session.circuit.appearance = Some(appearance);
     }
     pub fn update_property(&mut self, component: Component) {
+        if !self.allow_edit() {
+            return;
+        }
         if self.session.circuit.component(component.id) == Some(&component) {
             return;
         }
@@ -281,14 +337,19 @@ impl<O: ProjectObserver> Editor<O> {
         self.history.can_redo()
     }
     pub fn can_paste(&self) -> bool {
-        self.clipboard
-            .as_ref()
-            .is_some_and(|c| self.allowed_components(c))
+        !self.is_read_only()
+            && self
+                .clipboard
+                .as_ref()
+                .is_some_and(|c| self.allowed_components(c))
     }
     fn allowed_components(&self, circuit: &Circuit) -> bool {
         circuit.components.iter().all(|c| !matches!(c.kind,Kind::Subcircuit(id) if !self.session.project.can_instantiate(self.session.context.active,id)))
     }
     pub fn can_rotate(&self) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
         if let Tool::Place(kind) = self.tool {
             kind.rotatable()
         } else {
@@ -466,6 +527,9 @@ impl<O: ProjectObserver> Editor<O> {
         }
     }
     pub fn delete(&mut self) {
+        if !self.allow_edit() {
+            return;
+        }
         self.cancel_gesture();
         self.commit_properties();
         let before = self.snapshot();
@@ -495,6 +559,9 @@ impl<O: ProjectObserver> Editor<O> {
         }
     }
     pub fn cut(&mut self) {
+        if !self.allow_edit() {
+            return;
+        }
         self.copy();
         self.delete();
     }
@@ -523,6 +590,9 @@ impl<O: ProjectObserver> Editor<O> {
         self.record(before);
     }
     pub fn paste(&mut self) {
+        if !self.allow_edit() {
+            return;
+        }
         if let Some(clip) = self.clipboard.clone() {
             self.paste_count += 1;
             self.paste_circuit(
@@ -532,11 +602,17 @@ impl<O: ProjectObserver> Editor<O> {
         }
     }
     pub fn duplicate(&mut self) {
+        if !self.allow_edit() {
+            return;
+        }
         if !self.session.selection.is_empty() {
             self.paste_circuit(self.selected_copy(), Point::new(GRID, GRID));
         }
     }
     pub fn rotate(&mut self) {
+        if !self.allow_edit() {
+            return;
+        }
         if !self.can_rotate() {
             return;
         }
@@ -562,6 +638,9 @@ impl<O: ProjectObserver> Editor<O> {
         self.record(before);
     }
     pub fn nudge(&mut self, delta: Point) {
+        if !self.allow_edit() {
+            return;
+        }
         self.commit_properties();
         let before = self.snapshot();
         self.session
@@ -570,6 +649,9 @@ impl<O: ProjectObserver> Editor<O> {
         self.record(before);
     }
     pub fn place(&mut self, at: Point) {
+        if !self.allow_edit() {
+            return;
+        }
         if let Kind::Subcircuit(id) = self.template.kind
             && !self
                 .session
@@ -590,6 +672,9 @@ impl<O: ProjectObserver> Editor<O> {
         self.record(before);
     }
     fn add_route(&mut self, a: Point, b: Point, flip: bool) {
+        if !self.allow_edit() {
+            return;
+        }
         let horizontal = interaction::preferred_route_horizontal(&self.session.circuit, a, b, flip);
         let before = self.snapshot();
         self.session.selection = self

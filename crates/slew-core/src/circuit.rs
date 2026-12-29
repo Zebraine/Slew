@@ -30,6 +30,40 @@ impl Circuit {
         self.next_id += 1;
         self.next_id
     }
+    /// Allocate a disjoint local namespace for a copied circuit, retaining the
+    /// relative order used to break ties in the default Pin layout.
+    pub fn remap_item_ids(&mut self, after: Id) -> Result<BTreeMap<Id, Id>, String> {
+        let ids = self.ids();
+        if ids.len() != self.components.len() + self.wires.len() {
+            return Err("Duplicate circuit item ID.".into());
+        }
+        let end = after
+            .checked_add(ids.len() as Id)
+            .filter(|&n| n < Id::MAX)
+            .ok_or("Circuit item ID limit exceeded.")?;
+        let mapping: BTreeMap<_, _> = ids.into_iter().zip((after + 1)..=end).collect();
+        if let Some(a) = &mut self.appearance {
+            a.ports = a
+                .ports
+                .iter()
+                .map(|(id, point)| Ok((*mapping.get(id).ok_or("Unknown appearance Pin.")?, *point)))
+                .collect::<Result<_, String>>()?;
+        }
+        self.agent_ids.items = self
+            .agent_ids
+            .items
+            .iter()
+            .filter_map(|(id, agent)| mapping.get(id).map(|new| (*new, *agent)))
+            .collect();
+        for c in &mut self.components {
+            c.id = mapping[&c.id];
+        }
+        for w in &mut self.wires {
+            w.id = mapping[&w.id];
+        }
+        self.next_id = end;
+        Ok(mapping)
+    }
     pub fn add_component(&mut self, mut component: Component) -> Id {
         component.id = self.id();
         let id = component.id;

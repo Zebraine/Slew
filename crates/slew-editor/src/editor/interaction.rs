@@ -260,6 +260,18 @@ impl<O: ProjectObserver> Editor<O> {
                     None
                 }
             });
+        if self.is_read_only()
+            && (self.tool != Tool::Select || hit.is_some() || selected_endpoint.is_some())
+        {
+            if self.tool != Tool::Poke
+                || hit
+                    .and_then(|id| self.session.circuit.component(id))
+                    .is_some_and(|c| c.kind == Kind::Slider)
+            {
+                self.allow_edit();
+            }
+            return;
+        }
         if self.tool == Tool::Poke {
             if let Some(id) = hit
                 && let Some(c) = self.session.circuit.component(id)
@@ -476,6 +488,9 @@ impl<O: ProjectObserver> Editor<O> {
             }
             Tool::Place(_) => self.place(snap),
             Tool::Wire => {
+                if !self.allow_edit() {
+                    return false;
+                }
                 let snap = self.connection_point(world, tolerance);
                 if let Some(start) = self.wire_start.take() {
                     self.add_route(start, snap, modifiers.shift);
@@ -493,7 +508,7 @@ impl<O: ProjectObserver> Editor<O> {
                         self.connection_point(world, tolerance),
                         modifiers.shift,
                     );
-                } else if !modifiers.ctrl && !modifiers.shift && wire {
+                } else if !modifiers.ctrl && !modifiers.shift && wire && !self.is_read_only() {
                     self.commit_properties();
                     self.wire_start = Some(self.connection_point(world, tolerance));
                     self.session.selection.clear();
