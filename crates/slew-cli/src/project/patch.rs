@@ -1061,6 +1061,21 @@ fn preview(
                 &mut remaining,
             )
             .map_err(|e| applying(e, index))?;
+        // Resolve aliases and agent IDs using the same operation result as the journal.
+        // A removal can already have dropped the target from the candidate.
+        let target = match op {
+            ProjectOp::RenameCircuit { .. }
+            | ProjectOp::RemoveCircuit { .. }
+            | ProjectOp::SetMainCircuit { .. } => &change.value["id"],
+            _ => &change.value["circuit"],
+        };
+        if target
+            .as_u64()
+            .and_then(|id| original.circuit(id))
+            .is_some_and(|d| d.is_read_only())
+        {
+            return Err(applying(invalid(slew_editor::libraries::READ_ONLY), index));
+        }
         if let Some(owner) = change.value["circuit"].as_u64() {
             if cut
                 || op.is_selective()
@@ -1082,19 +1097,20 @@ fn preview(
     for def in &mut candidate.circuits {
         // Symbol and layout refreshes can move a parent port onto or off a wire interior.
         // Even normalization would change that parent's segment coordinates and IDs.
-        let unchanged = original.circuit(def.id).is_some_and(|old| {
-            old.circuit == def.circuit
-                || (old.circuit.wires == def.circuit.wires
-                    && ops.iter().zip(&changes).any(|(op, change)| {
-                        op.preserves_wires()
-                            || matches!(op, ProjectOp::LayoutCircuit(_))
-                            || change.fixed_parents.contains(&def.id)
-                    })
-                    && !ops
-                        .iter()
-                        .zip(&changes)
-                        .any(|(op, c)| !op.preserves_wires() && c.value["circuit"] == def.id))
-        });
+        let unchanged = def.is_read_only()
+            || original.circuit(def.id).is_some_and(|old| {
+                old.circuit == def.circuit
+                    || (old.circuit.wires == def.circuit.wires
+                        && ops.iter().zip(&changes).any(|(op, change)| {
+                            op.preserves_wires()
+                                || matches!(op, ProjectOp::LayoutCircuit(_))
+                                || change.fixed_parents.contains(&def.id)
+                        })
+                        && !ops
+                            .iter()
+                            .zip(&changes)
+                            .any(|(op, c)| !op.preserves_wires() && c.value["circuit"] == def.id))
+            });
         // A keep operation freezes its input segments even when earlier edits
         // touched this sheet. Filter retired prefix IDs without cutting interiors.
         if fixed.get(&def.id) == Some(&def.circuit.wires) {

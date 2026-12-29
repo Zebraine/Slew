@@ -467,3 +467,39 @@ mod pla;
 mod plugins;
 mod references;
 mod sequential;
+
+#[test]
+fn native_read_only_library_rejects_patch_batches_but_allows_local_edits() {
+    let mut f = Fixture::new(SOURCE);
+    let mut up = slew_core::Project::default();
+    up.main_circuit_mut().circuit.agent_ids.circuit = Some(100);
+    let mut editor = slew_editor::Editor::<()>::default();
+    let source = slew_core::CircuitLibrarySource {
+        id: "lib".into(),
+        name: "Lib".into(),
+        path: "lib.lrs".into(),
+        fallback: String::new(),
+        content_sha256: "1".repeat(64),
+    };
+    editor.import_circuit_library(source, &up, &[]).unwrap();
+    let mut p = editor.session.project;
+    p.main_circuit_mut().circuit.agent_ids.circuit = Some(2);
+    f.path.set_extension("lrs");
+    fs::write(&f.path, slew_file::serialize_native(&p).unwrap()).unwrap();
+    f.id = open(&mut f.cli, &f.path);
+    let before = f.snapshot();
+    let sheets = before["circuits"].as_array().unwrap();
+    let imported = sheets.iter().find(|d| d["name"] == "Lib::main").unwrap();
+    let local = sheets.iter().find(|d| d["name"] == "main").unwrap();
+    let edit = json!({"op":"add_wire","circuit":local["id"],"from":[0,0],"to":[20,0]});
+    for op in [
+        json!({"op":"add_wire","circuit":imported["id"],"from":[0,0],"to":[40,0]}),
+        json!({"op":"rename_circuit","agent_id":imported["agent_id"],"name":"edit"}),
+        json!({"op":"remove_circuit","id":imported["id"]}),
+    ] {
+        let err = f.patch(json!([edit, op]), false).unwrap_err();
+        assert!(err.message.contains("read-only"), "{err:?}");
+        assert_eq!(f.snapshot(), before);
+    }
+    f.patch(json!([edit]), false).unwrap();
+}

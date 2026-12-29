@@ -27,8 +27,7 @@ impl LibraryGroup {
     }
 }
 
-pub(crate) const READ_ONLY: &str =
-    "Library circuits are read-only. Detach this circuit to edit it.";
+pub const READ_ONLY: &str = "Library circuits are read-only. Detach this circuit to edit it.";
 
 impl<O: ProjectObserver> Editor<O> {
     pub fn is_read_only(&self) -> bool {

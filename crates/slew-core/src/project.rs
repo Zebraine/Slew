@@ -434,7 +434,7 @@ impl Project {
                         .circuit
                         .component(c.id)
                         .is_some_and(|old| old.interface.appearance.is_none());
-                if reroute && default_interface_change {
+                if reroute && default_interface_change && !definition.is_read_only() {
                     let instance = c.id;
                     definition
                         .circuit
