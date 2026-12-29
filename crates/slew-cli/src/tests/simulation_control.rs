@@ -235,6 +235,7 @@ fn running_state_is_per_session_and_survives_only_nonchanging_project_actions() 
     let sibling = s
         .service
         .call(Request::SimulationOpen {
+            options: Default::default(),
             circuit: None,
             session: other,
         })
@@ -280,7 +281,12 @@ fn hierarchy_initialization_error_rejects_controls() {
     }
     let mut session = Session::new(&project);
     let initial = session.call("simulation_open", json!({})).unwrap();
-    assert!(initial["error"].as_str().unwrap().contains("Hierarchy"));
+    assert!(
+        initial["fault"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Hierarchy")
+    );
     let check = session
         .call("project_check", json!({"circuit":initial["main"]}))
         .unwrap();

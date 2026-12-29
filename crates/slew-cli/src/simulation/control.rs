@@ -50,8 +50,8 @@ fn keyboard_argument(argument: &str, binding: &Keyboard) -> Result<String> {
 
 impl Runtime {
     pub(super) fn require_ready(&self) -> Result<()> {
-        if let Some(reason) = &self.failure {
-            let mut e = Error::new("invalid_state", reason);
+        if let Some(reason) = &self.progress.fault {
+            let mut e = Error::new("invalid_state", &reason.message);
             self.attach_progress(&mut e.details);
             return Err(e);
         }
@@ -62,6 +62,7 @@ impl Runtime {
         if self.sim.is_settled() {
             return false;
         }
+        self.changed();
         let outcome = self.progress.capture(self.sim.step_batch_report());
         self.finish_propagation(outcome);
         true
@@ -71,6 +72,7 @@ impl Runtime {
         if self.sim.pending_count() == 0 {
             return false;
         }
+        self.changed();
         self.propagate();
         true
     }
@@ -96,11 +98,12 @@ impl Runtime {
     }
 
     pub(super) fn reset_runtime(&mut self) -> Result<()> {
+        self.changed();
         self.sim.reset();
         self.step_origin = 0;
         self.initialize();
         // Initialization itself propagates. Start the user-visible counter at the settled reset boundary.
-        if self.failure.is_none() {
+        if self.progress.fault.is_none() {
             self.step_origin = self.sim.steps();
         }
         self.account()
@@ -148,6 +151,7 @@ impl Runtime {
             }
         };
         if target != current {
+            self.changed();
             match input {
                 Input::Known(n) => self.sim.set_input(id, n),
                 Input::Unknown => self.sim.set_input_unknown_at(&[], id),
@@ -203,7 +207,10 @@ impl Runtime {
         // An unavailable module has a saved tool definition, but no executable instance.
         let root = self.sim.view(&[]).ok_or_else(invalid_target)?;
         if let Some((_, reason)) = root.plugin_errors().find(|(component, _)| *component == id) {
-            return Err(Error::new("plugin_error", reason));
+            let mut error = Error::new("plugin_error", reason);
+            self.attach_progress(&mut error.details);
+            error.details["fault"] = json!(super::RuntimeFault::plugin(vec![], id, reason));
+            return Err(error);
         }
         let argument = if let Some(binding) = self
             .template
@@ -219,11 +226,15 @@ impl Runtime {
         let changed = self.sim.plugin_action(&[], id, action, argument);
         self.check_execution();
         let propagate = self.sim.enabled() && (changed || self.sim.pending_count() != 0);
+        if changed || propagate || self.progress.fault.is_some() {
+            self.changed();
+        }
         if propagate {
             self.propagate();
         }
         if let Some(reason) = self.sim.runtime_plugin_failure() {
             let mut error = Error::new("plugin_error", reason);
+            self.attach_progress(&mut error.details);
             error.details["state"] = self.state(project, session);
             return Err(error);
         }
@@ -244,7 +255,7 @@ impl Runtime {
             _ => self.require_ready()?,
         }
 
-        if self.failure.is_none() {
+        if self.progress.fault.is_none() {
             self.progress = Default::default();
         }
         let pausing = matches!(action, Action::SetEnabled(false));
@@ -271,6 +282,7 @@ impl Runtime {
             Action::Step => ("step", self.step_pending()),
             Action::Tick => {
                 if self.sim.has_clock_source() {
+                    self.changed();
                     let outcome = self.advance_tick();
                     self.finish_propagation(outcome);
                     ("tick", true)
@@ -287,9 +299,9 @@ impl Runtime {
             Action::SetEnabled(enabled) => {
                 let toggled = enabled != self.sim.enabled();
                 if toggled {
+                    self.changed();
                     self.sim.set_enabled(enabled);
                     if enabled {
-                        self.failure = None;
                         self.progress = Default::default();
                     }
                 }

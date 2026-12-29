@@ -52,7 +52,7 @@ fn keyboard_events_drive_held_and_queue_signals() {
         assert_eq!(state["probes"][0]["value"]["number"], held, "{state}");
         assert_eq!(state["probes"][1]["value"]["number"], count, "{state}");
         assert_eq!(state["ticks"], 0);
-        assert!(state["error"].is_null());
+        assert!(state.get("fault") == Some(&Value::Null));
     };
     let initial = call("simulation_open", json!({"session":session}));
     signals(&initial["data"], 0, 0);

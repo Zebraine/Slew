@@ -1,5 +1,5 @@
 use super::{Session, action_project::register_file};
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[test]
 fn text_keyboard_actions_use_the_loaded_binding_in_sessions_tests_and_batches() {
@@ -159,7 +159,7 @@ fn register_file_actions_change_private_state_and_drive_the_selected_register() 
 }
 
 #[test]
-fn paused_actions_keep_outputs_pending_and_guest_errors_can_be_reset() {
+fn w8_paused_actions_keep_outputs_pending_and_guest_errors_can_be_reset() {
     let mut s = Session::new(&register_file());
     // First materialize the legacy objects' agent IDs so explicit saves can be compared byte for byte.
     let saved = s.call("project_save", json!({})).unwrap();
@@ -170,7 +170,11 @@ fn paused_actions_keep_outputs_pending_and_guest_errors_can_be_reset() {
     let write = |word: &str| json!({"agent_id":rf["agent_id"],"action":"write","argument":word});
     s.call("simulation_open", json!({})).unwrap();
     let pause = s.act("simulation_set_enabled", json!({"enabled":false}));
-    let queued = s.act("simulation_plugin_action", write("1 DEADBEEF"));
+    let mut command = write("1 DEADBEEF");
+    command["report"] = true.into();
+    let queued = s.act("simulation_plugin_action", command);
+    assert_eq!(queued.get("fault"), Some(&Value::Null));
+    assert_eq!(queued["report"]["pending"], true);
     assert_eq!(queued["changed"], true);
     let state = &queued["state"];
     assert_eq!(state["enabled"], false);
@@ -204,6 +208,20 @@ fn paused_actions_keep_outputs_pending_and_guest_errors_can_be_reset() {
     assert!(error.message.contains("1–31"), "{}", error.message);
     let failed = s.state();
     assert_eq!(failed, error.details["state"]);
+    assert_eq!(failed["fault"]["reason"], "plugin");
+    assert_eq!(failed["fault"]["component"], rf["id"]);
+    assert_eq!(failed["fault"], error.details["fault"]);
+    assert_eq!(failed["report"], error.details["report"]);
+    assert!(failed.get("error").is_none() && failed.get("failure").is_none());
+    let prior = s
+        .call(
+            "simulation_run",
+            json!({"ticks":0,"until":{"target":1,"op":"is_known"}}),
+        )
+        .unwrap_err();
+    assert_eq!(prior.code, "invalid_state");
+    assert_eq!(prior.details["fault"], failed["fault"]);
+    assert!(prior.details.get("deadline").is_none());
     assert_eq!(failed["enabled"], false);
     assert!(
         failed["diagnostics"]
@@ -220,7 +238,7 @@ fn paused_actions_keep_outputs_pending_and_guest_errors_can_be_reset() {
     );
     assert_eq!(s.state(), failed);
     let reset = s.act("simulation_reset", json!({}));
-    assert!(reset["state"]["error"].is_null());
+    assert!(reset["state"].get("fault") == Some(&Value::Null));
     assert_eq!(reset["state"]["probes"][0]["value"]["number"], 0);
     s.act("simulation_set_enabled", json!({"enabled":true}));
     let repaired = s.act("simulation_plugin_action", write("1 ABC"));
@@ -345,7 +363,7 @@ fn stable_compiles_level_triggered_register_files() {
             .insert("trigger".into(), trigger.into());
         let mut session = Session::new(&project);
         let state = session.call("simulation_open", json!({})).unwrap();
-        assert!(state["error"].is_null());
+        assert!(state.get("fault") == Some(&Value::Null));
     }
 }
 

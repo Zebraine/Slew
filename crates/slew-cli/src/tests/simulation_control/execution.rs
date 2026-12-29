@@ -6,6 +6,7 @@ use slew_core::{Component, Gate, Kind, Point, Project};
 use std::{fs, path::Path};
 
 mod electrical;
+mod outcomes;
 
 fn open_project(bytes: &[u8]) -> Session {
     let temp = Temp::new();
@@ -18,7 +19,7 @@ fn open_project(bytes: &[u8]) -> Session {
 fn session(bytes: &[u8]) -> Session {
     let mut s = open_project(bytes);
     let data = s.call("simulation_open", json!({})).unwrap();
-    assert!(data["error"].is_null());
+    assert!(data.get("fault") == Some(&Value::Null));
     s
 }
 
@@ -180,7 +181,7 @@ fn check_identifies_missing_dependency_before_simulation() {
     assert_eq!(missing["code"], "plugin_unavailable");
     assert_eq!(missing["components"], json!([1]));
     let state = s.call("simulation_open", json!({})).unwrap();
-    assert!(state["error"].is_null());
+    assert!(state.get("fault") == Some(&Value::Null));
     assert_eq!(state["enabled"], true);
     assert_eq!(state["pending_count"], 0);
     assert_eq!(state["probes"][0]["tone"], "error");
@@ -291,7 +292,7 @@ fn run_matches_individual_ticks() {
     assert_eq!(result["ticks"], 64);
     assert_eq!(result["probes"], expected["probes"]);
     assert_eq!(result["stop_reason"], "tick_limit");
-    assert!(result["matched_condition"].is_null());
+    assert!(result.get("matched_condition").is_none());
 }
 
 #[test]
@@ -313,11 +314,11 @@ fn breakpoints_use_every_settled_boundary_and_validate_before_ticking() {
         json!({"ticks":1000001}),
         json!({"ticks":0}),
         json!({"ticks":4097,"sample_every":1,"watch":[3]}),
-        json!({"until":{"op":"eq","target":3}}),
-        json!({"until":{"op":"changed","target":3,"value":0}}),
-        json!({"until":{"op":"gt","target":3,"value":"1X00"}}),
-        json!({"until":{"any":vec![json!({"op":"changed","target":3});65]}}),
-        json!({"until":deep}),
+        json!({"ticks":0,"until":{"op":"eq","target":3}}),
+        json!({"ticks":0,"until":{"op":"changed","target":3,"value":0}}),
+        json!({"ticks":0,"until":{"op":"gt","target":3,"value":"1X00"}}),
+        json!({"ticks":0,"until":{"any":vec![json!({"op":"changed","target":3});65]}}),
+        json!({"ticks":0,"until":deep}),
         json!({"watch":[{"label":"Clock","id":1}]}),
     ] {
         assert_eq!(
@@ -328,7 +329,7 @@ fn breakpoints_use_every_settled_boundary_and_validate_before_ticking() {
     assert_eq!(
         s.call(
             "simulation_run",
-            json!({"until":{"target":{"id":3,"port":42},"op":"changed"}})
+            json!({"ticks":0,"until":{"target":{"id":3,"port":42},"op":"changed"}})
         )
         .unwrap_err()
         .code,
@@ -372,7 +373,7 @@ fn breakpoints_use_every_settled_boundary_and_validate_before_ticking() {
     let now = s
         .call(
             "simulation_run",
-            json!({"until":{"target":3,"op":"eq","value":"0b11"}}),
+            json!({"ticks":0,"until":{"target":3,"op":"eq","value":"0b11"}}),
         )
         .unwrap();
     assert_eq!(now["ticks_advanced"], 0);
@@ -539,7 +540,7 @@ fn live_memory_is_instance_local_atomic_rooted_and_propagated() {
 }
 
 #[test]
-fn run_stops_at_the_first_unsettled_edge_and_preserves_the_limit() {
+fn w8_run_stops_at_the_first_unsettled_edge_and_preserves_the_limit() {
     let mut p = Project::default();
     let root = &mut p.main_circuit_mut().circuit;
     // Low clock holds the feedback NAND high. The first rising edge makes it oscillate.
@@ -568,7 +569,9 @@ fn run_stops_at_the_first_unsettled_edge_and_preserves_the_limit() {
     assert_eq!(run["ticks_advanced"], 1);
     assert_eq!(run["limited"], true);
     assert_eq!(run["enabled"], false);
-    assert!(run["failure"].is_string());
+    assert!(run.get("failure").is_none());
+    assert!(run["fault"].get("component").is_none());
+    assert!(run.get("deadline").is_none());
     assert_eq!(
         s.call("simulation_run", json!({"ticks":1}))
             .unwrap_err()
@@ -765,11 +768,11 @@ fn electrical_witnesses_explain_release_pulls_splitter_aliases_and_defaults() {
 }
 
 #[test]
-fn required_deadlines_trace_windows_and_filtered_results_preserve_case_identity() {
+fn w8_required_deadlines_trace_windows_and_filtered_results_preserve_case_identity() {
     let mut s = session(&memory_project());
     let watch = json!([{"label":"Clk","port":"OUT"}]);
     let until = json!({"all":[{"target":"Clk","op":"is_known"},{"target":"Clk","op":"has_e"}]});
-    let mut run = json!({"run":{"ticks":3,"until":until}});
+    let mut run = json!({"run":{"ticks":3,"until":until,"require_match":false}});
     let case =
         |step: &Value| json!({"circuit":"Bank","steps":[step],"watch":watch,"trace_window":2});
     let optional = s.call("simulation_test", case(&run)).unwrap();
@@ -778,7 +781,7 @@ fn required_deadlines_trace_windows_and_filtered_results_preserve_case_identity(
     assert_eq!(deadline["expired"], true);
     assert_eq!(deadline["matched_leaves"], json!([0]));
     assert_eq!(deadline["leaves"][1]["observed"]["number"], 1);
-    run["run"]["require_match"] = true.into();
+    run["run"].as_object_mut().unwrap().remove("require_match");
     let required = s.call("simulation_test", case(&run)).unwrap();
     assert_eq!(required["passed"], false);
     assert_eq!(required["failure"]["deadline"]["matched"], false);
@@ -890,7 +893,7 @@ fn cycle_witnesses_separate_groups_and_report_coverage() {
 }
 
 #[test]
-fn subtree_issues_keep_watches_and_select_child_state_without_advancing() {
+fn w8_subtree_issues_keep_watches_and_select_child_state_without_advancing() {
     let mut p = Project::default();
     let id = p.add("Child".into()).unwrap();
     let child = &mut p.circuit_mut(id).unwrap().circuit;
@@ -932,12 +935,20 @@ fn subtree_issues_keep_watches_and_select_child_state_without_advancing() {
             .iter()
             .any(|v| v["issue"] == "x" && v["path"] == json!([instance]))
     );
+    let mut page = obs.clone();
+    page["limit"] = 1.into();
     for (offset, entry) in issues.iter().enumerate() {
-        let mut page = obs.clone();
-        page["offset"] = offset.into();
-        page["limit"] = 1.into();
         let result = s.call("simulation_state", json!({"observe":page})).unwrap();
         assert_eq!(result["issues"], json!([entry]));
+        let info = &result["observation"];
+        assert_eq!(info["returned"], 1);
+        assert!(info.get("offset").is_none() && info.get("next_offset").is_none());
+        if offset + 1 < issues.len() {
+            page["cursor"] = info["next_cursor"].as_str().unwrap().into();
+            page["issues"] = json!(["e", "x", "x", "width_mismatch"]);
+        } else {
+            assert!(info.get("next_cursor").is_none());
+        }
         assert_eq!(
             result["observation"]["truncated"],
             offset + 1 < issues.len()
@@ -949,7 +960,12 @@ fn subtree_issues_keep_watches_and_select_child_state_without_advancing() {
         assert_eq!(r["state"]["ticks"], 0);
         assert_eq!(r["issues"], state["issues"]);
     }
-    let run=s.call("simulation_run",json!({"path":["U"],"ticks":1,"include_state":true,"state_scope":"selected","observe":obs})).unwrap();
+    let run = s
+        .call(
+            "simulation_run",
+            json!({"path":["U"],"ticks":1,"include_state":true,"observe":obs}),
+        )
+        .unwrap();
     assert_eq!(run["state"]["circuit"]["name"], "Child");
     assert_eq!(run["state"]["components"].as_array().unwrap().len(), 2);
     assert_eq!(run["issues"][0]["path"], json!([instance]));

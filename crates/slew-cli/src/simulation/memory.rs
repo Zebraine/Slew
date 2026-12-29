@@ -32,6 +32,8 @@ pub struct MemoryWrite {
     pub(super) path: Vec<Value>,
     #[serde(flatten)]
     pub(crate) edit: MemoryEdit,
+    #[serde(flatten)]
+    pub(super) options: super::observe::Options,
 }
 
 #[derive(Debug, Deserialize)]
@@ -128,9 +130,41 @@ impl Runtime {
         project: &Project,
         request: MemoryWrite,
     ) -> Result<Value> {
+        let options = request.options;
+        options.validate_command()?;
+        let scope = if request.path.is_empty() {
+            Scope::root(project, &self.sim)
+        } else {
+            Scope::resolve(project, &self.sim, &request.path)?
+        };
+        if self.progress.fault.is_none() {
+            self.progress = Default::default();
+        }
+        let mut result = self.write_image(
+            project,
+            &request.session,
+            &scope,
+            &request.target,
+            request.edit,
+        );
+        let data = match &mut result {
+            Ok(v) => v,
+            Err(e) => &mut e.details,
+        };
+        options.attach(self, project, &scope, Some(&request.session), data)?;
+        result
+    }
+
+    pub(super) fn write_image(
+        &mut self,
+        project: &Project,
+        session: &str,
+        scope: &Scope<'_>,
+        target: &Identity,
+        edit: MemoryEdit,
+    ) -> Result<Value> {
         self.require_ready()?;
-        let scope = Scope::resolve(project, &self.sim, &request.path)?;
-        let c = scope.component(&request.target)?;
+        let c = scope.component(target)?;
         let path = &scope.path;
         if c.kind == Kind::Rom {
             return Err(Error::new(
@@ -143,15 +177,9 @@ impl Runtime {
             .view(path)
             .and_then(|s| s.memory_contents(c.id))
             .ok_or_else(|| Error::new("invalid_target", "Expected a live RAM component."))?;
-        let address = request.edit.address.unwrap_or(0);
+        let address = edit.address.unwrap_or(0);
         let mut image = current.clone();
-        match (
-            request.edit.words,
-            request.edit.fill,
-            request.edit.clear,
-            request.edit.hex_path,
-            request.edit.count,
-        ) {
+        match (edit.words, edit.fill, edit.clear, edit.hex_path, edit.count) {
             (Some(words), None, None, None, None) => {
                 range_end(c, address, words.len().try_into().map_err(Error::invalid)?)?;
                 for (i, v) in words.iter().enumerate() {
@@ -162,10 +190,10 @@ impl Runtime {
                 let end = range_end(c, address, count)?;
                 image.fill(address, end, word(&fill, c.bits)?);
             }
-            (None, None, Some(true), None, None) if request.edit.address.is_none() => {
+            (None, None, Some(true), None, None) if edit.address.is_none() => {
                 image.clear();
             }
-            (None, None, None, Some(file), None) if request.edit.address.is_none() => {
+            (None, None, None, Some(file), None) if edit.address.is_none() => {
                 let bytes = io::read_limited(&file, slew_file::MAX_BYTES)?;
                 let text = std::str::from_utf8(&bytes).map_err(|e| Error::new("invalid_hex", e))?;
                 image = slew_file::parse_hex(text, c.memory.address_bits, c.bits)
@@ -182,26 +210,28 @@ impl Runtime {
             .estimated_bytes()
             .saturating_sub(current.estimated_bytes());
         self.lease.resize(self.lease.bytes() + growth)?;
+        self.changed();
         self.sim.replace_memory(path, c.id, image);
         self.check_execution();
         if self.sim.enabled() {
             self.settle_pending();
         }
         self.account()?;
-        if let Some(reason) = &self.failure {
+        if let Some(fault) = &self.progress.fault {
             let mut error = Error::new(
                 if self.sim.limited() {
                     "invalid_state"
                 } else {
                     "plugin_error"
                 },
-                reason,
+                &fault.message,
             );
-            error.details["state"] = self.state(project, &request.session);
+            self.attach_progress(&mut error.details);
+            error.details["state"] = self.state(project, session);
             return Err(error);
         }
         let mut data = scope.describe_component(c);
-        data["session_id"] = request.session.into();
+        data["session_id"] = session.into();
         data["enabled"] = self.sim.enabled().into();
         data["pending_count"] = self.sim.pending_count().into();
         data["ticks"] = self.sim.ticks().into();

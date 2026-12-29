@@ -188,7 +188,7 @@ fn snapshots_and_settled_signals_share_ids_and_never_write_the_source() {
     let mut s = Service::default();
     let session = open(&mut s, &path);
     let state = || Request::SimulationState {
-        observe: None,
+        options: Default::default(),
         path: None,
         watch: None,
         session: session.clone(),
@@ -208,12 +208,13 @@ fn snapshots_and_settled_signals_share_ids_and_never_write_the_source() {
         "input"
     );
     s.call(Request::SimulationOpen {
+        options: Default::default(),
         circuit: None,
         session: session.clone(),
     })
     .unwrap();
     let data = s.call(state()).unwrap();
-    assert_eq!(data["error"], Value::Null);
+    assert_eq!(data.get("fault"), Some(&Value::Null));
     assert_eq!(data["ticks"], 0);
     assert_eq!(data["diagnostics"], json!([]));
     assert_eq!(data["wires"][0]["tone"], "high");
@@ -278,6 +279,7 @@ fn course_modules_are_loaded_only_from_recorded_and_matching_paths() {
         let session = open(&mut service, path);
         let initial = service
             .call(Request::SimulationOpen {
+                options: Default::default(),
                 circuit: None,
                 session: session.clone(),
             })
@@ -285,7 +287,7 @@ fn course_modules_are_loaded_only_from_recorded_and_matching_paths() {
         assert_eq!(initial["plugins"][0]["status"], expected);
         let data = service
             .call(Request::SimulationState {
-                observe: None,
+                options: Default::default(),
                 path: None,
                 watch: None,
                 session,

@@ -11,6 +11,10 @@ pub(crate) const CODES: &[(&str, &str)] = &[
         "The destination exists or the expected revision changed.",
     ),
     (
+        "deadline_expired",
+        "The required predicate did not match by the tick limit.",
+    ),
+    (
         "interface_mismatch",
         "The circuit interfaces cannot be compared.",
     ),

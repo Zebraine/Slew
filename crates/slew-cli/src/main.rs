@@ -214,11 +214,14 @@ fn render(service: &mut Service, args: &ArgMatches) -> Result<Value> {
     let ticks = args.get_one::<u64>("ticks").copied();
     if args.get_flag("simulate") || ticks.is_some() {
         let state = service.call(Request::SimulationOpen {
+            options: Default::default(),
             session: session.clone(),
             circuit: selector,
         })?;
-        if let Some(error) = state["error"].as_str() {
-            return Err(Error::new("invalid_state", error));
+        if let Some(message) = state["fault"]["message"].as_str() {
+            let mut error = Error::new("invalid_state", message);
+            error.details = state;
+            return Err(error);
         }
         if let Some(ticks) = ticks.filter(|t| *t > 0) {
             let result = service.call(Request::from_arguments(
@@ -226,10 +229,12 @@ fn render(service: &mut Service, args: &ArgMatches) -> Result<Value> {
                 json!({"session":session,"ticks":ticks}),
             )?)?;
             if result["stop_reason"] != "tick_limit" {
-                return Err(Error::new(
+                let mut error = Error::new(
                     "invalid_state",
                     "Simulation stopped before settling the requested frame.",
-                ));
+                );
+                error.details = result;
+                return Err(error);
             }
         }
     }
@@ -247,9 +252,13 @@ fn sim(service: &mut Service, args: &ArgMatches) -> Result<Value> {
     let (tool, structured, numbers): (_, &[_], &[_]) = match cmd {
         "run" => {
             service.call(Request::SimulationOpen {
+                options: Default::default(),
                 session,
                 circuit: circuit(args, "circuit"),
             })?;
+            if let Some(required) = args.get_one::<bool>("require-match") {
+                fields["require_match"] = json!(required);
+            }
             if let Some(scope) = args.get_one::<String>("state-scope") {
                 fields["state_scope"] = json!(scope);
             }

@@ -8,6 +8,8 @@ pub(crate) mod control;
 pub(crate) mod explain;
 pub(crate) mod memory;
 pub(crate) mod observe;
+mod outcome;
+use outcome::{FaultReason, Progress, RuntimeFault};
 pub(crate) mod run;
 pub(crate) mod target;
 pub(crate) mod testbench;
@@ -71,8 +73,8 @@ pub(crate) struct Runtime {
     sim: ProjectSimulator,
     template: Arc<Template>,
     lease: MemoryLease,
-    failure: Option<String>,
-    progress: observe::Progress,
+    generation: u64,
+    progress: Progress,
     step_origin: u64,
 }
 
@@ -111,7 +113,19 @@ impl Template {
     }
 }
 
+// A session may replace its runtime on an edit or a root switch. Never reuse
+// an observation generation, even after switching back to an earlier root.
+fn next_generation() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Runtime {
+    fn changed(&mut self) {
+        self.generation = next_generation();
+    }
+
     pub(crate) fn open_template(template: Arc<Template>, category: Category) -> Result<Self> {
         let compiled = &template.compilation.template;
         let lease = template.memory.try_reserve(
@@ -140,7 +154,7 @@ impl Runtime {
             sim,
             template,
             lease,
-            failure: None,
+            generation: next_generation(),
             progress: Default::default(),
             step_origin: 0,
         };
@@ -158,7 +172,7 @@ impl Runtime {
     ) -> Result<Value> {
         let before = self.sim.savepoint();
         let bytes = self.lease.bytes();
-        let failure = self.failure.clone();
+        let generation = self.generation;
         let origin = self.step_origin;
         let progress = self.progress.clone();
         let result = command(self);
@@ -168,10 +182,13 @@ impl Runtime {
             before
                 .rollback(&mut self.sim)
                 .map_err(|e| crate::Error::new("invalid_state", e))?;
-            self.failure = failure;
+            self.generation = generation;
             self.progress = progress;
             self.step_origin = origin;
             self.lease.resize(bytes)?;
+        } else if result.is_err() && self.generation == generation {
+            // A rejected argument must not erase the last execution report.
+            self.progress = progress;
         }
         result
     }
@@ -191,9 +208,12 @@ impl Runtime {
 
     fn initialize(&mut self) {
         self.progress = Default::default();
-        self.failure = self.sim.error().map(str::to_owned);
+        self.progress.fault = self
+            .sim
+            .error()
+            .map(|msg| Box::new(RuntimeFault::new(FaultReason::InvalidProject, msg)));
         self.check_execution();
-        if self.failure.is_some() {
+        if self.progress.fault.is_some() {
             return;
         }
         self.propagate();
@@ -206,25 +226,32 @@ impl Runtime {
 
     fn finish_propagation(&mut self, outcome: std::result::Result<(), slew_sim::stable::Error>) {
         if let Err(e) = outcome {
-            self.progress.fault = Some(e.clone());
-            self.failure = Some(e.to_string());
+            self.progress.fault = Some(Box::new(e.into()));
         }
         self.check_execution();
     }
 
     fn check_execution(&mut self) {
-        if self.failure.is_none() {
-            self.failure = self
-                .sim
-                .runtime_plugin_failure()
-                .map(str::to_owned)
-                .or_else(|| {
-                    self.sim
-                        .limited()
-                        .then(|| "Propagation limit reached.".into())
-                });
+        if self.progress.fault.is_none() {
+            if let Some(message) = self.sim.runtime_plugin_failure() {
+                let fault = self
+                    .sim
+                    .plugin_failures()
+                    .into_iter()
+                    .find(|(_, _, s)| message == s)
+                    .map_or_else(
+                        || RuntimeFault::new(FaultReason::Plugin, message),
+                        |(path, id, _)| RuntimeFault::plugin(path, id, message),
+                    );
+                self.progress.fault = Some(Box::new(fault));
+            } else if self.sim.limited() {
+                self.progress.fault = Some(Box::new(RuntimeFault::new(
+                    FaultReason::PropagationLimit,
+                    "Propagation limit reached.",
+                )));
+            }
         }
-        if self.failure.is_some() {
+        if self.progress.fault.is_some() {
             self.sim.set_enabled(false);
         }
     }
@@ -239,12 +266,12 @@ impl Runtime {
         session: &str,
         path: Option<&[Value]>,
         watch: Option<&[Value]>,
-        observe: Option<&observe::Observation>,
+        options: &observe::Options,
     ) -> Result<Value> {
-        if path.is_none() && watch.is_none() && observe.is_none() {
+        if path.is_none() && watch.is_none() && options.observe.is_none() && !options.report {
             return Ok(self.state(project, session));
         }
-        let scope = if path.is_none_or(<[Value]>::is_empty) && watch.is_none() {
+        let scope = if path.is_none_or(<[Value]>::is_empty) {
             Scope::root(project, &self.sim)
         } else {
             Scope::resolve(project, &self.sim, path.unwrap_or_default())?
@@ -253,15 +280,9 @@ impl Runtime {
             let ports = resolve_watch(project, &self.sim, &scope, references)?;
             self.compact(project, session, &scope, Some(&ports))
         } else {
-            let mut state = self.full_state(project, session, &scope);
-            scope.describe(&mut state);
-            state
+            self.full_state(project, session, &scope)
         };
-        if let Some(obs) = observe {
-            obs.validate()?;
-            obs.attach(self, project, &scope, &mut state);
-            self.attach_progress(&mut state);
-        }
+        options.attach(self, project, &scope, Some(session), &mut state)?;
         Ok(state)
     }
 
@@ -280,8 +301,8 @@ impl Runtime {
         let sim = &self.sim;
         let mut data = json!({"session_id":session,"main":project.main,"root":self.root_info(project),"enabled":sim.enabled(),"limited":sim.limited(),
             "steps":sim.steps() - self.step_origin,"ticks":sim.ticks(),"pending_count":sim.pending_count(),
-            "failure":self.failure,
             "diagnostics":self.diagnostics(&scope.path)});
+        self.attach_outcome(&mut data, false);
         scope.describe(&mut data);
         if let Some(ports) = watch {
             data["watch"] = ports.iter().map(|port| port.project(sim)).collect();
@@ -351,10 +372,9 @@ impl Runtime {
         }
         let diagnostics = self.diagnostics(&scope.path);
         let mut data = json!({"session_id":session,"main":project.main,"root":self.root_info(project),"enabled":sim.enabled(),"limited":sim.limited(),"steps":sim.steps() - self.step_origin,"ticks":sim.ticks(),
-        "pending_count":sim.pending_count(),"error":self.failure,"components":components,"wires":wires,"pins":pins,"probes":probes,"inputs":inputs,"diagnostics":diagnostics,"plugins":self.template.plugins});
-        if self.failure.is_some() {
-            self.attach_progress(&mut data);
-        }
+        "pending_count":sim.pending_count(),"components":components,"wires":wires,"pins":pins,"probes":probes,"inputs":inputs,"diagnostics":diagnostics,"plugins":self.template.plugins});
+        scope.describe(&mut data);
+        self.attach_outcome(&mut data, false);
         data
     }
 

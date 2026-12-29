@@ -32,6 +32,7 @@ pub use project::{
 use simulation::{
     control::{Action, Input},
     memory::{MemoryRead, MemoryWrite},
+    observe::Options,
     run::Run,
     target::Identity,
 };
@@ -202,16 +203,22 @@ pub enum Request {
         session: String,
     },
     SimulationOpen {
+        #[serde(flatten)]
+        options: Options,
         session: String,
         #[serde(default, deserialize_with = "supplied")]
         circuit: Option<Value>,
     },
     SimulationCheckpoint {
+        #[serde(default)]
+        report: bool,
         session: String,
         #[serde(default, deserialize_with = "supplied")]
         label: Option<String>,
     },
     SimulationRestore {
+        #[serde(default)]
+        report: bool,
         session: String,
         checkpoint: String,
     },
@@ -227,8 +234,8 @@ pub enum Request {
         options: simulation::explain::Options,
     },
     SimulationState {
-        #[serde(default, deserialize_with = "supplied")]
-        observe: Option<simulation::observe::Observation>,
+        #[serde(flatten)]
+        options: Options,
         session: String,
         #[serde(default, deserialize_with = "supplied")]
         path: Option<Vec<Value>>,
@@ -247,6 +254,8 @@ pub enum Request {
     SimulationMemoryRead(MemoryRead),
     SimulationMemoryWrite(MemoryWrite),
     SimulationPluginAction {
+        #[serde(flatten)]
+        options: Options,
         session: String,
         id: Option<slew_core::Id>,
         agent_id: Option<String>,
@@ -255,6 +264,8 @@ pub enum Request {
         argument: String,
     },
     SimulationSetInput {
+        #[serde(flatten)]
+        options: Options,
         session: String,
         #[serde(flatten)]
         target: Identity,
@@ -265,21 +276,31 @@ pub enum Request {
     },
     SimulationSettle {
         #[serde(flatten)]
-        options: simulation::observe::Options,
+        options: Options,
+        #[serde(default)]
+        path: Vec<Value>,
         session: String,
     },
     SimulationStep {
         #[serde(flatten)]
-        options: simulation::observe::Options,
+        options: Options,
+        #[serde(default)]
+        path: Vec<Value>,
         session: String,
     },
     SimulationTick {
+        #[serde(flatten)]
+        options: Options,
         session: String,
     },
     SimulationReset {
+        #[serde(flatten)]
+        options: Options,
         session: String,
     },
     SimulationSetEnabled {
+        #[serde(flatten)]
+        options: Options,
         session: String,
         enabled: bool,
     },
@@ -323,8 +344,8 @@ impl Request {
             | Self::SimulationSetInput { session, .. }
             | Self::SimulationSettle { session, .. }
             | Self::SimulationStep { session, .. }
-            | Self::SimulationTick { session }
-            | Self::SimulationReset { session }
+            | Self::SimulationTick { session, .. }
+            | Self::SimulationReset { session, .. }
             | Self::SimulationSetEnabled { session, .. } => Some(session),
             Self::ProjectCreate { .. }
             | Self::ProjectOpen { .. }
@@ -454,18 +475,15 @@ impl Service {
         ))
     }
 
-    fn control(&mut self, session: &str, action: Action) -> Result<Value> {
-        let (project, runtime) = self.runtime(session)?;
-        runtime.admitted(|rt| rt.control(project, session, action))
-    }
     fn progress(
         &mut self,
         session: &str,
         action: Action,
-        options: simulation::observe::Options,
+        path: &[Value],
+        options: Options,
     ) -> Result<Value> {
         let (project, runtime) = self.runtime(session)?;
-        runtime.admitted(|rt| rt.progress(project, session, action, options))
+        runtime.admitted(|rt| rt.progress(project, session, action, path, options))
     }
     pub fn call(&mut self, request: Request) -> Result<Value> {
         match request {
@@ -591,7 +609,12 @@ impl Service {
                 .get(&session)
                 .ok_or_else(unknown_session)?
                 .snapshot(&session, circuit.as_ref(), fields.as_deref()),
-            Request::SimulationOpen { session, circuit } => {
+            Request::SimulationOpen {
+                session,
+                circuit,
+                options,
+            } => {
+                options.validate_command()?;
                 let doc = self
                     .sessions
                     .get_mut(&session)
@@ -613,24 +636,29 @@ impl Service {
                     doc.simulation = Some(runtime);
                 }
                 let runtime = doc.simulation.as_ref().expect("opened above");
-                let mut state = runtime.state(&doc.project, &session);
+                let mut state = runtime.observe(&doc.project, &session, None, None, &options)?;
                 state["opened"] = true.into();
                 state["created"] = created.into();
                 Ok(state)
             }
-            Request::SimulationCheckpoint { session, label } => self
+            Request::SimulationCheckpoint {
+                session,
+                label,
+                report,
+            } => self
                 .sessions
                 .get_mut(&session)
                 .ok_or_else(unknown_session)?
-                .checkpoint(&session, label),
+                .checkpoint(&session, label, report),
             Request::SimulationRestore {
+                report,
                 session,
                 checkpoint,
             } => self
                 .sessions
                 .get_mut(&session)
                 .ok_or_else(unknown_session)?
-                .restore(&session, &checkpoint),
+                .restore(&session, &checkpoint, report),
             Request::SimulationFork {
                 session,
                 checkpoint,
@@ -640,6 +668,7 @@ impl Service {
                 self.open_fork(id, seed)
             }
             Request::SimulationPluginAction {
+                options,
                 session,
                 id,
                 agent_id,
@@ -648,16 +677,19 @@ impl Service {
             } => {
                 let target = project::reference::Reference::from_ids(id, agent_id)
                     .map_err(Error::invalid)?;
-                self.control(
+                self.progress(
                     &session,
                     Action::Plugin {
                         target,
                         action,
                         argument,
                     },
+                    &[],
+                    options,
                 )
             }
             Request::SimulationSetInput {
+                options,
                 session,
                 target,
                 value,
@@ -672,19 +704,29 @@ impl Service {
                         ));
                     }
                 };
-                self.control(&session, Action::SetInput(target, input))
+                self.progress(&session, Action::SetInput(target, input), &[], options)
             }
-            Request::SimulationSettle { session, options } => {
-                self.progress(&session, Action::Settle, options)
+            Request::SimulationSettle {
+                session,
+                path,
+                options,
+            } => self.progress(&session, Action::Settle, &path, options),
+            Request::SimulationStep {
+                session,
+                path,
+                options,
+            } => self.progress(&session, Action::Step, &path, options),
+            Request::SimulationTick { options, session } => {
+                self.progress(&session, Action::Tick, &[], options)
             }
-            Request::SimulationStep { session, options } => {
-                self.progress(&session, Action::Step, options)
+            Request::SimulationReset { options, session } => {
+                self.progress(&session, Action::Reset, &[], options)
             }
-            Request::SimulationTick { session } => self.control(&session, Action::Tick),
-            Request::SimulationReset { session } => self.control(&session, Action::Reset),
-            Request::SimulationSetEnabled { session, enabled } => {
-                self.control(&session, Action::SetEnabled(enabled))
-            }
+            Request::SimulationSetEnabled {
+                options,
+                session,
+                enabled,
+            } => self.progress(&session, Action::SetEnabled(enabled), &[], options),
             Request::SimulationExplain {
                 session,
                 target,
@@ -697,7 +739,7 @@ impl Service {
                 Ok(report)
             }
             Request::SimulationState {
-                observe,
+                options,
                 session,
                 path,
                 watch,
@@ -708,7 +750,7 @@ impl Service {
                     &session,
                     path.as_deref(),
                     watch.as_deref(),
-                    observe.as_ref(),
+                    &options,
                 )
             }
             Request::SimulationTruthTable(request) => {

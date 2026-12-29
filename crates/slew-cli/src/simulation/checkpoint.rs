@@ -9,16 +9,18 @@ pub(crate) struct Saved {
     checkpoint: ProjectCheckpoint,
     template: Arc<Template>,
     runtime_bytes: usize,
-    failure: Option<String>,
+    generation: u64,
     step_origin: u64,
-    progress: observe::Progress,
+    progress: Progress,
 }
 
 impl Saved {
     pub(crate) fn bytes(&self) -> usize {
         size_of::<Self>()
             + self.checkpoint.estimated_bytes()
-            + self.failure.as_ref().map_or(0, String::len)
+            + self.progress.fault.as_ref().map_or(0, |f| {
+                size_of::<RuntimeFault>() + f.message.len() + size_of_val(f.path.as_slice())
+            })
     }
 
     pub(crate) fn fork(self, category: Category) -> Result<Runtime> {
@@ -35,9 +37,9 @@ impl Saved {
             sim,
             template: self.template,
             lease,
-            failure: self.failure,
+            generation: self.generation,
             step_origin: self.step_origin,
-            progress: self.progress.clone(),
+            progress: self.progress,
         })
     }
 }
@@ -50,16 +52,18 @@ impl Runtime {
                 "Settle pending propagation before taking a snapshot.",
             );
             e.details["pending_count"] = self.sim.pending_count().into();
+            self.attach_progress(&mut e.details);
             return Err(e);
         }
         Ok(Saved {
-            checkpoint: self
-                .sim
-                .checkpoint()
-                .map_err(|e| Error::new("invalid_state", e))?,
+            checkpoint: self.sim.checkpoint().map_err(|e| {
+                let mut error = Error::new("invalid_state", e);
+                self.attach_progress(&mut error.details);
+                error
+            })?,
             template: self.template.clone(),
             runtime_bytes: self.sim.estimated_bytes().max(self.lease.bytes()),
-            failure: self.failure.clone(),
+            generation: self.generation,
             step_origin: self.step_origin,
             progress: self.progress.clone(),
         })
@@ -71,16 +75,18 @@ impl Runtime {
             .restore(&saved.checkpoint)
             .map_err(|e| Error::new("invalid_state", e))?;
         self.template = saved.template.clone();
-        self.failure.clone_from(&saved.failure);
+        self.changed();
         self.step_origin = saved.step_origin;
         self.progress.clone_from(&saved.progress);
         Ok(())
     }
 
-    pub(crate) fn metadata(&self, project: &Project, session: &str) -> Value {
+    pub(crate) fn metadata(&self, project: &Project, session: &str, report: bool) -> Value {
         let root = self.root_info(project);
-        json!({"session_id":session,"root":root,"root_name":root["name"],"ticks":self.sim.ticks(),
+        let mut data = json!({"session_id":session,"root":root,"root_name":root["name"],"ticks":self.sim.ticks(),
             "steps":self.sim.steps()-self.step_origin,"enabled":self.sim.enabled(),
-            "failure":self.failure,"limited":self.sim.limited(),"pending_count":self.sim.pending_count()})
+            "limited":self.sim.limited(),"pending_count":self.sim.pending_count()});
+        self.attach_outcome(&mut data, report);
+        data
     }
 }

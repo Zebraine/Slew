@@ -419,7 +419,7 @@ fn sim() -> Command {
             Return counters, stop reason and selected signals. JSON options take inline values.",
             "Examples\n  \
             slew-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]' --sample-every 1\n  \
-            slew-cli sim run examples/cli/counter.lrs --until '{\"target\":3,\"op\":\"eq\",\"value\":3}'",
+            slew-cli sim run examples/cli/counter.lrs --ticks 16 --until '{\"target\":3,\"op\":\"eq\",\"value\":3}'",
         )
         .arg(path("FILE", "Project to simulate"))
         .arg(circuit("circuit"))
@@ -427,7 +427,7 @@ fn sim() -> Command {
             option(
                 "ticks",
                 "N",
-                "Tick limit (default 1, or 1000000 with --until)",
+                "Tick limit (default 1, required with --until, maximum 1000000)",
             )
             .value_parser(value_parser!(u64)),
         )
@@ -439,14 +439,17 @@ fn sim() -> Command {
         .arg(option(
             "until",
             "JSON",
-            "Stop predicate evaluated at settled boundaries",
+            "Required predicate checked at settled boundaries, including tick zero",
         ))
+        .arg(
+            option("require-match", "BOOL", "Fail on an unmet --until deadline (default true)").value_parser(value_parser!(bool)),
+        )
         .arg(
             option("sample-every", "N", "Record watched signals every N ticks")
                 .value_parser(value_parser!(u64)),
         )
         .arg(option("trace-window","N","Keep the last N watched samples").value_parser(value_parser!(u64)))
-        .arg(option("state-scope","SCOPE","Full state scope").value_parser(["root","selected"]))
+        .arg(option("state-scope","SCOPE","Full state scope with --include-state (default selected)").value_parser(["root","selected"]))
         .arg(option("observe","JSON","Filter scoped signal issues"))
         .arg(option("path","JSON","Instance path for watches and observations"))
         .arg(flag("include-state", "Return the full final state"))

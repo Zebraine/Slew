@@ -48,7 +48,12 @@ impl Session {
         self.checkpoints.clear();
     }
 
-    pub(crate) fn checkpoint(&mut self, session: &str, label: Option<String>) -> Result<Value> {
+    pub(crate) fn checkpoint(
+        &mut self,
+        session: &str,
+        label: Option<String>,
+        report: bool,
+    ) -> Result<Value> {
         if label.as_ref().is_some_and(|s| s.chars().count() > 128) {
             return Err(Error::invalid("Checkpoint label exceeds 128 characters."));
         }
@@ -66,7 +71,7 @@ impl Session {
         let id = format!("ckpt-{}", store.next);
         store.entries.insert(id.clone(), (saved, lease));
         store.bytes += bytes;
-        let mut result = runtime.metadata(&self.project, session);
+        let mut result = runtime.metadata(&self.project, session, report);
         result["checkpoint_id"] = id.into();
         result["bytes"] = bytes.into();
         result["checkpoints"] = store.entries.len().into();
@@ -76,11 +81,16 @@ impl Session {
         Ok(result)
     }
 
-    pub(crate) fn restore(&mut self, session: &str, checkpoint: &str) -> Result<Value> {
+    pub(crate) fn restore(
+        &mut self,
+        session: &str,
+        checkpoint: &str,
+        report: bool,
+    ) -> Result<Value> {
         let saved = self.checkpoints.get(checkpoint)?;
         let runtime = self.simulation.as_mut().ok_or_else(simulation_not_open)?;
         runtime.restore(saved)?;
-        let mut result = runtime.metadata(&self.project, session);
+        let mut result = runtime.metadata(&self.project, session, report);
         result["checkpoint_id"] = checkpoint.into();
         result["restored"] = true.into();
         Ok(result)
@@ -136,7 +146,7 @@ impl Service {
 
     pub(crate) fn open_fork(&mut self, id: String, seed: ForkSeed) -> Result<Value> {
         let runtime = seed.saved.fork(crate::memory::Category::Runtimes)?;
-        let mut result = runtime.metadata(&seed.project, &id);
+        let mut result = runtime.metadata(&seed.project, &id, true);
         result["parent_session_id"] = seed.parent.into();
         if let Some(checkpoint) = seed.checkpoint {
             result["checkpoint_id"] = checkpoint.into();

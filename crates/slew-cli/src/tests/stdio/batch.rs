@@ -190,7 +190,7 @@ fn standalone_exit_codes_cli_overrides_and_preflight() {
 }
 
 #[test]
-fn low_limit_rejects_growth_and_preserves_the_parent() {
+fn w8_low_limit_rejects_growth_and_preserves_the_parent() {
     let files = Files::new(ram_project(Project::default()));
     for (name, n) in [("small", 7000), ("large", 20000)] {
         fs::write(
@@ -234,6 +234,11 @@ fn low_limit_rejects_growth_and_preserves_the_parent() {
         )["ok"],
         true
     );
+    let query = json!({"observe":{"issues":["x"],"limit":1}});
+    let before = call("simulation_state", query.clone());
+    let cursor = before["data"]["observation"]["next_cursor"]
+        .as_str()
+        .unwrap();
     let saved = call("simulation_checkpoint", json!({}))["data"]["checkpoint_id"].clone();
     assert!(saved.is_string());
     let branch = json!({"checkpoint":saved});
@@ -264,6 +269,14 @@ fn low_limit_rejects_growth_and_preserves_the_parent() {
         json!({"ticks":20000,"watch":["Clock"],"vcd":{"output":"failed.vcd"}}),
     );
     check(&failed["error"], "vcd");
+    assert_eq!(call("simulation_state", query), before);
+    assert_eq!(
+        call(
+            "simulation_state",
+            json!({"observe":{"issues":["x"],"cursor":cursor}})
+        )["ok"],
+        true
+    );
     assert!(!files.0.join("failed.vcd").exists());
     assert_eq!(call("simulation_state", json!({}))["data"]["ticks"], 0);
     assert_eq!(

@@ -10,6 +10,7 @@ fn lumen_frames_include_dynamic_shapes_and_both_rasters_after_headless_restore()
     let session = opened["session_id"].as_str().unwrap().to_owned();
     service
         .call(Request::SimulationOpen {
+            options: Default::default(),
             session: session.clone(),
             circuit: None,
         })

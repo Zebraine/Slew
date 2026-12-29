@@ -28,15 +28,17 @@ pub struct Run {
     #[serde(default, deserialize_with = "supplied")]
     until: Option<Value>,
     #[serde(default, deserialize_with = "supplied")]
+    require_match: Option<bool>,
+    #[serde(default, deserialize_with = "supplied")]
     sample_every: Option<u64>,
     #[serde(default, deserialize_with = "supplied")]
     trace_window: Option<usize>,
     #[serde(default)]
     include_state: bool,
+    #[serde(flatten)]
+    options: super::observe::Options,
     #[serde(default, deserialize_with = "supplied")]
-    observe: Option<super::observe::Observation>,
-    #[serde(default)]
-    state_scope: StateScope,
+    state_scope: Option<StateScope>,
     #[serde(default, deserialize_with = "supplied")]
     pub(crate) vcd: Option<Vcd>,
 }
@@ -44,8 +46,8 @@ pub struct Run {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum StateScope {
-    #[default]
     Root,
+    #[default]
     Selected,
 }
 
@@ -123,20 +125,38 @@ impl Trace {
 
 impl Runtime {
     pub(crate) fn run(&mut self, project: &Project, request: Run) -> Result<Value> {
-        self.require_settled()?;
-        let ticks = request.ticks.unwrap_or(if request.until.is_some() {
-            MAX_TICKS
-        } else {
-            1
-        });
+        request.options.validate_command()?;
+        if !request.include_state && request.state_scope.is_some() {
+            return Err(Error::invalid("state_scope requires include_state:true."));
+        }
+        if request.until.is_none() && request.require_match.is_some() {
+            return Err(Error::invalid("require_match requires until."));
+        }
+        if request.until.is_some() && request.ticks.is_none() {
+            return Err(Error::invalid("until requires an explicit ticks limit."));
+        }
+        let require_match = request.require_match.unwrap_or(request.until.is_some());
+        let ticks = request.ticks.unwrap_or(1);
         if ticks > MAX_TICKS || (ticks == 0 && request.until.is_none()) {
             return Err(Error::invalid(
                 "Specify 1 to 1000000 ticks, or 0 with until.",
             ));
         }
-        let scope = Scope::resolve(project, &self.sim, &request.path)?;
-        if let Some(obs) = &request.observe {
-            obs.validate()?;
+        let scope = if request.path.is_empty() {
+            Scope::root(project, &self.sim)
+        } else {
+            Scope::resolve(project, &self.sim, &request.path)?
+        };
+        if let Err(mut error) = self.require_settled() {
+            self.attach_progress(&mut error.details);
+            request.options.attach(
+                self,
+                project,
+                &scope,
+                Some(&request.session),
+                &mut error.details,
+            )?;
+            return Err(error);
         }
         let watch = resolve_watch(
             project,
@@ -196,23 +216,12 @@ impl Runtime {
                 Ok(())
             })
             .map_err(|mut e| {
+                self.attach_progress(&mut e.details);
                 e.details["recent_trace"] = recent.project();
                 e
             })?;
         self.account()?;
 
-        if let Some(reason) = &self.failure
-            && !self.sim.limited()
-        {
-            let mut error = Error::new("plugin_error", reason);
-            error.details = json!({"ticks": self.sim.ticks(), "ticks_advanced":advanced,
-                "state":self.state(project,&request.session),"recent_trace":recent.project()});
-            self.attach_progress(&mut error.details);
-            if let Some(obs) = &request.observe {
-                obs.attach(self, project, &scope, &mut error.details);
-            }
-            return Err(error);
-        }
         let mut data = self.compact(
             project,
             &request.session,
@@ -220,16 +229,21 @@ impl Runtime {
             request.watch.as_ref().map(|_| watch.as_slice()),
         );
         data["ticks_advanced"] = advanced.into();
+        let fault = self.progress.fault.as_ref();
         data["stop_reason"] = if self.sim.limited() {
             "propagation_limit"
+        } else if fault.is_some() {
+            "fault"
         } else if matched {
             "condition_matched"
         } else {
             "tick_limit"
         }
         .into();
-        if let (Some(c), Some(spec)) = (&condition, &request.until) {
-            data["deadline"] = c.deadline(spec, ticks, advanced, matched, false);
+        if fault.is_none()
+            && let (Some(c), Some(spec)) = (&condition, &request.until)
+        {
+            data["deadline"] = c.deadline(spec, ticks, advanced, matched, require_match);
         }
         if request.trace_window.is_some() {
             data["recent_trace"] = recent.project();
@@ -237,30 +251,45 @@ impl Runtime {
                 data["trace"] = data["recent_trace"].clone();
             }
         }
-        data["matched_condition"] = if matched {
-            request.until.unwrap()
-        } else {
-            Value::Null
-        };
+        if matched {
+            data["matched_condition"] = request.until.unwrap();
+        }
         if let Some(trace) = trace {
             data["trace"] = trace.project();
         }
-        if request.include_state {
-            data["state"] = match request.state_scope {
-                StateScope::Root => self.state(project, &request.session),
-                StateScope::Selected => {
-                    let mut state = self.full_state(project, &request.session, &scope);
-                    scope.describe(&mut state);
-                    state
-                }
+        if request.include_state || fault.is_some() {
+            let selected = match request.state_scope.unwrap_or_default() {
+                StateScope::Root => Scope::root(project, &self.sim),
+                StateScope::Selected => scope.clone(),
             };
-        }
-        if let Some(obs) = request.observe {
-            obs.attach(self, project, &scope, &mut data);
+            data["state"] = self.full_state(project, &request.session, &selected);
         }
         self.attach_progress(&mut data);
+        request
+            .options
+            .attach(self, project, &scope, Some(&request.session), &mut data)?;
+        if let Some(fault) = fault {
+            if self.sim.limited() {
+                return Ok(data);
+            }
+            let code = match fault.reason {
+                super::FaultReason::Plugin => "plugin_error",
+                _ => "invalid_state",
+            };
+            let mut error = Error::new(code, &fault.message);
+            error.details = data;
+            return Err(error);
+        }
         if let Some(wave) = wave {
             data["vcd"] = wave.finish()?;
+        }
+        if require_match && !matched {
+            let mut error = Error::new(
+                "deadline_expired",
+                "Required predicate did not match by the tick limit.",
+            );
+            error.details = data;
+            return Err(error);
         }
         Ok(data)
     }
@@ -273,17 +302,20 @@ impl Runtime {
         mut sample: impl FnMut(&ProjectSimulator, u64) -> Result<()>,
     ) -> Result<(u64, bool)> {
         self.require_settled()?;
-        if ticks > 0 && !self.sim.has_clock_source() {
-            return Err(Error::new(
-                "no_clocks",
-                "No clock source in the active hierarchy.",
-            ));
-        }
 
         let mut advanced = 0;
         let mut matches =
             |sim: &ProjectSimulator| condition.as_mut().is_some_and(|c| c.sample(sim));
         let mut matched = matches(&self.sim);
+        if !matched && ticks > 0 {
+            if !self.sim.has_clock_source() {
+                return Err(Error::new(
+                    "no_clocks",
+                    "No clock source in the active hierarchy.",
+                ));
+            }
+            self.changed();
+        }
         let mut outcome = Ok(());
         while !matched && advanced < ticks {
             outcome = self.advance_tick();

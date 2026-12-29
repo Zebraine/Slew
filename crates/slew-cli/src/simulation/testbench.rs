@@ -3,7 +3,7 @@ use super::{
     Port, Runtime, Scope,
     condition::{Condition, MAX_PREDICATES, Test},
     control::Input,
-    memory::{MemoryEdit, MemoryWrite, range_end},
+    memory::{MemoryEdit, range_end},
     resolve_watch,
     run::{MAX_TICKS, Trace},
     target::component_target,
@@ -31,6 +31,10 @@ fn one() -> u64 {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
+    #[serde(default, deserialize_with = "supplied")]
+    pub(super) report: Option<bool>,
+    #[serde(default, deserialize_with = "supplied")]
+    pub(super) observe: Option<super::observe::Observation>,
     #[serde(default, deserialize_with = "supplied")]
     pub(super) explain_on_failure: Option<super::explain::OnFailure>,
     #[serde(default, deserialize_with = "supplied")]
@@ -85,8 +89,8 @@ enum Step {
         ticks: u64,
         #[serde(default, deserialize_with = "supplied")]
         until: Option<Value>,
-        #[serde(default)]
-        require_match: bool,
+        #[serde(default, deserialize_with = "supplied")]
+        require_match: Option<bool>,
     },
     Assert {
         target: Value,
@@ -161,7 +165,7 @@ fn parse(item: &Value, setup: bool, service: &Service) -> Result<Step> {
         }
         Step::Run {
             until: None,
-            require_match: true,
+            require_match: Some(_),
             ..
         } => return Err(Error::invalid("require_match requires until.")),
         Step::Tick { count: 0 }
@@ -206,6 +210,7 @@ pub(super) fn seeded_project(doc: &Session) -> Arc<Project> {
 }
 
 pub(super) struct Plan {
+    options: super::observe::Options,
     spec: Spec,
     operations: Vec<(bool, usize, Step)>,
     total: usize,
@@ -227,6 +232,11 @@ impl Spec {
     }
 
     pub(super) fn prepare(mut self, service: &Service) -> Result<Plan> {
+        let options = super::observe::Options {
+            report: self.report.unwrap_or_default(),
+            observe: self.observe.take(),
+        };
+        options.validate_command()?;
         if self.steps.is_empty() || self.steps.len() + self.setup.len() > MAX_STEPS {
             return Err(Error::invalid(
                 "Provide steps and at most 4096 operations including setup.",
@@ -267,6 +277,7 @@ impl Spec {
         }
 
         Ok(Plan {
+            options,
             spec: self,
             operations,
             total,
@@ -284,7 +295,7 @@ impl Plan {
         session: &str,
         default_watch: &[Value],
     ) -> Result<Value> {
-        let ready = (|| {
+        let ready: Result<()> = (|| {
             runtime.require_ready()?;
             if self.spec.reset.unwrap_or(true) {
                 runtime.reset_runtime()?;
@@ -292,7 +303,11 @@ impl Plan {
             }
             Ok(())
         })();
-        ready.map_err(|mut e: Error| {
+        let project = runtime.template.project.clone();
+        let scope = Scope::root(&project, &runtime.sim);
+        if let Err(mut e) = ready {
+            self.options
+                .attach(&runtime, &project, &scope, None, &mut e.details)?;
             if let Some(request) = &self.spec.explain_on_failure {
                 request.capture(
                     &runtime,
@@ -301,18 +316,16 @@ impl Plan {
                     self.spec.watch.as_deref().unwrap_or(default_watch),
                 );
             }
-            e
-        })?;
+            return Err(e);
+        }
         // Setup always propagates, including when the source checkpoint was paused.
         if !self.spec.setup.is_empty() && !runtime.sim.enabled() {
             runtime.sim.set_enabled(true);
         }
-        let project = runtime.template.project.clone();
         let watch = self.spec.watch.as_deref().unwrap_or(default_watch);
         if let Some(request) = &self.spec.explain_on_failure {
             request.validate(&project, &runtime)?;
         }
-        let scope = Scope::root(&project, &runtime.sim);
         let mut bench = Bench {
             project: &project,
             session,
@@ -354,18 +367,23 @@ impl Plan {
             }
             let assertion = matches!(step, Step::Assert { .. } | Step::AssertMemory { .. });
             bench.index = (!setup).then_some(index);
-            let result = bench.execute(step).map_err(|mut e| {
-                e.details["recent_trace"] = bench.trace.project();
-                e.details["relative_tick"] = bench.ticks.into();
-                e.details["tick"] = bench.runtime.sim.ticks().into();
-                if !setup {
-                    e.details["step"] = self.spec.steps[index].clone();
+            let result = match bench.execute(step) {
+                Ok(result) => result,
+                Err(mut e) => {
+                    self.options
+                        .attach(&bench.runtime, &project, &scope, None, &mut e.details)?;
+                    e.details["recent_trace"] = bench.trace.project();
+                    e.details["relative_tick"] = bench.ticks.into();
+                    e.details["tick"] = bench.runtime.sim.ticks().into();
+                    if !setup {
+                        e.details["step"] = self.spec.steps[index].clone();
+                    }
+                    if let Some(request) = &self.spec.explain_on_failure {
+                        request.capture(&bench.runtime, &project, &mut e.details, watch);
+                    }
+                    return Err(indexed(e, setup, index));
                 }
-                if let Some(request) = &self.spec.explain_on_failure {
-                    request.capture(&bench.runtime, &project, &mut e.details, watch);
-                }
-                indexed(e, setup, index)
-            })?;
+            };
             if setup {
                 continue;
             }
@@ -400,6 +418,8 @@ impl Plan {
         if !bench.deadlines.is_empty() {
             report["deadlines"] = bench.deadlines.into();
         }
+        self.options
+            .attach(&bench.runtime, &project, &scope, None, &mut report)?;
         Ok(report)
     }
 }
@@ -505,15 +525,8 @@ impl Bench<'_> {
             }
             Step::MemoryWrite { target, edit } => {
                 let (target, path) = component_target(&target)?;
-                rt.memory_write(
-                    self.project,
-                    MemoryWrite {
-                        session: self.session.into(),
-                        target,
-                        path,
-                        edit,
-                    },
-                )?;
+                let memory = Scope::resolve(self.project, &rt.sim, &path)?;
+                rt.write_image(self.project, self.session, &memory, &target, edit)?;
             }
             Step::Batch { count } => {
                 for _ in 0..count {
@@ -539,7 +552,10 @@ impl Bench<'_> {
                 ticks,
                 until,
                 require_match,
-            } => return self.advance(ticks, until, require_match),
+            } => {
+                let required = require_match.unwrap_or(until.is_some());
+                return self.advance(ticks, until, required);
+            }
             Step::Assert {
                 target,
                 op,

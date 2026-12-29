@@ -148,16 +148,9 @@ impl Inspection<'_> {
             .expect("serializable net ranking");
             digest::sha256(&bytes)
         });
-        let cursor = |offset: usize| {
-            let check = digest::sha256(format!("{}:{offset}", *fingerprint).as_bytes());
-            format!("{offset:x}.{check}")
-        };
         let start = if let Some(token) = &query.net_cursor {
-            token
-                .split_once('.')
-                .filter(|(offset, check)| offset.len() <= 16 && check.len() == 64)
-                .and_then(|(offset, _)| usize::from_str_radix(offset, 16).ok())
-                .filter(|&i| i > 0 && i < ranked.len() && cursor(i) == *token)
+            digest::cursor_offset(&fingerprint, token)
+                .filter(|&i| i < ranked.len())
                 .ok_or_else(|| Error::invalid("Malformed, stale or mismatched net_cursor."))?
         } else {
             0
@@ -168,7 +161,7 @@ impl Inspection<'_> {
         let mut result = json!(metrics);
         result["nets_total"] = ranked.len().into();
         if end < ranked.len() {
-            result["next_cursor"] = cursor(end).into();
+            result["next_cursor"] = digest::cursor(&fingerprint, end).into();
         }
         let mut crossings = BTreeMap::<usize, Vec<usize>>::new();
         if labels.is_some() || !metrics.layout.crossing_points.is_empty() {
